@@ -14,7 +14,7 @@ export {components, strong_components}
 # order and the groups by their least node. A node no edge touches is its
 # own group.
 components : g -> List(List(Nat)) where
-  g.node_count : g -> Nat,
+  g.node_count : g -> Nat &
   g.edges : g -> List((Nat, Nat, e))
 components(graph) -> (
   count = graph.node_count()
@@ -49,7 +49,7 @@ gathered(parents, groups, node) -> groups.update(root(parents, node), .append(no
 # a walk of the graph turned round enters it, and the groups so that every
 # edge between two goes from an earlier group to a later one.
 strong_components : g -> List(List(Nat)) where
-  Walkable(g, e),
+  Walkable(g, e) &
   g.reversed : g -> g
 strong_components(graph) -> (
   left = leaving_order(graph)

@@ -4,8 +4,6 @@
 # the even ones in one call and the odd ones in the other, and as what a
 # list, a record, a tuple and a tagged value contain.
 
-import std.host {Host}
-
 Shape = [Empty, Sized(Nat)]
 
 weigh : (Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat) -> Nat
@@ -24,7 +22,6 @@ size : Shape -> Nat
 size(Empty) -> 1
 size(Sized(n)) -> n
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)

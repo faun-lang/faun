@@ -11,6 +11,10 @@ double : a -> a where a.add : (a, a) -> a
 double(x) -> x + x
 ```
 
+Several bounds are joined by `&`: `where a.zero : a & a.add : (a, a) -> a`.
+Commas would not say where the list ends, since a bound and the next
+definition can both begin with a name.
+
 - **A signature is checked,** and the body may use only what it states.
 - **`_` leaves a part to inference,** most often a result's error row:
   `parse : Str -> _`. Such a signature takes no `where`.

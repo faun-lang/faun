@@ -1,6 +1,5 @@
-import std.host {Host, File, Files, Mode.*}
+import std.host {File, Files, Mode.*}
 
-main! : Host => []
 main!(host) -> host.exit!(0)
 
 program! : (Result(File, Nat), [A, B, C]) => Nat

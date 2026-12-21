@@ -15,7 +15,6 @@ package {
 import datetime {TimeZone, TimeZoneDatabase, Zoned}
 import std.host {Host}
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   args.drop(1).try_map(Str.from_utf8) is Ok(args) else return (

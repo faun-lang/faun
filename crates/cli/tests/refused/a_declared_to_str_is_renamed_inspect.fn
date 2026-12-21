@@ -1,5 +1,3 @@
-import std.host {Host}
-
 Point : {x: Nat, y: Nat}.(
   to_str : Point -> Str
 )
@@ -7,5 +5,4 @@ Point : {x: Nat, y: Nat}.(
 origin : Point
 origin = Point({x: 0, y: 0})
 
-main! : Host => []
 main!(host) -> host.run!(|_| origin.to_str())

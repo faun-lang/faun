@@ -245,7 +245,7 @@ fn check_colors() -> Result<(), Failed> {
     let painted = [
         "\x1b[1;31merror\x1b[0m\x1b[1m: `blocks` takes 1 argument, but 0 were given\x1b[0m\n",
         " \x1b[1;34m-->\x1b[0m a_method",
-        "\x1b[1;34m4 |\x1b[0m halves",
+        "\x1b[1;34m2 |\x1b[0m halves",
         "\x1b[1;31m^^^^^^\x1b[0m\x1b[1;34m--\x1b[0m \x1b[1;34man argument of type `Nat` is missing\x1b[0m",
         "\x1b[1;34m =\x1b[0m \x1b[1;96mhelp\x1b[0m: provide the argument",
     ];

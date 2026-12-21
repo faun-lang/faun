@@ -7,7 +7,7 @@
 use barb::index::{Pool, Range};
 use faun_machine::ir::natural::Run;
 use faun_machine::ir::{
-    Binary, Class, Direction, Exit, FrameLayout, FunctionId, Offset, Op as SourceOp, Program,
+    Binary, Class, Direction, Exit, FrameLayout, FunctionId, Line, Offset, Op as SourceOp, Program,
     RegionId, Relation, Slot, Terminator as SourceTerminator, ValueId, word_rotates as rotates,
 };
 
@@ -105,6 +105,8 @@ pub struct Selector<'a, M: Machine> {
     pub draft: Draft<M::Extra, M::Reg>,
     /// The block before the outermost loop each block is in, by block.
     pub preheaders: Vec<Option<BlockId>>,
+    /// The block before the innermost loop each block is in, by block.
+    pub loop_preheaders: Vec<Option<BlockId>>,
     indexed: Indexed,
     rotates: rotates::Plan,
     /// An entry is true where an enclosing comparison has already bounded
@@ -182,6 +184,8 @@ struct Flow {
     exit: Option<BlockId>,
     /// The block before the outermost loop this is in.
     preheader: Option<BlockId>,
+    /// The block before the innermost loop this is in.
+    loop_preheader: Option<BlockId>,
 }
 
 /// Loads and stores add these address sums themselves, so none is computed.
@@ -648,18 +652,21 @@ impl<'a, M: Machine> Selector<'a, M> {
         (parts, offset)
     }
 
-    fn new(source: &'a Program, machine: M) -> Result<Self, String> {
-        let mut widths = Vec::with_capacity(source.values_count());
-        for at in 0..source.values_count() {
-            let class = source.class(ValueId::at(at));
-            if class == Class::Natural {
-                return Err(format!(
+    /// The bits each value takes, where none is arbitrary-precision.
+    fn widths(source: &Program) -> Result<Vec<u16>, String> {
+        (0..source.values_count())
+            .map(|at| match source.class(ValueId::at(at)) {
+                Class::Natural => Err(format!(
                     "{} selection received an arbitrary-precision value",
                     M::NAME
-                ));
-            }
-            widths.push(class.bits(M::WORD_BITS));
-        }
+                )),
+                class => Ok(class.bits(M::WORD_BITS)),
+            })
+            .collect()
+    }
+
+    fn new(source: &'a Program, machine: M) -> Result<Self, String> {
+        let mut widths = Self::widths(source)?;
         let (indexed, rotates, passed_to_blocks) = {
             let read = Reads::collect(source, &mut widths);
             let uses = source.use_counts();
@@ -673,14 +680,9 @@ impl<'a, M: Machine> Selector<'a, M> {
         Ok(Self {
             source,
             machine,
-            draft: Draft {
-                widths,
-                operands: Vec::new(),
-                instructions: Pool::default(),
-                blocks: Pool::default(),
-                functions: Vec::new(),
-            },
+            draft: Draft::new(widths),
             preheaders: Vec::new(),
+            loop_preheaders: Vec::new(),
             indexed,
             whole: faun_machine::ir::conversions_taking_nothing(source),
             forwarded: vec![None; source.values_count()],
@@ -718,6 +720,7 @@ impl<M: Machine> Selector<'_, M> {
     }
 
     fn finish(mut self) -> Result<Selection<M>, String> {
+        self.draft.constants_right();
         M::drafted(&mut self);
         self.draft.thread();
         self.draft.rematerialize();
@@ -804,9 +807,10 @@ impl<M: Machine> Selector<'_, M> {
     /// parameters are `params`, for a routine that branches.
     pub fn split(&mut self, from: BlockId, params: &[VReg]) -> BlockId {
         let owner = self.draft.blocks[from].owner;
-        let preheader = self.preheaders.get(from.index()).copied().flatten();
+        let at = |preheaders: &[Option<BlockId>]| preheaders.get(from.index()).copied().flatten();
+        let (preheader, loop_preheader) = (at(&self.preheaders), at(&self.loop_preheaders));
         let block = self.block_of(owner, params);
-        self.set_preheader(block, preheader);
+        self.set_preheaders(block, preheader, loop_preheader);
         block
     }
 
@@ -875,6 +879,7 @@ impl<M: Machine> Selector<'_, M> {
             result,
             operands,
             immediate,
+            at: self.draft.writing,
         });
         self.draft.blocks[block].instructions.push(id);
         if let Some(result) = result {
@@ -882,11 +887,18 @@ impl<M: Machine> Selector<'_, M> {
         }
     }
 
-    fn set_preheader(&mut self, block: BlockId, preheader: Option<BlockId>) {
+    fn set_preheaders(
+        &mut self,
+        block: BlockId,
+        preheader: Option<BlockId>,
+        loop_preheader: Option<BlockId>,
+    ) {
         if self.preheaders.len() <= block.index() {
             self.preheaders.resize(block.index() + 1, None);
+            self.loop_preheaders.resize(block.index() + 1, None);
         }
         self.preheaders[block.index()] = preheader;
+        self.loop_preheaders[block.index()] = loop_preheader;
     }
 
     fn emit_scaled_add(&mut self, block: BlockId, result: ValueId) -> bool {
@@ -984,6 +996,7 @@ impl<M: Machine> Selector<'_, M> {
                     result: Some(copy),
                     operands,
                     immediate: Immediate::None,
+                    at: Line::default(),
                 });
                 self.draft.blocks[block].instructions.push(id);
                 read = copy;
@@ -998,11 +1011,26 @@ impl<M: Machine> Selector<'_, M> {
         append(&mut self.draft.operands, &values)
     }
 
+    /// Select a region. What is selected after it is at no line until the
+    /// next operation.
+    fn region(
+        &mut self,
+        owner: Owner,
+        region: RegionId,
+        block: BlockId,
+        flow: Flow,
+    ) -> Result<(), String> {
+        let outer = self.draft.writing;
+        let selected = self.operations(owner, region, block, flow);
+        self.draft.writing = outer;
+        selected
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one selection arm per machine-IR operation"
     )]
-    fn region(
+    fn operations(
         &mut self,
         owner: Owner,
         region: RegionId,
@@ -1010,7 +1038,7 @@ impl<M: Machine> Selector<'_, M> {
         flow: Flow,
     ) -> Result<(), String> {
         let source = self.source;
-        self.set_preheader(block, flow.preheader);
+        self.set_preheaders(block, flow.preheader, flow.loop_preheader);
         let mut operations = source.walk(region);
         if !source.byte_chunks().is_empty()
             && let [index] = source.values(source.region(region).params)
@@ -1024,6 +1052,11 @@ impl<M: Machine> Selector<'_, M> {
             }
         }
         for (op, results) in operations {
+            // An operation that has no line, such as a store, is at the
+            // line of the one before it.
+            if let Some(site) = source.written_at(*op, results) {
+                self.draft.writing = Line::at(Some(site));
+            }
             if let [result] = *results {
                 if self.rotates.omitted.contains(&result) || self.indexed.absorbed.contains(&result)
                 {
@@ -1291,7 +1324,7 @@ impl<M: Machine> Selector<'_, M> {
                         Immediate::Float(float),
                     );
                 }
-                SourceOp::Call { function, args } => {
+                SourceOp::Call { function, args, .. } => {
                     let args = source.values(args);
                     if let Some(symbol) = source.function(function).external() {
                         let name = source.name(symbol);
@@ -1378,7 +1411,7 @@ impl<M: Machine> Selector<'_, M> {
                     let then_target = self.block(owner, then_params);
                     let else_target = self.block(owner, else_params);
                     let join = self.result_block(owner, results);
-                    self.set_preheader(join, flow.preheader);
+                    self.set_preheaders(join, flow.preheader, flow.loop_preheader);
                     self.terminate(
                         block,
                         Terminator::Branch {
@@ -1414,7 +1447,7 @@ impl<M: Machine> Selector<'_, M> {
                     let head = self.block(owner, source.values(source.region(body).params));
                     self.draft.blocks[head].rounds = rounds::rounds(source, body);
                     let exit = self.result_block(owner, results);
-                    self.set_preheader(exit, flow.preheader);
+                    self.set_preheaders(exit, flow.preheader, flow.loop_preheader);
                     let args = self.edge_args(source.values(initial));
                     self.terminate(block, Terminator::Jump { target: head, args });
                     self.region(
@@ -1426,6 +1459,7 @@ impl<M: Machine> Selector<'_, M> {
                             repeat: Some(head),
                             exit: Some(exit),
                             preheader: flow.preheader.or(Some(block)),
+                            loop_preheader: Some(block),
                         },
                     )?;
                     block = exit;

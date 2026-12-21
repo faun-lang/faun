@@ -4,7 +4,7 @@
 # size, what is left of it read onto the first two, and all of it written as
 # pieces, with no join.
 
-import std.host {Host, Files, File, IoError, Mode.*}
+import std.host {Files, File, IoError, Mode.*}
 
 appended! : Files => Result(Nat, IoError)
 appended!(files) -> (
@@ -39,7 +39,6 @@ read_rest!(file, bytes) -> (
   read_rest!(file, more)
 )
 
-main! : Host => []
 main!(host) -> (
   wrote = appended!(host.files)
   host.println!("${wrote}")

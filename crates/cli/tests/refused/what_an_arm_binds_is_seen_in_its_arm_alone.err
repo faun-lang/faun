@@ -1,7 +1,7 @@
 error: `v` is not in scope here
- --> what_an_arm_binds_is_seen_in_its_arm_alone.fn:9:10
+ --> what_an_arm_binds_is_seen_in_its_arm_alone.fn:7:10
   |
-9 |   base + v
+7 |   base + v
   |          ^ the test that binds `v` might not succeed here
   |
   = note: a test binds its names along `&`, in `then`, below its `else` line, and in its clause or arm; an `|` keeps only the names both sides bind

@@ -1,5 +1,3 @@
-import std.host {Host}
-
 # A name bound again is seen to the end of its block: the branch's `n` is
 # the branch's, and nothing reads it.
 clamped : (Nat, Nat) -> Nat
@@ -8,5 +6,4 @@ clamped(n, limit) -> (
   n
 )
 
-main! : Host => []
 main!(host) -> host.exit!(U8.wrap(clamped(9, 5)))

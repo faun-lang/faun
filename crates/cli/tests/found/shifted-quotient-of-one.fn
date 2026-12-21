@@ -3,9 +3,6 @@
 # interpreter printed 0 for `1 % 0`, which is 1.
 package {}
 
-import std.host {Host}
-
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)

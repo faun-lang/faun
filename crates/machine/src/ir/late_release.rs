@@ -79,7 +79,7 @@ fn waits_in(
 
 /// The address `op` releases, if it is a call to `nat.release`.
 fn released(source: &Program, op: &Op) -> Option<ValueId> {
-    let Op::Call { function, args } = *op else {
+    let Op::Call { function, args, .. } = *op else {
         return None;
     };
     let [address] = source.values(args) else {

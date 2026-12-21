@@ -1,0 +1,2 @@
+first : {x: Nat, y: Nat} -> Nat
+first({_: y, x}) -> x + y

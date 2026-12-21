@@ -63,6 +63,9 @@ pub struct Instructions {
     /// Whether it converts a float below 2^63 to a word, rounded toward
     /// zero, where `floats` is set and the word has 64 bits.
     pub truncates: bool,
+    /// Whether it rounds a float to an integer value under each of
+    /// [`barb::float::Rounding`]'s rules, where `floats` is set.
+    pub integral: bool,
 }
 
 impl Default for Instructions {
@@ -77,6 +80,7 @@ impl Default for Instructions {
             counts: barb::Counts::NONE,
             blocks: crate::ir::block::Native::Nothing,
             truncates: false,
+            integral: false,
         }
     }
 }
@@ -170,6 +174,7 @@ pub trait Target: fmt::Debug {
                 .with_floats()
                 .with_fused(instructions.fused)
                 .with_truncation(instructions.truncates && self.word() == 64)
+                .with_integral(instructions.integral && self.word() == 64)
         } else {
             routines
         }
@@ -528,7 +533,8 @@ fn accepts_class(name: &str, widest: u16, class: Class) -> Result<(), String> {
     Ok(())
 }
 
-/// Symbols enable profiling and let supporting targets chain frame pointers.
+/// Symbols enable profiling and let supporting targets chain frame pointers
+/// and describe each function's site to a debugger.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SymbolTable {
     #[default]

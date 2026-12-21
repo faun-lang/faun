@@ -4,21 +4,17 @@
    `ebnf` tests check that it is, and that it reads what the parser reads.
    Editors read by its port in `editors/tree-sitter-faun`: change both.
 
-   Terminals are token kinds: quoted, as spelled, or named in capitals. The
-   lexer decides what adjacency means, so the grammar never sees a space:
-     NEWLINE     the end of a line of items or of a block; a line beginning
-                 `if` continues the line before where items are written, as
-                 a guard, and in a block where that line has an `if` with
-                 neither `else` nor `return` yet, as its next condition; any
-                 other line of a block beginning `if` begins an `if`
-     CALL_PAREN  `(` straight after an operand: a call's, or a type's
-   and `.`, `..`, `.*` and `?` are written against what they join. A prefix
-   `-` or `!`, a rest's `*`, or a pattern's `==`, touches what it takes, and
-   an infix `-`, `*` or `==` has its value before it, spaced or touching on
-   both sides alike: `x -3`, `! x`, `[a, * rest]`, `a *b` and `a ==b` are
-   refused, so space never chooses between two readings. A line goes on
-   past an infix operator at its end, never at one beginning the next, so
-   a line beginning `-3` negates and one beginning `- 3` is refused. A splice ends at its first `}`: between SPLICE_START and SPLICE_END
+   Terminals are token kinds: quoted, as spelled, or named in capitals.
+   Space means nothing, and no token marks a line's end: a line ends where
+   the next token cannot go on with it, since two operands never stand side
+   by side. A line break decides one thing, in the lexer:
+     CALL_PAREN  `(` after an operand on the same line: a call's, or a
+                 type's; a `(` beginning a line begins the next
+   A `-`, `*` or `==` after an operand is infix, and elsewhere a prefix, a
+   rest or a pattern's, so a block's line or an arm beginning `-` or `==`
+   goes on with the one before; one beginning `(-` does not. BREAK reads
+   no token, and says that the next begins a line: lines are written one to
+   a line. A splice ends at its first `}`: between SPLICE_START and SPLICE_END
    the lexer reads no string, no `{` and no comment, so a whole string is
    one regular expression.
 
@@ -29,10 +25,10 @@
    A pattern is written as the expression that builds what it matches, so a
    binding and a clause's arguments are expressions here; the parser makes
    each a pattern once its line says it is one. A line is one item whole: a body of
-   several lines is a block, and a `where` list's constraints are parted by
-   commas. *)
+   several lines is a block, and a `where` list's constraints are joined by
+   `&`. *)
 
-file              = [ line ] { NEWLINE [ line ] } EOF ;
+file              = [ line { BREAK line } ] EOF ;
 
 (* A keyword's line, or a name and what follows it. After a type's name,
    and its parameters, `=` names a type; after a value's name, `=` gives
@@ -43,9 +39,8 @@ line              = directive
                   | ( NAME | EFFECT ) [ call ] ( ":" typed | clause | "=" expr ) ;
 after-type        = "=" ( constraints | type )
                   | ":" typed ;
-(* A clause's body, or its guards. In a file and a method block a line
-   beginning `if` goes on with the line before, so guards may stand below
-   the head. *)
+(* A clause's body, or its guards. A line beginning `if` goes on with the
+   line before, so guards may stand below the head. *)
 clause            = "->" expr | guards [ otherwise ] ;
 
 (* Conditions are written alike for a value, a clause and an arm: each with
@@ -66,19 +61,19 @@ directive         = "package" "{" [ header-fields ] "}"
 header-fields     = NAME ":" ( text | "{" [ dependencies ] "}" ) [ "," [ header-fields ] ] ;
 dependencies      = NAME ":" text [ "," [ dependencies ] ] ;
 text              = STR_START { STR_TEXT } STR_END ;
-exposures         = any-name [ ".*" ] [ ":" any-name ] [ "," [ exposures ] ] ;
-exported          = any-name [ ".*" ] [ "," [ exported ] ] ;
+(* A type's name with `.*` names every constructor too. *)
+exposures         = any-name [ "." "*" ] [ ":" any-name ] [ "," [ exposures ] ] ;
+exported          = any-name [ "." "*" ] [ "," [ exported ] ] ;
 any-name          = NAME | EFFECT | TYPE ;
 
 (* A signature, a data declaration, or a `where` list's constraint. A
    function type's parameters are the parenthesized types before its arrow,
    or the one type there: `(Nat, Nat) -> Nat`, `Nat -> Nat`. *)
 typed             = type [ constraints ] [ methods ] ;
-methods           = ".(" [ line ] { NEWLINE [ line ] } ")" ;
+methods           = "." "(" [ line { BREAK line } ] ")" ;
 
-(* Constraints are parted by commas, and the last takes none: a comma never
-   ends a line, so a list of one to a line is one line. *)
-constraints       = "where" constraint { "," constraint } ;
+(* Constraints are joined by `&`, which no type contains. *)
+constraints       = "where" constraint { "&" constraint } ;
 constraint        = TYPE CALL_PAREN types ")"
                   | member-constraint ;
 member-constraint = NAME "." ( NAME | EFFECT ) ":" type ;
@@ -96,43 +91,48 @@ variants          = TYPE [ CALL_PAREN types ")" ] [ "," [ variants ] ]
 field-types       = NAME ":" type [ "," [ field-types ] ]
                   | "*" [ "," ] ;
 
-(* Infix operators, loosest first:
-     |   &   is   == != < <= > >=   << >>   + -   / % *
-   each level left-associative. `^` stands at `|`'s level and chains with
-   itself, but has no order with `&` or `|`: beside either it takes
-   parentheses, `(a ^ b) & c`. A shift takes one operand on each side and
-   has no order with arithmetic, `&`, `|`, `^` or a shift: beside any of
-   them it takes parentheses, `(x << 3) | y`, where a comparison does not
-   stand between, as in `a & x << 3 == y`. `is` tests the value on its
-   left against the pattern its operand spells; the parser refuses one
-   tested again or compared, and a comparison compared, as `a == b == c`,
-   which this grammar does not say. *)
+(* Infix operators, loosest first, each level left-associative:
+     |  ^   &   is   == != < <= > >=   << >>   + -   / % *
+   The parser orders them by this table. Some pairs have no order, and are
+   refused after parsing unless parentheses group them: `^` beside `&` or
+   `|`, `(a ^ b) & c`; a shift beside arithmetic, `&`, `|`, `^` or a shift,
+   `(x << 3) | y`, where a comparison does not stand between; a comparison
+   compared, `a == b == c`; and an `is` tested again or compared. `is`
+   tests the value on its left against the pattern its operand spells. *)
 (* An `if` takes everything after its `else`, so it begins an expression
    and is no operand: `1 + (if c then a else b)`. *)
 expr              = guards otherwise
                   | plain ;
-plain             = operand ( shift operand [ comparisons [ combined ] ]
-                            | { arithmetic operand } [ comparisons ] [ combined ] ) ;
-combined          = and-tail [ or-tail ] | or-tail | xor-tail ;
-(* What `&`, `|` and `^` join: a shift only within a comparison. *)
-chain             = operand ( shift operand comparisons
-                            | { arithmetic operand } [ comparisons ] ) ;
-comparisons       = compare term { compare term } ;
-term              = operand [ shift operand | arithmetic operand { arithmetic operand } ] ;
-and-tail          = "&" chain { "&" chain } ;
-or-tail           = "|" chain { "&" chain } { "|" chain { "&" chain } } ;
-xor-tail          = "^" chain { "^" chain } ;
-compare           = "is" | "==" | "!=" | "<" | "<=" | ">" | ">=" ;
-shift             = "<<" | ">>" ;
-arithmetic        = "+" | "-" | "/" | "%" | "*" ;
+plain             = operand plain-tail ;
+(* A block's line after its first, and an arm after the first: its first
+   operand begins no `-` or `==`, which would go on with the line before. *)
+line-plain        = line-operand plain-tail ;
+plain-tail        = { infix operand | "is" tested } ;
+(* Only after `is` may a parenthesis hold arms with guards, so elsewhere
+   an `if` after a parenthesis's first line begins its next. *)
+tested            = "(" matched ")" { postfix }
+                  | prefix operand
+                  | "==" NAME
+                  | atom { postfix } ;
+infix             = "|" | "^" | "&"
+                  | "==" | "!=" | "<" | "<=" | ">" | ">="
+                  | "<<" | ">>"
+                  | "+" | "-" | "/" | "%" | "*" ;
 (* `==name` is a pattern's: a value equal to the name. *)
 operand           = prefix operand
                   | "==" NAME
                   | primary { postfix } ;
+line-operand      = "!" operand
+                  | primary { postfix } ;
 prefix            = "-" | "!" ;
+(* After a `.`, the next token says what follows: a member; a record
+   builder's record, `f.{a: x, b: y}`, whose fields the function before it
+   pairs, and which may have no base; or a range's second `.` and end,
+   whose start the parser refuses unless it is a whole number, a character
+   or `_` alone. *)
 postfix           = call
                   | "?"
-                  | "." ( NAME | EFFECT | TYPE ) ;
+                  | "." ( NAME | EFFECT | TYPE | "{" [ fields ] "}" | "." range-end ) ;
 call              = CALL_PAREN [ arguments ] ")" ;
 arguments         = argument [ "," [ arguments ] ] ;
 argument          = lambda
@@ -140,36 +140,39 @@ argument          = lambda
                   | expr ;
 (* `.trim().len()`, a lambda of one parameter it does not write,
    `|x| x.trim().len()`: a chain of members read from that parameter,
-   which stops before an operator. The lexer reads a `.` spaced before it
-   as one only after a call's `(` or a `,`. *)
+   which stops before an operator. *)
 section           = "." ( NAME | EFFECT | TYPE ) { postfix } ;
 (* A lambda's parameters: each may name the whole and destructure it, `f is
    Finder(s)`, as a clause's parameter may. *)
-operands          = operand [ "is" operand ] [ "," [ operands ] ] ;
+operands          = operand [ "is" tested ] [ "," [ operands ] ] ;
 lambda            = "|" operands "|" expr ;
 
-primary           = TYPE
-                  | ( NUMBER | CHAR ) [ ".." range-end ]
+primary           = "(" parenthesized ")"
+                  | atom ;
+atom              = TYPE
+                  | NUMBER
+                  | CHAR
                   | DECIMAL
-                  | "_" [ ".." range-end ]
+                  | "_"
                   | NAME
                   | EFFECT
-                  | STR_START { STR_TEXT | SPLICE_START expr [ width ] SPLICE_END } STR_END
-                  | "(" parenthesized ")"
+                  | STR_START { STR_TEXT | SPLICE_START expr SPLICE_END } STR_END
                   | "[" [ elements ] "]"
                   | "{" [ fields ] "}" ;
 exprs             = expr [ "," [ exprs ] ] ;
 
 (* A parenthesis holds lines; after its first, the next token says which:
-   `,` a tuple, `if`, `then` or a leave arms, a line's end a block's next
-   line, and `)` one value grouped, where the line is one. That a tuple's
-   member and an arm's pattern are values is told after parsing. *)
-parenthesized     = block-line [ "," [ exprs ] | arm-tail | NEWLINE lines ] ;
+   `,` a tuple, `then` or a leave arms, any other a block's next line, and
+   `)` one value grouped, where the line is one. After `is`, `if` begins
+   arms too. That a tuple's member and an arm's pattern are values is told
+   after parsing. *)
+parenthesized     = block-line [ "," [ exprs ] | ( "then" plain | leave ) [ BREAK arms ] | lines ] ;
+matched           = block-line [ "," [ exprs ] | arm-tail | BREAK line-value [ lines ] ] ;
 (* Arms a line apiece, which an `is` takes: `x is (P then a` … `)`. Arms no
    `is` takes are refused after parsing, and so is an arm leaving where its
    `is` is not a line's value or a body's answer. *)
-arms              = plain arm-tail ;
-arm-tail          = ( "then" plain | leave | guards [ otherwise ] ) [ NEWLINE arms ] ;
+arms              = line-plain arm-tail ;
+arm-tail          = ( "then" plain | leave | guards [ otherwise ] ) [ BREAK arms ] ;
 (* A block's lines: bindings, leaving lines and values. A line beginning
    `if` is a choice, or, where a leave follows its condition, a line leaving
    where the condition holds and continuing with the line below where it
@@ -178,9 +181,11 @@ arm-tail          = ( "then" plain | leave | guards [ otherwise ] ) [ NEWLINE ar
    answers its last line
    where that is a value, and `{}` where it is a binding or a leaving line;
    that is told after parsing. *)
-lines             = block-line { NEWLINE block-line } ;
-block-line        = condition ( leave | "then" plain [ guards ] otherwise )
-                  | plain [ line-tail ] ;
+lines             = BREAK next-line { BREAK next-line } ;
+block-line        = choice-line | plain [ line-tail ] ;
+next-line         = choice-line | line-value ;
+choice-line       = condition ( leave | "then" plain [ guards ] otherwise ) ;
+line-value        = line-plain [ line-tail ] ;
 (* A binding, or a line going on where its condition holds and leaving by
    its `else` where it fails. A lambda is bound to a name alone,
    `f = |x| x + 1`. *)
@@ -193,13 +198,15 @@ leave             = "return" plain ;
    match the list's end, `[*front, last]`, and a second is refused later. *)
 elements          = ( expr | rest ) [ "," [ elements ] ] ;
 (* A field may be a path, given its value, `{a.b: e, *base}`, replacing a
-   field of a field; a path in a record with no base is refused later. *)
+   field of a field; a path in a record with no base is refused later. A
+   field named `_` is a builder's, evaluated and left out of its record;
+   one anywhere else is refused later. *)
 fields            = field [ "," [ fields ] ]
                   | rest [ "," ] ;
-field             = NAME ( "." NAME { "." NAME } ":" expr | [ ":" expr ] ) ;
+field             = NAME ( "." NAME { "." NAME } ":" expr | [ ":" expr ] )
+                  | "_" ":" expr ;
 rest              = "*" [ expr ] ;
 
 (* A range's end may be negated, or `_` to leave that side open. Its start
    is negated as an operand is, `-3..5`, and the parser holds the `-` to it. *)
 range-end         = NUMBER | CHAR | "_" | "-" ( NUMBER | CHAR ) ;
-width             = ":" ( "<" | ">" ) NUMBER ;

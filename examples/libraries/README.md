@@ -25,4 +25,4 @@ Libraries that other repositories use have repositories of their own:
 [base64](https://github.com/faun-lang/base64),
 [json](https://github.com/faun-lang/json),
 [md5](https://github.com/faun-lang/md5) and
-[sha256](https://github.com/faun-lang/sha256).
+[sha256](https://github.com/faun-lang/sha256). Nothing here depends on them.

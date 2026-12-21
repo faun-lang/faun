@@ -72,7 +72,7 @@ fn word_params(p: &Program, words: &BTreeMap<ValueId, Word>) -> HashSet<ValueId>
     let mut candidates = HashSet::default();
     let mut wide = HashSet::default();
     for op in &p.ops {
-        let Op::Call { function, args } = *op else {
+        let Op::Call { function, args, .. } = *op else {
             continue;
         };
         if function == p.entry() {
@@ -201,7 +201,7 @@ impl rewrite::Pass for Lower {
                 r.stands_for(results[0], b.compare(relation, left, right));
                 true
             }
-            Op::Call { function, args } => {
+            Op::Call { function, args, .. } => {
                 let p = r.source();
                 let Some(body) = p.function(function).body() else {
                     return false;

@@ -7,7 +7,9 @@ every way the compiler can, and writes down where two ways disagree.
 cargo build --release -p faun -p faun-fuzz
 faun-fuzz run --seconds 300             # five minutes from seed 0
 faun-fuzz run --seed 3094 --count 1     # replay one seed
-faun-fuzz run --incumbent OLD/faun      # against another compiler
+faun-fuzz run --incumbent OLD/faun      # against another compiler, such as
+                                        # ~/.cache/faun-compare/COMMIT, which
+                                        # `just compare` leaves
 faun-fuzz show 3094                     # print a seed's program
 ```
 

@@ -1,4 +1,1 @@
-import std.host {Host}
-
-main! : Host => []
 main!(host) -> host.exit!(U8.wrap([[1, 2]].map(|[*_, x]| x).len()))

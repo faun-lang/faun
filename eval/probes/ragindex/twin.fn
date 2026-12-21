@@ -3,8 +3,6 @@
 # offsets.
 package {}
 
-import std.host {Host}
-
 width : Nat -> Nat
 width(i) -> i * 7 % 16
 
@@ -47,7 +45,6 @@ mixed({cells, offsets}, sum) -> (
 span : (Table, Nat) -> (Nat, Nat)
 span(table, i) -> (table.offsets.get(i).ok_or(0).to_nat(), table.offsets.get(i + 1).ok_or(0).to_nat())
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

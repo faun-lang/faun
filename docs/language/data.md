@@ -60,12 +60,20 @@ value.
 
 ### Record builders
 
-A function that pairs two values of one shape, `(F(a, e), F(b, e), (a, b) ->
-c) -> F(c, e)`, also takes a record of them. `Result.map2({width:
-Nat.from_str(w), height: Nat.from_str(h)})` is `Ok` of a record of numbers,
-or the first `Err` in name order. The command-line library is built
-on this. The function needs a written signature, since its shape is all that
-counts, and the record two fields or more.
+`f.{a: x, b: y}` builds a record a field at a time with `f`, a function that
+combines two values with a function:
+
+```ruby
+expect Result.map2.{width: Nat.from_str("3"), height: Nat.from_str("4")} ==
+  Ok({width: 3, height: 4})
+```
+
+It is calls of `f`, in the order written: here `Ok` of the record, or the
+first `Err`. Any function those calls fit builds: `List.map2` zips, and the
+command-line library's `Match.sequence` reads options. A field named `_` is
+combined and left out of the record, for a step whose value nothing reads.
+The record is written in place, with two fields or more, since the order
+matters and a record held by a name has none.
 
 ## Tuples
 

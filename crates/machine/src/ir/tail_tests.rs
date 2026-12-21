@@ -1,8 +1,7 @@
 use num_bigint::BigUint;
 
 use super::evaluate::{self, RejectHost};
-use super::natural::{Config, Heap, ReferenceCounts, WordAccess};
-use super::test_support::{BUFFERS, CELLS, no_live_objects, program};
+use super::test_support::{BUFFERS, CELLS, fuel, program, settled};
 use super::{
     Alignment, Binary, BufferSlice, Builder, Class, Exit, FunctionId, Offset, Op, Program,
     RegionId, Relation, Returns, Slot, ValueId, Width,
@@ -12,54 +11,15 @@ const WORD: Class = Class::Word;
 const CELL: Class = Class::Cell(CELLS);
 const BORROWED: Class = Class::Frame(Slot::Borrowed);
 
-fn config(word_bits: u16) -> Config {
-    Config {
-        word_bits,
-        heap: Heap::Globals { bytes: 1 << 20 },
-        inline_small: true,
-        reference_counts: ReferenceCounts::Inline,
-        join_routines: false,
-        digit_runs: false,
-        size_classes: false,
-        word_access: WordAccess::Anywhere,
-        blocks: super::block::Native::Nothing,
-    }
-}
-
-fn fuel(word_bits: u16) -> evaluate::Config {
-    evaluate::Config {
-        fuel: 1_000_000_000,
-        word_bits,
-        ..evaluate::Config::default()
-    }
-}
-
-/// What `source` returns legalized for a 64-bit and a 32-bit word, which
-/// must be what it returns as written, with no heap block left claimed, and
-/// the tail calls the legalized program's own functions make, by the
-/// function each becomes. The runtime's routines, such as a release giving
-/// up a cell's last field, are left out.
+/// What `source` returns as [`settled`] checks it, and the tail calls the
+/// legalized program's own functions make, by the function each becomes.
+/// The runtime's routines, such as a release giving up a cell's last field,
+/// are left out.
 fn jumped(source: &Program) -> (Vec<BigUint>, Vec<FunctionId>) {
-    super::validate(source).unwrap();
-    let evaluation = evaluate::evaluate(source, source.entry(), &[], fuel(64), &mut RejectHost);
-    let expected = evaluation.unwrap().returned().unwrap().to_vec();
     let mut calls = Vec::new();
-    for bits in [64, 32] {
-        let legalized = super::legalize(source, config(bits)).unwrap();
-        let evaluation = evaluate::evaluate(
-            &legalized,
-            legalized.entry(),
-            &[],
-            fuel(bits),
-            &mut RejectHost,
-        )
-        .unwrap();
-        assert_eq!(evaluation.returned().unwrap(), expected, "at {bits} bits");
-        if legalized.runtime_cells {
-            no_live_objects(&legalized, &evaluation, config(bits));
-        }
-        calls = tail_calls(&legalized, source.functions().len());
-    }
+    let expected = settled(source, |legalized| {
+        calls = tail_calls(legalized, source.functions().len());
+    });
     (expected, calls)
 }
 

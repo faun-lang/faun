@@ -23,15 +23,13 @@ meant.
 in `exit!` or in a runner such as `run!`:
 
 ```ruby ignore
-import std.host {Host}
-
-main! : Host => []
 main!(host) -> (
   host.println!("${host.args!().len()} arguments")
   host.exit!(0)
 )
 ```
 
+- **`main!` needs no signature.** Import `Host` only to pass it on.
 - **What a program is handed is a field; what it does is a `!` method.**
   `host.stdout` and `host.files` are capabilities, and `host.args!()` reads
   the arguments.

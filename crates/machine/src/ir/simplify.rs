@@ -6,8 +6,10 @@ mod float_order;
 mod float_sign;
 mod guarded;
 mod interval;
+mod lesser;
 mod lookup;
 mod prepend;
+mod spans;
 
 mod arithmetic;
 
@@ -34,6 +36,24 @@ const LOW_DEPTH: u8 = 32;
 
 #[must_use]
 pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program {
+    simplified(source, optimization).0
+}
+
+/// Simplify, and again where that wrote a float's order as thresholds on
+/// its pattern: a clamp between two of them bounds what later tests read,
+/// which only a pass reading the thresholds can decide.
+#[must_use]
+pub(super) fn simplify_orders(source: &Program, optimization: Optimization) -> Program {
+    let (program, ordered) = simplified(source, optimization);
+    if ordered {
+        simplified(&super::prune(&program), optimization).0
+    } else {
+        program
+    }
+}
+
+/// The program simplified, and whether a float's order was rewritten.
+fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
     let lowered_for = match optimization {
         Optimization::Lowered { word_bits } => Some(word_bits),
         _ => None,
@@ -50,6 +70,7 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
     let implied = guarded::implied(source, &wrote);
     let uses = source.use_counts();
     let spare = spare_differences(source, &wrote, &uses);
+    let lesser = lesser::lesser_differences(source, &wrote);
     let mut pass = Simplify {
         immediate_bits: lowered_for.or(word_bits),
         comparisons: HashMap::default(),
@@ -65,10 +86,13 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
         uses,
         spare,
         implied,
+        lesser,
         small: vec![None; source.values_count()],
         sums: vec![None; source.values_count()],
+        ordered: false,
     };
-    rewrite::rebuild(source, &mut pass)
+    let program = rewrite::rebuild(source, &mut pass);
+    (program, pass.ordered)
 }
 
 struct Simplify<'a> {
@@ -95,11 +119,16 @@ struct Simplify<'a> {
     /// An enclosing branch can prove a subtraction never saturates. See
     /// [`guarded`].
     implied: guarded::Guarded,
+    /// Each difference that is the lesser of two numbers a branch before
+    /// it answers, by the difference. See [`lesser`].
+    lesser: HashMap<ValueId, ValueId>,
     /// The bounded number each natural is written as a conversion of, where
     /// this pass narrowed it.
     small: Vec<Option<ValueId>>,
     /// Each natural this pass wrote as a natural plus a bounded number.
     sums: Vec<Option<arithmetic::NaturalSum>>,
+    /// Whether this pass rewrote a float's order.
+    ordered: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -177,6 +206,7 @@ impl rewrite::Pass for Simplify<'_> {
             } = op
             && let Some(replacement) = self.wrote.float_order(rebuild, b, relation, [left, right])
         {
+            self.ordered = true;
             rebuild.stands_for(results[0], replacement);
             return true;
         }
@@ -185,7 +215,19 @@ impl rewrite::Pass for Simplify<'_> {
             && matches!(op, Op::If { .. })
             && let Some(replacement) = self.wrote.float_choice(rebuild, b, order)
         {
+            self.ordered = true;
             rebuild.stands_for(order, replacement);
+            return true;
+        }
+        if let Op::Compare {
+            relation,
+            left,
+            right,
+        } = op
+            && let Some(result) = self.decided(rebuild.source(), relation, left, right)
+        {
+            self.folded[results[0].index()] = Some(result);
+            rebuild.stands_for(results[0], b.constant(Class::Word, result));
             return true;
         }
         if let Op::Compare { .. } = op
@@ -217,6 +259,27 @@ impl rewrite::Pass for Simplify<'_> {
                 };
                 let value = rebuild.value(value);
                 rebuild.stands_for(results[0], b.float(add, &[value, value]));
+                true
+            }
+            Op::Float { float, operands } if float.operation == Operation::Div => {
+                let args = rebuild.source().values(operands);
+                let (dividend, divisor) = (args[0], args[1]);
+                let Some(reciprocal) = self
+                    .number(divisor)
+                    .and_then(|divisor| float.format.reciprocal(divisor))
+                else {
+                    return false;
+                };
+                // A division costs several products, and the product by an
+                // exact reciprocal rounds the same number.
+                let multiply = Float {
+                    operation: Operation::Mul,
+                    ..float
+                };
+                let class = rebuild.source().class(divisor);
+                let dividend = rebuild.value(dividend);
+                let reciprocal = b.constant(class, reciprocal);
+                rebuild.stands_for(results[0], b.float(multiply, &[dividend, reciprocal]));
                 true
             }
             Op::BufferPrepend { .. } => self.join_elements(rebuild, b, op, results),
@@ -262,7 +325,7 @@ impl rewrite::Pass for Simplify<'_> {
                 width,
                 address,
                 offset,
-            } => self.displaced(rebuild, b, address, offset).is_some_and(
+            } => self.effective(rebuild, b, address, offset).is_some_and(
                 |arithmetic::EffectiveAddress { address, offset }| {
                     let class = rebuild.source().class(results[0]);
                     rebuild.stands_for(results[0], b.load_as(width, address, offset, class));
@@ -274,7 +337,7 @@ impl rewrite::Pass for Simplify<'_> {
                 address,
                 offset,
                 value,
-            } => self.displaced(rebuild, b, address, offset).is_some_and(
+            } => self.effective(rebuild, b, address, offset).is_some_and(
                 |arithmetic::EffectiveAddress { address, offset }| {
                     b.store(width, address, offset, rebuild.value(value));
                     true
@@ -324,7 +387,10 @@ impl rewrite::Pass for Simplify<'_> {
                 op: Binary::Sub,
                 left,
                 right,
-            } => self.offset_difference(rebuild, b, Binary::Sub, left, right, results[0]),
+            } => {
+                self.lesser_difference(rebuild, b, results[0])
+                    || self.offset_difference(rebuild, b, Binary::Sub, left, right, results[0])
+            }
             Op::Binary {
                 op: Binary::Mul,
                 left,
@@ -446,7 +512,8 @@ impl rewrite::Pass for Simplify<'_> {
                 left,
                 right,
             } => {
-                self.natural_at_most(rebuild, b, left, right, results[0])
+                self.divisible(rebuild, b, left, right, results[0])
+                    || self.natural_at_most(rebuild, b, left, right, results[0])
                     || self.at_most(rebuild, b, left, right, results[0])
                     || self.equal_before_difference(rebuild, b, left, right, results[0])
             }

@@ -75,25 +75,35 @@ pub struct Program {
 
 #[derive(Clone, Debug, Default)]
 struct SourceSites {
+    /// Each file's path, as the frontend read it.
     files: Vec<Box<str>>,
     definitions: HashMap<Symbol, Line>,
     expressions: HashMap<(Symbol, SourceTerm), Option<Line>>,
 }
 
 impl SourceSites {
-    fn file(&mut self, name: &str) -> usize {
-        if let Some(at) = self.files.iter().position(|file| &**file == name) {
+    fn file(&mut self, path: &str) -> usize {
+        if let Some(at) = self.files.iter().position(|file| &**file == path) {
             at
         } else {
             let at = self.files.len();
-            self.files.push(name.into());
+            self.files.push(path.into());
             at
         }
+    }
+
+    /// A report names a file without its directory.
+    fn file_name(&self, file: usize) -> &str {
+        let path = &*self.files[file];
+        std::path::Path::new(path)
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or(path)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Line {
+pub(super) struct Line {
     file: usize,
     number: usize,
 }
@@ -107,7 +117,7 @@ enum SourceTerm {
 
 /// Cached results do not affect program equality.
 #[derive(Clone, Debug, Default)]
-struct Derived<T>(T);
+pub(super) struct Derived<T>(pub(super) T);
 
 impl<T> PartialEq for Derived<T> {
     fn eq(&self, _: &Self) -> bool {
@@ -217,6 +227,7 @@ impl Program {
         };
         let file = self.source_sites.0.file(file);
         let location = Some(Line { file, number });
+        self.terms.set_line(expr, location);
         self.source_sites
             .0
             .expressions
@@ -255,7 +266,7 @@ impl Program {
         let term = self.source_term(expr)?;
         let find = |name| source.expressions.get(&(name, term)).copied().flatten();
         let found = find(function.name).or_else(|| find(function.variant.as_ref()?.original))?;
-        Some((&source.files[found.file], found.number))
+        Some((source.file_name(found.file), found.number))
     }
 
     /// A call or use location, including source inlined from the host entry.
@@ -271,7 +282,7 @@ impl Program {
             let name = self.source_entry_name(id)?;
             let term = self.source_term(expr)?;
             let line = source.expressions.get(&(name, term)).copied().flatten()?;
-            Some((&*source.files[line.file], line.number))
+            Some((source.file_name(line.file), line.number))
         })
     }
 
@@ -295,11 +306,10 @@ impl Program {
             return None;
         }
         let name = self.name(self.function(id).name).strip_prefix("start ")?;
-        let (file, _) = self.source_location(id)?;
+        let entry = self.definition(id)?;
         let source = &self.source_sites.0;
         let mut names = source.definitions.iter().filter_map(|(&definition, line)| {
-            (&*source.files[line.file] == file && self.name(definition) == name)
-                .then_some(definition)
+            (line.file == entry.file && self.name(definition) == name).then_some(definition)
         });
         let only = names.next()?;
         names.next().is_none().then_some(only)
@@ -308,12 +318,33 @@ impl Program {
     /// A function's definition site where source locations were requested.
     #[must_use]
     pub fn source_location(&self, id: FnId) -> Option<(&str, usize)> {
+        let found = self.definition(id)?;
+        Some((self.source_sites.0.file_name(found.file), found.number))
+    }
+
+    /// [`Self::source_location`], with the file's whole path, for a debugger
+    /// to find the file by.
+    #[must_use]
+    pub fn definition_path(&self, id: FnId) -> Option<(&str, usize)> {
+        let found = self.definition(id)?;
+        Some((&*self.source_sites.0.files[found.file], found.number))
+    }
+
+    /// The path and line where source wrote the expression `expr` came
+    /// from, where every pass since has kept track of it.
+    #[must_use]
+    pub fn expression_path(&self, expr: ExprId) -> Option<(&str, usize)> {
+        let line = self.terms.line(expr)?;
+        Some((&*self.source_sites.0.files[line.file], line.number))
+    }
+
+    fn definition(&self, id: FnId) -> Option<Line> {
         let function = self.function(id);
         let definitions = &self.source_sites.0.definitions;
-        let found = definitions
+        definitions
             .get(&function.name)
-            .or_else(|| definitions.get(&function.variant.as_ref()?.original))?;
-        Some((&*self.source_sites.0.files[found.file], found.number))
+            .or_else(|| definitions.get(&function.variant.as_ref()?.original))
+            .copied()
     }
 
     #[must_use]
@@ -556,8 +587,19 @@ impl Program {
         self.types.push(Type {
             name,
             display,
+            chained: false,
             definition: TypeDefinition::Declared,
         })
+    }
+
+    /// Store a type shaped as a sequence as a chain of cells: its shape
+    /// becomes a spine's, so nothing recognized of sequences is recognized
+    /// of it. Its constants keep their encoding.
+    pub(super) fn chain(&mut self, id: TypeId) {
+        self.redefined();
+        self.types[id].chained = true;
+        let constructors = self.types[id].constructors();
+        self.types[id].definition = self.type_info().definition(id, constructors);
     }
 
     /// Constructors must appear in tag order.
@@ -823,6 +865,20 @@ impl Program {
         self.constants.find_owned(value)
     }
 
+    /// A type named as `of` with `suffix`, displayed and stored as it is.
+    fn declare_copy(&mut self, of: TypeId, suffix: &str) -> TypeId {
+        let Type {
+            name,
+            display,
+            chained,
+            ..
+        } = self.types[of];
+        let name = format!("{}{suffix}", self.name(name));
+        let id = self.declare_type_with_display(&name, display);
+        self.types[id].chained = chained;
+        id
+    }
+
     /// A target can give the copied type its own representation.
     pub(super) fn copy_type(
         &mut self,
@@ -830,9 +886,7 @@ impl Program {
         suffix: &str,
         field: &mut dyn FnMut(usize, usize, TypeId, TypeId) -> TypeId,
     ) -> TypeId {
-        let Type { name, display, .. } = self.types[of];
-        let name = format!("{}{suffix}", self.name(name));
-        let id = self.declare_type_with_display(&name, display);
+        let id = self.declare_copy(of, suffix);
         let ctors: Vec<(String, NamedFields)> = self
             .ctors(of)
             .iter()
@@ -963,7 +1017,9 @@ impl Program {
     pub fn define(&mut self, id: FnId, build: impl FnOnce(&mut Builder, &[Atom]) -> Atom) {
         self.redefined();
         let arity = u32::try_from(self.params(id).len()).expect("a sane arity");
+        let outer = self.terms.write_anew();
         let body = Builder::build(self, arity, build);
+        self.terms.resume(outer);
         self.functions[id].define(body);
     }
 }

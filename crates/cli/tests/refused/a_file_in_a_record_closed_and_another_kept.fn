@@ -1,6 +1,5 @@
-import std.host {Host, File, Files, Mode.*}
+import std.host {File, Files, Mode.*}
 
-main! : Host => []
 main!(host) -> host.exit!(0)
 
 # Reading `pair.a` takes only that file: `pair.b` is still held where

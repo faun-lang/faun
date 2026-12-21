@@ -17,7 +17,6 @@ report!(host, bytes) -> (
   Ok({})
 )
 
-main! : Host => []
 main!(host) -> (
   report!(host, [])
   host.exit!(0)

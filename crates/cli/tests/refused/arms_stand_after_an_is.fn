@@ -1,5 +1,3 @@
-import std.host {Host}
-
 f : Nat -> Nat
 f(n) -> (
   arms = (
@@ -9,5 +7,4 @@ f(n) -> (
   arms
 )
 
-main! : Host => []
 main!(host) -> host.exit!(0)

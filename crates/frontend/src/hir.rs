@@ -4,7 +4,7 @@
 //! clause. Site identity is independent of diagnostic spans.
 
 use crate::literal::{Notation, Sign};
-use rustc_hash::FxHashSet as HashSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 
@@ -243,6 +243,12 @@ pub(crate) struct Sites {
     /// A constructor written as its word alone, without its type's name.
     #[serde(serialize_with = "crate::sorted::set")]
     words: HashSet<SiteId>,
+    /// The calls a record builder is written as.
+    #[serde(serialize_with = "crate::sorted::set")]
+    builds: HashSet<SiteId>,
+    /// A builder's field, by the site of the argument that passes it.
+    #[serde(serialize_with = "crate::sorted::map")]
+    built_fields: HashMap<SiteId, Symbol>,
 }
 
 impl Sites {
@@ -282,6 +288,22 @@ impl Sites {
 
     pub(crate) fn is_word(&self, site: SiteId) -> bool {
         self.words.contains(&site)
+    }
+
+    pub(crate) fn build(&mut self, site: SiteId) {
+        self.builds.insert(site);
+    }
+
+    pub(crate) fn is_build(&self, site: SiteId) -> bool {
+        self.builds.contains(&site)
+    }
+
+    pub(crate) fn build_field(&mut self, site: SiteId, field: Symbol) {
+        self.built_fields.insert(site, field);
+    }
+
+    pub(crate) fn built_field(&self, site: SiteId) -> Option<Symbol> {
+        self.built_fields.get(&site).copied()
     }
 
     pub(crate) const fn expr(&mut self, span: Span, kind: ExprKind) -> Expr {

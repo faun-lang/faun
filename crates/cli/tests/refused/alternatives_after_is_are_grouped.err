@@ -1,7 +1,7 @@
 error: this alternative is outside the `is` before it
- --> alternatives_after_is_are_grouped.fn:4:31
+ --> alternatives_after_is_are_grouped.fn:2:31
   |
-4 | signed(r) -> r is Err(Gone) | Err(Lost)
+2 | signed(r) -> r is Err(Gone) | Err(Lost)
   |                               ^^^^^^^^^ this is read as a condition
   |
   = help: group the alternatives: `r is (Err(Gone) | Err(Lost))`

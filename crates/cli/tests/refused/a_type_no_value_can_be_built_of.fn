@@ -1,4 +1,4 @@
-import std.host {Host, File}
+import std.host {File}
 
 # Every node holds another, so none can be made.
 Node : {file: File, next: Node}
@@ -6,5 +6,4 @@ Node : {file: File, next: Node}
 count : Node -> Nat
 count(_) -> 0
 
-main! : Host => []
 main!(host) -> host.exit!(0)

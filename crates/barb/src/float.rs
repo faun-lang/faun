@@ -62,6 +62,30 @@ impl Format {
         }
     }
 
+    /// The pattern of the reciprocal of `pattern`, where both are normal
+    /// powers of two. The reciprocal is then exact, so a quotient by the one
+    /// and a product by the other round the same real number and return the
+    /// same pattern for every dividend, a zero, an infinity and a NaN among
+    /// them. The greatest power of two has a subnormal reciprocal, which is
+    /// as exact and left out for what a subnormal operand costs a processor.
+    #[must_use]
+    pub const fn reciprocal(self, pattern: u64) -> Option<u64> {
+        let (fraction_bits, bias) = match self {
+            Self::Binary32 => (23, 127),
+            Self::Binary64 => (52, 1023),
+        };
+        let magnitude = pattern & !self.sign();
+        let exponent = magnitude >> fraction_bits;
+        if pattern > self.greatest()
+            || magnitude & ((1 << fraction_bits) - 1) != 0
+            || exponent == 0
+            || exponent >= 2 * bias
+        {
+            return None;
+        }
+        Some(pattern & self.sign() | (2 * bias - exponent) << fraction_bits)
+    }
+
     /// The magnitude of the integer part of `pattern`, rounded toward zero,
     /// where it is finite and that fits 64 bits.
     #[must_use]
@@ -120,6 +144,42 @@ pub enum Operation {
     /// `a * b - c`, rounded once. Machine lowering writes it for a
     /// [`Self::ProductError`]; no definition computes it.
     MulSub,
+    /// The nearest integer value under a rule: the standard's
+    /// roundToIntegral operations, which keep the sign of a zero.
+    Integral(Rounding),
+}
+
+/// Which integer value a fractional one becomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Rounding {
+    /// The nearest, a tie to the even one.
+    Even,
+    /// The greatest not above.
+    Down,
+    /// The least not below.
+    Up,
+    /// The nearest toward zero.
+    Toward,
+}
+
+impl Rounding {
+    const fn wide(self, value: f64) -> f64 {
+        match self {
+            Self::Even => value.round_ties_even(),
+            Self::Down => value.floor(),
+            Self::Up => value.ceil(),
+            Self::Toward => value.trunc(),
+        }
+    }
+
+    const fn narrow(self, value: f32) -> f32 {
+        match self {
+            Self::Even => value.round_ties_even(),
+            Self::Down => value.floor(),
+            Self::Up => value.ceil(),
+            Self::Toward => value.trunc(),
+        }
+    }
 }
 
 impl Operation {
@@ -127,7 +187,7 @@ impl Operation {
     #[must_use]
     pub const fn arity(self) -> usize {
         match self {
-            Self::Sqrt => 1,
+            Self::Sqrt | Self::Integral(_) => 1,
             Self::Add | Self::Sub | Self::Mul | Self::Div | Self::ProductError => 2,
             Self::Fma | Self::MulSub => 3,
         }
@@ -137,6 +197,13 @@ impl Operation {
     #[must_use]
     pub const fn is_fused(self) -> bool {
         matches!(self, Self::Fma | Self::ProductError | Self::MulSub)
+    }
+
+    /// Whether it rounds to an integer value, which not every processor
+    /// with floats has an instruction for.
+    #[must_use]
+    pub const fn is_integral(self) -> bool {
+        matches!(self, Self::Integral(_))
     }
 }
 
@@ -152,7 +219,7 @@ impl Float {
     /// Rounding preserves order. Subtraction and division reverse the
     /// second operand, and neither may cross the edge of this domain.
     pub(crate) fn nonnegative(self, args: &[crate::Bounds]) -> Option<crate::Bounds> {
-        use Operation::{Add, Div, Mul, Sqrt, Sub};
+        use Operation::{Add, Div, Integral, Mul, Sqrt, Sub};
         let infinity = match self.format {
             Format::Binary32 => u64::from(f32::INFINITY.to_bits()),
             Format::Binary64 => f64::INFINITY.to_bits(),
@@ -176,7 +243,7 @@ impl Float {
                 self.calculate(&[a.low, b.high?]),
                 self.calculate(&[a.high?, b.low]),
             ),
-            (Sqrt, [a]) => (self.calculate(&[a.low]), self.calculate(&[a.high?])),
+            (Sqrt | Integral(_), [a]) => (self.calculate(&[a.low]), self.calculate(&[a.high?])),
             _ => return None,
         };
         (high < infinity).then_some(crate::Bounds {
@@ -195,44 +262,51 @@ impl Float {
     pub fn calculate(self, patterns: &[u64]) -> u64 {
         assert_eq!(patterns.len(), self.operation.arity(), "a float's operands");
         match self.format {
-            Format::Binary64 => {
-                let a = f64::from_bits(patterns[0]);
-                let b = patterns.get(1).copied().map_or(0.0, f64::from_bits);
-                let c = patterns.get(2).copied().map_or(0.0, f64::from_bits);
-                match self.operation {
-                    Operation::Add => a + b,
-                    Operation::Sub => a - b,
-                    Operation::Mul => a * b,
-                    Operation::Div => a / b,
-                    Operation::Sqrt => a.sqrt(),
-                    Operation::Fma => a.mul_add(b, c),
-                    Operation::ProductError => a.mul_add(b, -(a * b)),
-                    Operation::MulSub => a.mul_add(b, -c),
-                }
-                .to_bits()
-            }
-            Format::Binary32 => {
-                let narrow = |pattern: u64| {
-                    f32::from_bits(u32::try_from(pattern & 0xFFFF_FFFF).expect("32 bits"))
-                };
-                let a = narrow(patterns[0]);
-                let b = patterns.get(1).copied().map_or(0.0, narrow);
-                let c = patterns.get(2).copied().map_or(0.0, narrow);
-                u64::from(
-                    match self.operation {
-                        Operation::Add => a + b,
-                        Operation::Sub => a - b,
-                        Operation::Mul => a * b,
-                        Operation::Div => a / b,
-                        Operation::Sqrt => a.sqrt(),
-                        Operation::Fma => a.mul_add(b, c),
-                        Operation::ProductError => a.mul_add(b, -(a * b)),
-                        Operation::MulSub => a.mul_add(b, -c),
-                    }
-                    .to_bits(),
-                )
-            }
+            Format::Binary64 => self.operation.wide(patterns),
+            Format::Binary32 => self.operation.narrow(patterns),
         }
+    }
+}
+
+impl Operation {
+    fn wide(self, patterns: &[u64]) -> u64 {
+        let a = f64::from_bits(patterns[0]);
+        let b = patterns.get(1).copied().map_or(0.0, f64::from_bits);
+        let c = patterns.get(2).copied().map_or(0.0, f64::from_bits);
+        match self {
+            Self::Add => a + b,
+            Self::Sub => a - b,
+            Self::Mul => a * b,
+            Self::Div => a / b,
+            Self::Sqrt => a.sqrt(),
+            Self::Fma => a.mul_add(b, c),
+            Self::ProductError => a.mul_add(b, -(a * b)),
+            Self::MulSub => a.mul_add(b, -c),
+            Self::Integral(rounding) => rounding.wide(a),
+        }
+        .to_bits()
+    }
+
+    fn narrow(self, patterns: &[u64]) -> u64 {
+        let narrow =
+            |pattern: u64| f32::from_bits(u32::try_from(pattern & 0xFFFF_FFFF).expect("32 bits"));
+        let a = narrow(patterns[0]);
+        let b = patterns.get(1).copied().map_or(0.0, narrow);
+        let c = patterns.get(2).copied().map_or(0.0, narrow);
+        u64::from(
+            match self {
+                Self::Add => a + b,
+                Self::Sub => a - b,
+                Self::Mul => a * b,
+                Self::Div => a / b,
+                Self::Sqrt => a.sqrt(),
+                Self::Fma => a.mul_add(b, c),
+                Self::ProductError => a.mul_add(b, -(a * b)),
+                Self::MulSub => a.mul_add(b, -c),
+                Self::Integral(rounding) => rounding.narrow(a),
+            }
+            .to_bits(),
+        )
     }
 }
 
@@ -257,6 +331,10 @@ impl std::fmt::Display for Float {
             Operation::Fma => "fma",
             Operation::ProductError => "product_error",
             Operation::MulSub => "mul_sub",
+            Operation::Integral(Rounding::Even) => "round_even",
+            Operation::Integral(Rounding::Down) => "floor",
+            Operation::Integral(Rounding::Up) => "ceil",
+            Operation::Integral(Rounding::Toward) => "trunc",
         };
         write!(f, "{format} {operation}")
     }
@@ -299,6 +377,82 @@ mod tests {
             };
             assert_eq!(div.nonnegative(&[tiny, zero.or(tiny)]), None);
         }
+    }
+
+    /// Patterns of every kind in a format: zeros, subnormals, the least
+    /// and greatest normals, ones that round, infinities and NaNs.
+    fn kinds(format: Format, fraction_bits: u16) -> Vec<u64> {
+        let least = 1 << fraction_bits;
+        let one = format.power_of_two(0);
+        let infinity = format.infinity();
+        [0, 1, 3, least - 1, least, least + 1, least + least / 2]
+            .into_iter()
+            .chain([one, one + 1, one + least / 2, one - 1])
+            .chain([infinity - 1, infinity, infinity + 1])
+            .flat_map(|magnitude| [magnitude, format.sign() | magnitude])
+            .collect()
+    }
+
+    /// Every power of two with a reciprocal divides as its reciprocal
+    /// multiplies, for dividends of every kind; a NaN is one value.
+    #[test]
+    fn divides_by_a_power_of_two_as_its_reciprocal_multiplies() {
+        for (format, fraction_bits, exponents) in [
+            (Format::Binary32, 23, 1u64..254),
+            (Format::Binary64, 52, 1u64..2046),
+        ] {
+            let [div, mul] =
+                [Operation::Div, Operation::Mul].map(|operation| Float { operation, format });
+            let nan = |pattern: u64| pattern & !format.sign() > format.infinity();
+            let dividends = kinds(format, fraction_bits);
+            for exponent in exponents {
+                for sign in [0, format.sign()] {
+                    let divisor = sign | exponent << fraction_bits;
+                    let reciprocal = format.reciprocal(divisor).expect("a normal reciprocal");
+                    assert_eq!(format.reciprocal(reciprocal), Some(divisor));
+                    for &dividend in &dividends {
+                        let quotient = div.calculate(&[dividend, divisor]);
+                        let product = mul.calculate(&[dividend, reciprocal]);
+                        assert!(
+                            quotient == product || nan(quotient) && nan(product),
+                            "{dividend:#x} over {divisor:#x} as {format}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// No reciprocal for a divisor that is no power of two, or whose
+    /// reciprocal is not normal: the greatest power of two and the
+    /// subnormal ones.
+    #[test]
+    fn gives_no_reciprocal_that_is_inexact_or_not_normal() {
+        let wide = Format::Binary64;
+        let subnormal = f64::from_bits(1 << 51);
+        for divisor in [0.0, -0.0, 3.0, 10.0, 0.1, 1.5, f64::MAX, f64::INFINITY]
+            .into_iter()
+            .chain([2f64.powi(1023), f64::from_bits(1), subnormal, f64::NAN])
+        {
+            assert_eq!(wide.reciprocal(divisor.to_bits()), None, "{divisor}");
+        }
+        let narrow = |value: f32| u64::from(value.to_bits());
+        for divisor in [0.0, -0.0, 3.0, 0.1, f32::MAX, f32::INFINITY]
+            .into_iter()
+            .chain([2f32.powi(127), f32::from_bits(1), f32::NAN])
+        {
+            assert_eq!(
+                Format::Binary32.reciprocal(narrow(divisor)),
+                None,
+                "{divisor}"
+            );
+        }
+        assert_eq!(Format::Binary32.reciprocal(8.0f64.to_bits()), None);
+        assert_eq!(wide.reciprocal(8.0f64.to_bits()), Some(0.125f64.to_bits()));
+        assert_eq!(
+            Format::Binary32.reciprocal(narrow(-0.25)),
+            Some(narrow(-4.0))
+        );
     }
 
     #[test]

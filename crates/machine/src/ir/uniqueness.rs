@@ -5,6 +5,9 @@
 //! entry and reuse it on each iteration. Only plain elements qualify because
 //! replacing them releases no claims, and appending them writes none.
 //! A replacement can leave fields already stored in its destination alone.
+//! Establishing it copies a shared buffer, so a loop does so only for a
+//! buffer that a write in place relies on: a loop that only reads its
+//! buffer, or reserves room in it, keeps the buffer it was passed.
 //!
 //! A buffer's count changes only where a value holding it is claimed or
 //! given up, which ownership shows as a use of that value. Appending returns
@@ -30,9 +33,9 @@ pub(super) struct Unique {
     pub(super) appended: HashSet<ValueId>,
     /// Each replacement's leaves holding claims that are read from the
     /// element it replaces, with nothing written to the buffer since, and
-    /// that nothing reads but the replacement and the claim taken for it:
-    /// the claim the element gives up there is the one taken, so neither
-    /// need be counted where the replacement is written in place.
+    /// with a claim taken for the replacement and held until it: the claim
+    /// the element gives up there is the one taken, so neither need be
+    /// counted where the replacement is written in place.
     pub(super) kept_claims: HashMap<ValueId, KeptClaims>,
     /// Each loop's buffers made ones nothing else holds on entry.
     pub(super) owned: HashMap<RegionId, Vec<Owned>>,
@@ -87,7 +90,7 @@ fn always_empty(source: &Program) -> HashSet<ValueId> {
         .collect();
     let mut passed: Vec<Option<Vec<bool>>> = vec![None; source.functions().len()];
     for (op, _) in bodies().flat_map(|body| source.walk_within(body)) {
-        let Op::Call { function, args } = *op else {
+        let Op::Call { function, args, .. } = *op else {
             continue;
         };
         let args = source.values(args);
@@ -132,7 +135,12 @@ pub(super) struct KeptClaims {
     pub(super) buffer: ValueId,
     pub(super) shape: ShapeId,
     pub(super) leaves: Vec<(usize, ValueId)>,
+    /// Where the claim taken for each leaf is.
+    pub(super) claims: Vec<Place>,
 }
+
+/// An instruction, by its region and its place among that region's.
+pub(super) type Place = (RegionId, usize);
 
 /// A loop's buffer made one nothing else holds on entry.
 #[derive(Clone, Copy)]
@@ -153,7 +161,7 @@ pub(super) struct Slice {
 /// What a loop does to the buffer it owns, which says where a copy puts
 /// the elements: at the end of its room for replacing, as a replacement
 /// copies, and at the start for appending, as an append does.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Rewrite {
     Replacing,
     Appending,
@@ -211,6 +219,7 @@ struct Instruction {
     op: Op,
     results: Vec<ValueId>,
     site: Site,
+    place: Place,
 }
 
 struct Transfer {
@@ -294,8 +303,8 @@ impl<'a> Walk<'a> {
             .walk(region)
             .map(|(op, results)| (*op, results.to_vec()))
             .collect();
-        for (op, results) in ops {
-            self.instruction(op, results, inside, path);
+        for (index, (op, results)) in ops.into_iter().enumerate() {
+            self.instruction(op, results, (region, index), inside, path);
         }
         self.position += 1;
         let site = Site {
@@ -312,6 +321,7 @@ impl<'a> Walk<'a> {
         &mut self,
         op: Op,
         results: Vec<ValueId>,
+        place: Place,
         inside: Option<RegionId>,
         path: usize,
     ) {
@@ -346,7 +356,12 @@ impl<'a> Walk<'a> {
             self.defs.insert(result, Def::Result(at, index));
             self.homes.insert(result, inside);
         }
-        self.ops.push(Instruction { op, results, site });
+        self.ops.push(Instruction {
+            op,
+            results,
+            site,
+            place,
+        });
         self.track_operation(op, at, inside, path);
     }
 
@@ -534,6 +549,10 @@ impl<'a> Walk<'a> {
             }
             carried = kept;
         }
+        // Removing from the set leaves the rest in the order they had, which
+        // is the order a loop's buffers are copied in.
+        let relied = self.relied_on(plain, &carried);
+        carried.retain(|buffer| relied.contains(buffer));
         let mut known = Fresh::default();
         for &(body, index) in &carried {
             let (entered, site) = self.initial(body, index);
@@ -557,6 +576,55 @@ impl<'a> Walk<'a> {
         self.written_in_place(plain, &carried, &mut known, found);
     }
 
+    /// The buffers of `carried` whose uniqueness a write in place relies
+    /// on: the buffer of such a write, followed back through the arms of a
+    /// conditional and out of a loop, and then the buffer each of these
+    /// enters its loop as or continues from. A loop that only reads its
+    /// buffer, or passes it to writes that test or copy it themselves,
+    /// relies on none, and establishing uniqueness on its entry would copy
+    /// a shared buffer for nothing. The result assumes only its own
+    /// members, so each of them still carries its own buffer.
+    fn relied_on(&self, plain: &dyn Fn(ShapeId) -> bool, carried: &Carried) -> Carried {
+        let mut known = Fresh::default();
+        let mut pending: Vec<ValueId> = self
+            .ops
+            .iter()
+            .filter_map(|instruction| self.in_place(instruction, plain, carried, &mut known))
+            .collect();
+        let mut seen = HashSet::default();
+        let mut relied = Carried::default();
+        // Every value reached is unique while `carried` are, so each is a
+        // write's result or leads only to buffers of `carried`.
+        while let Some(value) = pending.pop() {
+            if !seen.insert(value) {
+                continue;
+            }
+            match self.defs.get(&value) {
+                Some(&Def::Result(at, index)) => {
+                    let exits = match self.ops[at].op {
+                        Op::If { .. } => self.yields.get(&at),
+                        Op::Loop { body, .. } => self.breaks.get(&body),
+                        _ => None,
+                    };
+                    pending.extend(exits.into_iter().flatten().map(|exit| exit.values[index]));
+                }
+                Some(&Def::Carried(body, index)) => {
+                    relied.insert((body, index));
+                    // A buffer that may be shared on entry is copied there,
+                    // so nothing relies on where it came from.
+                    let (entered, site) = self.initial(body, index);
+                    if self.fresh(entered, carried, &mut known) && self.moved(entered, site) {
+                        pending.push(entered);
+                    }
+                    let rounds = self.continues.get(&body).into_iter().flatten();
+                    pending.extend(rounds.map(|round| round.values[index]));
+                }
+                None => {}
+            }
+        }
+        relied
+    }
+
     /// Each replacement and append written in place, its buffer one
     /// nothing else holds.
     fn written_in_place(
@@ -566,31 +634,34 @@ impl<'a> Walk<'a> {
         known: &mut Fresh,
         found: &mut Unique,
     ) {
-        for (at, Instruction { op, results, site }) in self.ops.iter().enumerate() {
+        for (at, instruction) in self.ops.iter().enumerate() {
+            let Instruction { op, results, .. } = instruction;
             let (Op::BufferReplace { operands, shape } | Op::BufferAppend { operands, shape }) =
                 *op
             else {
                 continue;
             };
             let buffer = self.source.values(operands)[0];
-            if plain(shape) && matches!(op, Op::BufferReplace { .. }) {
+            if matches!(op, Op::BufferReplace { .. }) {
                 let kept = self.unchanged_fields(at, operands, shape);
                 if !kept.is_empty() {
                     found.kept.insert(results[0], kept);
                 }
             }
             if !plain(shape) && matches!(op, Op::BufferReplace { .. }) {
-                let leaves = self.kept_claims(at, operands, shape);
+                let (leaves, claims): (Vec<_>, Vec<_>) =
+                    self.kept_claims(at, operands, shape).into_iter().unzip();
                 if !leaves.is_empty() {
                     let kept = KeptClaims {
                         buffer,
                         shape,
                         leaves,
+                        claims,
                     };
                     found.kept_claims.insert(results[0], kept);
                 }
             }
-            if plain(shape) && self.fresh(buffer, carried, known) && self.moved(buffer, *site) {
+            if self.in_place(instruction, plain, carried, known).is_some() {
                 if matches!(op, Op::BufferAppend { .. }) {
                     found.appended.insert(results[0]);
                 } else {
@@ -601,14 +672,31 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// The buffer of `instruction`, where that is a replacement or an
+    /// append written with no count test: its elements plain, and its
+    /// buffer one nothing else holds that it is the last to use.
+    fn in_place(
+        &self,
+        instruction: &Instruction,
+        plain: &dyn Fn(ShapeId) -> bool,
+        carried: &Carried,
+        known: &mut Fresh,
+    ) -> Option<ValueId> {
+        let (Op::BufferReplace { operands, shape } | Op::BufferAppend { operands, shape }) =
+            instruction.op
+        else {
+            return None;
+        };
+        let buffer = self.source.values(operands)[0];
+        let alone = self.fresh(buffer, carried, known) && self.moved(buffer, instruction.site);
+        (plain(shape) && alone).then_some(buffer)
+    }
+
     fn unchanged_fields(&self, at: usize, operands: Range, shape: ShapeId) -> Vec<usize> {
         let &[buffer, start, len, index, ref fields @ ..] = self.source.values(operands) else {
             unreachable!("a replacement names a sequence and index");
         };
-        let first = self.ops[..at]
-            .iter()
-            .rposition(|instruction| is_buffer_read_barrier(instruction.op))
-            .map_or(0, |previous| previous + 1);
+        let first = self.unwritten_from(at);
         let element = (buffer, start, self.clamped(index, len), shape);
         fields
             .iter()
@@ -616,27 +704,42 @@ impl<'a> Walk<'a> {
             .enumerate()
             .filter_map(|(leaf, (&value, &class))| {
                 let read = self.element_read(value, leaf, element)?;
-                (read >= first && read < at && self.source.class(value) == class).then_some(leaf)
+                let held = self.source.class(value);
+                // A list is held alike whatever its elements are.
+                let alike = held == class
+                    || (ownership::managed(class)
+                        && std::mem::discriminant(&held) == std::mem::discriminant(&class));
+                (read >= first && read < at && alike).then_some(leaf)
             })
             .collect()
     }
 
-    /// The leaves of the replacement `at` holding claims whose value is
-    /// read from the element replaced, with nothing written to the buffer
-    /// since, as [`Self::unchanged_fields`] finds, and read by nothing but
-    /// the replacement, once, and one claim taken between. Taking and
-    /// giving up a claim writes no buffer, so neither ends the search.
-    fn kept_claims(&self, at: usize, operands: Range, shape: ShapeId) -> Vec<(usize, ValueId)> {
-        let &[buffer, start, len, index, ref fields @ ..] = self.source.values(operands) else {
-            unreachable!("a replacement names a sequence and index");
-        };
-        let first = self.ops[..at]
+    /// The first instruction with no write to any buffer between it and
+    /// the one `at`. Taking and giving up a claim writes no buffer.
+    fn unwritten_from(&self, at: usize) -> usize {
+        self.ops[..at]
             .iter()
             .rposition(|instruction| {
                 is_buffer_read_barrier(instruction.op)
                     && !matches!(instruction.op, Op::Claim { .. } | Op::Release { .. })
             })
-            .map_or(0, |previous| previous + 1);
+            .map_or(0, |previous| previous + 1)
+    }
+
+    /// The leaves of the replacement `at` holding claims whose value is
+    /// read from the element replaced, with nothing written to the buffer
+    /// since, as [`Self::unchanged_fields`] finds, each with the claim
+    /// taken for it, where [`Self::claim_for`] finds one.
+    fn kept_claims(
+        &self,
+        at: usize,
+        operands: Range,
+        shape: ShapeId,
+    ) -> Vec<((usize, ValueId), Place)> {
+        let &[buffer, start, len, index, ref fields @ ..] = self.source.values(operands) else {
+            unreachable!("a replacement names a sequence and index");
+        };
+        let first = self.unwritten_from(at);
         let element = (buffer, start, self.clamped(index, len), shape);
         fields
             .iter()
@@ -645,20 +748,37 @@ impl<'a> Walk<'a> {
             .filter(|&(_, (_, &class))| ownership::managed(class))
             .filter_map(|(leaf, (&value, &class))| {
                 let read = self.element_read(value, leaf, element)?;
-                let claims = self.ops[read + 1..at]
-                    .iter()
-                    .filter(|instruction| {
-                        matches!(instruction.op, Op::Claim { value: claimed } if claimed == value)
-                    })
-                    .count();
-                let reads = self.uses.get(&value).map_or(0, Vec::len);
                 let passed = fields.iter().filter(|&&field| field == value).count();
                 let alike = std::mem::discriminant(&self.source.class(value))
                     == std::mem::discriminant(&class);
-                (read >= first && alike && claims == 1 && reads == 2 && passed == 1)
-                    .then_some((leaf, value))
+                let claim = self.claim_for(value, read, at)?;
+                (read >= first && alike && passed == 1).then_some(((leaf, value), claim))
             })
             .collect()
+    }
+
+    /// The claim to `value` taken for the instruction `at` to take: the
+    /// last one after `read` where every way on from it reaches `at` with
+    /// the claim still held, nothing between having taken it or given it
+    /// up. The claim the replaced element gives up there is that one.
+    fn claim_for(&self, value: ValueId, read: usize, at: usize) -> Option<Place> {
+        let taken = self.ops[at].site;
+        let claim = read
+            + 1
+            + self.ops[read + 1..at].iter().rposition(|instruction| {
+                matches!(instruction.op, Op::Claim { value: claimed } if claimed == value)
+            })?;
+        let claimed = self.ops[claim].site;
+        let held = (claimed.inside, claimed.path) == (taken.inside, taken.path)
+            && !self.ops[claim + 1..at].iter().any(|instruction| {
+                matches!(instruction.op, Op::Release { value: given } if given == value)
+            })
+            && self.uses.get(&value)?.iter().all(|reading| {
+                reading.kind == UseKind::Borrow
+                    || reading.site.position <= claimed.position
+                    || reading.site.position >= taken.position
+            });
+        held.then_some(self.ops[claim].place)
     }
 
     /// Where `value` is read, where that is leaf `leaf` of the element at
@@ -719,12 +839,21 @@ impl<'a> Walk<'a> {
 
     fn is_element_position(&self, position: ValueId, start: ValueId, index: ValueId) -> bool {
         let is_zero = |value| self.definition(value) == Some(Op::Constant { value: 0 });
+        // A constant index is written afresh wherever it is read.
+        let same = |a: ValueId, b: ValueId| {
+            a == b
+                || matches!(
+                    (self.definition(a), self.definition(b)),
+                    (Some(Op::Constant { value: a }), Some(Op::Constant { value: b })) if a == b
+                )
+        };
         (position == start && is_zero(index))
             || (position == index && is_zero(start))
             || (self.source.class(position) == Class::Word
                 && matches!(self.definition(position),
                     Some(Op::Binary { op: Binary::Add, left, right })
-                    if [left, right] == [start, index] || [right, left] == [start, index]))
+                    if (same(left, start) && same(right, index))
+                        || (same(right, start) && same(left, index))))
     }
 
     fn candidates(
@@ -859,6 +988,7 @@ const fn is_buffer_read_barrier(op: Op) -> bool {
             | Op::NaturalConstant(_)
             | Op::AddressOf(_)
             | Op::Known(_)
+            | Op::BufferEmpty { .. }
             | Op::CellTag { .. }
             | Op::CellField { .. }
             | Op::BufferAt { .. }

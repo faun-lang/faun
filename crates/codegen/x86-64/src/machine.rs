@@ -4,7 +4,7 @@
 //! physical registers, while labels, frame slots, and data references remain
 //! symbolic until encoding.
 
-use faun_machine::ir::{DataId, FunctionId, Program};
+use faun_machine::ir::{DataId, FunctionId, Line, Program};
 use faun_machine::targets::code::Code;
 pub use faun_regalloc::selection::Bitwise;
 
@@ -211,6 +211,32 @@ pub struct Address {
     pub(crate) base: Reg,
     pub(crate) index: Option<Reg>,
     pub(crate) scale: u8,
+}
+
+impl Address {
+    /// The displacement that reaches from this address what `displacement`
+    /// reached before each register in `added` had its constant added.
+    fn before(self, added: &[(Reg, i32)], displacement: i32) -> Option<i32> {
+        added
+            .iter()
+            .try_fold(displacement, |displacement, &(reg, by)| {
+                let based = if reg == self.base { by } else { 0 };
+                let indexed = if Some(reg) == self.index {
+                    by.checked_mul(1 << self.scale)?
+                } else {
+                    0
+                };
+                displacement.checked_sub(based)?.checked_sub(indexed)
+            })
+    }
+
+    /// `rsp` cannot be an index register.
+    fn has_valid_banks(self) -> bool {
+        !self.base.is_xmm()
+            && self
+                .index
+                .is_none_or(|index| !index.is_xmm() && index != Reg::Rsp)
+    }
 }
 
 pub(crate) use faun_machine::targets::code::Label;
@@ -510,7 +536,12 @@ pub enum Inst {
         index: Reg,
         scale: u8,
     },
-    Divide(RegisterWidth),
+    /// This divides `rdx` and `rax` by `divisor`, with the quotient in `rax`
+    /// and the remainder in `rdx`.
+    Divide {
+        divisor: Reg,
+        width: RegisterWidth,
+    },
     /// This is `inc`, which sets every flag but the carry, so a loop can count
     /// without losing the carry between its digits.
     Increment {
@@ -519,6 +550,12 @@ pub enum Inst {
     /// This multiplies `rax` by `rcx` and puts the high word in `rdx` and the
     /// low word in `rax`.
     MultiplyWide,
+    /// BMI2's `mulx` with both destinations `dst`, which then holds the high
+    /// word of the product of `rdx` and `src`.
+    HighProduct {
+        dst: Reg,
+        src: Reg,
+    },
     FloatCompare {
         left: Reg,
         right: Reg,
@@ -567,6 +604,23 @@ pub enum Inst {
     FloatCompareConstant {
         left: Reg,
         value: u64,
+        bits: u16,
+    },
+    /// [`Self::Float`] with its last operand read from memory, as wide as
+    /// the format. A square root reads nothing else, and its `left` is
+    /// `dst`.
+    FloatLoad {
+        float: barb::float::Float,
+        dst: Reg,
+        left: Reg,
+        address: Address,
+        displacement: i32,
+    },
+    /// [`Self::FloatCompare`] of `left` with a number read from memory.
+    FloatCompareLoad {
+        left: Reg,
+        address: Address,
+        displacement: i32,
         bits: u16,
     },
     Syscall,
@@ -686,6 +740,29 @@ impl Inst {
             Self::FloatCompare { left, right, bits } => {
                 left.is_xmm() && right.is_xmm() && matches!(bits, 32 | 64)
             }
+            Self::FloatLoad {
+                float,
+                dst,
+                left,
+                address,
+                ..
+            } => {
+                use barb::float::Operation;
+                dst.is_xmm()
+                    && left.is_xmm()
+                    && address.has_valid_banks()
+                    && match float.operation {
+                        Operation::Add | Operation::Sub | Operation::Mul | Operation::Div => true,
+                        Operation::Sqrt => left == dst,
+                        _ => false,
+                    }
+            }
+            Self::FloatCompareLoad {
+                left,
+                address,
+                bits,
+                ..
+            } => left.is_xmm() && address.has_valid_banks() && matches!(bits, 32 | 64),
             Self::Truncate { dst, src, bits } => {
                 !dst.is_xmm() && src.is_xmm() && matches!(bits, 32 | 64)
             }
@@ -756,9 +833,11 @@ impl Inst {
             | Self::SetIf { dst, .. }
             | Self::LoadDataAddress { dst, .. } => !dst.is_xmm(),
             Self::PushRegister { src }
+            | Self::Divide { divisor: src, .. }
             | Self::TestLowBits { src, .. }
             | Self::CallRegister { target: src } => !src.is_xmm(),
             Self::Multiply { dst, src }
+            | Self::HighProduct { dst, src }
             | Self::RotateLeft { dst, src, .. }
             | Self::BitScan { dst, src, .. }
             | Self::PopCount { dst, src, .. }
@@ -793,7 +872,6 @@ impl Inst {
             | Self::OpenFrame { .. }
             | Self::CloseFrame { .. }
             | Self::PushImmediate(_)
-            | Self::Divide(_)
             | Self::MultiplyWide
             | Self::Syscall
             | Self::Cpuid
@@ -881,6 +959,12 @@ impl Allocated {
     #[must_use]
     pub fn instructions(&self) -> &[Inst] {
         self.code.insts()
+    }
+
+    /// Where source wrote each instruction.
+    #[must_use]
+    pub fn lines(&self) -> &[Line] {
+        self.code.lines()
     }
 
     /// Adds the numbers the code loads to the program's data, once each:
@@ -1027,6 +1111,11 @@ impl Assembler {
 
     fn push(&mut self, inst: Inst) {
         self.code.push(inst);
+    }
+
+    /// Write what follows for what source wrote at `line`.
+    pub const fn write_at(&mut self, line: Line) {
+        self.code.write_at(line);
     }
 
     pub fn xor_self(&mut self, dst: Reg) {
@@ -1301,8 +1390,8 @@ impl Assembler {
         src
     }
 
-    pub fn divide(&mut self, width: RegisterWidth) {
-        self.push(Inst::Divide(width));
+    pub fn divide(&mut self, divisor: Reg, width: RegisterWidth) {
+        self.push(Inst::Divide { divisor, width });
     }
 
     pub fn increment(&mut self, dst: Reg) {
@@ -1311,6 +1400,10 @@ impl Assembler {
 
     pub fn multiply_wide(&mut self) {
         self.push(Inst::MultiplyWide);
+    }
+
+    pub fn high_product(&mut self, dst: Reg, src: Reg) {
+        self.push(Inst::HighProduct { dst, src });
     }
 
     pub fn float_compare(&mut self, left: Reg, right: Reg, bits: u16) {
@@ -1356,6 +1449,72 @@ impl Assembler {
         }
         self.code.remove(at);
         Some(value)
+    }
+
+    /// Where a load just read the number in `loaded` for one reader, which
+    /// reads the memory itself instead. Nothing between the load and that
+    /// reader writes memory or `loaded`, and nothing reads `loaded`. A
+    /// register of the address may only have a constant added, which the
+    /// displacement takes back.
+    pub(crate) fn fold_float_load(&mut self, loaded: Reg, bits: u16) -> Option<(Address, i32)> {
+        let insts = self.code.insts();
+        let mut written = Vec::new();
+        let mut added = Vec::new();
+        for at in (0..insts.len()).rev().take(FLOAT_LOAD_REACH) {
+            if self.code.labelled_from(at + 1) {
+                return None;
+            }
+            let Some((width, address, displacement)) = loaded_from(&insts[at], loaded) else {
+                match constant_added(&insts[at]) {
+                    Some(sum) => added.push(sum),
+                    None => written.push(register_written_only(&insts[at], loaded)?),
+                }
+                continue;
+            };
+            // A binary32 operation reads the low half of a word.
+            let holds = width == MemoryWidth::Word || (width == MemoryWidth::Bits32 && bits == 32);
+            let moved = written.contains(&address.base)
+                || address.index.is_some_and(|index| written.contains(&index));
+            if !holds || moved {
+                return None;
+            }
+            let displacement = address.before(&added, displacement)?;
+            self.code.remove(at);
+            return Some((address, displacement));
+        }
+        None
+    }
+
+    pub fn float_load(
+        &mut self,
+        float: barb::float::Float,
+        dst: Reg,
+        left: Reg,
+        address: Address,
+        displacement: i32,
+    ) {
+        self.push(Inst::FloatLoad {
+            float,
+            dst,
+            left,
+            address,
+            displacement,
+        });
+    }
+
+    pub fn float_compare_load(
+        &mut self,
+        left: Reg,
+        address: Address,
+        displacement: i32,
+        bits: u16,
+    ) {
+        self.push(Inst::FloatCompareLoad {
+            left,
+            address,
+            displacement,
+            bits,
+        });
     }
 
     pub fn float_with_constant(
@@ -1887,6 +2046,9 @@ impl Assembler {
             {
                 Some(Condition::NotEqual)
             }
+            Inst::Shift { by, bits, .. } if shift_sets_zero(by, bits, 64) => {
+                Some(Condition::NotEqual)
+            }
             _ => None,
         }
     }
@@ -1943,6 +2105,9 @@ impl Assembler {
                     | Inst::AluImmediate {
                         op, bits: wrote, ..
                     } => can_skip_zero_test(op, wrote, bits),
+                    Inst::Shift {
+                        by, bits: wrote, ..
+                    } => shift_sets_zero(by, wrote, bits),
                     _ => false,
                 });
         if redundant {
@@ -1974,6 +2139,7 @@ impl Assembler {
                 | Inst::Narrow { dst, .. }
                 | Inst::Alu { dst, .. }
                 | Inst::AluImmediate { dst, .. }
+                | Inst::Shift { dst, .. }
                     if dst == reg =>
                 {
                     return Some(at);
@@ -2032,6 +2198,93 @@ impl Narrowing {
 /// its low half.
 const fn can_skip_zero_test(op: Alu, wrote: u16, tested: u16) -> bool {
     op.writes_plain_result() && (wrote <= 32 || tested > 32)
+}
+
+/// How far back a float operation looks for the load of its operand. A
+/// loop that loads an element and then computes what to multiply it by has
+/// ten instructions between.
+const FLOAT_LOAD_REACH: usize = 16;
+
+/// What a load into `loaded` read: how much, and from where.
+fn loaded_from(inst: &Inst, loaded: Reg) -> Option<(MemoryWidth, Address, i32)> {
+    let (width, dst, base, index, scale, displacement) = match *inst {
+        Inst::Load {
+            width,
+            dst,
+            base,
+            displacement,
+        } => (width, dst, base, None, 0, displacement),
+        Inst::LoadIndexed {
+            width,
+            dst,
+            base,
+            index,
+            scale,
+            displacement,
+        } => (width, dst, base, Some(index), scale, displacement),
+        _ => return None,
+    };
+    if dst != loaded {
+        return None;
+    }
+    Some((width, Address { base, index, scale }, displacement))
+}
+
+/// The register an instruction adds a constant to at word width, and the
+/// constant, where it writes nothing else but the flags.
+fn constant_added(inst: &Inst) -> Option<(Reg, i32)> {
+    match *inst {
+        Inst::AluImmediate {
+            op: Alu::Add,
+            dst,
+            immediate,
+            bits: 64,
+        } => Some((dst, immediate)),
+        Inst::AluImmediate {
+            op: Alu::Subtract,
+            dst,
+            immediate,
+            bits: 64,
+        } => Some((dst, immediate.checked_neg()?)),
+        Inst::Increment { dst } => Some((dst, 1)),
+        Inst::Add3 {
+            dst,
+            base,
+            index: None,
+            plus,
+        } if dst == base => Some((dst, plus)),
+        _ => None,
+    }
+}
+
+/// The one register an instruction writes, where it writes nothing else but
+/// the flags: it writes no memory, goes nowhere, and does not read `kept`.
+fn register_written_only(inst: &Inst, kept: Reg) -> Option<Reg> {
+    let (dst, read) = match *inst {
+        Inst::Load { dst, .. }
+        | Inst::LoadIndexed { dst, .. }
+        | Inst::LoadFrame { dst, .. }
+        | Inst::LoadConstant { dst, .. }
+        | Inst::Add3 { dst, .. }
+        | Inst::ScaledAdd { dst, .. }
+        | Inst::AluImmediate { dst, .. } => (dst, [None, None]),
+        Inst::Move { dst, src, .. } => (dst, [Some(src), None]),
+        Inst::Float {
+            dst, left, right, ..
+        } => (dst, [Some(left), right]),
+        Inst::FloatLoad { dst, left, .. } | Inst::FloatWithConstant { dst, left, .. } => {
+            (dst, [Some(left), None])
+        }
+        _ => return None,
+    };
+    (dst != kept && !read.contains(&Some(kept))).then_some(dst)
+}
+
+/// A shift by a constant other than zero sets the zero flag by what it
+/// wrote, as an operation of [`can_skip_zero_test`] does; a shift by zero
+/// leaves the flags as they were.
+const fn shift_sets_zero(by: u8, wrote: u16, tested: u16) -> bool {
+    by != 0 && (wrote <= 32 || tested > 32)
 }
 
 struct WrittenConstant {
@@ -2274,6 +2527,24 @@ mod tests {
         assert_eq!(program.instructions()[5], test(Reg::Rsi, 64));
     }
 
+    /// A shift by a constant has set the flags a test would, as long as the
+    /// test reads no more than it wrote.
+    #[test]
+    fn drops_test_after_shift() {
+        let mut builder = Assembler::default();
+        builder.shift(ShiftDirection::Right, Reg::Rax, 1, 64);
+        assert_eq!(
+            builder.nonzero_by_flags(Reg::Rax),
+            Some(Condition::NotEqual)
+        );
+        builder.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+        assert!(builder.drop_zero_test(Reg::Rax, 64));
+        builder.shift(ShiftDirection::Right, Reg::Rcx, 3, 64);
+        builder.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 32);
+        assert!(!builder.drop_zero_test(Reg::Rcx, 32));
+        assert_eq!(builder.finish().unwrap().instructions().len(), 3);
+    }
+
     /// A zero extension to 8 or 16 bits and a move of the low 32 leave the
     /// flags of whatever came before, so the test after one stays and a
     /// branch tests the register; only a narrowing done by an `and` answers.
@@ -2460,6 +2731,115 @@ mod tests {
             program.instructions(),
             [Inst::Load { .. }, Inst::Add3 { .. }]
         ));
+    }
+
+    #[test]
+    fn float_reads_loaded_operands_where_they_are() {
+        let cell = IndexedAddress {
+            base: Reg::Rdi,
+            index: Reg::R9,
+            scale: 3,
+        };
+        let mut builder = Assembler::default();
+        builder.load_indexed(MemoryWidth::Word, Reg::Xmm1, cell, 24);
+        builder.add3(Reg::R10, Reg::Rcx, None, 1);
+        builder.load(MemoryWidth::Bits32, Reg::Xmm2, Reg::Rax, 8);
+        let field = Address {
+            base: Reg::Rax,
+            index: None,
+            scale: 0,
+        };
+        assert_eq!(builder.fold_float_load(Reg::Xmm2, 32), Some((field, 8)));
+        let mul = barb::float::Float {
+            format: barb::float::Format::Binary32,
+            operation: barb::float::Operation::Mul,
+        };
+        builder.float_load(mul, Reg::Xmm2, Reg::Xmm0, field, 8);
+        // Neither the sum nor the product touches `xmm1` or its address.
+        let cell = Address {
+            base: Reg::Rdi,
+            index: Some(Reg::R9),
+            scale: 3,
+        };
+        assert_eq!(builder.fold_float_load(Reg::Xmm1, 64), Some((cell, 24)));
+        let program = builder.finish().unwrap();
+        assert!(matches!(
+            program.instructions(),
+            [Inst::Add3 { .. }, Inst::FloatLoad { .. }]
+        ));
+    }
+
+    /// A load into `xmm1` from `rdi` indexed by `rsi`, then `between`.
+    fn loaded_then(between: impl FnOnce(&mut Assembler)) -> Assembler {
+        let cell = IndexedAddress {
+            base: Reg::Rdi,
+            index: Reg::Rsi,
+            scale: 3,
+        };
+        let mut builder = Assembler::default();
+        builder.load_indexed(MemoryWidth::Word, Reg::Xmm1, cell, 0);
+        between(&mut builder);
+        builder
+    }
+
+    #[test]
+    fn float_keeps_a_load_whose_memory_or_address_may_change() {
+        let kept: [fn(&mut Assembler); 5] = [
+            |b| b.store(MemoryWidth::Word, Reg::Xmm0, Reg::Rdx, 0),
+            |b| b.store_slot(Reg::Xmm0, FrameSlot::at(0)),
+            |b| b.add3(Reg::Rdi, Reg::Rdx, None, 8),
+            |b| b.load(MemoryWidth::Word, Reg::Rsi, Reg::Rdx, 0),
+            |b| {
+                let label = b.label();
+                b.bind(label);
+            },
+        ];
+        for between in kept {
+            let mut builder = loaded_then(between);
+            assert_eq!(builder.fold_float_load(Reg::Xmm1, 64), None);
+            assert!(matches!(
+                builder.code.insts()[0],
+                Inst::LoadIndexed { dst: Reg::Xmm1, .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn float_reaches_back_past_constants_added_to_its_address() {
+        let mut builder = loaded_then(|b| {
+            b.increment(Reg::Rsi);
+            b.alu_immediate(Alu::Subtract, Reg::Rdi, 24, 64);
+            b.add3(Reg::Rdi, Reg::Rdi, None, 4);
+            b.alu_immediate(Alu::Add, Reg::Rax, 1, 32);
+        });
+        let cell = Address {
+            base: Reg::Rdi,
+            index: Some(Reg::Rsi),
+            scale: 3,
+        };
+        // One more at eight bytes each, and a base 20 bytes lower.
+        assert_eq!(builder.fold_float_load(Reg::Xmm1, 64), Some((cell, 12)));
+        let mut narrow = loaded_then(|b| b.alu_immediate(Alu::Add, Reg::Rsi, 1, 32));
+        assert_eq!(narrow.fold_float_load(Reg::Xmm1, 64), None);
+        let mut far = loaded_then(|b| b.alu_immediate(Alu::Add, Reg::Rsi, i32::MAX, 64));
+        assert_eq!(far.fold_float_load(Reg::Xmm1, 64), None);
+    }
+
+    #[test]
+    fn float_keeps_a_load_something_else_reads_or_that_is_too_narrow() {
+        let mut copied = loaded_then(|b| b.mov_reg(Reg::Xmm2, Reg::Xmm1, RegisterWidth::Word));
+        assert_eq!(copied.fold_float_load(Reg::Xmm1, 64), None);
+        let mut other = loaded_then(|_| {});
+        assert_eq!(other.fold_float_load(Reg::Xmm2, 64), None);
+        let mut narrow = Assembler::default();
+        narrow.load(MemoryWidth::Bits32, Reg::Xmm1, Reg::Rdi, 0);
+        assert_eq!(narrow.fold_float_load(Reg::Xmm1, 64), None);
+        let mut far = loaded_then(|b| {
+            for _ in 0..FLOAT_LOAD_REACH {
+                b.add3(Reg::Rax, Reg::Rax, None, 1);
+            }
+        });
+        assert_eq!(far.fold_float_load(Reg::Xmm1, 64), None);
     }
 
     #[test]

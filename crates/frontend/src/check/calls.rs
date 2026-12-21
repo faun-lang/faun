@@ -146,23 +146,16 @@ impl Checker<'_> {
         }
         let resolved = self.env.infer.resolve(head_type);
         let call = WrittenCall {
-            site,
             span,
             head,
             arguments,
             argument_types: &argument_types,
         };
-        // A pairing function called with one argument builds a record.
-        if let (View::Function(parameters, _), h::ExprKind::Global(function)) =
-            (resolved.view(), &head.kind)
-            && parameters.len() == 3
-            && arguments.len() == 1
-            && self.pairs(resolved)
-        {
-            return self.built_record(module, call, *function);
-        }
         match resolved.view() {
             View::Function(parameters, _) if parameters.len() != arguments.len() => {
+                if self.sites.is_build(site) {
+                    return Err(self.miscounted_builder(module, head, parameters.len()));
+                }
                 Err(self.miscounted_call(module, call, parameters))
             }
             // Report a mismatched argument at its own span when the callee's
@@ -171,6 +164,15 @@ impl Checker<'_> {
                 for (at, argument) in arguments.iter().enumerate() {
                     let (ty, parameter) = (argument_types[at], parameters[at]);
                     self.env.infer.unify(ty, parameter).map_err(|reason| {
+                        if let Some(field) = self.sites.built_field(argument.site) {
+                            return self.built_field_mismatch(
+                                module,
+                                head,
+                                argument,
+                                field,
+                                (ty, parameter),
+                            );
+                        }
                         let error = self.mismatch_in(module, argument, &ty, &parameter, &reason);
                         let spans: Vec<_> =
                             arguments.iter().map(|argument| argument.span).collect();
@@ -384,7 +386,6 @@ impl Checker<'_> {
             head,
             arguments,
             argument_types,
-            ..
         }: WrittenCall<'_>,
         parameters: &[Ty],
     ) -> PassError {
@@ -443,6 +444,13 @@ impl Checker<'_> {
         let Some(name) = name.filter(|_| argument_count > 0) else {
             return error;
         };
+        if let ([argument], 3) = (arguments, parameter_count)
+            && matches!(&argument.kind, h::ExprKind::Record(fields) if fields.len() > 1)
+        {
+            return error.help(format!(
+                "to build the record a field at a time, write `{name}.{{…}}`"
+            ));
+        }
         let rest: Vec<String> = if missing.len() == 1 {
             vec!["x".to_owned()]
         } else {

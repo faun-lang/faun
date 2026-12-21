@@ -474,7 +474,7 @@ impl Checker<'_> {
         let bounds = if bounds.is_empty() {
             String::new()
         } else {
-            format!(" where {}", bounds.join(", "))
+            format!(" where {}", bounds.join(" & "))
         };
         let member = self.symbols.text(member);
         Some(format!(

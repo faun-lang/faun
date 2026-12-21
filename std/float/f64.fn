@@ -7,8 +7,8 @@
 import int {Pos, NegSucc}
 import float.format {
   add_unpacked, binary32, binary64, convert, div_unpacked, exponent, fixed,
-  fused, from_decimal, integer, is_eq, mul_unpacked, observe, parse_sign,
-  precision, rank, round_pack, rounded, Rounding.*, sqrt_unpacked, text, truncated, unpack,
+  fused, from_decimal, integer, is_eq, mul_unpacked, nearest, observe, parse,
+  precision, rank, round_pack, rounded, Rounding.*, Spelled.*, sqrt_unpacked, text, truncated, unpack,
   Unpacked.*,
 }
 
@@ -130,9 +130,19 @@ F64 : U64.(
   round_of_nat : Nat -> F64
   round_of_nat(n)
     if n < 0x10000000000000 then sub(wrap64(n + 0x4330000000000000), two_to_52)
+    if n < 0x20000000000000 then wrap64(n + 0x4320000000000000)
+    if n < 0x10000000000000000 then add(
+      sub(wrap64(n / 0x100000000 + 0x4530000000000000), two_to_84),
+      sub(wrap64(n % 0x100000000 + 0x4330000000000000), two_to_52),
+    )
     else wrap64(round_pack(binary64, False, n, 3225))
   expect F64.round_of_nat(3) == 3.0
+  expect F64.round_of_nat(4503599627370497) == 4503599627370497.0
   expect F64.round_of_nat(9007199254740993) == 9007199254740992.0
+  expect F64.round_of_nat(9007199254740995) == 9007199254740996.0
+  expect F64.round_of_nat(18446744073709551615) == 18446744073709551616.0
+  expect F64.round_of_nat(18446744073709550591) == 18446744073709549568.0
+  expect F64.round_of_nat(18446744073709551616) == 18446744073709551616.0
   expect F64.round_of_nat(2.pow(1024)) == F64.infinity
 
   # Converts the `U8` to an `F64`, exactly.
@@ -364,6 +374,14 @@ F64 : U64.(
   expect F64.from_str("+Infinity") == Ok(F64.infinity)
   expect F64.from_str("+-1.5") == Err(Malformed)
   expect F64.from_str("+") == Err(Malformed)
+  expect F64.from_str("23.75") == Ok(23.75)
+  expect F64.from_str("9007199254740991e22") == Ok(9007199254740991.0e22)
+  expect F64.from_str("9007199254740991e-22") == Ok(9007199254740991.0e-22)
+  expect F64.from_str("9007199254740993") == Ok(9007199254740992.0)
+  expect F64.from_str("1e23") == Ok(1.0e23)
+  expect F64.from_str("1000000000000000000") == Ok(1.0e18)
+  expect F64.from_str("18446744073709551616.5") == Ok(18446744073709551616.0)
+  expect F64.from_str("0.1000000000000000055511151231257827") == Ok(0.1)
   expect F64.from_str(F64.inspect(-0.0)).map_ok(.to_bits()) == Ok(F64.to_bits(-0.0))
   expect F64.from_str(F64.inspect(0.1)).map_ok(.to_bits()) == Ok(F64.to_bits(0.1))
   expect F64.from_str(F64.inspect(F64.epsilon)).map_ok(.to_bits()) == Ok(F64.to_bits(F64.epsilon))
@@ -377,7 +395,7 @@ F64 : U64.(
   # It reads as `from_str` does, without first making a text. It undoes
   # `inspect` followed by `to_utf8`.
   from_utf8 : List(U8) -> Result(F64, [Malformed])
-  from_utf8(bytes) -> wrap64_result(parse_sign(binary64, bytes))
+  from_utf8(bytes) -> parse(bytes).map_ok(nearest64)
   expect F64.from_utf8("1.5".to_utf8()) == Ok(1.5)
   expect F64.from_utf8("+1.5".to_utf8()) == Ok(1.5)
   expect F64.from_utf8([]) == Err(Malformed)
@@ -813,15 +831,55 @@ cosine_accurate(x) -> (
 two_to_52 : F64
 two_to_52 = F64(0x4330000000000000)
 
+# The spacing at this magnitude is `2^32`, so a word's high half added to its
+# pattern is exact, as its low half is at `two_to_52`.
+two_to_84 : F64
+two_to_84 = F64(0x4530000000000000)
+
 fused64 : (F64, F64, F64) -> F64
 fused64(F64(x), F64(y), F64(z)) -> F64(fused(binary64, x, y, z))
 
 wrap64 : Nat -> F64
 wrap64(pattern) -> F64(U64.wrap(pattern))
 
-wrap64_result : Result(Nat, [Malformed]) -> Result(F64, [Malformed])
-wrap64_result(Ok(pattern)) -> Ok(wrap64(pattern))
-wrap64_result(Err(Malformed)) -> Err(Malformed)
+# Clinger's fast path, from "How to read floating point numbers accurately"
+# (1990): digits below `2^53` and a power of ten up to `10^22` are both
+# exact, so their product or quotient, rounded once, is the nearest value.
+nearest64 : Spelled -> F64
+nearest64(Times(negative, digits, power)) if digits < 0x20000000000000 & power < 23 then
+  signed64(negative, F64.mul(F64.round_of_nat(digits), ten_to(power)))
+nearest64(Over(negative, digits, power)) if digits < 0x20000000000000 & power < 23 then
+  signed64(negative, F64.div(F64.round_of_nat(digits), ten_to(power)))
+nearest64(spelled) -> exactly64(spelled)
+expect agree64([Times(False, 9007199254740991, 0), Times(False, 9007199254740992, 0), Times(False, 9007199254740993, 0)])
+expect agree64([Times(True, 9007199254740991, 22), Times(False, 9007199254740992, 22), Times(False, 9007199254740993, 22)])
+expect agree64([Over(False, 9007199254740991, 22), Over(True, 9007199254740992, 22), Over(False, 9007199254740993, 22)])
+expect agree64([Times(False, 1, 22), Times(False, 1, 23), Times(False, 9007199254740991, 23), Times(False, 7, 400)])
+expect agree64([Over(False, 1, 22), Over(False, 1, 23), Over(False, 9007199254740991, 23), Over(False, 7, 400)])
+expect agree64([Over(False, 1, 1), Over(False, 3, 1), Over(True, 7, 3), Over(False, 1, 2), Over(False, 123457, 9)])
+expect agree64([Over(False, 5, 1), Over(False, 2375, 2), Over(True, 15, 1), Times(False, 12345, 6), Times(True, 3, 22)])
+expect agree64([Times(False, 0, 0), Times(True, 0, 22), Times(True, 0, 23), Over(True, 0, 5), Over(True, 0, 400)])
+expect agree64([NotNumber, Infinite(False), Infinite(True)])
+
+# Whether the fast path returns the pattern that the exact rounding does.
+agree64 : List(Spelled) -> Bool
+agree64(cases) -> cases.all(|spelled| nearest64(spelled).to_bits() == exactly64(spelled).to_bits())
+
+exactly64 : Spelled -> F64
+exactly64(spelled) -> wrap64(nearest(binary64, spelled))
+
+signed64 : (Bool, F64) -> F64
+signed64(negative, x) -> if negative then F64.neg(x) else x
+
+ten_to : Nat -> F64
+ten_to(power) -> powers_of_ten.get(power).ok_or(1.0)
+
+powers_of_ten : List(F64)
+powers_of_ten =
+  [
+    1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11,
+    1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21, 1.0e22,
+  ]
 
 unpack64 : F64 -> Unpacked
 unpack64(F64(word)) -> unpack(binary64, U64.to_nat(word))

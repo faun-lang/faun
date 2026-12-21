@@ -101,7 +101,6 @@ fn program(expression: &str) -> String {
                {expression}
              )
 
-             main! : Host => []
              main!(host) -> (
                args = host.args!()
                count = args.len()

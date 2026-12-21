@@ -5,7 +5,7 @@
 # `close_all!` closes every one. Nothing says which: each is found from
 # what the function does.
 
-import std.host {Host, File, Files, IoError, Mode.*}
+import std.host {File, Files, IoError, Mode.*}
 
 inspect_all! : List(File) => Nat
 inspect_all!([]) -> 0
@@ -35,7 +35,6 @@ close_all!([file, *rest]) -> (
   close_all!(rest) + 1
 )
 
-main! : Host => []
 main!(host) -> (
   status = first!(host.files.open!("a.tmp", Overwrite), host.files)
   host.exit!(status)

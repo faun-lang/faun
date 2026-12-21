@@ -28,5 +28,4 @@ host_wall_clock(host) -> host.wall_clock
 wall_clock_now! : WallClock => Timestamp
 wall_clock_now!(clock) -> clock.now!()
 
-main! : Host => []
 main!(host) -> host.exit!(0)

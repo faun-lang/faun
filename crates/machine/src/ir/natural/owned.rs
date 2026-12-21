@@ -206,7 +206,7 @@ impl Search {
         // Blocks on the size lists go back to the search first, so the lists
         // never make the heap larger.
         if let Some(classes) = self.classes {
-            let given = classes.flush(b);
+            let given = classes.flush(b, nil);
             b.exit_if(given, |b| b.continue_(&[nil, one, used]));
         }
         // Short of room at the end of the run, the new block may be enough

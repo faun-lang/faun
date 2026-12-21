@@ -63,9 +63,9 @@ and tidy up. [Ranges](../../docs/ranges.md) are read at the end.
 
 What a program gains:
 
-- **A list built by one walk and read once by another is never built.** So
-  is a list read only by position and length, and a literal that is only
-  compared.
+- **A list built by one walk and read once by another is never built.** Nor
+  is a list reversed and read once, one read only by position and length, or
+  a literal that is only compared.
 - **A fold stops** when its result can no longer change, in three shapes:
   the step matches the state first and returns it unchanged; a chain of `&`
   or `|` starts with the state; or a test that ignores the state returns the
@@ -80,6 +80,13 @@ What a program gains:
 
 ## Why
 
+- **Why is a type shaped as a list sometimes made a chain first?** Every
+  list operation is recognized by that shape and stored as a buffer, so a
+  program that extends a value it still uses would copy it at each step.
+  Only a type nothing reads as a list qualifies ([memory](../../docs/memory.md)).
+- **Why does a loop look at its helpers again after simplifying?** A helper
+  is priced early by code that folds away later. Only innermost loops do
+  this: elsewhere it grew programs and made nothing faster.
 - **Why derive facts again in each pass?** A rewrite can make them false.
   Only recognition is cached, since a rewrite keeps what a body means.
 - **Why evaluate an element where it is read only sometimes?** It must not

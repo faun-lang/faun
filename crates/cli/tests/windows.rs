@@ -217,7 +217,6 @@ read!(Ok(file)) -> (
   "${text}"
 )
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   act!(host, args.drop(1).map(|arg| Str.from_utf8(arg).ok_or("")))

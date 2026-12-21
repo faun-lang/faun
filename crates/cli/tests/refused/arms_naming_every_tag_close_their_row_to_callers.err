@@ -1,10 +1,10 @@
 error: `[A, B]` has no tag `C`
- --> arms_naming_every_tag_close_their_row_to_callers.fn:9:37
+ --> arms_naming_every_tag_close_their_row_to_callers.fn:6:37
   |
-3 | f(r) -> r is (
+1 | f(r) -> r is (
   | -------------- function defined here
 ...
-9 | main!(host) -> host.exit!(U8.wrap(f(C)))
+6 | main!(host) -> host.exit!(U8.wrap(f(C)))
   |                                   - ^
   |                                   |
   |                                   this function needs another type

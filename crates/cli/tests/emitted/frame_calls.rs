@@ -110,8 +110,9 @@ stir(words, keys, values) -> keys.zip(values).fold(words, |words, (k, w)| step(w
 main!(host) -> (
   n = host.args!().len()
   keys = List.range(16 + n).map(U32.wrap)
+  back = keys.reverse()
   start = {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: U32.wrap(n)}
-  {a, b, c, d, e, f, g, h} = n.times(start, |words| stir(stir(words, keys, keys.reverse()), keys.reverse(), keys))
+  {a, b, c, d, e, f, g, h} = n.times(start, |words| stir(stir(words, keys, back), back, keys))
   host.println!("${a} ${b} ${c} ${d} ${e} ${f} ${g} ${h}")
   host.exit!(0)
 )

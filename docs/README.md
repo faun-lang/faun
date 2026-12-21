@@ -16,7 +16,7 @@ topic has one note, which says what is true today and why.
 | [Modules](language/modules.md)         | imports, exports, packages, `expect`                    |
 | [Effects](language/effects.md)         | `!`, `Host`, resources, `dbg`                           |
 | [Host API](language/host.md)           | why each host contract has its shape, and what is next  |
-| [Syntax](../crates/syntax/README.md)   | commas, spacing and what keeps the grammar small        |
+| [Syntax](../crates/syntax/README.md)   | commas, lines and what keeps the grammar small          |
 
 | The compiler                             | Owns                                                  |
 | ---------------------------------------- | ----------------------------------------------------- |

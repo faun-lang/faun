@@ -16,7 +16,7 @@ use crate::selected::{
 use crate::system::{FMA, Raw, System};
 use crate::{Options, ProgramUses};
 use faun_machine::ir::byte_lanes::{Chunk, Step};
-use faun_machine::ir::{Direction, Offset, Width};
+use faun_machine::ir::{Direction, Line, Offset, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::registers::SpillSlot;
 use faun_regalloc::selection::{Lends, Machine as _};
@@ -86,6 +86,9 @@ struct Operand {
 #[derive(Clone, Copy)]
 pub(super) struct Assignment<'a> {
     pub(super) chunks: &'a [Chunk],
+    /// Whether each division of the source divides by a number that cannot
+    /// be zero there, indexed by the value it writes.
+    pub(super) nonzero_divisors: &'a [bool],
     pub(super) selected: &'a Selected,
     pub(super) liveness: &'a Liveness,
     pub(super) allocation: &'a Allocation,
@@ -106,6 +109,7 @@ pub(super) fn lower(
 
 struct Lowering<'a> {
     chunks: &'a [Chunk],
+    nonzero_divisors: &'a [bool],
     selected: &'a Selected,
     liveness: &'a Liveness,
     allocation: &'a Allocation,
@@ -155,6 +159,7 @@ impl<'a> Lowering<'a> {
         Self {
             selected,
             chunks: assignment.chunks,
+            nonzero_divisors: assignment.nonzero_divisors,
             liveness: assignment.liveness,
             allocation: assignment.allocation,
             order: assignment.order,
@@ -209,6 +214,7 @@ impl<'a> Lowering<'a> {
             let layout = &self.liveness.blocks[id.index()];
             let block = self.selected.blocks[layout.block];
             let next = self.order.get(at + 1).copied();
+            self.out.asm.write_at(Line::default());
             self.out.asm.bind(self.block_labels[layout.block.index()]);
             self.out.forget_all();
             self.pending_condition = None;
@@ -225,6 +231,12 @@ impl<'a> Lowering<'a> {
             }
             self.emit_stores(layout.entry);
             for points in &layout.instructions {
+                // An instruction a later step wrote, such as a constant
+                // loaded again, is at the line of the one before it.
+                let line = self.selected.instructions[points.instruction].at;
+                if line.site().is_some() {
+                    self.out.asm.write_at(line);
+                }
                 self.emit_plan(&self.code.setup_moves(points)?, points.early);
                 self.emit_plan(&self.code.late_moves(points, Side::Before)?, points.late);
                 self.emit_instruction(points)?;
@@ -235,6 +247,7 @@ impl<'a> Lowering<'a> {
             self.emit_terminator(layout, block.terminator, next, entry)?;
         }
         if let Some(epilogue) = self.exit_epilogue {
+            self.out.asm.write_at(Line::default());
             self.out.asm.bind(epilogue);
             self.out.forget_all();
             self.system.exit(&mut self.out);
@@ -310,6 +323,13 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// The left operand, where the allocator wrote the result of a
+    /// commutative instruction over its right one, `right`, instead.
+    fn commuted(&self, points: &InstPoints, left: Reg, right: Reg) -> Option<Reg> {
+        let result = self.allocation.results[points.instruction.index()];
+        (result == Some(Location::Register(right)) && left != right).then_some(left)
+    }
+
     /// The number `value` is, where a constant writes it. A call's later
     /// results carry an integer immediate too: their place, not their value.
     fn constant(&self, value: VReg) -> Option<u64> {
@@ -334,41 +354,69 @@ impl<'a> Lowering<'a> {
         Some(folded)
     }
 
+    /// Where the load that wrote `operand` for this reader alone read it,
+    /// once the reader is to read the memory itself.
+    fn fold_float_load(&mut self, operand: Operand, bits: u16) -> Option<(Address, i32)> {
+        let definition = self.selected.instructions[self.code.uses.definition(operand.value)?];
+        if definition.opcode != Opcode::Load || self.code.uses.reads(operand.value) != 1 {
+            return None;
+        }
+        self.out.asm.fold_float_load(operand.reg, bits)
+    }
+
+    /// A scalar operation, which reads from memory an operand a load wrote
+    /// for it alone. A sum or a product may read either operand so, where
+    /// its result is `untied` or already takes the other's register.
+    fn float(
+        &mut self,
+        float: barb::float::Float,
+        untied: bool,
+        dst: Reg,
+        left: Operand,
+        right: Option<Operand>,
+    ) {
+        use barb::float::Operation;
+        let bits = float.format.bits();
+        let Some(right) = right else {
+            let folded = (float.operation == Operation::Sqrt)
+                .then(|| self.fold_float_load(left, bits))
+                .flatten();
+            match folded {
+                Some((address, displacement)) => {
+                    self.out
+                        .asm
+                        .float_load(float, dst, dst, address, displacement);
+                }
+                None => self.out.asm.float(float, dst, left.reg, None),
+            }
+            return;
+        };
+        let commutes = matches!(float.operation, Operation::Add | Operation::Mul);
+        let binary = commutes || matches!(float.operation, Operation::Sub | Operation::Div);
+        if binary && let Some((address, displacement)) = self.fold_float_load(right, bits) {
+            self.out
+                .asm
+                .float_load(float, dst, left.reg, address, displacement);
+        } else if commutes
+            && (untied || dst == right.reg)
+            && let Some((address, displacement)) = self.fold_float_load(left, bits)
+        {
+            self.out
+                .asm
+                .float_load(float, dst, right.reg, address, displacement);
+        } else {
+            self.out.asm.float(float, dst, left.reg, Some(right.reg));
+        }
+    }
+
     fn is_only_zero(&self, value: VReg) -> bool {
         self.constant(value) == Some(0) && self.code.uses.operand_reads(value) == 1
     }
 
-    /// Folding a constant pays only where few other readers in its block need
-    /// the same number, since otherwise a register holding it costs less.
+    /// A constant read once can be folded into its reader: the register is
+    /// written for that reader alone.
     fn is_unique_constant(&self, value: VReg) -> bool {
-        let (Some(integer), Some(definition)) =
-            (self.constant(value), self.code.uses.definition(value))
-        else {
-            return false;
-        };
-        if self.code.uses.operand_reads(value) != 1 {
-            return false;
-        }
-        let Some(block) = self.code.uses.block_of(definition) else {
-            return false;
-        };
-        let block = self.selected.blocks[block];
-        let same_constants = self.selected.order[block.instructions.range()]
-            .iter()
-            .filter(|&&instruction| {
-                let instruction = self.selected.instructions[instruction];
-                instruction.opcode == Opcode::Constant
-                    && instruction.immediate == Immediate::Integer(integer)
-            })
-            .count();
-        // An immediate byte costs one byte more than a register operand, and
-        // writing the register costs three, so three readers or fewer fold it.
-        let most = if i8::try_from(integer.cast_signed()).is_ok() {
-            3
-        } else {
-            1
-        };
-        same_constants <= most
+        self.constant(value).is_some() && self.code.uses.operand_reads(value) == 1
     }
 
     /// Whether `left` is below `right` as the flags say, written already or
@@ -630,6 +678,15 @@ impl<'a> Lowering<'a> {
                 let args = (0..uses.len()).map(reg).collect::<Result<Vec<_>, _>>()?;
                 self.byte_map(&self.chunks[id], &args)?;
             }
+            // Flags a select is about to read outlast a move, and not the
+            // exclusive or that otherwise writes a zero.
+            (Opcode::Constant, Immediate::Integer(0)) if self.pending_condition.is_some() => {
+                let dst = result()?;
+                if self.out.known[dst.index()] != Some(Known::Integer(0)) {
+                    self.out.asm.mov_imm32(dst, 0);
+                    self.out.known[dst.index()] = Some(Known::Integer(0));
+                }
+            }
             (Opcode::Constant, Immediate::Integer(value)) => {
                 // A constant that its one reader may fold is written afresh,
                 // so the reader can fold it back, rather than copied from a
@@ -646,6 +703,9 @@ impl<'a> Lowering<'a> {
                 } else {
                     self.out.materialize(result()?, value);
                 }
+            }
+            (Opcode::Target(Extra::KeptConstant), Immediate::Integer(value)) => {
+                self.out.materialize(result()?, value);
             }
             (Opcode::DataAddress, Immediate::Data(data)) => {
                 self.out.load_data_address(result()?, data);
@@ -727,7 +787,9 @@ impl<'a> Lowering<'a> {
                 };
                 let source = self.selected.operands[inst.operands.range()][1];
                 let source_reg = reg(1)?;
-                if self.is_unique_constant(source)
+                if let Some(left) = self.commuted(points, reg(0)?, source_reg) {
+                    self.out.asm.alu(op, source_reg, left, bits);
+                } else if self.is_unique_constant(source)
                     && self
                         .out
                         .asm
@@ -777,7 +839,9 @@ impl<'a> Lowering<'a> {
             (Opcode::Multiply, Immediate::Bits(bits)) => {
                 let source = self.selected.operands[inst.operands.range()][1];
                 let source_reg = reg(1)?;
-                if self.is_unique_constant(source)
+                if let Some(left) = self.commuted(points, reg(0)?, source_reg) {
+                    self.out.asm.multiply(source_reg, left);
+                } else if self.is_unique_constant(source)
                     && self
                         .out
                         .asm
@@ -789,27 +853,32 @@ impl<'a> Lowering<'a> {
                 }
             }
             (Opcode::Float | Opcode::Target(Extra::FloatBinary), Immediate::Float(float)) => {
+                let operands = &self.selected.operands[inst.operands.range()];
+                let left = Operand {
+                    value: operands[0],
+                    reg: reg(0)?,
+                };
                 let right = if float.operation.arity() >= 2 {
-                    Some(reg(1)?)
+                    Some(Operand {
+                        value: operands[1],
+                        reg: reg(1)?,
+                    })
                 } else {
                     None
                 };
                 let folded = match right {
                     Some(right) if float.operation.arity() == 2 && !float.operation.is_fused() => {
-                        self.fold_float_constant(
-                            self.selected.operands[inst.operands.range()][1],
-                            right,
-                        )
+                        self.fold_float_constant(right.value, right.reg)
                     }
                     _ => None,
                 };
-                match folded {
-                    Some(value) => {
-                        self.out
-                            .asm
-                            .float_with_constant(float, result()?, reg(0)?, value);
-                    }
-                    None => self.out.asm.float(float, result()?, reg(0)?, right),
+                if let Some(value) = folded {
+                    self.out
+                        .asm
+                        .float_with_constant(float, result()?, left.reg, value);
+                } else {
+                    let untied = inst.opcode == Opcode::Target(Extra::FloatBinary);
+                    self.float(float, untied, result()?, left, right);
                 }
             }
             (Opcode::Truncate, Immediate::Bits(bits)) => {
@@ -822,6 +891,9 @@ impl<'a> Lowering<'a> {
                 self.out.forget(Reg::Rax);
                 self.out.forget(Reg::Rdx);
             }
+            (Opcode::Target(Extra::HighProduct), Immediate::Bits(_)) => {
+                self.out.asm.high_product(result()?, reg(1)?);
+            }
             (Opcode::Divide | Opcode::Modulo, Immediate::Bits(_)) => {
                 let operands = &self.selected.operands[inst.operands.range()];
                 let division = if inst.opcode == Opcode::Modulo {
@@ -829,16 +901,28 @@ impl<'a> Lowering<'a> {
                 } else {
                     Division::Quotient
                 };
-                self.emit_division(division, operands[0], operands[1]);
+                let nonzero = inst.result.is_some_and(|result| {
+                    self.nonzero_divisors
+                        .get(result.index())
+                        .is_some_and(|&nonzero| nonzero)
+                });
+                self.emit_division(division, operands[0], operands[1], reg(1)?, nonzero);
             }
             (Opcode::Equal | Opcode::Below | Opcode::FloatNotAbove, Immediate::Bits(bits)) => {
                 let condition = if inst.opcode == Opcode::FloatNotAbove {
-                    match self.fold_float_constant(
-                        self.selected.operands[inst.operands.range()][1],
-                        reg(1)?,
-                    ) {
-                        Some(value) => self.out.asm.float_compare_constant(reg(0)?, value, bits),
-                        None => self.out.asm.float_compare(reg(0)?, reg(1)?, bits),
+                    let right = Operand {
+                        value: self.selected.operands[inst.operands.range()][1],
+                        reg: reg(1)?,
+                    };
+                    if let Some(value) = self.fold_float_constant(right.value, right.reg) {
+                        self.out.asm.float_compare_constant(reg(0)?, value, bits);
+                    } else if let Some((address, displacement)) = self.fold_float_load(right, bits)
+                    {
+                        self.out
+                            .asm
+                            .float_compare_load(reg(0)?, address, displacement, bits);
+                    } else {
+                        self.out.asm.float_compare(reg(0)?, right.reg, bits);
                     }
                     Condition::NotAbove
                 } else {
@@ -1267,7 +1351,18 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn emit_division(&mut self, division: Division, dividend: VReg, divisor: VReg) {
+    /// Divides `rax` by `divisor`, leaving the quotient in `rax` or the
+    /// remainder in `rdx`, where `div` writes each. A quotient by zero is
+    /// zero and a remainder the dividend, which `div` would fault on, so a
+    /// divisor that may be zero is tested first.
+    fn emit_division(
+        &mut self,
+        division: Division,
+        dividend: VReg,
+        divisor: VReg,
+        by: Reg,
+        nonzero: bool,
+    ) {
         // DIV must see the full operands even if only a narrow result is used.
         let bits = self
             .significant_bits(dividend)
@@ -1277,27 +1372,33 @@ impl<'a> Lowering<'a> {
         } else {
             RegisterWidth::Word
         };
-        let guard = if self.constant(divisor).is_some_and(|number| number != 0) {
-            None
-        } else {
-            let zero = self.out.asm.label();
-            let end = self.out.asm.label();
-            self.out.asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, bits);
-            self.out.asm.jump_if(Condition::Equal, zero);
-            Some((zero, end))
-        };
-        self.out.asm.xor_self(Reg::Rdx);
-        self.out.asm.divide(width);
-        if division == Division::Remainder {
-            self.out.asm.mov_reg(Reg::Rax, Reg::Rdx, width);
-        }
-        if let Some((zero, end)) = guard {
-            self.out.asm.jump(end);
-            self.out.asm.bind(zero);
-            if division == Division::Quotient {
+        let may_be_zero = !nonzero && self.constant(divisor).is_none_or(|number| number == 0);
+        match division {
+            Division::Quotient if may_be_zero => {
+                let zero = self.out.asm.label();
+                let end = self.out.asm.label();
+                self.out.asm.alu(Alu::Test, by, by, bits);
+                self.out.asm.jump_if(Condition::Equal, zero);
+                self.out.asm.xor_self(Reg::Rdx);
+                self.out.asm.divide(by, width);
+                self.out.asm.jump(end);
+                self.out.asm.bind(zero);
                 self.out.asm.xor_self(Reg::Rax);
+                self.out.asm.bind(end);
             }
-            self.out.asm.bind(end);
+            Division::Remainder if may_be_zero => {
+                let end = self.out.asm.label();
+                self.out.asm.mov_reg(Reg::Rdx, Reg::Rax, width);
+                self.out.asm.alu(Alu::Test, by, by, bits);
+                self.out.asm.jump_if(Condition::Equal, end);
+                self.out.asm.xor_self(Reg::Rdx);
+                self.out.asm.divide(by, width);
+                self.out.asm.bind(end);
+            }
+            Division::Quotient | Division::Remainder => {
+                self.out.asm.xor_self(Reg::Rdx);
+                self.out.asm.divide(by, width);
+            }
         }
         self.out.forget(Reg::Rax);
         self.out.forget(Reg::Rdx);

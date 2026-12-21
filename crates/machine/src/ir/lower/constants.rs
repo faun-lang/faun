@@ -544,6 +544,22 @@ impl Lowering<'_> {
         locals: &Locals,
         statics: &[Option<Fact>],
     ) -> ReturnValue<LoweredValue> {
+        let line = self.barb.expression_path(expr).map(|(file, line)| {
+            b.site(file, u32::try_from(line).expect("a line number in 32 bits"))
+        });
+        let outer = b.write_at(line);
+        let lowered = self.lowered(b, expr, locals, statics);
+        b.resume(outer);
+        lowered
+    }
+
+    fn lowered(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        locals: &Locals,
+        statics: &[Option<Fact>],
+    ) -> ReturnValue<LoweredValue> {
         if let Some(comparison) = self.facts.float_comparison(expr) {
             let result = self.float_comparison(b, comparison, locals);
             return ReturnValue::Value(LoweredValue::One(b.convert(self.width(expr), result)));

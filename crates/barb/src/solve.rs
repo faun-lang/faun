@@ -1211,7 +1211,8 @@ struct Entry {
     /// Empty when no two parameters share a pack.
     relations: Vec<Bound>,
     induction: Vec<Option<steps::PairBounds>>,
-    sum: Option<Box<SumState>>,
+    /// One for each total the definition sums.
+    sums: Vec<SumState>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1259,32 +1260,36 @@ impl SumState {
 }
 
 impl Entry {
-    fn remember_sum<D>(&mut self, inputs: &CallInputs<D>, widen: Option<&Thresholds>) -> bool {
-        let Some(sum) = self.sum.as_mut().filter(|_| !inputs.from_itself) else {
-            return false;
-        };
-        if inputs.values.iter().any(|value| value.is_nothing()) {
+    fn remember_sums<D>(&mut self, inputs: &CallInputs<D>, widen: Option<&Thresholds>) -> bool {
+        if inputs.from_itself || inputs.values.iter().any(|value| value.is_nothing()) {
             return false;
         }
-        let initial = super::ranges::sums::Initial::new(
-            inputs.values[sum.count].and(sum.count_limit),
-            inputs.values[sum.total],
-        );
-        let had_initial = sum.initial.is_some();
-        let grew = sum.include(&initial);
-        if grew && had_initial && widen.is_some() {
-            sum.initial = Some(super::ranges::sums::Initial::new(
-                sum.count_limit,
-                Bounds::ANY,
-            ));
+        let mut grew = false;
+        for sum in &mut self.sums {
+            let initial = super::ranges::sums::Initial::new(
+                inputs.values[sum.count].and(sum.count_limit),
+                inputs.values[sum.total],
+            );
+            let had_initial = sum.initial.is_some();
+            let more = sum.include(&initial);
+            if more && had_initial && widen.is_some() {
+                sum.initial = Some(super::ranges::sums::Initial::new(
+                    sum.count_limit,
+                    Bounds::ANY,
+                ));
+            }
+            grew |= more;
         }
         grew
     }
 
-    fn merge_increment(&mut self, increment: Bounds, widen: Option<&Thresholds>) -> bool {
-        self.sum.as_mut().is_some_and(|sum| {
-            !increment.is_nothing() && settle(&mut sum.increment, increment, widen)
-        })
+    /// Hold what a walk found each sum to add in a step.
+    fn merge_increments(&mut self, increments: &[Bounds], widen: Option<&Thresholds>) -> bool {
+        let mut grew = false;
+        for (sum, &increment) in self.sums.iter_mut().zip(increments) {
+            grew |= !increment.is_nothing() && settle(&mut sum.increment, increment, widen);
+        }
+        grew
     }
 
     fn new<D: Domain>(params: usize, layout: &Layout) -> Self {
@@ -1298,18 +1303,17 @@ impl Entry {
             records: vec![Shape::Unseen; params],
             relations: vec![UNSAID; size],
             induction: Vec::new(),
-            sum: None,
+            sums: Vec::new(),
         }
     }
 
     /// Widen to hold every call `other` holds. Answers whether anything
     /// grew.
     fn join(&mut self, other: &Self) -> bool {
-        let mut grew = self
-            .sum
-            .as_mut()
-            .zip(other.sum.as_ref())
-            .is_some_and(|(stored, found)| stored.join(found));
+        let mut grew = false;
+        for (stored, found) in self.sums.iter_mut().zip(&other.sums) {
+            grew |= stored.join(found);
+        }
         for (stored, &found) in self.values.iter_mut().zip(&other.values) {
             if let Some(found) = found {
                 grew |= settle(stored, found, None);
@@ -1377,7 +1381,7 @@ impl Entry {
         stepping: Option<&Loop>,
     ) -> bool {
         let passed = Passed::new(stepping, inputs.from_itself, &inputs.values);
-        let mut grew = self.remember_sum(inputs, widen);
+        let mut grew = self.remember_sums(inputs, widen);
         for (at, (stored, &found)) in self.values.iter_mut().zip(&inputs.values).enumerate() {
             if !passed.skips(at) {
                 let stops = stops.get(at).map_or(&[][..], Vec::as_slice);
@@ -1679,10 +1683,10 @@ impl<D: Domain> Propagation<D> {
             &plan.layouts[at],
         );
         if D::DIRECT_FACTS
-            && let Some(Some(sum)) = numeric.reductions.get(at)
+            && let Some(sums) = numeric.reductions.get(at)
             && plan.counted_results[at].is_none()
         {
-            entry.sum = Some(Box::new(SumState::start(sum)));
+            entry.sums = sums.iter().map(SumState::start).collect();
         }
         entry
     }
@@ -1758,10 +1762,10 @@ impl<D: Domain> Propagation<D> {
         if settle(&mut answered, computed, None) && !computed.is_nothing() {
             return false;
         }
-        if let Some(sum) = &self.entries[at].sum
-            && !found
-                .increment
-                .within(sum.increment.unwrap_or(Bounds::NOTHING))
+        let held = self.entries[at].sums.iter().zip(&found.increments);
+        if !held
+            .into_iter()
+            .all(|(sum, increment)| increment.within(sum.increment.unwrap_or(Bounds::NOTHING)))
         {
             return false;
         }
@@ -1831,12 +1835,16 @@ impl<D: Domain> Propagation<D> {
     }
 
     fn learn_walk(&mut self, plan: &Plan<D>, at: usize, found: &Found<D>) -> Vec<usize> {
-        if found.increment.is_nothing() {
+        if found
+            .increments
+            .iter()
+            .all(|increment| increment.is_nothing())
+        {
             return self.learn(plan, found);
         }
         let key = GrowthKey::Entry(at);
         let wide = self.grown.wide(key).then_some(&plan.thresholds);
-        let grew = self.entries[at].merge_increment(found.increment, wide);
+        let grew = self.entries[at].merge_increments(&found.increments, wide);
         let mut again = self.learn(plan, found);
         if grew {
             self.grown.grew(plan, key);
@@ -1927,7 +1935,7 @@ fn narrowed<D: Domain>(
         if !computed.is_nothing() {
             next.result_shape[at].take(found.result_shape.as_ref(), None);
         }
-        next.entries[at].merge_increment(found.increment, None);
+        next.entries[at].merge_increments(&found.increments, None);
         next.learn(plan, found);
     }
     next
@@ -1964,7 +1972,7 @@ fn walk_narrowing<D: Domain>(
 /// call can pass a value past an entry's bound that the entry's relations
 /// rule out, which leaves the walk where it was.
 fn starts_alike<D: Domain>(layout: &Layout, first: &Entry, second: &Entry) -> bool {
-    if D::DIRECT_FACTS && (first.induction != second.induction || first.sum != second.sum) {
+    if D::DIRECT_FACTS && (first.induction != second.induction || first.sums != second.sums) {
         return false;
     }
     match (started::<D>(layout, first), started::<D>(layout, second)) {
@@ -1993,10 +2001,10 @@ fn starts_alike<D: Domain>(layout: &Layout, first: &Entry, second: &Entry) -> bo
 )]
 fn started<D: Domain>(layout: &Layout, entry: &Entry) -> Option<InitialState<D>> {
     let mut values: Vec<Bounds> = entry.values.iter().copied().collect::<Option<_>>()?;
-    if let Some(sum) = &entry.sum
-        && let Some(limit) = sum.limit(Bounds::NOTHING)
-    {
-        values[sum.total] = values[sum.total].and(limit);
+    for sum in &entry.sums {
+        if let Some(limit) = sum.limit(Bounds::NOTHING) {
+            values[sum.total] = values[sum.total].and(limit);
+        }
     }
     let params = values.len();
     let scope = Scope::new(layout, params);
@@ -2154,7 +2162,9 @@ struct Found<D> {
     written: Vec<RecordedBounds>,
     /// Walks apart, each with what it found besides.
     parts: Vec<Rc<Kept<D>>>,
-    increment: Bounds,
+    /// What each of the definition's sums adds in a step, in their order.
+    /// Empty where no step was walked.
+    increments: Vec<Bounds>,
 }
 
 impl<D> Default for Found<D> {
@@ -2167,7 +2177,7 @@ impl<D> Default for Found<D> {
             apart: Vec::new(),
             written: Vec::new(),
             parts: Vec::new(),
-            increment: Bounds::NOTHING,
+            increments: Vec::new(),
             widening_only: false,
         }
     }

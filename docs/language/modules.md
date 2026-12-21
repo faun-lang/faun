@@ -45,7 +45,7 @@ both sides. It is pure: a test of effects is a program.
 
 **An `expect` directly beneath a definition is its example.** `faun docs`
 shows it with the comment directly above the definition. A blank line makes
-it only a test.
+it only a test, and so does having no method above it in a type's block.
 
 ## Packages
 
