@@ -6,6 +6,7 @@
 
 mod clamps;
 mod floats;
+mod neighbors;
 mod rows;
 mod sums;
 #[cfg(test)]
@@ -150,7 +151,8 @@ struct Map {
     walk: Walk,
     lanes: Vec<(Lane, ValueId)>,
     addresses: Vec<(Op, ValueId)>,
-    reads: Vec<ValueId>,
+    // First address and additional bytes covered by the overlap check.
+    reads: Vec<(ValueId, u64)>,
     bounds: Vec<(ValueId, ValueId)>,
     clamps: Vec<clamps::Limit>,
     row_limit: Option<u64>,
@@ -423,7 +425,7 @@ impl Map {
             && self
                 .reads
                 .iter()
-                .any(|v| !matches!(kind.get(v), Some(Kind::ScaledPair)))
+                .any(|(v, _)| !matches!(kind.get(v), Some(Kind::ScaledPair)))
         {
             return None;
         }
@@ -473,7 +475,7 @@ impl Map {
             Some(f) => floats::classify(p, op, out, f, self.walk.offset, get)?,
         };
         if let Op::Load { address, .. } = op {
-            self.reads.push(address);
+            self.reads.push((address, 0));
             if let Kind::ScaledHalf(pairing) = get(address) {
                 self.lanes.push((Lane::Expand(address, pairing), out));
                 kind.insert(out, k);
@@ -672,7 +674,12 @@ impl Map {
         } else {
             b.constant(W, span - 1)
         };
-        for &v in &self.reads {
+        for &(v, extra) in &self.reads {
+            let limit = if extra == 0 {
+                limit
+            } else {
+                b.constant(W, span - 1 + extra)
+            };
             let from = b.convert(W, r.value(v));
             if self.expands {
                 // The output advances faster and can catch up from behind.
