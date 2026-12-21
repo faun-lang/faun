@@ -1479,6 +1479,17 @@ impl RawEncoder {
                 let opcode = if format.bits() == 64 { 0x19 } else { 0x18 };
                 self.emit(&[0xc4, 0xe2 ^ rex, 0x7d, opcode, modrm(dst, dst)]);
             }
+            Packed::Positive(format) => {
+                // Ordered x <= 0 clears either zero, leaving NaNs untouched.
+                let tmp = Reg::Xmm10;
+                let pp = 4 | u8::from(format.bits() == 64);
+                self.vex_float(tmp, tmp, None, Some(tmp), 4);
+                self.emit(&[0x57, modrm(tmp, tmp)]);
+                self.vex_float(tmp, dst, None, Some(tmp), pp);
+                self.emit(&[0xc2, modrm(tmp, tmp), 2]);
+                self.vex_float(dst, tmp, None, Some(dst), pp);
+                self.emit(&[0x55, modrm(dst, dst)]);
+            }
             Packed::Float(float) => {
                 let pp = 4 | u8::from(float.format.bits() == 64);
                 self.vex_float(dst, dst, None, Some(src), pp);
@@ -1824,6 +1835,24 @@ mod tests {
         };
         assert_eq!((run.from, run.to, run.site.line), (5, 12, 7));
         assert_eq!(code.bytes[5..13], [0x31, 0xC0, 0xE8, 0, 0, 0, 0, 0xC3]);
+    }
+
+    #[test]
+    fn ordered_masks_keep_nan_payloads_in_the_data_operand() {
+        use crate::machine::Packed;
+        use barb::float::Format::{Binary32, Binary64};
+        let bytes = encoded(|a| {
+            a.packed(Packed::Positive(Binary64), Reg::Xmm9, Reg::Xmm9);
+            a.packed(Packed::Positive(Binary32), Reg::Xmm1, Reg::Xmm1);
+        });
+        assert_eq!(
+            bytes,
+            [
+                0xc4, 0x41, 0x2c, 0x57, 0xd2, 0xc4, 0x41, 0x35, 0xc2, 0xd2, 0x02, 0xc4, 0x41, 0x2d,
+                0x55, 0xc9, 0xc4, 0x41, 0x2c, 0x57, 0xd2, 0xc4, 0x41, 0x74, 0xc2, 0xd2, 0x02, 0xc5,
+                0xac, 0x55, 0xc9,
+            ]
+        );
     }
 
     #[test]
