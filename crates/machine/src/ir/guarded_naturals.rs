@@ -23,6 +23,8 @@
 //! Only `less than` holding says the value is small; failing, it says the
 //! value is at least the bound, which may be an object.
 
+mod caps;
+mod truncate;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::definitions::Definitions;
@@ -36,19 +38,41 @@ use super::{Builder, Class, Op, Program, RegionId, Relation, ValueId};
 pub(super) fn guarded_naturals(source: &Program, word_bits: u16) -> Option<Program> {
     let definitions = source.definitions();
     let mut guards = HashMap::default();
-    for (op, _) in source.regions.ids().flat_map(|region| source.walk(region)) {
-        if let Op::If {
+    let mut shortcuts = HashMap::default();
+    for (op, outs) in source.regions.ids().flat_map(|region| source.walk(region)) {
+        let Op::If {
             condition,
             then_region,
-            ..
+            else_region,
         } = *op
-            && let Some(guard) = guard(source, &definitions, condition, word_bits)
+        else {
+            continue;
+        };
+        if word_bits == 64
+            && let &[out] = outs
+            && source.class(out) == Class::Natural
+            && let Some(shortcut) =
+                truncate::Shortcut::read(source, &definitions, condition, else_region)
+        {
+            shortcuts.insert(then_region, shortcut);
+        }
+        if let Some(guard) = guard(source, &definitions, condition, word_bits)
             && reads(source, then_region, guard.value)
         {
             guards.insert(then_region, guard);
         }
     }
-    (!guards.is_empty()).then(|| rewrite::rebuild(source, &mut Narrow { guards }))
+    let sums = caps::find(source, &definitions, &mut shortcuts);
+    (!guards.is_empty() || !shortcuts.is_empty()).then(|| {
+        rewrite::rebuild(
+            source,
+            &mut Narrow {
+                sums,
+                shortcuts,
+                guards,
+            },
+        )
+    })
 }
 
 /// A natural an arm finds below a number, and the class of what it can be
@@ -112,6 +136,8 @@ fn reads(source: &Program, region: RegionId, value: ValueId) -> bool {
 }
 
 struct Narrow {
+    sums: rustc_hash::FxHashSet<ValueId>,
+    shortcuts: HashMap<RegionId, truncate::Shortcut>,
     /// The natural each arm finds small, by the arm.
     guards: HashMap<RegionId, Guard>,
 }
@@ -119,13 +145,13 @@ struct Narrow {
 impl Pass for Narrow {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         match op {
-            Op::If {
-                condition,
-                then_region,
-                else_region,
-            } if self.guards.contains_key(&then_region) => {
-                let fresh = self.branch(rebuild, b, condition, [then_region, else_region], results);
-                rebuild.stand(results, &fresh);
+            Op::If { then_region, .. } => self.narrow_if(rebuild, b, op, then_region, results),
+            Op::Binary { op, left, right } if self.sums.contains(&results[0]) => {
+                let a = b.convert(Class::Word, rebuild.value(left));
+                let d = b.convert(Class::Word, rebuild.value(right));
+                let sum = b.binary_at(Class::Word, op, a, d);
+                let natural = b.convert(Class::Natural, sum);
+                rebuild.stands_for(results[0], natural);
                 true
             }
             Op::Convert { value } => {
@@ -160,6 +186,34 @@ impl Pass for Narrow {
 }
 
 impl Narrow {
+    fn narrow_if(
+        &mut self,
+        r: &Rebuild<'_>,
+        b: &mut Builder,
+        op: Op,
+        first: RegionId,
+        results: &[ValueId],
+    ) -> bool {
+        if let Some(shortcut) = self.shortcuts.remove(&first) {
+            shortcut.emit(r, b, op, results[0], self);
+            return true;
+        }
+        if !self.guards.contains_key(&first) {
+            return false;
+        }
+        let Op::If {
+            condition,
+            else_region,
+            ..
+        } = op
+        else {
+            unreachable!()
+        };
+        let fresh = self.branch(r, b, condition, [first, else_region], results);
+        r.stand(results, &fresh);
+        true
+    }
+
     /// The branch, with its guarded natural read as a number in the arm
     /// that proved it one.
     fn branch(

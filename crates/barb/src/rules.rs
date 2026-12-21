@@ -19,23 +19,6 @@
 //! call they rewrote, or reorder one operand to a fixed place, so none can
 //! iterate, but nothing here relies on that.
 
-/// One rule: whether it applies in this walk at all, and the rewrite.
-pub(super) struct Rule<C, E, S, T> {
-    /// Whether the walk has this rule on.
-    pub(super) on: fn(&C) -> bool,
-    /// What the site is, where the rule's pattern and guards hold.
-    pub(super) apply: fn(&mut C, &mut E, &S) -> Option<Step<S, T>>,
-}
-
-impl<C, E, S, T> Rule<C, E, S, T> {
-    pub(super) const fn new(
-        on: fn(&C) -> bool,
-        apply: fn(&mut C, &mut E, &S) -> Option<Step<S, T>>,
-    ) -> Self {
-        Self { on, apply }
-    }
-}
-
 /// What a rule made of a site.
 pub(super) enum Step<S, T> {
     /// A result no rule is asked about again.
@@ -50,18 +33,12 @@ pub(super) const FUEL: usize = 8;
 /// Try `rules` in order on `site`, then on each site a rewrite gives, until
 /// one gives a result, none fires, or the fuel is spent. A site no rule
 /// answered comes back for the caller to write as it stands.
-pub(super) fn rewrite<C, E, S, T>(
-    context: &mut C,
-    env: &mut E,
-    rules: &[Rule<C, E, S, T>],
+pub(super) fn rewrite<S, T>(
     mut site: S,
+    mut rules: impl FnMut(&S) -> Option<Step<S, T>>,
 ) -> Result<T, S> {
     for _ in 0..FUEL {
-        let fired = rules.iter().find_map(|rule| {
-            (rule.on)(context)
-                .then(|| (rule.apply)(context, env, &site))
-                .flatten()
-        });
+        let fired = rules(&site);
         match fired {
             None => return Err(site),
             Some(Step::Done(result)) => return Ok(result),

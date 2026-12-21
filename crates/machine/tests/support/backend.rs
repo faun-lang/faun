@@ -191,7 +191,9 @@ const EXAMPLES: [&str; 10] = [
 /// read it from an empty write, and each is recorded past "an empty write",
 /// which leaves with that count.
 const SIZES: &[(&str, [usize; 3])] = &[
-    ("reading the count", [4616, 3765, 4468]),
+    // Targets with ample code space build the argument list with an empty
+    // growth check, managed queue compaction and inline append.
+    ("reading the count", [4928, 3765, 4713]),
     ("an empty write", [185, 64, 203]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
@@ -200,13 +202,13 @@ const SIZES: &[(&str, [usize; 3])] = &[
     // guarded rungs and the count down are larger than when the count came
     // straight from the host.
     ("a constant", [127, 17, 36]),
-    ("the count", [0, 8, 16]),
-    ("the count and a constant", [8, 11, 19]),
-    ("the low bits of a sum", [8, 9, 19]),
-    ("the count under a guard", [16, 27, 26]),
-    ("the count and more", [24, 29, 29]),
-    ("a shared intermediate", [24, 37, 41]),
-    ("a count down", [64, 67, 97]),
+    ("the count", [32, 8, 16]),
+    ("the count and a constant", [32, 11, 19]),
+    ("the low bits of a sum", [32, 9, 19]),
+    ("the count under a guard", [32, 27, 26]),
+    ("the count and more", [32, 29, 29]),
+    ("a shared intermediate", [32, 37, 41]),
+    ("a count down", [48, 67, 97]),
     ("a greeting", [178, 51, 137]),
     // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),

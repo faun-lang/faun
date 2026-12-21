@@ -1,7 +1,7 @@
 //! Rewrite matches without changing evaluation order.
 
 use crate::Operation::{Equals, LessThan};
-use crate::rules::{self, Rule, Step::Done};
+use crate::rules::{self, Step::Done};
 use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, Local, Program, Range, walk};
 
 use super::{BinaryCall, MatchStep, Matching, Rewrite, Scope, rebuilt};
@@ -26,35 +26,29 @@ struct Equality {
     no: CtorId,
 }
 
-type MatchRule<'a, 'l> = Rule<Rewrite<'a>, Scope, Matching<'l>, Atom>;
-
-/// What a match may be instead, asked in this order: the arm a known
-/// scrutinee takes, the value a known sequence comes to, then one match
-/// where two turn tags into tags. Composing is left to a walk reading what
-/// is recognized, which may first ask the questions as one comparison.
-fn match_rules<'a, 'l>() -> [MatchRule<'a, 'l>; 5] {
-    const fn always(_: &Rewrite<'_>) -> bool {
-        true
+impl Rewrite<'_> {
+    fn match_rule<'l>(&mut self, scope: &mut Scope, site: &Matching<'l>) -> Option<MatchStep<'l>> {
+        if let Some(step) = self.selected(scope, site) {
+            return Some(step);
+        }
+        if self.rules.evaluates()
+            && let Some(step) = self.evaluated_match(scope, site)
+        {
+            return Some(step);
+        }
+        if !matches!(self.rules, super::Rules::Recognition | super::Rules::Reread)
+            && let Some(step) = self
+                .composed(scope, site)
+                .or_else(|| self.composed_within(scope, site))
+        {
+            return Some(step);
+        }
+        if self.rules.reads_through() {
+            self.through_built(scope, site)
+        } else {
+            None
+        }
     }
-    const fn evaluates(rewrite: &Rewrite<'_>) -> bool {
-        rewrite.rules.evaluates()
-    }
-    const fn reads_through(rewrite: &Rewrite<'_>) -> bool {
-        rewrite.rules.reads_through()
-    }
-    const fn recognises(rewrite: &Rewrite<'_>) -> bool {
-        !matches!(
-            rewrite.rules,
-            super::Rules::Recognition | super::Rules::Reread
-        )
-    }
-    [
-        Rule::new(always, Rewrite::selected),
-        Rule::new(evaluates, Rewrite::evaluated_match),
-        Rule::new(recognises, Rewrite::composed),
-        Rule::new(recognises, Rewrite::composed_within),
-        Rule::new(reads_through, Rewrite::through_built),
-    ]
 }
 
 /// The most answers a question of tags is composed through.
@@ -262,7 +256,7 @@ impl Rewrite<'_> {
             arms,
             locals,
         };
-        if let Ok(result) = rules::rewrite(self, scope, &match_rules(), site) {
+        if let Ok(result) = rules::rewrite(site, |s| self.match_rule(scope, s)) {
             return Err(result);
         }
         match self.matching(value, arms, locals, scope) {

@@ -10,8 +10,10 @@ use rustc_hash::FxHashMap;
 
 pub(crate) fn lift(program: &mut Program) {
     let recognised = program.recognised().clone();
-    let pure = calls::pure(program, &recognised);
-    let mut walks = calls::recursive(program);
+    let graph = calls::Graph::new(program);
+    let pure = graph.pure(&recognised);
+    let mut walks = graph.recursive();
+    drop(graph);
     for id in program.function_ids() {
         walks[id.index()] &= !recognised.is_recognised(id);
     }

@@ -17,6 +17,7 @@ pub(super) struct Runtime {
     /// `nat.extend(block, cap)`, where the heap grows.
     pub(super) extend: Option<FunctionId>,
     pub(super) moving: Mover,
+    pub(super) inline_small: bool,
     pub(super) word_bits: u16,
 }
 
@@ -107,6 +108,12 @@ impl Span {
 }
 
 impl Runtime {
+    // Compact targets omit the queue move and keep the single-result
+    // extension helper. Only a moved suffix needs a new start in place.
+    pub(super) const fn slides(self, layout: ElementLayout<'_>) -> bool {
+        self.inline_small && layout.walkers.is_some()
+    }
+
     pub(super) const fn word_bits(self) -> u16 {
         self.word_bits
     }
@@ -266,14 +273,25 @@ impl Runtime {
             b.store(Width::Word, fresh, Offset::Words(LOW), first);
             b.store(Width::Word, fresh, Offset::Words(HIGH), high);
         }
-        let header = layout.element.header();
-        let from = element_at(b, object, header, stride, start, self.word_bits());
-        let to = element_at(b, fresh, header, stride, at, self.word_bits());
-        let bytes = b.binary(Binary::Mul, len, stride);
-        self.moving
-            .copy(b, BufferMove::new(from, bytes, to), Overlap::Disjoint);
-        if let Some(walkers) = layout.walkers {
-            b.call(walkers.carry, &[object, start, to, len]);
+        // Removed elements may still have claims, even when no live
+        // elements remain to copy. Always release the original buffer.
+        let copy = |b: &mut Builder| {
+            let header = layout.element.header();
+            let from = element_at(b, object, header, stride, start, self.word_bits());
+            let to = element_at(b, fresh, header, stride, at, self.word_bits());
+            let bytes = b.binary(Binary::Mul, len, stride);
+            self.moving
+                .copy(b, BufferMove::new(from, bytes, to), Overlap::Disjoint);
+            if let Some(walkers) = layout.walkers {
+                b.call(walkers.carry, &[object, start, to, len]);
+            }
+        };
+        // A zero-byte move is valid. Keep the smaller straight-line
+        // helper on targets with limited code space.
+        if self.inline_small {
+            b.when(len, copy);
+        } else {
+            copy(b);
         }
         b.call(layout.element.held.buffer, &[object]);
         fresh
@@ -1048,6 +1066,60 @@ pub(super) fn define_room(
     });
 }
 
+fn reuse_front(
+    b: &mut Builder,
+    layout: ElementLayout<'_>,
+    runtime: Runtime,
+    slice: BufferSlice,
+    count: ValueId,
+    end: ValueId,
+    capacity: ValueId,
+) {
+    let BufferSlice {
+        buffer: object,
+        start,
+        len,
+    } = slice;
+    let header = layout.element.form.header(layout.element.packed);
+    // A queue can run out of room at the back while the front
+    // holds discarded elements. Move a live suffix only when
+    // the discarded prefix is at least as long, paying for the
+    // move and keeping source and destination disjoint.
+    if runtime.inline_small
+        && let Some(walkers) = layout.walkers
+    {
+        let total = b.binary(Binary::Add, len, count);
+        let too_long = b.compare(Relation::Less, capacity, total);
+        let overlap = b.compare(Relation::Less, start, len);
+        let skip = b.binary(Binary::Or, too_long, overlap);
+        b.exit_unless(skip, |b| {
+            let zero = number(b, 0);
+            let low = b.load(Width::Word, object, Offset::Words(LOW));
+            let high = b.load(Width::Word, object, Offset::Words(HIGH));
+            let tail = b.compare(Relation::Equal, end, high);
+            b.exit_if(tail, |b| {
+                let stale = b.compare(Relation::Less, low, start);
+                b.when(stale, |b| {
+                    b.call(walkers.give, &[object, low, start]);
+                });
+                let stride = number(b, layout.element.packed.size);
+                let from = element_at(b, object, header, stride, start, runtime.word_bits());
+                let to = element_at(b, object, header, stride, zero, runtime.word_bits());
+                let bytes = b.binary(Binary::Mul, len, stride);
+                b.when(len, |b| {
+                    runtime
+                        .moving
+                        .copy(b, BufferMove::new(from, bytes, to), Overlap::Disjoint);
+                });
+                b.store(Width::Word, object, Offset::Words(LOW), zero);
+                b.store(Width::Word, object, Offset::Words(HIGH), total);
+                b.ret(&[object, zero]);
+            });
+            b.yield_(&[]);
+        });
+    }
+}
+
 /// `seq.after.n(object, start, len, count)`: a buffer nothing else holds
 /// with room for `count` elements of `element` after the sequence of `len`
 /// from `start` of `object`, whose claim this takes, and those elements
@@ -1055,7 +1127,8 @@ pub(super) fn define_room(
 ///
 /// One nothing else holds with that room is written in place, giving up
 /// whatever claims a longer sequence left there. Otherwise its elements are
-/// copied to the start of one with as much room again after, and at least
+/// moved to the front if a discarded prefix can hold them, or copied
+/// to the start of one with as much room again after, and at least
 /// [`MINIMUM_CAPACITY`], so a run of appends copies each element a bounded
 /// number of times.
 pub(super) fn define_after(
@@ -1080,14 +1153,25 @@ pub(super) fn define_after(
                 if let Some(walkers) = layout.walkers {
                     Runtime::claim_slots(b, walkers, object, Span::new(end, past), End::Last);
                 }
-                b.ret(&[object]);
+                if runtime.slides(layout) {
+                    b.ret(&[object, start]);
+                } else {
+                    b.ret(&[object]);
+                }
             });
+            let slice = BufferSlice::new(object, start, len);
+            reuse_front(b, layout, runtime, slice, count, end, capacity);
             b.yield_(&[]);
         });
 
         let total = b.binary(Binary::Add, len, count);
         let fresh = b.call_one(grow, &[object, start, len, total]);
-        b.ret(&[fresh]);
+        if runtime.slides(layout) {
+            let zero = number(b, 0);
+            b.ret(&[fresh, zero]);
+        } else {
+            b.ret(&[fresh]);
+        }
     });
 }
 
