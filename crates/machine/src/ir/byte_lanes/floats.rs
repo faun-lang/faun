@@ -19,23 +19,9 @@ pub(super) fn classify(
     offset: Offset,
     get: impl Fn(ValueId) -> Kind,
 ) -> Option<Kind> {
-    use Kind::{Index, Scalar, Scaled};
+    use Kind::{Scalar, Scaled};
     use Operation::{Add, Div, Mul, Sub};
     let k = match op {
-        Op::Constant { .. } => Scalar,
-        Op::Convert { value } if !matches!(get(value), Kind::Float | Kind::Test(..)) => get(value),
-        Op::Binary { op, left, right } => match (op, get(left), get(right)) {
-            (Binary::Add | Binary::Sub | Binary::Mul | Binary::Monus, Scalar, Scalar) => Scalar,
-            (Binary::Add | Binary::Sub, k @ (Index | Scaled), Scalar)
-            | (Binary::Add, Scalar, k @ (Index | Scaled)) => k,
-            _ => return None,
-        },
-        Op::Shift { value, .. } if matches!(get(value), Scalar) => Scalar,
-        Op::Shift {
-            direction: Direction::Up,
-            value,
-            by,
-        } if matches!(get(value), Index) && by == scale(f) => Scaled,
         Op::Load {
             width,
             address,
@@ -56,7 +42,7 @@ pub(super) fn classify(
         {
             Kind::Float
         }
-        _ => return None,
+        _ => coordinate(op, f, get)?,
     };
     // The shared guard checks narrow unit-stride indices. After scaling,
     // accept only full-word addresses so the same byte stride holds.
@@ -93,6 +79,7 @@ impl Chunk {
             for &step in &self.steps {
                 let value = match step {
                     Step::Broadcast(v) => v,
+                    Step::Positive(i) => positive(b, f, data[i]),
                     Step::Load(base) => {
                         let ptr = address(b, base);
                         b.load_as(memory(f), ptr, self.offset, Class::fixed(f.bits()))
@@ -300,4 +287,52 @@ fn pretest(
         return None;
     }
     Some((*then_region, *end, *condition, prefix.len()))
+}
+
+fn positive(b: &mut Builder, f: Format, value: ValueId) -> ValueId {
+    let class = Class::fixed(f.bits());
+    let sign = b.constant(class, f.sign());
+    let flipped = b.binary(Binary::Xor, value, sign);
+    let end = b.constant(class, f.infinity() + 1);
+    let clear = b.compare(Relation::Less, flipped, end);
+    let clear = b.convert(Class::fixed(1), clear);
+    let zero = b.constant(class, 0);
+    b.select_at(class, clear, zero, value)
+}
+
+pub(super) fn positive_steps(steps: &mut Vec<Step>, format: Format, input: usize, squares: usize) {
+    steps.push(Step::Positive(input));
+    let mul = barb::float::Float {
+        format,
+        operation: Operation::Mul,
+    };
+    for _ in 0..squares {
+        let last = steps.len() - 1;
+        steps.push(Step::Float(mul, last, last));
+    }
+}
+
+fn coordinate(op: Op, f: Format, get: impl Fn(ValueId) -> Kind) -> Option<Kind> {
+    use Kind::{Index, Scalar, Scaled};
+    Some(match op {
+        Op::Constant { .. } => Scalar,
+        Op::Convert { value }
+            if !matches!(get(value), Kind::Float | Kind::Test(..) | Kind::Flipped(_)) =>
+        {
+            get(value)
+        }
+        Op::Binary { op, left, right } => match (op, get(left), get(right)) {
+            (Binary::Add | Binary::Sub | Binary::Mul | Binary::Monus, Scalar, Scalar) => Scalar,
+            (Binary::Add | Binary::Sub, k @ (Index | Scaled), Scalar)
+            | (Binary::Add, Scalar, k @ (Index | Scaled)) => k,
+            _ => return None,
+        },
+        Op::Shift { value, .. } if matches!(get(value), Scalar) => Scalar,
+        Op::Shift {
+            direction: Direction::Up,
+            value,
+            by,
+        } if matches!(get(value), Index) && by == scale(f) => Scaled,
+        _ => return None,
+    })
 }

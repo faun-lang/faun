@@ -2,8 +2,8 @@
 //! Check the lower edge at entry and shorten the run at the upper edge.
 //! Coordinates invariant across a row can keep their scalar choices.
 use super::{
-    Binary, Builder, Class, HashMap, Kind, Map, Op, Program, Rebuild, RegionId, Relation, ValueId,
-    W,
+    Binary, Builder, Class, HashMap, Kind, Lane, Map, Op, Program, Rebuild, RegionId, Relation,
+    ValueId, W,
 };
 
 pub(super) enum Limit {
@@ -25,25 +25,33 @@ impl Map {
         out: ValueId,
     ) -> Option<()> {
         let result = match op {
+            Op::Binary {
+                op: Binary::Xor,
+                left,
+                right,
+            } if matches!(kind(k, left), Kind::Float)
+                && p.constant_value(right) == Some(self.walk.format?.sign())
+                && super::word_limit(p.class(out)) >= self.walk.format?.greatest() =>
+            {
+                Kind::Flipped(left)
+            }
             Op::Compare {
                 relation,
                 left,
                 right,
-            } => Kind::Test(relation, left, right),
+            } => {
+                if matches!(kind(k, left), Kind::Scalar) && matches!(kind(k, right), Kind::Scalar) {
+                    self.addresses.push((op, out));
+                }
+                Kind::Test(relation, left, right)
+            }
             Op::Binary {
                 op: Binary::Monus,
                 left,
                 right,
             } if matches!(kind(k, right), Kind::Scalar) => {
                 self.addresses.push((op, out));
-                match kind(k, left) {
-                    Kind::Scalar => Kind::Scalar,
-                    Kind::Index => {
-                        self.clamps.push(Limit::Lower(left, right));
-                        Kind::Index
-                    }
-                    _ => return None,
-                }
+                self.lower(kind(k, left), left, right)?
             }
             Op::If {
                 condition,
@@ -54,6 +62,17 @@ impl Map {
         };
         k.insert(out, result);
         Some(())
+    }
+
+    fn lower(&mut self, stride: Kind, left: ValueId, right: ValueId) -> Option<Kind> {
+        match stride {
+            Kind::Scalar => Some(Kind::Scalar),
+            Kind::Index => {
+                self.clamps.push(Limit::Lower(left, right));
+                Some(stride)
+            }
+            _ => None,
+        }
     }
 
     fn choice(
@@ -69,15 +88,14 @@ impl Map {
             return None;
         };
         let result = match (kind(k, left), kind(k, right), rel) {
+            (Kind::Flipped(value), Kind::Scalar, Relation::Less)
+                if p.constant_value(right) == Some(self.walk.format?.infinity() + 1)
+                    && yields_zero(p, then_region) =>
+            {
+                self.positive(p, value, else_region, out)?;
+                Kind::Float
+            }
             (Kind::Scalar, Kind::Scalar, _) => {
-                self.addresses.push((
-                    Op::Compare {
-                        relation: rel,
-                        left,
-                        right,
-                    },
-                    condition,
-                ));
                 let then = self.scalar_arm(p, k, then_region)?;
                 let otherwise = self.scalar_arm(p, k, else_region)?;
                 self.addresses.push((
@@ -104,6 +122,34 @@ impl Map {
             _ => return None,
         };
         k.insert(out, result);
+        Some(())
+    }
+
+    // Flipping the sign maps -0 through -infinity to [0, infinity].
+    // NaNs lie outside that interval. Squaring preserves +0, so moving
+    // the mask before a chain of squares is exact for the skipped lanes.
+    fn positive(&mut self, p: &Program, value: ValueId, arm: RegionId, out: ValueId) -> Option<()> {
+        let f = self.walk.format?;
+        let mut previous = value;
+        let mut squares = 0;
+        for (&op, results) in p.walk(arm) {
+            let &[id] = results else { return None };
+            let Op::Float { float, operands } = op else {
+                return None;
+            };
+            if float.format != f
+                || float.operation != barb::float::Operation::Mul
+                || p.values(operands) != [previous, previous]
+            {
+                return None;
+            }
+            squares += 1;
+            previous = id;
+        }
+        if p.yielded(arm)? != [previous] {
+            return None;
+        }
+        self.lanes.push((Lane::Positive(value, squares), out));
         Some(())
     }
 
@@ -191,4 +237,11 @@ impl Map {
 }
 fn identity(p: &Program, region: RegionId, value: ValueId) -> bool {
     p.ops(region).is_empty() && p.yielded(region) == Some(&[value][..])
+}
+
+fn yields_zero(p: &Program, arm: RegionId) -> bool {
+    matches!(p.yielded(arm),Some(&[v]) if p.constant_value(v)==Some(0))
+        && p.ops(arm)
+            .iter()
+            .all(|op| matches!(op, Op::Constant { .. }))
 }

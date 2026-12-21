@@ -128,13 +128,20 @@ enum Kind {
     Scaled,
     Float,
     Bytes(u64),
+    Flipped(ValueId),
     Test(Relation, ValueId, ValueId),
+}
+
+#[derive(Clone, Copy)]
+enum Lane {
+    Plain(Op),
+    Positive(ValueId, usize),
 }
 
 struct Map {
     batch: Batch,
     walk: Walk,
-    lanes: Vec<(Op, ValueId)>,
+    lanes: Vec<(Lane, ValueId)>,
     addresses: Vec<(Op, ValueId)>,
     reads: Vec<ValueId>,
     bounds: Vec<(ValueId, ValueId)>,
@@ -370,7 +377,9 @@ impl Map {
                 map.record(p, &mut kind, op, out, !indices.is_empty())?;
             }
         }
-        let arithmetic = |(op, _): &(Op, ValueId)| matches!(op, Op::Float { .. });
+        let arithmetic = |(op, _): &(Lane, ValueId)| {
+            matches!(op, Lane::Plain(Op::Float { .. }) | Lane::Positive(..))
+        };
         if kind.contains_key(&map.walk.end)
             || map.reads.is_empty()
             || !map.walk.accepts(&kind)
@@ -424,7 +433,7 @@ impl Map {
         }
         match k {
             Kind::Bytes(n) if n > 65535 || n > word_limit(p.class(out)) => return None,
-            Kind::Bytes(_) | Kind::Float => self.lanes.push((op, out)),
+            Kind::Bytes(_) | Kind::Float => self.lanes.push((Lane::Plain(op), out)),
             _ => self.addresses.push((op, out)),
         }
         kind.insert(out, k);
@@ -613,7 +622,7 @@ impl Chunk {
         let mask = b.constant(W, EVEN);
         for &op in &self.steps {
             let pair = match op {
-                Step::Float(..) | Step::Broadcast(_) => unreachable!(),
+                Step::Positive(_) | Step::Float(..) | Step::Broadcast(_) => unreachable!(),
                 Step::Load(address) => {
                     let base = b.convert(W, address);
                     let ptr = b.binary(Binary::Add, base, i);
@@ -648,6 +657,8 @@ impl Chunk {
 /// Lane operations in evaluation order. Operands index earlier results.
 #[derive(Clone, Copy, Debug)]
 pub enum Step {
+    /// Clear nonpositive lanes to +0, preserving all NaN bits.
+    Positive(usize),
     Broadcast(ValueId),
     Float(Float, usize, usize),
     Load(ValueId),
@@ -679,17 +690,20 @@ impl Map {
     fn describe(&self, r: &Rebuild<'_>, index: ValueId, dest: ValueId) -> Chunk {
         let mut steps = vec![];
         let mut ids = HashMap::default();
-        for &(op, out) in &self.lanes {
+        for &(lane, out) in &self.lanes {
+            let op = match lane {
+                Lane::Plain(op) => op,
+                Lane::Positive(v, squares) => {
+                    floats::positive_steps(&mut steps, self.walk.format.unwrap(), ids[&v], squares);
+                    ids.insert(out, steps.len() - 1);
+                    continue;
+                }
+            };
             let step = match op {
                 Op::Load { address, .. } => Step::Load(r.value(address)),
                 Op::Float { float, operands } => {
-                    let mut input = |v: ValueId| {
-                        ids.get(&v).copied().unwrap_or_else(|| {
-                            steps.push(Step::Broadcast(r.value(v)));
-                            steps.len() - 1
-                        })
-                    };
                     let args = r.source().values(operands);
+                    let mut input = |v| broadcast(&mut steps, &ids, r, v);
                     Step::Float(float, input(args[0]), input(args[1]))
                 }
                 Op::Binary { left, right, .. } => Step::Add(ids[&left], ids[&right]),
@@ -717,4 +731,16 @@ impl Map {
             stored: ids[&self.walk.stored],
         }
     }
+}
+
+fn broadcast(
+    steps: &mut Vec<Step>,
+    ids: &HashMap<ValueId, usize>,
+    r: &Rebuild<'_>,
+    v: ValueId,
+) -> usize {
+    ids.get(&v).copied().unwrap_or_else(|| {
+        steps.push(Step::Broadcast(r.value(v)));
+        steps.len() - 1
+    })
 }

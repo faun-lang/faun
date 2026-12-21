@@ -1269,6 +1269,7 @@ impl<'a> Lowering<'a> {
                     regs.push(r);
                     continue;
                 }
+                Step::Positive(a) => (Packed::Positive(chunk.format.unwrap()), a, a),
                 Step::Float(float, a, b) => (Packed::Float(float), a, b),
                 Step::Add(a, b) => (if wide { Packed::AddWide } else { Packed::Add }, a, b),
                 Step::Shift(dir, a, by) if wide => {

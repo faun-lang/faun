@@ -270,6 +270,7 @@ impl faun_regalloc::Register for Reg {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Packed {
+    Positive(barb::float::Format),
     LoadFloats(IndexedAddress, i32),
     FloatMemory(barb::float::Float, IndexedAddress, i32),
     StoreFloats(IndexedAddress, i32),

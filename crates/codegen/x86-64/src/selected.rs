@@ -142,7 +142,7 @@ impl Machine for X86 {
                 {
                     return false;
                 }
-                Step::Shift(_, a, _) if repeated(a) => return false,
+                Step::Positive(a) | Step::Shift(_, a, _) if repeated(a) => return false,
                 _ => {}
             }
         }

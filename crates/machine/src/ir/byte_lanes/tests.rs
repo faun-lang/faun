@@ -547,6 +547,8 @@ enum Stencil {
     Guarded,
     Clamped(u64),
     Pretested,
+    Positive(usize),
+    WrongSign,
     WrongArm,
     ExtraStore,
 }
@@ -638,6 +640,11 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                         },
                         &[left, right],
                     );
+                    let sum = match kind {
+                        Stencil::Positive(n) => rectify(b, format, sum, n, format.sign()),
+                        Stencil::WrongSign => rectify(b, format, sum, 1, format.sign() - 1),
+                        _ => sum,
+                    };
                     let delta = b.shift(W, Direction::Up, write, shift);
                     let ptr = b.binary(Binary::Add, output, delta);
                     let ptr = b.convert(Class::Address, ptr);
@@ -705,6 +712,8 @@ fn floating_rows_keep_borders_tails_and_forward_dependencies() {
             Stencil::Clamped(10),
             Stencil::Clamped(6),
             Stencil::Pretested,
+            Stencil::Positive(0),
+            Stencil::Positive(3),
         ] {
             for width in [1, 5, 10, 15] {
                 for dest in [8, 128] {
@@ -717,7 +726,7 @@ fn floating_rows_keep_borders_tails_and_forward_dependencies() {
                 }
             }
         }
-        for kind in [Stencil::WrongArm, Stencil::ExtraStore] {
+        for kind in [Stencil::WrongArm, Stencil::ExtraStore, Stencil::WrongSign] {
             let p = stencil(format, 10, 15, 128, kind);
             assert!(widen(p, Batch::Sixteen).byte_chunks().is_empty());
         }
@@ -781,4 +790,33 @@ fn pretested_float_maps_preserve_the_exit_value_and_require_unit_stride() {
             .byte_chunks()
             .is_empty()
     );
+}
+
+fn rectify(b: &mut Builder, format: Format, x: ValueId, squares: usize, sign: u64) -> ValueId {
+    let class = Class::fixed(format.bits());
+    let mask = b.constant(class, sign);
+    let flipped = b.binary(Binary::Xor, x, mask);
+    let end = b.constant(class, format.infinity() + 1);
+    let clear = b.compare(Relation::Less, flipped, end);
+    b.if_(
+        clear,
+        &[class],
+        |b| {
+            let zero = b.constant(class, 0);
+            b.yield_(&[zero]);
+        },
+        |b| {
+            let mut result = x;
+            for _ in 0..squares {
+                result = b.float(
+                    Float {
+                        format,
+                        operation: barb::float::Operation::Mul,
+                    },
+                    &[result, result],
+                );
+            }
+            b.yield_(&[result]);
+        },
+    )[0]
 }
