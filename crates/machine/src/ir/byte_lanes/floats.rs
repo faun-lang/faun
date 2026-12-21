@@ -23,13 +23,14 @@ pub(super) fn classify(
     use Operation::{Add, Div, Mul, Sub};
     let k = match op {
         Op::Constant { .. } => Scalar,
-        Op::Convert { value } if !matches!(get(value), Kind::Float) => get(value),
+        Op::Convert { value } if !matches!(get(value), Kind::Float | Kind::Test(..)) => get(value),
         Op::Binary { op, left, right } => match (op, get(left), get(right)) {
-            (Binary::Add | Binary::Sub | Binary::Mul, Scalar, Scalar) => Scalar,
+            (Binary::Add | Binary::Sub | Binary::Mul | Binary::Monus, Scalar, Scalar) => Scalar,
             (Binary::Add | Binary::Sub, k @ (Index | Scaled), Scalar)
             | (Binary::Add, Scalar, k @ (Index | Scaled)) => k,
             _ => return None,
         },
+        Op::Shift { value, .. } if matches!(get(value), Scalar) => Scalar,
         Op::Shift {
             direction: Direction::Up,
             value,

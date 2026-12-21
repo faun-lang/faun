@@ -85,7 +85,7 @@ impl Row {
         let (bad, n) = self.run_length(r, b, zero, one);
         // Avoid checking every source address on each scalar tail pixel.
         b.unless(bad, |b| {
-            let (bad, dest) = self.map.guard(r, b, zero, n, one);
+            let (bad, dest, n) = self.map.guard(r, b, zero, n, one);
             b.if_(
                 bad,
                 &[],

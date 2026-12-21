@@ -117,6 +117,12 @@ fn active(
     let mut region = body;
     loop {
         let len = p.ops(region).len() - if region == body { 3 } else { 0 };
+        if p.ops(region)[..len]
+            .iter()
+            .any(|op| matches!(op, Op::Store { .. }))
+        {
+            return Some(region);
+        }
         let Some((_, outs)) = p
             .walk(region)
             .take(len)
@@ -169,7 +175,9 @@ fn scan(
         local.remove(id);
     }
     for (op, outs) in p.walk(leaf).take(at + 1) {
-        if matches!(op, Op::Compare { .. }) || p.operands(op).any(|v| local.contains(&v)) {
+        if (leaf != body && matches!(op, Op::Compare { .. }))
+            || p.operands(op).any(|v| local.contains(&v))
+        {
             return None;
         }
         for out in outs {

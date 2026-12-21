@@ -4,6 +4,7 @@
 //! For byte maps each word holds even and odd bytes in separate groups of four lanes.
 //! Leave the tail and any unsafe overlap to the original scalar loop.
 
+mod clamps;
 mod floats;
 mod rows;
 mod sums;
@@ -127,6 +128,7 @@ enum Kind {
     Scaled,
     Float,
     Bytes(u64),
+    Test(Relation, ValueId, ValueId),
 }
 
 struct Map {
@@ -136,6 +138,8 @@ struct Map {
     addresses: Vec<(Op, ValueId)>,
     reads: Vec<ValueId>,
     bounds: Vec<(ValueId, ValueId)>,
+    clamps: Vec<clamps::Limit>,
+    narrow: Vec<ValueId>,
 }
 
 fn word_limit(c: Class) -> u64 {
@@ -159,6 +163,20 @@ struct Walk {
 }
 
 impl Walk {
+    fn kinds(&self, indices: &[ValueId]) -> HashMap<ValueId, Kind> {
+        let mut kind = HashMap::default();
+        if let Some(cursor) = &self.cursor {
+            kind.insert(cursor.address, Kind::Scaled);
+            kind.insert(self.index, Kind::Scaled);
+        } else {
+            kind.insert(self.index, Kind::Index);
+            for &v in indices {
+                kind.insert(v, Kind::Index);
+            }
+        }
+        kind
+    }
+
     fn accepts(&self, kinds: &HashMap<ValueId, Kind>) -> bool {
         matches!(
             (self.format, kinds.get(&self.dest), kinds.get(&self.stored)),
@@ -333,16 +351,7 @@ impl Map {
         addresses: Vec<(Op, ValueId)>,
         indices: &[ValueId],
     ) -> Option<Self> {
-        let mut kind = HashMap::default();
-        if let Some(cursor) = &walk.cursor {
-            kind.insert(cursor.address, Kind::Scaled);
-            kind.insert(walk.index, Kind::Scaled);
-        } else {
-            kind.insert(walk.index, Kind::Index);
-            for &v in indices {
-                kind.insert(v, Kind::Index);
-            }
-        }
+        let mut kind = walk.kinds(indices);
         let mut map = Self {
             batch,
             walk,
@@ -350,10 +359,16 @@ impl Map {
             addresses,
             reads: vec![],
             bounds: vec![],
+            clamps: vec![],
+            narrow: vec![],
         };
         for (&op, outs) in ops {
             let [out] = *outs else { return None };
-            map.record(p, &mut kind, op, out, !indices.is_empty())?;
+            if !indices.is_empty() && map.walk.format.is_some() {
+                map.stencil_op(p, &mut kind, op, out)?;
+            } else {
+                map.record(p, &mut kind, op, out, !indices.is_empty())?;
+            }
         }
         if kind.contains_key(&map.walk.end)
             || map.reads.is_empty()
@@ -365,6 +380,14 @@ impl Map {
                     .any(|(op, _)| matches!(op, Op::Float { .. }))
         {
             return None;
+        }
+        for &(op, out) in &map.addresses {
+            if word_limit(p.class(out)) < u64::MAX
+                && !matches!(op, Op::Constant { .. })
+                && (map.walk.format.is_none() || matches!(kind.get(&out), Some(Kind::Index)))
+            {
+                map.narrow.push(out);
+            }
         }
         Some(map)
     }
@@ -440,7 +463,7 @@ impl Map {
             let wraps = b.compare(Relation::Less, cap, end);
             bad = b.binary(Binary::Or, bad, wraps);
         }
-        let (bad, dest) = self.guard(r, b, bad, last, one);
+        let (bad, dest, _) = self.guard(r, b, bad, last, one);
         let fail = b.convert(Class::fixed(1), bad);
         let n = b.select(fail, zero, len);
         self.batches(r, b, chunks, dest, zero, n);
@@ -481,6 +504,26 @@ impl Map {
         });
     }
 
+    fn replay(&self, r: &Rebuild<'_>, b: &mut Builder) {
+        for &(op, out) in &self.addresses {
+            if let Op::Select {
+                condition,
+                then,
+                otherwise,
+            } = op
+            {
+                let class = r.source().class(out);
+                let cond = b.convert(Class::fixed(1), r.value(condition));
+                let yes = b.convert(class, r.value(then));
+                let no = b.convert(class, r.value(otherwise));
+                let result = b.select_at(class, cond, yes, no);
+                r.stands_for(out, result);
+                continue;
+            }
+            r.plain(b, op, &[out]);
+        }
+    }
+
     // The address of each access must advance without a narrow wrap.
     // With equal strides and offsets, only a write ahead of a read
     // by less than a batch can change what that read sees in the batch.
@@ -488,19 +531,17 @@ impl Map {
         &self,
         r: &Rebuild<'_>,
         b: &mut Builder,
-        mut bad: ValueId,
+        bad: ValueId,
         last: ValueId,
         one: ValueId,
-    ) -> (ValueId, ValueId) {
-        for &(op, out) in &self.addresses {
-            r.plain(b, op, &[out]);
-            let cap = word_limit(r.source().class(out));
-            if cap < u64::MAX && !matches!(op, Op::Constant { .. }) {
-                let max = b.constant(W, cap);
-                let space = b.binary(Binary::Sub, max, r.value(out));
-                let wrap = b.compare(Relation::Less, space, last);
-                bad = b.binary(Binary::Or, bad, wrap);
-            }
+    ) -> (ValueId, ValueId, ValueId) {
+        self.replay(r, b);
+        let (mut bad, last) = self.limit_run(r, b, bad, last);
+        for &out in &self.narrow {
+            let max = b.constant(W, word_limit(r.source().class(out)));
+            let space = b.binary(Binary::Sub, max, r.value(out));
+            let wrap = b.compare(Relation::Less, space, last);
+            bad = b.binary(Binary::Or, bad, wrap);
         }
         for &(at, end) in &self.bounds {
             let at = r.value(at);
@@ -524,7 +565,7 @@ impl Map {
             let conflict = b.compare(Relation::Less, minus, limit);
             bad = b.binary(Binary::Or, bad, conflict);
         }
-        (bad, dest)
+        (bad, dest, last)
     }
 }
 
