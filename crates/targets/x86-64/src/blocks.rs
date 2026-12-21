@@ -35,7 +35,7 @@ use super::machine::{
     Alu, Assembler, ByteVector, Condition, IndexedAddress, Label, Lanes, MemoryWidth, Reg,
     RegisterWidth, ScanDirection, ShiftDirection, StringMove,
 };
-use crate::Level;
+use crate::features::Level;
 use faun_machine::ir::block::{Block, BlockKind, Match, Overlap};
 
 /// Below this, a run is copied by words rather than by `rep movsb`.

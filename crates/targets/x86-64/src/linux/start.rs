@@ -1,9 +1,10 @@
 //! What runs before a program: Linux's answers to a broken pipe and to a
 //! stack that runs out.
 
-use crate::{Alu, Condition, Emitter, MemoryWidth, Reg, RegisterWidth, ShiftDirection};
+use crate::emitter::Emitter;
+use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth, ShiftDirection};
 
-use super::{SYS_EXIT, SYS_WRITE, SignalStack};
+use super::system::{SYS_EXIT, SYS_WRITE, SignalStack};
 
 const SYS_RT_SIGACTION: u64 = 13;
 const SIGPIPE: u64 = 13;
@@ -14,7 +15,7 @@ const SIGSEGV: u64 = 11;
 const SA_SIGINFO_ONSTACK_RESTORER: u64 = 0x4 | 0x0800_0000 | 0x0400_0000;
 /// This has room for the kernel's signal frame, which holds every register
 /// state the processor saves, and for the handler's two words.
-pub(super) const SIGNAL_STACK_BYTES: u32 = 16 * 1024;
+pub(crate) const SIGNAL_STACK_BYTES: u32 = 16 * 1024;
 /// These are offsets of the fault address in `siginfo_t` and of the `rsp`
 /// it faulted at in `ucontext_t`.
 const SIGINFO_ADDRESS: i32 = 16;
@@ -30,7 +31,7 @@ const STDERR: u64 = 2;
 /// Ignoring `SIGPIPE` makes a write to a pipe nobody reads return `EPIPE`.
 ///
 /// A child inherits this, so its parent must restore the default in it.
-pub(super) fn ignore_broken_pipes(out: &mut Emitter) {
+pub(crate) fn ignore_broken_pipes(out: &mut Emitter) {
     // Zero also says no old action is to be written.
     out.materialize(Reg::Rdx, 0);
     for _ in 0..3 {
@@ -47,7 +48,7 @@ pub(super) fn ignore_broken_pipes(out: &mut Emitter) {
 }
 
 /// This reports a stack overflow rather than end with a bare `SIGSEGV`.
-pub(super) fn report_stack_overflow(out: &mut Emitter, stack: &SignalStack) {
+pub(crate) fn report_stack_overflow(out: &mut Emitter, stack: &SignalStack) {
     // Zero is the flags, and also says no old stack is to be written.
     out.materialize(Reg::Rsi, 0);
     match *stack {

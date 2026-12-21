@@ -15,13 +15,7 @@ use faun_machine::targets::code::{self, BranchWidth, Layout};
 /// VEX's code for the legacy prefix 0x66.
 const OPERAND_SIZE: u8 = 1;
 
-/// Encode instructions starting on a cache line.
-#[must_use]
-pub fn encode(program: &Allocated) -> Code {
-    encode_at(program, 0)
-}
-
-/// Encode with the image offset of the first instruction.
+/// Encodes `program`, whose first instruction is at `base` in the image.
 ///
 /// # Panics
 /// If the code loads a constant [`Allocated::place_constants`] has not put
@@ -30,8 +24,7 @@ pub fn encode(program: &Allocated) -> Code {
     clippy::too_many_lines,
     reason = "one exhaustive encoding arm per x86 target instruction"
 )]
-#[must_use]
-pub fn encode_at(program: &Allocated, base: usize) -> Code {
+pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
     let mut asm = RawEncoder::default();
     let mut positions = Vec::with_capacity(program.instructions().len() + 1);
     let mut branches = Vec::new();
@@ -234,7 +227,6 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
             Inst::RepeatString(StringMove::Copy) => asm.fixed(&[0xF3, 0xA4]),
             Inst::RepeatString(StringMove::Fill) => asm.fixed(&[0xF3, 0xAA]),
             Inst::Halt => asm.fixed(&[0xF4]),
-            Inst::LoadStack { dst, displacement } => asm.slot(0x8B, dst, displacement),
             Inst::CompareWordLoad {
                 left,
                 base,
@@ -250,11 +242,6 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
             } => {
                 asm.compare_word_immediate(base, displacement, immediate);
             }
-            Inst::LoadStackNarrow {
-                dst,
-                displacement,
-                bits,
-            } => asm.load_stack_narrow(dst, displacement, bits),
             Inst::LoadFrame { dst, slot } => asm.slot(0x8B, dst, slot.offset()),
             Inst::StoreFrame { src, slot } => asm.slot(0x89, src, slot.offset()),
             Inst::OpenFrame { slots } => asm.adjust_rsp(0xEC, frame_bytes(slots)),
@@ -1188,27 +1175,6 @@ impl RawEncoder {
         self.emit(&[0xF7, 0xF1]);
     }
 
-    fn load_stack_narrow(&mut self, dst: Reg, disp: u32, bits: u16) {
-        self.step();
-        let mode = match disp {
-            0 => 0x00,
-            1..=0x7F => 0x40,
-            _ => 0x80,
-        };
-        self.rex(RegisterWidth::Low32, Some(dst), Reg::Rax);
-        self.emit(&[
-            0x0F,
-            if bits == 8 { 0xB6 } else { 0xB7 },
-            mode | (dst.low() << 3) | 4,
-            0x24,
-        ]);
-        match mode {
-            0x00 => {}
-            0x40 => self.emit(&[disp.to_le_bytes()[0]]),
-            _ => self.emit(&disp.to_le_bytes()),
-        }
-    }
-
     /// The opcode is `0x8B` to load from a stack slot or `0x89` to store to
     /// one; an `rm` of 100 means a SIB byte follows, and 0x24 is rsp as the
     /// base with no index.
@@ -1647,7 +1613,7 @@ mod tests {
     fn encoded(build: impl FnOnce(&mut Assembler)) -> Vec<u8> {
         let mut instructions = Assembler::default();
         build(&mut instructions);
-        encode(&instructions.finish().unwrap()).bytes
+        encode(&instructions.finish().unwrap(), 0).bytes
     }
 
     #[test]
@@ -1730,7 +1696,7 @@ mod tests {
         let program = a.finish().unwrap();
         let body = [0x31, 0xc9, 0x75, 0xfc];
         for base in 0..64 {
-            let code = encode_at(&program, base);
+            let code = encode(&program, base);
             assert_eq!(code.relocs[0].offset, 3);
             let start = code.bytes.len() - body.len();
             let at = (base + 7) % 64;
@@ -2080,13 +2046,6 @@ mod tests {
 
     #[test]
     fn folded_forms_use_short_encodings() {
-        assert_eq!(
-            encoded(|a| {
-                a.load_stack(Reg::Rax, 0);
-                a.narrow(Reg::Rax, 8);
-            }),
-            [0x0F, 0xB6, 0x04, 0x24]
-        );
         assert_eq!(
             encoded(|a| {
                 a.push_imm8(4);

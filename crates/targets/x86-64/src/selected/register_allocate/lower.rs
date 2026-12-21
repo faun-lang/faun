@@ -4,23 +4,27 @@
 //! expansion is verified before encoding.
 
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
+use crate::Options;
 use crate::emitter::{Emitter, Known, materialize};
 use crate::machine::{
     Address, Allocated, Alu, Condition, FrameSlot, IndexedAddress, Label, MemoryWidth, Reg,
     RegisterWidth, ScanDirection, ShiftDirection,
 };
-use crate::parallel_copy::{CopySource, Move as CopyMove, MovePlan, Place};
 use crate::selected::{
     BlockId, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86,
 };
+use crate::system::ProgramUses;
 use crate::system::{FMA, Raw, System};
-use crate::{Options, ProgramUses};
 use faun_machine::ir::byte_lanes::{Chunk, Step};
 use faun_machine::ir::{Direction, Offset, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
+use faun_regalloc::parallel_copy::{self, CopySource, MovePlan};
 use faun_regalloc::registers::SpillSlot;
 use faun_regalloc::selection::{Lends, Machine as _};
 use faun_regalloc::{FrameOrder, FunctionId};
+
+type Place = parallel_copy::Place<Reg>;
+type CopyMove = parallel_copy::Move<Reg>;
 
 pub(super) const COPY_SCRATCH: Reg = Reg::R11;
 
@@ -119,7 +123,7 @@ struct Lowering<'a> {
     /// the system starts a program with `rbp` zero, which ends the chain, and
     /// the entry never holds anything else there.
     frame_pointers: FramePointers,
-    level: crate::Level,
+    level: crate::features::Level,
     pending_condition: Option<(VReg, Condition)>,
     exit_epilogue: Option<Label>,
     final_block: Option<BlockId>,
@@ -172,7 +176,7 @@ impl<'a> Lowering<'a> {
             block_labels,
             function_labels,
             frame_pointers: FramePointers::Omitted,
-            level: crate::Level::DEFAULT,
+            level: crate::features::Level::DEFAULT,
             pending_condition: None,
             exit_epilogue: None,
             final_block: None,
@@ -1131,7 +1135,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn load_lanes(
-        asm: &mut crate::Assembler,
+        asm: &mut crate::machine::Assembler,
         chunk: &Chunk,
         r: Reg,
         addr: IndexedAddress,
@@ -1149,7 +1153,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn byte_steps(
-        asm: &mut crate::Assembler,
+        asm: &mut crate::machine::Assembler,
         chunk: &Chunk,
         args: &[Reg],
         wide: bool,

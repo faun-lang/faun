@@ -577,8 +577,6 @@ const fn quiet_write(inst: Inst) -> Quiet {
         | Inst::Load { dst, .. }
         | Inst::LoadIndexed { dst, .. }
         | Inst::LoadFrame { dst, .. }
-        | Inst::LoadStack { dst, .. }
-        | Inst::LoadStackNarrow { dst, .. }
         | Inst::SetIf { dst, .. }
         | Inst::LoadDataAddress { dst, .. }
         | Inst::Scale { dst, .. }

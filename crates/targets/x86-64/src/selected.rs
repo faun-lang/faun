@@ -176,11 +176,7 @@ impl Machine for X86 {
         result: Option<ValueId>,
         args: &[ValueId],
     ) -> Result<BlockId, String> {
-        let &(_, routine) = selector
-            .machine
-            .routines
-            .iter()
-            .find(|(routine, _)| *routine == name)
+        let routine = faun_machine::targets::find_routine(selector.machine.routines, name)
             .ok_or_else(|| format!("x86 has no selected call for `{name}`"))?;
         let args: Vec<_> = args.iter().map(|&arg| selector.vreg(arg)).collect();
         let mut builder = Builder::new(selector, block);
@@ -293,7 +289,7 @@ impl Described for Opcode {
 }
 
 /// What a call following the C calling convention may overwrite.
-pub const CALL_CLOBBERS: [Reg; 25] = [
+pub(crate) const CALL_CLOBBERS: [Reg; 25] = [
     Reg::Rax,
     Reg::Rcx,
     Reg::Rdx,
@@ -522,10 +518,11 @@ type Inst = selection::Inst<Extra>;
 /// results past these are returned on the stack.
 const RESULT_REGISTERS: [Reg; 6] = [Reg::Rax, Reg::Rdx, Reg::Rcx, Reg::Rsi, Reg::Rdi, Reg::R8];
 
-pub const CALL_ABI: faun_machine::targets::CallAbi = faun_machine::targets::CallAbi::Registers {
-    arguments: X86::ARG_REGISTERS.len(),
-    results: RESULT_REGISTERS.len(),
-};
+pub(crate) const CALL_ABI: faun_machine::targets::CallAbi =
+    faun_machine::targets::CallAbi::Registers {
+        arguments: X86::ARG_REGISTERS.len(),
+        results: RESULT_REGISTERS.len(),
+    };
 
 /// The program's entry returns its exit status here.
 const EXIT_REGISTER: [Reg; 1] = [Reg::Rdi];
@@ -535,9 +532,9 @@ pub(crate) fn select(
     source: &Program,
     options: Options,
     routines: Routines,
-) -> Result<crate::Selection, String> {
+) -> Result<crate::system::Selection, String> {
     let mut selected = selection::select(source, X86 { routines })?.selected;
-    if options.level >= crate::Level::V3 {
+    if options.level >= crate::features::Level::V3 {
         for inst in &mut selected.instructions {
             // Untie the result only after shared selection has seen the
             // ordinary opcodes. The encoder can still use the legacy form
@@ -560,14 +557,14 @@ pub(crate) fn select(
             };
         }
     }
-    Ok(crate::Selection {
+    Ok(crate::system::Selection {
         selected,
         entry: owner_of(source.entry()),
     })
 }
 
 pub(crate) fn allocate(
-    selection: &crate::Selection,
+    selection: &crate::system::Selection,
     source: &Program,
     options: Options,
     system: &mut dyn System,
@@ -589,16 +586,33 @@ pub(crate) fn select_plain(source: &Program) -> Result<Selected, String> {
 #[cfg(test)]
 pub(crate) fn select_and_allocate(source: &Program) -> Result<crate::machine::Allocated, String> {
     let options = Options {
-        level: crate::Level::DEFAULT,
+        level: crate::features::Level::DEFAULT,
         frame_pointers: FramePointers::Omitted,
     };
     let selection = crate::select(source, options, &[])?;
-    crate::allocate(source, &selection, options, &mut crate::tests::NoSystem)
+    allocate(&selection, source, options, &mut NoSystem)
+}
+
+/// For programs that ask an operating system for nothing.
+#[cfg(test)]
+struct NoSystem;
+
+#[cfg(test)]
+impl System for NoSystem {
+    fn start(&mut self, _: crate::system::ProgramUses, _: &mut crate::emitter::Emitter) {}
+
+    fn exit(&mut self, out: &mut crate::emitter::Emitter) {
+        out.asm.halt();
+    }
+
+    fn kept(&self, id: u8) -> faun_machine::ir::DataId {
+        unreachable!("a program that asks for nothing keeps nothing, not {id}")
+    }
 }
 
 /// Whether each function except the entry keeps a frame pointer in `rbp`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FramePointers {
+pub(crate) enum FramePointers {
     Kept,
     Omitted,
 }
@@ -614,7 +628,7 @@ mod tests {
     fn allocated_code_encodes() {
         let program = faun_machine::programs::carries_a_total_into_an_arm(3);
         let allocated = select_and_allocate(&program).unwrap();
-        let code = crate::encode::encode(&allocated);
+        let code = crate::encode::encode(&allocated, 0);
         assert!(!code.bytes.is_empty());
     }
 

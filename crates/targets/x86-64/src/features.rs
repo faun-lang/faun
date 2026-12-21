@@ -12,7 +12,7 @@ use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth};
 /// program runs, never what it computes, and an image built for one runs
 /// only on processors that have it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Level {
+pub(crate) enum Level {
     /// The baseline every x86-64 processor has, as rustc's images assume.
     V1,
     /// Adds `popcnt` among what the compiler uses.
@@ -28,14 +28,14 @@ pub enum Level {
 }
 
 impl Level {
-    pub const ALL: [Self; 4] = [Self::V1, Self::V2, Self::V3, Self::V4];
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 4] = [Self::V1, Self::V2, Self::V3, Self::V4];
 
     /// The level an image is built for unless `--level` names another.
-    pub const DEFAULT: Self = Self::V3;
+    pub(crate) const DEFAULT: Self = Self::V3;
 
     /// The psABI's name for the level.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::V1 => "x86-64-v1",
             Self::V2 => "x86-64-v2",
@@ -44,13 +44,22 @@ impl Level {
         }
     }
 
-    #[must_use]
-    pub const fn has_popcnt(self) -> bool {
-        !matches!(self, Self::V1)
+    /// The bits it counts. A count of ones needs `popcnt`; below `V2` it is
+    /// Hacker's Delight's count, as rustc does for `count_ones` at the
+    /// baseline.
+    ///
+    /// The counts of zeros use `bsf` and `bsr`, with a jump for zero;
+    /// `lzcnt` and `tzcnt` would make them a jump shorter.
+    pub(crate) const fn counts(self) -> barb::Counts {
+        match self {
+            Self::V1 => barb::Counts::NONE
+                .with(barb::Count::TrailingZeros)
+                .with(barb::Count::LeadingZeros),
+            Self::V2 | Self::V3 | Self::V4 => barb::Counts::ALL,
+        }
     }
 
-    #[must_use]
-    pub const fn has_fma(self) -> bool {
+    pub(crate) const fn has_fma(self) -> bool {
         matches!(self, Self::V3 | Self::V4)
     }
 }

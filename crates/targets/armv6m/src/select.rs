@@ -7,6 +7,7 @@
 //! flags.
 
 use crate::assembler::{Literal, Reg, Section};
+use crate::system;
 use barb::index::{Pool, Range};
 use faun_machine::ir::{
     Binary, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Program, RegionId,
@@ -20,7 +21,7 @@ type OperandSpec = registers::OperandSpec<Reg>;
 pub(crate) type Terminator = registers::Terminator<Reg>;
 pub(crate) type Block = registers::Block<Reg>;
 
-pub const WORD_BITS: u16 = 32;
+pub(crate) const WORD_BITS: u16 = 32;
 const WORD_BYTES: i32 = 4;
 
 /// A call passes its first values here and any others on the stack. Results
@@ -176,11 +177,11 @@ struct Comparison {
 }
 
 /// What performs a system routine where a program calls it.
-pub type Body = fn(&mut Site<'_, '_>);
+pub(crate) type Body = fn(&mut Site<'_, '_>);
 
 /// A call of a system routine, which its [`Body`] performs with the
 /// operations here, each on the call's operands and result.
-pub struct Site<'s, 'a> {
+pub(crate) struct Site<'s, 'a> {
     selector: &'s mut Selector<'a>,
     block: BlockId,
     result: Option<ValueId>,
@@ -197,43 +198,28 @@ impl std::fmt::Debug for Site<'_, '_> {
 }
 
 impl Site<'_, '_> {
-    /// The values the program passes the routine.
-    #[must_use]
-    pub const fn operands(&self) -> &[ValueId] {
-        self.operands
-    }
-
-    /// The number `operand` always is, where selection knows it.
-    #[must_use]
-    pub fn number(&self, operand: ValueId) -> Option<u32> {
-        match self.selector.constant(operand) {
-            Some(Literal::Number(number)) => Some(number),
-            _ => None,
-        }
-    }
-
     /// The result is what is at the address the first operand gives.
-    pub fn load(&mut self, width: Width) {
+    pub(crate) fn load(&mut self, width: Width) {
         self.perform(Operation::Load { width, offset: 0 });
     }
 
     /// Writes the second operand at the address the first gives.
-    pub fn store(&mut self, width: Width) {
+    pub(crate) fn store(&mut self, width: Width) {
         self.perform(Operation::Store { width, offset: 0 });
     }
 
-    pub fn literal(&mut self, literal: Literal) {
+    pub(crate) fn literal(&mut self, literal: Literal) {
         self.perform(Operation::Constant(literal));
     }
 
     /// Returns once an interrupt is pending.
-    pub fn wait_for_interrupt(&mut self) {
+    pub(crate) fn wait_for_interrupt(&mut self) {
         self.perform(Operation::WaitForInterrupt);
     }
 
     /// Ends the program with the first operand as its status, where the
     /// target binds [`crate::Generated::stop`].
-    pub fn exit(&mut self) {
+    pub(crate) fn exit(&mut self) {
         self.perform(Operation::Exit);
     }
 
@@ -245,7 +231,6 @@ impl Site<'_, '_> {
 
 struct Selector<'a> {
     source: &'a Program,
-    system: &'a [(&'static str, Body)],
     constants: Vec<Option<Literal>>,
     /// A conversion that changes no bit reads as the value it converts.
     forwarded: Vec<Option<ValueId>>,
@@ -282,12 +267,10 @@ pub(crate) fn owner_of(function: FunctionId) -> Owner {
     Owner::at(function.index())
 }
 
-/// `source` must be one the target accepts, so `system` performs each
-/// routine it calls.
-pub(crate) fn select(source: &Program, system: &[(&'static str, Body)]) -> Selected {
+/// `source` must be one the target accepts.
+pub(crate) fn select(source: &Program) -> Selected {
     let mut selector = Selector {
         source,
-        system,
         constants: constants(source),
         forwarded: vec![None; source.values_count()],
         whole: faun_machine::ir::conversions_taking_nothing(source),
@@ -696,10 +679,7 @@ impl Selector<'_> {
     ) {
         if let Some(symbol) = self.source.function(function).external() {
             let name = self.source.name(symbol);
-            let &(_, body) = self
-                .system
-                .iter()
-                .find(|&&(routine, _)| routine == name)
+            let body = faun_machine::targets::find_routine(system::ROUTINES, name)
                 .expect("acceptance rejects any other routine");
             body(&mut Site {
                 selector: self,
