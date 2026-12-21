@@ -172,9 +172,6 @@ pub(crate) fn optimize_runtime(
     let mut merged = super::merge_ifs(&shared, transfers, word_bits);
     watch("final-merge-ifs", &merged);
     super::sink::sink(&mut merged);
-    // A record's fields packed in one word cross a branch as the word.
-    let merged = super::unpack::unpack_late(&merged).unwrap_or(merged);
-    watch("unpack-late", &merged);
     merged
 }
 

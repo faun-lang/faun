@@ -125,7 +125,6 @@ mod tail;
 mod thread;
 mod types;
 mod uniqueness;
-mod unpack;
 mod unread_params;
 mod unroll;
 mod validate;
@@ -261,8 +260,6 @@ mod test_support;
 mod tests;
 #[cfg(test)]
 mod types_tests;
-#[cfg(test)]
-mod unpack_tests;
 #[cfg(test)]
 mod unread_params_tests;
 #[cfg(test)]
