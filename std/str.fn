@@ -219,12 +219,16 @@ Str : List(U8).(
   # overlapping.
   split : (Str, Str) -> List(Str)
   split(text, Str([])) -> [text]
-  split(Str(bytes), Str([first, *more])) -> split_into(bytes, (first, more), [], [])
+  split(Str(bytes), Str([first, *more])) -> split_into(bytes, first, more, [], [])
   expect "a,b,c".split(",") == ["a", "b", "c"]
   expect "a,,b".split(",") == ["a", "", "b"]
   expect "abc".split("") == ["abc"]
   expect "one::two::".split("::") == ["one", "two", ""]
   expect "".split(",") == [""]
+  expect ",a,".split(",") == ["", "a", ""]
+  expect "x".split(",") == ["x"]
+  expect "aaa".split("aa") == ["", "a"]
+  expect "a:b::c:".split("::") == ["a:b", "c:"]
 
   # Splits the text into lines, each without its line end, `\n` or `\r\n`.
   #
@@ -278,15 +282,16 @@ trim_end([*rest, byte]) if space(byte) then trim_end(rest)
 trim_end(bytes) -> bytes
 
 # Both accumulators are reversed. A separator match always consumes
-# at least its first byte.
-split_into : (List(U8), (U8, List(U8)), List(U8), List(Str)) -> List(Str)
-split_into([byte, *rest], (first, more), piece, pieces) if byte == first then (
+# at least its first byte, which is a parameter of its own so that a run of
+# other bytes is a search for it.
+split_into : (List(U8), U8, List(U8), List(U8), List(Str)) -> List(Str)
+split_into([byte, *rest], first, more, piece, pieces) if byte == first then (
   if strip_prefix(rest, more) is Ok(after)
-    then split_into(after, (first, more), [], [Str(piece.reverse()), *pieces])
-    else split_into(rest, (first, more), [byte, *piece], pieces)
+    then split_into(after, first, more, [], [Str(piece.reverse()), *pieces])
+    else split_into(rest, first, more, [byte, *piece], pieces)
 )
-split_into([byte, *rest], separator, piece, pieces) -> split_into(rest, separator, [byte, *piece], pieces)
-split_into([], _, piece, pieces) -> [Str(piece.reverse()), *pieces].reverse()
+split_into([byte, *rest], first, more, piece, pieces) -> split_into(rest, first, more, [byte, *piece], pieces)
+split_into([], _, _, piece, pieces) -> [Str(piece.reverse()), *pieces].reverse()
 
 # The current line and completed lines are stored in reverse order.
 lines_into : (List(U8), List(U8), List(Str)) -> List(Str)
