@@ -17,7 +17,7 @@ pub(super) struct Runtime {
     /// `nat.extend(block, cap)`, where the heap grows.
     pub(super) extend: Option<FunctionId>,
     pub(super) moving: Mover,
-    pub(super) reuse_front: bool,
+    pub(super) inline_small: bool,
     pub(super) word_bits: u16,
 }
 
@@ -111,7 +111,7 @@ impl Runtime {
     // Compact targets omit the queue move and keep the single-result
     // extension helper. Only a moved suffix needs a new start in place.
     pub(super) const fn slides(self, layout: ElementLayout<'_>) -> bool {
-        self.reuse_front && layout.walkers.is_some()
+        self.inline_small && layout.walkers.is_some()
     }
 
     pub(super) const fn word_bits(self) -> u16 {
@@ -275,7 +275,7 @@ impl Runtime {
         }
         // Removed elements may still have claims, even when no live
         // elements remain to copy. Always release the original buffer.
-        b.when(len, |b| {
+        let copy = |b: &mut Builder| {
             let header = layout.element.header();
             let from = element_at(b, object, header, stride, start, self.word_bits());
             let to = element_at(b, fresh, header, stride, at, self.word_bits());
@@ -285,7 +285,14 @@ impl Runtime {
             if let Some(walkers) = layout.walkers {
                 b.call(walkers.carry, &[object, start, to, len]);
             }
-        });
+        };
+        // A zero-byte move is valid. Keep the smaller straight-line
+        // helper on targets with limited code space.
+        if self.inline_small {
+            b.when(len, copy);
+        } else {
+            copy(b);
+        }
         b.call(layout.element.held.buffer, &[object]);
         fresh
     }
@@ -1078,7 +1085,7 @@ fn reuse_front(
     // holds discarded elements. Move a live suffix only when
     // the discarded prefix is at least as long, paying for the
     // move and keeping source and destination disjoint.
-    if runtime.reuse_front
+    if runtime.inline_small
         && let Some(walkers) = layout.walkers
     {
         let total = b.binary(Binary::Add, len, count);
