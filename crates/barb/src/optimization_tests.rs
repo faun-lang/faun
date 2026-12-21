@@ -1643,6 +1643,120 @@ fn moves_a_single_use_helper_into_a_loop_within_budget() {
     }
 }
 
+/// Callers of `helper`, two effects that a copy may cost: `walk` and
+/// `long`, loops that enter no other, where `long` also calls `wide`, far
+/// past what a copy may cost; `around`, a loop that enters the loop `deep`;
+/// `through`, a loop that calls `entering`, a helper that enters `deep`;
+/// `tree`, a recursion that waits for its own answer; and `plain`, which
+/// calls nothing else.
+#[expect(
+    clippy::too_many_lines,
+    reason = "each caller and what it calls, built in full"
+)]
+fn helper_callers() -> Program {
+    let (mut p, ty, _, _) = super::tests::types();
+    let effect = p.declare("effect!", &[], ty);
+    let helper = p.declare("helper", &[ty], ty);
+    p.define(helper, |b, _| {
+        b.call(effect, &[]);
+        b.call(effect, &[])
+    });
+    let wide = p.declare("wide", &[ty], ty);
+    p.define(wide, |b, _| {
+        for _ in 0..1000 {
+            b.call(effect, &[]);
+        }
+        b.call(effect, &[])
+    });
+    let deep = p.declare("deep", &[ty], ty);
+    p.define(deep, |b, args| {
+        b.match_(args[0], ty, |b, _, fields| match fields {
+            [] => b.call(effect, &[]),
+            fields => b.call(deep, fields),
+        })
+    });
+    let entering = p.declare("entering", &[ty], ty);
+    p.define(entering, |b, args| b.call(deep, args));
+    let stepping = |p: &mut Program, name: &str, tail: bool, others: &[FnId]| {
+        let id = p.declare(name, &[ty], ty);
+        p.define(id, |b, args| {
+            b.match_(args[0], ty, |b, _, fields| match fields {
+                [] => args[0],
+                fields => {
+                    b.call(helper, fields);
+                    for &other in others {
+                        b.call(other, fields);
+                    }
+                    if tail {
+                        b.call(helper, fields);
+                        b.call(id, fields)
+                    } else {
+                        let rest = b.call(id, fields);
+                        b.call(helper, &[rest])
+                    }
+                }
+            })
+        });
+        id
+    };
+    stepping(&mut p, "walk", true, &[]);
+    stepping(&mut p, "tree", false, &[]);
+    stepping(&mut p, "long", true, &[wide]);
+    stepping(&mut p, "around", true, &[deep]);
+    stepping(&mut p, "through", true, &[entering]);
+    let plain = p.declare("plain", &[ty], ty);
+    p.define(plain, |b, args| {
+        b.call(helper, args);
+        b.call(helper, args)
+    });
+    let entry = named(&p, "walk");
+    p.set_entry(entry);
+    p
+}
+
+/// Once the program is simplified, a loop that enters no other takes a
+/// copy of each small helper it calls, at every call; what costs more than
+/// a copy may, and what enters a loop itself, stay calls there.
+#[test]
+fn copies_small_helpers_into_a_loop_that_calls_them() {
+    let original = helper_callers();
+    let mut p = original.clone();
+    super::normalize::inline_helpers(&mut p);
+    validate(&p).unwrap();
+    let [helper, wide, entering, effect] =
+        ["helper", "wide", "entering", "effect!"].map(|name| named(&p, name));
+    let [walk, long, through] = ["walk", "long", "through"].map(|name| named(&p, name));
+    assert_eq!(calls_to(&p, walk, helper), 0, "{}", p.render());
+    assert_eq!(calls_to(&p, long, helper), 0, "{}", p.render());
+    assert_eq!(calls_to(&p, long, wide), 1);
+    assert_eq!(calls_to(&p, through, helper), 0, "{}", p.render());
+    assert_eq!(calls_to(&p, through, entering), 1);
+    let ty = p.params(walk)[0];
+    let three = super::tests::nat(&p, ty, 3);
+    let (mut before, mut after) = (vec![], vec![]);
+    assert_eq!(
+        run(&p, walk, vec![three.clone()], &mut after),
+        run(&original, walk, vec![three], &mut before)
+    );
+    assert_eq!(after, vec![effect; 12]);
+    assert_eq!(after, before);
+}
+
+/// A recursion that waits for its own answer makes a call each step
+/// whatever is copied into it, a definition that calls nothing but helpers
+/// runs them once, and a loop around another spends its rounds in that
+/// one: none is a loop a helper's call is most of, and each keeps its
+/// calls.
+#[test]
+fn leaves_helpers_called_outside_an_innermost_loop() {
+    let mut p = helper_callers();
+    super::normalize::inline_helpers(&mut p);
+    let helper = named(&p, "helper");
+    for caller in ["tree", "plain", "around"] {
+        assert_eq!(calls_to(&p, named(&p, caller), helper), 2, "{caller}");
+    }
+}
+
 /// A small definition whose result a caller matches is copied there
 /// whatever the caller has spent; a recursive one, and one whose result
 /// nobody matches, stay calls.

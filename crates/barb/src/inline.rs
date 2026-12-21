@@ -57,6 +57,8 @@ pub(super) struct Inlining {
     /// Where set, the only callees expanded, whatever their caller has
     /// spent: see [`matched_callees`].
     only: Option<Vec<bool>>,
+    /// The callees that stay calls whatever they cost.
+    kept: Vec<bool>,
 }
 
 /// Whether fusion may still read a producer's body.
@@ -92,7 +94,75 @@ impl Inlining {
             function_left: 0,
             total_left: limits.total,
             only: None,
+            kept: vec![false; program.functions().len()],
         })
+    }
+
+    /// The policy for copying helpers into loops once the program is
+    /// simplified and cleaned. A helper is priced by its body as it stands
+    /// by then, and none is moved: [`Self::loop_callers`] has done that.
+    /// What enters a loop of its own stays a call: see
+    /// [`Self::helper_loops`].
+    pub(super) fn for_helpers(
+        program: &Program,
+        limits: InlineLimits,
+        recognised: &Recognised,
+    ) -> Option<Self> {
+        let mut inlining = Self::at(program, limits, Fusion::Done)?;
+        for movement in &mut inlining.moved {
+            *movement = Move::No;
+        }
+        let breakers = &inlining.breakers;
+        let enters = |(at, called): (usize, &Vec<FnId>)| {
+            called.iter().any(|loops| {
+                loops.index() != at && breakers[loops.index()] && !recognised.is_recognised(*loops)
+            })
+        };
+        let kept = super::calls::graph(program)
+            .iter()
+            .enumerate()
+            .map(enters)
+            .collect();
+        inlining.kept = kept;
+        Some(inlining)
+    }
+
+    /// The loops that call a helper small enough to copy.
+    ///
+    /// The first pass prices a definition before anything in it is folded,
+    /// and charges its caller for everything copied inside the copy. A
+    /// float numeral is then the conversion of its digits, most of a
+    /// caller's allowance, and a word's sum is its wrapper. So a loop can
+    /// spend its allowance before it reaches its helpers, and a helper that
+    /// simplifies to a few operations stays a call the loop makes every
+    /// round. Priced as it now stands, a helper costs what a copy adds.
+    ///
+    /// Only a definition lowered as a loop counts, and only one that enters
+    /// no other. A recursion that uses its own result makes a call each
+    /// step whatever is copied into it, and a loop around another spends
+    /// its rounds in the inner one, so a copy beside that saves one call a
+    /// round for the whole size of the copy.
+    ///
+    /// A helper that calls itself, or is recognized as an operation, is
+    /// never copied, and neither is one that enters a loop. Such a helper
+    /// is the loop's one caller and tells it where it starts and how far it
+    /// goes; copied to two places, the loop has two callers and learns from
+    /// neither.
+    pub(super) fn helper_loops(&self, program: &Program, recognised: &Recognised) -> Vec<FnId> {
+        let helper = |called: &FnId| {
+            !self.breakers[called.index()]
+                && !self.kept[called.index()]
+                && !recognised.is_recognised(*called)
+                && program.function(*called).body().is_some()
+                && self.costs[called.index()] <= self.limits.max_callee
+        };
+        super::calls::graph(program)
+            .iter()
+            .enumerate()
+            .filter(|(at, called)| !self.kept[*at] && called.iter().any(helper))
+            .map(|(at, _)| FnId::at(at))
+            .filter(|&id| !recognised.is_recognised(id) && super::flow::tail_recursive(program, id))
+            .collect()
     }
 
     /// Expand only the callees `only` marks.
@@ -127,7 +197,7 @@ impl Inlining {
     /// A permitted expansion, charged before the rewriter copies its body.
     /// The caller protects recognized definitions and checks cycles.
     pub(super) fn callee(&mut self, program: &Program, called: FnId, depth: usize) -> Option<Body> {
-        if depth >= self.limits.max_depth {
+        if depth >= self.limits.max_depth || self.kept[called.index()] {
             return None;
         }
         let movement = &mut self.moved[called.index()];

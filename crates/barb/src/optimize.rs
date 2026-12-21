@@ -221,6 +221,7 @@ const CLEANUP: &[Pass] = &[
     ("unreverse", super::reversed::unreversed),
     ("products", super::unpack::products),
     ("cleanup", super::cleanup::cleanup),
+    ("inline-helpers", super::normalize::inline_helpers),
     ("inline-matched", super::normalize::inline_matched),
     ("observed", super::observed::project),
     ("reread", super::normalize::reread),
