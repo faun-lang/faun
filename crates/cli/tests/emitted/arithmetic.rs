@@ -519,6 +519,56 @@ fn thumb_keeps_machine_division() {
     assert_eq!(main.count(Pattern::Binary(Binary::Mod)), 1, "{main:?}");
 }
 
+/// Counts the multiples of three from `x`, `left` of them.
+fn multiples_of_three(target: &str) -> Emitted {
+    Emitted::of_target(
+        Stage::Target,
+        target,
+        "
+        count : (U32, U32, U32) -> U32
+        count(_, 0, sum) -> sum
+        count(x, left, sum) ->
+          count(x + 1, left - 1, if x % 3 == 0 then sum + 1 else sum)
+
+        main!(host) -> (
+          args = host.args!()
+          x = U32.wrap(Nat.from_utf8(args.get(1).ok_or([])).ok_or(0))
+          host.exit!(U8.wrap(count(x, x, 0)))
+        )
+        ",
+    )
+}
+
+/// Where a product is cheap, a multiple of an odd constant is a product
+/// with its inverse and a comparison, with no remainder worked out.
+#[test]
+fn a_multiple_of_an_odd_constant_is_a_product_where_one_is_cheap() {
+    for target in ["x86_64-linux", "aarch64-macos"] {
+        let emitted = multiples_of_three(target);
+        let main = emitted.function("main!");
+        for op in [Binary::Mod, Binary::MulHigh] {
+            assert_eq!(
+                main.count_in_loops(Pattern::Binary(op)),
+                0,
+                "{target} {op:?}: {main:?}"
+            );
+        }
+        // 3 * 0xaaaa_aaaa_aaaa_aaab is 1 modulo 2^64.
+        assert_eq!(
+            main.count_in_loops(Pattern::Uses(0xaaaa_aaaa_aaaa_aaab)),
+            1,
+            "{target}: {main:?}"
+        );
+    }
+    let emitted = multiples_of_three("wasm32-wasi");
+    let main = emitted.function("main!");
+    assert_eq!(
+        main.count_in_loops(Pattern::Binary(Binary::Mod)),
+        1,
+        "{main:?}"
+    );
+}
+
 #[test]
 fn bounded_natural_division_follows_target_policy() {
     for (target, divisions) in [("x86_64-linux", 0), ("wasm32-wasi", 1)] {
