@@ -377,10 +377,7 @@ impl Pass<'_> {
         onto: BufferSlice,
         from: BufferSlice,
     ) -> [ValueId; 2] {
-        let sequences = self
-            .sequences
-            .as_ref()
-            .expect("buffer helpers were requested");
+        let sequences = self.sequence_library();
         let own = sequence::Library::own_front(b, onto, from);
         let joined = b.if_(
             own,
@@ -479,10 +476,7 @@ impl Pass<'_> {
 
     /// What the elements of `shape` are in the buffer `old`.
     fn element(&self, old: ValueId, shape: ShapeId) -> sequence::Element<'_> {
-        let sequences = self
-            .sequences
-            .as_ref()
-            .expect("buffer helpers were requested");
+        let sequences = self.sequence_library();
         sequence::Element {
             form: self.list_form(old),
             packed: self.shapes.packed(shape),
@@ -835,10 +829,7 @@ impl Pass<'_> {
         element: sequence::Element<'_>,
         claimed: &[ValueId],
     ) -> [ValueId; 2] {
-        let sequences = self
-            .sequences
-            .as_ref()
-            .expect("buffer helpers were requested");
+        let sequences = self.sequence_library();
         let [room, front] = sequences.room(b, element, sequence);
         let at = element.form.read(
             b,
@@ -916,10 +907,7 @@ impl Pass<'_> {
         claimed: &[ValueId],
     ) -> [ValueId; 2] {
         let packed = element.packed;
-        let sequences = self
-            .sequences
-            .as_ref()
-            .expect("buffer helpers were requested");
+        let sequences = self.sequence_library();
         let [room, start, element] = if matches!(ownership, BufferOwnership::Unique) {
             self.record(Storage::AppendUnique);
             sequences.after_unique(b, element, sequence)
@@ -948,10 +936,7 @@ impl Pass<'_> {
         let sequence = BufferSlice::new(buffer, start, len);
         let claimed: Vec<_> = operands[4..].iter().map(|&old| self.value(old)).collect();
         let packed = self.shapes.packed(shape);
-        let sequences = self
-            .sequences
-            .as_ref()
-            .expect("buffer helpers were requested");
+        let sequences = self.sequence_library();
         let kept = self.unique.kept.get(&result).map_or(&[][..], Vec::as_slice);
         let typed = self.element(operands[0], shape);
         let [owned, front, element] = if self.unique.replaced.contains_key(&result) {
@@ -960,12 +945,7 @@ impl Pass<'_> {
             // A refill follows a logical clear which already gave up
             // the old claims, even though the bytes are still there.
             if !self.unique.cleared.contains(&operands[0]) {
-                let retained: Vec<_> = self
-                    .keeping(result)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|&(leaf, _)| leaf)
-                    .collect();
+                let retained = self.retained_leaves(result);
                 sequences.release_except(b, typed, written[2], &retained);
             }
             written
@@ -991,6 +971,20 @@ impl Pass<'_> {
         }
         self.store_kept(b, element, shape, kept, &claimed);
         [owned, front]
+    }
+
+    const fn sequence_library(&self) -> &SequenceLibrary {
+        self.sequences
+            .as_ref()
+            .expect("buffer helpers were requested")
+    }
+
+    fn retained_leaves(&self, result: ValueId) -> Vec<usize> {
+        self.keeping(result)
+            .unwrap_or_default()
+            .iter()
+            .map(|&(leaf, _)| leaf)
+            .collect()
     }
 
     /// The leaves of replacement `result` that keep the claim the element
@@ -1079,10 +1073,7 @@ impl Pass<'_> {
         let Some(owning) = self.unique.owned.get(&body) else {
             return initial;
         };
-        let sequences = self
-            .sequences
-            .as_ref()
-            .expect("buffer helpers were requested");
+        let sequences = self.sequence_library();
         let reserved = self
             .reserved
             .loops
@@ -1135,10 +1126,7 @@ impl Pass<'_> {
         let remaining = b.binary(Binary::Monus, limit, used);
         let too_many = b.compare(Relation::Less, remaining, count);
         b.fail_if(too_many, self.library.fail);
-        let sequences = self
-            .sequences
-            .as_ref()
-            .expect("buffer helpers were requested");
+        let sequences = self.sequence_library();
         let result = b.if_(
             count,
             &[Class::Address, Class::Word],
@@ -1168,10 +1156,7 @@ impl Pass<'_> {
         };
         let at = plan.sequence;
         let (end, prefix, minimum) = (plan.end, plan.prefix, plan.minimum);
-        let sequences = self
-            .sequences
-            .as_ref()
-            .expect("buffer helpers were requested");
+        let sequences = self.sequence_library();
         let (start, len) = (word(b, initial[at + 1]), word(b, initial[at + 2]));
         let count = word(b, initial[plan.count]);
         let sequence = BufferSlice::new(initial[at], start, len);
@@ -1218,10 +1203,7 @@ impl Pass<'_> {
                 )
             })
             .collect();
-        let sequences = self
-            .sequences
-            .as_ref()
-            .expect("buffer helpers were requested");
+        let sequences = self.sequence_library();
         if let Some(&(body, index)) = self.reserved.pieces.get(&result)
             && self.reserved.prefixed.borrow().contains(&body)
             && let Some(buffer) = sequences.wrap(b, element, &parts, index)

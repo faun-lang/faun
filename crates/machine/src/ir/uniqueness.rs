@@ -536,30 +536,8 @@ impl<'a> Walk<'a> {
         ownable: &dyn Fn(ShapeId) -> bool,
         found: &mut Unique,
     ) {
-        // Start by assuming carried buffers are unique. Remove invalid
-        // assumptions until the set stabilizes.
         let slices = self.candidates(plain, ownable);
-        let mut carried: Carried = slices.keys().copied().collect();
-        loop {
-            let mut known = Fresh::default();
-            let kept: Carried = carried
-                .iter()
-                .copied()
-                .filter(|&(body, index)| {
-                    let (_, shape) = slices[&(body, index)];
-                    let (input, site) = self.initial(body, index);
-                    // Never insert an entry copy for a managed table. Its
-                    // incoming buffer and every back edge must be private.
-                    let private = !plain(shape);
-                    (!private || self.fresh(input, &carried, &mut known) && self.moved(input, site))
-                        && self.carries_its_own(body, index, &carried, &mut known, private)
-                })
-                .collect();
-            if kept == carried {
-                break;
-            }
-            carried = kept;
-        }
+        let mut carried = self.private_loops(plain, &slices);
         // Removing from the set leaves the rest in the order they had, which
         // is the order a loop's buffers are copied in.
         let relied = self.relied_on(plain, &carried);
@@ -585,6 +563,37 @@ impl<'a> Walk<'a> {
                 .push(Owned { at, shape, by });
         }
         self.written_in_place(plain, &carried, &mut known, found);
+    }
+
+    fn private_loops(
+        &self,
+        plain: &dyn Fn(ShapeId) -> bool,
+        slices: &HashMap<(RegionId, usize), (Slice, ShapeId)>,
+    ) -> Carried {
+        // Start by assuming carried buffers are unique. Remove invalid
+        // assumptions until the set stabilizes.
+        let mut carried: Carried = slices.keys().copied().collect();
+        loop {
+            let mut known = Fresh::default();
+            let kept: Carried = carried
+                .iter()
+                .copied()
+                .filter(|&(body, index)| {
+                    let (_, shape) = slices[&(body, index)];
+                    let (input, site) = self.initial(body, index);
+                    // Never insert an entry copy for a managed table. Its
+                    // incoming buffer and every back edge must be private.
+                    let private = !plain(shape);
+                    (!private || self.fresh(input, &carried, &mut known) && self.moved(input, site))
+                        && self.carries_its_own(body, index, &carried, &mut known, private)
+                })
+                .collect();
+            if kept == carried {
+                break;
+            }
+            carried = kept;
+        }
+        carried
     }
 
     /// The buffers of `carried` whose uniqueness a write in place relies
@@ -725,14 +734,17 @@ impl<'a> Walk<'a> {
         {
             return None;
         }
-        previous[4..]
+        self.empty_claims(&previous[4..], shape).then_some(buffer)
+    }
+
+    fn empty_claims(&self, leaves: &[ValueId], shape: ShapeId) -> bool {
+        leaves
             .iter()
             .zip(self.source.shaped(shape))
             .all(|(&v, &class)| {
                 !ownership::managed(class)
                     || matches!(self.definition(v), Some(Op::BufferEmpty { .. }))
             })
-            .then_some(buffer)
     }
 
     /// The buffer of `instruction`, where that is a replacement or an

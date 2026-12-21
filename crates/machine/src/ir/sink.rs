@@ -106,8 +106,7 @@ impl Plan {
         let mut barrier = region.ops.range().end;
         for at in region.ops.range().rev() {
             let op = &p.ops[at];
-            let mut preserves = super::common::keeps_memory(*op);
-            let mut here = id;
+            let (mut here, mut preserves) = (id, super::common::keeps_memory(*op));
             match *op {
                 Op::If {
                     then_region,
@@ -208,6 +207,16 @@ mod tests {
         assert_eq!(floats(p.ops(arm)), 2);
     }
 
+    fn check_load(mut p: Program, main: crate::ir::FunctionId, overwrite: bool) {
+        let expected = returned(&p, main);
+        sink(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(returned(&p, main), expected);
+        let outer = p.ops(p.function(main).body().unwrap());
+        let stayed = outer.iter().any(|op| matches!(op, Op::Load { .. }));
+        assert_eq!(stayed, overwrite);
+    }
+
     #[test]
     fn delays_a_load_across_nested_tests_only_if_neither_arm_writes() {
         use crate::ir::{Offset, Width};
@@ -245,15 +254,7 @@ mod tests {
                 );
                 b.ret(&answer);
             });
-            let expected = returned(&p, main);
-            sink(&mut p);
-            validate(&p).unwrap();
-            assert_eq!(returned(&p, main), expected);
-            let outer = p.ops(p.function(main).body().unwrap());
-            assert_eq!(
-                outer.iter().any(|op| matches!(op, Op::Load { .. })),
-                overwrite
-            );
+            check_load(p, main, overwrite);
         }
     }
 
@@ -285,15 +286,7 @@ mod tests {
                 );
                 b.ret(&result[..1]);
             });
-            let expected = returned(&p, main);
-            sink(&mut p);
-            validate(&p).unwrap();
-            assert_eq!(returned(&p, main), expected);
-            let outer = p.ops(p.function(main).body().unwrap());
-            assert_eq!(
-                outer.iter().any(|op| matches!(op, Op::Load { .. })),
-                overwrite
-            );
+            check_load(p, main, overwrite);
         }
     }
 
