@@ -222,9 +222,11 @@ does neither.
   computes returned pieces and destinations together on first use.
   Both `emit barb --facts` and `report` read these tables.
 - `barb/src/flow.rs` identifies reachable match arms and recursive
-  calls in tail position. Barb also recognizes decimal builders and
-  proves when a builder preserves ASCII. Machine lowering decides
-  whether a target can use these results.
+  calls in tail position. Barb also recognizes decimal builders, proves
+  when a builder preserves ASCII, and finds walks that skip bytes until
+  one equals a constant or a parameter every step passes on unchanged.
+  Machine lowering decides whether a target can use these results, and
+  skips such a walk's misses with one search for the byte.
 - `barb/src/list_flow.rs` traces list origins, lengths and joins through
   calls and stored fields. Machine lowering requests this evidence when
   choosing bounded text layouts or explaining choices in a report.
