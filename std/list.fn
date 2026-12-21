@@ -495,10 +495,13 @@ List(a) : [Nil, Cons(a, List(a))].(
   # `windows`.
   blocks : (List(a), Nat) -> {complete: List(List(a)), remainder: List(a)}
   blocks(values, 0) -> {complete: [], remainder: values}
-  blocks(values, size is Succ(width)) -> blocks_into(values, values, (size, width), [])
+  blocks(values, size) -> blocks_from(values, size, [])
   expect [1, 2, 3, 4, 5].blocks(2) == {complete: [[1, 2], [3, 4]], remainder: [5]}
   expect [1, 2, 3, 4].blocks(2) == {complete: [[1, 2], [3, 4]], remainder: []}
   expect [1, 2].blocks(0) == {complete: [], remainder: [1, 2]}
+  expect [1, 2].blocks(3) == {complete: [], remainder: [1, 2]}
+  expect [1, 2, 3].blocks(1) == {complete: [[1], [2], [3]], remainder: []}
+  expect [0].drop(1).blocks(2) == {complete: [], remainder: []}
 
   # Applies a function to each element while carrying a value from the left, and
   # returns the final value with the results.
@@ -641,15 +644,9 @@ fold_back : (List(a), b, (a, b) -> b) -> b
 fold_back([], state, _) -> state
 fold_back([head, *tail], state, f) -> fold_back(tail, f(head, state), f)
 
-# `start` is the beginning of the current block.
-# `left` counts its elements after the current head.
-# `List.take` returns the block without copying it.
-blocks_into : (List(a), List(a), (Nat, Nat), List(List(a))) -> {complete: List(List(a)), remainder: List(a)}
-blocks_into([], start, _, done) -> {complete: reverse_into(done, []), remainder: start}
-blocks_into([_, *rest], start, (width, 0), done) ->
-  blocks_into(rest, rest, (width, width - 1), [List.take(start, width), *done])
-blocks_into([_, *rest], start, (width, Succ(left)), done) ->
-  blocks_into(rest, start, (width, left), done)
+blocks_from : (List(a), Nat, List(List(a))) -> {complete: List(List(a)), remainder: List(a)}
+blocks_from(values, size, complete) if values.len() < size then {complete, remainder: values}
+blocks_from(values, size, complete) -> blocks_from(values.drop(size), size, complete.append(values.take(size)))
 
 front : List(a) -> Result(a, [OutOfBounds])
 front([]) -> Err(OutOfBounds)
