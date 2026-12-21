@@ -191,7 +191,6 @@ const SIMPLIFICATION: &[Pass] = &[
     }),
     ("downward", super::downward::downward),
     ("from-end", super::from_end::from_end),
-    ("prefixes", super::seed::prefixes),
     ("fuse", super::fuse::fuse),
     ("heads", super::head::heads),
     ("in-place", super::inplace::in_place),
