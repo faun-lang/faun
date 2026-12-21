@@ -41,15 +41,8 @@ target/release/faun build --target aarch64-macos examples/hello.fn -o target/hel
 - `--symbols` writes a symbol table, which `nm`, `sample` and `lldb` read.
 - Images are whole 16 KiB pages, so their sizes say little.
 
-## Testing on a Mac from elsewhere
+## Testing
 
-The shared conformance cases run what this target builds. On an Apple
-Silicon Mac they run it in place, as CI's `macos` job does, which also runs
-programs through the CLI with `cargo test -p faun --test macos`. Elsewhere, `FAUN_AARCH64_RUNNER` names a
-command that runs an image there, and `mac/run` copies it over ssh to the
-Mac that `FAUN_MAC` names:
-
-```sh
-FAUN_MAC=mac FAUN_AARCH64_RUNNER=$PWD/crates/targets/aarch64/mac/run \
-  nix develop -c cargo test --release -p faun-aarch64
-```
+The shared conformance cases run on an Apple Silicon Mac, as in CI's `macos`
+job, which also runs programs through the CLI with
+`cargo test -p faun --test macos`.

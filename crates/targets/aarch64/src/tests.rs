@@ -9,4 +9,4 @@ mod shared;
 mod hosted;
 
 const TARGET: Aarch64Macos = Aarch64Macos;
-const RUNNER: Option<&str> = option_env!("FAUN_AARCH64_RUNNER");
+const RUNNER: Option<&str> = None;
