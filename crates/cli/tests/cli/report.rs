@@ -248,7 +248,7 @@ fn rejects_retired_facts_views_and_missing_definitions() {
 #[test]
 fn reporting_preserves_machine_contracts_and_operations() {
     use faun_machine::targets::Target;
-    use faun_x86_64_linux::X86_64_LINUX;
+    use faun_x86_64::X86_64_LINUX;
     let routines = X86_64_LINUX.routines();
     for name in ["returned-pieces", "tree", "family"] {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/report/{name}.fn"));

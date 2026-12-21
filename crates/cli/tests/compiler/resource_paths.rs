@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 
 use crate::support::{Package, Tracked, run_tracking_files};
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_x86_64::X86_64_LINUX;
 
 /// `FAUN_RESOURCE_CASES` overrides this count.
 const CASES: usize = 80;

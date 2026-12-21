@@ -3,12 +3,12 @@
 
 use std::time::{Duration, Instant};
 
-use faun_armv6m_mkr1010::Armv6mMkr1010;
+use faun_armv6m::Armv6mMkr1010;
 use faun_machine::targets::{SymbolTable, Target};
 use faun_mos6502::Mos6502Sim65;
-use faun_wasm32_wasi::Wasm32Wasi;
-use faun_x86_64_linux::X86_64_LINUX;
-use faun_x86_64_windows::X86_64_WINDOWS;
+use faun_wasm32::Wasm32Wasi;
+use faun_x86_64::X86_64_LINUX;
+use faun_x86_64::X86_64_WINDOWS;
 
 use crate::support::{Package, Ran, faun};
 

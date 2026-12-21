@@ -1,0 +1,18 @@
+[package]
+name = "faun-armv6m"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The armv6m-mkr1010 target for Faun"
+
+[dependencies]
+faun-barb.workspace = true
+faun-machine.workspace = true
+faun-regalloc.workspace = true
+
+[dev-dependencies]
+faun-machine = { workspace = true, features = ["test-support"] }
+faun-syntax.workspace = true
+
+[lints]
+workspace = true

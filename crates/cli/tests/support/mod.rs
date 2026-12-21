@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use faun_machine::ir::evaluate::{self, Error, Host, HostResult, Memory};
 use faun_machine::targets::Target;
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_x86_64::X86_64_LINUX;
 use num_bigint::BigUint;
 
 pub(crate) mod emitted;

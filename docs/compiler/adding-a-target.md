@@ -142,14 +142,14 @@ in [crates/targets](../../crates/targets) and register the target in
 
 Each target keeps its system routines in its own table, each a name and a small
 function that performs the routine with the target's code generator, as
-[the mkr1010's](../../crates/targets/armv6m-mkr1010/src/system/mod.rs) and
+[the mkr1010's](../../crates/targets/armv6m/src/system/mod.rs) and
 [the 6502's](../../crates/targets/mos6502/src/system/mod.rs) do. The table is the
 only list of the routines: `provides` asks it, and the code generator finds each
 call's routine in it.
 
 Where the image must be settled before any code is written, an entry also says
 what its routine needs, as each entry in
-[wasm's](../../crates/targets/wasm32-wasi/src/system/mod.rs) names the WASI
+[wasm's](../../crates/targets/wasm32/src/system/mod.rs) names the WASI
 functions it imports and says whether it ends the program, and each in the
 6502's says whether the start fetches the arguments for it, whether memory keeps a
 heap for it, and how many bits of its operands it reads. Where the code is
@@ -159,11 +159,11 @@ for a routine by name outside its table: a fact about a routine comes from its
 entry, its instructions or its declaration.
 
 A target that allocates registers with
-[the shared selector](../../crates/codegen/regalloc/src/selection.rs) builds each
+[the shared selector](../../crates/regalloc/src/selection.rs) builds each
 routine where the program calls it, during selection, as the tables of
-[macOS](../../crates/targets/aarch64-macos/src/system/mod.rs),
-[Linux](../../crates/targets/x86-64-linux/src/system/mod.rs) and
-[Windows](../../crates/targets/x86-64-windows/src/system/mod.rs) do. An entry is a
+[macOS](../../crates/targets/aarch64/src/system/mod.rs),
+[Linux](../../crates/targets/x86-64/src/linux/system/mod.rs) and
+[Windows](../../crates/targets/x86-64/src/windows/system/mod.rs) do. An entry is a
 name and a function that takes the call's operands and returns what holds its
 result, and it builds the routine from the same instructions selection uses for
 everything else, appended with `Selector::emit_vregs` over registers from
@@ -207,11 +207,11 @@ that no name is listed twice. No code generator has an operation of its own for 
 routine, and nothing shared between targets names one: two targets that perform the
 same routine each write it in their own table.
 
-Look in [crates/codegen](../../crates/codegen) for reusable instruction
+Look in [crates/targets](../../crates/targets) for reusable instruction
 selection, register allocation and encoding. For example, Linux and
-Windows both use [x86-64](../../crates/codegen/x86-64), and macOS
+Windows both use [x86-64](../../crates/targets/x86-64), and macOS
 uses the shared selector and allocator of
-[regalloc](../../crates/codegen/regalloc) with its own lowering and encoding.
+[regalloc](../../crates/regalloc) with its own lowering and encoding.
 Each supplies its own startup code, system routines and executable format.
 
 ## Tests

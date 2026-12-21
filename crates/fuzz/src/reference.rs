@@ -12,7 +12,7 @@ use std::time::Duration;
 use faun_machine::ir::evaluate::{self, Error, Host, HostResult, Memory};
 use faun_machine::ir::natural::live_objects;
 use faun_machine::targets::Target;
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_x86_64::X86_64_LINUX;
 use num_bigint::BigUint;
 
 use crate::oracle::{BUILD_MEMORY, NOT_LOWERED, Observation, finished, limited};
