@@ -26,6 +26,12 @@ with a tuple or record it destructures is passed the fields instead, as
 parameters of their own, before ranges are read
 ([why](#why-pass-a-recursion-the-fields-of-its-tuples)).
 
+A signed number is a sign and a natural, and its arithmetic builds each
+one from the fields of others. So each family of signed numbers, those
+that can flow into one another, is made a type of its own before ranges
+are read, with fields of its own
+([why](#why-is-each-family-of-signed-numbers-a-type-of-its-own)).
+
 ### Bounds derived from the program
 
 - A loop's entry arguments and recursive calls give the bounds of stepped
@@ -330,6 +336,36 @@ float. The `sin` benchmark tests `|x| < 2^-26` through a shift that Barb
 leaves as a call. Joined at the helper, the argument of `sine_moderate`
 could be zero. Walked where it is called, the test bounds it to `2^-26`.
 
+### Why is each family of signed numbers a type of its own?
+
+`Int` is `Pos(Nat)` or `NegSucc(Nat)`. A sum reads its operands' fields and
+builds its result into the same two, so one interval for each field covered
+every sum and product in the program and settled on anything. No `Int` had
+a bound in 68 of 69 benchmark programs, and the difference of two bytes was
+a test of two tags and a subtraction of naturals.
+
+A value's type decides which fields it reads and builds. So where every
+constructor of a type holds naturals alone, Barb renames the type apart
+before ranges are read: values that can meet, in a match's result, a
+parameter or a field, keep one name, and values that cannot get two. The
+analysis and Machine IR are as they were. They find more types, each
+bounded by what is built into it, and a signed number whose operands are
+bounded is a tag and a word. On x86-64 the benchmark `camera-pipe` ran
+96.6 billion instructions and runs 78.4, and `records` ran 9.5 billion and
+runs 7.2. The solver already follows a value's fields through a body, but
+Machine IR lays a type out once, from the one interval of each field. A
+bound for each value would have needed a layout for each value.
+
+A definition is not copied for the families it is passed, as it is for
+lists. Every call's numbers join in one family for each parameter, as
+every call's naturals join in one interval. Copies would need to know
+which families have the same layout, which costs a solve of the whole
+program before the real one, 7 to 10% of compile time where it ran.
+
+A number read from input has no bound, nor has one a loop grows, nor
+anything in a family with either. Every number kept in one field of a
+recursive type is one family, as every element of a `List(Int)` is.
+
 ### When can a caller choose one arm of a shared definition?
 
 A byte and an arbitrary natural can both reach `F32.round_of_nat`. Their
@@ -364,6 +400,7 @@ the comparison held, as long as the bound is below half a word.
 
 ## History
 
+- **2026-12-20:** a type of its own for each family of signed numbers.
 - **2026-12-14:** magnitudes of floats.
 - **2026-12-14:** a product's error split exactly where both factors are proven in range.
 - **2026-12-09:** pentagons and bounds derived from recursive edges,

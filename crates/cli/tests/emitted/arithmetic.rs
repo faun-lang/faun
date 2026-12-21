@@ -1030,10 +1030,10 @@ fn a_bounded_quotient_has_a_word_path_and_a_wide_product_fallback() {
 /// caller-independent proof is exercised.
 const SUMS: usize = 16;
 
-#[test]
-fn signed_addition_needs_both_mixed_sign_equations() {
+/// Prints the sum of a number read from input and `second`.
+fn signed_sums(second: &str) -> String {
     let prints = "host.println!(plus(a, b).inspect())\n".repeat(SUMS);
-    let source = format!(
+    format!(
         r"
         import std {{Pos, NegSucc, Succ}}
 
@@ -1052,12 +1052,17 @@ fn signed_addition_needs_both_mixed_sign_equations() {
           args = host.args!()
           a = args.get(1).and_then(Int.from_utf8).ok_or(0)
           args = host.args!()
-          b = args.get(2).and_then(Int.from_utf8).ok_or(0)
+          b = {second}
           {prints}
           host.exit!(0)
         )
         "
-    );
+    )
+}
+
+#[test]
+fn signed_addition_needs_both_mixed_sign_equations() {
+    let source = signed_sums("args.get(2).and_then(Int.from_utf8).ok_or(0)");
     let guard = Pattern::Uses(1 << 63 | 1);
     let emitted = Emitted::of(Stage::Target, &source);
     assert_eq!(emitted.function("plus").count(guard), 1);
@@ -1065,6 +1070,16 @@ fn signed_addition_needs_both_mixed_sign_equations() {
     let emitted = Emitted::of(Stage::Target, &different);
     assert_eq!(emitted.function("plus").count(guard), 0);
     check_signed_sums(&source);
+}
+
+/// One operand is read and the other grown in a loop, so each is a family
+/// of its own and neither has a bound. The adder is still one definition.
+#[test]
+fn signed_addition_keeps_its_word_path_between_families() {
+    let source = signed_sums("args.fold(0, |sum, word| Int.of_nat(word.len()) - sum * 3)");
+    let emitted = Emitted::of(Stage::Target, &source);
+    let guard = Pattern::Uses(1 << 63 | 1);
+    assert_eq!(emitted.function("plus").count(guard), 1);
 }
 
 fn check_signed_sums(source: &str) {
