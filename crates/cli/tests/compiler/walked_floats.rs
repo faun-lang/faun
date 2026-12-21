@@ -34,6 +34,7 @@ struct Program {
 
 /// Each size keeps a program to a fraction of a second with its float
 /// routines walked.
+#[expect(clippy::too_many_lines, reason = "one list of every program")]
 fn collect_programs() -> Vec<Program> {
     let examples = repository().join("examples");
     let kernels = repository().join("eval/workloads");
@@ -60,23 +61,22 @@ fn collect_programs() -> Vec<Program> {
     let mut probes: Vec<_> = std::fs::read_dir(repository().join("eval/probes"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "fn"))
         .collect();
     probes.sort();
     programs.extend(probes.into_iter().map(|source| Program {
         source,
         input: Input::Argument("8"),
     }));
-    programs.extend([
-        Program {
-            source: examples.join("newton.fn"),
-            input: Input::Nothing,
-        },
-        Program {
-            source: examples.join("nbody-untyped/main.fn"),
-            input: Input::Argument("50"),
-        },
-    ]);
+    programs.extend(
+        [
+            ("newton.fn", Input::Nothing),
+            ("nbody-untyped/main.fn", Input::Argument("50")),
+        ]
+        .map(|(name, input)| Program {
+            source: examples.join(name),
+            input,
+        }),
+    );
     programs
 }
 
