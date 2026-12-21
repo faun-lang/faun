@@ -5,6 +5,7 @@
 //! Leave the tail and any unsafe overlap to the original scalar loop.
 
 mod floats;
+mod rows;
 mod sums;
 #[cfg(test)]
 mod tests;
@@ -58,12 +59,14 @@ pub(crate) fn widen(p: Program, batch: Batch) -> Program {
         if let Op::Loop { body, .. } = *op {
             if let Some(map) = Map::read(&p, &defs, body, batch) {
                 pass.maps.insert(body, map);
+            } else if let Some((first, row)) = rows::read(&p, &defs, body, batch) {
+                pass.rows.insert(first, row);
             } else if let Some(sum) = sums::Sum::read(&p, &defs, body) {
                 pass.sums.insert(body, sum);
             }
         }
     }
-    if pass.maps.is_empty() && pass.sums.is_empty() {
+    if pass.rows.is_empty() && pass.maps.is_empty() && pass.sums.is_empty() {
         return p;
     }
     let mut result = rewrite::rebuild(&p, &mut pass);
@@ -73,6 +76,7 @@ pub(crate) fn widen(p: Program, batch: Batch) -> Program {
 
 #[derive(Default)]
 struct Wide {
+    rows: HashMap<ValueId, rows::Row>,
     maps: HashMap<RegionId, Map>,
     sums: HashMap<RegionId, sums::Sum>,
     chunks: Vec<Chunk>,
@@ -80,6 +84,12 @@ struct Wide {
 
 impl Pass for Wide {
     fn op(&mut self, r: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
+        if !self.rows.is_empty()
+            && let [first] = results
+            && let Some(row) = self.rows.remove(first)
+        {
+            row.emit(r, b, &mut self.chunks);
+        }
         let Op::Loop { body, initial } = op else {
             return false;
         };
@@ -299,7 +309,7 @@ impl Map {
             if walk.format.is_some() && batch != Batch::Sixteen {
                 return None;
             }
-            return Self::scan(p, batch, walk, body, p.ops(body).len() - 3, vec![]);
+            return Self::scan(p, batch, walk, body, p.ops(body).len() - 3, vec![], &[]);
         }
         if batch != Batch::Sixteen {
             return None;
@@ -314,6 +324,7 @@ impl Map {
         body: RegionId,
         len: usize,
         mut addresses: Vec<(Op, ValueId)>,
+        indices: &[ValueId],
     ) -> Option<Self> {
         let mut kind = HashMap::default();
         if let Some(cursor) = &walk.cursor {
@@ -321,6 +332,9 @@ impl Map {
             kind.insert(walk.index, Kind::Scaled);
         } else {
             kind.insert(walk.index, Kind::Index);
+            for &v in indices {
+                kind.insert(v, Kind::Index);
+            }
         }
         let mut reads = vec![];
         let mut lanes = vec![];
