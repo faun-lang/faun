@@ -254,6 +254,9 @@ walk for a list built once, and gets none.
 - **2026-12-20:** a loop that enters no other takes copies of its small
   helpers after simplification. Before, a helper refused for what it cost
   unfolded stayed a call.
+- **2026-12-20:** a match on one value in the only wrapper its type has is
+  not read through. Before, what followed a choice of two words was written
+  in both arms, which split the rank a float's order is read from.
 - **2026-11-17:** `List.range` builds front to back. Before, it built from
   the end and no fold could fuse with it.
 
