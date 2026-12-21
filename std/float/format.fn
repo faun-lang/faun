@@ -25,7 +25,7 @@
 # here produces that pattern; a hardware backend may produce any NaN and skip
 # the fixup. Rounding is round-to-nearest-even only; there is no rounding
 # mode and no status flag, both being state a pure function cannot hold. The
-# contract as a whole is stated in docs/language/values/floats.md.
+# contract as a whole is stated in docs/language/numbers.md.
 
 import nat {Succ}
 
