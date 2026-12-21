@@ -63,9 +63,9 @@ value.
 A function that pairs two values of one shape, `(F(a, e), F(b, e), (a, b) ->
 c) -> F(c, e)`, also takes a record of them. `Result.map2({width:
 Nat.from_str(w), height: Nat.from_str(h)})` is `Ok` of a record of numbers,
-or the first `Err` in name order. The command-line and JSON libraries are
-built on this. The function needs a written signature, since its shape is
-all that counts, and the record two fields or more.
+or the first `Err` in name order. The command-line library is built
+on this. The function needs a written signature, since its shape is all that
+counts, and the record two fields or more.
 
 ## Tuples
 
