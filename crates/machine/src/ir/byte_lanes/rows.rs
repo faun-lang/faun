@@ -1,4 +1,4 @@
-//! Vectorize a guarded byte map after entering its active interval.
+//! Vectorize a guarded map after entering its active interval.
 //! A flat map can also carry a column and optionally a row counter.
 //! Stop before rollover and resume the scalar loop for all borders,
 //! partial batches, failed bounds checks and unsafe overlap.
@@ -10,7 +10,11 @@ use super::{
     Relation, ValueId, W, Walk, Width,
 };
 
+mod stencil;
+
 pub(super) struct Row {
+    // Extra loop parameters and whether they advance with the index.
+    post: Option<Vec<(ValueId, bool)>>,
     map: Map,
     grid: Option<Grid>,
     upper: Option<ValueId>,
@@ -35,6 +39,12 @@ impl Row {
         let end = r.value(self.map.walk.end);
         let mut count = b.binary_at(W, Binary::Sub, end, index);
         let mut past = b.compare(Relation::Less, end, index);
+        if self.post.is_some() {
+            // The scalar last iteration supplies the loop results.
+            let empty = b.compare(Relation::Equal, end, index);
+            past = b.binary(Binary::Or, past, empty);
+            count = b.binary(Binary::Sub, count, one);
+        }
         // Range refinement can give the end one more bit than the
         // loop parameter. Do not advance across a narrow index wrap.
         if !b.class(end).fits(b.class(index), r.source().word()) {
@@ -86,17 +96,18 @@ impl Row {
                         let sum = b.binary_at(W, Binary::Add, v, n);
                         b.convert(b.class(v), sum)
                     };
-                    let next = advance(b, index);
-                    if let Some(grid) = self.grid {
-                        let x = advance(b, r.value(grid.column));
-                        if let Some(y) = grid.row {
-                            b.continue_(&[next, x, r.value(y)]);
-                        } else {
-                            b.continue_(&[next, x]);
-                        }
-                    } else {
-                        b.continue_(&[next]);
+                    let mut args = vec![advance(b, index)];
+                    for &(param, step) in self.post.as_deref().unwrap_or_default() {
+                        let value = r.value(param);
+                        args.push(if step { advance(b, value) } else { value });
                     }
+                    if let Some(grid) = self.grid {
+                        args.push(advance(b, r.value(grid.column)));
+                        if let Some(y) = grid.row {
+                            args.push(r.value(y));
+                        }
+                    }
+                    b.continue_(&args);
                 },
             );
         });
@@ -127,7 +138,7 @@ fn step(
     let grid = if coords.is_empty() {
         None
     } else {
-        Some(rollover(p, defs, region, coords, updated)?)
+        Some(rollover(p, defs, region, coords, updated, 0)?)
     };
     Some((next, grid))
 }
@@ -138,9 +149,10 @@ fn rollover(
     region: RegionId,
     coords: &[ValueId],
     updated: &[ValueId],
+    tail: usize,
 ) -> Option<Grid> {
     let (&column, rows) = coords.split_first()?;
-    let (last, results) = p.walk(region).next_back()?;
+    let (last, results) = p.walk(region).nth_back(tail)?;
     let Op::If {
         condition,
         else_region,
@@ -187,17 +199,9 @@ fn interior(
 ) -> Option<(RegionId, Option<ValueId>)> {
     let mut upper = None;
     loop {
-        let (arm, mut base, bound) = border(p, defs, value, index, local)?;
+        let (arm, base, bound) = border(p, defs, value, index, local)?;
         if let Some(g) = grid {
-            while let Some(Op::Convert { value }) = defs.op(base) {
-                if !p.class(g.width).fits(p.class(base), p.word()) {
-                    return None;
-                }
-                base = value;
-            }
-            if base != g.column && Some(base) != g.row || bound.is_some_and(|v| v != g.width) {
-                return None;
-            }
+            g.check(p, defs, base, bound)?;
         } else {
             if base != index || bound.is_some() && upper.is_some() {
                 return None;
@@ -246,7 +250,12 @@ fn border(
         Relation::Equal if matches!(defs.op(right), Some(Op::Constant { value: 0 })) => {
             (else_region, left, None)
         }
-        Relation::Less if constant(right) && left == index => (else_region, left, None),
+        Relation::Less
+            if constant(right)
+                && (left == index || !matches!(defs.op(left), Some(Op::Binary { .. }))) =>
+        {
+            (else_region, left, None)
+        }
         Relation::Less if constant(left) => (then_region, right, None),
         Relation::Less if !local.contains(&right) => {
             let Op::Binary { left: base, .. } = defs.op(left)? else {
@@ -282,14 +291,28 @@ pub(super) fn read(
 ) -> Option<(ValueId, Row)> {
     let params = p.values(p.region(body).params);
     let (&index, coords) = params.split_first()?;
+    if batch == Batch::Sixteen && coords.len() >= 2 && p.ops(body).len() >= 5 {
+        return stencil::read(p, defs, body, index, coords);
+    }
     if coords.len() > 2 {
         return None;
     }
+    byte_map(p, defs, body, batch, index, coords)
+}
+
+fn byte_map(
+    p: &Program,
+    defs: &Definitions<'_>,
+    body: RegionId,
+    batch: Batch,
+    index: ValueId,
+    coords: &[ValueId],
+) -> Option<(ValueId, Row)> {
     let (end, region) = header(p, body, index)?;
     let region = skip_constants(p, defs, region)?;
     let (next, grid) = step(p, defs, region, index, coords)?;
     let mut local = FxHashSet::default();
-    local.extend(params.iter().copied());
+    local.extend(p.values(p.region(body).params).iter().copied());
     for (_, outs) in p.walk_within(body) {
         local.extend(outs.iter().copied());
     }
@@ -299,10 +322,7 @@ pub(super) fn read(
     let store = store(p, region, grid.is_some())?;
     let dest = store.dest;
     let (arm, upper) = interior(p, defs, store.value, index, grid, &local)?;
-    let &[stored] = p.yielded(arm)? else {
-        return None;
-    };
-    let &[first] = p.walk(arm).next()?.1 else {
+    let (&[stored], &[first]) = (p.yielded(arm)?, p.walk(arm).next()?.1) else {
         return None;
     };
     let ops = calculation(p, defs, arm, index, next, dest, local)?;
@@ -316,7 +336,15 @@ pub(super) fn read(
         cursor: None,
     };
     let map = Map::scan(p, batch, walk, ops, store.prefix, &[dest, next])?;
-    Some((first, Row { map, grid, upper }))
+    Some((
+        first,
+        Row {
+            map,
+            grid,
+            upper,
+            post: None,
+        },
+    ))
 }
 
 // Splice a checked load into the straight-line calculation. Its
@@ -528,4 +556,25 @@ fn calculation<'a>(
         }
     }
     Some(ops)
+}
+
+impl Grid {
+    fn check(
+        self,
+        p: &Program,
+        defs: &Definitions<'_>,
+        mut base: ValueId,
+        bound: Option<ValueId>,
+    ) -> Option<()> {
+        while let Some(Op::Convert { value }) = defs.op(base) {
+            if !p.class(self.width).fits(p.class(base), p.word()) {
+                return None;
+            }
+            base = value;
+        }
+        if base != self.column && Some(base) != self.row || bound.is_some_and(|v| v != self.width) {
+            return None;
+        }
+        Some(())
+    }
 }

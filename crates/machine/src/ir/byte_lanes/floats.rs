@@ -20,10 +20,12 @@ pub(super) fn classify(
     get: impl Fn(ValueId) -> Kind,
 ) -> Option<Kind> {
     use Kind::{Index, Scalar, Scaled};
+    use Operation::{Add, Div, Mul, Sub};
     let k = match op {
         Op::Constant { .. } => Scalar,
         Op::Convert { value } if !matches!(get(value), Kind::Float) => get(value),
         Op::Binary { op, left, right } => match (op, get(left), get(right)) {
+            (Binary::Add | Binary::Sub | Binary::Mul, Scalar, Scalar) => Scalar,
             (Binary::Add | Binary::Sub, k @ (Index | Scaled), Scalar)
             | (Binary::Add, Scalar, k @ (Index | Scaled)) => k,
             _ => return None,
@@ -46,10 +48,7 @@ pub(super) fn classify(
         }
         Op::Float { float, operands }
             if float.format == f
-                && matches!(
-                    float.operation,
-                    Operation::Add | Operation::Sub | Operation::Mul | Operation::Div
-                )
+                && matches!(float.operation, Add | Sub | Mul | Div)
                 && p.values(operands)
                     .iter()
                     .all(|&v| matches!(get(v), Scalar | Kind::Float)) =>
