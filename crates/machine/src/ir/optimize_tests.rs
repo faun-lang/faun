@@ -569,6 +569,124 @@ fn shifts_for_power_of_two_quotient() {
     }
 }
 
+/// How many products are left of `value * (1 << count)` wrapped at 64 bits,
+/// with the count read at `counted`, checked against the wrapped product.
+fn wrapped_power_products(counted: Class, value: u64, count: u64) -> usize {
+    let wide = Class::fixed(64);
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let value = unknown(b, wide, value);
+        let count = unknown(b, counted, count);
+        let one = b.constant(wide, 1);
+        let power = b.binary_at(wide, Binary::ShiftUp, one, count);
+        let product = b.binary_at(wide, Binary::Mul, value, power);
+        let answer = b.convert(Class::Word, product);
+        b.ret(&[answer]);
+    });
+    let held = settled(&p);
+    let wrapped = value.wrapping_mul(1 << count);
+    assert_eq!(returns(&held), BigUint::from(wrapped));
+    count_op(&held, Binary::Mul)
+}
+
+fn count_op(p: &Program, expected: Binary) -> usize {
+    count(
+        p,
+        |op| matches!(*op, Op::Binary { op, .. } if op == expected),
+    )
+}
+
+/// A wrapping product by a power of two below the width drops the bits a
+/// shift by its exponent drops.
+#[test]
+fn shifts_for_wrapping_product_by_power_below_width() {
+    for (value, count) in [(3, 5), (u64::MAX - 5, 63), (0x8000_0000_0000_0001, 1)] {
+        assert_eq!(wrapped_power_products(Class::fixed(6), value, count), 0);
+    }
+}
+
+/// By a power that may be the width or more the product is zero, where an
+/// instruction moves by the count modulo the width.
+#[test]
+fn keeps_wrapping_product_by_power_that_may_reach_width() {
+    assert_eq!(wrapped_power_products(Class::fixed(7), u64::MAX - 5, 3), 1);
+}
+
+/// How many float products and quotients are left of `dividend / by`, with
+/// `by` a constant where `known`, checked against the host's quotient.
+fn float_quotient(
+    format: barb::float::Format,
+    [dividend, by]: [u64; 2],
+    known: bool,
+) -> [usize; 2] {
+    use barb::float::{Float, Operation};
+    let class = Class::fixed(format.bits());
+    let divide = Float {
+        operation: Operation::Div,
+        format,
+    };
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let dividend = unknown(b, class, dividend);
+        let by = if known {
+            b.constant(class, by)
+        } else {
+            unknown(b, class, by)
+        };
+        let quotient = b.float(divide, &[dividend, by]);
+        let answer = b.convert(Class::Word, quotient);
+        b.ret(&[answer]);
+    });
+    let held = settled(&p);
+    assert_eq!(
+        returns(&held),
+        BigUint::from(divide.calculate(&[dividend, by]))
+    );
+    [Operation::Mul, Operation::Div].map(|expected| {
+        count(
+            &held,
+            |op| matches!(op, Op::Float { float, .. } if float.operation == expected),
+        )
+    })
+}
+
+/// A float quotient by a constant is a product only where the constant's
+/// reciprocal is exact: by a power of two that has a normal one.
+#[test]
+fn multiplies_for_float_quotient_by_exact_reciprocal() {
+    use barb::float::Format::{Binary32, Binary64};
+    let wide = f64::to_bits;
+    let narrow = |value: f32| u64::from(value.to_bits());
+    for (format, operands, products) in [
+        (Binary64, [3.0, 8.0].map(wide), 1),
+        (Binary64, [0.1, -0.25].map(wide), 1),
+        (Binary64, [f64::from_bits(1), 2f64.powi(53)].map(wide), 1),
+        (Binary64, [3.0, 10.0].map(wide), 0),
+        (Binary64, [3.0, 0.0].map(wide), 0),
+        (Binary64, [3.0, 2f64.powi(1023)].map(wide), 0),
+        (Binary64, [3.0, f64::from_bits(1)].map(wide), 0),
+        (Binary32, [3.0, 16.0].map(narrow), 1),
+        (Binary32, [3.0, 3.0].map(narrow), 0),
+        (Binary32, [3.0, 2f32.powi(127)].map(narrow), 0),
+    ] {
+        assert_eq!(
+            float_quotient(format, operands, true),
+            [products, 1 - products],
+            "{operands:x?} as {format}"
+        );
+    }
+}
+
+/// A float quotient by a power of two nothing knows stays a quotient.
+#[test]
+fn keeps_float_quotient_by_unknown_divisor() {
+    let operands = [3.0f64, 8.0].map(f64::to_bits);
+    assert_eq!(
+        float_quotient(barb::float::Format::Binary64, operands, false),
+        [0, 1]
+    );
+}
+
 /// A quotient or remainder by a power of two may be zero however narrow
 /// the dividend is: one over two is.
 #[test]
@@ -2430,6 +2548,39 @@ fn products_share_across_lower_bounds_but_keep_different_widths() {
                 op,
                 Op::Binary {
                     op: Binary::Mul,
+                    ..
+                }
+            )),
+            expected
+        );
+    }
+}
+
+/// A term lowered again for a sum is given the sum's range, as `i + n` is
+/// for `i + n + 1`: the same sum, held in as many bits.
+#[test]
+fn sums_share_across_ranges_of_one_width_but_keep_different_widths() {
+    for (high, expected) in [(200, 2), (65535, 3)] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let x = b.constant(Class::fixed(4), 3);
+            let y = b.constant(Class::fixed(4), 5);
+            let first = b.binary_at(Class::fixed(8), Binary::Add, x, y);
+            let range = Class::Bounded(Bounds {
+                low: 2,
+                high: Some(high),
+            });
+            let second = b.binary_at(range, Binary::Add, x, y);
+            let sum = b.binary_at(Class::Word, Binary::Add, first, second);
+            b.ret(&[sum]);
+        });
+        let shared = super::common::common(p);
+        assert_eq!(returns(&shared), BigUint::from(16u8));
+        assert_eq!(
+            count(&shared, |op| matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Add,
                     ..
                 }
             )),

@@ -1,29 +1,123 @@
-//! Keep float constants in the vector bank of a small, call-free counted loop.
+//! Keep constants in registers across a small counted loop that holds no
+//! call: float constants in the vector bank, and integers no instruction
+//! reading them can take as an immediate in the general bank.
+//!
+//! Each loop is keyed by the block before it, its preheader. A constant is
+//! written once before the outermost loop around its reader in which every
+//! loop, from the reader's own outwards, has room for it and holds no call,
+//! so a call in an outer loop still leaves a call-free inner loop its
+//! constants.
 
 use barb::index::Range;
-use faun_regalloc::registers::Rounds;
-use faun_regalloc::selection::{Inst, append};
+use faun_machine::ir::{FunctionId, Width};
+use faun_regalloc::FunctionId as Owner;
+use faun_regalloc::registers::{Rounds, Terminator};
+use faun_regalloc::selection::{Draft, Inst, append, source_function};
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
-use super::{BlockId, Extra, Immediate, Opcode, Selector, VReg, X86};
+use super::{BlockId, Described, Extra, GPRS, Immediate, Opcode, Reg, Selector, VReg, X86, XMMS};
 
 const FLOAT_CONSTANT: Opcode = Opcode::Target(Extra::FloatConstant);
+const KEPT_CONSTANT: Opcode = Opcode::Target(Extra::KeptConstant);
+
+/// The float values and constants a loop's instructions read, counted
+/// whether or not their ranges overlap, may take all vector registers but
+/// two, which temporary results need.
+const VECTOR_ROOM: usize = 14;
+
+/// The general registers live at once in a loop of the program's entry,
+/// kept constants with them, may take the thirteen the allocator assigns but
+/// one, which the fixed operands of a shift, a division or a multiplication
+/// need.
+const ENTRY_ROOM: usize = 12;
+
+/// In any other function they may take the eight a call overwrites but
+/// one, unless the function already needs more: a register the function
+/// keeps for its caller is saved and restored at every call, which can
+/// cost more than a short loop saves.
+const CALLED_ROOM: usize = 7;
+
+type Literal = (u64, u16);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Bank {
+    Vector,
+    General,
+}
 
 #[derive(Default)]
 struct Loop {
     floats: Set<VReg>,
-    constants: Set<Literal>,
-    blocked: bool,
+    float_constants: Set<Literal>,
+    /// The integers its instructions cannot take as immediates.
+    wide: Set<Literal>,
+    /// The blocks in it and in the loops inside it.
+    blocks: Vec<BlockId>,
+    /// Whether an instruction in it overwrites every vector register, or
+    /// more general registers than one, as a call does.
+    calls_vector: bool,
+    calls_general: bool,
     counted: bool,
+    owner: Option<Owner>,
+    /// The general registers it may take: all where its function keeps no
+    /// register for a caller, being the program's entry, or keeps some
+    /// already, and otherwise only those a call overwrites.
+    general_room: usize,
+    /// The most general registers live at once, where any integer is wide.
+    live: usize,
 }
 
-type Literal = (u64, u16);
+impl Loop {
+    fn has_room(&self, bank: Bank) -> bool {
+        match bank {
+            Bank::Vector => {
+                !self.calls_vector && self.floats.len() + self.float_constants.len() <= VECTOR_ROOM
+            }
+            Bank::General => !self.calls_general && self.live < self.general_room,
+        }
+    }
+}
 
 pub(super) fn hoist(selector: &mut Selector<'_, X86>) {
     let draft = &selector.draft;
-    if !draft.instructions.iter().any(|inst| is_float(inst.opcode)) {
+    let literals = literals(draft);
+    let has_floats = draft.instructions.iter().any(|inst| is_float(inst.opcode));
+    let has_wide = draft
+        .instructions
+        .iter()
+        .any(|&inst| reads_wide(draft, inst, &literals).next().is_some());
+    if !has_floats && !has_wide {
         return;
     }
+    let mut nest = Nest {
+        loops: Map::default(),
+        outer: &selector.loop_preheaders,
+    };
+    nest.measure(draft, &literals, selector.source.entry());
+    if has_wide {
+        nest.measure_live(draft, &literals);
+    }
+    let mut hoisted = Hoisted {
+        literals,
+        written: Map::default(),
+        room: nest
+            .loops
+            .iter()
+            .map(|(&at, usage)| (at, usage.general_room.saturating_sub(usage.live)))
+            .collect(),
+    };
+    for at in 0..selector.draft.blocks.len() {
+        let block = BlockId::at(at);
+        let (vector, general) = (
+            nest.chosen(block, Bank::Vector),
+            nest.chosen(block, Bank::General),
+        );
+        hoisted.block(&mut selector.draft, block, vector, general);
+    }
+}
+
+/// The number and width of each value a constant writes.
+fn literals(draft: &Draft<Extra, Reg>) -> Vec<Option<Literal>> {
     let mut literals = vec![None; draft.widths.len()];
     for inst in &draft.instructions {
         if let (Opcode::Constant, Immediate::Integer(number), Some(result)) =
@@ -32,52 +126,118 @@ pub(super) fn hoist(selector: &mut Selector<'_, X86>) {
             literals[result.index()] = Some((number, draft.widths[result.index()]));
         }
     }
-    let loops = loops(selector, &literals);
-    let mut hoisted = Hoisted {
-        literals,
-        written: Map::default(),
-    };
-    for at in 0..selector.draft.blocks.len() {
-        let Some(preheader) = selector.preheaders.get(at).copied().flatten() else {
-            continue;
-        };
-        if loops.get(&preheader).is_some_and(Loop::has_room) {
-            hoisted.block(selector, BlockId::at(at), preheader);
+    literals
+}
+
+/// Each loop by its preheader, with what the loops inside it hold.
+struct Nest<'a> {
+    loops: Map<BlockId, Loop>,
+    /// The preheader of the innermost loop each block is in, by block.
+    outer: &'a [Option<BlockId>],
+}
+
+impl Nest<'_> {
+    fn outer_of(&self, block: BlockId) -> Option<BlockId> {
+        self.outer.get(block.index()).copied().flatten()
+    }
+
+    fn measure(
+        &mut self,
+        draft: &Draft<Extra, Reg>,
+        literals: &[Option<Literal>],
+        entry: FunctionId,
+    ) {
+        for (id, block) in draft.blocks.iter_enumerated() {
+            let mut preheader = self.outer_of(id);
+            while let Some(at) = preheader {
+                let usage = self.loops.entry(at).or_default();
+                usage.blocks.push(id);
+                usage.counted |= block.rounds == Rounds::Many;
+                usage.general_room = if source_function(block.owner) == entry {
+                    ENTRY_ROOM
+                } else {
+                    CALLED_ROOM
+                };
+                usage.owner = Some(block.owner);
+                for &inst in &block.instructions {
+                    usage.read(draft, draft.instructions[inst], literals);
+                }
+                preheader = self.outer_of(at);
+            }
         }
+    }
+
+    /// Counts the general registers live at once in each loop that reads
+    /// a wide constant and holds no call, in those loops' functions alone.
+    fn measure_live(&mut self, draft: &Draft<Extra, Reg>, literals: &[Option<Literal>]) {
+        let owners: Set<Owner> = self
+            .loops
+            .values()
+            .filter(|usage| !usage.wide.is_empty() && !usage.calls_general)
+            .filter_map(|usage| usage.owner)
+            .collect();
+        if owners.is_empty() {
+            return;
+        }
+        let live = Live::of(draft, literals, &owners);
+        let mut peaks = Map::<Owner, usize>::default();
+        for (id, block) in draft.blocks.iter_enumerated() {
+            if owners.contains(&block.owner) {
+                let peak = peaks.entry(block.owner).or_default();
+                *peak = (*peak).max(live.most[id.index()]);
+            }
+        }
+        for usage in self.loops.values_mut() {
+            if usage.wide.is_empty() || usage.calls_general {
+                continue;
+            }
+            if usage
+                .owner
+                .is_some_and(|owner| peaks[&owner] > CALLED_ROOM + 1)
+            {
+                usage.general_room = ENTRY_ROOM;
+            }
+            usage.live = usage
+                .blocks
+                .iter()
+                .map(|&block| live.most[block.index()])
+                .max()
+                .unwrap_or(0);
+        }
+    }
+
+    /// The preheader of the outermost counted loop around `block` where it
+    /// and every loop inside it around `block` have room in `bank`.
+    fn chosen(&self, block: BlockId, bank: Bank) -> Option<BlockId> {
+        let mut chosen = None;
+        let mut preheader = self.outer_of(block);
+        while let Some(at) = preheader
+            && self.loops[&at].has_room(bank)
+        {
+            chosen = Some(at);
+            preheader = self.outer_of(at);
+        }
+        chosen.filter(|at| self.loops[at].counted)
     }
 }
 
 impl Loop {
-    fn has_room(&self) -> bool {
-        // Count every float operand in the loop, even ones with disjoint
-        // ranges, and leave vector registers for temporary results.
-        self.counted && !self.blocked && self.floats.len() + self.constants.len() <= 14
-    }
-}
-
-fn loops(selector: &Selector<'_, X86>, literals: &[Option<Literal>]) -> Map<BlockId, Loop> {
-    let mut loops = Map::<BlockId, Loop>::default();
-    for (id, block) in selector.draft.blocks.iter_enumerated() {
-        let Some(preheader) = selector.preheaders.get(id.index()).copied().flatten() else {
-            continue;
-        };
-        let usage = loops.entry(preheader).or_default();
-        usage.counted |= block.rounds == Rounds::Many;
-        for &inst in &block.instructions {
-            let inst = selector.draft.instructions[inst];
-            if is_float(inst.opcode) {
-                for &value in &selector.draft.operands[inst.operands.range()] {
-                    if let Some(literal) = literals[value.index()] {
-                        usage.constants.insert(literal);
-                    } else {
-                        usage.floats.insert(value);
-                    }
+    fn read(&mut self, draft: &Draft<Extra, Reg>, inst: Inst<Extra>, literals: &[Option<Literal>]) {
+        if is_float(inst.opcode) {
+            for &value in &draft.operands[inst.operands.range()] {
+                if let Some(literal) = literals[value.index()] {
+                    self.float_constants.insert(literal);
+                } else {
+                    self.floats.insert(value);
                 }
             }
-            usage.blocked |= inst.opcode == Opcode::Call;
         }
+        self.wide
+            .extend(reads_wide(draft, inst, literals).map(|(_, literal)| literal));
+        let clobbers = inst.opcode.clobbers();
+        self.calls_vector |= clobbers.0 & XMMS.0 != 0;
+        self.calls_general |= (clobbers.0 & GPRS.0).count_ones() > 1;
     }
-    loops
 }
 
 pub(super) const fn is_float(opcode: Opcode) -> bool {
@@ -90,42 +250,322 @@ pub(super) const fn is_float(opcode: Opcode) -> bool {
     )
 }
 
+/// The operands, by position, that `inst` reads from any general register
+/// and could not take as an immediate, with the constant each is.
+fn reads_wide<'a>(
+    draft: &'a Draft<Extra, Reg>,
+    inst: Inst<Extra>,
+    literals: &'a [Option<Literal>],
+) -> impl Iterator<Item = (usize, Literal)> + 'a {
+    let (positions, bits): (&[usize], u16) = match (inst.opcode, inst.immediate) {
+        (
+            Opcode::Add
+            | Opcode::Subtract
+            | Opcode::Monus
+            | Opcode::And
+            | Opcode::Or
+            | Opcode::Xor
+            | Opcode::Multiply,
+            Immediate::Bits(bits),
+        ) => (&[1], bits),
+        (Opcode::Equal | Opcode::Below, Immediate::Bits(bits)) => (&[0, 1], bits),
+        (Opcode::Store, Immediate::Memory { width, .. }) => (&[1], width_bits(width)),
+        _ => (&[], 0),
+    };
+    let operands = &draft.operands[inst.operands.range()];
+    positions.iter().filter_map(move |&at| {
+        let literal @ (number, _) = literals[operands.get(at)?.index()]?;
+        (!is_immediate(number, bits)).then_some((at, literal))
+    })
+}
+
+/// Whether an instruction `bits` wide can take `number` as its immediate,
+/// which sign-extends 32 bits to the operation's width.
+fn is_immediate(number: u64, bits: u16) -> bool {
+    i32::try_from(number.cast_signed()).is_ok() || (bits <= 32 && u32::try_from(number).is_ok())
+}
+
+const fn width_bits(width: Width) -> u16 {
+    match width {
+        Width::Byte => 8,
+        Width::Bits16 => 16,
+        Width::Bits32 => 32,
+        Width::Bits64 | Width::Word => 64,
+    }
+}
+
+/// The most general registers taken at once in each block.
+struct Live {
+    most: Vec<usize>,
+}
+
+impl Live {
+    /// Values a float instruction reads or writes, and those a constant
+    /// writes, which is written again just before its reader, are left out.
+    /// Only the blocks of `owners` are counted; the rest count none.
+    fn of(draft: &Draft<Extra, Reg>, literals: &[Option<Literal>], owners: &Set<Owner>) -> Self {
+        let uncounted = uncounted(draft, literals);
+        let counted = |value: &VReg| !uncounted[value.index()];
+        let count = draft.blocks.len();
+        let blocks: Vec<BlockId> = (0..count)
+            .map(BlockId::at)
+            .filter(|&id| owners.contains(&draft.blocks[id].owner))
+            .collect();
+        let mut live_in = vec![Set::<VReg>::default(); count];
+        let mut writes = vec![Set::<VReg>::default(); count];
+        for &id in &blocks {
+            (live_in[id.index()], writes[id.index()]) = reads_and_writes(draft, id, &counted);
+        }
+        let mut out = vec![Set::<VReg>::default(); count];
+        // Each pass only adds to the sets, so a pass that grows none ends.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &id in blocks.iter().rev() {
+                let at = id.index();
+                for target in successors(draft.blocks[id].terminator) {
+                    let added: Vec<VReg> = live_in[target.index()]
+                        .iter()
+                        .filter(|value| !out[at].contains(value))
+                        .copied()
+                        .collect();
+                    for value in added {
+                        out[at].insert(value);
+                        if !writes[at].contains(&value) && live_in[at].insert(value) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        let mut most = vec![0; count];
+        for &id in &blocks {
+            most[id.index()] = most_in(draft, id, &out[id.index()], &counted);
+        }
+        Self { most }
+    }
+}
+
+/// What `block` reads before writing it, and what it writes.
+fn reads_and_writes(
+    draft: &Draft<Extra, Reg>,
+    block: BlockId,
+    counted: &impl Fn(&VReg) -> bool,
+) -> (Set<VReg>, Set<VReg>) {
+    let block = &draft.blocks[block];
+    let mut read: Set<VReg> = terminator_reads(draft, block.terminator)
+        .filter(counted)
+        .collect();
+    let mut written = Set::default();
+    for &inst in block.instructions.iter().rev() {
+        let inst = draft.instructions[inst];
+        if let Some(result) = inst.result {
+            read.remove(&result);
+            written.insert(result);
+        }
+        read.extend(
+            draft.operands[inst.operands.range()]
+                .iter()
+                .copied()
+                .filter(counted),
+        );
+    }
+    for param in &block.params {
+        read.remove(param);
+        written.insert(*param);
+    }
+    (read, written)
+}
+
+/// The most general registers taken at once in `block`, where `out` is
+/// live as it ends: by values live past each instruction or read or
+/// written by it, and by what it overwrites besides its result.
+fn most_in(
+    draft: &Draft<Extra, Reg>,
+    block: BlockId,
+    out: &Set<VReg>,
+    counted: &impl Fn(&VReg) -> bool,
+) -> usize {
+    let block_draft = &draft.blocks[block];
+    let mut live = out.clone();
+    live.extend(terminator_reads(draft, block_draft.terminator).filter(counted));
+    let mut most = live.len();
+    for &inst in block_draft.instructions.iter().rev() {
+        let inst = draft.instructions[inst];
+        let operands = &draft.operands[inst.operands.range()];
+        let overwritten = inst.opcode.is_in_place()
+            && operands
+                .first()
+                .is_some_and(|first| counted(first) && !live.contains(first));
+        if let Some(result) = inst.result {
+            live.remove(&result);
+        }
+        let result = inst.result.filter(counted);
+        let operands_taken = operands
+            .iter()
+            .enumerate()
+            .filter(|&(at, value)| {
+                counted(value)
+                    && !live.contains(value)
+                    && Some(*value) != result
+                    && !operands[..at].contains(value)
+            })
+            .count();
+        let taken = live.len() + usize::from(result.is_some()) + operands_taken;
+        let busy = (inst.opcode.clobbers().0 | inst.opcode.scratch().0) & GPRS.0;
+        most =
+            most.max(taken + busy.count_ones().try_into().unwrap_or(0) - usize::from(overwritten));
+        live.extend(operands.iter().copied().filter(counted));
+    }
+    most
+}
+
+/// Whether each value is left out of a count of general registers: one a
+/// float instruction reads or writes, or a constant, which is written again
+/// just before its reader.
+fn uncounted(draft: &Draft<Extra, Reg>, literals: &[Option<Literal>]) -> Vec<bool> {
+    let mut uncounted: Vec<bool> = literals.iter().map(Option::is_some).collect();
+    for inst in &draft.instructions {
+        let vector = is_float(inst.opcode)
+            || matches!(
+                inst.opcode,
+                Opcode::Target(Extra::FloatConstant | Extra::FloatBinary | Extra::VexBits(_))
+            );
+        if vector {
+            for &value in draft.operands[inst.operands.range()]
+                .iter()
+                .chain(inst.result.as_ref())
+            {
+                uncounted[value.index()] = true;
+            }
+        }
+    }
+    uncounted
+}
+
+fn successors(terminator: Option<Terminator<Reg>>) -> impl Iterator<Item = BlockId> {
+    let targets = match terminator {
+        Some(Terminator::Jump { target, .. }) => [Some(target), None],
+        Some(Terminator::Branch {
+            then_target,
+            else_target,
+            ..
+        }) => [Some(then_target), Some(else_target)],
+        _ => [None, None],
+    };
+    targets.into_iter().flatten()
+}
+
+fn terminator_reads(
+    draft: &Draft<Extra, Reg>,
+    terminator: Option<Terminator<Reg>>,
+) -> impl Iterator<Item = VReg> + '_ {
+    let (condition, ranges) = match terminator {
+        Some(Terminator::Jump { args, .. }) => (None, [args, Range::EMPTY]),
+        Some(Terminator::Branch {
+            condition,
+            then_args,
+            else_args,
+            ..
+        }) => (Some(condition), [then_args, else_args]),
+        Some(Terminator::Return { values, .. }) => (None, [values, Range::EMPTY]),
+        Some(Terminator::Halt) | None => (None, [Range::EMPTY, Range::EMPTY]),
+    };
+    condition.into_iter().chain(
+        ranges
+            .into_iter()
+            .flat_map(|range| draft.operands[range.range()].iter().copied()),
+    )
+}
+
 struct Hoisted {
     literals: Vec<Option<Literal>>,
-    written: Map<(BlockId, Literal), VReg>,
+    written: Map<(BlockId, Literal, Bank), VReg>,
+    /// The general registers each loop has left for constants.
+    room: Map<BlockId, usize>,
 }
 
 impl Hoisted {
-    fn block(&mut self, selector: &mut Selector<'_, X86>, block: BlockId, preheader: BlockId) {
-        let draft = &mut selector.draft;
+    /// Reads in `block` the constants written before the loop at `vector`
+    /// that float instructions read, and those at `general` that integer
+    /// instructions cannot take as immediates.
+    fn block(
+        &mut self,
+        draft: &mut Draft<Extra, Reg>,
+        block: BlockId,
+        vector: Option<BlockId>,
+        general: Option<BlockId>,
+    ) {
+        if vector.is_none() && general.is_none() {
+            return;
+        }
         for at in 0..draft.blocks[block].instructions.len() {
             let id = draft.blocks[block].instructions[at];
             let inst = draft.instructions[id];
-            if !is_float(inst.opcode) {
+            let positions: Vec<usize> = match (is_float(inst.opcode), vector, general) {
+                (true, Some(_), _) => (0..inst.operands.len()).collect(),
+                (false, _, Some(_)) => reads_wide(draft, inst, &self.literals)
+                    .map(|(at, _)| at)
+                    .collect(),
+                _ => continue,
+            };
+            let (preheader, bank) = if is_float(inst.opcode) {
+                (vector, Bank::Vector)
+            } else {
+                (general, Bank::General)
+            };
+            let Some(preheader) = preheader else {
                 continue;
-            }
+            };
             let mut args = draft.operands[inst.operands.range()].to_vec();
-            for value in &mut args {
-                if let Some(literal) = self.literals[value.index()] {
-                    *value = *self.written.entry((preheader, literal)).or_insert_with(|| {
-                        let (number, bits) = literal;
-                        let result = VReg::at(draft.widths.len());
-                        draft.widths.push(bits);
-                        draft.blocks[preheader]
-                            .instructions
-                            .push(draft.instructions.push(Inst {
-                                opcode: FLOAT_CONSTANT,
-                                result: Some(result),
-                                operands: Range::EMPTY,
-                                immediate: Immediate::Integer(number),
-                                at: faun_machine::ir::Line::default(),
-                            }));
-                        result
-                    });
+            let mut changed = false;
+            for at in positions {
+                let Some(literal) = self.literals[args[at].index()] else {
+                    continue;
+                };
+                if let Some(kept) = self.written(draft, preheader, literal, bank) {
+                    args[at] = kept;
+                    changed = true;
                 }
             }
-            draft.instructions[id].operands = append(&mut draft.operands, &args);
+            if changed {
+                draft.instructions[id].operands = append(&mut draft.operands, &args);
+            }
         }
+    }
+
+    fn written(
+        &mut self,
+        draft: &mut Draft<Extra, Reg>,
+        preheader: BlockId,
+        literal: Literal,
+        bank: Bank,
+    ) -> Option<VReg> {
+        if let Some(&written) = self.written.get(&(preheader, literal, bank)) {
+            return Some(written);
+        }
+        let opcode = match bank {
+            Bank::Vector => FLOAT_CONSTANT,
+            Bank::General => {
+                let room = self.room.get_mut(&preheader)?;
+                *room = room.checked_sub(1)?;
+                KEPT_CONSTANT
+            }
+        };
+        let (number, bits) = literal;
+        let result = VReg::at(draft.widths.len());
+        draft.widths.push(bits);
+        draft.blocks[preheader]
+            .instructions
+            .push(draft.instructions.push(Inst {
+                opcode,
+                result: Some(result),
+                operands: Range::EMPTY,
+                immediate: Immediate::Integer(number),
+                at: faun_machine::ir::Line::default(),
+            }));
+        self.written.insert((preheader, literal, bank), result);
+        Some(result)
     }
 }
 
@@ -133,37 +573,79 @@ impl Hoisted {
 mod tests {
     use super::*;
     use barb::float::{Float, Format, Operation};
-    use faun_machine::ir::{Binary, Class, Program, Relation};
+    use faun_machine::ir::{Binary, Builder, Class, Program, Relation, ValueId};
+
+    use crate::selected::Selected;
+
+    /// A loop counting to twenty, carrying `state` beside its counter, that
+    /// calls `call` each round where there is one.
+    fn counting(
+        b: &mut Builder,
+        state: &[ValueId],
+        call: Option<FunctionId>,
+        round: impl FnOnce(&mut Builder, ValueId, &[ValueId]) -> Vec<ValueId>,
+    ) -> Vec<ValueId> {
+        let zero = b.constant(Class::Word, 0);
+        let one = b.constant(Class::Word, 1);
+        let limit = b.constant(Class::Word, 20);
+        let initial: Vec<_> = std::iter::once(zero).chain(state.iter().copied()).collect();
+        let classes: Vec<_> = state.iter().map(|&value| b.class(value)).collect();
+        b.loop_(&initial, &classes, |b, carried| {
+            let at = carried[0];
+            let end = b.compare(Relation::Equal, at, limit);
+            b.exit_if(end, |b| b.break_(&carried[1..]));
+            if let Some(call) = call {
+                b.call(call, &[at]);
+            }
+            let next = b.binary(Binary::Add, at, one);
+            let state = round(b, at, &carried[1..]);
+            let values: Vec<_> = std::iter::once(next).chain(state).collect();
+            b.continue_(&values);
+        })
+    }
+
+    fn opaque(program: &mut Program) -> FunctionId {
+        let opaque = program.declare("opaque", &[Class::Word], &[]);
+        program.define(opaque, |b, _| b.ret(&[]));
+        opaque
+    }
+
+    fn adding_rate(b: &mut Builder, total: ValueId) -> ValueId {
+        let class = Class::fixed(32);
+        let rate = b.constant(class, u64::from(0.125f32.to_bits()));
+        let add = Float {
+            format: Format::Binary32,
+            operation: Operation::Add,
+        };
+        b.float(add, &[total, rate])
+    }
 
     fn adding(has_call: bool) -> Program {
         let (mut program, main) = Program::new("main");
-        let opaque = program.declare("opaque", &[Class::Word], &[]);
-        program.define(opaque, |b, _| b.ret(&[]));
+        let opaque = opaque(&mut program);
         program.define(main, |b, _| {
-            let zero = b.constant(Class::Word, 0);
-            let one = b.constant(Class::Word, 1);
-            let limit = b.constant(Class::Word, 20);
-            let class = Class::fixed(32);
-            let number = b.constant(class, 0);
-            let add = Float {
-                format: Format::Binary32,
-                operation: Operation::Add,
-            };
-            let result = b.loop_(&[zero, number], &[class], |b, state| {
-                let [at, total] = [state[0], state[1]];
-                let end = b.compare(Relation::Equal, at, limit);
-                b.exit_if(end, |b| b.break_(&[total]));
-                if has_call {
-                    b.call(opaque, &[at]);
-                }
-                let rate = b.constant(class, u64::from(0.125f32.to_bits()));
-                let total = b.float(add, &[total, rate]);
-                let next = b.binary(Binary::Add, at, one);
-                b.continue_(&[next, total]);
+            let number = b.constant(Class::fixed(32), 0);
+            let call = has_call.then_some(opaque);
+            let result = counting(b, &[number], call, |b, _, state| {
+                vec![adding_rate(b, state[0])]
             });
             b.ret(&result);
         });
         program
+    }
+
+    /// The blocks holding an instruction of `opcode`.
+    fn holding(selected: &Selected, opcode: Opcode) -> Vec<BlockId> {
+        selected
+            .blocks
+            .iter_enumerated()
+            .filter(|(_, block)| {
+                selected.order[block.instructions.range()]
+                    .iter()
+                    .any(|&id| selected.instructions[id].opcode == opcode)
+            })
+            .map(|(id, _)| id)
+            .collect()
     }
 
     #[test]
@@ -171,21 +653,107 @@ mod tests {
         for has_call in [false, true] {
             let program = adding(has_call);
             let selected = super::super::select_plain(&program).unwrap();
-            let holding = |opcode| {
-                selected
-                    .blocks
-                    .iter_enumerated()
-                    .filter(|(_, block)| {
-                        selected.order[block.instructions.range()]
-                            .iter()
-                            .any(|&id| selected.instructions[id].opcode == opcode)
-                    })
-                    .map(|(id, _)| id)
-                    .collect::<Vec<_>>()
-            };
-            let loaded = holding(FLOAT_CONSTANT);
+            let loaded = holding(&selected, FLOAT_CONSTANT);
             assert_eq!(loaded.len(), 1);
-            assert_eq!(loaded == holding(Opcode::Float), has_call);
+            assert_eq!(loaded == holding(&selected, Opcode::Float), has_call);
+        }
+    }
+
+    /// An inner loop adding a float constant, inside an outer loop that
+    /// calls a function each round where `call_inside` is false, and inside
+    /// the inner loop where it is true.
+    fn nested(call_inside: bool) -> Program {
+        let (mut program, main) = Program::new("main");
+        let opaque = opaque(&mut program);
+        program.define(main, |b, _| {
+            let number = b.constant(Class::fixed(32), 0);
+            let (outer, inner) = if call_inside {
+                (None, Some(opaque))
+            } else {
+                (Some(opaque), None)
+            };
+            let result = counting(b, &[number], outer, |b, _, state| {
+                counting(b, state, inner, |b, _, state| {
+                    vec![adding_rate(b, state[0])]
+                })
+            });
+            b.ret(&result);
+        });
+        program
+    }
+
+    #[test]
+    fn a_call_in_an_outer_loop_leaves_the_inner_loop_its_float_constants() {
+        for call_inside in [false, true] {
+            let selected = super::super::select_plain(&nested(call_inside)).unwrap();
+            let loaded = holding(&selected, FLOAT_CONSTANT);
+            assert_eq!(loaded.len(), 1);
+            assert_eq!(loaded == holding(&selected, Opcode::Float), call_inside);
+            if !call_inside {
+                // Loaded before the inner loop, the constant is loaded in
+                // the outer loop, in the block of its call.
+                assert_eq!(loaded, holding(&selected, Opcode::Call));
+            }
+        }
+    }
+
+    const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
+
+    /// A loop multiplying a hash by a constant too wide for an immediate,
+    /// carrying `others` more words, each added to every round.
+    fn hashing(others: usize, has_call: bool) -> Program {
+        let (mut program, main) = Program::new("main");
+        let opaque = opaque(&mut program);
+        program.define(main, |b, _| {
+            let state: Vec<_> = (0..=others)
+                .map(|at| b.constant(Class::Word, at.try_into().unwrap()))
+                .collect();
+            let call = has_call.then_some(opaque);
+            let result = counting(b, &state, call, |b, at, state| {
+                let golden = b.constant(Class::Word, GOLDEN);
+                let mixed = b.binary(Binary::Mul, state[0], golden);
+                let hash = b.binary(Binary::Xor, mixed, at);
+                std::iter::once(hash)
+                    .chain(
+                        state[1..]
+                            .iter()
+                            .map(|&other| b.binary(Binary::Add, other, at)),
+                    )
+                    .collect()
+            });
+            let total = result
+                .iter()
+                .copied()
+                .reduce(|total, value| b.binary(Binary::Xor, total, value))
+                .unwrap();
+            b.ret(&[total]);
+        });
+        program
+    }
+
+    fn kept(selected: &Selected) -> Vec<BlockId> {
+        holding(selected, KEPT_CONSTANT)
+    }
+
+    #[test]
+    fn a_wide_constant_stays_in_a_register_across_a_loop_with_room() {
+        let selected = super::super::select_plain(&hashing(2, false)).unwrap();
+        let kept = kept(&selected);
+        assert_eq!(kept.len(), 1);
+        assert_ne!(kept, holding(&selected, Opcode::Multiply));
+        // The register is free across the loop, so no loop value is spilled.
+        let allocated = super::super::select_and_allocate(&hashing(2, false)).unwrap();
+        assert!(!allocated.instructions().iter().any(|inst| matches!(
+            inst,
+            crate::machine::Inst::StoreFrame { .. } | crate::machine::Inst::LoadFrame { .. }
+        )));
+    }
+
+    #[test]
+    fn a_wide_constant_is_written_each_round_where_no_register_is_free() {
+        for (others, has_call) in [(2, true), (12, false)] {
+            let selected = super::super::select_plain(&hashing(others, has_call)).unwrap();
+            assert!(kept(&selected).is_empty());
         }
     }
 }

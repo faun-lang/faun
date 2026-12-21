@@ -6,6 +6,7 @@ mod float_order;
 mod float_sign;
 mod guarded;
 mod interval;
+mod lesser;
 mod lookup;
 mod prepend;
 mod spans;
@@ -69,6 +70,7 @@ fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
     let implied = guarded::implied(source, &wrote);
     let uses = source.use_counts();
     let spare = spare_differences(source, &wrote, &uses);
+    let lesser = lesser::lesser_differences(source, &wrote);
     let mut pass = Simplify {
         immediate_bits: lowered_for.or(word_bits),
         comparisons: HashMap::default(),
@@ -84,6 +86,7 @@ fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
         uses,
         spare,
         implied,
+        lesser,
         small: vec![None; source.values_count()],
         sums: vec![None; source.values_count()],
         ordered: false,
@@ -116,6 +119,9 @@ struct Simplify<'a> {
     /// An enclosing branch can prove a subtraction never saturates. See
     /// [`guarded`].
     implied: guarded::Guarded,
+    /// Each difference that is the lesser of two numbers a branch before
+    /// it answers, by the difference. See [`lesser`].
+    lesser: HashMap<ValueId, ValueId>,
     /// The bounded number each natural is written as a conversion of, where
     /// this pass narrowed it.
     small: Vec<Option<ValueId>>,
@@ -255,6 +261,27 @@ impl rewrite::Pass for Simplify<'_> {
                 rebuild.stands_for(results[0], b.float(add, &[value, value]));
                 true
             }
+            Op::Float { float, operands } if float.operation == Operation::Div => {
+                let args = rebuild.source().values(operands);
+                let (dividend, divisor) = (args[0], args[1]);
+                let Some(reciprocal) = self
+                    .number(divisor)
+                    .and_then(|divisor| float.format.reciprocal(divisor))
+                else {
+                    return false;
+                };
+                // A division costs several products, and the product by an
+                // exact reciprocal rounds the same number.
+                let multiply = Float {
+                    operation: Operation::Mul,
+                    ..float
+                };
+                let class = rebuild.source().class(divisor);
+                let dividend = rebuild.value(dividend);
+                let reciprocal = b.constant(class, reciprocal);
+                rebuild.stands_for(results[0], b.float(multiply, &[dividend, reciprocal]));
+                true
+            }
             Op::BufferPrepend { .. } => self.join_elements(rebuild, b, op, results),
             Op::BufferExtend { operands, shape } => {
                 self.append_piece(rebuild, b, operands, shape, results)
@@ -360,7 +387,10 @@ impl rewrite::Pass for Simplify<'_> {
                 op: Binary::Sub,
                 left,
                 right,
-            } => self.offset_difference(rebuild, b, Binary::Sub, left, right, results[0]),
+            } => {
+                self.lesser_difference(rebuild, b, results[0])
+                    || self.offset_difference(rebuild, b, Binary::Sub, left, right, results[0])
+            }
             Op::Binary {
                 op: Binary::Mul,
                 left,
@@ -482,7 +512,8 @@ impl rewrite::Pass for Simplify<'_> {
                 left,
                 right,
             } => {
-                self.natural_at_most(rebuild, b, left, right, results[0])
+                self.divisible(rebuild, b, left, right, results[0])
+                    || self.natural_at_most(rebuild, b, left, right, results[0])
                     || self.at_most(rebuild, b, left, right, results[0])
                     || self.equal_before_difference(rebuild, b, left, right, results[0])
             }

@@ -26,6 +26,12 @@ with a tuple or record it destructures is passed the fields instead, as
 parameters of their own, before ranges are read
 ([why](#why-pass-a-recursion-the-fields-of-its-tuples)).
 
+A signed number is a sign and a natural, and its arithmetic builds each
+one from the fields of others. So each family of signed numbers, those
+that can flow into one another, is made a type of its own before ranges
+are read, with fields of its own
+([why](#why-is-each-family-of-signed-numbers-a-type-of-its-own)).
+
 ### Bounds derived from the program
 
 - A loop's entry arguments and recursive calls give the bounds of stepped
@@ -40,6 +46,13 @@ parameters of their own, before ranges are read
   counted length, subject to the target's maximum sequence length.
   The result bound follows called definitions and length-preserving
   operations, including into fields that store a built table.
+- A total that each step of a walk adds a term to is at most what it
+  started as and the walk's count times the most a term can be. A walk
+  keeping several totals has each bounded so, by its own terms and
+  whatever the others do: a fold of three sums over 20 million bytes ran
+  680 million instructions with only the first bounded and runs 260
+  million. A total whose terms are another total can pass a word, and
+  one that is doubled is not a sum of terms; both are added exactly.
 - A remainder by a positive divisor is strictly below it. The divisor
   can be a field, such as the positive capacity of a map, or a parameter
   a walk passes on unchanged whose count is nought when it is, as in a
@@ -47,6 +60,15 @@ parameters of their own, before ranges are read
   only where `n` is past nought. A remainder of a number below every
   divisor is the number. Contracts on
   external results also give bounds on the fields of the particular call.
+- A walk over a list `w * h` long that divides each position by `w`
+  has a quotient of at most `h` and a remainder below `w`
+  ([why](#why-does-a-lists-length-bound-the-split-of-a-position)).
+- Two numbers that differ, one of them no greater than the other, are
+  strictly ordered. A count stepped by one until `k == end` so stays below
+  `end` where it started no greater, as the butterflies of an FFT block
+  do from `k` to `k + half`: a call passing a number beside its sum with
+  another says the first is no greater. A count stepped by two, or one
+  that may start past its end, can miss the end and is not bounded.
 - For naturals with `low < high`, the midpoint `(low + high) / 2` is at
   least `low` and below `high`. These are the bounds a binary search needs.
 - The argument reader uses `i < count` to prove `i + 1 <= count`. A subtraction
@@ -274,6 +296,31 @@ tuple on is not copied, since no bound comes of it, and neither is one
 whose tuple holds no natural: SHA-256's eight words ran 2.4% slower
 unpacked.
 
+### Why does a list's length bound the split of a position?
+
+An image kept as one list is walked beside its positions, and each
+position is split into a column and a row: `pixels.enumerate()` with
+`(x, y) = (i % n, i / n)`. The position is below the list's length, which
+memory alone bounds, so `x` and `y` were as wide as an address and
+`y / 8 * width` was a natural product. The bilateral grid ran 5.3 times
+C's instructions and runs 3.0.
+
+The walk steps the position up as it steps the list down, so their sum
+never grows. Where every caller passes a list `w * h` long beside `w`,
+with the position starting at `s`, the sum is at most `w * h + s`. Then
+the position divided by `w` is at most `h + s`. Where `w` is zero the
+sum is at most `s`, so a step with more than that left has `w` past
+zero, and its remainder is below `w`. A walk counting down from the
+length, as a map in place does, is bounded the same way.
+
+The length is a product where the list was built so: a walk that appends
+one element for each of `w * h`, which may return the list beside other
+state, or a list as long as another. The extents pass follows that
+through calls and records, and says at each call of such a walk which
+argument is a product and which its factor. The copy of a counted walk
+is called through a definition that chooses it, so the product has to
+cross that call too.
+
 ### Why bound a float by exponent fields?
 
 The float routines test exponent fields, as `sin` does to choose a path,
@@ -288,6 +335,36 @@ since the field it returns is the helper's result, not the caller's
 float. The `sin` benchmark tests `|x| < 2^-26` through a shift that Barb
 leaves as a call. Joined at the helper, the argument of `sine_moderate`
 could be zero. Walked where it is called, the test bounds it to `2^-26`.
+
+### Why is each family of signed numbers a type of its own?
+
+`Int` is `Pos(Nat)` or `NegSucc(Nat)`. A sum reads its operands' fields and
+builds its result into the same two, so one interval for each field covered
+every sum and product in the program and settled on anything. No `Int` had
+a bound in 68 of 69 benchmark programs, and the difference of two bytes was
+a test of two tags and a subtraction of naturals.
+
+A value's type decides which fields it reads and builds. So where every
+constructor of a type holds naturals alone, Barb renames the type apart
+before ranges are read: values that can meet, in a match's result, a
+parameter or a field, keep one name, and values that cannot get two. The
+analysis and Machine IR are as they were. They find more types, each
+bounded by what is built into it, and a signed number whose operands are
+bounded is a tag and a word. On x86-64 the benchmark `camera-pipe` ran
+96.6 billion instructions and runs 78.4, and `records` ran 9.5 billion and
+runs 7.2. The solver already follows a value's fields through a body, but
+Machine IR lays a type out once, from the one interval of each field. A
+bound for each value would have needed a layout for each value.
+
+A definition is not copied for the families it is passed, as it is for
+lists. Every call's numbers join in one family for each parameter, as
+every call's naturals join in one interval. Copies would need to know
+which families have the same layout, which costs a solve of the whole
+program before the real one, 7 to 10% of compile time where it ran.
+
+A number read from input has no bound, nor has one a loop grows, nor
+anything in a family with either. Every number kept in one field of a
+recursive type is one family, as every element of a `List(Int)` is.
 
 ### When can a caller choose one arm of a shared definition?
 
@@ -321,8 +398,15 @@ bounds one, such as a divisor compared with the most a word division takes,
 Machine IR's guarded naturals pass reads it as a number in the arm where
 the comparison held, as long as the bound is below half a word.
 
+The guard analysis also tells a target which divisors cannot be zero where
+they divide: one an enclosing arm tested against zero, as Euclid's loop
+does, or a loop parameter that starts and is passed on only as such a
+number. A division by zero is total in machine IR, and x86-64's `div`
+faults on it, so x86-64 tests the divisor first only where it may be zero.
+
 ## History
 
+- **2026-12-20:** a type of its own for each family of signed numbers.
 - **2026-12-14:** magnitudes of floats.
 - **2026-12-14:** a product's error split exactly where both factors are proven in range.
 - **2026-12-09:** pentagons and bounds derived from recursive edges,

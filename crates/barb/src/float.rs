@@ -62,6 +62,30 @@ impl Format {
         }
     }
 
+    /// The pattern of the reciprocal of `pattern`, where both are normal
+    /// powers of two. The reciprocal is then exact, so a quotient by the one
+    /// and a product by the other round the same real number and return the
+    /// same pattern for every dividend, a zero, an infinity and a NaN among
+    /// them. The greatest power of two has a subnormal reciprocal, which is
+    /// as exact and left out for what a subnormal operand costs a processor.
+    #[must_use]
+    pub const fn reciprocal(self, pattern: u64) -> Option<u64> {
+        let (fraction_bits, bias) = match self {
+            Self::Binary32 => (23, 127),
+            Self::Binary64 => (52, 1023),
+        };
+        let magnitude = pattern & !self.sign();
+        let exponent = magnitude >> fraction_bits;
+        if pattern > self.greatest()
+            || magnitude & ((1 << fraction_bits) - 1) != 0
+            || exponent == 0
+            || exponent >= 2 * bias
+        {
+            return None;
+        }
+        Some(pattern & self.sign() | (2 * bias - exponent) << fraction_bits)
+    }
+
     /// The magnitude of the integer part of `pattern`, rounded toward zero,
     /// where it is finite and that fits 64 bits.
     #[must_use]
@@ -353,6 +377,82 @@ mod tests {
             };
             assert_eq!(div.nonnegative(&[tiny, zero.or(tiny)]), None);
         }
+    }
+
+    /// Patterns of every kind in a format: zeros, subnormals, the least
+    /// and greatest normals, ones that round, infinities and NaNs.
+    fn kinds(format: Format, fraction_bits: u16) -> Vec<u64> {
+        let least = 1 << fraction_bits;
+        let one = format.power_of_two(0);
+        let infinity = format.infinity();
+        [0, 1, 3, least - 1, least, least + 1, least + least / 2]
+            .into_iter()
+            .chain([one, one + 1, one + least / 2, one - 1])
+            .chain([infinity - 1, infinity, infinity + 1])
+            .flat_map(|magnitude| [magnitude, format.sign() | magnitude])
+            .collect()
+    }
+
+    /// Every power of two with a reciprocal divides as its reciprocal
+    /// multiplies, for dividends of every kind; a NaN is one value.
+    #[test]
+    fn divides_by_a_power_of_two_as_its_reciprocal_multiplies() {
+        for (format, fraction_bits, exponents) in [
+            (Format::Binary32, 23, 1u64..254),
+            (Format::Binary64, 52, 1u64..2046),
+        ] {
+            let [div, mul] =
+                [Operation::Div, Operation::Mul].map(|operation| Float { operation, format });
+            let nan = |pattern: u64| pattern & !format.sign() > format.infinity();
+            let dividends = kinds(format, fraction_bits);
+            for exponent in exponents {
+                for sign in [0, format.sign()] {
+                    let divisor = sign | exponent << fraction_bits;
+                    let reciprocal = format.reciprocal(divisor).expect("a normal reciprocal");
+                    assert_eq!(format.reciprocal(reciprocal), Some(divisor));
+                    for &dividend in &dividends {
+                        let quotient = div.calculate(&[dividend, divisor]);
+                        let product = mul.calculate(&[dividend, reciprocal]);
+                        assert!(
+                            quotient == product || nan(quotient) && nan(product),
+                            "{dividend:#x} over {divisor:#x} as {format}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// No reciprocal for a divisor that is no power of two, or whose
+    /// reciprocal is not normal: the greatest power of two and the
+    /// subnormal ones.
+    #[test]
+    fn gives_no_reciprocal_that_is_inexact_or_not_normal() {
+        let wide = Format::Binary64;
+        let subnormal = f64::from_bits(1 << 51);
+        for divisor in [0.0, -0.0, 3.0, 10.0, 0.1, 1.5, f64::MAX, f64::INFINITY]
+            .into_iter()
+            .chain([2f64.powi(1023), f64::from_bits(1), subnormal, f64::NAN])
+        {
+            assert_eq!(wide.reciprocal(divisor.to_bits()), None, "{divisor}");
+        }
+        let narrow = |value: f32| u64::from(value.to_bits());
+        for divisor in [0.0, -0.0, 3.0, 0.1, f32::MAX, f32::INFINITY]
+            .into_iter()
+            .chain([2f32.powi(127), f32::from_bits(1), f32::NAN])
+        {
+            assert_eq!(
+                Format::Binary32.reciprocal(narrow(divisor)),
+                None,
+                "{divisor}"
+            );
+        }
+        assert_eq!(Format::Binary32.reciprocal(8.0f64.to_bits()), None);
+        assert_eq!(wide.reciprocal(8.0f64.to_bits()), Some(0.125f64.to_bits()));
+        assert_eq!(
+            Format::Binary32.reciprocal(narrow(-0.25)),
+            Some(narrow(-4.0))
+        );
     }
 
     #[test]

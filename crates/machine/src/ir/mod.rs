@@ -135,7 +135,7 @@ pub mod word_rotates;
 
 pub use accumulate::accumulate;
 pub(crate) use accumulate::accumulate_if_needed;
-pub use bounds::conversions_taking_nothing;
+pub use bounds::{conversions_taking_nothing, nonzero_divisors};
 pub use builder::Builder;
 pub use choices::choose;
 pub(crate) use choices::choose_if_needed;
@@ -227,6 +227,8 @@ mod hoist_tests;
 mod interpreter_tests;
 #[cfg(test)]
 mod legalize_tests;
+#[cfg(test)]
+mod lent_tests;
 #[cfg(test)]
 mod merge_ifs_tests;
 #[cfg(test)]

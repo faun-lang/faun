@@ -120,7 +120,9 @@ impl Pass for Remainders {
                     // A word reads each of them, whatever their classes.
                     let whole = b.binary_at(Class::Word, Binary::Mul, quotient, divisor);
                     let remainder = b.binary_at(Class::Word, Binary::Sub, dividend, whole);
-                    b.convert(class, remainder)
+                    // The quotient is exact, so the remainder is too, and
+                    // its class holds it.
+                    b.fit_word(class, remainder)
                 };
                 rebuild.stands_for(results[0], remainder);
                 true

@@ -1131,9 +1131,15 @@ impl Simplify<'_> {
         if !self.one(left) {
             return false;
         }
-        // A wrapping product may discard bits that a computed shift would
-        // retain.
-        if op == Binary::ShiftUp && class.wraps() {
+        // A wrapping product by a power of two the width or more is zero,
+        // where an instruction moves by the count modulo the width and
+        // keeps bits. Below the width the two drop the same bits.
+        let below_width = || {
+            let most = rebuild.source().class(right).facts().and_then(|f| f.high);
+            most.zip(class.width())
+                .is_some_and(|(most, bits)| most < u64::from(bits))
+        };
+        if op == Binary::ShiftUp && class.wraps() && !below_width() {
             return false;
         }
         let moved = if op == Binary::ShiftDown {

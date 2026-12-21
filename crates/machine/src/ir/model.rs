@@ -178,6 +178,9 @@ impl std::fmt::Debug for Class {
 }
 
 impl Class {
+    /// A number known to be zero.
+    pub const ZERO: Self = Self::fixed(0);
+
     #[must_use]
     pub const fn fixed(bits: u16) -> Self {
         Self::Bounded(Bounds {
@@ -198,6 +201,14 @@ impl Class {
             Self::Bounded(bounds) => Self::Bounded(Bounds { low: 0, ..bounds }),
             class => class,
         }
+    }
+
+    /// Every number as wide as this class's: what two calculations of one
+    /// number are both held as, whatever range each was given.
+    #[must_use]
+    pub fn whole_width(self) -> Self {
+        self.width()
+            .map_or_else(|| self.down_to_zero(), Self::fixed)
     }
 
     #[must_use]
@@ -281,7 +292,11 @@ pub enum Binary {
     And,
     Or,
     Xor,
-    /// The result follows the same fit requirement as multiplication.
+    /// The result follows the same fit requirement as multiplication: it
+    /// must fit its class, unless [`Class::wraps`] applies and the count is
+    /// below the width, where the bits moved past the width are dropped.
+    /// By the width or more only zero fits, at any class: an instruction
+    /// moves by the count modulo its width.
     ShiftUp,
     /// Returns zero when the distance is at least the value’s width.
     ShiftDown,
@@ -544,7 +559,9 @@ pub enum Op {
         shape: ShapeId,
     },
     /// A fresh buffer of `count` copies of one element of scalars: the
-    /// count, then the element's fields.
+    /// count, then the element's fields. An element that is one natural may
+    /// be given as [`Class::ZERO`]: zero is held as the zero word, which
+    /// counts no claims.
     BufferRepeat {
         operands: Range,
         shape: ShapeId,

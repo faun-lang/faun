@@ -191,10 +191,7 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # It groups as `Map.grouped` does, but the keys are in ascending order. The
   # elements of a group are in the order of the list.
   grouped : (List(v), v -> k) -> SortedMap(k, List(v)) where Ordered(k)
-  grouped(values, key) -> (
-    gathered = values.fold(Tip, |table, value| update_or(table, key(value), [], |group| [value, *group]))
-    map_values(gathered, .reverse())
-  )
+  grouped(values, key) -> values.fold(Tip, |table, value| update_or(table, key(value), [], .append(value)))
   expect SortedMap.grouped([1, 2, 3, 4, 5], |n| n % 2).to_list() == [(0, [2, 4]), (1, [1, 3, 5])]
 
   # Counts how many times each element of the list occurs.

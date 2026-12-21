@@ -703,7 +703,12 @@ impl Checker<'_> {
                     return Err("a repeat names a count".into());
                 };
                 self.length(count)?;
-                self.shaped(fields, shape)?;
+                // A natural's zero is the zero word, repeated as a scalar.
+                let zero_natural = matches!(fields, &[field] if self.read(field)? == Class::ZERO)
+                    && self.program.shaped(shape) == [Class::Natural];
+                if !zero_natural {
+                    self.shaped(fields, shape)?;
+                }
                 if fields
                     .iter()
                     .any(|&field| super::ownership::managed(self.program.class(field)))

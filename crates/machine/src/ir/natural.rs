@@ -228,17 +228,16 @@ pub(super) enum Inline {
     Monus,
 }
 
-/// Inline counting leaves invalid, immortal, and last references to the
-/// fallback.
+/// Counting a claim where it is taken or given up. An object laid out
+/// before the program runs holds the immortal count, all ones, which
+/// neither changes: each tests for it there, so such an object costs no
+/// call. Only a freed object's count of zero and the last claim given up
+/// leave for a routine.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Counting {
     immortal: u64,
-}
-
-#[derive(Clone, Copy)]
-enum Claim {
-    Take,
-    Give,
+    /// What a claim taken to a freed object calls, which never returns.
+    fail: FunctionId,
 }
 
 /// An object whose claims are counted: the address its count is read
@@ -263,14 +262,58 @@ impl Counted {
 }
 
 impl Counting {
-    /// The inline count accepts one through two below the immortal count.
-    pub(super) fn take(self, b: &mut Builder<'_>, object: Counted, retain: FunctionId) {
-        self.count(b, object, Claim::Take, retain);
+    /// Take a claim to `object`: its count goes up by one, unless it is
+    /// immortal. One more than the immortal count wraps to zero, and one
+    /// more than a freed object's zero is one, so one unsigned comparison
+    /// sets both apart from a count to write, and the freed object fails.
+    /// A count one short of immortal becomes it, as the retain routine
+    /// makes it. That routine, which a caller still names, is not called.
+    pub(super) fn take(self, b: &mut Builder<'_>, object: Counted, _retain: FunctionId) {
+        let refs = b.load(Width::Word, object.at, object.count);
+        let one = number(b, 1);
+        let next = add(b, refs, one);
+        let two = number(b, 2);
+        let uncounted = lt(b, next, two);
+        b.if_(
+            uncounted,
+            &[],
+            |b| {
+                let freed = eq(b, next, one);
+                b.fail_if(freed, self.fail);
+                b.yield_(&[]);
+            },
+            |b| {
+                b.store(Width::Word, object.at, object.count, next);
+                b.yield_(&[]);
+            },
+        );
     }
 
-    /// The inline count accepts two through one below the immortal count.
+    /// Give up a claim to `object`. The last claim is tested for first,
+    /// being the most often given up, and `last` is called for it, as for
+    /// a freed object's count of zero, which it fails on. Any other count
+    /// goes down by one, unless it is immortal.
     pub(super) fn give(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
-        self.count(b, object, Claim::Give, last);
+        let refs = b.load(Width::Word, object.at, object.count);
+        let ended = Self::is_ended(b, refs);
+        b.if_(
+            ended,
+            &[],
+            |b| {
+                b.call(last, &[object.passed]);
+                b.yield_(&[]);
+            },
+            |b| {
+                self.count_down(b, object, refs);
+                b.yield_(&[]);
+            },
+        );
+    }
+
+    /// [`Self::give`], under the name a list gives up a replaced element
+    /// by, from when only that left an immortal count alone without a call.
+    pub(super) fn give_held(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
+        self.give(b, object, last);
     }
 
     /// [`Self::give`] as the last thing a routine does. Each path returns,
@@ -279,70 +322,28 @@ impl Counting {
     /// that jumps to a call it is told is last as on one that finds it so.
     pub(super) fn give_and_return(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
         let refs = b.load(Width::Word, object.at, object.count);
-        let two = number(b, 2);
-        let above = sub(b, refs, two);
-        let span = number(b, self.immortal - 2);
-        let here = lt(b, above, span);
-        b.exit_unless(here, |b| b.tail_call(last, &[object.passed]));
-        let one = number(b, 1);
-        let next = add(b, above, one);
-        b.store(Width::Word, object.at, object.count, next);
+        let ended = Self::is_ended(b, refs);
+        b.exit_if(ended, |b| b.tail_call(last, &[object.passed]));
+        self.count_down(b, object, refs);
         b.ret(&[]);
     }
 
-    fn count(self, b: &mut Builder<'_>, object: Counted, claim: Claim, otherwise: FunctionId) {
-        self.count_through(b, object.at, object.count, claim, |b| {
-            b.call(otherwise, &[object.passed]);
-        });
+    /// Whether a count is the last claim's one or a freed object's zero.
+    fn is_ended(b: &mut Builder<'_>, refs: ValueId) -> ValueId {
+        let two = number(b, 2);
+        lt(b, refs, two)
     }
 
-    /// [`Self::give`] for a leaf a list or cell held, which may be a value
-    /// laid out before the program runs, as the `Bottom` a `replace` leaves is:
-    /// its count, the immortal one, is left as it is without a call.
-    pub(super) fn give_held(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
-        self.count_through(b, object.at, object.count, Claim::Give, |b| {
-            let refs = b.load(Width::Word, object.at, object.count);
-            let immortal = number(b, self.immortal);
-            let held = eq(b, refs, immortal);
-            b.unless(held, |b| {
-                b.call(last, &[object.passed]);
-            });
+    /// Write the count `refs` of `object`, two or more, one lower, unless
+    /// it is the immortal count.
+    fn count_down(self, b: &mut Builder<'_>, object: Counted, refs: ValueId) {
+        let one = number(b, 1);
+        let next = sub(b, refs, one);
+        let most = number(b, self.immortal - 1);
+        let counted = lt(b, next, most);
+        b.when(counted, |b| {
+            b.store(Width::Word, object.at, object.count, next);
         });
-    }
-
-    /// The fallback handles invalid, immortal, and last references.
-    fn count_through(
-        self,
-        b: &mut Builder<'_>,
-        base: ValueId,
-        count: Offset,
-        claim: Claim,
-        otherwise: impl FnOnce(&mut Builder<'_>),
-    ) {
-        let refs = b.load(Width::Word, base, count);
-        let (least, then) = match claim {
-            Claim::Take => (1, 2),
-            Claim::Give => (2, 1),
-        };
-        // An unsigned comparison covers both bounds because low counts wrap.
-        let least = number(b, least);
-        let above = sub(b, refs, least);
-        let span = number(b, self.immortal - 2);
-        let here = lt(b, above, span);
-        b.if_(
-            here,
-            &[],
-            |b| {
-                let then = number(b, then);
-                let next = add(b, above, then);
-                b.store(Width::Word, base, count, next);
-                b.yield_(&[]);
-            },
-            |b| {
-                otherwise(b);
-                b.yield_(&[]);
-            },
-        );
     }
 }
 
@@ -1018,8 +1019,10 @@ pub(super) fn append(
         keep: unless_small(program, "nat.keep", retain),
         drop: unless_small(program, "nat.drop", release),
         small_paths: SmallPaths::from_config(config),
-        counting: (config.reference_counts == ReferenceCounts::Inline)
-            .then_some(Counting { immortal: max }),
+        counting: (config.reference_counts == ReferenceCounts::Inline).then_some(Counting {
+            immortal: max,
+            fail,
+        }),
         half,
         shared_cell: None,
         rover: None,

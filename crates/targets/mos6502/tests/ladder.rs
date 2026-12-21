@@ -372,7 +372,7 @@ main!(host) -> (
 
 /// Rung 13: functions of two and four arguments, each called twice.
 ///
-/// By hand: 73 cycles and 62 bytes. Faun: 158 and 171, 2 times the cycles
+/// By hand: 73 cycles and 62 bytes. Faun: 163 and 167, 2 times the cycles
 /// and 3 times the bytes. The main cost: every call is inlined, as by hand;
 /// the cost is the read of rung 2, for six elements.
 #[test]
@@ -392,8 +392,8 @@ main!(host) -> (
 ",
         &[1, 50, 40, 20, 3, 90],
         176,
-        158,
-        171,
+        163,
+        167,
     );
 }
 
