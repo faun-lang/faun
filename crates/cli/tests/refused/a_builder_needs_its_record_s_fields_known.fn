@@ -1,2 +1,0 @@
-dims : List({width: Result(Nat, [Malformed]), height: Result(Nat, [Malformed])}) -> List(Result({width: Nat, height: Nat}, [Malformed]))
-dims(rs) -> rs.map(|r| Result.map2(r))

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ast as s;
 use super::diagnostic::{Advised, Diagnostic, PassError, Unplaced, counted, given};
+use super::examples::{Example, examples};
 use super::hir as h;
 use super::literal;
 use super::modules::{Interface, LoadedModule, LoadedSources, ModuleId, TypeBinding, name_clash};
@@ -239,7 +240,7 @@ type ConstraintAliases = HashMap<Symbol, ConstraintAlias>;
 #[derive(Clone, Copy)]
 enum Step<'a> {
     Item(&'a s::Item),
-    Example(&'a s::DataDecl, &'a s::Expect),
+    Example(&'a s::DataDecl, &'a s::Clause),
 }
 
 fn in_order<'a>(items: &'a [s::Item], tree: &'a s::Tree) -> impl Iterator<Item = Step<'a>> {
@@ -276,6 +277,7 @@ fn resolve_module(
         items: Vec::new(),
         expectations: Vec::new(),
         examples: Vec::new(),
+        written_examples: examples(&module.syntax, source),
     };
     let mut errors = PassErrors::default();
     for step in in_order(&module.syntax.items, tree) {
@@ -320,6 +322,7 @@ struct ModuleResolver<'a> {
     items: Vec<h::Item>,
     expectations: Vec<Symbol>,
     examples: Vec<(Symbol, Symbol)>,
+    written_examples: Vec<Example>,
 }
 
 impl ModuleResolver<'_> {
@@ -398,7 +401,7 @@ impl ModuleResolver<'_> {
 
     fn expectation(
         &mut self,
-        s::Expect { clause, example_of }: &s::Expect,
+        clause: &s::Clause,
         block: Option<&TypeBinding>,
     ) -> Result<(), PassErrors> {
         let symbols = &mut *self.ids.symbols;
@@ -428,7 +431,11 @@ impl ModuleResolver<'_> {
         let value = value.expect("an expectation has no guard");
         certain_expectation::warn(self.module.id, value, self.syntax, self.ids.warnings);
         self.expectations.push(name);
-        if let Some(example) = example_of {
+        let example = self
+            .written_examples
+            .iter()
+            .find(|example| example.expect == clause.span);
+        if let Some(example) = example {
             let example = self.ids.symbols.intern(&example.text(self.syntax.source));
             self.examples.push((name, example));
         }
@@ -1423,6 +1430,7 @@ struct ClauseResolver<'a> {
 }
 
 mod bindings;
+mod builders;
 mod certain_expectation;
 mod errors;
 use errors::{AliasKind, Comparison, HiddenPlace, MemberKind, NameKind, Outside, ResolveError};

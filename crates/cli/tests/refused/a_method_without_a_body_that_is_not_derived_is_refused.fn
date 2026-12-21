@@ -1,8 +1,5 @@
-import std.host {Host}
-
 Box : [Box(Nat)].(
   peek : Box -> Nat
 )
 
-main! : Host => []
 main!(host) -> host.exit!(U8.wrap(Box(1).peek()))

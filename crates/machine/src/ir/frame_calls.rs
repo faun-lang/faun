@@ -525,7 +525,7 @@ impl<'a> Tracer<'a> {
                     }
                 }
             }
-            Op::Call { function, args } => {
+            Op::Call { function, args, .. } => {
                 if let Some(&Some(param)) = self.threads[function.index()].get(position) {
                     self.origin(params, source.values(args)[param], seen, found);
                 }
@@ -1106,7 +1106,7 @@ impl FrameCalls {
         }
         if let Some(own) = self.own {
             for (op, _) in source.walk_within(body) {
-                let Op::Call { function, args } = *op else {
+                let Op::Call { function, args, .. } = *op else {
                     continue;
                 };
                 let Some(plan) = self.plan(function) else {
@@ -1296,7 +1296,7 @@ impl rewrite::Pass for FrameCalls {
         }
         let source = rebuild.source();
         match op {
-            Op::Call { function, args } if self.plan(function).is_some() => {
+            Op::Call { function, args, .. } if self.plan(function).is_some() => {
                 let args = self.reads(rebuild, b, args);
                 self.call(rebuild, b, function, &args, results);
             }

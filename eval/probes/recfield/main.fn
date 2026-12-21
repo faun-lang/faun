@@ -2,8 +2,6 @@
 # a list of records, folded four times over the price alone.
 package {}
 
-import std.host {Host}
-
 letter : (Nat, Nat) -> U8
 letter(seed, at) -> 'a' + U8.wrap((seed * 31 + at * 17) % 26)
 
@@ -28,7 +26,6 @@ weight({id, name, quantity, price}) -> id + name.len() + name.to_utf8().first().
 mixed : (List(Sale), Nat) -> Nat
 mixed(sales, sum) -> sales.fold(sum, |sum, sale| (sum * 31 + weight(sale)) % 65521)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

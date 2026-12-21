@@ -22,7 +22,6 @@ package {
 import bundle {tzdb_source}
 import std.host {Host, Files, File, Mode.*}
 
-main! : Host => []
 main!(host) -> (
   index = text!(host.files, "tools/input/jiff-tzdb/tzname.rs")
   data = read!(host.files, "tools/input/jiff-tzdb/concatenated-zoneinfo.dat")

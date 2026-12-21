@@ -1,7 +1,7 @@
 error: this pattern names and destructures a value that contains a `File`
-  --> a_value_holding_a_file_is_named_whole_or_taken_apart.fn:17:10
+  --> a_value_holding_a_file_is_named_whole_or_taken_apart.fn:16:10
    |
-17 | closing!(pair is (file, _)) -> file.close!()
+16 | closing!(pair is (file, _)) -> file.close!()
    |          ^^^^^^^^^^^^^^^^^
    |
    = help: name the whole value, or name its parts

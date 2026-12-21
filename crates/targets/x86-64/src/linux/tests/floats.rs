@@ -828,7 +828,6 @@ orbit(x, n) -> (
   n is Succ(left) else return True
   orbit(x + 1.0, left)
 )
-main! : Host => []
 main!(host) -> (
   read = host.stdin.read!({})
   read is Ok(Data([{bytes}])) else return host.exit!(255)
@@ -997,4 +996,135 @@ fn binary_floats_keep_their_left_operand_from_v3() {
             .flat_map(u64::to_le_bytes)
             .collect::<Vec<_>>()
     );
+}
+
+/// Where `kernel` reads its numbers, each a pattern's place in
+/// [`scalar_patterns`].
+const CELLS: [usize; 8] = [3, 5, 4, 5, 6, 3, 4, 4];
+
+/// What `kernel` computes from `x` and the cells: a sum, a product whose
+/// left operand is loaded, a difference, a quotient, a square root, a
+/// difference a loaded number is taken from, and a sum with a number whose
+/// cell is overwritten after it is loaded.
+fn memory_results(format: Format, x: u64) -> [u64; 7] {
+    let cell = |at: usize| scalar_patterns(format)[CELLS[at]];
+    let of = |operation, operands: &[u64]| Float { format, operation }.calculate(operands);
+    [
+        of(Operation::Add, &[x, cell(0)]),
+        of(Operation::Mul, &[cell(1), x]),
+        of(Operation::Sub, &[x, cell(2)]),
+        of(Operation::Div, &[x, cell(3)]),
+        of(Operation::Sqrt, &[cell(4)]),
+        of(Operation::Sub, &[cell(5), x]),
+        of(Operation::Add, &[x, cell(6)]),
+    ]
+}
+
+fn memory_kernel(b: &mut Builder, format: Format, address: ValueId, x: ValueId) {
+    let class = Class::fixed(format.bits());
+    let width = match format {
+        Format::Binary32 => Width::Bits32,
+        Format::Binary64 => Width::Word,
+    };
+    let cell = |b: &mut Builder, at: i32| b.load_as(width, address, Offset::Bytes(at * 8), class);
+    let of = |operation| Float { format, operation };
+    let loaded = cell(b, 0);
+    let sum = b.float(of(Operation::Add), &[x, loaded]);
+    let loaded = cell(b, 1);
+    let product = b.float(of(Operation::Mul), &[loaded, x]);
+    let loaded = cell(b, 2);
+    let difference = b.float(of(Operation::Sub), &[x, loaded]);
+    let loaded = cell(b, 3);
+    let quotient = b.float(of(Operation::Div), &[x, loaded]);
+    let loaded = cell(b, 4);
+    let root = b.float(of(Operation::Sqrt), &[loaded]);
+    let loaded = cell(b, 5);
+    let taken = b.float(of(Operation::Sub), &[loaded, x]);
+    let loaded = cell(b, 6);
+    b.store(width, address, Offset::Bytes(48), x);
+    let late = b.float(of(Operation::Add), &[x, loaded]);
+    let loaded = cell(b, 7);
+    let below = b.compare(Relation::FloatNotAbove(format), x, loaded);
+    let below = b.convert(Class::Word, below);
+    b.ret(&[sum, product, difference, quotient, root, taken, late, below]);
+}
+
+/// A binary32 cell has other bits above it, which no read may take in.
+fn memory_operands(format: Format, x: u64, not_above: bool) -> Program {
+    let class = Class::fixed(format.bits());
+    let above = match format {
+        Format::Binary32 => 0xDEAD_BEEF_0000_0000,
+        Format::Binary64 => 0,
+    };
+    let (mut program, main) = Program::new("float memory");
+    program.bind_word(WordWidth::new(64)).unwrap();
+    let cells: Vec<u8> = CELLS
+        .iter()
+        .flat_map(|&at| (scalar_patterns(format)[at] | above).to_le_bytes())
+        .collect();
+    let memory = program.global(&cells);
+    let mut results = vec![class; 7];
+    results.push(Class::Word);
+    let kernel = program.declare("kernel", &[Class::Address, class], &results);
+    program.define(kernel, |b, args| {
+        memory_kernel(b, format, args[0], args[1]);
+    });
+    program.define(main, |b, _| {
+        let address = b.address_of(memory);
+        let input = b.constant(class, x);
+        let results = b.call(kernel, &[address, input]);
+        let expected = b.constant(Class::Word, u64::from(not_above));
+        let mut passed = b.compare(Relation::Equal, results[7], expected);
+        for (&result, expected) in results.iter().zip(memory_results(format, x)) {
+            let equal = equal_pattern(b, result, expected, format);
+            passed = b.binary(Binary::And, passed, equal);
+        }
+        let one = b.constant(Class::fixed(1), 1);
+        let bad = b.binary(Binary::Xor, passed, one);
+        b.ret(&[bad]);
+    });
+    program
+}
+
+#[test]
+fn operations_read_from_memory_a_number_loaded_for_them_alone() {
+    use crate::{FramePointers, Level, Options};
+
+    for format in [Format::Binary32, Format::Binary64] {
+        let patterns = scalar_patterns(format);
+        // -3 and 1 are not above the 1 and a bit they are compared with.
+        for (x, not_above) in [
+            (patterns[5], true),
+            (patterns[3], true),
+            (patterns[6], false),
+        ] {
+            assert_eq!(status(&memory_operands(format, x, not_above)), 0);
+        }
+        let program = memory_operands(format, patterns[5], true);
+        for level in Level::ALL {
+            let options = Options {
+                frame_pointers: FramePointers::Omitted,
+                level,
+            };
+            let code = crate::linux::allocate(&program, options).unwrap();
+            let count = |wanted: fn(&Inst) -> bool| {
+                let wanted = code.instructions().iter().filter(|inst| wanted(inst));
+                wanted.count()
+            };
+            // Only VEX lets a product keep the operand that is not loaded
+            // and put its result where the loaded one would have been.
+            let untied = usize::from(level >= Level::V3);
+            assert_eq!(
+                count(|inst| matches!(inst, Inst::FloatLoad { .. })),
+                4 + untied
+            );
+            assert_eq!(
+                count(|inst| matches!(inst, Inst::FloatCompareLoad { .. })),
+                1
+            );
+            // A difference keeps the number it takes from in a register,
+            // and a store may have changed what an earlier load read.
+            assert_eq!(count(|inst| matches!(inst, Inst::Load { .. })), 3 - untied);
+        }
+    }
 }

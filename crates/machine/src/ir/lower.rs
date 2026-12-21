@@ -132,6 +132,10 @@ fn attach_contracts(
         let Some(id) = callee.lowered_body() else {
             continue;
         };
+        if let Some((file, line)) = program.definition_path(source) {
+            let line = u32::try_from(line).expect("a line number in 32 bits");
+            machine.note_site(id, file, line);
+        }
         let function = &mut machine.functions[id];
         function.tree_role = Some(facts.tree_role(source));
         function.contract.numeric = if facts.signed_add(program, source) {
@@ -249,6 +253,9 @@ fn entry_program(
     let (mut machine, main) =
         Program::new_with_params(program.name(program.function(entry).name), &borrowed);
     machine.bind_word(super::WordWidth::new(routines.word()))?;
+    if routines.floats() {
+        machine.compared_floats = routines.word();
+    }
     for declared in &demand.types {
         match declared {
             typing::Declared::Built { name, holds } => machine.declare_type(name, *holds),
@@ -1301,7 +1308,7 @@ impl Lowering<'_> {
     /// A repetition onto an empty sequence as one fresh buffer filled with
     /// the element, and nothing left to repeat: `f(x, n, [])` is
     /// `f(x, 0, [x, x, ...])`. Only for an element of one scalar that a fill
-    /// writes: one byte wide, or zero.
+    /// writes: one byte wide, or zero, a natural's zero among them.
     fn repeat_onto_nothing(
         &self,
         b: &mut super::Builder,
@@ -1380,7 +1387,9 @@ impl Lowering<'_> {
 
     /// The one scalar a repetition puts before its sequence, at the class
     /// the sequence holds it at, where a fill can write it: one byte wide,
-    /// or zero at any width.
+    /// or zero at any width. A natural that is zero is the zero word, since
+    /// a natural below half a word is held as twice itself, and holds no
+    /// claim, so it is filled as the scalar zero.
     fn repeated_byte(
         &self,
         b: &mut super::Builder,
@@ -1394,8 +1403,7 @@ impl Lowering<'_> {
         let &[leaf] = &self.element_classes(list_type)[..] else {
             return None;
         };
-        let bits = leaf.width()?;
-        if bits == 0 {
+        if leaf != Class::Natural && leaf.width().is_none_or(|bits| bits == 0) {
             return None;
         }
         let field = match repeated {
@@ -1408,6 +1416,9 @@ impl Lowering<'_> {
         };
         let &[field] = &field[..] else {
             return None;
+        };
+        let Some(bits) = leaf.width() else {
+            return (b.constant_value(field) == Some(0)).then(|| b.constant(Class::ZERO, 0));
         };
         let held = |n: u64| {
             leaf.facts()

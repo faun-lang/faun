@@ -5,8 +5,6 @@
 use crate::support::{Package, Ran, faun};
 
 const HELPERS: &str = "\
-import std.host {Host}
-
 field : F64 -> U64
 field(x) -> (x.to_bits() >> 52) & 0x7ff
 
@@ -34,7 +32,6 @@ fn magnitudes(name: &str, computed: &str) -> Vec<String> {
 computed : (Nat, F64, F64) -> F64
 computed(n, x, y) -> {computed}
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
@@ -115,7 +112,6 @@ fn passes_a_definition_what_its_calls_pass() {
 repeated : (F64, Nat, F64) -> F64
 repeated(x, n, s) -> if n == 0 then s else repeated(x, n - 1, s + x * 2.0)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
@@ -140,7 +136,6 @@ fn product_errors(name: &str, computed: &str) -> Vec<String> {
 computed : F64 -> F64
 computed(x) -> {computed}
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

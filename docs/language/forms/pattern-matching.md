@@ -9,6 +9,14 @@ binds, and blocks. Why there are no loops is in [iteration](../iteration.md).
 
 The [grammar](../../../crates/syntax/src/grammar.ebnf) states the forms.
 
+- **A pattern that cannot fail binds with `=`; one that can fail is
+  tested.** `(x, y) = point` defines, with its names on the left.
+  `lookup(key) is Some(v) else return …` asks, with its names on the right,
+  in scope wherever the test is known to hold. A function's clauses and a
+  test's arms are tests too, a list of cases: each case writes its pattern
+  first, and a value it does not match falls through to the next. A binding
+  with an `else` is rejected, and a test that cannot fail is warned of,
+  each with the other form as its help.
 - **Where a pattern stands:** a clause's parameters, a test `value is
   pattern`, an arm of `value is ( … )`, a binding, and a lambda's
   parameters. A binding and a lambda's parameters cannot fail, so their
@@ -278,6 +286,24 @@ Not taken from the two papers:
   prevent the drift.
 - **View patterns,** Haskell's `(len -> 0)`. A guard does it.
 
+### Why does a binding put its names first, and a test last?
+
+Each form reads in the order it is used. A binding defines names, so they
+come first, where a reader looks for a definition, as in `total = 0`. A
+test asks a question of a value, so the value comes first, and the names it
+binds continue to the lines after, which run only where it succeeds. A
+case among several starts with what it matches, so the cases line up.
+
+One form for both was tried on paper. Value first everywhere, `point is
+(x, y)`, makes a definition read as a question, and multi-line tuples and
+repeated updates, `total = total + x`, harder to scan. Pattern first
+everywhere, Rust's `let P = v else …`, puts `=` inside a condition, where
+it reads as equality. Reading patterns by position, so that only a
+binding's pattern is read as an expression first, was built and measured:
+the grammar grew from 59 productions to 67, the parser by about a hundred
+lines, and a binding's missing cases came to be reported by the parser
+without the coverage check's list of them.
+
 ### Why `is` and no `match` or `when`?
 
 One operator asks one question, whether a value has a shape, at every
@@ -290,8 +316,7 @@ condition is not.
 The alternatives each cost more:
 
 - **`when value ( clauses )`,** after Kotlin, was drafted first. It cost a
-  keyword. `when x(` read as a call of `x`, so the space before `(` would
-  have mattered. An unclosed `when` ran on through every clause after it,
+  keyword. `when x (` read as a call of `x`. An unclosed `when` ran on through every clause after it,
   since a clause has the same tokens as an arm.
 - **`match`** is familiar, and is a name that parsers, regular expressions
   and templates want.
@@ -301,9 +326,9 @@ The alternatives each cost more:
 - **Only helpers,** a definition for each branch on a computed value. See
   [the next question](#why-do-tests-bind-names-along-).
 
-Arms are separated by line ends, as a block's lines are. With no separator,
-a pattern that begins with `-` would read as a subtraction from the arm
-before it.
+Arms are written a line apiece, as a block's lines are, with no separator.
+So a pattern after the first that begins with `-` reads as a subtraction
+from the arm before it, and is written in parentheses: `(-1) then …`.
 
 The costs are two. Arms on a parameter, `f(x) -> x is (…)`, do what clauses
 do, which is left to style. And alternatives need parentheses, `x is (A |
@@ -454,8 +479,8 @@ cannot contain it.
 A pattern should read one way whatever is in scope, so a name in it always
 binds. Comparing needs its own mark, and `==` already means equal. The
 alternatives were a guard, which is long and easy to forget, and Elixir's
-pin, `^name`, a new sigil. `==` touches the name it compares, so `a ==b` is
-rejected and a missing comma is never read as a comparison.
+pin, `^name`, a new sigil. A `==` after a value compares, so `[a ==b]`,
+missing a comma, is a comparison, which a pattern rejects.
 
 A pattern that named something already in scope was at first rejected, to
 guard against meaning a comparison. That made a pattern's meaning depend on

@@ -66,6 +66,22 @@ pub(super) fn expr(
     id: ExprId,
     locals: &[Atom],
     scope: &mut Scope,
+    edit: Option<&mut Edit<'_>>,
+) -> Atom {
+    if let Expr::Atom(atom) = program.expr(id) {
+        return locals[atom.0.index()];
+    }
+    let outer = program.terms.write_at(program.terms.line(id));
+    let local = written(program, id, locals, scope, edit);
+    program.terms.resume(outer);
+    local
+}
+
+fn written(
+    program: &mut Program,
+    id: ExprId,
+    locals: &[Atom],
+    scope: &mut Scope,
     mut edit: Option<&mut Edit<'_>>,
 ) -> Atom {
     let map = |atoms: &[Atom]| -> Vec<Atom> { atoms.iter().map(|a| locals[a.0.index()]).collect() };

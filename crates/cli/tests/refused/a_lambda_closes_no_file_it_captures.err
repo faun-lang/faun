@@ -1,7 +1,7 @@
 error: this lambda cannot consume the `File` it captures
- --> a_lambda_closes_no_file_it_captures.fn:8:28
+ --> a_lambda_closes_no_file_it_captures.fn:7:28
   |
-8 |       ["a", "b"].each!(|_| file.close!())
+7 |       ["a", "b"].each!(|_| file.close!())
   |                            ^^^^ consumed here
   |
   = note: a lambda can be called any number of times

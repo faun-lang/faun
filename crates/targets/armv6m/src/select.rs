@@ -570,7 +570,7 @@ impl Selector<'_> {
                 self.emit(block, shift, Some(results[0]), &[value]);
             }
             Op::Convert { value } => self.convert(block, value, results[0]),
-            Op::Call { function, args } => {
+            Op::Call { function, args, .. } => {
                 self.call(block, function, self.source.values(args), results);
             }
             ref op => unreachable!("preparation and acceptance leave no {op:?}"),

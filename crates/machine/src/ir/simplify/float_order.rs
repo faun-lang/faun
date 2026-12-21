@@ -45,6 +45,7 @@ struct Rank {
 
 #[derive(Clone, Copy)]
 enum Encoding {
+    /// The target compares the float itself.
     Native,
     NonnegativeOrNan,
     General,
@@ -169,20 +170,37 @@ impl Wrote<'_> {
     ) -> ValueId {
         let source = rebuild.source();
         match comparison {
-            Comparison::Varying(a, test, c) => a.varying(rebuild, b, test, c),
+            Comparison::Varying(a, test, c) => {
+                let native = self.native(source, a) && self.native(source, c);
+                a.varying(rebuild, b, test, c, native)
+            }
             Comparison::Constant(a, test, limit) => {
-                let encoding = if matches!(self.op(a.raw), Some(Op::Float { float, .. }) if float.format == a.patterns.format)
-                    && a.patterns.format.bits() <= source.word().bits()
-                {
+                // An instruction leaves its float in a float register.
+                // Elsewhere a pattern proved nonnegative or NaN is tested
+                // by one comparison of words, as cheap as one of floats.
+                let encoding = if self.native(source, a) && self.float_result(a) {
                     Encoding::Native
                 } else if self.nonnegative_or_nan(source, a) {
                     Encoding::NonnegativeOrNan
+                } else if self.native(source, a) {
+                    Encoding::Native
                 } else {
                     Encoding::General
                 };
                 a.constant(rebuild, b, test, limit, encoding)
             }
         }
+    }
+
+    /// Whether the target compares `rank`'s float itself: it says so, or
+    /// the float is the result of an instruction.
+    fn native(&self, source: &Program, rank: Rank) -> bool {
+        let bits = rank.patterns.format.bits();
+        bits <= source.compared_floats || (bits <= source.word().bits() && self.float_result(rank))
+    }
+
+    fn float_result(&self, rank: Rank) -> bool {
+        matches!(self.op(rank.raw), Some(Op::Float { float, .. }) if float.format == rank.patterns.format)
     }
 
     // Inlining can leave either the three-way order or just its
@@ -193,7 +211,7 @@ impl Wrote<'_> {
         source: &'a Program,
         value: ValueId,
     ) -> (ValueId, Option<Arguments<'a>>) {
-        if let Some(Op::Call { function, args }) = self.op(value)
+        if let Some(Op::Call { function, args, .. }) = self.op(value)
             && let f = source.function(function)
             && f.contract.effects == Effects::Inert
             && let Some(body) = f.body()
@@ -522,6 +540,7 @@ impl Rank {
         b: &mut Builder,
         test: Predicate,
         other: Self,
+        native: bool,
     ) -> ValueId {
         let patterns = self.patterns;
         let class = patterns.class();
@@ -536,7 +555,11 @@ impl Rank {
             } else {
                 (left, right)
             };
-            patterns.less(b, left, right)
+            if native {
+                patterns.native_less(b, left, right)
+            } else {
+                patterns.less(b, left, right)
+            }
         };
         if negate { invert(b, result) } else { result }
     }
@@ -574,10 +597,18 @@ impl Rank {
             let limit = b.constant(p.class(), rank - p.sign);
             return b.compare(Relation::Less, value, limit);
         }
-        // Both zeros precede a positive threshold. Reversing the comparison
-        // excludes both signs of NaN, which rank after every number.
-        if matches!(encoding, Encoding::Native) && rank > p.sign && rank <= p.sign + p.infinity {
-            let limit = b.constant(p.class(), rank - p.sign);
+        // Below a number other than +0 is numerically below it: the order
+        // differs from the numeric one only at the two zeros, and +0 is
+        // the only threshold with a number numerically equal and below it,
+        // -0. Reversing the comparison excludes both signs of NaN, which
+        // rank after every number. Below +0 is one interval of patterns,
+        // the negative numbers, and a float comparison would take the
+        // adder a loop of sums is waiting for.
+        if matches!(encoding, Encoding::Native)
+            && rank != p.sign
+            && (p.sign - p.infinity..=p.sign + p.infinity).contains(&rank)
+        {
+            let limit = b.constant(p.class(), p.pattern(rank));
             let at_least_or_nan = b.float_not_above(p.format, limit, value);
             return invert(b, at_least_or_nan);
         }
@@ -625,6 +656,65 @@ impl Patterns {
                 b.yield_(&[result]);
             },
         )[0]
+    }
+
+    /// `left` before `right`, deciding by a float comparison where the two
+    /// are ordered and unequal numbers: the order agrees with the numeric
+    /// one there. Where they are numerically equal (the same value or the
+    /// two zeros) or either is NaN, it reads the patterns.
+    fn native_less(self, b: &mut Builder, left: ValueId, right: ValueId) -> ValueId {
+        let not_above = b.float_not_above(self.format, left, right);
+        b.if_(
+            not_above,
+            &[Class::Word],
+            |b| {
+                let not_below = b.float_not_above(self.format, right, left);
+                let result = b.if_(
+                    not_below,
+                    &[Class::Word],
+                    |b| {
+                        let result = self.unordered_or_equal_less(b, left, right);
+                        b.yield_(&[result]);
+                    },
+                    |b| {
+                        let yes = b.constant(Class::Word, 1);
+                        b.yield_(&[yes]);
+                    },
+                )[0];
+                b.yield_(&[result]);
+            },
+            |b| {
+                let no = b.constant(Class::Word, 0);
+                b.yield_(&[no]);
+            },
+        )[0]
+    }
+
+    /// `left` before `right` where neither is numerically below the other.
+    /// Most often the two are one pattern, such as two infinities.
+    fn unordered_or_equal_less(self, b: &mut Builder, left: ValueId, right: ValueId) -> ValueId {
+        let same = b.compare(Relation::Equal, left, right);
+        b.if_(
+            same,
+            &[Class::Word],
+            |b| {
+                let no = b.constant(Class::Word, 0);
+                b.yield_(&[no]);
+            },
+            |b| {
+                let result = self.less(b, left, right);
+                b.yield_(&[result]);
+            },
+        )[0]
+    }
+
+    /// The pattern of the number at `rank`.
+    const fn pattern(self, rank: u64) -> u64 {
+        if rank < self.sign {
+            self.format.greatest() - rank
+        } else {
+            rank - self.sign
+        }
     }
 
     fn other_less(
@@ -729,12 +819,7 @@ impl Patterns {
         if !(self.sign - self.infinity - 1..=self.sign + self.infinity).contains(&rank) {
             return b.constant(Class::Word, 0);
         }
-        let raw = if rank < self.sign {
-            self.format.greatest() - rank
-        } else {
-            rank - self.sign
-        };
-        let raw = b.constant(self.class(), raw);
+        let raw = b.constant(self.class(), self.pattern(rank));
         b.compare(Relation::Equal, value, raw)
     }
 

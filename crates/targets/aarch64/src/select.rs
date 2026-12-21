@@ -542,6 +542,7 @@ fn offset_base(
         result: Some(sum),
         operands,
         immediate: Immediate::Integer(u64::from(bytes.cast_unsigned())),
+        at: faun_machine::ir::Line::default(),
     });
     selector.machine.insertions.push(Insertion {
         block,

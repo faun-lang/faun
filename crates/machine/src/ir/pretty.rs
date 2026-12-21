@@ -523,7 +523,7 @@ impl<'a> Printer<'a> {
                 self.value(value),
                 class(program.class(results[0]))
             ),
-            Op::Call { function, args } => format!(
+            Op::Call { function, args, .. } => format!(
                 "call {}({})  # f{}",
                 program.name(program.function(function).name),
                 self.arguments(program.values(args)),

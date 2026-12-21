@@ -9,8 +9,6 @@ use crate::support::{MACHINES, Package, Ran, faun};
 /// A program printing what a word `w` and a number `v`, `LIMIT + w`, come
 /// to, each reached a different way.
 const SOURCE: &str = r#"
-        import std.host {Host}
-
         step : (Nat, Nat, Nat) -> Nat
         step(acc, 0, w) -> acc + w
         step(acc, k, w) -> step(acc + k, k - 1, w)
@@ -27,7 +25,6 @@ const SOURCE: &str = r#"
         swap({a, b}, 0) -> a - b
         swap({a, b}, k) -> swap({a: b, b: a}, k - 1)
 
-        main! : Host => []
         main!(host) -> (
           args = host.args!()
           n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
@@ -92,9 +89,6 @@ fn expected(limit: u128, steps: u128) -> String {
 /// A count and an index that are one where the list is short and past the
 /// word where it is not, consumed an element at a time.
 const COUNTED: &str = r#"
-        import std.host {Host}
-
-        main! : Host => []
         main!(host) -> (
           args = host.args!()
           n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
@@ -120,9 +114,6 @@ fn counted(limit: u128, steps: u128) -> String {
 /// A list whose length is known to be past the word where it is built, in
 /// a branch the run does not take: found by the fuzzer.
 const KNOWN: &str = r#"
-        import std.host {Host}
-
-        main! : Host => []
         main!(host) -> (
           args = host.args!()
           n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)

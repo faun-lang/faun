@@ -149,6 +149,8 @@ impl Target for X86_64 {
             },
             // `cvttss2si` and `cvttsd2si` with a 64-bit destination.
             truncates: true,
+            // `roundss` and `roundsd` are SSE4.1's.
+            integral: self.level.has_sse4_1(),
         }
     }
 
@@ -229,9 +231,20 @@ struct Code {
     relocs: Vec<Reloc>,
     /// Each function and where it starts, in order.
     functions: Vec<(FunctionId, usize)>,
+    /// Each run of instructions that source wrote at one line, in order.
+    runs: Vec<Run>,
     /// What the program's data must start on, for the constants the code
     /// loads from it.
     data_alignment: usize,
+}
+
+/// The bytes of instructions one after another, and the line where source
+/// wrote what they are for.
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    from: usize,
+    to: usize,
+    site: faun_machine::ir::Site,
 }
 
 /// Four bytes to fill with the distance from their end to some data.

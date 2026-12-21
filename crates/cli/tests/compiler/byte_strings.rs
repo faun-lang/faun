@@ -282,6 +282,82 @@ fn runs_past_misses(program: &Executable, miss: &str) {
     }
 }
 
+/// A search for a byte a parameter holds skips to it as a search for a
+/// literal does, where every miss passes the parameter on unchanged. One
+/// that passes another byte on is a plain loop.
+#[test]
+fn a_parameter_passed_on_unchanged_can_be_the_byte_searched_for() {
+    let source = r#"
+        index : (List(U8), U8, Nat) -> Nat
+        index([], _, at) -> at
+        index([byte, *_], key, at) if byte == key then at
+        index([byte, *rest], key, at) -> index(rest, KEY, at + 1)
+        main!(host) -> (
+          text = host.stdin.read_to_end!().ok_or([])
+          text is [key, *rest] else return host.exit!(1)
+          host.println!("${index(rest, key, 7)}")
+          host.exit!(0)
+        )
+    "#;
+    for (key, searches) in [("key", 1), ("byte", 0)] {
+        let source = source.replace("KEY", key);
+        assert_eq!(
+            Emitted::of(Stage::Claims, &source).count(Pattern::Find(Match::Equal)),
+            searches,
+            "{key}"
+        );
+        let program = Package::new("search", &source).compile();
+        for n in [0, 1, 7, 8, 9, 15, 16, 17, 33] {
+            let mut data = vec![b'!'];
+            data.extend((0..n).map(|at| b'a' + u8::try_from(at % 2).unwrap()));
+            assert_eq!(
+                program.run(&data).written,
+                format!("{}\n", 7 + n),
+                "{key} {n}"
+            );
+            data.extend_from_slice(b"!!x");
+            // Passing each byte on stops at the first byte equal to the one before.
+            let stops = if key == "key" || n == 0 { 7 + n } else { 8 + n };
+            assert_eq!(
+                program.run(&data).written,
+                format!("{stops}\n"),
+                "{key} {n}"
+            );
+        }
+    }
+}
+
+/// `Str.split` searches for the separator's first byte, read from input,
+/// and keeps every piece, an empty one at either end included.
+#[test]
+fn split_searches_for_a_separator_read_from_input() {
+    let source = r#"
+        main!(host) -> (
+          bytes = host.stdin.read_to_end!().ok_or([])
+          bytes is [first, second, *rest] else return host.exit!(1)
+          separator = Str.from_utf8([first, second]).ok_or("")
+          text = Str.from_utf8(rest).ok_or("")
+          host.println!(text.split(separator).map(.len()).inspect())
+          host.exit!(0)
+        )
+    "#;
+    assert!(Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Equal)) > 0);
+    let program = Package::new("split", source).compile();
+    for (input, expected) in [
+        (",,", "[0]"),
+        (",,,a,,bcd,", "[2, 4]"),
+        (",,,,x,,", "[0, 1, 0]"),
+        ("::a:b::c:::", "[3, 1, 1]"),
+        ("ab0123456789ab0123456789a", "[10, 11]"),
+    ] {
+        assert_eq!(
+            program.run(input.as_bytes()).written,
+            format!("{expected}\n"),
+            "{input}"
+        );
+    }
+}
+
 /// A search that prints each miss stays a loop of single bytes.
 #[test]
 fn misses_with_effects_do_not_skip() {

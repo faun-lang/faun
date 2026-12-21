@@ -616,7 +616,7 @@ fn write_start(files: usize, conditions: [bool; 2]) -> String {
 }
 
 fn write_main(files: usize) -> String {
-    let mut written = "main! : Host => []\nmain!(host) -> (\n".to_owned();
+    let mut written = "main!(host) -> (\n".to_owned();
     for at in 0..files {
         writeln!(
             written,

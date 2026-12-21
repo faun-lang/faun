@@ -1,4 +1,4 @@
-import std.host {Host, Mode.*}
+import std.host {Mode.*}
 
 # Without a signature, only the calls below say what each line returns.
 save!(files, name) -> (
@@ -21,7 +21,6 @@ say!(out, text) -> (
   {}
 )
 
-main! : Host => []
 main!(host) -> (
   _ = save!(host.files, "a.tmp")
   _ = save!(host.files, "b.tmp")

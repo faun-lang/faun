@@ -4,9 +4,6 @@
 # start and length, and the x86-64 image died on a signal. Seed 7305960.
 package {}
 
-import std.host {Host}
-
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)

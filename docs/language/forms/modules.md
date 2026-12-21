@@ -170,7 +170,7 @@ standard library's source, `std/`, is written this way.
 - **A method's examples are written in its type's block,** beneath the
   method. They are read as though written after the block, so an example
   calls a method as a caller does. An `expect` in a block with no method
-  directly above it is rejected.
+  directly above it is a test of the type, run the same way.
 - **`faun docs` shows them** on the definition's page, by the same rule
   ([documentation websites](../../compiler/documentation.md)).
 
@@ -376,7 +376,14 @@ formatter already read it.
 The cost is that a blank line decides whether an `expect` is an example or
 a test. Go's doc comments follow the same rule. The recourse is that only a
 name changes: an `expect` on the wrong side of a blank line still runs, and
-its failure is labelled differently.
+its failure is labelled differently. A blank line decides nothing else, so
+an `expect` in a method block with no method above it is a test of the
+type, not an error.
+
+Placing it alone, with no blank-line rule, would make every test written
+below a definition its example: about four hundred of the `expect`s in this
+repository's examples are tests that follow a definition after a blank
+line.
 
 ### Why not examples in comments, run by extracting them?
 
@@ -409,6 +416,9 @@ name, and an example's own call already says what it shows.
   prelude.
 - **2026-12-16:** a type exported as `T` keeps its record's fields in its
   module.
+- **2026-12-20:** an `expect` in a method block with no method directly
+  above it stopped being an error, so that a blank line changes no
+  program, and the parser stopped deciding which `expect`s are examples.
 
 ## Related
 

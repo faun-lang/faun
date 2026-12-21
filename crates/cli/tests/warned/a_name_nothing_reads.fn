@@ -1,5 +1,3 @@
-import std.host {Host}
-
 sum : {x : Nat, y : Nat} -> Nat
 sum(point) -> (
   {x, y} = point
@@ -10,7 +8,6 @@ sum(point) -> (
   first
 )
 
-main! : Host => []
 main!(host) -> (
   written = host.println!(sum({x: 1, y: 2}).inspect())
   host.exit!(0)

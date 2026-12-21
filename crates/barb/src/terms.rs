@@ -5,6 +5,7 @@
 //! replacement with the remapped function roots. IDs remain unbranded, and
 //! construction still assumes well-formed references and lexical scopes.
 
+use super::program::{Derived, Line};
 use super::{Arm, Atom, Body, Expr, ExprId, Range};
 use crate::index::{Pool, append_range};
 
@@ -14,9 +15,58 @@ pub(super) struct TermArena {
     atoms: Vec<Atom>,
     bindings: Vec<ExprId>,
     arms: Vec<Arm>,
+    /// Where source wrote each expression, for those it is known of. An
+    /// expression past the end has no line, so a program that recorded none
+    /// stores none.
+    lines: Derived<Vec<Option<Line>>>,
+    /// Where source wrote what is being written now: the line of each
+    /// expression pushed without one of its own.
+    writing: Derived<Option<Line>>,
 }
 
 impl TermArena {
+    /// Write what follows in place of what source wrote at `line`, or where
+    /// that is unknown, in place of whatever was being written. Returns what
+    /// to pass [`Self::resume`] afterwards.
+    pub(super) fn write_at(&mut self, line: Option<Line>) -> Option<Line> {
+        let outer = self.writing.0;
+        self.writing.0 = line.or(outer);
+        outer
+    }
+
+    /// Write what follows in place of nothing source wrote, as a definition
+    /// written whole is. Returns what to pass [`Self::resume`] afterwards.
+    pub(super) const fn write_anew(&mut self) -> Option<Line> {
+        self.writing.0.take()
+    }
+
+    pub(super) const fn resume(&mut self, outer: Option<Line>) {
+        self.writing.0 = outer;
+    }
+
+    /// Where source wrote the expression `id` came from. A pass that writes
+    /// an expression without saying so leaves it with none.
+    pub(super) fn line(&self, id: ExprId) -> Option<Line> {
+        self.lines.0.get(id.index()).copied().flatten()
+    }
+
+    pub(super) fn set_line(&mut self, id: ExprId, line: Option<Line>) {
+        let lines = &mut self.lines.0;
+        if line.is_some() && lines.len() <= id.index() {
+            lines.resize(id.index() + 1, None);
+        }
+        if let Some(known) = lines.get_mut(id.index()) {
+            *known = line;
+        }
+    }
+
+    /// [`Self::push`], for an expression that stands where one at `line` did.
+    pub(super) fn push_at(&mut self, expr: Expr, line: Option<Line>) -> ExprId {
+        let id = self.exprs.push(expr);
+        self.set_line(id, line.or(self.writing.0));
+        id
+    }
+
     pub(super) fn expr(&self, id: ExprId) -> Expr {
         self.exprs[id]
     }
@@ -51,7 +101,7 @@ impl TermArena {
     }
 
     pub(super) fn push(&mut self, expr: Expr) -> ExprId {
-        self.exprs.push(expr)
+        self.push_at(expr, None)
     }
 
     /// Accept copied or mapped arguments without requiring a temporary vector.
@@ -105,7 +155,7 @@ impl TermArena {
 
     fn rewrite_expr(&mut self, id: ExprId, edit: &mut Edit<'_>) -> ExprId {
         if let Some(expr) = edit(self, id) {
-            return self.push(expr);
+            return self.push_at(expr, self.line(id));
         }
         let Expr::Match(on, arms) = self.expr(id) else {
             return id;
@@ -121,7 +171,7 @@ impl TermArena {
         if changed == arms {
             id
         } else {
-            self.push(Expr::Match(on, changed))
+            self.push_at(Expr::Match(on, changed), self.line(id))
         }
     }
 }

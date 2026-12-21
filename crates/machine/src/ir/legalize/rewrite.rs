@@ -97,9 +97,9 @@ pub(super) struct Pass<'a> {
     pub(super) library: Library,
     pub(super) uses: std::cell::OnceCell<Vec<usize>>,
     pub(super) immortal: std::cell::OnceCell<Vec<bool>>,
-    /// The values whose claim a replacement keeps from the element it
-    /// replaces, so no claim is taken for them.
-    pub(super) kept_claims: std::cell::OnceCell<std::collections::HashSet<ValueId>>,
+    /// The claims a replacement keeps from the element it replaces, each
+    /// by where the program would take it, so none is taken there.
+    pub(super) kept_claims: std::cell::OnceCell<std::collections::HashSet<(RegionId, usize)>>,
     pub(super) digits: Option<crate::ir::fronts::DecimalAppends>,
     pub(super) take_sum: Option<FunctionId>,
     pub(super) cells: Option<CellLibrary>,
@@ -996,25 +996,26 @@ impl Pass<'_> {
         keeps.then_some(kept.leaves.as_slice())
     }
 
-    /// Take another claim to `value`, unless a replacement keeps the one
-    /// the element it was read from held.
-    fn claimed(&self, b: &mut Builder, value: ValueId) {
-        if !self.claim_kept(value) {
-            self.retained(b, self.source.class(value), value);
-        }
+    /// Whether `op` at `place` takes or gives up a claim that needs no
+    /// counting: to a natural known there to be immediate, or one a
+    /// replacement keeps.
+    fn claim_uncounted(&self, place: (RegionId, usize), op: Op) -> bool {
+        self.checked_words.is_immediate_claim(place.0, op)
+            || (matches!(op, Op::Claim { .. }) && self.claim_kept(place))
     }
 
-    /// Whether a replacement keeps the claim an element held to `value`.
-    fn claim_kept(&self, value: ValueId) -> bool {
+    /// Whether the claim taken at `place` is one a replacement keeps from
+    /// the element it replaces.
+    fn claim_kept(&self, place: (RegionId, usize)) -> bool {
         self.kept_claims
             .get_or_init(|| {
-                let replacements = self.unique.kept_claims.keys();
+                let replacements = self.unique.kept_claims.iter();
                 replacements
-                    .filter_map(|&result| self.keeping(result))
-                    .flat_map(|leaves| leaves.iter().map(|&(_, value)| value))
+                    .filter(|&(&result, _)| self.keeping(result).is_some())
+                    .flat_map(|(_, kept)| kept.claims.iter().copied())
                     .collect()
             })
-            .contains(&value)
+            .contains(&place)
     }
 
     /// The leaves of a replaced element but those `kept`, read from it
@@ -1248,23 +1249,35 @@ impl Pass<'_> {
     fn repeat(
         &self,
         b: &mut Builder,
+        result: ValueId,
         count: ValueId,
         fields: &[ValueId],
         zero: bool,
-        (shape, form): (ShapeId, super::ListForm),
+        shape: ShapeId,
     ) -> ValueId {
-        let allocate = self
-            .cells
-            .as_ref()
-            .expect("cell helpers were requested")
-            .allocate;
+        let form = self.list_form(result);
         let packed = self.shapes.packed(shape);
         assert!(
             packed.size == 1 || zero,
             "lowering repeats only an element of one byte, or zero"
         );
         let stride = b.constant(Class::Word, packed.size);
-        let fresh = sequence::allocate(b, allocate, stride, count, self.word_bytes);
+        let fresh = if packed.managed().next().is_some() {
+            // Zeros are naturals holding no claims, so every slot is
+            // counted from the start, as after that many pushes.
+            let element = self.element(result, shape);
+            self.sequences
+                .as_ref()
+                .expect("buffer helpers")
+                .counted_room(b, element, count)
+        } else {
+            let allocate = self
+                .cells
+                .as_ref()
+                .expect("cell helpers were requested")
+                .allocate;
+            sequence::allocate(b, allocate, stride, count, self.word_bytes)
+        };
         let start = b.constant(Class::Word, 0);
         let first = form.read(b, fresh, packed, start, self.shapes.header.word_bits());
         let (bytes, byte) = if packed.size == 1 {
@@ -1389,7 +1402,7 @@ impl Pass<'_> {
         let mut fused = BTreeMap::new();
         for (at, &(op, results)) in ops.iter().enumerate() {
             self.tags.borrow_mut().note(*op, results);
-            if deferred.remove(&at) || self.checked_words.is_immediate_claim(region, *op) {
+            if deferred.remove(&at) || self.claim_uncounted((region, at), *op) {
                 continue;
             }
             if let Some(count) = self.write_run(b, region, &ops, at) {
@@ -1411,7 +1424,7 @@ impl Pass<'_> {
                 self.keep_block(b, (region, at), value, shape, &[]);
                 continue;
             }
-            let fresh = self.op(b, *op, results);
+            let fresh = self.in_place(b, *op, results);
             for (&old, new) in results.iter().zip(fresh) {
                 self.mapped(old, new);
             }
@@ -2153,6 +2166,12 @@ impl Pass<'_> {
         }
     }
 
+    /// Write an operation for the target, at the line of the operation.
+    fn in_place(&self, b: &mut Builder, op: Op, results: &[ValueId]) -> Vec<ValueId> {
+        let line = self.source.written_at(op, results);
+        b.in_place_of(line, |b| self.op(b, op, results))
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "exhaustive operation dispatch keeps scalar cloning beside each representation rewrite"
@@ -2239,7 +2258,7 @@ impl Pass<'_> {
                 let zero = operands[1..]
                     .iter()
                     .all(|&field| self.source.constant_value(field) == Some(0));
-                self.repeat(b, count, &fields, zero, (shape, self.list_form(results[0])))
+                self.repeat(b, results[0], count, &fields, zero, shape)
             }
             Op::BufferRoom { count, shape } => self.empty_buffer(b, results[0], count, shape),
             Op::BufferAt {
@@ -2278,7 +2297,7 @@ impl Pass<'_> {
             // What it holds is released after it, as after any last use.
             Op::Keep { .. } => return Vec::new(),
             Op::Claim { value } => {
-                self.claimed(b, value);
+                self.retained(b, self.source.class(value), value);
                 return Vec::new();
             }
             Op::Release { value } => {
@@ -2618,6 +2637,7 @@ impl Pass<'_> {
             Op::Call {
                 function,
                 args: operands,
+                ..
             } => {
                 if let [result] = results
                     && self.byte_borrows.contains(*result)

@@ -50,7 +50,7 @@ fn check_uses(
             {
                 check_anchors(source.operands(op), copies, &kept, borrowed, |_| true);
             }
-            Op::Call { function, args } => {
+            Op::Call { function, args, .. } => {
                 let operands = source.values(args).iter().copied();
                 check_anchors(operands, copies, &kept, borrowed, |at| {
                     readers.reads(function, at)
@@ -101,7 +101,7 @@ fn copies(source: &Program) -> BTreeMap<ValueId, ValueId> {
         .iter()
         .zip(&source.results)
         .filter_map(|(op, results)| {
-            let Op::Call { function, args } = *op else {
+            let Op::Call { function, args, .. } = *op else {
                 return None;
             };
             let [result] = source.values(*results) else {
@@ -182,7 +182,7 @@ impl Readers {
             Op::BufferDifference { shape, .. } | Op::BufferConcat { shape, .. } => {
                 !p.operands(op).any(|operand| operand == value) || byte(p, shape)
             }
-            Op::Call { function, args } => p
+            Op::Call { function, args, .. } => p
                 .values(args)
                 .iter()
                 .enumerate()

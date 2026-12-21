@@ -178,6 +178,9 @@ impl std::fmt::Debug for Class {
 }
 
 impl Class {
+    /// A number known to be zero.
+    pub const ZERO: Self = Self::fixed(0);
+
     #[must_use]
     pub const fn fixed(bits: u16) -> Self {
         Self::Bounded(Bounds {
@@ -198,6 +201,14 @@ impl Class {
             Self::Bounded(bounds) => Self::Bounded(Bounds { low: 0, ..bounds }),
             class => class,
         }
+    }
+
+    /// Every number as wide as this class's: what two calculations of one
+    /// number are both held as, whatever range each was given.
+    #[must_use]
+    pub fn whole_width(self) -> Self {
+        self.width()
+            .map_or_else(|| self.down_to_zero(), Self::fixed)
     }
 
     #[must_use]
@@ -281,7 +292,11 @@ pub enum Binary {
     And,
     Or,
     Xor,
-    /// The result follows the same fit requirement as multiplication.
+    /// The result follows the same fit requirement as multiplication: it
+    /// must fit its class, unless [`Class::wraps`] applies and the count is
+    /// below the width, where the bits moved past the width are dropped.
+    /// By the width or more only zero fits, at any class: an instruction
+    /// moves by the count modulo its width.
     ShiftUp,
     /// Returns zero when the distance is at least the value’s width.
     ShiftDown,
@@ -544,7 +559,9 @@ pub enum Op {
         shape: ShapeId,
     },
     /// A fresh buffer of `count` copies of one element of scalars: the
-    /// count, then the element's fields.
+    /// count, then the element's fields. An element that is one natural may
+    /// be given as [`Class::ZERO`]: zero is held as the zero word, which
+    /// counts no claims.
     BufferRepeat {
         operands: Range,
         shape: ShapeId,
@@ -613,6 +630,7 @@ pub enum Op {
     Call {
         function: FunctionId,
         args: Range,
+        at: Line,
     },
     /// The address of `bytes` bytes of the frame of the function it is in:
     /// the same place each time it runs, until the function returns. Each
@@ -734,10 +752,60 @@ pub(super) struct Parameter {
     pub passing: Option<super::contract::Passing>,
 }
 
+/// The line where source wrote a call, if anywhere. Each is equal to every
+/// other, so that calls alike but for where they were written are alike.
+#[derive(Clone, Copy, Debug)]
+pub struct Line {
+    file: Symbol,
+    /// Zero where source wrote the call nowhere.
+    line: u32,
+}
+
+impl Line {
+    #[must_use]
+    pub fn at(site: Option<Site>) -> Self {
+        let Site { file, line } = site.unwrap_or_else(|| Site {
+            file: Symbol::at(0),
+            line: 0,
+        });
+        Self { file, line }
+    }
+
+    #[must_use]
+    pub fn site(self) -> Option<Site> {
+        let Self { file, line } = self;
+        (line != 0).then_some(Site { file, line })
+    }
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Self::at(None)
+    }
+}
+
+impl PartialEq for Line {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Line {}
+
+/// Where source defines a function, or wrote a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Site {
+    /// The file's path, as the frontend read it.
+    pub file: Symbol,
+    pub line: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     /// Direct machine-IR clients have no Barb proof.
     pub tree_role: Option<barb::TreeRole>,
+    /// Only a function lowered from Barb that recorded source locations has one.
+    pub site: Option<Site>,
     /// Source aliases are resolved before the external declaration is created.
     pub name: Symbol,
     /// Parameters have values only in the root region of a body.

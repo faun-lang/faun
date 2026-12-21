@@ -320,6 +320,7 @@ pub(crate) fn after(operation: Operation, format: Format, operands: &[Magnitude]
         (Operation::Mul, &[x, y]) => product(format, x, y),
         (Operation::Div, &[x, y]) => quotient(format, x, y),
         (Operation::Sqrt, &[x]) => root(format, x),
+        (Operation::Integral(_), &[x]) => integral(format, x),
         (Operation::Fma | Operation::MulSub, &[x, y, z]) => fused(format, x, y, z),
         (Operation::ProductError, &[x, y]) => fused(format, x, y, product(format, x, y)),
         _ => panic!("{operation:?} takes {} operands", operation.arity()),
@@ -412,6 +413,27 @@ fn root(format: Format, x: Magnitude) -> Magnitude {
         let least = a.least.div_euclid(2);
         let most = (a.most + 1).div_euclid(2);
         result = result.join(rounded(layout, least, most));
+    }
+    result
+}
+
+/// A value rounded to an integer under any rule: zero or one from below
+/// one, and otherwise between the powers of two around it.
+fn integral(format: Format, x: Magnitude) -> Magnitude {
+    let layout = Layout::of(format);
+    let a = x.parts(layout);
+    let mut result = Magnitude::NOTHING;
+    if a.nonfinite {
+        result = result.join(Magnitude::NONFINITE);
+    }
+    if a.zero {
+        result = result.join(Magnitude::ZERO);
+    }
+    if let Some(a) = a.span {
+        if a.least < 0 {
+            result = result.join(Magnitude::ZERO);
+        }
+        result = result.join(rounded(layout, a.least.max(0), a.most.max(0)));
     }
     result
 }

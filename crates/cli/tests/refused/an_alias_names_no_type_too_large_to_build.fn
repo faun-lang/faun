@@ -1,5 +1,3 @@
-import std.host {Host}
-
 # Each alias names the last twice, so the last is a type of 2^20 parts.
 A0 = Nat
 A1 = (A0, A0)
@@ -23,5 +21,4 @@ A18 = (A17, A17)
 A19 = (A18, A18)
 A20 = (A19, A19)
 
-main! : Host => []
 main!(host) -> host.exit!(0)

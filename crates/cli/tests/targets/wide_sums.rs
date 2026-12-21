@@ -7,8 +7,6 @@ use crate::support::{MACHINES, Package, Ran, faun};
 /// whose other constructor is a list or a string: built in a branch, as a
 /// default, as a list's element, returned by a call and passed in a record.
 const SOURCE: &str = r#"
-        import std.host {Host}
-
         Held : [Listed(List(Nat)), Counted(Nat)]
 
         read : Held -> Nat
@@ -31,7 +29,6 @@ const SOURCE: &str = r#"
         parsed(list, 0, number) -> Err(number + list.len())
         parsed(list, steps, number) -> if steps > 3 then Ok(list) else parsed(list.drop(1), steps - 1, number)
 
-        main! : Host => []
         main!(host) -> (
           args = host.args!()
           n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)

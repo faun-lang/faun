@@ -625,6 +625,78 @@ fn short_chain_keeps_a_join_routine_already_needed_elsewhere() {
     assert_eq!(emitted.count(Pattern::BufferExtend), 5);
 }
 
+/// A long chain pays for the routine writing a chain in one buffer, so a
+/// short one beside it is written by it too.
+#[test]
+fn short_chain_is_written_by_a_routine_a_long_one_needs() {
+    let source = r#"
+        main!(host) -> (
+          args = host.args!()
+          a = Str.from_utf8(args.get(1).ok_or([])).ok_or("")
+          args = host.args!()
+          b = Str.from_utf8(args.get(2).ok_or([])).ok_or("")
+          host.print!(a.concat(b))
+          host.print!("[${a} and ${b}]")
+          host.print!("<${a}, ${b}, ${a}, ${b} and ${a}>")
+          host.exit!(0)
+        )
+        "#;
+    let emitted = Emitted::of(Stage::Claims, source);
+    assert_eq!(emitted.count(Pattern::BufferConcat), 2);
+    let wasm = Emitted::of_target(Stage::Claims, "wasm32-wasi", source);
+    assert_eq!(wasm.count(Pattern::BufferConcat), 1);
+}
+
+/// A name borrowed from the list being walked cannot grow where it lies,
+/// so the line it starts is written in one buffer.
+#[test]
+fn chain_starting_with_a_borrowed_piece_is_written_in_one_buffer() {
+    let source = r#"
+        Named = {name: Str, size: Nat, rank: Nat}
+
+        lines : List(Named) -> Str
+        lines(named) -> named.map(|n| "${n.name} is ${n.rank}: ${n.size} bytes, ${n.rank} of ${n.size};").join("")
+
+        main!(host) -> (
+          text = Str.from_utf8(host.stdin.read_to_end!().ok_or([])).ok_or("")
+          named = text.split(" ").enumerate().map(|(rank, name)| {name, size: name.len(), rank})
+          host.print!(lines(named))
+          host.print!(lines(named.drop(1)))
+          host.exit!(0)
+        )
+        "#;
+    let emitted = Emitted::of(Stage::Claims, source);
+    assert_eq!(emitted.count(Pattern::BufferConcat), 1);
+    let program = support::Package::new("borrowed-first", source).compile();
+    let ran = program.run(b"ab c");
+    assert_eq!(ran.status, 0);
+    assert_eq!(
+        ran.written,
+        "ab is 0: 2 bytes, 0 of 2;c is 1: 1 bytes, 1 of 1;c is 1: 1 bytes, 1 of 1;"
+    );
+}
+
+/// The text a fold carries leads each chain and may grow where it lies,
+/// so its joins are kept.
+#[test]
+fn chain_starting_with_a_carried_text_keeps_its_joins() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        r#"
+        main!(host) -> (
+          args = host.args!()
+          text = args.fold("", |text, arg| (
+            piece = Str.from_utf8(arg).ok_or("")
+            "${text}${piece} and ${piece}, ${piece} or ${piece};"
+          ))
+          host.print!(text)
+          host.exit!(0)
+        )
+        "#,
+    );
+    assert_eq!(emitted.count(Pattern::BufferConcat), 0);
+}
+
 #[test]
 fn prefix_with_another_reader_is_kept() {
     let emitted = Emitted::of(

@@ -282,7 +282,7 @@ impl Expr {
 impl Program {
     /// The program as Faun source.
     pub(crate) fn render(&self) -> String {
-        let mut out = String::from("package {}\n\nimport std.host {Host}\nimport std {Succ}\n\n");
+        let mut out = String::from("package {}\n\nimport std {Succ}\n\n");
         out.push_str("Fault = [Bad, Worse(Nat)]\n\n");
         for (index, declared) in self.types.iter().enumerate() {
             out.push_str(&render_declared(index, declared));
@@ -290,7 +290,7 @@ impl Program {
         for helper in &self.helpers {
             out.push_str(&render_helper(helper));
         }
-        out.push_str("main! : Host => []\nmain!(host) -> (\n");
+        out.push_str("main!(host) -> (\n");
         out.push_str("  args = host.args!()\n");
         out.push_str("  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)\n");
         for (index, statement) in self.main.iter().enumerate() {

@@ -98,7 +98,7 @@ smallest(values, fallback) -> values.min().ok_or(fallback)
 expect smallest([3, 9, 4], 0) == 3
 
 sum_of : List(a) -> a where
-  a.zero : a,
+  a.zero : a &
   a.add : (a, a) -> a
 sum_of(values) -> values.sum()
 

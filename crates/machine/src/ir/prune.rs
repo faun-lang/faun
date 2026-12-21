@@ -207,7 +207,9 @@ impl rewrite::Pass for Prune {
 }
 
 /// A field carried unchanged through both arms already has a name.
-/// Keep the branch and its effects. Only scalar transfers disappear.
+/// Keep the branch and its effects. Only the transfers disappear: claims
+/// are placed on what the program reads once this is done, and by then
+/// an address is all that is left of what held one.
 fn forward_shared(rebuild: &rewrite::Rebuild<'_>, op: Op, results: &[ValueId], mask: &mut [bool]) {
     let Op::If {
         then_region,
@@ -227,9 +229,9 @@ fn forward_shared(rebuild: &rewrite::Rebuild<'_>, op: Op, results: &[ValueId], m
         if mask[at]
             && value == right[at]
             && source.class(value) == source.class(result)
-            && matches!(
+            && !matches!(
                 source.class(value),
-                super::Class::Word | super::Class::Bounded(_)
+                super::Class::Address | super::Class::Frame(_)
             )
         {
             rebuild.stands_for(result, rebuild.value(value));
@@ -337,7 +339,7 @@ impl Prune {
         op: Op,
         results: &[ValueId],
     ) -> bool {
-        let Op::Call { function, args } = op else {
+        let Op::Call { function, args, .. } = op else {
             return false;
         };
         if self.forward(rebuild, function, args, results).is_some() {

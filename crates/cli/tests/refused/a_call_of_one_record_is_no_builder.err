@@ -1,0 +1,8 @@
+error: `Result.map2` takes 3 arguments, but 1 was given
+ --> a_call_of_one_record_is_no_builder.fn:2:15
+  |
+2 | dims(w, h) -> Result.map2({width: Nat.from_str(w), height: Nat.from_str(h)})
+  |               ^^^^^^^^^^^--------------------------------------------------- 2 arguments of types `Result(_, _)` and `(_, _) -> _` are missing
+  |
+  = help: provide the arguments: `Result.map2(…, /* Result(_, _) */, /* (_, _) -> _ */)`
+  = help: to build the record a field at a time, write `Result.map2.{…}`

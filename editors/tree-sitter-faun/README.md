@@ -71,8 +71,8 @@ Helix fetches no queries with a grammar, hence the clone.
 The grammar reads every program the compiler reads, and rejects most of what
 it rejects, but not all: an editor needs a tree, not a verdict.
 
-- `.`, `..` and `.*` may stand apart from what they join, as in `x .y`. The
-  compiler allows a detached `.` only at a line's start, and tree-sitter
-  cannot tell a space from a line break there without scanning every `.`.
+- Lines may share a line, as in `f : Nat g = 1`. The compiler writes them
+  one to a line, and tree-sitter would need a token at every line's end to
+  check it.
 - What the compiler rejects after parsing, such as a `_` left in an
   expression or a binding after a body's result, is read without complaint.

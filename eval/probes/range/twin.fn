@@ -2,8 +2,6 @@
 # had them.
 package {}
 
-import std.host {Host}
-
 rows : (Nat, Nat, Nat, List(U8)) -> List(U8)
 rows(width, height, y, out) -> (
   if y >= height return out
@@ -17,7 +15,6 @@ columns(width, y, x, out) -> (
   columns(width, y, x + 1, out.append(level).append(level).append(level).append(255))
 )
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(100)

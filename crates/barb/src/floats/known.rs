@@ -3,14 +3,35 @@
 //! canonicalizing. Do not edit by hand.
 
 use super::Known;
-use crate::float::{Float, Format, Operation};
+use crate::float::{Float, Format, Operation, Rounding};
 
 pub(super) const KNOWN: &[(u128, Known)] = &[
+    (
+        0x0763_2d75_4a41_71c3_c928_fa97_416e_3302,
+        Known::Float(Float {
+            operation: Operation::Integral(Rounding::Even),
+            format: Format::Binary64,
+        }),
+    ),
+    (
+        0x09d7_972e_793b_319f_49a5_acd1_787c_6045,
+        Known::Float(Float {
+            operation: Operation::Integral(Rounding::Down),
+            format: Format::Binary64,
+        }),
+    ),
     (
         0x2c29_0bb9_e808_78e6_802b_ac4b_3a20_e989,
         Known::Float(Float {
             operation: Operation::Sub,
             format: Format::Binary32,
+        }),
+    ),
+    (
+        0x3603_63ea_accf_145f_a9eb_405b_5179_08f6,
+        Known::Float(Float {
+            operation: Operation::Integral(Rounding::Toward),
+            format: Format::Binary64,
         }),
     ),
     (
@@ -23,6 +44,13 @@ pub(super) const KNOWN: &[(u128, Known)] = &[
     (
         0x4023_327d_19ab_8414_3651_f07b_5d9e_40bb,
         Known::Truncation(Format::Binary32),
+    ),
+    (
+        0x40e7_0617_6113_8ee9_f3e9_791a_e744_a630,
+        Known::Float(Float {
+            operation: Operation::Integral(Rounding::Up),
+            format: Format::Binary64,
+        }),
     ),
     (
         0x4e19_9aa7_dd8a_ab9f_fcac_99b7_3f66_464f,
@@ -74,6 +102,13 @@ pub(super) const KNOWN: &[(u128, Known)] = &[
         }),
     ),
     (
+        0x928f_c4a2_a738_9405_bc07_e2c6_f5bb_a964,
+        Known::Float(Float {
+            operation: Operation::Integral(Rounding::Even),
+            format: Format::Binary32,
+        }),
+    ),
+    (
         0xb3cf_5f67_ea85_e583_89c4_094c_65f9_7959,
         Known::Truncation(Format::Binary64),
     ),
@@ -85,10 +120,31 @@ pub(super) const KNOWN: &[(u128, Known)] = &[
         }),
     ),
     (
+        0xc457_8f26_5e9f_efcb_e675_64e2_8a3f_cb56,
+        Known::Float(Float {
+            operation: Operation::Integral(Rounding::Up),
+            format: Format::Binary32,
+        }),
+    ),
+    (
         0xdab7_f9e0_32f1_5e40_349d_46e6_5762_aa18,
         Known::Float(Float {
             operation: Operation::Div,
             format: Format::Binary64,
+        }),
+    ),
+    (
+        0xdc28_fe06_7e20_6a4b_71b8_e32c_b108_24e7,
+        Known::Float(Float {
+            operation: Operation::Integral(Rounding::Down),
+            format: Format::Binary32,
+        }),
+    ),
+    (
+        0xdf49_518d_41af_86dd_1b9d_d45a_8c94_48b8,
+        Known::Float(Float {
+            operation: Operation::Integral(Rounding::Toward),
+            format: Format::Binary32,
         }),
     ),
     (

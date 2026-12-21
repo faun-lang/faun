@@ -1,8 +1,6 @@
 # Sort numbers drawn from a small generator, and print the least, the
 # middle and the greatest with a sum that depends on every place.
 
-import std.host {Host}
-
 # The generator's next seed, below 65,536.
 next : Nat -> Nat
 next(seed) -> (seed * 25173 + 13849) % 65536
@@ -25,7 +23,6 @@ report(count) -> (
 expect draw(3, 42) == [42, 22539, 42944]
 expect report(3) == "42 22539 42944 42910"
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   count = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

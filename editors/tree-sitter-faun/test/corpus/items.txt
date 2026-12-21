@@ -45,7 +45,7 @@ package {faun: "0.1", uses: {md5: "../md5"}, test_uses: {}}
 A signature with constraints
 ========================================
 
-f : (List(a), a -> b) -> {x: a, *} where Show(a), Eq(a), a.show : a -> Str
+f : (List(a), a -> b) -> {x: a, *} where Show(a) & Eq(a) & a.show : a -> Str
 
 ---
 
@@ -232,7 +232,7 @@ f(x) if x > 0 then (
   log!(x)
   [y, *rest] = x
   {a, b: c, *} = y
-  -a * 2 + c?.d.e(|p, Q(r)| p) | !b
+  (-a) * 2 + c?.d.e(|p, Q(r)| p) | !b
 )
 
 ---
@@ -270,8 +270,9 @@ f(x) if x > 0 then (
         (binary_expression
           (binary_expression
             (binary_expression
-              (unary_expression
-                (identifier))
+              (tuple
+                (unary_expression
+                  (identifier)))
               (number))
             (call_expression
               (field_expression
@@ -492,7 +493,7 @@ expect 0x10 == 16 & 0b101 == 5 & 2.0e3 > 1.5 & 1e-4 < 2E10 & 'a' == 97 & '\n' ==
 Strings and splices
 ========================================
 
-expect "a\t${x:<12}$${y}" == "${f(x).a:>3}"
+expect "a\t${x}$${y}" == "${f(x).a}"
 
 ---
 
@@ -503,9 +504,7 @@ expect "a\t${x:<12}$${y}" == "${f(x).a:>3}"
         (string_content)
         (escape_sequence)
         (interpolation
-          (identifier)
-          (width
-            (number)))
+          (identifier))
         (string_content)
         (interpolation
           (identifier)))
@@ -516,9 +515,7 @@ expect "a\t${x:<12}$${y}" == "${f(x).a:>3}"
               (identifier)
               (arguments
                 (identifier)))
-            (identifier))
-          (width
-            (number)))))))
+            (identifier)))))))
 
 ========================================
 Effects

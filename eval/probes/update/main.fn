@@ -2,11 +2,8 @@
 # element holding a list, changed where the list of cells holds it.
 package {}
 
-import std.host {Host}
-
 Cell = {seen: List(Nat), first: Nat}
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

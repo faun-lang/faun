@@ -1,7 +1,7 @@
 error: `map` cannot take the effect `say!`
- --> an_effect_goes_only_to_a_parameter_named_with_a_bang.fn:8:17
+ --> an_effect_goes_only_to_a_parameter_named_with_a_bang.fn:6:17
   |
-8 |   each = xs.map(say!)
+6 |   each = xs.map(say!)
   |                 ^^^^
   |
   = note: only a parameter whose type has `=>` takes an effect

@@ -88,6 +88,7 @@ mod frame_calls;
 mod fronts;
 mod guarded_naturals;
 mod high_products;
+mod hoist;
 mod inactive;
 mod joined_loads;
 mod late_release;
@@ -120,19 +121,21 @@ mod split;
 mod statics;
 mod steady;
 mod steady_words;
+mod stepped;
 mod tail;
 mod thread;
 mod types;
 mod uniqueness;
 mod unpack;
 mod unread_params;
+mod unroll;
 mod validate;
 mod word_comparisons;
 pub mod word_rotates;
 
 pub use accumulate::accumulate;
 pub(crate) use accumulate::accumulate_if_needed;
-pub use bounds::conversions_taking_nothing;
+pub use bounds::{conversions_taking_nothing, nonzero_divisors};
 pub use builder::Builder;
 pub use choices::choose;
 pub(crate) use choices::choose_if_needed;
@@ -161,9 +164,9 @@ pub(crate) use lower::{built, lower_built};
 pub use merge_ifs::merge_ifs;
 pub use model::{
     Binary, BufferMove, BufferPosition, BufferSlice, Class, ConcatFormat, DataId, Definition,
-    Direction, Exit, Function, FunctionId, Holds, Known, KnownId, KnownLeaf, KnownLeaves, Offset,
-    Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, Type,
-    TypeId, ValueId, Width, WordWidth,
+    Direction, Exit, Function, FunctionId, Holds, Known, KnownId, KnownLeaf, KnownLeaves, Line,
+    Offset, Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Site, Span,
+    Terminator, Type, TypeId, ValueId, Width, WordWidth,
 };
 pub(crate) use optimize::{Optimization, optimize_lowering, optimize_runtime, prune_runtime};
 pub use optimize::{optimize, optimize_lowered};
@@ -219,9 +222,13 @@ mod frame_tests;
 #[cfg(test)]
 mod guarded_naturals_tests;
 #[cfg(test)]
+mod hoist_tests;
+#[cfg(test)]
 mod interpreter_tests;
 #[cfg(test)]
 mod legalize_tests;
+#[cfg(test)]
+mod lent_tests;
 #[cfg(test)]
 mod merge_ifs_tests;
 #[cfg(test)]
@@ -249,6 +256,8 @@ mod split_tests;
 #[cfg(test)]
 mod steady_tests;
 #[cfg(test)]
+mod stepped_tests;
+#[cfg(test)]
 mod tail_tests;
 #[cfg(test)]
 mod test_support;
@@ -260,6 +269,8 @@ mod types_tests;
 mod unpack_tests;
 #[cfg(test)]
 mod unread_params_tests;
+#[cfg(test)]
+mod unroll_tests;
 #[cfg(test)]
 mod validation_tests;
 #[cfg(test)]

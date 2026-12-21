@@ -331,3 +331,56 @@ fn last_claim_released_by_call() {
     let source = replaced_piles("Disk(at, Bottom)", "Disk(at, Bottom)");
     assert!(releases(&source, 20) >= releases(&source, 10) + 10);
 }
+
+/// Tasks stepped round a list, each step reading one and writing the next
+/// with a queue of numbers that is its own or `fresh`. A task's queue is
+/// read out of the list, so what is known of it where its claim is taken
+/// and given up is only what its count says.
+fn stepped_tasks(fresh: &str) -> String {
+    format!(
+        "
+    Task = {{count: Nat, queue: List(Nat)}}
+
+    stepped : (List(Task), Nat, Nat) -> List(Task)
+    stepped(tasks, 0, _) -> tasks
+    stepped(tasks, n, at) -> (
+      tasks.get(at % 3) is Ok(task) else return tasks
+      queue = if at % 2 == 0 then task.queue else {fresh}
+      stepped(tasks.set((at + 1) % 3, {{count: task.count + 1, queue}}), n - 1, at + 1)
+    )
+
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      n = read.ok_or([]).len()
+      tasks = stepped([{{count: 0, queue: []}}, {{count: 1, queue: []}}, {{count: 2, queue: []}}], n, 0)
+      host.println!(tasks.map(|task| task.count + task.queue.len()).sum().inspect())
+      host.exit!(0)
+    )
+    "
+    )
+}
+
+/// The out-of-line counting a run of `steps` steps calls.
+fn counted_by_call(source: &str, steps: usize) -> u64 {
+    let package = crate::support::Package::new("stepped", source);
+    let called = crate::support::run_counting_calls(&package.entry(), &vec![b'.'; steps]);
+    assert_eq!(called.status, 0, "{called:?}");
+    called.calls_to("nat.retain") + called.calls_to("nat.release")
+}
+
+/// An empty list is laid out before the program runs, and a claim to one
+/// read from a record is taken and given up without a call, however many
+/// times.
+#[test]
+fn constant_read_from_record_counted_inline() {
+    let source = stepped_tasks("[]");
+    assert_eq!(counted_by_call(&source, 20), counted_by_call(&source, 10));
+}
+
+/// A list built as the program runs is freed by the routine where the
+/// record holding it goes.
+#[test]
+fn built_list_read_from_record_released_by_call() {
+    let source = stepped_tasks("[at, n]");
+    assert!(counted_by_call(&source, 20) >= counted_by_call(&source, 10) + 5);
+}

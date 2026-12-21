@@ -81,26 +81,6 @@ fn signed_zero(p: &Program, seed: Expr) -> Option<(CtorId, CtorId)> {
 
 fn signed(p: &Program, known: &Recognised, f: FnId, seed: Expr) -> Option<bool> {
     let (pos, succ) = signed_zero(p, seed)?;
-    equations(p, known, f, pos, succ)
-}
-
-/// After the simultaneous descent has become two saturating subtractions,
-/// the same equations still identify addition. Require the positive tag
-/// first so the backend knows which payload is the complement.
-pub(crate) fn signed_add(p: &Program, known: &Recognised, f: FnId) -> Option<bool> {
-    let ty = p.function(f).result;
-    if p.params(f) != [ty, ty] || p.ctors(ty).len() != 2 {
-        return None;
-    }
-    let pos = p.ctor_at(ty, 0);
-    let &[nat] = p.fields(pos) else {
-        return None;
-    };
-    let (_, succ) = arithmetic::natural(p, nat)?;
-    equations(p, known, f, pos, succ)
-}
-
-fn equations(p: &Program, known: &Recognised, f: FnId, pos: CtorId, succ: CtorId) -> Option<bool> {
     let outer = walk::top_match(p, p.function(f).body()?)?;
     let &[first, second] = p.arms(outer.arms) else {
         return None;
@@ -110,19 +90,60 @@ fn equations(p: &Program, known: &Recognised, f: FnId, pos: CtorId, succ: CtorId
     } else {
         first.ctor
     };
-    if outer.subject != 0 || p.fields(neg) != p.fields(pos) {
+    if p.fields(neg) != p.fields(pos) {
         return None;
     }
-    let [left, right] = walk::split_arms(p, outer.arms, pos, neg)?;
+    equations(p, known, f, [[pos, neg]; 3], succ)
+}
+
+/// After the simultaneous descent has become two saturating subtractions,
+/// the same equations still identify addition. Require the positive tag
+/// first so the backend knows which payload is the complement. Each operand
+/// and the sum may be a type of its own, as when each has its own bound.
+pub(crate) fn signed_add(p: &Program, known: &Recognised, f: FnId) -> Option<bool> {
+    let &[left, right] = p.params(f) else {
+        return None;
+    };
+    let signs = |ty| {
+        if p.ctors(ty).len() != 2 {
+            return None;
+        }
+        let [pos, neg] = [p.ctor_at(ty, 0), p.ctor_at(ty, 1)];
+        let &[nat] = p.fields(pos) else { return None };
+        (p.fields(neg) == [nat]).then_some(([pos, neg], nat))
+    };
+    let [(left, nat), (right, other), (sum, last)] =
+        [signs(left)?, signs(right)?, signs(p.function(f).result)?];
+    if other != nat || last != nat {
+        return None;
+    }
+    let (_, succ) = arithmetic::natural(p, nat)?;
+    equations(p, known, f, [left, right, sum], succ)
+}
+
+/// Takes the positive and negative constructors of the left operand, of the
+/// right operand and of the sum.
+fn equations(
+    p: &Program,
+    known: &Recognised,
+    f: FnId,
+    [left, right, [pos, neg]]: [[CtorId; 2]; 3],
+    succ: CtorId,
+) -> Option<bool> {
+    let outer = walk::top_match(p, p.function(f).body()?)?;
+    if outer.subject != 0 {
+        return None;
+    }
+    let [positive, negative] = walk::split_arms(p, outer.arms, left[0], left[1])?;
     let split = |body| {
         let m = walk::top_match(p, body)?;
         if m.subject != 1 {
             return None;
         }
-        Some(walk::split_arms(p, m.arms, pos, neg)?.map(|a| a.body))
+        Some(walk::split_arms(p, m.arms, right[0], right[1])?.map(|a| a.body))
     };
-    let [pp, pn] = split(left.body)?;
-    let [np, nn] = split(right.body)?;
+    let [pp, pn] = split(positive.body)?;
+    let [np, nn] = split(negative.body)?;
     let mixed = |body: Body, x, y| {
         if let &[step, difference] = p.bindings(body.bindings) {
             return Some(

@@ -3,8 +3,6 @@
 # to the bucket a match on reading it out of the list of buckets finds.
 package {}
 
-import std.host {Host}
-
 dealt : List(Nat) -> List(Nat)
 dealt(values) -> (
   buckets = values.fold(List.repeat([], 16), |buckets, value| (
@@ -14,7 +12,6 @@ dealt(values) -> (
   buckets.flatten()
 )
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

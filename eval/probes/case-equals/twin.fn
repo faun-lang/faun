@@ -2,14 +2,11 @@
 # numbers compared.
 package {}
 
-import std.host {Host}
-
 repeats : (List(U8), U8, U8, Nat) -> Nat
 repeats([], _, _, count) -> count
 repeats([code, *rest], before, last, count) ->
   repeats(rest, last, code, if code == before then count + 1 else count)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

@@ -66,6 +66,39 @@ fn apple_silicon_builds_hello() {
 }
 
 #[test]
+fn symbols_say_where_source_defines_main() {
+    let package = Package::new("debug-lines", "main!(host) -> host.exit!(0)");
+    let build = |flags: &[&str]| {
+        let path = package.entry().with_file_name("image");
+        let output = Command::new(env!("CARGO_BIN_EXE_faun"))
+            .args(["build", "--target", "x86_64-linux"])
+            .args(flags)
+            .arg("-o")
+            .arg(&path)
+            .arg(package.entry())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::read(&path).unwrap()
+    };
+    let contains = |image: &[u8], text: &[u8]| image.windows(text.len()).any(|at| at == text);
+
+    let described = build(&["--symbols"]);
+    let file = package.entry();
+    let file = file.file_name().unwrap().as_encoded_bytes();
+    assert!(contains(&described, b".debug_line\0"));
+    assert!(contains(&described, &[file, b"\0"].concat()));
+
+    let plain = build(&[]);
+    assert!(!contains(&plain, b".debug"));
+    assert!(!contains(&plain, file));
+}
+
+#[test]
 fn shared_facts_lower() {
     let package = Package::new(
         "semantic-targets",

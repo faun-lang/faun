@@ -129,12 +129,13 @@ fn accepts_block_expressions() {
 
 #[test]
 fn preserves_block_statement_order() {
-    let (tree, written) = body("f(x) -> (\n  log!(x)\n  y = x\n  -y\n)\n");
+    let (tree, written) = body("f(x) -> (\n  log!(x)\n  y = x\n  (-y)\n)\n");
     let written = lines(&tree, written);
     assert!(matches!(
         written[..],
         [Statement::Value(_), Statement::Binding { .. }, Statement::Value(answer)]
-            if matches!(tree[answer].kind, ExprKind::Unary(UnaryOp::Negate, _))
+            if matches!(tree[answer].kind, ExprKind::Paren(negated)
+                if matches!(tree[negated].kind, ExprKind::Unary(UnaryOp::Negate, _)))
     ));
 }
 
@@ -149,7 +150,7 @@ fn continues_multiline_expressions() {
         }
     ));
     let module = parse(
-        "sum : List(a) -> a where\n  a.zero : a,\n  a.add : (a, a) -> a\nsum(values) -> values\n",
+        "sum : List(a) -> a where\n  a.zero : a &\n  a.add : (a, a) -> a\nsum(values) -> values\n",
     )
     .unwrap();
     assert!(matches!(
@@ -159,8 +160,8 @@ fn continues_multiline_expressions() {
 }
 
 #[test]
-fn parses_comma_separated_bounds() {
-    let module = parse("f : a -> a where a.zero : a, Show(a), a.add : (a, a) -> a\n").unwrap();
+fn joins_bounds_with_and() {
+    let module = parse("f : a -> a where a.zero : a & Show(a) & a.add : (a, a) -> a\n").unwrap();
     assert!(matches!(
         &module.items[0],
         Item::Signature(signature) if signature.constraints.len() == 3
@@ -168,11 +169,15 @@ fn parses_comma_separated_bounds() {
     for (source, said) in [
         (
             "f : a -> a where\n  a.zero : a\n  a.add : (a, a) -> a\n",
-            "this constraint needs a comma before it",
+            "this constraint needs `&` before it",
         ),
         (
-            "f : a -> a where\n  a.zero : a,\nf(x) -> x\n",
-            "this comma has no constraint after it",
+            "f : a -> a where a.zero : a, Show(a)\n",
+            "constraints are joined by `&`",
+        ),
+        (
+            "f : a -> a where\n  a.zero : a &\nf(x) -> x\n",
+            "this `&` has nothing after it",
         ),
     ] {
         let error = parse(source).unwrap_err();
@@ -188,18 +193,17 @@ fn requires_commas_between_elements() {
         ExprKind::List(elements, None) if elements.len() == 3
             && tree[elements].iter().all(|&element| matches!(tree[element].kind, ExprKind::Binary { .. }))
     ));
-    // A prefix touches what it takes, so `a -b` would be two values.
-    for (source, said) in [
-        ("f(a, b) -> [a -b]\n", "a space on only one side"),
-        ("f(a) -> - a\n", "cannot have a space after it"),
-        ("f(a) -> ! a\n", "cannot have a space after it"),
-        ("f(a, b) -> [a *b]\n", "a space on only one side"),
-        ("f([a, * rest]) -> a\n", "cannot have a space after it"),
-        ("f(a, b) -> a ==b\n", "a space on only one side"),
-        ("f(xs, b) -> xs is [== b]\n", "cannot have a space after it"),
+    // Space means nothing: a spaced prefix or operator reads as a tight one,
+    // so a missing comma before `-b` makes one subtraction.
+    for source in [
+        "f(a, b) -> [a -b]\n",
+        "f(a) -> - a\n",
+        "f(a) -> ! a\n",
+        "f(a, b) -> [a *b]\n",
+        "f(a, b) -> a ==b\n",
+        "f(xs, b) -> xs is [== b]\n",
     ] {
-        let error = parse(source).unwrap_err();
-        assert!(error.message.contains(said), "{source}: {}", error.message);
+        assert!(parse(source).is_ok(), "{source}");
     }
     let error = parse("f(a b) -> a\n").unwrap_err();
     assert!(error.message.contains("`,`"), "{}", error.message);
@@ -355,17 +359,14 @@ fn rejects_misplaced_patterns() {
 #[test]
 fn reports_multiple_parse_errors() {
     let error =
-        parse("f(x) -> x .y\ng(y) -> y\nh(z) -> [z w]\nk(w) -> w)\nm(v) -> v\n").unwrap_err();
+        parse("f(x) -> [x,,]\ng(y) -> y\nh(z) -> [z w]\nk(w) -> w)\nm(v) -> v\n").unwrap_err();
     let messages: Vec<_> = std::iter::once(&error)
         .chain(&error.also)
         .map(|error| (error.line, error.message.as_str()))
         .collect();
     assert_eq!(messages.len(), 3, "{messages:?}");
     assert_eq!(messages[0].0, 1);
-    assert!(
-        messages[0].1.contains("cannot have a space"),
-        "{messages:?}"
-    );
+    assert!(messages[0].1.contains("found `,`"), "{messages:?}");
     assert_eq!(messages[1].0, 3);
     assert!(messages[1].1.contains("`,`"), "{messages:?}");
     assert_eq!(messages[2].0, 4);
@@ -1061,12 +1062,16 @@ fn validates_lambdas_and_list_rests() {
     assert!(parse("f(xs) -> [[*xs], *xs]\n").is_ok());
 }
 
-/// `==name` compares a part, so an arm cannot begin with one, and the
-/// message says how to compare the whole value.
+/// A line beginning `==` carries on the one before, so `==name` cannot
+/// begin an arm; in parentheses it reads as a pattern, which the checker
+/// then refuses with how to compare the whole value.
 #[test]
-fn reads_equality_at_arm_start_as_an_arm() {
-    assert!(parse("f(n) -> n is (\n  0 then 1\n  ==limit then 2\n  _ then 3\n)").is_ok());
+fn continues_a_line_beginning_with_equality() {
+    let error = parse("f(n) -> n is (\n  0 then 1\n  ==limit then 2\n  _ then 3\n)").unwrap_err();
+    assert!(error.message.contains("found `then`"), "{error}");
+    assert!(parse("f(n) -> n is (\n  0 then 1\n  (==limit) then 2\n  _ then 3\n)").is_ok());
     assert!(parse("f(n) -> n is (\n  0 then 1 ==\n    2\n  _ then 3\n)").is_ok());
+    assert!(parse("f(n) -> n is (\n  0 then 1\n    == 2\n  _ then 3\n)").is_ok());
 }
 
 /// A body leaves only by a leaving line, whose `else` is followed by a
@@ -1081,11 +1086,6 @@ fn rejects_misplaced_returns() {
     assert!(error.message.contains("unknown keyword `for`"), "{error}");
     let error = parse("f(xs) -> (\n  while xs is [_, *xs] do (\n    xs\n  )\n  0\n)").unwrap_err();
     assert!(error.message.contains("unknown keyword `while`"), "{error}");
-    let error = parse("f(x) -> g (x)").unwrap_err();
-    assert!(
-        error.message.contains("cannot have a space before its `(`"),
-        "{error}"
-    );
 }
 
 /// An arm's value follows `then`, or the arm leaves, where the `is` is a

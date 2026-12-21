@@ -418,6 +418,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
             result: Some(result),
             operands: Range::EMPTY,
             immediate: Immediate::Integer(number),
+            at: faun_machine::ir::Line::default(),
         });
         self.blocks[block].instructions.push(id);
         result

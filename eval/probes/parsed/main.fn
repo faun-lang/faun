@@ -2,8 +2,6 @@
 # tree then evaluated. One text in eight ends inside a group.
 package {}
 
-import std.host {Host}
-
 Expr : [Number(U32), Negate(Expr), Group(Expr), Add(Expr, Expr)]
 
 Problem = [Stopped]
@@ -57,7 +55,6 @@ worth(seed) -> sum(written(seed)) is (
   _ then 1
 )
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

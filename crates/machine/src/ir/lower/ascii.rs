@@ -1,4 +1,4 @@
-use barb::{CtorId, Expr, ExprId, FnId, Range};
+use barb::{CtorId, Expr, ExprId, FnId, Range, Search, SearchKey};
 
 use super::{
     Binary, BufferPosition, BufferSlice, Class, Fact, Locals, LoweredValue, Lowering, Relation,
@@ -47,12 +47,8 @@ impl Lowering<'_> {
         let Some(search) = self.facts.search(self.barb, id) else {
             return;
         };
-        let count = match search.counter.and_then(|at| locals[at].as_ref()) {
-            None => None,
-            Some(&LoweredValue::One(count)) if b.class(count).fits(Class::Word, b.word()) => {
-                Some(count)
-            }
-            Some(_) => return,
+        let Some((key, count)) = search_operands(b, &search, locals) else {
+            return;
         };
         let Some(seq) = &locals[0] else {
             return;
@@ -60,7 +56,6 @@ impl Lowering<'_> {
         let (run, leaves) = (b.list_slice(seq.values()), seq.leaves());
         let shape = self.sequence_shape(b, ty);
         let at = b.buffer_at(BufferPosition::new(run.buffer, run.start), shape);
-        let key = b.constant(Class::fixed(8), u64::from(search.byte));
         let skip = b
             .block(
                 Block::new(BlockKind::Find(Match::Equal)),
@@ -152,4 +147,28 @@ fn counted(b: &mut Builder, count: ValueId, skip: ValueId) -> ValueId {
     let value = b.convert(Class::Word, count);
     let total = b.binary(Binary::Add, value, skip);
     b.convert(b.class(count), total)
+}
+
+/// The byte a search looks for and the count of misses it adds to, when
+/// the byte fits eight bits and the count a word.
+fn search_operands(
+    b: &mut Builder,
+    search: &Search,
+    locals: &[Option<LoweredValue>],
+) -> Option<(ValueId, Option<ValueId>)> {
+    let count = match search.counter.and_then(|at| locals[at].as_ref()) {
+        None => None,
+        Some(&LoweredValue::One(count)) if b.class(count).fits(Class::Word, b.word()) => {
+            Some(count)
+        }
+        Some(_) => return None,
+    };
+    let key = match search.key {
+        SearchKey::Byte(byte) => b.constant(Class::fixed(8), u64::from(byte)),
+        SearchKey::Parameter(at) => match locals[at] {
+            Some(LoweredValue::One(key)) if b.class(key).fits(Class::fixed(8), b.word()) => key,
+            _ => return None,
+        },
+    };
+    Some((key, count))
 }

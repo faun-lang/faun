@@ -409,6 +409,14 @@ undone. Do not reopen one without new evidence.
   too. On 12-17 it became an error, and on 12-18 the constructor's update
   came to copy the wrapper
   ([records](../language/values/records.md#why-does-an-update-of-a-wrapper-name-its-constructor)).
+- **A builder names its function before `.{`.** `Match.sequence.{…}`
+  combines the fields in the order written, and is calls of the function,
+  so any name and any spelling of its signature works. Until 2026-12-19 a
+  call of one record to a function whose written signature had a pairing's
+  shape was a builder, of any record, combined in name order: a command
+  line's help listed options by name, a signature written through an alias
+  built nothing, and a call missing two arguments was reported as a builder
+  ([records](../language/values/records.md#why-does-a-builder-name-its-function)).
 - **A field read never falls back to a method.** `p.count` reads a field
   and `p.count()` calls a method, so spelling decides. Until 2026-12-16 a
   read with no field called a method of one parameter, and for part of
