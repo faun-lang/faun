@@ -37,11 +37,11 @@ first. Two numbers that are ordered and unequal are in the same order
 numerically, so two comparisons that each exclude one way decide them,
 and only two numerically equal values, which include the two zeros, or a
 NaN read the patterns. Below a constant other than `0.0` is numerically
-below it. Below `0.0` takes a comparison for a positive value and
-a second for a negative one, and asks of a zero or NaN only whether it is
-`-0.0`. On x86-64 a test of a positive value against `0.0` is a `xorps`
-for the zero, a `ucomisd` and a jump, where the patterns took six
-instructions. A value whose pattern an earlier test proved nonnegative or
+below it, one comparison. Below `0.0` is the negative numbers, `-0.0`
+among them, which are one interval of patterns, so it stays a test of the
+pattern: a float comparison would need a second test for the zeros, and
+on x86-64 it runs on the adder, where it held up a loop of sums it was
+written into. A value whose pattern an earlier test proved nonnegative or
 NaN is still tested by its pattern, which takes one comparison either way.
 
 Machine IR rewrites two recognized operations by a constant, on every

@@ -41,23 +41,25 @@ fn float_order_below_positive_zero_tests_one_interval() {
     );
 }
 
+/// A target that compares floats still reads the negative numbers as one
+/// interval of patterns: a float comparison would decide a positive value
+/// alone, and takes the adder a loop of sums is waiting for.
 #[test]
-fn float_order_below_positive_zero_compares_the_float_first() {
+fn float_order_below_positive_zero_tests_one_interval_where_floats_compare() {
     use barb::float::Format::Binary32;
     use faun_machine::ir::Relation::FloatNotAbove;
 
     for target in ["x86_64-linux", "aarch64-macos", "wasm32-wasi"] {
         let emitted = Emitted::of_target(Stage::Target, target, BELOW_ZERO);
         let main = emitted.function("main!");
-        // Not above zero, then not below it.
         assert_eq!(
             main.count(Pattern::Compare(FloatNotAbove(Binary32))),
-            2,
+            0,
             "{target}: {main:?}"
         );
         assert_eq!(
             main.count(Pattern::Uses(2_139_095_041)),
-            0,
+            1,
             "{target}: {main:?}"
         );
     }
@@ -383,7 +385,7 @@ const CLAMPS: &str = "
     )";
 
 #[test]
-fn shared_float_clamps_exclude_only_proven_negative_patterns() {
+fn shared_float_clamps_read_patterns_only_where_one_test_decides() {
     let wide = CLAMPS.replace("F32", "F64").replace("U32", "U64");
     for (source, upper, negative) in [
         (
@@ -396,9 +398,12 @@ fn shared_float_clamps_exclude_only_proven_negative_patterns() {
         let emitted = Emitted::of(Stage::Target, source);
         let main = emitted.function("main!");
         // All four upper bounds read a pattern the lower bound proved
-        // nonnegative or NaN. Each lower bound compares the float.
+        // nonnegative or NaN. The three lower bounds at `0.0` ask whether
+        // the float is above it, one comparison of floats. The one at
+        // `-0.0` asks whether it is below `0.0`, the interval of negative
+        // patterns.
         assert_eq!(main.count(Pattern::Uses(upper + 1)), 4, "{main:?}");
-        assert_eq!(main.count(Pattern::Uses(negative + 1)), 0, "{main:?}");
+        assert_eq!(main.count(Pattern::Uses(negative + 1)), 1, "{main:?}");
     }
 }
 
