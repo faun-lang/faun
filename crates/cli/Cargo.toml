@@ -27,7 +27,6 @@ faun-wasm32-wasi.workspace = true
 faun-x86-64-linux.workspace = true
 faun-x86-64-windows.workspace = true
 mimalloc.workspace = true
-similar = "2.7.0"
 tar = { version = "0.4.46", default-features = false }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 zstd = "0.14.4"

@@ -64,16 +64,7 @@ pub fn parse(source: &str) -> Result<Module, ParseError> {
 /// Panics only on a target whose address space cannot represent a `u32` byte
 /// offset; such a target cannot hold a maximum-size accepted source.
 pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError> {
-    parse_watched(source, source_id, || {})
-}
-
-pub(crate) fn parse_watched(
-    source: &str,
-    source_id: SourceId,
-    lexed: impl FnOnce(),
-) -> Result<Module, ParseError> {
-    let module =
-        faun_syntax::parse_watched(source, lexed).map_err(|errors| parse_errors(source, errors))?;
+    let module = faun_syntax::parse(source).map_err(|errors| parse_errors(source, errors))?;
     Ok(Module {
         source: source_id,
         items: module.items,

@@ -58,8 +58,6 @@ mod spelling;
 mod standard;
 pub mod symbol;
 mod test_uses;
-mod timing;
-pub use timing::{Timings, lower_to_barb_timed};
 pub mod typed;
 mod unimported;
 mod unused_definitions;
@@ -323,7 +321,7 @@ fn load_package(
     packages: Packages,
 ) -> Result<LoadedWithLibrary, Diagnostic> {
     let host = host_path(platform)?;
-    library::load_package(source, &host, packages, &mut parse::parse_module)
+    library::load_package(source, &host, packages)
 }
 
 #[derive(Debug)]

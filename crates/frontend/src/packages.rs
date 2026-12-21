@@ -250,7 +250,7 @@ pub struct Packages {
     /// Map each written URL to the chosen version's root module.
     urls: HashMap<String, PathBuf>,
     roots: HashMap<PathBuf, ParsedRoot>,
-    /// The dependency tree displayed by `faun uses`.
+    /// The dependency tree displayed by `faun fetch`.
     pub tree: Vec<Use>,
 }
 

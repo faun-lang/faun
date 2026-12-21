@@ -5,20 +5,26 @@ Bool: scalar
 List<Str>: three words (buffer, start, length), 24 bytes
   Barb: Cons field 1 (Str): 1..2
   Why: slices share a buffer
+  Value fields: List(List<U8>), word, word
   heap element holds 3 bytes, header 24 bytes: block size, count, capacity
     Why: fields have independent byte positions
+    Fields: bounded text at byte 0 (3 bytes)
     Skipped bit packing: bit packing leaves the stride unchanged
   image element holds 3 bytes, header 24 bytes: block size, count, capacity
     Why: fields have independent byte positions
+    Fields: bounded text at byte 0 (3 bytes)
     Skipped bit packing: bit packing leaves the stride unchanged
 List<U8>: three words (buffer, start, length), 24 bytes
   Barb: Cons field 1 (U8): 97..99
   Why: slices share a buffer
+  Value fields: List(Nat), word, word
   image element holds 1 byte, header 24 bytes: block size, count, capacity
     Why: fields have independent byte positions
+    Fields: scalar at byte 0 (load 1 bytes, shift 0)
     Skipped bit packing: no runtime writes to this shape
   heap element holds 1 byte, header 24 bytes: block size, count, capacity
     Why: fields have independent byte positions
+    Fields: scalar at byte 0 (load 1 bytes, shift 0)
     Skipped bit packing: bit packing leaves the stride unchanged
 Nat: scalar
   Why: scalar width follows the value's bounds
@@ -26,14 +32,18 @@ Result<Nat, [BrokenPipe NoSpace Other(Nat)]>: tag and shared fields, 11 bytes. T
   Barb: Ok field 1 (Nat): 0..18446744073709547520
   Barb: Err field 1 ([BrokenPipe NoSpace Other(Nat)]): tag 0..2
   Why: acyclic sum fits the slot limit
+  Value fields: 0..1, 0..18446744073709547520, 1..4095
 Str: three words (buffer, start, length), 24 bytes
   Barb: Str field 1 (List<U8>): length 0..2
   Why: slices share a buffer
+  Value fields: List(Nat), word, word
   image element holds 1 byte, header 24 bytes: block size, count, capacity
     Why: fields have independent byte positions
+    Fields: scalar at byte 0 (load 1 bytes, shift 0)
     Skipped bit packing: no runtime writes to this shape
   heap element holds 1 byte, header 24 bytes: block size, count, capacity
     Why: fields have independent byte positions
+    Fields: scalar at byte 0 (load 1 bytes, shift 0)
     Skipped bit packing: bit packing leaves the stride unchanged
 Stream: scalar
   Barb: Stream field 1 (U32): 1
@@ -44,6 +54,7 @@ U8: scalar
 [BrokenPipe NoSpace Other(Nat)]: tag and shared fields, 3 bytes. Tag comes first
   Barb: Other field 1 (Nat): 1..4095
   Why: acyclic sum fits the slot limit
+  Value fields: 0..2, 1..4095
 
 Functions
 main!

@@ -255,7 +255,7 @@ pub fn load_program_using(
     host: &Path,
     packages: Packages,
 ) -> Result<LoadedProgram, Diagnostic> {
-    Loader::standard(prelude)?.load_package(entry, host, packages, &mut crate::parse::parse_module)
+    Loader::standard(prelude)?.load_package(entry, host, packages)
 }
 
 #[derive(Clone, Debug)]
@@ -357,8 +357,6 @@ impl<'a> ImportItem<'a> {
     }
 }
 
-pub(crate) type Parser<'a> = dyn FnMut(&Source) -> Result<Module, Diagnostic> + 'a;
-
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Loader {
     pub(crate) sources: Sources,
@@ -392,17 +390,9 @@ impl Loader {
     pub(crate) fn standard(root_path: &Path) -> Result<Self, Diagnostic> {
         let mut loader = Self::default();
         let root = loader.package_at(root_path);
-        let module = loader.load_module(
-            root_path,
-            Loading::Standard(root.clone()),
-            &mut crate::parse::parse_module,
-        )?;
+        let module = loader.load_module(root_path, Loading::Standard(root.clone()))?;
         let prelude_path = root_path.with_file_name("prelude.fn");
-        let prelude = loader.load_module(
-            &prelude_path,
-            Loading::Within(&root),
-            &mut crate::parse::parse_module,
-        )?;
+        let prelude = loader.load_module(&prelude_path, Loading::Within(&root))?;
         loader.prelude = Some(loader.pending[prelude.index()].public.clone());
         loader.standard = Some(StandardModule {
             module,
@@ -458,15 +448,14 @@ impl Loader {
         entry: &Path,
         host: &Path,
         packages: Packages,
-        parse: &mut Parser<'_>,
     ) -> Result<LoadedProgram, Diagnostic> {
         self.fetched = packages;
         let prelude = self.prelude();
         let root = self.package_at(host);
-        let host_id = self.load_module(host, Loading::Package(root), parse)?;
+        let host_id = self.load_module(host, Loading::Package(root))?;
         self.host = Some(host_id);
         let root = self.package_at(entry);
-        let entry_id = self.load_module(entry, Loading::Package(root), parse)?;
+        let entry_id = self.load_module(entry, Loading::Package(root))?;
         Ok(self.into_loaded_program(entry_id, prelude, host_id))
     }
 

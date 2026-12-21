@@ -5,23 +5,29 @@ Bool: scalar
 List<Option<Tree>>: three words (buffer, start, length), 24 bytes
   Barb: Cons field 1 (Option<Tree>): tag 0..1
   Why: slices share a buffer
+  Value fields: List(Option<Tree>), word, word
   heap element holds 16 bytes, header 48 bytes: block size, count, capacity and flag, first live slot, end of live slots, variant
     Why: fields have independent byte positions
+    Fields: scalar at byte 8 (load 1 bytes, shift 0), cell at byte 0 (load 8 bytes, shift 0)
     Skipped bit packing: bit packing leaves the stride unchanged
   image element holds 16 bytes, header 48 bytes: block size, count, capacity and flag, first live slot, end of live slots, variant
     Why: fields have independent byte positions
+    Fields: scalar at byte 8 (load 1 bytes, shift 0), cell at byte 0 (load 8 bytes, shift 0)
     Skipped bit packing: bit packing leaves the stride unchanged
 List<U8>: three words (buffer, start, length), 24 bytes
   Why: slices share a buffer
+  Value fields: List(Nat), word, word
 Nat: scalar
   Why: scalar width follows the value's bounds
 Option<Tree>: tag and shared fields, 9 bytes. Tag comes first
   Barb: Some field 1 (Tree): tag 0..1
   Why: acyclic sum fits the slot limit
+  Value fields: 0..1, Tree
 Result<Nat, [BrokenPipe NoSpace Other(Nat)]>: tag and shared fields, 11 bytes. Tag comes first
   Barb: Ok field 1 (Nat): 0..18446744073709547520
   Barb: Err field 1 ([BrokenPipe NoSpace Other(Nat)]): tag 0..2
   Why: acyclic sum fits the slot limit
+  Value fields: 0..1, 0..18446744073709547520, 1..4095
 Stream: scalar
   Barb: Stream field 1 (U32): 1
   Why: scalar width follows the value's bounds
@@ -34,12 +40,14 @@ Tree: cell, 8 bytes
     Why: program tags and variants fit the aligned address
   cell run constructor 1 holds 16 bytes, header 8 bytes: count. Tag: in the address (low bits used: 1)
     Why: program tags and variants fit the aligned address
+    Fields: cell at byte 0 (load 8 bytes, shift 0), cell at byte 8 (load 8 bytes, shift 0)
 U8: scalar
   Barb: U8 field 1 (Nat): 0..2
   Why: scalar width follows the value's bounds
 [BrokenPipe NoSpace Other(Nat)]: tag and shared fields, 3 bytes. Tag comes first
   Barb: Other field 1 (Nat): 1..4095
   Why: acyclic sum fits the slot limit
+  Value fields: 0..2, 1..4095
 
 Functions
 main!
