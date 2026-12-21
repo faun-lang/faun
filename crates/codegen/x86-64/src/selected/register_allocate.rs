@@ -6,7 +6,8 @@
 mod lower;
 
 use super::{
-    FramePointers, Immediate, Inst, Opcode, OperandSpec, Placed, RESULT_REGISTERS, Reg, Selected,
+    Constraint, FramePointers, Immediate, Inst, Opcode, OperandSpec, Placed, RESULT_REGISTERS, Reg,
+    Selected,
 };
 use crate::Options;
 use crate::machine::Allocated;
@@ -84,11 +85,17 @@ pub(super) fn allocate(
 }
 
 fn code(selected: &Selected, frame_pointers: FramePointers) -> Code<Reg> {
+    let constants = constants(selected);
     let mut specs = Vec::new();
     let instructions = selected
         .instructions
         .iter()
-        .map(|inst| allocator_inst(inst, &mut specs))
+        .map(|inst| {
+            let operands = &selected.operands[inst.operands.range()];
+            let commutes =
+                inst.commutes() && !operands.iter().any(|&value| constants[value.index()]);
+            allocator_inst(inst, commutes, &mut specs)
+        })
         .collect();
     let functions = selected
         .functions
@@ -118,12 +125,36 @@ fn code(selected: &Selected, frame_pointers: FramePointers) -> Code<Reg> {
     }
 }
 
-fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {
-    let count = usize::from(inst.result.is_some()) + inst.operands.len();
+/// Whether a constant writes each value.
+fn constants(selected: &Selected) -> Vec<bool> {
+    let mut constants = vec![false; selected.widths.len()];
+    for inst in &selected.instructions {
+        if let (Opcode::Constant, Some(result)) = (inst.opcode, inst.result) {
+            constants[result.index()] = true;
+        }
+    }
+    constants
+}
+
+/// Where `commutes`, the result may be written over either operand. A
+/// constant is left on the right, where an instruction can read it as an
+/// immediate.
+fn allocator_inst(inst: &Inst, commutes: bool, specs: &mut Vec<OperandSpec>) -> registers::Inst {
+    let def = usize::from(inst.result.is_some());
+    let count = def + inst.operands.len();
     let start = specs.len();
     specs.extend((0..count).map(|at| {
-        inst.operand_spec(at)
-            .expect("a verified selected instruction")
+        let spec = inst
+            .operand_spec(at)
+            .expect("a verified selected instruction");
+        if commutes && at == def + 1 {
+            OperandSpec {
+                constraint: Constraint::Commutes,
+                ..spec
+            }
+        } else {
+            spec
+        }
     }));
     registers::Inst {
         operands: inst.operands,

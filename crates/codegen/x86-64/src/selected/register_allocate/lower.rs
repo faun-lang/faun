@@ -323,6 +323,13 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// The left operand, where the allocator wrote the result of a
+    /// commutative instruction over its right one, `right`, instead.
+    fn commuted(&self, points: &InstPoints, left: Reg, right: Reg) -> Option<Reg> {
+        let result = self.allocation.results[points.instruction.index()];
+        (result == Some(Location::Register(right)) && left != right).then_some(left)
+    }
+
     /// The number `value` is, where a constant writes it. A call's later
     /// results carry an integer immediate too: their place, not their value.
     fn constant(&self, value: VReg) -> Option<u64> {
@@ -804,7 +811,9 @@ impl<'a> Lowering<'a> {
                 };
                 let source = self.selected.operands[inst.operands.range()][1];
                 let source_reg = reg(1)?;
-                if self.is_unique_constant(source)
+                if let Some(left) = self.commuted(points, reg(0)?, source_reg) {
+                    self.out.asm.alu(op, source_reg, left, bits);
+                } else if self.is_unique_constant(source)
                     && self
                         .out
                         .asm
@@ -854,7 +863,9 @@ impl<'a> Lowering<'a> {
             (Opcode::Multiply, Immediate::Bits(bits)) => {
                 let source = self.selected.operands[inst.operands.range()][1];
                 let source_reg = reg(1)?;
-                if self.is_unique_constant(source)
+                if let Some(left) = self.commuted(points, reg(0)?, source_reg) {
+                    self.out.asm.multiply(source_reg, left);
+                } else if self.is_unique_constant(source)
                     && self
                         .out
                         .asm
