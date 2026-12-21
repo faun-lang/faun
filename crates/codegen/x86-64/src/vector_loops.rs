@@ -10,6 +10,7 @@ use std::ops::Range;
 pub(crate) fn schedule(code: &mut Code<Inst>, incoming: &[usize], sites: &[usize]) {
     let mut runs = Vec::new();
     let mut next = 0;
+    let mut bodies = Vec::new();
     for &end in sites {
         let Inst::Jump {
             condition: Some(condition),
@@ -36,6 +37,7 @@ pub(crate) fn schedule(code: &mut Code<Inst>, incoming: &[usize], sites: &[usize
         next = end + 1;
         if first != start {
             let target = code.label_at(first);
+            bodies.push((target, end - 3));
             code.insts_mut()[end] = Inst::Jump {
                 condition: Some(condition),
                 target,
@@ -45,6 +47,46 @@ pub(crate) fn schedule(code: &mut Code<Inst>, incoming: &[usize], sites: &[usize
     if !runs.is_empty() {
         runs.push(next..code.insts().len());
         code.reorder(&runs);
+        fold_loads(code, &bodies);
+    }
+}
+
+// Moving a broadcast can expose a load immediately before the arithmetic
+// that consumes it. If the result replaces the loaded right operand, no
+// later instruction sees the load. No jump enters between the two.
+fn fold_loads(code: &mut Code<Inst>, bodies: &[(Label, usize)]) {
+    let mut kept = None;
+    for &(head, end) in bodies {
+        let start = code.position(head).expect("bound loop header");
+        for at in start..end {
+            let [
+                Inst::Packed {
+                    op: Packed::LoadFloats(addr, disp),
+                    dst,
+                    ..
+                },
+                Inst::Packed {
+                    op: Packed::Float(float, left),
+                    dst: out,
+                    src,
+                },
+                ..,
+            ] = code.insts()[at..end]
+            else {
+                continue;
+            };
+            if dst == src && dst == out && left != dst {
+                kept.get_or_insert_with(|| vec![true; code.insts().len()])[at] = false;
+                code.insts_mut()[at + 1] = Inst::Packed {
+                    op: Packed::FloatMemory(float, addr, disp),
+                    dst,
+                    src: left,
+                };
+            }
+        }
+    }
+    if let Some(kept) = kept {
+        code.keep(&kept);
     }
 }
 
@@ -237,18 +279,15 @@ mod tests {
     }
 
     #[test]
-    fn repeats_from_the_load_and_clears_only_after_the_branch() {
+    fn folds_the_right_load_and_clears_only_after_the_branch() {
         let body = counted_loop(Reg::Rdx, Reg::Xmm0, false);
         assert!(matches!(
             body.as_slice(),
             [
                 Inst::Packed {
-                    op: Packed::LoadFloats(..),
-                    ..
-                },
-                Inst::Packed {
-                    op: Packed::Float(..),
-                    ..
+                    op: Packed::FloatMemory(Float { operation: Sub, .. }, ..),
+                    dst: Reg::Xmm0,
+                    src: Reg::Xmm1,
                 },
                 Inst::Packed {
                     op: Packed::StoreFloats(..),
