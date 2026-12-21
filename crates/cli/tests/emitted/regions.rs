@@ -502,43 +502,6 @@ fn run_forest(body: &str, input: &[u8]) -> support::Called {
     support::run_counting_calls(&forest_program(body).entry(), input)
 }
 
-#[test]
-fn forest_shares_only_unchanged_prefixes() {
-    use support::emitted::{Emitted, Pattern, Stage};
-
-    // Consume a delimiter so Barb leaves the prefix for the forest pass.
-    let text = FOREST
-        .replace("Number(Nat)", "Text(List(U8))")
-        .replace(
-            "form([byte, *rest]) -> Ok((Number(byte.to_nat()), rest))",
-            "form([' ', *rest]) -> form(rest)
-             form(text) -> (
-               name = text.take_while(|byte| byte != ' ' & byte != '(' & byte != ')')
-               Ok((Text(name), text.drop(name.len() + 1)))
-             )",
-        )
-        .replace(
-            "weight(Number(n)) -> n",
-            "weight(Text(text)) -> text.len() + text.first().ok_or(0).to_nat()",
-        );
-    let source = format!("{text}\nmain!(host) -> ({FOREST_MAIN})");
-    let appends = |s: &str| {
-        Emitted::of(Stage::Claims, s)
-            .function("form")
-            .count(Pattern::BufferAppend)
-    };
-    let changed = source.replace("Text(name)", "Text(name.map(|byte| byte + 1))");
-    assert_eq!(appends(&source), 1);
-    assert!(appends(&changed) > 1);
-    for (program, expected) in [(&source, "1036"), (&changed, "1046")] {
-        let package = support::Package::new("prefix", program);
-        let run =
-            support::run_counting_calls(&package.entry(), b"(aa bb cc dd ee ff gg hh ii jj )");
-        assert_eq!(run.status, 0);
-        assert_eq!(run.written.trim(), expected);
-    }
-}
-
 /// Text and Nested have the same shape. Only Text owns a counted buffer.
 #[test]
 fn forest_releases_counted_buffers_inside_nodes() {

@@ -32,12 +32,7 @@ pub(crate) fn insert(
     let mut source = source.clone();
     source.walks_borrow = walks_borrow;
     let source = &source;
-    let mut placed = place(source, word_bits, heap);
-    if word_bits == 64
-        && let Some(shared) = super::region::share_prefixes(source, &placed)
-    {
-        placed = place(&shared, word_bits, heap);
-    }
+    let placed = place(source, word_bits, heap);
     watch("place", &placed);
     if let Some(report) = report {
         report.observe_buffer_uses(&placed);
