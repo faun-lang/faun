@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use faun_machine::targets::{SymbolTable, Target};
-use faun_wasm32_wasi::Wasm32Wasi;
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_wasm32::Wasm32Wasi;
+use faun_x86_64::X86_64_LINUX;
 
 fn repository() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")

@@ -799,8 +799,7 @@ fn preserves_distinct_generated_callbacks() {
 /// the target.
 #[test]
 fn passes_standard_library_expectations() {
-    let program = faun::expectations_at(::faun_frontend::standard_path(), &TARGET)
-        .expect("the standard expectations compile");
+    let program = faun::standard_expectations(&TARGET).expect("the standard expectations compile");
     let program = TARGET
         .prepare(&program)
         .expect("this target must support the test program");

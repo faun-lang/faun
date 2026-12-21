@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use crate::support;
 use crate::support::Package;
 use faun_machine::targets::Target;
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_x86_64::X86_64_LINUX;
 
 fn optimize_package(package: &Package) -> barb::Optimized {
     optimize_for(package, &X86_64_LINUX)
@@ -89,7 +89,7 @@ fn every_bit_count() -> Package {
 #[test]
 fn recognizes_bit_counts_at_each_width() {
     use barb::Count::{LeadingZeros, Ones, TrailingZeros};
-    let found = bit_counts(&every_bit_count(), &faun_wasm32_wasi::Wasm32Wasi);
+    let found = bit_counts(&every_bit_count(), &faun_wasm32::Wasm32Wasi);
     let mut expected = BTreeMap::new();
     for bits in [8, 16, 32, 64] {
         for (method, count) in [
@@ -111,7 +111,7 @@ fn recognizes_bit_counts_at_each_width() {
 #[test]
 fn reports_same_counts_on_every_target() {
     let package = every_bit_count();
-    let wasm = bit_counts(&package, &faun_wasm32_wasi::Wasm32Wasi);
+    let wasm = bit_counts(&package, &faun_wasm32::Wasm32Wasi);
     assert!(!wasm.is_empty());
     assert_eq!(bit_counts(&package, &X86_64_LINUX), wasm);
     assert_eq!(bit_counts(&package, &faun_mos6502::Mos6502Sim65), wasm);
@@ -153,7 +153,7 @@ fn recognizes_written_bit_counts() {
         )
     ",
     );
-    let found = bit_counts(&package, &faun_wasm32_wasi::Wasm32Wasi);
+    let found = bit_counts(&package, &faun_wasm32::Wasm32Wasi);
     assert_eq!(found.get("weight"), Some(&bit_count(Ones, 32)));
     assert_eq!(found.get("lowest"), Some(&bit_count(TrailingZeros, 32)));
     assert_eq!(found.get("clear_above"), Some(&bit_count(LeadingZeros, 16)));
@@ -220,7 +220,7 @@ fn near_misses_run_their_bodies() {
     )
     .unwrap();
     let package = Package::new("near-bit-counts", &source);
-    let found = bit_counts(&package, &faun_wasm32_wasi::Wasm32Wasi);
+    let found = bit_counts(&package, &faun_wasm32::Wasm32Wasi);
     let names: Vec<_> = misses
         .iter()
         .map(|(name, _)| *name)
@@ -478,8 +478,8 @@ fn reference_fingerprints() -> BTreeMap<u128, Recognized> {
     let package = every_float_operation();
     let targets: [&dyn Target; 4] = [
         &X86_64_LINUX,
-        &faun_aarch64_macos::Aarch64Macos,
-        &faun_wasm32_wasi::Wasm32Wasi,
+        &faun_aarch64::Aarch64Macos,
+        &faun_wasm32::Wasm32Wasi,
         &faun_mos6502::Mos6502Sim65,
     ];
     let mut known = BTreeMap::new();

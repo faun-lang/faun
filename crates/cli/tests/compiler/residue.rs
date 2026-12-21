@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::support::Package;
 use faun_machine::ir::Residue;
 use faun_machine::targets::Target;
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_x86_64::X86_64_LINUX;
 
 const TOTAL: &str = r#"
     total : Nat -> Nat

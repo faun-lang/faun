@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use faun_machine::ir::evaluate::{self, Error, Host, HostResult, Memory};
 use faun_machine::targets::Target;
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_x86_64::X86_64_LINUX;
 use num_bigint::BigUint;
 
 pub(crate) mod emitted;
@@ -58,7 +58,7 @@ pub(crate) fn lower_to_barb(
 }
 
 pub(crate) fn storage_report(entry: &std::path::Path) -> faun_machine::ir::Report {
-    faun_standard::load();
+    faun_driver::load_standard();
     let barb = lower_to_barb(entry, &X86_64_LINUX).unwrap();
     let mut report = faun_machine::ir::Report::default();
     faun_driver::report(barb, &X86_64_LINUX, &mut report).unwrap();
@@ -631,7 +631,7 @@ pub(crate) struct Executable {
 
 impl Executable {
     pub(crate) fn load(entry: &std::path::Path) -> Self {
-        faun_standard::load();
+        faun_driver::load_standard();
         let barb =
             lower_to_barb(entry, &X86_64_LINUX).unwrap_or_else(|error| panic!("{}", error.message));
         Self::prepare(barb)

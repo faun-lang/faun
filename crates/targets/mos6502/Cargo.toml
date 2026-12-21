@@ -10,11 +10,9 @@ faun-machine.workspace = true
 rustc-hash.workspace = true
 
 [dev-dependencies]
+faun-driver = { workspace = true, features = ["test-support"] }
 faun-barb = { workspace = true, features = ["test-support"] }
-faun-driver.workspace = true
-faun-frontend.workspace = true
 faun-machine = { workspace = true, features = ["test-support"] }
-faun-syntax.workspace = true
 
 [lints]
 workspace = true

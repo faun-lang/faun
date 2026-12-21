@@ -7,9 +7,10 @@
 //! for it, and then frames are kept a quarter of the memory and checked.
 
 use faun_machine::ir::Program;
+use faun_machine::targets::Target as _;
 
 use super::calls;
-use super::machine::Machine;
+use super::machine::Mos6502;
 use super::system;
 
 /// The hardware stack holds 128 return addresses, and the reset routine may
@@ -43,7 +44,7 @@ pub(crate) struct MemorySplit {
 
 impl MemorySplit {
     /// `frames` is the bytes of each function's frame.
-    pub(crate) fn new(program: &Program, machine: Machine, frames: &[u32], start: u16) -> Self {
+    pub(crate) fn new(program: &Program, machine: Mos6502, frames: &[u32], start: u16) -> Self {
         let needs = calls::depth(program, frames, &[]).map_or_else(
             || FrameNeeds::Recursive {
                 most: DEEPEST * frames.iter().copied().max().unwrap_or(0),
@@ -53,7 +54,7 @@ impl MemorySplit {
         let unsplit = Self {
             needs,
             frames_top: machine.frames_top(),
-            has_heap: system::called(machine.routines(), program).any(|routine| routine.heap),
+            has_heap: system::called(machine.table(), program).any(|routine| routine.heap),
             heap_start: start,
             frames_end: start,
             checks_frames: false,
@@ -82,7 +83,7 @@ impl MemorySplit {
 
     /// # Errors
     /// Reports a heap too small to hold anything.
-    pub(crate) fn check(self, machine: Machine) -> Result<(), String> {
+    pub(crate) fn check(self, machine: Mos6502) -> Result<(), String> {
         let room = self.frames_end.saturating_sub(self.heap_start);
         if self.has_heap && room < SMALLEST_HEAP {
             return Err(format!(
