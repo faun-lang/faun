@@ -57,3 +57,97 @@ fn leaves_a_natural_below_a_large_bound() {
     let p = guarded((1 << 63) + 1);
     assert!(guarded_naturals(&p, 64).is_none());
 }
+
+use super::{Direction, Op};
+use barb::float::Format;
+
+fn finite(b: &mut Builder, input: ValueId, format: Format, limit: u64) -> ValueId {
+    let bits = Class::fixed(format.bits());
+    let magnitude = b.convert(Class::fixed(format.bits() - 1), input);
+    let cap = b.constant(bits, limit);
+    let small = b.compare(Relation::Less, magnitude, cap);
+    b.if_(
+        small,
+        &[Class::Natural],
+        |b| {
+            let whole = b.truncate(format, magnitude);
+            let number = b.convert(Class::Natural, whole);
+            b.yield_(&[number]);
+        },
+        |b| {
+            let large = b.constant(Class::Natural, 77);
+            b.yield_(&[large]);
+        },
+    )[0]
+}
+
+fn truncation(pattern: u64, format: Format, limit: u64) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(super::Layout { word_bits: 64 }).unwrap();
+    p.define(main, |b, _| {
+        let bits = Class::fixed(format.bits());
+        let stored = b.constant(bits, pattern);
+        let input = b.loop_(&[stored], &[bits], |b, args| b.break_(&[args[0]]))[0];
+        let (fraction, width) = if format == Format::Binary64 {
+            (52, 11)
+        } else {
+            (23, 8)
+        };
+        let shifted = b.shift(bits, Direction::Down, input, fraction);
+        let field = b.convert(Class::fixed(width), shifted);
+        let max = b.constant(Class::fixed(width), (1 << width) - 1);
+        let exceptional = b.compare(Relation::Equal, field, max);
+        let result = b.if_(
+            exceptional,
+            &[Class::Natural],
+            |b| {
+                let answer = b.constant(Class::Natural, 99);
+                b.yield_(&[answer]);
+            },
+            |b| {
+                let answer = finite(b, input, format, limit);
+                b.yield_(&[answer]);
+            },
+        )[0];
+        let word = b.convert(Class::Word, result);
+        b.ret(&[word]);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+#[test]
+fn specialize_only_the_proven_truncation_path() {
+    for format in [Format::Binary32, Format::Binary64] {
+        let limit = format.power_of_two(63);
+        let inf = format.infinity();
+        let sign = format.sign();
+        for pattern in [
+            0,
+            1,
+            sign,
+            format.power_of_two(5),
+            limit - 1,
+            limit,
+            sign | limit,
+            inf,
+            inf + 1,
+            sign | inf,
+        ] {
+            let p = truncation(pattern, format, limit);
+            let fast = guarded_naturals(&p, 64).unwrap();
+            validate(&fast).unwrap();
+            assert_eq!(returned(&fast, fast.entry()), returned(&p, p.entry()));
+            assert_eq!(
+                fast.ops
+                    .iter()
+                    .filter(|op| matches!(op, Op::Truncate { .. }))
+                    .count(),
+                2
+            );
+        }
+        let p = truncation(0, format, limit - 1);
+        assert!(guarded_naturals(&p, 64).is_none());
+        assert!(guarded_naturals(&truncation(0, format, limit), 32).is_none());
+    }
+}
