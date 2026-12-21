@@ -1401,10 +1401,7 @@ fn checks_a_replacement_once_before_narrowing_the_index() {
             let empty = b.buffer_empty(BUFFERS, shape);
             let [buffer, start] =
                 b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[zero]);
-            let at = match index {
-                None => zero,
-                Some(bits) => b.natural(&(BigUint::from(1u8) << bits)),
-            };
+            let at = index.map_or(zero, |bits| b.natural(&(BigUint::from(1u8) << bits)));
             let written = Lowering::checked_replace(
                 b,
                 BufferSlice::new(buffer, start, one),
@@ -1422,13 +1419,8 @@ fn checks_a_replacement_once_before_narrowing_the_index() {
         });
         validate(&program).unwrap();
         let body = program.function(main).body().unwrap();
-        assert_eq!(
-            program
-                .every(body)
-                .filter(|op| matches!(op, Op::If { .. }))
-                .count(),
-            1
-        );
+        let tests = program.every(body).filter(|op| matches!(op, Op::If { .. }));
+        assert_eq!(tests.count(), 1);
         assert_eq!(
             test_support::returned(&program, main),
             [BigUint::from(u8::from(index.is_none()))]

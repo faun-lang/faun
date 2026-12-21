@@ -440,6 +440,10 @@ fn keeps_the_claim_taken_for_a_replacement() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one managed loop fixture varying entry and back edge ownership"
+)]
 fn managed_loop_replacement_requires_private_entry_and_back_edge() {
     for (shared_entry, shared_round) in [(false, false), (true, false), (false, true)] {
         let (mut program, main) = test_support::program("main");

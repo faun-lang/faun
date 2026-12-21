@@ -2776,6 +2776,10 @@ fn gives_up_three_claims_in_line_beside_one_kept() {
 /// Taking the inner list, appending and putting it back must preserve
 /// a shared outer list. An intervening read must see the temporary slot.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one nested list fixture for all combinations of sharing and observation"
+)]
 fn refills_a_cleared_slot_only_when_unobserved() {
     for shared in [false, true] {
         for observed in [false, true] {
@@ -2856,6 +2860,10 @@ fn refills_a_cleared_slot_only_when_unobserved() {
 /// Retain a suffix of a full queue. Shared storage and overlapping
 /// ranges still grow, but a private short suffix fits at the front.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one queue fixture for overlapping, disjoint and shared suffixes"
+)]
 fn reuses_a_discarded_prefix_for_a_private_queue() {
     for shared in [false, true] {
         for remaining in [0, 1, 4, 5] {
