@@ -79,6 +79,7 @@ The compiler reads how to call a routine off its signature:
 | `Nat`, `U8`, or a type of one | a word                                           |
 | `U64`, where a word is less   | 64 bits, as words from the least significant     |
 | `List(U8)`                    | an address and a length                          |
+| `List(U16)`, `U32` or `U64`   | an address and how many bytes they span          |
 | `List(List(U8))`              | at most 64 address and length pairs, and a count |
 | `{}`                          | nothing                                          |
 | a result of `[]`              | it does not return                               |
@@ -90,6 +91,9 @@ The compiler reads how to call a routine off its signature:
   If the parameter before the size is a `List(U8)`, the room is what follows
   those bytes: `read! : (Handle, List(U8), Nat) => (List(U8), Nat)` reads
   onto a list, and `[]` reads a fresh one.
+- **A list of `U16`, `U32` or `U64` that a routine reads** holds each number
+  at its type's width, least significant byte first. A list no routine reads
+  may hold small numbers narrower.
 - **Whatever reads from outside the program ends in `!`,** the arguments and
   the clock included. The compiler may move, repeat or drop a call without
   one.

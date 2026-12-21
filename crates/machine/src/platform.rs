@@ -14,8 +14,9 @@ use crate::ir::Class;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parameter {
     Scalar(Class),
-    /// Pass bytes by address and length. They must remain live until the routine
-    /// returns.
+    /// Pass a list of numbers by the address of its first and how many
+    /// bytes they span: its length, for bytes. They must remain live until
+    /// the routine returns.
     Bytes,
     /// The bytes a routine that fills some fills after: it is passed only
     /// where its room starts, and returns them followed by what it filled.
