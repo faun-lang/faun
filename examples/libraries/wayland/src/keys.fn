@@ -1,0 +1,81 @@
+# Which key a Linux input code names, as the USB HID usage on the keyboard
+# page that `Event` reports. https://www.usb.org/hid, table 10.
+
+export {usage, button}
+
+# The HID usage of a key's Linux code, from `linux/input-event-codes.h`. A
+# code this table does not know is 65536 more than itself, which no usage
+# on the keyboard page is.
+usage : Nat -> Nat
+usage(code)
+  if code >= 2 & code <= 10 then code + 28
+  if code >= 16 & code <= 25 then row(top_row, code - 16)
+  if code >= 30 & code <= 38 then row(home_row, code - 30)
+  if code >= 44 & code <= 50 then row(bottom_row, code - 44)
+  if code >= 59 & code <= 68 then code - 1
+usage(1) -> 41
+usage(11) -> 39
+usage(12) -> 45
+usage(13) -> 46
+usage(14) -> 42
+usage(15) -> 43
+usage(26) -> 47
+usage(27) -> 48
+usage(28) -> 40
+usage(29) -> 224
+usage(39) -> 51
+usage(40) -> 52
+usage(41) -> 53
+usage(42) -> 225
+usage(43) -> 49
+usage(51) -> 54
+usage(52) -> 55
+usage(53) -> 56
+usage(54) -> 229
+usage(56) -> 226
+usage(57) -> 44
+usage(58) -> 57
+usage(87) -> 68
+usage(88) -> 69
+usage(97) -> 228
+usage(100) -> 230
+usage(102) -> 74
+usage(103) -> 82
+usage(104) -> 75
+usage(105) -> 80
+usage(106) -> 79
+usage(107) -> 77
+usage(108) -> 81
+usage(109) -> 78
+usage(110) -> 73
+usage(111) -> 76
+usage(125) -> 227
+usage(126) -> 231
+usage(code) -> code + 65536
+expect [16, 30, 44, 50].map(usage) == [20, 4, 29, 16]
+expect [2, 10, 11].map(usage) == [30, 38, 39]
+expect [28, 1, 14, 15, 57].map(usage) == [40, 41, 42, 43, 44]
+expect [106, 105, 108, 103].map(usage) == [79, 80, 81, 82]
+expect [42, 54, 29, 97, 56, 100].map(usage) == [225, 229, 224, 228, 226, 230]
+expect [59, 68, 87, 88].map(usage) == [58, 67, 68, 69]
+expect usage(240) == 65776
+
+# The letters of a keyboard's rows, from the left, by the codes Linux gives them
+# in that order.
+top_row : List(Nat)
+top_row = [20, 26, 8, 21, 23, 28, 24, 12, 18, 19]
+
+home_row : List(Nat)
+home_row = [4, 22, 7, 9, 10, 11, 13, 14, 15]
+
+bottom_row : List(Nat)
+bottom_row = [29, 27, 6, 25, 5, 17, 16]
+
+row : (List(Nat), Nat) -> Nat
+row(usages, at) -> usages.get(at).ok_or(0)
+
+# The button of a Linux button code, counted from the primary one: left, right,
+# middle, and the rest after them.
+button : Nat -> Nat
+button(code) -> code - 0x110
+expect [0x110, 0x111, 0x112, 0x113].map(button) == [0, 1, 2, 3]

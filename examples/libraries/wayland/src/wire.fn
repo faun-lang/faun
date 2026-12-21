@@ -1,0 +1,85 @@
+# Wayland's wire format: each message is the object it is for, its size and
+# opcode in one word, and its arguments, each in whole little-endian words.
+# https://wayland.freedesktop.org/docs/html/ch04.html#sect-Protocol-Wire-Format
+
+export {Message, request, uint, int, string, split, word, signed, fixed, text}
+
+# A message received: the object it is from, which of its events, and the
+# arguments' bytes.
+Message = {object: Nat, opcode: Nat, arguments: List(U8)}
+
+# A request to an object, with its arguments as `uint`, `int` and `string`
+# write them.
+request : (Nat, Nat, List(List(U8))) -> List(U8)
+request(object, opcode, arguments) -> (
+  body = arguments.flatten()
+  uint(object).concat(uint(((body.len() + 8) << 16) | opcode)).concat(body)
+)
+expect request(1, 1, [uint(2)]) == [1, 0, 0, 0, 1, 0, 12, 0, 2, 0, 0, 0]
+expect request(5, 6, []) == [5, 0, 0, 0, 6, 0, 8, 0]
+
+uint : Nat -> List(U8)
+uint(value) -> [0, 8, 16, 24].map(|at| U8.wrap(value >> at))
+expect uint(0x12345678) == [0x78, 0x56, 0x34, 0x12]
+
+int : Int -> List(U8)
+int(value) -> uint(U32.wrap(value).to_nat())
+expect int(-1) == [255, 255, 255, 255]
+expect int(-2) == [254, 255, 255, 255]
+expect int(258) == [2, 1, 0, 0]
+
+# Text as its length with the zero that ends it, its bytes and that zero, and
+# zeros to the next whole word.
+string : Str -> List(U8)
+string(value) -> (
+  bytes = value.to_utf8().append(0)
+  uint(bytes.len()).concat(bytes).concat(List.repeat(0, (4 - bytes.len() % 4) % 4))
+)
+expect string("wl_shm") == [7, 0, 0, 0, 'w', 'l', '_', 's', 'h', 'm', 0, 0]
+expect string("abc") == [4, 0, 0, 0, 'a', 'b', 'c', 0]
+
+# The whole messages at the start of bytes received, and the bytes of any
+# message not yet whole after them.
+split : List(U8) -> (List(Message), List(U8))
+split(bytes) -> split_from(bytes, [])
+
+split_from : (List(U8), List(Message)) -> (List(Message), List(U8))
+split_from(bytes, found) -> (
+  size = word(bytes, 4) >> 16
+  if bytes.len() < 8 | size < 8 | bytes.len() < size return (found, bytes)
+  message = {object: word(bytes, 0), opcode: word(bytes, 4) & 0xffff, arguments: bytes.take(size).drop(8)}
+  split_from(bytes.drop(size), found.append(message))
+)
+expect split(request(3, 0, [uint(7)]).concat([2, 0])) == ([{object: 3, opcode: 0, arguments: uint(7)}], [2, 0])
+expect split(request(3, 0, [uint(7)]).take(10)) == ([], request(3, 0, [uint(7)]).take(10))
+expect split(request(1, 2, []).concat(request(4, 1, [uint(9)]))) == ([{object: 1, opcode: 2, arguments: []}, {object: 4, opcode: 1, arguments: uint(9)}], [])
+
+# The unsigned word at a place in the arguments, or zero past their end.
+word : (List(U8), Nat) -> Nat
+word(bytes, at) -> [3, 2, 1, 0].fold(0, |value, k| (value << 8) | bytes.get(at + k).ok_or(0).to_nat())
+expect word([0x78, 0x56, 0x34, 0x12], 0) == 0x12345678
+
+signed : (List(U8), Nat) -> Int
+signed(bytes, at) -> (
+  value = word(bytes, at)
+  if value >= 0x80000000 then Int.of_nat(value) - Int.of_nat(0x100000000) else Int.of_nat(value)
+)
+expect signed(int(-5), 0) == -5
+expect signed(int(7), 0) == 7
+
+# A fixed-point number at a place, with eight bits after the point, rounded
+# down to a whole number.
+fixed : (List(U8), Nat) -> Int
+fixed(bytes, at) -> signed(bytes, at) / 256
+expect fixed(int(640), 0) == 2
+expect fixed(int(-1), 0) == -1
+
+# The text at a place, without the zero that ends it, and the place after it.
+text : (List(U8), Nat) -> (Str, Nat)
+text(bytes, at) -> (
+  length = word(bytes, at)
+  value = Str.from_utf8(bytes.drop(at + 4).take(length - 1)).ok_or("")
+  (value, at + 4 + (length + 3) / 4 * 4)
+)
+expect text(string("wl_compositor").concat(uint(4)), 0) == ("wl_compositor", 20)
+expect text(string("abc").concat(uint(9)), 0) == ("abc", 8)

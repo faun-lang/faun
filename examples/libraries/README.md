@@ -20,7 +20,8 @@ in its source are its examples and tests.
   lines), [http](http/README.md) and [poller](poller/README.md) (servers),
   [proptest](proptest/README.md)
 - **Games:** [chess](chess/README.md)
-- **Windows:** [pixels](pixels/README.md) (a program in a window)
+- **Windows:** [pixels](pixels/README.md) (a pure program in any window),
+  [wayland](wayland/README.md) (a window on Linux)
 
 Libraries that other repositories use have repositories of their own:
 [base64](https://github.com/faun-lang/base64),

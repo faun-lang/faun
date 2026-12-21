@@ -1,0 +1,64 @@
+# Open a window and draw a moving gradient until it is asked to close, or for
+# as many frames as the first argument says.
+#
+#     faun run gradient.fn -- 120
+
+package {
+  uses: {
+    wayland: "../src/wayland",
+  },
+}
+
+import std.host {Host, Event.*, Frame}
+import wayland {WaylandWindow}
+
+main!(host) -> (
+  frames = Nat.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)
+  WaylandWindow.open!(host.display, "Gradient", 320, 240) is (
+    Ok(window) then (
+      drawn = drawn!(host, window, 0, frames)
+      host.println!("drew ${drawn} frames")
+      host.exit!(0)
+    )
+    Err(error) then (
+      host.println!("could not open a window: ${error}")
+      host.exit!(1)
+    )
+  )
+)
+
+# Draws frames until the window is asked to close or `last` is reached, where
+# `last` is not zero, and returns how many it drew.
+drawn! : (Host, WaylandWindow, Nat, Nat) => Nat
+drawn!(host, window, count, last) -> (
+  (ready, frame) = window.frame!()
+  frame.events.map(described) is (
+    [] then {}
+    reported then host.println!(reported.join(" "))
+  )
+  if frame.events.contains(CloseRequested) | (last != 0 & count >= last) return (
+    ready.close!()
+    count
+  )
+  drawn!(host, ready.present!(picture(frame, count)), count + 1, last)
+)
+
+# Blue across, green down, and red moving with time.
+picture : (Frame, Nat) -> List(U8)
+picture(frame, time) -> List.range(frame.height).flat_map(|y|
+  List.range(frame.width).flat_map(|x| [
+    U8.wrap(x * 255 / frame.width),
+    U8.wrap(y * 255 / frame.height),
+    U8.wrap(time * 4),
+    255,
+  ])
+)
+
+described : Event -> Str
+described(KeyDown(key)) -> "key ${key} down"
+described(KeyUp(key)) -> "key ${key} up"
+described(Text(text)) -> "text ${text}"
+described(Pointer(x, y)) -> "pointer ${x},${y}"
+described(ButtonDown(button)) -> "button ${button} down"
+described(ButtonUp(button)) -> "button ${button} up"
+described(CloseRequested) -> "close requested"
