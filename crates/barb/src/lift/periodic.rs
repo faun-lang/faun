@@ -27,8 +27,10 @@ pub(crate) fn lift(p: &mut Program) {
     if plans.is_empty() {
         return;
     }
-    let pure = calls::pure(p, &known);
-    let recursive = calls::recursive(p);
+    let graph = calls::Graph::new(p);
+    let pure = graph.pure(&known);
+    let recursive = graph.recursive();
+    drop(graph);
     for (id, body, plan) in plans {
         if pure[plan.callee.index()] && costly(p, plan.callee, &known, &recursive) {
             plan.window

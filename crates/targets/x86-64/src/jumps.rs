@@ -22,15 +22,16 @@ const COPIED: usize = 24;
 pub(crate) fn thread(code: &mut Code<Inst>) {
     // Each round drops an instruction or stops, so this ends: a run that
     // takes a jump's place leaves the run it was copied from unreachable.
-    loop {
+    let (mut incoming, mut sites) = loop {
         let (incoming, sites) = simplify(code);
         if !(copy_short_runs(code, &incoming, &sites) | copy_returns(code)) {
-            break;
+            break (incoming, sites);
         }
-    }
+    };
     if copy_loop_tests(code) | drop_repeated_compares(code) {
-        simplify(code);
+        (incoming, sites) = simplify(code);
     }
+    crate::vector_loops::schedule(code, &incoming, &sites);
 }
 
 // Several arms can jump to a common loop test. Copy it once per edge so

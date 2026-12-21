@@ -37,6 +37,18 @@ impl<I> Code<I> {
         label
     }
 
+    /// A new target in already assembled code.
+    ///
+    /// # Panics
+    /// If the position is beyond the end.
+    pub fn label_at(&mut self, at: usize) -> Label {
+        assert!(at <= self.insts.len());
+        let label = self.label();
+        self.labels[label.index()] = Some(at);
+        self.last_bound = self.last_bound.max(Some(at));
+        label
+    }
+
     /// Bind a label at the current end of the instruction sequence.
     ///
     /// # Panics

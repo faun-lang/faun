@@ -24,9 +24,13 @@ pub(super) fn lift(program: &mut Program) {
     let reached = super::sweep::reached(program, entry).functions;
     let once = super::once::find_single_calls(program, entry, &reached);
     let recognised = program.recognised().clone();
+    let graph = super::calls::Graph::new(program);
+    let pure = graph.pure(&recognised);
+    let recursive = graph.recursive();
+    drop(graph);
     let mut lifter = Lifter {
-        pure: super::calls::pure(program, &recognised),
-        recursive: super::calls::recursive(program),
+        pure,
+        recursive,
         recognized: (0..reached.len())
             .map(|at| recognised.is_recognised(FnId::at(at)))
             .collect(),

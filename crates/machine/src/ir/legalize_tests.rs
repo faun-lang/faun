@@ -1263,7 +1263,9 @@ fn moves_overlapping_words_within_buffer() {
         no_live_objects(&legalized, &evaluation, config);
         moves.push(calls_to(&legalized, &evaluation, "seq.move"));
     }
-    assert_eq!(moves[0] + 1, moves[1]);
+    // The compact helper also calls seq.move with zero bytes when the
+    // first push grows the empty list. The second call moves three words.
+    assert_eq!(moves, [0, 2]);
 }
 
 /// Lists of two-byte numbers, as a list of naturals below 65536 is held:
@@ -2771,4 +2773,224 @@ fn gives_up_beside_a_kept_claim(others: u64) -> u64 {
 fn gives_up_three_claims_in_line_beside_one_kept() {
     assert_eq!(gives_up_beside_a_kept_claim(3), 0);
     assert_eq!(gives_up_beside_a_kept_claim(4), 1);
+}
+
+/// Taking the inner list, appending and putting it back must preserve
+/// a shared outer list. An intervening read must see the temporary slot.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one nested list fixture for all combinations of sharing and observation"
+)]
+fn refills_a_cleared_slot_only_when_unobserved() {
+    for shared in [false, true] {
+        for observed in [false, true] {
+            let (mut source, main) = test_support::program("main");
+            source.define(main, |b, _| {
+                let word = Class::Word;
+                let buffer = Class::Buffer(BUFFERS);
+                let inner = b.shape(&[word]);
+                let outer = b.shape(&[buffer, word, word, buffer, buffer]);
+                let zero = b.constant(word, 0);
+                let one = b.constant(word, 1);
+                let two = b.constant(word, 2);
+                let empty = b.buffer_empty(BUFFERS, inner);
+                let [a, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), inner, &[one]);
+                let rows = b.buffer_empty(BUFFERS, outer);
+                let [rows, front] = b.buffer_push(
+                    BufferSlice::new(rows, zero, zero),
+                    outer,
+                    &[a, start, one, empty, empty],
+                );
+                let at = BufferPosition::new(rows, front);
+                let held = b.buffer_field(buffer, outer, at, 0);
+                let first = b.buffer_field(word, outer, at, 1);
+                let [hole, offset] = b.buffer_replace(
+                    BufferSlice::new(rows, front, one),
+                    zero,
+                    outer,
+                    &[empty, zero, zero, empty, empty],
+                );
+                let seen = if observed {
+                    b.buffer_field(word, outer, BufferPosition::new(hole, offset), 2)
+                } else {
+                    zero
+                };
+                let [longer, from] =
+                    b.buffer_append(BufferSlice::new(held, first, one), inner, &[two]);
+                let [filled, pos] = b.buffer_replace(
+                    BufferSlice::new(hole, offset, one),
+                    zero,
+                    outer,
+                    &[longer, from, two, empty, empty],
+                );
+                let old = if shared {
+                    b.buffer_field(word, outer, at, 2)
+                } else {
+                    one
+                };
+                let at = BufferPosition::new(filled, pos);
+                let updated = b.buffer_field(buffer, outer, at, 0);
+                let first = b.buffer_field(word, outer, at, 1);
+                let second = b.binary(Binary::Add, first, one);
+                let value = b.buffer_field(word, inner, BufferPosition::new(updated, second), 0);
+                let sum = b.binary(Binary::Add, value, old);
+                let answer = b.binary(Binary::Add, sum, seen);
+                b.ret(&[answer]);
+            });
+            let config = Config {
+                reference_counts: ReferenceCounts::Inline,
+                ..fixed_heap(64, 4096)
+            };
+            let program = legalize(&source, config).unwrap();
+            let evaluation = run(&program, main, &[], 64);
+            assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(3u8)]);
+            no_live_objects(&program, &evaluation, config);
+            // Growing the empty outer list carries nothing. Only
+            // copying an already populated shared list needs the walk.
+            assert_eq!(
+                calls_to(&program, &evaluation, "seq.carry"),
+                u64::from(shared)
+            );
+            if !shared {
+                assert_eq!(calls_to(&program, &evaluation, "seq.own"), 0);
+            }
+        }
+    }
+}
+
+/// Retain a suffix of a full queue. Shared storage and overlapping
+/// ranges still grow, but a private short suffix fits at the front.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one queue fixture for overlapping, disjoint and shared suffixes"
+)]
+fn reuses_a_discarded_prefix_for_a_private_queue() {
+    for shared in [false, true] {
+        for remaining in [0, 1, 4, 5] {
+            let (mut source, main) = test_support::program("main");
+            source.define(main, |b, _| {
+                let word = Class::Word;
+                let item = b.shape(&[word]);
+                let queue = b.shape(&[Class::Buffer(BUFFERS), word]);
+                let zero = b.constant(word, 0);
+                let mut buffer = b.buffer_empty(BUFFERS, queue);
+                let mut start = zero;
+                for i in 0..8 {
+                    let at = b.constant(word, i);
+                    let empty = b.buffer_empty(BUFFERS, item);
+                    let [value, _] =
+                        b.buffer_push(BufferSlice::new(empty, zero, zero), item, &[at]);
+                    [buffer, start] =
+                        b.buffer_append(BufferSlice::new(buffer, start, at), queue, &[value, at]);
+                }
+                let from = b.constant(word, 8 - remaining);
+                let len = b.constant(word, remaining);
+                let empty = b.buffer_empty(BUFFERS, item);
+                let eight = b.constant(word, 8);
+                let [new, front] =
+                    b.buffer_append(BufferSlice::new(buffer, from, len), queue, &[empty, eight]);
+                let first = b.buffer_field(word, queue, BufferPosition::new(new, front), 1);
+                let last = b.binary(Binary::Add, front, len);
+                let end = b.buffer_field(word, queue, BufferPosition::new(new, last), 1);
+                let sum = b.binary(Binary::Add, first, end);
+                let old = if shared {
+                    b.buffer_field(word, queue, BufferPosition::new(buffer, start), 1)
+                } else {
+                    zero
+                };
+                let answer = b.binary(Binary::Add, sum, old);
+                b.ret(&[answer]);
+            });
+            for inline_small in [false, true] {
+                let config = Config {
+                    inline_small,
+                    ..fixed_heap(64, 4096)
+                };
+                let program = legalize(&source, config).unwrap();
+                let evaluation = run(&program, main, &[], 64);
+                assert_eq!(
+                    evaluation.returned().unwrap(),
+                    &[BigUint::from(16 - remaining)]
+                );
+                no_live_objects(&program, &evaluation, config);
+                assert_eq!(
+                    calls_to(&program, &evaluation, "seq.grow"),
+                    9 + u64::from(!inline_small || shared || remaining > 4)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn skips_empty_list_copies_when_code_space_permits() {
+    let (mut source, main) = test_support::program("main");
+    source.define(main, |b, _| {
+        let word = Class::Word;
+        let shape = b.shape(&[word]);
+        let [zero, one, two] = [0, 1, 2].map(|n| b.constant(word, n));
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let [list, start] = b.buffer_append(BufferSlice::new(empty, zero, zero), shape, &[one]);
+        let [new, front] = b.buffer_append(BufferSlice::new(list, start, one), shape, &[two]);
+        let kept = b.buffer_field(word, shape, [list, start].into(), 0);
+        let copied = b.buffer_field(word, shape, [new, front].into(), 0);
+        let both = b.binary(Binary::Add, kept, copied);
+        b.ret(&[both]);
+    });
+    for inline_small in [true, false] {
+        let config = Config {
+            inline_small,
+            ..fixed_heap(64, 4096)
+        };
+        let program = legalize(&source, config).unwrap();
+        let evaluation = run(&program, main, &[], 64);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(2u8)]);
+        no_live_objects(&program, &evaluation, config);
+        assert_eq!(calls_to(&program, &evaluation, "seq.grow"), 2);
+        assert_eq!(
+            calls_to(&program, &evaluation, "seq.move"),
+            if inline_small { 1 } else { 2 }
+        );
+    }
+}
+
+#[test]
+fn extends_managed_lists_inline_only_at_a_private_claim_boundary() {
+    for (shortened, shared) in [(false, false), (true, false), (false, true)] {
+        let (mut source, main) = test_support::program("main");
+        source.define(main, |b, _| {
+            let word = Class::Word;
+            let inner = b.shape(&[word]);
+            let outer = b.shape(&[Class::Buffer(BUFFERS), word]);
+            let [zero, one, two] = [0, 1, 2].map(|n| b.constant(word, n));
+            let empty = b.buffer_empty(BUFFERS, inner);
+            let [child, _] = b.buffer_push(BufferSlice::new(empty, zero, zero), inner, &[one]);
+            let base = b.buffer_empty(BUFFERS, outer);
+            let [rows, start] =
+                b.buffer_append(BufferSlice::new(base, zero, zero), outer, &[child, one]);
+            let len = if shortened { zero } else { one };
+            let [new, at] =
+                b.buffer_append(BufferSlice::new(rows, start, len), outer, &[empty, two]);
+            let end = b.binary(Binary::Add, at, len);
+            let last = b.buffer_field(word, outer, [new, end].into(), 1);
+            let before = if shared {
+                b.buffer_field(word, outer, [rows, start].into(), 1)
+            } else {
+                one
+            };
+            let sum = b.binary(Binary::Add, last, before);
+            b.ret(&[sum]);
+        });
+        let config = fixed_heap(64, 4096);
+        let program = legalize(&source, config).unwrap();
+        let evaluation = run(&program, main, &[], 64);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(3u8)]);
+        no_live_objects(&program, &evaluation, config);
+        assert_eq!(
+            calls_to(&program, &evaluation, "seq.after"),
+            1 + u64::from(shortened || shared)
+        );
+    }
 }
