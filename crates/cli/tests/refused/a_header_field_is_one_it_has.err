@@ -4,4 +4,4 @@ error: unknown header field `version`
 1 | package {version: "0.1"}
   |          ^^^^^^^
   |
-  = note: the fields are `faun`, `uses` and `test_uses`
+  = note: the fields are `faun` and `uses`

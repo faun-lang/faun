@@ -12,7 +12,6 @@
 mod errors;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
@@ -20,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use crate::ast::{Item, Module};
 use crate::diagnostic::{Diagnostic, Location, Unplaced};
-use crate::modules::{HeaderDependency, decoded, header_fields, module_base};
+use crate::modules::{decoded, header_fields, module_base};
 use crate::{ParseError, Source};
 
 pub(crate) use errors::PackageError;
@@ -284,12 +283,6 @@ impl Packages {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum DependencyScope {
-    Build,
-    Tests,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Use {
     pub depth: usize,
@@ -299,7 +292,6 @@ pub struct Use {
     pub chosen: Option<Version>,
     /// Already displayed, so its dependencies can be omitted.
     pub shown: bool,
-    pub scope: DependencyScope,
 }
 
 #[derive(Debug, PartialOrd, Ord, PartialEq, Eq)]
@@ -318,9 +310,6 @@ struct Compatibility {
 const ROUNDS: usize = 64;
 
 /// Resolve the versions reachable from the root package.
-///
-/// Dependencies' own `test_uses` are fetched as written and do not influence
-/// selection.
 ///
 /// # Errors
 /// Reports invalid headers or URLs, fetch failures, version conflicts,
@@ -438,22 +427,6 @@ enum PackagePosition {
     Dependency,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum VersionSelection {
-    Unified,
-    Written,
-}
-
-impl VersionSelection {
-    fn for_dependency(position: PackagePosition, scope: DependencyScope) -> Self {
-        if position == PackagePosition::Entry || scope == DependencyScope::Build {
-            Self::Unified
-        } else {
-            Self::Written
-        }
-    }
-}
-
 struct Walk<'a> {
     roots: &'a mut HashMap<PathBuf, ParsedRoot>,
     fetch: &'a mut dyn Fetch,
@@ -491,18 +464,16 @@ impl Walk<'_> {
         for DependencySpec {
             name,
             written,
-            scope,
             location: at,
         } in self.dependencies(root)?
         {
-            let selection = VersionSelection::for_dependency(position, scope);
             let SelectedModule { module, chosen } = if PackageUrl::is_url(&written) {
                 let origin = Origin {
                     chain: [&chain[..], &[format!("`{name}`")]].concat(),
                     position,
                     location: at.clone(),
                 };
-                self.url(&name, &written, origin, selection)?
+                self.url(&name, &written, origin)?
             } else {
                 // The loader reports paths that do not lead to a module.
                 let Ok(module) = module_base(directory, &directory.join(&written)) else {
@@ -518,7 +489,6 @@ impl Walk<'_> {
                 written,
                 chosen,
                 shown,
-                scope,
             });
             if !shown {
                 chain.push(format!("`{name}`"));
@@ -551,7 +521,6 @@ impl Walk<'_> {
         name: &str,
         written: &str,
         origin: Origin,
-        selection: VersionSelection,
     ) -> Result<SelectedModule, Diagnostic> {
         let url = PackageUrl::parse(written).map_err(|error| {
             Unplaced::from(PackageError::Url {
@@ -561,9 +530,7 @@ impl Walk<'_> {
             .without_place()
             .at_location(origin.location.clone())
         })?;
-        let group = url
-            .group()
-            .filter(|_| selection == VersionSelection::Unified);
+        let group = url.group();
         let used = group
             .as_ref()
             .and_then(|group| self.chosen.get(group))
@@ -597,7 +564,6 @@ fn root_name(entry: &Path) -> String {
 pub struct DependencySpec {
     pub name: String,
     pub written: String,
-    pub scope: DependencyScope,
     pub location: Location,
 }
 
@@ -617,12 +583,11 @@ pub(crate) fn dependencies(
     };
     header_fields(header, &module.tree, file)?
         .into_iter()
-        .map(|HeaderDependency { dependency, scope }| {
+        .map(|dependency| {
             let written = decoded(&module.tree[dependency.path], file);
             Ok(DependencySpec {
                 name: dependency.name.text(file.text()).to_owned(),
                 written,
-                scope,
                 location: Location::of(file, dependency.span),
             })
         })

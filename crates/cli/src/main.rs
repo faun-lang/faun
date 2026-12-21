@@ -29,7 +29,7 @@ use std::process::ExitCode;
 use args::{Command, Invocation, Reports};
 use diagnostics::{report_diagnostic, report_tests, report_warnings};
 use faun_frontend::diagnostic::Diagnostic;
-use faun_frontend::packages::{DependencyScope, Packages};
+use faun_frontend::packages::Packages;
 use faun_frontend::platform::{DebugMode, Platform};
 use faun_frontend::{Package, Reporting};
 use faun_machine::targets::{SymbolTable, Target};
@@ -230,20 +230,12 @@ fn fetch(source: &Path) -> Result<(), Diagnostic> {
     println!("{}", source.display());
     for used in &packages.tree {
         let indent = "  ".repeat(used.depth + 1);
-        let tests = if used.scope == DependencyScope::Tests {
-            " (tests)"
-        } else {
-            ""
-        };
         let chosen = used
             .chosen
             .map(|version| format!(" (uses {version})"))
             .unwrap_or_default();
         let shown = if used.shown { " (shown above)" } else { "" };
-        println!(
-            "{indent}{}: {}{tests}{chosen}{shown}",
-            used.name, used.written
-        );
+        println!("{indent}{}: {}{chosen}{shown}", used.name, used.written);
     }
     println!("{} downloaded", fetcher.downloaded);
     Ok(())

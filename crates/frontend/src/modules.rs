@@ -24,7 +24,7 @@ use super::ast::{
     HeaderValue, ImportDecl, Imported, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
 };
 use super::diagnostic::Diagnostic;
-use super::packages::{self, DependencyScope, DependencySpec, PackageError, PackageUrl, Packages};
+use super::packages::{self, DependencySpec, PackageError, PackageUrl, Packages};
 use super::spelling::closest;
 use super::{Source, SourceId, Sources, Symbol, Symbols};
 use errors::{LoadError, ModuleFileError, NotExportedCause, OtherName};
@@ -174,14 +174,6 @@ pub struct LoadedProgram {
     /// Compilation trusts the host's package alone to declare what the target
     /// provides.
     pub target: Vec<ModuleId>,
-    /// Each dependency identifies its package's root module.
-    pub dependencies: Vec<LoadedDependency>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct LoadedDependency {
-    pub module: ModuleId,
-    pub scope: DependencyScope,
 }
 
 impl LoadedProgram {
@@ -261,20 +253,8 @@ pub fn load_program_using(
 #[derive(Clone, Debug)]
 struct Root {
     directory: PathBuf,
-    dependencies: HashMap<String, DependencyRoot>,
+    dependencies: HashMap<String, PathBuf>,
     package: usize,
-}
-
-#[derive(Clone, Debug)]
-struct DependencyRoot {
-    path: PathBuf,
-    scope: DependencyScope,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct ImportedDependency {
-    package: usize,
-    dependency: LoadedDependency,
 }
 
 enum Loading<'a> {
@@ -375,7 +355,6 @@ pub(crate) struct Loader {
     #[serde(skip)]
     fetched: Packages,
     standard: Option<StandardModule>,
-    imported: Vec<ImportedDependency>,
 }
 
 pub(crate) struct LoadedSources<'a> {
@@ -477,15 +456,6 @@ impl Loader {
         prelude: ModuleId,
         host: ModuleId,
     ) -> LoadedProgram {
-        let own = self.packages_of[entry.index()];
-        let mut dependencies: Vec<_> = self
-            .imported
-            .iter()
-            .filter(|import| import.package == own)
-            .map(|import| import.dependency)
-            .collect();
-        dependencies.sort_unstable();
-        dependencies.dedup();
         let modules_beside = |module: ModuleId| {
             let package = self.packages_of[module.index()];
             let modules = self.pending.iter().zip(&self.packages_of);
@@ -505,7 +475,6 @@ impl Loader {
             prelude,
             host,
             target,
-            dependencies,
         }
     }
 
@@ -528,9 +497,7 @@ impl Loader {
             }
             (Loading::Package(mut root) | Loading::Standard(mut root), Some(header)) => {
                 let directory = path.parent().unwrap_or_else(|| Path::new("."));
-                for HeaderDependency { dependency, scope } in
-                    header_fields(header, &syntax.tree, text)?
-                {
+                for dependency in header_fields(header, &syntax.tree, text)? {
                     let name = dependency.name.text(text.text()).to_owned();
                     let written = decoded(&syntax.tree[dependency.path], text);
                     let reject = |error: LoadError| error.at(text, dependency.span);
@@ -556,17 +523,7 @@ impl Loader {
                                 })
                             })?
                     };
-                    if root
-                        .dependencies
-                        .insert(
-                            name.clone(),
-                            DependencyRoot {
-                                path: module,
-                                scope,
-                            },
-                        )
-                        .is_some()
-                    {
+                    if root.dependencies.insert(name.clone(), module).is_some() {
                         return Err(reject(LoadError::RepeatedDependency { name }));
                     }
                 }
@@ -672,17 +629,12 @@ fn language_version() -> LanguageVersion {
     }
 }
 
-pub(crate) struct HeaderDependency<'a> {
-    pub(crate) dependency: &'a Dependency,
-    pub(crate) scope: DependencyScope,
-}
-
 /// A header may request the installed language version or an older one.
 pub(crate) fn header_fields<'a>(
     header: &HeaderDecl,
     tree: &'a Tree,
     file: &Source,
-) -> Result<Vec<HeaderDependency<'a>>, Diagnostic> {
+) -> Result<Vec<&'a Dependency>, Diagnostic> {
     let text = file.text();
     let mut seen = Vec::new();
     let mut dependencies = Vec::new();
@@ -725,22 +677,13 @@ pub(crate) fn header_fields<'a>(
                     }));
                 }
             }
-            ("uses" | "test_uses", HeaderValue::Packages(packages)) => {
-                let scope = if name == "test_uses" {
-                    DependencyScope::Tests
-                } else {
-                    DependencyScope::Build
-                };
-                dependencies.extend(
-                    tree[*packages]
-                        .iter()
-                        .map(|dependency| HeaderDependency { dependency, scope }),
-                );
+            ("uses", HeaderValue::Packages(packages)) => {
+                dependencies.extend(&tree[*packages]);
             }
             ("faun", HeaderValue::Packages(_)) => {
                 return Err(reject(LoadError::VersionAsPackages));
             }
-            ("uses" | "test_uses", HeaderValue::Text(_)) => {
+            ("uses", HeaderValue::Text(_)) => {
                 return Err(reject(LoadError::PackagesAsText {
                     field: name.to_owned(),
                 }));
@@ -748,7 +691,7 @@ pub(crate) fn header_fields<'a>(
             _ => {
                 return Err(LoadError::UnknownHeaderField {
                     field: name.to_owned(),
-                    similar: closest(name, ["faun", "uses", "test_uses"]),
+                    similar: closest(name, ["faun", "uses"]),
                 }
                 .at(file, field.name.0));
             }
@@ -1537,19 +1480,12 @@ mod tests {
         let loaded =
             load_program_using(&entry, &fixture.empty_prelude(), &fixture.host(), packages)
                 .unwrap();
-        assert_eq!(loaded.dependencies.len(), 1);
-        for id in [loaded.entry, loaded.dependencies[0].module] {
-            let module = loaded.module(id);
+        let answering = loaded.modules.iter().filter(|module| {
             assert_eq!(module.syntax.source, module.source);
-            assert!(
-                loaded
-                    .sources
-                    .get(module.source)
-                    .unwrap()
-                    .text()
-                    .contains("answer")
-            );
-        }
+            let source = loaded.sources.get(module.source).unwrap();
+            source.text().contains("answer")
+        });
+        assert_eq!(answering.count(), 2);
     }
 
     #[test]

@@ -58,15 +58,12 @@ package {
     flate: "../../flate/src/flate",
     json: "https://example.org/json-1.2.0-HASH.tar.zst"
   },
-  test_uses: { proptest: "../../proptest/src/proptest" },
   faun: "0.1"
 }
 ```
 
 - **A dependency is a path or a URL,** and the name for it is yours. Only its
   root's exports can be imported.
-- **`test_uses`** is for expectations. Real code that reaches one is
-  rejected, and a dependency's own `test_uses` never affect yours.
 - **`faun`** is the language version it is written for. A newer one than the
   compiler's is rejected. No change to the language has needed it yet.
 - A script needs no header.

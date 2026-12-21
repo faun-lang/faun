@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::{
-    Diagnostic, ImportItem, ImportPath, ImportSource, ImportedDependency, ImportedModule,
-    Interface, LinkedImport, LoadError, LoadedDependency, LoadedModule, Loader, Loading, Module,
-    ModuleId, Root, Source, declarations, exports, expose_import, import_cycle, import_paths,
-    module_name_clash, module_path, name_clash, read_source, similar, unreadable,
+    Diagnostic, ImportItem, ImportPath, ImportSource, ImportedModule, Interface, LinkedImport,
+    LoadError, LoadedModule, Loader, Loading, Module, ModuleId, Root, Source, declarations,
+    exports, expose_import, import_cycle, import_paths, module_name_clash, module_path, name_clash,
+    read_source, similar, unreadable,
 };
 
 #[derive(Default)]
@@ -311,15 +311,8 @@ impl Loader {
         let Some(dependency) = root.dependencies.get(name) else {
             return Ok(None);
         };
-        let package = self.package_at(&dependency.path);
-        let module = self.discover(&dependency.path, Loading::Package(package), graph)?;
-        self.imported.push(ImportedDependency {
-            package: root.package,
-            dependency: LoadedDependency {
-                module,
-                scope: dependency.scope,
-            },
-        });
+        let package = self.package_at(dependency);
+        let module = self.discover(dependency, Loading::Package(package), graph)?;
         Ok(Some(module))
     }
 
