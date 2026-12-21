@@ -260,7 +260,7 @@ impl Pass for Census {
         params.to_vec()
     }
     fn op(&mut self, r: &Rebuild, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
-        if let Op::Call { function, args } = op
+        if let Op::Call { function, args, .. } = op
             && let Some(value) = self.call(r, b, function, args)
         {
             r.stand(results, &value);

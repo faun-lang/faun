@@ -40,7 +40,6 @@ const RUNNING: &[Program] = &[
          code(Err(SomethingElse)) -> 101
          code(Err(Blah)) -> 102
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(code(pick(False, 1)) + code(pick(True, 0)) - 200))",
         expected: 2,
     },
@@ -50,7 +49,6 @@ const RUNNING: &[Program] = &[
          f(B(n)) -> n
          f(_) -> 7
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(f(C) + f(B(3)) + f(A)))",
         expected: 11,
     },
@@ -64,7 +62,6 @@ const RUNNING: &[Program] = &[
 
          tested(r) -> if r is Err(Empty) then 1 else 2
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(describe(Ok(3)) + describe(Err(Empty)) + describe(Err(Zero)) + tested(Err(Other))))",
         expected: 35,
     },
@@ -77,7 +74,6 @@ const RUNNING: &[Program] = &[
          code(Err(Zero)) -> 10
          code(Err(Unbound)) -> 20
 
-         main! : Host => []
          main!(host) -> (
            unbound = if eval(7, [1]) == Err(Unbound) then 100 else 0
            host.exit!(U8.wrap(unbound + code(eval(0, [1])) + code(eval(7, [1])) + code(eval(1, [1, 5]))))
@@ -101,7 +97,6 @@ const RUNNING: &[Program] = &[
          kept : List([A, B]) -> List([A, B])
          kept(xs) -> xs
 
-         main! : Host => []
          main!(host) -> (
            listed = kept([A, B]).map(|x| code(x)).fold(0, |s, x| s + x)
            host.exit!(U8.wrap(code(pick(True)) * 10 + code(pick(False)) + listed * 50))
@@ -142,7 +137,6 @@ const RUNNING: &[Program] = &[
          status(Ok(n)) -> n
          status(Err(Gone)) -> 5
 
-         main! : Host => []
          main!(host) -> (
            here = Box({held: Here})
            kinds = code(opened(here)) + code(unwrapped(Wrapped(Gone))) * 10 + code(read(here)) * 60
@@ -161,14 +155,12 @@ const RUNNING: &[Program] = &[
          unwrap(Err(Outer(Empty))) -> 5
          unwrap(Ok(n)) -> n
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(unwrap(wrap([7].take(0).first())) + unwrap(wrap([7].first()))))",
         expected: 12,
     },
     Program {
         name: "a lambda matches the tag a library answers",
-        source: "main! : Host => []
-         main!(host) -> host.exit!(U8.wrap([1, 2].get(5).map_err(|OutOfBounds| 9).err_or(0)))",
+        source: "main!(host) -> host.exit!(U8.wrap([1, 2].get(5).map_err(|OutOfBounds| 9).err_or(0)))",
         expected: 9,
     },
     Program {
@@ -186,7 +178,6 @@ const RUNNING: &[Program] = &[
          is_low(Low) -> True
          is_low(_) -> False
 
-         main! : Host => []
          main!(host) -> (
            kept = Low
            shown = glow(0).inspect().len()
@@ -199,7 +190,6 @@ const RUNNING: &[Program] = &[
         source: "flag(n) -> n > 2
          found(n) -> if n > 2 then Ok(n) else Err(Missing)
 
-         main! : Host => []
          main!(host) -> (
            yes = True
            sum = Ok(20).map_ok(|n| n + 2).ok_or(0)
@@ -219,7 +209,6 @@ const RUNNING: &[Program] = &[
          dim(Low) -> 3
          dim(High) -> 4
 
-         main! : Host => []
          main!(host) -> (
            y = Low
            host.exit!(U8.wrap(level(y) + dim(Low) * 10))
@@ -239,7 +228,6 @@ const RUNNING: &[Program] = &[
          code(Parse.Failed(n)) -> n
          code(Parsed) -> 0
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(code(blame(Match.Failed(4)))))",
         expected: 5,
     },
@@ -261,7 +249,6 @@ const RUNNING: &[Program] = &[
          code(Err(Bad(_))) -> 30
          code(Err(Other)) -> 40
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(code(run(5)) + code(run(1)) + code(run(12))))",
         expected: 65,
     },
@@ -275,7 +262,6 @@ const RUNNING: &[Program] = &[
          code(Parse.Failed(n)) -> n
          code(Parse.Parsed) -> 0
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(code(pick(9))))",
         expected: 9,
     },
@@ -287,7 +273,6 @@ const RUNNING: &[Program] = &[
          code(NotFound) -> 3
          code(Other) -> 4
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(code(NotFound)))",
         expected: 3,
     },
@@ -301,7 +286,6 @@ const RUNNING: &[Program] = &[
          code(Ok(n)) -> n
          code(Err(CatFailure(NotFound))) -> 7
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(code(cat(0).map_err(CatFailure)) + code(cat(3).map_err(CatFailure)) + [1, 2].map(Boxed).len()))",
         expected: 12,
     },
@@ -323,7 +307,6 @@ const RUNNING: &[Program] = &[
          code(Err(A)) -> 50
          code(Err(B)) -> 60
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            host.exit!(U8.wrap(code(wide(args.len() - 1)) + code(wide(7))))
@@ -348,7 +331,6 @@ const RUNNING: &[Program] = &[
          code(Err(Odd)) -> 10
          code(Err(Big)) -> 20
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(code(both(8)) + code(both(3)) + code(both(40))))",
         expected: 34,
     },
@@ -369,7 +351,6 @@ const RUNNING: &[Program] = &[
            Ok(_) then 0
          )
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(describe(Denied(3)) + describe(Gone) + failure(0) * 100 + failure(1)))",
         expected: 203,
     },
@@ -382,7 +363,6 @@ const RUNNING: &[Program] = &[
          code(Big(n)) -> n
          code(_) -> 7
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(code(Small) + code(Big(20)) + code(Neither) * 10))",
         expected: 91,
     },
@@ -396,7 +376,6 @@ const RUNNING: &[Program] = &[
          code(B) -> 2
          code(C) -> 3
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(code(kept(C, 0)) + code(kept(A, 0)) * 10))",
         expected: 13,
     },
@@ -413,7 +392,6 @@ const RUNNING: &[Program] = &[
            _ then 0
          )
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(small(T(3)) * 10 + small(T(30))))",
         expected: 10,
     },
@@ -432,7 +410,6 @@ const RUNNING: &[Program] = &[
 
          judge(n) -> if n > 5 then Stop if n == 0 then Zero else Go(n)
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(first_code([Err(Odd), Ok(1), Err(NotFound), Ok(0), Ok(9), Ok(20)], judge)))",
         expected: 119,
     },
@@ -452,7 +429,6 @@ const RUNNING: &[Program] = &[
          apply : ([A] -> Nat) -> Nat
          apply(f) -> f(A)
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(outer(A) + outer(B) + apply(outer)))",
         expected: 224,
     },
@@ -481,7 +457,6 @@ const RUNNING: &[Program] = &[
 
          one(b) -> if b then 1 else 0
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(one(branched(9)) + one(climbed(4) is Stopped) + one(even(2) is Even) + one(passed(Whatever)) + one(passed(status(1)))))",
         expected: 4,
     },
@@ -513,7 +488,6 @@ const RUNNING: &[Program] = &[
 
          one(b) -> if b then 1 else 0
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(one(stopped([1, 5])) + one(stopped([1])) * 10 + one(both([1, 5], [8])) + one(both([5], [2])) * 10 + trail([1, 5]).len() + one(hunt([1, 5])) + one(wide([5]) is Stopped) + one(wide([]) is Missing)))",
         expected: 7,
     },
@@ -527,7 +501,6 @@ const RUNNING: &[Program] = &[
 
          one(b) -> if b then 1 else 0
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(shown({a: 1}) + shown((1, 2)) * 10 + shown(Red) + one(differs((1, 2), (1, 3))) + one(least((1, 2), (1, 3)))))",
         expected: 71,
     },
@@ -553,7 +526,6 @@ const RUNNING: &[Program] = &[
 
          one(b) -> if b then 1 else 0
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(one(load(3) == other(3)) + one(wider(9) == Other) + one(same(Whatever)) + one(climbed(4) == Stopped) + one(walk([1, 5]) == Stopped) + one(same(Done)) * 10))",
         expected: 5,
     },
@@ -566,7 +538,6 @@ const RUNNING: &[Program] = &[
          found(NotFound) -> 3
          found(_) -> 0
 
-         main! : Host => []
          main!(host) -> (
            said = say!(host) is (
              Ok(_) then 1
@@ -626,7 +597,6 @@ fn a_returned_value_is_built_in_its_caller_s_row() {
         wider : Nat -> Result(Nat, [Stop, Low, High])
         wider(n) -> if n > 9 then Err(High) else count(n)
 
-        main! : Host => []
         main!(host) -> host.exit!(U8.wrap(wider(host.args!().len()) is (
           Ok(n) then n
           Err(High) then 1
@@ -656,7 +626,6 @@ fn a_held_value_is_rebuilt_in_its_caller_s_row() {
         wider : Nat -> [Stop, Go, Other]
         wider(n) -> if n > 9 then Other else held(n)
 
-        main! : Host => []
         main!(host) -> host.exit!(wider(host.args!().len()) is (
           Stop then 1
           Go then 2

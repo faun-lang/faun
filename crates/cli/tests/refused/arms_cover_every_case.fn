@@ -1,5 +1,3 @@
-import std.host {Host}
-
 Shape : [Circle(Nat), Square(Nat), Dot]
 
 area : Shape -> Nat
@@ -9,5 +7,4 @@ area(shape) -> shape is (
   Dot then 0
 )
 
-main! : Host => []
 main!(host) -> host.exit!(0)

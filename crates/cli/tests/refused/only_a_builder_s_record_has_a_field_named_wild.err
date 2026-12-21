@@ -1,0 +1,8 @@
+error: only a builder's record has a field named `_`
+ --> only_a_builder_s_record_has_a_field_named_wild.fn:2:11
+  |
+2 | origin = {_: 0, x: 0}
+  |           ^
+  |
+  = note: `f.{_: x, a: y}` passes `x` to `f` and leaves it out of the record
+  = help: name the field, or remove it

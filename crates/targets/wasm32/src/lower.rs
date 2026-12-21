@@ -143,6 +143,9 @@ const fn float_opcode(float: Float) -> u8 {
         Operation::Fma | Operation::ProductError | Operation::MulSub => {
             panic!("wasm32 computes a fused operation by its definition")
         }
+        Operation::Integral(_) => {
+            panic!("this target says it rounds no float to an integer itself")
+        }
     };
     match float.format {
         Format::Binary32 => binary32,
@@ -366,7 +369,7 @@ fn read_by_floats_only(program: &Program) -> Vec<bool> {
             continue;
         };
         for op in program.every(body) {
-            if let Op::Call { function, args } = *op
+            if let Op::Call { function, args, .. } = *op
                 && let Some(symbol) = program.function(function).external()
                 && WideFloat::named(program.name(symbol)).is_some()
             {
@@ -827,7 +830,7 @@ impl Lowering<'_> {
                 .is_some_and(|&value| self.known(value) != Some(0));
         returns_nonzero_status
             || self.program.ops(region).iter().any(|op| match *op {
-                Op::Call { function, args } => {
+                Op::Call { function, args, .. } => {
                     self.program
                         .function(function)
                         .external()
@@ -1119,7 +1122,7 @@ impl Lowering<'_> {
                 }
                 self.set_from(at, results[0]);
             }
-            Op::Call { function, args } => {
+            Op::Call { function, args, .. } => {
                 if let Some(symbol) = program.function(*function).external() {
                     self.platform_named(
                         program.name(symbol),

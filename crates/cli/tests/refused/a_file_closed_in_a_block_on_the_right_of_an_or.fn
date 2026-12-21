@@ -1,6 +1,5 @@
-import std.host {Host, Files, IoError, Mode.*}
+import std.host {Files, IoError, Mode.*}
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   ran = program!(host.files, args.is_empty())

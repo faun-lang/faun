@@ -17,7 +17,7 @@ pub use select::{Machine, Selected, Selection, Selector, owner_of, select, sourc
 
 use barb::index::{Pool, Range};
 use faun_machine::ir::natural::Run;
-use faun_machine::ir::{DataId, Direction, FunctionId, Offset, Width};
+use faun_machine::ir::{DataId, Direction, FunctionId, Line, Offset, Width};
 
 use crate::FunctionId as Owner;
 use crate::registers::{BlockId, InstId, OperandSpec, Rounds, Terminator, VReg};
@@ -166,6 +166,8 @@ pub struct Inst<X> {
     pub result: Option<VReg>,
     pub operands: Range,
     pub immediate: Immediate,
+    /// Where source wrote what the instruction is for.
+    pub at: Line,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +199,25 @@ pub struct Draft<X, R: 'static> {
     pub instructions: Pool<InstId, Inst<X>>,
     pub blocks: Pool<BlockId, BlockDraft<R>>,
     pub functions: Vec<Function>,
+    /// Where source wrote what is being selected: the line of each
+    /// instruction emitted meanwhile.
+    pub writing: Line,
+}
+
+impl<X, R> Draft<X, R> {
+    /// A program that has nothing selected, for virtual registers of these
+    /// widths.
+    #[must_use]
+    pub fn new(widths: Vec<u16>) -> Self {
+        Self {
+            widths,
+            operands: Vec::new(),
+            instructions: Pool::default(),
+            blocks: Pool::default(),
+            functions: Vec::new(),
+            writing: Line::default(),
+        }
+    }
 }
 
 pub fn append<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {

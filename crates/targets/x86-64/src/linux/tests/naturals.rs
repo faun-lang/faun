@@ -44,9 +44,6 @@ fn naturals_passed_as_words_compare_correctly() {
 }
 
 const ROTATE_PROGRAM: &str = r#"
-import std.host {Host}
-
-main! : Host => []
 main!(host) -> (
   read = host.stdin.read!(2)
   read is Ok(Data(bytes)) else return host.exit!(1)
@@ -116,7 +113,6 @@ fn bit_counts_use_scans_not_popcnt() {
         let source = format!(
             "import std.host {{Host}}
 
-             main! : Host => []
              main!(host) -> (
                wrote = host.stdout.write!([])
                host.exit!(U8.wrap(U64.wrap(wrote.ok_or(0) + 1).{method}()))
@@ -154,10 +150,7 @@ fn bit_counts_use_popcnt_from_x86_64_v2() {
     use crate::features::Level;
     use crate::machine::Inst;
     let target = crate::X86_64_LINUX.at(Level::V2);
-    let source = "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+    let source = "main!(host) -> (
            wrote = host.stdout.write!([])
            host.exit!(U8.wrap(U64.wrap(wrote.ok_or(0) + 1).count_ones()))
          )";

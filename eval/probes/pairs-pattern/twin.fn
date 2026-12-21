@@ -2,8 +2,6 @@
 # first of each apart. The family's twin.
 package {}
 
-import std.host {Host}
-
 dot : (List(Nat), List(Nat)) -> Nat
 dot(xs, ys) -> summed(xs, ys, 0)
 
@@ -11,7 +9,6 @@ summed : (List(Nat), List(Nat), Nat) -> Nat
 summed([x, *xs], [y, *ys], sum) -> summed(xs, ys, sum + x * y)
 summed(_, _, sum) -> sum
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

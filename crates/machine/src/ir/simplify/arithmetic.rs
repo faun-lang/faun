@@ -29,6 +29,47 @@ struct Sum {
     right: ValueId,
 }
 
+/// How an address counts an index: in elements of a power of two, of any
+/// size, or in bytes.
+#[derive(Clone, Copy)]
+enum Scale {
+    Shift(u16),
+    Size(u64),
+    Bytes,
+}
+
+impl Scale {
+    /// Elements of `size` bytes, which a power of two shifts to.
+    fn sized(size: u64) -> Self {
+        match u16::try_from(size.trailing_zeros()) {
+            Ok(0) if size == 1 => Self::Bytes,
+            Ok(by) if size.is_power_of_two() => Self::Shift(by),
+            _ => Self::Size(size),
+        }
+    }
+
+    /// The bytes of one element.
+    const fn bytes(self) -> i64 {
+        match self {
+            Self::Shift(by) => 1 << by,
+            Self::Size(size) => size.cast_signed(),
+            Self::Bytes => 1,
+        }
+    }
+
+    /// The word `index` scaled, as the address had what it replaces.
+    fn of(self, b: &mut Builder, index: ValueId) -> ValueId {
+        match self {
+            Self::Shift(by) => b.shift(Class::Word, Direction::Up, index, by),
+            Self::Size(size) => {
+                let size = b.constant(Class::Word, size);
+                b.binary_at(Class::Word, Binary::Mul, index, size)
+            }
+            Self::Bytes => index,
+        }
+    }
+}
+
 /// A natural sum of a natural and a bounded number, in the new program.
 #[derive(Clone, Copy)]
 pub(super) struct NaturalSum {
@@ -736,9 +777,22 @@ impl Simplify<'_> {
         }
     }
 
+    /// The address and offset that reach what `offset` from `address` does
+    /// with a number of the address folded into the offset.
+    pub(super) fn effective(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        address: ValueId,
+        offset: Offset,
+    ) -> Option<EffectiveAddress> {
+        self.displaced_index(rebuild, b, address, offset)
+            .or_else(|| self.displaced(rebuild, b, address, offset))
+    }
+
     /// Fold only a single-use sum with a small forward offset after the word
     /// size is known, so address arithmetic wraps at the right width.
-    pub(super) fn displaced(
+    fn displaced(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
         b: &mut Builder,
@@ -767,7 +821,13 @@ impl Simplify<'_> {
         let at = at.checked_add(i32::try_from(by).ok()?)?;
         let index = rebuild.value(index);
         let base = rest.map_or(index, |rest| {
-            b.binary(Binary::Add, rebuild.value(rest), index)
+            let rest = rebuild.value(rest);
+            // The sum wraps as the word it was, whatever bounds `rest` has.
+            let class = match b.class(rest) {
+                Class::Address => Class::Address,
+                _ => Class::Word,
+            };
+            b.binary_at(class, Binary::Add, rest, index)
         });
         let base = if b.class(base) == Class::Address {
             base
@@ -778,6 +838,135 @@ impl Simplify<'_> {
             address: base,
             offset: Offset::Bytes(at),
         })
+    }
+
+    /// Fold a number added to what an address counts in elements into the
+    /// offset: the element `k` past an index is `k` elements further on
+    /// from the index's own. The address is then of the index alone, which
+    /// every element read from it shares.
+    fn displaced_index(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        address: ValueId,
+        offset: Offset,
+    ) -> Option<EffectiveAddress> {
+        let Offset::Bytes(at) = offset else {
+            return None;
+        };
+        let (Op::Convert { value: sum }, Class::Address) = self.wrote.typed(address)? else {
+            return None;
+        };
+        let (
+            Op::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            },
+            Class::Word,
+        ) = self.wrote.typed(sum)?
+        else {
+            return None;
+        };
+        [(left, right), (right, left)]
+            .into_iter()
+            .find_map(|(base, term)| {
+                // The elements may themselves start a number of bytes on.
+                let (scaled, start) = self.past_index(term).unwrap_or((term, 0));
+                let (sum, scale) = self.scaled_index(scaled)?;
+                let (index, by) = self.past_index(sum)?;
+                // A sum read elsewhere stays, and the index beside it.
+                if self.uses[sum.index()] != 1 {
+                    return None;
+                }
+                let at = i64::from(at)
+                    .checked_add(start)?
+                    .checked_add(by.checked_mul(scale.bytes())?)?;
+                // A small forward offset is the same number on every target.
+                let at = i32::try_from(at)
+                    .ok()
+                    .filter(|at| (0..1 << 14).contains(at))?;
+                let address = Self::element(b, rebuild.value(base), rebuild.value(index), scale);
+                Some(EffectiveAddress {
+                    address,
+                    offset: Offset::Bytes(at),
+                })
+            })
+    }
+
+    /// The address of the element at `index` from `base`.
+    fn element(b: &mut Builder, base: ValueId, index: ValueId, scale: Scale) -> ValueId {
+        let index = if b.class(index) == Class::Word {
+            index
+        } else {
+            b.convert(Class::Word, index)
+        };
+        let scaled = scale.of(b, index);
+        let class = match b.class(base) {
+            Class::Address => Class::Address,
+            _ => Class::Word,
+        };
+        let address = b.binary_at(class, Binary::Add, base, scaled);
+        b.convert(Class::Address, address)
+    }
+
+    /// What `scaled` counts in elements, and the size of one: a word
+    /// shifted up or multiplied by a number, or counted in bytes.
+    fn scaled_index(&self, scaled: ValueId) -> Option<(ValueId, Scale)> {
+        if !self.in_a_word(scaled) {
+            return None;
+        }
+        Some(match self.wrote.op(scaled) {
+            Some(Op::Shift {
+                direction: Direction::Up,
+                value,
+                by,
+            }) if by < 16 => (value, Scale::Shift(by)),
+            Some(Op::Binary {
+                op: Binary::Mul,
+                left,
+                right,
+            }) => match (self.number(left), self.number(right)) {
+                (_, Some(size)) if size < 1 << 14 => (left, Scale::sized(size)),
+                (Some(size), _) if size < 1 << 14 => (right, Scale::sized(size)),
+                _ => (scaled, Scale::Bytes),
+            },
+            _ => (scaled, Scale::Bytes),
+        })
+    }
+
+    /// The index `sum` is a number past, and the number, which may be
+    /// before it: a sum or a difference that is exact or wraps as a word.
+    fn past_index(&self, sum: ValueId) -> Option<(ValueId, i64)> {
+        let Op::Binary { op, left, right } = self.wrote.op(sum)? else {
+            return None;
+        };
+        if !self.in_a_word(sum) {
+            return None;
+        }
+        // A word's number is read as signed: a step back wraps past zero.
+        let signed = |value: ValueId| self.number(value).map(u64::cast_signed);
+        let (index, by) = match (op, signed(left), signed(right)) {
+            (Binary::Add, _, Some(by)) => (left, by),
+            (Binary::Add, Some(by), _) => (right, by),
+            (Binary::Sub, _, Some(by)) => (left, by.checked_neg()?),
+            _ => return None,
+        };
+        (self.in_a_word(index) && by.unsigned_abs() < 1 << 14).then_some((index, by))
+    }
+
+    /// Whether `value` is a number of one word: one whose arithmetic is
+    /// exact, or wraps where an address does.
+    fn in_a_word(&self, value: ValueId) -> bool {
+        let source = self.wrote.source;
+        match source.class(value) {
+            Class::Word => self.word_bits.is_some(),
+            class @ Class::Bounded(_) => self
+                .word_bits
+                .zip(class.width())
+                .is_some_and(|(word, bits)| bits <= word),
+            _ => false,
+        }
     }
 
     fn known_term(&self, sum: ValueId) -> Option<OffsetTerm> {
@@ -942,9 +1131,15 @@ impl Simplify<'_> {
         if !self.one(left) {
             return false;
         }
-        // A wrapping product may discard bits that a computed shift would
-        // retain.
-        if op == Binary::ShiftUp && class.wraps() {
+        // A wrapping product by a power of two the width or more is zero,
+        // where an instruction moves by the count modulo the width and
+        // keeps bits. Below the width the two drop the same bits.
+        let below_width = || {
+            let most = rebuild.source().class(right).facts().and_then(|f| f.high);
+            most.zip(class.width())
+                .is_some_and(|(most, bits)| most < u64::from(bits))
+        };
+        if op == Binary::ShiftUp && class.wraps() && !below_width() {
             return false;
         }
         let moved = if op == Binary::ShiftDown {

@@ -112,7 +112,7 @@ legend : Model((Region, Colour)) -> Str
 legend(model) -> regions
   .map(|region| (
     colour = colour_of(model, region).map_ok(Colour.inspect).ok_or("any")
-    "${region:<4}${colour}"
+    "${region.inspect().pad_end(4)}${colour}"
   ))
   .join("\n")
 

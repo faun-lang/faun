@@ -1,6 +1,5 @@
-import std.host {Host, Files, File, IoError, Mode.*}
+import std.host {Files, File, IoError, Mode.*}
 
-main! : Host => []
 main!(host) -> (
   ran = program!(host.files)
   host.exit!(0)

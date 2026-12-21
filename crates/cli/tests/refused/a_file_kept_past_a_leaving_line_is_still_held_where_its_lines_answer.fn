@@ -1,4 +1,4 @@
-import std.host {Host, Files, Mode.*}
+import std.host {Files, Mode.*}
 
 # The way the file is still held on returns at the last line, not at the
 # leaving line before it.
@@ -10,7 +10,6 @@ opened!(files) -> (
   0
 )
 
-main! : Host => []
 main!(host) -> (
   status = opened!(host.files)
   host.exit!(U8.wrap(status))

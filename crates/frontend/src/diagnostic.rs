@@ -594,10 +594,7 @@ mod tests {
     #[test]
     fn marks_primary_span() {
         let mut sources = Sources::default();
-        let id = sources.add(
-            "main.fn",
-            "main! : Host => []\nmain!(host) ->\n  host.exit!(True)\n",
-        );
+        let id = sources.add("main.fn", "main!(host) ->\n  host.exit!(True)\n");
         let source = sources.get(id).unwrap();
         let text = source.text();
         let start = text.find("True").unwrap();
@@ -608,9 +605,9 @@ mod tests {
         assert_eq!(
             diagnostic.to_string(),
             "error: mismatched types\n \
-             --> main.fn:3:14\n  \
+             --> main.fn:2:14\n  \
              |\n\
-             3 |   host.exit!(True)\n  \
+             2 |   host.exit!(True)\n  \
              |              ^^^^ expected `U8`, found `Bool`\n  \
              |\n  \
              = help: exit with a number"

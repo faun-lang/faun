@@ -13,7 +13,6 @@ say!(out, text) -> (
   {}
 )
 
-main! : Host => []
 main!(host) -> (
   shout = Shout({host})
   shout.println!("hello")

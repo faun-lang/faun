@@ -1,5 +1,5 @@
 error: `Count` has no field `x`
- --> a_declared_type_that_is_not_a_record_has_no_fields.fn:8:35
+ --> a_declared_type_that_is_not_a_record_has_no_fields.fn:5:35
   |
-8 | main!(host) -> host.exit!(U8.wrap(Count.of(1).x))
+5 | main!(host) -> host.exit!(U8.wrap(Count.of(1).x))
   |                                   ^^^^^^^^^^^^^

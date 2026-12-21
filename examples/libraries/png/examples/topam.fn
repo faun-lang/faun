@@ -9,10 +9,8 @@ package {
   }
 }
 
-import std.host {Host}
 import png {decode, Image}
 
-main! : Host => []
 main!(host) -> (
   host.stdin.read_to_end!() is Ok(input) else return host.exit!(1)
   decoded = decode(input)

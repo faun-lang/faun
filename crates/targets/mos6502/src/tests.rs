@@ -568,10 +568,7 @@ fn narrow_equality_skips_zero_high_bytes() {
 #[test]
 fn byte_arm_result_read_in_full() {
     let program = shared::read(
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            args = host.args!()
            n = args.len() * 4030 + 1
            bits = U64.wrap(n % 512).shift_left(n % 32)
@@ -1151,14 +1148,12 @@ fn define_countdown(program: &mut Program, kept: u64) -> FunctionId {
 #[test]
 fn deep_recursion_reports_stack_overflow() {
     let program = shared::read(
-        "import std.host {Host}
-         import std {Succ}
+        "import std {Succ}
 
          again : Nat -> Nat
          again(0) -> 0
          again(Succ(n)) -> again(n) * 3 % 7 + 1
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            host.println!(again(200 + args.len()).inspect())

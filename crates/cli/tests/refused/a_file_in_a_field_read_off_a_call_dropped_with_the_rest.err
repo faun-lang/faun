@@ -1,9 +1,9 @@
 error: `program!` does not consume or return the `File` from `swapped` on every path
-  --> a_file_in_a_field_read_off_a_call_dropped_with_the_rest.fn:13:12
+  --> a_file_in_a_field_read_off_a_call_dropped_with_the_rest.fn:12:12
    |
-13 |   closed = swapped(pair).a.close!()
+12 |   closed = swapped(pair).a.close!()
    |            ^^^^^^^^^^^^^ this `File` is created here
-14 |   0
+13 |   0
    |   - not consumed before `program!` returns
    |
    = help: consume it, as `close!` does, or return it

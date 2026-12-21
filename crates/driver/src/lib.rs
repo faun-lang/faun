@@ -122,6 +122,84 @@ mod tests {
     use super::*;
     use faun_machine::platform::Routines;
 
+    fn regex() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/regex.fn")
+    }
+
+    /// Each function with a site, as its name, file and line.
+    fn sites(platform: &Platform) -> Vec<(String, String, u32)> {
+        let program = faun_frontend::lower_to_barb(&regex(), platform).unwrap();
+        let routines = Routines::builtin();
+        let optimized = faun_machine::optimize(program, &routines);
+        let machine = faun_machine::lower_to_machine_ir(&optimized, &routines).unwrap();
+        machine
+            .functions()
+            .iter()
+            .filter_map(|function| {
+                let site = function.site?;
+                let name = machine.name(function.name).to_owned();
+                Some((name, machine.name(site.file).to_owned(), site.line))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn machine_functions_keep_the_sites_barb_recorded() {
+        let platform = Platform::new("x86_64-linux");
+        assert_eq!(sites(&platform), []);
+
+        let sites = sites(&platform.with_source_locations());
+        let line = sites
+            .iter()
+            .find_map(|(name, file, line)| {
+                (name == "Regex.derive" && Path::new(file) == regex().canonicalize().unwrap())
+                    .then_some(*line)
+            })
+            .unwrap_or_else(|| panic!("no site for Regex.derive in {sites:?}"));
+        let source = std::fs::read_to_string(regex()).unwrap();
+        let before = usize::try_from(line - 1).unwrap();
+        let defined = source.lines().nth(before).unwrap();
+        assert!(defined.trim_start().starts_with("derive("), "{defined}");
+    }
+
+    /// The line of each call of `Regex.derive` that source wrote in the
+    /// example.
+    fn derive_lines(platform: &Platform) -> Vec<u32> {
+        let program = faun_frontend::lower_to_barb(&regex(), platform).unwrap();
+        let routines = Routines::builtin();
+        let optimized = faun_machine::optimize(program, &routines);
+        let machine = faun_machine::lower_to_machine_ir(&optimized, &routines).unwrap();
+        let example = regex().canonicalize().unwrap();
+        let bodies = machine.functions().iter().filter_map(ir::Function::body);
+        bodies
+            .flat_map(|body| machine.every(body))
+            .filter_map(|op| match *op {
+                ir::Op::Call { function, at, .. } => {
+                    let site = at.site()?;
+                    let derive = machine.name(machine.function(function).name) == "Regex.derive";
+                    let here = Path::new(machine.name(site.file)) == example;
+                    (derive && here).then_some(site.line)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn machine_calls_keep_the_lines_barb_recorded() {
+        let platform = Platform::new("x86_64-linux");
+        assert_eq!(derive_lines(&platform), []);
+
+        let lines = derive_lines(&platform.with_source_locations());
+        assert!(!lines.is_empty());
+        let source = std::fs::read_to_string(regex()).unwrap();
+        for line in lines {
+            let before = usize::try_from(line - 1).unwrap();
+            let written = source.lines().nth(before).unwrap();
+            assert!(written.contains("derive("), "{line}: {written}");
+        }
+    }
+
     #[test]
     fn lowers_entry_to_machine_ir() {
         let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/main.fn");

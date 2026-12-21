@@ -1,7 +1,7 @@
 error: `Bool` has no method `mul`
- --> a_bound_is_met_at_the_use.fn:6:35
+ --> a_bound_is_met_at_the_use.fn:3:35
   |
-6 | main!(host) -> host.exit!(U8.wrap(double(True).to_nat()))
+3 | main!(host) -> host.exit!(U8.wrap(double(True).to_nat()))
   |                                   ^^^^^^
   |
   = note: `double` needs `mul`

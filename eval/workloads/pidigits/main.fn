@@ -10,8 +10,6 @@
 #
 # The first argument is `n`. What is printed is the game's own output.
 
-import std.host {Host}
-
 # The spigot's state: a fraction's numerator, accumulator and denominator.
 Spigot = {num: Int, acc: Int, den: Int}
 
@@ -58,7 +56,6 @@ pi(n) -> lines(digits({num: 1, acc: 0, den: 1}, 0, n))
 
 expect pi(27) == ["3141592653\t:10", "5897932384\t:20", "6264338   \t:27"]
 
-main! : Host => []
 main!(host) -> (
   n = host.args!().get(1).and_then(Str.from_ascii).and_then(Nat.from_str).ok_or(0)
   host.print_lines!(pi(n))

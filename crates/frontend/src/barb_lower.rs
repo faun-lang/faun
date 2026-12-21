@@ -278,7 +278,7 @@ impl<'a> Bindings<'a> {
             if self.source_locations {
                 let site = function.site;
                 let location = self.cx.location(site.module, site.span);
-                output.note_definition(id, &source_name(&location), location.line);
+                output.note_definition(id, &source_path(&location), location.line);
             }
             if let p::Definition::External(provider) = function.definition {
                 let provider = self.cx.symbols.text(provider);
@@ -444,12 +444,8 @@ struct Source<'a> {
     function: FnId,
 }
 
-fn source_name(location: &crate::diagnostic::Location) -> std::borrow::Cow<'_, str> {
-    location
-        .path
-        .file_name()
-        .unwrap_or(location.path.as_os_str())
-        .to_string_lossy()
+fn source_path(location: &crate::diagnostic::Location) -> std::borrow::Cow<'_, str> {
+    location.path.to_string_lossy()
 }
 
 struct EmitContext<'a> {
@@ -475,7 +471,7 @@ impl EmitContext<'_> {
             builder.note_expression(
                 source.function,
                 value,
-                &source_name(&location),
+                &source_path(&location),
                 location.line,
             );
         }

@@ -19,6 +19,7 @@ mod bounds;
 mod budget;
 mod builder;
 mod calls;
+mod chains;
 mod cleanup;
 mod const_eval;
 mod constant;
@@ -41,6 +42,7 @@ mod float_ranges;
 mod floats;
 pub mod flow;
 mod forward;
+mod from_end;
 mod fronts;
 mod fuse;
 mod head;
@@ -107,7 +109,7 @@ pub use constant::{
 };
 pub(crate) use ranges::Assumed;
 
-pub use ascii::Search;
+pub use ascii::{Search, SearchKey};
 pub(crate) use constant::Shape;
 pub use counting::{BitCount, Count, Counts};
 pub use destinations::{Containment, DestinationCall, DestinationResult, Reset};

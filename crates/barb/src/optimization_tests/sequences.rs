@@ -798,6 +798,107 @@ fn keeps_reversal_of_run_after_or_onto_a_list() {
     }
 }
 
+/// Declare `outer(xs)`: `walk` passed `xs` reversed onto nothing, read
+/// `reads` times, or reversed onto a list of one where `onto_nothing` is
+/// false.
+fn reversed_walk(p: &mut Program, w: &Walks, walk: FnId, reads: usize, onto_nothing: bool) -> FnId {
+    let outer = p.declare("outer", &[w.list], w.nat);
+    let (nil, cons, add, list, total) = (w.nil, w.cons, w.add, w.list, w.total);
+    let empty_walked = walk == w.running;
+    p.define(outer, |b, args| {
+        let nothing = b.con(nil, &[]);
+        let onto = if onto_nothing {
+            nothing
+        } else {
+            let zero = b.con(w.zero, &[]);
+            b.con(cons, &[zero, nothing])
+        };
+        let reversed = b.call(w.reverse, &[args[0], onto]);
+        let zero = b.con(w.zero, &[]);
+        let mut sum = zero;
+        for _ in 0..reads {
+            let walked = if empty_walked {
+                let built = b.con(nil, &[]);
+                let sums = b.call(walk, &[reversed, zero, built]);
+                // Read the running sums in order, so that their order counts.
+                b.match_(sums, list, |b, ctor, fields| {
+                    if ctor == nil {
+                        zero
+                    } else {
+                        b.call(total, &[fields[1], fields[0]])
+                    }
+                })
+            } else {
+                b.call(walk, &[reversed, zero])
+            };
+            sum = b.call(add, &[sum, walked]);
+        }
+        sum
+    });
+    outer
+}
+
+/// A walk passed a list reversed onto nothing, as `fold_right` passes one,
+/// reads the list from its end, and the reversal goes.
+#[test]
+fn walks_a_list_reversed_onto_nothing_from_its_end() {
+    for walk in [|w: &Walks| w.total, |w: &Walks| w.running] {
+        let (mut p, w) = walks();
+        let walked = walk(&w);
+        let outer = reversed_walk(&mut p, &w, walked, 1, true);
+        crate::fixture::enter(&mut p, &[outer]);
+        validate(&p).unwrap();
+        let original = p.clone();
+        crate::from_end::from_end(&mut p);
+        validate(&p).unwrap();
+        let name = format!("{}.from_end", p.name(p.function(walked).name));
+        assert!(calls_named(&p, outer, &name), "{}", p.render());
+        assert!(!callees(&p, outer).contains(&w.reverse));
+        for values in [&[][..], &[4], &[1, 2, 3], &[9, 0, 5, 7]] {
+            let args = vec![w.list_of(&original, values)];
+            let expected = run(&original, outer, args.clone(), &mut vec![]);
+            assert_eq!(run(&p, outer, args, &mut vec![]), expected, "{values:?}");
+        }
+    }
+}
+
+/// A reversal read twice, or onto a list, is left for each walk to read.
+#[test]
+fn keeps_a_reversal_read_twice_or_onto_a_list() {
+    for (reads, onto_nothing) in [(2, true), (1, false)] {
+        let (mut p, w) = walks();
+        let outer = reversed_walk(&mut p, &w, w.total, reads, onto_nothing);
+        crate::fixture::enter(&mut p, &[outer]);
+        crate::from_end::from_end(&mut p);
+        validate(&p).unwrap();
+        assert!(callees(&p, outer).contains(&w.reverse), "{}", p.render());
+        assert!(!calls_named(&p, outer, "total.from_end"));
+    }
+}
+
+/// A walk that reads its rest other than as the list it walks next, here
+/// `bump`'s first step reading the rest twice, keeps its reversal.
+#[test]
+fn keeps_a_reversal_whose_walk_reads_the_rest() {
+    let (mut p, w) = walks();
+    let peek = p.declare("peek", &[w.list, w.nat], w.nat);
+    p.define(peek, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                return args[1];
+            }
+            let rest = b.call(w.total, &[fields[1], fields[0]]);
+            let sum = b.call(w.add, &[args[1], rest]);
+            b.call(peek, &[fields[1], sum])
+        })
+    });
+    let outer = reversed_walk(&mut p, &w, peek, 1, true);
+    crate::fixture::enter(&mut p, &[outer]);
+    crate::from_end::from_end(&mut p);
+    validate(&p).unwrap();
+    assert!(callees(&p, outer).contains(&w.reverse), "{}", p.render());
+}
+
 /// Declare `update(xs, i)`: the element at `i` written back where it was
 /// read, then written again with `change` of it.
 fn update(
@@ -2357,5 +2458,145 @@ fn reversals_are_eliminated_independently_for_each_empty_seed() {
         let input = vec![w.list_of(&p, &[1, 3, 2])];
         let expected = run(&original, entry, input.clone(), &mut vec![]);
         assert_eq!(run(&p, entry, input, &mut vec![]), expected);
+    }
+}
+
+#[test]
+fn keeps_a_reversal_beside_a_push_returned_backwards() {
+    let (mut p, w) = walks();
+    let stop = p.declare("stop", &[w.list; 2], w.list);
+    p.define(stop, |b, args| {
+        b.match_(args[0], w.list, |b, c, f| {
+            if c == w.nil {
+                let empty = b.con(w.nil, &[]);
+                return b.call(w.reverse, &[args[1], empty]);
+            }
+            let built = b.con(w.cons, &[f[0], args[1]]);
+            b.match_(f[1], w.list, |b, c, rest| {
+                if c == w.nil {
+                    b.con(w.cons, &[f[0], args[1]])
+                } else {
+                    b.call(stop, &[rest[1], built])
+                }
+            })
+        })
+    });
+    let entry = p.declare("start", &[w.list], w.list);
+    p.define(entry, |b, x| {
+        let empty = b.con(w.nil, &[]);
+        b.call(stop, &[x[0], empty])
+    });
+    p.set_entry(entry);
+    let original = p.clone();
+    crate::reversed::unreversed(&mut p);
+    validate(&p).unwrap();
+    assert_eq!(super::calls_to(&p, stop, w.reverse), 1);
+    for values in [&[1, 3, 2, 4][..], &[1, 3, 2, 4, 5]] {
+        let input = vec![w.list_of(&p, values)];
+        let expected = run(&original, entry, input.clone(), &mut vec![]);
+        assert_eq!(run(&p, entry, input, &mut vec![]), expected);
+    }
+}
+
+/// An effectful walk appending each element it is passed, and the
+/// constructor of its result that holds the list.
+fn appending_reader(p: &mut Program, w: &Walks) -> (FnId, crate::CtorId) {
+    let prepend = crate::sequence::write_prepend(p, w.list, w.reverse);
+    let append = crate::sequence::write_append(p, w.list, w.nat, prepend);
+    let read = p.declare_type("Read");
+    p.define_type(
+        read,
+        &[constructor("Failed", &[]), constructor("Got", &[w.list])],
+    );
+    let got = p.ctor_at(read, 1);
+    let tick = p.declare("tick!", &[], w.nat);
+    let reading = p.declare("read!", &[w.list; 2], read);
+    p.define(reading, |b, args| {
+        b.match_(args[0], w.list, |b, c, f| {
+            if c == w.nil {
+                return b.con(got, &[args[1]]);
+            }
+            b.call(tick, &[]);
+            let grown = b.call(append, &[args[1], f[0]]);
+            b.call(reading, &[f[1], grown])
+        })
+    });
+    (reading, got)
+}
+
+/// A fold that pushes each element not zero and reverses what it built at
+/// the end, stopping at a zero.
+fn gathering_fold(p: &mut Program, w: &Walks) -> FnId {
+    let gathered = p.declare_type("Gathered");
+    p.define_type(
+        gathered,
+        &[constructor("Stopped", &[]), constructor("All", &[w.list])],
+    );
+    let (stopped, all) = (p.ctor_at(gathered, 0), p.ctor_at(gathered, 1));
+    let gather = p.declare("gather", &[w.list; 2], gathered);
+    p.define(gather, |b, args| {
+        b.match_(args[0], w.list, |b, c, f| {
+            if c == w.nil {
+                let empty = b.con(w.nil, &[]);
+                let built = b.call(w.reverse, &[args[1], empty]);
+                return b.con(all, &[built]);
+            }
+            b.match_(f[0], w.nat, |b, c, _| {
+                if c == w.zero {
+                    return b.con(stopped, &[]);
+                }
+                let built = b.con(w.cons, &[f[0], args[1]]);
+                b.call(gather, &[f[1], built])
+            })
+        })
+    });
+    gather
+}
+
+/// An entry folding what the reader read, the fold started from `seed`.
+fn read_then_gathered(p: &mut Program, w: &Walks, seed: &[u64]) -> (FnId, FnId) {
+    let (reading, got) = appending_reader(p, w);
+    let gather = gathering_fold(p, w);
+    let gathered = p.function(gather).result;
+    let stopped = p.ctor_at(gathered, 0);
+    let seed = w.list_of(p, seed);
+    let read = p.function(reading).result;
+    let entry = p.declare("start!", &[w.list], gathered);
+    p.define(entry, |b, args| {
+        let empty = b.con(w.nil, &[]);
+        let result = b.call(reading, &[args[0], empty]);
+        b.match_(result, read, |b, c, f| {
+            if c != got {
+                return b.con(stopped, &[]);
+            }
+            let seed = b.value(w.list, &seed).unwrap();
+            let seed = b.known(seed);
+            b.call(gather, &[f[0], seed])
+        })
+    });
+    p.set_entry(entry);
+    (entry, gather)
+}
+
+#[test]
+fn a_fold_streamed_from_an_empty_seed_appends() {
+    for (seed, reversals) in [(&[][..], 0), (&[7, 8], 1)] {
+        let (mut p, w) = walks();
+        let (entry, gather) = read_then_gathered(&mut p, &w, seed);
+        validate(&p).unwrap();
+        let original = p.clone();
+        crate::fuse::fuse(&mut p);
+        validate(&p).unwrap();
+        let worker = super::named(&p, "read!+gather");
+        assert_eq!(super::calls_to(&p, entry, gather), 0);
+        assert_eq!(super::calls_to(&p, worker, w.reverse), reversals);
+        for values in [&[][..], &[1, 3, 2], &[1, 3, 0, 2]] {
+            let input = vec![w.list_of(&p, values)];
+            let mut effects = vec![];
+            let expected = run(&original, entry, input.clone(), &mut effects);
+            let mut fused = vec![];
+            assert_eq!(run(&p, entry, input, &mut fused), expected);
+            assert_eq!(fused, effects);
+        }
     }
 }

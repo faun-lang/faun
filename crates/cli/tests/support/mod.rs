@@ -23,24 +23,28 @@ use num_bigint::BigUint;
 pub(crate) mod emitted;
 pub(crate) mod step_cost;
 
-// The command's own fetching, so a program compiled in the test's process
-// reads its URL dependencies from the cache `faun build` reads them from.
-#[allow(
-    dead_code,
-    reason = "the count of what it downloaded is for the command to print"
-)]
-#[path = "../../src/fetch.rs"]
-mod fetch;
+/// The packages the tests' programs depend on, all of them by path.
+struct LocalFiles;
 
-/// The packages `entry` depends on, any it depends on by URL downloaded into
-/// the compiler's cache first, as `faun build` does.
+impl faun_frontend::packages::Fetch for LocalFiles {
+    fn fetch(
+        &mut self,
+        url: &faun_frontend::packages::PackageUrl,
+    ) -> Result<PathBuf, faun_frontend::diagnostic::Diagnostic> {
+        Err(faun_frontend::diagnostic::Diagnostic::new(format!(
+            "the tests build nothing that depends on a package by URL, as `{}` does",
+            url.written
+        )))
+    }
+}
+
+/// The packages `entry` depends on, as `faun build` resolves them.
 pub(crate) fn packages(entry: &std::path::Path) -> faun_frontend::packages::Packages {
     // The built-in standard library is not on disk, and depends on nothing.
     if entry == faun_frontend::standard_path() {
         return faun_frontend::packages::Packages::default();
     }
-    fetch::Fetcher::new()
-        .and_then(|mut fetcher| fetcher.resolve(entry))
+    faun_frontend::packages::resolve(entry, &mut LocalFiles)
         .unwrap_or_else(|error| panic!("{}: {}", entry.display(), error.message))
 }
 

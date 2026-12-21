@@ -17,7 +17,6 @@ finish!(host, True, n) -> (
 )
 finish!(host, False, _) -> host.exit!(0)
 
-main! : Host => []
 main!(host) -> (
   one = 1
   two = one + one

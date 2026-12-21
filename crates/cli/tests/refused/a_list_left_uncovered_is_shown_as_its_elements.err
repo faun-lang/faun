@@ -1,7 +1,7 @@
 error: `pairs` does not handle every list
- --> a_list_left_uncovered_is_shown_as_its_elements.fn:5:1
+ --> a_list_left_uncovered_is_shown_as_its_elements.fn:3:1
   |
-5 | pairs([]) -> 0
+3 | pairs([]) -> 0
   | ^^^^^ no clause matches `[_]`
   |
   = help: add a clause for it, or a catch-all: `pairs(_) -> …`

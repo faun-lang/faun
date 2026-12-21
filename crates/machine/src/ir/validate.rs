@@ -312,7 +312,7 @@ impl References<'_> {
             | Op::Keep { value }
             | Op::Claim { value }
             | Op::Release { value } => self.value(value)?,
-            Op::Call { function, args } => {
+            Op::Call { function, args, .. } => {
                 reference(&p.functions, function, "function")?;
                 self.values(args)?;
             }
@@ -703,7 +703,12 @@ impl Checker<'_> {
                     return Err("a repeat names a count".into());
                 };
                 self.length(count)?;
-                self.shaped(fields, shape)?;
+                // A natural's zero is the zero word, repeated as a scalar.
+                let zero_natural = matches!(fields, &[field] if self.read(field)? == Class::ZERO)
+                    && self.program.shaped(shape) == [Class::Natural];
+                if !zero_natural {
+                    self.shaped(fields, shape)?;
+                }
                 if fields
                     .iter()
                     .any(|&field| super::ownership::managed(self.program.class(field)))
@@ -901,7 +906,7 @@ impl Checker<'_> {
 
     fn call(&self, op: Op, results: &[ValueId]) -> Result<(), String> {
         let p = self.program;
-        let Op::Call { function, args } = op else {
+        let Op::Call { function, args, .. } = op else {
             unreachable!("only calls")
         };
         if function == p.entry() {

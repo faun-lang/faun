@@ -10,7 +10,8 @@ use crate::model::TypeDefinition;
 /// Names and constructor order do not affect this classification. A spine has
 /// exactly one empty constructor and one constructor with exactly one recursive
 /// field. `Sequence` is the one-payload case; a wider spine preserves the
-/// general constructor shape rather than pretending its payload is one value.
+/// general constructor shape rather than pretending its payload is one value,
+/// and so does a one-payload spine the program uses as a chain of cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeShape {
     Uninhabited,
@@ -171,7 +172,7 @@ impl<'a> TypeInfo<'a> {
                     push,
                     recursive,
                 },
-                (Some(element), None) => TypeShape::Sequence {
+                (Some(element), None) if !self.type_(id).chained => TypeShape::Sequence {
                     empty,
                     push,
                     recursive,

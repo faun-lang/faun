@@ -33,7 +33,6 @@ const TEMPLATE: &str = "
     measure : ({T}) -> Nat
     measure(item) -> [item].map({READ}).sum()
 
-    main! : Host => []
     main!(host) -> (
       args = host.args!()
       n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(100)

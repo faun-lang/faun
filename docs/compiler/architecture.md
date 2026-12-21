@@ -73,6 +73,32 @@ Check its consequence at the next boundary and run the result on the
 affected targets. For example, inspect fusion in Barb, look for the
 eliminated buffer in claims, and check empty and shared inputs at runtime.
 
+## Source lines
+
+`faun build --symbols` and `faun report` record where source wrote the
+program. Other builds record nothing.
+
+- **Frontend** records the line of each expression and of each function's
+  first clause.
+- **Barb** keeps an expression's line where a pass copies it. An expression
+  a pass writes is at the line of the expression it replaces, so inlined
+  code keeps the callee's lines, and a call written at no line is at its
+  caller's. A function a pass writes whole starts at none.
+- **Machine IR** keeps the line of each call and of each value. What a pass
+  writes in place of an operation is at that operation's line. An operation
+  that returns no value has none, and a function a pass writes whole starts
+  at none.
+- **Selection** keeps a line in each instruction, and a target keeps one for
+  each instruction it encodes. An instruction written for no line is at the
+  line of the one before it.
+- **Targets** write the lines. x86-64 Linux writes a DWARF row at each run
+  of instructions written for one line.
+
+A line decides nothing: calls that differ only by line are equal, and an
+image is the same with and without them. A pass that walks bodies itself
+sets the line it writes for: `TermArena::write_at` in Barb and
+`Builder::in_place_of` in machine IR.
+
 ## Inspecting a program
 
 `faun emit --list-passes` lists the passes in execution order for each
@@ -196,9 +222,11 @@ does neither.
   computes returned pieces and destinations together on first use.
   Both `emit barb --facts` and `report` read these tables.
 - `barb/src/flow.rs` identifies reachable match arms and recursive
-  calls in tail position. Barb also recognizes decimal builders and
-  proves when a builder preserves ASCII. Machine lowering decides
-  whether a target can use these results.
+  calls in tail position. Barb also recognizes decimal builders, proves
+  when a builder preserves ASCII, and finds walks that skip bytes until
+  one equals a constant or a parameter every step passes on unchanged.
+  Machine lowering decides whether a target can use these results, and
+  skips such a walk's misses with one search for the byte.
 - `barb/src/list_flow.rs` traces list origins, lengths and joins through
   calls and stored fields. Machine lowering requests this evidence when
   choosing bounded text layouts or explaining choices in a report.
@@ -375,8 +403,8 @@ Floats are recognized by their code instead. `F32` and `F64` are IEEE 754
 formats written in Faun over `U32` and `U64` patterns, and no equation says
 that a definition is IEEE 754's addition: recognizing correct rounding from
 a body is beyond any recognizer. So Barb knows the standard's `add`, `sub`,
-`mul`, `div`, `sqrt` and `fma` at each float's own type, and
-`F64.product_error`, by fingerprint, a hash of
+`mul`, `div`, `sqrt`, `fma` and the four roundings to an integer at each
+float's own type, and `F64.product_error`, by fingerprint, a hash of
 their code and all the code they reach after canonicalizing. Nothing is
 taken from a name, and the frontend says nothing. The definitions stay and
 run wherever nothing faster does, on a target without float instructions

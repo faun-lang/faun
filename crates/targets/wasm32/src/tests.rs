@@ -79,7 +79,6 @@ fn counts_bits_one_word_at_a_time() {
             let source = format!(
                 "import std.host {{Host}}
 
-                 main! : Host => []
                  main!(host) -> (
                    args = host.args!()
                    host.exit!(U8.wrap({word}.wrap(args.len()).{method}()))
@@ -110,7 +109,6 @@ fn folded_list(number: &str) -> String {
     format!(
         "import std.host {{Host}}
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            list = List.range(args.len() + 9).map(|n| {number}.wrap(n * 4000000000))
@@ -199,7 +197,6 @@ fn float_checks(float: &str, patterns: [u64; 5]) -> String {
            checks({float}.round_of_nat(n + 2), {float}.round_of_nat(n + 6), zero.div(zero))
          )
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            host.exit!(U8.wrap(from(args.len())))

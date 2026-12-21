@@ -115,7 +115,7 @@ fn builds(p: &Program, id: FunctionId, step: RegionId, state: &[ValueId]) -> boo
         return false;
     };
     p.walk(step).any(|(op, result)| {
-        let Op::Call { function, args } = *op else {
+        let Op::Call { function, args, .. } = *op else {
             return false;
         };
         function == id && result.ends_with(children) && empty(p, step, p.values(args), shape)

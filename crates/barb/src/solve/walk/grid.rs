@@ -111,6 +111,15 @@ impl<D: Domain> FunctionWalk<'_, D> {
         {
             return limits;
         }
+        for factored in self.plan.extents.factored(self.id, self.site) {
+            if let Some(high) = self.state.values[factored.other].high {
+                limits.push(crate::solve::ProductLimit {
+                    product: factored.product,
+                    divisor: factored.factor,
+                    high,
+                });
+            }
+        }
         for (product, &atom) in args.iter().enumerate() {
             let Some(Defined::Operation(Operation::Mul, a, b)) =
                 self.defined[self.grid_source(atom)]

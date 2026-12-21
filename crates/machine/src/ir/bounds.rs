@@ -22,6 +22,18 @@ pub fn conversions_taking_nothing(program: &Program) -> Vec<bool> {
     walked(program).whole
 }
 
+/// Which divisions and remainders divide by a number that cannot be zero
+/// where they are, indexed by what each writes, so that a target need not
+/// test it.
+///
+/// Such a divisor is a constant other than zero, a class that excludes
+/// zero, a value an enclosing arm has tested, or a loop parameter that
+/// every edge into the loop passes such a value.
+#[must_use]
+pub fn nonzero_divisors(program: &Program) -> Vec<bool> {
+    walked(program).divisors
+}
+
 /// The greatest each branch's results can be, where its arms show less than
 /// their classes say: an arm under `v < c` that answers `v` answers below
 /// `c`. Then the greatest each loop parameter can be, where a rule
@@ -60,6 +72,7 @@ fn walked(program: &Program) -> Walk<'_> {
         highs: vec![None; program.values_count()],
         params: vec![None; program.values_count()],
         nonzero: Vec::new(),
+        divisors: vec![false; program.values_count()],
     };
     for function in program.functions() {
         if let Some(body) = function.body() {
@@ -149,9 +162,11 @@ struct Walk<'a> {
     highs: Vec<Option<u64>>,
     /// The greatest each loop parameter can be, from how it counts.
     params: Vec<Option<u64>>,
-    /// The values not zero along the path being walked, by the arms it is
-    /// in.
+    /// The values not zero along the path being walked, by the arms and
+    /// loops it is in.
     nonzero: Vec<ValueId>,
+    /// Whether each division's divisor is not zero where it divides.
+    divisors: Vec<bool>,
 }
 
 /// The most a counter beside a count down is narrowed to: a byte, on a
@@ -236,13 +251,53 @@ impl Walk<'_> {
                             .try_fold(0, |most, high| Some(most.max(high?)));
                     }
                 }
-                Op::Loop { initial, body } => {
-                    self.bound_params(initial, body);
-                    self.region(body);
-                }
+                Op::Loop { initial, body } => self.loop_body(initial, body),
+                Op::Binary {
+                    op: Binary::Div | Binary::Mod,
+                    right,
+                    ..
+                } => self.divisors[results[0].index()] = self.is_nonzero(right),
                 _ => {}
             }
         }
+    }
+
+    fn loop_body(&mut self, initial: Range, body: RegionId) {
+        self.bound_params(initial, body);
+        let depth = self.nonzero.len();
+        let nonzero = self.nonzero_params(initial, body);
+        self.nonzero.extend(nonzero);
+        self.region(body);
+        self.nonzero.truncate(depth);
+    }
+
+    /// The parameters of the loop with body `body` that are never zero: each
+    /// starts at a value not zero, and every continue edge passes on itself
+    /// or a value not zero where the edge is taken.
+    fn nonzero_params(&self, initial: Range, body: RegionId) -> Vec<ValueId> {
+        let program = self.program;
+        let mut edges = Vec::new();
+        continues(program, body, &mut Vec::new(), &mut edges);
+        let params = program.values(program.region(body).params);
+        let starts = program.values(initial);
+        params
+            .iter()
+            .zip(starts)
+            .enumerate()
+            .filter(|&(at, (&param, &start))| {
+                self.is_nonzero(start)
+                    && edges.iter().all(|edge| {
+                        let passed = program.values(edge.values)[at];
+                        passed == param
+                            || self.is_nonzero(passed)
+                            || edge
+                                .path
+                                .iter()
+                                .any(|&(condition, held)| self.nonzero(passed, condition, held))
+                    })
+            })
+            .map(|(_, (&param, _))| param)
+            .collect()
     }
 
     /// Bound each parameter of the loop with body `body` that a rule of

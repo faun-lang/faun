@@ -19,7 +19,7 @@ const ELEMENTS: u32 = 100_000;
 fn long_literal(elements: u32) -> Package {
     let elements: Vec<String> = (0..elements).map(|n| (n % 7).to_string()).collect();
     let source = format!(
-        "table : List(Nat)\ntable = [{}]\n\nmain! : Host => []\nmain!(host) -> host.exit!(U8.wrap(table.sum() % 100))",
+        "table : List(Nat)\ntable = [{}]\n\nmain!(host) -> host.exit!(U8.wrap(table.sum() % 100))",
         elements.join(", ")
     );
     Package::new("long-list-literal", &source)
@@ -102,7 +102,7 @@ fn built_at_run_time(elements: u32) -> Package {
         })
         .collect();
     let source = format!(
-        "main! : Host => []\nmain!(host) -> (\n  args = host.args!()\n  n = args.len()\n  table = [{}]\n  host.exit!(U8.wrap(table.sum() % 100))\n)",
+        "main!(host) -> (\n  args = host.args!()\n  n = args.len()\n  table = [{}]\n  host.exit!(U8.wrap(table.sum() % 100))\n)",
         elements.join(", ")
     );
     Package::new("built-list-literal", &source)

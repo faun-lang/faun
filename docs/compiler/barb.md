@@ -31,6 +31,17 @@ next. So does a walk down a tree, `1 + size(left) + size(right)`. The
 language does not promise this
 ([computation](../language/computation.md#iteration-is-tail-calls)).
 
+### A sequence used as a chain
+
+A type with an empty constructor and a step of one value and the rest has
+a sequence's shape, and machine IR stores a sequence as a buffer. Where the
+program extends a value of the type that it still uses, the first stage
+after canonical form gives the type a spine's shape, and machine IR stores
+it as a chain of cells. [Memory](memory.md#why-is-a-type-shaped-as-a-list-sometimes-a-chain-of-cells)
+has the conditions and the reasons. The stage runs before recognition
+because every sequence operation, fusion and loop is recognized by the
+sequence shape.
+
 ## The schedule
 
 The optimizer runs a fixed list of stages once, with no switches. The
@@ -46,6 +57,10 @@ What a program gains from the list work:
 - A list that a counting walk builds, read only by position and by length,
   is never built. Reading position `i` of a mapped range evaluates the
   mapped function at `i`.
+- A list reversed onto nothing and read once, by a walk that takes it
+  apart an element at a time, is never built. The walk reads the original
+  list from its end, so `fold_right` and `xs.reverse().fold(..)` copy
+  nothing. A reversed range is still counted down instead.
 - A list literal that is only compared is never built. `key == [grey]`
   compares the key's element.
 - A value one match builds and another takes apart, such as the `Result`
@@ -166,6 +181,21 @@ Inspect `faun emit barb --after=slices` to see the fused definition.
 [Machine IR](architecture.md#where-a-pass-belongs) handles the resulting
 buffer claims and fits the call to the target's argument budget.
 
+### Why does a streamed fold build forwards where it is fused?
+
+A walk that pushes onto an accumulator and reverses it at the end appends
+instead, where every caller starts the accumulator empty. That is decided
+in `unreverse`, late, so the passes before it read the pushes. A fold fused
+into an effectful producer cannot wait: its accumulator becomes a field of
+the state the producer carries, and `unreverse` reads only an accumulator
+that is a parameter. So streaming fusion applies the rule as it copies the
+fold. Its site passes the seeds, so an empty seed there is all the rule
+requires of a caller. The fold itself stays as written for its other
+callers.
+
+A push that a walk returns as it is keeps the walk backwards: appended to,
+that result would come back in the other order.
+
 ### Why evaluate an element where it is read?
 
 A list read by position, `xs.get(i)` with `i` counted up to `xs.len()`,
@@ -177,6 +207,38 @@ evaluated it. So the reader must read one position per step, at a position
 that it counts up by a known number, and the list must be read by that one
 call alone. A table built once and looked up many times, such as `crc32`'s,
 is still built. So is a list read from its end, or passed to anything else.
+
+### Why does a loop look at its helpers a second time?
+
+Inlining runs early, so that fusion and folding see through a helper. It
+prices a definition by what a copy takes before anything in it is folded,
+and charges the caller for everything copied inside the copy. That is far
+from what the copy leaves. A float numeral is then the conversion of its
+digits, about 3,800 of the 4,096 entries a caller may take, and a clamp of
+a float to a byte is 1,284 entries of which 184 remain. So the first
+numeral in a loop's body spent the loop's allowance, and the helpers after
+it stayed calls that the loop made every round, five a pixel in a
+histogram's fold.
+
+Once the program is simplified and cleaned, each definition lowered as a
+loop that still calls a helper is visited again. The limits are those of
+the first pass, a copy of at most 256 entries and 4,096 to a caller, but
+the allowance is fresh and a helper costs what its body now is. The loop
+is then simplified again, since a copy meets the loop's own values. On
+x86-64 the benchmarks' local-laplacian runs 17% fewer instructions and
+histogram 12% fewer, and the `widths` probe 38% fewer.
+
+Only a loop that enters no other is visited. A recursion that uses its own
+result makes a call each step whatever is copied into it, and a loop around
+another spends its rounds in the inner one. Visiting every loop made the
+benchmarks' particles 29% larger on x86-64 for 0.6% fewer instructions, and
+raytrace 12% larger.
+
+A helper that calls itself, or is recognized as an operation, stays a
+call, and so does one that enters a loop. Such a helper is the loop's one
+caller, and tells it where it starts and how far it goes. Copied to the
+two places blur calls it, the loop had two callers and learned from
+neither: blur ran 10.5% more instructions.
 
 ### Why copy a definition for a construction and not inline it?
 
@@ -193,6 +255,12 @@ walk for a list built once, and gets none.
 
 ## History
 
+- **2026-12-20:** a loop that enters no other takes copies of its small
+  helpers after simplification. Before, a helper refused for what it cost
+  unfolded stayed a call.
+- **2026-12-20:** a match on one value in the only wrapper its type has is
+  not read through. Before, what followed a choice of two words was written
+  in both arms, which split the rank a float's order is read from.
 - **2026-11-17:** `List.range` builds front to back. Before, it built from
   the end and no fold could fuse with it.
 

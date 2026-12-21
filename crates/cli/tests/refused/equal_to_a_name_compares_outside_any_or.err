@@ -1,7 +1,7 @@
 error: this alternative cannot contain `==n`
- --> equal_to_a_name_compares_outside_any_or.fn:4:24
+ --> equal_to_a_name_compares_outside_any_or.fn:2:24
   |
-4 | pick(r, n) -> r is (Ok(==n) | Err(Gone))
+2 | pick(r, n) -> r is (Ok(==n) | Err(Gone))
   |                        ^^^
   |
   = note: the comparison guards the whole pattern, not one alternative

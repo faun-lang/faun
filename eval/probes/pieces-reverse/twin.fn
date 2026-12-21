@@ -3,8 +3,6 @@
 # text counted since the last space, put after the words before it.
 package {}
 
-import std.host {Host}
-
 lettered : (List(U8), Nat, Nat) -> List(U8)
 lettered(text, _, 0) -> text.append(' ')
 lettered(text, seed, left) -> lettered(text.append('a' + U8.wrap(seed % 26)), seed * 7 + 3, left - 1)
@@ -21,7 +19,6 @@ pieces([byte, *rest], piece, taken, done) ->
   if byte == ' ' then pieces(rest, rest, 0, done.append(piece.take(taken)))
   else pieces(rest, piece, taken + 1, done)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

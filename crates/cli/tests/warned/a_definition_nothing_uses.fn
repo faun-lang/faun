@@ -1,5 +1,3 @@
-import std.host {Host}
-
 # Each is used only by the other.
 is_even : Nat -> Bool
 is_even(0) -> True
@@ -24,5 +22,4 @@ tested(n) -> n * 2
 
 expect tested(2) == 4
 
-main! : Host => []
 main!(host) -> host.exit!(0)

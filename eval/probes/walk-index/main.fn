@@ -2,15 +2,12 @@
 # positions, reading each with `get`.
 package {}
 
-import std.host {Host}
-
 summed : (List(Nat), Nat, Nat) -> Nat
 summed(xs, i, total) -> (
   if i >= xs.len() return total
   summed(xs, i + 1, total + xs.get(i).ok_or(0))
 )
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

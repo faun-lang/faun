@@ -44,7 +44,6 @@ fn preserves_values_across_list_layouts() {
         let text = format!(
             "import std.host {{Host}}
 
-             main! : Host => []
              main!(host) -> (
                args = host.args!()
                n = args.len() % 4
@@ -122,7 +121,6 @@ fn preserves_effect_order_in_recursive_walks() {
            Ok(total)
          )
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            tried = counted!(host.stdout, args.len())
@@ -144,10 +142,7 @@ fn preserves_effect_order_in_recursive_walks() {
 #[test]
 fn reads_optional_greeting_argument() {
     let program = read(
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            args = host.args!()
            name = Str.from_utf8(args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
            host.println!(\"Hello, ${name}!\")
@@ -177,10 +172,7 @@ fn reads_wall_clock_epoch_seconds() {
         return;
     }
     let program = read(
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            now = host.wall_clock.now!()
            host.println!(\"${now.to_unix_nanos() / 1000000000}\")
            host.exit!(0)
@@ -212,10 +204,7 @@ fn reads_wall_clock_epoch_seconds() {
 #[test]
 fn keeps_argument_strings_distinct_from_number_lists() {
     let program = read(
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            args = host.args!()
            name = Str.from_utf8(args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
            args = host.args!()
@@ -240,7 +229,7 @@ fn keeps_argument_strings_distinct_from_number_lists() {
 #[test]
 fn runs_tail_recursion_in_constant_stack() {
     let steps = if TARGET.word() == 16 { 300 } else { 20_000 };
-    let path = crates().join("../examples/aoc/201501.fn");
+    let path = crates().join("machine/tests/support/aoc/201501.fn");
     let text = fs::read_to_string(&path).expect("the day one example");
     let program = read(&text).expect("the day one example compiles");
     let program = TARGET
@@ -279,7 +268,6 @@ fn builds_recursive_lists_in_constant_stack() {
            (last, [total, *totals])
          )
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            xs = List.range({length} + args.len() - 1)
@@ -383,7 +371,6 @@ fn runs_nested_walks_in_constant_stack() {
          skip_innermost([*stack, node], total) if node % 8 == 4 then skip_innermost(stack, total)
          skip_innermost([*stack, _], total) -> skip_innermost(stack, total + 1)
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            count = {rounds} + args.len() - 1
@@ -429,7 +416,6 @@ fn preserves_sums_across_loop_specialization_threshold() {
            below(i + 1, n, total + i * 7919 % 251)
          )
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = {base} + args.len()
@@ -549,7 +535,6 @@ fn indexes_mapped_ranges_and_checks_bounds() {
 
              {}
 
-             main! : Host => []
              main!(host) -> (
                args = host.args!()
                n = 3 + args.len()
@@ -588,7 +573,7 @@ fn indexes_mapped_ranges_and_checks_bounds() {
     reason = "one example's kernel, expectations and stdin cases, with a smaller fixture for sim65"
 )]
 fn runs_animated_lights_example() {
-    let text = include_str!("../../../../../examples/aoc/201518.fn");
+    let text = include_str!("../aoc/201518.fn");
     let kernel = text.replace(
         "main!(host) -> host.run_stdin!(app)",
         "main!(host) -> (
@@ -613,7 +598,7 @@ fn runs_animated_lights_example() {
         return;
     }
 
-    let path = crates().join("../examples/aoc/201518.fn");
+    let path = crates().join("machine/tests/support/aoc/201518.fn");
     let program = faun::expectations_at(&path, &TARGET).expect("the day 18 expectations compile");
     let program = TARGET
         .prepare(&program)
@@ -647,7 +632,7 @@ fn runs_animated_lights_example() {
     reason = "one example's replacement kernel, expectations and stdin cases, scaled for sim65"
 )]
 fn replaces_overlapping_molecule_matches() {
-    let text = include_str!("../../../../../examples/aoc/201519.fn");
+    let text = include_str!("../aoc/201519.fn");
     let kernel = text.replace(
         "main!(host) -> host.run_stdin!(app)",
         "main!(host) -> (
@@ -671,7 +656,7 @@ fn replaces_overlapping_molecule_matches() {
         return;
     }
 
-    let path = crates().join("../examples/aoc/201519.fn");
+    let path = crates().join("machine/tests/support/aoc/201519.fn");
     let program = faun::expectations_at(&path, &TARGET).expect("the day 19 expectations compile");
     let program = TARGET
         .prepare(&program)
@@ -723,7 +708,7 @@ fn replaces_overlapping_molecule_matches() {
 /// three targets, including sim65 where the complete search cannot fit.
 #[test]
 fn orders_molecule_search_by_estimated_cost() {
-    let text = include_str!("../../../../../examples/aoc/201519.fn").replace(
+    let text = include_str!("../aoc/201519.fn").replace(
         "main!(host) -> host.run_stdin!(app)",
         "import std {Succ}
 
@@ -789,7 +774,7 @@ fn preserves_distinct_generated_callbacks() {
                   both(_, Err(error), _) -> Err(error)
 
                   built : Nat -> Result({a: Nat, b: Nat, c: Bool}, [Malformed])
-                  built(n) -> both({a: Ok([n, 2].map(|x| x + n).sum()), b: Ok(n + 3), c: Ok(True)})
+                  built(n) -> both.{a: Ok([n, 2].map(|x| x + n).sum()), b: Ok(n + 3), c: Ok(True)}
 
                   show(x) -> "${x}"
 

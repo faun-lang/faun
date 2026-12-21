@@ -378,7 +378,9 @@ impl Rewrite<'_> {
     /// calls no definition with a body: a second call of a definition
     /// called once would keep it from being inlined, its arguments handed
     /// over where they were known. Nor is an arm copied to read through a
-    /// value of bare tags, such as a `Bool`, which costs nothing to build.
+    /// value of bare tags, such as a `Bool`, or through one value in the
+    /// only wrapper its type has, such as a `U64`: neither costs anything
+    /// to build.
     fn through_built<'l>(
         &mut self,
         scope: &mut Scope,
@@ -413,14 +415,7 @@ impl Rewrite<'_> {
         if reworked > REWORKED || copied > COPIED {
             return None;
         }
-        // A value of bare tags, such as a `Bool`, costs nothing to build,
-        // and a target asks a condition such as a range in one test where
-        // it is built, which copying the arms that read it would split.
-        if copied > 0
-            && outer
-                .iter()
-                .all(|arm| self.program.fields(arm.ctor).is_empty())
-        {
+        if copied > 0 && self.free_to_build(&outer) {
             return None;
         }
         if self.copies_a_call(&outer, &reached) {
@@ -431,6 +426,19 @@ impl Rewrite<'_> {
         let locals: Vec<_> = (0..level).map(|at| Atom(Local::at(at))).collect();
         let answer = self.matched_into(on, inner, &locals, &outer, site.locals, scope);
         Some(Done(answer))
+    }
+
+    /// Whether what `outer` reads costs nothing to build: bare tags, such as
+    /// a `Bool`, or one value in the only wrapper its type has, such as a
+    /// `U64`. A target asks a condition such as a range in one test where a
+    /// `Bool` is built, and reads a choice of two wrapped values where it is
+    /// made, as it reads the order of two floats from the rank each sign
+    /// chooses. Copying the arms that read either would split it.
+    fn free_to_build(&self, outer: &[Arm]) -> bool {
+        outer
+            .iter()
+            .all(|arm| self.program.fields(arm.ctor).is_empty())
+            || matches!(outer, [arm] if self.program.fields(arm.ctor).len() == 1)
     }
 
     /// Whether an arm of `outer` reached from more than one place calls a

@@ -1,7 +1,7 @@
 error: only one branch of this `if` consumes the `File`
-  --> a_file_an_and_took_apart_kept_where_the_and_fails.fn:12:15
+  --> a_file_an_and_took_apart_kept_where_the_and_fails.fn:11:15
    |
-12 |   closed = if opened is Ok(file) & ready then file.close!() else Ok({})
+11 |   closed = if opened is Ok(file) & ready then file.close!() else Ok({})
    |            ------------------------------------------------------------ the other branch does not consume it
    |               ^^^^^^ destructured here
    |

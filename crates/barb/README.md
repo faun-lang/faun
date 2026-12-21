@@ -129,8 +129,9 @@ meaning.
 Barb recognizes arithmetic on naturals from induction equations, sequence
 operations from the clauses that walk a sequence, left rotations, counts
 of a word's bits, and recursive tree builders and readers. It classifies
-every type by its constructors alone: names and constructor order play no
-part, and nothing marks a byte list or text. `Facts` and `TypeShape` in
+every type by its constructors, and a type shaped as a sequence also by
+whether the program extends values of it that are still in use: names and
+constructor order play no part, and nothing marks a byte list or text. `Facts` and `TypeShape` in
 `src` list what is recognized.
 
 No equation shows that a routine walking bits rounds as IEEE 754 does, so

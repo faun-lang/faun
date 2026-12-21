@@ -1,7 +1,7 @@
 error: the type of `add` needs `->`, not `=>`
- --> a_pure_function_s_type_has_a_thin_arrow.fn:3:18
+ --> a_pure_function_s_type_has_a_thin_arrow.fn:1:18
   |
-3 | add : (Nat, Nat) => Nat
+1 | add : (Nat, Nat) => Nat
   |                  ^^
   |
   = note: `add` is pure, since its name does not end in `!`

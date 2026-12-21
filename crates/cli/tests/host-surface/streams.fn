@@ -133,5 +133,4 @@ modes = [Read, Overwrite, Append, CreateNew, Edit, Load]
 io_error : IoError -> Str
 io_error(_) -> "an error"
 
-main! : Host => []
 main!(host) -> host.exit!(0)

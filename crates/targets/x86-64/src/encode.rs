@@ -8,7 +8,7 @@ use super::machine::{
     MemoryWidth, Narrowing, Reg, RegisterWidth, ScanDirection, ShiftDirection, SlotOffset,
     StringMove,
 };
-use super::{Code, Reloc};
+use super::{Code, Reloc, Run};
 use barb::index::Range;
 use faun_machine::targets::code::{self, BranchWidth, Layout};
 
@@ -214,8 +214,28 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
                 let rip = asm.rip_operand(prefix, 0x2E, left);
                 data_references.push((rip, program.constants().data(constant)));
             }
-            Inst::Divide(width) => asm.divide(width),
+            Inst::FloatLoad {
+                float,
+                dst,
+                left,
+                address,
+                displacement,
+            } => asm.float_load(float, dst, left, address, displacement),
+            Inst::FloatCompareLoad {
+                left,
+                address,
+                displacement,
+                bits,
+            } => {
+                asm.step();
+                if bits == 64 {
+                    asm.emit(&[0x66]);
+                }
+                asm.emit_at(&[0x0F, 0x2E], left, address, displacement);
+            }
+            Inst::Divide { divisor, width } => asm.divide(divisor, width),
             Inst::MultiplyWide => asm.multiply_wide(),
+            Inst::HighProduct { dst, src } => asm.high_product(dst, src),
             Inst::Increment { dst } => {
                 asm.step();
                 asm.rex(RegisterWidth::Word, None, dst);
@@ -287,7 +307,7 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
         bytes,
         offsets: raw_positions,
     } = asm.finish(base);
-    let functions = program
+    let functions: Vec<_> = program
         .functions()
         .map(|(function, at)| (function, raw_positions[positions[at]]))
         .collect();
@@ -300,12 +320,37 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
             data,
         })
         .collect();
+    let runs = runs(program.lines(), &functions, |at| {
+        raw_positions[positions[at]]
+    });
     Code {
         bytes,
         relocs,
         functions,
+        runs,
         data_alignment: program.constants().alignment(),
     }
+}
+
+/// Each run of instructions at one line, where `position` is the first
+/// byte of an instruction. A run ends where a function starts.
+fn runs(
+    lines: &[faun_machine::ir::Line],
+    functions: &[(faun_machine::ir::FunctionId, usize)],
+    position: impl Fn(usize) -> usize,
+) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        let Some(site) = line.site() else { continue };
+        let (from, to) = (position(at), position(at + 1));
+        let starts = functions.binary_search_by_key(&from, |&(_, start)| start);
+        match runs.last_mut() {
+            Some(last) if last.to == from && last.site == site && starts.is_err() => last.to = to,
+            _ if from < to => runs.push(Run { from, to, site }),
+            _ => {}
+        }
+    }
+    runs
 }
 
 /// The second opcode byte of a scalar operation, after `0F`.
@@ -319,6 +364,20 @@ fn float_opcode(operation: barb::float::Operation) -> u8 {
         Operation::Sqrt => 0x51,
         Operation::Fma | Operation::MulSub => unreachable!("a fused multiply-add is encoded alone"),
         Operation::ProductError => unreachable!("machine lowering splits a product's error"),
+        Operation::Integral(_) => unreachable!("a rounding to an integer is encoded alone"),
+    }
+}
+
+/// The immediate of `roundss` and `roundsd` for a rule: the rule in bits 0
+/// and 1 rather than the control word's, and bit 3 to report no inexact
+/// result.
+const fn rounding_immediate(rounding: barb::float::Rounding) -> u8 {
+    use barb::float::Rounding;
+    8 | match rounding {
+        Rounding::Even => 0,
+        Rounding::Down => 1,
+        Rounding::Up => 2,
+        Rounding::Toward => 3,
     }
 }
 
@@ -1086,13 +1145,17 @@ impl RawEncoder {
     }
 
     // Scalar AVX inherits bits above the result from the left input,
-    // including the zero padding in a binary32 word. Only a high right
-    // register needs the three-byte prefix (VEX.B = 0).
-    fn vex_float(&mut self, dst: Reg, left: Reg, right: Option<Reg>, pp: u8) {
+    // including the zero padding in a binary32 word. The last operand is a
+    // register, given as `base`, or is in memory. Only a high `index` or
+    // `base` needs the three-byte prefix, which holds them inverted as
+    // VEX.X and VEX.B.
+    fn vex_float(&mut self, dst: Reg, left: Reg, index: Option<Reg>, base: Option<Reg>, pp: u8) {
+        let high = |reg: Option<Reg>| reg.is_some_and(Reg::is_extended);
         let r = u8::from(!dst.is_extended()) << 7;
         let prefix = ((!u8::from(left) & 15) << 3) | pp;
-        if right.is_some_and(Reg::is_extended) {
-            self.emit(&[0xc4, r | 0x41, prefix]);
+        if high(index) || high(base) {
+            let rm = (u8::from(!high(index)) << 6) | (u8::from(!high(base)) << 5);
+            self.emit(&[0xc4, r | rm | 1, prefix]);
         } else {
             self.emit(&[0xc5, r | prefix]);
         }
@@ -1106,9 +1169,77 @@ impl RawEncoder {
         }
         self.step();
         let start = self.pool.len();
-        self.vex_float(dst, left, None, if wide { 3 } else { 2 });
+        self.vex_float(dst, left, None, None, if wide { 3 } else { 2 });
         self.emit(&[opcode, (dst.low() << 3) | 5]);
         self.displacement(start)
+    }
+
+    /// A legacy instruction at 32-bit width whose last operand is at
+    /// `address`.
+    fn emit_at(&mut self, opcode: &[u8], reg: Reg, address: Address, disp: i32) {
+        let Address { base, index, scale } = address;
+        match index {
+            Some(index) => {
+                let address = IndexedAddress { base, index, scale };
+                self.emit_indexed(opcode, RegisterWidth::Low32, reg, address, disp);
+            }
+            None => self.emit_memory_narrow(opcode, reg, base, disp),
+        }
+    }
+
+    /// The legacy form computes into its left operand, and any other result
+    /// takes the VEX form.
+    fn float_load(
+        &mut self,
+        float: barb::float::Float,
+        dst: Reg,
+        left: Reg,
+        address: Address,
+        disp: i32,
+    ) {
+        use barb::float::{Format, Operation};
+        self.step();
+        let wide = float.format == Format::Binary64;
+        let opcode = float_opcode(float.operation);
+        if dst == left {
+            if !wide && float.operation == Operation::Sqrt {
+                self.clear(dst);
+            }
+            self.emit(&[if wide { 0xF2 } else { 0xF3 }]);
+            self.emit_at(&[0x0F, opcode], dst, address, disp);
+            return;
+        }
+        let Address { base, index, scale } = address;
+        self.vex_float(dst, left, index, Some(base), if wide { 3 } else { 2 });
+        match index {
+            Some(index) => {
+                self.emit(&[opcode]);
+                self.indexed_operand(dst, IndexedAddress { base, index, scale }, disp);
+            }
+            None => self.emit_address(&[opcode], dst, base, disp),
+        }
+    }
+
+    /// `pxor` of a register with itself. `sqrtss` and `roundss` do not
+    /// change destination bits 32..127, which must not leak into a later
+    /// word spill or integer bit observation.
+    fn clear(&mut self, dst: Reg) {
+        self.emit(&[0x66]);
+        self.rex(RegisterWidth::Low32, Some(dst), dst);
+        self.emit(&[0x0F, 0xEF, modrm(dst, dst)]);
+    }
+
+    /// `roundss` or `roundsd`: 66 0F 3A 0A or 0B /r ib.
+    fn integral(&mut self, rounding: barb::float::Rounding, wide: bool, dst: Reg, source: Reg) {
+        self.emit(&[0x66]);
+        self.rex(RegisterWidth::Low32, Some(dst), source);
+        self.emit(&[
+            0x0F,
+            0x3A,
+            if wide { 0x0B } else { 0x0A },
+            modrm(dst, source),
+            rounding_immediate(rounding),
+        ]);
     }
 
     /// Every value has a canonical low 64-bit word, including zero above
@@ -1141,16 +1272,16 @@ impl RawEncoder {
         if let Some(right) = right
             && dst != left
         {
-            self.vex_float(dst, left, Some(right), if wide { 3 } else { 2 });
+            self.vex_float(dst, left, None, Some(right), if wide { 3 } else { 2 });
             self.emit(&[float_opcode(float.operation), modrm(dst, right)]);
             return;
         }
-        if !wide && float.operation == Operation::Sqrt && dst != left {
-            // sqrtss does not change destination bits 32..127. They must
-            // not leak into a later word spill or integer bit observation.
-            self.emit(&[0x66]);
-            self.rex(RegisterWidth::Low32, Some(dst), dst);
-            self.emit(&[0x0F, 0xEF, modrm(dst, dst)]);
+        if !wide && float.operation.arity() == 1 && dst != left {
+            self.clear(dst);
+        }
+        if let Operation::Integral(rounding) = float.operation {
+            self.integral(rounding, wide, dst, left);
+            return;
         }
         let opcode = float_opcode(float.operation);
         let source = right.unwrap_or(left);
@@ -1167,12 +1298,26 @@ impl RawEncoder {
     }
 
     /// The unsigned quotient goes in (E)AX and the remainder in (E)DX.
-    fn divide(&mut self, width: RegisterWidth) {
+    fn divide(&mut self, divisor: Reg, width: RegisterWidth) {
         self.step();
-        if width == RegisterWidth::Word {
-            self.emit(&[0x48]);
-        }
-        self.emit(&[0xF7, 0xF1]);
+        self.rex(width, None, divisor);
+        self.emit(&[0xF7, 0xF0 | divisor.low()]);
+    }
+
+    /// `mulx dst, dst, src`: where both destinations are one register, it
+    /// receives the high word.
+    fn high_product(&mut self, dst: Reg, src: Reg) {
+        self.step();
+        let r = u8::from(!dst.is_extended()) << 7;
+        let b = u8::from(!src.is_extended()) << 5;
+        let vvvv = (!u8::from(dst) & 0xF) << 3;
+        self.emit(&[
+            0xC4,
+            r | 0x40 | b | 0x02,
+            0x80 | vvvv | 0x03,
+            0xF6,
+            modrm(dst, src),
+        ]);
     }
 
     /// The opcode is `0x8B` to load from a stack slot or `0x89` to store to
@@ -1301,7 +1446,7 @@ impl RawEncoder {
             }
             Packed::Float(float) => {
                 let pp = 4 | u8::from(float.format.bits() == 64);
-                self.vex_float(dst, dst, Some(src), pp);
+                self.vex_float(dst, dst, None, Some(src), pp);
                 self.emit(&[float_opcode(float.operation), modrm(dst, src)]);
             }
             Packed::StoreWide(addr, disp) => {
@@ -1478,7 +1623,7 @@ impl RawEncoder {
             self.rex(RegisterWidth::Low32, Some(dst), right);
             self.emit(&[0x0F]);
         } else {
-            self.vex_float(dst, left, Some(right), 0);
+            self.vex_float(dst, left, None, Some(right), 0);
         }
         self.emit(&[opcode, modrm(dst, right)]);
     }
@@ -1614,6 +1759,30 @@ mod tests {
         let mut instructions = Assembler::default();
         build(&mut instructions);
         encode(&instructions.finish().unwrap(), 0).bytes
+    }
+
+    #[test]
+    fn instructions_source_wrote_at_one_line_are_one_run_of_bytes() {
+        use faun_machine::ir::Line;
+        let (mut program, main) = faun_machine::ir::Program::new("main");
+        program.note_site(main, "main.fn", 7);
+        let line = Line::at(program.function(main).site);
+        let mut instructions = Assembler::default();
+        let callee = instructions.label();
+        instructions.call(callee);
+        instructions.write_at(line);
+        instructions.xor_self(Reg::Rax);
+        instructions.call(callee);
+        instructions.write_at(Line::default());
+        instructions.bind(callee);
+        instructions.ret();
+        let code = encode(&instructions.finish().unwrap(), 0);
+
+        let [run] = code.runs[..] else {
+            panic!("one run has a line: {:?}", code.runs);
+        };
+        assert_eq!((run.from, run.to, run.site.line), (5, 12, 7));
+        assert_eq!(code.bytes[5..13], [0x31, 0xC0, 0xE8, 0, 0, 0, 0, 0xC3]);
     }
 
     #[test]
@@ -1934,6 +2103,32 @@ mod tests {
         );
     }
 
+    /// `div` reads its divisor from any register, and `mulx` names its
+    /// destination twice, in the register field of `ModRM` and in `vvvv`.
+    #[test]
+    fn division_and_high_product_name_their_registers() {
+        assert_eq!(
+            encoded(|a| a.divide(Reg::Rcx, RegisterWidth::Word)),
+            [0x48, 0xF7, 0xF1]
+        );
+        assert_eq!(
+            encoded(|a| a.divide(Reg::Rcx, RegisterWidth::Low32)),
+            [0xF7, 0xF1]
+        );
+        assert_eq!(
+            encoded(|a| a.divide(Reg::R9, RegisterWidth::Word)),
+            [0x49, 0xF7, 0xF1]
+        );
+        assert_eq!(
+            encoded(|a| a.high_product(Reg::Rax, Reg::Rcx)),
+            [0xC4, 0xE2, 0xFB, 0xF6, 0xC1]
+        );
+        assert_eq!(
+            encoded(|a| a.high_product(Reg::R9, Reg::Rdx)),
+            [0xC4, 0x62, 0xB3, 0xF6, 0xCA]
+        );
+    }
+
     #[test]
     fn each_form_encodes_to_its_documented_bytes() {
         assert_eq!(encoded(|a| a.xor_self(Reg::Rdi)), [0x31, 0xFF]);
@@ -1947,11 +2142,6 @@ mod tests {
             encoded(|a| a.multiply(Reg::R12, Reg::R9)),
             [0x4D, 0x0F, 0xAF, 0xE1]
         );
-        assert_eq!(
-            encoded(|a| a.divide(RegisterWidth::Word)),
-            [0x48, 0xF7, 0xF1]
-        );
-        assert_eq!(encoded(|a| a.divide(RegisterWidth::Low32)), [0xF7, 0xF1]);
         assert_eq!(encoded(|a| a.narrow(Reg::Rax, 0)), [0x31, 0xC0]);
         assert_eq!(encoded(|a| a.narrow(Reg::Rdi, 7)), [0x83, 0xE7, 0x7F]);
         assert_eq!(encoded(|a| a.narrow(Reg::Rdi, 8)), [0x40, 0x0F, 0xB6, 0xFF]);
@@ -2041,6 +2231,81 @@ mod tests {
                 0x66, 0x45, 0x0F, 0xEF, 0xC0, // pxor xmm8, xmm8
                 0xF3, 0x45, 0x0F, 0x51, 0xC1, // sqrtss xmm8, xmm9
             ]
+        );
+    }
+
+    fn double(operation: barb::float::Operation) -> barb::float::Float {
+        barb::float::Float {
+            format: barb::float::Format::Binary64,
+            operation,
+        }
+    }
+
+    fn single(operation: barb::float::Operation) -> barb::float::Float {
+        barb::float::Float {
+            format: barb::float::Format::Binary32,
+            operation,
+        }
+    }
+
+    const fn at(base: Reg, index: Option<Reg>, scale: u8) -> Address {
+        Address { base, index, scale }
+    }
+
+    #[test]
+    fn scalar_operations_on_memory_compute_into_their_left_operand() {
+        use barb::float::Operation;
+        let cell = at(Reg::Rdi, Some(Reg::R9), 3);
+        assert_eq!(
+            encoded(|a| a.float_load(double(Operation::Add), Reg::Xmm1, Reg::Xmm1, cell, 24)),
+            [0xF2, 0x42, 0x0F, 0x58, 0x4C, 0xCF, 0x18] // addsd 24(%rdi,%r9,8), %xmm1
+        );
+        let high = at(Reg::R13, None, 0);
+        assert_eq!(
+            encoded(|a| a.float_load(double(Operation::Div), Reg::Xmm8, Reg::Xmm8, high, 0)),
+            [0xF2, 0x45, 0x0F, 0x5E, 0x45, 0x00] // divsd 0(%r13), %xmm8
+        );
+        let frame = at(Reg::Rbp, None, 0);
+        assert_eq!(
+            encoded(|a| a.float_load(single(Operation::Sqrt), Reg::Xmm3, Reg::Xmm3, frame, 8)),
+            [
+                0x66, 0x0F, 0xEF, 0xDB, // pxor %xmm3, %xmm3
+                0xF3, 0x0F, 0x51, 0x5D, 0x08, // sqrtss 8(%rbp), %xmm3
+            ]
+        );
+    }
+
+    #[test]
+    fn scalar_operations_on_memory_take_any_result_under_vex() {
+        use barb::float::Operation;
+        let low = at(Reg::Rax, Some(Reg::Rcx), 3);
+        assert_eq!(
+            encoded(|a| a.float_load(double(Operation::Mul), Reg::Xmm2, Reg::Xmm0, low, 24)),
+            [0xC5, 0xFB, 0x59, 0x54, 0xC8, 0x18] // vmulsd 24(%rax,%rcx,8), %xmm0, %xmm2
+        );
+        let cell = at(Reg::Rdi, Some(Reg::R9), 3);
+        assert_eq!(
+            encoded(|a| a.float_load(double(Operation::Add), Reg::Xmm1, Reg::Xmm2, cell, 24)),
+            [0xC4, 0xA1, 0x6B, 0x58, 0x4C, 0xCF, 0x18] // vaddsd 24(%rdi,%r9,8), %xmm2, %xmm1
+        );
+        let high = at(Reg::R12, None, 0);
+        assert_eq!(
+            encoded(|a| a.float_load(single(Operation::Sub), Reg::Xmm10, Reg::Xmm9, high, 0)),
+            [0xC4, 0x41, 0x32, 0x5C, 0x14, 0x24] // vsubss (%r12), %xmm9, %xmm10
+        );
+    }
+
+    #[test]
+    fn scalar_comparisons_read_memory() {
+        let field = at(Reg::Rsi, None, 0);
+        assert_eq!(
+            encoded(|a| a.float_compare_load(Reg::Xmm4, field, 16, 64)),
+            [0x66, 0x0F, 0x2E, 0x66, 0x10] // ucomisd 16(%rsi), %xmm4
+        );
+        let cell = at(Reg::Rax, Some(Reg::R10), 2);
+        assert_eq!(
+            encoded(|a| a.float_compare_load(Reg::Xmm12, cell, 0, 32)),
+            [0x46, 0x0F, 0x2E, 0x24, 0x90] // ucomiss (%rax,%r10,4), %xmm12
         );
     }
 

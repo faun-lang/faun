@@ -1,7 +1,7 @@
 error: `v` is not in scope here
- --> what_a_test_binds_is_not_seen_by_the_calls_other_arguments.fn:7:30
+ --> what_a_test_binds_is_not_seen_by_the_calls_other_arguments.fn:5:30
   |
-7 | first(r) -> pick(r is Ok(v), v)
+5 | first(r) -> pick(r is Ok(v), v)
   |                              ^ the test that binds `v` might not succeed here
   |
   = note: a test binds its names along `&`, in `then`, below its `else` line, and in its clause or arm; an `|` keeps only the names both sides bind

@@ -102,6 +102,16 @@ it gained, and `just eval::standings` writes where Faun stands beside C today.
   counter landed in another register. Block layout and allocation read
   the code around a loop. Until they do not, a claim given up is counted
   in place. Taking a claim by a call was accepted.
+- **Testing for a value laid out before the program runs behind the
+  count's own test, where a claim is given up.** It saved the call, and
+  every program executed fewer machine IR operations, but on x86-64
+  interpreter ran 4.2% more instructions, expression-problem 2.8% and json
+  2.1%: the join after the two tests got its values in callee-saved
+  registers, with moves on the path every claim takes. Testing for the
+  last claim first, with the call on that arm, and for the greatest count
+  second kept richards' 13% and cost interpreter 0.2%. A join takes its
+  places from the first block before it that calls nothing, so the shape
+  of code this common is chosen by measuring it.
 - **Lifting every closed call into a constant.** It took numerals,
   `List.range(256)` and md5's table: mandelbrot's image grew 50% and its
   compile 30%. Lift only a chain that returns a structure, not a number,
@@ -322,6 +332,9 @@ the history. What they taught:
 - **An accumulator returned only reversed is appended to.** Where a walk's accumulator is only pushed onto, passed round, matched for being empty or reversed, and every caller starts it empty, each element is appended and the accumulator returned as it is. The `build-reverse` probe is then its twin: 5.4% fewer instructions on x86-64, 25.6% less fuel on wasm32 and 6.8% fewer cycles on the 6502, the `build` family's spread there 1.07 to 1.00. No Goose program moves.
 - **It waited on a division.** With the rule the list's length bounds the counter, so `i * i % 1000` was of a number of two words, which on the 6502 went through a natural and back, some 12,000 cycles: the probe ran 83% more cycles until a number of several words was divided a word at a time.
 - **`Str.split` can be spelled either way.** Written again as a tokenizer with linked lists, `split-words` runs 0.9% more instructions on x86-64 in an image 0.1% larger, and the Goose `strlist`, `words` and `respond` 1.0%, 0.5% and 0.4% more.
+- **A fold fused into an effectful walk hid its accumulator.** `try_map` over lines read from a file is fused into the reader, where the list it builds is a field of the fold's state and no parameter, so the rule above saw no walk. Applied where the two are fused, with the seed empty there, group-by of the benchmarks runs 1.2% fewer instructions. The seed must be a constant to be fused at all, which a list is only after the last cleanup.
+- **A group gathered in a map was reversed by a second walk.** `grouped` pushed each value in front of its group and reversed every group with `map_values`: the accumulators are values of a map, which no rule about a walk's parameter reaches. Spelled to append, group-by runs 12% fewer instructions and the `tally-grouped` probe 3.6% fewer on x86-64, with 20% less memory on wasm32. The `groups-reverse` probe keeps the old spelling measured.
+- **A walk that returns a push as it is must stay backwards.** A walk reversing in one arm and returning `[x, *built]` in another appended in both, and printed `[1, 2, 99]` for `[99, 2, 1]`.
 
 ## A natural a loop only reads
 
@@ -337,3 +350,23 @@ the history. What they taught:
 
 - **The test copied the natural first.** A conversion to one bit that only a branch reads was a copy to a second register and a mask of the copy, on x86-64. Testing the value where it is, one instruction for two, runs the suite 0.6% fewer instructions and the probes 3.3% fewer (`state` 10%, `power` 11%, `walk` 7%), in images 0.4% smaller, with no cell worse. The Goose `sum` runs 8.0% fewer and `records` 3.8% fewer.
 - **What is left of `sum`'s 23 instructions a number**: the sum, the index and the count are each stored to the stack every time round, because a call on the cold path (the sum outgrowing a word) is in the loop, and whether the sum is an object is asked again after the addition to give it up.
+
+## Sorting a list
+
+- **The cost was the library's spelling.** The merge sort split its list at every level and merged in front of a list it reversed: 1,633 mappings and 183 thousand page faults to sort a million records. Merging neighbouring runs from the bottom up, out of one list into another of the same length, runs union-find of the benchmarks 47% fewer instructions and sort-shapes 33% fewer, and the suite's `sort` 40% fewer on x86-64 and 34% less fuel on wasm32 in 35% to 46% less memory. The sort probes run 4% to 6% more cycles on the 6502.
+- **A position counted in a parameter of its own is a natural.** Nothing bounds it, so each write converted it and checked it at arbitrary precision: 2 billion instructions of 6.2 billion. Written as `left + right - middle` from the two indices the reads bound, it is a word.
+- **A write to a list while one of its stored strings is held copies the list.** A list of short strings keeps them in its own buffer, and a string read from it is a view of that buffer, which claims it. Sorting runs of 8 by insertion where the list lies ran 9% to 13% fewer instructions on numbers and took 37 seconds for the 50,000 strings of `strsort`, 20 million page faults, though it counted only 16% more instructions: a block copy is one instruction. A loop that moves each of 20,000 such strings down one place takes 1.3 million page faults with any sort. Owning the view where a write to its list follows would cost 13 bytes; it is not done.
+- **A sort of a constant list folds for fewer elements.** Worked out while compiling for 32 numbers and not for 40, where the sort over lists was for 64 and not for 128. Three expectations of 17 to 40 elements in the library grew its expectations 30 KB on the 6502, past the 64 KiB it addresses; they are tests of the compiler now.
+- **Instructions hid it and page faults showed it.** The verdict was better and the flag was a 16% rise; the fault count beside it went from 57 thousand to 20 million.
+
+## A loop's helpers
+
+- **A float numeral spent a loop's inlining allowance.** Inlining prices a definition before anything folds, and charges the caller for what is copied inside a copy. The first numeral in a caller is `F64.of_decimal` and the conversion under it, 3,770 to 3,850 of the caller's 4,096 entries, all folded to a constant later. So the benchmarks' histogram kept `to_byte`, 45 entries, as five calls a pixel, and local-laplacian kept `far` and one `Image.at` of two. blake3 is another case: a copy of `mix` is 640 entries unfolded, and six of the eight spend the allowance.
+- **The same accident keeps `F64.round_of_nat` a call, which is what its callers want.** Leaving a call on constants to the fold frees the allowance: local-laplacian ran 17% fewer instructions, but histogram 31% more and raytrace 10% more in an image 15% larger. The freed allowance copied `round_of_nat` whole, 1,820 entries a site, where as a call the range at six of histogram's seven sites selects its cheap clause.
+- **A price before folding cannot tell helpers apart.** Counted with what they call, `to_byte` is 1,284 entries and `round_of_nat` 1,940; simplified, 184 and 377. So helpers are priced again after cleanup, where `Image.at` is 91, `far` 40 and `mix` 339.
+- **Copying after cleanup, into loops that enter no other.** On x86-64 local-laplacian runs 17.3% fewer instructions in an image 0.8% smaller, histogram 12.5% fewer in one 1.5% larger, and the `widths` probe 38% fewer, 25% fewer cycles on the 6502 in an image 7.8% larger. Nothing else in the suite moves.
+- **Copying into every loop costs size for nothing.** particles was 28.8% larger for 0.6% fewer instructions, raytrace 12% larger and cd 8.8% larger, each copy sitting beside an inner loop where the time goes. Only histogram lost by the narrower rule, 12.5% fewer where it ran 16.6% fewer: one of its two folds calls `widen` on a path it never takes.
+- **A helper that enters a loop is that loop's one caller.** blur's `enter` passes its loop a start of 0 and the list's length. Copied to its two call sites, the loop had two callers, lost both facts and blur ran 10.5% more instructions. jacobi-2d ran 2.2% fewer with its `destination` copied, in an image 2.8% larger, and is left.
+- **A wider copy for loops was worse by score** when every loop was visited: at 384 entries blake3 ran 16% fewer instructions, but perft was 2.3% larger on x86-64 and 4.6% on wasm32 for 1.3% fewer. Under the narrower rule blake3's rounds are not visited at all, because the loop also enters the walk that permutes the message, so two of eight `mix` calls a round remain.
+- **Reading through a wrapper split a float's rank.** A copied rank ends in a choice of two `U64`, by the sign. Where a comparison followed in tail position, `reread` wrote it in both arms, and the machine tier, which reads the order from the choice, found no rank: cd ran 1.3% more instructions. With a match on one value in the only wrapper its type has left unread, cd is where it was, gorilla runs 4.3% fewer instructions and error-handling is 3.0% smaller; the 6502's `call_with_arguments` rung takes 163 cycles for 158 in 167 bytes for 171.
+- **raytrace runs 4.4% more instructions and is not explained.** With the rank copied into its fold over the spheres, every rank is still read as a float comparison, but the machine tier also canonicalizes the nearest distance where it is stored, a test and a store that is never taken, each sphere. Called, the rank is read through the call and leaves nothing.

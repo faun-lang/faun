@@ -37,7 +37,6 @@ fn baseline_for(asked: u32) -> String {
     format!(
         "import std.host {{Host}}
 
-main! : Host => []
 main!(host) -> host.exit!(if host.stdin.read!({asked}) is Ok(_) then 1 else 0)
 "
     )
@@ -57,10 +56,7 @@ fn baseline_of(source: &str) -> String {
 }
 
 /// What the first rung is measured past.
-const EMPTY: &str = "import std.host {Host}
-
-main! : Host => []
-main!(host) -> host.exit!(0)
+const EMPTY: &str = "main!(host) -> host.exit!(0)
 ";
 
 /// The baseline itself, for a read of 255 bytes, held whole: start-up, the
@@ -80,10 +76,7 @@ fn baseline() {
 fn exit_with_a_constant() {
     rung_past_nothing(
         "exit_with_a_constant",
-        "import std.host {Host}
-
-main! : Host => []
-main!(host) -> host.exit!(42)
+        "main!(host) -> host.exit!(42)
 ",
         &[],
         42,
@@ -105,10 +98,7 @@ main!(host) -> host.exit!(42)
 fn add_two_bytes() {
     rung(
         "add_two_bytes",
-        "import std.host {Host}
-
-main! : Host => []
-main!(host) -> (
+        "main!(host) -> (
   status = if host.stdin.read!(2) is Ok(Data([a, b])) then a + b else 0
   host.exit!(status)
 )
@@ -131,10 +121,7 @@ main!(host) -> (
 fn add_two_words() {
     rung(
         "add_two_words",
-        "import std.host {Host}
-
-main! : Host => []
-main!(host) -> (
+        "main!(host) -> (
   status = if host.stdin.read!(4) is Ok(Data([a0, a1, b0, b1])) then (
     (low, high) = (U16.of_le_bytes(a0, a1) + U16.of_le_bytes(b0, b1)).to_le_bytes()
     low ^ high
@@ -158,10 +145,7 @@ main!(host) -> (
 fn larger_of_two() {
     rung(
         "larger_of_two",
-        "import std.host {Host}
-
-main! : Host => []
-main!(host) -> (
+        "main!(host) -> (
   status = if host.stdin.read!(2) is Ok(Data([a, b])) then (if a < b then b else a) else 0
   host.exit!(status)
 )
@@ -185,10 +169,7 @@ main!(host) -> (
 fn counted_loop() {
     rung(
         "counted_loop",
-        "import std.host {Host}
-
-main! : Host => []
-main!(host) -> (
+        "main!(host) -> (
   status = if host.stdin.read!(10) is Ok(Data(bytes)) then List.range(10).fold(U8.zero, |sum, i| sum + bytes.get(i).ok_or(0)) else 0
   host.exit!(status)
 )
@@ -211,10 +192,7 @@ main!(host) -> (
 fn sum_a_list() {
     rung(
         "sum_a_list",
-        "import std.host {Host}
-
-main! : Host => []
-main!(host) -> (
+        "main!(host) -> (
   status = if host.stdin.read!(255) is Ok(Data(bytes)) then bytes.sum() else 0
   host.exit!(status)
 )
@@ -239,10 +217,7 @@ main!(host) -> (
 fn reverse_a_list() {
     writing_rung(
         "reverse_a_list",
-        "import std.host {Host}
-
-main! : Host => []
-main!(host) -> (
+        "main!(host) -> (
   status = if host.stdin.read!(255) is Ok(Data(bytes)) then (
     _ = host.stdout.write!(bytes.reverse())
     0
@@ -267,10 +242,7 @@ main!(host) -> (
 fn string_length() {
     rung(
         "string_length",
-        "import std.host {Host}
-
-main! : Host => []
-main!(host) -> (
+        "main!(host) -> (
   status = if host.stdin.read!(255) is Ok(Data(bytes)) then U8.wrap(bytes.find_index(|byte| byte == 0).ok_or(bytes.len())) else 0
   host.exit!(status)
 )
@@ -292,10 +264,7 @@ main!(host) -> (
 fn multiply_bytes() {
     rung(
         "multiply_bytes",
-        "import std.host {Host}
-
-main! : Host => []
-main!(host) -> (
+        "main!(host) -> (
   status = if host.stdin.read!(2) is Ok(Data([a, b])) then (
     (low, high) = (U16.wrap(a) * U16.wrap(b)).to_le_bytes()
     low ^ high
@@ -319,10 +288,7 @@ main!(host) -> (
 fn divide_words() {
     rung(
         "divide_words",
-        "import std.host {Host}
-
-main! : Host => []
-main!(host) -> (
+        "main!(host) -> (
   status = if host.stdin.read!(4) is Ok(Data([a0, a1, b0, b1])) then (
     (low, high) = (U16.of_le_bytes(a0, a1) / U16.of_le_bytes(b0, b1)).to_le_bytes()
     low ^ high
@@ -346,9 +312,7 @@ main!(host) -> (
 fn match_a_tag() {
     rung(
         "match_a_tag",
-        "import std.host {Host}
-
-Op : [Add, Sub, And, Or]
+        "Op : [Add, Sub, And, Or]
 
 decode : U8 -> Op
 decode(0) -> Add
@@ -362,7 +326,6 @@ apply(Sub, a, b) -> a - b
 apply(And, a, b) -> a & b
 apply(Or, a, b) -> a | b
 
-main! : Host => []
 main!(host) -> (
   status = if host.stdin.read!(3) is Ok(Data([code, a, b])) then apply(decode(code), a, b) else 0
   host.exit!(status)
@@ -385,14 +348,11 @@ main!(host) -> (
 fn update_a_record() {
     rung(
         "update_a_record",
-        "import std.host {Host}
-
-Player : {x: U8, y: U8, health: U8}
+        "Player : {x: U8, y: U8, health: U8}
 
 hit : (Player, U8) -> Player
 hit(Player(fields), damage) -> Player({health: fields.health - damage, *fields})
 
-main! : Host => []
 main!(host) -> (
   status = if host.stdin.read!(4) is Ok(Data([x, y, health, damage])) then (
     player = hit(Player({x: x, y: y, health: health}), damage)
@@ -410,22 +370,19 @@ main!(host) -> (
 
 /// Rung 13: functions of two and four arguments, each called twice.
 ///
-/// By hand: 73 cycles and 62 bytes. Faun: 158 and 171, 2 times the cycles
+/// By hand: 73 cycles and 62 bytes. Faun: 163 and 167, 2 times the cycles
 /// and 3 times the bytes. The main cost: every call is inlined, as by hand;
 /// the cost is the read of rung 2, for six elements.
 #[test]
 fn call_with_arguments() {
     rung(
         "call_with_arguments",
-        "import std.host {Host}
-
-gap : (U8, U8) -> U8
+        "gap : (U8, U8) -> U8
 gap(a, b) -> if a < b then b - a else a - b
 
 distance : (U8, U8, U8, U8) -> U8
 distance(x0, y0, x1, y1) -> gap(x0, x1) + gap(y0, y1)
 
-main! : Host => []
 main!(host) -> (
   status = if host.stdin.read!(6) is Ok(Data([x0, y0, x1, y1, x2, y2])) then distance(x0, y0, x1, y1) + distance(x1, y1, x2, y2) else 0
   host.exit!(status)
@@ -433,8 +390,8 @@ main!(host) -> (
 ",
         &[1, 50, 40, 20, 3, 90],
         176,
-        158,
-        171,
+        163,
+        167,
     );
 }
 
@@ -449,12 +406,9 @@ main!(host) -> (
 fn recursion() {
     rung(
         "recursion",
-        "import std.host {Host}
-
-fibonacci : U8 -> U8
+        "fibonacci : U8 -> U8
 fibonacci(n) -> if n < 2 then n else fibonacci(n - 1) + fibonacci(n - 2)
 
-main! : Host => []
 main!(host) -> (
   status = if host.stdin.read!(1) is Ok(Data([n])) then fibonacci(n) else 0
   host.exit!(status)
@@ -480,10 +434,7 @@ main!(host) -> (
 fn closure() {
     rung(
         "closure",
-        "import std.host {Host}
-
-main! : Host => []
-main!(host) -> (
+        "main!(host) -> (
   status = if host.stdin.read!(255) is Ok(Data([limit, *rest])) then U8.wrap(rest.count(|byte| byte > limit)) else 0
   host.exit!(status)
 )
@@ -505,15 +456,12 @@ main!(host) -> (
 fn fletcher() {
     rung(
         "fletcher",
-        "import std.host {Host}
-
-fletcher16 : List(U8) -> (U16, U16)
+        "fletcher16 : List(U8) -> (U16, U16)
 fletcher16(bytes) -> bytes.fold((U16.zero, U16.zero), |(low, high), byte| (
   next = (low + U16.wrap(byte)) % 255
   (next, (high + next) % 255)
 ))
 
-main! : Host => []
 main!(host) -> (
   status = if host.stdin.read!(255) is Ok(Data(bytes)) then (
     (low, high) = fletcher16(bytes)
@@ -538,12 +486,9 @@ main!(host) -> (
 fn lookup_table() {
     rung(
         "lookup_table",
-        "import std.host {Host}
-
-wave : List(U8)
+        "wave : List(U8)
 wave = [0, 49, 90, 117, 127, 117, 90, 49, 0, 207, 166, 139, 129, 139, 166, 207]
 
-main! : Host => []
 main!(host) -> (
   status = if host.stdin.read!(1) is Ok(Data([step])) then wave.get((step & 15).to_nat()).ok_or(0) else 0
   host.exit!(status)
@@ -566,10 +511,7 @@ main!(host) -> (
 fn histogram() {
     rung(
         "histogram",
-        "import std.host {Host}
-
-main! : Host => []
-main!(host) -> (
+        "main!(host) -> (
   status = if host.stdin.read!(255) is Ok(Data(bytes)) then (
     counts = bytes.fold(List.repeat(U8.zero, 8), |counts, byte| counts.update((byte & 7).to_nat(), |count| count + 1))
     counts.fold(U8.zero, |mixed, count| mixed * 3 + count)
@@ -593,9 +535,7 @@ main!(host) -> (
 fn tile_lookup() {
     rung(
         "tile_lookup",
-        "import std.host {Host}
-
-map : List(U8)
+        "map : List(U8)
 map = [
   1, 1, 1, 1, 1, 1, 1, 1,
   1, 0, 0, 0, 0, 0, 0, 1,
@@ -607,7 +547,6 @@ map = [
   1, 1, 1, 1, 1, 1, 1, 1,
 ]
 
-main! : Host => []
 main!(host) -> (
   status = if host.stdin.read!(2) is Ok(Data([x, y])) then map.get((y & 7).to_nat() * 8 + (x & 7).to_nat()).ok_or(0) else 0
   host.exit!(status)

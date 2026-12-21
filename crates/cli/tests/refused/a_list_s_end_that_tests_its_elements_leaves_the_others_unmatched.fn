@@ -1,10 +1,7 @@
-import std.host {Host}
-
 last_zero : List(Nat) -> Nat
 last_zero([*, 0]) -> 1
 last_zero([]) -> 0
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   host.exit!(U8.wrap(last_zero([args.len()])))

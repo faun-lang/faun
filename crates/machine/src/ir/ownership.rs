@@ -136,6 +136,12 @@ impl Liveness {
         }
     }
 
+    /// The place of the last reading of `value`: the region's exit where it
+    /// leaves with it, and none where nothing reads it.
+    pub(super) fn last(&self, value: ValueId) -> Option<usize> {
+        self.last.get(&value).copied()
+    }
+
     /// The instruction reading `value` last and nowhere else in itself, where
     /// that is not the region's exit.
     pub(super) fn last_single_use(&self, value: ValueId) -> Option<usize> {
@@ -414,9 +420,27 @@ pub(super) struct Ownership<'a> {
 struct Reads<'a> {
     passed: &'a mut [bool],
     consumed: &'a mut Vec<ValueId>,
-    /// Cells read from a loop parameter's fields, or from theirs, by the
-    /// parameter's place.
+    /// Cells and buffers read from a loop parameter's fields, or from
+    /// theirs, by the parameter's place.
     walked: HashMap<ValueId, usize>,
+    crossed: Vec<Crossing>,
+}
+
+/// A value a loop's `continue` passes on in place `into` that is the
+/// parameter in place `from`, or was read from its fields.
+#[derive(Clone, Copy)]
+struct Crossing {
+    into: usize,
+    from: usize,
+    value: ValueId,
+}
+
+/// Which parameters a loop borrows, and from which of them each is lent
+/// what it goes round with: its place, then the other's.
+#[derive(Clone, Default)]
+struct Loan {
+    borrowed: Vec<bool>,
+    crossed: Vec<(usize, usize)>,
 }
 
 /// The values some instruction in a region, or its exit, takes a claim to.
@@ -494,7 +518,7 @@ pub(super) fn taken_by(
         Op::Convert { value } if source.class(value) == source.class(results[0]) => {
             out.push(value);
         }
-        Op::Call { function, args } => out.extend(
+        Op::Call { function, args, .. } => out.extend(
             source
                 .values(args)
                 .iter()
@@ -515,36 +539,65 @@ pub(super) fn taken_by(
 }
 
 /// Which parameters of a loop of body `body` it borrows rather than owns:
-/// each a managed value every way round forwards as it came, or a cell
-/// read from its fields, in its own place, and nothing in the loop takes,
-/// hands elsewhere or leaves with. The value it started from lives past
-/// the loop, and every cell reached from it lives as long, so no claim of
-/// the loop's own is needed to keep it: none is taken on the way in, none
-/// carried round, and none given up on the way out. A walk down a tree
-/// borrows the tree as a read of one field does.
-fn borrowed_loop(source: &Program, body: RegionId, ownership: Ownership<'_>) -> Vec<bool> {
+/// each a managed value every way round forwards as it came, or a cell or
+/// buffer read from the fields of one the loop borrows, and nothing in the
+/// loop takes, hands elsewhere or leaves with. The value it started from
+/// lives past the loop, and everything reached from it lives as long, so
+/// no claim of the loop's own is needed to keep it: none is taken on the
+/// way in, none carried round, and none given up on the way out. A walk
+/// down a tree borrows the tree as a read of one field does, and a walk
+/// that goes on from an element of a list it borrows borrows that.
+fn borrowed_loop(source: &Program, body: RegionId, ownership: Ownership<'_>) -> Loan {
     let params = source.values(source.region(body).params);
     let mut passed = vec![true; params.len()];
     let mut consumed = Vec::new();
-    loop_reads(
-        source,
-        body,
-        params,
-        Continuation::Tracked,
-        ownership,
-        &mut Reads {
-            passed: &mut passed,
-            consumed: &mut consumed,
-            walked: HashMap::default(),
-        },
-    );
-    params
+    let mut reads = Reads {
+        passed: &mut passed,
+        consumed: &mut consumed,
+        walked: HashMap::default(),
+        crossed: Vec::new(),
+    };
+    let continuation = Continuation::Tracked;
+    loop_reads(source, body, params, continuation, ownership, &mut reads);
+    let crossed = reads.crossed;
+    let mut borrowed: Vec<bool> = params
         .iter()
         .zip(passed)
         .map(|(&param, passed)| {
             passed && managed(source.class(param)) && !consumed.contains(&param)
         })
-        .collect()
+        .collect();
+    settle_crossings(params, &crossed, &mut borrowed);
+    let lent = |crossing: &&Crossing| borrowed[crossing.into];
+    let crossed = crossed.iter().filter(lent);
+    Loan {
+        crossed: crossed
+            .map(|crossing| (crossing.into, crossing.from))
+            .collect(),
+        borrowed,
+    }
+}
+
+/// Stop borrowing each place that goes round with a value from a place
+/// the loop does not borrow: nothing keeps that value past the loop. Such
+/// a place owns what it is passed, so a parameter passed on to it is taken.
+fn settle_crossings(params: &[ValueId], crossed: &[Crossing], borrowed: &mut [bool]) {
+    loop {
+        let mut changed = false;
+        for &Crossing { into, from, value } in crossed {
+            if borrowed[into] && !borrowed[from] {
+                borrowed[into] = false;
+                changed = true;
+            }
+            if !borrowed[into] && borrowed[from] && params[from] == value {
+                borrowed[from] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -566,15 +619,15 @@ fn loop_reads(
     for (op, results) in source.walk(region) {
         taken_by(source, op, results, ownership, reads.consumed);
         match *op {
-            Op::CellField { cell, .. }
+            Op::CellField { cell: holder, .. } | Op::BufferField { buffer: holder, .. }
                 if source.walks_borrow
                     && matches!(continuation, Continuation::Tracked)
-                    && source.class(results[0]).is_cell() =>
+                    && held_by_address(source.class(results[0])) =>
             {
                 let place = params
                     .iter()
-                    .position(|&param| param == cell)
-                    .or_else(|| reads.walked.get(&cell).copied());
+                    .position(|&param| param == holder)
+                    .or_else(|| reads.walked.get(&holder).copied());
                 if let Some(place) = place {
                     reads.walked.insert(results[0], place);
                 }
@@ -615,13 +668,26 @@ fn leaving_reads(
         return;
     }
     for (at, &value) in leaving.iter().enumerate() {
-        if params.get(at) == Some(&value) || reads.walked.get(&value) == Some(&at) {
-            continue;
+        let from = params
+            .iter()
+            .position(|&param| param == value)
+            .or_else(|| reads.walked.get(&value).copied());
+        match from {
+            Some(from) if from == at => {}
+            Some(from) if source.walks_borrow && at < params.len() => {
+                reads.crossed.push(Crossing {
+                    into: at,
+                    from,
+                    value,
+                });
+            }
+            _ => {
+                if let Some(passed) = reads.passed.get_mut(at) {
+                    *passed = false;
+                }
+                reads.consumed.push(value);
+            }
         }
-        if let Some(passed) = reads.passed.get_mut(at) {
-            *passed = false;
-        }
-        reads.consumed.push(value);
     }
 }
 
@@ -633,7 +699,7 @@ pub(super) fn taken(owned: &[Vec<bool>], function: FunctionId) -> &[bool] {
 /// Which parameters each loop borrows, by its body, evaluated once for
 /// the whole program: a loop's after every loop within it, which reading
 /// it asks of.
-pub(super) struct Borrows(Vec<Option<Vec<bool>>>);
+pub(super) struct Borrows(Vec<Option<Loan>>);
 
 impl Borrows {
     pub(super) fn of(source: &Program, owned: &[Vec<bool>]) -> Self {
@@ -676,10 +742,16 @@ impl Borrows {
 
     /// Which parameters the loop of body `body` borrows, in order.
     pub(super) fn of_loop(&self, body: RegionId) -> impl Iterator<Item = bool> + '_ {
-        self.0[body.index()]
-            .iter()
-            .flatten()
-            .copied()
+        let loan = self.0[body.index()].iter();
+        loan.flat_map(|loan| loan.borrowed.iter().copied())
             .chain(std::iter::repeat(false))
+    }
+
+    /// The places of the loop of body `body` it borrows that go round with
+    /// what another of them lends, each with that other place.
+    pub(super) fn crossed(&self, body: RegionId) -> &[(usize, usize)] {
+        self.0[body.index()]
+            .as_ref()
+            .map_or(&[], |loan| &loan.crossed)
     }
 }

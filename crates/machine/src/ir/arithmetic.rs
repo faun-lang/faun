@@ -148,6 +148,14 @@ impl WordWidth {
                 unreachable!("comparison lowered separately")
             }
         };
+        // A quotient and a remainder are evaluated whole, so one the tier
+        // above proved narrower than its operands is read as it stands.
+        if matches!(op, Operation::Div | Operation::Mod)
+            && matches!(result, Class::Bounded(_))
+            && class.fits(Class::Word, self)
+        {
+            return b.fit_word(result, computed);
+        }
         self.at(b, computed, result)
     }
 

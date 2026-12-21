@@ -217,7 +217,7 @@ impl Read<'_> {
             Op::BufferDifference { shape, .. }
             | Op::BufferConcat { shape, .. }
             | Op::BufferExtend { shape, .. } => byte(p, shape),
-            Op::Call { function, args } => p
+            Op::Call { function, args, .. } => p
                 .values(args)
                 .iter()
                 .enumerate()

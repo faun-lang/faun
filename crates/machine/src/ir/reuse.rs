@@ -363,7 +363,7 @@ impl<'a> Wanted<'a> {
         for (op, results) in source.walk(region) {
             match *op {
                 Op::CellField { cell, .. } => self.pass(&[cell], results),
-                Op::Call { function, args } => {
+                Op::Call { function, args, .. } => {
                     if let Some(body) = source.function(function).body() {
                         let params = source.values(source.region(body).params);
                         self.pass(source.values(args), params);

@@ -5,6 +5,8 @@
 //! so an object in them has the even address a natural's must have, and the
 //! data does where the code loads constants from it. Nothing else is padded. Section headers and a `.symtab` are written only for
 //! [`SymbolTable::Written`], so `perf` and `objdump -d` can name functions.
+//! With them goes [DWARF](crate::linux::dwarf) for each function that has a site,
+//! so a debugger can show where source defines it.
 //! Every address is a displacement within one mapping, so `ET_DYN` needs no
 //! `PT_DYNAMIC`, relocation processing or interpreter. An absolute immediate
 //! is two bytes shorter but needs a fixed load address.
@@ -13,6 +15,8 @@ use crate::Code;
 use faun_machine::ir::{Origin, Program};
 use faun_machine::targets::SymbolTable;
 use faun_machine::targets::bytes::{Bytes, len32};
+
+use crate::linux::dwarf::{self, Defined, Dwarf, Run};
 
 pub(crate) const EHDR_LEN: u16 = 64;
 pub(crate) const PHDR_LEN: u16 = 56;
@@ -70,6 +74,8 @@ struct Sections {
     symtab: usize,
     strtab: usize,
     shstrtab: usize,
+    /// Follows the section names in the file.
+    debug: Option<Dwarf>,
     headers: usize,
     names: Vec<u8>,
 }
@@ -94,6 +100,10 @@ const TEXT_NAME: u32 = 1;
 const SYMTAB_NAME: u32 = 7;
 const STRTAB_NAME: u32 = 15;
 const SHSTRTAB_NAME: u32 = 23;
+const DEBUG_SECTION_NAMES: &[u8] = b".debug_abbrev\0.debug_info\0.debug_line\0";
+const DEBUG_ABBREV_NAME: u32 = 33;
+const DEBUG_INFO_NAME: u32 = 47;
+const DEBUG_LINE_NAME: u32 = 59;
 
 impl Sections {
     fn new(code: &Code, program: &Program, text: usize, end: usize) -> Self {
@@ -108,7 +118,15 @@ impl Sections {
         let symtab_len = usize::try_from(count * SYM_LEN).expect("a symbol table in memory");
         let strtab = symtab + symtab_len;
         let shstrtab = strtab + names.len();
-        let headers = (shstrtab + SECTION_NAMES.len()).next_multiple_of(ALIGN);
+        let defined = Self::defined(code, program, text);
+        let debug = dwarf::describe(&defined, &Self::runs(code, program, text));
+        let debug_len = debug.as_ref().map_or(0, |debug| {
+            DEBUG_SECTION_NAMES.len()
+                + debug.abbreviations.len()
+                + debug.information.len()
+                + debug.lines.len()
+        });
+        let headers = (shstrtab + SECTION_NAMES.len() + debug_len).next_multiple_of(ALIGN);
         Self {
             functions,
             text,
@@ -116,9 +134,56 @@ impl Sections {
             symtab,
             strtab,
             shstrtab,
+            debug,
             headers,
             names,
         }
+    }
+
+    /// Each function with a site, by address. Of functions that share code,
+    /// the first has it.
+    fn defined<'a>(code: &Code, program: &'a Program, text: usize) -> Vec<Defined<'a>> {
+        let mut defined: Vec<Defined<'a>> = Vec::new();
+        for (at, &(id, from)) in code.functions.iter().enumerate() {
+            let function = program.function(id);
+            let Some(site) = function.site else { continue };
+            let from = as64(text + from);
+            if defined.last().is_some_and(|last| last.to > from) {
+                continue;
+            }
+            let to = code.functions[at..]
+                .iter()
+                .map(|&(_, next)| as64(text + next))
+                .find(|&next| next > from)
+                .unwrap_or_else(|| as64(text + code.bytes.len()));
+            defined.push(Defined {
+                name: program.name(function.name),
+                file: program.name(site.file),
+                line: site.line,
+                from,
+                to,
+            });
+        }
+        defined
+    }
+
+    fn runs<'a>(code: &Code, program: &'a Program, text: usize) -> Vec<Run<'a>> {
+        let run = |run: &crate::Run| Run {
+            file: program.name(run.site.file),
+            line: run.site.line,
+            from: as64(text + run.from),
+            to: as64(text + run.to),
+        };
+        code.runs.iter().map(run).collect()
+    }
+
+    const fn section_names_len(&self) -> usize {
+        SECTION_NAMES.len()
+            + if self.debug.is_some() {
+                DEBUG_SECTION_NAMES.len()
+            } else {
+                0
+            }
     }
 
     fn symbols(code: &Code, program: &Program) -> Vec<Symbol> {
@@ -150,7 +215,7 @@ impl Sections {
     fn header_fields(&self) -> HeaderFields {
         HeaderFields {
             shoff: as64(self.headers),
-            shnum: 5,
+            shnum: if self.debug.is_some() { 8 } else { 5 },
             shstrndx: 4,
         }
     }
@@ -176,7 +241,13 @@ impl Sections {
         }
         out.bytes(&self.names);
         out.bytes(SECTION_NAMES);
-        out.bytes(&vec![0; self.headers - self.shstrtab - SECTION_NAMES.len()]);
+        if let Some(debug) = &self.debug {
+            out.bytes(DEBUG_SECTION_NAMES);
+            out.bytes(&debug.abbreviations);
+            out.bytes(&debug.information);
+            out.bytes(&debug.lines);
+        }
+        out.bytes(&vec![0; self.headers - out.len()]);
         self.write_headers(out, text_len);
     }
 
@@ -217,8 +288,22 @@ impl Sections {
         );
         section(
             out,
-            string_table(SHSTRTAB_NAME, self.shstrtab, SECTION_NAMES.len()),
+            string_table(SHSTRTAB_NAME, self.shstrtab, self.section_names_len()),
         );
+        self.write_debug_headers(out);
+    }
+
+    fn write_debug_headers(&self, out: &mut Bytes) {
+        let Some(debug) = &self.debug else { return };
+        let mut offset = self.shstrtab + self.section_names_len();
+        for (name, bytes) in [
+            (DEBUG_ABBREV_NAME, &debug.abbreviations),
+            (DEBUG_INFO_NAME, &debug.information),
+            (DEBUG_LINE_NAME, &debug.lines),
+        ] {
+            section(out, unloaded(name, offset, bytes.len()));
+            offset += bytes.len();
+        }
     }
 }
 
@@ -240,6 +325,21 @@ const fn string_table(name: u32, offset: usize, len: usize) -> SectionHeader {
     SectionHeader {
         name,
         kind: 3,
+        flags: 0,
+        offset,
+        len,
+        link: 0,
+        info: 0,
+        align: 1,
+        entry: 0,
+    }
+}
+
+/// Bytes a debugger reads from the file and the program never maps.
+const fn unloaded(name: u32, offset: usize, len: usize) -> SectionHeader {
+    SectionHeader {
+        name,
+        kind: 1,
         flags: 0,
         offset,
         len,
@@ -473,6 +573,83 @@ mod tests {
         assert_eq!(&named[58..64], &[64, 0, 5, 0, 4, 0]); // shentsize, shnum, shstrndx
         let tables = &named[plain.len()..];
         assert!(tables.windows(6).any(|name| name == b".text\0"));
+    }
+
+    /// A section's bytes, found by its index among the section headers.
+    fn section_bytes(image: &[u8], index: usize) -> &[u8] {
+        let field = |at: usize| {
+            usize::try_from(u64::from_le_bytes(image[at..at + 8].try_into().unwrap())).unwrap()
+        };
+        let header = field(40) + index * usize::from(SHDR_LEN);
+        let offset = field(header + 24);
+        &image[offset..offset + field(header + 32)]
+    }
+
+    #[test]
+    fn describes_only_a_function_with_a_site() {
+        let hello = faun_machine::programs::hello_world();
+        let mut sited = hello.clone();
+        sited.note_site(sited.entry(), "hello.fn", 3);
+        let named = crate::X86_64_LINUX.emit_with(&hello, SymbolTable::Written);
+        let described = crate::X86_64_LINUX.emit_with(&sited, SymbolTable::Written);
+
+        assert_eq!(&described[58..64], &[64, 0, 8, 0, 4, 0]); // shentsize, shnum, shstrndx
+        let section_names = section_bytes(&described, 4);
+        assert!(section_names.ends_with(DEBUG_SECTION_NAMES));
+        let name_at = |at: u32| &section_names[usize::try_from(at).unwrap()..];
+        assert!(name_at(DEBUG_ABBREV_NAME).starts_with(b".debug_abbrev\0"));
+        assert!(name_at(DEBUG_INFO_NAME).starts_with(b".debug_info\0"));
+        assert!(name_at(DEBUG_LINE_NAME).starts_with(b".debug_line\0"));
+        let lines = section_bytes(&described, 7);
+        assert!(lines.windows(9).any(|name| name == b"hello.fn\0"));
+        assert_eq!(section_bytes(&described, 2), section_bytes(&named, 2));
+
+        // A site changes nothing the program runs, and nothing in an image
+        // written without symbols.
+        let loaded = self::hello().len();
+        assert_eq!(&described[64..loaded], &named[64..loaded]);
+        assert_eq!(crate::X86_64_LINUX.emit(&sited), self::hello());
+    }
+
+    /// The x86 code of the regex example, and the program it is of.
+    fn regex(platform: &faun_frontend::platform::Platform) -> (Code, Program) {
+        let entry =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/regex.fn");
+        let barb = faun_frontend::lower_to_barb(&entry, platform).unwrap();
+        let target = &crate::X86_64_LINUX;
+        let machine =
+            faun_driver::lower_to_machine_ir(&faun_driver::optimize(barb, target), target);
+        let mut program = target
+            .prepare(&machine.map_err(String::from).unwrap())
+            .unwrap();
+        let options = crate::Options {
+            level: crate::Level::DEFAULT,
+            frame_pointers: crate::FramePointers::Kept,
+        };
+        let selection = crate::select(&program, options, crate::linux::system::ROUTINES).unwrap();
+        let mut linux = crate::linux::system::Linux::for_selection(&selection, &mut program);
+        let code = crate::generate(&mut program, &selection, options, &mut linux, 0).unwrap();
+        (code, program)
+    }
+
+    #[test]
+    fn instructions_are_at_the_lines_source_wrote_them_for() {
+        let platform = faun_driver::platform(&crate::X86_64_LINUX);
+        let (plain, _) = regex(&platform);
+        assert!(plain.runs.is_empty());
+
+        let (code, program) = regex(&platform.with_source_locations());
+        assert_eq!(code.bytes, plain.bytes);
+        let mut end = 0;
+        for run in &code.runs {
+            assert!(end <= run.from && run.from < run.to && run.to <= code.bytes.len());
+            end = run.to;
+        }
+        // Not only calls have a line.
+        let here = |run: &&crate::Run| program.name(run.site.file).ends_with("regex.fn");
+        let written: Vec<_> = code.runs.iter().filter(here).collect();
+        assert!(written.iter().any(|run| code.bytes[run.from] == 0xE8));
+        assert!(written.iter().any(|run| code.bytes[run.from] != 0xE8));
     }
 
     /// The writable segment's file offset, address and length in memory.

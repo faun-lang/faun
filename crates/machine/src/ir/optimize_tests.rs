@@ -390,6 +390,45 @@ fn removes_unused_pure_branch() {
     assert_eq!(count(&held, |_| true), 1, "the constant it returns");
 }
 
+/// A branch choosing a number, each arm handing on beside it `list`, or
+/// `other` in one arm where `changed`.
+fn handing_on(changed: bool) -> Program {
+    let list = Class::Buffer(test_support::BUFFERS);
+    let params = [("list", list), ("other", list), ("test", Class::Word)];
+    let (mut p, main) = test_support::program_with_params("main", &params);
+    p.define(main, |b, args| {
+        let shape = b.shape(&[Class::Word]);
+        let [zero, one] = [0, 1].map(|value| b.constant(Class::Word, value));
+        let chosen = b.if_(
+            args[2],
+            &[list, Class::Word],
+            |b| b.yield_(&[args[0], zero]),
+            |b| b.yield_(&[if changed { args[1] } else { args[0] }, one]),
+        );
+        let at = super::BufferPosition::new(chosen[0], zero);
+        let first = b.buffer_field(Class::Word, shape, at, 0);
+        let sum = b.binary(Binary::Add, first, chosen[1]);
+        b.ret(&[sum]);
+    });
+    validate(&p).expect("a sound program");
+    p
+}
+
+/// What both arms of a branch hand on as it came is read from before the
+/// branch, a list as a number is; what an arm changes still crosses it.
+#[test]
+fn reads_what_both_arms_hand_on_from_before_the_branch() {
+    for (changed, crossing) in [(false, 1), (true, 2)] {
+        let pruned = super::prune::prune(&handing_on(changed));
+        validate(&pruned).expect("a sound program");
+        let body = pruned.function(pruned.entry()).body().expect("a body");
+        let results = pruned
+            .walk_within(body)
+            .find_map(|(op, results)| is_if(op).then_some(results.len()));
+        assert_eq!(results, Some(crossing));
+    }
+}
+
 #[test]
 fn runs_optimization_stages_independently() {
     let p = tagged([1, 0]);
@@ -528,6 +567,124 @@ fn shifts_for_power_of_two_quotient() {
         assert_eq!(count(&held, is_shift), shifts, "a quotient by {by}");
         assert_eq!(returns(&held), BigUint::from(384 / by), "384 over {by}");
     }
+}
+
+/// How many products are left of `value * (1 << count)` wrapped at 64 bits,
+/// with the count read at `counted`, checked against the wrapped product.
+fn wrapped_power_products(counted: Class, value: u64, count: u64) -> usize {
+    let wide = Class::fixed(64);
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let value = unknown(b, wide, value);
+        let count = unknown(b, counted, count);
+        let one = b.constant(wide, 1);
+        let power = b.binary_at(wide, Binary::ShiftUp, one, count);
+        let product = b.binary_at(wide, Binary::Mul, value, power);
+        let answer = b.convert(Class::Word, product);
+        b.ret(&[answer]);
+    });
+    let held = settled(&p);
+    let wrapped = value.wrapping_mul(1 << count);
+    assert_eq!(returns(&held), BigUint::from(wrapped));
+    count_op(&held, Binary::Mul)
+}
+
+fn count_op(p: &Program, expected: Binary) -> usize {
+    count(
+        p,
+        |op| matches!(*op, Op::Binary { op, .. } if op == expected),
+    )
+}
+
+/// A wrapping product by a power of two below the width drops the bits a
+/// shift by its exponent drops.
+#[test]
+fn shifts_for_wrapping_product_by_power_below_width() {
+    for (value, count) in [(3, 5), (u64::MAX - 5, 63), (0x8000_0000_0000_0001, 1)] {
+        assert_eq!(wrapped_power_products(Class::fixed(6), value, count), 0);
+    }
+}
+
+/// By a power that may be the width or more the product is zero, where an
+/// instruction moves by the count modulo the width.
+#[test]
+fn keeps_wrapping_product_by_power_that_may_reach_width() {
+    assert_eq!(wrapped_power_products(Class::fixed(7), u64::MAX - 5, 3), 1);
+}
+
+/// How many float products and quotients are left of `dividend / by`, with
+/// `by` a constant where `known`, checked against the host's quotient.
+fn float_quotient(
+    format: barb::float::Format,
+    [dividend, by]: [u64; 2],
+    known: bool,
+) -> [usize; 2] {
+    use barb::float::{Float, Operation};
+    let class = Class::fixed(format.bits());
+    let divide = Float {
+        operation: Operation::Div,
+        format,
+    };
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let dividend = unknown(b, class, dividend);
+        let by = if known {
+            b.constant(class, by)
+        } else {
+            unknown(b, class, by)
+        };
+        let quotient = b.float(divide, &[dividend, by]);
+        let answer = b.convert(Class::Word, quotient);
+        b.ret(&[answer]);
+    });
+    let held = settled(&p);
+    assert_eq!(
+        returns(&held),
+        BigUint::from(divide.calculate(&[dividend, by]))
+    );
+    [Operation::Mul, Operation::Div].map(|expected| {
+        count(
+            &held,
+            |op| matches!(op, Op::Float { float, .. } if float.operation == expected),
+        )
+    })
+}
+
+/// A float quotient by a constant is a product only where the constant's
+/// reciprocal is exact: by a power of two that has a normal one.
+#[test]
+fn multiplies_for_float_quotient_by_exact_reciprocal() {
+    use barb::float::Format::{Binary32, Binary64};
+    let wide = f64::to_bits;
+    let narrow = |value: f32| u64::from(value.to_bits());
+    for (format, operands, products) in [
+        (Binary64, [3.0, 8.0].map(wide), 1),
+        (Binary64, [0.1, -0.25].map(wide), 1),
+        (Binary64, [f64::from_bits(1), 2f64.powi(53)].map(wide), 1),
+        (Binary64, [3.0, 10.0].map(wide), 0),
+        (Binary64, [3.0, 0.0].map(wide), 0),
+        (Binary64, [3.0, 2f64.powi(1023)].map(wide), 0),
+        (Binary64, [3.0, f64::from_bits(1)].map(wide), 0),
+        (Binary32, [3.0, 16.0].map(narrow), 1),
+        (Binary32, [3.0, 3.0].map(narrow), 0),
+        (Binary32, [3.0, 2f32.powi(127)].map(narrow), 0),
+    ] {
+        assert_eq!(
+            float_quotient(format, operands, true),
+            [products, 1 - products],
+            "{operands:x?} as {format}"
+        );
+    }
+}
+
+/// A float quotient by a power of two nothing knows stays a quotient.
+#[test]
+fn keeps_float_quotient_by_unknown_divisor() {
+    let operands = [3.0f64, 8.0].map(f64::to_bits);
+    assert_eq!(
+        float_quotient(barb::float::Format::Binary64, operands, false),
+        [0, 1]
+    );
 }
 
 /// A quotient or remainder by a power of two may be zero however narrow
@@ -691,21 +848,8 @@ fn opaque(b: &mut super::Builder, value: u64) -> ValueId {
 }
 
 fn unknown(b: &mut super::Builder, class: Class, value: u64) -> ValueId {
-    let zero = opaque(b, 0);
-    let one = b.constant(Class::Word, 1);
-    let test = b.compare(Relation::Less, zero, one);
-    b.if_(
-        test,
-        &[class],
-        |b| {
-            let held = b.constant(class, value);
-            b.yield_(&[held]);
-        },
-        |b| {
-            let held = b.constant(class, value);
-            b.yield_(&[held]);
-        },
-    )[0]
+    let held = b.constant(class, value);
+    b.loop_(&[held], &[class], |b, state| b.break_(&[state[0]]))[0]
 }
 
 #[test]
@@ -1580,6 +1724,106 @@ fn folds_constant_address_offset() {
 }
 
 #[test]
+fn folds_an_offset_beside_a_bounded_index_at_a_word() {
+    let index = Class::Bounded(Bounds {
+        low: 0,
+        high: Some(286),
+    });
+    let (mut p, main) =
+        test_support::program_with_params("main", &[("start", Class::Word), ("index", index)]);
+    p.bind_layout(super::Layout { word_bits: 64 })
+        .expect("a layout the program allows");
+    p.define(main, |b, args| {
+        let header = b.constant(Class::Word, 352);
+        let table = b.binary(Binary::Add, args[0], header);
+        let sum = b.binary_at(Class::Word, Binary::Add, args[1], table);
+        let address = b.convert(Class::Address, sum);
+        let byte = b.load(super::Width::Byte, address, super::Offset::Bytes(24));
+        b.ret(&[byte]);
+    });
+    validate(&p).unwrap();
+    let held = optimize(&p);
+    validate(&held).expect("a sum of a word's class");
+    assert_eq!(
+        count(&held, |op| matches!(
+            op,
+            Op::Load {
+                offset: super::Offset::Bytes(376),
+                ..
+            }
+        )),
+        1
+    );
+}
+
+/// The offsets a program reads at, from the element `past` an index of a
+/// list of four-byte elements that start 24 bytes on. Where the program
+/// reads `again`, it adds up the places beside their elements.
+fn element_offsets(past: &[i64], again: bool) -> (Vec<super::Offset>, usize) {
+    let (mut p, main) =
+        test_support::program_with_params("main", &[("list", Class::Word), ("start", Class::Word)]);
+    p.bind_layout(super::Layout { word_bits: 64 })
+        .expect("a layout the program allows");
+    p.define(main, |b, args| {
+        let mut sum = b.constant(Class::Word, 0);
+        for &past in past {
+            let by = b.constant(Class::Word, past.unsigned_abs());
+            let step = if past < 0 { Binary::Sub } else { Binary::Add };
+            let index = b.binary_at(Class::Word, step, args[1], by);
+            let size = b.constant(Class::Word, 4);
+            let bytes = b.binary_at(Class::Word, Binary::Mul, index, size);
+            let header = b.constant(Class::Word, 24);
+            let within = b.binary(Binary::Add, header, bytes);
+            let place = b.binary(Binary::Add, args[0], within);
+            let address = b.convert(Class::Address, place);
+            let element = b.load(super::Width::Bits32, address, super::Offset::Bytes(0));
+            sum = b.binary_at(Class::Word, Binary::Add, sum, element);
+            if again {
+                sum = b.binary_at(Class::Word, Binary::Add, sum, index);
+            }
+        }
+        b.ret(&[sum]);
+    });
+    validate(&p).unwrap();
+    let held = optimize(&p);
+    validate(&held).unwrap();
+    let body = held.function(held.entry()).body().unwrap();
+    let offsets = held
+        .every(body)
+        .filter_map(|op| match *op {
+            Op::Load { offset, .. } => Some(offset),
+            _ => None,
+        })
+        .collect();
+    let addresses = count(&held, |op| matches!(op, Op::Convert { .. }));
+    (offsets, addresses)
+}
+
+/// The elements a number past an index are read from the index's own
+/// address, which they share.
+#[test]
+fn folds_a_number_past_an_index_into_the_offset_of_its_element() {
+    let (offsets, addresses) = element_offsets(&[3, 5, -2], false);
+    let bytes = |at| super::Offset::Bytes(at);
+    assert_eq!(offsets, [bytes(36), bytes(44), bytes(16)]);
+    assert_eq!(addresses, 1);
+}
+
+#[test]
+fn keeps_an_index_whose_element_is_before_the_address() {
+    let (offsets, _) = element_offsets(&[-7], false);
+    assert_eq!(offsets, [super::Offset::Bytes(24)]);
+}
+
+/// A place the program reads as a number is worked out all the same, so
+/// its element is read from it.
+#[test]
+fn keeps_an_index_the_program_reads_again() {
+    let (offsets, _) = element_offsets(&[3], true);
+    assert_eq!(offsets, [super::Offset::Bytes(24)]);
+}
+
+#[test]
 fn shifts_word_for_proven_power_of_two_divisor() {
     let (mut p, main) = test_support::program_with_params("main", &[("x", Class::Word)]);
     p.bind_layout(super::Layout { word_bits: 64 })
@@ -1775,10 +2019,15 @@ fn a_positive_difference_keeps_its_bounded_subtraction() {
         high: Some(16),
     });
     let (mut p, main) = test_support::program("main");
+    let sides = p.declare("sides", &[], &[Class::Word; 2]);
+    p.define(sides, |b, _| {
+        let left = b.constant(Class::Word, 1016);
+        let right = b.constant(Class::Word, 1000);
+        b.ret(&[left, right]);
+    });
     p.define(main, |b, _| {
-        let left = opaque(b, 1016);
-        let right = opaque(b, 1000);
-        let result = b.binary_at(class, Binary::Monus, left, right);
+        let sides = b.call(sides, &[]);
+        let result = b.binary_at(class, Binary::Monus, sides[0], sides[1]);
         let result = b.convert(Class::Word, result);
         b.ret(&[result]);
     });
@@ -1848,6 +2097,74 @@ fn reads_no_guard_through_a_conversion_that_drops_bits() {
     let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
     validate(&simplified).expect("a sound program");
     assert_eq!(returns(&simplified), BigUint::ZERO);
+}
+
+/// A byte shifted down by four is at most 15, so it is below 16 whatever
+/// it is. Nothing says it is below 15.
+#[test]
+fn decides_a_comparison_by_what_its_operands_can_be() {
+    for (limit, compared) in [(16, 0), (15, 1)] {
+        let (mut p, main) = Program::new("main");
+        p.define(main, |b, _| {
+            let word = opaque(b, 200);
+            let byte = b.convert(Class::fixed(8), word);
+            let high = b.shift(Class::Word, super::Direction::Down, byte, 4);
+            let limit = b.constant(Class::Word, limit);
+            let below = b.compare(Relation::Less, high, limit);
+            b.ret(&[below]);
+        });
+        let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
+        assert_eq!(
+            count(&simplified, |op| matches!(*op, Op::Compare { .. })),
+            compared,
+            "below {limit}"
+        );
+        assert_eq!(returns(&simplified), BigUint::from(1u8));
+    }
+}
+
+/// A clamp chosen by a refuted comparison, as a float's order leaves one,
+/// answers at most its limit, so a later test against a greater number is
+/// decided. A limit past that number leaves the test.
+#[test]
+fn bounds_a_clamp_chosen_by_a_refuted_comparison() {
+    for (most, tested) in [(255, 0), (2000, 1)] {
+        let (mut p, main) = Program::new("main");
+        p.define(main, |b, _| {
+            let x = opaque(b, 300);
+            let limit = b.constant(Class::Word, 256);
+            let zero = b.constant(Class::Word, 0);
+            let below = b.compare(Relation::Less, x, limit);
+            let past = b.compare(Relation::Equal, below, zero);
+            let clamped = b.if_(
+                past,
+                &[Class::Word],
+                |b| {
+                    let most = b.constant(Class::Word, most);
+                    b.yield_(&[most]);
+                },
+                |b| b.yield_(&[x]),
+            )[0];
+            let thousand = b.constant(Class::Word, 1000);
+            let small = b.compare(Relation::Less, clamped, thousand);
+            let answer = b.binary(Binary::Add, small, clamped);
+            b.ret(&[answer]);
+        });
+        let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
+        let simplified = super::prune::prune(&simplified);
+        assert_eq!(
+            count(&simplified, |op| matches!(
+                *op,
+                Op::Constant { value: 1000 }
+            )),
+            tested,
+            "a clamp to {most}"
+        );
+        assert_eq!(
+            returns(&simplified),
+            BigUint::from(most + u64::from(most < 1000))
+        );
+    }
 }
 
 /// An address read as a word is the same number, so a branch comparing it
@@ -2231,6 +2548,39 @@ fn products_share_across_lower_bounds_but_keep_different_widths() {
                 op,
                 Op::Binary {
                     op: Binary::Mul,
+                    ..
+                }
+            )),
+            expected
+        );
+    }
+}
+
+/// A term lowered again for a sum is given the sum's range, as `i + n` is
+/// for `i + n + 1`: the same sum, held in as many bits.
+#[test]
+fn sums_share_across_ranges_of_one_width_but_keep_different_widths() {
+    for (high, expected) in [(200, 2), (65535, 3)] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let x = b.constant(Class::fixed(4), 3);
+            let y = b.constant(Class::fixed(4), 5);
+            let first = b.binary_at(Class::fixed(8), Binary::Add, x, y);
+            let range = Class::Bounded(Bounds {
+                low: 2,
+                high: Some(high),
+            });
+            let second = b.binary_at(range, Binary::Add, x, y);
+            let sum = b.binary_at(Class::Word, Binary::Add, first, second);
+            b.ret(&[sum]);
+        });
+        let shared = super::common::common(p);
+        assert_eq!(returns(&shared), BigUint::from(16u8));
+        assert_eq!(
+            count(&shared, |op| matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Add,
                     ..
                 }
             )),
