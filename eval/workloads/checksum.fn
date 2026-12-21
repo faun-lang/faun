@@ -1,0 +1,17 @@
+# A 16-bit checksum of standard input: for each byte, the sum so far turned
+# left one bit and the byte mixed in.
+#
+# Input sizes: x86_64-linux 4194304, wasm32-wasi 1048576, mos6502-sim65 1024
+
+checksum : List(U8) -> U16
+checksum(bytes) -> bytes.fold(0, |sum, byte| sum.rotate_left(1) ^ U16.wrap(byte.to_nat()))
+
+expect checksum([]) == 0 & checksum([1]) == 1
+expect checksum([0x80, 0, 0, 0, 0, 0, 0, 0, 0, 1]) == 0
+
+main!(host) -> (
+  input = host.stdin.read_to_end!()
+  input is Ok(bytes) else return host.exit!(1)
+  host.println!("${checksum(bytes)}")
+  host.exit!(0)
+)

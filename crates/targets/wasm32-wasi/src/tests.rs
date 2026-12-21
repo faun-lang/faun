@@ -69,7 +69,7 @@ fn runs_select_programs() {
 }
 
 /// Slots that run out of room end the program as a deep stack of calls
-/// does, which is how the fuzzer and the ratchet recognize one.
+/// does, which is how the fuzzer and `just compare` recognize one.
 #[test]
 fn reports_a_deep_stack_of_frame_slots() {
     let dir = std::env::temp_dir().join(format!("faun-deep-{}", std::process::id()));

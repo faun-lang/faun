@@ -1,5 +1,5 @@
-# Faun for Helix editing this repository. `just editor::helix` puts the grammar and
-# its queries in Helix's runtime; see editors/tree-sitter-faun/README.md.
+# Faun for Helix editing this repository. To put the grammar
+# and its queries in Helix's runtime, see editors/tree-sitter-faun/README.md.
 
 [[language]]
 name = "faun"
