@@ -536,7 +536,12 @@ pub enum Inst {
         index: Reg,
         scale: u8,
     },
-    Divide(RegisterWidth),
+    /// This divides `rdx` and `rax` by `divisor`, with the quotient in `rax`
+    /// and the remainder in `rdx`.
+    Divide {
+        divisor: Reg,
+        width: RegisterWidth,
+    },
     /// This is `inc`, which sets every flag but the carry, so a loop can count
     /// without losing the carry between its digits.
     Increment {
@@ -822,6 +827,7 @@ impl Inst {
             | Self::SetIf { dst, .. }
             | Self::LoadDataAddress { dst, .. } => !dst.is_xmm(),
             Self::PushRegister { src }
+            | Self::Divide { divisor: src, .. }
             | Self::TestLowBits { src, .. }
             | Self::CallRegister { target: src } => !src.is_xmm(),
             Self::Multiply { dst, src }
@@ -859,7 +865,6 @@ impl Inst {
             | Self::OpenFrame { .. }
             | Self::CloseFrame { .. }
             | Self::PushImmediate(_)
-            | Self::Divide(_)
             | Self::MultiplyWide
             | Self::Syscall
             | Self::Cpuid
@@ -1378,8 +1383,8 @@ impl Assembler {
         src
     }
 
-    pub fn divide(&mut self, width: RegisterWidth) {
-        self.push(Inst::Divide(width));
+    pub fn divide(&mut self, divisor: Reg, width: RegisterWidth) {
+        self.push(Inst::Divide { divisor, width });
     }
 
     pub fn increment(&mut self, dst: Reg) {
