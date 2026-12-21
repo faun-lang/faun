@@ -28,6 +28,9 @@ struct Delay {
 
 #[derive(Default)]
 pub(super) struct Unique {
+    /// Fields handed directly from a private table to a loop parameter.
+    /// Their stale bytes are overwritten without releasing another claim.
+    pub(super) taken: HashMap<ValueId, Vec<usize>>,
     pub(super) cancelled: HashSet<Place>,
     pub(super) delayed: HashMap<RegionId, Vec<ValueId>>,
     /// Nested lists whose duplicate references can be removed at loop entry.
@@ -607,6 +610,7 @@ impl<'a> Walk<'a> {
                 .or_default()
                 .push(Owned { at, shape, by });
         }
+        self.written_in_place(plain, &carried, &mut known, found);
         for (&body, &at) in &self.loops {
             let Op::Loop { initial, .. } = self.ops[at].op else {
                 unreachable!()
@@ -616,14 +620,47 @@ impl<'a> Walk<'a> {
                 if !matches!(self.source.class(buffer), Class::Buffer(_)) {
                     continue;
                 }
-                if let Some(fields) = self.detach(body, at, args, slot, buffer)
+                if let Some(mut fields) = self.detach(body, at, args, slot, buffer)
                     && !fields.is_empty()
                 {
-                    found.detached.entry(body).or_default().extend(fields);
+                    let table = self.source.values(self.source.region(body).params)[slot];
+                    let (arm, pos) = self.ops[at].place;
+                    // An extra claim delayed to this loop's entry would
+                    // immediately be released by detach. Pass the table's
+                    // claim instead. Leaving stale bytes is safe only if
+                    // no replacement can copy them or visit their claims.
+                    if self
+                        .source
+                        .walk(arm)
+                        .take(pos)
+                        .all(|(op, _)| matches!(op, Op::Constant { .. }))
+                        && let Some(delayed) = found.delayed.get_mut(&arm)
+                        && self.uses[&table].iter().all(|usage| {
+                            let Ok(i) = self
+                                .ops
+                                .binary_search_by_key(&usage.site.position, |op| op.site.position)
+                            else {
+                                return true; // Unchanged continue, checked by detach.
+                            };
+                            !matches!(self.ops[i].op, Op::BufferReplace { .. })
+                                || found.replaced.contains_key(&self.ops[i].results[0])
+                        })
+                    {
+                        fields.retain(|field| {
+                            let Some(i) = delayed.iter().position(|&v| v == field.value) else {
+                                return true;
+                            };
+                            delayed.remove(i);
+                            found.taken.entry(table).or_default().push(field.field);
+                            false
+                        });
+                    }
+                    if !fields.is_empty() {
+                        found.detached.entry(body).or_default().extend(fields);
+                    }
                 }
             }
         }
-        self.written_in_place(plain, &carried, &mut known, found);
     }
 
     // The outer replacement produced a private buffer. Require a move

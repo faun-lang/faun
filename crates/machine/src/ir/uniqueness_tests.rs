@@ -583,3 +583,72 @@ fn delays_an_extra_claim_only_while_the_table_holds_it() {
         assert_eq!(found.cancelled.len(), 2 * usize::from(!release_table));
     }
 }
+
+#[test]
+fn passes_a_claim_directly_only_if_the_loop_cannot_read_the_slot() {
+    for observed in [false, true] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let word = Class::Word;
+            let buf = Class::Buffer(BUFFERS);
+            let inner = b.shape(&[word]);
+            let outer = b.shape(&[buf, word]);
+            let [zero, one] = [0, 1].map(|n| b.constant(word, n));
+            let list = b.buffer_empty(BUFFERS, inner);
+            let rows = b.buffer_empty(BUFFERS, outer);
+            let [rows, start] =
+                b.buffer_push(BufferSlice::new(rows, zero, zero), outer, &[list, zero]);
+            let child = b.buffer_field(buf, outer, BufferPosition::new(rows, start), 0);
+            b.claim(child);
+            b.claim(child);
+            let [table, front] = b.buffer_replace(
+                BufferSlice::new(rows, start, one),
+                zero,
+                outer,
+                &[child, one],
+            );
+            let result = b.if_(
+                one,
+                &[word],
+                |b| {
+                    b.release(child);
+                    b.release(table);
+                    b.yield_(&[zero]);
+                },
+                |b| {
+                    let len = b.constant(word, 1);
+                    let result = b.loop_(&[table, front, len, zero, child], &[word], |b, state| {
+                        let [table, start, len, key, nested] = state else {
+                            unreachable!()
+                        };
+                        if observed {
+                            let old =
+                                b.buffer_field(buf, outer, BufferPosition::new(*table, *start), 0);
+                            b.claim(old);
+                            b.release(old);
+                        }
+                        let [new, _] =
+                            b.buffer_append(BufferSlice::new(*nested, zero, zero), inner, &[one]);
+                        let [updated, _] = b.buffer_replace(
+                            BufferSlice::new(*table, *start, *len),
+                            *key,
+                            outer,
+                            &[new, one],
+                        );
+                        b.release(updated);
+                        b.break_(&[one]);
+                    });
+                    b.yield_(&result);
+                },
+            );
+            b.ret(&result);
+        });
+        validate(&p).unwrap();
+        let found = unique(&p, &ownership::owned_parameters(&p), &|_| false);
+        assert_eq!(found.taken.len(), usize::from(!observed));
+        assert_eq!(
+            found.delayed.values().flatten().count(),
+            usize::from(observed)
+        );
+    }
+}

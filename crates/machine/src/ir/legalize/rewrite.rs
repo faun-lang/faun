@@ -1009,12 +1009,15 @@ impl Pass<'_> {
             // A refill follows a logical clear which already gave up
             // the old claims, even though the bytes are still there.
             if !self.unique.cleared.contains(&operands[0]) {
-                let retained: Vec<_> = self
+                let mut retained: Vec<_> = self
                     .keeping(result)
                     .unwrap_or_default()
                     .iter()
                     .map(|&(leaf, _)| leaf)
                     .collect();
+                if let Some(taken) = self.unique.taken.get(&operands[0]) {
+                    retained.extend_from_slice(taken);
+                }
                 sequences.release_except(b, typed, written[2], &retained);
             }
             written
