@@ -2935,3 +2935,42 @@ fn grows_a_plain_list_without_copying_an_empty_slice() {
     assert_eq!(calls_to(&program, &evaluation, "seq.grow"), 2);
     assert_eq!(calls_to(&program, &evaluation, "seq.move"), 1);
 }
+
+#[test]
+fn extends_managed_lists_inline_only_at_a_private_claim_boundary() {
+    for (shortened, shared) in [(false, false), (true, false), (false, true)] {
+        let (mut source, main) = test_support::program("main");
+        source.define(main, |b, _| {
+            let word = Class::Word;
+            let inner = b.shape(&[word]);
+            let outer = b.shape(&[Class::Buffer(BUFFERS), word]);
+            let [zero, one, two] = [0, 1, 2].map(|n| b.constant(word, n));
+            let empty = b.buffer_empty(BUFFERS, inner);
+            let [child, _] = b.buffer_push(BufferSlice::new(empty, zero, zero), inner, &[one]);
+            let base = b.buffer_empty(BUFFERS, outer);
+            let [rows, start] =
+                b.buffer_append(BufferSlice::new(base, zero, zero), outer, &[child, one]);
+            let len = if shortened { zero } else { one };
+            let [new, at] =
+                b.buffer_append(BufferSlice::new(rows, start, len), outer, &[empty, two]);
+            let end = b.binary(Binary::Add, at, len);
+            let last = b.buffer_field(word, outer, [new, end].into(), 1);
+            let before = if shared {
+                b.buffer_field(word, outer, [rows, start].into(), 1)
+            } else {
+                one
+            };
+            let sum = b.binary(Binary::Add, last, before);
+            b.ret(&[sum]);
+        });
+        let config = fixed_heap(64, 4096);
+        let program = legalize(&source, config).unwrap();
+        let evaluation = run(&program, main, &[], 64);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(3u8)]);
+        no_live_objects(&program, &evaluation, config);
+        assert_eq!(
+            calls_to(&program, &evaluation, "seq.after"),
+            1 + u64::from(shortened || shared)
+        );
+    }
+}
