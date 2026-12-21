@@ -282,6 +282,9 @@ impl rewrite::Pass for Simplify<'_> {
                 rebuild.stands_for(results[0], b.float(multiply, &[dividend, reciprocal]));
                 true
             }
+            Op::BufferPush { operands, shape } => {
+                self.rewrite_head(rebuild, b, operands, shape, results)
+            }
             Op::BufferPrepend { .. } => self.join_elements(rebuild, b, op, results),
             Op::BufferExtend { operands, shape } => {
                 self.append_piece(rebuild, b, operands, shape, results)
