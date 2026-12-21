@@ -199,6 +199,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   # The function takes an element and the value so far, in that order. See also
   # `fold`.
   fold_right : (List(a), b, (a, b) -> b) -> b
+  # The compiler walks a list reversed onto nothing and read once from its
+  # end, so this builds no reversed copy, and a reversed range counts down.
   fold_right(values, state, f) -> fold_back(reverse_into(values, []), state, f)
   expect ["a", "b", "c"].fold_right("", |piece, text| text.concat(piece)) == "cba"
   expect [1, 2, 3].fold_right([], |n, built| built.append(n)) == [3, 2, 1]
