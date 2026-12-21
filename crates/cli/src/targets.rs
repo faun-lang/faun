@@ -1,12 +1,12 @@
 //! Targets built into this binary and the default for this host.
 
-use faun_aarch64_macos::Aarch64Macos;
-use faun_armv6m_mkr1010::Armv6mMkr1010;
+use faun_aarch64::Aarch64Macos;
+use faun_armv6m::Armv6mMkr1010;
 use faun_machine::targets::Target;
 use faun_mos6502::{Mos6502Nes, Mos6502Sim65};
-use faun_wasm32_wasi::Wasm32Wasi;
-use faun_x86_64_linux::X86_64_LINUX;
-use faun_x86_64_windows::X86_64_WINDOWS;
+use faun_wasm32::Wasm32Wasi;
+use faun_x86_64::X86_64_LINUX;
+use faun_x86_64::X86_64_WINDOWS;
 
 const TARGETS: [&dyn Target; 7] = [
     &X86_64_LINUX,

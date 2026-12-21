@@ -43,7 +43,7 @@ use runner::Runner;
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
-    faun_standard::load();
+    faun_driver::load_standard();
     stack::run(run_cli)
 }
 

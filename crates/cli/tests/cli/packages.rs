@@ -6,7 +6,7 @@
 use crate::support::Package;
 
 use faun_machine::targets::{SymbolTable, Target};
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_x86_64::X86_64_LINUX;
 
 #[test]
 fn library_checks_frontend_only() {

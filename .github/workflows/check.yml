@@ -65,7 +65,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --locked -p faun-x86-64-windows
+      - run: cargo test --locked -p faun-x86-64 windows
       - run: cargo test --locked -p faun --test windows
       # Windows keeps where in a program it crashed.
       - if: failure()
@@ -76,7 +76,7 @@ jobs:
 
   # What the macOS target builds, run on an Apple Silicon Mac: the target's
   # conformance cases, which run what it builds in place there, and the
-  # CLI's programs. Elsewhere `mac/run` runs them on a Mac over ssh.
+  # CLI's programs.
   macos:
     runs-on: macos-15
     steps:
@@ -84,7 +84,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --locked -p faun-aarch64-macos
+      - run: cargo test --locked -p faun-aarch64
       - run: cargo test --locked -p faun --test macos
       # macOS keeps where in a program it crashed.
       - if: failure()

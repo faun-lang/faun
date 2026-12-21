@@ -26,10 +26,10 @@ mod tests;
 
 use faun_machine::ir::natural::Heap;
 use faun_machine::ir::{Budget, Op, Program};
-use faun_machine::targets::{CodeSpace, ImageFile, Target, Tuning};
+use faun_machine::targets::{CallAbi, CodeSpace, ImageFile, Target, Tuning, find_routine};
 
-use machine::Machine;
-pub use nes::Mos6502Nes;
+pub use machine::Mos6502;
+pub use machine::Mos6502::{Nes as Mos6502Nes, Sim65 as Mos6502Sim65};
 
 /// sim65 loads the image here.
 const LOAD: u16 = 0x0200;
@@ -92,16 +92,16 @@ pub(crate) fn globals_offset(program: &Program) -> usize {
 /// fixed one is this wide.
 pub(crate) const WORD_BITS: u16 = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Mos6502Sim65;
-
-impl Target for Mos6502Sim65 {
-    fn call_abi(&self) -> faun_machine::targets::CallAbi {
-        faun_machine::targets::CallAbi::ZeroPage
+impl Target for Mos6502 {
+    fn call_abi(&self) -> CallAbi {
+        CallAbi::ZeroPage
     }
 
     fn name(&self) -> &'static str {
-        "mos6502-sim65"
+        match self {
+            Self::Sim65 => "mos6502-sim65",
+            Self::Nes => "mos6502-nes",
+        }
     }
 
     fn word(&self) -> u16 {
@@ -109,7 +109,7 @@ impl Target for Mos6502Sim65 {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        system::find(Machine::Sim65.routines(), routine).is_some()
+        find_routine(self.table(), routine).is_some()
     }
 
     fn heap(&self) -> Heap {
@@ -121,76 +121,70 @@ impl Target for Mos6502Sim65 {
     }
 
     fn budget(&self) -> Budget {
-        budget()
+        Budget::new(
+            usize::from(ARG_COUNT),
+            usize::from(RESULT_COUNT),
+            TRANSFER_COUNT,
+        )
     }
 
+    /// The 6502 has no instruction that multiplies or divides, joins two bytes
+    /// only by moving them, and reads a word at any byte.
     fn tuning(&self) -> Tuning {
-        tuning()
+        Tuning {
+            software_division: true,
+            joined_reads: 16,
+            ..Tuning::default()
+        }
     }
 
     fn limits(&self, program: &Program) -> Result<(), String> {
-        check_limits(program, Machine::Sim65)
+        let target = self.name();
+        for function in program.functions() {
+            let name = program.name(function.name);
+            if function.params.len() > usize::from(ARG_COUNT) {
+                return Err(format!(
+                    "{target} function `{name}` has {} parameters; at most {ARG_COUNT} are supported",
+                    function.params.len()
+                ));
+            }
+            if function.returns.classes().len() > usize::from(RESULT_COUNT) {
+                return Err(format!(
+                    "{target} function `{name}` has {} results; at most {RESULT_COUNT} are supported",
+                    function.returns.classes().len()
+                ));
+            }
+            let reserves = function.body().is_some_and(|body| {
+                program
+                    .walk_within(body)
+                    .any(|(op, _)| matches!(op, Op::Frame { .. }))
+            });
+            if reserves {
+                return Err(format!(
+                    "{target} function `{name}` reserves a frame slot (`Op::Frame`), and this target has no stack for one"
+                ));
+            }
+        }
+        // Only laying the code out tells how large it is.
+        lower::lower(program, *self).map(|_| ())
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {
-        let code = lower::lower(program, Machine::Sim65)
+        let code = lower::lower(program, *self)
             .expect("an accepted program fits the machine")
             .code();
-        image::image(&code, program)
+        match self {
+            Self::Sim65 => image::image(&code, program),
+            Self::Nes => nes::image(&code, program),
+        }
     }
 
     fn image_file(&self) -> ImageFile {
-        ImageFile::Data(".bin")
+        ImageFile::Data(match self {
+            Self::Sim65 => ".bin",
+            Self::Nes => ".nes",
+        })
     }
-}
-
-/// The 6502 has no instruction that multiplies or divides, joins two bytes
-/// only by moving them, and reads a word at any byte.
-fn tuning() -> Tuning {
-    Tuning {
-        software_division: true,
-        joined_reads: 16,
-        ..Tuning::default()
-    }
-}
-
-fn budget() -> Budget {
-    Budget::new(
-        usize::from(ARG_COUNT),
-        usize::from(RESULT_COUNT),
-        TRANSFER_COUNT,
-    )
-}
-
-fn check_limits(program: &Program, machine: Machine) -> Result<(), String> {
-    let target = machine.name();
-    for function in program.functions() {
-        let name = program.name(function.name);
-        if function.params.len() > usize::from(ARG_COUNT) {
-            return Err(format!(
-                "{target} function `{name}` has {} parameters; at most {ARG_COUNT} are supported",
-                function.params.len()
-            ));
-        }
-        if function.returns.classes().len() > usize::from(RESULT_COUNT) {
-            return Err(format!(
-                "{target} function `{name}` has {} results; at most {RESULT_COUNT} are supported",
-                function.returns.classes().len()
-            ));
-        }
-        let reserves = function.body().is_some_and(|body| {
-            program
-                .walk_within(body)
-                .any(|(op, _)| matches!(op, Op::Frame { .. }))
-        });
-        if reserves {
-            return Err(format!(
-                "{target} function `{name}` reserves a frame slot (`Op::Frame`), and this target has no stack for one"
-            ));
-        }
-    }
-    // Only laying the code out tells how large it is.
-    lower::lower(program, machine).map(|_| ())
 }
 
 /// This is far more than a loop or a branch carries, yet too few for one
