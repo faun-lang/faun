@@ -1468,7 +1468,8 @@ impl RawEncoder {
         // Three-byte VEX encodes inverted register numbers. The left
         // operand is dead at this step, so it also names the destination.
         match op {
-            Packed::LoadFloats(addr, disp)
+            Packed::FloatMemory(_, addr, disp)
+            | Packed::LoadFloats(addr, disp)
             | Packed::StoreFloats(addr, disp)
             | Packed::LoadWide(addr, disp) => self.packed_memory(op, dst, addr, disp),
             Packed::Broadcast(format) => {
@@ -1604,6 +1605,12 @@ impl RawEncoder {
         let high = |r: Reg| u8::from(r.is_extended());
         let rex = (high(dst) << 7) | (high(addr.index) << 6) | (high(addr.base) << 5);
         let (map, prefix, code) = match op {
+            Packed::FloatMemory(float, ..) => {
+                let pp = 4 | u8::from(float.format.bits() == 64);
+                self.vex_float(dst, dst, Some(addr.index), Some(addr.base), pp);
+                self.emit(&[float_opcode(float.operation)]);
+                return self.indexed_operand(dst, addr, disp);
+            }
             Packed::LoadWide(..) => (0xe2, 0x7d, 0x30),
             Packed::LoadFloats(..) => (0xe1, 0x7c, 0x10),
             Packed::StoreFloats(..) => (0xe1, 0x7c, 0x11),
@@ -1848,6 +1855,40 @@ mod tests {
                 0xc4, 1, 0x7c, 0x10, 0x44, 0xcc, 0x18, 0xc4, 0x41, 0xf9, 0x6e, 0xca, 0xc4, 0x42,
                 0x7d, 0x19, 0xc9, 0xc4, 0x41, 0x3d, 0x5c, 0xc1, 0xc4, 0x41, 0x3c, 0x5e, 0xc1, 0xc4,
                 1, 0x7c, 0x11, 0x44, 0xcc, 0x18, 0xc5, 0xf8, 0x77,
+            ]
+        );
+    }
+
+    #[test]
+    fn packed_right_operands_use_the_indexed_address() {
+        use crate::machine::Packed;
+        use barb::float::{Float, Format, Operation};
+        let bytes = encoded(|a| {
+            let double = Float {
+                format: Format::Binary64,
+                operation: Operation::Sub,
+            };
+            let single = Float {
+                format: Format::Binary32,
+                operation: Operation::Div,
+            };
+            let high = IndexedAddress {
+                base: Reg::R12,
+                index: Reg::R9,
+                scale: 3,
+            };
+            let low = IndexedAddress {
+                base: Reg::Rax,
+                index: Reg::Rcx,
+                scale: 2,
+            };
+            a.packed(Packed::FloatMemory(double, high, 24), Reg::Xmm8, Reg::Xmm8);
+            a.packed(Packed::FloatMemory(single, low, 0), Reg::Xmm1, Reg::Xmm1);
+        });
+        assert_eq!(
+            bytes,
+            [
+                0xc4, 0x01, 0x3d, 0x5c, 0x44, 0xcc, 0x18, 0xc5, 0xf4, 0x5e, 0x0c, 0x88
             ]
         );
     }
