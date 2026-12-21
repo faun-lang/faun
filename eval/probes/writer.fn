@@ -1,0 +1,30 @@
+# Writes `n` 9-bit codes, least significant bit first, through a bit writer
+# holding fewer than 8 bits in a natural, as deflate.fn's does.
+#
+# Sizes: x86_64-linux 300000, wasm32-wasi 100000, mos6502-sim65 100
+
+package {}
+
+import std {Succ}
+
+Writer = {out: List(U8), bits: Nat, count: Nat}
+
+put : (Writer, Nat, Nat) -> Writer
+put({out, bits, count}, value, width) -> whole_bytes(out, bits + value.shift_left(count), count + width)
+
+whole_bytes : (List(U8), Nat, Nat) -> Writer
+whole_bytes(out, bits, count)
+  if count >= 8 then whole_bytes(out.append(U8.wrap(bits % 256)), bits / 256, count - 8)
+  else {out, bits, count}
+
+walk : (Nat, Nat, Writer) -> Writer
+walk(0, _, written) -> written
+walk(Succ(left), x, written) -> walk(left, (x * 5 + 1) % 512, put(written, x, 9))
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  out = walk(n, 1, {out: [], bits: 0, count: 0}).out
+  host.println!("${out.len()} ${out.fold(0, |sum, byte| sum + byte.to_nat())}")
+  host.exit!(0)
+)

@@ -8,9 +8,7 @@ use crate::library::{LoadedWithLibrary, Types};
 use crate::packages::Packages;
 use crate::platform::DebugMode;
 use crate::{Diagnostic, Platform, ResolvedProgram, WithWarnings};
-use crate::{
-    check, declarations, derive, exhaustive, hir, host, test_uses, typed, unused_definitions,
-};
+use crate::{check, declarations, derive, exhaustive, hir, host, typed, unused_definitions};
 
 /// Typed definitions and the source and symbol tables needed to inspect them.
 #[derive(Debug)]
@@ -89,13 +87,11 @@ pub(crate) fn resolve_loaded(
         types,
     } = package;
     let main = Main::find_in(&loaded)?;
-    let facts = test_uses::Facts::of(&loaded);
     let entrances = unused_definitions::Entrances::of(&loaded);
     let ResolvedProgram {
         program,
         mut context,
     } = crate::resolve_after(loaded, names, debug)?;
-    test_uses::check(&program, &context, &facts)?;
     unused_definitions::warn(&program, &entrances, &mut context);
     let program = host::sign_main(program, &context, main.as_ref());
     Ok(ResolvedPackage {

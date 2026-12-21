@@ -127,3 +127,15 @@ pub fn narrow() -> [(&'static str, Program, u8); 2] {
         ("chooses addresses", chooses_addresses(), 7),
     ]
 }
+
+/// [`narrow`], and what only a target that selects runs as written.
+#[must_use]
+pub fn all() -> [(&'static str, Program, u8); 4] {
+    let [words, addresses] = narrow();
+    [
+        words,
+        addresses,
+        ("chooses wide numbers", chooses_wide_numbers(), 2),
+        ("chooses frame slots", chooses_frame_slots(), 21),
+    ]
+}

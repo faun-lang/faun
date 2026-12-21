@@ -1,7 +1,7 @@
 //! Infer conservative numeric ranges for lowering.
 //!
 //! Ranges describe values independently of word size. Lowering uses them to
-//! choose storage. See docs/compiler/ranges.md.
+//! choose storage. See docs/ranges.md.
 
 use super::ExternalValueBounds;
 use super::model::{CtorId, FnId, TypeId};

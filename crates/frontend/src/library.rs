@@ -81,10 +81,9 @@ pub(crate) fn load_package(
     entry: &Path,
     host: &Path,
     packages: Packages,
-    parse: &mut crate::modules::Parser<'_>,
 ) -> Result<LoadedWithLibrary, Diagnostic> {
     let library = Library::load(crate::standard_path(), entry, SNAPSHOT.get().copied())?;
-    library.load_package(entry, host, packages, parse)
+    library.load_package(entry, host, packages)
 }
 
 impl Library {
@@ -197,10 +196,9 @@ impl Library {
         entry: &Path,
         host: &Path,
         packages: Packages,
-        parse: &mut crate::modules::Parser<'_>,
     ) -> Result<LoadedWithLibrary, Diagnostic> {
         Ok(LoadedWithLibrary {
-            loaded: self.loader.load_package(entry, host, packages, parse)?,
+            loaded: self.loader.load_package(entry, host, packages)?,
             names: self.names,
             types: self.types,
         })
@@ -222,12 +220,7 @@ mod tests {
             names,
             types,
         } = library
-            .load_package(
-                &entry,
-                &crate::test_host(),
-                Packages::default(),
-                &mut crate::parse::parse_module,
-            )
+            .load_package(&entry, &crate::test_host(), Packages::default())
             .unwrap();
         let crate::ResolvedProgram {
             program,
@@ -289,14 +282,7 @@ mod tests {
         let host = crate::host_path(&platform).unwrap();
         let root = standard::built_in_root();
         let compile = |entry: &Path, bytes: Option<&[u8]>| match Library::load(&root, entry, bytes)
-            .and_then(|library| {
-                library.load_package(
-                    entry,
-                    &host,
-                    Packages::default(),
-                    &mut crate::parse::parse_module,
-                )
-            })
+            .and_then(|library| library.load_package(entry, &host, Packages::default()))
             .and_then(|package| crate::analysis::resolve_loaded(package, platform.debug()))
             .and_then(crate::check_resolved)
             .and_then(|checked| crate::lower_checked(checked, &platform))

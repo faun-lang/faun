@@ -109,13 +109,6 @@
             buildPhase = "make -C src sim65";
             installPhase = "install -Dm755 bin/sim65 $out/bin/sim65";
           };
-          # Clang for wasm32 WASI with its C library, and the linker clang
-          # looks for by name.
-          wasi = pkgs.pkgsCross.wasi32;
-          wasiCc = pkgs.writeShellScript "wasi-cc" ''
-            PATH=${wasi.buildPackages.llvmPackages.lld}/bin:$PATH
-            exec ${wasi.stdenv.cc}/bin/wasm32-unknown-wasi-cc "$@"
-          '';
         in
         {
           default = pkgs.mkShell {
@@ -132,22 +125,16 @@
                 pkgs.fd
               ];
           };
-          # What `just eval::compare` measures with, as RATCHET.md says: kept out of
-          # the default shell so that everyday work and CI need not fetch a
-          # second C compiler or build an emulator.
+          # What `just compare` measures with, kept out of the default shell so
+          # that everyday work and CI need not build an emulator.
           eval = pkgs.mkShell {
             packages =
               tools
               ++ testTools pkgs
               ++ [
-                pkgs.gmp
-                pkgs.zlib
-                pkgs.wasm-tools
                 (pkgs.python3.withPackages (python: [ python.wasmtime ]))
               ];
-            # Named rather than put on the path: a cross compiler there
-            # would become the shell's `CC`, and this sim65 is not the tests'.
-            WASI_CC = wasiCc;
+            # Named rather than put on the path: this sim65 is not the tests'.
             SIM65 = "${sim65}/bin/sim65";
           };
           # What builds the site, and counts a compiler for its history: Zola,

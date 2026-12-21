@@ -5,7 +5,7 @@
 //! fits above it, as `grow` does, and the runtime then does without them;
 //! a target without a routine does not provide it. Fresh bytes,
 //! from a mapping or from growth, are zero, so the runtime fills no zeros
-//! there. Why: `docs/compiler/system-memory.md`.
+//! there. Why: `docs/memory.md`.
 
 use super::{Parameter, Returns, Routine};
 use crate::ir::Class;

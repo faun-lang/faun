@@ -193,7 +193,7 @@ fn passes_a_view_to_a_borrowed_byte_reader() {
 
 #[test]
 fn compares_bounded_fields_without_owning_them() {
-    let source = include_str!("../../../../eval/probes/strsort/main.fn");
+    let source = include_str!("../../../../eval/probes/strsort.fn");
     assert!(layout(source).contains("2 borrowed calls, 0 owned copies"));
     assert_eq!(Emitted::of(Stage::Target, source).calls("bounded.own"), 0);
 }
@@ -201,9 +201,9 @@ fn compares_bounded_fields_without_owning_them() {
 #[test]
 fn borrows_indexed_text_until_the_reader_finishes() {
     for source in [
-        include_str!("../../../../eval/probes/strindex/main.fn"),
-        include_str!("../../../../eval/probes/recindex/main.fn"),
-        include_str!("../../../../eval/probes/tagindex/main.fn"),
+        include_str!("../../../../eval/probes/strindex.fn"),
+        include_str!("../../../../eval/probes/recindex.fn"),
+        include_str!("../../../../eval/probes/tagindex.fn"),
     ] {
         assert_eq!(Emitted::of(Stage::Target, source).calls("bounded.own"), 0);
     }
@@ -231,7 +231,7 @@ fn passes_a_view_to_the_shared_byte_writer() {
 fn keeps_the_abi_of_flat_values_without_a_storage_slot() {
     // Inspect the tree as well as folding it. A single reader lets
     // Barb fuse the fold into the parser and removes this ABI entirely.
-    let parsed = include_str!("../../../../eval/probes/parsed/main.fn").replace(
+    let parsed = include_str!("../../../../eval/probes/parsed.fn").replace(
         "Ok((expr, [])) then value(expr)",
         "Ok((Number(n), [])) then n\n  Ok((expr, [])) then value(expr)",
     );
@@ -365,7 +365,7 @@ fn uses_the_lengths_proven_for_built_text() {
 fn layout(source: &str) -> String {
     let package = Package::new("bounded-layout", source);
     let ran = Command::new(env!("CARGO_BIN_EXE_faun"))
-        .args(["report", "--runtime"])
+        .args(["emit", "storage"])
         .arg(package.entry())
         .output()
         .unwrap();

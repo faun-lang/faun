@@ -43,11 +43,10 @@ the pixels pypng gives, and rejects every file PngSuite marks corrupt.
 ## Speed
 
 The library is written in the most natural Faun. Where that runs slowly,
-the compiler has a bug to fix, and
-[docs/compiler/compression.md](../../../docs/compiler/compression.md) lists them.
-Nearly all of the decoding time is inflating. The ratchet's suite
-measures a round trip through it, in
-[`eval/workloads/png`](../../../eval/workloads/png).
+the compiler has a bug to fix.
+Nearly all of the decoding time is inflating. `just compare`
+measures a round trip through it,
+[`png.fn`](../../../eval/workloads/png.fn).
 
 ## Examples
 

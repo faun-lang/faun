@@ -2,7 +2,7 @@
 //!
 //! Resolution reports a [`ResolveError`] with the facts. Converting it into a
 //! [`Unplaced`] is the only place that writes sentences, so the wording of
-//! the whole stage is read and edited here, by `docs/compiler/diagnostics.md`.
+//! the whole stage is read and edited here, by `docs/diagnostics.md`.
 
 use super::{ALIAS_PARTS, Advised, UnimportedMember, Unplaced, counted, given};
 

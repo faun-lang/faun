@@ -1,96 +1,72 @@
 # Faun documentation
 
-These notes explain what Faun programs mean, why the language is shaped the
-way it is, and how the compiler turns meaning into machine work. Each topic
-has one owning note, which states what is true today and returns the
-questions a newcomer would ask: why this, and why not the alternatives.
+Start with [the architecture](architecture.md) to work on the compiler, or
+with [computation](language/computation.md) to learn the language. Each
+topic has one note, which says what is true today and why.
 
-The organizing idea is in the [README](../README.md): see how far a small
-set of mechanisms goes toward C-like speed, Python-like concision and
-Rust-like safety. Most rationale here is an argument that some mechanism is
-not needed.
+| The language                           | Owns                                                    |
+| -------------------------------------- | ------------------------------------------------------- |
+| [Computation](language/computation.md) | what a program means: strict, pure, no loops, not total |
+| [Types](language/types.md)             | inference, rows, `where` bounds, `[]`                   |
+| [Data](language/data.md)               | tags, records and tuples                                |
+| [Numbers](language/numbers.md)         | `Nat`, `Int`, the words, the floats                     |
+| [Collections](language/collections.md) | `Str`, `List`, `Map`, `Set` and hashing                 |
+| [Functions](language/functions.md)     | lambdas, callbacks, methods and operators               |
+| [Patterns](language/patterns.md)       | patterns, conditions, blocks, coverage, binding         |
+| [Modules](language/modules.md)         | imports, exports, packages, `expect`                    |
+| [Effects](language/effects.md)         | `!`, `Host`, resources, `dbg`                           |
+| [Host API](language/host.md)           | why each host contract has its shape, and what is next  |
+| [Syntax](../crates/syntax/README.md)   | commas, lines and what keeps the grammar small          |
 
-## Reading map
+| The compiler                             | Owns                                                  |
+| ---------------------------------------- | ----------------------------------------------------- |
+| [Architecture](architecture.md)          | the whole repository, and where a pass belongs        |
+| [Frontend](../crates/frontend/README.md) | from source to Barb                                   |
+| [Barb](../crates/barb/README.md)         | the core language, its rules and its optimizer        |
+| [Ranges](ranges.md)                      | how a number is proved small, and how floats run      |
+| [Memory](memory.md)                      | layouts, reference counts, writing in place, the heap |
+| [Targets](targets.md)                    | adding one, and what its Faun package holds           |
+| [Diagnostics](diagnostics.md)            | how an error or a warning is worded                   |
+| [Fuzzing](../crates/fuzz/README.md)      | finding miscompiles                                   |
 
-### The model
+[STYLE.md](STYLE.md) says how Faun code and its documentation are written.
 
-- [Computation](language/computation.md)
-- [Iteration](language/iteration.md): why there are no loops
-- [Totality](language/totality.md): why Faun dropped it
-- [Types](language/types.md)
-- [Dependent and indexed types](language/dependent-types.md): why Faun leaves them
-  out
-- [Anti-features](language/anti-features.md): everything left out, each linked to
-  its owner
+## What Faun leaves out
 
-### `language/values/`: what exists
+| Not in Faun                                    | Write instead                                      | Why                                                               |
+| ---------------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------- |
+| loops, `break`, `continue`                     | a function calling itself, a fold, a list's method | [computation](language/computation.md#why-no-loops)               |
+| exceptions, panics, null                       | a `Result`, passed on with `?`                     | [data](language/data.md)                                          |
+| mutation                                       | `x = f(x)`, a new binding                          | [patterns](language/patterns.md#binding-again)                    |
+| pointers, lifetimes, a tracing collector       | nothing: values are counted and reused             | [memory](memory.md)                                               |
+| cyclic data                                    | indices or keys into a list or a `Map`             | [memory](memory.md#why)                                           |
+| destructors                                    | `close!`, which the checker requires               | [effects](language/effects.md#resources)                          |
+| ambient authority, global state                | the capability, passed as an argument              | [effects](language/effects.md#host-and-capabilities)              |
+| function values, closures, currying            | a lambda passed to a call, or a sum with a `run`   | [functions](language/functions.md#why-are-functions-never-stored) |
+| default, named and variadic arguments          | a record, a record update, a list                  | [functions](language/functions.md)                                |
+| overloading, traits, inheritance               | a method of the type, a `where` bound              | [types](language/types.md#why)                                    |
+| implicit conversions, subtyping                | a named conversion                                 | [style](STYLE.md#conversions)                                     |
+| higher-kinded, higher-rank and dependent types | an `expect`, a `Result`, a private constructor     | [types](language/types.md#why-no-dependent-types)                 |
+| macros, reflection                             | a derived member, or a program that writes source  | [functions](language/functions.md#derived-members)                |
+| wildcard imports, import cycles                | the names, or a third module                       | [modules](language/modules.md)                                    |
+| layouts, intrinsics, inline assembly           | nothing: the compiler chooses                      | [architecture](architecture.md#why-this-shape)                    |
 
-[Numbers](language/values/numbers.md), [floats](language/values/floats.md),
-[strings](language/values/strings.md), [tags](language/values/tags.md),
-[records](language/values/records.md), [tuples](language/values/tuples.md),
-[collections](language/values/collections.md) and
-[functions](language/values/functions.md).
+Open, not rejected: calling C, concurrency
+([effects](language/effects.md#open-questions)) and sizes in types
+([types](language/types.md#why-no-dependent-types)).
 
-### `language/forms/`: how programs are written
+## Keeping the notes
 
-[Syntax](language/forms/syntax.md), [pattern matching](language/forms/pattern-matching.md),
-[methods](language/forms/methods.md), [operators](language/forms/operators.md),
-[modules](language/forms/modules.md), [visibility](language/forms/visibility.md),
-[effects](language/forms/effects.md) and [debugging](language/forms/debugging.md).
-
-### `compiler/`: how meaning becomes work
-
-[Architecture](compiler/architecture.md), [Barb](compiler/barb.md),
-[memory](compiler/memory.md), [system memory](compiler/system-memory.md),
-[ranges](compiler/ranges.md), [floats](compiler/floats.md),
-[the allocation census](compiler/census.md),
-[documentation websites](compiler/documentation.md) and
-[adding a target](compiler/adding-a-target.md).
-
-### `development/`: how Faun code is written
-
-[Style](development/STYLE.md): names, comments, and how a library shapes and
-documents what it offers.
-
-### Decisions and explorations
-
-- [Host effects](language/host-effects.md): how a target supplies the host
-- [Host API design](language/effects/README.md): why each host contract has its
-  shape, what is ruled out, and what is open
-- [Lints](compiler/lints.md) and [diagnostics](compiler/diagnostics.md)
-- [Compression](compiler/compression.md): what writing DEFLATE and PNG taught
-- [Ratchet findings](../eval/ratchet/FINDINGS.md): what the measurements
-  taught, and the experiments not to repeat
-
-## Maintenance
-
-The language changes daily. A note is written so that most changes do not
-touch it.
-
-- **Reasons, not mechanics.** A note states what is true of its topic in a
-  few sentences, then why. The
-  [grammar](../crates/syntax/src/grammar.ebnf), the rejected programs in
-  `crates/cli/tests/refused/`, and the
-  [standard library](../std)'s source with its `expect`s
-  say exactly what is accepted, and they are checked. Where a note and the
-  compiler disagree, the note is wrong.
-- **Few examples.** Show syntax inline, and only where a reason cannot be
-  read without it. A fenced `` ```ruby `` block is run by the `docs` test,
-  and every one is a place to update. A block that is not a whole program
-  is marked `` ```ruby ignore ``.
-- **Nothing that names code.** No file, function or pass names, no lists
-  that mirror the compiler, and no measurement except the one a decision
-  rests on.
-- **One owner.** Semantics, rationale and costs go in the note that owns
-  the topic. Another note says it in a sentence and links there.
-- **True today.** A note describes the language as built on `main`.
-  Something planned goes under the `## Open questions` of the note that
-  will own it, as the decision and its reason, not a design.
-- **A change is written into its note.** A change to the language is argued
-  in the note that owns the topic: its reasons and costs in the
-  `## Rationale`, and the alternatives weighed as `### Why not …?`
-  questions. A `## History` has a dated line only where a decision was
-  reversed. There are no separate proposals.
-- **Rationale returns questions.** Each note ends with a `## Rationale` of
-  `### Why …?` and `### Why not …?` questions. Each answer gives the
-  reason, the cost accepted and, where there is one, the recourse.
+- **One owner.** A topic is explained in one note. Others link to it.
+- **Reasons, not mechanics.** The [grammar](../crates/syntax/src/grammar.ebnf),
+  the rejected programs in `crates/cli/tests/refused/`, and the
+  [standard library](../std) with its `expect`s say exactly what is
+  accepted, and are tested. Where a note disagrees with them, it is wrong.
+- **Few names of code, few measurements.** Both go out of date. Keep the
+  number a decision rests on.
+- **True today.** No history: git has it. A plan is a line under
+  `## Open questions`.
+- **A change is argued in its note:** the reason, the cost, and the
+  alternative that was tried.
+- A fenced `` ```ruby `` block is run by `cargo test -p faun --test docs`.
+  Mark a fragment `` ```ruby ignore ``.

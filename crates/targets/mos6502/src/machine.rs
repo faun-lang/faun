@@ -14,21 +14,14 @@ use super::system::{self, Table};
 use super::{CSTACK_TOP, HOOK_EXIT, LOAD, globals_offset, nes};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Machine {
+pub enum Mos6502 {
     /// cc65's simulator.
     Sim65,
     /// The Nintendo Entertainment System, as a cartridge without a mapper.
     Nes,
 }
 
-impl Machine {
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Sim65 => "mos6502-sim65",
-            Self::Nes => "mos6502-nes",
-        }
-    }
-
+impl Mos6502 {
     pub(crate) const fn data_start(self) -> u16 {
         match self {
             Self::Sim65 => LOAD,
@@ -78,7 +71,7 @@ impl Machine {
     }
 
     /// The routines the machine performs itself.
-    pub(crate) const fn routines(self) -> &'static Table {
+    pub(crate) const fn table(self) -> &'static Table {
         match self {
             Self::Sim65 => system::SIM65,
             Self::Nes => system::NES,

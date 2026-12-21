@@ -49,8 +49,7 @@ nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored a
 
 ## Where it stands
 
-`just eval::standings` gives the 6502 beside cc65's C, and
-[the kernels](../../../examples/nes/kernels/README.md) beside
+[The kernels](../../../examples/nes/kernels/README.md) are measured beside
 [NESFab](https://pubby.games/nesfab.html), a language made for the NES.
 The aim for a game is a breakout written by hand in assembly,
 [NES-Breakout](https://github.com/rsandor/NES-Breakout): 2,289 bytes of

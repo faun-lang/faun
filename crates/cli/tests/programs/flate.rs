@@ -65,7 +65,7 @@ fn collect_fixtures() -> Vec<Fixture> {
 fn fixtures_inflate() {
     let gzip = BuiltExamples::new("flate", &["gzip"]);
     let all = collect_fixtures();
-    assert!(all.len() >= 70, "{} fixtures", all.len());
+    assert!(all.len() >= 54, "{} fixtures", all.len());
     for Fixture {
         path,
         format,

@@ -6,7 +6,7 @@
 use crate::support::Package;
 
 use faun_machine::targets::{SymbolTable, Target};
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_x86_64::X86_64_LINUX;
 
 #[test]
 fn library_checks_frontend_only() {
@@ -193,23 +193,6 @@ fn imports_dependency_root() {
     let package = create_with_dependency(
         "dependency",
         "package {\n  uses: {\n    shapes: \"vendor/shapes/shapes\",\n  },\n}\n\nimport shapes {double_square}\n\neight : Nat\neight = double_square(2)\n\nexpect eight == 8\n",
-    );
-    faun_frontend::check_package(&package.entry(), &faun_driver::platform(&X86_64_LINUX)).unwrap();
-    let tests =
-        faun_frontend::lower_tests_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
-            .unwrap();
-    assert_eq!(tests.expectations.len(), 1);
-}
-
-#[test]
-fn test_dependency_reachable() {
-    let package = create_with_dependency(
-        "test-dependency",
-        "package {\n  faun: \"0.1\",\n  test_uses: {shapes: \"vendor/shapes/shapes\"},\n}\n\n\
-         import shapes {double_square}\n\nexport {area}\n\n\
-         area : Nat -> Nat\narea(n) -> n * n\n\n\
-         doubled : Nat -> Nat\ndoubled(n) -> double_square(n)\n\n\
-         expect doubled(3) == area(3) * 2\n",
     );
     faun_frontend::check_package(&package.entry(), &faun_driver::platform(&X86_64_LINUX)).unwrap();
     let tests =

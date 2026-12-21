@@ -4,7 +4,7 @@ Directives
 
 import std.host {Host, List.*, x: y}
 export {f, Host.*}
-package {faun: "0.1", uses: {md5: "../md5"}, test_uses: {}}
+package {faun: "0.1", uses: {md5: "../md5"}}
 
 ---
 
@@ -36,10 +36,7 @@ package {faun: "0.1", uses: {md5: "../md5"}, test_uses: {}}
         (dependency
           (identifier)
           (string
-            (string_content)))))
-    (header_field
-      (identifier)
-      (dependencies))))
+            (string_content)))))))
 
 ========================================
 A signature with constraints

@@ -16,15 +16,12 @@ mod census {
     }
 }
 mod diagnostics;
-mod diff;
 mod docs;
 mod emit;
 mod fetch;
-mod report;
 mod runner;
 mod stack;
 mod targets;
-mod timing;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -32,7 +29,7 @@ use std::process::ExitCode;
 use args::{Command, Invocation, Reports};
 use diagnostics::{report_diagnostic, report_tests, report_warnings};
 use faun_frontend::diagnostic::Diagnostic;
-use faun_frontend::packages::{DependencyScope, Packages};
+use faun_frontend::packages::Packages;
 use faun_frontend::platform::{DebugMode, Platform};
 use faun_frontend::{Package, Reporting};
 use faun_machine::targets::{SymbolTable, Target};
@@ -46,7 +43,7 @@ use runner::Runner;
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
-    faun_standard::load();
+    faun_driver::load_standard();
     stack::run(run_cli)
 }
 
@@ -81,11 +78,8 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             source,
             debug,
         } => test(&source, target, debug, reports)?,
-        Command::Diff(command) => diff::diff(&command)?,
-        Command::Time { source, target } => timing::time(&source, target, reports)?,
         Command::ListPasses => emit::list_passes(),
         Command::Emit(command) => emit::emit(&command)?,
-        Command::Report(command) => return report::report(command, reports),
         Command::Bundle {
             target,
             source,
@@ -93,7 +87,6 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
         } => write_bundle(&source, &output, target)?,
         Command::Docs(command) => write_docs(&command, reports)?,
         Command::Fetch { source } => fetch(&source)?,
-        Command::Uses { source } => print_uses(&source)?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -234,34 +227,16 @@ fn resolve_packages(source: &Path) -> Result<Packages, Diagnostic> {
 fn fetch(source: &Path) -> Result<(), Diagnostic> {
     let mut fetcher = Fetcher::new()?;
     let packages = fetcher.resolve(source)?;
-    let urls = packages
-        .tree
-        .iter()
-        .filter(|used| !used.shown && faun_frontend::packages::PackageUrl::is_url(&used.written))
-        .count();
-    println!("{urls} URL dependencies, {} downloaded", fetcher.downloaded);
-    Ok(())
-}
-
-fn print_uses(source: &Path) -> Result<(), Diagnostic> {
-    let packages = resolve_packages(source)?;
     println!("{}", source.display());
     for used in &packages.tree {
         let indent = "  ".repeat(used.depth + 1);
-        let tests = if used.scope == DependencyScope::Tests {
-            " (tests)"
-        } else {
-            ""
-        };
         let chosen = used
             .chosen
             .map(|version| format!(" (uses {version})"))
             .unwrap_or_default();
         let shown = if used.shown { " (shown above)" } else { "" };
-        println!(
-            "{indent}{}: {}{tests}{chosen}{shown}",
-            used.name, used.written
-        );
+        println!("{indent}{}: {}{chosen}{shown}", used.name, used.written);
     }
+    println!("{} downloaded", fetcher.downloaded);
     Ok(())
 }

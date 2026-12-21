@@ -31,7 +31,6 @@ pub(crate) fn bundle(
         name,
         written,
         location,
-        ..
     } in program.declared_dependencies()?
     {
         if !PackageUrl::is_url(&written) {

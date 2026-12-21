@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::support::Package;
 use faun_machine::ir::Residue;
 use faun_machine::targets::Target;
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_x86_64::X86_64_LINUX;
 
 const TOTAL: &str = r#"
     total : Nat -> Nat
@@ -57,16 +57,17 @@ impl Counted {
     }
 }
 
-/// The audit: every count after every pass, added up over the ratchet's
+/// The audit: every count after every pass, added up over `eval`'s
 /// kernels with the benchmarks game programs the tests keep, and over the
 /// probes. Run it with
 /// `cargo nextest run -p faun --test compiler --run-ignored only --no-capture residue::`.
 #[test]
 #[ignore = "prints a table to read, and compiles a hundred programs"]
 fn prints_counts_for_suite_and_probes() {
-    let mut suite = programs_in("eval/workloads");
-    suite.extend(GAME.map(crate::support::game_program));
-    for (group, programs) in [("suite", suite), ("probes", programs_in("eval/probes"))] {
+    for (group, programs) in [
+        ("workloads", programs_in("eval/workloads")),
+        ("probes", programs_in("eval/probes")),
+    ] {
         let mut passes: Vec<&'static str> = Vec::new();
         let mut totals: Vec<[usize; 16]> = Vec::new();
         for entry in &programs {
@@ -90,16 +91,13 @@ fn prints_counts_for_suite_and_probes() {
     }
 }
 
-/// The benchmarks game programs in `tests/benchmarks-game`.
-const GAME: [&str; 4] = ["fasta", "k-nucleotide", "mandelbrot", "spectral-norm"];
-
-/// Every `main.fn` `folder` holds a folder for, in order.
+/// Every program in `folder`, in order.
 fn programs_in(folder: &str) -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut entries: Vec<PathBuf> = std::fs::read_dir(root.join(folder))
         .unwrap()
-        .map(|entry| entry.unwrap().path().join("main.fn"))
-        .filter(|entry| entry.exists())
+        .map(|entry| entry.unwrap().path())
+        .filter(|entry| entry.extension().is_some_and(|extension| extension == "fn"))
         .collect();
     entries.sort();
     entries

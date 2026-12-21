@@ -7,33 +7,36 @@
 use std::path::Path;
 
 use faun_frontend::diagnostic::Diagnostic;
-use faun_machine::ir::{Detail, Program, Rendering};
+use faun_machine::ir::{Detail, Program, Rendering, Report};
 use faun_machine::targets::Target;
 
 use crate::args::{EmitCommand, Stage};
 use crate::resolve_packages;
 
 impl Stage {
-    pub(crate) const fn name(self) -> &'static str {
+    const fn name(self) -> &'static str {
         match self {
             Self::Barb => "barb",
             Self::Machine => "machine",
             Self::Claims => "claims",
             Self::Target => "target",
+            Self::Storage => "storage",
         }
     }
 
-    pub(crate) fn passes(self) -> Vec<&'static str> {
+    fn passes(self) -> Vec<&'static str> {
         match self {
             Self::Barb => barb::pass_names().chain(["for-target"]).collect(),
             Self::Machine => faun_machine::MACHINE_PASSES.to_vec(),
             Self::Claims => vec!["place", "elide"],
             Self::Target => faun_machine::targets::PREPARATION_PASSES.to_vec(),
+            // A summary of the whole compilation, with no passes of its own.
+            Self::Storage => vec![],
         }
     }
 }
 
-pub(crate) const STAGES: [Stage; 4] = [Stage::Barb, Stage::Machine, Stage::Claims, Stage::Target];
+const STAGES: [Stage; 4] = [Stage::Barb, Stage::Machine, Stage::Claims, Stage::Target];
 
 pub(crate) fn list_passes() {
     for stage in STAGES {
@@ -42,14 +45,14 @@ pub(crate) fn list_passes() {
 }
 
 /// A borrowed result. Only the requested snapshots need rendering.
-pub(crate) enum View<'a> {
+enum View<'a> {
     Barb(&'a barb::Program),
     Optimized(&'a barb::Optimized),
     Machine(&'a Program),
 }
 
 impl View<'_> {
-    pub(crate) fn render(&self, only: Option<&str>) -> Result<String, Diagnostic> {
+    fn render(&self, only: Option<&str>) -> Result<String, Diagnostic> {
         let text = match self {
             Self::Barb(program) => program.render(),
             Self::Optimized(program) => program.render(),
@@ -62,7 +65,7 @@ impl View<'_> {
     }
 }
 
-pub(crate) fn visit(
+fn visit(
     stage: Stage,
     source: &Path,
     target: &dyn Target,
@@ -105,6 +108,9 @@ pub(crate) fn emit(command: &EmitCommand) -> Result<(), Diagnostic> {
     let stage = command.stage;
     let after = command.after.as_deref();
     let only = command.only.as_deref();
+    if stage == Stage::Storage {
+        return emit_storage(command);
+    }
     if command.facts && (stage != Stage::Barb || after.is_some_and(|pass| pass != "for-target")) {
         return Err(Diagnostic::new("--facts requires final optimized Barb")
             .help("use faun emit barb PATH --facts without --after"));
@@ -135,6 +141,28 @@ pub(crate) fn emit(command: &EmitCommand) -> Result<(), Diagnostic> {
     let text =
         output.ok_or_else(|| Diagnostic::compiler_bug(format!("missing pass `{pass}`")))??;
     print!("{text}");
+    Ok(())
+}
+
+fn emit_storage(command: &EmitCommand) -> Result<(), Diagnostic> {
+    if command.facts || command.after.is_some() {
+        return Err(Diagnostic::new(
+            "storage describes the whole compilation, so it takes no --facts or --after",
+        ));
+    }
+    let platform = faun_driver::platform(command.target).with_source_locations();
+    let packages = resolve_packages(&command.source)?;
+    let checked = faun_frontend::lower_to_barb_using(&command.source, &platform, packages)?;
+    let mut report = Report::default();
+    faun_driver::report(checked.output, command.target, &mut report)?;
+    if let Some(name) = command.only.as_deref() {
+        report = report.only(name).ok_or_else(|| {
+            Diagnostic::new(format!("no type or function named `{name}`"))
+                .help("run faun emit storage without --only to list all names")
+        })?;
+    }
+    println!("Target {}", command.target.name());
+    print!("{report}");
     Ok(())
 }
 

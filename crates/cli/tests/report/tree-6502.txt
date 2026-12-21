@@ -4,6 +4,7 @@ Bool: scalar
   Why: scalar width follows the value's bounds
 List<U8>: three words (buffer, start, length), 6 bytes
   Why: slices share a buffer
+  Value fields: List(Nat), word, word
 Nat: scalar
   Why: scalar width follows the value's bounds
 Stream: scalar
@@ -18,6 +19,7 @@ Tree: cell, 2 bytes
     Why: program tags and variants fit the aligned address
   heap constructor 1 holds 4 bytes, header 4 bytes: block size, count. Tag: in the address (low bits used: 1)
     Why: program tags and variants fit the aligned address
+    Fields: cell at byte 0 (load 2 bytes, shift 0), cell at byte 2 (load 2 bytes, shift 0)
     Skipped region: target heap has fixed space
     Skipped cell run: target words are narrower than 32 bits
 U8: scalar
