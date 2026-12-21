@@ -57,6 +57,10 @@ What a program gains from the list work:
 - A list that a counting walk builds, read only by position and by length,
   is never built. Reading position `i` of a mapped range evaluates the
   mapped function at `i`.
+- A list reversed onto nothing and read once, by a walk that takes it
+  apart an element at a time, is never built. The walk reads the original
+  list from its end, so `fold_right` and `xs.reverse().fold(..)` copy
+  nothing. A reversed range is still counted down instead.
 - A list literal that is only compared is never built. `key == [grey]`
   compares the key's element.
 - A value one match builds and another takes apart, such as the `Result`
