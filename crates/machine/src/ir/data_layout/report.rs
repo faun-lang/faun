@@ -21,7 +21,6 @@ use crate::targets::CallAbi;
 #[derive(Debug, Default)]
 pub struct Report {
     abi: CallAbi,
-    show_runtime: bool,
     source_functions: BTreeMap<String, ResultStorage>,
     destination_calls: Vec<destinations::Call>,
     families: families::ReportFamilies,
@@ -206,12 +205,11 @@ impl Report {
     #[must_use]
     pub fn function(&self, name: &str) -> Option<&FunctionReport> {
         let name = name.strip_prefix("start ").unwrap_or(name);
-        self.functions
-            .iter()
-            .find(|function| function.name == name && (self.show_runtime || !function.runtime))
+        self.functions.iter().find(|function| function.name == name)
     }
 
     /// Select a single named layout or function, including its destination calls.
+    /// A host routine or compiler helper shows only when named so.
     /// Returns `None` when the requested definition is absent from this report.
     #[must_use]
     pub fn only(mut self, name: &str) -> Option<Self> {
@@ -224,8 +222,10 @@ impl Report {
                     .iter()
                     .any(|value| value.object == Some(object.id))
         });
-        self.functions
-            .retain(|function| function.name == name && (self.show_runtime || !function.runtime));
+        self.functions.retain(|function| function.name == name);
+        for function in &mut self.functions {
+            function.runtime = false;
+        }
         self.source_functions.retain(|key, storage| {
             key == name && (!storage.pieces.is_empty() || !storage.destinations.is_empty())
         });
@@ -246,11 +246,6 @@ impl Report {
         self.stored_accesses
             .retain(|(function, _)| function == name);
         Some(self)
-    }
-
-    /// Include provider calls, compiler helpers, and machine field offsets.
-    pub const fn include_runtime(&mut self) {
-        self.show_runtime = true;
     }
 
     pub(in crate::ir) fn note_function(

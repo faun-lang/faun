@@ -119,74 +119,6 @@ fn pass_selection_respects_stage_and_definition() {
     assert!(ran.stderr.contains("simplify"));
 }
 
-fn inspect(arguments: &[&str]) -> Ran {
-    let package = Package::new("inspect", SOURCE);
-    let mut command = arguments.to_vec();
-    command.extend(["--target", "x86_64-linux"]);
-    faun(&command, &package.entry(), &[], b"")
-}
-
-#[test]
-fn diff_compares_the_input_and_output_of_one_pass() {
-    let ran = inspect(&["diff", "--pass", "lower", "--only", "squares"]);
-    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
-    assert!(
-        ran.stdout
-            .starts_with("--- machine:input\n+++ machine:lower\n@@"),
-        "{}",
-        ran.stdout
-    );
-    assert!(ran.stdout.contains("-squares("), "{}", ran.stdout);
-    assert!(!ran.stdout.contains("main!"), "{}", ran.stdout);
-    let ran = inspect(&["diff", "--pass", "inline", "--only", "absent"]);
-    assert_ne!(ran.status, Some(0));
-    assert!(ran.stderr.contains("no definition named"), "{}", ran.stderr);
-}
-
-#[test]
-fn diff_resolves_passes_by_stage() {
-    let ran = inspect(&["diff", "--pass", "simplify"]);
-    assert_ne!(ran.status, Some(0));
-    for name in ["barb:simplify", "machine:simplify"] {
-        assert!(ran.stderr.contains(name), "{}", ran.stderr);
-        let qualified = inspect(&["diff", "--pass", name]);
-        assert_eq!(qualified.status, Some(0), "{}", qualified.stderr);
-    }
-    let ran = inspect(&["diff", "--pass", "missing"]);
-    assert_ne!(ran.status, Some(0));
-    assert!(ran.stderr.contains("--list-passes"), "{}", ran.stderr);
-}
-
-#[test]
-fn time_reports_one_compilation_in_order() {
-    let ran = inspect(&["time"]);
-    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
-    let mut lines = ran.stdout.lines();
-    for expected in [
-        "packages",
-        "frontend",
-        "  load",
-        "  tokenize",
-        "  parse",
-        "  resolve",
-        "  check",
-        "  lower",
-        "barb:inline",
-        "machine:lower",
-        "target:legalize",
-        "emit",
-        "total",
-    ] {
-        let row = lines
-            .find(|line| line.ends_with(expected))
-            .unwrap_or_else(|| panic!("missing {expected} in {}", ran.stdout));
-        let (number, name) = row.split_once(" ms  ").unwrap();
-        assert_eq!(name, expected);
-        assert!(number.trim().parse::<f64>().unwrap() >= 0.0);
-    }
-    assert!(lines.next().is_none());
-}
-
 #[test]
 fn annotates_types_and_functions_in_optimized_barb() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
@@ -222,7 +154,7 @@ fn avoids_applying_facts_to_another_program() {
                 .contains("--facts requires final optimized Barb")
         );
     }
-    let result = inspect(&["emit", "barb", "--facts", "--only", "cubes"]);
+    let result = emitted(&["barb", "--facts", "--only", "cubes"]);
     assert_ne!(result.status, Some(0));
     assert!(
         result.stderr.contains("no definition named `cubes`"),

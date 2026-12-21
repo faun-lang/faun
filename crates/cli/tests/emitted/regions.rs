@@ -613,7 +613,7 @@ fn only_a_fresh_forest_builds_into_the_callers_destination() {
 fn report_marks_the_allocated_forest_and_its_layout() {
     let package = forest_program(FOREST_MAIN);
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
-        .arg("report")
+        .args(["emit", "storage"])
         .arg(package.entry())
         .output()
         .unwrap();

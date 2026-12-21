@@ -142,10 +142,11 @@ fn missing_argument_shows_usage() {
         (&["test"], "faun test needs a source file"),
         (
             &["emit"],
-            "faun emit needs a stage to print: barb, machine, claims or target",
+            "faun emit needs a stage to print: barb, machine, claims, target or storage",
         ),
         (&["emit", "barb"], "faun emit needs a source file"),
-        (&["report"], "faun report needs a source file"),
+        (&["census"], "faun census needs a source file"),
+        (&["docs"], "faun docs needs a package's root module"),
         (&["fetch"], "faun fetch needs a package's root module"),
     ] {
         let Ran {

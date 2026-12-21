@@ -13,7 +13,7 @@ fn report(target: &str, name: &str) -> String {
 
 fn report_file(target: &str, source: &Path, flags: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
-        .args(["report", "--target", target])
+        .args(["emit", "storage", "--target", target])
         .args(flags)
         .arg(source)
         .output()
@@ -121,16 +121,6 @@ fn reports_buffer_sources_for_each_returned_field() {
     assert_eq!(pieces, include_str!("../report/returned-pieces.txt"));
 }
 
-#[test]
-fn shows_host_calls_on_request() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
-    let brief = report_file("x86_64-linux", &source, &[]);
-    let detailed = report_file("x86_64-linux", &source, &["--runtime"]);
-    assert!(!brief.lines().any(|line| line == "write!"));
-    assert!(detailed.lines().any(|line| line == "write!"));
-    assert!(detailed.contains("word (copied by the host)"));
-}
-
 /// Reading a line only searches the unread input and reserves room in it,
 /// so the reader keeps a buffer that earlier lines share, though the
 /// program replaces in a list of bytes of its own.
@@ -224,20 +214,20 @@ fn selects_one_layout_or_contract_and_its_call_sites() {
         !function.contains("Types") && !function.contains("tree reader"),
         "{function}"
     );
-    let host = query(&["--runtime", "--only", "write!"]);
+    let host = query(&["--only", "write!"]);
     assert!(
-        host.contains("write!\n") && host.contains("by the host"),
+        host.contains("write!\n") && host.contains("word (copied by the host)"),
         "{host}"
     );
 }
 
 #[test]
-fn rejects_retired_facts_views_and_missing_definitions() {
+fn rejects_passes_facts_and_missing_definitions() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
     for (flags, expected) in [
-        (&["facts"][..], "facts"),
-        (&["report", "--facts"], "--facts"),
-        (&["report", "--only", "missing"], "missing"),
+        (&["emit", "storage", "--facts"][..], "--facts"),
+        (&["emit", "storage", "--after", "lower"], "--after"),
+        (&["emit", "storage", "--only", "missing"], "missing"),
     ] {
         let result = Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(flags)
