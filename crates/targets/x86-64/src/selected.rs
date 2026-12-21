@@ -9,7 +9,7 @@ use super::machine::Reg;
 use crate::system::{Builder, Raw, Routines, System};
 use crate::{Options, WORD_BITS};
 use faun_machine::ir::block::BlockKind;
-use faun_machine::ir::{Program, ValueId, Width};
+use faun_machine::ir::{Program, ValueId};
 
 use faun_regalloc::RegSet;
 use faun_regalloc::registers;
@@ -467,28 +467,9 @@ impl Placed for Inst {
             Opcode::Convert if matches!(self.immediate, Immediate::Bits(64) | Immediate::None) => {
                 SCALARS
             }
-            Opcode::Load
-                if role == Role::Def
-                    && matches!(
-                        self.immediate,
-                        Immediate::Memory {
-                            width: Width::Word | Width::Bits32,
-                            ..
-                        }
-                    ) =>
-            {
-                SCALARS
-            }
+            Opcode::Load if role == Role::Def && self.immediate.fits_either_bank() => SCALARS,
             Opcode::Store
-                if role == Role::Use
-                    && use_at == 1
-                    && matches!(
-                        self.immediate,
-                        Immediate::Memory {
-                            width: Width::Word | Width::Bits32,
-                            ..
-                        }
-                    ) =>
+                if role == Role::Use && use_at == 1 && self.immediate.fits_either_bank() =>
             {
                 SCALARS
             }
@@ -635,7 +616,7 @@ pub(crate) enum FramePointers {
 mod tests {
     use super::*;
     use barb::index::Range;
-    use faun_machine::ir::{Binary, Class, FunctionId, Offset, validate};
+    use faun_machine::ir::{Binary, Class, FunctionId, Offset, Width, validate};
     use faun_regalloc::selection::{Callee, vreg};
 
     #[test]

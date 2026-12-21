@@ -10,7 +10,7 @@
 //! there, which is slow but obviously correct.
 
 use super::asm::{Assembler, ByteOperand, Cc, Half, Mnemonic, Settled};
-use super::machine::Machine;
+use super::machine::Mos6502;
 use super::split::MemorySplit;
 use super::system;
 use super::{
@@ -22,6 +22,7 @@ use faun_machine::ir::{
     Binary, Class, DataId, Direction, Exit, FunctionId, Offset, Op, Origin, Program, RegionId,
     Relation, Terminator, ValueId, Width,
 };
+use faun_machine::targets::Target as _;
 
 const WORD: i32 = 2;
 
@@ -789,7 +790,7 @@ fn low_settles(
 /// Tracking the bits that are read, not the bits a value can hold, keeps a
 /// machine from computing bits nobody reads, such as those above a sum that
 /// is narrowed at once.
-fn reads(program: &Program, machine: Machine) -> Vec<u16> {
+fn reads(program: &Program, machine: Mos6502) -> Vec<u16> {
     let mut needs = vec![0u16; program.values_count()];
     for function in program.functions() {
         if let Some(body) = function.body() {
@@ -816,7 +817,7 @@ struct Edges<'p> {
 /// so a region is walked backwards once, and a loop body until it settles.
 struct Reads<'p, 'n> {
     program: &'p Program,
-    machine: Machine,
+    machine: Mos6502,
     needs: &'n mut [u16],
 }
 
@@ -903,7 +904,7 @@ impl<'p> Reads<'p, '_> {
             && let Some(symbol) = program.function(function).external()
         {
             let routine =
-                faun_machine::targets::find_routine(self.machine.routines(), program.name(symbol))
+                faun_machine::targets::find_routine(self.machine.table(), program.name(symbol))
                     .expect("acceptance rejects any other routine");
             for &value in program.values(args) {
                 self.require(value, routine.reads);
@@ -967,7 +968,7 @@ const ROUNDS: usize = 32;
 /// # Panics
 ///
 /// If the layout does not settle, which is a fault in this target.
-pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Lowered, String> {
+pub(crate) fn lower(program: &Program, machine: Mos6502) -> Result<Lowered, String> {
     // The plan depends on the program alone, so every round shares it.
     let mut planned = plan_frames(program, machine)?;
     let start = machine.heap_start(program, usize::from(machine.data_start()));
@@ -1009,7 +1010,7 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Lowered, Stri
 
 /// Each called function's frame, planned before any address is known. This
 /// does not prove recursion stack depth or image/stack separation.
-fn plan_frames(program: &Program, machine: Machine) -> Result<Lowering<'_>, String> {
+fn plan_frames(program: &Program, machine: Mos6502) -> Result<Lowering<'_>, String> {
     let mut state = Lowering::new(program, machine, Assembler::new(0));
     state.needs = reads(program, machine);
     for (at, function) in program.functions().iter().enumerate() {
@@ -1069,7 +1070,7 @@ fn check_stack_depth(planned: &Lowering, heap: u16) -> Result<(), String> {
     Ok(())
 }
 
-fn too_large(machine: Machine, end: usize) -> String {
+fn too_large(machine: Mos6502, end: usize) -> String {
     format!(
         "{} image ends at ${end:X}, past {}",
         machine.name(),
@@ -1140,7 +1141,7 @@ impl Lowered {
 #[derive(Clone)]
 struct Lowering<'a> {
     program: &'a Program,
-    machine: Machine,
+    machine: Mos6502,
     asm: Assembler,
     source: Vec<Source>,
     frame: u16,
@@ -1288,7 +1289,7 @@ struct Overflow {
 }
 
 impl<'a> Lowering<'a> {
-    fn new(program: &'a Program, machine: Machine, asm: Assembler) -> Self {
+    fn new(program: &'a Program, machine: Mos6502, asm: Assembler) -> Self {
         Self {
             program,
             machine,
@@ -1378,7 +1379,7 @@ impl Lowering<'_> {
         if self.plans.iter().flatten().any(|plan| plan.frame > 0) {
             self.set_pair(FP, self.machine.frames_top());
         }
-        if system::called(self.machine.routines(), self.program).any(|routine| routine.arguments) {
+        if system::called(self.machine.table(), self.program).any(|routine| routine.arguments) {
             self.fetch_arguments();
         }
 
@@ -6580,7 +6581,7 @@ impl Lowering<'_> {
             Op::Call { function, args, .. } => {
                 if let Some(symbol) = program.function(*function).external() {
                     let routine = faun_machine::targets::find_routine(
-                        self.machine.routines(),
+                        self.machine.table(),
                         program.name(symbol),
                     )
                     .expect("acceptance rejects any other routine");
