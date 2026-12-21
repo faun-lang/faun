@@ -146,19 +146,20 @@ impl Selected {
 
     /// The functions of libraries it calls.
     pub(crate) fn imports(&self) -> Imports {
-        Imports::of(self.instructions.iter().filter_map(|inst| match inst.opcode {
-            Opcode::Target(Extra::ForeignCall(foreign)) => Some(foreign.import),
-            _ => None,
-        }))
+        Imports::of(
+            self.instructions
+                .iter()
+                .filter_map(|inst| match inst.opcode {
+                    Opcode::Target(Extra::ForeignCall(foreign)) => Some(foreign.import),
+                    _ => None,
+                }),
+        )
     }
 }
 
 /// Whether `opcode` calls a function, which returns to the link register.
 pub(crate) const fn is_call(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::Call | Opcode::Target(Extra::ForeignCall(_))
-    )
+    matches!(opcode, Opcode::Call | Opcode::Target(Extra::ForeignCall(_)))
 }
 
 impl core::ops::Deref for Selected {

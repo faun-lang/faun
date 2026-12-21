@@ -268,7 +268,10 @@ fn binds(program: &Program, bound: Bound) -> Vec<u8> {
         out.push(0);
         out.push(SET_TYPE_POINTER);
         out.push(SET_SEGMENT_AND_OFFSET_ULEB | DATA_SEGMENT);
-        uleb(&mut out, u64::from(span.start) + u64::try_from(at * 8).expect("small"));
+        uleb(
+            &mut out,
+            u64::from(span.start) + u64::try_from(at * 8).expect("small"),
+        );
         out.push(DO_BIND);
     }
     out.push(0); // BIND_OPCODE_DONE
@@ -332,7 +335,14 @@ fn load_commands(out: &mut Bytes, commands: &Commands) {
         2,
         0x8000_0400,
     );
-    section(out, ["__const", "__TEXT"], layout.data, program.data().len(), 3, 0);
+    section(
+        out,
+        ["__const", "__TEXT"],
+        layout.data,
+        program.data().len(),
+        3,
+        0,
+    );
     segment(
         out,
         "__DATA",
@@ -345,7 +355,14 @@ fn load_commands(out: &mut Bytes, commands: &Commands) {
         u32::from(bound.is_some()),
     );
     if bound.is_some() {
-        section(out, ["__data", "__DATA"], layout.globals, layout.table_end, 3, 0);
+        section(
+            out,
+            ["__data", "__DATA"],
+            layout.globals,
+            layout.table_end,
+            3,
+            0,
+        );
     }
     segment(
         out,
@@ -643,7 +660,9 @@ mod tests {
                     let end = path.iter().position(|&byte| byte == 0).unwrap();
                     libraries.push(String::from_utf8_lossy(&path[..end]).into_owned());
                 }
-                0x8000_0022 => binds = [at + 16, at + 20].map(|field| word(field) as usize),
+                0x8000_0022 => {
+                    binds = [at + 16, at + 20].map(|field| usize::try_from(word(field)).unwrap());
+                }
                 _ => {}
             }
             at += usize::try_from(word(at + 4)).unwrap();
@@ -676,7 +695,11 @@ mod tests {
         // libobjc is the second library loaded.
         assert_eq!(binds[0], 0x12);
         let flags = u32::from_le_bytes(image[24..28].try_into().unwrap());
-        assert_eq!(flags & 1, 0, "an image that binds imports has undefined symbols");
+        assert_eq!(
+            flags & 1,
+            0,
+            "an image that binds imports has undefined symbols"
+        );
     }
 
     #[test]
@@ -684,7 +707,7 @@ mod tests {
         let image = Aarch64Macos.emit(&programs::hello_world());
         let (libraries, [at, size]) = libraries_and_binds(&image);
         assert_eq!(libraries, ["/usr/lib/libSystem.B.dylib"]);
-        assert_eq!((at, size), (0, 0));
+        assert_eq!([at, size], [0, 0]);
     }
 
     #[test]

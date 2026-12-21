@@ -46,7 +46,12 @@ pub(super) fn send_bytes(builder: &mut Builder, args: &[VReg]) -> VReg {
 /// rectangle returns, 32 bytes, to the room after the bytes it is passed.
 pub(super) fn measure(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (receiver, selector, room) = (args[0], args[1], args[2]);
-    builder.foreign_storing(Import::ObjcMsgSend, &[receiver, selector], &[], Some((4, room)));
+    builder.foreign_storing(
+        Import::ObjcMsgSend,
+        &[receiver, selector],
+        &[],
+        Some((4, room)),
+    );
     builder.word(32)
 }
 

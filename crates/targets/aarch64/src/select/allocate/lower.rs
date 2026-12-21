@@ -1229,8 +1229,12 @@ impl<'a> Lowering<'a> {
                     .slot(foreign.import)
                     .ok_or("aarch64 call of a function not imported")?;
                 self.asm.data_address(COPY, table);
-                self.asm
-                    .load(MemWidth::B64, COPY, COPY, i64::try_from(slot).expect("small"));
+                self.asm.load(
+                    MemWidth::B64,
+                    COPY,
+                    COPY,
+                    i64::try_from(slot).expect("small"),
+                );
                 self.asm.push(Inst::Raw(BLR_X16));
                 if foreign.float_results > 0 {
                     let at = reg(usize::from(foreign.integers + foreign.floats))?;
