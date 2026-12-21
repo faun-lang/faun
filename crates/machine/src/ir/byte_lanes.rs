@@ -661,38 +661,42 @@ impl Map {
             .walk
             .format
             .map_or_else(|| self.batch.bytes(), |_| floats::BYTES);
-        // With different strides the distance shrinks between batches.
-        // Exclude forward overlap across the entire input run.
-        let limit = if self.paired || self.expands {
+        // For decimation exclude distances 1..bytes over the whole input.
+        // Expansion can catch up from behind. Its two forbidden intervals
+        // form [1 - bytes, bytes - 1], including exact alias. check_span
+        // already guarantees twice the output length fits one word.
+        let (bias, limit) = if self.paired || self.expands {
             let bytes = b.shift(
                 W,
                 Direction::Up,
                 inputs,
                 floats::scale(self.walk.format.unwrap()),
             );
-            b.binary(Binary::Sub, bytes, one)
+            if self.expands {
+                let bias = b.binary(Binary::Sub, bytes, one);
+                (Some(bias), b.binary(Binary::Add, bytes, bias))
+            } else {
+                (None, b.binary(Binary::Sub, bytes, one))
+            }
         } else {
-            b.constant(W, span - 1)
+            (None, b.constant(W, span - 1))
         };
         for &(v, extra) in &self.reads {
             let limit = if extra == 0 {
                 limit
+            } else if self.paired || self.expands {
+                let more = b.constant(W, extra);
+                b.binary(Binary::Add, limit, more)
             } else {
                 b.constant(W, span - 1 + extra)
             };
             let from = b.convert(W, r.value(v));
-            if self.expands {
-                // The output advances faster and can catch up from behind.
-                // The output span also covers the input halo for n >= 4.
-                let gap = b.binary(Binary::Sub, from, dest);
-                let disjoint = b.compare(Relation::Less, limit, gap);
-                let zero = b.constant(W, 0);
-                let catches = b.compare(Relation::Equal, disjoint, zero);
-                bad = b.binary(Binary::Or, bad, catches);
-            }
             let distance = b.binary(Binary::Sub, dest, from);
-            let minus = b.binary(Binary::Sub, distance, one);
-            let conflict = b.compare(Relation::Less, minus, limit);
+            let shifted = match bias {
+                Some(offset) => b.binary(Binary::Add, distance, offset),
+                None => b.binary(Binary::Sub, distance, one),
+            };
+            let conflict = b.compare(Relation::Less, shifted, limit);
             bad = b.binary(Binary::Or, bad, conflict);
         }
         bad

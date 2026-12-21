@@ -63,7 +63,7 @@ impl Map {
         let last_column = high(p, grid.width).saturating_sub(1);
         let n = last_column.min(high(p, self.walk.end));
         self.row_limit = Some(n);
-        self.group_reads(p, defs);
+        self.group_reads(p);
         self.narrow.retain(|&(out, paired)| {
             let max = word_limit(p.class(out));
             // A converted column is correlated with n: column + n

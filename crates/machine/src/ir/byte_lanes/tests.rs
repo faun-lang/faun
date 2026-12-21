@@ -897,7 +897,7 @@ fn rectify(b: &mut Builder, format: Format, x: ValueId, squares: usize, sign: u6
 #[test]
 fn alternating_reads_require_a_common_stride_and_check_later_batches() {
     for format in [Format::Binary32, Format::Binary64] {
-        for dest in [0, 8, 48, 128] {
+        for dest in [0, 8, 32, 48, 56, 64, 88, 96, 128] {
             let p = stencil(format, 15, 15, dest, Stencil::Pairs);
             let expected = run(&p);
             let wide = widen(p, Batch::Sixteen);
@@ -912,7 +912,7 @@ fn alternating_reads_require_a_common_stride_and_check_later_batches() {
 #[test]
 fn expanding_pairs_keep_alternating_neighbors_and_decline_a_wider_gap() {
     for width in [6, 7, 10, 15] {
-        for dest in [0, 8, 128] {
+        for dest in [0, 8, 16, 24, 32, 40, 56, 64, 96, 128] {
             let p = stencil(Format::Binary64, width, 15, dest, Stencil::Expand);
             let expected = run(&p);
             let wide = widen(p, Batch::Sixteen);
@@ -998,5 +998,35 @@ fn adjacent_reads_share_only_nonwrapping_overlap_guards() {
             assert_eq!(checks, limits.len());
             assert_eq!(run(&wide).globals, expected.globals);
         }
+    }
+}
+
+#[test]
+fn different_strides_share_one_extended_overlap_interval() {
+    for (kind, format, extra) in [
+        (Stencil::Pairs, Format::Binary32, 4),
+        (Stencil::Pairs, Format::Binary64, 8),
+        (Stencil::Expand, Format::Binary64, 8),
+    ] {
+        let p = stencil(format, 15, 15, 128, kind);
+        let wide = widen(p, Batch::Sixteen);
+        let defs = wide.definitions();
+        let extended = wide
+            .ops
+            .iter()
+            .filter(|op| {
+                let Op::Compare {
+                    relation: Relation::Less,
+                    right,
+                    ..
+                } = op
+                else {
+                    return false;
+                };
+                matches!(defs.op(*right), Some(Op::Binary {op:Binary::Add,right,..})
+                if wide.constant_value(right)==Some(extra))
+            })
+            .count();
+        assert_eq!(extended, 1);
     }
 }
