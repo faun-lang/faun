@@ -127,6 +127,11 @@ impl Machine for X86 {
     fn byte_map(s: &mut Selector<'_, Self>, block: BlockId, id: usize) -> bool {
         use faun_machine::ir::byte_lanes::Step;
         let chunk = &s.source.byte_chunks()[id];
+        if chunk.paired
+            && !matches!(chunk.offset, faun_machine::ir::Offset::Bytes(d) if d <= i32::MAX - 28)
+        {
+            return false;
+        }
         let mut args = vec![chunk.index, chunk.dest];
         // Expand the batch as one instruction so 128- and 256-bit temporaries
         // cannot be spilled into word slots. Fall back to scalar operations if
@@ -136,13 +141,13 @@ impl Machine for X86 {
         for &step in &chunk.steps {
             let mut repeated = |i: usize| std::mem::replace(&mut seen[i], true);
             match step {
-                Step::Load(v) | Step::Broadcast(v) => args.push(v),
+                Step::Expand(v, _) | Step::Load(v) | Step::Broadcast(v) => args.push(v),
                 Step::Add(a, b) | Step::Float(_, a, b)
                     if repeated(a) || (a != b && repeated(b)) =>
                 {
                     return false;
                 }
-                Step::Shift(_, a, _) if repeated(a) => return false,
+                Step::Positive(a) | Step::Shift(_, a, _) if repeated(a) => return false,
                 _ => {}
             }
         }

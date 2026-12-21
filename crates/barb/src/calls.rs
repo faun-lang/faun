@@ -8,7 +8,7 @@
 //! what it calls, so a caller meets its callees' answers.
 
 use super::facts::Recognised;
-use super::model::{Expr, FnId};
+use super::model::{Body, Expr, FnId};
 use super::program::Program;
 
 /// The definitions expanding a call of must not, so that expanding every
@@ -18,9 +18,12 @@ use super::program::Program;
 /// definitions calling each other become one that calls itself, and a call
 /// of itself in tail position becomes a loop below.
 pub(super) fn breakers(program: &Program) -> Vec<bool> {
-    let calls = graph(program);
+    breakers_in(&graph(program))
+}
+
+pub(super) fn breakers_in(calls: &[Vec<FnId>]) -> Vec<bool> {
     let mut breaker = vec![false; calls.len()];
-    for round in rounds(&calls) {
+    for round in rounds(calls) {
         for &id in &round {
             if calls[id.index()].contains(&id) {
                 breaker[id.index()] = true;
@@ -65,7 +68,7 @@ pub(super) fn breakers(program: &Program) -> Vec<bool> {
 /// Every definition, each after everything it calls, but for those calling
 /// each other, which come together in no particular order.
 pub(super) fn callees_first(program: &Program) -> Vec<FnId> {
-    rounds(&graph(program)).into_iter().flatten().collect()
+    Graph::new(program).callees_first()
 }
 
 /// Which definitions are pure: what they answer is all they do, so one
@@ -77,16 +80,48 @@ pub(super) fn callees_first(program: &Program) -> Vec<FnId> {
 /// name of any other says that it does nothing but answer. A pure call may
 /// still fail to come back; leaving it uncalled only ever means less is done.
 pub(super) fn pure(program: &Program, recognised: &Recognised) -> Vec<bool> {
-    let calls = graph(program);
-    let mut pure = vec![false; calls.len()];
-    let mut within = vec![false; calls.len()];
-    // Each round comes after every round it calls into.
-    for round in rounds(&calls) {
-        for id in &round {
-            within[id.index()] = true;
+    Graph::new(program).pure(recognised)
+}
+
+/// Reuse one partition while reading a fixed set of definitions. The
+/// borrow ends before any rewrite can invalidate the graph.
+pub(super) struct Graph<'a> {
+    program: &'a Program,
+    calls: Vec<Vec<FnId>>,
+    rounds: Vec<Vec<FnId>>,
+}
+
+impl<'a> Graph<'a> {
+    pub(super) fn new(program: &'a Program) -> Self {
+        let calls = graph(program);
+        let rounds = rounds(&calls);
+        Self {
+            program,
+            calls,
+            rounds,
         }
-        let clean = round.iter().all(|&id| {
-            recognised.is_recognised(id)
+    }
+
+    pub(super) fn callees_first(self) -> Vec<FnId> {
+        self.rounds.into_iter().flatten().collect()
+    }
+
+    pub(super) fn recursive(&self) -> Vec<bool> {
+        recursive_rounds(&self.calls, &self.rounds)
+    }
+
+    pub(super) fn pure(&self, recognised: &Recognised) -> Vec<bool> {
+        let calls = &self.calls;
+        let program = self.program;
+        let mut pure = vec![false; calls.len()];
+        let mut within = vec![false; calls.len()];
+        // Each round comes after every round it calls into.
+        for round in &self.rounds {
+            for id in round {
+                within[id.index()] = true;
+            }
+            let clean = round.iter().all(|&id| {
+                recognised.is_recognised(id)
                 // A number checked as a list's length does nothing else.
                 || super::split::as_length(program, id)
                 || is_pure_routine(program, id)
@@ -94,13 +129,14 @@ pub(super) fn pure(program: &Program, recognised: &Recognised) -> Vec<bool> {
                     && calls[id.index()]
                         .iter()
                         .all(|callee| within[callee.index()] || pure[callee.index()]))
-        });
-        for id in &round {
-            within[id.index()] = false;
-            pure[id.index()] = clean;
+            });
+            for id in round {
+                within[id.index()] = false;
+                pure[id.index()] = clean;
+            }
         }
+        pure
     }
-    pure
 }
 
 fn is_pure_routine(program: &Program, id: FnId) -> bool {
@@ -112,14 +148,14 @@ fn is_pure_routine(program: &Program, id: FnId) -> bool {
 
 /// Which definitions can call themselves again before they answer: each in
 /// a round with others, and each calling itself.
-pub(super) fn recursive(program: &Program) -> Vec<bool> {
-    recursive_in(&graph(program))
+pub(super) fn recursive_in(calls: &[Vec<FnId>]) -> Vec<bool> {
+    recursive_rounds(calls, &rounds(calls))
 }
 
-pub(super) fn recursive_in(calls: &[Vec<FnId>]) -> Vec<bool> {
+fn recursive_rounds(calls: &[Vec<FnId>], components: &[Vec<FnId>]) -> Vec<bool> {
     let mut recursive = vec![false; calls.len()];
-    for round in rounds(calls) {
-        for &id in &round {
+    for round in components {
+        for &id in round {
             recursive[id.index()] = round.len() > 1 || calls[id.index()].contains(&id);
         }
     }
@@ -225,17 +261,41 @@ impl Rounds<'_> {
 
 /// Which definitions each one calls.
 pub(super) fn graph(program: &Program) -> Vec<Vec<FnId>> {
-    (0..program.functions().len())
-        .map(|at| {
-            let Some(body) = program.function(FnId::at(at)).body() else {
-                return Vec::new();
-            };
-            super::walk::within(program, body)
-                .filter_map(|expr| match program.expr(expr) {
-                    Expr::Call(called, _) => Some(called),
-                    _ => None,
-                })
-                .collect()
+    // Scan bindings in place. Only matches need a stack, shared across
+    // definitions. Resume the enclosing body after visiting its arms so
+    // calls (including duplicates) stay in the same order as walk::within.
+    let expressions = |body: Body| {
+        program
+            .bindings(body.bindings)
+            .iter()
+            .copied()
+            .chain([body.tail])
+    };
+    let mut pending = Vec::new();
+    program
+        .functions()
+        .iter()
+        .map(|function| {
+            let mut calls = Vec::new();
+            if let Some(body) = function.body() {
+                pending.push(expressions(body));
+            }
+            while let Some(mut rest) = pending.pop() {
+                while let Some(id) = rest.next() {
+                    match program.expr(id) {
+                        Expr::Call(called, _) => calls.push(called),
+                        Expr::Match(_, arms) => {
+                            pending.push(rest);
+                            for arm in program.arms(arms).iter().rev() {
+                                pending.push(expressions(arm.body));
+                            }
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            calls
         })
         .collect()
 }

@@ -1425,6 +1425,18 @@ impl RawEncoder {
         }
     }
 
+    fn positive(&mut self, format: barb::float::Format, dst: Reg) {
+        // Ordered x <= 0 clears either zero, leaving NaNs untouched.
+        let tmp = Reg::Xmm10;
+        let pp = 4 | u8::from(format.bits() == 64);
+        self.vex_float(tmp, tmp, None, Some(tmp), 4);
+        self.emit(&[0x57, modrm(tmp, tmp)]);
+        self.vex_float(tmp, dst, None, Some(tmp), pp);
+        self.emit(&[0xc2, modrm(tmp, tmp), 2]);
+        self.vex_float(dst, tmp, None, Some(dst), pp);
+        self.emit(&[0x55, modrm(dst, dst)]);
+    }
+
     fn packed(&mut self, op: super::machine::Packed, dst: Reg, src: Reg) {
         use super::machine::Packed;
         self.step();
@@ -1432,11 +1444,14 @@ impl RawEncoder {
         let source = 0x7d ^ ((u8::from(dst) & 15) << 3);
         let prefix = 0xe1 ^ (high(dst) << 7) ^ (high(src) << 5);
         // Three-byte VEX encodes inverted register numbers. The left
-        // operand is dead at this step, so it also names the destination.
+        // operand of destructive operations also names the destination.
         match op {
-            Packed::LoadFloats(addr, disp)
+            Packed::Expand(_, addr, disp)
+            | Packed::EvenFloats(_, addr, disp)
+            | Packed::FloatMemory(_, addr, disp)
+            | Packed::LoadFloats(addr, disp)
             | Packed::StoreFloats(addr, disp)
-            | Packed::LoadWide(addr, disp) => self.packed_memory(op, dst, addr, disp),
+            | Packed::LoadWide(addr, disp) => self.packed_memory(op, dst, src, addr, disp),
             Packed::Broadcast(format) => {
                 // vmovq the original bits, then broadcast the low lane.
                 self.emit(&[0xc4, prefix, 0xf9, 0x6e, modrm(dst, src)]);
@@ -1444,9 +1459,10 @@ impl RawEncoder {
                 let opcode = if format.bits() == 64 { 0x19 } else { 0x18 };
                 self.emit(&[0xc4, 0xe2 ^ rex, 0x7d, opcode, modrm(dst, dst)]);
             }
-            Packed::Float(float) => {
+            Packed::Positive(format) => self.positive(format, dst),
+            Packed::Float(float, left) => {
                 let pp = 4 | u8::from(float.format.bits() == 64);
-                self.vex_float(dst, dst, None, Some(src), pp);
+                self.vex_float(dst, left, None, Some(src), pp);
                 self.emit(&[float_opcode(float.operation), modrm(dst, src)]);
             }
             Packed::StoreWide(addr, disp) => {
@@ -1456,9 +1472,7 @@ impl RawEncoder {
                 self.emit(&[0xc5, 0xf8, 0x77, 0xf3]);
                 self.emit_indexed(&[0x0f, 0x7f], RegisterWidth::Low32, dst, addr, disp);
             }
-            Packed::AddWide => {
-                self.emit(&[0xc4, prefix, source, 0xfd, modrm(dst, src)]);
-            }
+            Packed::AddWide => self.emit(&[0xc4, prefix, source, 0xfd, modrm(dst, src)]),
             Packed::ShiftWide(dir, by) | Packed::Shift(dir, by) => {
                 let wide = matches!(op, Packed::ShiftWide(..)).then_some((prefix, source));
                 self.packed_shift(dst, dir, by, wide);
@@ -1559,10 +1573,37 @@ impl RawEncoder {
         ]);
     }
 
+    fn expand_pixels(
+        &mut self,
+        pattern: faun_machine::ir::byte_lanes::Pairing,
+        dst: Reg,
+        addr: IndexedAddress,
+        disp: i32,
+        rex: u8,
+    ) {
+        use faun_machine::ir::byte_lanes::Pairing;
+        match pattern {
+            Pairing::Centers => {
+                // Read exactly two centers and duplicate each one.
+                self.emit(&[0xc4, 0xe2 ^ rex, 0x7d, 0x1a]);
+                self.indexed_operand(dst, addr, disp);
+                let both = if dst.is_extended() { 0xa0 } else { 0 };
+                self.emit(&[0xc4, 0xe3 ^ both, 0xfd, 0, modrm(dst, dst), 0x50]);
+            }
+            Pairing::Neighbors => {
+                // Neighbors of [j,j,j+1,j+1] are [j-1,j+1,j,j+2].
+                self.emit(&[0xc4, 0xe3 ^ rex, 0xfd, 0]);
+                self.indexed_operand(dst, addr, disp);
+                self.emit(&[0xd8]);
+            }
+        }
+    }
+
     fn packed_memory(
         &mut self,
         op: super::machine::Packed,
         dst: Reg,
+        src: Reg,
         addr: IndexedAddress,
         disp: i32,
     ) {
@@ -1570,6 +1611,34 @@ impl RawEncoder {
         let high = |r: Reg| u8::from(r.is_extended());
         let rex = (high(dst) << 7) | (high(addr.index) << 6) | (high(addr.base) << 5);
         let (map, prefix, code) = match op {
+            Packed::Expand(pattern, ..) => {
+                self.expand_pixels(pattern, dst, addr, disp, rex);
+                return;
+            }
+            Packed::EvenFloats(format, ..) => {
+                // vshufp[sd] selects even elements within 128-bit halves.
+                // vpermq restores the two middle pairs to memory order.
+                let double = format.bits() == 64;
+                self.vex_float(
+                    dst,
+                    dst,
+                    Some(addr.index),
+                    Some(addr.base),
+                    4 | u8::from(double),
+                );
+                self.emit(&[0xc6]);
+                self.indexed_operand(dst, addr, disp);
+                self.emit(&[if double { 0x0a } else { 0xd8 }]);
+                let rex = if dst.is_extended() { 0xa0 } else { 0 };
+                self.emit(&[0xc4, 0xe3 ^ rex, 0xfd, 0, modrm(dst, dst), 0xd8]);
+                return;
+            }
+            Packed::FloatMemory(float, ..) => {
+                let pp = 4 | u8::from(float.format.bits() == 64);
+                self.vex_float(dst, src, Some(addr.index), Some(addr.base), pp);
+                self.emit(&[float_opcode(float.operation)]);
+                return self.indexed_operand(dst, addr, disp);
+            }
             Packed::LoadWide(..) => (0xe2, 0x7d, 0x30),
             Packed::LoadFloats(..) => (0xe1, 0x7c, 0x10),
             Packed::StoreFloats(..) => (0xe1, 0x7c, 0x11),
@@ -1577,9 +1646,6 @@ impl RawEncoder {
         };
         self.emit(&[0xc4, map ^ rex, prefix, code]);
         self.indexed_operand(dst, addr, disp);
-        if matches!(op, Packed::StoreFloats(..)) {
-            self.emit(&[0xc5, 0xf8, 0x77]);
-        }
     }
 
     fn packed_shift(
@@ -1786,6 +1852,76 @@ mod tests {
     }
 
     #[test]
+    fn expands_centers_and_neighbors_with_different_load_widths() {
+        use crate::machine::Packed;
+        use faun_machine::ir::byte_lanes::Pairing::{Centers, Neighbors};
+        let addr = IndexedAddress {
+            base: Reg::R12,
+            index: Reg::R9,
+            scale: 2,
+        };
+        let bytes = encoded(|a| {
+            a.packed(Packed::Expand(Centers, addr, 24), Reg::Xmm8, Reg::Xmm8);
+            a.packed(Packed::Expand(Neighbors, addr, 24), Reg::Xmm1, Reg::Xmm1);
+        });
+        assert_eq!(
+            bytes,
+            [
+                0xc4, 2, 0x7d, 0x1a, 0x44, 0x8c, 0x18, 0xc4, 0x43, 0xfd, 0, 0xc0, 0x50, 0xc4, 0x83,
+                0xfd, 0, 0x4c, 0x8c, 0x18, 0xd8,
+            ]
+        );
+    }
+
+    #[test]
+    fn shuffles_alternate_pixels_across_the_half_vector_boundary() {
+        use crate::machine::Packed;
+        use barb::float::Format::{Binary32, Binary64};
+        let addr = |scale| IndexedAddress {
+            base: Reg::R12,
+            index: Reg::R9,
+            scale,
+        };
+        let bytes = encoded(|a| {
+            a.packed(
+                Packed::EvenFloats(Binary64, addr(3), 48),
+                Reg::Xmm8,
+                Reg::Xmm8,
+            );
+            a.packed(
+                Packed::EvenFloats(Binary32, addr(2), 52),
+                Reg::Xmm1,
+                Reg::Xmm1,
+            );
+        });
+        assert_eq!(
+            bytes,
+            [
+                0xc4, 1, 0x3d, 0xc6, 0x44, 0xcc, 0x30, 10, 0xc4, 0x43, 0xfd, 0, 0xc0, 0xd8, 0xc4,
+                0x81, 0x74, 0xc6, 0x4c, 0x8c, 0x34, 0xd8, 0xc4, 0xe3, 0xfd, 0, 0xc9, 0xd8,
+            ]
+        );
+    }
+
+    #[test]
+    fn ordered_masks_keep_nan_payloads_in_the_data_operand() {
+        use crate::machine::Packed;
+        use barb::float::Format::{Binary32, Binary64};
+        let bytes = encoded(|a| {
+            a.packed(Packed::Positive(Binary64), Reg::Xmm9, Reg::Xmm9);
+            a.packed(Packed::Positive(Binary32), Reg::Xmm1, Reg::Xmm1);
+        });
+        assert_eq!(
+            bytes,
+            [
+                0xc4, 0x41, 0x2c, 0x57, 0xd2, 0xc4, 0x41, 0x35, 0xc2, 0xd2, 0x02, 0xc4, 0x41, 0x2d,
+                0x55, 0xc9, 0xc4, 0x41, 0x2c, 0x57, 0xd2, 0xc4, 0x41, 0x74, 0xc2, 0xd2, 0x02, 0xc5,
+                0xac, 0x55, 0xc9,
+            ]
+        );
+    }
+
+    #[test]
     fn packed_floats_keep_operand_order_and_lane_width() {
         use crate::machine::Packed;
         use barb::float::{
@@ -1804,7 +1940,11 @@ mod tests {
             a.packed(Packed::LoadFloats(addr, 24), left, left);
             a.packed(Packed::Broadcast(Binary64), right, Reg::R10);
             for (operation, format) in [(Sub, Binary64), (Div, Binary32)] {
-                a.packed(Packed::Float(Float { operation, format }), left, right);
+                a.packed(
+                    Packed::Float(Float { operation, format }, left),
+                    left,
+                    right,
+                );
             }
             a.packed(Packed::StoreFloats(addr, 24), left, left);
         });
@@ -1814,6 +1954,40 @@ mod tests {
                 0xc4, 1, 0x7c, 0x10, 0x44, 0xcc, 0x18, 0xc4, 0x41, 0xf9, 0x6e, 0xca, 0xc4, 0x42,
                 0x7d, 0x19, 0xc9, 0xc4, 0x41, 0x3d, 0x5c, 0xc1, 0xc4, 0x41, 0x3c, 0x5e, 0xc1, 0xc4,
                 1, 0x7c, 0x11, 0x44, 0xcc, 0x18, 0xc5, 0xf8, 0x77,
+            ]
+        );
+    }
+
+    #[test]
+    fn packed_right_operands_use_the_indexed_address() {
+        use crate::machine::Packed;
+        use barb::float::{Float, Format, Operation};
+        let bytes = encoded(|a| {
+            let double = Float {
+                format: Format::Binary64,
+                operation: Operation::Sub,
+            };
+            let single = Float {
+                format: Format::Binary32,
+                operation: Operation::Div,
+            };
+            let high = IndexedAddress {
+                base: Reg::R12,
+                index: Reg::R9,
+                scale: 3,
+            };
+            let low = IndexedAddress {
+                base: Reg::Rax,
+                index: Reg::Rcx,
+                scale: 2,
+            };
+            a.packed(Packed::FloatMemory(double, high, 24), Reg::Xmm8, Reg::Xmm8);
+            a.packed(Packed::FloatMemory(single, low, 0), Reg::Xmm1, Reg::Xmm1);
+        });
+        assert_eq!(
+            bytes,
+            [
+                0xc4, 0x01, 0x3d, 0x5c, 0x44, 0xcc, 0x18, 0xc5, 0xf4, 0x5e, 0x0c, 0x88
             ]
         );
     }

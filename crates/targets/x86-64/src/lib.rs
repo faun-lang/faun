@@ -17,6 +17,7 @@ mod machine;
 mod runs;
 mod selected;
 mod system;
+mod vector_loops;
 mod windows;
 
 use encode::encode;

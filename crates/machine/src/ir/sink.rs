@@ -44,21 +44,6 @@ pub(super) fn sink(p: &mut Program) {
     }
 }
 
-// A load may follow arithmetic into an arm only when nothing between
-// the load and the branch can change what it reads.
-fn keeps_memory(p: &Program, op: Op) -> bool {
-    match op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => [then_region, else_region]
-            .into_iter()
-            .all(|id| p.ops(id).iter().all(|&op| super::common::keeps_memory(op))),
-        _ => super::common::keeps_memory(op),
-    }
-}
-
 impl Plan {
     /// Note that `region` reads `value`. Reads in different arms are one
     /// read in the innermost region holding both, where branches nest.
@@ -103,16 +88,15 @@ impl Plan {
         };
         let arm = self.arm_within(id, reader)?;
         let (parent, branch) = self.parents[arm.index()]?;
-        if parent != id
-            || matches!(p.ops[at], Op::Load { .. })
-                && (self.prefix[arm.index()].is_empty() || branch > barrier)
-        {
+        if parent != id || matches!(p.ops[at], Op::Load { .. }) && branch > barrier {
             return None;
         }
         Some(arm)
     }
 
-    fn visit(&mut self, p: &Program, id: RegionId) {
+    // Return whether a load can cross this whole region. Reuse the
+    // bottom-up walk so nested tests cost one visit per instruction.
+    fn visit(&mut self, p: &Program, id: RegionId) -> bool {
         let region = p.region(id);
         if let Some(exit) = region.terminator {
             for &value in p.values(exit.values) {
@@ -122,18 +106,15 @@ impl Plan {
         let mut barrier = region.ops.range().end;
         for at in region.ops.range().rev() {
             let op = &p.ops[at];
-            if !keeps_memory(p, *op) {
-                barrier = at;
-            }
-            let mut here = id;
+            let (mut here, mut preserves) = (id, super::common::keeps_memory(*op));
             match *op {
                 Op::If {
                     then_region,
                     else_region,
                     ..
                 } => {
-                    self.visit_child(p, (id, at), then_region);
-                    self.visit_child(p, (id, at), else_region);
+                    preserves = self.visit_child(p, (id, at), then_region);
+                    preserves &= self.visit_child(p, (id, at), else_region);
                 }
                 Op::Loop { body, .. } => {
                     self.loops[body.index()] = true;
@@ -148,15 +129,19 @@ impl Plan {
                 }
                 _ => {}
             }
+            if !preserves {
+                barrier = at;
+            }
             for value in p.operands(op) {
                 self.read(value, here);
             }
         }
+        barrier == region.ops.range().end
     }
 
-    fn visit_child(&mut self, p: &Program, parent: (RegionId, usize), child: RegionId) {
+    fn visit_child(&mut self, p: &Program, parent: (RegionId, usize), child: RegionId) -> bool {
         self.parents[child.index()] = Some(parent);
-        self.visit(p, child);
+        self.visit(p, child)
     }
 
     fn apply(self, p: &mut Program) {
@@ -222,6 +207,57 @@ mod tests {
         assert_eq!(floats(p.ops(arm)), 2);
     }
 
+    fn check_load(mut p: Program, main: crate::ir::FunctionId, overwrite: bool) {
+        let expected = returned(&p, main);
+        sink(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(returned(&p, main), expected);
+        let outer = p.ops(p.function(main).body().unwrap());
+        let stayed = outer.iter().any(|op| matches!(op, Op::Load { .. }));
+        assert_eq!(stayed, overwrite);
+    }
+
+    #[test]
+    fn delays_a_load_across_nested_tests_only_if_neither_arm_writes() {
+        use crate::ir::{Offset, Width};
+        for overwrite in [false, true] {
+            let (mut p, main) = Program::new("main");
+            let data = p.global(&[0; 8]);
+            p.define(main, |b, _| {
+                let address = b.address_of(data);
+                let one = b.constant(Class::Word, 1);
+                let read = b.load(Width::Word, address, Offset::Bytes(0));
+                let branch = b.if_(
+                    one,
+                    &[Class::Word],
+                    |b| {
+                        let inner = b.if_(
+                            one,
+                            &[Class::Word],
+                            |b| {
+                                if overwrite {
+                                    b.store(Width::Word, address, Offset::Bytes(0), one);
+                                }
+                                b.yield_(&[one]);
+                            },
+                            |b| b.yield_(&[one]),
+                        );
+                        b.yield_(&inner);
+                    },
+                    |b| b.yield_(&[one]),
+                );
+                let answer = b.if_(
+                    branch[0],
+                    &[Class::Word],
+                    |b| b.yield_(&[read]),
+                    |b| b.yield_(&[one]),
+                );
+                b.ret(&answer);
+            });
+            check_load(p, main, overwrite);
+        }
+    }
+
     #[test]
     fn delays_loads_with_arithmetic_but_never_across_a_store() {
         use crate::ir::{Offset, Width};
@@ -250,15 +286,7 @@ mod tests {
                 );
                 b.ret(&result[..1]);
             });
-            let expected = returned(&p, main);
-            sink(&mut p);
-            validate(&p).unwrap();
-            assert_eq!(returned(&p, main), expected);
-            let outer = p.ops(p.function(main).body().unwrap());
-            assert_eq!(
-                outer.iter().any(|op| matches!(op, Op::Load { .. })),
-                overwrite
-            );
+            check_load(p, main, overwrite);
         }
     }
 

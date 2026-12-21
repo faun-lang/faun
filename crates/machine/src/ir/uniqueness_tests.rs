@@ -438,3 +438,62 @@ fn keeps_the_claim_taken_for_a_replacement() {
         assert_eq!(claims, kept.then(|| vec![last]), "{case:?}");
     }
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one managed loop fixture varying entry and back edge ownership"
+)]
+fn managed_loop_replacement_requires_private_entry_and_back_edge() {
+    for (shared_entry, shared_round) in [(false, false), (true, false), (false, true)] {
+        let (mut program, main) = test_support::program("main");
+        program.define(main, |b, _| {
+            let word = Class::Word;
+            let inner = b.shape(&[word]);
+            let outer = b.shape(&[Class::Buffer(BUFFERS), word]);
+            let [zero, one] = [0, 1].map(|n| b.constant(word, n));
+            let list = b.buffer_empty(BUFFERS, inner);
+            let table = b.buffer_empty(BUFFERS, outer);
+            let [rows, start] =
+                b.buffer_push(BufferSlice::new(table, zero, zero), outer, &[list, zero]);
+            let result = b.loop_(&[rows, start, one], &[word], |b, state| {
+                let [table, from, len] = state else {
+                    unreachable!()
+                };
+                let old = b.buffer_field(word, outer, BufferPosition::new(*table, *from), 1);
+                let done = b.compare(Relation::Equal, old, one);
+                b.if_(
+                    done,
+                    &[],
+                    |b| b.break_(&[old]),
+                    |b| {
+                        let [next, at] = b.buffer_replace(
+                            BufferSlice::new(*table, *from, *len),
+                            zero,
+                            outer,
+                            &[list, one],
+                        );
+                        if shared_round {
+                            b.claim(next);
+                        }
+                        b.continue_(&[next, at, *len]);
+                    },
+                );
+            });
+            let previous = if shared_entry {
+                b.buffer_field(word, outer, BufferPosition::new(rows, start), 1)
+            } else {
+                zero
+            };
+            let sum = b.binary(Binary::Add, result[0], previous);
+            b.ret(&[sum]);
+        });
+        validate(&program).unwrap();
+        let found = unique(&program, &ownership::owned_parameters(&program), &|_| false);
+        assert_eq!(
+            found.replaced.len(),
+            usize::from(!shared_entry && !shared_round)
+        );
+        assert!(found.owned.is_empty());
+    }
+}
