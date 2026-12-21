@@ -2901,18 +2901,23 @@ fn reuses_a_discarded_prefix_for_a_private_queue() {
                 let answer = b.binary(Binary::Add, sum, old);
                 b.ret(&[answer]);
             });
-            let config = fixed_heap(64, 4096);
-            let program = legalize(&source, config).unwrap();
-            let evaluation = run(&program, main, &[], 64);
-            assert_eq!(
-                evaluation.returned().unwrap(),
-                &[BigUint::from(16 - remaining)]
-            );
-            no_live_objects(&program, &evaluation, config);
-            assert_eq!(
-                calls_to(&program, &evaluation, "seq.grow"),
-                9 + u64::from(shared || remaining > 4)
-            );
+            for inline_small in [false, true] {
+                let config = Config {
+                    inline_small,
+                    ..fixed_heap(64, 4096)
+                };
+                let program = legalize(&source, config).unwrap();
+                let evaluation = run(&program, main, &[], 64);
+                assert_eq!(
+                    evaluation.returned().unwrap(),
+                    &[BigUint::from(16 - remaining)]
+                );
+                no_live_objects(&program, &evaluation, config);
+                assert_eq!(
+                    calls_to(&program, &evaluation, "seq.grow"),
+                    9 + u64::from(!inline_small || shared || remaining > 4)
+                );
+            }
         }
     }
 }

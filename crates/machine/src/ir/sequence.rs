@@ -1938,6 +1938,7 @@ pub(super) fn append(
         small: (config.heap.is_requested() && word_bits == 64)
             .then(|| scalar_workspace(program, naturals.require(Helper::Allocate))),
         moving: Mover::of(program, config),
+        reuse_front: config.inline_small,
         word_bits,
     };
     let held = objects.held_elements();
@@ -2105,7 +2106,7 @@ fn define_growth(
             id
         }
         (ListForm::Slice, Growth::Extend) => {
-            let results: &[Class] = if layout.walkers.is_some() {
+            let results: &[Class] = if runtime.slides(layout) {
                 &[A, W]
             } else {
                 &[A]

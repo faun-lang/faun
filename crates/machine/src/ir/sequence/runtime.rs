@@ -17,6 +17,7 @@ pub(super) struct Runtime {
     /// `nat.extend(block, cap)`, where the heap grows.
     pub(super) extend: Option<FunctionId>,
     pub(super) moving: Mover,
+    pub(super) reuse_front: bool,
     pub(super) word_bits: u16,
 }
 
@@ -107,6 +108,12 @@ impl Span {
 }
 
 impl Runtime {
+    // Compact targets omit the queue move and keep the single-result
+    // extension helper. Only a moved suffix needs a new start in place.
+    pub(super) const fn slides(self, layout: ElementLayout<'_>) -> bool {
+        self.reuse_front && layout.walkers.is_some()
+    }
+
     pub(super) const fn word_bits(self) -> u16 {
         self.word_bits
     }
@@ -1071,7 +1078,9 @@ fn reuse_front(
     // holds discarded elements. Move a live suffix only when
     // the discarded prefix is at least as long, paying for the
     // move and keeping source and destination disjoint.
-    if let Some(walkers) = layout.walkers {
+    if runtime.reuse_front
+        && let Some(walkers) = layout.walkers
+    {
         let total = b.binary(Binary::Add, len, count);
         let too_long = b.compare(Relation::Less, capacity, total);
         let overlap = b.compare(Relation::Less, start, len);
@@ -1136,26 +1145,21 @@ pub(super) fn define_after(
             b.exit_unless(short, |b| {
                 if let Some(walkers) = layout.walkers {
                     Runtime::claim_slots(b, walkers, object, Span::new(end, past), End::Last);
+                }
+                if runtime.slides(layout) {
                     b.ret(&[object, start]);
                 } else {
                     b.ret(&[object]);
                 }
             });
-            reuse_front(
-                b,
-                layout,
-                runtime,
-                BufferSlice::new(object, start, len),
-                count,
-                end,
-                capacity,
-            );
+            let slice = BufferSlice::new(object, start, len);
+            reuse_front(b, layout, runtime, slice, count, end, capacity);
             b.yield_(&[]);
         });
 
         let total = b.binary(Binary::Add, len, count);
         let fresh = b.call_one(grow, &[object, start, len, total]);
-        if layout.walkers.is_some() {
+        if runtime.slides(layout) {
             let zero = number(b, 0);
             b.ret(&[fresh, zero]);
         } else {
