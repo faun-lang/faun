@@ -548,6 +548,7 @@ enum Stencil {
     Clamped(u64),
     Narrow(u64),
     Column,
+    DoubleColumn,
     Pretested,
     Positive(usize),
     WrongSign,
@@ -578,6 +579,7 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
         let one = b.constant(W, 1);
         let end = b.constant(W, count);
         let columns = b.constant(W, width);
+        let edge = b.constant(W, 13);
         let (memory, shift) = if format == Format::Binary64 {
             (Width::Word, 3)
         } else {
@@ -598,28 +600,33 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                         let ptr = b.convert(Class::Address, ptr);
                         b.load_as(memory, ptr, Offset::Bytes(0), Class::fixed(format.bits()))
                     };
-                    let at = if matches!(kind, Stencil::Pairs | Stencil::Mixed) {
-                        b.shift(W, Direction::Up, column, 1)
-                    } else if matches!(kind, Stencil::Expand | Stencil::WrongNeighbor) {
-                        b.shift(W, Direction::Down, column, 1)
-                    } else {
-                        index
-                    };
-                    let at = if matches!(kind, Stencil::Column) {
-                        b.convert(Class::fixed(3), column)
-                    } else if let Stencil::Narrow(high) = kind {
-                        b.convert(
+                    let at = match kind {
+                        Stencil::DoubleColumn => {
+                            let doubled = b.shift(W, Direction::Up, column, 1);
+                            b.convert(Class::fixed(4), doubled)
+                        }
+                        Stencil::Pairs | Stencil::Mixed => b.shift(W, Direction::Up, column, 1),
+                        Stencil::Expand | Stencil::WrongNeighbor => {
+                            b.shift(W, Direction::Down, column, 1)
+                        }
+                        Stencil::Column => b.convert(Class::fixed(3), column),
+                        Stencil::Narrow(high) => b.convert(
                             Class::Bounded(barb::Bounds {
                                 low: 0,
                                 high: Some(high),
                             }),
-                            at,
-                        )
-                    } else {
-                        at
+                            index,
+                        ),
+                        _ => index,
                     };
                     let bound = matches!(kind, Stencil::Narrow(_)).then(|| b.constant(W, 12));
                     let checked = |b: &mut Builder, pos, limit| {
+                        if matches!(kind, Stencil::DoubleColumn) {
+                            let high = b.compare(Relation::Less, edge, pos);
+                            let at =
+                                b.if_(high, &[W], |b| b.yield_(&[edge]), |b| b.yield_(&[pos]))[0];
+                            return load(b, at);
+                        }
                         let Some(end) = limit else {
                             return load(b, pos);
                         };
@@ -699,8 +706,8 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                             } else {
                                 sum
                             }
-                        } else if matches!(kind, Stencil::Pairs) {
-                            b.binary(Binary::Add, at, one)
+                        } else if matches!(kind, Stencil::Pairs | Stencil::DoubleColumn) {
+                            b.binary_at(W, Binary::Add, at, one)
                         } else {
                             next
                         };
@@ -944,6 +951,8 @@ fn row_limit_discharges_only_proven_wrap_checks() {
         // must get an empty vector run.
         (Stencil::Column, 0, 7, false),
         (Stencil::Column, 15, 7, true),
+        (Stencil::DoubleColumn, 8, 15, false),
+        (Stencil::DoubleColumn, 15, 15, true),
     ] {
         let p = stencil(Format::Binary64, width, 15, 128, kind);
         let expected = run(&p);
@@ -1028,5 +1037,23 @@ fn different_strides_share_one_extended_overlap_interval() {
             })
             .count();
         assert_eq!(extended, 1);
+    }
+}
+
+#[test]
+fn only_ordered_taps_share_the_upper_clamp() {
+    for (width, expected) in [(8, 1), (15, 2)] {
+        let p = stencil(Format::Binary64, width, 15, 128, Stencil::DoubleColumn);
+        let wide = widen(p, Batch::Sixteen);
+        let caps = wide
+            .ops
+            .iter()
+            .filter(|op| {
+                matches!(op,
+                    Op::Binary {op:Binary::Monus, left,..} if wide.constant_value(*left) == Some(13)
+                )
+            })
+            .count();
+        assert_eq!(caps, expected);
     }
 }

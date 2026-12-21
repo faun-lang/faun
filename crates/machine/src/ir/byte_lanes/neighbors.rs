@@ -102,12 +102,12 @@ impl Positions {
 }
 
 impl Map {
-    pub(super) fn group_reads(&mut self, p: &Program) {
+    pub(super) fn group_reads(&mut self, p: &Program, columns: &HashMap<ValueId, u64>) {
         if self.reads.len() < 2 {
             return;
         }
         let positions = self.positions(p);
-        self.group_bounds(&positions);
+        self.group_bounds(&positions, columns);
         self.group_overlap(&positions);
     }
 
@@ -145,18 +145,29 @@ impl Map {
         positions
     }
 
-    fn group_bounds(&mut self, positions: &Positions) {
-        self.bounds.dedup_by(|(at, end), (prev, limit)| {
-            if end != limit {
-                return false;
-            }
-            let Some(delta) = positions.distance(*prev, *at, true) else {
+    fn group_bounds(&mut self, positions: &Positions, columns: &HashMap<ValueId, u64>) {
+        let keep_larger = |at: ValueId, prev: &mut ValueId| {
+            let Some(delta) = positions.distance(*prev, at, true) else {
                 return false;
             };
             if delta > 0 {
-                *prev = *at;
+                *prev = at;
             }
             true
+        };
+        self.bounds
+            .dedup_by(|(at, end), (prev, limit)| end == limit && keep_larger(*at, prev));
+        // For a common upper edge the largest coordinate leaves the
+        // least room. Require both expressions to fit independently
+        // of the caps, and keep every lower-edge test.
+        self.clamps.dedup_by(|test, earlier| match (test, earlier) {
+            (Limit::Upper(at, end), Limit::Upper(prev, limit)) => {
+                end == limit
+                    && columns.contains_key(at)
+                    && columns.contains_key(prev)
+                    && keep_larger(*at, prev)
+            }
+            _ => false,
         });
     }
 
