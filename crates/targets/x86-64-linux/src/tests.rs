@@ -71,19 +71,19 @@ fn ladder_code_size_ratchets() {
             (name, size)
         })
         .collect();
-    // The count and the two wrapping rungs add what they did when the
-    // count came from the stack. The guarded rungs add more than they did
-    // then: the arm that leaves with zero now lies past the list's loop,
-    // too far for a short branch, and the count is a full word, so its
-    // compare and move carry a prefix.
+    // The four rungs that only read the count add the same 26 bytes:
+    // what it takes to carry the count out of the loop that builds the
+    // list. They added 6 to 24 before claims to values laid out before
+    // the program runs were counted inline, which lengthened that loop.
+    // The later rungs add what they did.
     assert_eq!(
         sizes,
         [
             ("a constant", 7),
-            ("the count", 6),
-            ("the count and a constant", 12),
-            ("the low bits of a sum", 11),
-            ("the count under a guard", 24),
+            ("the count", 26),
+            ("the count and a constant", 26),
+            ("the low bits of a sum", 26),
+            ("the count under a guard", 26),
             ("the count and more", 27),
             ("a shared intermediate", 31),
             ("a count down", 48),
