@@ -1,0 +1,20 @@
+# Steer a square in a window on macOS.
+#
+#     faun run --target aarch64-macos macos.fn
+
+package {
+  uses: {
+    pixels: "../src/pixels",
+  },
+}
+
+import square {start, step, color}
+import pixels {run!}
+
+main!(host) -> (
+  host.windows.open!("Square", 320, 240) is (
+    Ok(window) then run!(window, start, step, color)
+    Err(_) then host.exit!(1)
+  )
+  host.exit!(0)
+)

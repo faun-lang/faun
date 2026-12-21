@@ -1,0 +1,49 @@
+# Run a program in a window: its state steps on each frame's events and
+# draws each pixel. The program is pure, so it is the same on every
+# target that opens a window, and its steps are tested without one.
+
+package {}
+
+export {Color, Step.*, Window, paint, run!}
+
+# A colour as a window shows it: red, green and blue, each 0 to 255.
+Color = {red: U8, green: U8, blue: U8}
+
+# What a program's step returns: the state to draw next, or that the
+# program is done.
+Step(s) : [Continue(s), Stop]
+
+# A window that a program can be run in: one each target that has windows
+# opens, or a scripted one in a test.
+Window(w, e) = where
+  w.frame! : w => (w, {width: Nat, height: Nat, events: List(e)}) &
+  w.present! : (w, List(U8)) => w &
+  w.close! : w => {}
+
+# Returns the picture of the width and height whose pixel at each column
+# and row from the top left is the function's colour, as a window
+# presents it: blue, green, red and an opaque byte, row by row.
+paint : (Nat, Nat, (Nat, Nat) -> Color) -> List(U8)
+paint(width, height, color) -> List.range(width * height).flat_map(|at| pixel(color(at % width, at / width)))
+expect paint(2, 1, |x, _| {red: U8.wrap(x), green: 2, blue: 3}) == [3, 2, 0, 255, 3, 2, 1, 255]
+expect paint(0, 4, |_, _| {red: 0, green: 0, blue: 0}) == []
+
+pixel : Color -> List(U8)
+pixel(color) -> [color.blue, color.green, color.red, 255]
+
+# Runs a program in the window until its step returns `Stop`, then closes
+# the window. Each frame, the step is passed the state and the frame, and
+# the state it returns is drawn by the colour function at the frame's
+# size.
+run! : (w, s, (s, {width: Nat, height: Nat, events: List(e)}) -> Step(s), (s, Nat, Nat) -> Color) => {} where Window(w, e)
+run!(window, state, step, color) -> (
+  (next, frame) = window.frame!()
+  stepped!(next, step(state, frame), frame.width, frame.height, step, color)
+)
+
+stepped! : (w, Step(s), Nat, Nat, (s, {width: Nat, height: Nat, events: List(e)}) -> Step(s), (s, Nat, Nat) -> Color) => {} where Window(w, e)
+stepped!(window, Stop, _, _, _, _) -> window.close!()
+stepped!(window, Continue(state), width, height, step, color) -> (
+  shown = window.present!(paint(width, height, |x, y| color(state, x, y)))
+  run!(shown, state, step, color)
+)
