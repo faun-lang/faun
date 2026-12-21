@@ -2,6 +2,12 @@
 # pointer is. A click changes the square's colour, and Escape or closing
 # the window ends the game.
 
+package {
+  uses: {
+    pixels: "../src/pixels",
+  },
+}
+
 import std.host {Event.*}
 import pixels {Color, Step.*}
 

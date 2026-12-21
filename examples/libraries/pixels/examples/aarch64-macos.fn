@@ -1,10 +1,11 @@
 # Steer a square in a window on macOS.
 #
-#     faun run --target aarch64-macos macos.fn
+#     faun run --target aarch64-macos aarch64-macos.fn
 
 package {
   uses: {
     pixels: "../src/pixels",
+    square: "square",
   },
 }
 
