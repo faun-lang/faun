@@ -1,0 +1,156 @@
+# A connection to the Wayland compositor, and memory to share with it, over what
+# the system provides. The `wayland` library opens windows with them.
+
+import shared.types {Chunk, CloseError, ReceiveError, SendError, WriteError}
+import shared.streams {filled, send_everything!}
+import calls {Handle, outcome, opened, longest_read, receive_error, send_error, write_error, close_error}
+import system {Handle.*, socket!, environment_byte!, memory_file!}
+
+export {Display.*, DisplaySocket.*, SharedMemory.*, DisplayError}
+
+# What connecting to the compositor or sharing memory with it can meet: no
+# compositor where the environment says, one that is not the program's to
+# reach, or one that is not listening.
+DisplayError = [NotFound, Denied, Refused, Other(Nat)]
+
+# The authority to show windows: to connect to the compositor and share memory
+# with it.
+Display : [Display].(
+  # A connection to the compositor that `WAYLAND_DISPLAY` names, in
+  # `XDG_RUNTIME_DIR` unless it starts with `/`, and `wayland-0` where it is
+  # unset.
+  connect! : Display => Result(DisplaySocket, DisplayError)
+  connect!(_) -> (
+    runtime = variable!("XDG_RUNTIME_DIR=".to_utf8(), 0)
+    name = variable!("WAYLAND_DISPLAY=".to_utf8(), 0).ok_or("wayland-0".to_utf8())
+    socket_path(runtime, name) is Ok(path) else return Err(NotFound)
+    if path.len() > 107 return Err(Other(36))
+    attached!(opened(socket!(1, 524289, 0)), [1, 0].concat(path).append(0))
+  )
+
+  # Memory of a size, all zeros, which only this program and the compositor
+  # it is passed to can see.
+  share! : (Display, Nat) => Result(SharedMemory, DisplayError)
+  share!(_, size) if size > largest_memory then Err(Other(27))
+  share!(_, size) -> sized!(opened(memory_file!("faun".to_utf8().append(0))), size)
+)
+
+# The value of the environment's entry that starts with `prefix`, from the
+# entry at `index`.
+# Linux keeps no more entries than this, and none longer.
+variable! : (List(U8), Nat) => Result(List(U8), [Missing])
+variable!(_, index) if index >= 131072 then Err(Missing)
+variable!(prefix, index) -> (
+  entry = entry!(index, 0, [])
+  if entry.is_empty() return Err(Missing)
+  if entry.take(prefix.len()) == prefix return Ok(entry.drop(prefix.len()))
+  variable!(prefix, index + 1)
+)
+
+entry! : (Nat, Nat, List(U8)) => List(U8)
+entry!(_, place, found) if place >= 131072 then found
+entry!(index, place, found) -> (
+  byte = environment_byte!(U32.wrap(index), U32.wrap(place))
+  if byte == 0 then found else entry!(index, place + 1, found.append(byte))
+)
+
+socket_path : (Result(List(U8), [Missing]), List(U8)) -> Result(List(U8), [Missing])
+socket_path(_, name) if name.first() == Ok(47) then Ok(name)
+socket_path(Ok(directory), name) -> Ok(directory.append(47).concat(name))
+socket_path(Err(_), _) -> Err(Missing)
+expect socket_path(Ok("/run/user/1000".to_utf8()), "wayland-0".to_utf8()) == Ok("/run/user/1000/wayland-0".to_utf8())
+expect socket_path(Err(Missing), "/tmp/w".to_utf8()) == Ok("/tmp/w".to_utf8())
+expect socket_path(Err(Missing), "wayland-0".to_utf8()) == Err(Missing)
+
+attached! : (Result(Handle, Nat), List(U8)) => Result(DisplaySocket, DisplayError)
+attached!(Err(code), _) -> Err(display_error(code))
+attached!(Ok(socket), address) -> outcome(socket.connect!(address)) is (
+  Ok(_) then Ok(DisplaySocket(socket))
+  Err(code) then (
+    socket.close!()
+    Err(display_error(code))
+  )
+)
+
+sized! : (Result(Handle, Nat), Nat) => Result(SharedMemory, DisplayError)
+sized!(Err(code), _) -> Err(display_error(code))
+sized!(Ok(file), size) -> outcome(file.resize!(within(size))) is (
+  Ok(_) then Ok(SharedMemory(file))
+  Err(code) then (
+    file.close!()
+    Err(display_error(code))
+  )
+)
+
+display_error : Nat -> DisplayError
+display_error(2) -> NotFound
+display_error(13) -> Denied
+display_error(111) -> Refused
+display_error(code) -> Other(code)
+
+# A connection to the compositor: what `Display.connect!` returns, and the
+# program's to close.
+DisplaySocket : [DisplaySocket(Handle)].(
+  # Some of the bytes, from the first: how many went.
+  write_some! : (DisplaySocket, List(U8)) => Result(Nat, SendError)
+  write_some!(DisplaySocket(socket), bytes) -> outcome(socket.write!(bytes)).map_err(send_error)
+
+  # All of the bytes.
+  write! : (DisplaySocket, List(U8)) => Result({}, SendError)
+  write!(connection, bytes) -> send_everything!(connection, bytes, 0)
+
+  # Some of the bytes, with the memory passed beside them, so that the
+  # compositor can see it: how many went. The memory stays the program's.
+  write_some_sharing! : (DisplaySocket, List(U8), SharedMemory) => Result(Nat, SendError)
+  write_some_sharing!(DisplaySocket(socket), bytes, SharedMemory(file)) -> outcome(socket.send_handle!(bytes, file)).map_err(send_error)
+
+  # Up to a count of bytes, fewer where fewer have come, waiting for some
+  # where none have, or `End` where the compositor has closed the connection.
+  read_some! : (DisplaySocket, Nat) => Result(Chunk, ReceiveError)
+  read_some!(_, 0) -> Ok(Data([]))
+  read_some!(DisplaySocket(socket), count) -> (
+    (bytes, answer) = socket.read!([], longest_read - (longest_read - count))
+    filled(bytes, outcome(answer).map_err(receive_error))
+  )
+
+  # Done with it: the compositor destroys whatever the connection created.
+  close! : DisplaySocket => Result({}, CloseError)
+  close!(DisplaySocket(socket)) -> outcome(socket.close!()).map_ok(|_| {}).map_err(close_error)
+)
+
+# Memory to share with the compositor: what `Display.share!` returns, and the
+# program's to close.
+SharedMemory : [SharedMemory(Handle)].(
+  # The memory with the bytes written at a place, grown where they end past
+  # its end.
+  write! : (SharedMemory, Nat, List(U8)) => Result({}, WriteError)
+  write!(_, place, _) if place > largest_memory then Err(NoSpace)
+  write!(SharedMemory(file), place, bytes) -> written!(file, place, bytes)
+
+  # The memory cut or grown, with zeros, to a size.
+  resize! : (SharedMemory, Nat) => Result({}, WriteError)
+  resize!(_, size) if size > largest_memory then Err(NoSpace)
+  resize!(SharedMemory(file), size) -> outcome(file.resize!(within(size))).map_ok(|_| {}).map_err(write_error)
+
+  close! : SharedMemory => Result({}, CloseError)
+  close!(SharedMemory(file)) -> outcome(file.close!()).map_ok(|_| {}).map_err(close_error)
+)
+
+# The most memory a program shares, a terabyte, which keeps a size within what
+# Linux reads.
+largest_memory : Nat
+largest_memory = 1099511627776
+
+# A size or place, which the caller has checked is no larger than
+# `largest_memory`, as a number the system reads.
+within : Nat -> Nat
+within(value) -> largest_memory - (largest_memory - value)
+
+written! : (Handle, Nat, List(U8)) => Result({}, WriteError)
+written!(_, _, []) -> Ok({})
+written!(_, place, _) if place > largest_memory then Err(NoSpace)
+written!(file, place, bytes) -> outcome(file.write_at!(bytes, within(place))) is (
+  Ok(0) then Err(NoSpace)
+  Ok(count) then written!(file, place + count, bytes.drop(count))
+  Err(code) then Err(write_error(code))
+)
