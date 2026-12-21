@@ -152,7 +152,7 @@ impl Map {
         let mut prefix = vec![(p.ops(body)[0], address), (*test, *condition)];
         let step = chosen(p, defs, *else_region, &mut prefix)?;
         let (walk, at) = cursor_store(p, defs, step, index, *end, address)?;
-        Self::scan(p, Batch::Sixteen, walk, step, at, prefix)
+        Self::scan(p, Batch::Sixteen, walk, step, at, prefix, &[])
     }
 }
 
