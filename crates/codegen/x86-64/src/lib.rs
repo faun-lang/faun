@@ -24,9 +24,9 @@ mod parallel_copy;
 mod runs;
 mod selected;
 mod system;
-mod vector_loops;
 #[cfg(test)]
 mod tests;
+mod vector_loops;
 
 use faun_machine::ir::{DataId, FunctionId, Program, RegisterShifts, block};
 use faun_machine::targets::{Instructions, Tuning};
