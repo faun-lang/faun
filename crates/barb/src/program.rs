@@ -440,11 +440,6 @@ impl Program {
         counted: super::Counted,
     ) -> super::Optimized {
         let mut program = self;
-        if counted.sequences == super::split::CountedSequences::Rewrite
-            && let Some(fronted) = super::fronts::fronts(&program)
-        {
-            program = fronted;
-        }
         if let Some(split) = super::split::counted(&program, counted) {
             program = split;
         }

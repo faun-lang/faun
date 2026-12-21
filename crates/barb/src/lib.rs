@@ -43,7 +43,6 @@ mod floats;
 pub mod flow;
 mod forward;
 mod from_end;
-mod fronts;
 mod fuse;
 mod head;
 pub mod index;
