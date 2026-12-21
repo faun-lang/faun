@@ -2055,8 +2055,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                         "scratch register {reg:?} conflicts with an operand"
                     ));
                 }
-                let spilled = self.spill(value)?;
-                self.placement.set(value, spilled);
+                self.displace(value)?;
             }
         }
         Ok(())
