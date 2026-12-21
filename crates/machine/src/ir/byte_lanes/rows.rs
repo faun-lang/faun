@@ -37,21 +37,9 @@ impl Row {
     ) -> (ValueId, ValueId) {
         let index = r.value(self.map.walk.index);
         let end = r.value(self.map.walk.end);
-        let mut count = b.binary_at(W, Binary::Sub, end, index);
-        let mut past = b.compare(Relation::Less, end, index);
-        if self.post.is_some() {
-            // The scalar last iteration supplies the loop results.
-            let empty = b.compare(Relation::Equal, end, index);
-            past = b.binary(Binary::Or, past, empty);
-            count = b.binary(Binary::Sub, count, one);
-        }
-        // Range refinement can give the end one more bit than the
-        // loop parameter. Do not advance across a narrow index wrap.
-        if !b.class(end).fits(b.class(index), r.source().word()) {
-            let max = b.constant(W, super::word_limit(b.class(index)));
-            let wrap = b.compare(Relation::Less, max, end);
-            past = b.binary(Binary::Or, past, wrap);
-        }
+        // Saturating distances turn out-of-range starts into empty runs.
+        // A single test after rounding covers either exhausted dimension.
+        let mut count = b.binary_at(W, Binary::Monus, end, index);
         // Leave the last column for the scalar counter update. An
         // explicit i + 1 < limit similarly excludes the final element.
         if let Some((at, limit)) = self
@@ -61,19 +49,30 @@ impl Row {
         {
             let at = r.value(at);
             let limit = r.value(limit);
-            let columns = b.binary_at(W, Binary::Sub, limit, at);
-            let inside = b.binary(Binary::Sub, columns, one);
+            let columns = b.binary_at(W, Binary::Monus, limit, at);
+            let inside = if self.post.is_some() {
+                columns
+            } else {
+                b.binary(Binary::Monus, columns, one)
+            };
             let shorter = b.compare(Relation::Less, count, inside);
             let shorter = b.convert(Class::fixed(1), shorter);
             count = b.select(shorter, count, inside);
-            let valid = b.compare(Relation::Less, at, limit);
-            let invalid = b.compare(Relation::Equal, valid, zero);
-            past = b.binary(Binary::Or, past, invalid);
+        }
+        // A post-tested loop reserves the final iteration of both
+        // dimensions, so subtract once from the shorter distance.
+        if self.post.is_some() {
+            count = b.binary(Binary::Monus, count, one);
         }
         let mask = b.constant(W, !(self.map.lanes() - 1));
         let n = b.binary(Binary::And, count, mask);
-        let empty = b.compare(Relation::Equal, n, zero);
-        let bad = b.binary(Binary::Or, past, empty);
+        let mut bad = b.compare(Relation::Equal, n, zero);
+        // The end may have one more bit than the loop parameter.
+        if !b.class(end).fits(b.class(index), r.source().word()) {
+            let max = b.constant(W, super::word_limit(b.class(index)));
+            let wrap = b.compare(Relation::Less, max, end);
+            bad = b.binary(Binary::Or, bad, wrap);
+        }
         (bad, n)
     }
 

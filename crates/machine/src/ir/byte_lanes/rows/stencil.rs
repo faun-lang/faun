@@ -46,7 +46,7 @@ pub(super) fn read(
     Some((
         first,
         Row {
-            map: map.bound_row(p, defs, grid.width),
+            map: map.bound_row(p, defs, grid),
             grid: Some(grid),
             upper: None,
             post: Some(carried),
@@ -55,16 +55,25 @@ pub(super) fn read(
 }
 
 impl Map {
-    fn bound_row(mut self, p: &Program, defs: &Definitions<'_>, width: ValueId) -> Self {
+    fn bound_row(mut self, p: &Program, defs: &Definitions<'_>, grid: Grid) -> Self {
         use super::super::{high, word_limit};
         // The entry guard leaves the last column to the scalar loop.
         // Clamps can only shorten the run. Invariant expressions never
         // advance, so only the varying narrow coordinates need a check.
-        let n = high(p, width).saturating_sub(1).min(high(p, self.walk.end));
+        let last_column = high(p, grid.width).saturating_sub(1);
+        let n = last_column.min(high(p, self.walk.end));
         self.row_limit = Some(n);
         self.group_reads(p, defs);
         self.narrow.retain(|&(out, paired)| {
-            let room = word_limit(p.class(out)) - high(p, out);
+            let max = word_limit(p.class(out));
+            // A converted column is correlated with n: column + n
+            // cannot exceed width - 1, even when both maxima would.
+            if last_column <= max
+                && matches!(defs.op(out), Some(Op::Convert { value }) if value == grid.column)
+            {
+                return false;
+            }
+            let room = max - high(p, out);
             n > room >> u32::from(paired)
         });
         self

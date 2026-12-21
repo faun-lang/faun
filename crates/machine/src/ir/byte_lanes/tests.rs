@@ -547,6 +547,7 @@ enum Stencil {
     Guarded,
     Clamped(u64),
     Narrow(u64),
+    Column,
     Pretested,
     Positive(usize),
     WrongSign,
@@ -604,7 +605,9 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                     } else {
                         index
                     };
-                    let at = if let Stencil::Narrow(high) = kind {
+                    let at = if matches!(kind, Stencil::Column) {
+                        b.convert(Class::fixed(3), column)
+                    } else if let Stencil::Narrow(high) = kind {
                         b.convert(
                             Class::Bounded(barb::Bounds {
                                 low: 0,
@@ -932,12 +935,20 @@ fn expanding_pairs_keep_alternating_neighbors_and_decline_a_wider_gap() {
 fn row_limit_discharges_only_proven_wrap_checks() {
     // A five-bit coordinate bounded by 16 has room for a whole row.
     // The three-bit coordinate actually wraps in the second batch.
-    for (high, guarded) in [(16, false), (7, true)] {
-        let p = stencil(Format::Binary64, 15, 15, 128, Stencil::Narrow(high));
+    for (kind, width, mask, guarded) in [
+        (Stencil::Narrow(16), 15, 31, false),
+        (Stencil::Narrow(7), 15, 7, true),
+        // A three-bit column can reach the last pixel of width eight.
+        (Stencil::Column, 8, 7, false),
+        // A zero-width grid never rolls over. Even a nonzero column
+        // must get an empty vector run.
+        (Stencil::Column, 0, 7, false),
+        (Stencil::Column, 15, 7, true),
+    ] {
+        let p = stencil(Format::Binary64, width, 15, 128, kind);
         let expected = run(&p);
         let wide = widen(p, Batch::Sixteen);
         assert_eq!(wide.byte_chunks().len(), 1);
-        let mask = if high == 16 { 31 } else { 7 };
         assert_eq!(
             wide.ops.iter().any(|op| matches!(op,
                 Op::Binary {op: Binary::Sub, left, ..} if wide.constant_value(*left) == Some(mask)
