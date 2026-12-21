@@ -366,3 +366,177 @@ fn floating_cursors_keep_empty_inputs_and_return_the_final_address() {
         }
     }
 }
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the complete test loop in scalar execution order"
+)]
+fn rows(width: u64, count: u64, dest: u64) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let bytes: [u8; 256] = std::array::from_fn(|i| u8::try_from(i).unwrap().wrapping_mul(197));
+    let data = p.global(&bytes);
+    p.define(main, |b, _| {
+        let address = b.address_of(data);
+        let base = b.convert(W, address);
+        let start = b.constant(W, dest);
+        let width = b.constant(W, width);
+        let end = b.constant(W, count);
+        let zero = b.constant(W, 0);
+        let small = Class::fixed(32);
+        let start_index = b.constant(small, 0);
+        let end = b.convert(small, end);
+        let read = b.constant(W, 1);
+        let read = b.binary(Binary::Add, base, read);
+        b.loop_(&[start_index, zero, zero], &[], |b, args| {
+            let (i, x, y) = (args[0], args[1], args[2]);
+            let done = b.compare(Relation::Equal, i, end);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[]),
+                |b| {
+                    let at = b.convert(W, i);
+                    let pos = b.binary(Binary::Add, start, at);
+                    let pointer = b.binary(Binary::Add, base, pos);
+                    let ptr = b.convert(Class::Address, pointer);
+                    let old = b.load(Width::Byte, ptr, Offset::Bytes(0));
+                    let inc = b.constant(small, 1);
+                    let next = b.binary_at(small, Binary::Add, i, inc);
+                    let one = b.constant(W, 1);
+                    let col = b.binary(Binary::Add, x, one);
+                    let inside = b.compare(Relation::Less, col, width);
+                    let value = b.if_(
+                        inside,
+                        &[W],
+                        |b| {
+                            let pixel = average(b, read, i, Input::Adjacent);
+                            b.yield_(&[pixel]);
+                        },
+                        |b| b.yield_(&[old]),
+                    )[0];
+                    b.store(Width::Byte, ptr, Offset::Bytes(0), value);
+                    let last = b.compare(Relation::Equal, col, width);
+                    let coords = b.if_(
+                        last,
+                        &[W, W],
+                        |b| {
+                            let down = b.binary(Binary::Add, y, one);
+                            b.yield_(&[zero, down]);
+                        },
+                        |b| b.yield_(&[col, y]),
+                    );
+                    b.continue_(&[next, coords[0], coords[1]]);
+                },
+            );
+        });
+        b.ret(&[zero]);
+    });
+    p
+}
+
+#[test]
+fn batches_only_inside_a_row_and_without_forward_dependencies() {
+    for batch in [Batch::Eight, Batch::Sixteen] {
+        for width in [1, 8, 9, 16, 17, 33] {
+            for dest in [3, 128] {
+                let p = rows(width, 71, dest);
+                let original = run(&p);
+                let wide = widen(p, batch);
+                assert_eq!(wide.byte_chunks().len(), 1);
+                let held = run(&wide);
+                assert_eq!(held.globals, original.globals);
+                assert_eq!(
+                    held.counts.stores < 71,
+                    width > batch.bytes() && dest == 128
+                );
+            }
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the complete test loop in scalar execution order"
+)]
+fn checked_copy(limit: u64, varying_limit: bool) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let data = p.global(&[37; 160]);
+    p.define(main, |b, _| {
+        let src = b.address_of(data);
+        let base = b.convert(W, src);
+        let offset = b.constant(W, 80);
+        let dest = b.binary(Binary::Add, base, offset);
+        let zero = b.constant(W, 0);
+        let one = b.constant(W, 1);
+        let start = b.constant(W, 5);
+        let end = b.constant(W, 72);
+        let limit = b.constant(W, limit);
+        b.loop_(&[zero], &[], |b, args| {
+            let i = args[0];
+            let done = b.compare(Relation::Equal, i, end);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[]),
+                |b| {
+                    let next = b.binary(Binary::Add, i, one);
+                    let before = b.compare(Relation::Less, i, start);
+                    let value = b.if_(
+                        before,
+                        &[W],
+                        |b| b.yield_(&[zero]),
+                        |b| {
+                            let at = b.binary(Binary::Sub, i, start);
+                            let bound = if varying_limit { i } else { limit };
+                            let valid = b.compare(Relation::Less, at, bound);
+                            let sample = b.if_(
+                                valid,
+                                &[W],
+                                |b| {
+                                    let ptr = b.binary(Binary::Add, base, at);
+                                    let ptr = b.convert(Class::Address, ptr);
+                                    let byte = b.load(Width::Byte, ptr, Offset::Bytes(0));
+                                    b.yield_(&[byte]);
+                                },
+                                |b| b.yield_(&[one]),
+                            )[0];
+                            let half = b.shift(W, Direction::Down, sample, 1);
+                            b.yield_(&[half]);
+                        },
+                    )[0];
+                    let ptr = b.binary(Binary::Add, dest, i);
+                    let ptr = b.convert(Class::Address, ptr);
+                    b.store(Width::Byte, ptr, Offset::Bytes(0), value);
+                    b.continue_(&[next]);
+                },
+            );
+        });
+        b.ret(&[zero]);
+    });
+    p
+}
+
+#[test]
+fn checks_the_entire_source_range_before_batching() {
+    for batch in [Batch::Eight, Batch::Sixteen] {
+        // After each scalar step the loop retries with a shorter run.
+        // At most lanes - 1 missing samples can fit in the tail.
+        let minimum = 68 - batch.bytes();
+        for limit in [0, 15, minimum - 1, minimum, 63, 64, 67] {
+            let p = checked_copy(limit, false);
+            let expected = run(&p);
+            let wide = widen(p, batch);
+            assert_eq!(wide.byte_chunks().len(), 1);
+            let actual = run(&wide);
+            assert_eq!(actual.globals, expected.globals);
+            assert_eq!(actual.counts.stores < 72, limit >= minimum);
+        }
+        assert!(
+            widen(checked_copy(67, true), batch)
+                .byte_chunks()
+                .is_empty()
+        );
+    }
+}

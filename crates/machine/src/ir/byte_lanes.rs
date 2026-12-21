@@ -5,6 +5,7 @@
 //! Leave the tail and any unsafe overlap to the original scalar loop.
 
 mod floats;
+mod rows;
 mod sums;
 #[cfg(test)]
 mod tests;
@@ -58,12 +59,14 @@ pub(crate) fn widen(p: Program, batch: Batch) -> Program {
         if let Op::Loop { body, .. } = *op {
             if let Some(map) = Map::read(&p, &defs, body, batch) {
                 pass.maps.insert(body, map);
+            } else if let Some((first, row)) = rows::read(&p, &defs, body, batch) {
+                pass.rows.insert(first, row);
             } else if let Some(sum) = sums::Sum::read(&p, &defs, body) {
                 pass.sums.insert(body, sum);
             }
         }
     }
-    if pass.maps.is_empty() && pass.sums.is_empty() {
+    if pass.rows.is_empty() && pass.maps.is_empty() && pass.sums.is_empty() {
         return p;
     }
     let mut result = rewrite::rebuild(&p, &mut pass);
@@ -73,6 +76,7 @@ pub(crate) fn widen(p: Program, batch: Batch) -> Program {
 
 #[derive(Default)]
 struct Wide {
+    rows: HashMap<ValueId, rows::Row>,
     maps: HashMap<RegionId, Map>,
     sums: HashMap<RegionId, sums::Sum>,
     chunks: Vec<Chunk>,
@@ -80,6 +84,12 @@ struct Wide {
 
 impl Pass for Wide {
     fn op(&mut self, r: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
+        if !self.rows.is_empty()
+            && let [first] = results
+            && let Some(row) = self.rows.remove(first)
+        {
+            row.emit(r, b, &mut self.chunks);
+        }
         let Op::Loop { body, initial } = op else {
             return false;
         };
@@ -125,6 +135,7 @@ struct Map {
     lanes: Vec<(Op, ValueId)>,
     addresses: Vec<(Op, ValueId)>,
     reads: Vec<ValueId>,
+    bounds: Vec<(ValueId, ValueId)>,
 }
 
 fn word_limit(c: Class) -> u64 {
@@ -299,7 +310,14 @@ impl Map {
             if walk.format.is_some() && batch != Batch::Sixteen {
                 return None;
             }
-            return Self::scan(p, batch, walk, body, p.ops(body).len() - 3, vec![]);
+            return Self::scan(
+                p,
+                batch,
+                walk,
+                p.walk(body).take(p.ops(body).len() - 3),
+                vec![],
+                &[],
+            );
         }
         if batch != Batch::Sixteen {
             return None;
@@ -307,13 +325,13 @@ impl Map {
         Self::cursor(p, defs, body)
     }
 
-    fn scan(
+    fn scan<'a>(
         p: &Program,
         batch: Batch,
         walk: Walk,
-        body: RegionId,
-        len: usize,
-        mut addresses: Vec<(Op, ValueId)>,
+        ops: impl IntoIterator<Item = (&'a Op, &'a [ValueId])>,
+        addresses: Vec<(Op, ValueId)>,
+        indices: &[ValueId],
     ) -> Option<Self> {
         let mut kind = HashMap::default();
         if let Some(cursor) = &walk.cursor {
@@ -321,40 +339,73 @@ impl Map {
             kind.insert(walk.index, Kind::Scaled);
         } else {
             kind.insert(walk.index, Kind::Index);
+            for &v in indices {
+                kind.insert(v, Kind::Index);
+            }
         }
-        let mut reads = vec![];
-        let mut lanes = vec![];
-        for (&op, outs) in p.walk(body).take(len) {
+        let mut map = Self {
+            batch,
+            walk,
+            lanes: vec![],
+            addresses,
+            reads: vec![],
+            bounds: vec![],
+        };
+        for (&op, outs) in ops {
             let [out] = *outs else { return None };
-            let get = |v| kind.get(&v).copied().unwrap_or(Kind::Scalar);
-            let k = match walk.format {
-                None => Kind::of(op, walk.offset, get)?,
-                Some(f) => floats::classify(p, op, out, f, walk.offset, get)?,
-            };
-            if let Op::Load { address, .. } = op {
-                reads.push(address);
-            }
-            match k {
-                Kind::Bytes(n) if n > 65535 || n > word_limit(p.class(out)) => return None,
-                Kind::Bytes(_) | Kind::Float => lanes.push((op, out)),
-                _ => addresses.push((op, out)),
-            }
-            kind.insert(out, k);
+            map.record(p, &mut kind, op, out, !indices.is_empty())?;
         }
-        if kind.contains_key(&walk.end)
-            || reads.is_empty()
-            || !walk.accepts(&kind)
-            || walk.format.is_some() && !lanes.iter().any(|(op, _)| matches!(op, Op::Float { .. }))
+        if kind.contains_key(&map.walk.end)
+            || map.reads.is_empty()
+            || !map.walk.accepts(&kind)
+            || map.walk.format.is_some()
+                && !map
+                    .lanes
+                    .iter()
+                    .any(|(op, _)| matches!(op, Op::Float { .. }))
         {
             return None;
         }
-        Some(Self {
-            batch,
-            walk,
-            lanes,
-            addresses,
-            reads,
-        })
+        Some(map)
+    }
+
+    fn record(
+        &mut self,
+        p: &Program,
+        kind: &mut HashMap<ValueId, Kind>,
+        op: Op,
+        out: ValueId,
+        guarded: bool,
+    ) -> Option<()> {
+        let get = |v| kind.get(&v).copied().unwrap_or(Kind::Scalar);
+        // Guarded maps splice in the successful read, retaining the
+        // comparison as a precondition on the entire run.
+        if let Op::Compare {
+            relation: Relation::Less,
+            left,
+            right,
+        } = op
+        {
+            if !guarded || !matches!((get(left), get(right)), (Kind::Index, Kind::Scalar)) {
+                return None;
+            }
+            self.bounds.push((left, right));
+            return Some(());
+        }
+        let k = match self.walk.format {
+            None => Kind::of(op, self.walk.offset, get)?,
+            Some(f) => floats::classify(p, op, out, f, self.walk.offset, get)?,
+        };
+        if let Op::Load { address, .. } = op {
+            self.reads.push(address);
+        }
+        match k {
+            Kind::Bytes(n) if n > 65535 || n > word_limit(p.class(out)) => return None,
+            Kind::Bytes(_) | Kind::Float => self.lanes.push((op, out)),
+            _ => self.addresses.push((op, out)),
+        }
+        kind.insert(out, k);
+        Some(())
     }
 
     fn emit(
@@ -444,6 +495,15 @@ impl Map {
                 let wrap = b.compare(Relation::Less, space, last);
                 bad = b.binary(Binary::Or, bad, wrap);
             }
+        }
+        for &(at, end) in &self.bounds {
+            let at = r.value(at);
+            let end = r.value(end);
+            let past = b.compare(Relation::Less, end, at);
+            let room = b.binary_at(W, Binary::Sub, end, at);
+            let short = b.compare(Relation::Less, room, last);
+            bad = b.binary(Binary::Or, bad, past);
+            bad = b.binary(Binary::Or, bad, short);
         }
         let dest = b.convert(W, r.value(self.walk.dest));
         let span = self
