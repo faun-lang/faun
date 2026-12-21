@@ -79,7 +79,7 @@ f(x, y) -> (x >> 5) & 7 == y <<
           (number))))))
 
 ========================================
-A minus ending a line carries it on; one beginning a line negates
+A minus at either end of a line carries it on; a `(` begins the next
 ========================================
 
 f(x, y) -> (
@@ -87,6 +87,7 @@ f(x, y) -> (
     y
   b = x
   -y
+  (-b)
 )
 
 ---
@@ -106,9 +107,12 @@ f(x, y) -> (
           (identifier)))
       (binding
         (identifier)
-        (identifier))
-      (unary_expression
-        (identifier)))))
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (tuple
+        (unary_expression
+          (identifier))))))
 
 ========================================
 A where and an if carry a line on
@@ -144,11 +148,11 @@ f(x)
       (identifier))))
 
 ========================================
-A where list's constraints are parted by commas, a line apiece
+A where list's constraints are joined by `&`, a line apiece
 ========================================
 
 sum : List(a) -> a where
-  a.zero : a,
+  a.zero : a &
   a.add : (a, a) -> a
 
 ---
@@ -471,3 +475,84 @@ h(x) -> x is (
         (arm
           (type_identifier)
           (number))))))
+
+========================================
+A record builder names its function before `.{`
+========================================
+
+f(w, h) -> Result.map2.{width: w, height}
+
+---
+
+(source_file
+  (clause
+    (call_expression
+      (identifier)
+      (arguments
+        (identifier)
+        (identifier)))
+    (build_expression
+      (field_expression
+        (type_identifier)
+        (identifier))
+      (record
+        (field
+          (identifier)
+          (identifier))
+        (field
+          (identifier))))))
+
+========================================
+A builder's field named `_` has a value
+========================================
+
+date = P.map2.{month: number, _: slash, day: number}
+
+---
+
+(source_file
+  (value
+    (identifier)
+    (build_expression
+      (field_expression
+        (type_identifier)
+        (identifier))
+      (record
+        (field
+          (identifier)
+          (identifier))
+        (field
+          (wildcard)
+          (identifier))
+        (field
+          (identifier)
+          (identifier))))))
+
+========================================
+A `(` beginning a line opens no call
+========================================
+
+f(pair) -> (
+  g = pair
+  (a, b) = g
+  a
+)
+
+---
+
+(source_file
+  (clause
+    (call_expression
+      (identifier)
+      (arguments
+        (identifier)))
+    (block
+      (binding
+        (identifier)
+        (identifier))
+      (binding
+        (tuple
+          (identifier)
+          (identifier))
+        (identifier))
+      (identifier))))

@@ -1,7 +1,7 @@
 error: `go` cannot pass the effect `say!`
- --> a_pure_function_hands_on_no_effect.fn:8:17
+ --> a_pure_function_hands_on_no_effect.fn:6:17
   |
-8 |   each = xs.map(say!)
+6 |   each = xs.map(say!)
   |                 ^^^^
   |
   = note: `go` is pure, since its name does not end in `!`

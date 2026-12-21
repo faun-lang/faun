@@ -1,7 +1,7 @@
 error: `Point.to_str` needs a clause
- --> a_declared_to_str_is_renamed_inspect.fn:4:3
+ --> a_declared_to_str_is_renamed_inspect.fn:2:3
   |
-4 |   to_str : Point -> Str
+2 |   to_str : Point -> Str
   |   ^^^^^^^^^^^^^^^^^^^^^
   |
   = note: `inspect` writes a value as source does, a `Str` in quotes

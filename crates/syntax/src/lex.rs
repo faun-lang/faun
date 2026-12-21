@@ -1,14 +1,12 @@
 //! The lexer: source text to tokens.
 //!
-//! Elements are separated by commas, so space only separates words and
-//! decides what binds by adjacency. The grammar never sees a space, and a
-//! comment, from `#` to the end of the line, counts as space. A line of
-//! items or of a block ends with a [`Kind::Newline`] where a line break
-//! falls between a token that can end a line and one that can begin a line,
-//! outside every bracket but a method block's `.(` and a plain `(`.
-//! Adjacency is decided here, so the grammar reads kinds alone, and space
-//! never chooses between two readings: each spelling has one, or none.
-//! `Context` lists every such decision.
+//! Elements are separated by commas, and space only separates words: no
+//! token's kind depends on the space around it. The grammar never sees a
+//! space, and a comment, from `#` to the end of the line, counts as space.
+//! No token marks a line's end: the parser ends a line where the next token
+//! cannot go on with it, and a line break decides only that a `(` beginning
+//! a line opens no call. `Context` lists every decision made here from a token's surroundings,
+//! so the grammar reads kinds alone.
 
 // Token recognition is clearer as one exhaustive byte match than as
 // forwarding helpers cut to satisfy a line-count heuristic.
@@ -23,25 +21,12 @@ listed! {
     /// What the lexer decides from a token's surroundings, which the grammar
     /// therefore never states. [`Lexer::holds`] has the condition of each.
     enum Context {
-        /// `(` touching an operand opens a call's arguments, or a type's.
+        /// `(` after an operand, on the same line, opens a call's arguments,
+        /// or a type's.
         Call,
-        /// `.` touching a member after a call's `(` or a `,` begins a section.
-        Section,
-        /// `.`, `..`, `.*` and `?` touch what they join.
-        Joined,
-        /// A prefix `-` or `!`, a rest's `*` and a pattern's `==` touch what
-        /// they take, and an infix one is spaced alike on both sides.
-        Spacing,
         /// `!` touching a lowercase name is part of the name, unless it
         /// begins `!=`.
         EffectMark,
-        /// A line break ends a line between a token that can end one and a
-        /// token that can begin one, outside a splice and every bracket but
-        /// `.(` and a plain `(`.
-        LineEnd,
-        /// A line beginning `if` continues the line before where items are
-        /// written, or where that line has an `if` with no `else` or `return`.
-        LeadingIf,
         /// Inside a string's `${`, tokens are ordinary up to the next `}`, and
         /// a `"`, a `{` or a `#` is an error, so a string never nests.
         Splice,
@@ -71,18 +56,15 @@ pub enum Kind {
     SpliceEnd,
     StrEnd,
     LParen,
-    /// `(` straight after an operand: a call's arguments, or a type's.
+    /// `(` after an operand: a call's arguments, or a type's.
     CallParen,
     RParen,
     LBracket,
     RBracket,
     LBrace,
     RBrace,
-    /// `.(`, opening a method block.
-    DotParen,
-    /// `.*`, every constructor of a type.
-    DotStar,
-    DotDot,
+    /// `.`: a member, a section, a builder's record, a range, a method
+    /// block or every constructor, which the token after it tells apart.
     Dot,
     Colon,
     Arrow,
@@ -124,17 +106,9 @@ pub enum Kind {
     Error,
     /// A decimal's exponent marker and optional sign without digits.
     MissingExponentDigits,
-    /// `.`, `..`, `.*` or `?` with space where it joins: an error.
-    Detached,
-    /// A prefix `-`, `!` or rest's `*` apart from its operand, or a `-` or
-    /// `*` that touches what follows it but is apart from the value before
-    /// it: an error.
-    Apart,
     /// A `"`, a `{`, a `#`, or a character that writes a quote or a brace,
     /// inside a splice: an error.
     Nested,
-    /// The end of a line of items or of a body; see the module header.
-    Newline,
     /// The end of the text; every token stream ends with one.
     Eof,
 }
@@ -143,7 +117,7 @@ impl Kind {
     pub(crate) const fn is_opening(self) -> bool {
         matches!(
             self,
-            Self::LParen | Self::CallParen | Self::LBracket | Self::LBrace | Self::DotParen
+            Self::LParen | Self::CallParen | Self::LBracket | Self::LBrace
         )
     }
 
@@ -151,7 +125,7 @@ impl Kind {
         matches!(self, Self::RParen | Self::RBracket | Self::RBrace)
     }
 
-    pub(crate) const fn can_end_line(self) -> bool {
+    pub(crate) const fn ends_operand(self) -> bool {
         matches!(
             self,
             Self::Ident
@@ -165,37 +139,10 @@ impl Kind {
                 | Self::RParen
                 | Self::RBracket
                 | Self::RBrace
-                | Self::DotStar
                 | Self::Question
                 | Self::Error
                 | Self::MissingExponentDigits
                 | Self::Nested
-        )
-    }
-
-    /// A line beginning with one of these continues the one before, because
-    /// no line begins with it, and a closing bracket ends the line inside it,
-    /// so a block's `)` may sit on its own line. An infix operator is not
-    /// one: a line continues only past an operator at its end, so `-b` or
-    /// `|x| …` beginning a line begins an expression.
-    const fn can_continue_line(self) -> bool {
-        matches!(
-            self,
-            Self::RParen
-                | Self::RBracket
-                | Self::RBrace
-                | Self::Dot
-                | Self::DotParen
-                | Self::DotStar
-                | Self::DotDot
-                | Self::Question
-                | Self::Colon
-                | Self::Arrow
-                | Self::FatArrow
-                | Self::Eq
-                | Self::KwWhere
-                | Self::KwThen
-                | Self::KwElse
         )
     }
 }
@@ -224,24 +171,15 @@ impl Token {
     pub fn text(self, src: &str) -> &str {
         self.span().text(src)
     }
-}
 
-/// Lines end inside a method block, which contains items as the top level
-/// does, and inside a plain `(`, which may contain a block's lines, but not
-/// inside any other bracket.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Bracket {
-    Items,
-    Lines(Choice),
-    Joined,
-}
-
-/// Whether the line being read has an `if` with neither an `else` nor a
-/// `return` after it yet.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Choice {
-    Unfinished,
-    Finished,
+    /// Whether only space stands before this token on its line.
+    pub(crate) fn begins_line(self, src: &str) -> bool {
+        src[..usize::try_from(self.start).expect("u32 fits usize")]
+            .bytes()
+            .rev()
+            .take_while(|&byte| byte != b'\n')
+            .all(|byte| matches!(byte, b' ' | b'\t' | b'\r'))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,8 +209,6 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SourceTooLarge> {
         // A token is two bytes or more in all but the densest text.
         out: Vec::with_capacity(src.len() / 2 + 1),
         in_splice: false,
-        brackets: Vec::new(),
-        space_before: false,
         newline_before: false,
         last: None,
     }
@@ -285,10 +221,7 @@ struct Lexer<'a> {
     at: usize,
     out: Vec<Token>,
     in_splice: bool,
-    brackets: Vec<Bracket>,
-    space_before: bool,
     newline_before: bool,
-    /// This includes a pushed `Newline`.
     last: Option<Kind>,
 }
 
@@ -329,11 +262,6 @@ impl Lexer<'_> {
                 b'a'..=b'z' | b'_' => {
                     let kind = self.word();
                     self.plain(kind, start);
-                    match kind {
-                        Kind::KwIf => self.set_choice(Choice::Unfinished),
-                        Kind::KwElse | Kind::KwReturn => self.set_choice(Choice::Finished),
-                        _ => {}
-                    }
                 }
                 b'A'..=b'Z' => {
                     self.at += 1;
@@ -342,7 +270,7 @@ impl Lexer<'_> {
                 }
                 b'}' => {
                     self.at += 1;
-                    if self.holds(Context::Splice, Kind::RBrace) {
+                    if self.holds(Context::Splice) {
                         self.push(Kind::SpliceEnd, start);
                         self.in_splice = false;
                         self.string();
@@ -359,49 +287,16 @@ impl Lexer<'_> {
         }
     }
 
-    /// Only for a token that is no bracket and whose kind does not depend on
-    /// what it touches.
+    /// Only for a token whose kind does not depend on what is before it.
     fn plain(&mut self, kind: Kind, start: usize) {
-        self.break_line(kind);
         self.put(kind, start);
     }
 
-    /// Each caller names its kind, so inlining drops the work that does not
-    /// concern that kind.
-    #[expect(
-        clippy::inline_always,
-        reason = "inlined where its kind is known, it is only that kind's work"
-    )]
-    #[inline(always)]
     fn push(&mut self, kind: Kind, start: usize) {
-        self.break_line(kind);
         let kind = match kind {
-            Kind::LParen
-            | Kind::Dot
-            | Kind::DotDot
-            | Kind::DotStar
-            | Kind::Question
-            | Kind::Minus
-            | Kind::Star
-            | Kind::EqEq
-            | Kind::Bang => self.classify(kind),
+            Kind::LParen if self.holds(Context::Call) => Kind::CallParen,
             kind => kind,
         };
-        match kind {
-            // No line ends in a splice, so its brackets are not kept, and
-            // one left open by an error cannot join the lines after it.
-            _ if self.in_splice => {}
-            // A plain `(` may contain a block's lines, where a call's cannot.
-            Kind::DotParen => self.brackets.push(Bracket::Items),
-            Kind::LParen => self.brackets.push(Bracket::Lines(Choice::Finished)),
-            Kind::CallParen | Kind::LBracket | Kind::LBrace => {
-                self.brackets.push(Bracket::Joined);
-            }
-            Kind::RParen | Kind::RBracket | Kind::RBrace => {
-                self.brackets.pop();
-            }
-            _ => {}
-        }
         self.put(kind, start);
     }
 
@@ -418,28 +313,6 @@ impl Lexer<'_> {
         }
     }
 
-    fn set_choice(&mut self, choice: Choice) {
-        if self.in_splice {
-            return;
-        }
-        if let Some(Bracket::Lines(current)) = self.brackets.last_mut() {
-            *current = choice;
-        }
-    }
-
-    fn break_line(&mut self, kind: Kind) {
-        if self.newline_before && self.is_line_end_before(kind) {
-            let at = self.out.last().expect("a token before a line break").end;
-            self.out.push(Token {
-                kind: Kind::Newline,
-                start: at,
-                end: at,
-            });
-            self.last = Some(Kind::Newline);
-            self.set_choice(Choice::Finished);
-        }
-    }
-
     fn put(&mut self, kind: Kind, start: usize) {
         self.out.push(Token {
             kind,
@@ -447,80 +320,20 @@ impl Lexer<'_> {
             end: offset(self.at),
         });
         self.last = Some(kind);
-        self.space_before = false;
         self.newline_before = false;
-    }
-
-    fn classify(&self, kind: Kind) -> Kind {
-        match kind {
-            Kind::LParen if self.holds(Context::Call, kind) => Kind::CallParen,
-            Kind::Dot if self.holds(Context::Section, kind) => Kind::Dot,
-            Kind::Dot | Kind::DotDot | Kind::DotStar | Kind::Question
-                if !self.holds(Context::Joined, kind) =>
-            {
-                Kind::Detached
-            }
-            Kind::Minus | Kind::Bang | Kind::Star | Kind::EqEq
-                if !self.holds(Context::Spacing, kind) =>
-            {
-                Kind::Apart
-            }
-            kind => kind,
-        }
     }
 
     /// Whether `rule` holds for the token of `kind` being read. Every decision
     /// made from what surrounds a token is an arm here.
     #[inline]
-    fn holds(&self, rule: Context, kind: Kind) -> bool {
-        let operand = || self.last.is_some_and(Kind::can_end_line);
-        let before = self.space_before;
-        let bracket = self.brackets.last().copied();
-        let items = bracket.is_none_or(|bracket| bracket == Bracket::Items);
+    fn holds(&self, rule: Context) -> bool {
         match rule {
-            Context::Call => operand() && !before,
-            Context::Section => {
-                !self.space_after() && matches!(self.last, Some(Kind::CallParen | Kind::Comma))
-            }
-            Context::Joined => match kind {
-                Kind::Dot => !(before && !self.newline_before || self.space_after()),
-                Kind::DotDot => !(before || self.space_after()),
-                _ => !before,
-            },
-            Context::Spacing => {
-                if operand() {
-                    kind == Kind::Bang || !before || self.space_after()
-                } else {
-                    !self.space_after()
-                }
-            }
+            Context::Call => !self.newline_before && self.last.is_some_and(Kind::ends_operand),
             Context::EffectMark => {
                 self.bytes.get(self.at) == Some(&b'!') && self.bytes.get(self.at + 1) != Some(&b'=')
             }
-            Context::LineEnd => {
-                !self.in_splice
-                    && (items || matches!(bracket, Some(Bracket::Lines(_))))
-                    && kind != Kind::Eof
-                    && operand()
-                    && !kind.can_continue_line()
-            }
-            Context::LeadingIf => items || bracket == Some(Bracket::Lines(Choice::Unfinished)),
             Context::Splice => self.in_splice,
         }
-    }
-
-    fn space_after(&self) -> bool {
-        self.bytes
-            .get(self.at)
-            .is_none_or(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'#'))
-    }
-
-    /// A line beginning `if` continues a guard or an unfinished choice, so
-    /// the parser never looks past a line end to find a choice's next
-    /// condition. An `if … return …` line is whole.
-    fn is_line_end_before(&self, kind: Kind) -> bool {
-        self.holds(Context::LineEnd, kind)
-            && !(kind == Kind::KwIf && self.holds(Context::LeadingIf, kind))
     }
 
     fn skip_space(&mut self) {
@@ -542,7 +355,6 @@ impl Lexer<'_> {
                 }
                 _ => return,
             }
-            self.space_before = true;
         }
     }
 
@@ -723,7 +535,7 @@ impl Lexer<'_> {
         if kind != Kind::Ident {
             return kind;
         }
-        if self.holds(Context::EffectMark, kind) {
+        if self.holds(Context::EffectMark) {
             self.at += 1;
             return Kind::EffectIdent;
         }
@@ -743,9 +555,6 @@ impl Lexer<'_> {
         match self.bytes[self.at] {
             b'-' if next == Some(b'>') => two(self, Kind::Arrow),
             b'-' => one(self, Kind::Minus),
-            b'.' if next == Some(b'.') => two(self, Kind::DotDot),
-            b'.' if next == Some(b'(') => two(self, Kind::DotParen),
-            b'.' if next == Some(b'*') => two(self, Kind::DotStar),
             b'.' => one(self, Kind::Dot),
             b'=' if next == Some(b'=') => two(self, Kind::EqEq),
             b'=' if next == Some(b'>') => two(self, Kind::FatArrow),
@@ -847,44 +656,22 @@ mod tests {
     }
 
     #[test]
-    fn context_rules_are_the_listed_eight() {
+    fn context_rules_are_the_listed_three() {
         let names: Vec<String> = Context::ALL
             .iter()
             .map(|rule| format!("{rule:?}"))
             .collect();
-        assert_eq!(
-            names,
-            [
-                "Call",
-                "Section",
-                "Joined",
-                "Spacing",
-                "EffectMark",
-                "LineEnd",
-                "LeadingIf",
-                "Splice"
-            ],
-            "{INVARIANT}"
-        );
+        assert_eq!(names, ["Call", "EffectMark", "Splice"], "{INVARIANT}");
     }
 
     #[test]
-    fn lexes_call_paren_only_when_touching() {
+    fn lexes_call_paren_after_an_operand() {
         assert_eq!(kinds("f(x)")[1], Kind::CallParen);
-        assert_eq!(kinds("f (x)")[1], Kind::LParen);
+        assert_eq!(kinds("f (x)")[1], Kind::CallParen);
+        assert_eq!(kinds("x = (y)")[2], Kind::LParen);
         assert_eq!(kinds("f(a, b)")[3], Kind::Comma);
-        assert_eq!(kinds("x .y")[1], Kind::Detached);
+        assert_eq!(kinds("x .y")[1], Kind::Dot);
         assert_eq!(kinds("x\n  .y")[1], Kind::Dot);
-    }
-
-    #[test]
-    fn lexes_section_dot_at_argument_start() {
-        assert_eq!(kinds("f(.y)")[2], Kind::Dot);
-        assert_eq!(kinds("f(a, .y)")[4], Kind::Dot);
-        assert_eq!(kinds("f(a,\n  .y)")[4], Kind::Dot);
-        assert_eq!(kinds("f(. y)")[2], Kind::Detached);
-        assert_eq!(kinds("x = .y")[2], Kind::Detached);
-        assert_eq!(kinds("f(a | .y)")[4], Kind::Detached);
     }
 
     #[test]
@@ -920,7 +707,7 @@ mod tests {
         assert_eq!(kinds(r#""${'#'}""#)[2], Kind::Char);
         assert_eq!(
             kinds("\"<${f(\"<${n}>\")}>\"\ng")[5..],
-            [Kind::Nested, Kind::Newline, Kind::Ident, Kind::Eof]
+            [Kind::Nested, Kind::Ident, Kind::Eof]
         );
         assert_eq!(
             kinds("(\"${f({a})}\"\ng)")[7..],
@@ -928,7 +715,6 @@ mod tests {
                 Kind::SpliceEnd,
                 Kind::StrText,
                 Kind::StrEnd,
-                Kind::Newline,
                 Kind::Ident,
                 Kind::RParen,
                 Kind::Eof
@@ -971,8 +757,8 @@ mod tests {
     #[test]
     fn lexes_dot_after_integer_separately() {
         assert_eq!(
-            kinds("1..3")[..3],
-            [Kind::Number, Kind::DotDot, Kind::Number]
+            kinds("1..3")[..4],
+            [Kind::Number, Kind::Dot, Kind::Dot, Kind::Number]
         );
         assert_eq!(
             kinds("2.pow(k)")[..3],
@@ -996,132 +782,56 @@ mod tests {
         assert_eq!(kinds(r"'\u{e9}'"), [Kind::Char, Kind::Eof]);
         assert_eq!(
             kinds(r"'\u{80}'..'\u{ff}'"),
-            [Kind::Char, Kind::DotDot, Kind::Char, Kind::Eof]
+            [Kind::Char, Kind::Dot, Kind::Dot, Kind::Char, Kind::Eof]
         );
         assert_eq!(kinds(r"'\n'"), [Kind::Char, Kind::Eof]);
         assert_eq!(kinds(r"'\u{}'")[0], Kind::Error);
     }
 
     #[test]
-    fn line_beginning_if_continues_unfinished_choice() {
-        let newlines = |source: &str| {
-            kinds(source)
-                .iter()
-                .filter(|&&kind| kind == Kind::Newline)
-                .count()
-        };
-        let cases = [
-            ("f(n)\nif a then b\nif c then d", 0),
-            ("(x = if a then b\nif c then d\nelse e\nx)", 1),
-            ("(if a return b\nif c return d\ne)", 2),
-            ("(p if a then b\nif c then d\nq then e)", 1),
-            ("(if a then b else c\nif d return e\nf)", 2),
-            ("(x = a\nif c return d\nx)", 2),
-            ("(p then a\nif c then d)", 1),
-            ("(if a then (b\nif c return d\ne)\nif f then g\nelse h)", 2),
-            (
-                "(if a then \"${if b then c else d}\"\nif e then f\nelse g)",
-                0,
-            ),
-        ];
-        for (source, expected) in cases {
-            assert_eq!(newlines(source), expected, "{source}");
-        }
-    }
-
-    #[test]
-    fn lexes_newline_between_line_end_and_start() {
-        use Kind::{
-            Arrow, CallParen, Dot, DotParen, Ident, LParen, Minus, Newline, RParen, TypeIdent,
-        };
-        assert_eq!(kinds("a\nb"), [Ident, Newline, Ident, Kind::Eof]);
-        assert_eq!(kinds("a # note\n\n\nb")[..3], [Ident, Newline, Ident]);
+    fn no_token_marks_a_line_end() {
+        use Kind::{Arrow, CallParen, Dot, Ident, LParen, Minus, RParen, TypeIdent};
+        assert_eq!(kinds("a\nb"), [Ident, Ident, Kind::Eof]);
         assert_eq!(kinds("a ->\nb"), [Ident, Arrow, Ident, Kind::Eof]);
         assert_eq!(kinds("a\n  .b"), [Ident, Dot, Ident, Kind::Eof]);
-        assert_eq!(kinds("a -\nb"), [Ident, Minus, Ident, Kind::Eof]);
-        assert_eq!(kinds("a\n-b"), [Ident, Newline, Minus, Ident, Kind::Eof]);
-        assert_eq!(
-            kinds("a\n- b"),
-            [Ident, Newline, Kind::Apart, Ident, Kind::Eof]
-        );
-        assert_eq!(kinds("a ==\nb"), [Ident, Kind::EqEq, Ident, Kind::Eof]);
-        assert_eq!(kinds("a\n== b")[..3], [Ident, Newline, Kind::Apart]);
-        assert_eq!(
-            kinds("f(a,\nb)"),
-            [
-                Ident,
-                CallParen,
-                Ident,
-                Kind::Comma,
-                Ident,
-                RParen,
-                Kind::Eof
-            ]
-        );
-        assert_eq!(
-            kinds("[a\nb]"),
-            [Kind::LBracket, Ident, Ident, Kind::RBracket, Kind::Eof]
-        );
-        assert_eq!(
-            kinds("(a,\nb\n)"),
-            [LParen, Ident, Kind::Comma, Ident, RParen, Kind::Eof]
-        );
-        assert_eq!(
-            kinds("(a = b\nc\n)"),
-            [
-                LParen,
-                Ident,
-                Kind::Eq,
-                Ident,
-                Newline,
-                Ident,
-                RParen,
-                Kind::Eof
-            ]
-        );
+        assert_eq!(kinds("a\n-b"), [Ident, Minus, Ident, Kind::Eof]);
         assert_eq!(
             kinds("T.(a\nb\n)"),
-            [
-                TypeIdent,
-                DotParen,
-                Ident,
-                Newline,
-                Ident,
-                RParen,
-                Kind::Eof
-            ]
+            [TypeIdent, Dot, LParen, Ident, Ident, RParen, Kind::Eof]
         );
-        assert_eq!(kinds("\"${a\nb}\"")[2..4], [Ident, Ident]);
-        assert_eq!(kinds("\"${a\n}\"")[2..4], [Ident, Kind::SpliceEnd]);
         assert_eq!(kinds("a\n"), [Ident, Kind::Eof]);
+        // A `(` beginning a line opens no call, after a comment too.
+        assert_eq!(kinds("f(a)")[1], CallParen);
+        assert_eq!(kinds("f\n(a)")[1], LParen);
+        assert_eq!(kinds("f # note\n\n  (a)")[1], LParen);
+        assert_eq!(kinds("[f\n(a)]")[2], LParen);
+        assert_eq!(kinds("f(\n(a))")[2], LParen);
+        assert_eq!(kinds("\"${f\n(a)}\"")[3], LParen);
     }
 
     #[test]
-    fn lexes_operators_by_spacing() {
-        use Kind::{Apart, Bang, Bar, EqEq, Minus, Star};
+    fn lexes_operators_whatever_the_space() {
+        use Kind::{Bang, Bar, EqEq, Minus, Star};
         for (source, at, kind) in [
             ("a - b", 1, Minus),
             ("a-b", 1, Minus),
             ("a- b", 1, Minus),
-            ("a -b", 1, Apart),
-            ("x = - b", 2, Apart),
-            ("x = -b", 2, Minus),
+            ("a -b", 1, Minus),
+            ("x = - b", 2, Minus),
             ("[-4, -5]", 1, Minus),
             ("!ready", 0, Bang),
-            ("! ready", 0, Apart),
+            ("! ready", 0, Bang),
             ("a -\n  b", 1, Minus),
-            ("a\n  - b", 2, Apart),
-            ("a\n  -b", 2, Minus),
+            ("a\n  - b", 1, Minus),
             ("a * b", 1, Star),
             ("[a, *rest]", 3, Star),
-            ("[a, * rest]", 3, Apart),
-            ("a *b", 1, Apart),
+            ("[a, * rest]", 3, Star),
+            ("a *b", 1, Star),
             ("{x, *}", 3, Star),
             ("a == b", 1, EqEq),
             ("a==b", 1, EqEq),
             ("[a, ==b]", 3, EqEq),
-            ("a ==b", 1, Apart),
-            ("[a, == b]", 3, Apart),
+            ("[a, == b]", 3, EqEq),
             ("a | b", 1, Bar),
             ("f(a, |x| x)", 4, Bar),
         ] {
@@ -1152,6 +862,7 @@ mod tests {
             ("a >= b", &[Ident, Ge, Ident]),
             ("a < b", &[Ident, Lt, Ident]),
             ("a<-1", &[Ident, Lt, Minus, Number]),
+            ("a < -1", &[Ident, Lt, Minus, Number]),
             ("a -> b", &[Ident, Arrow, Ident]),
             ("a ->> b", &[Ident, Arrow, Gt, Ident]),
             ("a <<\n  b", &[Ident, Shl, Ident]),

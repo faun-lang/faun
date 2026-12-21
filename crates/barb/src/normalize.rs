@@ -153,6 +153,30 @@ pub(super) fn inline_loops(program: &mut Program) {
     }
 }
 
+/// Copy into each loop the small helpers it still calls: see
+/// [`Inlining::helper_loops`]. A copy meets the loop's own values, so each
+/// such loop is simplified again and what that leaves unread is removed.
+pub(super) fn inline_helpers(program: &mut Program) {
+    let limits = InlineLimits::for_program(program);
+    let recognised = program.recognised().clone();
+    let Some(inlining) = Inlining::for_helpers(program, limits, &recognised) else {
+        return;
+    };
+    let loops = inlining.helper_loops(program, &recognised);
+    if loops.is_empty() {
+        return;
+    }
+    rewrite(
+        program,
+        Some(inlining),
+        Rules::Inline,
+        FoldLimits::default(),
+        Some(&loops),
+    );
+    resimplify(program, &loops);
+    super::cleanup::unused(program, &loops);
+}
+
 /// See [`super::inline::matched_callees`].
 pub(super) fn inline_matched(program: &mut Program) {
     let (only, callers) = super::inline::matched_callees(program);
@@ -620,6 +644,14 @@ impl Rewrite<'_> {
     }
 
     fn expr(&mut self, id: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
+        let line = self.program.terms.line(id);
+        let outer = self.program.terms.write_at(line);
+        let value = self.located(id, locals, scope);
+        self.program.terms.resume(outer);
+        value
+    }
+
+    fn located(&mut self, id: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
         let expr = match self.program.expr(id) {
             Expr::Atom(a) => return locals[a.0.index()],
             value @ Expr::Static(..) => value,

@@ -1,10 +1,10 @@
 error: mismatched types
- --> a_block_s_field_read_takes_its_own_type.fn:9:49
+ --> a_block_s_field_read_takes_its_own_type.fn:6:49
   |
-5 |   count(counter) -> counter.count
+3 |   count(counter) -> counter.count
   |   ------------------------------- function defined here
 ...
-9 | main!(host) -> host.exit!(U8.wrap(Counter.count({count: 3})))
+6 | main!(host) -> host.exit!(U8.wrap(Counter.count({count: 3})))
   |                                   ------------- ^^^^^^^^^^ expected one type, found another
   |                                   |
   |                                   this function needs another type

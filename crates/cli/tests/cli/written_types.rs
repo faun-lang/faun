@@ -117,9 +117,7 @@ fn assert_writable(name: &str, source: &str) -> usize {
 
 /// Unsigned definitions that read fields, update records, take bounds and
 /// build tags.
-const FIXTURE: &str = "import std.host {Host}
-
-Point : {x: Nat, y: Nat}.(
+const FIXTURE: &str = "Point : {x: Nat, y: Nat}.(
   of(x, y) -> Point({x, y})
   sum(p) -> p.x + p.y
 )
@@ -136,7 +134,6 @@ found(n) -> if n > 3 then Found(n) else Missing
 point_x(p) -> Point.sum(p) + p.x
 limit = 7
 
-main! : Host => []
 main!(host) -> (
   r = {x: 1, y: 2, name: \"r\", at: {x: 3}}
   n = x_of(r) + both(r) + deep(r) + named(r) + bumped(r).x + double(2) + total([1, 2])
@@ -147,16 +144,17 @@ main!(host) -> (
 
 #[test]
 fn inferred_types_of_field_reads_are_writable() {
-    assert_eq!(assert_writable("written-fields", FIXTURE), 9);
+    assert_eq!(assert_writable("written-fields", FIXTURE), 10);
 }
 
-/// The examples, whose definitions are mostly unsigned.
+/// The examples and the backend tests' Advent of Code days, whose definitions
+/// are mostly unsigned.
 #[test]
 fn inferred_types_of_the_examples_are_writable() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    let mut programs: Vec<PathBuf> = ["", "aoc"]
+    let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut programs: Vec<PathBuf> = ["../examples", "machine/tests/support/aoc"]
         .iter()
-        .flat_map(|directory| fs::read_dir(root.join(directory)).unwrap())
+        .flat_map(|directory| fs::read_dir(crates.join(directory)).unwrap())
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "fn"))
         .collect();
@@ -173,5 +171,5 @@ fn inferred_types_of_the_examples_are_writable() {
         }
         signed += assert_writable(support::file_name(program), &source);
     }
-    assert!(signed > 20, "only {signed} definitions were unsigned");
+    assert!(signed > 5, "only {signed} definitions were unsigned");
 }

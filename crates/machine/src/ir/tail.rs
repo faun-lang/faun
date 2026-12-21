@@ -186,7 +186,7 @@ impl Finder<'_> {
                     };
                     self.region(body, rounds);
                 }
-                Op::Call { function, args } if last => {
+                Op::Call { function, args, .. } if last => {
                     let returned = match p.function(function).returns {
                         Returns::Never => terminator.is_none(),
                         Returns::Values(_) => ends_with(results),
@@ -303,17 +303,35 @@ impl Lent {
                     self.branch(p, [then_region, else_region], results);
                 }
                 Op::Loop { initial, body } => {
-                    let params = p.values(p.region(body).params);
-                    let initial = p.values(initial);
-                    for ((&param, &start), borrowed) in
-                        params.iter().zip(initial).zip(borrows.of_loop(body))
-                    {
-                        self.0[param.index()] = borrowed && self.is(start);
-                    }
+                    self.carried(p, borrows, body, p.values(initial));
                     self.region(p, borrows, body);
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// A parameter of the loop of body `body` is lent where the loop
+    /// borrows it, what it starts as is lent, and so is every parameter it
+    /// goes round with a value read from.
+    fn carried(&mut self, p: &Program, borrows: &Borrows, body: RegionId, initial: &[ValueId]) {
+        let params = p.values(p.region(body).params);
+        let starts = initial.iter().zip(borrows.of_loop(body));
+        let mut lent: Vec<bool> = starts
+            .map(|(&start, borrowed)| borrowed && self.is(start))
+            .collect();
+        let mut settled = false;
+        while !settled {
+            settled = true;
+            for &(into, from) in borrows.crossed(body) {
+                if lent[into] && !lent[from] {
+                    lent[into] = false;
+                    settled = false;
+                }
+            }
+        }
+        for (&param, lent) in params.iter().zip(lent) {
+            self.0[param.index()] = lent;
         }
     }
 

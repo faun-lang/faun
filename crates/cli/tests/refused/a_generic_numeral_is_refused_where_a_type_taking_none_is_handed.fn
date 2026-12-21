@@ -1,5 +1,3 @@
-import std.host {Host}
-
 Money : Nat.(
   from_nat : Nat -> Result(Money, [])
   from_nat(n) -> Ok(Money(n))
@@ -13,5 +11,4 @@ Money : Nat.(
 
 bumped(amount) -> amount + 3
 
-main! : Host => []
 main!(host) -> host.exit!(U8.wrap(bumped(Money(4)).cents()))

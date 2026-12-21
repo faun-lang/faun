@@ -2,7 +2,7 @@
 # rustc's `tests/ui/expr/weird-exprs.rs`. Nothing here is how a program
 # should read; everything here is how one may.
 
-# A prefix touches what it takes, so it stacks.
+# A prefix stacks.
 not_quite : Bool -> Bool
 not_quite(b) -> !!!!!!!!!b
 
@@ -11,6 +11,16 @@ minus_minus(n) -> ----n
 
 expect not_quite(True) == False
 expect minus_minus(3) == 3 & minus_minus(-3) == -3
+
+# Space means nothing, so each of these reads as it would written tightly.
+spaced : (List(Int), Result(Nat, Str)) -> Result(Nat, Str)
+spaced([a, * rest], r) -> (
+  total = rest .fold (0, |x, y| x + y)
+  Ok([a -total, - a, total *2] .len () + r ?)
+)
+spaced([], r) -> r
+
+expect spaced([1, 2, 3], Ok(4)) == Ok(7) & spaced([1], Err("no")) == Err("no")
 
 # An `if` is no operand, condition or result without parentheses.
 which : (Bool, Bool, Bool) -> Nat

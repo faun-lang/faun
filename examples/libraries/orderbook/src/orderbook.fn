@@ -12,15 +12,15 @@ export {Book, LimitOrder, Fill}
 # that a smaller one can be taken from, a price, and a side. The book changes
 # an order only through `with_quantity`, and keeps the rest of it as it came.
 LimitOrder(o, i, q, p) = where
-  o.id : o -> i,
-  o.quantity : o -> q,
-  o.price : o -> p,
-  o.is_buy : o -> Bool,
-  o.with_quantity : (o, q) -> o,
-  Hashable(i),
-  Ordered(q),
-  q.sub : (q, q) -> q,
-  Ordered(p),
+  o.id : o -> i &
+  o.quantity : o -> q &
+  o.price : o -> p &
+  o.is_buy : o -> Bool &
+  o.with_quantity : (o, q) -> o &
+  Hashable(i) &
+  Ordered(q) &
+  q.sub : (q, q) -> q &
+  Ordered(p) &
   Equatable(p)
 
 # A resting order executed against an incoming one. The order's quantity is

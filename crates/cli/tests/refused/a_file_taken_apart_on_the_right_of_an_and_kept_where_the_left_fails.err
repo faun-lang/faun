@@ -1,7 +1,7 @@
 error: only one branch of this `if` consumes the `File`
-  --> a_file_taken_apart_on_the_right_of_an_and_kept_where_the_left_fails.fn:16:31
+  --> a_file_taken_apart_on_the_right_of_an_and_kept_where_the_left_fails.fn:15:31
    |
-16 |   closed = if ready & (paired(file) is (_, held)) then held.close!() else file.close!()
+15 |   closed = if ready & (paired(file) is (_, held)) then held.close!() else file.close!()
    |               ----------------------------------- the other branch does not consume it
    |                               ^^^^ consumed here
    |

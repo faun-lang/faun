@@ -65,6 +65,8 @@ pub const fn instructions(level: Level) -> Instructions {
         blocks: block::Native::Nothing,
         // `cvttss2si` and `cvttsd2si` with a 64-bit destination.
         truncates: true,
+        // `roundss` and `roundsd` are SSE4.1's.
+        integral: level.has_sse4_1(),
     }
 }
 
@@ -177,9 +179,20 @@ pub struct Code {
     pub relocs: Vec<Reloc>,
     /// Each function and where it starts, in order.
     pub functions: Vec<(FunctionId, usize)>,
+    /// Each run of instructions that source wrote at one line, in order.
+    pub runs: Vec<Run>,
     /// What the program's data must start on, for the constants the code
     /// loads from it.
     pub data_alignment: usize,
+}
+
+/// The bytes of instructions one after another, and the line where source
+/// wrote what they are for.
+#[derive(Clone, Copy, Debug)]
+pub struct Run {
+    pub from: usize,
+    pub to: usize,
+    pub site: faun_machine::ir::Site,
 }
 
 /// Four bytes to fill with the distance from their end to some data.

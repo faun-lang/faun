@@ -5,6 +5,16 @@
 //! family, and values crossing the program boundary keep their original type.
 //! Merge families whose elements have the same representation to avoid
 //! redundant copies.
+//!
+//! A tagged number is a choice whose every constructor holds naturals alone,
+//! as an integer is a sign and a magnitude. Arithmetic builds each one from
+//! the fields of others, so one bound for the type covers every sum and
+//! product in the program and settles on anything. Each family of a tagged
+//! number is therefore a type of its own, bounded by what is built into it.
+//! A definition is not copied for the tagged numbers it is passed: every call
+//! of it shares one family for each, as every call's naturals join in one
+//! parameter. So no two families need the same representation to share a
+//! copy, and none is merged with another.
 
 use super::program::FunctionBody;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -64,6 +74,7 @@ struct Layouts {
     lists: Vec<bool>,
     /// The first leaf represents the type's direct numeric fields, if any.
     numbers: Vec<bool>,
+    tagged: Vec<bool>,
     offsets: Vec<Vec<usize>>,
 }
 
@@ -81,11 +92,13 @@ struct LayoutConstraints<'a> {
 impl Layouts {
     fn new(program: &Program, families: Families) -> Self {
         let count = program.types().len();
-        let stored = if matches!(families, Families::SequencesAndProducts) {
-            has_numeric_fields(program)
-        } else {
-            vec![false; count]
-        };
+        let tagged = tagged_numbers(program);
+        let mut stored = tagged.clone();
+        if matches!(families, Families::SequencesAndProducts) {
+            for (stored, product) in stored.iter_mut().zip(has_numeric_fields(program)) {
+                *stored |= product;
+            }
+        }
         let graph: Vec<Vec<usize>> = (0..count)
             .map(|at| {
                 program
@@ -103,6 +116,7 @@ impl Layouts {
             opaque: vec![false; count],
             lists: candidates,
             numbers: vec![false; count],
+            tagged,
             offsets: vec![Vec::new(); program.ctors.len()],
         };
         let mut done = vec![false; count];
@@ -297,18 +311,32 @@ impl Flow {
 }
 
 pub(super) fn split(program: &Program, assumed: &Assumed) -> Option<Program> {
-    if program.exprs_count() > TRIAL_EXPRESSIONS {
-        return None;
-    }
+    let lists = found(program, Families::Sequences)?;
     // Track numeric fields only when list analysis already pays for computing
     // widths. If this exceeds the copy budget, specialize lists alone.
-    let lists = found(program, Families::Sequences)?;
-    if !several(&lists.flow, &lists.walks) {
+    let trial =
+        program.exprs_count() <= TRIAL_EXPRESSIONS && several(&lists, &|ty| lists.layouts.list(ty));
+    let found = trial
+        .then(|| found(program, Families::SequencesAndProducts))
+        .flatten()
+        .unwrap_or(lists);
+    let stored = trial
+        .then(|| canonical_classes(program, assumed, &found))
+        .flatten();
+    let tagged = |ty: TypeId| found.layouts.tagged[ty.index()];
+    if stored.is_none() && !several(&found, &tagged) {
         return None;
     }
-    let found = found(program, Families::SequencesAndProducts).unwrap_or(lists);
-    let stored = canonical_classes(program, assumed, &found)?;
-    let canon = |class: Class| stored.get(&class).copied().unwrap_or(class);
+    // A tagged number's family stays apart whatever holds its numbers. Any
+    // other is the type it was unless the trial layout found it held apart.
+    let canon = |class: Class| {
+        let of = flow_type(&found.flow, class);
+        match &stored {
+            _ if tagged(of) => class,
+            Some(stored) => stored.get(&class).copied().unwrap_or(class),
+            None => Class::Original(of),
+        }
+    };
     let Emitted { program, .. } = emit(program, &found, &canon);
     debug_assert!(
         super::validate(&program).is_ok(),
@@ -353,12 +381,15 @@ fn canonical_classes(
     // Width analysis only needs intervals, which are cheaper than relations.
     let recognised = first.recognition().into_owned();
     let fields = super::ranges::fields(&first, &recognised, assumed);
-    let buckets = by_class(&first, &fields, &classes).map(|(class, numbers)| {
-        let widths = numbers
-            .into_iter()
-            .map(|bounds| bucket(bounds, assumed.word));
-        (class, flow_type(flow, class), widths.collect())
-    });
+    let buckets = by_class(&first, &fields, &classes)
+        .map(|(class, numbers)| (class, flow_type(flow, class), numbers))
+        .filter(|&(_, of, _)| !found.layouts.tagged[of.index()])
+        .map(|(class, of, numbers)| {
+            let widths = numbers
+                .into_iter()
+                .map(|bounds| bucket(bounds, assumed.word));
+            (class, of, widths.collect())
+        });
     merged(buckets)
 }
 
@@ -412,10 +443,13 @@ fn merged(
     apart.then_some(stored)
 }
 
-fn several(flow: &Flow, walks: &Walks) -> bool {
+/// Whether some type that `counts` has values of two families.
+fn several(Analysis { flow, walks, .. }: &Analysis, counts: &dyn Fn(TypeId) -> bool) -> bool {
     let mut seen: HashMap<TypeId, Class> = HashMap::default();
-    let mut differs =
-        |node: Node, class: Class| *seen.entry(flow.types[node]).or_insert(class) != class;
+    let mut differs = |node: Node, class: Class| {
+        let ty = flow.types[node];
+        counts(ty) && *seen.entry(ty).or_insert(class) != class
+    };
     for walked in &walks.walked {
         for site in flow.sites[walked.id.index()].values() {
             let (Site::Value(nodes) | Site::Call(nodes)) = site;
@@ -447,7 +481,7 @@ fn numbers_of(program: &Program, fields: &[Bounds], ty: TypeId) -> Vec<Bounds> {
     let mut numbers = Vec::new();
     for ctor in ctors_of(program, ty) {
         for (place, &field) in program.fields(ctor).iter().enumerate() {
-            if matches!(type_shape(program, field), TypeShape::Natural { .. }) {
+            if natural(program, field) {
                 numbers.push(at(ctor, place));
             }
         }
@@ -476,13 +510,13 @@ fn candidates(program: &Program) -> Vec<bool> {
             else {
                 return false;
             };
-            program.fields(push).len() == 2
-                && matches!(type_shape(program, element), TypeShape::Natural { .. })
+            program.fields(push).len() == 2 && natural(program, element)
         })
         .collect()
 }
 
-/// Following choices and single-field wrappers has cost more than it saves.
+/// Following single-field wrappers, and choices other than tagged numbers,
+/// has cost more than it saves.
 fn has_numeric_fields(program: &Program) -> Vec<bool> {
     (0..program.types().len())
         .map(|at| {
@@ -492,7 +526,26 @@ fn has_numeric_fields(program: &Program) -> Vec<bool> {
             program
                 .fields(constructor)
                 .iter()
-                .any(|&field| matches!(type_shape(program, field), TypeShape::Natural { .. }))
+                .any(|&field| natural(program, field))
+        })
+        .collect()
+}
+
+fn natural(program: &Program, ty: TypeId) -> bool {
+    matches!(type_shape(program, ty), TypeShape::Natural { .. })
+}
+
+/// A number in one of several forms: a choice whose every constructor holds
+/// naturals and nothing else.
+fn tagged_numbers(program: &Program) -> Vec<bool> {
+    (0..program.types().len())
+        .map(|at| {
+            let ty = TypeId::at(at);
+            matches!(type_shape(program, ty), TypeShape::Sum)
+                && ctors_of(program, ty).into_iter().all(|ctor| {
+                    let fields = program.fields(ctor);
+                    !fields.is_empty() && fields.iter().all(|&field| natural(program, field))
+                })
         })
         .collect()
 }
@@ -532,7 +585,7 @@ fn followed(program: &Program, layouts: &Layouts, within: &[bool], flow: &mut Fl
         return;
     };
     let Interface { leaves, starts } = flow.interfaces[id.index()].clone();
-    let locals: Vec<Leaves> = starts
+    let mut locals: Vec<Leaves> = starts
         .windows(2)
         .map(|pair| leaves[pair[0]..pair[1]].to_vec())
         .collect();
@@ -544,7 +597,7 @@ fn followed(program: &Program, layouts: &Layouts, within: &[bool], flow: &mut Fl
         flow,
         sites: HashMap::default(),
     };
-    let returned = walker.body(body, locals);
+    let returned = walker.body(body, &mut locals);
     let sites = std::mem::take(&mut walker.sites);
     flow.unite(&returned, &result);
     flow.sites[id.index()] = sites;
@@ -561,11 +614,15 @@ fn interface(program: &Program, layouts: &Layouts, flow: &mut Flow, id: FnId, po
     leaves.extend(flow.fresh_leaves(layouts, program.function(id).result));
     if program.function(id).body().is_none() && !super::split::never_returns(program, id) {
         flow.pin(&leaves);
-    } else if policy == CopyPolicy::Shared {
+    } else {
+        // Every call shares a tagged number's family, so that no family of
+        // one asks for a copy of the definition.
         for (at, &node) in leaves.iter().enumerate() {
             let ty = flow.types[node];
-            let shared = flow.global(Global::Shared(id, at), ty);
-            flow.union(node, shared);
+            if policy == CopyPolicy::Shared || layouts.tagged[ty.index()] {
+                let shared = flow.global(Global::Shared(id, at), ty);
+                flow.union(node, shared);
+            }
         }
     }
     flow.interfaces[id.index()] = Interface { leaves, starts };
@@ -641,12 +698,16 @@ struct Walker<'a> {
 }
 
 impl Walker<'_> {
-    fn body(&mut self, body: Body, mut locals: Vec<Leaves>) -> Leaves {
+    /// Leaves `locals` as it found them.
+    fn body(&mut self, body: Body, locals: &mut Vec<Leaves>) -> Leaves {
+        let outer = locals.len();
         for &binding in self.program.bindings(body.bindings) {
-            let leaves = self.expr(binding, &locals);
+            let leaves = self.expr(binding, locals);
             locals.push(leaves);
         }
-        self.expr(body.tail, &locals)
+        let returned = self.expr(body.tail, locals);
+        locals.truncate(outer);
+        returned
     }
 
     fn fit(&mut self, leaves: &[Node], ty: TypeId) -> Leaves {
@@ -657,7 +718,7 @@ impl Walker<'_> {
         }
     }
 
-    fn expr(&mut self, id: ExprId, locals: &[Leaves]) -> Leaves {
+    fn expr(&mut self, id: ExprId, locals: &mut Vec<Leaves>) -> Leaves {
         match self.program.expr(id) {
             Expr::Atom(atom) => locals[atom.0.index()].clone(),
             Expr::Static(value) => {
@@ -674,7 +735,13 @@ impl Walker<'_> {
         }
     }
 
-    fn matched(&mut self, id: ExprId, on: super::Atom, arms: &[Arm], locals: &[Leaves]) -> Leaves {
+    fn matched(
+        &mut self,
+        id: ExprId,
+        on: super::Atom,
+        arms: &[Arm],
+        locals: &mut Vec<Leaves>,
+    ) -> Leaves {
         let scrutinee = locals[on.0.index()].clone();
         let scrutinee = match arms.first() {
             Some(arm) => self.fit(&scrutinee, self.program.ctor(arm.ctor).owner),
@@ -685,11 +752,13 @@ impl Walker<'_> {
         }
         let mut returned: Option<Leaves> = None;
         for arm in arms {
-            let mut inner = locals.to_vec();
+            let outer = locals.len();
             for at in 0..self.program.fields(arm.ctor).len() {
-                inner.push(self.bound(arm.ctor, at, &scrutinee));
+                let field = self.bound(arm.ctor, at, &scrutinee);
+                locals.push(field);
             }
-            let leaves = self.body(arm.body, inner);
+            let leaves = self.body(arm.body, locals);
+            locals.truncate(outer);
             match &returned {
                 // A diverging arm contributes no list families to the match
                 // result.
@@ -1348,7 +1417,7 @@ impl Writer<'_, '_> {
             }
             (expr, _) => expr,
         };
-        out.terms.push(expr)
+        out.terms.push_at(expr, self.program.terms.line(id))
     }
 
     fn constant(&mut self, out: &mut Program, value: ConstId, leaves: &[Node]) -> ConstId {

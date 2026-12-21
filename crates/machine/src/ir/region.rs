@@ -474,7 +474,7 @@ impl Escapes<'_> {
                     }
                     self.region(caller, body, params);
                 }
-                Op::Call { function, args } => self.call(caller, function, p.values(args)),
+                Op::Call { function, args, .. } => self.call(caller, function, p.values(args)),
                 Op::Release { .. } => {}
                 ref op => p.operands(op).for_each(|value| self.escape(value)),
             }
@@ -589,7 +589,9 @@ impl Plan {
     pub(super) fn assert_uncounted(&self, p: &Program) {
         let is_root = |value: &ValueId| self.roots.contains(value);
         let reads_roots = |op: &Op| match *op {
-            Op::Call { function, args } => p.values(args).iter().any(is_root).then_some(function),
+            Op::Call { function, args, .. } => {
+                p.values(args).iter().any(is_root).then_some(function)
+            }
             _ => None,
         };
         let readers: HashSet<_> = p.ops.iter().filter_map(reads_roots).collect();

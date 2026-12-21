@@ -2,12 +2,9 @@
 # read and then written over.
 package {}
 
-import std.host {Host}
-
 swapped : (List(Nat), Nat, Nat) -> (Nat, List(Nat))
 swapped(values, index, value) -> (values.get(index).ok_or(value), values.set(index, value))
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

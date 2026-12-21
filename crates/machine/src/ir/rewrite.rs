@@ -174,6 +174,7 @@ pub(super) fn empty(
         chunks: vec![],
         layout: source.layout,
         word: source.word,
+        compared_floats: source.compared_floats,
         runtime_cells: source.runtime_cells,
         runtime_naturals: source.runtime_naturals,
         walks_borrow: source.walks_borrow,
@@ -199,6 +200,8 @@ pub(super) fn empty(
         types: declared.types,
         convertible: Pool::with_capacity(values),
         fitted: rustc_hash::FxHashSet::default(),
+        writing: None,
+        lines: Vec::new(),
     }
 }
 
@@ -304,9 +307,11 @@ impl<'a> Rebuild<'a> {
             self.stands_for(was, now);
         }
         for (op, results) in self.source.walk(region) {
-            if !pass.op(self, b, *op, results) {
-                self.copy(b, *op, results, pass);
-            }
+            b.in_place_of(self.source.written_at(*op, results), |b| {
+                if !pass.op(self, b, *op, results) {
+                    self.copy(b, *op, results, pass);
+                }
+            });
         }
         if let Some(terminator) = old.terminator
             && !pass.exit(self, b, terminator)
@@ -318,6 +323,12 @@ impl<'a> Rebuild<'a> {
     /// Write one instruction as it stands, with its operands renamed and any
     /// region it holds walked through `pass`.
     pub(super) fn copy<P: Pass>(&self, b: &mut Builder, op: Op, results: &[ValueId], pass: &mut P) {
+        b.in_place_of(self.source.written_at(op, results), |b| {
+            self.copied(b, op, results, pass);
+        });
+    }
+
+    fn copied<P: Pass>(&self, b: &mut Builder, op: Op, results: &[ValueId], pass: &mut P) {
         let fresh = match op {
             Op::If {
                 condition,
@@ -352,7 +363,7 @@ impl<'a> Rebuild<'a> {
                     self.region(b, body, params, pass);
                 })
             }
-            bounded => return self.plain(b, bounded, results),
+            bounded => return self.plainly(b, bounded, results),
         };
         self.stand(results, &fresh);
     }
@@ -369,11 +380,17 @@ impl<'a> Rebuild<'a> {
     /// # Panics
     /// If passed one that does hold a region, which [`Self::copy`] takes
     /// first because a region is walked rather than named.
+    pub(super) fn plain(&self, b: &mut Builder, op: Op, results: &[ValueId]) {
+        b.in_place_of(self.source.written_at(op, results), |b| {
+            self.plainly(b, op, results);
+        });
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one arm per instruction; the length is the patterns"
     )]
-    pub(super) fn plain(&self, b: &mut Builder, op: Op, results: &[ValueId]) {
+    fn plainly(&self, b: &mut Builder, op: Op, results: &[ValueId]) {
         let single = match op {
             Op::Constant { value } => b.constant(self.source.class(results[0]), value),
             Op::NaturalConstant(data) => b.natural_constant_at(data),
@@ -603,7 +620,7 @@ impl<'a> Rebuild<'a> {
                 self.value(value),
                 by,
             ),
-            Op::Call { function, args } => {
+            Op::Call { function, args, .. } => {
                 return self.stand(results, &b.call(function, &self.args(args)));
             }
             Op::If { .. } | Op::Loop { .. } => unreachable!("a region is walked, not written"),
@@ -647,7 +664,8 @@ impl<'a> Rebuild<'a> {
 }
 
 /// Remove pure single-result instructions in favor of an existing value
-/// of the same class up to its lower bound. Replacements must name surviving definitions.
+/// of the same class up to its range within one width. Replacements must
+/// name surviving definitions.
 #[derive(Default)]
 pub(super) struct Replacements(Vec<(ValueId, ValueId)>);
 
@@ -663,8 +681,8 @@ impl Replacements {
         let mut names: Vec<_> = (0..program.values_count()).map(ValueId::at).collect();
         for (old, kept) in self.0 {
             debug_assert_eq!(
-                program.class(old).down_to_zero(),
-                program.class(kept).down_to_zero()
+                program.class(old).whole_width(),
+                program.class(kept).whole_width()
             );
             names[old.index()] = kept;
         }

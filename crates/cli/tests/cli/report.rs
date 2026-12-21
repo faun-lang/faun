@@ -131,6 +131,16 @@ fn shows_host_calls_on_request() {
     assert!(detailed.contains("word (copied by the host)"));
 }
 
+/// Reading a line only searches the unread input and reserves room in it,
+/// so the reader keeps a buffer that earlier lines share, though the
+/// program replaces in a list of bytes of its own.
+#[test]
+fn reads_lines_without_copying_the_unread_input() {
+    let reader = report("x86_64-linux", "reader");
+    assert!(reader.contains("replace in place if unique"), "{reader}");
+    assert!(!reader.contains("on loop entry"), "{reader}");
+}
+
 #[test]
 fn distinguishes_proven_in_place_updates_from_runtime_checks() {
     let unique = report("x86_64-linux", "unique");

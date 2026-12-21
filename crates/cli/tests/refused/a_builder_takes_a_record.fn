@@ -1,2 +1,0 @@
-dims : Str -> Result(Nat, [Malformed])
-dims(w) -> Result.map2(Nat.from_str(w))

@@ -5,5 +5,4 @@ import std.host {Host}
 leave! : (Host, Nat) => []
 leave!(host, n) -> host.exit!(U8.wrap(n))
 
-main! : Host => []
 main!(host) -> leave!(host, 2 + 2)

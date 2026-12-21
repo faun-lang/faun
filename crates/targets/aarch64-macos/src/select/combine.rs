@@ -108,6 +108,7 @@ pub(super) fn bit_selects(selector: &mut Selector<'_, Arm64>) {
                     result: inst.result,
                     operands: append(&mut draft.operands, &[source, then, otherwise]),
                     immediate: Immediate::Integer(bit),
+                    at: inst.at,
                 };
                 folded.insert(extract);
                 continue;
@@ -145,6 +146,7 @@ fn multiply_add(
         result: Some(result),
         operands: append(&mut draft.operands, &[first, second, addend]),
         immediate: Immediate::Bits(bits),
+        at: faun_machine::ir::Line::default(),
     }
 }
 

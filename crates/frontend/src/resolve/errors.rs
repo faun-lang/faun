@@ -126,6 +126,12 @@ pub(super) enum ResolveError {
     OverlappingUpdate {
         field: String,
     },
+    BuilderFunction,
+    BuilderBase,
+    WildField,
+    BuilderFields {
+        count: usize,
+    },
 
     MisplacedHole,
     /// `alias` names the alias that wrote the `*`, where one did.
@@ -442,6 +448,21 @@ impl From<ResolveError> for Unplaced {
                 "this update replaces both `{field}` and a part of `{field}`"
             ))
             .help("replace the whole field or its parts, not both"),
+            E::BuilderFunction => Self::from("a builder calls a function, and this names none")
+                .note("`f.{a: x, b: y}` calls `f` once for each field after the first")
+                .help("name the function before `.{`, as in `Result.map2.{a: x, b: y}`"),
+            E::WildField => Self::from("only a builder's record has a field named `_`")
+                .note("`f.{_: x, a: y}` passes `x` to `f` and leaves it out of the record")
+                .help("name the field, or remove it"),
+            E::BuilderBase => Self::from("a builder's record cannot have a base")
+                .note("a builder builds its record from its fields alone")
+                .help("remove the `*` and its base"),
+            E::BuilderFields { count } => Self::from(format!(
+                "a builder needs two fields or more, and this record has {}",
+                if count == 0 { "none" } else { "one" }
+            ))
+            .note("a builder calls its function once for each field after the first")
+            .help("add a field, or build the record from the one value without a builder"),
 
             E::HandedOutRest { alias } => {
                 let error = Self::from("`*` cannot be written in a value the definition gives out")

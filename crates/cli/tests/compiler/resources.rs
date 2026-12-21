@@ -90,7 +90,6 @@ fn diverging_branch_closes_file() {
         "never-answers",
         "import std.host {Host, Mode.*}
 
-         main! : Host => []
          main!(host) -> (
            opened = host.files.open!(\"a.txt\", Overwrite)
            opened is (
@@ -123,7 +122,6 @@ fn if_closes_file_once() {
         "both-branches",
         "import std.host {Host, Files, IoError, Mode.*}
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            ran = program!(host.files, args.len())
@@ -155,7 +153,6 @@ fn fileless_value_needs_no_close() {
         "nothing-held",
         "import std.host {Host, File, IoError, Mode.*}
 
-         main! : Host => []
          main!(host) -> (
            opened = host.files.open!(\"a.txt\", Overwrite)
            other = host.files.open!(\"b.txt\", Overwrite)
@@ -200,7 +197,6 @@ fn consumes_record_fields() {
         "record-fields",
         "import std.host {Host, File, IoError, Mode.*}
 
-         main! : Host => []
          main!(host) -> (
            a = host.files.open!(\"a.txt\", Overwrite)
            b = host.files.open!(\"b.txt\", Overwrite)
@@ -251,7 +247,6 @@ fn lends_fake_to_generic() {
            Ok(n)
          )
 
-         main! : Host => []
          main!(host) -> (
            opened = host.files.open!(\"log.txt\", Overwrite)
            if opened is Ok(file) then logging!(host, Logged(file)) else host.exit!(2)
@@ -284,7 +279,6 @@ fn rejects_zero_byte_name() {
         "nought-name",
         "import std.host {Host, File, IoError, Mode.*}
 
-         main! : Host => []
          main!(host) -> (
            opened = host.files.open!(\"bad\\0name\", Overwrite)
            status = shut!(opened)
@@ -314,10 +308,7 @@ fn rejects_zero_byte_name() {
 fn pieces_into_closed_pipe_return_broken_pipe() {
     let package = Package::new(
         "pieces-closed-pipe",
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            wrote = host.stdout.write_all_pieces!([\"one\".to_utf8(), \"two\".to_utf8()])
            host.exit!(if wrote == Err(BrokenPipe) then 0 else 1)
          )",

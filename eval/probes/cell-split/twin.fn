@@ -2,8 +2,6 @@
 # goes: no division.
 package {}
 
-import std.host {Host}
-
 mixed : (List(U8), Nat, Nat, Nat, Nat, Nat) -> Nat
 mixed(cells, width, at, x, y, sum) ->
   if cells.get(at) is Ok(cell) then (
@@ -13,7 +11,6 @@ mixed(cells, width, at, x, y, sum) ->
   )
   else sum
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

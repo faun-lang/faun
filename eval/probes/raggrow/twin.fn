@@ -4,8 +4,6 @@
 # its place.
 package {}
 
-import std.host {Host}
-
 # Every row's numbers end to end, and where each row starts: one more
 # offset than rows, the last being where the numbers end.
 Table = {cells: List(U32), offsets: List(U32)}
@@ -41,7 +39,6 @@ graph(n) -> (
   {cells, offsets}
 )
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

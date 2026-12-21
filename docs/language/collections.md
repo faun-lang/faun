@@ -18,7 +18,8 @@ and arguments are bytes.
   dictionary's: `"Zebra" < "apple"`.
 
 **A splice inserts text.** `"${x}"` inserts a `Str` as it is, and any other
-value as its `inspect()`. `${x:>7}` and `${x:<12}` pad. `\$` escapes. A
+value as its `inspect()`. `\$` escapes. `pad_start` and
+`pad_end` pad, and `"${n}".pad_start(7)` pads what is not a `Str`. A
 splice may contain any expression without a `"`, a `{` or a comment, so that
 a string is one regular expression. Bind such a value on the line above.
 

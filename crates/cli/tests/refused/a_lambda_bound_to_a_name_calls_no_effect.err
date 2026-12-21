@@ -1,7 +1,7 @@
 error: `say` is bound to a lambda that calls an effect
- --> a_lambda_bound_to_a_name_calls_no_effect.fn:5:3
+ --> a_lambda_bound_to_a_name_calls_no_effect.fn:2:3
   |
-5 |   say = |v| host.println!("${v}")
+2 |   say = |v| host.println!("${v}")
   |   ^^^
   |
   = note: a call of a name without `!` cannot run an effect

@@ -1,7 +1,7 @@
 error: `double` takes 1 argument, but 3 were given
- --> a_function_given_more_arguments_than_it_takes.fn:7:35
+ --> a_function_given_more_arguments_than_it_takes.fn:4:35
   |
-7 | main!(host) -> host.exit!(U8.wrap(double(1, 2, 3)))
+4 | main!(host) -> host.exit!(U8.wrap(double(1, 2, 3)))
   |                                   ^^^^^^    -  - unexpected argument
   |                                             |
   |                                             unexpected argument

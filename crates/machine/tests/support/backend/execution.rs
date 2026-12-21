@@ -137,9 +137,7 @@ fn preserves_managed_fields_across_calls() {
 /// Products held flat cross calls as arguments and results, meet at a join,
 /// and ride inside a sum's cell as their fields. The 6502 answers one value
 /// and joins two, so there the same program also runs packed.
-pub(super) const PRODUCTS: &str = "import std.host {Host}
-
-                        Pair : [P(Bool, Bool)]
+pub(super) const PRODUCTS: &str = "Pair : [P(Bool, Bool)]
                         Triple : [T(Pair, Bool)]
                         Maybe : [Nothing, Just(Triple)]
 
@@ -170,7 +168,6 @@ pub(super) const PRODUCTS: &str = "import std.host {Host}
                         status : Triple -> Nat
                         status(T(p, c)) -> c.and(second(p)).select(4, 0)
 
-                        main! : Host => []
                         main!(host) -> (
                           args = host.args!()
                           count = args.len()
@@ -185,8 +182,7 @@ pub(super) const PRODUCTS: &str = "import std.host {Host}
 /// status proven to fit. The count is one more than what standard output
 /// took of an empty write: unknown to the compiler, and unlike the
 /// arguments it allocates nothing of its own.
-const NUMBER_PAIR: &str = "import std.host {Host}
-                           import std {Succ}
+const NUMBER_PAIR: &str = "import std {Succ}
 
                            Pair : [P(Nat, Nat)]
 
@@ -200,7 +196,6 @@ const NUMBER_PAIR: &str = "import std.host {Host}
                            small(0) -> 0
                            small(Succ(_)) -> 1
 
-                           main! : Host => []
                            main!(host) -> (
                              wrote = host.stdout.write!([])
                              count = wrote.ok_or(0) + 1
@@ -235,7 +230,6 @@ fn bit_counts_program(bits: u16) -> String {
          byte : (List(U8), Nat) -> Nat
          byte(bytes, at) -> bytes.get(at).ok_or(0).to_nat()
 
-         main! : Host => []
          main!(host) -> (
            read = host.stdin.read!({})
            read is Ok(Data(bytes)) else return host.exit!(1)
@@ -356,7 +350,6 @@ fn widened_counts_program(read: u16, counted: u16) -> String {
          byte : (List(U8), Nat) -> Nat
          byte(bytes, at) -> bytes.get(at).ok_or(0).to_nat()
 
-         main! : Host => []
          main!(host) -> (
            read = host.stdin.read!({})
            read is Ok(Data(bytes)) else return host.exit!(1)
@@ -401,8 +394,7 @@ fn counts_widened_words_at_wider_width() {
 /// A list built while the program runs is a buffer: counting builds one by
 /// pushing in place, reversing builds another, and the first element is
 /// read back from where the buffer holds it.
-const LIST: &str = "import std.host {Host}
-                    import std {Succ}
+const LIST: &str = "import std {Succ}
 
                     small : Nat -> Nat
                     small(0) -> 0
@@ -420,7 +412,6 @@ const LIST: &str = "import std.host {Host}
                     head([]) -> 0
                     head([h, *_]) -> h
 
-                    main! : Host => []
                     main!(host) -> (
                       args = host.args!()
                       c = args.len()
@@ -445,8 +436,7 @@ fn reserves_buffers_for_runtime_lists() {
 
 /// A list's length is what its buffer says it holds: counting one reads
 /// that, and walks nothing.
-const LENGTH: &str = "import std.host {Host}
-                      import std {Succ}
+const LENGTH: &str = "import std {Succ}
 
                       small : Nat -> Nat
                       small(0) -> 0
@@ -456,7 +446,6 @@ const LENGTH: &str = "import std.host {Host}
                       count(0, acc) -> acc
                       count(Succ(k), acc) -> count(k, [k, *acc])
 
-                      main! : Host => []
                       main!(host) -> (
                         args = host.args!()
                         host.exit!(U8.wrap(count(4 + small(args.len()), []).len()))
@@ -523,7 +512,7 @@ fn preserves_managed_aliases_across_wide_calls() {
 /// then `body`, after the definitions in `above`.
 fn sized(above: &str, body: &str) -> String {
     format!(
-        "import std.host {{Host}}\n\n{above}\nmain! : Host => []\nmain!(host) -> (\n  \
+        "import std.host {{Host}}\n\n{above}\nmain!(host) -> (\n  \
          args = host.args!()\n  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)\n{body}\n  host.exit!(0)\n)\n"
     )
 }

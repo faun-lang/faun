@@ -36,6 +36,12 @@ pub enum Constraint<R> {
     Fixed(R),
     /// Only the first position is supported.
     Tied(u8),
+    /// The second operand of a commutative instruction whose first is tied
+    /// to its result. The allocator ties this one instead where it is read
+    /// for the last time and the first is read again, so the result is
+    /// written over the operand that dies rather than over a copy of the
+    /// one that lives on. Otherwise it is [`Constraint::Any`].
+    Commutes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1565,6 +1571,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         assigned.resize(operands.len(), None);
         let mut tied = None;
         let mut read = 0;
+        let commuted = self.commutes(&inst, operands, points.late);
 
         for (at, &value) in operands.iter().enumerate() {
             let spec = self
@@ -1592,9 +1599,15 @@ impl<'a, R: Register> Allocator<'a, R> {
             if matches!(spec.constraint, Constraint::Fixed(_)) {
                 continue;
             }
+            let constraint = match spec.constraint {
+                Constraint::Commutes if commuted => Constraint::Tied(0),
+                Constraint::Tied(0) if commuted => Constraint::Any,
+                Constraint::Commutes => Constraint::Any,
+                constraint => constraint,
+            };
             let mut allowed = spec.allowed;
             let mut fixed = None;
-            match spec.constraint {
+            match constraint {
                 Constraint::Tied(0) => {
                     let def = self.code.spec(&inst, 0).expect("verified tied result");
                     allowed.0 &= def.allowed.0;
@@ -1606,7 +1619,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 Constraint::Tied(other) => {
                     return Err(format!("allocator does not support tie to operand {other}"));
                 }
-                Constraint::Fixed(_) => unreachable!(),
+                Constraint::Fixed(_) | Constraint::Commutes => unreachable!(),
             }
             let reserved = read | inst.scratch.0;
             self.busy.0 |= reserved;
@@ -1634,7 +1647,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 }
                 self.put_in_register(value, reg, protected)?;
                 reg
-            } else if spec.constraint == Constraint::Tied(0)
+            } else if constraint == Constraint::Tied(0)
                 && let Some(reg) = self.copy_for_result(
                     value,
                     inst.result,
@@ -1646,7 +1659,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             } else {
                 self.put_in_some_register(value, protected, RegSet(reserved | !allowed.0))?
             };
-            if spec.constraint == Constraint::Tied(0) {
+            if constraint == Constraint::Tied(0) {
                 if tied.is_some_and(|before| before != reg) {
                     return Err("tied operands require different registers".to_owned());
                 }
@@ -1719,6 +1732,9 @@ impl<'a, R: Register> Allocator<'a, R> {
                     }
                     Constraint::Tied(other) => {
                         return Err(format!("allocator does not support result tie {other}"));
+                    }
+                    Constraint::Commutes => {
+                        return Err("a result cannot commute".to_owned());
                     }
                 }
             }
@@ -1851,6 +1867,47 @@ impl<'a, R: Register> Allocator<'a, R> {
             .loop_head
             .or_else(|| self.preferred[value.index()])
             .or(destinations.first)
+    }
+
+    /// Whether `inst` ties its result to its second operand in place of its
+    /// first: the first is read again after it and the second is not, so
+    /// tying the first would copy it. Where the result's register is to be
+    /// the first's, that copy is the other way round, and nothing is gained.
+    /// Where neither is read again, it is tied to the second where that is
+    /// in the register the result is to be in, such as where a loop keeps
+    /// what it becomes.
+    fn commutes(&self, inst: &Inst, operands: &[VReg], late: Point) -> bool {
+        let def_offset = usize::from(inst.result.is_some());
+        let (&[left, right], Some(result)) = (operands, inst.result) else {
+            return false;
+        };
+        let (Some(def), Some(tied), Some(other)) = (
+            self.code.spec(inst, 0),
+            self.code.spec(inst, def_offset),
+            self.code.spec(inst, def_offset + 1),
+        ) else {
+            return false;
+        };
+        let live = self.liveness.live(late);
+        let Some(Location::Register(current)) = self.placement.get(right) else {
+            return false;
+        };
+        let Some(Location::Register(kept)) = self.placement.get(left) else {
+            return false;
+        };
+        let preferred = self.preferred_register(result);
+        def.constraint == Constraint::Any
+            && tied.constraint == Constraint::Tied(0)
+            && other.constraint == Constraint::Commutes
+            && left != right
+            && !live.contains(right)
+            && def.allowed.contains(current)
+            && other.allowed.contains(current)
+            && if live.contains(left) {
+                preferred != Some(kept)
+            } else {
+                preferred == Some(current) && kept != current
+            }
     }
 
     /// The instruction overwrites a copy, because moving `value` out of the
@@ -1998,8 +2055,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                         "scratch register {reg:?} conflicts with an operand"
                     ));
                 }
-                let spilled = self.spill(value)?;
-                self.placement.set(value, spilled);
+                self.displace(value)?;
             }
         }
         Ok(())
@@ -2237,7 +2293,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                         None,
                     )?,
                     Constraint::Any => {}
-                    Constraint::Tied(_) => {
+                    Constraint::Tied(_) | Constraint::Commutes => {
                         return Err("block parameter has a tied constraint".to_owned());
                     }
                 }
@@ -2247,6 +2303,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 let def_offset = usize::from(inst.result.is_some());
                 let allocated = &self.placed.operands[inst.operands.range()];
                 let mut tied = None;
+                let mut commuted = None;
                 for (at, &location) in allocated.iter().enumerate() {
                     let spec = self
                         .code
@@ -2257,6 +2314,9 @@ impl<'a, R: Register> Allocator<'a, R> {
                     verify_constraint(location, constraint, tied)?;
                     if constraint == Constraint::Tied(0) {
                         tied = Some(location);
+                    }
+                    if constraint == Constraint::Commutes {
+                        commuted = Some(location);
                     }
                 }
                 let occupied =
@@ -2289,7 +2349,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                     verify_allowed(location, spec.allowed)?;
                     verify_constraint(location, spec.constraint, None)?;
                     if let Some(tied) = tied {
-                        if location != tied {
+                        if location != tied && Some(location) != commuted {
                             return Err("tied input and result have different locations".to_owned());
                         }
                     } else {
@@ -2595,7 +2655,7 @@ fn verify_constraint<R: Register>(
     tied: Option<Location<R>>,
 ) -> Result<(), String> {
     let valid = match constraint {
-        Constraint::Any => matches!(location, Location::Register(_)),
+        Constraint::Any | Constraint::Commutes => matches!(location, Location::Register(_)),
         Constraint::Fixed(reg) => location == Location::Register(reg),
         Constraint::Tied(0) => {
             matches!(location, Location::Register(_)) && tied.is_none_or(|tied| tied == location)
@@ -4145,6 +4205,48 @@ mod tests {
                 == Some(Location::Register(Two::B))
         });
         assert!(!in_b);
+    }
+
+    /// `v2 = v0 op v1`, commutative, then reads of `v0`, `v2` and, where
+    /// `read_right_again`, `v1`; where the allocator placed the result, and
+    /// where `v1` was.
+    fn commuted(read_right_again: bool) -> (Allocation<Two>, Location<Two>, Location<Two>) {
+        let mut code = defines_then_reads(2, &[]);
+        code.values = 3;
+        code.blocks = Pool::default();
+        let [left, right, result] = [VReg::at(0), VReg::at(1), VReg::at(2)];
+        append(&mut code, &[left, right], Some(result));
+        let tied = code.specs.len() - 2;
+        code.specs[tied].constraint = Constraint::Tied(0);
+        code.specs[tied + 1].constraint = Constraint::Commutes;
+        let operation = code.order.len() - 1;
+        append(&mut code, &[left], None);
+        if read_right_again {
+            append(&mut code, &[right], None);
+        }
+        append(&mut code, &[result], None);
+        close(&mut code, 0, Terminator::Halt);
+        let (_, allocation) = allocate(&code).unwrap();
+        let id = code.order[operation];
+        let written = allocation.results[id.index()].unwrap();
+        let read = allocation.operands[code.instructions[id].operands.range()][1];
+        (allocation, written, read)
+    }
+
+    /// Where the left operand is read again and the right is not, the
+    /// result is written over the right, and nothing moves. Where both are
+    /// read again, the result is written over neither.
+    #[test]
+    fn commutative_result_overwrites_the_operand_that_dies() {
+        let (allocation, written, read) = commuted(false);
+        assert_eq!(written, read);
+        assert!(
+            allocation.transitions.is_empty(),
+            "{:?}",
+            allocation.transitions
+        );
+        let (_, written, read) = commuted(true);
+        assert_ne!(written, read);
     }
 
     /// The instruction overwrites a copy of `v0` in the register that was

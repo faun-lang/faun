@@ -1,10 +1,10 @@
 //! Assertions shared by representation and ownership tests.
 use num_bigint::BigUint;
 
-use super::evaluate::{self, Evaluation};
+use super::evaluate::{self, Evaluation, RejectHost};
 use super::{
     FunctionId, Origin, Program,
-    natural::{Config, Heap},
+    natural::{Config, Heap, ReferenceCounts, WordAccess},
 };
 
 /// What `function` answers, called with nothing on a host that answers
@@ -15,12 +15,62 @@ pub(super) fn returned(p: &Program, function: FunctionId) -> Vec<BigUint> {
         function,
         &[],
         evaluate::Config::default(),
-        &mut evaluate::RejectHost,
+        &mut RejectHost,
     )
     .expect("reference execution")
     .returned()
     .expect("a returning program")
     .to_vec()
+}
+
+/// A machine of `word_bits` whose heap, in its globals, can be read after a
+/// run.
+pub(super) fn config(word_bits: u16) -> Config {
+    Config {
+        word_bits,
+        heap: Heap::Globals { bytes: 1 << 20 },
+        inline_small: true,
+        reference_counts: ReferenceCounts::Inline,
+        join_routines: false,
+        digit_runs: false,
+        size_classes: false,
+        word_access: WordAccess::Anywhere,
+        blocks: super::block::Native::Nothing,
+    }
+}
+
+pub(super) fn fuel(word_bits: u16) -> evaluate::Config {
+    evaluate::Config {
+        fuel: 1_000_000_000,
+        word_bits,
+        ..evaluate::Config::default()
+    }
+}
+
+/// What `source` returns, which it must return legalized for a 64-bit and
+/// a 32-bit word too, with no heap block left claimed. `each` is shown
+/// each legalized program.
+pub(super) fn settled(source: &Program, mut each: impl FnMut(&Program)) -> Vec<BigUint> {
+    super::validate(source).unwrap();
+    let evaluation = evaluate::evaluate(source, source.entry(), &[], fuel(64), &mut RejectHost);
+    let expected = evaluation.unwrap().returned().unwrap().to_vec();
+    for bits in [64, 32] {
+        let legalized = super::legalize(source, config(bits)).unwrap();
+        let evaluation = evaluate::evaluate(
+            &legalized,
+            legalized.entry(),
+            &[],
+            fuel(bits),
+            &mut RejectHost,
+        )
+        .unwrap();
+        assert_eq!(evaluation.returned().unwrap(), expected, "at {bits} bits");
+        if legalized.runtime_cells {
+            no_live_objects(&legalized, &evaluation, config(bits));
+        }
+        each(&legalized);
+    }
+    expected
 }
 
 pub(super) fn word(bytes: &[u8]) -> usize {

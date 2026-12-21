@@ -10,6 +10,12 @@ error: this `->` has nothing after it
 3 | half : Nat ->
   |            ^^
 
+error: this `->` has nothing after it
+ --> an_unfinished_line_says_what_is_missing.fn:4:10
+  |
+4 | third(n) ->
+  |          ^^
+
 error: expected an expression before the end of the file
  --> an_unfinished_line_says_what_is_missing.fn:6:16
   |

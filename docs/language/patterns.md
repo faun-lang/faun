@@ -15,8 +15,10 @@ forms build nothing:
 **A name in a pattern always binds,** whatever is in scope. A list pattern
 has one `*`. Alternatives, `A(n) | B(n)`, bind the same names.
 
-A binding and a lambda's parameter must match every value: a name, a tuple,
-a record, a type of one constructor. For anything else, test it.
+**A pattern that cannot fail binds, and one that can is tested.** `(x, y) =
+point` defines, so its names come first. `lookup(key) is Ok(v) else return 0`
+asks, so the value comes first. A binding and a lambda's parameter must
+match every value: a name, a tuple, a record, a type of one constructor.
 
 ## Conditions
 

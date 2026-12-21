@@ -137,6 +137,59 @@ fn natural_is_compared_with_a_natural_by_a_call() {
     );
 }
 
+/// `count` steps `k` until it is `end`, a number below two million, so
+/// nothing but that test says where `k` stops.
+fn counted_to_an_end(passed: &str, step: &str) -> Emitted {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+        count : (Nat, Nat, Nat) -> Nat
+        count(k, end, total) if k == end then total
+        count(k, end, total) -> count(k + {step}, end, (total + k * 3) % 65521)
+
+        main!(host) -> (
+          args = host.args!()
+          start = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3) % 1000000
+          more = Nat.from_utf8(args.get(2).ok_or([])).ok_or(3) % 1000000
+          host.exit!(U8.wrap(count({passed}, 0)))
+        )
+        "
+        ),
+    )
+}
+
+/// A count that starts no greater than its end, and steps by one only
+/// where the two differ, stays below the end, so it is a machine number.
+#[test]
+fn a_count_stepping_to_the_end_it_started_below_stays_below_it() {
+    for passed in ["start, start + more", "start, more + start", "0, more"] {
+        let emitted = counted_to_an_end(passed, "1");
+        assert_eq!(
+            emitted.count(Pattern::CallPrefix("nat.compare")),
+            0,
+            "{passed}"
+        );
+    }
+}
+
+/// A count that may start past its end, or step over it, never meets it,
+/// and grows without limit.
+#[test]
+fn a_count_that_may_pass_its_end_stays_a_natural() {
+    for (passed, step) in [
+        ("start, more", "1"),
+        ("start + more, start", "1"),
+        ("start, start + more", "2"),
+    ] {
+        let emitted = counted_to_an_end(passed, step);
+        assert!(
+            emitted.count(Pattern::CallPrefix("nat.compare")) > 0,
+            "{passed} by {step}"
+        );
+    }
+}
+
 /// `total` adds each natural of a list, which nothing bounds, to its sum.
 fn summed() -> Emitted {
     Emitted::of(
@@ -209,6 +262,42 @@ fn a_sum_returned_beside_a_list_keeps_its_bound() {
     let growing = source.replace("term.xor(7)", "sum + term");
     let emitted = Emitted::of(Stage::Target, &growing);
     assert!(emitted.calls("nat.add") > 0);
+}
+
+/// A fold keeping three sums bounds each by its own terms. One whose terms
+/// are another sum, or that is doubled, outgrows a word and is added
+/// exactly.
+#[test]
+fn every_sum_of_a_fold_is_bounded_by_its_own_terms() {
+    let source = r#"
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          sums = input.stdin.fold({red: 0, green: 0, blue: 0}, |{red, green, blue}, byte| (
+            v = byte.to_nat()
+            {red: red + v, green: green + v / 2, blue: blue + v / 4}
+          ))
+          "${sums.red} ${sums.green} ${sums.blue}"
+        )
+        main!(host) -> host.run_stdin!(app)
+    "#;
+    let emitted = Emitted::of(Stage::Target, source);
+    assert_eq!(emitted.calls("nat.add"), 0);
+    let package = support::Package::new("three-sums", source);
+    let run = package.compile().run(&[0, 1, 127, 255]);
+    assert_eq!(run.status, 0);
+    assert_eq!(run.written, "383 190 94\n");
+
+    for (blue, written) in [
+        ("blue + red", "383 190 129\n"),
+        ("blue * 2 + v", "383 190 513\n"),
+    ] {
+        let growing = source.replace("blue + v / 4", blue);
+        let emitted = Emitted::of(Stage::Target, &growing);
+        assert!(emitted.calls("nat.add") > 0, "{blue}");
+        let package = support::Package::new("three-sums-growing", &growing);
+        let run = package.compile().run(&[0, 1, 127, 255]);
+        assert_eq!(run.written, written, "{blue}");
+    }
 }
 
 #[test]
@@ -428,6 +517,56 @@ fn thumb_keeps_machine_division() {
     let main = emitted.function("main!");
     assert_eq!(main.count(Pattern::Binary(Binary::Div)), 1, "{main:?}");
     assert_eq!(main.count(Pattern::Binary(Binary::Mod)), 1, "{main:?}");
+}
+
+/// Counts the multiples of three from `x`, `left` of them.
+fn multiples_of_three(target: &str) -> Emitted {
+    Emitted::of_target(
+        Stage::Target,
+        target,
+        "
+        count : (U32, U32, U32) -> U32
+        count(_, 0, sum) -> sum
+        count(x, left, sum) ->
+          count(x + 1, left - 1, if x % 3 == 0 then sum + 1 else sum)
+
+        main!(host) -> (
+          args = host.args!()
+          x = U32.wrap(Nat.from_utf8(args.get(1).ok_or([])).ok_or(0))
+          host.exit!(U8.wrap(count(x, x, 0)))
+        )
+        ",
+    )
+}
+
+/// Where a product is cheap, a multiple of an odd constant is a product
+/// with its inverse and a comparison, with no remainder worked out.
+#[test]
+fn a_multiple_of_an_odd_constant_is_a_product_where_one_is_cheap() {
+    for target in ["x86_64-linux", "aarch64-macos"] {
+        let emitted = multiples_of_three(target);
+        let main = emitted.function("main!");
+        for op in [Binary::Mod, Binary::MulHigh] {
+            assert_eq!(
+                main.count_in_loops(Pattern::Binary(op)),
+                0,
+                "{target} {op:?}: {main:?}"
+            );
+        }
+        // 3 * 0xaaaa_aaaa_aaaa_aaab is 1 modulo 2^64.
+        assert_eq!(
+            main.count_in_loops(Pattern::Uses(0xaaaa_aaaa_aaaa_aaab)),
+            1,
+            "{target}: {main:?}"
+        );
+    }
+    let emitted = multiples_of_three("wasm32-wasi");
+    let main = emitted.function("main!");
+    assert_eq!(
+        main.count_in_loops(Pattern::Binary(Binary::Mod)),
+        1,
+        "{main:?}"
+    );
 }
 
 #[test]
@@ -868,7 +1007,7 @@ const DIVIDED: &str = "'a' + U8.wrap((seed * 31 + at * 17) % 26)";
 #[test]
 fn term_of_a_wide_sum_is_held_at_its_own_width() {
     let emitted = spelled(Stage::Claims, DIVIDED);
-    assert!(emitted.count(Pattern::Bounded(Binary::Mul, 187)) > 0);
+    assert!(emitted.count(Pattern::Bounded(Binary::Mul, 170)) > 0);
 }
 
 /// A loop whose letters are remainders of two words, divided a word at a
@@ -941,10 +1080,10 @@ fn a_bounded_quotient_has_a_word_path_and_a_wide_product_fallback() {
 /// caller-independent proof is exercised.
 const SUMS: usize = 16;
 
-#[test]
-fn signed_addition_needs_both_mixed_sign_equations() {
+/// Prints the sum of a number read from input and `second`.
+fn signed_sums(second: &str) -> String {
     let prints = "host.println!(plus(a, b).inspect())\n".repeat(SUMS);
-    let source = format!(
+    format!(
         r"
         import std {{Pos, NegSucc, Succ}}
 
@@ -963,12 +1102,17 @@ fn signed_addition_needs_both_mixed_sign_equations() {
           args = host.args!()
           a = args.get(1).and_then(Int.from_utf8).ok_or(0)
           args = host.args!()
-          b = args.get(2).and_then(Int.from_utf8).ok_or(0)
+          b = {second}
           {prints}
           host.exit!(0)
         )
         "
-    );
+    )
+}
+
+#[test]
+fn signed_addition_needs_both_mixed_sign_equations() {
+    let source = signed_sums("args.get(2).and_then(Int.from_utf8).ok_or(0)");
     let guard = Pattern::Uses(1 << 63 | 1);
     let emitted = Emitted::of(Stage::Target, &source);
     assert_eq!(emitted.function("plus").count(guard), 1);
@@ -976,6 +1120,16 @@ fn signed_addition_needs_both_mixed_sign_equations() {
     let emitted = Emitted::of(Stage::Target, &different);
     assert_eq!(emitted.function("plus").count(guard), 0);
     check_signed_sums(&source);
+}
+
+/// One operand is read and the other grown in a loop, so each is a family
+/// of its own and neither has a bound. The adder is still one definition.
+#[test]
+fn signed_addition_keeps_its_word_path_between_families() {
+    let source = signed_sums("args.fold(0, |sum, word| Int.of_nat(word.len()) - sum * 3)");
+    let emitted = Emitted::of(Stage::Target, &source);
+    let guard = Pattern::Uses(1 << 63 | 1);
+    assert_eq!(emitted.function("plus").count(guard), 1);
 }
 
 fn check_signed_sums(source: &str) {
@@ -1161,6 +1315,74 @@ fn a_countdown_product_bounds_the_quotient_by_its_invariant_factor() {
     }
 }
 
+/// The body of a walk over `cells` beside their positions that splits each
+/// position by `w`: 246 where the quotient may pass 17, and 247 where the
+/// remainder may reach `w`.
+const SPLIT: &str = "|(i, cell)| if i / w <= 17 then (if i % w < w then cell else 247) else 246";
+
+/// How many of each fallback a program keeps.
+fn split_fallbacks(source: &str) -> [usize; 2] {
+    let emitted = Emitted::of(Stage::Target, source);
+    [246, 247].map(|fallback| emitted.count(Pattern::Yield(fallback)))
+}
+
+/// A walk over a list `w * h` long is entered only where `w` is past zero,
+/// and reaches no position whose quotient by `w` is `h` or more. Every
+/// caller must pass such a list.
+#[test]
+fn a_list_as_long_as_a_product_bounds_the_split_of_its_positions() {
+    for (first, second, kept) in [
+        ("w * h", "w * h", 0),
+        ("h * w", "w * h", 0),
+        ("w * h", "(w + 1) * h", 1),
+        ("w * h + 5", "w * h + 5", 1),
+        ("h * 7", "h * 7", 1),
+    ] {
+        let fallbacks = split_fallbacks(&format!(
+            "
+            marks : (List(Nat), Nat) -> List(Nat)
+            marks(cells, w) -> cells.enumerate().map({SPLIT})
+
+            main!(host) -> (
+              args = host.args!()
+              w = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+              h = args.len() % 18
+              cells = List.range({first}).map(|i| i % 7)
+              others = List.range({second}).map(|i| i % 5)
+              host.println!(marks(cells, w).inspect())
+              host.println!(marks(others, w).inspect())
+              host.println!(cells.inspect())
+              host.println!(others.inspect())
+              host.exit!(0)
+            )
+            "
+        ));
+        assert_eq!(fallbacks, [kept; 2], "{first}, {second}");
+    }
+}
+
+/// A list returned beside other state is as long as the count it was built
+/// over.
+#[test]
+fn a_list_built_beside_state_keeps_the_product_it_was_counted_over() {
+    for (length, kept) in [("w * h", 0), ("w * h + 5", 1)] {
+        let fallbacks = split_fallbacks(&format!(
+            "
+            main!(host) -> (
+              args = host.args!()
+              w = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+              h = args.len() % 18
+              (_, cells) = List.range({length}).map_accum(1, |state, i| (state * 5 % 7, state + i))
+              host.println!(cells.enumerate().map({SPLIT}).inspect())
+              host.println!(cells.inspect())
+              host.exit!(0)
+            )
+            "
+        ));
+        assert_eq!(fallbacks, [kept; 2], "{length}");
+    }
+}
+
 #[test]
 fn plain_subtraction_needs_ordered_operands_that_fit_the_result() {
     for (guard, operation, high) in [
@@ -1307,7 +1529,8 @@ fn a_rectangular_product_preserves_only_the_rows_it_builds() {
           host.exit!(U8.wrap(total))
         )
     ";
-    for (height, checks) in [("h + 2", 0), ("h + 1", 1)] {
+    // The fold over two grids is written out, so each read has its check.
+    for (height, checks) in [("h + 2", 0), ("h + 1", 2)] {
         let program = Emitted::of(Stage::Target, &source.replace("h + 2", height));
         assert_eq!(program.count(Pattern::Yield(246)), checks, "{height}");
     }

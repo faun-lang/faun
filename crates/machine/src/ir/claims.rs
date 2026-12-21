@@ -15,6 +15,9 @@ use super::region::{Candidates, Plan};
 use super::rewrite::{Declarations, Rebuild, skeleton};
 use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId};
 
+mod lent;
+use lent::Lent;
+
 /// Record buffer uses before removing claims that need no runtime work.
 /// `walks_borrow` says whether the target gives up a chain of cells in no
 /// stack, which a loop walking down cells it borrows relies on.
@@ -62,7 +65,7 @@ pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Pr
         };
         let plan = regions(source, candidates, word_bits, heap);
         let tailed = super::tail::made_exits(source, &owned, &plan);
-        let (placed, planned) = place_planned(&tailed, &owned, plan);
+        let (placed, planned) = place_planned(&tailed, &owned, plan, &maps);
         if planned.is_empty() {
             return placed;
         }
@@ -79,6 +82,7 @@ fn place_planned(
     source: &Program,
     owned: &[Vec<bool>],
     plan: Plan,
+    maps: &super::reuse::Maps,
 ) -> (Program, HashSet<FunctionId>) {
     let owned = owned.to_vec();
     let borrows = ownership::Borrows::of(source, &owned);
@@ -91,6 +95,7 @@ fn place_planned(
         rebuild: Rebuild::new(source),
         moved: RefCell::default(),
         constructing: Cell::new(false),
+        lends: Cell::new(false),
         plan,
         owned,
     };
@@ -103,6 +108,9 @@ fn place_planned(
         placing
             .constructing
             .set(placing.plan.constructors.contains(&id) || placing.plan.readers.contains(&id));
+        placing
+            .lends
+            .set(!placing.constructing.get() && !maps.contains_key(&id));
         let claim = placing.owned_parameters(id, body);
         output.define(id, |b, params| {
             placing.region(b, body, &mut Vec::new(), ScopeKind::Ordinary, params, claim);
@@ -141,6 +149,9 @@ struct Scope {
     kind: ScopeKind,
     /// Borrowed parameters carry no ownership between iterations.
     borrowed: Vec<(usize, ValueId)>,
+    /// The values met in this region that something the function holds
+    /// lends them.
+    lent: Vec<Lent>,
 }
 
 const fn top(scopes: &mut [Scope]) -> &mut Scope {
@@ -182,6 +193,9 @@ struct Placing<'a> {
     /// Borrowed values claimed where read, for a use that moves the claim.
     moved: RefCell<HashSet<ValueId>>,
     constructing: Cell<bool>,
+    /// Whether the function being placed lends what it holds: not one whose
+    /// cells a region or a map in place accounts for by its own rules.
+    lends: Cell<bool>,
 }
 
 impl Placing<'_> {
@@ -249,15 +263,18 @@ impl Placing<'_> {
             claim,
             kind,
             borrowed,
+            lent: Vec::new(),
         });
+        self.claim_outlasting(b, scopes, &live);
         self.claim_moved(region, &live);
         self.release_dead(b, scopes, &live, None);
         let len = source.ops(region).len();
         for (at, (op, results)) in source.walk(region).enumerate() {
             self.op(b, *op, results, scopes, Site::new(&live, at));
             for &result in results {
-                if self.contains(result) {
-                    top(scopes).claim.push(result);
+                let scope = top(scopes);
+                if self.contains(result) && !scope.lends(result) {
+                    scope.claim.push(result);
                 }
             }
             // A terminal loop, branch, or call has no continuation.
@@ -489,12 +506,13 @@ impl Placing<'_> {
                 self.rebuild.plain(b, op, results);
                 // A managed field read can outlive its source object.
                 // A borrowed read needs a claim only when a use takes ownership.
-                if matches!(op, Op::BufferField { .. } | Op::CellField { .. })
+                if let Op::BufferField { buffer: holder, .. } | Op::CellField { cell: holder, .. } =
+                    op
                     && managed(source.class(results[0]))
                     && !self.is_borrowed(results[0])
                     && !self.region_cell(results[0])
                 {
-                    b.claim(self.rebuild.value(results[0]));
+                    self.claim_read(b, scopes, site.live, holder, results[0]);
                 }
                 return;
             }
@@ -512,7 +530,11 @@ impl Placing<'_> {
     ) {
         let source = self.source();
         let taken: Vec<ValueId> = match op {
-            Op::Cell { fields, .. } => source.values(fields).to_vec(),
+            Op::Cell { fields, .. } => {
+                let site = Site::new(live, at);
+                self.take_fields(b, scopes, site, results[0], source.values(fields));
+                return;
+            }
             Op::BufferPush { operands, .. }
             | Op::BufferAppend { operands, .. }
             | Op::BufferReplace { operands, .. }
@@ -536,18 +558,19 @@ impl Placing<'_> {
             {
                 vec![value]
             }
-            Op::Call { function, args } => source
-                .values(args)
-                .iter()
-                .zip(ownership::taken(&self.owned, function))
-                .filter(|&(_, &owns)| owns)
-                .map(|(&old, _)| old)
-                .collect(),
+            Op::Call { function, args, .. } => self.owned_arguments(function, source.values(args)),
             _ => Vec::new(),
         };
         for old in taken {
             self.take(b, scopes, live, at, old);
         }
+    }
+
+    /// The `args` of a call to `function` that it owns.
+    fn owned_arguments(&self, function: FunctionId, args: &[ValueId]) -> Vec<ValueId> {
+        let owned = ownership::taken(&self.owned, function);
+        let owned = args.iter().zip(owned).filter(|&(_, &owns)| owns);
+        owned.map(|(&old, _)| old).collect()
     }
 
     /// Each arm takes ownership of values whose last use is the branch.

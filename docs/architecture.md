@@ -31,6 +31,7 @@ source ─ syntax ──── tokens and a tree, as written
 | `std`      | the standard library, and each target's host under `std/targets`         |
 | `examples` | programs, and libraries that are packages of their own                   |
 | `eval`     | the compiler measured against its own past ([method](../eval/README.md)) |
+| `site`     | the website, and its nightly history                                     |
 | `editors`  | the tree-sitter grammar                                                  |
 | `docs`     | [the notes](README.md)                                                   |
 
@@ -45,6 +46,10 @@ Four ideas explain most of the design:
   code becomes direct calls and nothing unused is built.
 - **Facts derived, not declared.** A pass computes what it needs from the
   program as it stands, since a rewrite can make an older fact false.
+
+With `--symbols`, each tier also carries the source line of every expression
+to the debugger's tables. A pass writes at the line of what it replaces, and
+a line decides nothing.
 
 ## Where a pass belongs
 
@@ -107,8 +112,8 @@ Use one `--target` throughout, since it decides ranges and what survives.
 - **Why no LLVM or libc?** To make good code for awkward machines in a
   fraction of the size. LLVM's allocator fits the 6502 badly, its flow graph
   loses the structure WebAssembly needs, and it would need Faun's rules
-  about effects and hangs expressed as attributes. The cost is vectorization,
-  debug information and more targets.
+  about effects and hangs expressed as attributes. The cost is that
+  vectorization, debug information and each new target are ours to write.
 - **Why does a target own everything below machine IR?** WebAssembly has no
   registers, and the 6502 has three with fixed jobs. One instruction form
   would fit neither. Machine IR in and an image out is the whole contract.

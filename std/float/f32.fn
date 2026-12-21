@@ -7,8 +7,8 @@
 import int {Pos, NegSucc}
 import float.format {
   add_unpacked, binary32, binary64, convert, div_unpacked, exponent, fixed, fused,
-  from_decimal, integer, is_eq, mul_unpacked, observe, parse_sign,
-  precision, rank, round_pack, rounded, Rounding.*, sqrt_unpacked, text, truncated, unpack,
+  from_decimal, integer, is_eq, mul_unpacked, nearest, observe, parse,
+  precision, rank, round_pack, rounded, Rounding.*, Spelled.*, sqrt_unpacked, text, truncated, unpack,
   Unpacked.*,
 }
 
@@ -128,9 +128,19 @@ F32 : U32.(
   round_of_nat : Nat -> F32
   round_of_nat(n)
     if n < 0x800000 then sub(wrap32(n + 0x4b000000), two_to_23)
+    if n < 0x1000000 then wrap32(n + 0x4a800000)
+    if n < 0x100000000 then add(
+      sub(wrap32(n / 0x10000 + 0x53000000), two_to_39),
+      sub(wrap32(n % 0x10000 + 0x4b000000), two_to_23),
+    )
     else wrap32(round_pack(binary32, False, n, 450))
   expect F32.round_of_nat(3) == 3.0
+  expect F32.round_of_nat(8388609) == 8388609.0
   expect F32.round_of_nat(16777217) == 16777216.0
+  expect F32.round_of_nat(16777219) == 16777220.0
+  expect F32.round_of_nat(4294967295) == 4294967296.0
+  expect F32.round_of_nat(4294967167) == 4294967040.0
+  expect F32.round_of_nat(4294967296) == 4294967296.0
   expect F32.round_of_nat(2.pow(128)) == F32.infinity
 
   # Converts the `U8` to an `F32`, exactly.
@@ -374,6 +384,13 @@ F32 : U32.(
   expect F32.from_str("+Infinity") == Ok(F32.infinity)
   expect F32.from_str("+-1.5") == Err(Malformed)
   expect F32.from_str("+") == Err(Malformed)
+  expect F32.from_str("23.75") == Ok(23.75)
+  expect F32.from_str("16777215e10") == Ok(16777215.0e10)
+  expect F32.from_str("16777215e-10") == Ok(16777215.0e-10)
+  expect F32.from_str("16777217") == Ok(16777216.0)
+  expect F32.from_str("1e11") == Ok(1.0e11)
+  expect F32.from_str("1000000000000000000") == Ok(1.0e18)
+  expect F32.from_str("0.100000001490116119384765625") == Ok(0.1)
   expect F32.from_str(F32.inspect(-0.0)).map_ok(.to_bits()) == Ok(F32.to_bits(-0.0))
   expect F32.from_str(F32.inspect(0.1)).map_ok(.to_bits()) == Ok(F32.to_bits(0.1))
   expect F32.from_str(F32.inspect(F32.epsilon)).map_ok(.to_bits()) == Ok(F32.to_bits(F32.epsilon))
@@ -387,7 +404,7 @@ F32 : U32.(
   # It reads as `from_str` does, without first making a text. It undoes
   # `inspect` followed by `to_utf8`.
   from_utf8 : List(U8) -> Result(F32, [Malformed])
-  from_utf8(bytes) -> wrap32_result(parse_sign(binary32, bytes))
+  from_utf8(bytes) -> parse(bytes).map_ok(nearest32)
   expect F32.from_utf8("1.5".to_utf8()) == Ok(1.5)
   expect F32.from_utf8("+1.5".to_utf8()) == Ok(1.5)
   expect F32.from_utf8([]) == Err(Malformed)
@@ -553,6 +570,11 @@ F32 : U32.(
 two_to_23 : F32
 two_to_23 = F32(0x4b000000)
 
+# The spacing at this magnitude is `2^16`, so a word's high half added to its
+# pattern is exact, as its low half is at `two_to_23`.
+two_to_39 : F32
+two_to_39 = F32(0x53000000)
+
 fused32 : (F32, F32, F32) -> F32
 fused32(F32(x), F32(y), F32(z)) ->
   F32(U32.wrap(fused(binary32, U64.wrap(x), U64.wrap(y), U64.wrap(z))))
@@ -560,9 +582,40 @@ fused32(F32(x), F32(y), F32(z)) ->
 wrap32 : Nat -> F32
 wrap32(pattern) -> F32(U32.wrap(pattern))
 
-wrap32_result : Result(Nat, [Malformed]) -> Result(F32, [Malformed])
-wrap32_result(Ok(pattern)) -> Ok(wrap32(pattern))
-wrap32_result(Err(Malformed)) -> Err(Malformed)
+# Clinger's fast path, from "How to read floating point numbers accurately"
+# (1990): digits below `2^24` and a power of ten up to `10^10` are both
+# exact, so their product or quotient, rounded once, is the nearest value.
+nearest32 : Spelled -> F32
+nearest32(Times(negative, digits, power)) if digits < 0x1000000 & power < 11 then
+  signed32(negative, F32.mul(F32.round_of_nat(digits), ten_to(power)))
+nearest32(Over(negative, digits, power)) if digits < 0x1000000 & power < 11 then
+  signed32(negative, F32.div(F32.round_of_nat(digits), ten_to(power)))
+nearest32(spelled) -> exactly32(spelled)
+expect agree32([Times(False, 16777215, 0), Times(False, 16777216, 0), Times(False, 16777217, 0)])
+expect agree32([Times(True, 16777215, 10), Times(False, 16777216, 10), Times(False, 16777217, 10)])
+expect agree32([Over(False, 16777215, 10), Over(True, 16777216, 10), Over(False, 16777217, 10)])
+expect agree32([Times(False, 1, 10), Times(False, 1, 11), Times(False, 16777215, 11), Times(False, 7, 400)])
+expect agree32([Over(False, 1, 10), Over(False, 1, 11), Over(False, 16777215, 11), Over(False, 7, 400)])
+expect agree32([Over(False, 1, 1), Over(False, 3, 1), Over(True, 7, 3), Over(False, 1, 2), Over(False, 123457, 9)])
+expect agree32([Over(False, 5, 1), Over(False, 2375, 2), Over(True, 15, 1), Times(False, 12345, 6), Times(True, 3, 10)])
+expect agree32([Times(False, 0, 0), Times(True, 0, 10), Times(True, 0, 11), Over(True, 0, 5), Over(True, 0, 400)])
+expect agree32([NotNumber, Infinite(False), Infinite(True)])
+
+# Whether the fast path returns the pattern that the exact rounding does.
+agree32 : List(Spelled) -> Bool
+agree32(cases) -> cases.all(|spelled| nearest32(spelled).to_bits() == exactly32(spelled).to_bits())
+
+exactly32 : Spelled -> F32
+exactly32(spelled) -> wrap32(nearest(binary32, spelled))
+
+signed32 : (Bool, F32) -> F32
+signed32(negative, x) -> if negative then F32.neg(x) else x
+
+ten_to : Nat -> F32
+ten_to(power) -> powers_of_ten.get(power).ok_or(1.0)
+
+powers_of_ten : List(F32)
+powers_of_ten = [1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10]
 
 unpack32 : F32 -> Unpacked
 unpack32(F32(word)) -> unpack(binary32, U32.to_nat(word))

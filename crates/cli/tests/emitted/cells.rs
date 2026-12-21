@@ -89,7 +89,6 @@ fn cell_laid_out_in_the_image_keeps_its_tag_in_its_address() {
         area(Circle(r)) -> r * U64.wrap(3)
         area(Square(a, b)) -> a * b
 
-        main! : Host => []
         main!(host) -> (
           args = host.args!()
           n = U64.wrap(args.len())
@@ -155,7 +154,6 @@ fn deep_chain_is_given_up_in_no_stack() {
         "
         T0 : [A0, B0(Nat, T0), C0(T0, T0)]
 
-        main! : Host => []
         main!(host) -> (
           args = host.args!()
           n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)

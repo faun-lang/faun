@@ -1,0 +1,4 @@
+low(n) -> n is (
+  m..9 -> True
+  _ -> False
+)

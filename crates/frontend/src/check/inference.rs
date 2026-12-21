@@ -432,12 +432,6 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|typed| (typed.site, self.env.infer.resolve(typed.ty)))
             .collect();
-        self.work.checked.builds = self
-            .work
-            .builds
-            .iter()
-            .map(|(site, build)| (*site, build.resolved(|ty| self.env.infer.resolve(ty))))
-            .collect();
         self.work.checked.clauses = self
             .work
             .clause_types

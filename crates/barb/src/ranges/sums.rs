@@ -84,30 +84,34 @@ fn larger(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     Some(a?.max(b?))
 }
 
-pub(super) fn recognize(program: &Program, numeric: &Numeric) -> Vec<Option<Reduction>> {
+/// Each definition's sums, which all count the same steps.
+pub(super) fn recognize(program: &Program, numeric: &Numeric) -> Vec<Vec<Reduction>> {
     (0..numeric.functions.len())
-        .map(|id| reduction(program, numeric, id))
+        .map(|id| reductions(program, numeric, id))
         .collect()
 }
 
-fn reduction(program: &Program, numeric: &Numeric, id: usize) -> Option<Reduction> {
+fn reductions(program: &Program, numeric: &Numeric, id: usize) -> Vec<Reduction> {
     let function = &numeric.functions[id];
     let Evaluation::Body(body) = &function.evaluation else {
-        return None;
+        return Vec::new();
     };
     if function.entry_inputs.is_some() {
-        return None;
-    }
-    let mut sum = Reduction::of(id, body, &function.counts)?;
-    let ty = program.params(FnId::at(id))[sum.count];
-    if matches!(type_shape(program, ty), TypeShape::Sequence { .. }) {
-        sum.count_limit = numeric.length.unwrap_or(Bounds::ANY);
+        return Vec::new();
     }
     let mut recursive = 0;
     calls(body, &mut |call| {
         recursive += usize::from(call.callee == id);
     });
-    (recursive == sum.returns).then_some(sum)
+    let mut sums = Reduction::of(id, body, &function.counts);
+    sums.retain(|sum| sum.returns == recursive);
+    for sum in &mut sums {
+        let ty = program.params(FnId::at(id))[sum.count];
+        if matches!(type_shape(program, ty), TypeShape::Sequence { .. }) {
+            sum.count_limit = numeric.length.unwrap_or(Bounds::ANY);
+        }
+    }
+    sums
 }
 
 fn counted_arms(arms: &[Arm]) -> Option<(&Arm, &Arm)> {
@@ -124,27 +128,36 @@ fn counted_arms(arms: &[Arm]) -> Option<(&Arm, &Arm)> {
 }
 
 impl Reduction {
-    fn of(id: usize, body: &Block, counts: &[bool]) -> Option<Self> {
+    fn of(id: usize, body: &Block, counts: &[bool]) -> Vec<Self> {
         let Kind::Match {
             on: count, arms, ..
         } = &body.tail.kind
         else {
-            return None;
+            return Vec::new();
         };
-        if !counts.get(*count).copied()? {
-            return None;
+        if !counts.get(*count).copied().unwrap_or(false) {
+            return Vec::new();
         }
-        let (empty, nonempty) = counted_arms(arms)?;
-        // Fusion can return the total beside another accumulator. Only
-        // the candidate's own updates and the decreasing count matter.
+        let Some((empty, nonempty)) = counted_arms(arms) else {
+            return Vec::new();
+        };
+        // Fusion can return a total beside another accumulator, and a fold
+        // can keep several totals. Each is bounded by its own updates and
+        // the decreasing count, whatever the others do.
         let outputs = match &empty.body.tail.kind {
             Kind::Copy(total) => std::slice::from_ref(total),
             Kind::Build { args, .. } => args.as_slice(),
-            _ => return None,
+            _ => return Vec::new(),
         };
-        outputs
-            .iter()
-            .find_map(|&total| Self::candidate(id, body, counts, nonempty, *count, total))
+        let mut sums: Vec<Self> = Vec::new();
+        for &total in outputs {
+            if sums.iter().all(|sum| sum.total != total)
+                && let Some(sum) = Self::candidate(id, body, counts, nonempty, *count, total)
+            {
+                sums.push(sum);
+            }
+        }
+        sums
     }
 
     fn candidate(

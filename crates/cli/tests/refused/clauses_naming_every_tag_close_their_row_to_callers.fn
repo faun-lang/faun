@@ -1,7 +1,4 @@
-import std.host {Host}
-
 f(A) -> 1
 f(B) -> 2
 
-main! : Host => []
 main!(host) -> host.exit!(U8.wrap(f(C)))

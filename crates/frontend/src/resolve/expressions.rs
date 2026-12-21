@@ -123,7 +123,7 @@ impl ClauseResolver<'_> {
                                 .as_bytes()
                                 .to_vec(),
                         )),
-                        s::StringPart::Splice(spliced, width) => {
+                        s::StringPart::Splice(spliced) => {
                             let value = self.expr(spliced)?;
                             let expression = &tree[spliced];
                             let inspect = self.symbols.intern("inspect");
@@ -137,32 +137,7 @@ impl ClauseResolver<'_> {
                                 ),
                             );
                             self.sites.splice(text.site);
-                            let Some(width) = width else {
-                                return Ok(h::StringPart::Splice(text));
-                            };
-                            // Lower right-aligned splices such as `${value:>7}`
-                            // through `pad_start`.
-                            let pad = self.symbols.intern(match width.align {
-                                s::Align::Left => "pad_end",
-                                s::Align::Right => "pad_start",
-                            });
-                            let columns = self.sites.expr(
-                                width.columns.span,
-                                h::ExprKind::Number(
-                                    literal::magnitude(width.columns, self.source)
-                                        .expect("literals were validated while parsing"),
-                                ),
-                            );
-                            let padded = self.sites.expr(
-                                expression.span,
-                                h::ExprKind::Method(
-                                    Box::new(text),
-                                    pad,
-                                    width.columns.span,
-                                    vec![columns],
-                                ),
-                            );
-                            Ok(h::StringPart::Splice(padded))
+                            Ok(h::StringPart::Splice(text))
                         }
                     })
                     .collect::<Result<_, PassError>>()?,
@@ -176,6 +151,7 @@ impl ClauseResolver<'_> {
                     .transpose()?,
             ),
             s::ExprKind::Record(fields) => {
+                self.reject_wild_fields(&tree[fields])?;
                 let fields = tree[fields]
                     .iter()
                     .map(|field| match tree[field.path] {
@@ -190,6 +166,7 @@ impl ClauseResolver<'_> {
                 h::ExprKind::Record(self.record_fields(&fields)?)
             }
             s::ExprKind::Update(fields, base) => {
+                self.reject_wild_fields(&tree[fields])?;
                 if tree[fields].iter().all(|field| field.path.len() == 1) {
                     let fields: Vec<_> = tree[fields]
                         .iter()
@@ -276,6 +253,9 @@ impl ClauseResolver<'_> {
                     let arguments = self.parts(tree[arguments].iter().copied())?;
                     h::ExprKind::Call(Box::new(applied), arguments)
                 }
+            }
+            s::ExprKind::Build { function, record } => {
+                self.built(expression.span, function, record)?
             }
             s::ExprKind::Member(head, member) => {
                 self.reject_module_head(head, member, "use")?;
@@ -752,6 +732,18 @@ impl ClauseResolver<'_> {
             _ => unreachable!("a path update's base is a local or a field of one"),
         };
         self.sites.expr(base.span, kind)
+    }
+
+    /// Only a builder's record keeps a field named `_`, which it passes to
+    /// its function and leaves out.
+    fn reject_wild_fields(&self, fields: &[s::Field]) -> Result<(), PassError> {
+        let wild = fields
+            .iter()
+            .map(|field| self.tree.get(field.path, 0))
+            .find(|name| name.text(self.source) == "_");
+        wild.map_or(Ok(()), |name| {
+            Err(error(self.module, name.0, ResolveError::WildField))
+        })
     }
 
     pub(super) fn record_fields(

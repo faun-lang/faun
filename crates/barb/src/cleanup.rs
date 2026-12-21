@@ -703,12 +703,13 @@ impl Rewrite<'_> {
                 level,
             );
         }
+        let tail_line = self.source.terms.line(plan.tail.id);
         let expr = self.expr(plan.tail, &locals, level);
         let tail = match expr {
             Expr::Atom(result) if result.0.index() + 1 == level && !bindings.is_empty() => {
                 bindings.pop().expect("the last binding")
             }
-            _ => self.terms.push(expr),
+            _ => self.terms.push_at(expr, tail_line),
         };
         self.terms.store_body(&bindings, tail)
     }
@@ -724,8 +725,9 @@ impl Rewrite<'_> {
         if let Expr::Atom(atom) = self.source.expr(plan.id) {
             return local(locals, atom);
         }
+        let line = self.source.terms.line(plan.id);
         let expr = self.expr(plan, &locals[..visible], *level);
-        bindings.push(self.terms.push(expr));
+        bindings.push(self.terms.push_at(expr, line));
         let atom = Atom(Local::at(*level));
         *level += 1;
         atom
@@ -816,7 +818,7 @@ impl Rewrite<'_> {
                 Expr::Match(value, self.terms.store_arms(&arms))
             }
         };
-        let copied = self.terms.push(expr);
+        let copied = self.terms.push_at(expr, self.source.terms.line(id));
         self.copied.insert(id, copied);
         copied
     }

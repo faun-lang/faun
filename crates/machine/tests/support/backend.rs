@@ -27,10 +27,7 @@ mod tail_calls;
 #[path = "expressions.rs"]
 mod expressions;
 
-pub(super) const EXIT_ZERO: &str = "import std.host {Host}
-
-                                   main! : Host => []
-                                   main!(host) -> host.exit!(0)";
+pub(super) const EXIT_ZERO: &str = "main!(host) -> host.exit!(0)";
 
 /// Programs built at the tier a target reads, for what a backend does with
 /// IR it was passed.
@@ -55,7 +52,7 @@ fn corpus() -> [(&'static str, Program); 12] {
 macro_rules! counted {
     ($body:literal) => {
         concat!(
-            "import std.host {Host}\n\nmain! : Host => []\nmain!(host) -> (\n  args = host.args!()\n  count = args.len()\n",
+            "main!(host) -> (\n  args = host.args!()\n  count = args.len()\n",
             $body,
             "\n)\n"
         )
@@ -115,13 +112,10 @@ pub(super) const LADDER: [(&str, &str); 9] = [
     // it is stepped, and three instructions a turn.
     (
         "a count down",
-        "import std.host {Host}
-
-         total : (Nat, Nat) -> Nat
+        "total : (Nat, Nat) -> Nat
          total(0, sum) -> sum
          total(left, sum) -> total(left - 1, sum + left)
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            count = args.len()
@@ -138,10 +132,7 @@ pub(super) const LADDER: [(&str, &str); 9] = [
 /// A program that leaves with one more than what standard output took of
 /// an empty write: what the examples read as a count nothing knows before
 /// the program runs, which allocates nothing.
-pub(super) const WROTE_NOTHING: &str = "import std.host {Host}
-
-main! : Host => []
-main!(host) -> (
+pub(super) const WROTE_NOTHING: &str = "main!(host) -> (
   wrote = host.stdout.write!([])
   count = wrote.ok_or(0) + 1
   host.exit!(U8.wrap(count))
@@ -200,7 +191,7 @@ const EXAMPLES: [&str; 10] = [
 /// read it from an empty write, and each is recorded past "an empty write",
 /// which leaves with that count.
 const SIZES: &[(&str, [usize; 3])] = &[
-    ("reading the count", [4608, 3765, 4149]),
+    ("reading the count", [4616, 3765, 4468]),
     ("an empty write", [185, 64, 203]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
@@ -209,13 +200,13 @@ const SIZES: &[(&str, [usize; 3])] = &[
     // guarded rungs and the count down are larger than when the count came
     // straight from the host.
     ("a constant", [127, 17, 36]),
-    ("the count", [8, 8, 16]),
-    ("the count and a constant", [16, 11, 19]),
-    ("the low bits of a sum", [16, 9, 19]),
-    ("the count under a guard", [24, 27, 26]),
-    ("the count and more", [32, 29, 29]),
-    ("a shared intermediate", [40, 37, 41]),
-    ("a count down", [72, 67, 97]),
+    ("the count", [0, 8, 16]),
+    ("the count and a constant", [8, 11, 19]),
+    ("the low bits of a sum", [8, 9, 19]),
+    ("the count under a guard", [16, 27, 26]),
+    ("the count and more", [24, 29, 29]),
+    ("a shared intermediate", [24, 37, 41]),
+    ("a count down", [64, 67, 97]),
     ("a greeting", [178, 51, 137]),
     // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),
@@ -231,7 +222,9 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("a flag", [205, 90, 124]),
     ("a carried total", [147, 75, 152]),
     ("a step first", [201, 79, 165]),
-    ("a long arm", [265, 559, 237]),
+    // On x86-64 each of the forty additions of one carries its byte rather
+    // than reading a register that already holds the number.
+    ("a long arm", [301, 559, 237]),
     // The examples.
     ("exit", [128, 17, 96]),
     ("two-and-two", [128, 17, 96]),
@@ -245,9 +238,9 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("hello", [230, 201, 311]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
-    ("runtime Mul", [164, 209, 142]),
-    ("runtime Div", [194, 247, 150]),
-    ("runtime Mod", [192, 245, 148]),
+    ("runtime Mul", [167, 209, 142]),
+    ("runtime Div", [181, 247, 150]),
+    ("runtime Mod", [176, 245, 148]),
 ];
 
 /// The `crates` directory, found from whichever crate includes this file:

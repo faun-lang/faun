@@ -230,6 +230,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
                 result: Some(base),
                 operands,
                 immediate: Immediate::Bits(64),
+                at: faun_machine::ir::Line::default(),
             }));
         for read in reads {
             self.instructions[read.load].operands = append(&mut self.operands, &[base, read.index]);

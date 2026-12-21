@@ -31,9 +31,9 @@ import nat {Succ}
 
 export {
   add_unpacked, binary32, binary64, bits, convert, div_unpacked, even, exponent, fixed,
-  fused, from_decimal, integer, is_eq, mul_unpacked, normal, observe,
-  overflow, parse_sign, precision, rank, root, round_pack, rounded,
-  Rounding.*, sqrt_unpacked, text, truncated, unpack, Unpacked.*,
+  fused, from_decimal, integer, is_eq, mul_unpacked, nearest, normal, observe,
+  overflow, parse, precision, rank, root, round_pack, rounded,
+  Rounding.*, Spelled.*, sqrt_unpacked, text, truncated, unpack, Unpacked.*,
 }
 
 # A binary format, by the numbers the core reads: the precision in bits
@@ -721,43 +721,73 @@ digits_of(n, width) -> (
   zeros(width - digits.len()).concat(digits)
 )
 
+# What a number's text spells. `Times(negative, digits, power)` is
+# `digits * 10^power` and `Over` is `digits / 10^power`, each negated where
+# `negative`.
+Spelled : [NotNumber, Infinite(Bool), Times(Bool, Nat, Nat), Over(Bool, Nat, Nat)]
+
 # Parsing: `NaN`, or an optional sign and then `Infinity` or digits with at
-# most one point among them and an optional exponent. The significand is read
-# as one natural with a count of the digits after the point.
-parse_sign : (Format, List(U8)) -> Result(Nat, [Malformed])
-parse_sign(fmt, ['N', 'a', 'N']) -> Ok(nan_bits(fmt))
-parse_sign(fmt, ['-', *rest]) -> parse_magnitude(fmt, rest, True)
-parse_sign(fmt, ['+', *rest]) -> parse_magnitude(fmt, rest, False)
-parse_sign(fmt, bytes) -> parse_magnitude(fmt, bytes, False)
+# most one point among them and an optional exponent.
+parse : List(U8) -> Result(Spelled, [Malformed])
+parse(['N', 'a', 'N']) -> Ok(NotNumber)
+parse(['-', *rest]) -> parse_magnitude(rest, True)
+parse(['+', *rest]) -> parse_magnitude(rest, False)
+parse(bytes) -> parse_magnitude(bytes, False)
 
-parse_magnitude : (Format, List(U8), Bool) -> Result(Nat, [Malformed])
-parse_magnitude(fmt, ['I', 'n', 'f', 'i', 'n', 'i', 't', 'y'], negative) -> Ok(inf_bits(fmt, negative))
-parse_magnitude(fmt, bytes, negative) -> parse_digits(fmt, bytes, negative, 0, 0, False, False)
+parse_magnitude : (List(U8), Bool) -> Result(Spelled, [Malformed])
+parse_magnitude(['I', 'n', 'f', 'i', 'n', 'i', 't', 'y'], negative) -> Ok(Infinite(negative))
+parse_magnitude(bytes, negative) -> parse_digits(bytes, negative, 0, 0, False, False)
 
-parse_digits : (Format, List(U8), Bool, Nat, Nat, Bool, Bool) -> Result(Nat, [Malformed])
-parse_digits(fmt, [b, *rest], negative, n, after, seen, point) if b.is_digit() then
-  parse_digits(fmt, rest, negative, n * 10 + (b.to_nat() - '0'), after + point.to_nat(), True, point)
-parse_digits(fmt, ['.', *rest], negative, n, after, seen, False) ->
-  parse_digits(fmt, rest, negative, n, after, seen, True)
-parse_digits(fmt, ['e', *rest], negative, n, after, True, _) -> parse_exponent(fmt, rest, negative, n, after)
-parse_digits(fmt, ['E', *rest], negative, n, after, True, _) -> parse_exponent(fmt, rest, negative, n, after)
-parse_digits(fmt, [], negative, n, after, True, _) -> Ok(from_decimal(fmt, negative, n, after, False, 0))
-parse_digits(_, _, _, _, _, _, _) -> Err(Malformed)
+# `mark` is the count of bytes after the point, or zero before one. Subtracting
+# the bytes after the digits from it counts the digits after the point. The
+# digits stop at `word_digits` so that a short number's digits fit a word.
+parse_digits : (List(U8), Bool, Nat, Nat, Bool, Bool) -> Result(Spelled, [Malformed])
+parse_digits([b, *rest], negative, n, mark, _, point) if n < word_digits & b.is_digit() then
+  parse_digits(rest, negative, n * 10 + (b.to_nat() - '0'), mark, True, point)
+parse_digits(['.', *rest], negative, n, _, seen, False) -> parse_digits(rest, negative, n, rest.len(), seen, True)
+parse_digits(bytes, negative, n, mark, True, point) -> parse_long_digits(bytes, negative, n, mark, point)
+parse_digits(_, _, _, _, _, _) -> Err(Malformed)
 
-parse_exponent : (Format, List(U8), Bool, Nat, Nat) -> Result(Nat, [Malformed])
-parse_exponent(fmt, ['-', *rest], negative, n, after) ->
-  parse_exponent_digits(fmt, rest, negative, n, after, True, 0, False)
-parse_exponent(fmt, ['+', *rest], negative, n, after) ->
-  parse_exponent_digits(fmt, rest, negative, n, after, False, 0, False)
-parse_exponent(fmt, bytes, negative, n, after) ->
-  parse_exponent_digits(fmt, bytes, negative, n, after, False, 0, False)
+# `10^18`, below which one more digit fits 64 bits.
+word_digits : Nat
+word_digits = 1000000000000000000
 
-parse_exponent_digits : (Format, List(U8), Bool, Nat, Nat, Bool, Nat, Bool) -> Result(Nat, [Malformed])
-parse_exponent_digits(fmt, [b, *rest], negative, n, after, minus, e, _) if b.is_digit() then
-  parse_exponent_digits(fmt, rest, negative, n, after, minus, e * 10 + (b.to_nat() - '0'), True)
-parse_exponent_digits(fmt, [], negative, n, after, minus, e, True) ->
-  Ok(from_decimal(fmt, negative, n, after, minus, e))
-parse_exponent_digits(_, _, _, _, _, _, _, _) -> Err(Malformed)
+parse_long_digits : (List(U8), Bool, Nat, Nat, Bool) -> Result(Spelled, [Malformed])
+parse_long_digits([b, *rest], negative, n, mark, point) if b.is_digit() then
+  parse_long_digits(rest, negative, n * 10 + (b.to_nat() - '0'), mark, point)
+parse_long_digits(['.', *rest], negative, n, _, False) -> parse_long_digits(rest, negative, n, rest.len(), True)
+parse_long_digits(bytes, negative, n, mark, _) -> parse_scale(bytes, negative, n, mark - bytes.len())
+
+parse_scale : (List(U8), Bool, Nat, Nat) -> Result(Spelled, [Malformed])
+parse_scale(['e', *rest], negative, n, after) -> parse_exponent(rest, negative, n, after)
+parse_scale(['E', *rest], negative, n, after) -> parse_exponent(rest, negative, n, after)
+parse_scale([], negative, n, after) -> Ok(raised(negative, n, after, 0))
+parse_scale(_, _, _, _) -> Err(Malformed)
+
+parse_exponent : (List(U8), Bool, Nat, Nat) -> Result(Spelled, [Malformed])
+parse_exponent(['-', *rest], negative, n, after) -> parse_exponent_digits(rest, negative, n, after, True, 0, False)
+parse_exponent(['+', *rest], negative, n, after) -> parse_exponent_digits(rest, negative, n, after, False, 0, False)
+parse_exponent(bytes, negative, n, after) -> parse_exponent_digits(bytes, negative, n, after, False, 0, False)
+
+parse_exponent_digits : (List(U8), Bool, Nat, Nat, Bool, Nat, Bool) -> Result(Spelled, [Malformed])
+parse_exponent_digits([b, *rest], negative, n, after, minus, e, _) if b.is_digit() then
+  parse_exponent_digits(rest, negative, n, after, minus, e * 10 + (b.to_nat() - '0'), True)
+parse_exponent_digits([], negative, n, after, True, e, True) -> Ok(Over(negative, n, after + e))
+parse_exponent_digits([], negative, n, after, False, e, True) -> Ok(raised(negative, n, after, e))
+parse_exponent_digits(_, _, _, _, _, _, _) -> Err(Malformed)
+
+# `n * 10^e / 10^after`, as one power of ten.
+raised : (Bool, Nat, Nat, Nat) -> Spelled
+raised(negative, n, after, e)
+  if e >= after then Times(negative, n, e - after)
+  else Over(negative, n, after - e)
+
+# The nearest pattern to what a text spells, ties to even.
+nearest : (Format, Spelled) -> Nat
+nearest(fmt, NotNumber) -> nan_bits(fmt)
+nearest(fmt, Infinite(negative)) -> inf_bits(fmt, negative)
+nearest(fmt, Times(negative, n, power)) -> from_decimal(fmt, negative, n, 0, False, power)
+nearest(fmt, Over(negative, n, power)) -> from_decimal(fmt, negative, n, 0, True, power)
 
 # The nearest pattern to `n * 10^(e - after)`, the exponent's sign apart.
 from_decimal : (Format, Bool, Nat, Nat, Bool, Nat) -> Nat

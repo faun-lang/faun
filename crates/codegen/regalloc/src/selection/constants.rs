@@ -24,6 +24,47 @@ struct LocalCopies {
 }
 
 impl<X: Copy + Eq, R: Register> Draft<X, R> {
+    /// A commutative instruction reads a constant as its right operand,
+    /// which is where a target takes an immediate, and its left operand is
+    /// the one an instruction that overwrites its operand overwrites.
+    pub fn constants_right(&mut self) {
+        let mut constant = vec![false; self.widths.len()];
+        for block in &self.blocks {
+            for &inst in &block.instructions {
+                let inst = self.instructions[inst];
+                if let (Opcode::Constant, Immediate::Integer(_), Some(result)) =
+                    (inst.opcode, inst.immediate, inst.result)
+                {
+                    constant[result.index()] = true;
+                }
+            }
+        }
+        for at in 0..self.blocks.len() {
+            for inst in self.blocks[BlockId::at(at)].instructions.clone() {
+                let Inst {
+                    opcode, operands, ..
+                } = self.instructions[inst];
+                if !matches!(
+                    opcode,
+                    Opcode::Add
+                        | Opcode::Multiply
+                        | Opcode::And
+                        | Opcode::Or
+                        | Opcode::Xor
+                        | Opcode::Equal
+                ) {
+                    continue;
+                }
+                if let [left, right] = self.operands[operands.range()]
+                    && constant[left.index()]
+                    && !constant[right.index()]
+                {
+                    self.instructions[inst].operands = append(&mut self.operands, &[right, left]);
+                }
+            }
+        }
+    }
+
     pub fn rematerialize(&mut self) {
         let mut written = Written::default();
         for (id, block) in self.blocks.iter_enumerated() {
@@ -256,6 +297,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
                 result: Some(mine),
                 operands: Range::EMPTY,
                 immediate: Immediate::Integer(number),
+                at: faun_machine::ir::Line::default(),
             }));
             copies.values.insert(value, mine);
             read.push(mine);

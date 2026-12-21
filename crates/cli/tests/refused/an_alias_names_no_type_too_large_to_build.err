@@ -1,5 +1,5 @@
 error: alias `A13` expands to more than 10000 parts
-  --> an_alias_names_no_type_too_large_to_build.fn:17:1
+  --> an_alias_names_no_type_too_large_to_build.fn:15:1
    |
-17 | A13 = (A12, A12)
+15 | A13 = (A12, A12)
    | ^^^^^^^^^^^^^^^^

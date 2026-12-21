@@ -326,7 +326,7 @@ fn build() -> impl Parser<Invocation> {
         .fallback(PathBuf::from("a.out"))
         .debug_fallback();
     let symbols = long("symbols")
-        .help("Name each function in the image and chain their frames, for a profiler or a disassembler")
+        .help("Name each function in the image with its source line and chain their frames, for a profiler or a debugger")
         .switch()
         .map(|named| {
             if named {

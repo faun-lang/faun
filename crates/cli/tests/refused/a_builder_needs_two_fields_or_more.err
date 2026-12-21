@@ -1,8 +1,8 @@
 error: a builder needs two fields or more, and this record has one
  --> a_builder_needs_two_fields_or_more.fn:2:24
   |
-2 | dims(w) -> Result.map2({width: Nat.from_str(w)})
+2 | dims(w) -> Result.map2.{width: Nat.from_str(w)}
   |                        ^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: a function whose signature pairs two values of one shape, as `(F(a, e), F(b, e), (a, b) -> c) -> F(c, e)` does, builds a record when called with one: each field is one value of that shape
-  = help: add a field, or pass `Result.map2` three arguments
+  = note: a builder calls its function once for each field after the first
+  = help: add a field, or build the record from the one value without a builder

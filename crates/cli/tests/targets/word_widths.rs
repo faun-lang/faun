@@ -228,7 +228,6 @@ impl Widening {
             "word-widths",
             &format!(
                 "import std.host {{Host}}\n\n\
-                 main! : Host => []\n\
                  main!(host) -> (\n  \
                  args = host.args!()\n  \
                  args.drop(1).each!(|arg| (\n    \

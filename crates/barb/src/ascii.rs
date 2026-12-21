@@ -56,16 +56,19 @@ impl Facts {
         }
         let counter = match *program.bindings(miss.bindings) {
             [] => None,
+            [step] => Some(analysis.successor_counter(&scan, step, args)?),
             [one, step] => Some(analysis.search_counter(&scan, [one, step], args)?),
             _ => return None,
         };
         let unchanged = (1..args.len())
             .filter(|&at| Some(at) != counter)
             .all(|at| args[at] == local(at));
-        unchanged.then_some(Search {
-            byte: scan.limit.try_into().ok()?,
-            counter,
-        })
+        let key = match scan.key {
+            Key::Literal(byte) => SearchKey::Byte(byte.try_into().ok()?),
+            Key::Parameter(at) if Some(at) != counter => SearchKey::Parameter(at),
+            Key::Parameter(_) => return None,
+        };
+        unchanged.then_some(Search { key, counter })
     }
 
     /// Recognise a two-tag predicate that tests every element against a limit.
@@ -124,13 +127,30 @@ pub(super) fn all_below(
 }
 
 /// A walk of a list of bytes that stops at the first byte equal to
-/// `byte`, each miss calling the walk again on the rest of the list.
+/// `key`, each miss calling the walk again on the rest of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Search {
-    pub byte: u8,
+    pub key: SearchKey,
     /// The parameter each miss adds one to. Every other is passed on
     /// unchanged.
     pub counter: Option<usize>,
+}
+
+/// The byte a search stops at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchKey {
+    Byte(u8),
+    /// The byte the walk's parameter at this position holds, which every
+    /// miss passes on unchanged.
+    Parameter(usize),
+}
+
+/// What each element is compared with: a constant, or a parameter of the
+/// walk.
+#[derive(Clone, Copy)]
+enum Key {
+    Literal(u64),
+    Parameter(usize),
 }
 
 struct Ascii<'a> {
@@ -139,11 +159,12 @@ struct Ascii<'a> {
 }
 
 struct Scan {
+    function: FnId,
     empty: Body,
     rest: Atom,
     base: usize,
     operation: Operation,
-    limit: u64,
+    key: Key,
     branch: Body,
 }
 
@@ -171,8 +192,28 @@ impl Ascii<'_> {
         counts.then_some(counter)
     }
 
+    /// The parameter of `args` that a search's miss binds the successor of,
+    /// as `step`.
+    fn successor_counter(&self, scan: &Scan, step: ExprId, args: &[Atom]) -> Option<usize> {
+        let program = self.program;
+        let Expr::Con(succ, fields) = program.expr(step) else {
+            return None;
+        };
+        let &[count] = program.atoms(fields) else {
+            return None;
+        };
+        let counter = (1..args.len()).find(|&at| count == local(at))?;
+        let TypeShape::Natural { push, .. } =
+            crate::type_shape(program, program.params(scan.function)[counter])
+        else {
+            return None;
+        };
+        (succ == push && args[counter] == local(scan.base + 2)).then_some(counter)
+    }
+
     // Match the list and any wrapper around its head. Only the comparison
-    // and its threshold can precede the branch, so skipping a step is pure.
+    // and its threshold, a constant or a parameter taken out of the same
+    // wrapper, can precede the branch, so skipping a step is pure.
     fn scan(&self, function: FnId) -> Option<Scan> {
         let p = self.program;
         let params = p.params(function);
@@ -191,9 +232,7 @@ impl Ascii<'_> {
         } else {
             (cons, head, fields)
         };
-        let &[limit, test] = p.bindings(body.bindings) else {
-            return None;
-        };
+        let (key, body, test) = self.key(body, wrapper, params.len())?;
         let Expr::Call(compare, args) = p.expr(test) else {
             return None;
         };
@@ -201,16 +240,47 @@ impl Ascii<'_> {
             return None;
         }
         Some(Scan {
+            function,
             empty,
             rest,
             base,
             operation: self.operations[compare.index()]?,
-            limit: literal(p, limit)?,
+            key,
             branch: Body {
                 bindings: Range::of(0, 0),
                 tail: body.tail,
             },
         })
+    }
+
+    /// What a step compares each element with, the body the comparison is
+    /// bound in, and the comparison: a constant bound first, or a parameter
+    /// below `arity` taken out of the elements' `wrapper`.
+    fn key(
+        &self,
+        body: Body,
+        wrapper: Option<CtorId>,
+        arity: usize,
+    ) -> Option<(Key, Body, ExprId)> {
+        let p = self.program;
+        match (p.bindings(body.bindings), wrapper) {
+            (&[limit, test], _) => Some((Key::Literal(literal(p, limit)?), body, test)),
+            (&[], Some(ctor)) => {
+                let Expr::Match(on, _) = p.expr(body.tail) else {
+                    return None;
+                };
+                let at = on.0.index();
+                if at == 0 || at >= arity {
+                    return None;
+                }
+                let [unwrapped] = self.ascii_arms(body, on, [ctor])?;
+                let &[test] = p.bindings(unwrapped.bindings) else {
+                    return None;
+                };
+                Some((Key::Parameter(at), unwrapped, test))
+            }
+            _ => None,
+        }
     }
 
     fn test(&self, function: FnId) -> Option<(u64, CtorId)> {
@@ -227,6 +297,9 @@ impl Ascii<'_> {
             return None;
         }
         let scan = self.scan(function)?;
+        let Key::Literal(limit) = scan.key else {
+            return None;
+        };
         let yes = self.ascii_tag(scan.empty)?;
         let Operation::LessThan {
             yes: below,
@@ -240,7 +313,7 @@ impl Ascii<'_> {
             && matches!(self.program.expr(keep.tail),
                 Expr::Call(callee, args) if callee == function && self.program.atoms(args) == [scan.rest])
             && self.ascii_tag(reject).is_some_and(|tag| tag != yes))
-            .then_some((scan.limit,yes))
+            .then_some((limit, yes))
     }
 
     fn ascii_tag(&self, body: Body) -> Option<CtorId> {

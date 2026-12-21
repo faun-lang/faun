@@ -1,4 +1,7 @@
-use super::{Class, Offset, Program, Relation, Width, conversions_taking_nothing};
+use super::{
+    Binary, Class, Offset, Program, Relation, ValueId, Width, conversions_taking_nothing,
+    nonzero_divisors,
+};
 
 #[test]
 fn keeps_a_proven_fit_without_eliding_an_unproven_conversion() {
@@ -99,4 +102,76 @@ fn bounds_subword_load() {
     let whole = conversions_taking_nothing(&program);
     assert!(whole[byte.unwrap().index()]);
     assert!(!whole[word.unwrap().index()]);
+}
+
+/// Euclid's loop, `gcd(a, b) = if b == 0 then a else gcd(b, a % b)`: the
+/// remainder is taken only where `b` is not zero. Before the loop, the
+/// same remainder by `b` may divide by zero.
+#[test]
+fn a_divisor_tested_against_zero_is_not_zero_in_the_other_arm() {
+    let (mut program, main) =
+        Program::new_with_params("main", &[("a", Class::Word), ("b", Class::Word)]);
+    let (mut before, mut inside) = (None, None);
+    program.define(main, |b, args| {
+        before = Some(b.binary(Binary::Mod, args[0], args[1]));
+        let answer = b.loop_(&[args[0], args[1]], &[Class::Word], |b, state| {
+            let zero = b.constant(Class::Word, 0);
+            let done = b.compare(Relation::Equal, state[1], zero);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[state[0]]),
+                |b| {
+                    let rest = b.binary(Binary::Mod, state[0], state[1]);
+                    inside = Some(rest);
+                    b.continue_(&[state[1], rest]);
+                },
+            );
+        });
+        let total = b.binary(Binary::Add, answer[0], before.unwrap());
+        b.ret(&[total]);
+    });
+    let nonzero = nonzero_divisors(&program);
+    assert!(nonzero[inside.unwrap().index()]);
+    assert!(!nonzero[before.unwrap().index()]);
+}
+
+/// A loop dividing by its parameter, which starts at `start` and is passed
+/// on as `next` where `next` is tested and found not zero, or as itself.
+fn divides_by_a_parameter(start: u64, tests_next: bool) -> (Program, ValueId) {
+    let (mut program, main) = Program::new_with_params("main", &[("n", Class::Word)]);
+    let mut divided = None;
+    program.define(main, |b, args| {
+        let first = b.constant(Class::Word, start);
+        let answer = b.loop_(&[first, args[0]], &[Class::Word], |b, state| {
+            let quotient = b.binary(Binary::Div, state[1], state[0]);
+            divided = Some(quotient);
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Sub, state[0], one);
+            let zero = b.constant(Class::Word, 0);
+            let tested = if tests_next { next } else { quotient };
+            let done = b.compare(Relation::Equal, tested, zero);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[quotient]),
+                |b| b.continue_(&[next, quotient]),
+            );
+        });
+        b.ret(&answer);
+    });
+    (program, divided.unwrap())
+}
+
+/// A count down that stops before zero is never zero, so dividing by it
+/// needs no test; one that starts at zero, or that the loop passes on
+/// without testing it, may be zero.
+#[test]
+fn a_loop_parameter_never_passed_zero_is_not_zero() {
+    let (program, divided) = divides_by_a_parameter(10, true);
+    assert!(nonzero_divisors(&program)[divided.index()]);
+    let (program, divided) = divides_by_a_parameter(0, true);
+    assert!(!nonzero_divisors(&program)[divided.index()]);
+    let (program, divided) = divides_by_a_parameter(10, false);
+    assert!(!nonzero_divisors(&program)[divided.index()]);
 }

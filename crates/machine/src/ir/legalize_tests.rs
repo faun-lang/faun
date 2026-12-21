@@ -508,6 +508,46 @@ fn keeps_unused_call_given_a_claim() {
     }
 }
 
+/// The cell's allocation is a call legalizing writes in place of the cell,
+/// so it is at the cell's line, and no other call is at the line of the
+/// call source wrote.
+#[test]
+fn keeps_the_line_of_a_call_and_writes_an_allocation_at_the_line_of_its_cell() {
+    let (mut p, main) = test_support::program("main");
+    let word = p.shape(&[Class::Word]);
+    let peek = p.declare("peek", &[Class::Cell(CELLS)], &[Class::Word]);
+    p.define(peek, |b, params| {
+        let field = b.cell_field(Class::Word, word, params[0], 0);
+        b.ret(&[field]);
+    });
+    p.define(main, |b, _| {
+        let seven = b.constant(Class::Word, 7);
+        let line = b.site("main.fn", 2);
+        let outer = b.write_at(Some(line));
+        let cell = b.cell(CELLS, 0, word, &[seven]);
+        b.resume(outer);
+        let line = b.site("main.fn", 3);
+        let outer = b.write_at(Some(line));
+        let field = b.call_one(peek, &[cell]);
+        b.resume(outer);
+        b.ret(&[field]);
+    });
+    let legalized = legalize(&p, fixed_heap(64, 256)).unwrap();
+    let body = legalized.function(main).body().unwrap();
+    let lines: Vec<_> = legalized
+        .every(body)
+        .filter_map(|op| match *op {
+            Op::Call { function, at, .. } => {
+                Some((function == peek, at.site().map(|site| site.line)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(lines.contains(&(true, Some(3))), "{lines:?}");
+    assert!(lines.contains(&(false, Some(2))), "{lines:?}");
+    assert!(!lines.contains(&(false, Some(3))), "{lines:?}");
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FieldUse {
     Read,
@@ -2548,17 +2588,30 @@ fn nested_reservation_rejects_a_branch_reading_the_output() {
     assert!(plans.written.is_empty());
 }
 
+/// How the element `bump` writes back is held and read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WrittenBack {
+    /// In a buffer nothing else holds.
+    InPlace,
+    /// In a buffer something else holds.
+    InACopy,
+    /// In a buffer nothing else holds, two of its naturals compared after
+    /// they are written back.
+    ReadAfter,
+}
+
 /// An element of three naturals too large to be immediate and a word, the
 /// word counted up by `bump` and the naturals written back as read, in a
-/// buffer `shared` or not. The element's own claims to the naturals are the
-/// new one's: in a buffer nothing else holds no claim is taken or given up,
-/// and no routine is called to give up what the element held; a shared
-/// buffer is copied, and the copy claims
-/// them again. Either way nothing is left when the program ends.
-fn keeps_claims_of_fields_written_back(shared: bool) -> (Vec<BigUint>, u64, u64) {
+/// buffer shared or not. The element's own claims to the naturals are the
+/// new one's: in a buffer nothing else holds no claim is taken or given up
+/// for the replacement, and no routine is called to give up what the
+/// element held; a shared buffer is copied, and the copy claims them
+/// again. A natural read afterwards holds its own claim until then. Either
+/// way nothing is left when the program ends.
+fn keeps_claims_of_fields_written_back(case: WrittenBack) -> (Vec<BigUint>, u64, u64) {
     let (mut source, main) = test_support::program("main");
-    let list = Class::Buffer(BUFFERS);
-    let bump = source.declare("bump", &[list, Class::Word], &[list, Class::Word]);
+    let answered = [Class::Buffer(BUFFERS), Class::Word, Class::Word];
+    let bump = source.declare("bump", &answered[..2], &answered);
     source.define(bump, |b, args| {
         let shape = b.shape(&NATURALS_AND_WORD);
         let (zero, one) = (b.constant(Class::Word, 0), b.constant(Class::Word, 1));
@@ -2574,9 +2627,14 @@ fn keeps_claims_of_fields_written_back(shared: bool) -> (Vec<BigUint>, u64, u64)
             shape,
             &[read[0], read[1], read[2], counted],
         );
-        b.ret(&written);
+        let ordered = if case == WrittenBack::ReadAfter {
+            b.compare(Relation::Less, read[0], read[1])
+        } else {
+            zero
+        };
+        b.ret(&[written[0], written[1], ordered]);
     });
-    source.define(main, |b, _| bumping(b, bump, shared));
+    source.define(main, |b, _| bumping(b, bump, case == WrittenBack::InACopy));
     let config = Config {
         reference_counts: ReferenceCounts::Inline,
         ..fixed_heap(64, 1024)
@@ -2594,7 +2652,8 @@ const NATURALS_AND_WORD: [Class; 4] = [Class::Natural, Class::Natural, Class::Na
 
 /// A list of one element of three large naturals and 5, given to `bump`:
 /// ten times the word bumped, plus the third natural less twice the
-/// largest word, plus a hundred times the word as it was where `shared`.
+/// largest word, plus a hundred times the word as it was where `shared`,
+/// plus a thousand times what `bump` answers last.
 fn bumping(b: &mut Builder, bump: FunctionId, shared: bool) {
     let shape = b.shape(&NATURALS_AND_WORD);
     let max = b.constant(Class::Natural, u64::MAX);
@@ -2626,13 +2685,16 @@ fn bumping(b: &mut Builder, bump: FunctionId, shared: bool) {
         let old = b.binary(Binary::Mul, old, hundred);
         total = b.binary(Binary::Add, total, old);
     }
+    let thousand = b.constant(Class::Word, 1000);
+    let ordered = b.binary(Binary::Mul, bumped[2], thousand);
+    let total = b.binary(Binary::Add, total, ordered);
     let total = b.convert(Class::fixed(16), total);
     b.ret(&[total]);
 }
 
 #[test]
 fn keeps_claims_of_fields_written_back_in_place() {
-    let (returned, own, gives) = keeps_claims_of_fields_written_back(false);
+    let (returned, own, gives) = keeps_claims_of_fields_written_back(WrittenBack::InPlace);
     assert_eq!(returned, [BigUint::from(63u8)]);
     // The one give is the buffer's, given up whole when the program ends.
     assert_eq!((own, gives), (0, 1));
@@ -2640,7 +2702,73 @@ fn keeps_claims_of_fields_written_back_in_place() {
 
 #[test]
 fn keeps_claims_of_fields_written_back_in_a_copy() {
-    let (returned, own, _) = keeps_claims_of_fields_written_back(true);
+    let (returned, own, _) = keeps_claims_of_fields_written_back(WrittenBack::InACopy);
     assert_eq!(returned, [BigUint::from(563u16)]);
     assert_eq!(own, 1);
+}
+
+/// A natural read after it is written back holds a claim of its own until
+/// then, and the element's is still the new one's.
+#[test]
+fn keeps_claims_of_fields_read_after_they_are_written_back() {
+    let (returned, own, gives) = keeps_claims_of_fields_written_back(WrittenBack::ReadAfter);
+    assert_eq!(returned, [BigUint::from(1063u16)]);
+    assert_eq!((own, gives), (0, 1));
+}
+
+/// A natural too large to be immediate: twice the largest word and `n`.
+fn large(b: &mut Builder, n: u64) -> ValueId {
+    let max = b.constant(Class::Natural, u64::MAX);
+    let n = b.constant(Class::Natural, n);
+    let sum = b.binary(Binary::Add, max, max);
+    b.binary(Binary::Add, sum, n)
+}
+
+/// How often a routine is called to give up an element of one natural
+/// written back as read and `others` more written afresh, in a buffer
+/// nothing else holds.
+fn gives_up_beside_a_kept_claim(others: u64) -> u64 {
+    let (mut source, main) = test_support::program("main");
+    let list = Class::Buffer(BUFFERS);
+    let classes: Vec<_> = (0..=others).map(|_| Class::Natural).collect();
+    let renew = source.declare("renew", &[list, Class::Word], &[list, Class::Word]);
+    source.define(renew, |b, args| {
+        let shape = b.shape(&classes);
+        let (zero, one) = (b.constant(Class::Word, 0), b.constant(Class::Word, 1));
+        let at = BufferPosition::new(args[0], args[1]);
+        let mut fields = vec![b.buffer_field(Class::Natural, shape, at, 0)];
+        fields.extend((0..others).map(|n| large(b, 10 + n)));
+        let sequence = BufferSlice::new(args[0], args[1], one);
+        let written = b.buffer_replace(sequence, zero, shape, &fields);
+        b.ret(&written);
+    });
+    source.define(main, |b, _| {
+        let shape = b.shape(&classes);
+        let fields: Vec<_> = (0..=others).map(|n| large(b, n)).collect();
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let zero = b.constant(Class::Word, 0);
+        let pushed = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &fields);
+        let renewed = b.call(renew, &pushed);
+        let at = BufferPosition::new(renewed[0], renewed[1]);
+        let first = b.buffer_field(Class::Natural, shape, at, 0);
+        let same = b.compare(Relation::Equal, first, fields[0]);
+        b.ret(&[same]);
+    });
+    let config = Config {
+        reference_counts: ReferenceCounts::Inline,
+        ..fixed_heap(64, 2048)
+    };
+    let legalized = legalize(&source, config).unwrap();
+    let evaluation = run(&legalized, main, &[], 64);
+    no_live_objects(&legalized, &evaluation, config);
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(1u8)]);
+    calls_to(&legalized, &evaluation, "seq.own")
+}
+
+/// Beside a claim it keeps, a replacement gives up three others where it
+/// stands, and leaves a fourth to the routine.
+#[test]
+fn gives_up_three_claims_in_line_beside_one_kept() {
+    assert_eq!(gives_up_beside_a_kept_claim(3), 0);
+    assert_eq!(gives_up_beside_a_kept_claim(4), 1);
 }

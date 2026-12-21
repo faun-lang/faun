@@ -83,6 +83,9 @@ pub(crate) enum Extra {
     Raw(Raw),
     /// A constant in a vector register, for float instructions to read.
     FloatConstant,
+    /// A constant in a general register, written once before a loop whose
+    /// instructions cannot take it as an immediate.
+    KeptConstant,
     /// A bitwise operation of a float's pattern in a vector register with a
     /// constant, such as a negation's exclusive or with the sign bit.
     FloatBits(Bitwise),
@@ -91,6 +94,9 @@ pub(crate) enum Extra {
     ByteMap(usize),
     RotateImmediate,
     FloatBinary,
+    /// BMI2's `mulx`: the high word of the product of `rdx` and any
+    /// register, written to any register, leaving the operands as they were.
+    HighProduct,
 }
 
 pub(crate) type Opcode = selection::Opcode<Extra>;
@@ -234,23 +240,18 @@ impl Described for Opcode {
     fn arithmetic_operand(self, use_at: usize) -> Option<Reg> {
         match (self, use_at) {
             (Self::Divide | Self::Modulo | Self::MultiplyHigh, 0) => Some(Reg::Rax),
-            (
-                Self::ShiftUp
-                | Self::ShiftDown
-                | Self::RotateLeft
-                | Self::Divide
-                | Self::Modulo
-                | Self::MultiplyHigh,
-                1,
-            ) => Some(Reg::Rcx),
+            (Self::Target(Extra::HighProduct), 0) => Some(Reg::Rdx),
+            (Self::ShiftUp | Self::ShiftDown | Self::RotateLeft | Self::MultiplyHigh, 1) => {
+                Some(Reg::Rcx)
+            }
             _ => None,
         }
     }
 
     fn result_constraint(self) -> Constraint {
         match self {
-            Self::Divide | Self::Modulo | Self::Call | Self::Digits => Constraint::Fixed(Reg::Rax),
-            Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
+            Self::Divide | Self::Call | Self::Digits => Constraint::Fixed(Reg::Rax),
+            Self::Modulo | Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
             Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Import { .. } | Raw::Call)) => {
                 Constraint::Fixed(Reg::Rax)
             }
@@ -261,8 +262,8 @@ impl Described for Opcode {
     /// The registers it overwrites besides its result.
     fn clobbers(self) -> RegSet {
         match self {
-            Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
-            Self::MultiplyHigh => RegSet::of(&[Reg::Rax]),
+            Self::Divide => RegSet::of(&[Reg::Rdx]),
+            Self::Modulo | Self::MultiplyHigh => RegSet::of(&[Reg::Rax]),
             Self::Target(Extra::ByteMap(_)) => XMMS,
             Self::Digits => RegSet::of(&DIGIT_CLOBBERS),
             Self::Block => RegSet::of(&BLOCK_CLOBBERS),
@@ -278,6 +279,7 @@ impl Described for Opcode {
     /// The registers its expansion writes while it still reads its operands.
     fn scratch(self) -> RegSet {
         match self {
+            // `rdx` is cleared before the divisor is read.
             Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
             // Each writes `rax` before it reads its last operand: the number
             // of the system call, or the address of the function.
@@ -377,6 +379,9 @@ trait Placed {
     fn scratch(self) -> RegSet;
     fn operand_spec(self, at: usize) -> Option<OperandSpec>;
     fn allowed(self, role: Role, use_at: usize) -> RegSet;
+    /// Whether its result, tied to its first operand, could as well be
+    /// written over its second.
+    fn commutes(self) -> bool;
 }
 
 impl Placed for Inst {
@@ -442,6 +447,14 @@ impl Placed for Inst {
             constraint,
             allowed: self.allowed(Role::Use, use_at),
         })
+    }
+
+    fn commutes(self) -> bool {
+        matches!(
+            self.opcode,
+            Opcode::Add | Opcode::Multiply | Opcode::And | Opcode::Or | Opcode::Xor
+        ) && !self.can_place_result_anywhere()
+            && self.operands.len() == 2
     }
 
     fn allowed(self, role: Role, use_at: usize) -> RegSet {
@@ -556,6 +569,7 @@ pub(crate) fn select(
                     Opcode::Target(Extra::FloatBinary)
                 }
                 (Opcode::Target(Extra::FloatBits(op)), _) => Opcode::Target(Extra::VexBits(op)),
+                (Opcode::MultiplyHigh, _) => Opcode::Target(Extra::HighProduct),
                 (opcode, _) => opcode,
             };
         }
@@ -574,7 +588,7 @@ pub(crate) fn allocate(
 ) -> Result<crate::machine::Allocated, String> {
     register_allocate::allocate(
         &selection.selected,
-        source.byte_chunks(),
+        source,
         selection.entry,
         options,
         system,
@@ -684,6 +698,36 @@ mod tests {
     }
 
     #[test]
+    fn an_instruction_written_for_no_line_is_at_the_line_before_it() {
+        use crate::machine::Inst;
+        let (mut program, main) = Program::new("main");
+        let put = program.declare("put", &[Class::Address, Class::Word], &[]);
+        program.note_site(put, "put.fn", 7);
+        let line = program.function(put).site;
+        program.define(put, |b, params| {
+            b.store(Width::Word, params[0], Offset::Bytes(0), params[1]);
+            let sum = b.in_place_of(line, |b| b.binary(Binary::Add, params[1], params[1]));
+            b.store(Width::Word, params[0], Offset::Bytes(8), sum);
+            b.ret(&[]);
+        });
+        program.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            b.ret(&[zero]);
+        });
+
+        let allocated = select_and_allocate(&program).unwrap();
+        let stores: Vec<_> = allocated
+            .instructions()
+            .iter()
+            .zip(allocated.lines())
+            .filter(|(inst, _)| matches!(inst, Inst::Store { .. } | Inst::StoreIndexed { .. }))
+            .map(|(_, line)| line.site().map(|site| site.line))
+            .collect();
+        // The store before the sum follows nothing that has a line.
+        assert_eq!(stores, [None, Some(7)]);
+    }
+
+    #[test]
     fn call_spills_before_and_reloads_after() {
         let (mut program, main) = Program::new("main");
         let helper = program.declare("helper", &[], &[Class::Word]);
@@ -772,6 +816,7 @@ mod tests {
             result: Some(VReg::at(1)),
             operands: Range::EMPTY,
             immediate,
+            at: faun_machine::ir::Line::default(),
         };
         for immediate in [Immediate::None, Immediate::Bits(64)] {
             assert_eq!(convert(immediate).allowed(Role::Def, 0), SCALARS);
@@ -1091,6 +1136,7 @@ mod tests {
             result: Some(VReg::at(2)),
             operands: Range::of(0, 2),
             immediate: Immediate::Function(Callee::new(FunctionId::at(0))),
+            at: faun_machine::ir::Line::default(),
         };
         assert_eq!(
             inst.operand_spec(0).unwrap().constraint,
@@ -1131,6 +1177,7 @@ mod tests {
             result: Some(VReg::at(2)),
             operands: Range::of(0, 2),
             immediate: Immediate::Bits(64),
+            at: faun_machine::ir::Line::default(),
         };
         assert_eq!(inst.operand_spec(0).unwrap().constraint, Constraint::Any);
         assert_eq!(
@@ -1140,5 +1187,77 @@ mod tests {
         assert_eq!(inst.operand_spec(2).unwrap().constraint, Constraint::Any);
         assert_eq!(inst.opcode.scratch(), RegSet::EMPTY);
         assert_eq!(inst.opcode.clobbers(), RegSet::EMPTY);
+    }
+
+    /// A function of four words returning `op` of a constant and each, the
+    /// constant on the left, written once for all four where `shared`.
+    fn with_constants(op: Binary, shared: bool) -> Program {
+        let (mut program, main) = Program::new("main");
+        let word = Class::Word;
+        let mix = program.declare("mix", &[word, word, word, word], &[word]);
+        program.define(mix, |b, params| {
+            let one = b.constant(word, 1);
+            let results: Vec<_> = params
+                .iter()
+                .map(|&param| {
+                    let constant = if shared { one } else { b.constant(word, 1) };
+                    b.binary(op, constant, param)
+                })
+                .collect();
+            let total = results
+                .into_iter()
+                .reduce(|total, value| b.binary(Binary::Xor, total, value))
+                .unwrap();
+            b.ret(&[total]);
+        });
+        program.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            b.ret(&[zero]);
+        });
+        program
+    }
+
+    #[test]
+    fn a_commutative_instruction_reads_its_constant_on_the_right() {
+        for (op, opcode, constant_at) in [
+            (Binary::Add, Opcode::Add, 1),
+            (Binary::Mul, Opcode::Multiply, 1),
+            (Binary::Sub, Opcode::Subtract, 0),
+        ] {
+            let selected = select_plain(&with_constants(op, false)).unwrap();
+            let constants: Vec<_> = selected
+                .instructions
+                .iter()
+                .filter(|inst| inst.opcode == Opcode::Constant)
+                .filter_map(|inst| inst.result)
+                .collect();
+            let reading: Vec<_> = selected
+                .instructions
+                .iter()
+                .filter(|inst| inst.opcode == opcode)
+                .map(|inst| &selected.operands[inst.operands.range()])
+                .collect();
+            assert_eq!(reading.len(), 4);
+            assert!(
+                reading
+                    .iter()
+                    .all(|operands| constants.contains(&operands[constant_at]))
+            );
+        }
+    }
+
+    #[test]
+    fn a_constant_read_once_is_an_immediate_however_many_share_its_number() {
+        for shared in [false, true] {
+            let allocated = select_and_allocate(&with_constants(Binary::Add, shared)).unwrap();
+            let written = allocated
+                .instructions()
+                .iter()
+                .filter(|inst| matches!(inst, crate::machine::Inst::PushImmediate(1)))
+                .count();
+            // A constant read by four instructions is written once, to a
+            // register they all read.
+            assert_eq!(written, usize::from(shared));
+        }
     }
 }

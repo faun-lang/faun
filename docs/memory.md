@@ -13,7 +13,9 @@ of three objects with a reference count:
   with more than 12 fields with a tag or 32 without.
 - **A sequence buffer:** a `List` or a `Str` is a buffer, a start and a
   length. A tail, `drop` or `take` is the same buffer with another start or
-  length, so it copies nothing.
+  length, so it copies nothing. A declared type shaped as a list is stored
+  so too, unless the program extends values of it that it still uses, as a
+  search does. Then it is a chain of cells, whose steps share their rest.
 - **A large natural.** A small one is in the word itself.
 
 A one-constructor wrapper is stored as what it wraps. Data known at compile
@@ -37,6 +39,8 @@ Layout details worth knowing:
   counted up only to be counted down.
 - **A parameter that is only read is borrowed,** and costs no count. This
   is inferred, one fact for each parameter.
+- **A field read from a value the function holds is lent by it,** and is
+  claimed only where it outlives the holder.
 
 A release walks only the kinds of field the program has.
 
@@ -66,7 +70,9 @@ next write a copy.
 
 The allocator is written in machine IR, the same on every target. A freed
 small block joins a list for its size, and other requests search on from the
-last allocation.
+last allocation. A heap over 1 MiB grows before it is searched whole, unless
+a sixteenth of it was freed, since a search that fails passes every live
+block.
 
 A target provides memory in one of two ways:
 

@@ -901,9 +901,7 @@ impl<H: Host> Machine<'_, H> {
             }
             Binary::Sub => return Err(Error::DoesNotFit(class)),
         };
-        // A shift must fit its result class even when the distance is evaluated
-        // dynamically.
-        if class == Class::Word || (class.wraps() && op != Binary::ShiftUp) {
+        if class == Class::Word || (class.wraps() && drops_high_bits(op, class, right)) {
             self.convert(class, value)
         } else {
             self.fit(class, &value)?;
@@ -1008,7 +1006,7 @@ impl<H: Host> Machine<'_, H> {
                 self.tasks.push(Task::Loop { body, results });
                 self.region(body, &args)?;
             }
-            Op::Call { function, args } => {
+            Op::Call { function, args, .. } => {
                 // The host reads what it is passed.
                 let external = self
                     .program
@@ -1731,6 +1729,16 @@ fn is_within(class: Class, value: &Number) -> bool {
     value
         .small()
         .is_some_and(|value| value >= bounds.low && bounds.high.is_none_or(|high| value <= high))
+}
+
+/// Whether `op` by `right` at a wrapping `class` drops the bits past its
+/// width. A shift up by the width or more must fit instead, as only zero
+/// does: an instruction moves by the distance modulo the width.
+fn drops_high_bits(op: Binary, class: Class, right: &Number) -> bool {
+    op != Binary::ShiftUp
+        || class
+            .width()
+            .is_some_and(|bits| *right < Number::from(u64::from(bits)))
 }
 
 fn wrapping_sub(class: Class, left: &Number, right: &Number) -> Result<Number, Error> {

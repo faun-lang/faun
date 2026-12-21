@@ -1,7 +1,7 @@
 error: this `|` binds `turn` in only some alternatives
- --> a_binding_s_alternatives_go_in_brackets.fn:4:9
+ --> a_binding_s_alternatives_go_in_brackets.fn:2:9
   |
-4 | turned([turn is 'L' | 'R', *_]) -> turn == 'L'
+2 | turned([turn is 'L' | 'R', *_]) -> turn == 'L'
   |         ^^^^^^^^^^^ this binds `turn` to `'L'` alone
   |
   = help: group the alternatives: `turn is ('L' | 'R')`

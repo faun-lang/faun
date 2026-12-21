@@ -1,9 +1,7 @@
 error: mismatched types
- --> main_ends_by_leaving_rather_than_answering.fn:4:16
+ --> main_ends_by_leaving_rather_than_answering.fn:1:16
   |
-3 | main! : Host => []
-  |                 -- expected because of this return type
-4 | main!(host) -> host.println!("hi")
+1 | main!(host) -> host.println!("hi")
   |                ^^^^^^^^^^^^^^^^^^^ expected `[]`, found `{}`
   |
   = note: a block ending in a binding or an early-return line returns `{}`

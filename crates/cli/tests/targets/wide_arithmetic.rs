@@ -71,7 +71,6 @@ fn folding_program() -> Package {
         "wide-arithmetic",
         &format!(
             "import std.host {{Host}}\n\n\
-             main! : Host => []\n\
              main!(host) -> (\n  \
              args = host.args!()\n  \
              n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)\n  \
@@ -251,7 +250,6 @@ fn operations_program() -> Package {
              {}  \
              \"{}\"\n\
              )\n\n\
-             main! : Host => []\n\
              main!(host) -> (\n  \
              args = host.args!()\n  \
              s = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)\n  \

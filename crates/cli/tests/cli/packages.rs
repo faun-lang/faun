@@ -20,6 +20,7 @@ fn library_checks_frontend_only() {
         faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
             .unwrap_err();
     assert!(error.message.contains("no `main!` to build"));
+    assert_eq!(error.help, ["write a clause `main!(host) -> ...`"]);
     let wrong = Package::verbatim(
         "wrong-library",
         "double : Nat -> Nat\ndouble(n) -> n + True\n",
@@ -34,8 +35,8 @@ fn library_checks_frontend_only() {
 fn builds_only_reachable() {
     let package = Package::verbatim(
         "unused",
-        "import std.host {Host}\n\nunused : Nat -> Nat\nunused(n) -> n * 3\n\n\
-         main! : Host => []\nmain!(host) -> host.exit!(7)\n",
+        "unused : Nat -> Nat\nunused(n) -> n * 3\n\n\
+         main!(host) -> host.exit!(7)\n",
     );
     let barb =
         faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
@@ -54,8 +55,7 @@ fn builds_only_reachable() {
 fn bool_guard_bounds_match() {
     let package = Package::verbatim(
         "guarded",
-        "import std.host {Host}\n\n\
-         Small : Nat.(\n\
+        "Small : Nat.(\n\
          \x20 from_nat : Nat -> Result(Small, [TooBig])\n\
          \x20 from_nat(n) if fits(n) then Ok(Small(n))\n\
          \x20 from_nat(_) -> Err(TooBig)\n\n\
@@ -67,7 +67,6 @@ fn bool_guard_bounds_match() {
          count : Nat -> Nat\n\
          count(0) -> 0\n\
          count(n) -> 1 + count(n / 10)\n\n\
-         main! : Host => []\n\
          main!(host) -> (\n\
          \x20 args = host.args!()\n\
          \x20 digits = Small.from_nat(args.len() * 1000).map_ok(|small| small.digits()).ok_or(0)\n\
@@ -87,12 +86,11 @@ fn bool_guard_bounds_match() {
 fn folds_shared_loop_argument() {
     let package = Package::verbatim(
         "invariant",
-        "import std.host {Host}\nimport std {Succ}\n\n\
+        "import std {Succ}\n\n\
          seek : (List(U8), Nat) -> Nat\n\
          seek(name, _) if name.contains(0) then 1\n\
          seek(_, 0) -> 0\n\
          seek(name, Succ(fuel)) -> seek(name, fuel)\n\n\
-         main! : Host => []\n\
          main!(host) -> (\n\
          \x20 args = host.args!()\n\
          \x20 host.exit!(U8.wrap(seek(\"a.txt\".to_utf8(), args.len())))\n\
@@ -120,7 +118,6 @@ fn specializes_loop_per_string() {
         "specialized",
         &format!(
             "import std.host {{Host}}\nimport std {{Succ}}\n\n{seek}\
-             main! : Host => []\n\
              main!(host) -> (\n  \
                args = host.args!()\n  \
                n = args.len()\n  \

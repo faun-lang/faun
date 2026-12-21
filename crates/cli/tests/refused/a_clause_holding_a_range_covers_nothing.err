@@ -1,7 +1,7 @@
 error: `small` does not handle every number
- --> a_clause_holding_a_range_covers_nothing.fn:4:7
+ --> a_clause_holding_a_range_covers_nothing.fn:2:7
   |
-4 | small(0..9) -> 1
+2 | small(0..9) -> 1
   |       ^^^^ only the numbers in this range match
   |
   = help: add a catch-all clause: `small(_) -> …`

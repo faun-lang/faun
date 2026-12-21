@@ -2,8 +2,6 @@
 # at a row nothing knows before the program runs: laid out in the image,
 # not built each time it is read.
 
-import std.host {Host}
-
 table : List((U32, Nat))
 table = [(0x12345678, 4), (0xdeadbeef, 1), (70000, 9)]
 
@@ -13,7 +11,6 @@ row(at) -> (
   word.to_nat() % 4 + count
 )
 
-main! : Host => []
 main!(host) -> (
   wrote = host.stdout.write!([])
   host.exit!(U8.wrap(row(wrote.ok_or(0))))

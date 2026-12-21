@@ -140,7 +140,8 @@ fn extends_literal_join(
 }
 
 /// A target without native floating-point instructions uses the routine body,
-/// as does one without a fused multiply-add for an operation that needs it.
+/// as does one without a fused multiply-add or a rounding to an integer for
+/// an operation that needs it.
 pub(super) fn float_here(
     facts: &barb::Facts,
     routines: &Routines,
@@ -149,6 +150,7 @@ pub(super) fn float_here(
     facts.float(id).filter(|float| {
         routines.floats()
             && (!float.operation.is_fused() || routines.fused() == crate::platform::Fused::Native)
+            && (!float.operation.is_integral() || routines.integral())
     })
 }
 
