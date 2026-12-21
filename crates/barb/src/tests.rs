@@ -305,3 +305,20 @@ fn groups_mutually_recursive_functions() {
     assert_eq!(breaker_count, 1, "{breakers:?}");
     assert!(!breakers[main.index()]);
 }
+
+#[test]
+fn call_graph_keeps_repeated_calls_and_resumes_after_match_arms() {
+    let mut lib = fixture::Library::new();
+    let p = &mut lib.program;
+    let main = p.declare("main", &[lib.nat], lib.nat);
+    p.define(main, |b, args| {
+        let n = args[0];
+        let value = b.match_(n, lib.nat, |b, ctor, _| {
+            let callee = if ctor == lib.zero { lib.add } else { lib.sub };
+            b.call(callee, &[n, n])
+        });
+        b.call(lib.add, &[value, n])
+    });
+    p.set_entry(main);
+    assert_eq!(calls::graph(p)[main.index()], [lib.add, lib.sub, lib.add]);
+}

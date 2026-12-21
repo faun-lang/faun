@@ -8,7 +8,7 @@
 //! what it calls, so a caller meets its callees' answers.
 
 use super::facts::Recognised;
-use super::model::{Expr, FnId};
+use super::model::{Body, Expr, FnId};
 use super::program::Program;
 
 /// The definitions expanding a call of must not, so that expanding every
@@ -225,17 +225,41 @@ impl Rounds<'_> {
 
 /// Which definitions each one calls.
 pub(super) fn graph(program: &Program) -> Vec<Vec<FnId>> {
-    (0..program.functions().len())
-        .map(|at| {
-            let Some(body) = program.function(FnId::at(at)).body() else {
-                return Vec::new();
-            };
-            super::walk::within(program, body)
-                .filter_map(|expr| match program.expr(expr) {
-                    Expr::Call(called, _) => Some(called),
-                    _ => None,
-                })
-                .collect()
+    // Scan bindings in place. Only matches need a stack, shared across
+    // definitions. Resume the enclosing body after visiting its arms so
+    // calls (including duplicates) stay in the same order as walk::within.
+    let expressions = |body: Body| {
+        program
+            .bindings(body.bindings)
+            .iter()
+            .copied()
+            .chain([body.tail])
+    };
+    let mut pending = Vec::new();
+    program
+        .functions()
+        .iter()
+        .map(|function| {
+            let mut calls = Vec::new();
+            if let Some(body) = function.body() {
+                pending.push(expressions(body));
+            }
+            while let Some(mut rest) = pending.pop() {
+                while let Some(id) = rest.next() {
+                    match program.expr(id) {
+                        Expr::Call(called, _) => calls.push(called),
+                        Expr::Match(_, arms) => {
+                            pending.push(rest);
+                            for arm in program.arms(arms).iter().rev() {
+                                pending.push(expressions(arm.body));
+                            }
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            calls
         })
         .collect()
 }
