@@ -49,7 +49,12 @@ Window : [Window(Parts)].(
   present!(Window(parts), pixels) if pixels.len() != parts.width * parts.height * 4 then Window(parts)
   present!(Window(parts), pixels) -> (
     image = draw!(parts.bitmap, pixels)
-    send!(parts.layer, selector!(name("setContents:")), image, 0, 0, 0)
+    # A layer fades between its contents unless the change disables it.
+    transaction = class!(name("CATransaction"))
+    message!(transaction, "begin")
+    message_with!(transaction, "setDisableActions:", 1)
+    message_with!(parts.layer, "setContents:", image)
+    message!(transaction, "commit")
     released!(image)
     Window(parts)
   )
@@ -59,6 +64,7 @@ Window : [Window(Parts)].(
   close!(Window(parts)) -> (
     message!(parts.window, "close")
     release!(parts.window)
+    release!(parts.layer)
     release!(parts.closes)
     release!(parts.mode)
     released!(parts.bitmap)
@@ -82,8 +88,11 @@ opening!(application_class, title, width, height) -> (
   message_with!(window, "setTitle:", named)
   release!(named)
   view = message!(window, "contentView")
+  # A view that hosts a layer it is given leaves the layer's contents to
+  # the program; one that backs its own draws over them.
+  layer = message!(message!(class!(name("CALayer")), "alloc"), "init")
+  message_with!(view, "setLayer:", layer)
   message_with!(view, "setWantsLayer:", 1)
-  layer = message!(view, "layer")
   nearest = text!("nearest")
   message_with!(layer, "setMagnificationFilter:", nearest)
   release!(nearest)
