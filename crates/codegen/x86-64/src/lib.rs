@@ -24,6 +24,7 @@ mod parallel_copy;
 mod runs;
 mod selected;
 mod system;
+mod vector_loops;
 #[cfg(test)]
 mod tests;
 

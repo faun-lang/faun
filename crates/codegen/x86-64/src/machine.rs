@@ -277,7 +277,7 @@ pub enum Packed {
     FloatMemory(barb::float::Float, IndexedAddress, i32),
     StoreFloats(IndexedAddress, i32),
     Broadcast(barb::float::Format),
-    Float(barb::float::Float),
+    Float(barb::float::Float, Reg),
     LoadWide(IndexedAddress, i32),
     StoreWide(IndexedAddress, i32),
     AddWide,
@@ -735,6 +735,11 @@ impl Inst {
                 dst,
                 src,
             } => dst.is_xmm() && !src.is_xmm(),
+            Self::Packed {
+                op: Packed::Float(_, left),
+                dst,
+                src,
+            } => left.is_xmm() && dst.is_xmm() && src.is_xmm(),
             Self::Packed { dst, src, .. } => dst.is_xmm() && src.is_xmm(),
             Self::FloatBits {
                 dst, left, right, ..
@@ -1159,6 +1164,9 @@ impl Assembler {
 
     pub fn packed(&mut self, op: Packed, dst: Reg, src: Reg) {
         self.push(Inst::Packed { op, dst, src });
+        if matches!(op, Packed::StoreFloats(..)) {
+            self.bytes(ByteVector::ZeroUpper, Lanes::ThirtyTwo);
+        }
     }
 
     pub fn bytes(&mut self, op: ByteVector, lanes: Lanes) {
