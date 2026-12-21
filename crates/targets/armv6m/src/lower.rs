@@ -45,7 +45,7 @@ pub(crate) struct Lowered {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StackUse {
+pub(crate) enum StackUse {
     AtMost(u32),
     /// A function can call itself, so only the running program knows.
     Unbounded,

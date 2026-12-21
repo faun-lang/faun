@@ -1,9 +1,11 @@
 //! Target-specific limits; conformance cases and size baselines are shared.
-use crate::{Allocated, FramePointers, Options};
+use crate::Options;
+use crate::machine::Allocated;
+use crate::selected::FramePointers;
 use faun_driver::test_support as faun;
 use faun_machine::targets::Target;
 
-use crate::{X86_64_LINUX, X86_64Linux};
+use crate::{X86_64, X86_64_LINUX};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod floats;
@@ -21,7 +23,7 @@ mod shared;
 #[path = "../../../../machine/tests/support/hosted.rs"]
 mod hosted;
 
-const TARGET: X86_64Linux = X86_64_LINUX;
+const TARGET: X86_64 = X86_64_LINUX;
 const RUNNER: Option<&str> = None;
 
 fn allocate(program: &faun_machine::ir::Program) -> Result<Allocated, String> {
@@ -50,7 +52,7 @@ fn ladder_code_size_ratchets() {
         let machine = shared::read(text).unwrap();
         let prepared = TARGET.prepare(&machine).unwrap();
         let allocated = allocate(&prepared).unwrap();
-        crate::encode(&allocated).bytes
+        crate::encode(&allocated, 0).bytes
     };
     let nothing = code(shared::COUNTED_NOTHING).len();
     let mut constant = Vec::new();
@@ -128,7 +130,7 @@ fn selects_conditional_moves() {
             .expect("an allocated program")
             .instructions()
             .iter()
-            .filter(|inst| matches!(inst, crate::Inst::MoveIf { .. }))
+            .filter(|inst| matches!(inst, crate::machine::Inst::MoveIf { .. }))
             .count();
         assert_eq!(moves, 1, "{name}");
     }
@@ -182,7 +184,7 @@ fn division_case(
 
 #[test]
 fn unsigned_division_handles_widths_and_zero() {
-    use crate::{Inst, RegisterWidth};
+    use crate::machine::{Inst, RegisterWidth};
 
     for (dividend_bits, divisor_bits, numerator, denominator) in [
         (32, 32, u64::from(u32::MAX), 7_u64),
@@ -332,7 +334,7 @@ fn run_comparisons(left: Operand, right: Operand) -> i32 {
 /// saving one.
 #[test]
 fn early_return_saves_no_registers() {
-    use crate::Inst;
+    use crate::machine::Inst;
     let program = TARGET.prepare(&faun_machine::programs::recurses()).unwrap();
     let allocated = allocate(&program).unwrap();
     let (_, start) = allocated
@@ -347,7 +349,7 @@ fn early_return_saves_no_registers() {
 /// ends the chain.
 #[test]
 fn kept_frame_pointers_chain_frames() {
-    use crate::{Inst, Reg, RegisterWidth};
+    use crate::machine::{Inst, Reg, RegisterWidth};
     let program = TARGET.prepare(&faun_machine::programs::recurses()).unwrap();
     let allocated = allocate_with(&program, FramePointers::Kept).unwrap();
     let code = allocated.instructions();
@@ -433,7 +435,7 @@ fn sum_beside_operand_is_one_instruction() {
 }
 
 fn sum_is_one_instruction(operand: faun_machine::ir::Class, sum: faun_machine::ir::Class) {
-    use crate::{Alu, Inst};
+    use crate::machine::{Alu, Inst};
     let program = TARGET.prepare(&sum_then_its_operand(operand, sum)).unwrap();
     let allocated = allocate(&program).unwrap();
     let code = allocated.instructions();
@@ -486,7 +488,7 @@ fn sum_then_its_operand(
 /// The expected store is `mov [base+index+8], value`.
 #[test]
 fn store_folds_index_into_address() {
-    use crate::{Inst, MemoryWidth};
+    use crate::machine::{Inst, MemoryWidth};
     let program = TARGET.prepare(&stored_at_an_index()).unwrap();
     let allocated = allocate(&program).unwrap();
     let code = allocated.instructions();
@@ -553,7 +555,7 @@ fn stored_at_an_index() -> faun_machine::ir::Program {
 
 #[test]
 fn kept_condition_is_not_retested() {
-    use crate::{Alu, Inst};
+    use crate::machine::{Alu, Inst};
     use faun_machine::ir::{Binary, Class, Program, Relation};
     let (mut source, main) = Program::new("main");
     let chosen = source.declare("chosen", &[Class::Word, Class::Word], &[Class::Word]);
@@ -592,7 +594,7 @@ fn kept_condition_is_not_retested() {
 
 #[test]
 fn low_bit_branch_tests_the_value_where_it_is() {
-    use crate::{Alu, Inst};
+    use crate::machine::{Alu, Inst};
     use faun_machine::ir::{Binary, Class, Program};
     let (mut source, main) = Program::new("main");
     let odd = source.declare("odd", &[Class::Word, Class::Word], &[Class::Word]);
@@ -631,8 +633,8 @@ fn low_bit_branch_tests_the_value_where_it_is() {
     );
 }
 
-fn first_function_body(program: &faun_machine::ir::Program) -> Vec<crate::Inst> {
-    use crate::Inst;
+fn first_function_body(program: &faun_machine::ir::Program) -> Vec<crate::machine::Inst> {
+    use crate::machine::Inst;
     let allocated = allocate(program).unwrap();
     let code = allocated.instructions();
     let (_, start) = allocated
@@ -650,7 +652,7 @@ fn first_function_body(program: &faun_machine::ir::Program) -> Vec<crate::Inst> 
 /// The expected address is `[base+index*8+8]`, with no shift and no sum.
 #[test]
 fn shifted_index_uses_address_scale() {
-    use crate::Inst;
+    use crate::machine::Inst;
     let program = TARGET.prepare(&swapped_at_a_scaled_index()).unwrap();
     let body = first_function_body(&program);
     assert!(
@@ -755,7 +757,7 @@ const COUNTED_LOOPS: [&str; 2] = [
 /// is conditional. A jump out of it to an earlier function is a tail call.
 #[test]
 fn loops_go_round_on_their_test() {
-    use crate::Inst;
+    use crate::machine::Inst;
     for source in COUNTED_LOOPS {
         let machine = faun::lower(source, &TARGET).unwrap();
         let program = TARGET.prepare(&machine).unwrap();
@@ -798,7 +800,8 @@ fn loops_go_round_on_their_test() {
 /// bytes at the baseline and with AVX2's thirty-two from x86-64-v3.
 #[test]
 fn selected_searches_run_at_every_level() {
-    use crate::{Inst, Lanes, Level};
+    use crate::features::Level;
+    use crate::machine::{Inst, Lanes};
     use faun_machine::programs::blocks;
     let levels = [(Level::V1, Lanes::Sixteen), (Level::V3, Lanes::ThirtyTwo)];
     for ((level, lanes), program) in levels.into_iter().flat_map(|level| {
@@ -807,7 +810,7 @@ fn selected_searches_run_at_every_level() {
             (level, blocks::searched_at_page_ends()),
         ]
     }) {
-        let target = X86_64Linux { level };
+        let target = TARGET.at(level);
         let program = target.prepare(&program).unwrap();
         let options = Options {
             frame_pointers: FramePointers::Omitted,

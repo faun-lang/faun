@@ -1,18 +1,11 @@
-//! x86-64 code for a program, for any target whose processor runs it.
+//! The x86-64 targets, Linux and Windows, over one code generator.
 //!
-//! Enter at [`select`], then [`generate`]. It knows nothing of an operating
-//! system: a target passes its table of system routines, each a [`Body`]
-//! that builds the routine where a program calls it, during selection, and
-//! then a [`System`], which writes how a program starts and ends. Between the
-//! two the target reads the [`Selection`]'s raw instructions to learn what
-//! its start must do and what data it keeps. The target then chooses where
-//! the code and the data go in an image.
-//!
-//! `selected` turns machine-IR regions into a verified SSA CFG and allocates
-//! registers, planning transfers through `parallel_copy`. Copies and spills
-//! preserve low-word bit patterns across the integer and XMM banks. `encode`
-//! alone lays the result out as bytes. Data addresses remain [`Reloc`]s until
-//! the target fills them in.
+//! `selected` turns machine-IR regions into a verified SSA CFG, building each
+//! system routine a program calls from the table its operating system has,
+//! and allocates registers. `encode` alone lays the result out as bytes, in
+//! which data addresses remain [`Reloc`]s. `linux` and `windows` hold what is
+//! each system's own: its routines, how a program starts and ends, and the
+//! image, where they fill those addresses in.
 
 mod blocks;
 mod emitter;
@@ -21,174 +14,229 @@ mod features;
 mod jumps;
 mod linux;
 mod machine;
-mod parallel_copy;
 mod runs;
 mod selected;
 mod system;
-#[cfg(test)]
-mod tests;
 mod windows;
 
-use faun_machine::ir::{DataId, FunctionId, Program, RegisterShifts, block};
-use faun_machine::targets::{Instructions, Tuning};
-
-pub use emitter::Emitter;
-pub use encode::{encode, encode_at};
-pub use faun_regalloc::registers::{BlockId, VReg};
-pub use features::Level;
-pub use linux::{X86_64_LINUX, X86_64Linux};
-pub use machine::{
-    Address, Allocated, Alu, Assembler, Bitwise, ByteVector, Condition, IndexedAddress, Inst,
-    Lanes, MemoryWidth, Reg, RegisterWidth, ScanDirection, ShiftDirection,
+use encode::encode;
+use faun_machine::ir::block::{Native, Placement};
+use faun_machine::ir::byte_lanes::Batch;
+use faun_machine::ir::natural::Heap;
+use faun_machine::ir::{DataId, FunctionId, Program, RegisterShifts};
+use faun_machine::platform::Fused;
+use faun_machine::targets::{
+    CallAbi, ImageFile, Instructions, SymbolTable, Target, Tuning, find_routine,
 };
-pub use selected::{CALL_ABI, CALL_CLOBBERS, FramePointers};
-pub use system::{
-    Body, Builder, FMA, ProgramUses, Raw, Routines, Selection, System, fma_available,
-};
-pub use windows::{X86_64_WINDOWS, X86_64Windows};
+use features::Level;
+use selected::{FramePointers, select};
+use system::{Selection, System};
 
-/// Both x86-64 hosts have SSE2, `cmov`, double-width `mul` and carry flags.
-/// Each host decides how to handle block moves.
-///
-/// Below [`Level::V3`] FMA3 may be missing, so a program that calls `fma`
-/// asks the processor once as it starts, as Go's `math.FMA` does.
-#[must_use]
-pub const fn instructions(level: Level) -> Instructions {
-    Instructions {
-        shifts: RegisterShifts::Supported,
-        wide_product: true,
-        digit_runs: true,
-        select: true,
-        floats: true,
-        fused: if level.has_fma() {
-            faun_machine::platform::Fused::Native
-        } else {
-            faun_machine::platform::Fused::Detected
-        },
-        counts: counts(level),
-        blocks: block::Native::Nothing,
-        // `cvttss2si` and `cvttsd2si` with a 64-bit destination.
-        truncates: true,
-    }
+/// An operating system that runs programs on an x86-64 processor of a level.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct X86_64 {
+    system: OperatingSystem,
+    level: Level,
 }
 
-/// Using `cmov` in the sieve cut mispredicted branches from 83,000 per
-/// million to 800 and reduced instructions by 0.3%.
-#[must_use]
-pub const fn tuning(level: Level) -> Tuning {
-    use faun_machine::ir::byte_lanes::Batch;
-    Tuning {
-        packed_bytes: Some(match level {
-            Level::V1 | Level::V2 => Batch::Eight,
-            Level::V3 | Level::V4 => Batch::Sixteen,
-        }),
-        prefer_select: true,
-        reuse_quotient: true,
-        constant_division_bits: WORD_BITS,
-        software_division: false,
-        joined_reads: WORD_BITS,
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OperatingSystem {
+    Linux,
+    Windows,
 }
+
+/// Linux at the default level, x86-64-v3. A processor older than that runs
+/// an image built with `--level x86-64-v1`.
+pub const X86_64_LINUX: X86_64 = X86_64 {
+    system: OperatingSystem::Linux,
+    level: Level::DEFAULT,
+};
+
+/// Windows at the default level, as [`X86_64_LINUX`].
+pub const X86_64_WINDOWS: X86_64 = X86_64 {
+    system: OperatingSystem::Windows,
+    level: Level::DEFAULT,
+};
+
+const LINUX_LEVELS: [&dyn Target; 4] = [
+    &X86_64_LINUX.at(Level::V1),
+    &X86_64_LINUX.at(Level::V2),
+    &X86_64_LINUX.at(Level::V3),
+    &X86_64_LINUX.at(Level::V4),
+];
+
+const WINDOWS_LEVELS: [&dyn Target; 4] = [
+    &X86_64_WINDOWS.at(Level::V1),
+    &X86_64_WINDOWS.at(Level::V2),
+    &X86_64_WINDOWS.at(Level::V3),
+    &X86_64_WINDOWS.at(Level::V4),
+];
 
 /// The width of every class except a fixed one.
-pub const WORD_BITS: u16 = 64;
+const WORD_BITS: u16 = 64;
+
+impl X86_64 {
+    const fn at(self, level: Level) -> Self {
+        Self { level, ..self }
+    }
+}
+
+/// The name, as `--help` shows the default target.
+impl std::fmt::Debug for X86_64 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl Target for X86_64 {
+    fn call_abi(&self) -> CallAbi {
+        selected::CALL_ABI
+    }
+
+    fn name(&self) -> &'static str {
+        match self.system {
+            OperatingSystem::Linux => "x86_64-linux",
+            OperatingSystem::Windows => "x86_64-windows",
+        }
+    }
+
+    fn word(&self) -> u16 {
+        WORD_BITS
+    }
+
+    fn provides(&self, routine: &str) -> bool {
+        let routines = match self.system {
+            OperatingSystem::Linux => linux::ROUTINES,
+            OperatingSystem::Windows => windows::ROUTINES,
+        };
+        find_routine(routines, routine).is_some()
+    }
+
+    fn heap(&self) -> Heap {
+        let first_bytes = 64 * 1024;
+        match self.system {
+            // A large block is a mapping of its own, grown by `mremap`.
+            OperatingSystem::Linux => Heap::Mapped { first_bytes },
+            OperatingSystem::Windows => Heap::Requested { first_bytes },
+        }
+    }
+
+    /// A process is given the low 47 bits of address.
+    fn address(&self) -> u16 {
+        47
+    }
+
+    /// Every x86-64 processor has SSE2, `cmov`, double-width `mul` and carry
+    /// flags.
+    fn instructions(&self) -> Instructions {
+        Instructions {
+            shifts: RegisterShifts::Supported,
+            wide_product: true,
+            digit_runs: true,
+            select: true,
+            floats: true,
+            // Where FMA3 may be missing, a program that calls `fma` asks the
+            // processor once as it starts, as Go's `math.FMA` does.
+            fused: if self.level.has_fma() {
+                Fused::Native
+            } else {
+                Fused::Detected
+            },
+            counts: self.level.counts(),
+            blocks: match self.system {
+                OperatingSystem::Linux => Native::MovesAndSearches(Placement::Shared),
+                OperatingSystem::Windows => Native::Nothing,
+            },
+            // `cvttss2si` and `cvttsd2si` with a 64-bit destination.
+            truncates: true,
+        }
+    }
+
+    fn level(&self) -> Option<&'static str> {
+        Some(self.level.name())
+    }
+
+    fn levels(&self) -> &'static [&'static dyn Target] {
+        match self.system {
+            OperatingSystem::Linux => &LINUX_LEVELS,
+            OperatingSystem::Windows => &WINDOWS_LEVELS,
+        }
+    }
+
+    /// Using `cmov` in the sieve cut mispredicted branches from 83,000 per
+    /// million to 800 and reduced instructions by 0.3%.
+    fn tuning(&self) -> Tuning {
+        Tuning {
+            packed_bytes: Some(match self.level {
+                Level::V1 | Level::V2 => Batch::Eight,
+                Level::V3 | Level::V4 => Batch::Sixteen,
+            }),
+            prefer_select: true,
+            reuse_quotient: true,
+            constant_division_bits: WORD_BITS,
+            software_division: false,
+            joined_reads: WORD_BITS,
+        }
+    }
+
+    fn emit(&self, program: &Program) -> Vec<u8> {
+        self.emit_with(program, SymbolTable::Omitted)
+    }
+
+    fn emit_with(&self, program: &Program, symbols: SymbolTable) -> Vec<u8> {
+        match self.system {
+            OperatingSystem::Linux => linux::emit(program, self.level, symbols),
+            OperatingSystem::Windows => windows::emit(program, self.level),
+        }
+    }
+
+    fn image_file(&self) -> ImageFile {
+        ImageFile::Executable(match self.system {
+            OperatingSystem::Linux => "",
+            OperatingSystem::Windows => ".exe",
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
-pub struct Options {
-    pub level: Level,
-    pub frame_pointers: FramePointers,
+struct Options {
+    level: Level,
+    frame_pointers: FramePointers,
 }
 
-/// Selects `program`, building each system routine it calls from
-/// `routines`. `program` must be one the target accepts, so `routines` has
-/// each routine it calls.
-///
-/// # Errors
-/// Reports code that cannot be selected, which is a compiler bug.
-pub fn select(
-    program: &Program,
-    options: Options,
-    routines: Routines,
-) -> Result<Selection, String> {
-    selected::select(program, options, routines)
-}
-
-/// The code of `selection`, which [`select`] made of `program`. The numbers
-/// the code loads are added to its data.
+/// The code of `selection`, which [`select`] made of `program`, with its
+/// first instruction at `base` in the image, so that tiny loops are placed by
+/// where they will sit in memory. The numbers the code loads are added to the
+/// program's data.
 ///
 /// # Errors
 /// Reports code that cannot be placed, which is a compiler bug.
-pub fn generate(
-    program: &mut Program,
-    selection: &Selection,
-    options: Options,
-    system: &mut dyn System,
-) -> Result<Code, String> {
-    generate_at(program, selection, options, system, 0)
-}
-
-/// [`generate`] for code whose first instruction is at `base` in the image,
-/// so that tiny loops are placed by where they will sit in memory.
-///
-/// # Errors
-/// As [`generate`].
-pub fn generate_at(
+fn generate(
     program: &mut Program,
     selection: &Selection,
     options: Options,
     system: &mut dyn System,
     base: usize,
 ) -> Result<Code, String> {
-    let mut allocated = allocate(program, selection, options, system)?;
+    let mut allocated = selected::allocate(selection, program, options, system)?;
     allocated.place_constants(program);
-    Ok(encode_at(&allocated, base))
-}
-
-/// The instructions of [`generate`], before they are bytes.
-///
-/// # Errors
-/// As [`generate`].
-pub fn allocate(
-    program: &Program,
-    selection: &Selection,
-    options: Options,
-    system: &mut dyn System,
-) -> Result<Allocated, String> {
-    selected::allocate(selection, program, options, system)
-}
-
-/// A count of ones needs `popcnt`, from [`Level::V2`].
-///
-/// The counts of zeros use `bsf` and `bsr`, with a jump for zero. Below
-/// `V2` a count of ones uses Hacker's Delight's count, as rustc does for
-/// `count_ones` at the baseline; `lzcnt` and `tzcnt` would make the counts
-/// of zeros a jump shorter.
-#[must_use]
-pub const fn counts(level: Level) -> barb::Counts {
-    let zeros = barb::Counts::NONE
-        .with(barb::Count::TrailingZeros)
-        .with(barb::Count::LeadingZeros);
-    if level.has_popcnt() {
-        zeros.with(barb::Count::Ones)
-    } else {
-        zeros
-    }
+    Ok(encode(&allocated, base))
 }
 
 #[derive(Debug)]
-pub struct Code {
-    pub bytes: Vec<u8>,
-    pub relocs: Vec<Reloc>,
+struct Code {
+    bytes: Vec<u8>,
+    relocs: Vec<Reloc>,
     /// Each function and where it starts, in order.
-    pub functions: Vec<(FunctionId, usize)>,
+    functions: Vec<(FunctionId, usize)>,
     /// What the program's data must start on, for the constants the code
     /// loads from it.
-    pub data_alignment: usize,
+    data_alignment: usize,
 }
 
 /// Four bytes to fill with the distance from their end to some data.
 #[derive(Clone, Copy, Debug)]
-pub struct Reloc {
-    pub offset: usize,
-    pub data: DataId,
+struct Reloc {
+    offset: usize,
+    data: DataId,
 }

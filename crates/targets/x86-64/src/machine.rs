@@ -6,11 +6,11 @@
 
 use faun_machine::ir::{DataId, FunctionId, Program};
 use faun_machine::targets::code::Code;
-pub use faun_regalloc::selection::Bitwise;
+pub(crate) use faun_regalloc::selection::Bitwise;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub enum Reg {
+pub(crate) enum Reg {
     Rax = 0,
     Rcx = 1,
     Rdx = 2,
@@ -96,8 +96,7 @@ impl Reg {
         }
     }
 
-    #[must_use]
-    pub fn is_xmm(self) -> bool {
+    pub(crate) fn is_xmm(self) -> bool {
         u8::from(self) >= 16
     }
 
@@ -111,7 +110,7 @@ impl Reg {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Alu {
+pub(crate) enum Alu {
     Add,
     Subtract,
     /// This is `adc`, which adds the carry flag and sets it again.
@@ -135,7 +134,7 @@ impl Alu {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Condition {
+pub(crate) enum Condition {
     Equal,
     NotEqual,
     Below,
@@ -162,7 +161,7 @@ impl Condition {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MemoryWidth {
+pub(crate) enum MemoryWidth {
     Byte,
     Bits16,
     Bits32,
@@ -170,27 +169,27 @@ pub enum MemoryWidth {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RegisterWidth {
+pub(crate) enum RegisterWidth {
     Low32,
     Word,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShiftDirection {
+pub(crate) enum ShiftDirection {
     Left,
     Right,
 }
 
 /// `bsf` finds the lowest set bit, and `bsr` finds the highest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScanDirection {
+pub(crate) enum ScanDirection {
     Forward,
     Reverse,
 }
 
 /// A string instruction repeated `rcx` times, from `rdi` up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StringMove {
+pub(crate) enum StringMove {
     /// `rep movsb`, from `rsi` up.
     Copy,
     /// `rep stosb`, of `al`.
@@ -199,7 +198,7 @@ pub enum StringMove {
 
 /// The address is `base + index * 2^scale`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct IndexedAddress {
+pub(crate) struct IndexedAddress {
     pub(crate) base: Reg,
     pub(crate) index: Reg,
     pub(crate) scale: u8,
@@ -207,7 +206,7 @@ pub struct IndexedAddress {
 
 /// The address is `base`, plus `index * 2^scale` when there is an index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Address {
+pub(crate) struct Address {
     pub(crate) base: Reg,
     pub(crate) index: Option<Reg>,
     pub(crate) scale: u8,
@@ -243,7 +242,7 @@ impl faun_regalloc::Register for Reg {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Packed {
+pub(crate) enum Packed {
     LoadFloats(IndexedAddress, i32),
     StoreFloats(IndexedAddress, i32),
     Broadcast(barb::float::Format),
@@ -262,7 +261,7 @@ pub enum Packed {
 /// SSE2's encodings, which every level has, or 32 in a `ymm` register with
 /// AVX2's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Lanes {
+pub(crate) enum Lanes {
     Sixteen,
     ThirtyTwo,
 }
@@ -279,7 +278,7 @@ impl Lanes {
 /// An instruction on a vector of bytes. SSE2's forms overwrite their left
 /// operand, so at sixteen lanes `dst` must be `left`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ByteVector {
+pub(crate) enum ByteVector {
     /// Every byte the low byte of the general register `src`.
     Broadcast {
         dst: Reg,
@@ -339,7 +338,7 @@ impl ByteVector {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Inst {
+pub(crate) enum Inst {
     Packed {
         op: Packed,
         dst: Reg,
@@ -468,7 +467,7 @@ pub enum Inst {
         width: RegisterWidth,
     },
     /// `popcnt` is past the baseline, so it is emitted only from
-    /// [`crate::Level::V2`].
+    /// [`crate::features::Level::V2`].
     PopCount {
         dst: Reg,
         src: Reg,
@@ -579,15 +578,6 @@ pub enum Inst {
     /// A user program may not run `hlt`, so the processor faults and the
     /// kernel ends the program with `SIGSEGV`.
     Halt,
-    LoadStack {
-        dst: Reg,
-        displacement: u32,
-    },
-    LoadStackNarrow {
-        dst: Reg,
-        displacement: u32,
-        bits: u16,
-    },
     LoadFrame {
         dst: Reg,
         slot: FrameSlot,
@@ -751,7 +741,6 @@ impl Inst {
             | Self::Narrow { dst, .. }
             | Self::Shift { dst, .. }
             | Self::ShiftByCount { dst, .. }
-            | Self::LoadStackNarrow { dst, .. }
             | Self::AluImmediate { dst, .. }
             | Self::SetIf { dst, .. }
             | Self::LoadDataAddress { dst, .. } => !dst.is_xmm(),
@@ -787,7 +776,6 @@ impl Inst {
                     && index.is_none_or(|index| !index.is_xmm() && index != Reg::Rsp)
             }
             Self::Move { .. }
-            | Self::LoadStack { .. }
             | Self::LoadFrame { .. }
             | Self::StoreFrame { .. }
             | Self::OpenFrame { .. }
@@ -808,7 +796,7 @@ impl Inst {
 }
 
 #[derive(Debug)]
-pub struct Allocated {
+pub(crate) struct Allocated {
     /// Every label is bound, which the builder checks when it finishes.
     code: Code<Inst>,
     /// The functions are in layout order.
@@ -872,14 +860,13 @@ impl Constants {
 
 impl Allocated {
     /// Returns each function and its first instruction, in layout order.
-    pub fn functions(&self) -> impl Iterator<Item = (FunctionId, usize)> + '_ {
+    pub(crate) fn functions(&self) -> impl Iterator<Item = (FunctionId, usize)> + '_ {
         self.functions
             .iter()
             .map(|&(function, label)| (function, self.label_position(label)))
     }
 
-    #[must_use]
-    pub fn instructions(&self) -> &[Inst] {
+    pub(crate) fn instructions(&self) -> &[Inst] {
         self.code.insts()
     }
 
@@ -887,7 +874,7 @@ impl Allocated {
     /// the 8-byte ones, then the 4-byte ones, the first on a word, so that
     /// none crosses a cache line. A program that loads none keeps its data
     /// as it was.
-    pub fn place_constants(&mut self, program: &mut Program) {
+    pub(crate) fn place_constants(&mut self, program: &mut Program) {
         let mut constants: Vec<Constant> = Vec::new();
         for constant in self.code.insts().iter().filter_map(Inst::constant) {
             if !constants.contains(&constant) {
@@ -915,8 +902,7 @@ impl Allocated {
 
     /// # Panics
     /// Never: finishing checked that every label is bound.
-    #[must_use]
-    pub fn label_position(&self, label: Label) -> usize {
+    pub(crate) fn label_position(&self, label: Label) -> usize {
         self.code
             .position(label)
             .expect("finishing checked every label is bound")
@@ -957,11 +943,6 @@ impl Allocated {
                         "x86 rotate at {at} needs its input in the destination"
                     ));
                 }
-                Inst::LoadStackNarrow { bits, .. } if !matches!(bits, 8 | 16) => {
-                    return Err(format!(
-                        "x86 instruction {at} has unsupported stack-load width {bits}"
-                    ));
-                }
                 Inst::OpenFrame { slots } | Inst::CloseFrame { slots } if slots == 0 => {
                     return Err(format!(
                         "x86 instruction {at} has an empty frame adjustment"
@@ -987,20 +968,20 @@ impl Allocated {
 }
 
 #[derive(Debug, Default)]
-pub struct Assembler {
+pub(crate) struct Assembler {
     code: Code<Inst>,
     functions: Vec<(FunctionId, Label)>,
 }
 
 impl Assembler {
-    pub fn label(&mut self) -> Label {
+    pub(crate) fn label(&mut self) -> Label {
         self.code.label()
     }
 
     /// # Panics
     ///
     /// If the label is already bound, or was made by another builder.
-    pub fn bind(&mut self, label: Label) {
+    pub(crate) fn bind(&mut self, label: Label) {
         self.code.bind(label);
     }
 
@@ -1010,7 +991,7 @@ impl Assembler {
 
     /// # Errors
     /// Reports an unbound label or an instruction x86-64 does not have.
-    pub fn finish(self) -> Result<Allocated, String> {
+    pub(crate) fn finish(self) -> Result<Allocated, String> {
         if let Some((label, _)) = self.code.labels().find(|(_, position)| position.is_none()) {
             return Err(format!("x86 label l{} is not bound", label.index()));
         }
@@ -1029,51 +1010,51 @@ impl Assembler {
         self.code.push(inst);
     }
 
-    pub fn xor_self(&mut self, dst: Reg) {
+    pub(crate) fn xor_self(&mut self, dst: Reg) {
         self.push(Inst::XorSelf { dst });
     }
 
-    pub fn mov_reg(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
+    pub(crate) fn mov_reg(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
         self.push(Inst::Move { dst, src, width });
     }
 
-    pub fn exchange(&mut self, left: Reg, right: Reg) {
+    pub(crate) fn exchange(&mut self, left: Reg, right: Reg) {
         self.push(Inst::Exchange { left, right });
     }
 
-    pub fn push_imm8(&mut self, value: i8) {
+    pub(crate) fn push_imm8(&mut self, value: i8) {
         self.push(Inst::PushImmediate(value));
     }
 
-    pub fn push_reg(&mut self, src: Reg) {
+    pub(crate) fn push_reg(&mut self, src: Reg) {
         self.push(Inst::PushRegister { src });
     }
 
-    pub fn pop(&mut self, dst: Reg) {
+    pub(crate) fn pop(&mut self, dst: Reg) {
         self.push(Inst::Pop { dst });
     }
 
-    pub fn mov_imm32(&mut self, dst: Reg, value: u32) {
+    pub(crate) fn mov_imm32(&mut self, dst: Reg, value: u32) {
         self.push(Inst::MoveImmediate32 { dst, value });
     }
 
-    pub fn mov_sext_imm32(&mut self, dst: Reg, value: i32) {
+    pub(crate) fn mov_sext_imm32(&mut self, dst: Reg, value: i32) {
         self.push(Inst::MoveSignExtendedImmediate32 { dst, value });
     }
 
-    pub fn packed(&mut self, op: Packed, dst: Reg, src: Reg) {
+    pub(crate) fn packed(&mut self, op: Packed, dst: Reg, src: Reg) {
         self.push(Inst::Packed { op, dst, src });
     }
 
-    pub fn bytes(&mut self, op: ByteVector, lanes: Lanes) {
+    pub(crate) fn bytes(&mut self, op: ByteVector, lanes: Lanes) {
         self.push(Inst::Bytes { op, lanes });
     }
 
-    pub fn mov_imm64(&mut self, dst: Reg, value: u64) {
+    pub(crate) fn mov_imm64(&mut self, dst: Reg, value: u64) {
         self.push(Inst::MoveImmediate64 { dst, value });
     }
 
-    pub fn load_indexed(
+    pub(crate) fn load_indexed(
         &mut self,
         width: MemoryWidth,
         dst: Reg,
@@ -1091,7 +1072,7 @@ impl Assembler {
         });
     }
 
-    pub fn load(&mut self, width: MemoryWidth, dst: Reg, base: Reg, displacement: i32) {
+    pub(crate) fn load(&mut self, width: MemoryWidth, dst: Reg, base: Reg, displacement: i32) {
         self.push(Inst::Load {
             width,
             dst,
@@ -1100,7 +1081,7 @@ impl Assembler {
         });
     }
 
-    pub fn store_indexed(
+    pub(crate) fn store_indexed(
         &mut self,
         width: MemoryWidth,
         src: Reg,
@@ -1121,7 +1102,7 @@ impl Assembler {
     /// Writes directly the instruction that [`Self::fold_store_immediate`]
     /// leaves.
     #[cfg(test)]
-    pub fn store_immediate(
+    pub(crate) fn store_immediate(
         &mut self,
         width: MemoryWidth,
         address: Address,
@@ -1139,7 +1120,7 @@ impl Assembler {
         });
     }
 
-    pub fn store(&mut self, width: MemoryWidth, src: Reg, base: Reg, displacement: i32) {
+    pub(crate) fn store(&mut self, width: MemoryWidth, src: Reg, base: Reg, displacement: i32) {
         self.push(Inst::Store {
             width,
             src,
@@ -1148,30 +1129,18 @@ impl Assembler {
         });
     }
 
-    pub fn narrow(&mut self, target: Reg, bits: u16) {
+    pub(crate) fn narrow(&mut self, target: Reg, bits: u16) {
         if !self.code.labelled_from(self.code.insts().len())
-            && let Some(inst) = self.code.insts_mut().last_mut()
+            && bits == 32
+            && let Some(Inst::Alu { op, dst, bits, .. } | Inst::AluImmediate { op, dst, bits, .. }) =
+                self.code.insts_mut().last_mut()
+            && *dst == target
+            && op.writes_plain_result()
         {
-            match (bits, &mut *inst) {
-                // A 32-bit result clears the high half. The low half is the same
-                // even for an immediate sign-extended to 64 bits.
-                (
-                    32,
-                    Inst::Alu { op, dst, bits, .. } | Inst::AluImmediate { op, dst, bits, .. },
-                ) if *dst == target && op.writes_plain_result() => {
-                    *bits = 32;
-                    return;
-                }
-                (8 | 16, Inst::LoadStack { dst, displacement }) if *dst == target => {
-                    *inst = Inst::LoadStackNarrow {
-                        dst: target,
-                        displacement: *displacement,
-                        bits,
-                    };
-                    return;
-                }
-                _ => {}
-            }
+            // A 32-bit result clears the high half. The low half is the same
+            // even for an immediate sign-extended to 64 bits.
+            *bits = 32;
+            return;
         }
         self.push(Inst::Narrow { dst: target, bits });
     }
@@ -1192,7 +1161,7 @@ impl Assembler {
         true
     }
 
-    pub fn shift(&mut self, direction: ShiftDirection, dst: Reg, by: u8, bits: u16) {
+    pub(crate) fn shift(&mut self, direction: ShiftDirection, dst: Reg, by: u8, bits: u16) {
         if direction == ShiftDirection::Left && by == 1 && bits > 32 && self.double_copied(dst) {
             return;
         }
@@ -1224,15 +1193,21 @@ impl Assembler {
         true
     }
 
-    pub fn rotate_left(&mut self, dst: Reg, src: Reg, bits: u16, by: Option<u8>) {
+    pub(crate) fn rotate_left(&mut self, dst: Reg, src: Reg, bits: u16, by: Option<u8>) {
         self.push(Inst::RotateLeft { dst, src, bits, by });
     }
 
-    pub fn shift_by_count(&mut self, direction: ShiftDirection, dst: Reg) {
+    pub(crate) fn shift_by_count(&mut self, direction: ShiftDirection, dst: Reg) {
         self.push(Inst::ShiftByCount { direction, dst });
     }
 
-    pub fn bit_scan(&mut self, direction: ScanDirection, dst: Reg, src: Reg, width: RegisterWidth) {
+    pub(crate) fn bit_scan(
+        &mut self,
+        direction: ScanDirection,
+        dst: Reg,
+        src: Reg,
+        width: RegisterWidth,
+    ) {
         self.push(Inst::BitScan {
             direction,
             dst,
@@ -1241,11 +1216,11 @@ impl Assembler {
         });
     }
 
-    pub fn pop_count(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
+    pub(crate) fn pop_count(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
         self.push(Inst::PopCount { dst, src, width });
     }
 
-    pub fn multiply(&mut self, dst: Reg, src: Reg) {
+    pub(crate) fn multiply(&mut self, dst: Reg, src: Reg) {
         self.push(Inst::Multiply { dst, src });
     }
 
@@ -1301,27 +1276,27 @@ impl Assembler {
         src
     }
 
-    pub fn divide(&mut self, width: RegisterWidth) {
+    pub(crate) fn divide(&mut self, width: RegisterWidth) {
         self.push(Inst::Divide(width));
     }
 
-    pub fn increment(&mut self, dst: Reg) {
+    pub(crate) fn increment(&mut self, dst: Reg) {
         self.push(Inst::Increment { dst });
     }
 
-    pub fn multiply_wide(&mut self) {
+    pub(crate) fn multiply_wide(&mut self) {
         self.push(Inst::MultiplyWide);
     }
 
-    pub fn float_compare(&mut self, left: Reg, right: Reg, bits: u16) {
+    pub(crate) fn float_compare(&mut self, left: Reg, right: Reg, bits: u16) {
         self.push(Inst::FloatCompare { left, right, bits });
     }
 
-    pub fn truncate(&mut self, bits: u16, dst: Reg, src: Reg) {
+    pub(crate) fn truncate(&mut self, bits: u16, dst: Reg, src: Reg) {
         self.push(Inst::Truncate { dst, src, bits });
     }
 
-    pub fn float_bits(&mut self, op: Bitwise, dst: Reg, left: Reg, right: Reg) {
+    pub(crate) fn float_bits(&mut self, op: Bitwise, dst: Reg, left: Reg, right: Reg) {
         self.push(Inst::FloatBits {
             op,
             dst,
@@ -1358,7 +1333,7 @@ impl Assembler {
         Some(value)
     }
 
-    pub fn float_with_constant(
+    pub(crate) fn float_with_constant(
         &mut self,
         float: barb::float::Float,
         dst: Reg,
@@ -1373,12 +1348,12 @@ impl Assembler {
         });
     }
 
-    pub fn float_compare_constant(&mut self, left: Reg, value: u64, bits: u16) {
+    pub(crate) fn float_compare_constant(&mut self, left: Reg, value: u64, bits: u16) {
         self.push(Inst::FloatCompareConstant { left, value, bits });
     }
 
     /// Zero is written by clearing the register, and any other number loaded.
-    pub fn float_constant(&mut self, dst: Reg, value: u64) {
+    pub(crate) fn float_constant(&mut self, dst: Reg, value: u64) {
         if value == 0 {
             self.float_bits(Bitwise::Xor, dst, dst, dst);
         } else {
@@ -1386,7 +1361,13 @@ impl Assembler {
         }
     }
 
-    pub fn float(&mut self, float: barb::float::Float, dst: Reg, left: Reg, right: Option<Reg>) {
+    pub(crate) fn float(
+        &mut self,
+        float: barb::float::Float,
+        dst: Reg,
+        left: Reg,
+        right: Option<Reg>,
+    ) {
         self.push(Inst::Float {
             float,
             dst,
@@ -1395,23 +1376,23 @@ impl Assembler {
         });
     }
 
-    pub fn syscall(&mut self) {
+    pub(crate) fn syscall(&mut self) {
         self.push(Inst::Syscall);
     }
 
-    pub fn cpuid(&mut self) {
+    pub(crate) fn cpuid(&mut self) {
         self.push(Inst::Cpuid);
     }
 
-    pub fn xgetbv(&mut self) {
+    pub(crate) fn xgetbv(&mut self) {
         self.push(Inst::Xgetbv);
     }
 
-    pub fn repeat_string(&mut self, string: StringMove) {
+    pub(crate) fn repeat_string(&mut self, string: StringMove) {
         self.push(Inst::RepeatString(string));
     }
 
-    pub fn halt(&mut self) {
+    pub(crate) fn halt(&mut self) {
         self.push(Inst::Halt);
     }
 
@@ -1454,31 +1435,27 @@ impl Assembler {
         }
     }
 
-    pub fn load_stack(&mut self, dst: Reg, displacement: u32) {
-        self.push(Inst::LoadStack { dst, displacement });
-    }
-
-    pub fn load_slot(&mut self, dst: Reg, slot: FrameSlot) {
+    pub(crate) fn load_slot(&mut self, dst: Reg, slot: FrameSlot) {
         self.push(Inst::LoadFrame { dst, slot });
     }
 
-    pub fn store_slot(&mut self, src: Reg, slot: FrameSlot) {
+    pub(crate) fn store_slot(&mut self, src: Reg, slot: FrameSlot) {
         self.push(Inst::StoreFrame { src, slot });
     }
 
-    pub fn open_frame(&mut self, slots: u32) {
+    pub(crate) fn open_frame(&mut self, slots: u32) {
         self.push(Inst::OpenFrame { slots });
     }
 
-    pub fn close_frame(&mut self, slots: u32) {
+    pub(crate) fn close_frame(&mut self, slots: u32) {
         self.push(Inst::CloseFrame { slots });
     }
 
-    pub fn alu(&mut self, op: Alu, dst: Reg, src: Reg, bits: u16) {
+    pub(crate) fn alu(&mut self, op: Alu, dst: Reg, src: Reg, bits: u16) {
         self.push(Inst::Alu { op, dst, src, bits });
     }
 
-    pub fn alu_immediate(&mut self, op: Alu, dst: Reg, immediate: i32, bits: u16) {
+    pub(crate) fn alu_immediate(&mut self, op: Alu, dst: Reg, immediate: i32, bits: u16) {
         self.push(Inst::AluImmediate {
             op,
             dst,
@@ -1539,7 +1516,7 @@ impl Assembler {
     }
 
     /// The flags are unchanged.
-    pub fn add3(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32) {
+    pub(crate) fn add3(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32) {
         if base == Reg::Rsp && index.is_some_and(|index| index != Reg::Rsp) {
             // `rsp` cannot be an index, so it must be the base.
             self.push(Inst::Add3 {
@@ -1823,11 +1800,11 @@ impl Assembler {
         true
     }
 
-    pub fn set_if(&mut self, condition: Condition, dst: Reg) {
+    pub(crate) fn set_if(&mut self, condition: Condition, dst: Reg) {
         self.push(Inst::SetIf { condition, dst });
     }
 
-    pub fn move_if(&mut self, condition: Condition, dst: Reg, src: Reg) {
+    pub(crate) fn move_if(&mut self, condition: Condition, dst: Reg, src: Reg) {
         self.push(Inst::MoveIf {
             condition,
             dst,
@@ -1835,15 +1812,15 @@ impl Assembler {
         });
     }
 
-    pub fn load_data_address(&mut self, dst: Reg, data: DataId) {
+    pub(crate) fn load_data_address(&mut self, dst: Reg, data: DataId) {
         self.push(Inst::LoadDataAddress { dst, data });
     }
 
-    pub fn call_register(&mut self, target: Reg) {
+    pub(crate) fn call_register(&mut self, target: Reg) {
         self.push(Inst::CallRegister { target });
     }
 
-    pub fn call(&mut self, target: Label) {
+    pub(crate) fn call(&mut self, target: Label) {
         self.push(Inst::Call { target });
     }
 
@@ -1863,11 +1840,11 @@ impl Assembler {
         self.code.remove(at);
     }
 
-    pub fn ret(&mut self) {
+    pub(crate) fn ret(&mut self) {
         self.push(Inst::Return);
     }
 
-    pub fn jump(&mut self, target: Label) {
+    pub(crate) fn jump(&mut self, target: Label) {
         self.push(Inst::Jump {
             condition: None,
             target,
@@ -1968,7 +1945,6 @@ impl Assembler {
                 | Inst::Load { dst, .. }
                 | Inst::LoadIndexed { dst, .. }
                 | Inst::LoadFrame { dst, .. }
-                | Inst::LoadStack { dst, .. }
                     if dst != reg => {}
                 Inst::SetIf { dst, .. }
                 | Inst::Narrow { dst, .. }
@@ -1983,7 +1959,7 @@ impl Assembler {
         }
     }
 
-    pub fn jump_if(&mut self, condition: Condition, target: Label) {
+    pub(crate) fn jump_if(&mut self, condition: Condition, target: Label) {
         self.push(Inst::Jump {
             condition: Some(condition),
             target,
@@ -2493,9 +2469,9 @@ mod tests {
         assert!(!builder.fold_alu_immediate(Alu::Add, Reg::Rax, Reg::Rcx, 64));
 
         let after = builder.label();
-        builder.load_stack(Reg::Rax, 8);
+        builder.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
         builder.bind(after);
-        builder.narrow(Reg::Rax, 8);
+        builder.narrow(Reg::Rax, 32);
         let program = builder.finish().unwrap();
         assert!(matches!(
             program.instructions(),
@@ -2503,7 +2479,7 @@ mod tests {
                 Inst::AluImmediate { immediate: 5, .. },
                 Inst::PushImmediate(5),
                 Inst::Pop { dst: Reg::Rcx },
-                Inst::LoadStack { .. },
+                Inst::Alu { bits: 64, .. },
                 Inst::Narrow { .. },
             ]
         ));

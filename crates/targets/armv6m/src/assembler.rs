@@ -10,15 +10,14 @@ use faun_machine::targets::code::{Code, Label};
 use faun_regalloc::Register;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Reg(u8);
+pub(crate) struct Reg(u8);
 
 impl Reg {
     /// Only these reach every instruction.
     ///
     /// # Panics
     /// If `number` is not below eight.
-    #[must_use]
-    pub const fn low(number: u8) -> Self {
+    pub(crate) const fn low(number: u8) -> Self {
         assert!(number < 8, "a low register");
         Self(number)
     }
@@ -45,7 +44,7 @@ pub(crate) const STACK: Reg = Reg(13);
 pub(crate) const LINK: Reg = Reg(14);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Section {
+pub(crate) enum Section {
     Data,
     Globals,
     /// The initial bytes of the globals, in flash.
@@ -53,7 +52,7 @@ pub enum Section {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Literal {
+pub(crate) enum Literal {
     Number(u32),
     Address {
         section: Section,
@@ -66,7 +65,7 @@ pub enum Literal {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cond {
+pub(crate) enum Cond {
     Equal,
     NotEqual,
     /// An unsigned comparison's carry is set if the left is not below.
@@ -87,7 +86,7 @@ impl Cond {
 
 /// Every one reads and writes its destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Alu {
+pub(crate) enum Alu {
     And,
     Xor,
     ShiftUp,
@@ -103,19 +102,19 @@ pub enum Alu {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sum {
+pub(crate) enum Sum {
     Add,
     Subtract,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Access {
+pub(crate) enum Access {
     Load,
     Store,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Size {
+pub(crate) enum Size {
     Byte,
     Half,
     Word,
@@ -132,7 +131,7 @@ impl Size {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Inst {
+pub(crate) enum Inst {
     MoveNumber {
         dst: Reg,
         number: u8,
@@ -266,7 +265,7 @@ pub enum Inst {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PoolEntry {
+pub(crate) enum PoolEntry {
     /// Execution never reaches the pool.
     Never,
     /// The pool starts with a branch past itself.
@@ -274,7 +273,7 @@ pub enum PoolEntry {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LowRegs(u8);
+pub(crate) struct LowRegs(u8);
 
 impl LowRegs {
     pub(crate) fn of(regs: &[Reg]) -> Self {
@@ -305,33 +304,32 @@ const LITERAL_REACH: usize = 1020;
 const LITERAL_PATIENCE: usize = 400;
 
 #[derive(Debug, Default)]
-pub struct Assembler {
+pub(crate) struct Assembler {
     code: Code<Inst>,
 }
 
 #[derive(Debug)]
-pub struct Laid {
+pub(crate) struct Laid {
     code: Code<Inst>,
     reaches: Vec<Reach>,
     offsets: Vec<usize>,
 }
 
 impl Assembler {
-    pub fn label(&mut self) -> Label {
+    pub(crate) fn label(&mut self) -> Label {
         self.code.label()
     }
 
-    pub fn bind(&mut self, label: Label) {
+    pub(crate) fn bind(&mut self, label: Label) {
         self.code.bind(label);
     }
 
-    pub fn push(&mut self, inst: Inst) {
+    pub(crate) fn push(&mut self, inst: Inst) {
         self.code.push(inst);
     }
 
     /// Whether any instruction loads `literal`.
-    #[must_use]
-    pub fn loads(&self, literal: Literal) -> bool {
+    pub(crate) fn loads(&self, literal: Literal) -> bool {
         self.code.insts().iter().any(|inst| match inst {
             Inst::LoadLiteral {
                 literal: loaded, ..
@@ -341,7 +339,7 @@ impl Assembler {
         })
     }
 
-    pub fn number(&mut self, dst: Reg, number: u32) {
+    pub(crate) fn number(&mut self, dst: Reg, number: u32) {
         if let Ok(number) = u8::try_from(number) {
             self.push(Inst::MoveNumber { dst, number });
             return;
@@ -357,17 +355,17 @@ impl Assembler {
     }
 
     /// Unlike [`Self::number`], this leaves the flags alone.
-    pub fn literal(&mut self, dst: Reg, literal: Literal) {
+    pub(crate) fn literal(&mut self, dst: Reg, literal: Literal) {
         self.push(Inst::LoadLiteral { dst, literal });
     }
 
-    pub fn mov(&mut self, dst: Reg, src: Reg) {
+    pub(crate) fn mov(&mut self, dst: Reg, src: Reg) {
         if dst != src {
             self.push(Inst::Move { dst, src });
         }
     }
 
-    pub fn alu(&mut self, op: Alu, dst: Reg, src: Reg) {
+    pub(crate) fn alu(&mut self, op: Alu, dst: Reg, src: Reg) {
         self.push(Inst::Alu { op, dst, src });
     }
 
@@ -375,8 +373,7 @@ impl Assembler {
     ///
     /// # Panics
     /// If a label something jumps to was never bound.
-    #[must_use]
-    pub fn lay_out(mut self, entered: &[Label]) -> Laid {
+    pub(crate) fn lay_out(mut self, entered: &[Label]) -> Laid {
         while tidy_jumps(&mut self.code, entered) {}
         place_pools(&mut self.code);
         let mut reaches = vec![Reach::Near; self.code.insts().len()];
@@ -584,13 +581,11 @@ const fn longest(inst: &Inst) -> usize {
 }
 
 impl Laid {
-    #[must_use]
-    pub fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         self.offsets.last().copied().unwrap_or(0)
     }
 
-    #[must_use]
-    pub fn offset(&self, label: Label) -> usize {
+    pub(crate) fn offset(&self, label: Label) -> usize {
         self.offsets[position(&self.code, label)]
     }
 
@@ -599,7 +594,7 @@ impl Laid {
     /// # Panics
     /// If the code is not within reach of itself, which no flash is large
     /// enough for.
-    pub fn encode(&self, base: u32, address: impl Fn(Literal) -> u32) -> Vec<u8> {
+    pub(crate) fn encode(&self, base: u32, address: impl Fn(Literal) -> u32) -> Vec<u8> {
         let mut out = Bytes::default();
         for (at, inst) in self.code.insts().iter().enumerate() {
             assert_eq!(out.len(), self.offsets[at], "each length is as laid out");
@@ -687,7 +682,7 @@ impl Laid {
 
 const NOP: u16 = 0x46C0;
 /// A branch to a register reads its lowest bit as the instruction set.
-pub const THUMB: u32 = 1;
+pub(crate) const THUMB: u32 = 1;
 
 fn write_pool(
     out: &mut Bytes,

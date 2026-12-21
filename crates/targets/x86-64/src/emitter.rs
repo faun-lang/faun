@@ -15,13 +15,13 @@ pub(crate) enum Known {
 /// Code written straight to [`Self::asm`] changes registers unseen, so it must
 /// [`forget`](Self::forget) them.
 #[derive(Debug, Default)]
-pub struct Emitter {
-    pub asm: Assembler,
+pub(crate) struct Emitter {
+    pub(crate) asm: Assembler,
     pub(crate) known: [Option<Known>; 32],
 }
 
 impl Emitter {
-    pub fn materialize(&mut self, dst: Reg, value: u64) {
+    pub(crate) fn materialize(&mut self, dst: Reg, value: u64) {
         let known = Known::Integer(value);
         if self.known[dst.index()] == Some(known) {
             return;
@@ -49,7 +49,7 @@ impl Emitter {
         }
     }
 
-    pub fn load_data_address(&mut self, dst: Reg, data: DataId) {
+    pub(crate) fn load_data_address(&mut self, dst: Reg, data: DataId) {
         let known = Known::Data(data);
         if self.known[dst.index()] == Some(known) {
             return;
@@ -66,7 +66,7 @@ impl Emitter {
         }
     }
 
-    pub fn mov_reg(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
+    pub(crate) fn mov_reg(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
         self.asm.mov_reg(dst, src, width);
         self.known[dst.index()] = match (width, self.known[src.index()]) {
             (RegisterWidth::Word, known) => known,
@@ -77,11 +77,11 @@ impl Emitter {
         };
     }
 
-    pub fn forget(&mut self, reg: Reg) {
+    pub(crate) fn forget(&mut self, reg: Reg) {
         self.known[reg.index()] = None;
     }
 
-    pub fn forget_all(&mut self) {
+    pub(crate) fn forget_all(&mut self) {
         self.known.fill(None);
     }
 }

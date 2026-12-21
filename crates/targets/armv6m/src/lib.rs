@@ -15,17 +15,14 @@ mod system;
 #[cfg(test)]
 mod tests;
 
-pub use assembler::{
-    Access, Alu, Assembler, Cond, Inst, Laid, Literal, LowRegs, PoolEntry, Reg, Section, Size, Sum,
-    THUMB,
-};
-pub use lower::StackUse;
-pub use select::{Body, Site, WORD_BITS};
+use assembler::Assembler;
+use lower::StackUse;
+use select::WORD_BITS;
 
 use faun_machine::ir::Program;
 use faun_machine::ir::natural::{Heap, WordAccess};
 use faun_machine::targets::code::Label;
-use faun_machine::targets::{ImageFile, Instructions, Target};
+use faun_machine::targets::{ImageFile, Instructions, Target, find_routine};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Armv6mMkr1010;
@@ -44,7 +41,7 @@ impl Target for Armv6mMkr1010 {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        system::ROUTINES.iter().any(|&(name, _)| name == routine)
+        find_routine(system::ROUTINES, routine).is_some()
     }
 
     fn heap(&self) -> Heap {
@@ -76,27 +73,26 @@ impl Target for Armv6mMkr1010 {
 }
 
 #[derive(Debug)]
-pub struct Generated {
-    pub asm: Assembler,
-    pub entry: Label,
-    /// The target binds this to code that ends the program with the status
+struct Generated {
+    asm: Assembler,
+    entry: Label,
+    /// The image binds this to code that ends the program with the status
     /// in r0.
-    pub stop: Label,
-    pub stack: StackUse,
+    stop: Label,
+    stack: StackUse,
 }
 
-/// `program` must be one the target accepts, so `system`, the target's
-/// table of system routines, performs each routine it calls.
+/// `program` must be one the target accepts.
 ///
 /// # Errors
 /// Reports code the allocator cannot place, which is a compiler bug.
-pub fn generate(program: &Program, system: &[(&'static str, Body)]) -> Result<Generated, String> {
+fn generate(program: &Program) -> Result<Generated, String> {
     let mut asm = Assembler::default();
     let routines = lower::Routines {
         stop: asm.label(),
         divide: asm.label(),
     };
-    let selected = select::select(program, system);
+    let selected = select::select(program);
     let lowered = lower::lower(program, &selected, routines, &mut asm)?;
     asm.bind(routines.divide);
     if lowered.divides {
@@ -110,7 +106,7 @@ pub fn generate(program: &Program, system: &[(&'static str, Body)]) -> Result<Ge
     })
 }
 
-pub const CALL_ABI: faun_machine::targets::CallAbi = faun_machine::targets::CallAbi::Registers {
+const CALL_ABI: faun_machine::targets::CallAbi = faun_machine::targets::CallAbi::Registers {
     arguments: select::CALL_REGISTERS.len(),
     results: select::CALL_REGISTERS.len(),
 };

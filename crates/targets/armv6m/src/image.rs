@@ -9,10 +9,11 @@
 //! the heap above it. A program that runs out of stack therefore faults
 //! rather than writing over either.
 
-use crate::{
-    Access, Alu, Assembler, Cond, Generated, Inst, Laid, Literal, Reg, Section, Size, StackUse,
-    Sum, THUMB, generate,
+use crate::assembler::{
+    Access, Alu, Assembler, Cond, Inst, Laid, Literal, Reg, Section, Size, Sum, THUMB,
 };
+use crate::lower::StackUse;
+use crate::{Generated, generate};
 use faun_machine::ir::Program;
 use faun_machine::targets::bytes::Bytes;
 use faun_machine::targets::code::Label;
@@ -127,7 +128,7 @@ fn globals_bytes(program: &Program) -> Result<u32, String> {
 /// # Errors
 /// Reports a program too large for the board.
 pub(crate) fn image(program: &Program) -> Result<Vec<u8>, String> {
-    let mut generated = generate(program, crate::system::ROUTINES)?;
+    let mut generated = generate(program)?;
     let memory = Memory::new(program, &generated)?;
     let handlers = handlers(&mut generated, globals_bytes(program)?);
     let laid = generated.asm.lay_out(&[handlers.start, handlers.fault]);

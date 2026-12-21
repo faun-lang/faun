@@ -65,7 +65,7 @@ main!(host) -> (
 
 #[test]
 fn rotates_use_native_widths_and_wrap_count() {
-    use crate::Inst;
+    use crate::machine::Inst;
     let target = crate::X86_64_LINUX;
     let prepared = target
         .prepare(&faun::lower(ROTATE_PROGRAM, &target).unwrap())
@@ -105,8 +105,9 @@ fn rotates_use_native_widths_and_wrap_count() {
 /// of its own, with scans in it.
 #[test]
 fn bit_counts_use_scans_not_popcnt() {
-    use crate::{Inst, Level, ScanDirection};
-    let target = crate::X86_64Linux { level: Level::V1 };
+    use crate::features::Level;
+    use crate::machine::{Inst, ScanDirection};
+    let target = crate::X86_64_LINUX.at(Level::V1);
     for (method, scan) in [
         ("trailing_zeros", Some(ScanDirection::Forward)),
         ("leading_zeros", Some(ScanDirection::Reverse)),
@@ -150,8 +151,9 @@ fn bit_counts_use_scans_not_popcnt() {
 /// From x86-64-v2 a count of ones is one `popcnt`.
 #[test]
 fn bit_counts_use_popcnt_from_x86_64_v2() {
-    use crate::{Inst, Level};
-    let target = crate::X86_64Linux { level: Level::V2 };
+    use crate::features::Level;
+    use crate::machine::Inst;
+    let target = crate::X86_64_LINUX.at(Level::V2);
     let source = "import std.host {Host}
 
          main! : Host => []
@@ -173,7 +175,7 @@ fn bit_counts_use_popcnt_from_x86_64_v2() {
 
 #[test]
 fn sign_bit_comparison_tests_full_width() {
-    use crate::{Condition, Inst};
+    use crate::machine::{Condition, Inst};
     use faun_machine::ir::Relation;
     for bits in [32, 64] {
         let word = Class::fixed(bits);
@@ -213,7 +215,10 @@ fn sign_bit_comparison_tests_full_width() {
 
 #[test]
 fn only_bmi2_unties_wide_constant_rotations() {
-    use crate::{FramePointers, Inst, Level, Options};
+    use crate::Options;
+    use crate::features::Level;
+    use crate::machine::Inst;
+    use crate::selected::FramePointers;
     let target = crate::X86_64_LINUX;
     let program = target
         .prepare(&faun::lower(ROTATE_PROGRAM, &target).unwrap())

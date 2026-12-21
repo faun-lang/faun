@@ -1,7 +1,8 @@
 //! Finds the vDSO's `clock_gettime`, which reads a clock without entering the
 //! kernel, for the clock routine to call.
 
-use crate::{Alu, Condition, Emitter, MemoryWidth, Reg, RegisterWidth, ShiftDirection};
+use crate::emitter::Emitter;
+use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth, ShiftDirection};
 use faun_machine::ir::DataId;
 use faun_machine::targets::code::Label;
 

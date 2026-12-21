@@ -1,5 +1,5 @@
 use super::shared::status;
-use crate::{Allocated, Assembler, Inst, MemoryWidth, Reg, RegisterWidth};
+use crate::machine::{Allocated, Assembler, Inst, MemoryWidth, Reg, RegisterWidth};
 use barb::float::{Float, Format, Operation};
 use faun_machine::ir::{
     Binary, Builder, Class, Offset, Program, Relation, ValueId, Width, WordWidth,
@@ -308,7 +308,9 @@ fn float_loops_keep_live_inputs() {
 
 #[test]
 fn only_avx_unties_binary_float_results() {
-    use crate::{FramePointers, Level, Options};
+    use crate::Options;
+    use crate::features::Level;
+    use crate::selected::FramePointers;
 
     let program = float_loop();
     for level in Level::ALL {
@@ -653,7 +655,7 @@ fn execute(mut program: Allocated) -> Vec<u8> {
     let mut data = Program::default();
     program.place_constants(&mut data);
     let image = crate::linux::elf::image(
-        &crate::encode(&program),
+        &crate::encode(&program, 0),
         &data,
         faun_machine::targets::SymbolTable::Omitted,
     );

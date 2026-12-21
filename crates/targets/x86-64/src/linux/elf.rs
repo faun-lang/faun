@@ -485,13 +485,13 @@ mod tests {
 
     fn grown_by(program: &Program, bytes: usize) -> Vec<u8> {
         let options = crate::Options {
-            level: crate::Level::DEFAULT,
-            frame_pointers: crate::FramePointers::Omitted,
+            level: crate::features::Level::DEFAULT,
+            frame_pointers: crate::selected::FramePointers::Omitted,
         };
         let selection = crate::select(program, options, crate::linux::system::ROUTINES).unwrap();
         let mut program = program.clone();
         let mut linux = crate::linux::system::Linux::for_selection(&selection, &mut program);
-        let mut code = crate::generate(&mut program, &selection, options, &mut linux).unwrap();
+        let mut code = crate::generate(&mut program, &selection, options, &mut linux, 0).unwrap();
         code.bytes.extend(std::iter::repeat_n(0x90, bytes));
         image(&code, &program, SymbolTable::Omitted)
     }
