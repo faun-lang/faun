@@ -2908,3 +2908,30 @@ fn reuses_a_discarded_prefix_for_a_private_queue() {
         }
     }
 }
+
+#[test]
+fn grows_a_plain_list_without_copying_an_empty_slice() {
+    let (mut source, main) = test_support::program("main");
+    source.define(main, |b, _| {
+        let word = Class::Word;
+        let shape = b.shape(&[word]);
+        let [zero, one, two] = [0, 1, 2].map(|n| b.constant(word, n));
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let [list, start] = b.buffer_append(BufferSlice::new(empty, zero, zero), shape, &[one]);
+        let [new, front] = b.buffer_append(BufferSlice::new(list, start, one), shape, &[two]);
+        let kept = b.buffer_field(word, shape, [list, start].into(), 0);
+        let copied = b.buffer_field(word, shape, [new, front].into(), 0);
+        let both = b.binary(Binary::Add, kept, copied);
+        b.ret(&[both]);
+    });
+    let config = Config {
+        inline_small: false,
+        ..fixed_heap(64, 4096)
+    };
+    let program = legalize(&source, config).unwrap();
+    let evaluation = run(&program, main, &[], 64);
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(2u8)]);
+    no_live_objects(&program, &evaluation, config);
+    assert_eq!(calls_to(&program, &evaluation, "seq.grow"), 2);
+    assert_eq!(calls_to(&program, &evaluation, "seq.move"), 1);
+}
