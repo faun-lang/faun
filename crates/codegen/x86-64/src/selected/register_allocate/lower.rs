@@ -906,7 +906,7 @@ impl<'a> Lowering<'a> {
                 } else {
                     Division::Quotient
                 };
-                self.emit_division(division, operands[0], operands[1]);
+                self.emit_division(division, operands[0], operands[1], reg(1)?);
             }
             (Opcode::Equal | Opcode::Below | Opcode::FloatNotAbove, Immediate::Bits(bits)) => {
                 let condition = if inst.opcode == Opcode::FloatNotAbove {
@@ -1351,7 +1351,11 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn emit_division(&mut self, division: Division, dividend: VReg, divisor: VReg) {
+    /// Divides `rax` by `divisor`, leaving the quotient in `rax` or the
+    /// remainder in `rdx`, where `div` writes each. A quotient by zero is
+    /// zero and a remainder the dividend, which `div` would fault on, so a
+    /// divisor that may be zero is tested first.
+    fn emit_division(&mut self, division: Division, dividend: VReg, divisor: VReg, by: Reg) {
         // DIV must see the full operands even if only a narrow result is used.
         let bits = self
             .significant_bits(dividend)
@@ -1361,27 +1365,33 @@ impl<'a> Lowering<'a> {
         } else {
             RegisterWidth::Word
         };
-        let guard = if self.constant(divisor).is_some_and(|number| number != 0) {
-            None
-        } else {
-            let zero = self.out.asm.label();
-            let end = self.out.asm.label();
-            self.out.asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, bits);
-            self.out.asm.jump_if(Condition::Equal, zero);
-            Some((zero, end))
-        };
-        self.out.asm.xor_self(Reg::Rdx);
-        self.out.asm.divide(width);
-        if division == Division::Remainder {
-            self.out.asm.mov_reg(Reg::Rax, Reg::Rdx, width);
-        }
-        if let Some((zero, end)) = guard {
-            self.out.asm.jump(end);
-            self.out.asm.bind(zero);
-            if division == Division::Quotient {
+        let may_be_zero = self.constant(divisor).is_none_or(|number| number == 0);
+        match division {
+            Division::Quotient if may_be_zero => {
+                let zero = self.out.asm.label();
+                let end = self.out.asm.label();
+                self.out.asm.alu(Alu::Test, by, by, bits);
+                self.out.asm.jump_if(Condition::Equal, zero);
+                self.out.asm.xor_self(Reg::Rdx);
+                self.out.asm.divide(by, width);
+                self.out.asm.jump(end);
+                self.out.asm.bind(zero);
                 self.out.asm.xor_self(Reg::Rax);
+                self.out.asm.bind(end);
             }
-            self.out.asm.bind(end);
+            Division::Remainder if may_be_zero => {
+                let end = self.out.asm.label();
+                self.out.asm.mov_reg(Reg::Rdx, Reg::Rax, width);
+                self.out.asm.alu(Alu::Test, by, by, bits);
+                self.out.asm.jump_if(Condition::Equal, end);
+                self.out.asm.xor_self(Reg::Rdx);
+                self.out.asm.divide(by, width);
+                self.out.asm.bind(end);
+            }
+            Division::Quotient | Division::Remainder => {
+                self.out.asm.xor_self(Reg::Rdx);
+                self.out.asm.divide(by, width);
+            }
         }
         self.out.forget(Reg::Rax);
         self.out.forget(Reg::Rdx);

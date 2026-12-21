@@ -234,23 +234,17 @@ impl Described for Opcode {
     fn arithmetic_operand(self, use_at: usize) -> Option<Reg> {
         match (self, use_at) {
             (Self::Divide | Self::Modulo | Self::MultiplyHigh, 0) => Some(Reg::Rax),
-            (
-                Self::ShiftUp
-                | Self::ShiftDown
-                | Self::RotateLeft
-                | Self::Divide
-                | Self::Modulo
-                | Self::MultiplyHigh,
-                1,
-            ) => Some(Reg::Rcx),
+            (Self::ShiftUp | Self::ShiftDown | Self::RotateLeft | Self::MultiplyHigh, 1) => {
+                Some(Reg::Rcx)
+            }
             _ => None,
         }
     }
 
     fn result_constraint(self) -> Constraint {
         match self {
-            Self::Divide | Self::Modulo | Self::Call | Self::Digits => Constraint::Fixed(Reg::Rax),
-            Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
+            Self::Divide | Self::Call | Self::Digits => Constraint::Fixed(Reg::Rax),
+            Self::Modulo | Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
             Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Import { .. } | Raw::Call)) => {
                 Constraint::Fixed(Reg::Rax)
             }
@@ -261,8 +255,8 @@ impl Described for Opcode {
     /// The registers it overwrites besides its result.
     fn clobbers(self) -> RegSet {
         match self {
-            Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
-            Self::MultiplyHigh => RegSet::of(&[Reg::Rax]),
+            Self::Divide => RegSet::of(&[Reg::Rdx]),
+            Self::Modulo | Self::MultiplyHigh => RegSet::of(&[Reg::Rax]),
             Self::Target(Extra::ByteMap(_)) => XMMS,
             Self::Digits => RegSet::of(&DIGIT_CLOBBERS),
             Self::Block => RegSet::of(&BLOCK_CLOBBERS),
@@ -278,6 +272,7 @@ impl Described for Opcode {
     /// The registers its expansion writes while it still reads its operands.
     fn scratch(self) -> RegSet {
         match self {
+            // `rdx` is cleared before the divisor is read.
             Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
             // Each writes `rax` before it reads its last operand: the number
             // of the system call, or the address of the function.

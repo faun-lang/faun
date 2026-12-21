@@ -169,24 +169,24 @@ mod tests {
             let one = builder.constant(Class::Word, 1);
             let two = builder.constant(Class::Word, 2);
             let value = builder.binary(Binary::Add, one, two);
-            let quotient = builder.binary(Binary::Div, value, value);
-            builder.ret(&[quotient]);
+            let high = builder.binary(Binary::MulHigh, value, value);
+            builder.ret(&[high]);
         });
         let selected = select(&program).unwrap();
-        let divide = selected
+        let multiply = selected
             .instructions
             .iter()
-            .position(|inst| inst.opcode == Opcode::Divide)
+            .position(|inst| inst.opcode == Opcode::MultiplyHigh)
             .unwrap();
         let (_, allocation) =
             registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
         assert_eq!(
-            allocation.operands[selected.instructions[registers::InstId::at(divide)]
+            allocation.operands[selected.instructions[registers::InstId::at(multiply)]
                 .operands
                 .range()],
             [Location::Register(Reg::Rax), Location::Register(Reg::Rcx)]
         );
-        let uses = selected.instructions[registers::InstId::at(divide)]
+        let uses = selected.instructions[registers::InstId::at(multiply)]
             .operands
             .range();
         assert_ne!(allocation.sources[uses.clone()], allocation.operands[uses]);

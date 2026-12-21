@@ -240,7 +240,10 @@ fn unsigned_division_handles_widths_and_zero() {
                     RegisterWidth::Word
                 };
                 let code = allocate(&prepared).unwrap();
-                assert!(code.instructions().contains(&Inst::Divide(expected)));
+                assert!(code.instructions().iter().any(|inst| matches!(
+                    *inst,
+                    Inst::Divide { width, .. } if width == expected
+                )));
             }
             assert_eq!(shared::status(&prepared), 1);
         }
