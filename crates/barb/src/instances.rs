@@ -5,6 +5,16 @@
 //! family, and values crossing the program boundary keep their original type.
 //! Merge families whose elements have the same representation to avoid
 //! redundant copies.
+//!
+//! A tagged number is a choice whose every constructor holds naturals alone,
+//! as an integer is a sign and a magnitude. Arithmetic builds each one from
+//! the fields of others, so one bound for the type covers every sum and
+//! product in the program and settles on anything. Each family of a tagged
+//! number is therefore a type of its own, bounded by what is built into it.
+//! A definition is not copied for the tagged numbers it is passed: every call
+//! of it shares one family for each, as every call's naturals join in one
+//! parameter. So no two families need the same representation to share a
+//! copy, and none is merged with another.
 
 use super::program::FunctionBody;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -64,6 +74,7 @@ struct Layouts {
     lists: Vec<bool>,
     /// The first leaf represents the type's direct numeric fields, if any.
     numbers: Vec<bool>,
+    tagged: Vec<bool>,
     offsets: Vec<Vec<usize>>,
 }
 
@@ -81,11 +92,13 @@ struct LayoutConstraints<'a> {
 impl Layouts {
     fn new(program: &Program, families: Families) -> Self {
         let count = program.types().len();
-        let stored = if matches!(families, Families::SequencesAndProducts) {
-            has_numeric_fields(program)
-        } else {
-            vec![false; count]
-        };
+        let tagged = tagged_numbers(program);
+        let mut stored = tagged.clone();
+        if matches!(families, Families::SequencesAndProducts) {
+            for (stored, product) in stored.iter_mut().zip(has_numeric_fields(program)) {
+                *stored |= product;
+            }
+        }
         let graph: Vec<Vec<usize>> = (0..count)
             .map(|at| {
                 program
@@ -103,6 +116,7 @@ impl Layouts {
             opaque: vec![false; count],
             lists: candidates,
             numbers: vec![false; count],
+            tagged,
             offsets: vec![Vec::new(); program.ctors.len()],
         };
         let mut done = vec![false; count];
@@ -297,18 +311,32 @@ impl Flow {
 }
 
 pub(super) fn split(program: &Program, assumed: &Assumed) -> Option<Program> {
-    if program.exprs_count() > TRIAL_EXPRESSIONS {
-        return None;
-    }
+    let lists = found(program, Families::Sequences)?;
     // Track numeric fields only when list analysis already pays for computing
     // widths. If this exceeds the copy budget, specialize lists alone.
-    let lists = found(program, Families::Sequences)?;
-    if !several(&lists, &|ty| lists.layouts.list(ty)) {
+    let trial =
+        program.exprs_count() <= TRIAL_EXPRESSIONS && several(&lists, &|ty| lists.layouts.list(ty));
+    let found = trial
+        .then(|| found(program, Families::SequencesAndProducts))
+        .flatten()
+        .unwrap_or(lists);
+    let stored = trial
+        .then(|| canonical_classes(program, assumed, &found))
+        .flatten();
+    let tagged = |ty: TypeId| found.layouts.tagged[ty.index()];
+    if stored.is_none() && !several(&found, &tagged) {
         return None;
     }
-    let found = found(program, Families::SequencesAndProducts).unwrap_or(lists);
-    let stored = canonical_classes(program, assumed, &found)?;
-    let canon = |class: Class| stored.get(&class).copied().unwrap_or(class);
+    // A tagged number's family stays apart whatever holds its numbers. Any
+    // other is the type it was unless the trial layout found it held apart.
+    let canon = |class: Class| {
+        let of = flow_type(&found.flow, class);
+        match &stored {
+            _ if tagged(of) => class,
+            Some(stored) => stored.get(&class).copied().unwrap_or(class),
+            None => Class::Original(of),
+        }
+    };
     let Emitted { program, .. } = emit(program, &found, &canon);
     debug_assert!(
         super::validate(&program).is_ok(),
@@ -353,12 +381,15 @@ fn canonical_classes(
     // Width analysis only needs intervals, which are cheaper than relations.
     let recognised = first.recognition().into_owned();
     let fields = super::ranges::fields(&first, &recognised, assumed);
-    let buckets = by_class(&first, &fields, &classes).map(|(class, numbers)| {
-        let widths = numbers
-            .into_iter()
-            .map(|bounds| bucket(bounds, assumed.word));
-        (class, flow_type(flow, class), widths.collect())
-    });
+    let buckets = by_class(&first, &fields, &classes)
+        .map(|(class, numbers)| (class, flow_type(flow, class), numbers))
+        .filter(|&(_, of, _)| !found.layouts.tagged[of.index()])
+        .map(|(class, of, numbers)| {
+            let widths = numbers
+                .into_iter()
+                .map(|bounds| bucket(bounds, assumed.word));
+            (class, of, widths.collect())
+        });
     merged(buckets)
 }
 
@@ -484,7 +515,8 @@ fn candidates(program: &Program) -> Vec<bool> {
         .collect()
 }
 
-/// Following choices and single-field wrappers has cost more than it saves.
+/// Following single-field wrappers, and choices other than tagged numbers,
+/// has cost more than it saves.
 fn has_numeric_fields(program: &Program) -> Vec<bool> {
     (0..program.types().len())
         .map(|at| {
@@ -501,6 +533,21 @@ fn has_numeric_fields(program: &Program) -> Vec<bool> {
 
 fn natural(program: &Program, ty: TypeId) -> bool {
     matches!(type_shape(program, ty), TypeShape::Natural { .. })
+}
+
+/// A number in one of several forms: a choice whose every constructor holds
+/// naturals and nothing else.
+fn tagged_numbers(program: &Program) -> Vec<bool> {
+    (0..program.types().len())
+        .map(|at| {
+            let ty = TypeId::at(at);
+            matches!(type_shape(program, ty), TypeShape::Sum)
+                && ctors_of(program, ty).into_iter().all(|ctor| {
+                    let fields = program.fields(ctor);
+                    !fields.is_empty() && fields.iter().all(|&field| natural(program, field))
+                })
+        })
+        .collect()
 }
 
 fn solve(program: &Program, layouts: &Layouts) -> Flow {
@@ -567,11 +614,15 @@ fn interface(program: &Program, layouts: &Layouts, flow: &mut Flow, id: FnId, po
     leaves.extend(flow.fresh_leaves(layouts, program.function(id).result));
     if program.function(id).body().is_none() && !super::split::never_returns(program, id) {
         flow.pin(&leaves);
-    } else if policy == CopyPolicy::Shared {
+    } else {
+        // Every call shares a tagged number's family, so that no family of
+        // one asks for a copy of the definition.
         for (at, &node) in leaves.iter().enumerate() {
             let ty = flow.types[node];
-            let shared = flow.global(Global::Shared(id, at), ty);
-            flow.union(node, shared);
+            if policy == CopyPolicy::Shared || layouts.tagged[ty.index()] {
+                let shared = flow.global(Global::Shared(id, at), ty);
+                flow.union(node, shared);
+            }
         }
     }
     flow.interfaces[id.index()] = Interface { leaves, starts };
