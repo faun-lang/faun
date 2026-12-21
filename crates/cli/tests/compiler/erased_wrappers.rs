@@ -11,8 +11,8 @@
 
 use faun_machine::targets::{SymbolTable, Target};
 use faun_mos6502::Mos6502Sim65;
-use faun_wasm32_wasi::Wasm32Wasi;
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_wasm32::Wasm32Wasi;
+use faun_x86_64::X86_64_LINUX;
 
 use crate::support::Package;
 

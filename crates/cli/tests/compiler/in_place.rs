@@ -6,8 +6,8 @@
 use crate::support::{Counted, Package, run_counting_fuel};
 use faun_machine::targets::Target;
 use faun_mos6502::Mos6502Sim65;
-use faun_wasm32_wasi::Wasm32Wasi;
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_wasm32::Wasm32Wasi;
+use faun_x86_64::X86_64_LINUX;
 
 struct Measured {
     printed: String,

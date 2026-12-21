@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::support::{Exited, Package, run_file};
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_x86_64::X86_64_LINUX;
 
 /// `FAUN_PATTERN_CASES` overrides this.
 const CASES: usize = 120;
