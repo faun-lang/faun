@@ -75,13 +75,24 @@ fn finite(b: &mut Builder, input: ValueId, format: Format, limit: u64) -> ValueI
             b.yield_(&[number]);
         },
         |b| {
-            let large = b.constant(Class::Natural, 77);
+            let large = b.constant(Class::Natural, u64::MAX);
             b.yield_(&[large]);
         },
     )[0]
 }
 
 fn truncation(pattern: u64, format: Format, limit: u64) -> Program {
+    with_consumer(pattern, format, limit, |b, result| {
+        b.convert(Class::Word, result)
+    })
+}
+
+fn with_consumer(
+    pattern: u64,
+    format: Format,
+    limit: u64,
+    consume: impl FnOnce(&mut Builder, ValueId) -> ValueId,
+) -> Program {
     let (mut p, main) = Program::new("main");
     p.bind_layout(super::Layout { word_bits: 64 }).unwrap();
     p.define(main, |b, _| {
@@ -109,7 +120,7 @@ fn truncation(pattern: u64, format: Format, limit: u64) -> Program {
                 b.yield_(&[answer]);
             },
         )[0];
-        let word = b.convert(Class::Word, result);
+        let word = consume(b, result);
         b.ret(&[word]);
     });
     validate(&p).unwrap();
@@ -149,5 +160,62 @@ fn specialize_only_the_proven_truncation_path() {
         let p = truncation(0, format, limit - 1);
         assert!(guarded_naturals(&p, 64).is_none());
         assert!(guarded_naturals(&truncation(0, format, limit), 32).is_none());
+    }
+}
+
+fn capped(b: &mut Builder, value: ValueId, offset: u64, shared: bool) -> ValueId {
+    let sum = if offset != 0 {
+        let delta = b.constant(Class::fixed(4), offset);
+        let delta = b.convert(Class::Natural, delta);
+        b.binary(Binary::Add, value, delta)
+    } else {
+        value
+    };
+    let cap = b.constant(Class::Natural, 12);
+    let below = b.compare(Relation::Less, sum, cap);
+    let clamped = b.if_(
+        below,
+        &[Class::Word],
+        |b| {
+            let word = b.convert(Class::Word, sum);
+            b.yield_(&[word]);
+        },
+        |b| {
+            let max = b.constant(Class::Word, 12);
+            b.yield_(&[max]);
+        },
+    )[0];
+    if shared {
+        let original = b.convert(Class::Word, value);
+        b.binary(Binary::Xor, original, clamped)
+    } else {
+        clamped
+    }
+}
+
+#[test]
+fn cap_only_when_no_use_observes_the_large_value() {
+    let format = Format::Binary64;
+    let limit = format.power_of_two(63);
+    for pattern in [
+        0,
+        8.75_f64.to_bits(),
+        12.0_f64.to_bits(),
+        limit - 1,
+        limit,
+        format.infinity(),
+    ] {
+        for (offset, shared) in [(0, false), (3, false), (0, true), (3, true)] {
+            let p = with_consumer(pattern, format, limit, |b, v| capped(b, v, offset, shared));
+            let fast = guarded_naturals(&p, 64).unwrap();
+            validate(&fast).unwrap();
+            assert_eq!(returned(&fast, fast.entry()), returned(&p, p.entry()));
+            let clipped = fast.regions.ids().any(|region| {
+                fast.walk(region).any(|(op, outs)| {
+                    matches!(op, Op::If { .. }) && fast.class(outs[0]) == Class::fixed(63)
+                })
+            });
+            assert_eq!(clipped, !shared);
+        }
     }
 }
