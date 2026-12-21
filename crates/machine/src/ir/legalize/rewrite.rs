@@ -1005,7 +1005,19 @@ impl Pass<'_> {
         let typed = self.element(operands[0], shape);
         let [owned, front, element] = if self.unique.replaced.contains_key(&result) {
             self.record(Storage::ReplaceUnique);
-            sequences.replace_unique(b, typed, sequence, index)
+            let written = sequences.replace_unique(b, typed, sequence, index);
+            // A refill follows a logical clear which already gave up
+            // the old claims, even though the bytes are still there.
+            if !self.unique.cleared.contains(&operands[0]) {
+                let retained: Vec<_> = self
+                    .keeping(result)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|&(leaf, _)| leaf)
+                    .collect();
+                sequences.release_except(b, typed, written[2], &retained);
+            }
+            written
         } else if let Some(leaves) = self.keeping(result) {
             self.record(Storage::Replace);
             let at: Vec<_> = leaves.iter().map(|&(leaf, _)| leaf).collect();
@@ -1036,11 +1048,10 @@ impl Pass<'_> {
     fn keeping(&self, result: ValueId) -> Option<&[(usize, ValueId)]> {
         let kept = self.unique.kept_claims.get(&result)?;
         let leaves: Vec<_> = kept.leaves.iter().map(|&(leaf, _)| leaf).collect();
-        let keeps = !self.unique.replaced.contains_key(&result)
-            && kept
-                .leaves
-                .iter()
-                .all(|&(_, value)| !self.byte_borrows.contains(value))
+        let keeps = kept
+            .leaves
+            .iter()
+            .all(|&(_, value)| !self.byte_borrows.contains(value))
             && self
                 .sequences
                 .as_ref()?

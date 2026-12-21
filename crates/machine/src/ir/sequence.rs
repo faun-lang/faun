@@ -474,6 +474,23 @@ impl Library {
             && others.count() <= INLINE_GIVING_BESIDE_KEPT
     }
 
+    pub(super) fn release_except(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        place: ValueId,
+        kept: &[usize],
+    ) {
+        for (_, ((offset, kind), last)) in
+            element.claims_at().filter(|(leaf, _)| !kept.contains(leaf))
+        {
+            let bytes = number(b, offset);
+            let leaf = byte_offset(b, place, bytes);
+            let known = b.load(Width::Word, leaf, Offset::Words(0));
+            self.claims.release_replaced(b, kind, known, last);
+        }
+    }
+
     /// As [`Library::replace`], where the new element's leaves `kept` are
     /// what the element replaced held there, and no claim was taken for
     /// them: in a buffer nothing else holds, the claim the old element
@@ -499,14 +516,7 @@ impl Library {
             |b| {
                 let at = b.binary(Binary::Add, start, index);
                 let place = element.address(b, buffer, at, self.word_bits);
-                for (_, ((offset, kind), last)) in
-                    element.claims_at().filter(|(leaf, _)| !kept.contains(leaf))
-                {
-                    let bytes = number(b, offset);
-                    let leaf = byte_offset(b, place, bytes);
-                    let known = b.load(Width::Word, leaf, Offset::Words(0));
-                    self.claims.release_replaced(b, kind, known, last);
-                }
+                self.release_except(b, element, place, kept);
                 b.yield_(&[buffer]);
             },
             |b| {
