@@ -199,7 +199,7 @@ impl Runs {
 
     /// `cell.sweep()`: give every run but the newest of each size whose
     /// cells are all free back to the heap, and list the free cells of the
-    /// rest anew. Returns whether any run went back.
+    /// rest anew. Returns how many bytes of runs went back.
     fn define_sweep(&self, program: &mut Program, heap: RunsHeap) {
         let count = u64::try_from(self.slots.len()).expect("a few sizes");
         let stride = SLOT_WORDS * self.word;
@@ -208,18 +208,18 @@ impl Runs {
         program.define(heap.sweep, |b, _| {
             let nil = number(b, 0);
             let given = b.loop_(&[nil, nil], &[W], |b, state| {
-                let (index, any) = (state[0], state[1]);
+                let (index, given) = (state[0], state[1]);
                 let all = number(b, count);
                 let done = b.compare(Relation::Equal, index, all);
-                b.exit_if(done, |b| b.break_(&[any]));
+                b.exit_if(done, |b| b.break_(&[given]));
                 let base = b.address_of(slots);
                 let bytes = number(b, stride);
                 let at = b.binary(Binary::Mul, index, bytes);
                 let slot = byte_offset(b, base, at);
-                let any = Sweep { slot, word }.size(b, any);
+                let given = Sweep { slot, word }.size(b, given);
                 let one = number(b, 1);
                 let index = b.binary(Binary::Add, index, one);
-                b.continue_(&[index, any]);
+                b.continue_(&[index, given]);
             })[0];
             b.ret(&[given]);
         });
@@ -248,19 +248,19 @@ struct Sweep {
 }
 
 impl Sweep {
-    /// Sweep the size's runs, and return whether any went back, or `any`
-    /// already had.
-    fn size(self, b: &mut Builder<'_>, any: ValueId) -> ValueId {
+    /// Sweep the size's runs, and return `given` and the bytes of those
+    /// that went back.
+    fn size(self, b: &mut Builder<'_>, given: ValueId) -> ValueId {
         let slot = self.slot;
         let newest = b.load(Width::Word, slot, Offset::Words(NEWEST));
         let link = offset(b, slot, 3 * self.word);
         let link = b.convert(W, link);
         let nil = number(b, 0);
-        let state = b.loop_(&[newest, link, nil, any], &[W, W], |b, state| {
-            let (run, link, head, any) = (state[0], state[1], state[2], state[3]);
+        let state = b.loop_(&[newest, link, nil, given], &[W, W], |b, state| {
+            let (run, link, head, given) = (state[0], state[1], state[2], state[3]);
             let nil = number(b, 0);
             let done = b.compare(Relation::Equal, run, nil);
-            b.exit_if(done, |b| b.break_(&[head, any]));
+            b.exit_if(done, |b| b.break_(&[head, given]));
             let at = b.convert(A, run);
             let next = b.load(Width::Word, at, Offset::Words(3));
             let (listed, live) = self.cells(b, at, newest, head);
@@ -272,12 +272,13 @@ impl Sweep {
                 let free = number(b, 0);
                 b.census_free(at);
                 b.store(Width::Word, at, Offset::Words(1), free);
-                let one = number(b, 1);
-                b.continue_(&[next, link, head, one]);
+                let bytes = b.load(Width::Word, at, Offset::Words(0));
+                let given = b.binary(Binary::Add, given, bytes);
+                b.continue_(&[next, link, head, given]);
             });
             let three = number(b, 3 * self.word);
             let link = b.binary(Binary::Add, run, three);
-            b.continue_(&[next, link, listed, any]);
+            b.continue_(&[next, link, listed, given]);
         });
         b.store(Width::Word, slot, Offset::Words(HEAD), state[0]);
         state[1]

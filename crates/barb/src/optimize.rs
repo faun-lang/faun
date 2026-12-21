@@ -2,6 +2,7 @@
 //! and what lowering for a target makes of what it leaves.
 
 use super::split::CountedSequences;
+use super::target::ChainRelease;
 use std::cell::OnceCell;
 
 use super::{
@@ -114,7 +115,7 @@ pub fn optimize_watched(
     if !target.floats {
         program.leave_without_floats();
     }
-    run(&mut program, target.counted().sequences, watch);
+    run(&mut program, Schedule::of(target), watch);
     lowered(program, target)
 }
 
@@ -144,11 +145,36 @@ fn lowered(program: Program, target: &Target) -> Optimized {
 
 type Pass = (&'static str, fn(&mut Program));
 
+/// The passes a target chooses between.
+#[derive(Clone, Copy)]
+struct Schedule {
+    sequences: CountedSequences,
+    chains: ChainRelease,
+}
+
+impl Schedule {
+    /// What a target with a word of 32 bits or more chooses.
+    const AMPLE: Self = Self {
+        sequences: CountedSequences::Rewrite,
+        chains: ChainRelease::Constant,
+    };
+
+    fn of(target: &Target) -> Self {
+        Self {
+            sequences: target.counted().sequences,
+            chains: target.chain_release(),
+        }
+    }
+}
+
 // Sweep first so we never evaluate unreachable definitions, including
 // examples next to an application. Recognition needs canonical bodies.
-const RECOGNITION: &[Pass] = &[
+const REACHED: &[Pass] = &[
     ("sweep", super::sweep::sweep),
     ("canonical", super::canonical),
+];
+
+const RECOGNITION: &[Pass] = &[
     ("floats", super::floats::recognise),
     ("swap", super::swap::swaps),
     ("vacate", super::vacate::vacated),
@@ -165,6 +191,7 @@ const SIMPLIFICATION: &[Pass] = &[
         super::normalize::inline_with_identities(program, InlineLimits::for_program(program));
     }),
     ("downward", super::downward::downward),
+    ("from-end", super::from_end::from_end),
     ("prefixes", super::seed::prefixes),
     ("fuse", super::fuse::fuse),
     ("heads", super::head::heads),
@@ -195,6 +222,7 @@ const CLEANUP: &[Pass] = &[
     ("unreverse", super::reversed::unreversed),
     ("products", super::unpack::products),
     ("cleanup", super::cleanup::cleanup),
+    ("inline-helpers", super::normalize::inline_helpers),
     ("inline-matched", super::normalize::inline_matched),
     ("observed", super::observed::project),
     ("reread", super::normalize::reread),
@@ -210,7 +238,16 @@ fn slices(program: &mut Program) {
     }
 }
 
-fn passes(sequences: CountedSequences) -> impl Iterator<Item = Pass> {
+fn passes(Schedule { sequences, chains }: Schedule) -> impl Iterator<Item = Pass> {
+    // What is recognized of a sequence must not be of a chain, so the
+    // chains are found before any of it.
+    let chains: Pass = (
+        "chains",
+        match chains {
+            ChainRelease::Constant => super::chains::chains,
+            ChainRelease::Linear => |_| {},
+        },
+    );
     let branches: Pass = (
         "branches",
         match sequences {
@@ -218,10 +255,11 @@ fn passes(sequences: CountedSequences) -> impl Iterator<Item = Pass> {
             CountedSequences::Rewrite => super::fuse::branches::fuse,
         },
     );
-    RECOGNITION
+    REACHED
         .iter()
-        .chain(SIMPLIFICATION)
         .copied()
+        .chain([chains])
+        .chain([RECOGNITION, SIMPLIFICATION].into_iter().flatten().copied())
         .chain([branches])
         .chain(
             [LOOPS, SPECIALIZATION, CLEANUP]
@@ -233,15 +271,11 @@ fn passes(sequences: CountedSequences) -> impl Iterator<Item = Pass> {
 
 /// Pass names in execution order, as reported by [`optimize_watched`].
 pub fn pass_names() -> impl Iterator<Item = &'static str> {
-    passes(CountedSequences::Rewrite).map(|(name, _)| name)
+    passes(Schedule::AMPLE).map(|(name, _)| name)
 }
 
-fn run(
-    program: &mut Program,
-    sequences: CountedSequences,
-    watch: &mut dyn FnMut(&'static str, &Program),
-) {
-    for (name, transform) in passes(sequences) {
+fn run(program: &mut Program, schedule: Schedule, watch: &mut dyn FnMut(&'static str, &Program)) {
+    for (name, transform) in passes(schedule) {
         transform(program);
         watch(name, program);
     }
@@ -251,5 +285,5 @@ fn run(
 /// saved expression IDs and body handles. Declaration and constant IDs survive.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn schedule(program: &mut Program) {
-    run(program, CountedSequences::Rewrite, &mut |_, _| {});
+    run(program, Schedule::AMPLE, &mut |_, _| {});
 }

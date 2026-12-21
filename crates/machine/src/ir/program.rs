@@ -17,6 +17,9 @@ pub struct Program {
     /// The target's word, from lowering for one target on; none for a
     /// program built for every target.
     pub(super) word: Option<super::WordWidth>,
+    /// The widest float, in bits, the target compares itself, or zero:
+    /// from lowering for one target on.
+    pub(super) compared_floats: u16,
     /// Narrow targets may support cells without the natural runtime.
     pub(super) runtime_cells: bool,
     /// Whether a loop walking down from a cell to one of its fields

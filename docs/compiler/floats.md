@@ -23,10 +23,47 @@ x86-64 from x86-64-v2 emits an instruction for them so far, `roundsd` or
 `roundss`, which SSE4.1 adds; every other target runs their definitions.
 ARMv6-M and the 6502 run the definitions, as does every unrecognized
 operation: `of_decimal`, the other conversions and the text. Each of those
-costs thousands of instructions. No conversion between `F32` and `F64` is
+costs thousands of instructions, except reading a short decimal, as below.
+No conversion between `F32` and `F64` is
 recognized, though x86-64, AArch64 and wasm32 have an instruction for each:
 every target runs the definition, which rounds once on naturals, so the
 result is the same bits everywhere.
+
+`cmp` and `<` are the total order, which `cmp` defines by each pattern's
+rank. Machine simplification reads the rank back as tests of the patterns.
+Where the target compares floats of the format itself (x86-64 and AArch64,
+and wasm32 for `F32`, whose word holds no `F64`), it compares the floats
+first. Two numbers that are ordered and unequal are in the same order
+numerically, so two comparisons that each exclude one way decide them,
+and only two numerically equal values, which include the two zeros, or a
+NaN read the patterns. Below a constant other than `0.0` is numerically
+below it, one comparison. Below `0.0` is the negative numbers, `-0.0`
+among them, which are one interval of patterns, so it stays a test of the
+pattern: a float comparison would need a second test for the zeros, and
+on x86-64 it runs on the adder, where it held up a loop of sums it was
+written into. A value whose pattern an earlier test proved nonnegative or
+NaN is still tested by its pattern, which takes one comparison either way.
+
+Machine IR rewrites two recognized operations by a constant, on every
+target that has their instructions. A product by two is the value added to
+itself. A quotient by a power of two is the product by its reciprocal,
+where both are normal: the reciprocal is then exact, so the two round the
+same number and return the same bits for every dividend, and a multiply
+costs a fraction of a divide. Any other divisor, `10.0` or `2^1023`, stays
+a division. Barb names an operation only by the definition that computes
+it, so the rule is machine IR's, the first tier where a float operation is
+an operation.
+
+x86-64 reads an operand of a sum, difference, product, quotient, square
+root or comparison from memory where a load wrote it for that operation
+alone: `mulsd 24(%rax,%rcx,8), %xmm0` in place of a load and a multiply.
+The rule is the target's, applied as the instruction is written, when the
+registers are known. Between the load and the operation nothing may write
+memory, since the operation then reads later than the load did, and a
+register of the address may only have had a constant added, which the
+displacement takes back. A sum or a product may read either operand so.
+The left one takes the VEX form, from x86-64-v3, since the result is
+otherwise the left operand's register.
 
 `fma` has an instruction on fewer machines. AArch64 emits `fmadd`. An
 x86-64 program is built for x86-64-v3 unless `--level` names another, so it
@@ -63,6 +100,20 @@ x86-64-v1 with FMA3, against glibc's 90, and about 400 for `|x|` up to
 wasm32 about 770 units of fuel. Rarely, near a hard case, a slower exact
 path takes about 2,200. Using either adds about 20 KB to an image, and both
 about 25 KB.
+
+`from_str` and `from_utf8` parse a text to its digits and a power of ten,
+whatever the float, and each float rounds that. Digits below `2^53` and a
+power of ten up to `10^22` are both exact as an `F64`, as are digits below
+`2^24` and a power up to `10^10` as an `F32`, so one multiplication or
+division of the two is the nearest value: Clinger's fast path. The parser
+sums such digits in a word. On x86-64, reading `-23.75` from bytes and adding
+it to a sum costs about 340 instructions and no arithmetic on naturals, where
+rounding it on naturals cost about 2,740. Any other text is rounded on
+naturals, as is every numeral, since `of_decimal` is evaluated when a program
+is compiled. A target that runs the definitions runs the fast path's
+conversion and division from theirs. That costs about twice what rounding
+the text on naturals does, and adds the definitions to an image that had no
+other float arithmetic.
 
 A stale table recognizes nothing, and a program is only slower for it. The
 expectations in `examples/floats/` run twice, once compiled for the machine
@@ -113,6 +164,8 @@ makes the same bits unobservable
 
 ## History
 
+- **2026-12-20:** every text read as a float was rounded on naturals. A
+  short decimal came to take Clinger's fast path.
 - **2026-12-18:** this note's sections were part of
   [floats](../language/values/floats.md), which now keeps only what a
   program can observe.

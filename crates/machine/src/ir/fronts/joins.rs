@@ -1,9 +1,11 @@
 //! Adjacent joins whose intermediate byte slices have no other reader.
 
+use std::cell::OnceCell;
 use std::num::NonZeroU64;
 
 use rustc_hash::FxHashMap as HashMap;
 
+use super::super::ownership::{self, Unclaimed};
 use super::super::rewrite::Rebuild;
 use super::super::{
     Binary, BufferSlice, Builder, Class, Effects, FunctionId, Known, KnownLeaves, Op, Program,
@@ -11,6 +13,10 @@ use super::super::{
 };
 use super::decimal::{self, Decimal};
 use super::signed::Signed;
+
+/// The fewest pieces a chain has that pays for the routine writing them,
+/// beside the join routine, or for a frame in linear memory.
+const PAYING_PIECES: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Joins {
@@ -31,8 +37,16 @@ impl Joins {
         word_bits: u16,
     ) -> Self {
         let mut joins = Self::default();
+        let fixed = Fixed::new(source);
         for (region, _) in source.regions.iter_enumerated() {
-            joins.region(source, uses, region, sequence_limit, word_bits == 64);
+            joins.region(
+                source,
+                uses,
+                &fixed,
+                region,
+                sequence_limit,
+                word_bits == 64,
+            );
         }
         joins.keep_profitable(source, word_bits);
         joins
@@ -199,10 +213,16 @@ impl Joins {
         if self.joined.is_empty() {
             return;
         }
-        // A short chain does too little to pay for a frame in linear memory
-        // on wasm32, or for a second join routine on other targets.
-        if word_bits == 32 || self.keeps_join(source) {
-            self.joined.retain(|_, concat| concat.runs >= 8);
+        // On wasm32 each chain passes its pieces in a frame in linear
+        // memory, which a short chain does too little to pay for. Elsewhere
+        // the cost is the routine writing the pieces, once in the program:
+        // a short chain does too little to pay for it beside the join
+        // routine, but once a long chain has, every chain is written by it.
+        let pays = |concat: &Concat| concat.runs >= PAYING_PIECES;
+        let written =
+            word_bits != 32 && (self.joined.values().any(pays) || !self.keeps_join(source));
+        if !written {
+            self.joined.retain(|_, concat| pays(concat));
             self.removed.retain(|_, end| self.joined.contains_key(end));
         }
     }
@@ -237,6 +257,7 @@ impl Joins {
         &mut self,
         source: &Program,
         uses: &[usize],
+        fixed: &Fixed<'_>,
         region: RegionId,
         sequence_limit: Option<u64>,
         decimal_words: bool,
@@ -272,7 +293,7 @@ impl Joins {
                     self.short.insert(part.buffer, short);
                 }
             }
-            if scan.needs_destination(&joined.parts) {
+            if scan.needs_destination(&joined.parts, fixed) {
                 self.record(&scan, end, joined, sequence_limit);
             }
         }
@@ -727,13 +748,15 @@ impl<'a> Scan<'a> {
         sum.then_some(join)
     }
 
-    // A literal or a buffer needed again in this tree cannot grow in
-    // place. Otherwise leave the first operand available to the join,
+    // A literal, a buffer needed again in this tree or one something else
+    // holds cannot grow in place, so it is copied whichever way the chain
+    // is written. Otherwise leave the first operand available to the join,
     // especially when it carries an accumulator around a loop.
-    fn needs_destination(&self, parts: &[BufferSlice]) -> bool {
+    fn needs_destination(&self, parts: &[BufferSlice], fixed: &Fixed<'_>) -> bool {
         let first = parts[0].buffer;
         (matches!(self.wrote.get(&first), Some(Op::Known(_)))
-            || parts[1..].iter().any(|part| part.buffer == first))
+            || parts[1..].iter().any(|part| part.buffer == first)
+            || fixed.holds(first))
             && parts.iter().any(|part| {
                 matches!(self.wrote.get(&part.buffer), Some(Op::Known(_)))
                     && self.number(part.len).is_some_and(|n| n > 0)
@@ -824,6 +847,33 @@ impl<'a> Scan<'a> {
                 sum.checked_add(maximum)
             })
             .and_then(NonZeroU64::new)
+    }
+}
+
+/// Which buffers no join could grow where they lie: those laid out before
+/// the program runs, and those borrowed from a holder that outlives them.
+/// Found for the whole program the first time a chain asks.
+struct Fixed<'a> {
+    source: &'a Program,
+    unclaimed: OnceCell<Unclaimed>,
+}
+
+impl<'a> Fixed<'a> {
+    const fn new(source: &'a Program) -> Self {
+        Self {
+            source,
+            unclaimed: OnceCell::new(),
+        }
+    }
+
+    fn holds(&self, buffer: ValueId) -> bool {
+        let unclaimed = self.unclaimed.get_or_init(|| {
+            let owned = ownership::owned_parameters(self.source);
+            let borrows = ownership::Borrows::of(self.source, &owned);
+            let immortal = super::super::legalize::immortal(self.source);
+            Unclaimed::of(self.source, &owned, &borrows, immortal)
+        });
+        unclaimed.is_borrowed(buffer) || unclaimed.is_immortal(buffer)
     }
 }
 

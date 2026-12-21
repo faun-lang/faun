@@ -474,6 +474,11 @@ fn describe_value(
     word_bits: u16,
 ) -> Option<ValueLayout> {
     let (form, size, range, tag, reason) = value_details(storage, machine, demand, word_bits)?;
+    let reason = if demand.program.type_(ty).is_chained() {
+        "values are extended while still in use"
+    } else {
+        reason
+    };
     let leaves = range.map_or(&[][..], |range| &demand.leaves[range.range()]);
     let bytes = size
         .or_else(|| range.map(|_| leaves.iter().map(|&class| bytes_of(class, word_bits)).sum()));

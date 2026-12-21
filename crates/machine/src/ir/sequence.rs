@@ -299,6 +299,31 @@ impl Library {
         element: Element<'_>,
         count: ValueId,
     ) -> ValueId {
+        let zero = number(b, 0);
+        self.fresh_room(b, element, count, zero)
+    }
+
+    /// A managed buffer of `count` elements, every slot counted as holding
+    /// claims. The caller writes each slot, before anything reads the
+    /// buffer, with a value that holds none.
+    pub(super) fn counted_room(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        count: ValueId,
+    ) -> ValueId {
+        self.fresh_room(b, element, count, count)
+    }
+
+    /// A managed buffer with room for `count` elements, the first `counted`
+    /// slots counted as holding claims.
+    fn fresh_room(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        count: ValueId,
+        counted: ValueId,
+    ) -> ValueId {
         let fresh = self
             .runtime
             .destination(
@@ -312,7 +337,7 @@ impl Library {
             .fresh;
         let zero = number(b, 0);
         b.store(Width::Word, fresh, Offset::Words(LOW), zero);
-        b.store(Width::Word, fresh, Offset::Words(HIGH), zero);
+        b.store(Width::Word, fresh, Offset::Words(HIGH), counted);
         fresh
     }
 

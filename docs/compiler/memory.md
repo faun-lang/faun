@@ -17,7 +17,10 @@ reference count:
   once built. Any narrower sum or product is held by value, as its leaves.
 - **Sequence buffers,** which store a `List` or a `Str`: a buffer, where
   the sequence starts in it, and its length. A tail is the same buffer from
-  one element on, so destructuring a list copies nothing.
+  one element on, so destructuring a list copies nothing. A declared type
+  with a list's shape, an empty constructor and a step of one value and
+  the rest, is stored the same way unless the program
+  [uses it as a chain](#why-is-a-type-shaped-as-a-list-sometimes-a-chain-of-cells).
 - **Naturals** too large to be immediate. A natural below half a word is
   stored in the word itself and counts nothing.
 
@@ -113,21 +116,44 @@ chosen:
   Nothing is retained only to be released.
 - A parameter that its function neither keeps nor rebuilds is borrowed. The
   caller keeps its claim, and passing the value costs nothing.
+- A value read from a field of a cell or a list the function holds is lent
+  by it. While the function keeps its claim to the holder the value needs
+  none, so testing a tag, a flag or a length through it counts nothing. A
+  cell built from a value the function reads again takes the value's claim
+  and lends it back the same way. A lent value is claimed only where it is
+  read after the holder is given up or handed on: at the read where that
+  is on the same path, and otherwise on entering the arm of the branch
+  that keeps it. Claiming a cell's fields there and giving the cell up
+  takes the cell apart, which counts nothing when nothing else holds it.
+  A value whose last use keeps it is still claimed where it is read, and
+  that use moves the claim.
 - A loop that hands each round a cell read from the last one's fields, as
   a search down a tree does, borrows it the same way: the cell it started
-  from holds every cell below it, so a step costs no count. A target that
-  counts claims by calls gives up a long chain of cells recursively, so
-  there the walk owns them and gives each up as it leaves it.
-- An element a list gives up where it is replaced may be a value laid out
-  before the program runs, such as the `Bottom` a `replace` leaves. Its count,
-  the greatest a word holds, is left as it is without a call. Other
-  releases still call out for it, since checking at each grows every
-  image.
+  from holds every cell below it, so a step costs no count. So does a loop
+  that goes on from an element of a list it borrows in another place, as
+  an interpreter goes on from a function's body in the table of them. A
+  target that counts claims by calls gives up a long chain of cells
+  recursively, so there the walk owns them and gives each up as it leaves
+  it.
+- A value laid out before the program runs, such as the `Bottom` a
+  `replace` leaves or the empty list a record starts with, holds the
+  greatest count a word holds in data nothing writes. Where a target counts
+  claims with inline code, a claim to one taken or given up reads that
+  count and leaves it, without a call. Taking a claim adds one and tests
+  the sum: it wraps to zero for such a value and is one for a freed block,
+  which fails. Giving one up tests for the last claim first, which goes to
+  the routine that frees the block, and then for this count. A target that
+  counts claims by calls calls for each.
 - A value laid out before the program runs, such as the empty buffer, counts
   no claims. A constructor of a tagged union fills the slots it does not use with such
   values. So a match that knows the tag, as `?` does on a `Result` a call
   returned, releases nothing for the other constructors' slots. A slot is
   known to hold one when every return reaching it does, under that tag.
+- A value repeated onto an empty list, as `List.repeat` does, is one buffer
+  and one fill where the element is one byte, or is zero. A natural that is
+  zero is the zero word and counts no claims, so `List.repeat(0, n)` of
+  naturals is filled too, with every slot counted as holding a claim from
+  the start, as after that many pushes. Any other natural is pushed.
 
 When the last claim on an object is released, the claims of its fields are
 released and its block returns to the heap. A release walks only the kinds
@@ -178,7 +204,12 @@ Four more rules make a count of one more common:
   inside one function for a buffer that a walk rewrites at every step, and
   only for elements that contain no counts. A walk that builds a list as
   long as the one it reads, as `map` does, replaces each element where it
-  lies.
+  lies. It counts the elements left, and machine IR reads the place it
+  writes at from the count of rounds done, so the walk carries one counter
+  and never tests that the place is inside the list. A walk whose buffer
+  may be shared on entry copies it once there, and only where one of its
+  writes relies on that: a walk that only reads its buffer, as reading a
+  line from the unread input does, keeps the buffer it was passed.
 - **A replaced element is written only where it changes.** A field read
   from the element it replaces, with nothing written to the list since, is
   already there, in place or in the copy a shared list gets. A word of only
@@ -327,12 +358,75 @@ destructures, so its parameter is owned where it would have been borrowed.
 Only a target that counts claims with inline code reuses a block, so the
 6502 does not.
 
+### Why is a type shaped as a list sometimes a chain of cells?
+
+A step added to a buffer is written in place only where nothing else has a
+claim on the buffer. A program that extends a value it still uses has two
+claims, so each step copies every element. A search that tries each move
+from one position does this. nqueens extends each placement once for every
+safe column, and for 13 queens it copied 4.67 million buffers.
+
+So Barb makes such a type a chain before it recognizes anything of
+sequences ([`chains.rs`](../../crates/barb/src/chains.rs)): each step is a
+cell that references the next, and a step built on a shared value shares
+it. nqueens for 13 queens ran 19% fewer instructions, and its peak memory
+fell from about 320 MB to about 105 MB.
+
+A type becomes a chain only where all of these are true:
+
+- **It is extended while in use.** A step is built on a value that the same
+  definition reads again afterwards, directly or through a call.
+- **Nothing reads it as a list.** No recognized sequence operation takes or
+  returns it. A length, a slice, a replaced element or an element added at
+  the end costs a walk of a chain.
+- **No external routine takes or returns it.**
+- **No walk of it uses stack for every step.** A definition that calls
+  itself outside tail position while it builds or walks a sequence is
+  compiled to a loop. The same definition over a chain is not. So where a
+  cycle of calls has such a call, it may neither return the type nor pass
+  itself a different value of it.
+- **The target releases a chain in constant stack.** The 6502 releases one
+  with a call for each cell, so there the type stays a buffer.
+
+The cost is that the last two rules decline programs a chain would suit. A
+depth-first search that calls itself with one more step is as deep either
+way, and it keeps the buffer, because nothing yet says which cycles later
+passes compile to loops. A stack that is built by one such definition and
+summed by another keeps the buffer too. The towers benchmark is one, and
+runs 2.1 times as many instructions as it would with a chain.
+`faun report` shows the layout chosen and why.
+
 ### Why is a join a routine and not inline code?
 
 Choosing which side to write into takes more code than a call. A program
 that joins often is smaller with one routine per element layout. A tiny
 program that joins once is larger. The 6502 joins only after the first sequence: its calls
 pass four values and return one, and the routine takes six and returns two.
+
+### When is a chain of joins written in one buffer?
+
+An interpolation such as `"${a} has ${n} bytes"` is a chain of joins. Written
+in one buffer, its pieces are copied once into a buffer of their total
+length, where each join of the chain would grow the text so far. The
+pieces are passed in a frame to a routine that writes them.
+
+The routine is one for the whole program, but a chain run once does too
+little to pay for it beside the join routine: built in one buffer, chains
+of four pieces made x86-64 binary-trees' image 7.6% larger and
+fannkuch-redux's 4.9%, for no speed. So a chain of fewer than eight pieces
+is written by joins, unless the program has the routine anyway, for a long
+chain or because no other join is left. Then every chain is written by it:
+`respond`'s row of seven pieces, beside a chain of nine, runs a fifth fewer
+instructions. On wasm32 the frame is in linear memory and each chain pays
+for its own, so there only a chain of eight or more is written so.
+
+The first piece is left to the join where it might grow in place, as a
+text carried round a loop does, appended to in place each time where
+copying it would make the loop quadratic. A literal, a piece needed again
+in the chain, or one borrowed from a holder that outlives it, such as a
+field of an element of a list being walked, is copied either way, so its
+chain is written in one buffer: `save-load`'s lines start with a player's
+name, and run a fifth fewer instructions written so.
 
 ### Why not a standard-library `extend_from`?
 
@@ -450,9 +544,11 @@ are. A cell is taken from its size's list of free cells, or else from the
 run being filled; a cell given up joins that list. Neither searches,
 splits or rounds.
 
-Before the heap grows, a sweep gives back every run whose cells are all
-free, so a program that builds and drops many cells of one size and then
-others does not keep both. The address the program holds is a word before
+A sweep gives back every run whose cells are all free, before an owned
+heap uses more and where a heap
+[gives its lists back](#why-does-a-large-heap-grow-before-it-is-searched-whole),
+so a program that builds and drops many cells of one size and then others
+does not keep both. The address the program holds is a word before
 a cell's count, where a block's size would be, so a cell's fields lie where
 they did and a test reading the heap walks a run by its cells' size.
 
@@ -468,9 +564,35 @@ server does for each request, requests the same few sizes again and again.
 The search was a fifth of the time an HTTP server spent on each request.
 
 So a freed block of one of 32 small sizes joins a list for its size, and
-the next request of that size takes it. Before the heap would grow, every
-list is returned to the search, so the lists never make the heap larger.
+the next request of that size takes it. Before an owned heap would use
+more, and before a heap of up to a mebibyte would grow, every list is
+returned to the search, so there the lists never make the heap larger.
 The 6502 has no lists, because they are code and its runtime favours size.
+
+### Why does a large heap grow before it is searched whole?
+
+A search that finds nothing has passed every live block, and returning the
+lists to the search starts it again from the first arena. A program that
+keeps many small blocks and requests ever larger ones, as a list growing
+beside half a million live cells does, paid for both walks each time the
+lists had gathered a little: conjugate-gradient passed 26 million live
+blocks in 33 such walks, 37% of its cycles, and nqueens 22 million.
+
+So a search ends its round at the end of the newest arena, and goes round
+again only for what pays for the walk. The heap counts the bytes that have
+gone back to it since a search last went round. Where they come to an
+sixteenth of the heap beyond its first mebibyte, the search goes round once
+more as the heap is. Otherwise, where the lists and the empty runs of
+cells would make up the sixteenth, they are given back and the search goes
+round once more. Otherwise the heap grows, and the lists and the runs keep
+their blocks for the requests that take them without a search.
+
+A heap of up to a mebibyte is searched whole as before, so a small program
+uses no more memory. A larger one grows with less than a sixteenth of it
+free and unseen. Conjugate-gradient runs 13% fewer instructions, graph 14%
+and nqueens 3%; graph's peak memory rose 3% and conjugate-gradient's 2%,
+the most of the benchmark programs. An eighth saved the same walks and
+cost save-load 5% more memory; a thirty-second saved a little less.
 
 ## Open questions
 
@@ -486,6 +608,9 @@ The 6502 has no lists, because they are code and its runtime favours size.
 
 ## History
 
+- **2026-12-20:** a heap over a mebibyte is searched whole only where what
+  was freed pays for the walk. Before, every heap was searched whole, and
+  again with its lists returned, before it grew.
 - **2026-12-07:** the 6502's heap is owned. Before, it was requested, first
   1 KiB doubled each time and from 2026-11-18 grown by a quarter.
 - **2026-11-18:** fields lie widest first. Before, they lay in the order

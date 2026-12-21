@@ -71,22 +71,22 @@ fn ladder_code_size_ratchets() {
             (name, size)
         })
         .collect();
-    // The count and the two wrapping rungs add what they did when the
-    // count came from the stack. The guarded rungs add more than they did
-    // then: the arm that leaves with zero now lies past the list's loop,
-    // too far for a short branch, and the count is a full word, so its
-    // compare and move carry a prefix.
+    // The four rungs that only read the count add the same 26 bytes:
+    // what it takes to carry the count out of the loop that builds the
+    // list. They added 6 to 24 before claims to values laid out before
+    // the program runs were counted inline, which lengthened that loop.
+    // The later rungs add what they did.
     assert_eq!(
         sizes,
         [
             ("a constant", 7),
-            ("the count", 6),
-            ("the count and a constant", 12),
-            ("the low bits of a sum", 11),
-            ("the count under a guard", 24),
+            ("the count", 26),
+            ("the count and a constant", 26),
+            ("the low bits of a sum", 26),
+            ("the count under a guard", 26),
             ("the count and more", 27),
-            ("a shared intermediate", 34),
-            ("a count down", 56),
+            ("a shared intermediate", 31),
+            ("a count down", 48),
             ("a greeting", 45),
         ]
     );
@@ -240,7 +240,10 @@ fn unsigned_division_handles_widths_and_zero() {
                     RegisterWidth::Word
                 };
                 let code = allocate(&prepared).unwrap();
-                assert!(code.instructions().contains(&Inst::Divide(expected)));
+                assert!(code.instructions().iter().any(|inst| matches!(
+                    *inst,
+                    Inst::Divide { width, .. } if width == expected
+                )));
             }
             assert_eq!(shared::status(&prepared), 1);
         }
@@ -374,6 +377,96 @@ fn early_return_saves_no_registers() {
         .unwrap();
     let first = allocated.instructions()[start];
     assert!(!matches!(first, Inst::OpenFrame { .. }));
+}
+
+/// When `sum` tests for the failure it exits on: on its way in, before
+/// anything needs the frame, or after the call its frame is open for.
+#[derive(Clone, Copy)]
+enum Failing {
+    OnEntry,
+    AfterCall,
+}
+
+/// [`faun_machine::programs::recurses`] with a failure in `sum`, which
+/// exits there and so never returns.
+fn recurses_and_fails(failing: Failing) -> faun_machine::ir::Program {
+    use faun_machine::ir::{Binary, Builder, Class::Word, Program, Relation, Returns};
+    let (mut p, main) = Program::new("main");
+    let exit = p.external("exit!", &[Word], Returns::Never);
+    let sum = p.declare("sum", &[Word], &[Word]);
+    p.define(sum, |b, params| {
+        let n = params[0];
+        let fail_at = |b: &mut Builder<'_>, value| {
+            let wrong = b.constant(Word, 99);
+            let failed = b.compare(Relation::Equal, value, wrong);
+            b.exit_if(failed, |b| {
+                let status = b.constant(Word, 2);
+                b.call(exit, &[status]);
+            });
+        };
+        if matches!(failing, Failing::OnEntry) {
+            fail_at(b, n);
+        }
+        let zero = b.constant(Word, 0);
+        let done = b.compare(Relation::Equal, n, zero);
+        b.exit_if(done, |b| b.ret(&[zero]));
+        let one = b.constant(Word, 1);
+        let less = b.binary(Binary::Sub, n, one);
+        let rest = b.call_one(sum, &[less]);
+        let total = b.binary(Binary::Add, n, rest);
+        if matches!(failing, Failing::AfterCall) {
+            fail_at(b, total);
+        }
+        b.ret(&[total]);
+    });
+    p.define(main, |b, _| {
+        let three = b.constant(Word, 3);
+        let result = b.call(sum, &[three]);
+        b.ret(&result);
+    });
+    p
+}
+
+/// How many times the code of `sum` opens its frame and closes it.
+fn frames_of_sum(failing: Failing) -> (usize, usize) {
+    use faun_x86_64::Inst;
+    let program = recurses_and_fails(failing);
+    assert_eq!(shared::status(&program), 6);
+    let program = TARGET.prepare(&program).unwrap();
+    let allocated = allocate(&program).unwrap();
+    let sum = program.functions_named("sum")[0];
+    let starts: Vec<_> = allocated.functions().collect();
+    let code = allocated.instructions();
+    let &(_, start) = starts
+        .iter()
+        .find(|&&(function, _)| function == sum)
+        .unwrap();
+    let end = starts
+        .iter()
+        .map(|&(_, at)| at)
+        .filter(|&at| at > start)
+        .min()
+        .unwrap_or(code.len());
+    let count =
+        |wanted: fn(&Inst) -> bool| code[start..end].iter().filter(|inst| wanted(inst)).count();
+    (
+        count(|inst| matches!(inst, Inst::OpenFrame { .. })),
+        count(|inst| matches!(inst, Inst::CloseFrame { .. })),
+    )
+}
+
+/// A failure that never returns restores nothing for a caller, so the way
+/// to one from where the frame is open does not close it: the frame is
+/// closed once, where the function returns.
+#[test]
+fn failure_reached_with_the_frame_open_leaves_it_open() {
+    assert_eq!(frames_of_sum(Failing::AfterCall), (1, 1));
+}
+
+/// A failure reached before the frame is opened does not open it.
+#[test]
+fn failure_reached_before_the_frame_opens_does_not_open_it() {
+    assert_eq!(frames_of_sum(Failing::OnEntry), (1, 1));
 }
 
 /// The entry pushes nothing because Linux starts it with `rbp` zero, which

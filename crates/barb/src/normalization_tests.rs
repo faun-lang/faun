@@ -488,6 +488,37 @@ fn keeps_constructor_built_after_a_call() {
     assert!(option_read(&program, main), "{}", program.render());
 }
 
+/// A word in the only wrapper its type has, chosen by a match and then
+/// taken out, is chosen once: reading through would write what follows in
+/// both arms for a wrapper that costs nothing to build.
+#[test]
+fn keeps_a_wrapper_chosen_by_a_match() {
+    let library = super::fixture::Library::new();
+    let (nat, bool_, true_, add) = (library.nat, library.bool_, library.true_, library.add);
+    let mut program = library.program;
+    let word = program.declare_type("Word");
+    program.define_type(word, &[constructor("Word", &[nat])]);
+    let wrap = program.ctor_at(word, 0);
+    let main = program.declare("main", &[bool_, nat, nat], nat);
+    program.define(main, |b, args| {
+        let chosen = b.match_(args[0], bool_, |b, ctor, _| {
+            b.con(wrap, &[args[if ctor == true_ { 1 } else { 2 }]])
+        });
+        b.match_(chosen, word, |b, _, fields| {
+            b.call(add, &[fields[0], args[1]])
+        })
+    });
+    program.set_entry(main);
+    validate(&program).unwrap();
+    structural(&mut program);
+    validate(&program).unwrap();
+    let body = program.function(main).body().unwrap();
+    let sums = super::walk::within(&program, body)
+        .filter(|&expr| matches!(program.expr(expr), Expr::Call(callee, _) if callee == add))
+        .count();
+    assert_eq!(sums, 1, "{}", program.render());
+}
+
 fn declare_result(
     program: &mut Program,
     nat: crate::TypeId,

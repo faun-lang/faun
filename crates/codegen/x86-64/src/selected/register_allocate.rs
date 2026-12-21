@@ -6,7 +6,8 @@
 mod lower;
 
 use super::{
-    FramePointers, Immediate, Inst, Opcode, OperandSpec, Placed, RESULT_REGISTERS, Reg, Selected,
+    Constraint, FramePointers, Immediate, Inst, Opcode, OperandSpec, Placed, RESULT_REGISTERS, Reg,
+    Selected,
 };
 use crate::Options;
 use crate::machine::Allocated;
@@ -60,7 +61,7 @@ const ALLOCATABLE_REGISTERS: [Reg; 29] = [
 
 pub(super) fn allocate(
     selected: &Selected,
-    chunks: &[faun_machine::ir::byte_lanes::Chunk],
+    source: &faun_machine::ir::Program,
     entry: FunctionId,
     options: Options,
     system: &mut dyn System,
@@ -71,7 +72,8 @@ pub(super) fn allocate(
     lower::lower(
         lower::Assignment {
             selected,
-            chunks,
+            chunks: source.byte_chunks(),
+            nonzero_divisors: &faun_machine::ir::nonzero_divisors(source),
             liveness: &liveness,
             allocation: &allocation,
             order: &order,
@@ -83,11 +85,17 @@ pub(super) fn allocate(
 }
 
 fn code(selected: &Selected, frame_pointers: FramePointers) -> Code<Reg> {
+    let constants = constants(selected);
     let mut specs = Vec::new();
     let instructions = selected
         .instructions
         .iter()
-        .map(|inst| allocator_inst(inst, &mut specs))
+        .map(|inst| {
+            let operands = &selected.operands[inst.operands.range()];
+            let commutes =
+                inst.commutes() && !operands.iter().any(|&value| constants[value.index()]);
+            allocator_inst(inst, commutes, &mut specs)
+        })
         .collect();
     let functions = selected
         .functions
@@ -117,12 +125,36 @@ fn code(selected: &Selected, frame_pointers: FramePointers) -> Code<Reg> {
     }
 }
 
-fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {
-    let count = usize::from(inst.result.is_some()) + inst.operands.len();
+/// Whether a constant writes each value.
+fn constants(selected: &Selected) -> Vec<bool> {
+    let mut constants = vec![false; selected.widths.len()];
+    for inst in &selected.instructions {
+        if let (Opcode::Constant, Some(result)) = (inst.opcode, inst.result) {
+            constants[result.index()] = true;
+        }
+    }
+    constants
+}
+
+/// Where `commutes`, the result may be written over either operand. A
+/// constant is left on the right, where an instruction can read it as an
+/// immediate.
+fn allocator_inst(inst: &Inst, commutes: bool, specs: &mut Vec<OperandSpec>) -> registers::Inst {
+    let def = usize::from(inst.result.is_some());
+    let count = def + inst.operands.len();
     let start = specs.len();
     specs.extend((0..count).map(|at| {
-        inst.operand_spec(at)
-            .expect("a verified selected instruction")
+        let spec = inst
+            .operand_spec(at)
+            .expect("a verified selected instruction");
+        if commutes && at == def + 1 {
+            OperandSpec {
+                constraint: Constraint::Commutes,
+                ..spec
+            }
+        } else {
+            spec
+        }
     }));
     registers::Inst {
         operands: inst.operands,
@@ -169,24 +201,24 @@ mod tests {
             let one = builder.constant(Class::Word, 1);
             let two = builder.constant(Class::Word, 2);
             let value = builder.binary(Binary::Add, one, two);
-            let quotient = builder.binary(Binary::Div, value, value);
-            builder.ret(&[quotient]);
+            let high = builder.binary(Binary::MulHigh, value, value);
+            builder.ret(&[high]);
         });
         let selected = select(&program).unwrap();
-        let divide = selected
+        let multiply = selected
             .instructions
             .iter()
-            .position(|inst| inst.opcode == Opcode::Divide)
+            .position(|inst| inst.opcode == Opcode::MultiplyHigh)
             .unwrap();
         let (_, allocation) =
             registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
         assert_eq!(
-            allocation.operands[selected.instructions[registers::InstId::at(divide)]
+            allocation.operands[selected.instructions[registers::InstId::at(multiply)]
                 .operands
                 .range()],
             [Location::Register(Reg::Rax), Location::Register(Reg::Rcx)]
         );
-        let uses = selected.instructions[registers::InstId::at(divide)]
+        let uses = selected.instructions[registers::InstId::at(multiply)]
             .operands
             .range();
         assert_ne!(allocation.sources[uses.clone()], allocation.operands[uses]);
@@ -570,5 +602,77 @@ mod tests {
             assert!(!stored(&instructions, false), "recursive {recursive}");
             assert!(stored(&instructions, true), "recursive {recursive}");
         }
+    }
+
+    /// `a % b`, then Euclid's loop from `b` and that remainder, which takes
+    /// its remainders only where the divisor is not zero.
+    fn remainders() -> Program {
+        let (mut program, main) = Program::new("main");
+        let euclid = program.declare("euclid", &[Class::Word, Class::Word], &[Class::Word]);
+        program.define(euclid, |builder, args| {
+            let first = builder.binary(Binary::Mod, args[0], args[1]);
+            let answer = builder.loop_(&[args[1], first], &[Class::Word], |builder, state| {
+                let zero = builder.constant(Class::Word, 0);
+                let done = builder.compare(Relation::Equal, state[1], zero);
+                builder.if_(
+                    done,
+                    &[],
+                    |builder| builder.break_(&[state[0]]),
+                    |builder| {
+                        let rest = builder.binary(Binary::Mod, state[0], state[1]);
+                        builder.continue_(&[state[1], rest]);
+                    },
+                );
+            });
+            builder.ret(&answer);
+        });
+        program.define(main, |builder, _| {
+            let twelve = builder.constant(Class::Word, 12);
+            let eight = builder.constant(Class::Word, 8);
+            let result = builder.call(euclid, &[twelve, eight]);
+            builder.ret(&result);
+        });
+        program
+    }
+
+    /// Only the remainder whose divisor may be zero tests it first, and
+    /// neither moves the remainder out of `rdx`.
+    #[test]
+    fn only_a_divisor_that_may_be_zero_is_tested() {
+        use crate::machine::{Alu, Inst};
+        let allocated = crate::selected::select_and_allocate(&remainders()).unwrap();
+        let instructions = allocated.instructions();
+        let divisions: Vec<_> = instructions
+            .iter()
+            .enumerate()
+            .filter_map(|(at, inst)| match *inst {
+                Inst::Divide { divisor, .. } => Some((at, divisor)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(divisions.len(), 2);
+        let tested = divisions
+            .iter()
+            .filter(|&&(at, divisor)| {
+                instructions[at.saturating_sub(4)..at].iter().any(|inst| {
+                    *inst
+                        == Inst::Alu {
+                            op: Alu::Test,
+                            dst: divisor,
+                            src: divisor,
+                            bits: 64,
+                        }
+                })
+            })
+            .count();
+        assert_eq!(tested, 1);
+        assert!(!instructions.iter().any(|inst| matches!(
+            inst,
+            Inst::Move {
+                dst: Reg::Rax,
+                src: Reg::Rdx,
+                ..
+            }
+        )));
     }
 }

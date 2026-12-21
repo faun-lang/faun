@@ -237,6 +237,78 @@ fn position_from_an_independent_count_is_checked() {
     assert_eq!(returned(&value, value.entry()), [1u8.into()]);
 }
 
+/// A walk as [`projected`] counts it, whose rounds convert the length to
+/// `inside` again before taking what is left from it, as a loop does that
+/// reads the length of a list it writes: the count left starts at the
+/// length's low eight bits. Where it `pauses`, the first round steps
+/// neither count.
+fn reconverted(inside: Class, pauses: bool) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let class = Class::fixed(8);
+        let zero = b.constant(class, 0);
+        let sum = b.constant(Class::Word, 0);
+        let len = b.constant(Class::Word, 258);
+        let left = b.convert(class, len);
+        let result = b.loop_(&[zero, left, sum], &[Class::Word], |b, now| {
+            let [done, left, sum] = [now[0], now[1], now[2]];
+            let empty = b.compare(Relation::Equal, left, zero);
+            b.exit_if(empty, |b| b.break_(&[sum]));
+            if pauses {
+                let unstarted = b.compare(Relation::Equal, sum, zero);
+                let seven = b.constant(Class::Word, 7);
+                b.exit_if(unstarted, |b| b.continue_(&[done, left, seven]));
+            }
+            let length = b.convert(inside, len);
+            let at = b.binary_at(Class::Word, Binary::Monus, length, left);
+            let below = b.compare(Relation::Less, at, len);
+            let read = b.binary_at(Class::Word, Binary::Mul, at, below);
+            let sum = b.binary_at(Class::Word, Binary::Add, sum, read);
+            let one = b.constant(class, 1);
+            let done = b.binary(Binary::Add, done, one);
+            let left = b.binary(Binary::Sub, left, one);
+            b.continue_(&[done, left, sum]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn position_from_a_length_converted_again_is_the_count_done() {
+    let source = reconverted(Class::fixed(8), false);
+    validate(&source).unwrap();
+    let value = counters(&source);
+    validate(&value).unwrap();
+    assert_eq!(carried(&value), [2]);
+    assert_eq!(comparisons(&value), 0);
+    assert_eq!(returned(&value, value.entry()), [1u8.into()]);
+}
+
+/// The length's low four bits are its low eight here, but nothing says so
+/// of a length in general.
+#[test]
+fn position_from_a_length_converted_otherwise_is_checked() {
+    let source = reconverted(Class::fixed(4), false);
+    validate(&source).unwrap();
+    let value = counters(&source);
+    validate(&value).unwrap();
+    assert_eq!(carried(&value), [3]);
+    assert_eq!(comparisons(&value), 1);
+    assert_eq!(returned(&value, value.entry()), [1u8.into()]);
+}
+
+#[test]
+fn position_from_a_count_a_round_leaves_alone_is_checked() {
+    let source = reconverted(Class::fixed(8), true);
+    validate(&source).unwrap();
+    let value = counters(&source);
+    validate(&value).unwrap();
+    assert_eq!(carried(&value), [3]);
+    assert_eq!(comparisons(&value), 1);
+    assert_eq!(returned(&value, value.entry()), [8u8.into()]);
+}
+
 fn countdown(shared_extent: bool) -> Program {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {

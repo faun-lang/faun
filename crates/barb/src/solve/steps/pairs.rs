@@ -18,6 +18,14 @@ pub(crate) struct Pair {
     anchors: Vec<usize>,
 }
 
+/// One of a pair starts as an anchor times at most `factor`, the other at
+/// most `offset`.
+#[derive(Clone, Copy)]
+struct Multiple {
+    factor: Bound,
+    offset: Bound,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Span {
     low: Bound,
@@ -34,6 +42,8 @@ pub(crate) struct PairBounds {
 struct Ceiling {
     difference: Bound,
     quotient: Bound,
+    /// The most the pair's sum can be where the anchor is zero.
+    at_zero: Bound,
 }
 
 pub(super) fn find(calls: &[Vec<Option<Moved>>], params: usize) -> Vec<Pair> {
@@ -160,9 +170,13 @@ impl Pair {
         let ceilings = self
             .anchors
             .iter()
-            .map(|&anchor| Ceiling {
-                difference: self.ceiling(anchor, values, relations),
-                quotient: self.quotient_limit(anchor, values, products),
+            .map(|&anchor| {
+                let multiple = self.multiple(anchor, values, products);
+                Ceiling {
+                    difference: self.ceiling(anchor, values, relations),
+                    quotient: multiple.map_or(INFINITE, |m| m.factor + m.offset),
+                    at_zero: multiple.map_or(INFINITE, |m| m.offset),
+                }
             })
             .collect();
         Some(PairBounds { span, ceilings })
@@ -245,15 +259,16 @@ impl Pair {
 
     // Anchors are invariant and the sum of the pair cannot grow.
     // Starting at d*k + offset bounds either counter divided by d
-    // by k + offset, including d = 0 where division gives zero.
-    fn quotient_limit(
+    // by k + offset, including d = 0 where division gives zero. There
+    // the sum is at most the offset, so a greater sum has d past zero.
+    fn multiple(
         &self,
         divisor: usize,
         values: &[Bounds],
         products: &[ProductLimit],
-    ) -> Bound {
+    ) -> Option<Multiple> {
         if !self.resets.is_empty() {
-            return INFINITE;
+            return None;
         }
         products
             .iter()
@@ -266,10 +281,12 @@ impl Pair {
                 } else {
                     return None;
                 };
-                Some(Bound::from(p.high) + Bound::from(values[offset].high?))
+                Some(Multiple {
+                    factor: Bound::from(p.high),
+                    offset: Bound::from(values[offset].high?),
+                })
             })
-            .min()
-            .unwrap_or(INFINITE)
+            .min_by_key(|multiple| multiple.factor + multiple.offset)
     }
 
     pub(in crate::solve) fn quotient(
@@ -283,6 +300,18 @@ impl Pair {
         }
         let at = self.anchors.iter().position(|&a| a == divisor)?;
         u64::try_from(starting.ceilings[at].quotient).ok()
+    }
+
+    /// Each anchor with the most the pair's sum can be where it is zero.
+    pub(crate) fn sums_at_zero<'a>(
+        &'a self,
+        starting: &'a PairBounds,
+    ) -> impl Iterator<Item = (usize, Bound)> + 'a {
+        self.anchors
+            .iter()
+            .copied()
+            .zip(starting.ceilings.iter().map(|ceiling| ceiling.at_zero))
+            .filter(|&(_, limit)| limit < INFINITE)
     }
 
     pub(crate) fn ceilings<'a>(
@@ -509,6 +538,7 @@ impl PairBounds {
             let next = Ceiling {
                 difference: widen_bound(old.difference, found.difference),
                 quotient: widen_bound(old.quotient, found.quotient),
+                at_zero: widen_bound(old.at_zero, found.at_zero),
             };
             grew |= next != *old;
             *old = next;

@@ -70,6 +70,9 @@ pub struct Type {
     /// Whether diagnostic rendering writes this type at each use rather than
     /// as a separate declaration.
     pub(super) display: TypeDisplay,
+    /// Whether a type shaped as a sequence is stored as a chain of cells:
+    /// see `chains`.
+    pub(super) chained: bool,
     pub(super) definition: TypeDefinition,
 }
 
@@ -93,6 +96,13 @@ impl Type {
     #[must_use]
     pub const fn is_inline(&self) -> bool {
         matches!(self.display, TypeDisplay::Inline)
+    }
+
+    /// Whether the type is shaped as a sequence and stored as a chain of
+    /// cells, since the program extends values of it that are still in use.
+    #[must_use]
+    pub const fn is_chained(&self) -> bool {
+        self.chained
     }
 
     /// Constructors are assigned once, including an empty run for an empty type.

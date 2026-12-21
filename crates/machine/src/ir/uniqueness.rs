@@ -5,6 +5,9 @@
 //! entry and reuse it on each iteration. Only plain elements qualify because
 //! replacing them releases no claims, and appending them writes none.
 //! A replacement can leave fields already stored in its destination alone.
+//! Establishing it copies a shared buffer, so a loop does so only for a
+//! buffer that a write in place relies on: a loop that only reads its
+//! buffer, or reserves room in it, keeps the buffer it was passed.
 //!
 //! A buffer's count changes only where a value holding it is claimed or
 //! given up, which ownership shows as a use of that value. Appending returns
@@ -158,7 +161,7 @@ pub(super) struct Slice {
 /// What a loop does to the buffer it owns, which says where a copy puts
 /// the elements: at the end of its room for replacing, as a replacement
 /// copies, and at the start for appending, as an append does.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Rewrite {
     Replacing,
     Appending,
@@ -546,6 +549,10 @@ impl<'a> Walk<'a> {
             }
             carried = kept;
         }
+        // Removing from the set leaves the rest in the order they had, which
+        // is the order a loop's buffers are copied in.
+        let relied = self.relied_on(plain, &carried);
+        carried.retain(|buffer| relied.contains(buffer));
         let mut known = Fresh::default();
         for &(body, index) in &carried {
             let (entered, site) = self.initial(body, index);
@@ -569,6 +576,55 @@ impl<'a> Walk<'a> {
         self.written_in_place(plain, &carried, &mut known, found);
     }
 
+    /// The buffers of `carried` whose uniqueness a write in place relies
+    /// on: the buffer of such a write, followed back through the arms of a
+    /// conditional and out of a loop, and then the buffer each of these
+    /// enters its loop as or continues from. A loop that only reads its
+    /// buffer, or passes it to writes that test or copy it themselves,
+    /// relies on none, and establishing uniqueness on its entry would copy
+    /// a shared buffer for nothing. The result assumes only its own
+    /// members, so each of them still carries its own buffer.
+    fn relied_on(&self, plain: &dyn Fn(ShapeId) -> bool, carried: &Carried) -> Carried {
+        let mut known = Fresh::default();
+        let mut pending: Vec<ValueId> = self
+            .ops
+            .iter()
+            .filter_map(|instruction| self.in_place(instruction, plain, carried, &mut known))
+            .collect();
+        let mut seen = HashSet::default();
+        let mut relied = Carried::default();
+        // Every value reached is unique while `carried` are, so each is a
+        // write's result or leads only to buffers of `carried`.
+        while let Some(value) = pending.pop() {
+            if !seen.insert(value) {
+                continue;
+            }
+            match self.defs.get(&value) {
+                Some(&Def::Result(at, index)) => {
+                    let exits = match self.ops[at].op {
+                        Op::If { .. } => self.yields.get(&at),
+                        Op::Loop { body, .. } => self.breaks.get(&body),
+                        _ => None,
+                    };
+                    pending.extend(exits.into_iter().flatten().map(|exit| exit.values[index]));
+                }
+                Some(&Def::Carried(body, index)) => {
+                    relied.insert((body, index));
+                    // A buffer that may be shared on entry is copied there,
+                    // so nothing relies on where it came from.
+                    let (entered, site) = self.initial(body, index);
+                    if self.fresh(entered, carried, &mut known) && self.moved(entered, site) {
+                        pending.push(entered);
+                    }
+                    let rounds = self.continues.get(&body).into_iter().flatten();
+                    pending.extend(rounds.map(|round| round.values[index]));
+                }
+                None => {}
+            }
+        }
+        relied
+    }
+
     /// Each replacement and append written in place, its buffer one
     /// nothing else holds.
     fn written_in_place(
@@ -579,9 +635,7 @@ impl<'a> Walk<'a> {
         found: &mut Unique,
     ) {
         for (at, instruction) in self.ops.iter().enumerate() {
-            let Instruction {
-                op, results, site, ..
-            } = instruction;
+            let Instruction { op, results, .. } = instruction;
             let (Op::BufferReplace { operands, shape } | Op::BufferAppend { operands, shape }) =
                 *op
             else {
@@ -607,7 +661,7 @@ impl<'a> Walk<'a> {
                     found.kept_claims.insert(results[0], kept);
                 }
             }
-            if plain(shape) && self.fresh(buffer, carried, known) && self.moved(buffer, *site) {
+            if self.in_place(instruction, plain, carried, known).is_some() {
                 if matches!(op, Op::BufferAppend { .. }) {
                     found.appended.insert(results[0]);
                 } else {
@@ -616,6 +670,26 @@ impl<'a> Walk<'a> {
                 }
             }
         }
+    }
+
+    /// The buffer of `instruction`, where that is a replacement or an
+    /// append written with no count test: its elements plain, and its
+    /// buffer one nothing else holds that it is the last to use.
+    fn in_place(
+        &self,
+        instruction: &Instruction,
+        plain: &dyn Fn(ShapeId) -> bool,
+        carried: &Carried,
+        known: &mut Fresh,
+    ) -> Option<ValueId> {
+        let (Op::BufferReplace { operands, shape } | Op::BufferAppend { operands, shape }) =
+            instruction.op
+        else {
+            return None;
+        };
+        let buffer = self.source.values(operands)[0];
+        let alone = self.fresh(buffer, carried, known) && self.moved(buffer, instruction.site);
+        (plain(shape) && alone).then_some(buffer)
     }
 
     fn unchanged_fields(&self, at: usize, operands: Range, shape: ShapeId) -> Vec<usize> {
