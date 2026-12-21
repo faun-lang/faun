@@ -2840,6 +2840,12 @@ fn refills_a_cleared_slot_only_when_unobserved() {
             let evaluation = run(&program, main, &[], 64);
             assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(3u8)]);
             no_live_objects(&program, &evaluation, config);
+            // Growing the empty outer list carries nothing. Only
+            // copying an already populated shared list needs the walk.
+            assert_eq!(
+                calls_to(&program, &evaluation, "seq.carry"),
+                u64::from(shared)
+            );
             if !shared {
                 assert_eq!(
                     calls_to(&program, &evaluation, "seq.own"),

@@ -266,14 +266,24 @@ impl Runtime {
             b.store(Width::Word, fresh, Offset::Words(LOW), first);
             b.store(Width::Word, fresh, Offset::Words(HIGH), high);
         }
-        let header = layout.element.header();
-        let from = element_at(b, object, header, stride, start, self.word_bits());
-        let to = element_at(b, fresh, header, stride, at, self.word_bits());
-        let bytes = b.binary(Binary::Mul, len, stride);
-        self.moving
-            .copy(b, BufferMove::new(from, bytes, to), Overlap::Disjoint);
-        if let Some(walkers) = layout.walkers {
-            b.call(walkers.carry, &[object, start, to, len]);
+        let copy = |b: &mut Builder<'_>| {
+            let header = layout.element.header();
+            let from = element_at(b, object, header, stride, start, self.word_bits());
+            let to = element_at(b, fresh, header, stride, at, self.word_bits());
+            let bytes = b.binary(Binary::Mul, len, stride);
+            self.moving
+                .copy(b, BufferMove::new(from, bytes, to), Overlap::Disjoint);
+            if let Some(walkers) = layout.walkers {
+                b.call(walkers.carry, &[object, start, to, len]);
+            }
+        };
+        // A queue may be empty even though its old buffer still owns
+        // removed elements. Release those, but there is nothing to copy
+        // and no claims to transfer to the new buffer.
+        if layout.walkers.is_some() {
+            b.when(len, copy);
+        } else {
+            copy(b);
         }
         b.call(layout.element.held.buffer, &[object]);
         fresh
