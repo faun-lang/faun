@@ -398,6 +398,12 @@ bounds one, such as a divisor compared with the most a word division takes,
 Machine IR's guarded naturals pass reads it as a number in the arm where
 the comparison held, as long as the bound is below half a word.
 
+The guard analysis also tells a target which divisors cannot be zero where
+they divide: one an enclosing arm tested against zero, as Euclid's loop
+does, or a loop parameter that starts and is passed on only as such a
+number. A division by zero is total in machine IR, and x86-64's `div`
+faults on it, so x86-64 tests the divisor first only where it may be zero.
+
 ## History
 
 - **2026-12-20:** a type of its own for each family of signed numbers.

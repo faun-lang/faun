@@ -135,7 +135,7 @@ pub mod word_rotates;
 
 pub use accumulate::accumulate;
 pub(crate) use accumulate::accumulate_if_needed;
-pub use bounds::conversions_taking_nothing;
+pub use bounds::{conversions_taking_nothing, nonzero_divisors};
 pub use builder::Builder;
 pub use choices::choose;
 pub(crate) use choices::choose_if_needed;

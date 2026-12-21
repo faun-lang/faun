@@ -86,6 +86,9 @@ struct Operand {
 #[derive(Clone, Copy)]
 pub(super) struct Assignment<'a> {
     pub(super) chunks: &'a [Chunk],
+    /// Whether each division of the source divides by a number that cannot
+    /// be zero there, indexed by the value it writes.
+    pub(super) nonzero_divisors: &'a [bool],
     pub(super) selected: &'a Selected,
     pub(super) liveness: &'a Liveness,
     pub(super) allocation: &'a Allocation,
@@ -106,6 +109,7 @@ pub(super) fn lower(
 
 struct Lowering<'a> {
     chunks: &'a [Chunk],
+    nonzero_divisors: &'a [bool],
     selected: &'a Selected,
     liveness: &'a Liveness,
     allocation: &'a Allocation,
@@ -155,6 +159,7 @@ impl<'a> Lowering<'a> {
         Self {
             selected,
             chunks: assignment.chunks,
+            nonzero_divisors: assignment.nonzero_divisors,
             liveness: assignment.liveness,
             allocation: assignment.allocation,
             order: assignment.order,
@@ -906,7 +911,12 @@ impl<'a> Lowering<'a> {
                 } else {
                     Division::Quotient
                 };
-                self.emit_division(division, operands[0], operands[1], reg(1)?);
+                let nonzero = inst.result.is_some_and(|result| {
+                    self.nonzero_divisors
+                        .get(result.index())
+                        .is_some_and(|&nonzero| nonzero)
+                });
+                self.emit_division(division, operands[0], operands[1], reg(1)?, nonzero);
             }
             (Opcode::Equal | Opcode::Below | Opcode::FloatNotAbove, Immediate::Bits(bits)) => {
                 let condition = if inst.opcode == Opcode::FloatNotAbove {
@@ -1355,7 +1365,14 @@ impl<'a> Lowering<'a> {
     /// remainder in `rdx`, where `div` writes each. A quotient by zero is
     /// zero and a remainder the dividend, which `div` would fault on, so a
     /// divisor that may be zero is tested first.
-    fn emit_division(&mut self, division: Division, dividend: VReg, divisor: VReg, by: Reg) {
+    fn emit_division(
+        &mut self,
+        division: Division,
+        dividend: VReg,
+        divisor: VReg,
+        by: Reg,
+        nonzero: bool,
+    ) {
         // DIV must see the full operands even if only a narrow result is used.
         let bits = self
             .significant_bits(dividend)
@@ -1365,7 +1382,7 @@ impl<'a> Lowering<'a> {
         } else {
             RegisterWidth::Word
         };
-        let may_be_zero = self.constant(divisor).is_none_or(|number| number == 0);
+        let may_be_zero = !nonzero && self.constant(divisor).is_none_or(|number| number == 0);
         match division {
             Division::Quotient if may_be_zero => {
                 let zero = self.out.asm.label();
