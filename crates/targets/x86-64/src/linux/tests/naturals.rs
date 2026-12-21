@@ -1,11 +1,6 @@
-use super::faun;
-
-include!("../../../../../machine/tests/support/runtime_naturals.rs");
-
-#[test]
-fn compares_source_naturals_before_exit() {
-    source_check(&crate::X86_64_LINUX, None);
-}
+use faun_driver::test_support as faun;
+use faun_machine::ir::{Binary, Class, Program};
+use faun_machine::targets::Target as _;
 
 #[test]
 fn wrappers_fit_programs_to_abi_limits() {
@@ -31,11 +26,6 @@ fn wrappers_fit_programs_to_abi_limits() {
         target.accepts(&prepared).unwrap();
         target.compile_machine_ir(&p).unwrap();
     }
-}
-
-#[test]
-fn runtime_naturals_write_all_result_bytes() {
-    check(&crate::X86_64_LINUX, None);
 }
 
 #[test]

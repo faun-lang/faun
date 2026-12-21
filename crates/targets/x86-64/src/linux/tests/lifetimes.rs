@@ -1,21 +1,11 @@
 use super::{TARGET, shared};
+use faun_machine::ir;
 use faun_machine::ir::{Binary, Class, FunctionId, Program, ShapeId};
 use faun_machine::programs::{self, CELLS};
 use faun_machine::targets::Target;
-use faun_machine::{ir, targets};
-
-#[path = "../../../../../machine/tests/support/runtime_lifetimes.rs"]
-mod fixture;
 
 const W: Class = Class::Word;
 const C: Class = Class::Cell(CELLS);
-
-#[test]
-fn nested_loops_reuse_tiny_heap() {
-    for exit in [fixture::NestedExit::Break, fixture::NestedExit::EarlyReturn] {
-        fixture::check(&crate::X86_64_LINUX, None, exit);
-    }
-}
 
 fn spine(p: &mut Program) -> Spine {
     let leaf = p.shape(&[W]);

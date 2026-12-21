@@ -1,9 +1,9 @@
 //! Target-specific limits; conformance cases and size baselines are shared.
 use crate::{Allocated, FramePointers, Options};
+use faun_driver::test_support as faun;
 use faun_machine::targets::Target;
 
 use crate::{X86_64_LINUX, X86_64Linux};
-use shared::{narrow, wide};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod floats;
@@ -11,15 +11,15 @@ mod floats;
 mod abi;
 
 mod layout;
-mod runtime_lifetimes;
-mod runtime_naturals;
+mod lifetimes;
+mod naturals;
 mod system_memory;
-
-#[path = "../../../../machine/tests/support/faun.rs"]
-mod faun;
 
 #[path = "../../../../machine/tests/support/backend.rs"]
 mod shared;
+
+#[path = "../../../../machine/tests/support/hosted.rs"]
+mod hosted;
 
 const TARGET: X86_64Linux = X86_64_LINUX;
 const RUNNER: Option<&str> = None;
@@ -120,29 +120,10 @@ fn reports_stack_overflow_from_globals_or_its_frame() {
     }
 }
 
-/// Frame slots, as written and as preparation leaves them.
+/// Each choice without a branch is a `cmov`.
 #[test]
-fn runs_frame_programs() {
-    for (name, program, status) in faun_machine::programs::frames::all() {
-        let prepared = TARGET
-            .prepare(&program)
-            .expect("a program with frame slots");
-        for program in [program, prepared] {
-            let expected = (i32::from(status), String::new());
-            assert_eq!(shared::execute(&program), expected, "{name}");
-        }
-    }
-}
-
-/// Choices without a branch, as written and as preparation leaves them,
-/// each a `cmov`.
-#[test]
-fn runs_select_programs() {
-    use faun_machine::programs::selects;
-    let mut programs = selects::narrow().to_vec();
-    programs.push(("wide numbers", selects::chooses_wide_numbers(), 2));
-    programs.push(("frame slots", selects::chooses_frame_slots(), 21));
-    for (name, program, status) in programs {
+fn selects_conditional_moves() {
+    for (name, program, _) in faun_machine::programs::selects::all() {
         let moves = allocate(&program)
             .expect("an allocated program")
             .instructions()
@@ -150,11 +131,6 @@ fn runs_select_programs() {
             .filter(|inst| matches!(inst, crate::Inst::MoveIf { .. }))
             .count();
         assert_eq!(moves, 1, "{name}");
-        let prepared = TARGET.prepare(&program).expect("a program that chooses");
-        for program in [program, prepared] {
-            let expected = (i32::from(status), String::new());
-            assert_eq!(shared::execute(&program), expected, "{name}");
-        }
     }
 }
 
@@ -162,13 +138,6 @@ fn runs_select_programs() {
 fn reports_stack_overflow_with_frame_slots() {
     let program = faun_machine::programs::frames::recurses_without_end();
     assert_eq!(shared::execute(&program).0, 3);
-}
-
-#[test]
-fn accepts_wide_and_narrow_programs() {
-    assert!(TARGET.accepts(&wide(70_000)).is_ok());
-    assert!(TARGET.accepts(&wide(4)).is_ok());
-    assert!(TARGET.accepts(&narrow(32)).is_ok());
 }
 
 fn division_case(

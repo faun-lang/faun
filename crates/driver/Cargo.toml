@@ -5,10 +5,15 @@ edition.workspace = true
 license.workspace = true
 description = "The Faun compiler's stages in order, and the standard library checked as it is built"
 
+# What the targets' tests share.
+[features]
+test-support = ["dep:faun-syntax", "faun-barb/test-support", "faun-machine/test-support"]
+
 [dependencies]
 faun-barb.workspace = true
 faun-frontend.workspace = true
 faun-machine.workspace = true
+faun-syntax = { workspace = true, optional = true }
 
 # The build script checks the standard library.
 [build-dependencies]

@@ -22,6 +22,7 @@
 //! whole, so a change that makes it cheaper is seen lowering its figures,
 //! where the rungs past it rise by as much without changing.
 
+use faun_driver::test_support as faun;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -29,9 +30,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use faun_machine::targets::Target;
 use faun_mos6502::Mos6502Sim65;
-
-#[path = "../../../machine/tests/support/faun.rs"]
-mod faun;
 
 /// What every rung but the first is measured past, for a rung that asks
 /// for `asked` bytes: the read, released, and its one test, for an error.

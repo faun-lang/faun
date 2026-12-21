@@ -1,28 +1,20 @@
 //! Tests of the limits specific to this target. The conformance cases and
 //! size baselines are shared.
+use faun_driver::test_support as faun;
 use faun_machine::programs;
 use faun_machine::targets::Target;
 
 use crate::Wasm32Wasi;
-use shared::{EXIT_ZERO, bytes, execute, narrow, read, status, wide};
-
-#[path = "../../../machine/tests/support/faun.rs"]
-mod faun;
+use shared::{EXIT_ZERO, bytes, execute, read, status};
 
 #[path = "../../../machine/tests/support/backend.rs"]
 mod shared;
 
+#[path = "../../../machine/tests/support/hosted.rs"]
+mod hosted;
+
 const TARGET: Wasm32Wasi = Wasm32Wasi;
 const RUNNER: Option<&str> = Some("wasmtime");
-
-#[test]
-fn accepts_fixed_widths_up_to_64_bits() {
-    assert!(TARGET.accepts(&wide(70_000)).is_ok());
-    assert!(TARGET.accepts(&wide(4)).is_ok());
-    assert!(TARGET.accepts(&narrow(32)).is_ok());
-    assert!(TARGET.accepts(&narrow(33)).is_ok());
-    assert!(TARGET.accepts(&narrow(64)).is_ok());
-}
 
 /// `proc_exit(0)` at the end of the entry needs no import, memory or data.
 #[test]
@@ -30,42 +22,6 @@ fn zero_exit_compiles_like_empty_program() {
     assert_eq!(execute(&programs::empty()).1, "");
     let written = read(EXIT_ZERO).expect("a program");
     assert_eq!(bytes(&written), bytes(&programs::empty()));
-}
-
-/// Frame slots, as written and as preparation leaves them.
-#[test]
-fn runs_frame_programs() {
-    for (name, program, status) in programs::frames::all() {
-        let prepared = TARGET
-            .prepare(&program)
-            .expect("a program with frame slots");
-        for program in [program, prepared] {
-            assert_eq!(
-                execute(&program),
-                (i32::from(status), String::new()),
-                "{name}"
-            );
-        }
-    }
-}
-
-/// Choices without a branch, as written and as preparation leaves them.
-#[test]
-fn runs_select_programs() {
-    use programs::selects;
-    let mut programs = selects::narrow().to_vec();
-    programs.push(("wide numbers", selects::chooses_wide_numbers(), 2));
-    programs.push(("frame slots", selects::chooses_frame_slots(), 21));
-    for (name, program, status) in programs {
-        let prepared = TARGET.prepare(&program).expect("a program that chooses");
-        for program in [program, prepared] {
-            assert_eq!(
-                execute(&program),
-                (i32::from(status), String::new()),
-                "{name}"
-            );
-        }
-    }
 }
 
 /// Slots that run out of room end the program as a deep stack of calls
@@ -96,6 +52,20 @@ fn runs_multivalue_function_and_region_abis() {
         programs::abi::Transfer::LoopResults,
     ] {
         assert_eq!(status(&programs::abi::region(kind, 3)), 0);
+    }
+}
+
+#[test]
+fn compile_accepts_multivalue_abis() {
+    use programs::abi;
+    for program in [
+        abi::function(7, 3),
+        abi::pointer_pair(),
+        abi::region(abi::Transfer::LoopState, 3),
+    ] {
+        TARGET
+            .compile_machine_ir(&program)
+            .expect("compile has no native-only gate");
     }
 }
 

@@ -10,6 +10,7 @@
 //! its cycles past that one's. Lower the ratchets when codegen improves, and
 //! explain any increase.
 
+use faun_driver::test_support as faun;
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
@@ -20,9 +21,6 @@ use faun_mos6502::Mos6502Sim65;
 
 #[path = "../../../machine/tests/support/expressions.rs"]
 mod expressions;
-#[path = "../../../machine/tests/support/faun.rs"]
-mod faun;
-
 use expressions::{CASES, COUNTS, Case, baseline};
 
 // Case, image bytes past the baseline's, and the most cycles past the

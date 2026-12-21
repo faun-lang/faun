@@ -7,11 +7,12 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 
+use faun_driver::test_support as faun;
 use faun_machine::ir::{Binary, Class, Op, Program, ValueId};
 use faun_machine::programs;
 use faun_machine::targets::Target;
 
-use super::{RUNNER, TARGET, faun};
+use super::{RUNNER, TARGET};
 
 #[path = "backend/arithmetic.rs"]
 mod arithmetic;

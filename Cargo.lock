@@ -291,7 +291,6 @@ dependencies = [
  "faun-frontend",
  "faun-machine",
  "faun-regalloc",
- "faun-syntax",
  "rustc-hash",
  "sha2",
 ]
@@ -301,9 +300,9 @@ name = "faun-armv6m"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
+ "faun-driver",
  "faun-machine",
  "faun-regalloc",
- "faun-syntax",
 ]
 
 [[package]]
@@ -322,6 +321,7 @@ dependencies = [
  "faun-barb",
  "faun-frontend",
  "faun-machine",
+ "faun-syntax",
 ]
 
 [[package]]
@@ -369,7 +369,6 @@ dependencies = [
  "faun-driver",
  "faun-frontend",
  "faun-machine",
- "faun-syntax",
  "rustc-hash",
 ]
 
@@ -400,7 +399,6 @@ dependencies = [
  "faun-driver",
  "faun-frontend",
  "faun-machine",
- "faun-syntax",
 ]
 
 [[package]]
@@ -412,7 +410,6 @@ dependencies = [
  "faun-frontend",
  "faun-machine",
  "faun-regalloc",
- "faun-syntax",
  "rustc-hash",
 ]
 

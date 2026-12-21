@@ -11,8 +11,8 @@ faun-machine.workspace = true
 faun-regalloc.workspace = true
 
 [dev-dependencies]
+faun-driver = { workspace = true, features = ["test-support"] }
 faun-machine = { workspace = true, features = ["test-support"] }
-faun-syntax.workspace = true
 
 [lints]
 workspace = true

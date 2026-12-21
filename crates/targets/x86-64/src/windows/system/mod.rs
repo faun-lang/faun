@@ -13,8 +13,6 @@
 mod clocks;
 mod files;
 mod streams;
-#[cfg(test)]
-mod tests;
 
 use crate::{
     Alu, Builder, Condition, Emitter, FMA, MemoryWidth, ProgramUses, Raw, Reg, RegisterWidth,
@@ -334,4 +332,15 @@ fn grow(builder: &mut Builder, args: &[VReg]) -> VReg {
     );
     let none = builder.word(NO_MEMORY);
     builder.select(address, address, none)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routines_match_declarations() {
+        let names = ROUTINES.iter().map(|&(name, _)| name);
+        faun_driver::test_support::check_routines(&crate::X86_64_WINDOWS, names);
+    }
 }

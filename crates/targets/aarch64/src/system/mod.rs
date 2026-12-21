@@ -14,8 +14,6 @@ mod clocks;
 mod control;
 mod network;
 mod streams;
-#[cfg(test)]
-mod tests;
 
 use crate::machine::Reg;
 use crate::select::{Arm64, Counter, Extra, Opcode};
@@ -318,5 +316,16 @@ impl<'s, 'a> Builder<'s, 'a> {
         }
         self.block = join;
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routines_match_declarations() {
+        let names = ROUTINES.iter().map(|&(name, _)| name);
+        faun_driver::test_support::check_routines(&crate::Aarch64Macos, names);
     }
 }

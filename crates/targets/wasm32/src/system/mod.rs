@@ -9,8 +9,6 @@ mod control;
 mod floats;
 mod memory;
 mod streams;
-#[cfg(test)]
-mod tests;
 
 use crate::lower::Site;
 
@@ -100,4 +98,25 @@ pub(crate) fn find(name: &str) -> Option<Routine> {
         .iter()
         .find(|&&(routine, _)| routine == name)
         .map(|&(_, routine)| routine)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routines_match_declarations() {
+        let names = ROUTINES.iter().map(|&(name, _)| name);
+        faun_driver::test_support::check_routines(&crate::Wasm32Wasi, names);
+    }
+
+    /// Every binary64 computation the compiler may ask for is in the table, as
+    /// a wasm word is narrower than its pattern.
+    #[test]
+    fn performs_every_wide_float() {
+        use faun_machine::targets::Target as _;
+        for float in faun_machine::platform::WideFloat::ALL {
+            assert!(crate::Wasm32Wasi.provides(float.name()), "{}", float.name());
+        }
+    }
 }
