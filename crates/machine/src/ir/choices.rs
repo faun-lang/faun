@@ -76,15 +76,9 @@ fn chosen(
                 condition,
                 then_region,
                 else_region,
-            } if distance(program, defined, condition, [then_region, else_region])
-                || !results.iter().any(|result| tested.contains(result))
-                    && (is_unpredictable(defined, condition, 0)
-                        || follows_choice(
-                            program,
-                            defined,
-                            condition,
-                            [then_region, else_region],
-                        )) =>
+            } if !results.iter().any(|result| tested.contains(result))
+                && (is_unpredictable(defined, condition, 0)
+                    || follows_choice(program, defined, condition, [then_region, else_region])) =>
             {
                 Leaving::of(program, [then_region, else_region], results).map(|_| condition)
             }
@@ -179,57 +173,6 @@ fn include_yields(program: &Program, mut tested: HashSet<ValueId>) -> HashSet<Va
             return tested;
         }
     }
-}
-
-/// A loaded absolute difference often feeds another comparison. Neither
-/// arm yields a known outcome for that test, so there is no branch to
-/// thread. Both subtractions can run in a word: only the discarded one
-/// can underflow.
-fn distance(
-    program: &Program,
-    defined: &Definitions<'_>,
-    condition: ValueId,
-    arms: [RegionId; 2],
-) -> bool {
-    let Some(Op::Compare {
-        relation: Relation::Less,
-        left,
-        right,
-    }) = defined.op(condition)
-    else {
-        return false;
-    };
-    let [then, otherwise] = arms;
-    difference(program, then) == Some([right, left])
-        && difference(program, otherwise) == Some([left, right])
-        && (is_unpredictable(defined, condition, 0)
-            || [left, right]
-                .into_iter()
-                .any(|v| loaded_choice(program, defined, v, 0)))
-}
-
-/// A subtraction used only as the arm's answer. Widening it cannot
-/// change an intermediate value used by another operation.
-fn difference(program: &Program, arm: RegionId) -> Option<[ValueId; 2]> {
-    let [
-        Op::Binary {
-            op: Binary::Sub,
-            left,
-            right,
-        },
-    ] = *program.ops(arm)
-    else {
-        return None;
-    };
-    let &[answer] = program.yielded(arm)? else {
-        return None;
-    };
-    let (_, results) = program.walk(arm).next()?;
-    (results == [answer]
-        && [left, right, answer]
-            .into_iter()
-            .all(|v| program.class(v).fits(Class::Word, program.word())))
-    .then_some([left, right])
 }
 
 /// A bound applied to a data-dependent choice can be just as
@@ -518,18 +461,7 @@ fn speculated(source: &Program, arms: [RegionId; 2]) -> Option<HashMap<ValueId, 
             let &[result] = results else {
                 return None;
             };
-            let class = if matches!(
-                op,
-                Op::Binary {
-                    op: Binary::Sub,
-                    ..
-                }
-            ) && difference(source, arm).is_some()
-            {
-                Class::Word
-            } else {
-                computed_at(source, &widened, *op, result)?
-            };
+            let class = computed_at(source, &widened, *op, result)?;
             if class != source.class(result) {
                 widened.insert(result, class);
             }
