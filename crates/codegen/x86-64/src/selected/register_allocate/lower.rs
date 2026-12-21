@@ -1204,7 +1204,9 @@ impl<'a> Lowering<'a> {
         let disp = displacement(chunk.offset)?;
         let out = Self::byte_steps(asm, chunk, args, wide, disp, addr);
         if chunk.format.is_some() {
-            asm.packed(Packed::StoreFloats(addr(args[1]), disp), out, out);
+            let mut dest = addr(args[1]);
+            dest.scale -= u8::from(chunk.paired);
+            asm.packed(Packed::StoreFloats(dest, disp), out, out);
         } else if wide {
             asm.packed(Packed::StoreWide(addr(args[1]), disp), out, out);
         } else {
@@ -1222,8 +1224,14 @@ impl<'a> Lowering<'a> {
         disp: i32,
     ) {
         use crate::machine::Packed;
-        if chunk.format.is_some() {
+        if let Some(format) = chunk.format {
             asm.packed(Packed::LoadFloats(addr, disp), r, r);
+            if chunk.paired {
+                // Overlap the loads by one element so the high load
+                // ends exactly at the last requested pixel.
+                let shift = if format.bits() == 64 { 24 } else { 28 };
+                asm.packed(Packed::EvenFloats(format, addr, disp + shift), r, r);
+            }
         } else if chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen {
             asm.packed(Packed::LoadWide(addr, disp), r, r);
         } else {
@@ -1251,6 +1259,7 @@ impl<'a> Lowering<'a> {
                     // Selection proved each input is consumed just once.
                     // Never commute the operands to fold a left-hand load.
                     if let Some(&Step::Float(float, left, right)) = steps.peek()
+                        && !chunk.paired
                         && right == regs.len()
                         && left != right
                     {

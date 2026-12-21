@@ -1,9 +1,9 @@
-//! A clamped coordinate has unit stride only between its two edges.
+//! A clamped coordinate has constant stride only between its two edges.
 //! Check the lower edge at entry and shorten the run at the upper edge.
 //! Coordinates invariant across a row can keep their scalar choices.
 use super::{
-    Binary, Builder, Class, HashMap, Kind, Lane, Map, Op, Program, Rebuild, RegionId, Relation,
-    ValueId, W,
+    Binary, Builder, Class, Direction, HashMap, Kind, Lane, Map, Op, Program, Rebuild, RegionId,
+    Relation, ValueId, W,
 };
 
 pub(super) enum Limit {
@@ -25,15 +25,14 @@ impl Map {
         out: ValueId,
     ) -> Option<()> {
         let result = match op {
-            Op::Binary {
-                op: Binary::Xor,
-                left,
-                right,
-            } if matches!(kind(k, left), Kind::Float)
-                && p.constant_value(right) == Some(self.walk.format?.sign())
-                && super::word_limit(p.class(out)) >= self.walk.format?.greatest() =>
-            {
-                Kind::Flipped(left)
+            Op::Shift {
+                direction: Direction::Up,
+                by: 1,
+                value,
+            } if matches!(kind(k, value), Kind::Index) => {
+                self.paired = true;
+                self.addresses.push((op, out));
+                Kind::Pair
             }
             Op::Compare {
                 relation,
@@ -58,6 +57,24 @@ impl Map {
                 then_region,
                 else_region,
             } => return self.choice(p, k, condition, then_region, else_region, out),
+            _ => return self.stencil_value(p, k, op, out),
+        };
+        k.insert(out, result);
+        Some(())
+    }
+
+    fn stencil_value(&mut self, p: &Program, k: &mut Kinds, op: Op, out: ValueId) -> Option<()> {
+        let result = match op {
+            Op::Binary {
+                op: Binary::Xor,
+                left,
+                right,
+            } if matches!(kind(k, left), Kind::Float)
+                && p.constant_value(right) == Some(self.walk.format?.sign())
+                && super::word_limit(p.class(out)) >= self.walk.format?.greatest() =>
+            {
+                Kind::Flipped(left)
+            }
             _ => return self.record(p, k, op, out, false),
         };
         k.insert(out, result);
@@ -67,7 +84,7 @@ impl Map {
     fn lower(&mut self, stride: Kind, left: ValueId, right: ValueId) -> Option<Kind> {
         match stride {
             Kind::Scalar => Some(Kind::Scalar),
-            Kind::Index => {
+            Kind::Index | Kind::Pair => {
                 self.clamps.push(Limit::Lower(left, right));
                 Some(stride)
             }
@@ -108,14 +125,14 @@ impl Map {
                 ));
                 Kind::Scalar
             }
-            (Kind::Scalar, Kind::Index, Relation::Less)
+            (Kind::Scalar, stride @ (Kind::Index | Kind::Pair), Relation::Less)
                 if identity(p, then_region, left) && identity(p, else_region, right) =>
             {
                 self.clamps.push(Limit::Upper(right, left));
                 self.addresses.push((Op::Convert { value: right }, out));
-                Kind::Index
+                stride
             }
-            (Kind::Index, Kind::Scalar, Relation::Less) => {
+            (Kind::Index | Kind::Pair, Kind::Scalar, Relation::Less) => {
                 self.bounds.push((left, right));
                 return self.checked_load(p, k, then_region, out);
             }
@@ -211,6 +228,13 @@ impl Map {
         mut bad: ValueId,
         mut n: ValueId,
     ) -> (ValueId, ValueId) {
+        if self.paired {
+            // Both the input counter and the byte span must fit one word.
+            let bits = super::floats::scale(self.walk.format.unwrap()) + 1;
+            let max = b.constant(W, u64::MAX >> bits);
+            let overflow = b.compare(Relation::Less, max, n);
+            bad = b.binary(Binary::Or, bad, overflow);
+        }
         if self.clamps.is_empty() {
             return (bad, n);
         }
@@ -222,6 +246,11 @@ impl Map {
                 }
                 Limit::Upper(at, max) => {
                     let room = b.binary_at(W, Binary::Monus, r.value(max), r.value(at));
+                    let room = if self.paired {
+                        b.shift(W, Direction::Down, room, 1)
+                    } else {
+                        room
+                    };
                     let shorter = b.compare(Relation::Less, room, n);
                     let shorter = b.convert(Class::fixed(1), shorter);
                     n = b.select(shorter, room, n);
