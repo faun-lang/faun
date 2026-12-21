@@ -127,6 +127,11 @@ impl Machine for X86 {
     fn byte_map(s: &mut Selector<'_, Self>, block: BlockId, id: usize) -> bool {
         use faun_machine::ir::byte_lanes::Step;
         let chunk = &s.source.byte_chunks()[id];
+        if chunk.paired
+            && !matches!(chunk.offset, faun_machine::ir::Offset::Bytes(d) if d <= i32::MAX - 28)
+        {
+            return false;
+        }
         let mut args = vec![chunk.index, chunk.dest];
         // Expand the batch as one instruction so 128- and 256-bit temporaries
         // cannot be spilled into word slots. Fall back to scalar operations if

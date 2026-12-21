@@ -120,12 +120,15 @@ impl Pass for Wide {
 }
 
 #[derive(Clone, Copy)]
-// Scalar values are loop invariant. An index advances by exactly one
-// until it wraps. Byte values carry an inclusive upper bound per lane.
+// Scalar values are loop invariant. Index and Pair advance by one
+// and two elements respectively. Scaled addresses count bytes.
+// Byte values carry an inclusive upper bound per lane.
 enum Kind {
     Scalar,
     Index,
+    Pair,
     Scaled,
+    ScaledPair,
     Float,
     Bytes(u64),
     Flipped(ValueId),
@@ -146,7 +149,8 @@ struct Map {
     reads: Vec<ValueId>,
     bounds: Vec<(ValueId, ValueId)>,
     clamps: Vec<clamps::Limit>,
-    narrow: Vec<ValueId>,
+    narrow: Vec<(ValueId, bool)>,
+    paired: bool,
 }
 
 fn word_limit(c: Class) -> u64 {
@@ -368,6 +372,7 @@ impl Map {
             bounds: vec![],
             clamps: vec![],
             narrow: vec![],
+            paired: false,
         };
         for (&op, outs) in ops {
             let [out] = *outs else { return None };
@@ -387,18 +392,39 @@ impl Map {
         {
             return None;
         }
-        if !map.clamps.is_empty() {
-            // Only advancing coordinates can wrap. Wait for the clamp
-            // limits before testing them against the shortened run.
-            for &(_, out) in &map.addresses {
-                if matches!(kind.get(&out), Some(Kind::Index))
+        map.check_strides(p, &kind)?;
+        Some(map)
+    }
+
+    fn check_strides(&mut self, p: &Program, kind: &HashMap<ValueId, Kind>) -> Option<()> {
+        // A single input counter drives all vector loads. A pair of
+        // input pixels advances the output by just one pixel.
+        if self.paired
+            && self
+                .reads
+                .iter()
+                .any(|v| !matches!(kind.get(v), Some(Kind::ScaledPair)))
+        {
+            return None;
+        }
+        if self.paired || !self.clamps.is_empty() {
+            for &(_, out) in &self.addresses {
+                if let Some(k @ (Kind::Index | Kind::Pair)) = kind.get(&out)
                     && word_limit(p.class(out)) < u64::MAX
                 {
-                    map.narrow.push(out);
+                    self.narrow.push((out, matches!(k, Kind::Pair)));
                 }
             }
         }
-        Some(map)
+        Some(())
+    }
+
+    fn inputs(&self, b: &mut Builder, n: ValueId) -> ValueId {
+        if self.paired {
+            b.shift(W, Direction::Up, n, 1)
+        } else {
+            n
+        }
     }
 
     fn record(
@@ -500,7 +526,8 @@ impl Map {
     ) {
         let skip = b.compare(Relation::Equal, n, zero);
         b.unless(skip, |b| {
-            let stride = b.constant(W, self.lanes());
+            let n = self.inputs(b, n);
+            let stride = b.constant(W, self.lanes() << u32::from(self.paired));
             b.loop_(&[zero], &[], |b, args| {
                 let i = args[0];
                 let chunk = self.describe(r, i, dest);
@@ -544,7 +571,8 @@ impl Map {
             r.plain(b, op, &[out]);
             // Keep checks beside their definitions when the run length
             // is known up front, so their inputs die immediately.
-            if self.clamps.is_empty()
+            if !self.paired
+                && self.clamps.is_empty()
                 && word_limit(r.source().class(out)) < u64::MAX
                 && !matches!(op, Op::Constant { .. })
             {
@@ -552,8 +580,9 @@ impl Map {
             }
         }
         let (mut bad, last) = self.limit_run(r, b, bad, last);
-        for &out in &self.narrow {
-            bad = check(b, bad, out, last);
+        let inputs = self.inputs(b, last);
+        for &(out, paired) in &self.narrow {
+            bad = check(b, bad, out, if paired { inputs } else { last });
         }
         (bad, last)
     }
@@ -570,12 +599,13 @@ impl Map {
         one: ValueId,
     ) -> (ValueId, ValueId, ValueId) {
         let (mut bad, last) = self.replay(r, b, bad, last);
+        let inputs = self.inputs(b, last);
         for &(at, end) in &self.bounds {
             let at = r.value(at);
             let end = r.value(end);
             let past = b.compare(Relation::Less, end, at);
             let room = b.binary_at(W, Binary::Sub, end, at);
-            let short = b.compare(Relation::Less, room, last);
+            let short = b.compare(Relation::Less, room, inputs);
             bad = b.binary(Binary::Or, bad, past);
             bad = b.binary(Binary::Or, bad, short);
         }
@@ -584,7 +614,19 @@ impl Map {
             .walk
             .format
             .map_or_else(|| self.batch.bytes(), |_| floats::BYTES);
-        let limit = b.constant(W, span - 1);
+        // With different strides the distance shrinks between batches.
+        // Exclude forward overlap across the entire input run.
+        let limit = if self.paired {
+            let bytes = b.shift(
+                W,
+                Direction::Up,
+                inputs,
+                floats::scale(self.walk.format.unwrap()),
+            );
+            b.binary(Binary::Sub, bytes, one)
+        } else {
+            b.constant(W, span - 1)
+        };
         for &v in &self.reads {
             let from = b.convert(W, r.value(v));
             let distance = b.binary(Binary::Sub, dest, from);
@@ -670,6 +712,8 @@ pub enum Step {
 /// The loop counter and the tail remain ordinary Machine IR.
 #[derive(Clone, Debug)]
 pub struct Chunk {
+    /// Load alternate elements. The batch index counts input elements.
+    pub paired: bool,
     pub format: Option<Format>,
     pub batch: Batch,
     pub index: ValueId,
@@ -688,6 +732,20 @@ impl Program {
 
 impl Map {
     fn describe(&self, r: &Rebuild<'_>, index: ValueId, dest: ValueId) -> Chunk {
+        let (steps, stored) = self.steps(r);
+        Chunk {
+            paired: self.paired,
+            format: self.walk.format,
+            batch: self.batch,
+            index,
+            dest,
+            offset: self.walk.offset,
+            steps,
+            stored,
+        }
+    }
+
+    fn steps(&self, r: &Rebuild<'_>) -> (Vec<Step>, usize) {
         let mut steps = vec![];
         let mut ids = HashMap::default();
         for &(lane, out) in &self.lanes {
@@ -721,15 +779,7 @@ impl Map {
             ids.insert(out, steps.len());
             steps.push(step);
         }
-        Chunk {
-            format: self.walk.format,
-            batch: self.batch,
-            index,
-            dest,
-            offset: self.walk.offset,
-            steps,
-            stored: ids[&self.walk.stored],
-        }
+        (steps, ids[&self.walk.stored])
     }
 }
 

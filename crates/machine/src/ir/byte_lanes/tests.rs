@@ -549,6 +549,8 @@ enum Stencil {
     Pretested,
     Positive(usize),
     WrongSign,
+    Pairs,
+    Mixed,
     WrongArm,
     ExtraStore,
 }
@@ -591,7 +593,12 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                         let ptr = b.convert(Class::Address, ptr);
                         b.load_as(memory, ptr, Offset::Bytes(0), Class::fixed(format.bits()))
                     };
-                    let left = load(b, index);
+                    let at = if matches!(kind, Stencil::Pairs | Stencil::Mixed) {
+                        b.shift(W, Direction::Up, column, 1)
+                    } else {
+                        index
+                    };
+                    let left = load(b, at);
                     let right = if matches!(
                         kind,
                         Stencil::Clamped(_) | Stencil::WrongArm | Stencil::Pretested
@@ -631,7 +638,12 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                             },
                         )[0]
                     } else {
-                        load(b, next)
+                        let other = if matches!(kind, Stencil::Pairs) {
+                            b.binary(Binary::Add, at, one)
+                        } else {
+                            next
+                        };
+                        load(b, other)
                     };
                     let sum = b.float(
                         Float {
@@ -819,4 +831,19 @@ fn rectify(b: &mut Builder, format: Format, x: ValueId, squares: usize, sign: u6
             b.yield_(&[result]);
         },
     )[0]
+}
+
+#[test]
+fn alternating_reads_require_a_common_stride_and_check_later_batches() {
+    for format in [Format::Binary32, Format::Binary64] {
+        for dest in [0, 8, 48, 128] {
+            let p = stencil(format, 15, 15, dest, Stencil::Pairs);
+            let expected = run(&p);
+            let wide = widen(p, Batch::Sixteen);
+            assert!(wide.byte_chunks()[0].paired);
+            assert_eq!(run(&wide).globals, expected.globals);
+        }
+        let p = stencil(format, 15, 15, 128, Stencil::Mixed);
+        assert!(widen(p, Batch::Sixteen).byte_chunks().is_empty());
+    }
 }
