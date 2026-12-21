@@ -26,8 +26,8 @@
 //! The remainder of a loop's count by a divisor its rounds do not change
 //! is not alike, but each round's is one past the last. The loop carries
 //! it: the first is worked out under the same tests, and each time the
-//! loop goes round it is stepped as [`super::stepped`] steps one, a sum, a
-//! test and a choice in place of a division. Enter through [`hoist`].
+//! loop goes round it is stepped, a sum, a test and a choice in place of a
+//! division. Enter through [`hoist`].
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -757,9 +757,27 @@ impl Pass for Hoist {
         let mut values = rebuild.args(terminator.values);
         for &(now, divisor) in carried {
             let divisor = rebuild.value(divisor);
-            values.push(super::stepped::step(b, now, divisor));
+            values.push(one_past(b, now, divisor));
         }
         b.leave(Exit::Continue, &values);
         true
     }
+}
+
+/// The word one past the word `remainder` as a remainder by `divisor`: one
+/// more, or zero where that is `divisor`.
+fn one_past(b: &mut Builder, remainder: ValueId, divisor: ValueId) -> ValueId {
+    let divisor = b.convert(Class::Word, divisor);
+    let one = b.constant(Class::Word, 1);
+    let next = b.binary_at(Class::Word, Binary::Add, remainder, one);
+    let around = b.compare(Relation::Equal, next, divisor);
+    b.if_(
+        around,
+        &[Class::Word],
+        |b| {
+            let zero = b.constant(Class::Word, 0);
+            b.yield_(&[zero]);
+        },
+        |b| b.yield_(&[next]),
+    )[0]
 }
