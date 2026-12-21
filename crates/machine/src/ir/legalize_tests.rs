@@ -1263,7 +1263,9 @@ fn moves_overlapping_words_within_buffer() {
         no_live_objects(&legalized, &evaluation, config);
         moves.push(calls_to(&legalized, &evaluation, "seq.move"));
     }
-    assert_eq!(moves[0] + 1, moves[1]);
+    // The compact helper also calls seq.move with zero bytes when the
+    // first push grows the empty list. The second call moves three words.
+    assert_eq!(moves, [0, 2]);
 }
 
 /// Lists of two-byte numbers, as a list of naturals below 65536 is held:
