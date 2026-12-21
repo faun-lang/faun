@@ -81,9 +81,10 @@ impl Inlining {
         {
             return None;
         }
-        let breakers = super::calls::breakers(program);
+        let calls = super::calls::graph(program);
+        let breakers = super::calls::breakers_in(&calls);
         Some(Self {
-            moved: moved(program, &breakers, fusion),
+            moved: moved(program, &calls, &breakers, fusion),
             breakers,
             costs: program
                 .functions()
@@ -238,8 +239,7 @@ enum Move {
     Cycle,
 }
 
-fn moved(program: &Program, breakers: &[bool], fusion: Fusion) -> Vec<Move> {
-    let calls = super::calls::graph(program);
+fn moved(program: &Program, calls: &[Vec<FnId>], breakers: &[bool], fusion: Fusion) -> Vec<Move> {
     let mut sites = vec![0usize; calls.len()];
     let mut caller = vec![None; calls.len()];
     for (at, called) in calls.iter().enumerate() {
@@ -255,7 +255,7 @@ fn moved(program: &Program, breakers: &[bool], fusion: Fusion) -> Vec<Move> {
             };
             if sites[at] != 1 || breakers[at] || !breakers[from.index()] {
                 Move::No
-            } else if reaches(&calls, FnId::at(at), from) {
+            } else if reaches(calls, FnId::at(at), from) {
                 Move::Cycle
             } else if !program.params(FnId::at(at)).is_empty()
                 && (fusion == Fusion::Done

@@ -17,7 +17,7 @@ use super::constant::OwnedConstant;
 use super::evaluate::{CannotFold, Evaluation, Evaluator};
 use super::facts::Recognised;
 use super::inline::{Fusion, InlineLimits, Inlining};
-use super::rules::{self, Rule, Step::Again, Step::Done};
+use super::rules::{self, Step::Again, Step::Done};
 use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, Range, SequenceOperation,
 };
@@ -301,8 +301,7 @@ fn rewrite(
     limits: FoldLimits,
     only: Option<&[FnId]>,
 ) {
-    let order = order(program, rules, only);
-    let mut rewrite = Rewrite::new(program, inlining, rules, limits);
+    let (mut rewrite, order) = Rewrite::new(program, inlining, rules, limits, only);
     let mut remaining = limits.work;
     // Keep function roots unchanged until inlining ends so the original costs
     // and depth limits still apply.
@@ -343,42 +342,60 @@ fn rewrite(
 
 /// Folding publishes each definition before visiting its callers so they can
 /// evaluate the rewritten body.
-fn order(program: &Program, rules: Rules, only: Option<&[FnId]>) -> Vec<FnId> {
+fn order(
+    program: &Program,
+    rules: Rules,
+    only: Option<&[FnId]>,
+    graph: Option<super::calls::Graph<'_>>,
+) -> Vec<FnId> {
+    let ordered = || {
+        graph
+            .unwrap_or_else(|| super::calls::Graph::new(program))
+            .callees_first()
+    };
     match only {
         Some(&[id]) => vec![id],
-        Some(ids) => super::calls::callees_first(program)
+        Some(ids) => ordered()
             .into_iter()
             .filter(|id| ids.contains(id))
             .collect(),
-        None if rules.evaluates() => super::calls::callees_first(program),
+        None if rules.evaluates() => ordered(),
         None => (0..program.functions().len()).map(FnId::at).collect(),
     }
 }
 
-type CallRule<'a> = Rule<Rewrite<'a>, Scope, Called, Atom>;
-fn call_rules<'a>() -> [CallRule<'a>; 11] {
-    const fn always(_: &Rewrite<'_>) -> bool {
-        true
+// Keep the ordered rules as direct calls. Each group shares its guard,
+// and the driver retries from the first rule whenever a site changes.
+impl Rewrite<'_> {
+    fn call_rule(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
+        if let Some(step) = self
+            .evaluated_call(scope, site)
+            .or_else(|| self.counted(scope, site))
+        {
+            return Some(step);
+        }
+        if self.rules.identities()
+            && let Some(step) = self
+                .float_double(site)
+                .or_else(|| self.one_less(site))
+                .or_else(|| self.identity(scope, site))
+        {
+            return Some(step);
+        }
+        if let Some(step) = self
+            .inlined(scope, site)
+            .or_else(|| self.shared_call(scope, site))
+        {
+            return Some(step);
+        }
+        if !self.rules.simplifies() {
+            return None;
+        }
+        self.chained(scope, site)
+            .or_else(|| self.offset(scope, site))
+            .or_else(|| self.associated(scope, site))
+            .or_else(|| self.reduced(scope, site))
     }
-    const fn identities(rewrite: &Rewrite<'_>) -> bool {
-        rewrite.rules.identities()
-    }
-    const fn algebra(rewrite: &Rewrite<'_>) -> bool {
-        rewrite.rules.simplifies()
-    }
-    [
-        Rule::new(always, Rewrite::evaluated_call),
-        Rule::new(always, Rewrite::counted),
-        Rule::new(identities, Rewrite::float_double),
-        Rule::new(identities, Rewrite::one_less),
-        Rule::new(identities, Rewrite::identity),
-        Rule::new(always, Rewrite::inlined),
-        Rule::new(always, Rewrite::shared_call),
-        Rule::new(algebra, Rewrite::chained),
-        Rule::new(algebra, Rewrite::offset),
-        Rule::new(algebra, Rewrite::associated),
-        Rule::new(algebra, Rewrite::reduced),
-    ]
 }
 
 struct Rewrite<'a> {
@@ -479,18 +496,21 @@ impl<'a> Rewrite<'a> {
         inlining: Option<Inlining>,
         rules: Rules,
         limits: FoldLimits,
-    ) -> Self {
+        only: Option<&[FnId]>,
+    ) -> (Self, Vec<FnId>) {
         let recognised = if matches!(rules, Rules::Recognition) {
             Recognised::none(program.functions().len())
         } else {
             program.recognised().clone()
         };
-        let pure = if rules.simplifies() || rules.reads_through() {
-            super::calls::pure(program, &recognised)
-        } else {
-            Vec::new()
-        };
-        Self {
+        let graph = (rules.simplifies() || rules.reads_through())
+            .then(|| super::calls::Graph::new(program));
+        let pure = graph
+            .as_ref()
+            .map(|g| g.pure(&recognised))
+            .unwrap_or_default();
+        let order = order(program, rules, only, graph);
+        let rewrite = Self {
             pure,
             program,
             recognised,
@@ -504,7 +524,8 @@ impl<'a> Rewrite<'a> {
             shapes: HashMap::default(),
             shadowed: Vec::new(),
             sole_readers: Vec::new(),
-        }
+        };
+        (rewrite, order)
     }
 }
 
@@ -752,7 +773,7 @@ impl Rewrite<'_> {
         self.shaped(self.program.expr(body.tail), base, shape)
     }
 
-    fn shared_call(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
+    fn shared_call(&self, scope: &Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
         self.shared(&self.sharing(called, args)?, scope).map(Done)
     }
@@ -775,7 +796,7 @@ impl Rewrite<'_> {
     }
 
     fn call(&mut self, site: Called, scope: &mut Scope) -> Atom {
-        let Called(called, args) = match rules::rewrite(self, scope, &call_rules(), site) {
+        let Called(called, args) = match rules::rewrite(site, |s| self.call_rule(scope, s)) {
             Ok(result) => return result,
             Err(site) => site,
         };
@@ -1023,7 +1044,7 @@ impl Rewrite<'_> {
         }
     }
 
-    fn one_less(&mut self, _: &mut Scope, site: &Called) -> Option<Step> {
+    fn one_less(&self, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
         let (Monus, &[atom, by]) = (self.op(called)?, args) else {
             return None;

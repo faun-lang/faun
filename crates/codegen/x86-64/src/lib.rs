@@ -26,6 +26,7 @@ mod selected;
 mod system;
 #[cfg(test)]
 mod tests;
+mod vector_loops;
 
 use faun_machine::ir::{DataId, FunctionId, Program, RegisterShifts, block};
 use faun_machine::targets::{Instructions, Tuning};

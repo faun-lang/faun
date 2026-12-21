@@ -270,10 +270,14 @@ impl faun_regalloc::Register for Reg {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Packed {
+    Positive(barb::float::Format),
+    Expand(faun_machine::ir::byte_lanes::Pairing, IndexedAddress, i32),
+    EvenFloats(barb::float::Format, IndexedAddress, i32),
     LoadFloats(IndexedAddress, i32),
+    FloatMemory(barb::float::Float, IndexedAddress, i32),
     StoreFloats(IndexedAddress, i32),
     Broadcast(barb::float::Format),
-    Float(barb::float::Float),
+    Float(barb::float::Float, Reg),
     LoadWide(IndexedAddress, i32),
     StoreWide(IndexedAddress, i32),
     AddWide,
@@ -712,6 +716,9 @@ impl Inst {
                 op:
                     Packed::LoadWide(a, _)
                     | Packed::StoreWide(a, _)
+                    | Packed::FloatMemory(_, a, _)
+                    | Packed::Expand(_, a, _)
+                    | Packed::EvenFloats(_, a, _)
                     | Packed::LoadFloats(a, _)
                     | Packed::StoreFloats(a, _),
                 dst,
@@ -728,6 +735,11 @@ impl Inst {
                 dst,
                 src,
             } => dst.is_xmm() && !src.is_xmm(),
+            Self::Packed {
+                op: Packed::Float(_, left),
+                dst,
+                src,
+            } => left.is_xmm() && dst.is_xmm() && src.is_xmm(),
             Self::Packed { dst, src, .. } => dst.is_xmm() && src.is_xmm(),
             Self::FloatBits {
                 dst, left, right, ..
@@ -1152,6 +1164,9 @@ impl Assembler {
 
     pub fn packed(&mut self, op: Packed, dst: Reg, src: Reg) {
         self.push(Inst::Packed { op, dst, src });
+        if matches!(op, Packed::StoreFloats(..)) {
+            self.bytes(ByteVector::ZeroUpper, Lanes::ThirtyTwo);
+        }
     }
 
     pub fn bytes(&mut self, op: ByteVector, lanes: Lanes) {

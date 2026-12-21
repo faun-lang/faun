@@ -474,6 +474,23 @@ impl Library {
             && others.count() <= INLINE_GIVING_BESIDE_KEPT
     }
 
+    pub(super) fn release_except(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        place: ValueId,
+        kept: &[usize],
+    ) {
+        for (_, ((offset, kind), last)) in
+            element.claims_at().filter(|(leaf, _)| !kept.contains(leaf))
+        {
+            let bytes = number(b, offset);
+            let leaf = byte_offset(b, place, bytes);
+            let known = b.load(Width::Word, leaf, Offset::Words(0));
+            self.claims.release_replaced(b, kind, known, last);
+        }
+    }
+
     /// As [`Library::replace`], where the new element's leaves `kept` are
     /// what the element replaced held there, and no claim was taken for
     /// them: in a buffer nothing else holds, the claim the old element
@@ -499,14 +516,7 @@ impl Library {
             |b| {
                 let at = b.binary(Binary::Add, start, index);
                 let place = element.address(b, buffer, at, self.word_bits);
-                for (_, ((offset, kind), last)) in
-                    element.claims_at().filter(|(leaf, _)| !kept.contains(leaf))
-                {
-                    let bytes = number(b, offset);
-                    let leaf = byte_offset(b, place, bytes);
-                    let known = b.load(Width::Word, leaf, Offset::Words(0));
-                    self.claims.release_replaced(b, kind, known, last);
-                }
+                self.release_except(b, element, place, kept);
                 b.yield_(&[buffer]);
             },
             |b| {
@@ -1218,18 +1228,41 @@ impl Library {
     ) -> [ValueId; 3] {
         let after = self.routines[&(Growth::Extend, key(element))];
         let one = number(b, 1);
-        let [room, front] = if element.claims().next().is_some() {
-            let room = b.call_one(after, &[sequence.buffer, sequence.start, sequence.len, one]);
-            [room, kept_start(b, sequence.buffer, room, sequence.start)]
+        let managed = element.claims().next().is_some();
+        let [room, front] = if managed && self.giving != SmallPaths::Inline {
+            extended_start(b, after, sequence, one)
         } else {
-            // The inline path requires scalar elements and an unshared buffer
-            // with spare space.
             let refs = b.load(Width::Word, sequence.buffer, Offset::Words(1));
             let alone = b.compare(Relation::Equal, refs, one);
-            let both = b.both(alone, |b| {
+            let room = b.both(alone, |b| {
                 has_room_after(b, sequence, element.header(), self.word_bits)
             });
-            in_place_or_after(b, Growing { after, one }, sequence, both)
+            if managed {
+                // Only extend the claimed range at its end. A shortened
+                // slice can leave live references in the next slot.
+                let end = b.binary(Binary::Add, sequence.start, sequence.len);
+                let high = Offset::Words(HIGH);
+                let fits = b.both(room, |b| {
+                    let held = b.load(Width::Word, sequence.buffer, high);
+                    b.compare(Relation::Equal, end, held)
+                });
+                let result = b.if_(
+                    fits,
+                    &[A, W],
+                    |b| {
+                        let past = b.binary(Binary::Add, end, one);
+                        b.store(Width::Word, sequence.buffer, high, past);
+                        b.yield_(&[sequence.buffer, sequence.start]);
+                    },
+                    |b| {
+                        let grown = extended_start(b, after, sequence, one);
+                        b.yield_(&grown);
+                    },
+                );
+                [result[0], result[1]]
+            } else {
+                in_place_or_after(b, Growing { after, one }, sequence, room)
+            }
         };
         let end = b.binary(Binary::Add, front, sequence.len);
         let into = element.address(b, room, end, self.word_bits);
@@ -1368,8 +1401,12 @@ impl Library {
         }: BufferSlice,
     ) -> [ValueId; 2] {
         let after = self.routines[&(Growth::Extend, key(element))];
-        let room = b.call_one(after, &[first, first_start, first_len, then_len]);
-        let start = kept_start(b, first, room, first_start);
+        let [room, start] = extended_start(
+            b,
+            after,
+            BufferSlice::new(first, first_start, first_len),
+            then_len,
+        );
         let end = b.binary(Binary::Add, start, first_len);
         let into = element.address(b, room, end, self.word_bits);
         let from = element.address(b, then, then_start, self.word_bits);
@@ -1415,8 +1452,12 @@ impl Library {
             ClaimRelease::WhenTrue,
             (element.held.buffer, then),
         );
-        let room = b.call_one(after, &[first, first_start, first_len, then_len]);
-        let start = kept_start(b, first, room, first_start);
+        let [room, start] = extended_start(
+            b,
+            after,
+            BufferSlice::new(first, first_start, first_len),
+            then_len,
+        );
         let end = b.binary(Binary::Add, start, first_len);
         let into = element.address(b, room, end, self.word_bits);
         let source = b.if_(
@@ -1713,6 +1754,23 @@ fn in_place_or_after(
     [result[0], result[1]]
 }
 
+// Managed elements can slide to the front of their own buffer.
+// Scalar extensions keep the original start whenever the buffer stays.
+fn extended_start(
+    b: &mut Builder,
+    after: FunctionId,
+    slice: BufferSlice,
+    count: ValueId,
+) -> [ValueId; 2] {
+    let result = b.call(after, &[slice.buffer, slice.start, slice.len, count]);
+    let room = result[0];
+    let start = result
+        .get(1)
+        .copied()
+        .unwrap_or_else(|| kept_start(b, slice.buffer, room, slice.start));
+    [room, start]
+}
+
 fn kept_start(b: &mut Builder<'_>, buffer: ValueId, room: ValueId, start: ValueId) -> ValueId {
     let was = b.convert(W, buffer);
     let is = b.convert(W, room);
@@ -1880,6 +1938,7 @@ pub(super) fn append(
         small: (config.heap.is_requested() && word_bits == 64)
             .then(|| scalar_workspace(program, naturals.require(Helper::Allocate))),
         moving: Mover::of(program, config),
+        inline_small: config.inline_small,
         word_bits,
     };
     let held = objects.held_elements();
@@ -2047,7 +2106,12 @@ fn define_growth(
             id
         }
         (ListForm::Slice, Growth::Extend) => {
-            let id = program.declare(&format!("seq.after.{n}"), &[A, W, W, W], &[A]);
+            let results: &[Class] = if runtime.slides(layout) {
+                &[A, W]
+            } else {
+                &[A]
+            };
+            let id = program.declare(&format!("seq.after.{n}"), &[A, W, W, W], results);
             define_after(program, id, layout, runtime, grow);
             id
         }
