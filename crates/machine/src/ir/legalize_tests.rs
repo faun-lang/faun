@@ -2855,3 +2855,59 @@ fn refills_a_cleared_slot_only_when_unobserved() {
         }
     }
 }
+
+/// Retain a suffix of a full queue. Shared storage and overlapping
+/// ranges still grow, but a private short suffix fits at the front.
+#[test]
+fn reuses_a_discarded_prefix_for_a_private_queue() {
+    for shared in [false, true] {
+        for remaining in [0, 1, 4, 5] {
+            let (mut source, main) = test_support::program("main");
+            source.define(main, |b, _| {
+                let word = Class::Word;
+                let item = b.shape(&[word]);
+                let queue = b.shape(&[Class::Buffer(BUFFERS), word]);
+                let zero = b.constant(word, 0);
+                let mut buffer = b.buffer_empty(BUFFERS, queue);
+                let mut start = zero;
+                for i in 0..8 {
+                    let at = b.constant(word, i);
+                    let empty = b.buffer_empty(BUFFERS, item);
+                    let [value, _] =
+                        b.buffer_push(BufferSlice::new(empty, zero, zero), item, &[at]);
+                    [buffer, start] =
+                        b.buffer_append(BufferSlice::new(buffer, start, at), queue, &[value, at]);
+                }
+                let from = b.constant(word, 8 - remaining);
+                let len = b.constant(word, remaining);
+                let empty = b.buffer_empty(BUFFERS, item);
+                let eight = b.constant(word, 8);
+                let [new, front] =
+                    b.buffer_append(BufferSlice::new(buffer, from, len), queue, &[empty, eight]);
+                let first = b.buffer_field(word, queue, BufferPosition::new(new, front), 1);
+                let last = b.binary(Binary::Add, front, len);
+                let end = b.buffer_field(word, queue, BufferPosition::new(new, last), 1);
+                let sum = b.binary(Binary::Add, first, end);
+                let old = if shared {
+                    b.buffer_field(word, queue, BufferPosition::new(buffer, start), 1)
+                } else {
+                    zero
+                };
+                let answer = b.binary(Binary::Add, sum, old);
+                b.ret(&[answer]);
+            });
+            let config = fixed_heap(64, 4096);
+            let program = legalize(&source, config).unwrap();
+            let evaluation = run(&program, main, &[], 64);
+            assert_eq!(
+                evaluation.returned().unwrap(),
+                &[BigUint::from(16 - remaining)]
+            );
+            no_live_objects(&program, &evaluation, config);
+            assert_eq!(
+                calls_to(&program, &evaluation, "seq.grow"),
+                9 + u64::from(shared || remaining > 4)
+            );
+        }
+    }
+}

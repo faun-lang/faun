@@ -1065,7 +1065,8 @@ pub(super) fn define_room(
 ///
 /// One nothing else holds with that room is written in place, giving up
 /// whatever claims a longer sequence left there. Otherwise its elements are
-/// copied to the start of one with as much room again after, and at least
+/// moved to the front if a discarded prefix can hold them, or copied
+/// to the start of one with as much room again after, and at least
 /// [`MINIMUM_CAPACITY`], so a run of appends copies each element a bounded
 /// number of times.
 pub(super) fn define_after(
@@ -1089,15 +1090,60 @@ pub(super) fn define_after(
             b.exit_unless(short, |b| {
                 if let Some(walkers) = layout.walkers {
                     Runtime::claim_slots(b, walkers, object, Span::new(end, past), End::Last);
+                    b.ret(&[object, start]);
+                } else {
+                    b.ret(&[object]);
                 }
-                b.ret(&[object]);
             });
+            // A queue can run out of room at the back while the front
+            // holds discarded elements. Move a live suffix only when
+            // the discarded prefix is at least as long, paying for the
+            // move and keeping source and destination disjoint.
+            if let Some(walkers) = layout.walkers {
+                let total = b.binary(Binary::Add, len, count);
+                let too_long = b.compare(Relation::Less, capacity, total);
+                let overlap = b.compare(Relation::Less, start, len);
+                let skip = b.binary(Binary::Or, too_long, overlap);
+                b.exit_unless(skip, |b| {
+                    let zero = number(b, 0);
+                    let low = b.load(Width::Word, object, Offset::Words(LOW));
+                    let high = b.load(Width::Word, object, Offset::Words(HIGH));
+                    let tail = b.compare(Relation::Equal, end, high);
+                    b.exit_if(tail, |b| {
+                        let stale = b.compare(Relation::Less, low, start);
+                        b.when(stale, |b| {
+                            b.call(walkers.give, &[object, low, start]);
+                        });
+                        let stride = number(b, layout.element.packed.size);
+                        let from =
+                            element_at(b, object, header, stride, start, runtime.word_bits());
+                        let to = element_at(b, object, header, stride, zero, runtime.word_bits());
+                        let bytes = b.binary(Binary::Mul, len, stride);
+                        b.when(len, |b| {
+                            runtime.moving.copy(
+                                b,
+                                BufferMove::new(from, bytes, to),
+                                Overlap::Disjoint,
+                            )
+                        });
+                        b.store(Width::Word, object, Offset::Words(LOW), zero);
+                        b.store(Width::Word, object, Offset::Words(HIGH), total);
+                        b.ret(&[object, zero]);
+                    });
+                    b.yield_(&[]);
+                });
+            }
             b.yield_(&[]);
         });
 
         let total = b.binary(Binary::Add, len, count);
         let fresh = b.call_one(grow, &[object, start, len, total]);
-        b.ret(&[fresh]);
+        if layout.walkers.is_some() {
+            let zero = number(b, 0);
+            b.ret(&[fresh, zero]);
+        } else {
+            b.ret(&[fresh]);
+        }
     });
 }
 
