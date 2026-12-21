@@ -230,3 +230,73 @@ fn chosen(
     }
     Some(body)
 }
+
+impl Map {
+    // A zip can compute its destination index before testing the
+    // shorter length. Only replay pure address arithmetic before the
+    // test. Leave the exit arm and final iteration to the scalar loop.
+    pub(super) fn pretested(p: &Program, defs: &Definitions<'_>, body: RegionId) -> Option<Self> {
+        let [index] = *p.values(p.region(body).params) else {
+            return None;
+        };
+        let (arm, end, condition, prefix) = pretest(p, body, index)?;
+
+        let exit = p.region(arm).terminator?;
+        let [next] = *p.values(exit.values) else {
+            return None;
+        };
+        if exit.exit != Exit::Continue
+            || !p.class(index).fits(p.class(next), p.word())
+            || !super::rows::plus_one(defs, next, index)
+            || p.ops(arm)
+                .iter()
+                .any(|op| p.operands(op).any(|v| v == condition))
+        {
+            return None;
+        }
+        let walk = Walk::store(index, end, *p.ops(arm).last()?)?;
+        walk.format?;
+        let ops = p
+            .walk(body)
+            .take(prefix)
+            .chain(p.walk(arm).take(p.ops(arm).len() - 1));
+        Self::scan(p, Batch::Sixteen, walk, ops, vec![], &[])
+    }
+}
+
+fn pretest(
+    p: &Program,
+    body: RegionId,
+    index: ValueId,
+) -> Option<(RegionId, ValueId, ValueId, usize)> {
+    let [
+        prefix @ ..,
+        Op::Compare {
+            relation: Relation::Less,
+            left,
+            right: end,
+        },
+        Op::If {
+            condition,
+            then_region,
+            ..
+        },
+    ] = p.ops(body)
+    else {
+        return None;
+    };
+    if *left != index
+        || !p.class(index).fits(W, p.word())
+        || !p.class(*end).fits(W, p.word())
+        || p.walk(body).nth_back(1)?.1 != [*condition]
+        || !prefix.iter().all(|op| {
+            matches!(
+                op,
+                Op::Convert { .. } | Op::Binary { .. } | Op::Constant { .. } | Op::Shift { .. }
+            )
+        })
+    {
+        return None;
+    }
+    Some((*then_region, *end, *condition, prefix.len()))
+}
