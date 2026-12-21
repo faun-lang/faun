@@ -22,7 +22,7 @@ no longer computes those.
   and inlining never runs out of allowance. A gain that needs one of these
   shows only on a probe or on the compression libraries.
 - **On x86-64 the waste is moves and spills, not reference counts.**
-  Counted on 8 December 2026 with callgrind, in the image the ratchet
+  Counted on 8 December 2026 with callgrind, in the image the suite
   measures, at size 30000: of inflate's instructions, register moves were
   10.1%, loads from the stack 6.5% and stores to it 3.0%, 20% together. An
   earlier sample put moves and stack traffic at 43%. x86-64 keeps five
