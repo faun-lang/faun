@@ -21,20 +21,7 @@ use super::ownership;
 use super::{Binary, Class, Exit, Op, Program, Range, RegionId, ShapeId, ValueId};
 
 #[derive(Default)]
-struct Delay {
-    releases: Vec<Place>,
-    retain: Vec<RegionId>,
-}
-
-#[derive(Default)]
 pub(super) struct Unique {
-    /// Fields handed directly from a private table to a loop parameter.
-    /// Their stale bytes are overwritten without releasing another claim.
-    pub(super) taken: HashMap<ValueId, Vec<usize>>,
-    pub(super) cancelled: HashSet<Place>,
-    pub(super) delayed: HashMap<RegionId, Vec<ValueId>>,
-    /// Nested lists whose duplicate references can be removed at loop entry.
-    pub(super) detached: HashMap<RegionId, Vec<Detached>>,
     /// A slot cleared only to take its contents, then filled before
     /// the buffer is observed. Give up its claims but omit the stores.
     pub(super) cleared: HashSet<ValueId>,
@@ -55,19 +42,6 @@ pub(super) struct Unique {
     pub(super) kept_claims: HashMap<ValueId, KeptClaims>,
     /// Each loop's buffers made ones nothing else holds on entry.
     pub(super) owned: HashMap<RegionId, Vec<Owned>>,
-}
-
-/// A field of a private table also carried separately by a loop.
-/// The table's copy is dead on entry and would force the nested
-/// list to copy every time the loop writes to it.
-pub(super) struct Detached {
-    pub buffer: ValueId,
-    pub start: ValueId,
-    pub index: ValueId,
-    pub shape: ShapeId,
-    pub field: usize,
-    pub inner: ShapeId,
-    pub value: ValueId,
 }
 
 pub(super) fn unique(
@@ -611,182 +585,6 @@ impl<'a> Walk<'a> {
                 .push(Owned { at, shape, by });
         }
         self.written_in_place(plain, &carried, &mut known, found);
-        for (&body, &at) in &self.loops {
-            let Op::Loop { initial, .. } = self.ops[at].op else {
-                unreachable!()
-            };
-            let args = self.source.values(initial);
-            for (slot, &buffer) in args.iter().enumerate() {
-                if !matches!(self.source.class(buffer), Class::Buffer(_)) {
-                    continue;
-                }
-                if let Some(mut fields) = self.detach(body, at, args, slot, buffer)
-                    && !fields.is_empty()
-                {
-                    let table = self.source.values(self.source.region(body).params)[slot];
-                    let (arm, pos) = self.ops[at].place;
-                    // An extra claim delayed to this loop's entry would
-                    // immediately be released by detach. Pass the table's
-                    // claim instead. Leaving stale bytes is safe only if
-                    // no replacement can copy them or visit their claims.
-                    if self
-                        .source
-                        .walk(arm)
-                        .take(pos)
-                        .all(|(op, _)| matches!(op, Op::Constant { .. }))
-                        && let Some(delayed) = found.delayed.get_mut(&arm)
-                        && self.uses[&table].iter().all(|usage| {
-                            let Ok(i) = self
-                                .ops
-                                .binary_search_by_key(&usage.site.position, |op| op.site.position)
-                            else {
-                                return true; // Unchanged continue, checked by detach.
-                            };
-                            !matches!(self.ops[i].op, Op::BufferReplace { .. })
-                                || found.replaced.contains_key(&self.ops[i].results[0])
-                        })
-                    {
-                        fields.retain(|field| {
-                            let Some(i) = delayed.iter().position(|&v| v == field.value) else {
-                                return true;
-                            };
-                            delayed.remove(i);
-                            found.taken.entry(table).or_default().push(field.field);
-                            false
-                        });
-                    }
-                    if !fields.is_empty() {
-                        found.detached.entry(body).or_default().extend(fields);
-                    }
-                }
-            }
-        }
-    }
-
-    // The outer replacement produced a private buffer. Require a move
-    // into this loop and a separate owned loop input for the same list
-    // that was written into the table. Only do the work for lists the
-    // loop actually grows.
-    fn detach(
-        &self,
-        body: RegionId,
-        at: usize,
-        args: &[ValueId],
-        slot: usize,
-        buffer: ValueId,
-    ) -> Option<Vec<Detached>> {
-        let Def::Result(write, 0) = *self.defs.get(&buffer)? else {
-            return None;
-        };
-        let Op::BufferReplace { operands, shape } = self.ops[write].op else {
-            return None;
-        };
-        if !self.moved(buffer, self.ops[at].site) || self.borrows.of_loop(body).nth(slot)? {
-            return None;
-        }
-        if self.uses.get(&buffer)?.iter().any(|u| {
-            u.site != self.ops[at].site && !self.exclusive(u.site.path, self.ops[at].site.path)
-        }) {
-            return None;
-        }
-        let start = self.ops[write].results[1];
-        let fields = self.source.values(operands);
-        let index = fields[3];
-        let pos = |v| args.iter().position(|&x| x == v);
-        let (front, key) = (pos(start)?, pos(index)?);
-        let params = self.source.values(self.source.region(body).params);
-        let table = params[slot];
-        let mut candidates = vec![];
-        for (field, &value) in fields[4..].iter().enumerate() {
-            if !matches!(self.source.class(value), Class::Buffer(_)) {
-                continue;
-            }
-            let Some(child) = pos(value) else { continue };
-            if self.borrows.of_loop(body).nth(child)? {
-                continue;
-            }
-            let nested = params[child];
-            let Some(inner) = self.uses.get(&nested)?.iter().find_map(|usage| {
-                let op = self.operation(usage.site)?;
-                match op {
-                    Op::BufferAppend { operands, shape } | Op::BufferPush { operands, shape }
-                        if self.source.values(operands)[0] == nested =>
-                    {
-                        Some(shape)
-                    }
-                    _ => None,
-                }
-            }) else {
-                continue;
-            };
-            candidates.push(Detached {
-                buffer,
-                start,
-                index,
-                shape,
-                field,
-                inner,
-                value,
-            });
-        }
-        if candidates.is_empty() {
-            return None;
-        }
-        // Every use must read other fields, overwrite the same slot, or
-        // carry the table and its position unchanged to the next round.
-        for usage in self.uses.get(&table)? {
-            if usage.site.inside != Some(body) {
-                return None;
-            }
-            match self.operation(usage.site) {
-                Some(Op::BufferField {
-                    buffer,
-                    index,
-                    shape: read,
-                    ..
-                }) if buffer == table && read == shape => {
-                    candidates.retain(|f| usize::try_from(index) != Ok(f.field));
-                }
-                Some(Op::BufferReplace {
-                    operands,
-                    shape: written,
-                }) if written == shape => {
-                    let values = self.source.values(operands);
-                    if values[0] != table
-                        || values[1] != params[front]
-                        || values[3] != params[key]
-                        || values[4..].contains(&table)
-                    {
-                        return None;
-                    }
-                }
-                None => {
-                    let round = self
-                        .continues
-                        .get(&body)?
-                        .iter()
-                        .find(|t| t.site == usage.site)?;
-                    if [slot, front, key]
-                        .iter()
-                        .any(|&i| round.values[i] != params[i])
-                        || round.values.iter().filter(|&&v| v == table).count() != 1
-                    {
-                        return None;
-                    }
-                }
-                _ => return None,
-            }
-        }
-        Some(candidates)
-    }
-
-    /// Terminators have positions in the walk but no instruction.
-    fn operation(&self, site: Site) -> Option<Op> {
-        let at = self
-            .ops
-            .binary_search_by_key(&site.position, |op| op.site.position)
-            .ok()?;
-        Some(self.ops[at].op)
     }
 
     /// The buffers of `carried` whose uniqueness a write in place relies
@@ -869,13 +667,6 @@ impl<'a> Walk<'a> {
                 let (leaves, claims): (Vec<_>, Vec<_>) =
                     self.kept_claims(at, operands, shape).into_iter().unzip();
                 if !leaves.is_empty() {
-                    for &(field, value) in &leaves {
-                        if matches!(self.source.class(value), Class::Buffer(_))
-                            && self.source.values(operands)[4 + field] == value
-                        {
-                            self.delay_claim(at, value, results[0], found);
-                        }
-                    }
                     let kept = KeptClaims {
                         buffer,
                         shape,
@@ -894,70 +685,6 @@ impl<'a> Walk<'a> {
                 }
             }
         }
-    }
-
-    // A field written back unchanged keeps the child alive. When it was
-    // claimed twice, delay the extra claim until a branch actually needs
-    // its own copy. Stop at the first operation that could change ownership.
-    fn delay_claim(&self, at: usize, value: ValueId, result: ValueId, found: &mut Unique) {
-        let Some(&Def::Result(read, 0)) = self.defs.get(&value) else {
-            return;
-        };
-        let Some(last) = self.ops[read + 1..at]
-            .iter()
-            .rposition(|i| matches!(i.op, Op::Claim {value:v} if v == value))
-        else {
-            return;
-        };
-        let Some(extra) = self.claim_for(value, read, read + 1 + last) else {
-            return;
-        };
-        let (region, pos) = self.ops[at].place;
-        let mut plan = Delay::default();
-        self.follow_claim(region, pos + 1, value, result, &mut plan);
-        if plan.releases.is_empty() || plan.retain.len() > 2 || plan.retain.contains(&region) {
-            return;
-        }
-        found.cancelled.insert(extra);
-        found.cancelled.extend(plan.releases);
-        for arm in plan.retain {
-            found.delayed.entry(arm).or_default().push(value);
-        }
-    }
-
-    fn follow_claim(
-        &self,
-        region: RegionId,
-        start: usize,
-        value: ValueId,
-        table: ValueId,
-        plan: &mut Delay,
-    ) {
-        for (pos, (op, _)) in self.source.walk(region).enumerate().skip(start) {
-            match *op {
-                Op::Release { value: v } if v == value => {
-                    plan.releases.push((region, pos));
-                    return;
-                }
-                Op::Release { value: v } if v != table => {}
-                Op::Binary { .. }
-                | Op::Compare { .. }
-                | Op::Convert { .. }
-                | Op::Constant { .. } => {}
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    for arm in [then_region, else_region] {
-                        self.follow_claim(arm, 0, value, table, plan);
-                    }
-                    return;
-                }
-                _ => break,
-            }
-        }
-        plan.retain.push(region);
     }
 
     /// Updating a nested list takes the element out, appends to a
@@ -1058,7 +785,6 @@ impl<'a> Walk<'a> {
             .iter()
             .rposition(|instruction| {
                 is_buffer_read_barrier(instruction.op)
-                    && !self.exclusive(instruction.site.path, self.ops[at].site.path)
                     && !matches!(instruction.op, Op::Claim { .. } | Op::Release { .. })
             })
             .map_or(0, |previous| previous + 1)
@@ -1343,7 +1069,7 @@ impl<'a> Walk<'a> {
 }
 
 const fn is_buffer_read_barrier(op: Op) -> bool {
-    // The walk visits both arms. Only a compatible path can write. A loop
+    // The walk visits both arms, so a write in either is a barrier. A loop
     // is a barrier even before its first instruction, which can run again.
     !matches!(
         op,

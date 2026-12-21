@@ -326,55 +326,6 @@ impl Pass<'_> {
         }
     }
 
-    // Leave an immortal empty list for the eventual replacement to
-    // release. The loop owns the other claim to the original list.
-    fn detach(&self, b: &mut Builder, body: RegionId) {
-        let Some(fields) = self.unique.detached.get(&body) else {
-            return;
-        };
-        for f in fields {
-            let Some(empty) = self.shapes.empties[f.inner.index()] else {
-                continue;
-            };
-            if self.list_form(f.value) != super::ListForm::Slice
-                || self.is_destination_buffer(f.buffer)
-                || self.byte_borrows.contains(f.value)
-            {
-                continue;
-            }
-            let element = self.element(f.buffer, f.shape);
-            let Some((_, ((offset, _), _))) =
-                element.claims_at().find(|(field, _)| *field == f.field)
-            else {
-                continue;
-            };
-            let index = word(b, self.value(f.index));
-            let start = word(b, self.value(f.start));
-            let pos = b.binary(Binary::Add, start, index);
-            let ptr = element.form.read(
-                b,
-                self.value(f.buffer),
-                element.packed,
-                pos,
-                self.shapes.header.word_bits(),
-            );
-            let blank = b.address_of(empty);
-            let blank = word(b, blank);
-            b.store(
-                Width::Word,
-                ptr,
-                Offset::Bytes(i32::try_from(offset).expect("checked object layout")),
-                blank,
-            );
-            self.release(
-                b,
-                self.source.class(f.value),
-                self.value(f.value),
-                (self.families.find(f.value), None),
-            );
-        }
-    }
-
     fn release_value(&self, b: &mut Builder, old: ValueId) {
         if self.byte_borrows.contains(old) {
             return;
@@ -1009,15 +960,12 @@ impl Pass<'_> {
             // A refill follows a logical clear which already gave up
             // the old claims, even though the bytes are still there.
             if !self.unique.cleared.contains(&operands[0]) {
-                let mut retained: Vec<_> = self
+                let retained: Vec<_> = self
                     .keeping(result)
                     .unwrap_or_default()
                     .iter()
                     .map(|&(leaf, _)| leaf)
                     .collect();
-                if let Some(taken) = self.unique.taken.get(&operands[0]) {
-                    retained.extend_from_slice(taken);
-                }
                 sequences.release_except(b, typed, written[2], &retained);
             }
             written
@@ -1067,7 +1015,6 @@ impl Pass<'_> {
     /// replacement keeps.
     fn claim_uncounted(&self, place: (RegionId, usize), op: Op) -> bool {
         self.checked_words.is_immediate_claim(place.0, op)
-            || self.unique.cancelled.contains(&place)
             || (matches!(op, Op::Claim { .. }) && self.claim_kept(place))
     }
 
@@ -1462,11 +1409,6 @@ impl Pass<'_> {
         let old = self.source.region(region);
         for (&old, &new) in self.source.values(old.params).iter().zip(params) {
             self.mapped(old, new);
-        }
-        if let Some(values) = self.unique.delayed.get(&region) {
-            for &value in values {
-                self.retained(b, self.source.class(value), value);
-            }
         }
         self.free_unused(b, region);
         let ops: Vec<_> = self.source.walk(region).collect();
@@ -2727,7 +2669,6 @@ impl Pass<'_> {
                 return self.branch(b, condition, [then_region, else_region], results);
             }
             Op::Loop { initial, body } => {
-                self.detach(b, body);
                 let initial_roots = initial;
                 let initial: Vec<_> = self
                     .source
