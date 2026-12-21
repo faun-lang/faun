@@ -1,0 +1,113 @@
+# Memory
+
+How immutable values live in memory. All of it happens in machine IR, and a
+program cannot observe any of it but by time and space. `faun emit storage`
+and `faun emit claims` show the choices.
+
+## What is counted
+
+A value is stored as a machine word, as its fields side by side, or as one
+of three objects with a reference count:
+
+- **A cell:** a value of a recursive type, or one too wide to pass by value,
+  with more than 12 fields with a tag or 32 without.
+- **A sequence buffer:** a `List` or a `Str` is a buffer, a start and a
+  length. A tail, `drop` or `take` is the same buffer with another start or
+  length, so it copies nothing.
+- **A large natural.** A small one is in the word itself.
+
+A one-constructor wrapper is stored as what it wraps. Data known at compile
+time, and a constructor without fields, lie in the image with a count that
+is never changed. A constant computed at run time is built by the entry and
+passed down, so it is counted like any value.
+
+Layout details worth knowing:
+
+- **Fields lie widest first,** so nothing needs padding. A list element's
+  small numbers are packed by their bits.
+- **A cell's tag is in the low bits of its address** where the program's
+  tags fit, so a match reads no memory.
+- **Cells of one size lie in runs,** so a cell stores no size. A tree node
+  of two links is 24 bytes on x86-64: a count and two links.
+
+## Where counts are placed
+
+- **A claim is released after the last use,** not at the end of a scope.
+- **A use that keeps a value takes over its last claim,** so nothing is
+  counted up only to be counted down.
+- **A parameter that is only read is borrowed,** and costs no count. This
+  is inferred, one fact for each parameter.
+
+A release walks only the kinds of field the program has.
+
+## Writing in place
+
+A count of one means nothing else can see the value, so it may be written
+where it lies. Anything shared is copied first.
+
+- An append, a join, a prepend or a `set` on an unshared list writes into
+  its buffer. A list that outgrows the buffer moves to one with as much room
+  again.
+- `out.concat(out.drop(i).take(n))` appends a run of a list to itself in
+  place, where the run is taken in the same function.
+- A rebuilt cell reuses the block of a cell of its size just given up, as
+  each node on the path of a tree insert does.
+
+The compiler makes a count of one more common: it moves a pure read before
+the write that would invalidate it, and empties an element of a list while
+it is changed, so the element is unshared too. Where a buffer is known to be
+unshared, the test is left out.
+
+A program keeps this by letting an old value die: bind the name again,
+`order = order.append(x)`. A `snapshot = order` that is read later makes the
+next write a copy.
+
+## The heap
+
+The allocator is written in machine IR, the same on every target. A freed
+small block joins a list for its size, and other requests search on from the
+last allocation.
+
+A target provides memory in one of two ways:
+
+- **Requested** from the system as the heap fills: x86-64, macOS, wasm32.
+- **Owned:** on the 6502 and the board, the heap and the stack share what
+  the image leaves, and the split is fixed when the program is laid out.
+
+The optional routines are `map`, `unmap`, `remap` and `set_heap_end`. Fresh
+bytes are zero, and a routine that fails returns an address too near the top
+of memory to use. A target without a routine omits it, and the runtime does
+without.
+
+On x86-64 Linux a block of 128 KiB or more is a mapping of its own. It
+grows by moving pages, and is unmapped by its last release. In the heap, a
+doubling buffer leaves holes too small to reuse: reading 100 MiB held 298 MiB,
+and holds 103 MiB.
+
+A program that runs out of memory exits with status 2, and one that runs out
+of stack with status 3.
+
+## Why
+
+- **Why reference counts, not a tracing collector?** A count of one is what
+  allows an immutable value to be written in place. It also needs no pauses,
+  no search for roots, and little code on a 6502. The cost is the counting,
+  which borrowing and moving claims mostly remove.
+- **Why can no value contain itself?** Nothing is changed after it is built,
+  every field exists before its value, and functions are not values. So
+  counting frees everything. The cost is that a graph names its nodes by
+  index or key.
+- **Why no borrow syntax?** Nothing a borrow protects against can happen: no
+  write through one name is seen through another. The cost is that a program
+  cannot ask for an error where an update copies.
+- **Why does the compiler reorder reads and writes?** Whether a write is in
+  place depends on an order nothing in the source shows. A hash chain that
+  read the old head after writing the new one copied 1,024 heads for every
+  byte.
+
+## Open questions
+
+- Compiling a definition once for each way its callers share its arguments,
+  as it is compiled once per type.
+- Regions of address space reserved and committed as they fill, for Windows
+  and macOS, in place of `remap`.

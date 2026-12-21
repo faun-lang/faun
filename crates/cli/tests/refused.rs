@@ -60,7 +60,7 @@ fn case_directories() -> [CaseDirectory; 3] {
     })
 }
 
-/// The rules of `docs/compiler/diagnostics.md` that need no judgement.
+/// The rules of `docs/diagnostics.md` that need no judgement.
 fn check_grammar() -> Result<(), Failed> {
     // The cases are rewriting the files this reads.
     if is_blessing() {

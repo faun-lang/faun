@@ -31,7 +31,7 @@ peak live bytes. Reusing one block can cut allocation
 traffic while leaving the peak unchanged. Check that the work disappears
 at the next tier.
 
-Put the rule at the [earliest tier](../docs/compiler/architecture.md#where-a-pass-belongs)
+Put the rule at the [earliest tier](../docs/architecture.md#where-a-pass-belongs)
 that can prove it safe and worthwhile. Prefer Barb while values, effects
 and recursion are visible. For example, an invariant traversal can run
 once on the first iteration, preserving the empty path. Use Machine IR

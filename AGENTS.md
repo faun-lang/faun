@@ -1,6 +1,6 @@
 # Faun
 
-Read [the style guide](docs/development/STYLE.md) before writing Faun code,
+Read [the style guide](docs/STYLE.md) before writing Faun code,
 such as the standard library, or writing about it. Follow the guide where older code differs.
 
 ## Commits and pull requests
@@ -33,7 +33,7 @@ Keep target limits explicit.
 
 Test the rewrite and a case it must decline. Inspect the next tier with
 `faun emit` and measure effects on relevant workloads and targets.
-Update [the architecture guide](docs/compiler/architecture.md#where-a-pass-belongs)
+Update [the architecture guide](docs/architecture.md#where-a-pass-belongs)
 when responsibilities change.
 
 ## Tooling

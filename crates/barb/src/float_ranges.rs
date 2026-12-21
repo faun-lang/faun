@@ -7,7 +7,7 @@
 //! have known magnitudes, and a test of a float's exponent field narrows
 //! the float in each arm. Lowering reads them to compute a product's
 //! error by Dekker's product, with no test, where both factors are proven
-//! to be in its range. See docs/compiler/ranges.md#floats.
+//! to be in its range. See docs/ranges.md#floats.
 
 mod magnitude;
 

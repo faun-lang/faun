@@ -12,7 +12,7 @@
 #
 # The flate library compresses and inflates, and the crc library checks.
 # Written in the most natural Faun spelling: where that runs slowly, the
-# compiler has a bug to fix, and docs/compiler/compression.md lists them.
+# compiler has a bug to fix.
 
 package {
   uses: {
