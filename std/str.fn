@@ -235,11 +235,13 @@ Str : List(U8).(
   # A final line end ends the last line rather than beginning an empty one, so
   # empty text has no lines. A `\r` anywhere else is kept.
   lines : Str -> List(Str)
-  lines(Str(bytes)) -> lines_into(bytes, [], [])
+  lines(Str(bytes)) -> lines_of(bytes)
   expect "one\ntwo\r\nthree\n".lines() == ["one", "two", "three"]
   expect "".lines() == []
   expect "a\n\n".lines() == ["a", ""]
   expect "a\rb".lines() == ["a\rb"]
+  expect "a\r".lines() == ["a\r"] & "a\r\r\n".lines() == ["a\r"]
+  expect "\n".lines() == [""] & "no end".lines() == ["no end"]
 
   # Returns the text without the white space at either end.
   #
@@ -293,13 +295,16 @@ split_into([byte, *rest], first, more, piece, pieces) if byte == first then (
 split_into([byte, *rest], first, more, piece, pieces) -> split_into(rest, first, more, [byte, *piece], pieces)
 split_into([], _, _, piece, pieces) -> [Str(piece.reverse()), *pieces].reverse()
 
-# The current line and completed lines are stored in reverse order.
-lines_into : (List(U8), List(U8), List(Str)) -> List(Str)
-lines_into([], [], lines) -> lines.reverse()
-lines_into([], line, lines) -> [Str(line.reverse()), *lines].reverse()
-lines_into(['\r', '\n', *rest], line, lines) -> lines_into(rest, [], [Str(line.reverse()), *lines])
-lines_into(['\n', *rest], line, lines) -> lines_into(rest, [], [Str(line.reverse()), *lines])
-lines_into([byte, *rest], line, lines) -> lines_into(rest, [byte, *line], lines)
+lines_of : List(U8) -> List(Str)
+lines_of([]) -> []
+lines_of(bytes) -> bytes.find_index(|byte| byte == '\n') is (
+  Ok(at) then [Str(without_return(bytes.take(at))), *lines_of(bytes.drop(at + 1))]
+  Err(_) then [Str(bytes)]
+)
+
+without_return : List(U8) -> List(U8)
+without_return([*line, '\r']) -> line
+without_return(line) -> line
 
 # The second argument is the next byte, or zero at the end.
 literal_byte : (U8, U8) -> List(U8)
