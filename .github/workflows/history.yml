@@ -64,7 +64,7 @@ jobs:
           export FAUN_BENCHMARKS=$PWD/target/benchmarks
           counted=0
           for commit in $NEW; do
-            if nix develop .#site --command just site::count "$commit"; then
+            if nix develop .#site --command python3 site/history.py "$commit"; then
               counted=$((counted + 1))
             else
               echo "::warning::could not count $commit"

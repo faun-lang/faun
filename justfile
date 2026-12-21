@@ -1,13 +1,9 @@
-mod editor 'editors/justfile'
-mod eval 'eval/justfile'
-mod site 'site/justfile'
-
-# List everyday recipes
+# List the recipes
 [private]
 default:
     @just --list --unsorted
 
-# Format Rust, docs, configuration and Python
+# Format everything
 fmt:
     cargo fmt --all
     dprint fmt
@@ -21,23 +17,13 @@ check:
     cargo clippy --locked --workspace --all-targets -- -D warnings
     RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
 
-# Run all suites in the test shell
+# Run every test, and regenerate the tree-sitter parser
 test:
-    python3 -B eval/test_ratchet.py
+    python3 -B eval/test_compare.py
     cargo nextest run --locked --workspace
     cargo test --locked --workspace --doc
-    just editor::check
-    just editor::test
-
-# Test std from disk with the current debug binary
-test-std:
-    #!/usr/bin/env bash
-    set -eu
-    faun="${CARGO_TARGET_DIR:-target}/debug/faun"
-    if [[ ! -x "$faun" ]]; then
-        cargo build --locked
-    fi
-    FAUN_STD=std "$faun" test std/std.fn
+    cd editors/tree-sitter-faun && tree-sitter generate && tree-sitter test
+    fd -e fn -E refused_syntax -0 | xargs -0 tree-sitter parse --quiet --stat -p editors/tree-sitter-faun
 
 # Update expected diagnostics and the float recognition table, then review the diff
 bless:
@@ -48,5 +34,34 @@ bless:
 [positional-arguments]
 fuzz *args:
     cargo build --locked --release -q -p faun -p faun-fuzz
-    @echo "compiler: $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- crates std || echo ', with changes not committed')"
     "${CARGO_TARGET_DIR:-target}/release/faun-fuzz" run "$@"
+
+# Compare what this compiler and origin/main's build (see eval/README.md)
+[positional-arguments]
+compare *args:
+    nix develop .#eval --command python3 eval/compare.py "$@"
+
+# Build the website in target/site
+site base_url="https://faun-lang.org": (pages base_url)
+    zola --root site build --force --output-dir target/site --base-url {{ base_url }}
+
+# Serve the website until interrupted
+serve port="3000": (pages "http://127.0.0.1:" + port)
+    zola --root site serve --port {{ port }} --base-url / --no-port-append
+
+# What Zola reads: the history's counts, from the branch that keeps them, its
+# data, and the standard library's pages
+[private]
+pages base_url:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ ! -e target/counts ]]; then
+        git fetch -q origin history
+        mkdir -p target/counts
+        git archive FETCH_HEAD | tar -x -C target/counts
+    fi
+    python3 -B site/build.py
+    cargo build --locked --release -q -p faun
+    rm -rf site/static/std
+    FAUN_STD=std "${CARGO_TARGET_DIR:-target}/release/faun" docs std/std.fn -o site/static/std \
+        --source-url "https://github.com/faun-lang/faun/blob/$(git rev-parse HEAD)/std" --home-url "{{ base_url }}/"

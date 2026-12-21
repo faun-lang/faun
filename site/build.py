@@ -25,7 +25,6 @@ from pathlib import Path
 FAUN = Path(__file__).resolve().parent.parent
 BENCHMARKS = Path(os.environ.get("FAUN_BENCHMARKS", FAUN.parent / "benchmarks"))
 FOUND = (BENCHMARKS / "bench.py").exists()
-sys.path.insert(0, str(FAUN / "history"))
 
 if FOUND:
     from history import ORIGINS, PROGRAMS, folder_of, origin_of  # noqa: E402

@@ -40,6 +40,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: nix develop .#test --command just test
+      # The tree-sitter parser is committed, and the tests generate it again.
+      - run: git diff --exit-code
 
   # The cartridges the tests build, played in an emulator, which is a
   # gigabyte the other jobs need not fetch.
