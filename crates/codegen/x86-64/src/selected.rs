@@ -376,6 +376,9 @@ trait Placed {
     fn scratch(self) -> RegSet;
     fn operand_spec(self, at: usize) -> Option<OperandSpec>;
     fn allowed(self, role: Role, use_at: usize) -> RegSet;
+    /// Whether its result, tied to its first operand, could as well be
+    /// written over its second.
+    fn commutes(self) -> bool;
 }
 
 impl Placed for Inst {
@@ -441,6 +444,14 @@ impl Placed for Inst {
             constraint,
             allowed: self.allowed(Role::Use, use_at),
         })
+    }
+
+    fn commutes(self) -> bool {
+        matches!(
+            self.opcode,
+            Opcode::Add | Opcode::Multiply | Opcode::And | Opcode::Or | Opcode::Xor
+        ) && !self.can_place_result_anywhere()
+            && self.operands.len() == 2
     }
 
     fn allowed(self, role: Role, use_at: usize) -> RegSet {
