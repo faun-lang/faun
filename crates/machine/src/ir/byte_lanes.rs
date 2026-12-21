@@ -153,9 +153,16 @@ struct Map {
     reads: Vec<ValueId>,
     bounds: Vec<(ValueId, ValueId)>,
     clamps: Vec<clamps::Limit>,
+    row_limit: Option<u64>,
     narrow: Vec<(ValueId, bool)>,
     paired: bool,
     expands: bool,
+}
+
+fn high(p: &Program, value: ValueId) -> u64 {
+    p.constant_value(value)
+        .or_else(|| p.class(value).facts()?.high)
+        .unwrap_or(u64::MAX)
 }
 
 fn word_limit(c: Class) -> u64 {
@@ -376,13 +383,15 @@ impl Map {
             reads: vec![],
             bounds: vec![],
             clamps: vec![],
+            row_limit: None,
             narrow: vec![],
             paired: false,
             expands: false,
         };
+        let stencil = !indices.is_empty() && map.walk.format.is_some();
         for (&op, outs) in ops {
             let [out] = *outs else { return None };
-            if !indices.is_empty() && map.walk.format.is_some() {
+            if stencil {
                 map.stencil_op(p, &mut kind, op, out)?;
             } else {
                 map.record(p, &mut kind, op, out, !indices.is_empty())?;
@@ -398,7 +407,9 @@ impl Map {
         {
             return None;
         }
-        map.check_strides(p, &kind)?;
+        if stencil {
+            map.check_strides(p, &kind)?;
+        }
         Some(map)
     }
 
@@ -416,13 +427,11 @@ impl Map {
         {
             return None;
         }
-        if self.paired || !self.clamps.is_empty() {
-            for &(_, out) in &self.addresses {
-                if let Some(k @ (Kind::Index | Kind::Pair | Kind::Half(_))) = kind.get(&out)
-                    && word_limit(p.class(out)) < u64::MAX
-                {
-                    self.narrow.push((out, matches!(k, Kind::Pair)));
-                }
+        for &(_, out) in &self.addresses {
+            if let Some(k @ (Kind::Index | Kind::Pair | Kind::Half(_))) = kind.get(&out)
+                && word_limit(p.class(out)) < u64::MAX
+            {
+                self.narrow.push((out, matches!(k, Kind::Pair)));
             }
         }
         Some(())
@@ -516,7 +525,8 @@ impl Map {
         let (bad, dest, _) = self.guard(r, b, bad, last, one);
         let fail = b.convert(Class::fixed(1), bad);
         let n = b.select(fail, zero, len);
-        self.batches(r, b, chunks, dest, zero, n);
+        let skip = b.compare(Relation::Equal, n, zero);
+        b.unless(skip, |b| self.batches(r, b, chunks, dest, zero, n));
         let n = match &self.walk.cursor {
             Some(cursor) => b.shift(W, Direction::Up, n, cursor.shift),
             None => b.convert(class, n),
@@ -539,19 +549,17 @@ impl Map {
         zero: ValueId,
         n: ValueId,
     ) {
-        let skip = b.compare(Relation::Equal, n, zero);
-        b.unless(skip, |b| {
-            let n = self.inputs(b, n);
-            let stride = b.constant(W, self.lanes() << u32::from(self.paired));
-            b.loop_(&[zero], &[], |b, args| {
-                let i = args[0];
-                let chunk = self.describe(r, i, dest);
-                chunk.emit(b);
-                chunks.push(chunk);
-                let next = b.binary(Binary::Add, i, stride);
-                let done = b.compare(Relation::Equal, next, n);
-                b.if_(done, &[], |b| b.break_(&[]), |b| b.continue_(&[next]));
-            });
+        // Row entry and any clamp shortening already reject empty runs.
+        let n = self.inputs(b, n);
+        let stride = b.constant(W, self.lanes() << u32::from(self.paired));
+        b.loop_(&[zero], &[], |b, args| {
+            let i = args[0];
+            let chunk = self.describe(r, i, dest);
+            chunk.emit(b);
+            chunks.push(chunk);
+            let next = b.binary(Binary::Add, i, stride);
+            let done = b.compare(Relation::Equal, next, n);
+            b.if_(done, &[], |b| b.break_(&[]), |b| b.continue_(&[next]));
         });
     }
 
@@ -586,8 +594,7 @@ impl Map {
             r.plain(b, op, &[out]);
             // Keep checks beside their definitions when the run length
             // is known up front, so their inputs die immediately.
-            if !self.paired
-                && self.clamps.is_empty()
+            if self.row_limit.is_none()
                 && word_limit(r.source().class(out)) < u64::MAX
                 && !matches!(op, Op::Constant { .. })
             {
@@ -616,6 +623,16 @@ impl Map {
         let (mut bad, last) = self.replay(r, b, bad, last);
         let inputs = self.inputs(b, last);
         for &(at, end) in &self.bounds {
+            // With room for the exclusive endpoint one comparison
+            // covers both starting past the end and running short.
+            if let Some(n) = self.row_limit
+                && n <= (u64::MAX - high(r.source(), at)) >> u32::from(self.paired)
+            {
+                let stop = b.binary_at(W, Binary::Add, r.value(at), inputs);
+                let short = b.compare(Relation::Less, r.value(end), stop);
+                bad = b.binary(Binary::Or, bad, short);
+                continue;
+            }
             let at = r.value(at);
             let end = r.value(end);
             let past = b.compare(Relation::Less, end, at);
