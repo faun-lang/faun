@@ -392,13 +392,14 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect ["a", "b"].find_index(|s| s == "b") == Ok(1)
   expect ["a"].find_index(|s| s == "b") == Err(NotFound)
 
-  # Returns the number of leading elements that pass the test.
+  # Returns the index of the first element that fails the test, or the list
+  # length if every element passes.
   #
-  # The list must be partitioned: every element that passes comes before every
-  # element that fails, as in a sorted list. On a list that is not, the result
-  # is an index where a passing element follows failing ones. For a sorted list
-  # and a test of being less than a value, it is the index at which the value
-  # would be inserted to keep the list sorted.
+  # All passing elements must come before all failing elements. Otherwise the
+  # result need not mark that boundary; use `take_while(test).len()` to count
+  # the leading matches in any list. For an ascending list, testing whether
+  # each element is less than a value gives its insertion index before any
+  # equal elements.
   partition_point : (List(a), a -> Bool) -> Nat
   partition_point(values, test) -> partition_between(values, test, 0, values.len())
   expect [1, 3, 5, 7].partition_point(|n| n < 5) == 2
