@@ -550,6 +550,12 @@ pub enum Inst {
     /// This multiplies `rax` by `rcx` and puts the high word in `rdx` and the
     /// low word in `rax`.
     MultiplyWide,
+    /// BMI2's `mulx` with both destinations `dst`, which then holds the high
+    /// word of the product of `rdx` and `src`.
+    HighProduct {
+        dst: Reg,
+        src: Reg,
+    },
     FloatCompare {
         left: Reg,
         right: Reg,
@@ -831,6 +837,7 @@ impl Inst {
             | Self::TestLowBits { src, .. }
             | Self::CallRegister { target: src } => !src.is_xmm(),
             Self::Multiply { dst, src }
+            | Self::HighProduct { dst, src }
             | Self::RotateLeft { dst, src, .. }
             | Self::BitScan { dst, src, .. }
             | Self::PopCount { dst, src, .. }
@@ -1393,6 +1400,10 @@ impl Assembler {
 
     pub fn multiply_wide(&mut self) {
         self.push(Inst::MultiplyWide);
+    }
+
+    pub fn high_product(&mut self, dst: Reg, src: Reg) {
+        self.push(Inst::HighProduct { dst, src });
     }
 
     pub fn float_compare(&mut self, left: Reg, right: Reg, bits: u16) {
