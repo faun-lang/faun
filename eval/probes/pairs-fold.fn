@@ -1,0 +1,17 @@
+# The dot product of two lists of `n` numbers: the lists zipped and folded.
+#
+# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
+
+package {}
+
+dot : (List(Nat), List(Nat)) -> Nat
+dot(xs, ys) -> xs.zip(ys).fold(0, |sum, (x, y)| sum + x * y)
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  xs = List.range(n).map(|i| i * 7919 % 251)
+  ys = List.range(n).map(|i| i * 31 % 97)
+  host.println!("${dot(xs, ys)}")
+  host.exit!(0)
+)

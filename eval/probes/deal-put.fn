@@ -1,0 +1,25 @@
+# `n` values dealt into 16 buckets by their last hex digit, as a radix
+# sort's pass deals them, and joined in order: a fold appending each value
+# to the bucket it reads back out of the list of buckets.
+#
+# Sizes: x86_64-linux 20000, wasm32-wasi 5000, mos6502-sim65 100
+
+package {}
+
+dealt : List(Nat) -> List(Nat)
+dealt(values) -> (
+  buckets = values.fold(List.repeat([], 16), |buckets, value| (
+    at = value % 16
+    buckets.set(at, buckets.get(at).ok_or([]).append(value))
+  ))
+  buckets.flatten()
+)
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  out = dealt(List.range(n).map(|i| i * 7919 % 1000))
+  (_, sum) = out.fold((0, 0), |(at, sum), value| (at + 1, (sum + at * value) % 1000000007))
+  host.println!("${out.len()} ${sum}")
+  host.exit!(0)
+)

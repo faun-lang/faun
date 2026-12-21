@@ -1,0 +1,20 @@
+# `n` operations, each a code from 0 to 3, run on an accumulator: the code
+# matched where it is read.
+#
+# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
+
+package {}
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  ops = List.range(n).map(|i| (i * 7 + i / 5) % 4)
+  done = ops.fold(1, |acc, op| op is (
+    0 then (acc + 3) % 65521
+    1 then acc * 2 % 65521
+    2 then acc / 2
+    _ then (acc + acc / 3 + 7) % 65521
+  ))
+  host.println!("${done}")
+  host.exit!(0)
+)

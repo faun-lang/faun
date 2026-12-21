@@ -2,7 +2,7 @@
 //! far more work or memory than the incumbent does is a cliff, which the
 //! benchmark suite sees only in the programs someone wrote.
 //!
-//! Each program is built for wasm32 by both and run under the ratchet's
+//! Each program is built for wasm32 by both and run under
 //! `eval/wasm.py`, which counts fuel and the memory touched exactly, with
 //! the Python of the evaluator's shell.
 
@@ -32,7 +32,7 @@ pub(crate) struct Comparison {
     pub(crate) memory: u64,
 }
 
-/// The ratchet's `eval/wasm.py` and a Python that has its `wasmtime`.
+/// `eval/wasm.py` and a Python that has its `wasmtime`.
 pub(crate) struct Measurer {
     python: PathBuf,
     script: PathBuf,

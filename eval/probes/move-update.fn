@@ -1,0 +1,27 @@
+# A walker on a 1000 by 1000 torus, `n` steps: at step `i` it turns by
+# `(i * i + i / 7) % 3` quarters, then continues a square east, north, west
+# or south:
+# each step updates the fields it changes and keeps the rest.
+#
+# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
+
+package {}
+
+Walker = {x: Nat, y: Nat, heading: Nat, steps: Nat}
+
+step : (Walker, Nat) -> Walker
+step(w, i) -> (
+  heading = (w.heading + (i * i + i / 7) % 3) % 4
+  if heading == 0 then {x: (w.x + 1) % 1000, heading, steps: w.steps + 1, *w}
+  if heading == 1 then {y: (w.y + 1) % 1000, heading, steps: w.steps + 1, *w}
+  if heading == 2 then {x: (w.x + 999) % 1000, heading, steps: w.steps + 1, *w}
+  else {y: (w.y + 999) % 1000, heading, steps: w.steps + 1, *w}
+)
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  w = List.range(n).fold({x: 0, y: 0, heading: 0, steps: 0}, step)
+  host.println!("${w.x} ${w.y} ${w.heading} ${w.steps}")
+  host.exit!(0)
+)

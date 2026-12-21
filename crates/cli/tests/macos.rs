@@ -40,31 +40,13 @@ fn run_within(package: &Package) -> Command {
     command
 }
 
-/// Each probe prints what its twin prints, by another way there, so nothing
-/// but the programs says what is right.
 #[test]
 #[cfg_attr(
     not(all(target_os = "macos", target_arch = "aarch64")),
     ignore = "runs only on an Apple Silicon Mac"
 )]
-fn probes_match_their_twins() {
-    let mut count = 0;
-    for entry in std::fs::read_dir(repository("eval/probes")).unwrap() {
-        let probe = entry.unwrap().path();
-        let Ok(sizes) = std::fs::read_to_string(probe.join("sizes")) else {
-            continue;
-        };
-        let size = sizes
-            .lines()
-            .find_map(|line| line.strip_prefix("x86_64-linux "))
-            .unwrap_or("100")
-            .trim();
-        let [main, twin] = ["main.fn", "twin.fn"].map(|name| run(&probe.join(name), &[size], b""));
-        assert_eq!(main.status, Some(0), "{}: {}", probe.display(), main.stderr);
-        assert_eq!(main.stdout, twin.stdout, "{}", probe.display());
-        count += 1;
-    }
-    assert!(count >= 40, "{count} probes");
+fn probes_match_the_interpreter() {
+    support::assert_probes_match_the_interpreter(TARGET);
 }
 
 #[test]

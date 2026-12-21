@@ -168,11 +168,11 @@ pub(crate) fn library(name: &str) -> PathBuf {
 }
 
 /// A program of the Computer Language Benchmarks Game, copied from
-/// faun-lang/benchmarks into `tests/benchmarks-game` under the license
+/// faun-lang/benchmarks into `eval/workloads` under the license
 /// beside it, for the tests that need a real program's floats or strings.
 pub(crate) fn game_program(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/benchmarks-game")
+        .join("../../eval/workloads")
         .join(format!("{name}.fn"))
 }
 
@@ -298,6 +298,22 @@ pub(crate) fn crc32(bytes: &[u8]) -> u32 {
 pub(crate) struct Exited {
     pub(crate) status: u32,
     pub(crate) written: String,
+}
+
+/// Each of `eval/probes` prints on `target` what the reference interpreter
+/// prints. Without an argument a probe takes a small size.
+pub(crate) fn assert_probes_match_the_interpreter(target: &str) {
+    let probes = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/probes");
+    let mut count = 0;
+    for entry in fs::read_dir(probes).unwrap() {
+        let probe = entry.unwrap().path();
+        let ran = faun(&["run", "--target", target], &probe, &[], b"");
+        assert_eq!(ran.status, Some(0), "{}: {}", probe.display(), ran.stderr);
+        let expected = run_file(&probe, b"");
+        assert_eq!(ran.stdout, expected.written, "{}", probe.display());
+        count += 1;
+    }
+    assert!(count >= 40, "{count} probes");
 }
 
 /// The program at `entry` is run with its name alone.

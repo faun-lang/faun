@@ -1,0 +1,20 @@
+# The elements of a list of `n` naturals, added up: a walk over the
+# positions, reading each with `get`.
+#
+# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
+
+package {}
+
+summed : (List(Nat), Nat, Nat) -> Nat
+summed(xs, i, total) -> (
+  if i >= xs.len() return total
+  summed(xs, i + 1, total + xs.get(i).ok_or(0))
+)
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  input = List.range(n).map(|i| i * 7919 % 251)
+  host.println!("${summed(input, 0, 0)}")
+  host.exit!(0)
+)

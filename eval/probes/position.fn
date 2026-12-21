@@ -1,0 +1,30 @@
+# Reads 9-bit fields, least significant bit first, from `n` bytes, the
+# position a natural: a bit reader as inflate writes one.
+#
+# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 100
+
+package {}
+
+byte : (List(U8), Nat) -> Nat
+byte(input, at) -> input.get(at).ok_or(0).to_nat()
+
+peek : (List(U8), Nat) -> Nat
+peek(input, bit) -> (
+  at = bit / 8
+  word = byte(input, at) + byte(input, at + 1) * 256 + byte(input, at + 2) * 65536
+  word.shift_right(bit % 8)
+)
+
+walk : (List(U8), Nat, Nat, Nat) -> Nat
+walk(input, total, bit, sum) -> (
+  if bit + 9 > total return sum
+  walk(input, total, bit + 9, sum + peek(input, bit) % 512)
+)
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  input = List.range(n).map(|i| U8.wrap(i * 7919 % 251))
+  host.println!("${walk(input, input.len() * 8, 0, 0)}")
+  host.exit!(0)
+)
