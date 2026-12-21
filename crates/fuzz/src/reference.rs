@@ -82,7 +82,7 @@ thread_local! {
 /// Keeps the panics the reference catches off standard error, and loads
 /// the standard library's snapshot.
 pub(crate) fn prepare() {
-    faun_standard::load();
+    faun_driver::load_standard();
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         if !CAUGHT.get() {

@@ -100,7 +100,7 @@ impl Emitted {
         target: &'static dyn faun_machine::targets::Target,
         source: &str,
     ) -> Self {
-        faun_standard::load();
+        faun_driver::load_standard();
         let package = Package::new("emitted", source);
         let platform = faun_driver::platform(target);
         let barb = faun_frontend::lower_to_barb(&package.entry(), &platform).unwrap();
