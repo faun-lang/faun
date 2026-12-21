@@ -29,7 +29,7 @@ use super::packing::{Packed, Unit};
 use super::region::{self, Chunks, Destination, Forest, Plan};
 use super::reuse::{Maps, Reuse};
 use super::sequence::{self, ByteConcat, Growth, Library as SequenceLibrary};
-use super::word_comparisons::{Word, word_values};
+use super::words::{Word, word_values};
 use super::{
     Binary, Builder, Class, DataId, Exit, Offset, Op, Origin, Program, RegionId, ShapeId,
     Terminator, ValueId, Width, validate_between_passes,

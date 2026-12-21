@@ -130,8 +130,8 @@ mod unpack;
 mod unread_params;
 mod unroll;
 mod validate;
-mod word_comparisons;
 pub mod word_rotates;
+mod words;
 
 pub use accumulate::accumulate;
 pub(crate) use accumulate::accumulate_if_needed;
@@ -186,7 +186,6 @@ pub use steady::steady;
 pub(crate) use steady::steady_if_needed;
 pub use validate::validate;
 pub(crate) use validate::validate_between_passes;
-pub(crate) use word_comparisons::lower as lower_word_comparisons;
 
 /// Receives the name of each pass and the program it produced.
 pub type Watch<'a> = &'a mut dyn FnMut(&'static str, &Program);

@@ -5,12 +5,11 @@ use crate::ir::natural::{ReferenceCounts, WordAccess};
 use crate::ir::{Layout, Program, RegisterShifts, Watch};
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 24] = [
+pub const PREPARATION_PASSES: [&str; 23] = [
     "shifts",
     "split",
     "fit",
     "fit-prune",
-    "comparisons",
     "legalize",
     "high-products",
     "digit-shifts",
@@ -96,8 +95,6 @@ fn fit<T: Target + ?Sized>(
     // legalizing would write as calls that stay.
     let program = crate::ir::prune(&program);
     watch("fit-prune", &program);
-    let program = crate::ir::lower_word_comparisons(&program, target.word()).unwrap_or(program);
-    watch("comparisons", &program);
     Ok(program)
 }
 
