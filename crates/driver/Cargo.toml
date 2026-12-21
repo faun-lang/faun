@@ -3,12 +3,16 @@ name = "faun-driver"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The Faun compiler's one line: a target as the frontend reads it, then Barb optimized, lowered to machine IR and handed to the target"
+description = "The Faun compiler's stages in order, and the standard library checked as it is built"
 
 [dependencies]
 faun-barb.workspace = true
 faun-frontend.workspace = true
 faun-machine.workspace = true
+
+# The build script checks the standard library.
+[build-dependencies]
+faun-frontend.workspace = true
 
 [lints]
 workspace = true

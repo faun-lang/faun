@@ -22,7 +22,6 @@ faun-driver.workspace = true
 faun-frontend.workspace = true
 faun-machine.workspace = true
 faun-mos6502.workspace = true
-faun-standard.workspace = true
 faun-wasm32.workspace = true
 faun-x86-64.workspace = true
 mimalloc.workspace = true

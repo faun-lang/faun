@@ -43,7 +43,7 @@ fn long_list_literal_compiles_on_a_test_thread_for_every_target() {
         (&Mos6502Sim65, &shorter),
     ];
     for (target, package) in targets {
-        faun_standard::load();
+        faun_driver::load_standard();
         let platform = faun_driver::platform(target);
         let barb = faun_frontend::lower_to_barb(&package.entry(), &platform)
             .unwrap_or_else(|error| panic!("{}: {}", target.name(), error.message));
@@ -59,7 +59,7 @@ fn long_list_literal_compiles_on_a_test_thread_for_every_target() {
 #[test]
 fn list_literal_longer_than_any_list_is_refused_at_the_literal() {
     let package = long_literal(70_000);
-    faun_standard::load();
+    faun_driver::load_standard();
     let error =
         faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&Mos6502Sim65))
             .expect_err("a 70,000-element list cannot be built on the 6502");
@@ -109,7 +109,7 @@ fn built_at_run_time(elements: u32) -> Package {
 }
 
 fn compile_time(package: &Package) -> Duration {
-    faun_standard::load();
+    faun_driver::load_standard();
     let start = Instant::now();
     let platform = faun_driver::platform(&X86_64_LINUX);
     let barb = faun_frontend::lower_to_barb(&package.entry(), &platform)

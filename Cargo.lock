@@ -268,7 +268,6 @@ dependencies = [
  "faun-frontend",
  "faun-machine",
  "faun-mos6502",
- "faun-standard",
  "faun-wasm32",
  "faun-x86-64",
  "libtest-mimic",
@@ -348,7 +347,6 @@ dependencies = [
  "faun-driver",
  "faun-frontend",
  "faun-machine",
- "faun-standard",
  "faun-x86-64",
  "num-bigint",
 ]
@@ -382,13 +380,6 @@ dependencies = [
  "faun-barb",
  "faun-machine",
  "rustc-hash",
-]
-
-[[package]]
-name = "faun-standard"
-version = "0.1.0"
-dependencies = [
- "faun-frontend",
 ]
 
 [[package]]

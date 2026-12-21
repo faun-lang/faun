@@ -14,6 +14,14 @@ use faun_frontend::platform::Platform;
 use faun_machine::ir;
 use faun_machine::targets::{SymbolTable, Target};
 
+/// Compiles against the standard library checked when this crate was built,
+/// rather than check it again for each program. `FAUN_STD` still selects
+/// sources on disk.
+pub fn load_standard() {
+    static LIBRARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/standard.snapshot"));
+    faun_frontend::use_standard_snapshot(LIBRARY);
+}
+
 /// Describes `target` to the frontend.
 #[must_use]
 pub fn platform(target: &dyn Target) -> Platform {

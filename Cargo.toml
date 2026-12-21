@@ -7,7 +7,6 @@ members = [
   "crates/fuzz",
   "crates/machine",
   "crates/regalloc",
-  "crates/standard",
   "crates/syntax",
   "crates/targets/*",
 ]
@@ -34,7 +33,6 @@ faun-frontend = { path = "crates/frontend", version = "0.1.0" }
 faun-machine = { path = "crates/machine", version = "0.1.0" }
 faun-mos6502 = { path = "crates/targets/mos6502", version = "0.1.0" }
 faun-regalloc = { path = "crates/regalloc", version = "0.1.0" }
-faun-standard = { path = "crates/standard", version = "0.1.0" }
 faun-syntax = { path = "crates/syntax", version = "0.1.0" }
 faun-wasm32 = { path = "crates/targets/wasm32", version = "0.1.0" }
 faun-x86-64 = { path = "crates/targets/x86-64", version = "0.1.0" }
