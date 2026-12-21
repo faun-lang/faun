@@ -202,7 +202,7 @@ hint(size) -> longest_append - (longest_append - outcome(size).ok_or(0))
 # What `dbg(value)` is in a build asked for with `--debug`: `value`, after
 # writing it on standard error, behind `at`, which says where the `dbg` is
 # written. It writes though it is pure, which only it may, and only on a
-# best effort: see `docs/language/forms/debugging.md`.
+# best effort: see `docs/language/effects.md`.
 dbg_shown : (Str, a) -> a where Printable(a)
 dbg_shown(at, value) -> (
   errors.write!("${at}${value}\n".to_utf8())

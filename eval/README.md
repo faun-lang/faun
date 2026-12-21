@@ -65,7 +65,7 @@ faun emit barb "$p"                               # repeated traversals
 faun emit machine "$p"                            # copies and checks in loops
 ```
 
-Put the rule at the [earliest tier](../docs/compiler/architecture.md#where-a-pass-belongs)
+Put the rule at the [earliest tier](../docs/architecture.md#where-a-pass-belongs)
 that has the facts, reusing an existing analysis if there is one, and check
 that the work is gone at the next tier. Test a program that must stay as it was
 as well as one that improves. [FINDINGS.md](FINDINGS.md) says what has been
