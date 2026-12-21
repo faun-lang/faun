@@ -546,11 +546,12 @@ enum Stencil {
     Plain,
     Guarded,
     Clamped(u64),
+    Pretested,
     WrongArm,
     ExtraStore,
 }
 
-// A post-tested row walk with a distinct output index. Read two
+// A row walk with a distinct output index. Read two
 // neighbouring values before writing the sum, preserving lane order.
 #[expect(
     clippy::too_many_lines,
@@ -578,98 +579,117 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
             let [index, write, column, row] = *args else {
                 unreachable!()
             };
-            let next = b.binary(Binary::Add, index, one);
-            let store = |b: &mut Builder| {
-                let load = |b: &mut Builder, at| {
-                    let delta = b.shift(W, Direction::Up, at, shift);
-                    let ptr = b.binary(Binary::Add, base, delta);
-                    let ptr = b.convert(Class::Address, ptr);
-                    b.load_as(memory, ptr, Offset::Bytes(0), Class::fixed(format.bits()))
-                };
-                let left = load(b, index);
-                let right = if matches!(kind, Stencil::Clamped(_) | Stencil::WrongArm) {
-                    let at = b.binary(Binary::Monus, column, one);
-                    let cap = b.constant(W, 9);
-                    let high = b.compare(Relation::Less, cap, at);
-                    let edge = if matches!(kind, Stencil::WrongArm) {
-                        zero
-                    } else {
-                        cap
+            let pre = matches!(kind, Stencil::Pretested);
+            let step = |b: &mut Builder| {
+                let next = b.binary(Binary::Add, index, one);
+                let store = |b: &mut Builder| {
+                    let load = |b: &mut Builder, at| {
+                        let delta = b.shift(W, Direction::Up, at, shift);
+                        let ptr = b.binary(Binary::Add, base, delta);
+                        let ptr = b.convert(Class::Address, ptr);
+                        b.load_as(memory, ptr, Offset::Bytes(0), Class::fixed(format.bits()))
                     };
-                    let pos = b.if_(high, &[W], |b| b.yield_(&[edge]), |b| b.yield_(&[at]))[0];
-                    let limit = b.constant(
-                        W,
-                        if let Stencil::Clamped(n) = kind {
-                            n
+                    let left = load(b, index);
+                    let right = if matches!(
+                        kind,
+                        Stencil::Clamped(_) | Stencil::WrongArm | Stencil::Pretested
+                    ) {
+                        let first = b.compare(Relation::Equal, row, zero);
+                        let offset =
+                            b.if_(first, &[W], |b| b.yield_(&[one]), |b| b.yield_(&[zero]))[0];
+                        let at = b.binary(Binary::Monus, column, offset);
+                        let cap = b.constant(W, 9);
+                        let high = b.compare(Relation::Less, cap, at);
+                        let edge = if matches!(kind, Stencil::WrongArm) {
+                            zero
                         } else {
-                            10
+                            cap
+                        };
+                        let pos = b.if_(high, &[W], |b| b.yield_(&[edge]), |b| b.yield_(&[at]))[0];
+                        let limit = b.constant(
+                            W,
+                            if let Stencil::Clamped(n) = kind {
+                                n
+                            } else {
+                                10
+                            },
+                        );
+                        let valid = b.compare(Relation::Less, pos, limit);
+                        let class = Class::fixed(format.bits());
+                        b.if_(
+                            valid,
+                            &[class],
+                            |b| {
+                                let v = load(b, pos);
+                                b.yield_(&[v]);
+                            },
+                            |b| {
+                                let fallback = b.constant(class, 0);
+                                b.yield_(&[fallback]);
+                            },
+                        )[0]
+                    } else {
+                        load(b, next)
+                    };
+                    let sum = b.float(
+                        Float {
+                            format,
+                            operation: barb::float::Operation::Add,
+                        },
+                        &[left, right],
+                    );
+                    let delta = b.shift(W, Direction::Up, write, shift);
+                    let ptr = b.binary(Binary::Add, output, delta);
+                    let ptr = b.convert(Class::Address, ptr);
+                    b.store(memory, ptr, Offset::Bytes(0), sum);
+                    if matches!(kind, Stencil::ExtraStore) {
+                        b.store(memory, ptr, Offset::Bytes(0), left);
+                    }
+                };
+                if matches!(kind, Stencil::Guarded) {
+                    let first = b.compare(Relation::Less, column, one);
+                    b.if_(
+                        first,
+                        &[W],
+                        |b| b.yield_(&[zero]),
+                        |b| {
+                            store(b);
+                            b.yield_(&[one]);
                         },
                     );
-                    let valid = b.compare(Relation::Less, pos, limit);
-                    let class = Class::fixed(format.bits());
-                    b.if_(
-                        valid,
-                        &[class],
-                        |b| {
-                            let v = load(b, pos);
-                            b.yield_(&[v]);
-                        },
-                        |b| {
-                            let fallback = b.constant(class, 0);
-                            b.yield_(&[fallback]);
-                        },
-                    )[0]
                 } else {
-                    load(b, next)
-                };
-                let sum = b.float(
-                    Float {
-                        format,
-                        operation: barb::float::Operation::Add,
-                    },
-                    &[left, right],
-                );
-                let delta = b.shift(W, Direction::Up, write, shift);
-                let ptr = b.binary(Binary::Add, output, delta);
-                let ptr = b.convert(Class::Address, ptr);
-                b.store(memory, ptr, Offset::Bytes(0), sum);
-                if matches!(kind, Stencil::ExtraStore) {
-                    b.store(memory, ptr, Offset::Bytes(0), left);
+                    store(b);
                 }
-            };
-            if matches!(kind, Stencil::Guarded) {
-                let first = b.compare(Relation::Less, column, one);
-                b.if_(
-                    first,
-                    &[W],
-                    |b| b.yield_(&[zero]),
+                let advance = b.binary(Binary::Add, write, one);
+                let x = b.binary(Binary::Add, column, one);
+                let last = b.compare(Relation::Equal, x, columns);
+                let coords = b.if_(
+                    last,
+                    &[W, W],
                     |b| {
-                        store(b);
-                        b.yield_(&[one]);
+                        let down = b.binary(Binary::Add, row, one);
+                        b.yield_(&[zero, down]);
                     },
+                    |b| b.yield_(&[x, row]),
                 );
+                if pre {
+                    b.continue_(&[next, advance, coords[0], coords[1]]);
+                    return;
+                }
+                let done = b.compare(Relation::Equal, next, end);
+                b.if_(
+                    done,
+                    &[],
+                    |b| b.break_(&[]),
+                    |b| b.continue_(&[next, advance, coords[0], coords[1]]),
+                );
+            };
+            if pre {
+                let done = b.compare(Relation::Equal, index, end);
+                b.if_(done, &[], |b| b.break_(&[]), step);
             } else {
-                store(b);
+                step(b);
             }
-            let advance = b.binary(Binary::Add, write, one);
-            let x = b.binary(Binary::Add, column, one);
-            let last = b.compare(Relation::Equal, x, columns);
-            let coords = b.if_(
-                last,
-                &[W, W],
-                |b| {
-                    let down = b.binary(Binary::Add, row, one);
-                    b.yield_(&[zero, down]);
-                },
-                |b| b.yield_(&[x, row]),
-            );
-            let done = b.compare(Relation::Equal, next, end);
-            b.if_(
-                done,
-                &[],
-                |b| b.break_(&[]),
-                |b| b.continue_(&[next, advance, coords[0], coords[1]]),
-            );
         });
         b.ret(&[zero]);
     });
@@ -684,6 +704,7 @@ fn floating_rows_keep_borders_tails_and_forward_dependencies() {
             Stencil::Guarded,
             Stencil::Clamped(10),
             Stencil::Clamped(6),
+            Stencil::Pretested,
         ] {
             for width in [1, 5, 10, 15] {
                 for dest in [8, 128] {
