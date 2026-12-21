@@ -326,6 +326,55 @@ impl Pass<'_> {
         }
     }
 
+    // Leave an immortal empty list for the eventual replacement to
+    // release. The loop owns the other claim to the original list.
+    fn detach(&self, b: &mut Builder, body: RegionId) {
+        let Some(fields) = self.unique.detached.get(&body) else {
+            return;
+        };
+        for f in fields {
+            let Some(empty) = self.shapes.empties[f.inner.index()] else {
+                continue;
+            };
+            if self.list_form(f.value) != super::ListForm::Slice
+                || self.is_destination_buffer(f.buffer)
+                || self.byte_borrows.contains(f.value)
+            {
+                continue;
+            }
+            let element = self.element(f.buffer, f.shape);
+            let Some((_, ((offset, _), _))) =
+                element.claims_at().find(|(field, _)| *field == f.field)
+            else {
+                continue;
+            };
+            let index = word(b, self.value(f.index));
+            let start = word(b, self.value(f.start));
+            let pos = b.binary(Binary::Add, start, index);
+            let ptr = element.form.read(
+                b,
+                self.value(f.buffer),
+                element.packed,
+                pos,
+                self.shapes.header.word_bits(),
+            );
+            let blank = b.address_of(empty);
+            let blank = word(b, blank);
+            b.store(
+                Width::Word,
+                ptr,
+                Offset::Bytes(i32::try_from(offset).expect("checked object layout")),
+                blank,
+            );
+            self.release(
+                b,
+                self.source.class(f.value),
+                self.value(f.value),
+                (self.families.find(f.value), None),
+            );
+        }
+    }
+
     fn release_value(&self, b: &mut Builder, old: ValueId) {
         if self.byte_borrows.contains(old) {
             return;
@@ -2658,6 +2707,7 @@ impl Pass<'_> {
                 return self.branch(b, condition, [then_region, else_region], results);
             }
             Op::Loop { initial, body } => {
+                self.detach(b, body);
                 let initial_roots = initial;
                 let initial: Vec<_> = self
                     .source
