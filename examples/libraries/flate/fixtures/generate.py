@@ -74,14 +74,11 @@ def main():
     for name, data in inputs().items():
         (HERE / "input" / name).write_bytes(data)
         out = HERE / "deflate"
-        # Every level as gzip; raw and zlib at the levels where zlib's
-        # strategy changes, and stored only where it is small. Random data
-        # compresses to itself, so two levels show it all.
-        for level in [0, 6] if name == "random" else range(10):
-            (out / f"{name}.{level}.gz").write_bytes(
-                gzip.compress(data, level, mtime=0)
-            )
-        for level in [6] if name == "random" else [0, 1, 6, 9]:
+        # The levels where zlib's strategy changes. Random data compresses to
+        # itself, so two levels show it all.
+        for level in [0, 6] if name == "random" else [0, 1, 6, 9]:
+            packed = gzip.compress(data, level, mtime=0)
+            (out / f"{name}.{level}.gz").write_bytes(packed)
             if level == 0 and len(data) > 1000:
                 continue
             (out / f"{name}.{level}.raw").write_bytes(raw(data, level))
