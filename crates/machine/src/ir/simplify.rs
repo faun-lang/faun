@@ -512,7 +512,8 @@ impl rewrite::Pass for Simplify<'_> {
                 left,
                 right,
             } => {
-                self.natural_at_most(rebuild, b, left, right, results[0])
+                self.divisible(rebuild, b, left, right, results[0])
+                    || self.natural_at_most(rebuild, b, left, right, results[0])
                     || self.at_most(rebuild, b, left, right, results[0])
                     || self.equal_before_difference(rebuild, b, left, right, results[0])
             }

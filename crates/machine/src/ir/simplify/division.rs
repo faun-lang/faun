@@ -6,6 +6,9 @@
 //! extra bit. Its high product is then added to the dividend before
 //! shifting, using an average to avoid overflow.
 //!
+//! Whether a number is a multiple of an odd constant is asked of its
+//! product with the constant's inverse, without the remainder.
+//!
 //! Where division is a routine and no product is cheap, a dividend known to
 //! be below twice the divisor is divided by one comparison instead.
 //!
@@ -366,7 +369,97 @@ fn halved_quotient(b: &mut Builder, value: ValueId, divisor: u64, bound: Dividen
     halved.quotient(b, shifted, odd, least)
 }
 
+/// The inverse of an odd `number` modulo `2^64`, which is its inverse
+/// modulo every smaller power of two too. Each Newton step doubles the
+/// bits that are right, and an odd number is its own inverse to three.
+fn odd_inverse(number: u64) -> u64 {
+    (0..5).fold(number, |inverse, _| {
+        inverse.wrapping_mul(2u64.wrapping_sub(number.wrapping_mul(inverse)))
+    })
+}
+
 impl Simplify<'_> {
+    /// Whether a number is a multiple of an odd constant `c`, asked by
+    /// comparing its remainder with nought, as a product and a comparison
+    /// where a product is cheap.
+    ///
+    /// Multiplying by the inverse of `c` modulo `2^w` takes each multiple
+    /// `c * q` to `q`, and is one to one on the numbers below `2^w`. So for
+    /// `x` at most `most`, below `2^w`, `x * inverse` modulo `2^w` is at most
+    /// `most / c` exactly where `x` is a multiple of `c`: a multiple's `q`
+    /// is, and a number past that is no multiple below `2^w`. The remainder
+    /// must be read by nothing else, and the number held in a word. An even
+    /// divisor would need the product rotated, and a power of two is a mask.
+    pub(super) fn divisible(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        left: ValueId,
+        right: ValueId,
+        result: ValueId,
+    ) -> bool {
+        if self.constant_division_bits == 0 {
+            return false;
+        }
+        let source = rebuild.source();
+        let tested = match (self.number(left), self.number(right)) {
+            (_, Some(0)) => left,
+            (Some(0), _) => right,
+            _ => return false,
+        };
+        let Some((value, divisor)) = self.remainder_read(source, tested) else {
+            return false;
+        };
+        let class = source.class(value);
+        let bits = self.word.bits();
+        let most = match class {
+            Class::Word => u64::MAX >> (64 - bits),
+            Class::Bounded(_) if class.fits(Class::Word, self.word) => {
+                let Some(high) = class.facts().and_then(|facts| facts.high) else {
+                    return false;
+                };
+                high
+            }
+            _ => return false,
+        };
+        if divisor % 2 == 0 || divisor == 1 || divisor > most {
+            return false;
+        }
+        let inverse = odd_inverse(divisor) & (u64::MAX >> (64 - bits));
+        let value = b.convert(Class::Word, rebuild.value(value));
+        let inverse = b.constant(Class::Word, inverse);
+        let product = b.binary_at(Class::Word, Binary::Mul, value, inverse);
+        let limit = b.constant(Class::Word, most / divisor + 1);
+        let divisible = b.compare(Relation::Less, product, limit);
+        rebuild.stands_for(result, divisible);
+        true
+    }
+
+    /// The number and the constant divisor of a remainder `tested` is, or
+    /// is converted from to a class that holds it, where nothing else reads
+    /// the remainder.
+    fn remainder_read(&self, source: &Program, tested: ValueId) -> Option<(ValueId, u64)> {
+        let mut remainder = tested;
+        let mut holds = Class::Word;
+        if let Some(Op::Convert { value }) = self.wrote.op(tested) {
+            (self.uses[tested.index()] == 1).then_some(())?;
+            holds = source.class(tested);
+            remainder = value;
+        }
+        let Op::Binary {
+            op: Binary::Mod,
+            left,
+            right,
+        } = self.wrote.op(remainder)?
+        else {
+            return None;
+        };
+        let divisor = self.number(right)?;
+        let scalar = matches!(source.class(remainder), Class::Word | Class::Bounded(_));
+        let kept = upto(divisor.checked_sub(1)?).fits(holds, self.word);
+        (self.uses[remainder.index()] == 1 && scalar && kept).then_some((left, divisor))
+    }
+
     /// The power of two above every number of `class`, where a natural
     /// below it is an immediate on this target. Elsewhere testing against
     /// it costs more than dividing naturals: on wasm32 the `cell-split`
@@ -684,6 +777,87 @@ mod tests {
         assert!(averages(&p), "{p:?}");
         for x in [0, 6, 7, 8, u64::MAX - 7, u64::MAX] {
             assert_eq!(answer(&p, x), x / 7 + x % 7, "{x}");
+        }
+    }
+
+    /// Whether a number of `class` is a multiple of `divisor`, asked of its
+    /// remainder converted to `held`.
+    fn multiple(class: Class, divisor: u64, held: Class) -> Program {
+        legalized(class, |b, x| {
+            let divisor = b.constant(class, divisor);
+            let remainder = b.binary_at(class, Binary::Mod, x, divisor);
+            let remainder = b.convert(held, remainder);
+            let zero = b.constant(held, 0);
+            let multiple = b.compare(Relation::Equal, remainder, zero);
+            b.ret(&[multiple]);
+        })
+    }
+
+    /// Whether `p` still compares a remainder with nought.
+    fn divides(p: &Program) -> bool {
+        count(p, |op| {
+            matches!(
+                op,
+                Op::Compare {
+                    relation: Relation::Equal,
+                    ..
+                }
+            )
+        }) > 0
+    }
+
+    /// A multiple of an odd number is a product with its inverse and a
+    /// comparison, for every number a word holds.
+    #[test]
+    fn a_multiple_of_an_odd_number_is_tested_by_its_inverse() {
+        let thousand = upto(999);
+        for (class, divisor, held, most) in [
+            (thousand, 3, upto(2), 999),
+            (thousand, 3, Class::fixed(8), 999),
+            (thousand, 999, Class::Word, 999),
+            (Class::Word, 3, Class::Word, u64::MAX),
+            (Class::Word, 1_000_000_007, Class::Word, u64::MAX),
+            (Class::Word, u64::MAX, Class::Word, u64::MAX),
+        ] {
+            let p = multiple(class, divisor, held);
+            assert!(!divides(&p), "{divisor}: {p:?}");
+            let near = |x: u64| [x.saturating_sub(1), x, x.saturating_add(1)];
+            let last = most / divisor * divisor;
+            for x in [0, 1, divisor, divisor.saturating_mul(2), last, most]
+                .into_iter()
+                .flat_map(near)
+                .filter(|&x| x <= most)
+            {
+                assert_eq!(
+                    answer(&p, x),
+                    u64::from(x % divisor == 0),
+                    "{x} % {divisor}"
+                );
+            }
+        }
+    }
+
+    /// An even divisor would need the product rotated, a power of two is a
+    /// mask already, and a remainder held where its top bit is lost is
+    /// not the remainder.
+    #[test]
+    fn other_multiples_keep_their_remainders() {
+        for (divisor, held) in [
+            (6, Class::Word),
+            (1000, Class::Word),
+            (8, Class::Word),
+            (7, Class::fixed(2)),
+        ] {
+            let p = multiple(upto(999), divisor, held);
+            assert!(divides(&p), "{divisor}: {p:?}");
+            for x in [0, 1, 6, 7, 8, 14, 16, 999] {
+                let kept = held
+                    .facts()
+                    .and_then(|facts| facts.high)
+                    .unwrap_or(u64::MAX);
+                let remainder = (x % divisor) & kept;
+                assert_eq!(answer(&p, x), u64::from(remainder == 0), "{x} % {divisor}");
+            }
         }
     }
 
