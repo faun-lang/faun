@@ -29,9 +29,10 @@ Handle : [Handle(U32)].(
   # A name opened beneath the directory with the flags, as `open!` opens
   # one beneath where the program runs.
   open_in! : (Handle, List(U8), Nat) => Nat
-  # The bytes written at a place in the file, where the file stays as long
-  # as it was or grows: `pwrite`.
-  write_at! : (Handle, List(U8), Nat) => Nat
+  # The numbers written at a place in the file, four bytes each, least
+  # significant first, where the file stays as long as it was or grows:
+  # `pwrite`, which answers how many bytes went.
+  write_words_at! : (Handle, List(U32), Nat) => Nat
   # The file cut or grown, with zeros, to a length.
   resize! : (Handle, Nat) => Nat
   # A socket connected to the address.

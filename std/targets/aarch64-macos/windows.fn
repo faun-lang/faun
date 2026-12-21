@@ -43,10 +43,11 @@ Window : [Window(Parts)].(
   )
 
   # Shows the picture, which is its frame's width times its height pixels,
-  # each four bytes in the order blue, green, red and one ignored, row by
-  # row from the top. A picture of any other length is not shown.
-  present! : (Window, List(U8)) => Window
-  present!(Window(parts), pixels) if pixels.len() != parts.width * parts.height * 4 then Window(parts)
+  # each a number whose bytes from the least significant are blue, green,
+  # red and one ignored, row by row from the top. A picture of any other
+  # length is not shown.
+  present! : (Window, List(U32)) => Window
+  present!(Window(parts), pixels) if pixels.len() != parts.width * parts.height then Window(parts)
   present!(Window(parts), pixels) -> (
     image = draw!(parts.bitmap, pixels)
     # A layer fades between its contents unless the change disables it.

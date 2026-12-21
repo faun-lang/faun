@@ -38,9 +38,10 @@ WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
     (shown, {width: ready.width, height: ready.height, events})
   )
 
-  # Shows a picture at the size of the latest frame: four bytes to a pixel,
-  # blue, green, red and one ignored, in rows from the top.
-  present! : (WaylandWindow, List(U8)) => WaylandWindow
+  # Shows a picture at the size of the latest frame: a number to a pixel,
+  # its bytes from the least significant blue, green, red and one ignored,
+  # in rows from the top.
+  present! : (WaylandWindow, List(U32)) => WaylandWindow
   present!(WaylandWindow(socket, memory, state), pixels) -> (
     fitted = fitted(state)
     grown!(memory, fitted.pool, state.pool)

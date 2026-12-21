@@ -152,7 +152,7 @@ pub(crate) const ROUTINES: Routines = &[
     ("poller!", system_call::<291>),
     ("signal_mask!", signal_mask),
     ("events!", events),
-    ("write_at!", system_call::<18>),
+    ("write_words_at!", system_call::<18>),
     ("connect!", system_call::<42>),
     ("resize!", system_call::<77>),
     ("send_handle!", send_handle),

@@ -71,4 +71,4 @@ pool! : {} => U64
 drain! : U64 => {}
 release! : U64 => {}
 bitmap! : (U64, U64) => U64
-draw! : (U64, List(U8)) => U64
+draw! : (U64, List(U32)) => U64

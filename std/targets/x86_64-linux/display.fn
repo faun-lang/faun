@@ -121,11 +121,11 @@ DisplaySocket : [DisplaySocket(Handle)].(
 # Memory to share with the compositor: what `Display.share!` returns, and the
 # program's to close.
 SharedMemory : [SharedMemory(Handle)].(
-  # The memory with the bytes written at a place, grown where they end past
-  # its end.
-  write! : (SharedMemory, Nat, List(U8)) => Result({}, WriteError)
+  # The memory with the numbers written at a place, four bytes each, least
+  # significant first, grown where they end past its end.
+  write! : (SharedMemory, Nat, List(U32)) => Result({}, WriteError)
   write!(_, place, _) if place > largest_memory then Err(NoSpace)
-  write!(SharedMemory(file), place, bytes) -> written!(file, place, bytes)
+  write!(SharedMemory(file), place, words) -> written!(file, place, words)
 
   # The memory cut or grown, with zeros, to a size.
   resize! : (SharedMemory, Nat) => Result({}, WriteError)
@@ -146,11 +146,12 @@ largest_memory = 1099511627776
 within : Nat -> Nat
 within(value) -> largest_memory - (largest_memory - value)
 
-written! : (Handle, Nat, List(U8)) => Result({}, WriteError)
+# A write that ends within a number writes that number again with the rest.
+written! : (Handle, Nat, List(U32)) => Result({}, WriteError)
 written!(_, _, []) -> Ok({})
 written!(_, place, _) if place > largest_memory then Err(NoSpace)
-written!(file, place, bytes) -> outcome(file.write_at!(bytes, within(place))) is (
-  Ok(0) then Err(NoSpace)
-  Ok(count) then written!(file, place + count, bytes.drop(count))
+written!(file, place, words) -> outcome(file.write_words_at!(words, within(place))) is (
+  Ok(count) if count < 4 then Err(NoSpace)
+  Ok(count) then written!(file, place + count / 4 * 4, words.drop(count / 4))
   Err(code) then Err(write_error(code))
 )

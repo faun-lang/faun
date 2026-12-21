@@ -44,15 +44,13 @@ drawn!(host, window, count, last) -> (
 )
 
 # Blue across, green down, and red moving with time.
-picture : (Frame, Nat) -> List(U8)
-picture(frame, time) -> List.range(frame.height).flat_map(|y|
-  List.range(frame.width).flat_map(|x| [
-    U8.wrap(x * 255 / frame.width),
-    U8.wrap(y * 255 / frame.height),
-    U8.wrap(time * 4),
-    255,
-  ])
-)
+picture : (Frame, Nat) -> List(U32)
+picture(frame, time) -> List.range(frame.width * frame.height).map(|at| (
+  blue = at % frame.width * 255 / frame.width
+  green = at / frame.width * 255 / frame.height
+  red = time * 4 % 256
+  U32.wrap(4278190080 + red * 65536 + green * 256 + blue)
+))
 
 described : Event -> Str
 described(KeyDown(key)) -> "key ${key} down"
