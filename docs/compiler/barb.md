@@ -204,6 +204,38 @@ that it counts up by a known number, and the list must be read by that one
 call alone. A table built once and looked up many times, such as `crc32`'s,
 is still built. So is a list read from its end, or passed to anything else.
 
+### Why does a loop look at its helpers a second time?
+
+Inlining runs early, so that fusion and folding see through a helper. It
+prices a definition by what a copy takes before anything in it is folded,
+and charges the caller for everything copied inside the copy. That is far
+from what the copy leaves. A float numeral is then the conversion of its
+digits, about 3,800 of the 4,096 entries a caller may take, and a clamp of
+a float to a byte is 1,284 entries of which 184 remain. So the first
+numeral in a loop's body spent the loop's allowance, and the helpers after
+it stayed calls that the loop made every round, five a pixel in a
+histogram's fold.
+
+Once the program is simplified and cleaned, each definition lowered as a
+loop that still calls a helper is visited again. The limits are those of
+the first pass, a copy of at most 256 entries and 4,096 to a caller, but
+the allowance is fresh and a helper costs what its body now is. The loop
+is then simplified again, since a copy meets the loop's own values. On
+x86-64 the benchmarks' local-laplacian runs 17% fewer instructions and
+histogram 12% fewer, and the `widths` probe 38% fewer.
+
+Only a loop that enters no other is visited. A recursion that uses its own
+result makes a call each step whatever is copied into it, and a loop around
+another spends its rounds in the inner one. Visiting every loop made the
+benchmarks' particles 29% larger on x86-64 for 0.6% fewer instructions, and
+raytrace 12% larger.
+
+A helper that calls itself, or is recognized as an operation, stays a
+call, and so does one that enters a loop. Such a helper is the loop's one
+caller, and tells it where it starts and how far it goes. Copied to the
+two places blur calls it, the loop had two callers and learned from
+neither: blur ran 10.5% more instructions.
+
 ### Why copy a definition for a construction and not inline it?
 
 `key == [grey]` calls `equals`, which calls itself, and inlining stops at a
@@ -219,6 +251,9 @@ walk for a list built once, and gets none.
 
 ## History
 
+- **2026-12-20:** a loop that enters no other takes copies of its small
+  helpers after simplification. Before, a helper refused for what it cost
+  unfolded stayed a call.
 - **2026-11-17:** `List.range` builds front to back. Before, it built from
   the end and no fold could fuse with it.
 
