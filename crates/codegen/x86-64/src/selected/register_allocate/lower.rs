@@ -904,6 +904,9 @@ impl<'a> Lowering<'a> {
                 self.out.forget(Reg::Rax);
                 self.out.forget(Reg::Rdx);
             }
+            (Opcode::Target(Extra::HighProduct), Immediate::Bits(_)) => {
+                self.out.asm.high_product(result()?, reg(1)?);
+            }
             (Opcode::Divide | Opcode::Modulo, Immediate::Bits(_)) => {
                 let operands = &self.selected.operands[inst.operands.range()];
                 let division = if inst.opcode == Opcode::Modulo {

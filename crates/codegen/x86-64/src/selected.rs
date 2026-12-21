@@ -91,6 +91,9 @@ pub(crate) enum Extra {
     ByteMap(usize),
     RotateImmediate,
     FloatBinary,
+    /// BMI2's `mulx`: the high word of the product of `rdx` and any
+    /// register, written to any register, leaving the operands as they were.
+    HighProduct,
 }
 
 pub(crate) type Opcode = selection::Opcode<Extra>;
@@ -234,6 +237,7 @@ impl Described for Opcode {
     fn arithmetic_operand(self, use_at: usize) -> Option<Reg> {
         match (self, use_at) {
             (Self::Divide | Self::Modulo | Self::MultiplyHigh, 0) => Some(Reg::Rax),
+            (Self::Target(Extra::HighProduct), 0) => Some(Reg::Rdx),
             (Self::ShiftUp | Self::ShiftDown | Self::RotateLeft | Self::MultiplyHigh, 1) => {
                 Some(Reg::Rcx)
             }
@@ -551,6 +555,7 @@ pub(crate) fn select(
                     Opcode::Target(Extra::FloatBinary)
                 }
                 (Opcode::Target(Extra::FloatBits(op)), _) => Opcode::Target(Extra::VexBits(op)),
+                (Opcode::MultiplyHigh, _) => Opcode::Target(Extra::HighProduct),
                 (opcode, _) => opcode,
             };
         }

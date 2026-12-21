@@ -242,6 +242,7 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
             }
             Inst::Divide { divisor, width } => asm.divide(divisor, width),
             Inst::MultiplyWide => asm.multiply_wide(),
+            Inst::HighProduct { dst, src } => asm.high_product(dst, src),
             Inst::Increment { dst } => {
                 asm.step();
                 asm.rex(RegisterWidth::Word, None, dst);
@@ -1316,6 +1317,22 @@ impl RawEncoder {
         self.emit(&[0xF7, 0xF0 | divisor.low()]);
     }
 
+    /// `mulx dst, dst, src`: where both destinations are one register, it
+    /// receives the high word.
+    fn high_product(&mut self, dst: Reg, src: Reg) {
+        self.step();
+        let r = u8::from(!dst.is_extended()) << 7;
+        let b = u8::from(!src.is_extended()) << 5;
+        let vvvv = (!u8::from(dst) & 0xF) << 3;
+        self.emit(&[
+            0xC4,
+            r | 0x40 | b | 0x02,
+            0x80 | vvvv | 0x03,
+            0xF6,
+            modrm(dst, src),
+        ]);
+    }
+
     fn load_stack_narrow(&mut self, dst: Reg, disp: u32, bits: u16) {
         self.step();
         let mode = match disp {
@@ -2120,9 +2137,10 @@ mod tests {
         );
     }
 
-    /// `div` reads its divisor from any register.
+    /// `div` reads its divisor from any register, and `mulx` names its
+    /// destination twice, in the register field of `ModRM` and in `vvvv`.
     #[test]
-    fn division_names_its_divisor() {
+    fn division_and_high_product_name_their_registers() {
         assert_eq!(
             encoded(|a| a.divide(Reg::Rcx, RegisterWidth::Word)),
             [0x48, 0xF7, 0xF1]
@@ -2134,6 +2152,14 @@ mod tests {
         assert_eq!(
             encoded(|a| a.divide(Reg::R9, RegisterWidth::Word)),
             [0x49, 0xF7, 0xF1]
+        );
+        assert_eq!(
+            encoded(|a| a.high_product(Reg::Rax, Reg::Rcx)),
+            [0xC4, 0xE2, 0xFB, 0xF6, 0xC1]
+        );
+        assert_eq!(
+            encoded(|a| a.high_product(Reg::R9, Reg::Rdx)),
+            [0xC4, 0x62, 0xB3, 0xF6, 0xCA]
         );
     }
 
