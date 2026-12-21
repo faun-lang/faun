@@ -1,0 +1,531 @@
+//! Vectorize a guarded byte map after entering its active interval.
+//! A flat map can also carry a column and optionally a row counter.
+//! Stop before rollover and resume the scalar loop for all borders,
+//! partial batches, failed bounds checks and unsafe overlap.
+
+use rustc_hash::FxHashSet;
+
+use super::{
+    Batch, Binary, Builder, Chunk, Class, Definitions, Exit, Map, Op, Program, Rebuild, RegionId,
+    Relation, ValueId, W, Walk, Width,
+};
+
+pub(super) struct Row {
+    map: Map,
+    grid: Option<Grid>,
+    upper: Option<ValueId>,
+}
+
+#[derive(Clone, Copy)]
+struct Grid {
+    column: ValueId,
+    width: ValueId,
+    row: Option<ValueId>,
+}
+
+impl Row {
+    fn run_length(
+        &self,
+        r: &Rebuild<'_>,
+        b: &mut Builder,
+        zero: ValueId,
+        one: ValueId,
+    ) -> (ValueId, ValueId) {
+        let index = r.value(self.map.walk.index);
+        let end = r.value(self.map.walk.end);
+        let mut count = b.binary_at(W, Binary::Sub, end, index);
+        let mut past = b.compare(Relation::Less, end, index);
+        // Range refinement can give the end one more bit than the
+        // loop parameter. Do not advance across a narrow index wrap.
+        if !b.class(end).fits(b.class(index), r.source().word()) {
+            let max = b.constant(W, super::word_limit(b.class(index)));
+            let wrap = b.compare(Relation::Less, max, end);
+            past = b.binary(Binary::Or, past, wrap);
+        }
+        // Leave the last column for the scalar counter update. An
+        // explicit i + 1 < limit similarly excludes the final element.
+        if let Some((at, limit)) = self
+            .grid
+            .map(|g| (g.column, g.width))
+            .or_else(|| self.upper.map(|v| (self.map.walk.index, v)))
+        {
+            let at = r.value(at);
+            let limit = r.value(limit);
+            let columns = b.binary_at(W, Binary::Sub, limit, at);
+            let inside = b.binary(Binary::Sub, columns, one);
+            let shorter = b.compare(Relation::Less, count, inside);
+            let shorter = b.convert(Class::fixed(1), shorter);
+            count = b.select(shorter, count, inside);
+            let valid = b.compare(Relation::Less, at, limit);
+            let invalid = b.compare(Relation::Equal, valid, zero);
+            past = b.binary(Binary::Or, past, invalid);
+        }
+        let mask = b.constant(W, !(self.map.lanes() - 1));
+        let n = b.binary(Binary::And, count, mask);
+        let empty = b.compare(Relation::Equal, n, zero);
+        let bad = b.binary(Binary::Or, past, empty);
+        (bad, n)
+    }
+
+    pub(super) fn emit(&self, r: &Rebuild<'_>, b: &mut Builder, chunks: &mut Vec<Chunk>) {
+        let index = r.value(self.map.walk.index);
+
+        let zero = b.constant(W, 0);
+        let one = b.constant(W, 1);
+        let (bad, n) = self.run_length(r, b, zero, one);
+        // Avoid checking every source address on each scalar tail pixel.
+        b.unless(bad, |b| {
+            let (bad, dest) = self.map.guard(r, b, zero, n, one);
+            b.if_(
+                bad,
+                &[],
+                |b| b.yield_(&[]),
+                |b| {
+                    self.map.batches(r, b, chunks, dest, zero, n);
+                    let advance = |b: &mut Builder, v| {
+                        let sum = b.binary_at(W, Binary::Add, v, n);
+                        b.convert(b.class(v), sum)
+                    };
+                    let next = advance(b, index);
+                    if let Some(grid) = self.grid {
+                        let x = advance(b, r.value(grid.column));
+                        if let Some(y) = grid.row {
+                            b.continue_(&[next, x, r.value(y)]);
+                        } else {
+                            b.continue_(&[next, x]);
+                        }
+                    } else {
+                        b.continue_(&[next]);
+                    }
+                },
+            );
+        });
+    }
+}
+
+fn plus_one(defs: &Definitions<'_>, value: ValueId, base: ValueId) -> bool {
+    matches!(defs.op(value), Some(Op::Binary { op: Binary::Add, left, right })
+        if left == base && matches!(defs.op(right), Some(Op::Constant { value: 1 })))
+}
+
+fn step(
+    p: &Program,
+    defs: &Definitions<'_>,
+    region: RegionId,
+    index: ValueId,
+    coords: &[ValueId],
+) -> Option<(ValueId, Option<Grid>)> {
+    let exit = p.region(region).terminator?;
+    let (&next, updated) = p.values(exit.values).split_first()?;
+    if !p.class(index).fits(p.class(next), p.word())
+        || exit.exit != Exit::Continue
+        || !plus_one(defs, next, index)
+        || updated.len() != coords.len()
+    {
+        return None;
+    }
+    let grid = if coords.is_empty() {
+        None
+    } else {
+        Some(rollover(p, defs, region, coords, updated)?)
+    };
+    Some((next, grid))
+}
+
+fn rollover(
+    p: &Program,
+    defs: &Definitions<'_>,
+    region: RegionId,
+    coords: &[ValueId],
+    updated: &[ValueId],
+) -> Option<Grid> {
+    let (&column, rows) = coords.split_first()?;
+    let (last, results) = p.walk(region).next_back()?;
+    let Op::If {
+        condition,
+        else_region,
+        ..
+    } = *last
+    else {
+        return None;
+    };
+    let Op::Compare {
+        relation: Relation::Equal,
+        left,
+        right: width,
+    } = defs.op(condition)?
+    else {
+        return None;
+    };
+    if results != updated
+        || !plus_one(defs, left, column)
+        || !p.ops(else_region).is_empty()
+        || p.yielded(else_region)?.split_first()? != (&left, rows)
+        || !p.class(column).fits(W, p.word())
+        || !p.class(width).fits(p.class(column), p.word())
+        || !p.class(width).fits(p.class(left), p.word())
+    {
+        return None;
+    }
+
+    Some(Grid {
+        column,
+        width,
+        row: rows.first().copied(),
+    })
+}
+
+// A lower bound stays true as the index advances. A row test is
+// invariant until rollover. Record the upper bound for a flat map.
+fn interior(
+    p: &Program,
+    defs: &Definitions<'_>,
+    mut value: ValueId,
+    index: ValueId,
+    grid: Option<Grid>,
+    local: &FxHashSet<ValueId>,
+) -> Option<(RegionId, Option<ValueId>)> {
+    let mut upper = None;
+    loop {
+        let (arm, mut base, bound) = border(p, defs, value, index, local)?;
+        if let Some(g) = grid {
+            while let Some(Op::Convert { value }) = defs.op(base) {
+                if !p.class(g.width).fits(p.class(base), p.word()) {
+                    return None;
+                }
+                base = value;
+            }
+            if base != g.column && Some(base) != g.row || bound.is_some_and(|v| v != g.width) {
+                return None;
+            }
+        } else {
+            if base != index || bound.is_some() && upper.is_some() {
+                return None;
+            }
+            upper = bound.or(upper);
+        }
+        let &[answer] = p.yielded(arm)? else {
+            return None;
+        };
+        if !matches!(defs.op(answer), Some(Op::If { .. })) {
+            return Some((arm, upper));
+        }
+        let (_, results) = p.walk(arm).next_back()?;
+        if results != [answer] || !p.ops(arm).iter().rev().skip(1).all(pure) {
+            return None;
+        }
+        value = answer;
+    }
+}
+
+fn border(
+    p: &Program,
+    defs: &Definitions<'_>,
+    value: ValueId,
+    index: ValueId,
+    local: &FxHashSet<ValueId>,
+) -> Option<(RegionId, ValueId, Option<ValueId>)> {
+    let Op::If {
+        condition,
+        then_region,
+        else_region,
+    } = defs.op(value)?
+    else {
+        return None;
+    };
+    let Op::Compare {
+        relation,
+        left,
+        right,
+    } = defs.op(condition)?
+    else {
+        return None;
+    };
+    let constant = |v| matches!(defs.op(v), Some(Op::Constant { .. }));
+    Some(match relation {
+        Relation::Equal if matches!(defs.op(right), Some(Op::Constant { value: 0 })) => {
+            (else_region, left, None)
+        }
+        Relation::Less if constant(right) && left == index => (else_region, left, None),
+        Relation::Less if constant(left) => (then_region, right, None),
+        Relation::Less if !local.contains(&right) => {
+            let Op::Binary { left: base, .. } = defs.op(left)? else {
+                return None;
+            };
+            if !plus_one(defs, left, base) || !p.class(right).fits(p.class(left), p.word()) {
+                return None;
+            }
+            (then_region, base, Some(right))
+        }
+        _ => return None,
+    })
+}
+
+const fn pure(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Constant { .. }
+            | Op::Convert { .. }
+            | Op::Compare { .. }
+            | Op::Binary {
+                op: Binary::Add,
+                ..
+            }
+    )
+}
+
+pub(super) fn read(
+    p: &Program,
+    defs: &Definitions<'_>,
+    body: RegionId,
+    batch: Batch,
+) -> Option<(ValueId, Row)> {
+    let params = p.values(p.region(body).params);
+    let (&index, coords) = params.split_first()?;
+    if coords.len() > 2 {
+        return None;
+    }
+    let (end, region) = header(p, body, index)?;
+    let region = skip_constants(p, defs, region)?;
+    let (next, grid) = step(p, defs, region, index, coords)?;
+    let mut local = FxHashSet::default();
+    local.extend(params.iter().copied());
+    for (_, outs) in p.walk_within(body) {
+        local.extend(outs.iter().copied());
+    }
+    if grid.is_some_and(|g| local.contains(&g.width)) || local.contains(&end) {
+        return None;
+    }
+    let store = store(p, region, grid.is_some())?;
+    let dest = store.dest;
+    let (arm, upper) = interior(p, defs, store.value, index, grid, &local)?;
+    let &[stored] = p.yielded(arm)? else {
+        return None;
+    };
+    let &[first] = p.walk(arm).next()?.1 else {
+        return None;
+    };
+    let ops = calculation(p, defs, arm, index, next, dest, local)?;
+    let walk = Walk {
+        index,
+        end,
+        dest,
+        stored,
+        offset: store.offset,
+        format: None,
+        cursor: None,
+    };
+    let map = Map::scan(p, batch, walk, ops, store.prefix, &[dest, next])?;
+    Some((first, Row { map, grid, upper }))
+}
+
+// Splice a checked load into the straight-line calculation. Its
+// comparison becomes a run guard. Failure executes the original arm,
+// including whatever fallback the program supplied.
+fn checked_reads(p: &Program, arm: RegionId) -> Option<Vec<(&Op, &[ValueId])>> {
+    let mut ops = vec![];
+    let mut body = p.walk(arm);
+    while let Some((op, outs)) = body.next() {
+        let &[out] = outs else {
+            return None;
+        };
+        ops.push((op, outs));
+        if !matches!(op, Op::Compare { .. }) {
+            continue;
+        }
+        let (branch, results) = body.next()?;
+        let Op::If {
+            condition,
+            then_region,
+            ..
+        } = branch
+        else {
+            return None;
+        };
+        if *condition != out || results.len() != 1 {
+            return None;
+        }
+        let (load, loaded) = p.walk(*then_region).next_back()?;
+        if !matches!(load, Op::Load { .. }) || loaded != p.yielded(*then_region)? {
+            return None;
+        }
+        for (op, outs) in p.walk(*then_region).take(p.ops(*then_region).len() - 1) {
+            if outs.len() != 1
+                || !matches!(
+                    op,
+                    Op::Convert { .. } | Op::Binary { .. } | Op::Constant { .. }
+                )
+            {
+                return None;
+            }
+            ops.push((op, outs));
+        }
+        ops.push((load, results));
+    }
+    Some(ops)
+}
+
+fn address_input(
+    p: &Program,
+    defs: &Definitions<'_>,
+    op: Op,
+    out: ValueId,
+    local: &FxHashSet<ValueId>,
+) -> Option<ValueId> {
+    if let Op::Convert { value } = op
+        && p.class(value).fits(p.class(out), p.word())
+    {
+        return Some(value);
+    }
+    if !matches!(p.class(out), Class::Address | W) {
+        return None;
+    }
+    let invariant = |v| {
+        !local.contains(&v)
+            || matches!(defs.op(v), Some(Op::Convert{value}) if !local.contains(&value))
+    };
+    match op {
+        Op::Convert { value } => Some(value),
+        Op::Binary {
+            op: Binary::Add,
+            left,
+            right,
+        } if invariant(left) => Some(right),
+        Op::Binary {
+            op: Binary::Add,
+            left,
+            right,
+        } if invariant(right) => Some(left),
+        _ => None,
+    }
+}
+
+struct Store {
+    dest: ValueId,
+    offset: super::Offset,
+    value: ValueId,
+    prefix: Vec<(Op, ValueId)>,
+}
+
+// The address calculation between the branch and store must be
+// replayed when entering the vector path inside the branch.
+fn store(p: &Program, region: RegionId, rollover: bool) -> Option<Store> {
+    // The only effects on this path are the old byte read and its
+    // replacement. The other arms of the border tests stay untouched.
+    let mut prefix = vec![];
+    let mut store = None;
+    let mut loaded = false;
+    let mut branch = None;
+    for (&op, outs) in p
+        .walk(region)
+        .take(p.ops(region).len() - usize::from(rollover))
+    {
+        match op {
+            Op::Load {
+                width: Width::Byte, ..
+            } if !loaded && branch.is_none() => loaded = true,
+            Op::Store {
+                width: Width::Byte,
+                address,
+                offset,
+                value,
+            } if store.is_none() => store = Some((address, offset, value)),
+            Op::If { .. } if branch.is_none() && outs.len() == 1 => branch = Some(outs[0]),
+            _ if pure(&op) => {
+                if let Some(value) = branch
+                    && store.is_none()
+                {
+                    if p.operands(&op).any(|v| v == value) {
+                        return None;
+                    }
+                    prefix.push((op, outs[0]));
+                }
+            }
+            _ => return None,
+        }
+    }
+
+    let (dest, offset, value) = store?;
+    (branch? == value).then_some(Store {
+        dest,
+        offset,
+        value,
+        prefix,
+    })
+}
+
+fn header(p: &Program, body: RegionId, index: ValueId) -> Option<(ValueId, RegionId)> {
+    let [
+        Op::Compare {
+            relation: Relation::Equal,
+            left,
+            right: end,
+        },
+        Op::If {
+            condition,
+            else_region,
+            ..
+        },
+    ] = *p.ops(body)
+    else {
+        return None;
+    };
+    if left != index
+        || p.walk(body).next()?.1 != [condition]
+        || !p.class(end).fits(W, p.word())
+        || !p.class(index).fits(W, p.word())
+    {
+        return None;
+    }
+    Some((end, else_region))
+}
+
+fn skip_constants(p: &Program, defs: &Definitions<'_>, else_region: RegionId) -> Option<RegionId> {
+    let mut region = else_region;
+    while let Some(Op::If {
+        condition,
+        then_region,
+        else_region,
+    }) = p.ops(region).last()
+        && let Some(Op::Constant { value }) = defs.op(*condition)
+    {
+        if !p.ops(region).iter().rev().skip(1).all(pure) {
+            return None;
+        }
+        region = if value == 0 {
+            *else_region
+        } else {
+            *then_region
+        };
+    }
+    Some(region)
+}
+
+fn calculation<'a>(
+    p: &'a Program,
+    defs: &Definitions<'_>,
+    arm: RegionId,
+    index: ValueId,
+    next: ValueId,
+    dest: ValueId,
+    mut local: FxHashSet<ValueId>,
+) -> Option<Vec<(&'a Op, &'a [ValueId])>> {
+    let mut at = dest;
+    while at != index {
+        let op = defs.op(at)?;
+        at = address_input(p, defs, op, at, &local)?;
+    }
+    let ops = checked_reads(p, arm)?;
+    // Free operands of the map scanner must be invariant or unit stride.
+    local.remove(&index);
+    local.remove(&next);
+    for (op, outs) in &ops {
+        if p.operands(op).any(|v| local.contains(&v)) {
+            return None;
+        }
+        if !matches!(op, Op::Compare { .. }) {
+            local.remove(&outs[0]);
+        }
+    }
+    Some(ops)
+}
