@@ -30,7 +30,7 @@ fn run_for(milliseconds: u32, image: &Path) -> String {
 /// Each change is a time in milliseconds, a pin and its level from then on,
 /// such as `250:d0=1`.
 fn run_changing(milliseconds: u32, changes: &[&str], image: &Path) -> String {
-    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("../targets/armv6m-mkr1010/board.py");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("../targets/armv6m/board.py");
     let output = Command::new("python3")
         .arg(board)
         .args(["--for", &milliseconds.to_string()])
