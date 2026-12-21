@@ -141,12 +141,12 @@ fn copied_target_modules_agree() {
     }
 }
 
-/// `docs/compiler/adding-a-target.md` gives the smallest package that runs a program.
+/// `docs/targets.md` gives the smallest package that runs a program.
 #[test]
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn guide_package_runs() {
-    let notes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/compiler");
-    let guide = std::fs::read_to_string(notes.join("adding-a-target.md")).unwrap();
+    let notes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    let guide = std::fs::read_to_string(notes.join("targets.md")).unwrap();
     let blocks: Vec<&str> = guide
         .split("```ruby ignore\n")
         .skip(1)

@@ -6,7 +6,7 @@
 //! says its dividend is below `k` times the divisor. An octagon relates
 //! sums and differences, but a product, a quotient, a remainder or a power
 //! is opaque to it, so this narrows their operands by intervals alone,
-//! wherever a result is narrowed (`docs/compiler/ranges.md`).
+//! wherever a result is narrowed (`docs/ranges.md`).
 //!
 //! Each rule answers, given the result `r = a op b` lies within `result_bounds` and
 //! its operands within `a` and `b`, intervals each operand must lie within
