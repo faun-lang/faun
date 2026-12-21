@@ -301,8 +301,7 @@ fn rewrite(
     limits: FoldLimits,
     only: Option<&[FnId]>,
 ) {
-    let order = order(program, rules, only);
-    let mut rewrite = Rewrite::new(program, inlining, rules, limits);
+    let (mut rewrite, order) = Rewrite::new(program, inlining, rules, limits, only);
     let mut remaining = limits.work;
     // Keep function roots unchanged until inlining ends so the original costs
     // and depth limits still apply.
@@ -343,14 +342,24 @@ fn rewrite(
 
 /// Folding publishes each definition before visiting its callers so they can
 /// evaluate the rewritten body.
-fn order(program: &Program, rules: Rules, only: Option<&[FnId]>) -> Vec<FnId> {
+fn order(
+    program: &Program,
+    rules: Rules,
+    only: Option<&[FnId]>,
+    graph: Option<super::calls::Graph<'_>>,
+) -> Vec<FnId> {
+    let ordered = || {
+        graph
+            .unwrap_or_else(|| super::calls::Graph::new(program))
+            .callees_first()
+    };
     match only {
         Some(&[id]) => vec![id],
-        Some(ids) => super::calls::callees_first(program)
+        Some(ids) => ordered()
             .into_iter()
             .filter(|id| ids.contains(id))
             .collect(),
-        None if rules.evaluates() => super::calls::callees_first(program),
+        None if rules.evaluates() => ordered(),
         None => (0..program.functions().len()).map(FnId::at).collect(),
     }
 }
@@ -479,18 +488,21 @@ impl<'a> Rewrite<'a> {
         inlining: Option<Inlining>,
         rules: Rules,
         limits: FoldLimits,
-    ) -> Self {
+        only: Option<&[FnId]>,
+    ) -> (Self, Vec<FnId>) {
         let recognised = if matches!(rules, Rules::Recognition) {
             Recognised::none(program.functions().len())
         } else {
             program.recognised().clone()
         };
-        let pure = if rules.simplifies() || rules.reads_through() {
-            super::calls::pure(program, &recognised)
-        } else {
-            Vec::new()
-        };
-        Self {
+        let graph = (rules.simplifies() || rules.reads_through())
+            .then(|| super::calls::Graph::new(program));
+        let pure = graph
+            .as_ref()
+            .map(|g| g.pure(&recognised))
+            .unwrap_or_default();
+        let order = order(program, rules, only, graph);
+        let rewrite = Self {
             pure,
             program,
             recognised,
@@ -504,7 +516,8 @@ impl<'a> Rewrite<'a> {
             shapes: HashMap::default(),
             shadowed: Vec::new(),
             sole_readers: Vec::new(),
-        }
+        };
+        (rewrite, order)
     }
 }
 
