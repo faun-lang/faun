@@ -7,8 +7,6 @@ mod console;
 mod control;
 mod heap;
 mod sim65;
-#[cfg(test)]
-mod tests;
 
 use crate::lower::Site;
 
@@ -105,4 +103,17 @@ pub(crate) fn called<'t>(
     program
         .called_externals()
         .filter_map(|name| find(table, name))
+}
+
+#[cfg(test)]
+mod tests {
+    use faun_driver::test_support::check_routines;
+
+    use super::*;
+
+    #[test]
+    fn routines_match_declarations() {
+        check_routines(&crate::Mos6502Sim65, SIM65.iter().map(|&(name, _)| name));
+        check_routines(&crate::Mos6502Nes, NES.iter().map(|&(name, _)| name));
+    }
 }

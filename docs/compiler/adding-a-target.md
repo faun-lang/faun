@@ -202,8 +202,7 @@ functions called.
 
 A test beside each table, `routines_match_declarations`, checks that it performs
 exactly what the target's `system.fn` declares without a body and what the compiler
-calls itself, and `routines_are_named_once` beside the x86-64 and macOS tables checks
-that no name is listed twice. No code generator has an operation of its own for any
+calls itself, each named once. No code generator has an operation of its own for any
 routine, and nothing shared between targets names one: two targets that perform the
 same routine each write it in their own table.
 

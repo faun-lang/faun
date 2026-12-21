@@ -5,8 +5,6 @@
 mod control;
 mod heap;
 mod registers;
-#[cfg(test)]
-mod tests;
 
 use crate::Body;
 
@@ -22,3 +20,14 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("wait_interrupt!", control::wait_interrupt),
     ("exit!", control::exit),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routines_match_declarations() {
+        let names = ROUTINES.iter().map(|&(name, _)| name);
+        faun_driver::test_support::check_routines(&crate::Armv6mMkr1010, names);
+    }
+}

@@ -15,8 +15,6 @@ mod memory;
 mod network;
 mod start;
 mod streams;
-#[cfg(test)]
-mod tests;
 
 use crate::{
     Builder, Emitter, FMA, ProgramUses, Raw, Reg, RegisterWidth, Routines, Selection, System, VReg,
@@ -171,4 +169,15 @@ pub(crate) fn find(name: &str) -> Option<crate::Body> {
 /// reads them, and returns what the kernel returns.
 fn system_call<const NUMBER: u16>(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.system_call(NUMBER, args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routines_match_declarations() {
+        let names = ROUTINES.iter().map(|&(name, _)| name);
+        faun_driver::test_support::check_routines(&crate::X86_64_LINUX, names);
+    }
 }

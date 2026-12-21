@@ -1,6 +1,10 @@
-// Shared native-backend runtime bigint fixture (included by integration tests).
+//! Arbitrary-precision arithmetic on values known only as a program runs.
+
+use faun_driver::test_support::lower;
 use faun_machine::ir::{Binary, Class, Offset, Program, Width};
-use faun_machine::targets::Target;
+use faun_machine::targets::Target as _;
+
+use super::{RUNNER, TARGET};
 
 #[expect(
     clippy::too_many_lines,
@@ -55,25 +59,19 @@ fn program() -> Program {
     p
 }
 
-fn execute(
-    p: &Program,
-    target: &dyn Target,
-    runner: Option<&str>,
-    label: &str,
-    verify: impl Fn(u128, std::process::Output),
-) {
+fn execute(p: &Program, label: &str, verify: impl Fn(u128, std::process::Output)) {
     use std::fs;
     use std::process::Command;
-    let image = target.compile_machine_ir(p).expect("runtime compilation");
+    let image = TARGET.compile_machine_ir(p).expect("runtime compilation");
     let dir = std::env::temp_dir().join(format!(
         "faun-bigint-{label}-{}-{}",
-        target.name(),
+        TARGET.name(),
         std::process::id()
     ));
     fs::create_dir_all(&dir).unwrap();
-    let path = target.write(&image, &dir.join("program")).unwrap();
+    let path = TARGET.write(&image, &dir.join("program")).unwrap();
     for extra in [0, 2] {
-        let mut command = runner.map_or_else(
+        let mut command = RUNNER.map_or_else(
             || Command::new(&path),
             |runner| {
                 let mut command = Command::new(runner);
@@ -108,13 +106,14 @@ fn output(command: &mut std::process::Command) -> std::process::Output {
     panic!("the target runner stayed busy")
 }
 
-fn check(target: &dyn Target, runner: Option<&str>) {
+#[test]
+fn runtime_naturals_write_all_result_bytes() {
     let p = program();
     assert!(
-        target.accepts(&p).is_err(),
+        TARGET.accepts(&p).is_err(),
         "raw emission is not bigint legalization"
     );
-    execute(&p, target, runner, "full-bytes", |extra, output| {
+    execute(&p, "full-bytes", |extra, output| {
         assert!(
             output.status.success(),
             "{:?}: {}",
@@ -154,24 +153,33 @@ const SQUARES: &str = "import std.host {Host}
                          host.exit!(U8.wrap(quotient.equals(1).to_nat()))
                        )";
 
-fn source_check(target: &dyn Target, runner: Option<&str>) {
-    let p = faun::lower(SQUARES, target).expect("bounded effect after runtime arithmetic");
+#[test]
+fn compares_source_naturals_before_exit() {
+    let p = lower(SQUARES, &TARGET).expect("bounded effect after runtime arithmetic");
     for expected_op in [Binary::Mul, Binary::Div] {
         assert!(
-            p.functions().iter().filter_map(faun_machine::ir::Function::body).any(|body| p.every(body).any(|op| {
-                matches!(*op, faun_machine::ir::Op::Binary { op, left, .. }
+            p.functions()
+                .iter()
+                .filter_map(faun_machine::ir::Function::body)
+                .any(|body| p.every(body).any(|op| {
+                    matches!(*op, faun_machine::ir::Op::Binary { op, left, .. }
                 if op == expected_op && p.class(left) == Class::Natural)
-            })),
+                })),
             "runtime {expected_op:?} must survive source optimization"
         );
     }
     assert!(
-        p.functions().iter().filter_map(faun_machine::ir::Function::body).any(|body| p.every(body).any(|op| {
+        p.functions()
+            .iter()
+            .filter_map(faun_machine::ir::Function::body)
+            .any(|body| {
+                p.every(body).any(|op| {
             matches!(*op, faun_machine::ir::Op::NaturalConstant(data) if p.datum(data).len >= 17)
-        })),
+        })
+            }),
         "ordinary repeated squaring must construct at least 2^128"
     );
-    execute(&p, target, runner, "source", |extra, output| {
+    execute(&p, "source", |extra, output| {
         let expected = i32::from(extra == 0);
         assert_eq!(
             output.status.code(),
