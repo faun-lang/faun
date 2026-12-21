@@ -1,0 +1,104 @@
+# Data
+
+Faun has two ways to combine values, and each has a structural and a named
+form:
+
+|                | Structural: exists by being written | Named: declared with `:`   |
+| -------------- | ----------------------------------- | -------------------------- |
+| one of several | a tag, `[Empty, Invalid(Nat)]`      | `Light : [Low, High]`      |
+| all of several | a record or a tuple                 | `Point : {x: Nat, y: Nat}` |
+
+**Use the structural form until a type needs methods or a guarantee.**
+Structural types suit what passes between functions, failures most of all.
+Named types are for things with an identity.
+
+No value contains a function
+([why](functions.md#why-are-functions-never-stored)).
+
+## Tags
+
+A tag is a capitalised word with or without values, `Missing`,
+`Invalid(3)`. It needs no declaration and belongs to no module.
+
+- **Rows join.** Each `?` adds its failures to the result's row, with no
+  umbrella type. A tag in two rows must carry the same types.
+- **A row in a result** is closed for the body and open to callers.
+- **A row in a parameter** is what the definition handles. `[A, *]` also
+  takes other tags, and the body then needs a catch-all.
+- **A test names only a tag its value can have,** so `xs.first() is
+  Err(Emtpy)` is an error.
+
+## Declared types
+
+`Light : [Low, High]` creates a type and its constructors. `Email : Str` is
+short for `Email : [Email(Str)]`, a wrapper. A declared type never equals a
+structural one of the same shape.
+
+**A constructor owns its word** in the module that declares it, or imports
+it with `T.*`. Every module has `True`, `Lt`, `Ok` and the others of `Bool`,
+`Order` and `Result`. So:
+
+- any other capitalised word is a structural tag;
+- a word two types own is written with its type, `Match.Failed`;
+- inside a type's block, its own words are its own.
+
+An export decides who may build and match a type
+([modules](modules.md#exports)).
+
+## Records
+
+A record is unordered fields: `{name: "Ada", age: 36}`. `{}` is the unit
+value.
+
+- **`v.name` reads a field.** A declared type's field is read where `v`'s
+  type is known. Otherwise `v` is taken to be a record, but in a type's own
+  block, where it is that type.
+- **`{age: 37, *person}` is a copy with a field replaced.** It adds no
+  field. A path reaches inside, `{asm.macros: m, *cursor}`.
+- **An update of a wrapper names it:** `Point({x: 1, *p})`. Braces alone
+  always mean a record.
+
+### Record builders
+
+A function that pairs two values of one shape, `(F(a, e), F(b, e), (a, b) ->
+c) -> F(c, e)`, also takes a record of them. `Result.map2({width:
+Nat.from_str(w), height: Nat.from_str(h)})` is `Ok` of a record of numbers,
+or the first `Err` in name order. The command-line and JSON libraries are
+built on this. The function needs a written signature, since its shape is
+all that counts, and the record two fields or more.
+
+## Tuples
+
+A tuple is two or more values by position, `(1, "a")`. It is destructured by
+a pattern, and there is no `pair.0`: a name says more than a position. Use
+one where names would say nothing, and as a sort key:
+`people.sort_on(|p| (p.surname, p.name))`. `Reverse`, from `std`, turns one
+position around.
+
+## What every value can do
+
+|             | record, no `*` | tuple | closed row | declared type                                |
+| ----------- | -------------- | ----- | ---------- | -------------------------------------------- |
+| `equals`    | yes            | yes   | yes        | when it [asks](functions.md#derived-members) |
+| `inspect`   | yes            | yes   | yes        | when it asks                                 |
+| `hash_into` | yes            | yes   | no         | when it asks                                 |
+| `cmp`       | no             | yes   | no         | when it asks, unless it wraps a record       |
+
+A record has no order, because nothing says which field comes first. It is
+written and hashed in the order of its fields' names.
+
+## Why?
+
+- **Why does a constructor own its word?** So a word means one thing in a
+  module, read from the top of the file. Faun once chose by the type
+  expected, and declaring a type silently changed code below it. Now a
+  declaration can only cause an error.
+- **Why does a declared type not pass where its record is written?** It is
+  declared to be told apart. Removing a constructor silently would be the
+  only implicit conversion in the language. An update that did this was
+  tried and removed.
+- **Why can a record's rest not be named?** The name would let a signature
+  say two records share unknown fields, and give the function nothing. A
+  definition that returns the record it was passed writes its result as `_`.
+- **Why do tuples never equal records?** A pair would then have fields, and
+  inference would need tuples of unknown length.

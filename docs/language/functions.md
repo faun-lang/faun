@@ -1,0 +1,134 @@
+# Functions, methods and operators
+
+## Definitions
+
+A definition is an optional signature and one or more clauses, tried in
+order:
+
+```ruby
+size : List(a) -> Nat
+size([]) -> 0
+size([_, *rest]) -> 1 + size(rest)
+
+expect size(["a", "b"]) == 2
+```
+
+- **A call passes every argument.** There is no currying, and there are no
+  default, named or variadic arguments. A record serves:
+  `columns({indent: 4, *plain})`.
+- **A definition with no parameters is a value,** `limit = 100`, used
+  without parentheses. `limit()` is an error.
+
+## Lambdas and callbacks
+
+- **A lambda,** `|x| x + 1`, is an argument of a call, or is bound to a name
+  in a body, `scaled = |v| v * k`. A bound one is called or passed, and
+  nothing else: each use is the lambda written there. It cannot call itself.
+- **A section,** `.name` or `.trim().len()`, is a lambda that reads its
+  argument: `xs.map(.len())`. It stops before an operator, so `|x| x.cost >=
+  5` is a lambda.
+- **A function may be passed to a call, and nothing else.** It cannot be
+  stored or returned.
+- **`?` in a lambda** returns from the lambda.
+- **An effectful callback** has a `=>` type ([effects](effects.md#effects)).
+
+### Why are functions never stored?
+
+Each call then knows its callee. A function taking a callback is compiled
+once for each callback, so calling a parameter is a direct call that the
+optimizer can read, and no closure exists. Every value is also plain data,
+which is why every value can be compared, printed and hashed. Faun tried
+closures first.
+
+The cost is a copy for each callback, and that a table of handlers is
+written as data with a method that runs it:
+
+```ruby
+Op : [Double, Add(Nat)].(
+  run : (Op, Nat) -> Nat
+  run(Double, n) -> n * 2
+  run(Add(k), n) -> n + k
+)
+
+expect [Double, Add(3), Double].fold(1, |n, op| op.run(n)) == 10
+```
+
+A recursion that wraps its callback again in each call would need endless
+copies, and is rejected. The same recourse applies.
+
+## Methods
+
+A type's functions are in a block on its declaration, `T : … .( … )`.
+
+- **`x.m(a)` calls the `m` in the block of `x`'s type,** with `x` first. The
+  type alone decides, when the program is compiled. No import is needed.
+- **Outside the block** the same function is `T.m(x, a)`, and a value is
+  `T.zero`. Inside it, siblings are named bare.
+- **A type has one block.** Nothing can add a method from elsewhere, so what
+  `x.m()` means is found in one place. To add an operation to another's type,
+  write a function or wrap the type.
+- **`p.count` reads a field and `p.count()` calls a method.** The two may
+  share a name, so a getter is `count(c) -> c.count`. Letting `p.count` call
+  a method was tried, and made that getter call itself.
+- **A method is visible wherever its type's values are.** A private helper is
+  a top-level definition that is not exported.
+
+### Derived members
+
+A signature with no clauses asks the compiler for a member:
+
+```ruby
+Suit : [Clubs, Hearts, Spades].(
+  cmp : (Suit, Suit) -> Order
+  inspect : Suit -> Str
+)
+
+expect Clubs < Spades & "${Hearts}" == "Hearts"
+```
+
+Only `equals`, `cmp`, `inspect` and `hash_into` can be derived. A sum is
+ordered by its constructors as declared, then by their fields.
+
+- **A type with `cmp` has `equals` from it,** and may not declare both, so
+  the two cannot disagree.
+- **A declared type has none until it asks.** Its name says that its meaning
+  may differ from its shape: 2/4 equals 1/2.
+
+## Operators
+
+An operator is a method of its left operand:
+
+| Operator            | Method                                |
+| ------------------- | ------------------------------------- |
+| `+` `-` `*` `/` `%` | `add` `sub` `mul` `div` `mod`         |
+| `-x` `!x`           | `neg` `not`                           |
+| `==` `!=`           | `equals`                              |
+| `<` `<=` `>` `>=`   | `cmp`, which returns `Lt`, `Eq`, `Gt` |
+| `&` `\|` `^`        | `and` `or` `xor`                      |
+| `<<` `>>`           | `shift_left` `shift_right`            |
+
+Two operators do a little more. `&` and `|` on `Bool`
+[skip their right side](computation.md#skipping-the-right-side), and pass names bound by
+a [test](patterns.md#tests). `|` is also "the first that succeeded" on
+`Result`, `parse(a) | parse(b)`, and "then by" on `Order`.
+
+**What an operator should mean:** the one thing nobody would mistake it for,
+on two values of a type and returning that type, with the laws its symbol
+suggests. A quantity may be scaled, `Money * Nat`, and a moment moved. Name
+anything less certain, such as `later.since(earlier)`. Nothing checks this.
+
+### Precedence
+
+From loosest: `|`, `&`, `is`, the comparisons, the shifts, `+` and `-`, then
+`*`, `/` and `%`, the prefixes, and calls. Pairs that programmers
+remember differently have no order and need parentheses:
+
+- `^` beside `&` or `|`;
+- a shift beside arithmetic, `&`, `|`, `^` or a shift: `(hi << 8) | lo`;
+- a comparison of a comparison, `a == b == c`.
+
+`x == 3 & y == 5` needs none, and a mask does: `(b & mask) == mask`. Without
+them it is a type error that says so. Rust's order would free masks and
+burden conditions, which are far more common.
+
+A program cannot define operators or change their order.

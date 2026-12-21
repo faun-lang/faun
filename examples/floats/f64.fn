@@ -1,5 +1,5 @@
 # The IEEE 754 contract of the standard floats, as Ori states it in its
-# docs/language/values/floats.md, demonstrated for binary64: each block is one
+# docs/language/numbers.md, demonstrated for binary64: each block is one
 # of its rules, and the patterns are the host FPU's returns, taken from
 # Ori's oracle harness. `faun test` asks them, and so does
 # `cargo test --release -p faun --test expectations -- --ignored`.

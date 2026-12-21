@@ -87,7 +87,7 @@ Read about more things I think are cool [here](docs/README.md)
 - No ambient authority (implicit access to the filesystem, network or environment)
 - No dependency on LLVM or libc
 
-How do I do X without this feature? See [FAQ](docs/language/anti-features.md).
+How do I do X without this feature? See [FAQ](docs/README.md#what-faun-leaves-out).
 
 ## Unique features
 
