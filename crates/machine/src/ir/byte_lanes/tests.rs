@@ -569,8 +569,8 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
     p.bind_layout(Layout { word_bits: 64 }).unwrap();
     let data = p.global(&patterns(format));
     p.define(main, |b, _| {
-        let base = b.address_of(data);
-        let base = b.convert(W, base);
+        let address = b.address_of(data);
+        let base = b.convert(W, address);
         let offset = b.constant(W, dest);
         let output = b.binary(Binary::Add, base, offset);
         let zero = b.constant(W, 0);
@@ -592,6 +592,7 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                 let store = |b: &mut Builder| {
                     let load = |b: &mut Builder, at| {
                         let delta = b.shift(W, Direction::Up, at, shift);
+                        let base = b.convert(W, address);
                         let ptr = b.binary(Binary::Add, base, delta);
                         let ptr = b.convert(Class::Address, ptr);
                         b.load_as(memory, ptr, Offset::Bytes(0), Class::fixed(format.bits()))
@@ -614,7 +615,27 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                     } else {
                         at
                     };
-                    let left = load(b, at);
+                    let bound = matches!(kind, Stencil::Narrow(_)).then(|| b.constant(W, 12));
+                    let checked = |b: &mut Builder, pos, limit| {
+                        let Some(end) = limit else {
+                            return load(b, pos);
+                        };
+                        let valid = b.compare(Relation::Less, pos, end);
+                        let class = Class::fixed(format.bits());
+                        b.if_(
+                            valid,
+                            &[class],
+                            |b| {
+                                let v = load(b, pos);
+                                b.yield_(&[v]);
+                            },
+                            |b| {
+                                let fallback = b.constant(class, 0);
+                                b.yield_(&[fallback]);
+                            },
+                        )[0]
+                    };
+                    let left = checked(b, at, bound);
                     let right = if matches!(
                         kind,
                         Stencil::Clamped(_) | Stencil::WrongArm | Stencil::Pretested
@@ -639,20 +660,7 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                                 10
                             },
                         );
-                        let valid = b.compare(Relation::Less, pos, limit);
-                        let class = Class::fixed(format.bits());
-                        b.if_(
-                            valid,
-                            &[class],
-                            |b| {
-                                let v = load(b, pos);
-                                b.yield_(&[v]);
-                            },
-                            |b| {
-                                let fallback = b.constant(class, 0);
-                                b.yield_(&[fallback]);
-                            },
-                        )[0]
+                        checked(b, pos, Some(limit))
                     } else {
                         let other = if matches!(kind, Stencil::Expand | Stencil::WrongNeighbor) {
                             let low = b.convert(Class::fixed(1), column);
@@ -674,12 +682,26 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                                     b.yield_(&[lo]);
                                 },
                             )[0]
+                        } else if matches!(kind, Stencil::Narrow(_)) {
+                            // Add in a class that holds the sum, then truncate
+                            // explicitly when the neighbor crosses the edge.
+                            let unit = b.constant(Class::fixed(5), 1);
+                            let range = Class::Bounded(barb::Bounds {
+                                low: 0,
+                                high: Some(17),
+                            });
+                            let sum = b.binary_at(range, Binary::Add, at, unit);
+                            if matches!(kind, Stencil::Narrow(7)) {
+                                b.convert(Class::fixed(3), sum)
+                            } else {
+                                sum
+                            }
                         } else if matches!(kind, Stencil::Pairs) {
                             b.binary(Binary::Add, at, one)
                         } else {
                             next
                         };
-                        load(b, other)
+                        checked(b, other, bound)
                     };
                     let sum = b.float(
                         Float {
@@ -923,5 +945,47 @@ fn row_limit_discharges_only_proven_wrap_checks() {
             guarded
         );
         assert_eq!(run(&wide).globals, expected.globals);
+    }
+}
+
+#[test]
+fn adjacent_reads_share_only_nonwrapping_overlap_guards() {
+    // A store one batch ahead conflicts with the second read only.
+    for (high, limits) in [(16, vec![39]), (7, vec![31, 31])] {
+        for dest in [0, 8, 32, 40, 128] {
+            let p = stencil(Format::Binary64, 15, 15, dest, Stencil::Narrow(high));
+            let expected = run(&p);
+            let wide = widen(p, Batch::Sixteen);
+            assert_eq!(wide.byte_chunks().len(), 1);
+            let guards: Vec<_> = wide
+                .ops
+                .iter()
+                .filter_map(|op| {
+                    let Op::Compare {
+                        relation: Relation::Less,
+                        right,
+                        ..
+                    } = op
+                    else {
+                        return None;
+                    };
+                    wide.constant_value(*right).filter(|n| matches!(n, 31 | 39))
+                })
+                .collect();
+            assert_eq!(guards, limits);
+            // Each exclusive endpoint is tested against the common length.
+            let checks = wide
+                .ops
+                .iter()
+                .filter(|op| {
+                    matches!(op,
+                        Op::Compare {relation: Relation::Less, left, ..}
+                        if wide.constant_value(*left) == Some(12)
+                    )
+                })
+                .count();
+            assert_eq!(checks, limits.len());
+            assert_eq!(run(&wide).globals, expected.globals);
+        }
     }
 }
