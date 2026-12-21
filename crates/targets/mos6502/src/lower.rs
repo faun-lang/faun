@@ -902,8 +902,9 @@ impl<'p> Reads<'p, '_> {
         if let Op::Call { function, args } = *op
             && let Some(symbol) = program.function(function).external()
         {
-            let routine = system::find(self.machine.routines(), program.name(symbol))
-                .expect("acceptance rejects any other routine");
+            let routine =
+                faun_machine::targets::find_routine(self.machine.routines(), program.name(symbol))
+                    .expect("acceptance rejects any other routine");
             for &value in program.values(args) {
                 self.require(value, routine.reads);
             }
@@ -6578,8 +6579,11 @@ impl Lowering<'_> {
             }
             Op::Call { function, args } => {
                 if let Some(symbol) = program.function(*function).external() {
-                    let routine = system::find(self.machine.routines(), program.name(symbol))
-                        .expect("acceptance rejects any other routine");
+                    let routine = faun_machine::targets::find_routine(
+                        self.machine.routines(),
+                        program.name(symbol),
+                    )
+                    .expect("acceptance rejects any other routine");
                     (routine.body)(&mut Site {
                         lowering: self,
                         operands: program.values(*args),

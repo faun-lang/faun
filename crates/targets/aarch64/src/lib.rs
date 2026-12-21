@@ -16,7 +16,7 @@ mod system;
 mod tests;
 
 use faun_machine::ir::Program;
-use faun_machine::targets::{ImageFile, Instructions, SymbolTable, Target, Tuning};
+use faun_machine::targets::{ImageFile, Instructions, SymbolTable, Target, Tuning, find_routine};
 
 pub(crate) const WORD_BITS: u16 = 64;
 
@@ -45,7 +45,7 @@ impl Target for Aarch64Macos {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        system::find(routine).is_some()
+        find_routine(system::ROUTINES, routine).is_some()
     }
 
     fn instructions(&self) -> Instructions {

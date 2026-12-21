@@ -3,12 +3,15 @@
 //! for a routine by name, planning reads from it what each needs before any
 //! body is lowered, and lowering finds each call's body in it.
 
-mod console;
-mod control;
-mod heap;
-mod sim65;
+#![allow(
+    clippy::redundant_closure_for_method_calls,
+    reason = "a method of `Site` does not take every lifetime, as a `Body` must"
+)]
 
 use crate::lower::Site;
+use crate::nes::SHOW_FRAME;
+use crate::{ARGC, HOOK_READ, HOOK_WRITE};
+use faun_machine::targets::find_routine;
 
 /// What performs a system routine where a program calls it.
 pub(crate) type Body = fn(&mut Site<'_, '_>);
@@ -65,34 +68,64 @@ const fn places_heap(body: Body) -> Routine {
 pub(crate) type Table = [(&'static str, Routine)];
 
 pub(crate) const SIM65: &Table = &[
-    ("write!", performs(sim65::write)),
-    ("read!", performs(sim65::read)),
-    ("open!", performs(sim65::open)),
-    ("close!", performs(sim65::close)),
-    // The exit hook takes only the status's low byte.
-    ("exit!", reads_a_byte(control::exit)),
-    ("heap_start", places_heap(heap::heap_start)),
-    ("heap_bytes", places_heap(heap::heap_bytes)),
-    ("argument_count!", reads_arguments(sim65::argument_count)),
-    ("argument_byte!", reads_arguments(sim65::argument_byte)),
+    // sim65 handles a `jsr` to one of its hooks itself.
+    ("write!", performs(|site| site.stream(HOOK_WRITE))),
+    ("read!", performs(|site| site.stream(HOOK_READ))),
+    ("open!", performs(|site| site.open())),
+    ("close!", performs(|site| site.close())),
+    EXIT,
+    HEAP_START,
+    HEAP_BYTES,
+    ("argument_count!", reads_arguments(argument_count)),
+    ("argument_byte!", reads_arguments(argument_byte)),
 ];
 
 pub(crate) const NES: &Table = &[
-    // The cartridge's halt keeps only the status's low byte.
-    ("exit!", reads_a_byte(control::exit)),
-    ("heap_start", places_heap(heap::heap_start)),
-    ("heap_bytes", places_heap(heap::heap_bytes)),
-    ("poke!", performs(console::poke)),
-    ("peek!", performs(console::peek)),
-    ("frame_shown!", performs(console::frame_shown)),
+    EXIT,
+    HEAP_START,
+    HEAP_BYTES,
+    // The console exposes all its hardware through memory.
+    ("poke!", performs(poke)),
+    ("peek!", performs(peek)),
+    // Waits for the cartridge's routine to show the next frame.
+    ("frame_shown!", performs(|site| site.call(SHOW_FRAME))),
 ];
 
-/// The routine called `name` in `table`.
-pub(crate) fn find(table: &Table, name: &str) -> Option<Routine> {
-    table
-        .iter()
-        .find(|&&(routine, _)| routine == name)
-        .map(|&(_, routine)| routine)
+/// Ends the program with its status, by a jump to where the machine takes
+/// it: sim65's exit hook, or the cartridge's halt. Both take only its low
+/// byte.
+const EXIT: (&str, Routine) = ("exit!", reads_a_byte(|site| site.exit()));
+
+/// The heap is the memory between the image or the globals and the frames,
+/// which lowering splits.
+const HEAP_START: (&str, Routine) = ("heap_start", places_heap(|site| site.heap_start()));
+const HEAP_BYTES: (&str, Routine) = ("heap_bytes", places_heap(|site| site.heap_bytes()));
+
+/// The program asks the hook for its arguments as it starts, and keeps how
+/// many there are and where their addresses are.
+fn argument_count(site: &mut Site) {
+    site.pair(ARGC);
+}
+
+fn argument_byte(site: &mut Site) {
+    site.argument_byte();
+}
+
+/// Reads the byte exactly once.
+fn peek(site: &mut Site) {
+    match site.known_address(site.operands()[0]) {
+        Some(at) => site.load_absolute(at),
+        None => site.load_through(),
+    }
+}
+
+/// A store through a pointer reads the byte first, and several console
+/// registers count reads, so only memory may be written through one.
+fn poke(site: &mut Site) {
+    match site.known_address(site.operands()[0]) {
+        Some(at) => site.store_absolute(at),
+        None => site.store_through(),
+    }
 }
 
 /// The routines in `table` that `program` calls.
@@ -102,7 +135,7 @@ pub(crate) fn called<'t>(
 ) -> impl Iterator<Item = Routine> + 't {
     program
         .called_externals()
-        .filter_map(|name| find(table, name))
+        .filter_map(|name| find_routine(table, name))
 }
 
 #[cfg(test)]

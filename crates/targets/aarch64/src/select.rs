@@ -20,6 +20,7 @@ use crate::system;
 use crate::{ARG_COUNT, WORD_BITS};
 use barb::index::{Pool, Range};
 use faun_machine::ir::{DataId, Offset, Program, ValueId, Width};
+use faun_machine::targets::find_routine;
 
 use faun_regalloc::registers;
 pub(crate) use faun_regalloc::registers::{BlockId, InstId, Role, Timing, VReg};
@@ -141,7 +142,7 @@ impl Machine for Arm64 {
         result: Option<ValueId>,
         args: &[ValueId],
     ) -> Result<BlockId, String> {
-        let routine = system::find(name)
+        let routine = find_routine(system::ROUTINES, name)
             .ok_or_else(|| format!("aarch64 has no selected call for `{name}`"))?;
         let args: Vec<_> = args.iter().map(|&arg| selector.vreg(arg)).collect();
         let mut builder = system::Builder::new(selector, block);

@@ -8,7 +8,7 @@ mod system;
 mod tests;
 
 use faun_machine::ir::Program;
-use faun_machine::targets::{ImageFile, Instructions, Target};
+use faun_machine::targets::{ImageFile, Instructions, Target, find_routine};
 
 const I32: u8 = 0x7F;
 const I64: u8 = 0x7E;
@@ -43,7 +43,7 @@ impl Target for Wasm32Wasi {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        system::find(routine).is_some()
+        find_routine(system::ROUTINES, routine).is_some()
     }
 
     // Keep default division tuning. Widening multiplies are cheap, but a

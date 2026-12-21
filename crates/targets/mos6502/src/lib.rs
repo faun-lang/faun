@@ -26,7 +26,7 @@ mod tests;
 
 use faun_machine::ir::natural::Heap;
 use faun_machine::ir::{Budget, Op, Program};
-use faun_machine::targets::{CodeSpace, ImageFile, Target, Tuning};
+use faun_machine::targets::{CodeSpace, ImageFile, Target, Tuning, find_routine};
 
 use machine::Machine;
 pub use nes::Mos6502Nes;
@@ -109,7 +109,7 @@ impl Target for Mos6502Sim65 {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        system::find(Machine::Sim65.routines(), routine).is_some()
+        find_routine(Machine::Sim65.routines(), routine).is_some()
     }
 
     fn heap(&self) -> Heap {

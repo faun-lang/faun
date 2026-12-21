@@ -10,11 +10,6 @@
 //! ignores `SIGPIPE` where one writes, and keeps the arguments where one
 //! reads them.
 
-mod clocks;
-mod control;
-mod network;
-mod streams;
-
 use crate::machine::Reg;
 use crate::select::{Arm64, Counter, Extra, Opcode};
 use faun_machine::ir::{Offset, Width};
@@ -56,16 +51,16 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("write!", checked::<SYS_WRITE>),
     ("read!", checked::<3>),
     ("close!", checked::<6>),
-    ("open!", streams::open),
-    ("size!", streams::size),
+    ("open!", open),
+    ("size!", size),
     ("write_pieces!", checked::<SYS_WRITEV>),
-    ("random!", clocks::random),
-    ("clock!", clocks::clock),
-    ("wait!", clocks::wait),
-    ("exit!", control::exit),
-    ("grow", control::grow),
-    ("argument_count!", control::argument_count),
-    ("argument_byte!", control::argument_byte),
+    ("random!", random),
+    ("clock!", clock),
+    ("wait!", wait),
+    ("exit!", exit),
+    ("grow", grow),
+    ("argument_count!", argument_count),
+    ("argument_byte!", argument_byte),
     ("socket!", checked::<97>),
     ("accept_from!", checked::<30>),
     ("control!", checked::<92>),
@@ -73,18 +68,10 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("option!", checked::<105>),
     ("listen!", checked::<106>),
     ("poller!", checked::<362>),
-    ("watch!", network::watch),
-    ("events!", network::events),
-    ("signal_action!", network::signal_action),
+    ("watch!", watch),
+    ("events!", events),
+    ("signal_action!", signal_action),
 ];
-
-/// What builds the routine called `name`.
-pub(crate) fn find(name: &str) -> Option<Body> {
-    ROUTINES
-        .iter()
-        .find(|&&(routine, _)| routine == name)
-        .map(|&(_, body)| body)
-}
 
 /// Passes the call's words to the system call `NUMBER`, where it reads
 /// them, and returns what it returns, or `-errno`.
@@ -317,6 +304,214 @@ impl<'s, 'a> Builder<'s, 'a> {
         self.block = join;
         value
     }
+}
+
+// How a program ends, asks for memory and reads its arguments.
+
+const SYS_MMAP: u64 = 197;
+const PROT_READ_WRITE: u64 = 3;
+const MAP_PRIVATE_ANONYMOUS: u64 = 0x1002;
+
+/// Ends the program with the status it is passed.
+fn exit(builder: &mut Builder, args: &[VReg]) -> VReg {
+    builder.call(SYS_EXIT, &[args[0]])
+}
+
+/// Maps the bytes it is passed, anywhere, and returns their address or
+/// `-errno`.
+fn grow(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let anywhere = builder.word(0);
+    let protection = builder.word(PROT_READ_WRITE);
+    let flags = builder.word(MAP_PRIVATE_ANONYMOUS);
+    let no_file = builder.word(u64::MAX);
+    let offset = builder.word(0);
+    builder.checked_call(
+        SYS_MMAP,
+        &[anywhere, args[0], protection, flags, no_file, offset],
+    )
+}
+
+fn argument_count(builder: &mut Builder, _: &[VReg]) -> VReg {
+    let kept = builder.arguments();
+    builder.load(Width::Word, kept, 0)
+}
+
+/// The byte at the second operand's place in the argument at the first's,
+/// whose addresses are in the vector the start kept after the count.
+fn argument_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let kept = builder.arguments();
+    let array = builder.load(Width::Word, kept, 8);
+    let argument = builder.load_indexed(Width::Word, array, args[0], 3);
+    builder.load_indexed(Width::Byte, argument, args[1], 0)
+}
+
+// Clocks, waiting and random bytes.
+
+const SYS_SELECT: u64 = 93;
+const SYS_GETTIMEOFDAY: u64 = 116;
+const SYS_GETENTROPY: u64 = 500;
+const NANOS_PER_SECOND: u64 = 1_000_000_000;
+/// `getentropy` fills at most this many bytes in one call.
+const ENTROPY_MAX_BYTES: u64 = 256;
+
+/// Fills at most 256 bytes and returns how many, or `-errno`, as
+/// `getentropy` fills all it is asked for and returns zero.
+fn random(builder: &mut Builder, args: &[VReg]) -> VReg {
+    // What is asked for less what it is past the most, which `subs` and
+    // `csel` find.
+    let most = builder.word(ENTROPY_MAX_BYTES);
+    let past = builder.binary(Opcode::Monus, args[1], most);
+    let bytes = builder.subtract(args[1], past);
+    let answer = builder.checked_call(SYS_GETENTROPY, &[args[0], bytes]);
+    builder.select(answer, answer, bytes)
+}
+
+/// The clock its operand names, in nanoseconds: 0 is the wall clock,
+/// counted from the Unix epoch, and any other value the monotonic one.
+fn clock(builder: &mut Builder, args: &[VReg]) -> VReg {
+    // The host names its clock by a constant, so one is all most calls read.
+    match builder.constant(args[0]) {
+        Some(0) => return wall_clock(builder),
+        Some(_) => return monotonic_clock(builder),
+        None => {}
+    }
+    let (monotonic, wall) = builder.branch(args[0]);
+    builder.enter(monotonic);
+    let ticks = monotonic_clock(builder);
+    let monotonic = builder.block();
+    builder.enter(wall);
+    let since_epoch = wall_clock(builder);
+    let wall = builder.block();
+    builder.join(&[(monotonic, ticks), (wall, since_epoch)])
+}
+
+/// The counter, which a program may read on macOS, over its frequency, in
+/// nanoseconds. Whole seconds and the rest are computed apart so that
+/// nothing overflows.
+fn monotonic_clock(builder: &mut Builder) -> VReg {
+    let ticks = builder.counter(Counter::Ticks);
+    let frequency = builder.counter(Counter::Frequency);
+    let seconds = builder.divide(ticks, frequency);
+    let whole = builder.multiply(seconds, frequency);
+    let rest = builder.subtract(ticks, whole);
+    // Both products read one register holding a second's nanoseconds.
+    let billion = builder.word(NANOS_PER_SECOND);
+    let rest = builder.multiply(rest, billion);
+    let rest = builder.divide(rest, frequency);
+    let seconds = builder.multiply(seconds, billion);
+    builder.add(seconds, rest)
+}
+
+/// `gettimeofday`, in nanoseconds: it gives microseconds, which is all the
+/// precision Darwin's realtime clock has.
+fn wall_clock(builder: &mut Builder) -> VReg {
+    let time = builder.local(16);
+    let no_zone = builder.word(0);
+    let unused = builder.word(0);
+    builder.call(SYS_GETTIMEOFDAY, &[time, no_zone, unused]);
+    let time = builder.local(16);
+    let seconds = builder.load(Width::Word, time, 0);
+    let micros = builder.load(Width::Bits32, time, 8);
+    let seconds = builder.multiply_by(seconds, NANOS_PER_SECOND);
+    let micros = builder.multiply_by(micros, 1000);
+    builder.add(seconds, micros)
+}
+
+/// Waits the seconds and microseconds it is passed at most, as `select` on
+/// no descriptors does, and returns zero or `-errno`.
+fn wait(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let time = builder.local(16);
+    builder.store(time, 0, args[0]);
+    builder.store(time, 8, args[1]);
+    let none = [
+        builder.word(0),
+        builder.word(0),
+        builder.word(0),
+        builder.word(0),
+    ];
+    let time = builder.local(16);
+    builder.checked_call(SYS_SELECT, &[none[0], none[1], none[2], none[3], time])
+}
+
+// Pollers and signals.
+
+const SYS_KEVENT: u64 = 363;
+/// A `struct kevent` is 32 bytes.
+const KEVENT_SHIFT: u64 = 5;
+
+/// Applies the changes in the bytes it is passed to the poller, and returns
+/// zero or `-errno`.
+///
+/// Linux's call reads an operation and a descriptor, which the changes
+/// carry here: kevent(kq, changes, changes / 32, NULL, 0, NULL).
+fn watch(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let changes = builder.shift_down(args[4], KEVENT_SHIFT);
+    let none = [builder.word(0), builder.word(0), builder.word(0)];
+    builder.checked_call(
+        SYS_KEVENT,
+        &[args[0], args[3], changes, none[0], none[1], none[2]],
+    )
+}
+
+/// Waits on the poller at most the milliseconds it is passed, and returns
+/// the bytes the events it writes to the buffer fill, or `-errno`.
+fn events(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (poller, timeout, buffer, bytes) = (args[0], args[1], args[2], args[3]);
+    let thousand = builder.word(1000);
+    let seconds = builder.divide(timeout, thousand);
+    let whole = builder.multiply(seconds, thousand);
+    let rest = builder.subtract(timeout, whole);
+    let nanos = builder.multiply_by(rest, 1_000_000);
+    let time = builder.local(16);
+    builder.store(time, 0, seconds);
+    builder.store(time, 8, nanos);
+    // kevent(kq, NULL, 0, buffer, bytes / 32, &timeout)
+    let room = builder.shift_down(bytes, KEVENT_SHIFT);
+    let none = [builder.word(0), builder.word(0)];
+    let time = builder.local(16);
+    let answer = builder.checked_call(SYS_KEVENT, &[poller, none[0], none[1], buffer, room, time]);
+    // The sign bit says it failed.
+    let failed = builder.shift_down(answer, 63);
+    let filled = builder.shift_up(answer, KEVENT_SHIFT);
+    builder.select(failed, answer, filled)
+}
+
+/// Sets what a signal does, from the bytes it is passed.
+///
+/// The kernel takes where to write the old action in place of the length
+/// of the new one, and zero says not to write it.
+fn signal_action(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let no_old = builder.word(0);
+    builder.checked_call(SYS_SIGACTION, &[args[0], args[1], no_old])
+}
+
+// Opening files and asking their size.
+
+const SYS_OPENAT: u64 = 463;
+const SYS_FSTAT64: u64 = 339;
+/// Darwin's `struct stat64`, and where in it the size is.
+const STAT64_BYTES: u32 = 144;
+const STAT64_SIZE: i32 = 96;
+/// Darwin uses this descriptor for the current working directory.
+const AT_FDCWD: u64 = (-2i64).cast_unsigned();
+
+/// Opens the path with the flags and the mode, from the working directory.
+/// The path is passed as its address and length, and `openat` reads it to
+/// its zero byte, so the length is not passed on.
+fn open(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (path, flags, mode) = (args[0], args[2], args[3]);
+    let directory = builder.word(AT_FDCWD);
+    builder.checked_call(SYS_OPENAT, &[directory, path, flags, mode])
+}
+
+/// `fstat64` fills a `struct stat64` in the frame, and the routine returns
+/// the size it holds, or `-errno`.
+fn size(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let stat = builder.local(STAT64_BYTES);
+    let answer = builder.checked_call(SYS_FSTAT64, &[args[0], stat]);
+    let stat = builder.local(STAT64_BYTES);
+    let size = builder.load(Width::Word, stat, STAT64_SIZE);
+    builder.select(answer, answer, size)
 }
 
 #[cfg(test)]
