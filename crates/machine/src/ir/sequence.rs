@@ -1228,17 +1228,41 @@ impl Library {
     ) -> [ValueId; 3] {
         let after = self.routines[&(Growth::Extend, key(element))];
         let one = number(b, 1);
-        let [room, front] = if element.claims().next().is_some() {
+        let managed = element.claims().next().is_some();
+        let [room, front] = if managed && self.giving != SmallPaths::Inline {
             extended_start(b, after, sequence, one)
         } else {
-            // The inline path requires scalar elements and an unshared buffer
-            // with spare space.
             let refs = b.load(Width::Word, sequence.buffer, Offset::Words(1));
             let alone = b.compare(Relation::Equal, refs, one);
-            let both = b.both(alone, |b| {
+            let room = b.both(alone, |b| {
                 has_room_after(b, sequence, element.header(), self.word_bits)
             });
-            in_place_or_after(b, Growing { after, one }, sequence, both)
+            if managed {
+                // Only extend the claimed range at its end. A shortened
+                // slice can leave live references in the next slot.
+                let end = b.binary(Binary::Add, sequence.start, sequence.len);
+                let high = Offset::Words(HIGH);
+                let fits = b.both(room, |b| {
+                    let held = b.load(Width::Word, sequence.buffer, high);
+                    b.compare(Relation::Equal, end, held)
+                });
+                let result = b.if_(
+                    fits,
+                    &[A, W],
+                    |b| {
+                        let past = b.binary(Binary::Add, end, one);
+                        b.store(Width::Word, sequence.buffer, high, past);
+                        b.yield_(&[sequence.buffer, sequence.start]);
+                    },
+                    |b| {
+                        let grown = extended_start(b, after, sequence, one);
+                        b.yield_(&grown);
+                    },
+                );
+                [result[0], result[1]]
+            } else {
+                in_place_or_after(b, Growing { after, one }, sequence, room)
+            }
         };
         let end = b.binary(Binary::Add, front, sequence.len);
         let into = element.address(b, room, end, self.word_bits);
