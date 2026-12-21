@@ -91,9 +91,11 @@ pub(super) fn once(program: &mut Program) {
 /// the program cannot go, so it is left there.
 fn constants(program: &mut Program, entry: FnId, reached: &[bool]) -> Vec<FnId> {
     let recognised = program.recognised().clone();
-    let pure = super::calls::pure(program, &recognised);
-    let recursive = super::calls::recursive(program);
-    super::calls::callees_first(program)
+    let graph = super::calls::Graph::new(program);
+    let pure = graph.pure(&recognised);
+    let recursive = graph.recursive();
+    graph
+        .callees_first()
         .into_iter()
         .filter(|&id| {
             let function = program.function(id);
