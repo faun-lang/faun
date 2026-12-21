@@ -127,6 +127,21 @@ pub enum Immediate {
     Slot(u32),
 }
 
+impl Immediate {
+    /// Whether it is an access of a word or half of one, whose value a
+    /// register of either bank may hold.
+    #[must_use]
+    pub const fn fits_either_bank(self) -> bool {
+        matches!(
+            self,
+            Self::Memory {
+                width: Width::Word | Width::Bits32,
+                ..
+            }
+        )
+    }
+}
+
 /// A function a call enters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Callee {

@@ -19,7 +19,7 @@ use crate::machine::{ProductOp, Reg};
 use crate::system;
 use crate::{ARG_COUNT, WORD_BITS};
 use barb::index::{Pool, Range};
-use faun_machine::ir::{DataId, Offset, Program, ValueId, Width};
+use faun_machine::ir::{DataId, Offset, Program, ValueId};
 use faun_machine::targets::find_routine;
 
 use faun_regalloc::registers;
@@ -253,28 +253,9 @@ impl Placed for Inst {
             Opcode::Float | FLOAT_CONSTANT | Opcode::Target(Extra::FloatSign(_)) => VECTORS,
             Opcode::Convert if self.immediate == Immediate::Bits(64) => SCALARS,
             Opcode::Convert if self.immediate == Immediate::None => SCALARS,
-            Opcode::Load
-                if role == Role::Def
-                    && matches!(
-                        self.immediate,
-                        Immediate::Memory {
-                            width: Width::Word | Width::Bits32,
-                            ..
-                        }
-                    ) =>
-            {
-                SCALARS
-            }
+            Opcode::Load if role == Role::Def && self.immediate.fits_either_bank() => SCALARS,
             Opcode::Store
-                if role == Role::Use
-                    && use_at == 1
-                    && matches!(
-                        self.immediate,
-                        Immediate::Memory {
-                            width: Width::Word | Width::Bits32,
-                            ..
-                        }
-                    ) =>
+                if role == Role::Use && use_at == 1 && self.immediate.fits_either_bank() =>
             {
                 SCALARS
             }
