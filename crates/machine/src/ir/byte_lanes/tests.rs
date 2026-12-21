@@ -540,3 +540,120 @@ fn checks_the_entire_source_range_before_batching() {
         );
     }
 }
+
+#[derive(Clone, Copy)]
+enum Stencil {
+    Plain,
+    Guarded,
+    ExtraStore,
+}
+
+// A post-tested row walk with a distinct output index. Read two
+// neighbouring values before writing the sum, preserving lane order.
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the full scalar loop in execution order"
+)]
+fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let data = p.global(&patterns(format));
+    p.define(main, |b, _| {
+        let base = b.address_of(data);
+        let base = b.convert(W, base);
+        let offset = b.constant(W, dest);
+        let output = b.binary(Binary::Add, base, offset);
+        let zero = b.constant(W, 0);
+        let one = b.constant(W, 1);
+        let end = b.constant(W, count);
+        let columns = b.constant(W, width);
+        let (memory, shift) = if format == Format::Binary64 {
+            (Width::Word, 3)
+        } else {
+            (Width::Bits32, 2)
+        };
+        b.loop_(&[zero, zero, zero, zero], &[], |b, args| {
+            let [index, write, column, row] = *args else {
+                unreachable!()
+            };
+            let next = b.binary(Binary::Add, index, one);
+            let store = |b: &mut Builder| {
+                let [left, right] = [index, next].map(|at| {
+                    let delta = b.shift(W, Direction::Up, at, shift);
+                    let ptr = b.binary(Binary::Add, base, delta);
+                    let ptr = b.convert(Class::Address, ptr);
+                    b.load_as(memory, ptr, Offset::Bytes(0), Class::fixed(format.bits()))
+                });
+                let sum = b.float(
+                    Float {
+                        format,
+                        operation: barb::float::Operation::Add,
+                    },
+                    &[left, right],
+                );
+                let delta = b.shift(W, Direction::Up, write, shift);
+                let ptr = b.binary(Binary::Add, output, delta);
+                let ptr = b.convert(Class::Address, ptr);
+                b.store(memory, ptr, Offset::Bytes(0), sum);
+                if matches!(kind, Stencil::ExtraStore) {
+                    b.store(memory, ptr, Offset::Bytes(0), left);
+                }
+            };
+            if matches!(kind, Stencil::Guarded) {
+                let first = b.compare(Relation::Less, column, one);
+                b.if_(
+                    first,
+                    &[W],
+                    |b| b.yield_(&[zero]),
+                    |b| {
+                        store(b);
+                        b.yield_(&[one]);
+                    },
+                );
+            } else {
+                store(b);
+            }
+            let advance = b.binary(Binary::Add, write, one);
+            let x = b.binary(Binary::Add, column, one);
+            let last = b.compare(Relation::Equal, x, columns);
+            let coords = b.if_(
+                last,
+                &[W, W],
+                |b| {
+                    let down = b.binary(Binary::Add, row, one);
+                    b.yield_(&[zero, down]);
+                },
+                |b| b.yield_(&[x, row]),
+            );
+            let done = b.compare(Relation::Equal, next, end);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[]),
+                |b| b.continue_(&[next, advance, coords[0], coords[1]]),
+            );
+        });
+        b.ret(&[zero]);
+    });
+    p
+}
+
+#[test]
+fn floating_rows_keep_borders_tails_and_forward_dependencies() {
+    for format in [Format::Binary32, Format::Binary64] {
+        for kind in [Stencil::Plain, Stencil::Guarded] {
+            for width in [1, 5, 10, 15] {
+                for dest in [8, 128] {
+                    let p = stencil(format, width, 15, dest, kind);
+                    let expected = run(&p);
+                    let wide = widen(p, Batch::Sixteen);
+                    assert_eq!(wide.byte_chunks().len(), 1);
+                    let actual = run(&wide);
+                    assert_eq!(actual.globals, expected.globals);
+                }
+            }
+        }
+        let p = stencil(format, 10, 15, 128, Stencil::ExtraStore);
+        assert!(widen(p, Batch::Sixteen).byte_chunks().is_empty());
+    }
+}
