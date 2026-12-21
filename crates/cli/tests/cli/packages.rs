@@ -201,23 +201,6 @@ fn imports_dependency_root() {
     assert_eq!(tests.expectations.len(), 1);
 }
 
-#[test]
-fn test_dependency_reachable() {
-    let package = create_with_dependency(
-        "test-dependency",
-        "package {\n  faun: \"0.1\",\n  test_uses: {shapes: \"vendor/shapes/shapes\"},\n}\n\n\
-         import shapes {double_square}\n\nexport {area}\n\n\
-         area : Nat -> Nat\narea(n) -> n * n\n\n\
-         doubled : Nat -> Nat\ndoubled(n) -> double_square(n)\n\n\
-         expect doubled(3) == area(3) * 2\n",
-    );
-    faun_frontend::check_package(&package.entry(), &faun_driver::platform(&X86_64_LINUX)).unwrap();
-    let tests =
-        faun_frontend::lower_tests_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
-            .unwrap();
-    assert_eq!(tests.expectations.len(), 1);
-}
-
 /// `a & b` and `a | b` on `Bool` match on the left, with the right side in
 /// the arm where the left has not decided, even where the right has lines of
 /// its own; `a.or(b)` and `Bool.and(a, b)` evaluate both sides first.

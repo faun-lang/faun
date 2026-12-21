@@ -61,7 +61,7 @@ pub(crate) fn warn(program: &h::Program, entrances: &Entrances, cx: &mut Context
         .collect();
     let reached = package.reach(&roots, &entrances.methods);
     for Candidate { name, module, span } in candidates {
-        if reached.contains_key(&name) {
+        if reached.contains(&name) {
             continue;
         }
         let name = cx.symbols.spelling(name).to_owned();
