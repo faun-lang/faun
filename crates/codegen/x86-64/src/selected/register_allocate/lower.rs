@@ -24,6 +24,23 @@ use faun_regalloc::{FrameOrder, FunctionId};
 
 pub(super) const COPY_SCRATCH: Reg = Reg::R11;
 
+/// Either input dies here. Preserve a broadcast for the next iteration
+/// without changing the order of the operands.
+fn float_step(
+    chunk: &Chunk,
+    regs: &[Reg],
+    float: barb::float::Float,
+    left: usize,
+    right: usize,
+) -> (Packed, usize, usize) {
+    let dst = if matches!(chunk.steps[left], Step::Broadcast(_)) {
+        right
+    } else {
+        left
+    };
+    (Packed::Float(float, regs[left]), dst, right)
+}
+
 /// Swapping a cycle of moves broken through [`COPY_SCRATCH`] takes one
 /// instruction a register, where moving took one more, and two more for the
 /// save.
@@ -1282,7 +1299,7 @@ impl<'a> Lowering<'a> {
                     continue;
                 }
                 Step::Positive(a) => (Packed::Positive(chunk.format.unwrap()), a, a),
-                Step::Float(float, a, b) => (Packed::Float(float), a, b),
+                Step::Float(float, a, b) => float_step(chunk, &regs, float, a, b),
                 Step::Add(a, b) => (if wide { Packed::AddWide } else { Packed::Add }, a, b),
                 Step::Shift(dir, a, by) if wide => {
                     (Packed::ShiftWide(dir, u8::try_from(by).unwrap()), a, a)

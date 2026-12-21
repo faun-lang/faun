@@ -1,0 +1,265 @@
+//! Schedule a counted AVX floating-point loop after jump threading.
+//! At this point we know its back edge, all register assignments and
+//! whether another edge could enter after the invariant setup.
+
+use crate::machine::{Alu, ByteVector, Inst, Packed, Reg};
+use faun_machine::targets::code::Code;
+use faun_machine::targets::code::Label;
+use std::ops::Range;
+
+pub(crate) fn schedule(code: &mut Code<Inst>, incoming: &[usize], sites: &[usize]) {
+    let mut runs = Vec::new();
+    let mut next = 0;
+    for &end in sites {
+        let Inst::Jump {
+            condition: Some(condition),
+            target,
+        } = code.insts()[end]
+        else {
+            continue;
+        };
+        let Some((start, constants)) = counted(code, incoming, target, end) else {
+            continue;
+        };
+
+        // Entry keeps its label and executes setup. Only this branch
+        // skips it. Labels follow their instructions through reorder.
+        runs.push(next..start + constants);
+        let first = if constants == 0 {
+            runs.push(start..end - 3);
+            start
+        } else {
+            broadcasts(&mut runs, code.insts(), start + constants..end - 3)
+        };
+        // Increment, compare and branch before clearing the upper halves.
+        runs.extend([end - 2..end + 1, end - 3..end - 2]);
+        next = end + 1;
+        if first != start {
+            let target = code.label_at(first);
+            code.insts_mut()[end] = Inst::Jump {
+                condition: Some(condition),
+                target,
+            };
+        }
+    }
+    if !runs.is_empty() {
+        runs.push(next..code.insts().len());
+        code.reorder(&runs);
+    }
+}
+
+// Only the counter changes in the integer bank after the initial constants.
+// No legacy SSE, call or side exit may intervene before vzeroupper.
+fn counted(
+    code: &Code<Inst>,
+    incoming: &[usize],
+    target: Label,
+    end: usize,
+) -> Option<(usize, usize)> {
+    let start = code.position(target)?;
+    let body = code.insts().get(start..end)?;
+    let [
+        prefix @ ..,
+        Inst::Packed {
+            op: Packed::StoreFloats(..),
+            ..
+        },
+        Inst::Bytes {
+            op: ByteVector::ZeroUpper,
+            ..
+        },
+        Inst::AluImmediate {
+            op: Alu::Add,
+            dst: counter,
+            ..
+        },
+        Inst::Alu {
+            op: Alu::Compare, ..
+        },
+    ] = body
+    else {
+        return None;
+    };
+    if incoming[start + 1..=end].iter().any(|&n| n != 0) {
+        return None;
+    }
+    Some((start, setup_length(prefix, *counter)?))
+}
+
+fn setup_length(prefix: &[Inst], counter: Reg) -> Option<usize> {
+    let mut constants = 0;
+    for (at, &inst) in prefix.iter().enumerate() {
+        match inst {
+            Inst::MoveImmediate64 { dst, .. }
+            | Inst::MoveImmediate32 { dst, .. }
+            | Inst::XorSelf { dst }
+                if dst != counter && constants == at =>
+            {
+                constants += 1;
+            }
+            Inst::Packed {
+                op: Packed::Broadcast(_),
+                src,
+                ..
+            } if src == counter => return None,
+            Inst::Packed {
+                op:
+                    Packed::LoadFloats(..)
+                    | Packed::EvenFloats(..)
+                    | Packed::Expand(..)
+                    | Packed::FloatMemory(..)
+                    | Packed::Float(..)
+                    | Packed::Broadcast(..)
+                    | Packed::Positive(..),
+                ..
+            } => (),
+            _ => return None,
+        }
+    }
+    Some(constants)
+}
+
+// Move broadcasts whose results survive the loop next to the constants.
+// The final store always stays in the loop.
+fn broadcasts(runs: &mut Vec<Range<usize>>, insts: &[Inst], packed: Range<usize>) -> usize {
+    let base = runs.len();
+    for at in packed.clone() {
+        if let Inst::Packed {
+            op: Packed::Broadcast(_),
+            dst,
+            ..
+        } = insts[at]
+            && preserved(&insts[packed.clone()], at - packed.start, dst)
+        {
+            runs.push(at..at + 1);
+        }
+    }
+    let mut first = packed.start;
+    let mut from = first;
+    for i in base..runs.len() {
+        let at = runs[i].start;
+        if first == at {
+            first += 1;
+        }
+        if from != at {
+            runs.push(from..at);
+        }
+        from = at + 1;
+    }
+    runs.push(from..packed.end);
+    first
+}
+
+// Earlier instructions must not touch the destination. Later ones may
+// only read it. Positive also writes xmm10 as an implicit temporary.
+fn preserved(packed: &[Inst], at: usize, reg: Reg) -> bool {
+    reg != Reg::Xmm10
+        && packed.iter().enumerate().all(|(i, inst)| match *inst {
+            Inst::Packed {
+                op: Packed::StoreFloats(..),
+                ..
+            } => true,
+            Inst::Packed { op, dst, src } if i != at => {
+                dst != reg
+                    && (i > at
+                        || (src != reg && !matches!(op, Packed::Float(_, left) if left == reg)))
+            }
+            _ => true,
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Assembler, Condition, IndexedAddress};
+    use barb::float::{Float, Format::Binary64, Operation::Sub};
+
+    fn counted_loop(source: Reg, result: Reg, side_entry: bool) -> Vec<Inst> {
+        let mut a = Assembler::default();
+        let head = a.label();
+        let load = a.label();
+        let address = IndexedAddress {
+            base: Reg::Rdi,
+            index: Reg::Rax,
+            scale: 3,
+        };
+        if side_entry {
+            a.jump_if(Condition::Below, load);
+        }
+        a.bind(head);
+        a.mov_imm64(Reg::Rdx, 1.0f64.to_bits());
+        a.bind(load);
+        a.packed(Packed::LoadFloats(address, 24), Reg::Xmm0, Reg::Xmm0);
+        a.packed(Packed::Broadcast(Binary64), Reg::Xmm1, source);
+        let sub = Float {
+            operation: Sub,
+            format: Binary64,
+        };
+        a.packed(Packed::Float(sub, Reg::Xmm1), result, Reg::Xmm0);
+        a.packed(Packed::StoreFloats(address, 24), result, result);
+        a.alu_immediate(Alu::Add, Reg::Rax, 4, 64);
+        a.alu(Alu::Compare, Reg::Rax, Reg::Rsi, 64);
+        a.jump_if(Condition::NotEqual, head);
+        let program = a.finish().unwrap();
+        let instructions = program.instructions();
+        let Inst::Jump { target, .. } = instructions
+            .iter()
+            .rev()
+            .find(|inst| matches!(inst, Inst::Jump { .. }))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        instructions[program.label_position(*target)..].to_vec()
+    }
+
+    #[test]
+    fn repeats_from_the_load_and_clears_only_after_the_branch() {
+        let body = counted_loop(Reg::Rdx, Reg::Xmm0, false);
+        assert!(matches!(
+            body.as_slice(),
+            [
+                Inst::Packed {
+                    op: Packed::LoadFloats(..),
+                    ..
+                },
+                Inst::Packed {
+                    op: Packed::Float(..),
+                    ..
+                },
+                Inst::Packed {
+                    op: Packed::StoreFloats(..),
+                    ..
+                },
+                Inst::AluImmediate { .. },
+                Inst::Alu { .. },
+                Inst::Jump { .. },
+                Inst::Bytes {
+                    op: ByteVector::ZeroUpper,
+                    ..
+                }
+            ]
+        ));
+    }
+
+    #[test]
+    fn repeats_an_overwritten_broadcast() {
+        let body = counted_loop(Reg::Rdx, Reg::Xmm1, false);
+        assert!(matches!(
+            body[1],
+            Inst::Packed {
+                op: Packed::Broadcast(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn leaves_counter_broadcasts_and_side_entries_alone() {
+        for (source, side_entry) in [(Reg::Rax, false), (Reg::Rdx, true)] {
+            let body = counted_loop(source, Reg::Xmm0, side_entry);
+            assert!(matches!(body[0], Inst::MoveImmediate64 { .. }));
+            assert!(matches!(body.last(), Some(Inst::Jump { .. })));
+        }
+    }
+}

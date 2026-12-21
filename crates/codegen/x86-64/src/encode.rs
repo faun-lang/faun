@@ -1478,7 +1478,7 @@ impl RawEncoder {
         let source = 0x7d ^ ((u8::from(dst) & 15) << 3);
         let prefix = 0xe1 ^ (high(dst) << 7) ^ (high(src) << 5);
         // Three-byte VEX encodes inverted register numbers. The left
-        // operand is dead at this step, so it also names the destination.
+        // operand of destructive operations also names the destination.
         match op {
             Packed::Expand(_, addr, disp)
             | Packed::EvenFloats(_, addr, disp)
@@ -1494,9 +1494,9 @@ impl RawEncoder {
                 self.emit(&[0xc4, 0xe2 ^ rex, 0x7d, opcode, modrm(dst, dst)]);
             }
             Packed::Positive(format) => self.positive(format, dst),
-            Packed::Float(float) => {
+            Packed::Float(float, left) => {
                 let pp = 4 | u8::from(float.format.bits() == 64);
-                self.vex_float(dst, dst, None, Some(src), pp);
+                self.vex_float(dst, left, None, Some(src), pp);
                 self.emit(&[float_opcode(float.operation), modrm(dst, src)]);
             }
             Packed::StoreWide(addr, disp) => {
@@ -1679,9 +1679,6 @@ impl RawEncoder {
         };
         self.emit(&[0xc4, map ^ rex, prefix, code]);
         self.indexed_operand(dst, addr, disp);
-        if matches!(op, Packed::StoreFloats(..)) {
-            self.emit(&[0xc5, 0xf8, 0x77]);
-        }
     }
 
     fn packed_shift(
@@ -1976,7 +1973,11 @@ mod tests {
             a.packed(Packed::LoadFloats(addr, 24), left, left);
             a.packed(Packed::Broadcast(Binary64), right, Reg::R10);
             for (operation, format) in [(Sub, Binary64), (Div, Binary32)] {
-                a.packed(Packed::Float(Float { operation, format }), left, right);
+                a.packed(
+                    Packed::Float(Float { operation, format }, left),
+                    left,
+                    right,
+                );
             }
             a.packed(Packed::StoreFloats(addr, 24), left, left);
         });
