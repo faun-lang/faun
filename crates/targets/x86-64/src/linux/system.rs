@@ -131,6 +131,7 @@ pub(crate) const ROUTINES: Routines = &[
     ("exit!", exit),
     ("argument_count!", argument_count),
     ("argument_byte!", argument_byte),
+    ("environment_byte!", environment_byte),
     (
         faun_machine::platform::FMA_AVAILABLE,
         crate::system::fma_available,
@@ -151,6 +152,11 @@ pub(crate) const ROUTINES: Routines = &[
     ("poller!", system_call::<291>),
     ("signal_mask!", signal_mask),
     ("events!", events),
+    ("write_at!", system_call::<18>),
+    ("connect!", system_call::<42>),
+    ("resize!", system_call::<77>),
+    ("send_handle!", send_handle),
+    ("memory_file!", memory_file),
 ];
 
 /// Passes the call's words to the system call `NUMBER`, where the kernel
@@ -179,6 +185,24 @@ fn argument_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
     let array = builder.argument_array();
     let argument = builder.load_indexed(Width::Word, array, args[0], 3);
     builder.load_indexed(Width::Byte, argument, args[1], 0)
+}
+
+/// The byte at the second operand's place in the environment's entry at
+/// the first's. The entries' addresses follow the arguments' and the zero
+/// that ends them, and a zero ends the entries too. Past the last entry the
+/// routine reads that zero, so a walk that stops at an empty entry never
+/// reads beyond the list.
+fn environment_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let array = builder.argument_array();
+    let count = builder.argument_count();
+    let one = builder.word(1);
+    let after_arguments = builder.add(count, one);
+    let index = builder.add(after_arguments, args[0]);
+    let entry = builder.load_indexed(Width::Word, array, index, 3);
+    let offset = builder.multiply_by(count, 8);
+    let ending = builder.add(array, offset);
+    let readable = builder.select(entry, entry, ending);
+    builder.load_indexed(Width::Byte, readable, args[1], 0)
 }
 
 // A program's memory is mappings of its own, each grown by `mremap`.
@@ -384,6 +408,62 @@ fn events(builder: &mut Builder, args: &[VReg]) -> VReg {
     let filled = builder.multiply_by(count, EPOLL_EVENT_BYTES);
     let failed = builder.shift_down(count, 63);
     builder.select(failed, count, filled)
+}
+
+// What a window on Wayland asks of Linux beyond its numbered calls: shared
+// memory to draw into, and a socket that passes it to the compositor.
+
+const SYS_SENDMSG: u16 = 46;
+const SYS_MEMFD_CREATE: u16 = 319;
+const MFD_CLOEXEC: u64 = 1;
+/// Linux never sends `SIGPIPE` for a send with this flag.
+const MSG_NOSIGNAL: u64 = 0x4000;
+const SOL_SOCKET: u64 = 1;
+const SCM_RIGHTS: u64 = 1;
+
+/// A `struct msghdr`, then the one `struct iovec` it names, then a
+/// `struct cmsghdr` with one descriptor, padded to a word.
+const MESSAGE_BYTES: u32 = 56;
+const PIECE_AT: u32 = MESSAGE_BYTES;
+const CONTROL_AT: u32 = PIECE_AT + 16;
+const CONTROL_BYTES: u32 = 24;
+const ROOM_BYTES: u32 = CONTROL_AT + CONTROL_BYTES;
+
+/// Creates a file in memory, named by the bytes up to the zero that ends
+/// them, closed in any program this one starts.
+fn memory_file(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let flags = builder.word(MFD_CLOEXEC);
+    builder.system_call(SYS_MEMFD_CREATE, &[args[0], flags])
+}
+
+/// Sends the bytes on the socket with the descriptor of the third operand
+/// in `SCM_RIGHTS`, and returns how many bytes went, or `-errno`.
+fn send_handle(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (socket, bytes, count, passed) = (args[0], args[1], args[2], args[3]);
+    let message = builder.local(ROOM_BYTES);
+    let piece = builder.local_at(ROOM_BYTES, PIECE_AT);
+    let control = builder.local_at(ROOM_BYTES, CONTROL_AT);
+    let zero = builder.word(0);
+    builder.store(Width::Word, message, 0, zero);
+    builder.store(Width::Word, message, 8, zero);
+    builder.store(Width::Word, message, 16, piece);
+    let one = builder.word(1);
+    builder.store(Width::Word, message, 24, one);
+    builder.store(Width::Word, message, 32, control);
+    let control_bytes = builder.word(CONTROL_BYTES.into());
+    builder.store(Width::Word, message, 40, control_bytes);
+    builder.store(Width::Word, message, 48, zero);
+    builder.store(Width::Word, piece, 0, bytes);
+    builder.store(Width::Word, piece, 8, count);
+    let control_length = builder.word(20);
+    builder.store(Width::Word, control, 0, control_length);
+    let level = builder.word(SOL_SOCKET);
+    builder.store(Width::Bits32, control, 8, level);
+    let kind = builder.word(SCM_RIGHTS);
+    builder.store(Width::Bits32, control, 12, kind);
+    builder.store(Width::Word, control, 16, passed);
+    let flags = builder.word(MSG_NOSIGNAL);
+    builder.system_call(SYS_SENDMSG, &[socket, message, flags])
 }
 
 #[cfg(test)]
