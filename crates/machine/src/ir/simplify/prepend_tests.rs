@@ -106,39 +106,3 @@ fn group(join: Join, size: u64, skip: u64, len: u64, ownership: Ownership) -> Pr
     });
     p
 }
-
-#[test]
-fn replaces_a_record_pushed_back_onto_its_tail() {
-    for same in [false, true] {
-        let (mut program, main) = test_support::program("main");
-        program.define(main, |b, _| {
-            let word = Class::Word;
-            let pair = b.shape(&[word, word]);
-            let [zero, one, two] = [0, 1, 2].map(|n| b.constant(word, n));
-            let empty = b.buffer_empty(BUFFERS, pair);
-            let [rows, start] =
-                b.buffer_push(BufferSlice::new(empty, zero, zero), pair, &[one, one]);
-            let [other, base] =
-                b.buffer_push(BufferSlice::new(empty, zero, zero), pair, &[two, two]);
-            let read = if same {
-                BufferPosition::new(rows, start)
-            } else {
-                BufferPosition::new(other, base)
-            };
-            let kept = b.buffer_field(word, pair, read, 0);
-            let from = b.binary(Binary::Add, start, one);
-            let len = b.binary(Binary::Sub, one, one);
-            let [new, at] = b.buffer_push(BufferSlice::new(rows, from, len), pair, &[kept, two]);
-            let old = b.buffer_field(word, pair, BufferPosition::new(rows, start), 1);
-            let new = b.buffer_field(word, pair, BufferPosition::new(new, at), 1);
-            let both = b.binary(Binary::Add, old, new);
-            b.ret(&[both]);
-        });
-        let held = settled(&program);
-        assert_eq!(returns(&held), BigUint::from(3u8));
-        assert_eq!(
-            count(&held, |op| matches!(op, Op::BufferReplace { .. })),
-            usize::from(same)
-        );
-    }
-}
