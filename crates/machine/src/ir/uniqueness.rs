@@ -942,6 +942,7 @@ impl<'a> Walk<'a> {
             .iter()
             .rposition(|instruction| {
                 is_buffer_read_barrier(instruction.op)
+                    && !self.exclusive(instruction.site.path, self.ops[at].site.path)
                     && !matches!(instruction.op, Op::Claim { .. } | Op::Release { .. })
             })
             .map_or(0, |previous| previous + 1)
@@ -1226,7 +1227,7 @@ impl<'a> Walk<'a> {
 }
 
 const fn is_buffer_read_barrier(op: Op) -> bool {
-    // The walk visits both arms, so a write in either is a barrier. A loop
+    // The walk visits both arms. Only a compatible path can write. A loop
     // is a barrier even before its first instruction, which can run again.
     !matches!(
         op,

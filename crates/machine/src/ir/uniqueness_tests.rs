@@ -493,3 +493,46 @@ fn managed_loop_replacement_requires_private_entry_and_back_edge() {
         assert!(found.owned.is_empty());
     }
 }
+
+#[test]
+fn ignores_only_writes_on_the_opposite_arm() {
+    for opposite in [true, false] {
+        let (mut program, main) = test_support::program("main");
+        program.define(main, |b, _| {
+            let word = Class::Word;
+            let shape = b.shape(&[word]);
+            let [zero, one] = [0, 1].map(|n| b.constant(word, n));
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let [rows, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[one]);
+            let at = BufferPosition::new(rows, start);
+            let field = b.buffer_field(word, shape, at, 0);
+            let store = |b: &mut Builder| {
+                let address = b.buffer_at(at, shape);
+                b.store(Width::Word, address, Offset::Words(0), zero);
+            };
+            let result = b.if_(
+                field,
+                &[word],
+                |b| {
+                    if opposite {
+                        store(b);
+                    }
+                    b.yield_(&[zero]);
+                },
+                |b| {
+                    if !opposite {
+                        store(b);
+                    }
+                    let [written, pos] =
+                        b.buffer_replace(BufferSlice::new(rows, start, one), zero, shape, &[field]);
+                    let current = b.buffer_field(word, shape, BufferPosition::new(written, pos), 0);
+                    b.yield_(&[current]);
+                },
+            );
+            b.ret(&result);
+        });
+        validate(&program).unwrap();
+        let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+        assert_eq!(found.kept.len(), usize::from(opposite));
+    }
+}
