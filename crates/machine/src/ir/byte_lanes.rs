@@ -129,6 +129,9 @@ enum Kind {
     Pair,
     Scaled,
     ScaledPair,
+    Half(Pairing),
+    ScaledHalf(Pairing),
+    Parity(ValueId),
     Float,
     Bytes(u64),
     Flipped(ValueId),
@@ -139,6 +142,7 @@ enum Kind {
 enum Lane {
     Plain(Op),
     Positive(ValueId, usize),
+    Expand(ValueId, Pairing),
 }
 
 struct Map {
@@ -151,6 +155,7 @@ struct Map {
     clamps: Vec<clamps::Limit>,
     narrow: Vec<(ValueId, bool)>,
     paired: bool,
+    expands: bool,
 }
 
 fn word_limit(c: Class) -> u64 {
@@ -373,6 +378,7 @@ impl Map {
             clamps: vec![],
             narrow: vec![],
             paired: false,
+            expands: false,
         };
         for (&op, outs) in ops {
             let [out] = *outs else { return None };
@@ -399,6 +405,9 @@ impl Map {
     fn check_strides(&mut self, p: &Program, kind: &HashMap<ValueId, Kind>) -> Option<()> {
         // A single input counter drives all vector loads. A pair of
         // input pixels advances the output by just one pixel.
+        if self.paired && self.expands {
+            return None;
+        }
         if self.paired
             && self
                 .reads
@@ -409,7 +418,7 @@ impl Map {
         }
         if self.paired || !self.clamps.is_empty() {
             for &(_, out) in &self.addresses {
-                if let Some(k @ (Kind::Index | Kind::Pair)) = kind.get(&out)
+                if let Some(k @ (Kind::Index | Kind::Pair | Kind::Half(_))) = kind.get(&out)
                     && word_limit(p.class(out)) < u64::MAX
                 {
                     self.narrow.push((out, matches!(k, Kind::Pair)));
@@ -456,6 +465,12 @@ impl Map {
         };
         if let Op::Load { address, .. } = op {
             self.reads.push(address);
+            if let Kind::ScaledHalf(pairing) = get(address) {
+                self.lanes.push((Lane::Expand(address, pairing), out));
+                kind.insert(out, k);
+                self.expands = true;
+                return Some(());
+            }
         }
         match k {
             Kind::Bytes(n) if n > 65535 || n > word_limit(p.class(out)) => return None,
@@ -610,13 +625,26 @@ impl Map {
             bad = b.binary(Binary::Or, bad, short);
         }
         let dest = b.convert(W, r.value(self.walk.dest));
+        bad = self.overlap(r, b, bad, dest, inputs, one);
+        (bad, dest, last)
+    }
+
+    fn overlap(
+        &self,
+        r: &Rebuild<'_>,
+        b: &mut Builder,
+        mut bad: ValueId,
+        dest: ValueId,
+        inputs: ValueId,
+        one: ValueId,
+    ) -> ValueId {
         let span = self
             .walk
             .format
             .map_or_else(|| self.batch.bytes(), |_| floats::BYTES);
         // With different strides the distance shrinks between batches.
         // Exclude forward overlap across the entire input run.
-        let limit = if self.paired {
+        let limit = if self.paired || self.expands {
             let bytes = b.shift(
                 W,
                 Direction::Up,
@@ -629,12 +657,21 @@ impl Map {
         };
         for &v in &self.reads {
             let from = b.convert(W, r.value(v));
+            if self.expands {
+                // The output advances faster and can catch up from behind.
+                // The output span also covers the input halo for n >= 4.
+                let gap = b.binary(Binary::Sub, from, dest);
+                let disjoint = b.compare(Relation::Less, limit, gap);
+                let zero = b.constant(W, 0);
+                let catches = b.compare(Relation::Equal, disjoint, zero);
+                bad = b.binary(Binary::Or, bad, catches);
+            }
             let distance = b.binary(Binary::Sub, dest, from);
             let minus = b.binary(Binary::Sub, distance, one);
             let conflict = b.compare(Relation::Less, minus, limit);
             bad = b.binary(Binary::Or, bad, conflict);
         }
-        (bad, dest, last)
+        bad
     }
 }
 
@@ -664,7 +701,9 @@ impl Chunk {
         let mask = b.constant(W, EVEN);
         for &op in &self.steps {
             let pair = match op {
-                Step::Positive(_) | Step::Float(..) | Step::Broadcast(_) => unreachable!(),
+                Step::Expand(..) | Step::Positive(_) | Step::Float(..) | Step::Broadcast(_) => {
+                    unreachable!()
+                }
                 Step::Load(address) => {
                     let base = b.convert(W, address);
                     let ptr = b.binary(Binary::Add, base, i);
@@ -696,9 +735,26 @@ impl Chunk {
     }
 }
 
+/// Four output pixels from two consecutive input centers. Offsets
+/// start at the lowest address used by each load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pairing {
+    Centers,
+    Neighbors,
+}
+impl Pairing {
+    const fn offset(self, lane: u64) -> u64 {
+        match self {
+            Self::Centers => lane / 2,
+            Self::Neighbors => lane / 2 + 2 * (lane % 2),
+        }
+    }
+}
+
 /// Lane operations in evaluation order. Operands index earlier results.
 #[derive(Clone, Copy, Debug)]
 pub enum Step {
+    Expand(ValueId, Pairing),
     /// Clear nonpositive lanes to +0, preserving all NaN bits.
     Positive(usize),
     Broadcast(ValueId),
@@ -751,6 +807,11 @@ impl Map {
         for &(lane, out) in &self.lanes {
             let op = match lane {
                 Lane::Plain(op) => op,
+                Lane::Expand(address, pattern) => {
+                    ids.insert(out, steps.len());
+                    steps.push(Step::Expand(r.value(address), pattern));
+                    continue;
+                }
                 Lane::Positive(v, squares) => {
                     floats::positive_steps(&mut steps, self.walk.format.unwrap(), ids[&v], squares);
                     ids.insert(out, steps.len() - 1);

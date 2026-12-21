@@ -1480,7 +1480,8 @@ impl RawEncoder {
         // Three-byte VEX encodes inverted register numbers. The left
         // operand is dead at this step, so it also names the destination.
         match op {
-            Packed::EvenFloats(_, addr, disp)
+            Packed::Expand(_, addr, disp)
+            | Packed::EvenFloats(_, addr, disp)
             | Packed::FloatMemory(_, addr, disp)
             | Packed::LoadFloats(addr, disp)
             | Packed::StoreFloats(addr, disp)
@@ -1606,6 +1607,32 @@ impl RawEncoder {
         ]);
     }
 
+    fn expand_pixels(
+        &mut self,
+        pattern: faun_machine::ir::byte_lanes::Pairing,
+        dst: Reg,
+        addr: IndexedAddress,
+        disp: i32,
+        rex: u8,
+    ) {
+        use faun_machine::ir::byte_lanes::Pairing;
+        match pattern {
+            Pairing::Centers => {
+                // Read exactly two centers and duplicate each one.
+                self.emit(&[0xc4, 0xe2 ^ rex, 0x7d, 0x1a]);
+                self.indexed_operand(dst, addr, disp);
+                let both = if dst.is_extended() { 0xa0 } else { 0 };
+                self.emit(&[0xc4, 0xe3 ^ both, 0xfd, 0, modrm(dst, dst), 0x50]);
+            }
+            Pairing::Neighbors => {
+                // Neighbors of [j,j,j+1,j+1] are [j-1,j+1,j,j+2].
+                self.emit(&[0xc4, 0xe3 ^ rex, 0xfd, 0]);
+                self.indexed_operand(dst, addr, disp);
+                self.emit(&[0xd8]);
+            }
+        }
+    }
+
     fn packed_memory(
         &mut self,
         op: super::machine::Packed,
@@ -1617,6 +1644,10 @@ impl RawEncoder {
         let high = |r: Reg| u8::from(r.is_extended());
         let rex = (high(dst) << 7) | (high(addr.index) << 6) | (high(addr.base) << 5);
         let (map, prefix, code) = match op {
+            Packed::Expand(pattern, ..) => {
+                self.expand_pixels(pattern, dst, addr, disp, rex);
+                return;
+            }
             Packed::EvenFloats(format, ..) => {
                 // vshufp[sd] selects even elements within 128-bit halves.
                 // vpermq restores the two middle pairs to memory order.
@@ -1854,6 +1885,28 @@ mod tests {
         };
         assert_eq!((run.from, run.to, run.site.line), (5, 12, 7));
         assert_eq!(code.bytes[5..13], [0x31, 0xC0, 0xE8, 0, 0, 0, 0, 0xC3]);
+    }
+
+    #[test]
+    fn expands_centers_and_neighbors_with_different_load_widths() {
+        use crate::machine::Packed;
+        use faun_machine::ir::byte_lanes::Pairing::{Centers, Neighbors};
+        let addr = IndexedAddress {
+            base: Reg::R12,
+            index: Reg::R9,
+            scale: 2,
+        };
+        let bytes = encoded(|a| {
+            a.packed(Packed::Expand(Centers, addr, 24), Reg::Xmm8, Reg::Xmm8);
+            a.packed(Packed::Expand(Neighbors, addr, 24), Reg::Xmm1, Reg::Xmm1);
+        });
+        assert_eq!(
+            bytes,
+            [
+                0xc4, 2, 0x7d, 0x1a, 0x44, 0x8c, 0x18, 0xc4, 0x43, 0xfd, 0, 0xc0, 0x50, 0xc4, 0x83,
+                0xfd, 0, 0x4c, 0x8c, 0x18, 0xd8,
+            ]
+        );
     }
 
     #[test]

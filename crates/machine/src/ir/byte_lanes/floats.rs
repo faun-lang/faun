@@ -28,7 +28,7 @@ pub(super) fn classify(
             offset: o,
         } if width == memory(f)
             && offset == o
-            && matches!(get(address), Scaled | ScaledPair)
+            && matches!(get(address), Scaled | ScaledPair | Kind::ScaledHalf(_))
             && word_limit(p.class(out)) >= f.greatest() =>
         {
             Kind::Float
@@ -46,7 +46,9 @@ pub(super) fn classify(
     };
     // The shared guard checks narrow indices. After scaling,
     // accept only full-word addresses so the same byte stride holds.
-    (!matches!(k, Scaled | ScaledPair) || word_limit(p.class(out)) == u64::MAX).then_some(k)
+    (!matches!(k, Scaled | ScaledPair | Kind::ScaledHalf(_))
+        || word_limit(p.class(out)) == u64::MAX)
+        .then_some(k)
 }
 
 pub(super) fn scale(f: Format) -> u16 {
@@ -80,7 +82,7 @@ impl Chunk {
             };
             let index = b.binary(Binary::Add, self.index, source);
             let bytes = b.shift(W, Direction::Up, index, scale(f));
-            let value = self.lane(b, f, bytes);
+            let value = self.lane(b, f, bytes, lane);
             let bytes = if self.paired {
                 let to = b.binary(Binary::Add, output, delta);
                 b.shift(W, Direction::Up, to, scale(f))
@@ -94,12 +96,20 @@ impl Chunk {
             b.store(memory(f), dest, self.offset, value);
         }
     }
-    fn lane(&self, b: &mut Builder, f: Format, bytes: ValueId) -> ValueId {
+    fn lane(&self, b: &mut Builder, f: Format, bytes: ValueId, lane: u64) -> ValueId {
         let mut data = Vec::new();
         for &step in &self.steps {
             let value = match step {
                 Step::Broadcast(v) => v,
                 Step::Positive(i) => positive(b, f, data[i]),
+                Step::Expand(base, pattern) => {
+                    let pos = b.shift(W, Direction::Down, self.index, 1);
+                    let delta = b.constant(W, pattern.offset(lane));
+                    let pos = b.binary(Binary::Add, pos, delta);
+                    let offset = b.shift(W, Direction::Up, pos, scale(f));
+                    let ptr = address(b, base, offset);
+                    b.load_as(memory(f), ptr, self.offset, Class::fixed(f.bits()))
+                }
                 Step::Load(base) => {
                     let ptr = address(b, base, bytes);
                     b.load_as(memory(f), ptr, self.offset, Class::fixed(f.bits()))
@@ -338,14 +348,25 @@ fn coordinate(op: Op, f: Format, get: impl Fn(ValueId) -> Kind) -> Option<Kind> 
     Some(match op {
         Op::Constant { .. } => Scalar,
         Op::Convert { value }
-            if !matches!(get(value), Kind::Float | Kind::Test(..) | Kind::Flipped(_)) =>
+            if !matches!(
+                get(value),
+                Kind::Float | Kind::Test(..) | Kind::Flipped(_) | Kind::Parity(_)
+            ) =>
         {
             get(value)
         }
         Op::Binary { op, left, right } => match (op, get(left), get(right)) {
             (Binary::Add | Binary::Sub | Binary::Mul | Binary::Monus, Scalar, Scalar) => Scalar,
-            (Binary::Add | Binary::Sub, k @ (Index | Pair | Scaled | ScaledPair), Scalar)
-            | (Binary::Add, Scalar, k @ (Index | Pair | Scaled | ScaledPair)) => k,
+            (
+                Binary::Add | Binary::Sub,
+                k @ (Index | Pair | Scaled | ScaledPair | Kind::Half(_) | Kind::ScaledHalf(_)),
+                Scalar,
+            )
+            | (
+                Binary::Add,
+                Scalar,
+                k @ (Index | Pair | Scaled | ScaledPair | Kind::Half(_) | Kind::ScaledHalf(_)),
+            ) => k,
             _ => return None,
         },
         Op::Shift { value, .. } if matches!(get(value), Scalar) => Scalar,
@@ -356,6 +377,7 @@ fn coordinate(op: Op, f: Format, get: impl Fn(ValueId) -> Kind) -> Option<Kind> 
         } if by == scale(f) => match get(value) {
             Index => Scaled,
             Pair => ScaledPair,
+            Kind::Half(pattern) => Kind::ScaledHalf(pattern),
             _ => return None,
         },
         _ => return None,
