@@ -18,18 +18,18 @@ pub(crate) fn schedule(code: &mut Code<Inst>, incoming: &[usize], sites: &[usize
         else {
             continue;
         };
-        let Some((start, constants)) = counted(code, incoming, target, end) else {
+        let Some((start, invariants)) = counted(code, incoming, target, end) else {
             continue;
         };
 
         // Entry keeps its label and executes setup. Only this branch
         // skips it. Labels follow their instructions through reorder.
-        runs.push(next..start + constants);
-        let first = if constants == 0 {
+        runs.push(next..start + invariants);
+        let first = if invariants == 0 {
             runs.push(start..end - 3);
             start
         } else {
-            broadcasts(&mut runs, code.insts(), start + constants..end - 3)
+            broadcasts(&mut runs, code.insts(), start + invariants..end - 3)
         };
         // Increment, compare and branch before clearing the upper halves.
         runs.extend([end - 2..end + 1, end - 3..end - 2]);
@@ -48,7 +48,7 @@ pub(crate) fn schedule(code: &mut Code<Inst>, incoming: &[usize], sites: &[usize
     }
 }
 
-// Only the counter changes in the integer bank after the initial constants.
+// Only the counter changes in the integer bank after the initial invariants.
 // No legacy SSE, call or side exit may intervene before vzeroupper.
 fn counted(
     code: &Code<Inst>,
@@ -87,15 +87,19 @@ fn counted(
 }
 
 fn setup_length(prefix: &[Inst], counter: Reg) -> Option<usize> {
-    let mut constants = 0;
+    // A private spill slot is invariant too. The body has no frame
+    // writes, stack adjustments or calls, and the only store targets
+    // the mapped buffer. Exclude vector reloads and the stack pointer.
+    let mut invariants = 0;
     for (at, &inst) in prefix.iter().enumerate() {
         match inst {
             Inst::MoveImmediate64 { dst, .. }
             | Inst::MoveImmediate32 { dst, .. }
             | Inst::XorSelf { dst }
-                if dst != counter && constants == at =>
+            | Inst::LoadFrame { dst, .. }
+                if dst != counter && dst != Reg::Rsp && !dst.is_xmm() && invariants == at =>
             {
-                constants += 1;
+                invariants += 1;
             }
             Inst::Packed {
                 op: Packed::Broadcast(_),
@@ -116,10 +120,10 @@ fn setup_length(prefix: &[Inst], counter: Reg) -> Option<usize> {
             _ => return None,
         }
     }
-    Some(constants)
+    Some(invariants)
 }
 
-// Move broadcasts whose results survive the loop next to the constants.
+// Move broadcasts whose results survive the loop next to the invariants.
 // The final store always stays in the loop.
 fn broadcasts(runs: &mut Vec<Range<usize>>, insts: &[Inst], packed: Range<usize>) -> usize {
     let base = runs.len();
@@ -211,6 +215,25 @@ mod tests {
             unreachable!()
         };
         instructions[program.label_position(*target)..].to_vec()
+    }
+
+    #[test]
+    fn accepts_only_invariant_integer_spill_reloads() {
+        use crate::machine::FrameSlot;
+        let reload = |dst| Inst::LoadFrame {
+            dst,
+            slot: FrameSlot::at(0),
+        };
+        let setup = |dst| setup_length(&[reload(dst)], Reg::Rax);
+        assert_eq!(setup(Reg::Rdx), Some(1));
+        assert_eq!(setup(Reg::Xmm0), None);
+        assert_eq!(setup(Reg::Rax), None);
+        assert_eq!(setup(Reg::Rsp), None);
+        let write = Inst::StoreFrame {
+            src: Reg::Rcx,
+            slot: FrameSlot::at(0),
+        };
+        assert_eq!(setup_length(&[reload(Reg::Rdx), write], Reg::Rax), None);
     }
 
     #[test]
