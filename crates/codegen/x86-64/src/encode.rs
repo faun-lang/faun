@@ -1485,7 +1485,7 @@ impl RawEncoder {
             | Packed::FloatMemory(_, addr, disp)
             | Packed::LoadFloats(addr, disp)
             | Packed::StoreFloats(addr, disp)
-            | Packed::LoadWide(addr, disp) => self.packed_memory(op, dst, addr, disp),
+            | Packed::LoadWide(addr, disp) => self.packed_memory(op, dst, src, addr, disp),
             Packed::Broadcast(format) => {
                 // vmovq the original bits, then broadcast the low lane.
                 self.emit(&[0xc4, prefix, 0xf9, 0x6e, modrm(dst, src)]);
@@ -1637,6 +1637,7 @@ impl RawEncoder {
         &mut self,
         op: super::machine::Packed,
         dst: Reg,
+        src: Reg,
         addr: IndexedAddress,
         disp: i32,
     ) {
@@ -1668,7 +1669,7 @@ impl RawEncoder {
             }
             Packed::FloatMemory(float, ..) => {
                 let pp = 4 | u8::from(float.format.bits() == 64);
-                self.vex_float(dst, dst, Some(addr.index), Some(addr.base), pp);
+                self.vex_float(dst, src, Some(addr.index), Some(addr.base), pp);
                 self.emit(&[float_opcode(float.operation)]);
                 return self.indexed_operand(dst, addr, disp);
             }
