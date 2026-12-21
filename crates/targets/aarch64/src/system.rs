@@ -10,6 +10,8 @@
 //! ignores `SIGPIPE` where one writes, and keeps the arguments where one
 //! reads them.
 
+mod objc;
+
 use crate::import::Import;
 use crate::machine::Reg;
 use crate::select::{Arm64, Counter, Extra, Foreign, Opcode};
@@ -72,6 +74,18 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("watch!", watch),
     ("events!", events),
     ("signal_action!", signal_action),
+    ("class!", objc::class),
+    ("selector!", objc::selector),
+    ("send!", objc::send),
+    ("send_rect!", objc::send_rect),
+    ("send_bytes!", objc::send_bytes),
+    ("measure!", objc::measure),
+    ("copy_text!", objc::copy_text),
+    ("pool!", objc::pool),
+    ("drain!", objc::drain),
+    ("release!", objc::release),
+    ("bitmap!", objc::bitmap),
+    ("draw!", objc::draw),
 ];
 
 /// Passes the call's words to the system call `NUMBER`, where it reads
