@@ -67,6 +67,14 @@ pub fn expectations_at(path: &Path, target: &dyn Target) -> Result<Program, Stri
     )?)
 }
 
+/// [`expectations`] of the standard library.
+///
+/// # Errors
+/// As [`lower`].
+pub fn standard_expectations(target: &dyn Target) -> Result<Program, String> {
+    expectations_at(faun_frontend::standard_path(), target)
+}
+
 fn application(text: &str, target: &dyn Target) -> Result<barb::Program, String> {
     crate::load_standard();
     with_source(text, |path| {

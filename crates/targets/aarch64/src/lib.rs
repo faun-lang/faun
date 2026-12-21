@@ -2,8 +2,7 @@
 //!
 //! dyld starts the image and loads libSystem, but the program calls nothing
 //! in it. The program makes system calls itself with `svc #0x80`. The
-//! crate's README says what differs from x86-64 and how the crate is
-//! measured.
+//! crate's README says what differs from x86-64 and how the crate is tested.
 
 mod encode;
 mod jumps;

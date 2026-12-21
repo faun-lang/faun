@@ -15,7 +15,7 @@ target/release/faun build --target aarch64-macos examples/hello.fn -o target/hel
   result anywhere, so no operand is tied to a register. Only calls, system
   calls and returns name registers.
 - Each system routine is an entry of the table in
-  [src/system/mod.rs](src/system/mod.rs), which builds it where the program
+  [src/system.rs](src/system.rs), which builds it where the program
   calls it, during selection, from ordinary instructions around a system
   call. Registers are then allocated for it as for any code.
 - Darwin reports a failed call by setting the carry, with the error's
