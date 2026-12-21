@@ -545,6 +545,8 @@ fn checks_the_entire_source_range_before_batching() {
 enum Stencil {
     Plain,
     Guarded,
+    Clamped(u64),
+    WrongArm,
     ExtraStore,
 }
 
@@ -578,12 +580,48 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
             };
             let next = b.binary(Binary::Add, index, one);
             let store = |b: &mut Builder| {
-                let [left, right] = [index, next].map(|at| {
+                let load = |b: &mut Builder, at| {
                     let delta = b.shift(W, Direction::Up, at, shift);
                     let ptr = b.binary(Binary::Add, base, delta);
                     let ptr = b.convert(Class::Address, ptr);
                     b.load_as(memory, ptr, Offset::Bytes(0), Class::fixed(format.bits()))
-                });
+                };
+                let left = load(b, index);
+                let right = if matches!(kind, Stencil::Clamped(_) | Stencil::WrongArm) {
+                    let at = b.binary(Binary::Monus, column, one);
+                    let cap = b.constant(W, 9);
+                    let high = b.compare(Relation::Less, cap, at);
+                    let edge = if matches!(kind, Stencil::WrongArm) {
+                        zero
+                    } else {
+                        cap
+                    };
+                    let pos = b.if_(high, &[W], |b| b.yield_(&[edge]), |b| b.yield_(&[at]))[0];
+                    let limit = b.constant(
+                        W,
+                        if let Stencil::Clamped(n) = kind {
+                            n
+                        } else {
+                            10
+                        },
+                    );
+                    let valid = b.compare(Relation::Less, pos, limit);
+                    let class = Class::fixed(format.bits());
+                    b.if_(
+                        valid,
+                        &[class],
+                        |b| {
+                            let v = load(b, pos);
+                            b.yield_(&[v]);
+                        },
+                        |b| {
+                            let fallback = b.constant(class, 0);
+                            b.yield_(&[fallback]);
+                        },
+                    )[0]
+                } else {
+                    load(b, next)
+                };
                 let sum = b.float(
                     Float {
                         format,
@@ -641,7 +679,12 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
 #[test]
 fn floating_rows_keep_borders_tails_and_forward_dependencies() {
     for format in [Format::Binary32, Format::Binary64] {
-        for kind in [Stencil::Plain, Stencil::Guarded] {
+        for kind in [
+            Stencil::Plain,
+            Stencil::Guarded,
+            Stencil::Clamped(10),
+            Stencil::Clamped(6),
+        ] {
             for width in [1, 5, 10, 15] {
                 for dest in [8, 128] {
                     let p = stencil(format, width, 15, dest, kind);
@@ -653,8 +696,10 @@ fn floating_rows_keep_borders_tails_and_forward_dependencies() {
                 }
             }
         }
-        let p = stencil(format, 10, 15, 128, Stencil::ExtraStore);
-        assert!(widen(p, Batch::Sixteen).byte_chunks().is_empty());
+        for kind in [Stencil::WrongArm, Stencil::ExtraStore] {
+            let p = stencil(format, 10, 15, 128, kind);
+            assert!(widen(p, Batch::Sixteen).byte_chunks().is_empty());
+        }
     }
 }
 
