@@ -1,6 +1,6 @@
 # The types every target shares, and what they mean.
 
-export {Bytes, Chunk, Mode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, sockaddr, dbg_hidden}
+export {Bytes, Chunk, Mode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, Event.*, Frame, sockaddr, dbg_hidden}
 
 
 # What a stream or a file moves.
@@ -188,6 +188,18 @@ WatchError = [Other(Nat)]
 Change : [Readable(Nat), Writable(Nat), Stopping].(
   equals : (Change, Change) -> Bool
 )
+
+# What a window reports between frames. A key is its USB HID usage number,
+# which names the place on the keyboard, not the letter printed there, so
+# typing is `Text`. The pointer is in pixels from the top left. Button 0 is
+# the primary one. A request to close closes nothing.
+Event : [KeyDown(Nat), KeyUp(Nat), Text(Str), Pointer(Int, Int), ButtonDown(Nat), ButtonUp(Nat), CloseRequested].(
+  equals : (Event, Event) -> Bool
+)
+
+# What a window's `frame!` returns once it is time to draw: the size of the
+# picture to present, in pixels, and what happened since the last frame.
+Frame = {width: Nat, height: Nat, events: List(Event)}
 
 # What `dbg(value)` is in a build without `--debug`: `value`, which must be one
 # a build with it could write.
