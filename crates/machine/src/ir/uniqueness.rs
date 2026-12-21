@@ -2,8 +2,8 @@
 //! runtime uniqueness checks.
 //!
 //! A loop that rewrites or appends to its buffer can establish uniqueness on
-//! entry and reuse it on each iteration. Only plain elements qualify because
-//! replacing them releases no claims, and appending them writes none.
+//! entry and reuse it on each iteration. Managed replacements require an
+//! exclusive input and still release claims that are not transferred.
 //! A replacement can leave fields already stored in its destination alone.
 //! Establishing it copies a shared buffer, so a loop does so only for a
 //! buffer that a write in place relies on: a loop that only reads its
@@ -363,7 +363,7 @@ impl<'a> Walk<'a> {
             &mut taken,
         );
         for operand in source.operands(&op) {
-            let kind = if taken.contains(&operand) {
+            let kind = if matches!(op, Op::Claim { .. }) || taken.contains(&operand) {
                 UseKind::Consume
             } else {
                 UseKind::Borrow
@@ -560,7 +560,15 @@ impl<'a> Walk<'a> {
             let kept: Carried = carried
                 .iter()
                 .copied()
-                .filter(|&(body, index)| self.carries_its_own(body, index, &carried, &mut known))
+                .filter(|&(body, index)| {
+                    let (_, shape) = slices[&(body, index)];
+                    let (input, site) = self.initial(body, index);
+                    // Never insert an entry copy for a managed table. Its
+                    // incoming buffer and every back edge must be private.
+                    let private = !plain(shape);
+                    (!private || self.fresh(input, &carried, &mut known) && self.moved(input, site))
+                        && self.carries_its_own(body, index, &carried, &mut known, private)
+                })
                 .collect();
             if kept == carried {
                 break;
@@ -829,7 +837,7 @@ impl<'a> Walk<'a> {
                 if matches!(op, Op::BufferAppend { .. }) {
                     found.appended.insert(results[0]);
                 } else {
-                    let unchanged = self.unchanged_fields(at, operands, shape);
+                    let unchanged = found.kept.get(&results[0]).cloned().unwrap_or_default();
                     found.replaced.insert(results[0], unchanged);
                 }
             }
@@ -885,7 +893,7 @@ impl<'a> Walk<'a> {
     }
 
     /// The buffer of `instruction`, where that is a replacement or an
-    /// append written with no count test: its elements plain, and its
+    /// append written with no count test: its
     /// buffer one nothing else holds that it is the last to use.
     fn in_place(
         &self,
@@ -901,7 +909,8 @@ impl<'a> Walk<'a> {
         };
         let buffer = self.source.values(operands)[0];
         let alone = self.fresh(buffer, carried, known) && self.moved(buffer, instruction.site);
-        (plain(shape) && alone).then_some(buffer)
+        (alone && (plain(shape) || matches!(instruction.op, Op::BufferReplace { .. })))
+            .then_some(buffer)
     }
 
     fn unchanged_fields(&self, at: usize, operands: Range, shape: ShapeId) -> Vec<usize> {
@@ -1101,7 +1110,14 @@ impl<'a> Walk<'a> {
                     continue;
                 }
                 let appends = || self.writes(param, |op| matches!(op, Op::BufferAppend { .. }));
-                let owns = |shape: ShapeId| ownable(shape) || plain(shape) && appends();
+                let owns = |shape: ShapeId| {
+                    ownable(shape)
+                        || if plain(shape) {
+                            appends()
+                        } else {
+                            self.writes(param, |op| matches!(op, Op::BufferReplace { .. }))
+                        }
+                };
                 if let Some(slice) = self.slice(params, index)
                     && let Some(shape) = self.shape(param).filter(|&shape| owns(shape))
                 {
@@ -1193,11 +1209,13 @@ impl<'a> Walk<'a> {
         index: usize,
         carried: &Carried,
         known: &mut Fresh,
+        private: bool,
     ) -> bool {
         let param = self.source.values(self.source.region(body).params)[index];
         self.continues.get(&body).is_none_or(|rounds| {
             rounds.iter().all(|Transfer { values, site }| {
-                (values[index] != param
+                (private
+                    || values[index] != param
                     || (self.is_empty_list(self.initial(body, index).0)
                         && self.rewrite(param) == Rewrite::Appending))
                     && self.fresh(values[index], carried, known)

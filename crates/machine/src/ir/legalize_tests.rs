@@ -2847,10 +2847,7 @@ fn refills_a_cleared_slot_only_when_unobserved() {
                 u64::from(shared)
             );
             if !shared {
-                assert_eq!(
-                    calls_to(&program, &evaluation, "seq.own"),
-                    u64::from(observed)
-                );
+                assert_eq!(calls_to(&program, &evaluation, "seq.own"), 0);
             }
         }
     }
