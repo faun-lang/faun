@@ -75,7 +75,6 @@ mod rules;
 mod scoped;
 mod seed;
 mod sequence;
-mod sink;
 mod slice;
 mod solve;
 mod specialize;
