@@ -1052,6 +1052,58 @@ pub(super) fn define_room(
     });
 }
 
+fn reuse_front(
+    b: &mut Builder,
+    layout: ElementLayout<'_>,
+    runtime: Runtime,
+    slice: BufferSlice,
+    count: ValueId,
+    end: ValueId,
+    capacity: ValueId,
+) {
+    let BufferSlice {
+        buffer: object,
+        start,
+        len,
+    } = slice;
+    let header = layout.element.form.header(layout.element.packed);
+    // A queue can run out of room at the back while the front
+    // holds discarded elements. Move a live suffix only when
+    // the discarded prefix is at least as long, paying for the
+    // move and keeping source and destination disjoint.
+    if let Some(walkers) = layout.walkers {
+        let total = b.binary(Binary::Add, len, count);
+        let too_long = b.compare(Relation::Less, capacity, total);
+        let overlap = b.compare(Relation::Less, start, len);
+        let skip = b.binary(Binary::Or, too_long, overlap);
+        b.exit_unless(skip, |b| {
+            let zero = number(b, 0);
+            let low = b.load(Width::Word, object, Offset::Words(LOW));
+            let high = b.load(Width::Word, object, Offset::Words(HIGH));
+            let tail = b.compare(Relation::Equal, end, high);
+            b.exit_if(tail, |b| {
+                let stale = b.compare(Relation::Less, low, start);
+                b.when(stale, |b| {
+                    b.call(walkers.give, &[object, low, start]);
+                });
+                let stride = number(b, layout.element.packed.size);
+                let from = element_at(b, object, header, stride, start, runtime.word_bits());
+                let to = element_at(b, object, header, stride, zero, runtime.word_bits());
+                let bytes = b.binary(Binary::Mul, len, stride);
+                b.when(len, |b| {
+                    runtime
+                        .moving
+                        .copy(b, BufferMove::new(from, bytes, to), Overlap::Disjoint);
+                });
+                b.store(Width::Word, object, Offset::Words(LOW), zero);
+                b.store(Width::Word, object, Offset::Words(HIGH), total);
+                b.ret(&[object, zero]);
+            });
+            b.yield_(&[]);
+        });
+    }
+}
+
 /// `seq.after.n(object, start, len, count)`: a buffer nothing else holds
 /// with room for `count` elements of `element` after the sequence of `len`
 /// from `start` of `object`, whose claim this takes, and those elements
@@ -1089,44 +1141,15 @@ pub(super) fn define_after(
                     b.ret(&[object]);
                 }
             });
-            // A queue can run out of room at the back while the front
-            // holds discarded elements. Move a live suffix only when
-            // the discarded prefix is at least as long, paying for the
-            // move and keeping source and destination disjoint.
-            if let Some(walkers) = layout.walkers {
-                let total = b.binary(Binary::Add, len, count);
-                let too_long = b.compare(Relation::Less, capacity, total);
-                let overlap = b.compare(Relation::Less, start, len);
-                let skip = b.binary(Binary::Or, too_long, overlap);
-                b.exit_unless(skip, |b| {
-                    let zero = number(b, 0);
-                    let low = b.load(Width::Word, object, Offset::Words(LOW));
-                    let high = b.load(Width::Word, object, Offset::Words(HIGH));
-                    let tail = b.compare(Relation::Equal, end, high);
-                    b.exit_if(tail, |b| {
-                        let stale = b.compare(Relation::Less, low, start);
-                        b.when(stale, |b| {
-                            b.call(walkers.give, &[object, low, start]);
-                        });
-                        let stride = number(b, layout.element.packed.size);
-                        let from =
-                            element_at(b, object, header, stride, start, runtime.word_bits());
-                        let to = element_at(b, object, header, stride, zero, runtime.word_bits());
-                        let bytes = b.binary(Binary::Mul, len, stride);
-                        b.when(len, |b| {
-                            runtime.moving.copy(
-                                b,
-                                BufferMove::new(from, bytes, to),
-                                Overlap::Disjoint,
-                            )
-                        });
-                        b.store(Width::Word, object, Offset::Words(LOW), zero);
-                        b.store(Width::Word, object, Offset::Words(HIGH), total);
-                        b.ret(&[object, zero]);
-                    });
-                    b.yield_(&[]);
-                });
-            }
+            reuse_front(
+                b,
+                layout,
+                runtime,
+                BufferSlice::new(object, start, len),
+                count,
+                end,
+                capacity,
+            );
             b.yield_(&[]);
         });
 
