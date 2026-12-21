@@ -1,4 +1,4 @@
-//! Post-tested row maps. The inner path can update a buffer and yield
+//! Row maps with an entry or exit test. The inner path can update a buffer and yield
 //! its handle through several joins, or simply store on every iteration.
 use super::{
     Batch, Definitions, Exit, FxHashSet, Grid, Map, Op, Program, RegionId, Relation, Row, ValueId,
@@ -12,22 +12,22 @@ pub(super) fn read(
     index: ValueId,
     params: &[ValueId],
 ) -> Option<(ValueId, Row)> {
-    let (end, step, updates) = back_edge(p, defs, body, index)?;
+    let pass = iteration(p, defs, body, index)?;
     let (state, coords) = params.split_at(params.len() - 2);
-    if params.len() != updates.len() {
+    if params.len() != pass.updates.len() {
         return None;
     }
-    let (changes, rollover_values) = updates.split_at(state.len());
-    let grid = rollover(p, defs, body, coords, rollover_values, 2)?;
+    let (changes, rollover_values) = pass.updates.split_at(state.len());
+    let grid = rollover(p, defs, pass.region, coords, rollover_values, pass.tail)?;
     let mut changes = changes.to_vec();
     let local = locals(p, body);
-    if [end, grid.width]
+    if [pass.end, grid.width]
         .iter()
         .any(|v| local.contains(v) || params.contains(v) || *v == index)
     {
         return None;
     }
-    let leaf = active(p, defs, body, index, grid, &local, &mut changes)?;
+    let leaf = active(p, defs, &pass, index, grid, &local, &mut changes)?;
     let mut indices = vec![grid.column];
     let mut carried = vec![];
     for (&param, change) in state.iter().zip(changes) {
@@ -39,10 +39,10 @@ pub(super) fn read(
         }
         carried.push((param, change != param));
     }
-    if leaf != body {
-        indices.push(step);
+    if leaf != pass.region {
+        indices.push(pass.step);
     }
-    let (first, map) = scan(p, body, leaf, index, end, local, &indices)?;
+    let (first, map) = scan(p, &pass, leaf, index, local, &indices)?;
     Some((
         first,
         Row {
@@ -62,12 +62,58 @@ fn locals(p: &Program, body: RegionId) -> FxHashSet<ValueId> {
     local
 }
 
-fn back_edge<'a>(
+struct Iteration<'a> {
+    end: ValueId,
+    step: ValueId,
+    updates: &'a [ValueId],
+    region: RegionId,
+    // Instructions following the coordinate rollover.
+    tail: usize,
+}
+
+impl Iteration<'_> {
+    fn prefix(&self, p: &Program, region: RegionId) -> usize {
+        p.ops(region).len()
+            - if self.region == region {
+                self.tail + 1
+            } else {
+                0
+            }
+    }
+}
+
+fn iteration<'a>(
     p: &'a Program,
     defs: &Definitions<'_>,
     body: RegionId,
     index: ValueId,
-) -> Option<(ValueId, ValueId, &'a [ValueId])> {
+) -> Option<Iteration<'a>> {
+    let (region, end, back, tail) = if let Some((end, region)) = super::header(p, body, index) {
+        (region, end, region, 0)
+    } else {
+        let (end, back) = back_edge(p, defs, body)?;
+        (body, end, back, 2)
+    };
+    let exit = p.region(back).terminator?;
+    let (&step, updates) = p.values(exit.values).split_first()?;
+    if exit.exit != Exit::Continue
+        || !plus_one(defs, step, index)
+        || !p.class(index).fits(W, p.word())
+        || !p.class(index).fits(p.class(step), p.word())
+        || !p.class(end).fits(W, p.word())
+    {
+        return None;
+    }
+    Some(Iteration {
+        end,
+        step,
+        updates,
+        region,
+        tail,
+    })
+}
+
+fn back_edge(p: &Program, defs: &Definitions<'_>, body: RegionId) -> Option<(ValueId, RegionId)> {
     let (
         Op::If {
             condition,
@@ -88,19 +134,13 @@ fn back_edge<'a>(
         return None;
     };
     let exit = p.region(*else_region).terminator?;
-    let (&step, state) = p.values(exit.values).split_first()?;
-    if exit.exit != Exit::Continue
-        || p.walk(body).nth_back(1)?.1 != [*condition]
+    if p.walk(body).nth_back(1)?.1 != [*condition]
         || !p.ops(*else_region).is_empty()
-        || step != left
-        || !plus_one(defs, step, index)
-        || !p.class(index).fits(W, p.word())
-        || !p.class(index).fits(p.class(step), p.word())
-        || !p.class(end).fits(W, p.word())
+        || p.values(exit.values).first()? != &left
     {
         return None;
     }
-    Some((end, step, state))
+    Some((end, *else_region))
 }
 
 // Follow only tests whose outcomes cannot change before the last
@@ -108,15 +148,15 @@ fn back_edge<'a>(
 fn active(
     p: &Program,
     defs: &Definitions<'_>,
-    body: RegionId,
+    pass: &Iteration<'_>,
     index: ValueId,
     grid: Grid,
     local: &FxHashSet<ValueId>,
     changes: &mut [ValueId],
 ) -> Option<RegionId> {
-    let mut region = body;
+    let mut region = pass.region;
     loop {
-        let len = p.ops(region).len() - if region == body { 3 } else { 0 };
+        let len = pass.prefix(p, region);
         if p.ops(region)[..len]
             .iter()
             .any(|op| matches!(op, Op::Store { .. }))
@@ -151,10 +191,9 @@ fn active(
 
 fn scan(
     p: &Program,
-    body: RegionId,
+    pass: &Iteration<'_>,
     leaf: RegionId,
     index: ValueId,
-    end: ValueId,
     mut local: FxHashSet<ValueId>,
     indices: &[ValueId],
 ) -> Option<(ValueId, Map)> {
@@ -165,17 +204,17 @@ fn scan(
         .ops(leaf)
         .iter()
         .position(|op| matches!(op, Op::Store { .. }))?;
-    let stop = p.ops(leaf).len() - if leaf == body { 3 } else { 0 };
+    let stop = pass.prefix(p, leaf);
     if at >= stop || !p.ops(leaf)[at + 1..stop].iter().all(pure) {
         return None;
     }
-    let walk = Walk::store(index, end, p.ops(leaf)[at])?;
+    let walk = Walk::store(index, pass.end, p.ops(leaf)[at])?;
     walk.format?;
     for id in indices {
         local.remove(id);
     }
     for (op, outs) in p.walk(leaf).take(at + 1) {
-        if (leaf != body && matches!(op, Op::Compare { .. }))
+        if (leaf != pass.region && matches!(op, Op::Compare { .. }))
             || p.operands(op).any(|v| local.contains(&v))
         {
             return None;

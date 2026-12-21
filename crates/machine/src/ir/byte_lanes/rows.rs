@@ -291,7 +291,8 @@ pub(super) fn read(
 ) -> Option<(ValueId, Row)> {
     let params = p.values(p.region(body).params);
     let (&index, coords) = params.split_first()?;
-    if batch == Batch::Sixteen && coords.len() >= 2 && p.ops(body).len() >= 5 {
+    if batch == Batch::Sixteen && coords.len() >= 2 && (p.ops(body).len() >= 5 || coords.len() > 2)
+    {
         return stencil::read(p, defs, body, index, coords);
     }
     if coords.len() > 2 {
