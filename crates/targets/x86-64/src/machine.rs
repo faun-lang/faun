@@ -2024,24 +2024,24 @@ impl Assembler {
         });
     }
 
-    /// A branch on `reg` reads these flags rather than testing `reg` again.
-    pub(crate) fn nonzero_by_flags(&self, reg: Reg) -> Option<Condition> {
-        let at = self.flags_writer(reg, self.code.insts().len())?;
-        match self.code.insts()[at] {
-            Inst::SetIf { condition, .. } => Some(condition),
-            Inst::Narrow { bits, .. } if Narrowing::of(bits).sets_flags() => {
-                Some(Condition::NotEqual)
+    /// The condition the flags already give for the low `bits` of `reg` not
+    /// being zero, which a branch reads rather than testing `reg` again.
+    pub(crate) fn nonzero_by_flags(&self, reg: Reg, bits: u16) -> Option<Condition> {
+        self.nonzero_by_flags_at(self.code.insts().len(), reg, bits)
+    }
+
+    fn nonzero_by_flags_at(&self, end: usize, reg: Reg, tested: u16) -> Option<Condition> {
+        let at = self.flags_writer(reg, end)?;
+        let says_zero = match self.code.insts()[at] {
+            Inst::SetIf { condition, .. } => return Some(condition),
+            Inst::Narrow { bits, .. } => Narrowing::of(bits).sets_flags(),
+            Inst::Alu { op, bits, .. } | Inst::AluImmediate { op, bits, .. } => {
+                can_skip_zero_test(op, bits, tested)
             }
-            Inst::Alu { op, bits, .. } | Inst::AluImmediate { op, bits, .. }
-                if can_skip_zero_test(op, bits, 64) =>
-            {
-                Some(Condition::NotEqual)
-            }
-            Inst::Shift { by, bits, .. } if shift_sets_zero(by, bits, 64) => {
-                Some(Condition::NotEqual)
-            }
-            _ => None,
-        }
+            Inst::Shift { by, bits, .. } => shift_sets_zero(by, bits, tested),
+            _ => false,
+        };
+        says_zero.then_some(Condition::NotEqual)
     }
 
     /// A comparison used only to test its result against zero can branch
@@ -2086,21 +2086,7 @@ impl Assembler {
         {
             return false;
         }
-        let redundant =
-            self.flags_writer(reg, len - 1)
-                .is_some_and(|at| match self.code.insts()[at] {
-                    Inst::Narrow { bits, .. } => Narrowing::of(bits).sets_flags(),
-                    Inst::Alu {
-                        op, bits: wrote, ..
-                    }
-                    | Inst::AluImmediate {
-                        op, bits: wrote, ..
-                    } => can_skip_zero_test(op, wrote, bits),
-                    Inst::Shift {
-                        by, bits: wrote, ..
-                    } => shift_sets_zero(by, wrote, bits),
-                    _ => false,
-                });
+        let redundant = self.nonzero_by_flags_at(len - 1, reg, bits) == Some(Condition::NotEqual);
         if redundant {
             self.code.remove(len - 1);
         }
@@ -2524,7 +2510,7 @@ mod tests {
         let mut builder = Assembler::default();
         builder.shift(ShiftDirection::Right, Reg::Rax, 1, 64);
         assert_eq!(
-            builder.nonzero_by_flags(Reg::Rax),
+            builder.nonzero_by_flags(Reg::Rax, 64),
             Some(Condition::NotEqual)
         );
         builder.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
@@ -2549,7 +2535,7 @@ mod tests {
             });
             let masked = matches!(bits, 1..=7 | 9..=15 | 17..=31);
             assert_eq!(
-                builder.nonzero_by_flags(Reg::Rax),
+                builder.nonzero_by_flags(Reg::Rax, 64),
                 masked.then_some(Condition::NotEqual),
                 "a branch after narrowing to {bits} bits"
             );
