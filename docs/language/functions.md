@@ -112,10 +112,17 @@ Two operators do a little more. `&` and `|` on `Bool`
 a [test](patterns.md#tests). `|` is also "the first that succeeded" on
 `Result`, `parse(a) | parse(b)`, and "then by" on `Order`.
 
-**What an operator should mean:** the one thing nobody would mistake it for,
-on two values of a type and returning that type, with the laws its symbol
-suggests. A quantity may be scaled, `Money * Nat`, and a moment moved. Name
-anything less certain, such as `later.since(earlier)`. Nothing checks this.
+**Give an operator one obvious meaning.** Follow the laws its symbol
+suggests. The compiler does not check them.
+
+Arithmetic usually takes two values of the same type and returns that
+type. To scale a duration by an integer, write `duration * 4`. Reversing
+the operands would call the number's `mul`, which takes another number.
+
+Each type has only one `sub`. For a timestamp, subtraction could mean
+measuring elapsed time or moving back by a duration. Use
+`later.since(earlier)` to measure the difference and `later.shift(-delay)`
+to move back.
 
 ### Precedence
 
