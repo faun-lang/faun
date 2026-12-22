@@ -483,7 +483,7 @@ F64 : U64.(
   # Returns the integer part, rounded toward zero, or `Error(NotFinite)` when the
   # number is the NaN or an infinity.
   #
-  # The integer is exact. See also `trunc`, which rounds the same way and
+  # The integer is exact. See also `truncate`, which rounds the same way and
   # returns an `F64`.
   integer_part : F64 -> Result(Int, [NotFinite])
   # It is a noun rather than `to_int`, since a `to_` conversion cannot fail, and
@@ -497,14 +497,14 @@ F64 : U64.(
   #
   # The result is still an `F64`, and NaN, infinities and zeros return
   # themselves. See also `floor`, `ceil`, `round` and `integer_part`.
-  trunc : F64 -> F64
-  trunc(x) -> integral64(x, Toward)
-  expect (-2.5).trunc() == -2.0
+  truncate : F64 -> F64
+  truncate(x) -> integral64(x, Toward)
+  expect (-2.5).truncate() == -2.0
 
   # Rounds the number toward negative infinity, to the largest integer value
   # not above it.
   #
-  # See also `ceil` and `trunc`.
+  # See also `ceil` and `truncate`.
   floor : F64 -> F64
   floor(x) -> integral64(x, Down)
   expect (-2.5).floor() == -3.0
@@ -512,7 +512,7 @@ F64 : U64.(
   # Rounds the number toward positive infinity, to the smallest integer value
   # not below it.
   #
-  # See also `floor` and `trunc`.
+  # See also `floor` and `truncate`.
   ceil : F64 -> F64
   ceil(x) -> integral64(x, Up)
   expect (-2.5).ceil() == -2.0

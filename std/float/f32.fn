@@ -436,7 +436,7 @@ F32 : U32.(
   # Returns the integer part, rounded toward zero, or `Error(NotFinite)` when the
   # number is the NaN or an infinity.
   #
-  # The integer is exact. See also `trunc`, which rounds the same way and
+  # The integer is exact. See also `truncate`, which rounds the same way and
   # returns an `F32`.
   integer_part : F32 -> Result(Int, [NotFinite])
   # It is a noun rather than `to_int`, since a `to_` conversion cannot fail, and
@@ -450,14 +450,14 @@ F32 : U32.(
   #
   # The result is still an `F32`, and NaN, infinities and zeros return
   # themselves. See also `floor`, `ceil`, `round` and `integer_part`.
-  trunc : F32 -> F32
-  trunc(x) -> integral32(x, Toward)
-  expect F32.trunc(-2.5) == -2.0
+  truncate : F32 -> F32
+  truncate(x) -> integral32(x, Toward)
+  expect F32.truncate(-2.5) == -2.0
 
   # Rounds the number toward negative infinity, to the largest integer value
   # not above it.
   #
-  # See also `ceil` and `trunc`.
+  # See also `ceil` and `truncate`.
   floor : F32 -> F32
   floor(x) -> integral32(x, Down)
   expect F32.floor(-2.5) == -3.0
@@ -465,7 +465,7 @@ F32 : U32.(
   # Rounds the number toward positive infinity, to the smallest integer value
   # not below it.
   #
-  # See also `floor` and `trunc`.
+  # See also `floor` and `truncate`.
   ceil : F32 -> F32
   ceil(x) -> integral32(x, Up)
   expect F32.ceil(-2.5) == -2.0

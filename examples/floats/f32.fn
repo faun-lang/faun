@@ -132,8 +132,8 @@ expect F32.integer_part(-2.75) == Ok(-2)
 expect F32.integer_part(3.4028235e38) == Ok(Int.of_nat(2.pow(128) - 2.pow(104)))
 expect F32.integer_part(F32.nan) == Error(NotFinite)
 expect F32.integer_part(F32.infinity) == Error(NotFinite)
-expect F32.trunc(2.5) == 2.0
-expect F32.trunc(-2.5) == -2.0
+expect F32.truncate(2.5) == 2.0
+expect F32.truncate(-2.5) == -2.0
 expect F32.floor(-2.5) == -3.0
 expect F32.ceil(-2.5) == -2.0
 expect F32.round(2.5) == 3.0

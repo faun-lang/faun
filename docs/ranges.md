@@ -70,7 +70,7 @@ definition is the specification: the exact result, rounded once. It returns
 the same bits on every target and at compile time.
 
 Barb recognizes `add`, `sub`, `mul`, `div`, `sqrt`, `fma`, `floor`, `ceil`,
-`trunc` and `round_even` at both types, and `F64.product_error`, by a fingerprint of their code. A target then emits
+`truncate` and `round_even` at both types, and `F64.product_error`, by a fingerprint of their code. A target then emits
 its instruction, if it has one. Everything else runs as written, and so does every operation
 on a target with no float unit. After editing one of these routines, write
 the table again: `barb_recognition::float_table_matches_standard` with
