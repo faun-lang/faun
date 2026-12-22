@@ -1217,21 +1217,6 @@ fn handle(b: &mut Builder<'_>, address: ValueId) -> ValueId {
     b.convert(A, named)
 }
 
-/// Every boxed handle fails the tag test.
-pub(super) fn below_power_of_two(
-    b: &mut Builder<'_>,
-    value: ValueId,
-    limit: u64,
-    bits: u16,
-) -> ValueId {
-    let encoded = b.convert(W, value);
-    let payload = (limit - 1) << 1;
-    let excluded = number(b, !payload & (u64::MAX >> (64 - bits)));
-    let excess = b.binary(Binary::And, encoded, excluded);
-    let zero = number(b, 0);
-    eq(b, excess, zero)
-}
-
 pub(super) fn unwrapped(b: &mut Builder<'_>, value: ValueId) -> ValueId {
     let encoded = b.convert(W, value);
     b.shift(W, Direction::Down, encoded, 1)
