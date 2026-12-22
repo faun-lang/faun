@@ -7,7 +7,6 @@
 pub(super) mod branches;
 mod segments;
 mod together;
-mod total;
 
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;

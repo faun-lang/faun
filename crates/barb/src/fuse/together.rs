@@ -144,7 +144,7 @@ impl Fusion<'_> {
             // Moving an exhaustive fold past pure arithmetic is harmless.
             // Crossing an effect could suppress it if the fold diverges.
             if crosses_effects && !self.length(reader.id) {
-                self.total_fold(reader.id)?;
+                return None;
             }
             for x in &self.program.atoms(reader.args)[1..] {
                 let at = x.0.index();
