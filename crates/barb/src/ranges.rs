@@ -24,7 +24,6 @@ pub(super) struct Ranges {
     pub called: Vec<bool>,
     pub result_bounds: Vec<Bounds>,
     pub fields: Vec<Bounds>,
-    pub forwarded: Vec<Option<u16>>,
     pub omitted: Vec<Option<super::solve::Check>>,
 }
 
@@ -120,7 +119,6 @@ fn mapped(program: &Program, solution: Solution) -> Ranges {
         called,
         result_bounds: solution.result_bounds.into_iter().map(anything).collect(),
         fields: field_bounds(program, solution.slots),
-        forwarded: solution.forwarded,
         omitted: solution.omitted,
     }
 }

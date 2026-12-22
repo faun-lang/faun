@@ -90,7 +90,6 @@ pub(super) struct Solution {
     pub result_bounds: Vec<Option<Bounds>>,
     pub slots: Vec<Option<Bounds>>,
     pub omitted: Vec<Option<Check>>,
-    pub forwarded: Vec<Option<u16>>,
     /// Visits are counted during widening.
     #[cfg(test)]
     pub walks: Vec<usize>,
@@ -269,7 +268,6 @@ fn finished(
         result_bounds,
         slots: std::mem::take(&mut stored.fields),
         omitted: proofs.iter().map(|p| p.omitted).collect(),
-        forwarded: proofs.iter().map(|p| p.from).collect(),
         #[cfg(test)]
         walks: plan.walks.take(),
     })
@@ -295,9 +293,8 @@ fn record_arguments(arguments: &mut [Vec<Bounds>], passed: &[Argument]) {
 struct Proof {
     omitted: Option<Check>,
     checked: bool,
-    seen: bool,
-    from: Option<u16>,
 }
+
 // Keep a proof only when every context reaching the expression agrees.
 // A general call counts too.
 fn record_proofs(proofs: &mut [Proof], found: &[RecordedBounds]) {
@@ -307,11 +304,7 @@ fn record_proofs(proofs: &mut [Proof], found: &[RecordedBounds]) {
                 let proof = &mut proofs[expr];
                 agree(&mut proof.checked, &mut proof.omitted, omitted);
             }
-            RecordedBounds::Term { expr, from, .. } => {
-                let proof = &mut proofs[expr];
-                agree(&mut proof.seen, &mut proof.from, from);
-            }
-            RecordedBounds::Scrutinee { .. } => {}
+            RecordedBounds::Term { .. } | RecordedBounds::Scrutinee { .. } => {}
         }
     }
 }
@@ -889,7 +882,6 @@ impl Uses {
 }
 
 struct Kept {
-    forwarded: Option<u16>,
     callee: usize,
     entry: Entry,
     read: Read,
@@ -2066,19 +2058,9 @@ struct SpecializedCall {
 
 #[derive(Clone, Copy)]
 enum RecordedBounds {
-    Term {
-        expr: usize,
-        bounds: Bounds,
-        from: Option<u16>,
-    },
-    Scrutinee {
-        expr: usize,
-        bounds: Bounds,
-    },
-    Check {
-        expr: usize,
-        omitted: Option<Check>,
-    },
+    Term { expr: usize, bounds: Bounds },
+    Scrutinee { expr: usize, bounds: Bounds },
+    Check { expr: usize, omitted: Option<Check> },
 }
 
 /// What one walk forwards.
