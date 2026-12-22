@@ -816,7 +816,7 @@ impl Lowering<'_> {
         let len = if let Some(Known { value, skip }) =
             statics[sequence.0.index()].as_ref().and_then(Fact::bytes)
         {
-            let known = u64::try_from(self.bytes(value).len()).expect("a length fits 64 bits");
+            let known = self.constant_length(value);
             let total = b.constant(Class::Word, known);
             skip.map_or(total, |count| {
                 let skipped = Self::skipped(b, Self::scalar(locals, count), total, Some(known));
