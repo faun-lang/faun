@@ -832,12 +832,14 @@ impl Pass<'_> {
         let [owned, front, element] = if self.unique.replaced.contains_key(&result) {
             self.record(Storage::ReplaceUnique);
             let written = sequences.replace_unique(b, typed, sequence, index);
+            let mut retained = self.retained_leaves(result);
             // A refill follows a logical clear which already gave up
-            // the old claims, even though the bytes are still there.
-            if !self.unique.cleared.contains(&operands[0]) {
-                let retained = self.retained_leaves(result);
-                sequences.release_except(b, typed, written[2], &retained);
+            // the old claims, even though the bytes are still there, but
+            // for those of the leaves it left alone.
+            if self.unique.cleared.contains(&operands[0]) {
+                retained.extend((0..claimed.len()).filter(|leaf| !kept.contains(leaf)));
             }
+            sequences.release_except(b, typed, written[2], &retained);
             written
         } else if let Some(leaves) = self.keeping(result) {
             self.record(Storage::Replace);

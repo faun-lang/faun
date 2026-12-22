@@ -2959,6 +2959,90 @@ fn refills_a_cleared_slot_only_when_unobserved() {
     }
 }
 
+/// Taking one list out of an element, appending to it and putting it back
+/// beside another, which stays where it is unless `other` replaces it.
+fn refills_beside_a_field(shared: bool, other: bool) {
+    let (mut source, main) = test_support::program("main");
+    source.define(main, |b, _| {
+        let word = Class::Word;
+        let buffer = Class::Buffer(BUFFERS);
+        let inner = b.shape(&[word]);
+        let outer = b.shape(&[buffer, word, word, buffer, word]);
+        let [zero, one, two, five] = [0, 1, 2, 5].map(|n| b.constant(word, n));
+        let empty = b.buffer_empty(BUFFERS, inner);
+        let list =
+            |b: &mut Builder, n| b.buffer_push(BufferSlice::new(empty, zero, zero), inner, &[n]);
+        let [grown, start] = list(b, one);
+        let [beside, place] = list(b, five);
+        let [instead, _] = list(b, two);
+        let rows = b.buffer_empty(BUFFERS, outer);
+        let [rows, front] = b.buffer_push(
+            BufferSlice::new(rows, zero, zero),
+            outer,
+            &[grown, start, one, beside, place],
+        );
+        let at = BufferPosition::new(rows, front);
+        let held = b.buffer_field(buffer, outer, at, 0);
+        let first = b.buffer_field(word, outer, at, 1);
+        let left = b.buffer_field(buffer, outer, at, 3);
+        let place = b.buffer_field(word, outer, at, 4);
+        let [hole, offset] = b.buffer_replace(
+            BufferSlice::new(rows, front, one),
+            zero,
+            outer,
+            &[empty, zero, zero, left, place],
+        );
+        let [longer, from] = b.buffer_append(BufferSlice::new(held, first, one), inner, &[two]);
+        let [filled, pos] = b.buffer_replace(
+            BufferSlice::new(hole, offset, one),
+            zero,
+            outer,
+            &[longer, from, two, if other { instead } else { left }, place],
+        );
+        let old = if shared {
+            b.buffer_field(word, outer, at, 2)
+        } else {
+            one
+        };
+        let at = BufferPosition::new(filled, pos);
+        let updated = b.buffer_field(buffer, outer, at, 0);
+        let first = b.buffer_field(word, outer, at, 1);
+        let second = b.binary(Binary::Add, first, one);
+        let value = b.buffer_field(word, inner, BufferPosition::new(updated, second), 0);
+        let beside = b.buffer_field(buffer, outer, at, 3);
+        let place = b.buffer_field(word, outer, at, 4);
+        let kept = b.buffer_field(word, inner, BufferPosition::new(beside, place), 0);
+        let sum = b.binary(Binary::Add, value, old);
+        let answer = b.binary(Binary::Add, sum, kept);
+        b.ret(&[answer]);
+    });
+    let config = Config {
+        reference_counts: ReferenceCounts::Inline,
+        ..fixed_heap(64, 4096)
+    };
+    let program = legalize(&source, config).unwrap();
+    let evaluation = run(&program, main, &[], 64);
+    let expected: u8 = if other { 5 } else { 8 };
+    assert_eq!(
+        evaluation.returned().unwrap(),
+        &[BigUint::from(expected)],
+        "{shared} {other}"
+    );
+    no_live_objects(&program, &evaluation, config);
+}
+
+/// A field both writes leave as it was is held by the slot throughout,
+/// whether or not the outer list is shared, and one the refill replaces is
+/// given up: each is given up once.
+#[test]
+fn refills_a_cleared_slot_around_what_it_keeps() {
+    for shared in [false, true] {
+        for other in [false, true] {
+            refills_beside_a_field(shared, other);
+        }
+    }
+}
+
 /// Retain a suffix of a full queue. Shared storage and overlapping
 /// ranges still grow, but a private short suffix fits at the front.
 #[test]
