@@ -55,7 +55,7 @@ Host : {
     poke32!(line_enable, lines(sources, 0))
     poke32!(interrupt_enable, line_interrupt)
     start_ticks!(if sources.any(is_timed) then tick_waking else 0)
-    ready = ready!(sources, 0)
+    ready = ready!(sources, soonest(sources), 0)
     poke32!(tick_control, 0)
     # A line left on would keep the next sleep from sleeping.
     poke32!(line_disable, all_lines)
@@ -69,8 +69,8 @@ Host : {
 #
 # `Changed` is ready once the input has gone from low to high or from high
 # to low since it was made one, or since a wait last returned it. `After` is
-# ready that many thousandths of a second after the wait began.
-Source(c) : [Changed(Input, c), After(U32, c)]
+# ready that long after the wait began, rounded up to a millisecond.
+Source(c) : [Changed(Input, c), After(Duration, c)]
 
 # The onboard light, initially off.
 Led : [Led].(
@@ -89,11 +89,11 @@ Led : [Led].(
   )
 )
 
-# A timer for delays in milliseconds.
+# The board's timer, which counts milliseconds.
 Timer : [Timer].(
-  # Waits for the given number of milliseconds.
-  sleep_milliseconds! : (Timer, U32) => {}
-  sleep_milliseconds!(_, milliseconds) -> pause!(milliseconds)
+  # Waits for the duration, rounded up to a millisecond.
+  sleep! : (Timer, Duration) => {}
+  sleep!(_, duration) -> pause!(milliseconds(duration))
 )
 
 # The pins a program can use, by the names printed beside them. Their
@@ -221,6 +221,12 @@ ticked!(_) -> (
   if control.and(tick_counted) == 0 then 0 else 1
 )
 
+# Rounded up, so that a wait never ends early, and no more than about 49 days.
+milliseconds : Duration -> U32
+milliseconds(duration)
+  if duration <= Duration.zero then 0
+  else U32.from_nat((duration.to_nanoseconds().abs() + 999999) / 1000000).ok_or(0xFFFFFFFF)
+
 pause! : U32 => {}
 pause!(milliseconds) -> (
   start_ticks!(tick_waking)
@@ -236,29 +242,33 @@ ticks!(left) -> (
 
 # The interrupt is marked as dealt with before the lines are read, so a
 # change after they are read is pending when the processor next sleeps.
-ready! : (List(Source(c)), U32) => c
-ready!(sources, elapsed) -> (
+ready! : (List(Source(c)), U32, U32) => c
+ready!(sources, soonest, elapsed) -> (
   poke32!(interrupt_pending_clear, line_interrupt)
-  finish!(sources, elapsed, first_ready(sources, peek32!(line_changed), elapsed))
+  finish!(sources, soonest, elapsed, first_ready(sources, peek32!(line_changed), elapsed >= soonest, elapsed))
 )
 
-finish! : (List(Source(c)), U32, Readiness(c)) => c
-finish!(_, _, Ready(line, value)) -> (
+finish! : (List(Source(c)), U32, U32, Readiness(c)) => c
+finish!(_, _, _, Ready(line, value)) -> (
   poke32!(line_changed, line)
   value
 )
-finish!(sources, elapsed, Waiting) -> (
-  ready!(sources, elapsed + ticked!({}))
+finish!(sources, soonest, elapsed, Waiting) -> (
+  ready!(sources, soonest, elapsed + ticked!({}))
 )
+
+# The first time in the sources, found once rather than at every tick.
+soonest : List(Source(c)) -> U32
+soonest(sources) -> sources.fold(0xFFFFFFFF, |found, source| if source is After(within, _) then found.min(milliseconds(within)) else found)
 
 # The first source that is ready, and the line it is done with.
 Readiness(c) : [Ready(U32, c), Waiting]
 
-first_ready : (List(Source(c)), U32, U32) -> Readiness(c)
-first_ready([], _, _) -> Waiting
-first_ready([Changed(Input(pin), value), *_], changed, _) if changed.and(bit(pin.line)) != 0 then Ready(bit(pin.line), value)
-first_ready([After(milliseconds, value), *_], _, elapsed) if elapsed >= milliseconds then Ready(0, value)
-first_ready([_, *rest], changed, elapsed) -> first_ready(rest, changed, elapsed)
+first_ready : (List(Source(c)), U32, Bool, U32) -> Readiness(c)
+first_ready([], _, _, _) -> Waiting
+first_ready([Changed(Input(pin), value), *_], changed, _, _) if changed.and(bit(pin.line)) != 0 then Ready(bit(pin.line), value)
+first_ready([After(within, value), *_], _, True, elapsed) if elapsed >= milliseconds(within) then Ready(0, value)
+first_ready([_, *rest], changed, is_time_up, elapsed) -> first_ready(rest, changed, is_time_up, elapsed)
 
 # Only a wait for a time wakes the processor to count it.
 is_timed : Source(c) -> Bool
