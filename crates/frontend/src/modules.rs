@@ -870,7 +870,46 @@ fn declarations(
             Item::Error(_) => unreachable!("a module that did not parse is not loaded"),
         }
     }
+    let written = module.items.iter().filter_map(|item| match item {
+        Item::Signature(signature) => Some(Written::Signature(signature.name)),
+        Item::Clause(clause) if clause.patterns.is_empty() => Some(Written::Value(clause.name)),
+        _ => None,
+    });
+    reject_repeated(written, file)?;
     Ok(own)
+}
+
+/// What a module or a type's block writes once for each name.
+#[derive(Clone, Copy)]
+enum Written {
+    Signature(Name),
+    Value(Name),
+}
+
+fn reject_repeated(
+    written: impl Iterator<Item = Written>,
+    file: &Source,
+) -> Result<(), Diagnostic> {
+    let mut signatures = HashMap::default();
+    let mut values = HashMap::default();
+    for written in written {
+        let (name, seen) = match written {
+            Written::Signature(name) => (name, &mut signatures),
+            Written::Value(name) => (name, &mut values),
+        };
+        let spelling = name.text(file.text());
+        if let Some(first) = seen.insert(spelling, name) {
+            let name_text = spelling.to_owned();
+            let error = match written {
+                Written::Signature(_) => LoadError::RepeatedSignature { name: name_text },
+                Written::Value(_) => LoadError::RepeatedValue { name: name_text },
+            };
+            return Err(error
+                .at(file, name.0)
+                .secondary(file, first.0, "first written here"));
+        }
+    }
+    Ok(())
 }
 
 fn parameter_names(parameters: &[Name], source: &str, symbols: &mut Symbols) -> Vec<Symbol> {
@@ -938,6 +977,14 @@ fn declare_data(
             claim(&mut own.constructors, local, canonical);
         }
     }
+    let written = tree[data.methods].iter().filter_map(|method| match method {
+        MethodItem::Signature(signature) => Some(Written::Signature(signature.name)),
+        MethodItem::Clause(clause) if clause.patterns.is_empty() => {
+            Some(Written::Value(clause.name))
+        }
+        _ => None,
+    });
+    reject_repeated(written, file)?;
     for method in &tree[data.methods] {
         let method_name = match method {
             MethodItem::Signature(signature) => signature.name,

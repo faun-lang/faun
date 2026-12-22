@@ -1,0 +1,5 @@
+twice : Nat -> Nat
+twice(x) -> x + x
+twice : Str -> Str
+
+export {twice}
