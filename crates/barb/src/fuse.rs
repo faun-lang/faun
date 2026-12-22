@@ -1,13 +1,11 @@
 //! Fuse a list producer with its sole consumer to avoid allocating the
 //! intermediate list.
 //!
-//! Ordinary fusion can skip part of the producer when a consumer stops
-//! early, so it requires purity on both sides. Streaming fusion keeps
-//! every producer step and moves only a pure, terminating reader.
+//! Fusion can skip part of the producer when a consumer stops
+//! early, so it requires purity on both sides.
 
 pub(super) mod branches;
 mod segments;
-mod stream;
 mod together;
 mod total;
 
@@ -219,9 +217,6 @@ const REST: Atom = Atom(Local(u32::MAX - 1));
 
 impl Fusion<'_> {
     fn rewrite_function(&mut self, id: FnId) -> Option<Body> {
-        if let Some(body) = self.stream(id) {
-            return Some(body);
-        }
         let body = self.program.function(id).body()?;
         if !self.calls_a_producer(body) {
             return None;

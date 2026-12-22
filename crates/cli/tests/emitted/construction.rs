@@ -1617,13 +1617,6 @@ main!(host) -> (
 #[test]
 fn a_stopped_fold_still_reads_and_validates_the_rest() {
     let package = support::Package::new("stream", LINE_FOLD);
-    let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
-    assert!(
-        result.stdout.contains("lines_after!+List.try_fold("),
-        "{}",
-        result.stdout
-    );
-    assert!(result.stdout.contains("Prefix = "));
     for (input, expected) in [
         ("", "0\n"),
         ("a:hi\r\nb:123", "5\n"),
@@ -1640,21 +1633,6 @@ fn a_stopped_fold_still_reads_and_validates_the_rest() {
     let result = support::run_file(&package.entry(), &invalid);
     assert_eq!(result.status, 2);
     assert!(result.written.is_empty());
-}
-
-#[test]
-fn streaming_needs_a_single_reader_and_a_terminating_step() {
-    let shared = LINE_FOLD.replace("  sum =", "  host.println!(lines.len().inspect())\n  sum =");
-    let divergent = format!(
-        "spin : Nat -> Nat\nspin(x) -> spin(x)\n{}",
-        LINE_FOLD.replace("total + value.len()", "spin(total + value.len())")
-    );
-    for source in [shared, divergent] {
-        let package = support::Package::new("retained", &source);
-        let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
-        assert_eq!(result.status, Some(0), "{}", result.stderr);
-        assert!(!result.stdout.contains("lines_after!+List.try_fold("));
-    }
 }
 
 fn read_segments(reader: &str, input: &[u8]) -> support::Called {
