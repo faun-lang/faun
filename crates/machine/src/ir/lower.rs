@@ -874,9 +874,11 @@ fn widest(
     }
 }
 
-/// A tagged arm and the join of this arm with all following arms.
+/// A tagged arm, what it returns, and the join of that with what all
+/// following arms return.
 struct TagArm {
     arm: barb::Arm,
+    result: ReturnValue<Carried>,
     suffix: ReturnValue<Carried>,
 }
 
@@ -885,17 +887,21 @@ struct TagArm {
 fn tag_plan(
     word: super::WordWidth,
     arms: impl Iterator<Item = barb::Arm>,
-    mut result: impl FnMut(barb::Body) -> ReturnValue<Carried>,
+    mut result: impl FnMut(barb::Arm) -> ReturnValue<Carried>,
 ) -> Vec<TagArm> {
     let mut planned: Vec<_> = arms
-        .map(|arm| TagArm {
-            suffix: result(arm.body),
-            arm,
+        .map(|arm| {
+            let result = result(arm);
+            TagArm {
+                arm,
+                result,
+                suffix: result,
+            }
         })
         .collect();
     let mut suffix = ReturnValue::Never;
     for arm in planned.iter_mut().rev() {
-        suffix = widest(word, arm.suffix, suffix);
+        suffix = widest(word, arm.result, suffix);
         arm.suffix = suffix;
     }
     planned
