@@ -114,6 +114,9 @@ Implement `faun_machine::targets::Target`: a name, a word size, `provides`,
   from a routine's name: the start keeps the arguments, or Windows imports a
   function, because something selected needs it.
 - **A target requests memory or owns it** ([memory](memory.md#the-heap)).
+- **A function of a system library is an import.** On macOS and Windows a
+  routine calls it by its address in a table the loader fills, with the
+  platform's C convention.
 - **`regalloc` is a library.** A target with ordinary registers builds its
   routines during selection from the same instructions as everything else.
   WebAssembly and the 6502 do not use it.

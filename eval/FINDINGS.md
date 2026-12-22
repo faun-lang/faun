@@ -154,6 +154,13 @@ no longer computes those.
   attempts went further instead of stopping sooner: 9% more compiling.
   Folding a list built at its end is quadratic, so `List.repeat` stays
   built from the end.
+- **Building each round's list in the buffer the round before built,** as a
+  pass over machine IR. A loop passed the buffer on instead of releasing it. It
+  saved the system calls for a picture drawn each frame, but it had to prove
+  that both lists have elements of one width, that the round only reads the
+  list, and that nothing keeps it. Its first version missed the width and wrote
+  past the buffer. Keeping the last large block released, in the allocator,
+  gains the same with no proof and for every shape of loop.
 
 ## The 6502
 
