@@ -266,6 +266,32 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptErro
          echoed!(Fired(poller, Interrupted(_, _))) -> poller
          echoed!(Empty(poller)) -> poller";
 
+const MAP_CONNECTION: &str = r#"import std.host {TcpListener, TcpStream, BindError, AcceptError, Reader, Ip}
+
+        main!(host) -> (
+          port = Nat.from_utf8(host.args!().get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
+          host.exit!(served!(host.listen.bind!({ip: Ip.loopback, port})))
+        )
+
+        served! : Result(TcpListener, BindError) => U8
+        served!(Err(_)) -> 1
+        served!(Ok(listener)) -> (
+          status = answered!(listener.accept!())
+          _ = listener.close!()
+          status
+        )
+
+        answered! : Result(TcpStream, AcceptError) => U8
+        answered!(Err(_)) -> 2
+        answered!(Ok(stream)) -> (
+          (reader, greeting) = Reader.new(stream).next_line!()
+          (stream, _) = reader.to_parts()
+          _ = stream.write!("ready".to_utf8())
+          done = stream.map_lines!(stream, |line| "${line}!")
+          _ = stream.close!()
+          if greeting == Ok(Line("hello".to_utf8())) & done == Ok({}) then 0 else 3
+        )"#;
+
 fn find_free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -366,34 +392,7 @@ fn blocking_server_echoes() {
 /// each line as it arrives.
 #[test]
 fn blocking_server_maps_lines() {
-    let package = support::Package::new(
-        "map-connection",
-        r#"import std.host {TcpListener, TcpStream, BindError, AcceptError, Reader, Ip}
-
-        main!(host) -> (
-          port = Nat.from_utf8(host.args!().get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
-          host.exit!(served!(host.listen.bind!({ip: Ip.loopback, port})))
-        )
-
-        served! : Result(TcpListener, BindError) => U8
-        served!(Err(_)) -> 1
-        served!(Ok(listener)) -> (
-          status = answered!(listener.accept!())
-          _ = listener.close!()
-          status
-        )
-
-        answered! : Result(TcpStream, AcceptError) => U8
-        answered!(Err(_)) -> 2
-        answered!(Ok(stream)) -> (
-          (reader, greeting) = Reader.new(stream).next_line!()
-          (stream, _) = reader.to_parts()
-          _ = stream.write!("ready".to_utf8())
-          done = stream.map_lines!(stream, |line| "${line}!")
-          _ = stream.close!()
-          if greeting == Ok(Line("hello".to_utf8())) & done == Ok({}) then 0 else 3
-        )"#,
-    );
+    let package = support::Package::new("map-connection", MAP_CONNECTION);
     let program = build_program(&package);
     let port = find_free_port();
     let mut child = Command::new(&program)
