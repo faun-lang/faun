@@ -150,7 +150,7 @@ largest_memory = 1099511627776
 # A size or place, which the caller has checked is no larger than
 # `largest_memory`, as a number the system reads.
 within : Nat -> Nat
-within(value) -> largest_memory - (largest_memory - value)
+within(value) -> value.min(largest_memory)
 
 # A write that ends within a number writes that number again with the rest.
 written! : (Handle, Nat, List(U32)) => Result({}, WriteError)
