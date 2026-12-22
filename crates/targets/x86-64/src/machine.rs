@@ -1738,40 +1738,13 @@ impl Assembler {
     }
 
     pub(crate) fn fold_add3(&mut self, dst: Reg, base: Reg, constant: Reg) -> bool {
-        let len = self.code.insts().len();
-        if len == 0 || self.code.labelled_from(len) || base == constant {
+        if base == constant {
             return false;
         }
-        let insts = self.code.insts();
-        let (value, written) = match insts[len - 1] {
-            Inst::MoveImmediate32 { dst, value } if dst == constant => (i64::from(value), 1),
-            Inst::MoveSignExtendedImmediate32 { dst, value } if dst == constant => {
-                (i64::from(value), 1)
-            }
-            Inst::XorSelf { dst } if dst == constant => (0, 1),
-            // A push and a pop write a small constant.
-            Inst::Pop { dst }
-                if dst == constant && len >= 2 && !self.code.labelled_from(len - 1) =>
-            {
-                match insts[len - 2] {
-                    Inst::PushImmediate(value) => (i64::from(value), 2),
-                    _ => return false,
-                }
-            }
-            _ => return false,
-        };
-        let Ok(plus) = i32::try_from(value) else {
+        let Some(plus) = self.remove_written_constant(constant, 64) else {
             return false;
         };
-        for _ in 0..written {
-            self.code.remove(self.code.insts().len() - 1);
-        }
-        self.push(Inst::Add3 {
-            dst,
-            base,
-            index: None,
-            plus,
-        });
+        self.add3(dst, base, None, plus);
         true
     }
 
@@ -2965,6 +2938,23 @@ mod tests {
             .filter(|inst| matches!(inst, Inst::Shift { .. }))
             .count();
         assert_eq!(shifts, 3);
+    }
+
+    /// A constant is summed in the address though the other operand was
+    /// loaded after it, but not where a label comes between.
+    #[test]
+    fn sums_a_constant_written_before_a_reload() {
+        for labelled in [false, true] {
+            let mut builder = Assembler::default();
+            builder.push_imm8(1);
+            builder.pop(Reg::Rax);
+            if labelled {
+                let after = builder.label();
+                builder.bind(after);
+            }
+            builder.load_slot(Reg::Rdi, FrameSlot::at(3));
+            assert_eq!(builder.fold_add3(Reg::Rax, Reg::Rdi, Reg::Rax), !labelled);
+        }
     }
 
     /// After `add` the carry says whether the sum is below what was added;
