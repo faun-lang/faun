@@ -10,7 +10,8 @@ use super::program::Program;
 use super::{Constant, ConstantView, TypeShape, type_shape};
 
 /// Whether each constructor is built in reached code, by constructor. One
-/// whose values can come from outside the program counts as built.
+/// whose values can come from outside the program counts as built, and so
+/// does each of a type nothing builds, so that a match keeps an arm.
 pub(super) fn analyze(program: &Program) -> Vec<bool> {
     let mut found = Constructed {
         program,
@@ -29,6 +30,7 @@ pub(super) fn analyze(program: &Program) -> Vec<bool> {
             None => found.outside(function.result),
         }
     }
+    found.count_unbuilt_types();
     found.built
 }
 
@@ -72,6 +74,18 @@ impl Constructed<'_> {
                 for field in spine.elements().into_iter().flatten() {
                     self.constant(field);
                 }
+            }
+        }
+    }
+
+    /// Only code that never runs matches on a type nothing builds, such as
+    /// that of a field of a constructor nothing builds.
+    fn count_unbuilt_types(&mut self) {
+        let program = self.program;
+        for ty in (0..program.types().len()).map(TypeId::at) {
+            let ctors = program.type_(ty).constructors().range();
+            if !self.built[ctors.clone()].contains(&true) {
+                self.built[ctors].fill(true);
             }
         }
     }
