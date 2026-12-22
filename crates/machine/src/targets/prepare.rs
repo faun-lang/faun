@@ -37,7 +37,6 @@ pub(crate) fn prepare_watching<T: Target + ?Sized>(
     report: Option<&mut crate::ir::Report>,
     census: Option<&mut Vec<String>>,
 ) -> Result<Program, String> {
-    let local = watch.is_none();
     let watch: Watch<'_> = match watch {
         Some(watch) => watch,
         None => &mut |_, _| {},
@@ -53,7 +52,7 @@ pub(crate) fn prepare_watching<T: Target + ?Sized>(
     let expanded = expand(target, legalized, watch);
     let expanded = frame_calls(target, expanded);
     watch("frame-calls", &expanded);
-    let prepared = optimize(target, &expanded, watch, local);
+    let prepared = optimize(target, &expanded, watch);
     let prepared = if let Some(batch) = target.tuning().packed_bytes
         && target.instructions().select
     {
@@ -154,12 +153,7 @@ fn frame_calls(target: &(impl Target + ?Sized), program: Program) -> Program {
     crate::ir::pass_in_frames(&program, arguments, results).unwrap_or(program)
 }
 
-fn optimize(
-    target: &(impl Target + ?Sized),
-    program: &Program,
-    watch: Watch<'_>,
-    local: bool,
-) -> Program {
+fn optimize(target: &(impl Target + ?Sized), program: &Program, watch: Watch<'_>) -> Program {
     let merged = crate::ir::optimize_runtime(
         program,
         target.tuning().constant_division_bits,
@@ -185,16 +179,7 @@ fn optimize(
         merged
     };
     watch("together", &merged);
-    let passes = crate::ir::FinalPasses {
-        choices: target.tuning().prefer_select && target.instructions().select,
-        remainders: target.tuning().reuse_quotient,
-        word: target.word(),
-    };
-    if local && let Some(output) = passes.run(&merged) {
-        return output;
-    }
-    let pruned = crate::ir::prune_runtime(&merged, watch);
-    finalize(target, pruned, watch)
+    finalize(target, crate::ir::prune_runtime(&merged, watch), watch)
 }
 
 fn finalize(target: &(impl Target + ?Sized), prepared: Program, watch: Watch<'_>) -> Program {

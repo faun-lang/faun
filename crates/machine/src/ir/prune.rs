@@ -15,22 +15,17 @@ use super::{
 
 #[must_use]
 pub(crate) fn prune(source: &Program) -> Program {
-    let (declared, mut pass) = plan(source);
-    let mut pruned = rewrite::rebuild_declared(source, declared, &mut pass);
-    pack(&mut pruned);
-    pruned
-}
-
-pub(super) fn plan(source: &Program) -> (Declarations, impl rewrite::Pass) {
     let read = Read::of(source);
     let declared = declarations(source, &read.usage.returned);
-    let pass = Prune {
+    let mut pass = Prune {
         read,
         function: FunctionId::at(0),
         yields: Vec::new(),
         breaks: Vec::new(),
     };
-    (declared, pass)
+    let mut pruned = rewrite::rebuild_declared(source, declared, &mut pass);
+    pack(&mut pruned);
+    pruned
 }
 
 const ALIGNED: u32 = 16;
@@ -39,7 +34,7 @@ const ALIGNED: u32 = 16;
 /// references stay valid. Globals whose bytes are all zero follow the
 /// others, so an image need hold only the first part: the rest is zeros the
 /// loader supplies.
-pub(super) fn pack(program: &mut Program) {
+fn pack(program: &mut Program) {
     let named = named(program);
     let zeroed = zeroed(program);
     let (mut data, mut globals) = (Vec::new(), Vec::new());

@@ -171,12 +171,6 @@ fn word_limit(c: Class) -> u64 {
     super::model::wrap(c, u64::MAX)
 }
 
-// A pre-tested map can advance a byte address instead of an element index.
-struct Cursor {
-    address: ValueId,
-    shift: u16,
-}
-
 struct Walk {
     index: ValueId,
     end: ValueId,
@@ -184,20 +178,14 @@ struct Walk {
     stored: ValueId,
     offset: Offset,
     format: Option<Format>,
-    cursor: Option<Cursor>,
 }
 
 impl Walk {
     fn kinds(&self, indices: &[ValueId]) -> HashMap<ValueId, Kind> {
         let mut kind = HashMap::default();
-        if let Some(cursor) = &self.cursor {
-            kind.insert(cursor.address, Kind::Scaled);
-            kind.insert(self.index, Kind::Scaled);
-        } else {
-            kind.insert(self.index, Kind::Index);
-            for &v in indices {
-                kind.insert(v, Kind::Index);
-            }
+        kind.insert(self.index, Kind::Index);
+        for &v in indices {
+            kind.insert(v, Kind::Index);
         }
         kind
     }
@@ -239,7 +227,6 @@ impl Walk {
             dest,
             stored,
             offset,
-            cursor: None,
             format: match width {
                 Width::Byte => None,
                 Width::Word => Some(Format::Binary64),
@@ -357,23 +344,12 @@ impl Kind {
 
 impl Map {
     fn read(p: &Program, defs: &Definitions<'_>, body: RegionId, batch: Batch) -> Option<Self> {
-        if let Some(walk) = Walk::read(p, defs, body) {
-            if walk.format.is_some() && batch != Batch::Sixteen {
-                return None;
-            }
-            return Self::scan(
-                p,
-                batch,
-                walk,
-                p.walk(body).take(p.ops(body).len() - 3),
-                vec![],
-                &[],
-            );
-        }
-        if batch != Batch::Sixteen {
+        let walk = Walk::read(p, defs, body)?;
+        if walk.format.is_some() && batch != Batch::Sixteen {
             return None;
         }
-        Self::cursor(p, defs, body).or_else(|| Self::pretested(p, defs, body))
+        let ops = p.walk(body).take(p.ops(body).len() - 3);
+        Self::scan(p, batch, walk, ops, vec![], &[])
     }
 
     fn scan<'a>(
@@ -514,12 +490,8 @@ impl Map {
         let one = b.constant(W, 1);
         let zero = b.constant(W, 0);
         let count = b.binary_at(W, Binary::Sub, end, start);
-        // Pre-tested cursors may finish at the end. Post-tested loops
-        // must execute the original scalar body at least once.
-        let last = match &self.walk.cursor {
-            Some(cursor) => b.shift(W, Direction::Down, count, cursor.shift),
-            None => b.binary(Binary::Sub, count, one),
-        };
+        // The scalar body must run at least once.
+        let last = b.binary(Binary::Sub, count, one);
         let lanes = self.lanes();
         let mask = b.constant(W, !(lanes - 1));
         let len = b.binary(Binary::And, last, mask);
@@ -537,10 +509,7 @@ impl Map {
         let n = b.select(fail, zero, len);
         let skip = b.compare(Relation::Equal, n, zero);
         b.unless(skip, |b| self.batches(r, b, chunks, dest, zero, n));
-        let n = match &self.walk.cursor {
-            Some(cursor) => b.shift(W, Direction::Up, n, cursor.shift),
-            None => b.convert(class, n),
-        };
+        let n = b.convert(class, n);
         b.binary_at(class, Binary::Add, start, n)
     }
 

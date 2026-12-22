@@ -59,23 +59,13 @@ struct Found {
     holds: bool,
 }
 
-/// What the branches above each instruction answered of it.
-pub(super) struct Guarded {
-    /// Each comparison's answer, by the value it writes.
-    pub branch_returns: Vec<Option<u64>>,
-    /// Whether each difference stopping at zero never stops, by the value
-    /// it writes.
-    pub never_stops: Vec<bool>,
-}
-
-/// What the branches above each comparison and each difference stopping at
-/// zero answered of it.
-pub(super) fn implied(program: &Program, wrote: &Wrote<'_>) -> Guarded {
+/// What the branches above each comparison answered of it, by the value it
+/// writes.
+pub(super) fn implied(program: &Program, wrote: &Wrote<'_>) -> Vec<Option<u64>> {
     let mut walk = Walk {
         program,
         wrote,
         branch_returns: vec![None; program.values_count()],
-        never_stops: vec![false; program.values_count()],
         constants: vec![None; program.values_count()],
         same: (0..program.values_count()).map(ValueId::at).collect(),
         narrowed: vec![None; program.values_count()],
@@ -87,17 +77,13 @@ pub(super) fn implied(program: &Program, wrote: &Wrote<'_>) -> Guarded {
             walk.region(body);
         }
     }
-    Guarded {
-        branch_returns: walk.branch_returns,
-        never_stops: walk.never_stops,
-    }
+    walk.branch_returns
 }
 
 struct Walk<'a> {
     program: &'a Program,
     wrote: &'a Wrote<'a>,
     branch_returns: Vec<Option<u64>>,
-    never_stops: Vec<bool>,
     /// The number each value is, where it is written as one.
     constants: Vec<Option<u64>>,
     /// What each value is known to be the same as: a branch's answer where
@@ -127,14 +113,6 @@ impl Walk<'_> {
                     self.constants[results[0].index()] = self.constants[value.index()];
                 }
                 Op::Convert { value } => self.narrow(value, results[0]),
-                Op::Binary {
-                    op: Binary::Monus,
-                    left,
-                    right,
-                } => {
-                    let (left, right) = (self.same[left.index()], self.same[right.index()]);
-                    self.never_stops[results[0].index()] = self.no_less(left, right);
-                }
                 Op::If {
                     condition,
                     then_region,
@@ -264,36 +242,6 @@ impl Walk<'_> {
     /// bits.
     fn below(&self, value: ValueId, big: ValueId) -> bool {
         value == big || self.narrowed[value.index()] == Some(big)
-    }
-
-    fn no_less(&self, left: ValueId, right: ValueId) -> bool {
-        if self.at_least(left, right, 0) {
-            return true;
-        }
-        let taken = self.constants[right.index()];
-        self.found.iter().any(|found| {
-            match (found.relation, found.holds) {
-                // `left < x` failing: `left` is at least `x`.
-                (Relation::Less, false) if found.left == left => {
-                    found.right == right
-                        || taken
-                            .zip(self.constants[found.right.index()])
-                            .is_some_and(|(taken, x)| taken <= x)
-                }
-                // `x < left` holding: `left` is more than `x`.
-                (Relation::Less, true) if found.right == left => {
-                    found.left == right
-                        || taken
-                            .zip(self.constants[found.left.index()])
-                            .is_some_and(|(taken, x)| taken <= x)
-                }
-                (Relation::Equal, true) => {
-                    (found.left == left && found.right == right)
-                        || (found.left == right && found.right == left)
-                }
-                _ => false,
-            }
-        })
     }
 
     /// What the branches above say of `relation` of `left` and `right`
