@@ -54,7 +54,11 @@ struct ResolutionIds<'a> {
     symbols: &'a mut Symbols,
     sites: &'a mut h::Sites,
     warnings: &'a mut Warnings,
+    callers: &'a mut Callers,
 }
+
+/// The module's `_call`s, by how many arguments each passes.
+type Callers = std::collections::BTreeMap<usize, Symbol>;
 
 impl ResolutionIds<'_> {
     const fn reborrow(&mut self) -> ResolutionIds<'_> {
@@ -62,6 +66,7 @@ impl ResolutionIds<'_> {
             symbols: self.symbols,
             sites: self.sites,
             warnings: self.warnings,
+            callers: self.callers,
         }
     }
 }
@@ -143,6 +148,7 @@ impl Resolution {
                     symbols,
                     sites,
                     warnings,
+                    callers: &mut Callers::default(),
                 },
                 NewAliases {
                     aliases: &mut aliases,
@@ -285,12 +291,23 @@ fn resolve_module(
     }
     errors.finish()?;
     let ModuleResolver {
-        items,
+        mut items,
         expectations,
         examples,
-        ids: ResolutionIds { symbols, .. },
+        ids:
+            ResolutionIds {
+                symbols,
+                sites,
+                callers,
+                ..
+            },
         ..
     } = resolver;
+    items.extend(
+        callers
+            .iter()
+            .map(|(&arguments, &name)| h::Item::Clause(caller(name, arguments, sites))),
+    );
     let mut visible_methods: Vec<_> = scope
         .types
         .values()
@@ -311,6 +328,33 @@ fn resolve_module(
         expectations,
         examples,
     })
+}
+
+/// `_call(f, a, b) -> f(a, b)`, so that a `return` in the lambda passed as `f`
+/// leaves the lambda alone.
+fn caller(name: Symbol, arguments: usize, sites: &mut h::Sites) -> h::Clause {
+    let nowhere = s::Span::new(0, 0);
+    let count = u32::try_from(arguments).expect("a call's arguments fit u32");
+    let mut read = |local| sites.expr(nowhere, h::ExprKind::Local(h::LocalId(local)));
+    let function = read(0);
+    let passed = (1..=count).map(&mut read).collect();
+    let result = sites.expr(nowhere, h::ExprKind::Call(Box::new(function), passed));
+    h::Clause {
+        site: sites.fresh(),
+        span: nowhere,
+        name,
+        patterns: (0..=count)
+            .map(|local| h::Pattern::Bind(h::LocalId(local)))
+            .collect(),
+        pattern_spans: Vec::new(),
+        guard: None,
+        body: h::Body {
+            bindings: Vec::new(),
+            result,
+        },
+        locals: count + 1,
+        effects: Vec::new(),
+    }
 }
 
 struct ModuleResolver<'a> {
@@ -1267,6 +1311,7 @@ impl ClauseResolver<'_> {
     ) -> Result<h::Clause, PassErrors> {
         let tree = self.tree;
         let patterns = tree[clause.patterns]
+        callers,
             .iter()
             .map(|&pattern| self.pattern(pattern))
             .collect::<Result<_, _>>()?;
@@ -1288,6 +1333,7 @@ impl ClauseResolver<'_> {
             span: clause.name.0.through(body.result.span),
             name,
             patterns,
+        callers,
             pattern_spans: tree[clause.patterns]
                 .iter()
                 .map(|&pattern| tree[pattern].span())
@@ -1461,6 +1507,7 @@ fn global_value(
                 name: name.text(source).to_owned(),
                 similar: None,
             },
+    callers: &'a mut Callers,
         )
     })
 }
