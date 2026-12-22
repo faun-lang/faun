@@ -1,227 +1,151 @@
-//! Specialize a list producer when its sole reader needs only the first result.
+//! A list built only as far as what reads it needs.
 //!
-//! The copy can skip the second half of a concatenation once the first produces
-//! a result. Restrict the rewrite to definitions that reach no bodyless calls,
-//! since skipped work must be unobservable.
+//! ```text
+//! leaves(tree) = match tree                  leaves.head(tree) = match tree
+//!   Leaf(x) -> [x]                             Leaf(x) -> [x]
+//!   Node(l, r) ->                    =>        Node(l, r) ->
+//!     prepend(leaves(l), leaves(r))              left = leaves.head(l)
+//! first(leaves(tree))                            right = leaves.head(r)
+//!                                                match left { [] -> right; _ -> left }
+//!                                            first(leaves.head(tree))
+//! ```
+//!
+//! Where only the first element of a list is read, the second half of a
+//! join matters only when the first half is empty. The copy still names both
+//! halves; `cleanup` moves the second into the arm that reads it.
+//!
+//! A walk between the list and what reads it goes into the copy, which then
+//! returns what the walk makes of the list. It has to return, for a joined
+//! list, what it makes of the first half unless it found nothing there: a
+//! search, or a filter or map read for its own first element.
+//!
+//! Skipped work must be unobservable, so only pure definitions take part.
 
-use super::program::FunctionBody;
-use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+
+use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
+use super::program::FunctionBody;
+use super::sequence::{SequenceConstructors, sequence};
 use super::walk;
 use super::{
-    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId,
+    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation,
 };
 
 pub(crate) fn heads(program: &mut Program) {
     let recognised = program.recognised().clone();
-    let pure = super::calls::pure(program, &recognised);
-    let count = program.functions().len();
-    let found = found(program, &recognised, &pure);
-    if found.sites.is_empty() {
+    let sites = sites(program, &recognised);
+    if sites.is_empty() {
         return;
     }
-    let mut requested: Vec<(FnId, Reader)> = found
-        .sites
-        .values()
-        .map(|site| (site.producer, site.reader))
+    let count = program.functions().len();
+    let readings: BTreeSet<Reading> = sites.values().copied().collect();
+    let copies = readings
+        .into_iter()
+        .map(|reading| (reading, declared(program, reading)))
         .collect();
-    requested.sort_by_key(|(id, reader)| (id.index(), reader.order()));
-    requested.dedup();
-    let copies = declared(program, &requested);
     let rewrite = Rewrite {
         recognised: &recognised,
-        sites: &found.sites,
-        feeding: &found.feeding,
+        sites: &sites,
         copies: &copies,
-        fed: RefCell::new(HashMap::default()),
     };
-    let mut bodies: Vec<_> = requested
-        .iter()
-        .map(|&(producer, reader)| {
-            let copy = copies[&(producer, reader)];
-            let head = Head::of(
-                program,
-                producer,
-                copy,
-                found.producers[&producer]
-                    .expect("a requested copy must refer to a recognized producer"),
-                reader,
-            );
-            FunctionBody::new(copy, rewrite.copy_of(program, &head))
-        })
+    let mut bodies: Vec<_> = copies
+        .keys()
+        .map(|&reading| rewrite.copy_of(program, reading))
         .collect();
-    bodies.extend(redirected(program, &rewrite, count));
-    program.replace_bodies(bodies);
-}
-
-fn redirected(program: &mut Program, rewrite: &Rewrite<'_>, count: usize) -> Vec<FunctionBody> {
-    let mut bodies = Vec::new();
     for id in (0..count).map(FnId::at) {
         let Some(body) = program.function(id).body() else {
             continue;
         };
-        if walk::within(program, body).any(|expr| rewrite.sites.contains_key(&expr)) {
+        if walk::within(program, body).any(|expr| sites.contains_key(&expr)) {
             let arity = program.params(id).len();
-            let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
-            let mut redirect = rewrite.redirect();
-            let copied = copy::body(program, body, locals, arity, Some(&mut redirect));
-            bodies.push(FunctionBody::new(id, copied));
-        }
-    }
-    bodies
-}
-
-fn declared(program: &mut Program, requested: &[(FnId, Reader)]) -> HashMap<(FnId, Reader), FnId> {
-    requested
-        .iter()
-        .map(|&(producer, reader)| {
-            let own = program.name(program.function(producer).name).to_owned();
-            let mut params = program.params(producer).to_vec();
-            let (name, result) = reader.walker().map_or_else(
-                || (format!("{own}.head"), program.function(producer).result),
-                |walker| {
-                    let walk = program.function(walker.walk);
-                    let walk_params = program.params(walker.walk);
-                    params.extend(reader.kept(walk_params.len()).map(|at| walk_params[at]));
-                    (format!("{own}+{}", program.name(walk.name)), walk.result)
-                },
+            let body = copy::body(
+                program,
+                body,
+                params(arity),
+                arity,
+                Some(&mut rewrite.edit()),
             );
-            ((producer, reader), program.declare(&name, &params, result))
-        })
-        .collect()
-}
-
-struct Found {
-    sites: HashMap<ExprId, Site>,
-    feeding: HashSet<ExprId>,
-    producers: HashMap<FnId, Option<Shape>>,
-}
-
-fn found(program: &Program, recognised: &Recognised, pure: &[bool]) -> Found {
-    let mut finder = Finder {
-        program,
-        recognised,
-        pure,
-        producers: HashMap::default(),
-        walkers: HashMap::default(),
-        sites: HashMap::default(),
-        feeding: HashSet::default(),
-    };
-    for at in 0..program.functions().len() {
-        let id = FnId::at(at);
-        if recognised.is_recognised(id) {
-            continue;
-        }
-        if let Some(body) = program.function(id).body() {
-            finder.find(body, program.params(id).len());
+            bodies.push(FunctionBody::new(id, body));
         }
     }
-    Found {
-        sites: finder.sites,
-        feeding: finder.feeding,
-        producers: finder.producers,
-    }
+    program.replace_bodies(bodies);
 }
 
-#[derive(Clone, Copy)]
-struct Shape {
-    empty: CtorId,
-    push: CtorId,
-    recursive: usize,
+fn params(count: usize) -> Vec<Atom> {
+    (0..count).map(|at| Atom(Local::at(at))).collect()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Reader {
-    Head,
-    Fold(Walker),
-    Search(Walker),
+/// A list's definition, and what reads the list.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Reading {
+    producer: FnId,
+    /// What walks the list, or `None` where its first element is read.
+    walker: Option<Walker>,
+    /// What the reader makes of an empty list.
+    nothing: CtorId,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Walker {
     walk: FnId,
     list: usize,
-    acc: Option<usize>,
+    /// The list it appends to, empty at first.
+    built: Option<usize>,
 }
 
-impl Reader {
-    const fn walker(self) -> Option<Walker> {
-        match self {
-            Self::Head => None,
-            Self::Fold(walker) | Self::Search(walker) => Some(walker),
+impl Walker {
+    /// The walk's arguments a copy is passed after the producer's.
+    fn kept<T: Copy>(self, args: &[T]) -> impl Iterator<Item = T> {
+        args.iter()
+            .enumerate()
+            .filter(move |&(at, _)| at != self.list && Some(at) != self.built)
+            .map(|(_, &arg)| arg)
+    }
+}
+
+/// `reading`'s copy of the producer, not yet defined.
+fn declared(program: &mut Program, reading: Reading) -> FnId {
+    let producer = program.function(reading.producer);
+    let own = program.name(producer.name);
+    let mut params = program.params(reading.producer).to_vec();
+    let (name, result) = reading.walker.map_or_else(
+        || (format!("{own}.head"), producer.result),
+        |walker| {
+            let walk = program.function(walker.walk);
+            params.extend(walker.kept(program.params(walker.walk)));
+            (format!("{own}+{}", program.name(walk.name)), walk.result)
+        },
+    );
+    program.declare(&name, &params, result)
+}
+
+/// Each expression that reads a list only so far: the call building it
+/// where its first element is read, and else the call walking it.
+fn sites(program: &Program, recognised: &Recognised) -> HashMap<ExprId, Reading> {
+    let mut finder = Finder {
+        program,
+        recognised,
+        pure: super::calls::pure(program, recognised),
+        sites: HashMap::default(),
+    };
+    for id in (0..program.functions().len()).map(FnId::at) {
+        if !recognised.is_recognised(id)
+            && let Some(body) = program.function(id).body()
+        {
+            finder.find(body, program.params(id).len());
         }
     }
-
-    fn kept(self, arity: usize) -> impl Iterator<Item = usize> {
-        let walker = self.walker();
-        (0..arity).filter(move |&at| {
-            walker.is_some_and(|walker| at != walker.list && Some(at) != walker.acc)
-        })
-    }
-
-    fn order(self) -> (u8, usize, usize) {
-        match self {
-            Self::Head => (0, 0, 0),
-            Self::Fold(walker) => (1, walker.walk.index(), walker.list),
-            Self::Search(walker) => (2, walker.walk.index(), walker.list),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Site {
-    producer: FnId,
-    reader: Reader,
-    feed: Option<ExprId>,
-}
-
-struct Head {
-    producer: FnId,
-    copy: FnId,
-    shape: Shape,
-    reader: Reader,
-    result_type: TypeId,
-    nothing: CtorId,
-    kept: Vec<Atom>,
-}
-
-impl Head {
-    fn of(program: &Program, producer: FnId, copy: FnId, shape: Shape, reader: Reader) -> Self {
-        let arity = program.params(producer).len();
-        let total = program.params(copy).len();
-        let result_type = program.function(copy).result;
-        let nothing = match reader {
-            Reader::Head | Reader::Fold(_) => {
-                super::sequence::sequence(program, result_type)
-                    .expect("a fold must return a list")
-                    .empty
-            }
-            Reader::Search(walker) => searched_nothing(program, walker.walk, walker.list)
-                .expect("a search must return one constructor for an empty list"),
-        };
-        Self {
-            producer,
-            copy,
-            shape,
-            reader,
-            result_type,
-            nothing,
-            kept: (arity..total).map(|at| Atom(Local::at(at))).collect(),
-        }
-    }
+    finder.sites
 }
 
 struct Finder<'a> {
     program: &'a Program,
     recognised: &'a Recognised,
-    pure: &'a [bool],
-    producers: HashMap<FnId, Option<Shape>>,
-    walkers: HashMap<(FnId, usize), Option<Reader>>,
-    sites: HashMap<ExprId, Site>,
-    feeding: HashSet<ExprId>,
+    pure: Vec<bool>,
+    sites: HashMap<ExprId, Reading>,
 }
 
 impl Finder<'_> {
@@ -229,33 +153,15 @@ impl Finder<'_> {
         let mut exprs = self.program.bindings(body.bindings).to_vec();
         exprs.push(body.tail);
         for (at, &id) in exprs.iter().enumerate() {
-            let level = base + at;
             match self.program.expr(id) {
-                Expr::Call(callee, _) if at + 1 < exprs.len() => {
-                    let Some(shape) = self.producer(callee) else {
-                        continue;
-                    };
-                    if self.read_for_head(&exprs[at + 1..], level, shape) {
-                        let site = Site {
-                            producer: callee,
-                            reader: Reader::Head,
-                            feed: None,
-                        };
-                        self.sites.insert(id, site);
-                    } else if let Some((walked, reader)) = self.walked(&exprs, base, at) {
-                        let site = Site {
-                            producer: callee,
-                            reader,
-                            feed: Some(id),
-                        };
-                        self.sites.insert(walked, site);
-                        self.feeding.insert(id);
-                    }
+                Expr::Call(producer, _) if self.joins_last(producer) => {
+                    let site = self.reading(&exprs, base, at, producer);
+                    self.sites.extend(site);
                 }
                 Expr::Match(_, arms) => {
                     for arm in self.program.arms(arms) {
                         let fields = self.program.fields(arm.ctor).len();
-                        self.find(arm.body, level + fields);
+                        self.find(arm.body, base + at + fields);
                     }
                 }
                 _ => {}
@@ -263,578 +169,366 @@ impl Finder<'_> {
         }
     }
 
-    fn producer(&mut self, id: FnId) -> Option<Shape> {
-        if let Some(&known) = self.producers.get(&id) {
-            return known;
-        }
-        let found = self.find_producer(id);
-        self.producers.insert(id, found);
-        found
-    }
-
-    fn find_producer(&self, id: FnId) -> Option<Shape> {
-        if !self.takes_part(id) {
-            return None;
-        }
-        let body = self.program.function(id).body()?;
-        let crate::sequence::SequenceConstructors {
-            empty,
-            push,
-            recursive,
-        } = super::sequence::sequence(self.program, self.program.function(id).result)?;
-        self.joins_in_tail(body).then_some(Shape {
-            empty,
-            push,
-            recursive,
-        })
-    }
-
     fn takes_part(&self, id: FnId) -> bool {
-        self.pure.get(id.index()).copied().unwrap_or(false) && !self.recognised.is_recognised(id)
+        self.pure[id.index()] && !self.recognised.is_recognised(id)
     }
 
-    fn joins_in_tail(&self, body: Body) -> bool {
-        match self.program.expr(body.tail) {
-            Expr::Call(callee, _) => joins(self.recognised, callee),
-            Expr::Match(_, arms) => self
-                .program
-                .arms(arms)
-                .iter()
-                .any(|arm| self.joins_in_tail(arm.body)),
-            Expr::Atom(_) | Expr::Con(..) | Expr::Static(_) => false,
-        }
+    /// Whether `id` returns two lists joined on some path.
+    fn joins_last(&self, id: FnId) -> bool {
+        let program = self.program;
+        self.takes_part(id)
+            && program.function(id).body().is_some_and(|body| {
+                super::flow::tails(program, body)
+                    .iter()
+                    .any(|&tail| joined(program, self.recognised, tail).is_some())
+            })
     }
 
-    fn read_for_head(&self, later: &[ExprId], level: usize, shape: Shape) -> bool {
-        let reads = walk::reads(
-            self.program,
-            walk::nested(self.program, later.iter().copied()),
-            level,
-        );
-        let mut matched = 0;
-        for (at, &id) in later.iter().enumerate() {
-            let Expr::Match(Atom(on), arms) = self.program.expr(id) else {
-                continue;
-            };
-            if on.index() != level {
-                continue;
-            }
-            let Some([_, step]) = walk::split_arms(self.program, arms, shape.empty, shape.push)
-            else {
-                return false;
-            };
-            let rest = level + 1 + at + shape.recursive;
-            if walk::reads(self.program, walk::within(self.program, step.body), rest) != 0 {
-                return false;
-            }
-            matched += 1;
-        }
-        matched > 0 && reads == matched
-    }
-
-    fn walked(&mut self, exprs: &[ExprId], base: usize, at: usize) -> Option<(ExprId, Reader)> {
+    /// What reads the list `producer` returns to `exprs[at]`, where it
+    /// needs no more than its first result.
+    fn reading(
+        &self,
+        exprs: &[ExprId],
+        base: usize,
+        at: usize,
+        producer: FnId,
+    ) -> Option<(ExprId, Reading)> {
+        let program = self.program;
         let level = base + at;
         let later = &exprs[at + 1..];
-        let reads = walk::reads(
-            self.program,
-            walk::nested(self.program, later.iter().copied()),
-            level,
-        );
-        if reads != 1 {
+        let list = sequence(program, program.function(producer).result)?;
+        if self.reads_first(later, level, list) {
+            let reading = Reading {
+                producer,
+                walker: None,
+                nothing: list.empty,
+            };
+            return Some((exprs[at], reading));
+        }
+        if walk::reads(program, walk::nested(program, later.iter().copied()), level) != 1 {
             return None;
         }
-        let (by, &call) = later.iter().enumerate().find(|&(_, &id)| {
-            matches!(self.program.expr(id), Expr::Call(_, args)
-                if self.program.atoms(args).iter().any(|atom| atom.0.index() == level))
+        let (call, walk, args, list) = (at + 1..exprs.len()).find_map(|call| {
+            let Expr::Call(walk, args) = program.expr(exprs[call]) else {
+                return None;
+            };
+            let args = program.atoms(args);
+            let list = args.iter().position(|arg| arg.0.index() == level)?;
+            Some((call, walk, args, list))
         })?;
-        let Expr::Call(walk, args) = self.program.expr(call) else {
+        let (walker, nothing) = self.walker(walk, list)?;
+        if let Some(built) = walker.built {
+            let start = args[built].0.index().checked_sub(base)?;
+            let result = sequence(program, program.function(walk).result)?;
+            if program.constructor_of(*exprs.get(start)?) != Some(nothing)
+                || !self.reads_first(&exprs[call + 1..], base + call, result)
+            {
+                return None;
+            }
+        }
+        let reading = Reading {
+            producer,
+            walker: Some(walker),
+            nothing,
+        };
+        Some((exprs[call], reading))
+    }
+
+    /// Whether `later`, the expressions after the one that binds the list at
+    /// `level`, read nothing of it but its first element.
+    fn reads_first(&self, later: &[ExprId], level: usize, list: SequenceConstructors) -> bool {
+        let program = self.program;
+        let mut firsts = 0;
+        for (at, &id) in later.iter().enumerate() {
+            let Expr::Match(on, arms) = program.expr(id) else {
+                continue;
+            };
+            if on.0.index() != level {
+                continue;
+            }
+            let Some([_, step]) = walk::split_arms(program, arms, list.empty, list.push) else {
+                return false;
+            };
+            let rest = level + 1 + at + list.recursive;
+            if walk::reads(program, walk::within(program, step.body), rest) != 0 {
+                return false;
+            }
+            firsts += 1;
+        }
+        let reads = walk::reads(program, walk::nested(program, later.iter().copied()), level);
+        firsts > 0 && reads == firsts
+    }
+
+    /// `walk` over its parameter `list` where it can go into a join, and
+    /// what it returns for an empty list.
+    fn walker(&self, walk: FnId, list: usize) -> Option<(Walker, CtorId)> {
+        if !self.takes_part(walk) {
+            return None;
+        }
+        let program = self.program;
+        let function = program.function(walk);
+        let body = function.body()?;
+        let Expr::Match(on, arms) = program.expr(body.tail) else {
             return None;
         };
-        let args = self.program.atoms(args);
-        let list = args.iter().position(|atom| atom.0.index() == level)?;
-        let reader = self.walker(walk, list)?;
-        let fits = match reader {
-            Reader::Fold(walker) => {
-                let acc = walker.acc.expect("a fold has an accumulator");
-                let shape = Shape::of(self.program, self.program.function(walk).result)?;
-                let call_level = level + 1 + by;
-                self.empty_at(exprs, base, args[acc], shape.empty)
-                    && self.read_for_head(&exprs[at + 1 + by + 1..], call_level, shape)
-            }
-            Reader::Search(_) => true,
-            Reader::Head => false,
-        };
-        fits.then_some((call, reader))
-    }
-
-    fn empty_at(&self, exprs: &[ExprId], base: usize, atom: Atom, empty: CtorId) -> bool {
-        let Some(&bound) = atom
-            .0
-            .index()
-            .checked_sub(base)
-            .and_then(|at| exprs.get(at))
-        else {
-            return false;
-        };
-        self.program.constructor_of(bound) == Some(empty)
-    }
-
-    fn walker(&mut self, walk: FnId, list: usize) -> Option<Reader> {
-        if let Some(&known) = self.walkers.get(&(walk, list)) {
-            return known;
+        if !program.bindings(body.bindings).is_empty() || on.0.index() != list {
+            return None;
         }
-        let found = if self.takes_part(walk) {
-            folded(self.program, self.recognised, walk, list)
-                .map(|acc| {
-                    Reader::Fold(Walker {
-                        walk,
-                        list,
-                        acc: Some(acc),
-                    })
-                })
-                .or_else(|| {
-                    searched_nothing(self.program, walk, list).map(|_| {
-                        Reader::Search(Walker {
-                            walk,
-                            list,
-                            acc: None,
-                        })
-                    })
-                })
-        } else {
-            None
+        let params = program.params(walk);
+        let shape = sequence(program, params[list])?;
+        let [empty, step] = walk::split_arms(program, arms, shape.empty, shape.push)?;
+        let (built, nothing) = match program.expr(empty.body.tail) {
+            Expr::Atom(Atom(built)) => {
+                let built = built.index();
+                let is_result = params.get(built) == Some(&function.result);
+                if !is_result || built == list {
+                    return None;
+                }
+                (Some(built), sequence(program, function.result)?.empty)
+            }
+            _ => (None, program.constructor_of(empty.body.tail)?),
         };
-        self.walkers.insert((walk, list), found);
-        found
+        let walker = Walker { walk, list, built };
+        let steps = Steps {
+            program,
+            recognised: self.recognised,
+            walker,
+            nothing,
+            rest: params.len() + shape.recursive,
+        };
+        let level = params.len() + program.fields(step.ctor).len();
+        steps
+            .goes_on_or_finds(step.body, level, &mut HashMap::default())
+            .then_some((walker, nothing))
     }
-}
-
-impl Shape {
-    fn of(program: &Program, ty: TypeId) -> Option<Self> {
-        let crate::sequence::SequenceConstructors {
-            empty,
-            push,
-            recursive,
-        } = super::sequence::sequence(program, ty)?;
-        Some(Self {
-            empty,
-            push,
-            recursive,
-        })
-    }
-}
-
-struct WalkArms {
-    empty: Arm,
-    step: Arm,
-    rest: usize,
-}
-
-fn walk_arms(program: &Program, walk: FnId, list: usize) -> Option<WalkArms> {
-    let body = program.function(walk).body()?;
-    if !program.bindings(body.bindings).is_empty() {
-        return None;
-    }
-    let Expr::Match(Atom(on), arms) = program.expr(body.tail) else {
-        return None;
-    };
-    let shape = Shape::of(program, *program.params(walk).get(list)?)?;
-    let [empty, step] = walk::split_arms(program, arms, shape.empty, shape.push)?;
-    let arity = program.params(walk).len();
-    (on.index() == list).then_some(WalkArms {
-        empty,
-        step,
-        rest: arity + shape.recursive,
-    })
-}
-
-fn folded(program: &Program, recognised: &Recognised, walk: FnId, list: usize) -> Option<usize> {
-    let WalkArms { empty, step, rest } = walk_arms(program, walk, list)?;
-    // Only the result of the empty arm matters because its bindings are pure.
-    let Expr::Atom(Atom(acc)) = program.expr(empty.body.tail) else {
-        return None;
-    };
-    let acc = acc.index();
-    let arity = program.params(walk).len();
-    if acc >= arity || acc == list || program.params(walk)[acc] != program.function(walk).result {
-        return None;
-    }
-    let fold = Steps {
-        program,
-        recognised,
-        walk,
-        list,
-        rest,
-        arity,
-    };
-    let fields = program.fields(step.ctor).len();
-    fold.folds(step.body, arity + fields, acc, &mut HashMap::default())
-        .then_some(acc)
-}
-
-fn searched_nothing(program: &Program, walk: FnId, list: usize) -> Option<CtorId> {
-    let WalkArms { empty, step, rest } = walk_arms(program, walk, list)?;
-    let nothing = program.constructor_of(empty.body.tail)?;
-    let search = Steps {
-        program,
-        recognised: &Recognised::default(),
-        walk,
-        list,
-        rest,
-        arity: program.params(walk).len(),
-    };
-    let fields = program.fields(step.ctor).len();
-    let level = search.arity + fields;
-    search
-        .searches(step.body, level, nothing, &mut HashMap::default())
-        .then_some(nothing)
 }
 
 struct Steps<'a> {
     program: &'a Program,
     recognised: &'a Recognised,
-    walk: FnId,
-    list: usize,
+    walker: Walker,
+    nothing: CtorId,
+    /// The level of the list after the element a step is at.
     rest: usize,
-    arity: usize,
 }
 
 impl Steps<'_> {
-    fn goes_on(&self, args: &[Atom], except: Option<usize>) -> bool {
-        args.len() == self.arity
-            && args.iter().enumerate().all(|(at, atom)| {
-                let level = atom.0.index();
-                if at == self.list {
-                    level == self.rest
-                } else {
-                    Some(at) == except || level == at
-                }
-            })
-    }
-
-    fn folds(
+    /// Whether each path of a step goes on to the rest of the list, having
+    /// only appended to what is built, or returns something found. `written`
+    /// has the binding at each level.
+    fn goes_on_or_finds(
         &self,
         body: Body,
         level: usize,
-        acc: usize,
         written: &mut HashMap<usize, ExprId>,
     ) -> bool {
-        for (at, &binding) in self.program.bindings(body.bindings).iter().enumerate() {
-            written.insert(level + at, binding);
-        }
-        let level = level + self.program.bindings(body.bindings).len();
-        match self.program.expr(body.tail) {
-            Expr::Call(callee, args) if callee == self.walk => {
-                let args = self.program.atoms(args);
-                self.goes_on(args, Some(acc)) && self.appended(written, args[acc], acc)
+        let program = self.program;
+        let bindings = program.bindings(body.bindings);
+        written.extend((level..).zip(bindings.iter().copied()));
+        let level = level + bindings.len();
+        match program.expr(body.tail) {
+            Expr::Call(callee, args) => {
+                callee == self.walker.walk
+                    && program.atoms(args).iter().enumerate().all(|(at, arg)| {
+                        let arg = arg.0.index();
+                        if at == self.walker.list {
+                            arg == self.rest
+                        } else {
+                            arg == at
+                                || Some(at) == self.walker.built && self.appends(written, arg, at)
+                        }
+                    })
             }
-            Expr::Match(_, arms) => self.program.arms(arms).iter().all(|arm| {
-                let fields = self.program.fields(arm.ctor).len();
-                self.folds(arm.body, level + fields, acc, written)
+            Expr::Match(_, arms) => program.arms(arms).iter().all(|arm| {
+                let fields = program.fields(arm.ctor).len();
+                self.goes_on_or_finds(arm.body, level + fields, written)
             }),
-            Expr::Call(..) | Expr::Atom(_) | Expr::Con(..) | Expr::Static(_) => false,
+            Expr::Atom(found) => written
+                .get(&found.0.index())
+                .is_some_and(|&found| self.is_found(found)),
+            Expr::Con(..) | Expr::Static(_) => self.is_found(body.tail),
         }
     }
 
-    fn appended(&self, written: &HashMap<usize, ExprId>, atom: Atom, acc: usize) -> bool {
-        let level = atom.0.index();
-        if level == acc {
-            return true;
-        }
-        let Some(&bound) = written.get(&level) else {
+    fn is_found(&self, result: ExprId) -> bool {
+        self.program
+            .constructor_of(result)
+            .is_some_and(|ctor| ctor != self.nothing)
+    }
+
+    fn appends(&self, written: &HashMap<usize, ExprId>, value: usize, built: usize) -> bool {
+        let Some(&binding) = written.get(&value) else {
             return false;
         };
-        let Expr::Call(callee, args) = self.program.expr(bound) else {
+        let Expr::Call(callee, args) = self.program.expr(binding) else {
             return false;
         };
-        self.recognised.sequences.get(callee.index()) == Some(&Some(SequenceOperation::Append))
-            && self
-                .program
-                .atoms(args)
-                .first()
-                .map(|first| first.0.index())
-                == Some(acc)
-    }
-
-    fn searches(
-        &self,
-        body: Body,
-        level: usize,
-        nothing: CtorId,
-        written: &mut HashMap<usize, ExprId>,
-    ) -> bool {
-        for (at, &binding) in self.program.bindings(body.bindings).iter().enumerate() {
-            written.insert(level + at, binding);
-        }
-        let level = level + self.program.bindings(body.bindings).len();
-        let tail = body.tail;
-        match self.program.expr(tail) {
-            Expr::Call(callee, args) if callee == self.walk => {
-                self.goes_on(self.program.atoms(args), None)
-            }
-            Expr::Match(_, arms) => self.program.arms(arms).iter().all(|arm| {
-                let fields = self.program.fields(arm.ctor).len();
-                self.searches(arm.body, level + fields, nothing, written)
-            }),
-            Expr::Atom(Atom(local)) => written
-                .get(&local.index())
-                .and_then(|&bound| self.program.constructor_of(bound))
-                .is_some_and(|ctor| ctor != nothing),
-            Expr::Con(..) | Expr::Static(_) => self
-                .program
-                .constructor_of(tail)
-                .is_some_and(|ctor| ctor != nothing),
-            Expr::Call(..) => false,
-        }
+        self.recognised.sequences[callee.index()] == Some(SequenceOperation::Append)
+            && self.program.atoms(args)[0].0.index() == built
     }
 }
 
-#[derive(Clone, Copy)]
-struct JoinBody<'a> {
-    bindings: &'a [ExprId],
-    tail: ExprId,
-    base: usize,
-}
-
-#[derive(Clone, Copy)]
-struct Fallback<'a> {
-    bindings: &'a [ExprId],
-    base: usize,
-    first_bindings: &'a HashSet<usize>,
-    result: Atom,
-    use_count: UseCount,
-}
-
-#[derive(Clone, Copy)]
-enum UseCount {
-    Once,
-    Other,
+/// The halves of the list `id` joins.
+fn joined(program: &Program, recognised: &Recognised, id: ExprId) -> Option<[Atom; 2]> {
+    let Expr::Call(callee, args) = program.expr(id) else {
+        return None;
+    };
+    (recognised.sequences.get(callee.index()) == Some(&Some(SequenceOperation::Prepend)))
+        .then(|| program.atoms(args).try_into().ok())?
 }
 
 struct Rewrite<'a> {
     recognised: &'a Recognised,
-    sites: &'a HashMap<ExprId, Site>,
-    feeding: &'a HashSet<ExprId>,
-    copies: &'a HashMap<(FnId, Reader), FnId>,
-    /// A specialized call must forward the rewritten arguments of the producer
-    /// call it replaces.
-    fed: RefCell<HashMap<ExprId, Vec<Atom>>>,
+    sites: &'a HashMap<ExprId, Reading>,
+    copies: &'a BTreeMap<Reading, FnId>,
 }
 
-/// An invalid local makes any accidental read fail validation.
-const UNREAD: Atom = Atom(Local(u32::MAX));
-
 impl Rewrite<'_> {
-    fn redirect(&self) -> impl FnMut(&mut Program, &mut Scope, ExprId, Expr) -> Expr + '_ {
-        |program, _, id, expr| {
-            if self.feeding.contains(&id) {
-                if let Expr::Call(_, args) = expr {
-                    let args = program.atoms(args).to_vec();
-                    self.fed.borrow_mut().insert(id, args);
-                }
-                return expr;
-            }
-            let (Some(site), Expr::Call(_, args)) = (self.sites.get(&id), expr) else {
+    /// Call the copy at each site. A walk's list is then read by nothing,
+    /// and the copy is passed what it was built from.
+    fn edit(&self) -> impl FnMut(&mut Program, &mut Scope, ExprId, Expr) -> Expr + '_ {
+        |program, scope, id, expr| {
+            let (Some(reading), Expr::Call(_, args)) = (self.sites.get(&id), expr) else {
                 return expr;
             };
-            let copy = self.copies[&(site.producer, site.reader)];
-            let Some(feed) = site.feed else {
+            let copy = self.copies[reading];
+            let Some(walker) = reading.walker else {
                 return Expr::Call(copy, args);
             };
-            let Some(mut forwarded) = self.fed.borrow().get(&feed).cloned() else {
+            let args = program.atoms(args).to_vec();
+            let from_last = scope.level - args[walker.list].0.index();
+            let list = scope.bindings[scope.bindings.len() - from_last];
+            let Expr::Call(producer, built_from) = program.expr(list) else {
                 return expr;
             };
-            let walked = program.atoms(args).to_vec();
-            forwarded.extend(site.reader.kept(walked.len()).map(|at| walked[at]));
-            Expr::Call(copy, program.terms.store_atoms(forwarded.into_iter()))
+            if producer != reading.producer {
+                return expr;
+            }
+            let mut passed = program.atoms(built_from).to_vec();
+            passed.extend(walker.kept(&args));
+            Expr::Call(copy, program.terms.store_atoms(passed.into_iter()))
         }
     }
 
-    fn copy_of(&self, program: &mut Program, head: &Head) -> Body {
+    fn copy_of(&self, program: &mut Program, reading: Reading) -> FunctionBody {
+        let id = self.copies[&reading];
         let body = program
-            .function(head.producer)
+            .function(reading.producer)
             .body()
             .expect("a producer has a body");
-        let arity = program.params(head.producer).len();
-        let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
-        let mut scope = Scope::at(arity + head.kept.len());
-        let result = self.headed(program, head, body, locals, &mut scope);
-        copy::close(program, scope, result)
+        let mut params = params(program.params(id).len());
+        let kept = params.split_off(program.params(reading.producer).len());
+        let head = Head {
+            rewrite: self,
+            reading,
+            copy: id,
+            kept,
+        };
+        let mut scope = Scope::at(params.len() + head.kept.len());
+        let result = head.body(program, body, params, &mut scope);
+        FunctionBody::new(id, copy::close(program, scope, result))
     }
+}
 
-    fn headed(
+/// A producer's body, being copied to return what `reading` makes of it.
+struct Head<'a> {
+    rewrite: &'a Rewrite<'a>,
+    reading: Reading,
+    copy: FnId,
+    kept: Vec<Atom>,
+}
+
+impl Head<'_> {
+    fn body(
         &self,
         program: &mut Program,
-        head: &Head,
         body: Body,
         mut locals: Vec<Atom>,
         scope: &mut Scope,
     ) -> Atom {
         let base = locals.len();
-        let bindings = program.bindings(body.bindings).to_vec();
-        if let Expr::Call(callee, args) = program.expr(body.tail)
-            && joins(self.recognised, callee)
-            && let &[first, then] = program.atoms(args)
-        {
-            return self.joined(
-                program,
-                head,
-                JoinBody {
-                    bindings: &bindings,
-                    tail: body.tail,
-                    base,
-                },
-                locals,
-                scope,
-                [first, then],
-            );
-        }
-        for &binding in &bindings {
-            let value = self.copied(program, binding, &locals, scope);
-            locals.push(value);
-        }
-        match program.expr(body.tail) {
-            Expr::Match(on, arms) => {
-                let arms = self.headed_arms(program, head, arms, &locals, scope);
-                copy::push(program, scope, Expr::Match(locals[on.0.index()], arms))
-            }
-            _ => self.headed_expr(program, head, body.tail, &locals, scope),
-        }
-    }
-
-    fn headed_arms(
-        &self,
-        program: &mut Program,
-        head: &Head,
-        arms: super::Range,
-        locals: &[Atom],
-        scope: &Scope,
-    ) -> super::Range {
-        let mut rebuilt = Vec::new();
-        for arm in program.arms(arms).to_vec() {
-            let fields = program.fields(arm.ctor).len();
-            let mut inner = locals.to_vec();
-            inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
-            let mut arm_scope = Scope::at(scope.level + fields);
-            let result = self.headed(program, head, arm.body, inner, &mut arm_scope);
-            rebuilt.push(Arm {
-                ctor: arm.ctor,
-                body: copy::close(program, arm_scope, result),
-            });
-        }
-        program.terms.store_arms(&rebuilt)
-    }
-
-    fn joined(
-        &self,
-        program: &mut Program,
-        head: &Head,
-        body: JoinBody<'_>,
-        mut locals: Vec<Atom>,
-        scope: &mut Scope,
-        [first, then]: [Atom; 2],
-    ) -> Atom {
-        let JoinBody { bindings, base, .. } = body;
-        // A binding needed by the first list need not be copied again for the
-        // fallback.
-        let firsts = needs(program, bindings, base, first.0.index());
-        let first_once = read_count(program, &body, first.0.index());
-        let then_once = read_count(program, &body, then.0.index());
-        for (at, &binding) in bindings.iter().enumerate() {
-            let level = base + at;
-            let value = if !firsts.contains(&level) {
-                UNREAD
-            } else if level == first.0.index() && matches!(first_once, UseCount::Once) {
-                self.headed_expr(program, head, binding, &locals, scope)
+        let halves = joined(program, self.rewrite.recognised, body.tail);
+        let mut exprs = program.bindings(body.bindings).to_vec();
+        exprs.push(body.tail);
+        // A half that something else reads too stays the list it was.
+        let read_here: Vec<Atom> = (halves.into_iter().flatten())
+            .filter(|half| {
+                let level = half.0.index();
+                level.checked_sub(base).is_some_and(|at| {
+                    let later = exprs[at + 1..].iter().copied();
+                    walk::reads(program, walk::nested(program, later), level) == 1
+                })
+            })
+            .collect();
+        for (level, &binding) in (base..).zip(&exprs[..exprs.len() - 1]) {
+            let value = if read_here.contains(&Atom(Local::at(level))) {
+                self.read(program, binding, &locals, scope)
             } else {
                 self.copied(program, binding, &locals, scope)
             };
             locals.push(value);
         }
-        let tried = read(program, head, locals[first.0.index()], first_once, scope);
-        let after = scope.level + program.fields(head.nothing).len();
-        let otherwise = self.otherwise(
-            program,
-            head,
-            Fallback {
-                bindings,
-                base,
-                first_bindings: &firsts,
-                result: then,
-                use_count: then_once,
-            },
-            locals,
-            after,
-        );
-        let arms = tried_arms(program, head, tried, otherwise, scope.level);
-        copy::push(program, scope, Expr::Match(tried, arms))
-    }
-
-    fn otherwise(
-        &self,
-        program: &mut Program,
-        head: &Head,
-        fallback: Fallback<'_>,
-        mut locals: Vec<Atom>,
-        level: usize,
-    ) -> Body {
-        let Fallback {
-            bindings,
-            base,
-            first_bindings,
-            result: then,
-            use_count,
-        } = fallback;
-        let mut scope = Scope::at(level);
-        for (at, &binding) in bindings.iter().enumerate() {
-            let level = base + at;
-            if first_bindings.contains(&level) {
-                continue;
-            }
-            // An arm can bind levels that belong to later locals in the
-            // enclosing body.
-            let before = &locals[..level];
-            locals[level] = if level == then.0.index() && matches!(use_count, UseCount::Once) {
-                self.headed_expr(program, head, binding, before, &mut scope)
-            } else {
-                self.copied(program, binding, before, &mut scope)
-            };
+        if let Some(halves) = halves {
+            let [first, second] = halves.map(|half| {
+                let value = locals[half.0.index()];
+                if read_here.contains(&half) {
+                    value
+                } else {
+                    self.walked(program, value, scope)
+                }
+            });
+            return self.first_found(program, [first, second], scope);
         }
-        let result = read(program, head, locals[then.0.index()], use_count, &mut scope);
-        copy::close(program, scope, result)
+        let Expr::Match(on, arms) = program.expr(body.tail) else {
+            return self.read(program, body.tail, &locals, scope);
+        };
+        let arms = self.arms(program, arms, &locals, scope.level);
+        copy::push(program, scope, Expr::Match(locals[on.0.index()], arms))
     }
 
-    fn headed_expr(
-        &self,
-        program: &mut Program,
-        head: &Head,
-        id: ExprId,
-        locals: &[Atom],
-        scope: &mut Scope,
-    ) -> Atom {
+    fn arms(&self, program: &mut Program, arms: Range, locals: &[Atom], level: usize) -> Range {
+        let mut rebuilt = Vec::new();
+        for arm in program.arms(arms).to_vec() {
+            let inner_level = level + program.fields(arm.ctor).len();
+            let mut inner = locals.to_vec();
+            inner.extend((level..inner_level).map(|at| Atom(Local::at(at))));
+            let mut scope = Scope::at(inner_level);
+            let result = self.body(program, arm.body, inner, &mut scope);
+            rebuilt.push(Arm {
+                ctor: arm.ctor,
+                body: copy::close(program, scope, result),
+            });
+        }
+        program.terms.store_arms(&rebuilt)
+    }
+
+    /// What the reader makes of the list `id` returns.
+    fn read(&self, program: &mut Program, id: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
+        let read = |program: &Program, args| -> Vec<Atom> {
+            let args = program.atoms(args).iter();
+            args.map(|arg| locals[arg.0.index()]).collect()
+        };
         match program.expr(id) {
-            Expr::Call(callee, args) if callee == head.producer => {
-                #[expect(
-                    clippy::needless_collect,
-                    reason = "the atoms are read from the program the new ones are held in"
-                )]
-                let args: Vec<Atom> = program
-                    .atoms(args)
-                    .iter()
-                    .map(|atom| locals[atom.0.index()])
-                    .chain(head.kept.iter().copied())
-                    .collect();
+            Expr::Call(callee, args) if callee == self.reading.producer => {
+                let mut args = read(program, args);
+                args.extend(&self.kept);
                 let args = program.terms.store_atoms(args.into_iter());
-                copy::push(program, scope, Expr::Call(head.copy, args))
+                return copy::push(program, scope, Expr::Call(self.copy, args));
             }
-            Expr::Con(ctor, fields) if ctor == head.shape.push && head.reader == Reader::Head => {
-                pushed_onto_nothing(program, head, fields, locals, scope)
+            // Nothing reads past the first element, so nothing follows it.
+            Expr::Con(push, fields)
+                if self.reading.walker.is_none() && push != self.reading.nothing =>
+            {
+                let list = sequence(program, program.ctor(push).owner).expect("a joined list");
+                let mut fields = read(program, fields);
+                fields[list.recursive] = self.empty(program, scope);
+                let fields = program.terms.store_atoms(fields.into_iter());
+                return copy::push(program, scope, Expr::Con(push, fields));
             }
-            _ => {
-                let value = self.copied(program, id, locals, scope);
-                leaf(program, head, value, scope)
-            }
+            _ => {}
         }
+        let list = self.copied(program, id, locals, scope);
+        self.walked(program, list, scope)
     }
 
     fn copied(
@@ -844,141 +538,57 @@ impl Rewrite<'_> {
         locals: &[Atom],
         scope: &mut Scope,
     ) -> Atom {
-        let mut redirect = self.redirect();
-        copy::expr(program, id, locals, scope, Some(&mut redirect))
+        copy::expr(program, id, locals, scope, Some(&mut self.rewrite.edit()))
     }
-}
 
-/// What the reader makes of one half of a join. A half read only by the
-/// join is already the reader's result; one read elsewhere too stays the
-/// list those reads take, and the reader walks it here.
-fn read(
-    program: &mut Program,
-    head: &Head,
-    half: Atom,
-    reads: UseCount,
-    scope: &mut Scope,
-) -> Atom {
-    match reads {
-        UseCount::Once => half,
-        UseCount::Other => leaf(program, head, half, scope),
-    }
-}
-
-fn leaf(program: &mut Program, head: &Head, list: Atom, scope: &mut Scope) -> Atom {
-    let Some(walker) = head.reader.walker() else {
-        return list;
-    };
-    let arity = program.params(walker.walk).len();
-    let mut kept = head.kept.iter().copied();
-    let mut args = Vec::with_capacity(arity);
-    for at in 0..arity {
-        if at == walker.list {
-            args.push(list);
-        } else if Some(at) == walker.acc {
-            let none = program.terms.store_atoms(std::iter::empty());
-            args.push(copy::push(program, scope, Expr::Con(head.nothing, none)));
-        } else {
-            args.push(
-                kept.next()
-                    .expect("the copy must receive the loop's other arguments"),
-            );
-        }
-    }
-    let args = program.terms.store_atoms(args.into_iter());
-    copy::push(program, scope, Expr::Call(walker.walk, args))
-}
-
-fn pushed_onto_nothing(
-    program: &mut Program,
-    head: &Head,
-    fields: super::Range,
-    locals: &[Atom],
-    scope: &mut Scope,
-) -> Atom {
-    let none = program.terms.store_atoms(std::iter::empty());
-    let nothing = copy::push(program, scope, Expr::Con(head.shape.empty, none));
-    #[expect(
-        clippy::needless_collect,
-        reason = "the atoms are read from the program the new ones are held in"
-    )]
-    let fields: Vec<Atom> = program
-        .atoms(fields)
-        .iter()
-        .enumerate()
-        .map(|(at, atom)| {
-            if at == head.shape.recursive {
-                nothing
-            } else {
-                locals[atom.0.index()]
-            }
-        })
-        .collect();
-    let fields = program.terms.store_atoms(fields.into_iter());
-    copy::push(program, scope, Expr::Con(head.shape.push, fields))
-}
-
-fn tried_arms(
-    program: &mut Program,
-    head: &Head,
-    tried: Atom,
-    otherwise: Body,
-    level: usize,
-) -> super::Range {
-    let arms: Vec<Arm> = (0..program.ctors(head.result_type).len())
-        .map(|tag| {
-            let ctor = program.ctor_at(head.result_type, u32::try_from(tag).expect("few tags"));
-            let body = if ctor == head.nothing {
-                otherwise
-            } else {
-                let fields = program.fields(ctor).len();
-                copy::close(program, Scope::at(level + fields), tried)
-            };
-            Arm { ctor, body }
-        })
-        .collect();
-    program.terms.store_arms(&arms)
-}
-
-fn read_count(program: &Program, body: &JoinBody<'_>, level: usize) -> UseCount {
-    let JoinBody {
-        bindings,
-        tail,
-        base,
-    } = *body;
-    let Some(at) = level.checked_sub(base).filter(|&at| at < bindings.len()) else {
-        return UseCount::Other;
-    };
-    let mut after = bindings[at + 1..].to_vec();
-    after.push(tail);
-    if walk::reads(program, walk::nested(program, after), level) == 1 {
-        UseCount::Once
-    } else {
-        UseCount::Other
-    }
-}
-
-fn joins(recognised: &Recognised, id: FnId) -> bool {
-    recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Prepend))
-}
-
-fn needs(program: &Program, bindings: &[ExprId], base: usize, level: usize) -> HashSet<usize> {
-    let mut needed = HashSet::default();
-    let mut waiting = vec![level];
-    while let Some(level) = waiting.pop() {
-        let Some(&binding) = level.checked_sub(base).and_then(|at| bindings.get(at)) else {
-            continue;
+    /// What the reader makes of `list`: itself, where only its first element
+    /// is read.
+    fn walked(&self, program: &mut Program, list: Atom, scope: &mut Scope) -> Atom {
+        let Some(walker) = self.reading.walker else {
+            return list;
         };
-        if !needed.insert(level) {
-            continue;
+        let mut args = self.kept.clone();
+        let mut placed = vec![(walker.list, list)];
+        if let Some(built) = walker.built {
+            placed.push((built, self.empty(program, scope)));
         }
-        for id in walk::nested(program, [binding]) {
-            waiting.extend(
-                walk::operands(program, id)
-                    .map(|atom| atom.0.index())
-                    .filter(|&read| read >= base && read < level),
-            );
+        placed.sort_unstable_by_key(|&(at, _)| at);
+        for (at, arg) in placed {
+            args.insert(at, arg);
         }
+        let args = program.terms.store_atoms(args.into_iter());
+        copy::push(program, scope, Expr::Call(walker.walk, args))
     }
-    needed
+
+    /// The empty list the reader makes of an empty list.
+    fn empty(&self, program: &mut Program, scope: &mut Scope) -> Atom {
+        let none = program.terms.store_atoms(std::iter::empty());
+        copy::push(program, scope, Expr::Con(self.reading.nothing, none))
+    }
+
+    /// The first result, or the second where the first is nothing.
+    fn first_found(
+        &self,
+        program: &mut Program,
+        [first, second]: [Atom; 2],
+        scope: &mut Scope,
+    ) -> Atom {
+        let owner = program.ctor(self.reading.nothing).owner;
+        let mut arms = Vec::new();
+        for tag in 0..program.ctors(owner).len() {
+            let ctor = program.ctor_at(owner, u32::try_from(tag).expect("few tags"));
+            let result = if ctor == self.reading.nothing {
+                second
+            } else {
+                first
+            };
+            let level = scope.level + program.fields(ctor).len();
+            arms.push(Arm {
+                ctor,
+                body: copy::close(program, Scope::at(level), result),
+            });
+        }
+        let arms = program.terms.store_arms(&arms);
+        copy::push(program, scope, Expr::Match(first, arms))
+    }
 }

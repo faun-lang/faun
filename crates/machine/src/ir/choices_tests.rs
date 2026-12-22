@@ -397,13 +397,15 @@ fn branches(p: &Program) -> usize {
         .count()
 }
 
+/// A branch on the result is then on numbers that were loaded, so it is
+/// chosen too.
 #[test]
 fn compares_two_bits_without_a_branch() {
-    for (tested, left) in [(false, 0), (true, 1)] {
+    for tested in [false, true] {
         let p = matched(opposite, tested);
         let chosen = choose(&p);
         validate(&chosen).unwrap();
-        assert_eq!(branches(&chosen), left, "{tested}");
+        assert_eq!(branches(&chosen), 0, "{tested}");
         for (first, second) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
             assert_eq!(
                 returned(&chosen, &[first, second]),
@@ -419,4 +421,153 @@ fn compares_two_bits_without_a_branch() {
 fn keeps_a_branch_a_later_branch_follows() {
     let p = matched(|b, _| b.constant(Class::fixed(1), 0), true);
     assert_eq!(branches(&choose(&p)), 2);
+}
+
+/// Loads the byte at the program's argument and answers what `body` makes
+/// of it, in a loop.
+fn of_a_byte(body: impl FnOnce(&mut Builder, ValueId) -> ValueId) -> Program {
+    let (mut p, main) = Program::new_with_params("main", &[("at", Class::Word)]);
+    let table = p.global(&every_byte());
+    p.define(main, |b, args| {
+        let result = looped(b, Class::Word, |b| {
+            let x = loaded(b, table, args[0]);
+            let result = body(b, x);
+            b.convert(Class::Word, result)
+        });
+        b.ret(&[result]);
+    });
+    validate(&p).unwrap_or_else(|error| panic!("{error}"));
+    p
+}
+
+/// Choosing leaves no branch in `p` and the same answer for every byte.
+fn assert_chosen(p: &Program, choices: usize) {
+    let chosen = choose(p);
+    validate(&chosen).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(selects(&chosen), choices);
+    assert_eq!(branches(&chosen), 0);
+    for x in 0..=255 {
+        assert_eq!(returned(&chosen, &[x]), returned(p, &[x]), "{x}");
+    }
+}
+
+/// How far a byte is from 128: each arm's difference falls below zero, or
+/// stops there, where the other is taken.
+#[test]
+fn chooses_between_differences_only_one_of_which_fits() {
+    let byte = Class::fixed(8);
+    let above_zero = Class::Bounded(barb::Bounds {
+        low: 1,
+        high: Some(127),
+    });
+    for (op, class) in [
+        (Binary::Sub, byte),
+        (Binary::Monus, byte),
+        (Binary::Monus, above_zero),
+    ] {
+        let p = of_a_byte(|b, x| {
+            let middle = b.constant(byte, 128);
+            let more = b.compare(Relation::Less, middle, x);
+            b.if_(
+                more,
+                &[byte],
+                |b| {
+                    let over = b.binary_at(class, op, x, middle);
+                    b.yield_(&[over]);
+                },
+                |b| {
+                    let under = b.binary_at(byte, Binary::Sub, middle, x);
+                    b.yield_(&[under]);
+                },
+            )[0]
+        });
+        assert_chosen(&p, 1);
+    }
+}
+
+/// A conversion to a class the test narrowed keeps its low bits.
+#[test]
+fn chooses_a_number_the_test_narrowed() {
+    let byte = Class::fixed(8);
+    let p = of_a_byte(|b, x| {
+        let limit = b.constant(byte, 128);
+        let below = b.compare(Relation::Less, x, limit);
+        let low = Class::Bounded(barb::Bounds {
+            low: 0,
+            high: Some(127),
+        });
+        b.if_(
+            below,
+            &[low],
+            |b| {
+                let kept = b.convert(low, x);
+                b.yield_(&[kept]);
+            },
+            |b| {
+                let seven = b.constant(low, 7);
+                b.yield_(&[seven]);
+            },
+        )[0]
+    });
+    assert_chosen(&p, 1);
+}
+
+#[test]
+fn chooses_a_branch_whose_arm_held_a_choice() {
+    let byte = Class::fixed(8);
+    let p = of_a_byte(|b, x| {
+        let [low, high] = [48, 117].map(|limit| b.constant(byte, limit));
+        let below = b.compare(Relation::Less, x, low);
+        b.if_(
+            below,
+            &[byte],
+            |b| {
+                let nine = b.constant(byte, 9);
+                b.yield_(&[nine]);
+            },
+            |b| {
+                let above = b.compare(Relation::Less, high, x);
+                let inner = b.if_(
+                    above,
+                    &[byte],
+                    |b| {
+                        let nine = b.constant(byte, 9);
+                        b.yield_(&[nine]);
+                    },
+                    |b| {
+                        let five = b.constant(byte, 5);
+                        b.yield_(&[five]);
+                    },
+                );
+                b.yield_(&inner);
+            },
+        )[0]
+    });
+    assert_chosen(&p, 2);
+}
+
+/// An arm of more than a few operations costs more than a misprediction
+/// saves.
+#[test]
+fn keeps_the_branch_around_a_long_arm() {
+    for (steps, choices) in [(4, 1), (5, 0)] {
+        let p = of_a_byte(|b, x| {
+            let x = b.convert(Class::Word, x);
+            let limit = b.constant(Class::Word, 128);
+            let below = b.compare(Relation::Less, x, limit);
+            b.if_(
+                below,
+                &[Class::Word],
+                |b| {
+                    let mut sum = x;
+                    for _ in 0..steps {
+                        sum = b.binary(Binary::Mul, sum, x);
+                    }
+                    b.yield_(&[sum]);
+                },
+                |b| b.yield_(&[x]),
+            )[0]
+        });
+        assert_eq!(selects(&choose(&p)), choices, "{steps} operations");
+    }
 }

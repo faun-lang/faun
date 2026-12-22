@@ -23,7 +23,6 @@ use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperati
 
 pub(crate) fn filled(program: &mut Program) {
     let recognised = program.recognised().clone();
-    let mut changed = false;
     for id in (0..program.functions().len()).map(FnId::at) {
         let Some(mut body) = program.function(id).body() else {
             continue;
@@ -44,12 +43,8 @@ pub(crate) fn filled(program: &mut Program) {
                 break;
             }
             body = rewritten;
-            changed = true;
             program.replace_bodies(vec![FunctionBody::new(id, body)]);
         }
-    }
-    if changed {
-        super::cleanup::cleanup(program);
     }
 }
 

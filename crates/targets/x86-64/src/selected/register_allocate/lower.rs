@@ -747,7 +747,7 @@ impl<'a> Lowering<'a> {
                 let operand = self.selected.operands[inst.operands.range()][0];
                 let flags = match pending {
                     Some((compared, set)) if compared == operand => Some(set),
-                    _ => self.out.asm.nonzero_by_flags(condition),
+                    _ => self.out.asm.nonzero_by_flags(condition, 64),
                 };
                 let chosen = flags.unwrap_or_else(|| {
                     self.out.asm.alu(Alu::Test, condition, condition, 64);
@@ -1480,7 +1480,7 @@ impl<'a> Lowering<'a> {
                             return Err("x86 branch condition is spilled".to_owned());
                         }
                     };
-                    if let Some(set) = self.out.asm.nonzero_by_flags(condition) {
+                    if let Some(set) = self.out.asm.nonzero_by_flags(condition, 64) {
                         (set, set.inverse())
                     } else {
                         self.out.asm.alu(Alu::Test, condition, condition, 64);

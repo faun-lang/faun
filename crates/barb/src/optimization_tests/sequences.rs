@@ -1139,7 +1139,9 @@ fn builds_only_first_element() {
     crate::fixture::enter(&mut p, &[first]);
     validate(&p).unwrap();
     let original = p.clone();
+    // Cleanup moves the second half into the arm that reads it.
     crate::head::heads(&mut p);
+    crate::cleanup::cleanup(&mut p);
     validate(&p).unwrap();
     let called = callees(&p, first);
     assert!(!called.contains(&tree), "{}", p.render());
@@ -1150,6 +1152,36 @@ fn builds_only_first_element() {
         let expected = run(&original, first, args.clone(), &mut vec![]);
         assert_eq!(run(&p, first, args, &mut vec![]), expected, "{depth}");
     }
+    let deep = vec![crate::tests::nat(&p, w.nat, 30)];
+    let zero = crate::tests::nat(&p, w.nat, 0);
+    assert_eq!(run(&p, first, deep, &mut vec![]), zero);
+}
+
+/// A half that puts an element before a list is that element alone, so a
+/// walk that lists each node before its children stops at the root.
+#[test]
+fn builds_nothing_after_first_element() {
+    let (mut p, w) = walks();
+    let join = crate::sequence::write_prepend(&mut p, w.list, w.reverse);
+    let nodes = p.declare("nodes", &[w.nat, w.nat], w.list);
+    p.define(nodes, |b, args| {
+        b.match_(args[0], w.nat, |b, ctor, fields| {
+            if ctor == w.zero {
+                b.con(w.nil, &[])
+            } else {
+                let next = b.con(w.succ, &[args[1]]);
+                let left = b.call(nodes, &[fields[0], next]);
+                let left = b.con(w.cons, &[args[1], left]);
+                let right = b.call(nodes, &[fields[0], next]);
+                b.call(join, &[left, right])
+            }
+        })
+    });
+    let first = first_leaf(&mut p, &w, nodes);
+    crate::fixture::enter(&mut p, &[first]);
+    crate::head::heads(&mut p);
+    crate::cleanup::cleanup(&mut p);
+    validate(&p).unwrap();
     let deep = vec![crate::tests::nat(&p, w.nat, 30)];
     let zero = crate::tests::nat(&p, w.nat, 0);
     assert_eq!(run(&p, first, deep, &mut vec![]), zero);

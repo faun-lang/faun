@@ -725,7 +725,6 @@ impl<M: Machine> Selector<'_, M> {
         self.draft.thread();
         self.draft.rematerialize();
         M::rematerialized(&mut self.draft);
-        self.draft.sink_conditions();
         let rounds = self.draft.blocks.iter().map(|block| block.rounds).collect();
         let Flattened {
             order,
