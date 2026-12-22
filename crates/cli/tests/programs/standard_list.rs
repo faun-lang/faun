@@ -231,9 +231,9 @@ fn functions_match_ori() {
 /// them, splitting a list, and cutting one into blocks copy nothing: the
 /// standard library's walk for `keep` becomes a view, and no walk is left.
 #[test]
-fn take_is_view() {
+fn keep_is_view() {
     let package = Package::new(
-        "take-view",
+        "keep-view",
         "main!(host) -> host.run_stdin!(app)
 
          app : {stdin: List(U8), *} -> Str
