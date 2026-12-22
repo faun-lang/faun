@@ -402,7 +402,7 @@ fn hoists_past_a_test_that_leaves_with_an_empty_list() {
     for rounds in [0_u64, 3] {
         let (mut p, main) = program("main");
         let asked = p.declare("asked", &[Class::Word], &[Class::Word]);
-        p.define(asked, super::Builder::ret);
+        p.define(asked, |b, params| b.ret(&[params[0]]));
         p.define(main, |b, _| {
             let shape = b.shape(&[Class::Word]);
             let [zero, one, by, number, rounds] =

@@ -24,6 +24,7 @@ use super::rewrite::{self, Pass, Rebuild};
 use super::steady::{continues, kept, started, within};
 use super::{
     Binary, Builder, Class, Exit, Op, Program, Range, RegionId, Relation, Terminator, ValueId,
+    prune,
 };
 
 pub(super) mod address;
@@ -54,7 +55,8 @@ pub(crate) fn carry_addresses(source: Program) -> Program {
 
 fn carry(paired: Program) -> Program {
     let divided = division::carry(&paired).unwrap_or(paired);
-    address::carry(&divided, true).unwrap_or(divided)
+    // An address no slot is reached from is read by nothing.
+    address::carry(&divided, true).map_or(divided, |carried| prune(&carried))
 }
 
 fn paired_counters(source: &Program) -> Option<Program> {
