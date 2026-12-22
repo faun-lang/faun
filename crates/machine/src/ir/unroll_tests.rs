@@ -97,11 +97,11 @@ fn keeps_a_loop_whose_rounds_it_cannot_count() {
 
 #[test]
 fn keeps_a_loop_of_many_rounds() {
-    assert!(unroll(&summing(8, Sum::Counted)).is_some());
-    assert!(unroll(&summing(9, Sum::Counted)).is_none());
+    assert!(unroll(&summing(9, Sum::Counted)).is_some());
+    assert!(unroll(&summing(10, Sum::Counted)).is_none());
 }
 
-/// Five rounds, each adding its index fifty times to itself, or to the sum
+/// Five rounds, each adding its index seventy times to itself, or to the sum
 /// so far where `summed`.
 fn adding(summed: bool) -> Program {
     let (mut p, main) = Program::new("main");
@@ -118,7 +118,7 @@ fn adding(summed: bool) -> Program {
             let done = b.compare(Relation::Equal, index, rounds);
             b.exit_if(done, |b| b.break_(&[sum]));
             let first = if summed { sum } else { index };
-            let added = (0..50).fold(first, |last, _| b.binary(Binary::Add, last, index));
+            let added = (0..70).fold(first, |last, _| b.binary(Binary::Add, last, index));
             let sum = b.binary(Binary::Add, sum, added);
             let one = b.constant(Class::Word, 1);
             let next = b.binary(Binary::Add, index, one);
@@ -187,4 +187,66 @@ fn keeps_a_loop_adding_to_a_list() {
     });
     validate(&p).unwrap();
     assert!(unroll(&p).is_none());
+}
+
+/// Whether the first four numbers a scale of an index gives all differ
+/// from `sought`, asked in a loop that leaves at the first that does not.
+/// The scale is of the index alone, or of a number the program asks for
+/// where `asked`.
+fn searching(sought: u64, asked: bool) -> Program {
+    let (mut p, main) = Program::new("main");
+    let ask = p.declare("ask", &[Class::Word], &[Class::Word]);
+    p.define(ask, |b, params| b.ret(params));
+    p.define(main, |b, _| {
+        let [zero, one, four, sought] =
+            [0, 1, 4, sought].map(|value| b.constant(Class::Word, value));
+        let sought = b.call_one(ask, &[sought]);
+        let start = b.call_one(ask, &[zero]);
+        let answer = b.loop_(&[zero, start], &[Class::Word], |b, state| {
+            let [index, number] = [state[0], state[1]];
+            let done = b.compare(Relation::Equal, index, four);
+            let found = b.if_(
+                done,
+                &[Class::Word],
+                |b| b.yield_(&[four]),
+                |b| {
+                    let scaled = if asked { number } else { index };
+                    let square = b.binary(Binary::Mul, scaled, scaled);
+                    let tripled = b.binary(Binary::Mul, square, four);
+                    let tripled = b.binary(Binary::Add, tripled, scaled);
+                    let here = b.compare(Relation::Equal, tripled, sought);
+                    b.exit_if(here, |b| b.break_(&[index]));
+                    let next = b.binary(Binary::Add, index, one);
+                    let number = b.binary(Binary::Add, number, one);
+                    b.continue_(&[next, number]);
+                },
+            );
+            b.break_(&found);
+        });
+        b.ret(&answer);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+/// Each round is written where the one before it goes on, and the answer
+/// is that of the round that leaves.
+#[test]
+fn writes_out_a_loop_that_may_leave_early() {
+    // An index is found where 4 * index * index + index is what is sought.
+    for (sought, found) in [(0, 0_u64), (5, 1), (39, 3), (7, 4)] {
+        let p = searching(sought, false);
+        assert_eq!(returned(&p, p.entry()), [found.into()]);
+        let written = unroll(&p).expect("four rounds, each of constants but one test");
+        validate(&written).unwrap();
+        assert_eq!(count(&written, is_loop), 0);
+        assert_eq!(count(&written, |op| matches!(op, Op::If { .. })), 4);
+        assert_eq!(returned(&written, written.entry()), [found.into()]);
+    }
+}
+
+/// Where only the count folds away, rounds that may never run stay a loop.
+#[test]
+fn keeps_a_loop_that_may_leave_early_and_folds_little() {
+    assert!(unroll(&searching(5, true)).is_none());
 }

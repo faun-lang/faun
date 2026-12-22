@@ -64,14 +64,30 @@ pub(crate) fn optimize_lowering(
     });
     let fronted = super::fronts::fronts(program, word, sequence_limit);
     watch("fronts", &fronted);
+    let reduced = reduce(&fronted, word, optimization, &mut *watch);
+    // A loop is weighed as it will run, without what reducing it removes.
     // Rounds written out cost their size, which a small machine cannot
     // spare.
     let unrolled = word
         .filter(|&word_bits| word_bits >= UNROLLING_WORD)
-        .and_then(|_| super::unroll::unroll(&fronted));
-    let fronted = unrolled.map_or(fronted, std::borrow::Cow::Owned);
-    watch("unroll", &fronted);
-    let simplified = simplify::simplify(&fronted, optimization);
+        .and_then(|_| super::unroll::unroll(&reduced));
+    watch("unroll", unrolled.as_ref().unwrap_or(&reduced));
+    let reduced = unrolled.map_or(reduced, |unrolled| {
+        reduce(&unrolled, word, optimization, &mut |_, _| {})
+    });
+    watch("reduce", &reduced);
+    report_unused(&reduced);
+    reduced
+}
+
+/// `fronted` without the work it repeats or never reads.
+fn reduce(
+    fronted: &Program,
+    word: Option<u16>,
+    optimization: Optimization,
+    watch: Watch<'_>,
+) -> Program {
+    let simplified = simplify::simplify(fronted, optimization);
     watch("simplify", &simplified);
     let simplified = steady_words(simplified, word, &mut *watch);
     let shared = common::common(simplified);
@@ -99,9 +115,7 @@ pub(crate) fn optimize_lowering(
     let pruned = simplify::simplify_left_orders(&pruned, optimization)
         .map_or(pruned, |ordered| prune(&ordered));
     watch("orders", &pruned);
-    let pruned = branches(pruned, word, &mut *watch);
-    report_unused(&pruned);
-    pruned
+    branches(pruned, word, &mut *watch)
 }
 
 /// Each branch answered where an earlier one decided it, and what a branch
