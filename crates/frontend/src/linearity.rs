@@ -1,6 +1,6 @@
 //! Check that each resource is consumed exactly once.
 //!
-//! The target's routine `close!` uses up what it is passed, which makes that type a
+//! A target's routine `close!` or `release!` consumes what it is passed, which makes that type a
 //! resource, such as a handle of something open. Types containing resources carry them too, as
 //! a file does. Record fields are tracked separately. Calls and returns transfer ownership, and `?`
 //! performs no implicit cleanup.
@@ -27,8 +27,11 @@ use crate::hir::LocalId;
 use crate::specialize::{Connective, FunctionKey, Pattern, Type, TypeKind};
 use crate::{Symbol, Symbols};
 
-/// The one routine that uses up its first argument.
-const CLOSE: &str = "close!";
+/// Whether the target routine called `name` consumes its first argument:
+/// one that closes a handle, or gives up a claim on an object of a library.
+fn consumes(name: &str) -> bool {
+    matches!(name, "close!" | "release!")
+}
 
 mod errors;
 mod shapes;
@@ -113,7 +116,9 @@ fn resources(declared: &crate::typed::Program, symbols: &Symbols) -> HashSet<Sym
                 unreachable!("every definition has a function scheme")
             };
             match parameters.first().map(|ty| ty.view()) {
-                Some(crate::check::View::Named(resource, _)) if symbols.text(provider) == CLOSE => {
+                Some(crate::check::View::Named(resource, _))
+                    if consumes(symbols.text(provider)) =>
+                {
                     Some(resource)
                 }
                 _ => None,
@@ -173,7 +178,7 @@ impl<'a> Facts<'a> {
                 let d::Definition::External(provider) = function.definition else {
                     return None;
                 };
-                (symbols.text(provider) == CLOSE).then_some(0)
+                consumes(symbols.text(provider)).then_some(0)
             })
             .collect();
         Self {

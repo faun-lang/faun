@@ -97,8 +97,9 @@ The compiler reads how to call a routine off its signature:
 - **Whatever reads from outside the program ends in `!`,** the arguments and
   the clock included. The compiler may move, repeat or drop a call without
   one.
-- **`close!` consumes what it is passed,** which makes that type a
-  [resource](language/effects.md#resources).
+- **`close!` and `release!` consume what they are passed,** which makes that
+  type a [resource](language/effects.md#resources). Use `release!` for an
+  object of a system library that the program owns.
 - **Nothing checks a signature against the target's code.** Read both
   together.
 

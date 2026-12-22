@@ -6,7 +6,7 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {Handle.*, Stream.*, open!, random!, clock!, wait!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, class!, selector!, send!, send_rect!, send_bytes!, measure!, copy_text!, pool!, drain!, release!, bitmap!, draw!}
+export {Handle.*, Stream.*, Object.*, open!, random!, clock!, wait!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, class!, selector!, send!, send_rect!, send_bytes!, measure!, copy_text!, pool!, drain!, bitmap!, draw!}
 
 # Something open, by Darwin's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -54,6 +54,12 @@ watch! : (Handle, Nat, Nat, List(U8)) => Nat
 events! : (Handle, Nat, Nat) => (List(U8), Nat)
 signal_action! : (Nat, List(U8)) => Nat
 
+# An object of AppKit or Core Graphics that the program owns, by its address
+# or zero, until it is released.
+Object : [Object(U64)].(
+  release! : Object => {}
+)
+
 # Calls of AppKit, Core Graphics and the Objective-C runtime, which take and
 # return objects by their addresses, so only `windows` calls them. A name
 # passed to `class!` or `selector!` ends in a zero byte. A message is
@@ -69,6 +75,5 @@ measure! : (U64, U64, List(U8), Nat) => (List(U8), Nat)
 copy_text! : (U64, List(U8), Nat) => (List(U8), Nat)
 pool! : {} => U64
 drain! : U64 => {}
-release! : U64 => {}
-bitmap! : (U64, U64) => U64
-draw! : (U64, List(U32)) => U64
+bitmap! : (U64, U64) => Object
+draw! : (Object, List(U32)) => Object

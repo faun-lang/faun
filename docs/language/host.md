@@ -93,7 +93,8 @@ The NES has a picture and a controller, and the board has pins and a delay.
   reads as it lies. A program never holds the address of shared memory.
 - AppKit's callbacks stop in the target. The close button adds itself to an
   array that `frame!` reads.
-- A macOS window is not a resource yet, so nothing makes a program close it.
+- A window is a resource on both. On Linux it contains a connection, and on
+  macOS the AppKit objects it owns, so a program closes it exactly once.
 
 **A program for several targets**
 

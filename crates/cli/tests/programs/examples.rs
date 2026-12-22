@@ -771,6 +771,24 @@ fn ported_programs_pass() {
     });
 }
 
+/// The macOS entry runs only on a Mac, and is built everywhere.
+#[test]
+fn the_square_game_builds_for_macos() {
+    let game = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/libraries/pixels/examples/aarch64-macos.fn");
+    let package = support::Package::new("macos-game", "main!(host) -> host.exit!(0)");
+    let image = package.entry().with_file_name("game");
+    let build = [
+        "build",
+        "--target",
+        "aarch64-macos",
+        "-o",
+        image.to_str().unwrap(),
+    ];
+    let ran = support::faun(&build, &game, &[], b"");
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+}
+
 /// An entry named for a target, such as `aarch64-macos.fn`, opens what
 /// only that target's host has, so it is tested only on that target.
 fn is_for_another_target(path: &Path) -> bool {

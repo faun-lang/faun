@@ -3,7 +3,7 @@
 # frames, so nothing calls into it.
 
 import shared.types {Event.*, Frame}
-import system {class!, selector!, send!, send_rect!, send_bytes!, measure!, copy_text!, pool!, drain!, release!, bitmap!, draw!, clock!}
+import system {class!, selector!, send!, send_rect!, send_bytes!, measure!, copy_text!, pool!, drain!, bitmap!, draw!, clock!, Object.*}
 
 export {Windows.*, Window, WindowError}
 
@@ -33,8 +33,8 @@ Window : [Window(Parts)].(
     pool = pool!({})
     events = pumped!(parts, next_frame(clock!(monotonic).to_nat()), [])
     (measured, _) = measure!(parts.view, selector!(name("frame")), [], 32)
-    closes = send!(parts.closes, selector!(name("count")), 0, 0, 0, 0)
-    send!(parts.closes, selector!(name("removeAllObjects")), 0, 0, 0, 0)
+    closes = send!(address(parts.closes), selector!(name("count")), 0, 0, 0, 0)
+    send!(address(parts.closes), selector!(name("removeAllObjects")), 0, 0, 0, 0)
     drain!(pool)
     width = whole(float_at(measured, 2))
     height = whole(float_at(measured, 3))
@@ -54,27 +54,30 @@ Window : [Window(Parts)].(
     transaction = class!(name("CATransaction"))
     message!(transaction, "begin")
     message_with!(transaction, "setDisableActions:", 1)
-    message_with!(parts.layer, "setContents:", image)
+    message_with!(address(parts.layer), "setContents:", address(image))
     message!(transaction, "commit")
-    released!(image)
+    image.release!()
     Window(parts)
   )
 
   # Closes the window.
   close! : Window => {}
   close!(Window(parts)) -> (
-    message!(parts.window, "close")
-    release!(parts.window)
-    release!(parts.layer)
-    release!(parts.closes)
-    release!(parts.mode)
-    released!(parts.bitmap)
+    message!(address(parts.window), "close")
+    parts.window.release!()
+    parts.layer.release!()
+    parts.closes.release!()
+    parts.mode.release!()
+    parts.bitmap.release!()
   )
 )
 
-# The objects a window is made of, each by its address, and the size of
-# the bitmap it draws into.
-Parts = {application: U64, window: U64, view: U64, layer: U64, mode: U64, closes: U64, bitmap: U64, width: Nat, height: Nat}
+# The objects a window is made of, and the size of the bitmap it draws into.
+# The application and the view are AppKit's own, each by its address.
+Parts = {application: U64, view: U64, window: Object, layer: Object, mode: Object, closes: Object, bitmap: Object, width: Nat, height: Nat}
+
+address : Object -> U64
+address(Object(address)) -> address
 
 opening! : (U64, Str, Nat, Nat) => Result(Window, WindowError)
 opening!(application_class, _, _, _) if application_class == U64.zero then Err(Unavailable)
@@ -82,28 +85,28 @@ opening!(application_class, title, width, height) -> (
   application = message!(application_class, "sharedApplication")
   message_with!(application, "setActivationPolicy:", regular_policy)
   allocated = message!(class!(name("NSWindow")), "alloc")
-  window = send_rect!(allocated, selector!(name("initWithContentRect:styleMask:backing:defer:")), float(0), float(0), float(width), float(height), resizable_style, buffered_backing, 0)
-  message_with!(window, "setReleasedWhenClosed:", 0)
-  message_with!(window, "setAcceptsMouseMovedEvents:", 1)
+  window = Object(send_rect!(allocated, selector!(name("initWithContentRect:styleMask:backing:defer:")), float(0), float(0), float(width), float(height), resizable_style, buffered_backing, 0))
+  message_with!(address(window), "setReleasedWhenClosed:", 0)
+  message_with!(address(window), "setAcceptsMouseMovedEvents:", 1)
   named = text!(title)
-  message_with!(window, "setTitle:", named)
-  release!(named)
-  view = message!(window, "contentView")
+  message_with!(address(window), "setTitle:", address(named))
+  named.release!()
+  view = message!(address(window), "contentView")
   # A view that hosts a layer it is given leaves the layer's contents to
   # the program; one that backs its own draws over them.
-  layer = message!(message!(class!(name("CALayer")), "alloc"), "init")
-  message_with!(view, "setLayer:", layer)
+  layer = created!("CALayer")
+  message_with!(view, "setLayer:", address(layer))
   message_with!(view, "setWantsLayer:", 1)
   nearest = text!("nearest")
-  message_with!(layer, "setMagnificationFilter:", nearest)
-  release!(nearest)
-  closes = message!(message!(class!(name("NSMutableArray")), "alloc"), "init")
-  button = message_with!(window, "standardWindowButton:", 0)
-  message_with!(button, "setTarget:", closes)
+  message_with!(address(layer), "setMagnificationFilter:", address(nearest))
+  nearest.release!()
+  closes = created!("NSMutableArray")
+  button = message_with!(address(window), "standardWindowButton:", 0)
+  message_with!(button, "setTarget:", address(closes))
   message_with!(button, "setAction:", selector!(name("addObject:")))
-  message!(window, "center")
+  message!(address(window), "center")
   message!(application, "finishLaunching")
-  message_with!(window, "makeKeyAndOrderFront:", 0)
+  message_with!(address(window), "makeKeyAndOrderFront:", 0)
   message_with!(application, "activateIgnoringOtherApps:", 1)
   mode = text!("kCFRunLoopDefaultMode")
   Ok(Window({application, window, view, layer, mode, closes, bitmap: bitmap!(U64.wrap(width), U64.wrap(height)), width, height}))
@@ -141,7 +144,7 @@ pumped! : (Parts, Nat, List(Event)) => List(Event)
 pumped!(parts, deadline, events) -> (
   seconds = F64.round_of_nat(deadline - clock!(monotonic).to_nat()) / 1000000000.0
   date = send_rect!(class!(name("NSDate")), selector!(name("dateWithTimeIntervalSinceNow:")), seconds.to_bits(), 0, 0, 0, 0, 0, 0)
-  event = send!(parts.application, selector!(name("nextEventMatchingMask:untilDate:inMode:dequeue:")), any_event, date, parts.mode, 1)
+  event = send!(parts.application, selector!(name("nextEventMatchingMask:untilDate:inMode:dequeue:")), any_event, date, address(parts.mode), 1)
   received!(parts, deadline, events, event)
 )
 
@@ -264,7 +267,7 @@ usages = [
 resized! : (Parts, Nat, Nat) => Parts
 resized!(parts, width, height) if width == parts.width & height == parts.height then parts
 resized!(parts, width, height) -> (
-  released!(parts.bitmap)
+  parts.bitmap.release!()
   {bitmap: bitmap!(U64.wrap(width), U64.wrap(height)), width, height, *parts}
 )
 
@@ -274,19 +277,17 @@ message!(receiver, selector) -> send!(receiver, selector!(name(selector)), 0, 0,
 message_with! : (U64, Str, U64) => U64
 message_with!(receiver, selector, argument) -> send!(receiver, selector!(name(selector)), argument, 0, 0, 0)
 
-# A string object of the text, which the caller releases.
-text! : Str => U64
+created! : Str => Object
+created!(class) -> Object(message!(message!(class!(name(class)), "alloc"), "init"))
+
+text! : Str => Object
 text!(content) -> (
   allocated = message!(class!(name("NSString")), "alloc")
-  send_bytes!(allocated, selector!(name("initWithBytes:length:encoding:")), content.to_utf8(), utf8_encoding)
+  Object(send_bytes!(allocated, selector!(name("initWithBytes:length:encoding:")), content.to_utf8(), utf8_encoding))
 )
 
 utf8_encoding : U64
 utf8_encoding = 4
-
-released! : U64 => {}
-released!(object) if object == U64.zero then {}
-released!(object) -> release!(object)
 
 # A name as the runtime reads it, ended by a zero byte.
 name : Str -> List(U8)

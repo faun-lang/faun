@@ -265,6 +265,39 @@ fn update_replaces_a_closed_file() {
     assert_eq!(left["b.txt"], b"hi");
 }
 
+/// A macOS window opens only on a Mac, and is checked everywhere.
+#[test]
+fn a_macos_window_is_closed_once() {
+    let checked = |entry: &std::path::Path| {
+        let ran = support::faun(&["check", "--target", "aarch64-macos"], entry, &[], b"");
+        (ran.status, ran.stderr)
+    };
+    for (body, error) in [
+        ("window.close!()", None),
+        ("{}", Some("does not consume")),
+        (
+            "(\n window.close!()\n window.close!()\n)",
+            Some("already consumed"),
+        ),
+    ] {
+        let package = Package::new(
+            "window",
+            &format!(
+                "main!(host) -> (
+                   host.windows.open!(\"\", 1, 1) is (
+                     Ok(window) then {body}
+                     Err(_) then {{}}
+                   )
+                   host.exit!(0)
+                 )"
+            ),
+        );
+        let (status, stderr) = checked(&package.entry());
+        assert_eq!(status == Some(0), error.is_none(), "{body}: {stderr}");
+        assert!(error.is_none_or(|error| stderr.contains(error)), "{stderr}");
+    }
+}
+
 #[test]
 fn lends_fake_to_generic() {
     let package = Package::new(
