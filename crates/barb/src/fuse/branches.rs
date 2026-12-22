@@ -2,7 +2,6 @@
 //! The worker returns their results together. Fields sharing a child also
 //! share its results.
 
-mod carry;
 mod countdown;
 mod private;
 
@@ -124,14 +123,7 @@ fn worker(
     for read in reads {
         let cost = inline::cost(p, p.function(read.id).body()?);
         budget = budget.checked_sub(cost.checked_mul(tails.len())?)?;
-        if let Some(input) = reader(p, known, read.id, UseOfChildren::Always) {
-            arms.push(input);
-        } else if reads.len() == 1 && !read.args.is_empty() {
-            let input = reader(p, known, read.id, UseOfChildren::Carry)?;
-            return carry::worker(p, build, read, input, &tails).map(|id| (id, None));
-        } else {
-            return None;
-        }
+        arms.push(reader(p, known, read.id, UseOfChildren::Always)?);
     }
     Some(make(p, build, reads, &arms, &tails))
 }
@@ -379,7 +371,6 @@ fn reader(p: &Program, known: &Recognised, id: FnId, use_of: UseOfChildren) -> O
 enum UseOfChildren {
     Always,
     Conditional,
-    Carry,
 }
 
 fn unchanged(p: &Program, args: Range) -> bool {
@@ -408,7 +399,7 @@ fn reads_children(
     for expr in walk::within(p, arm.body) {
         match p.expr(expr) {
             Expr::Call(f, args) if f == id && child(p.atoms(args)[0]) => {
-                if use_of != UseOfChildren::Carry && !unchanged(p, args) {
+                if !unchanged(p, args) {
                     return None;
                 }
                 let level = p.atoms(args)[0].0.index();
@@ -421,7 +412,7 @@ fn reads_children(
             // call under that choice could skip a subtree.
             Expr::Match(_, arms)
                 if !exhaustive(p, arms)
-                    || (use_of != UseOfChildren::Conditional
+                    || (use_of == UseOfChildren::Always
                         && arms.len() > 1
                         && p.arms(arms).iter().any(|a| walk::calls(p, a.body, id))) =>
             {
@@ -470,8 +461,7 @@ fn make(
             _ if tails.contains(&id) => {
                 let mut results = Vec::new();
                 for (i, (read, &arms)) in reads.iter().zip(arms).enumerate() {
-                    let children = Children::Ready(ctor.map(|c| (c, i)));
-                    results.push(read.step(p, scope, term, arms, &children));
+                    results.push(read.step(p, scope, term, arms, ctor.map(|c| (c, i))));
                 }
                 ctor.map_or(Expr::Atom(results[0]), |c| {
                     Expr::Con(c, p.terms.store_atoms(results.into_iter()))
@@ -484,11 +474,6 @@ fn make(
     (worker, ctor)
 }
 
-enum Children<'a> {
-    Ready(Option<(CtorId, usize)>),
-    Deferred(&'a carry::Fold),
-}
-
 impl Read {
     fn step(
         &self,
@@ -496,16 +481,11 @@ impl Read {
         scope: &mut copy::Scope,
         term: Expr,
         arms: Range,
-        children: &Children<'_>,
+        packed: Option<(CtorId, usize)>,
     ) -> Atom {
         let mut locals = vec![super::UNREAD];
-        match children {
-            Children::Ready(_) => locals.extend(
-                self.args
-                    .iter()
-                    .map(|&c| copy::push(p, scope, Expr::Static(c))),
-            ),
-            Children::Deferred(fold) => locals.extend_from_slice(&fold.state),
+        for &c in &self.args {
+            locals.push(copy::push(p, scope, Expr::Static(c)));
         }
         let c = match term {
             Expr::Con(c, args) => {
@@ -528,25 +508,14 @@ impl Read {
             locals,
             scope,
             Some(&mut |p, scope, _, expr| match expr {
-                Expr::Call(f, args) if f == self.id => children.read(p, scope.level, args),
+                Expr::Call(f, args) if f == self.id => {
+                    let child = p.atoms(args)[0];
+                    packed.map_or(Expr::Atom(child), |(ctor, i)| {
+                        projection(p, scope.level, child, ctor, i)
+                    })
+                }
                 _ => expr,
             }),
         )
-    }
-}
-
-impl Children<'_> {
-    fn read(&self, p: &mut Program, level: usize, args: Range) -> Expr {
-        let xs = p.atoms(args);
-        let child = xs[0];
-        match self {
-            Self::Ready(None) => Expr::Atom(child),
-            Self::Ready(Some((ctor, i))) => projection(p, level, child, *ctor, *i),
-            Self::Deferred(fold) => {
-                let mut inputs = p.atoms(fold.children[&child.0.index()]).to_vec();
-                inputs.extend_from_slice(&xs[1..]);
-                Expr::Call(fold.id, p.terms.store_atoms(inputs.into_iter()))
-            }
-        }
     }
 }
