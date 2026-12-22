@@ -10,6 +10,9 @@
   arguments and the clock included.
 - **An effect may take an effectful callback,** `each!(words, |word|
   host.println!(word))`. Its parameter's type has `=>` and its name a `!`.
+  `each!` discards the callback's result. Use
+  `chunks.try_each!(|chunk| file.write!(chunk))` to stop at the first write
+  error and return it. The caller still closes the file.
 
 **Steps run left to right, inner first.** A step is a call with `!` or a `?`,
 and may stand anywhere in an expression except where it might be skipped: to

@@ -1235,6 +1235,35 @@ fn effect_calls_callback_in_order() {
     }
 }
 
+#[test]
+fn try_each_stops_at_the_first_error() {
+    let package = support::Package::new(
+        "try-each",
+        r#"
+        main!(host) -> (
+          bytes = host.stdin.read_all!().ok_or([])
+          result = bytes.try_each!(|byte| (
+            host.print!("${byte}")
+            if byte == 2 then Err(Stopped(byte)) else Ok({})
+          ))
+          host.println!(" ${result}")
+          host.exit!(0)
+        )
+        "#,
+    );
+    let program = package.compile();
+    for (input, expected) in [
+        (&[][..], " Ok({})\n"),
+        (&[1, 3], "13 Ok({})\n"),
+        (&[2, 3], "2 Err(Stopped(2))\n"),
+        (&[1, 2, 3], "12 Err(Stopped(2))\n"),
+    ] {
+        let Exited { status, written } = program.run(input);
+        assert_eq!(status, 0);
+        assert_eq!(written, expected);
+    }
+}
+
 /// An empty list left by dropping too many must start inside its buffer, as
 /// a push writes before where it starts.
 #[test]

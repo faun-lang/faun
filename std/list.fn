@@ -155,13 +155,26 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Calls an effectful function with each element, first to last.
   #
-  # Discards every return value, including any `Err`. See also `fold` for
-  # combining elements with a pure function.
+  # Discards every return value, including any `Err`. Use `try_each!` to
+  # stop at the first error.
   each! : (List(a), a => b) => {}
   each!([], _) -> {}
   each!([item, *rest], visit!) -> (
     visit!(item)
     each!(rest, visit!)
+  )
+
+  # Calls an effectful function from first to last and returns the first
+  # `Err`, skipping the remaining elements.
+  #
+  # Returns `Ok({})` if every call succeeds or the list is empty. Effects
+  # that occurred before the error remain visible. See also `each!` and
+  # `try_fold`.
+  try_each! : (List(a), a => Result({}, e)) => Result({}, e)
+  try_each!([], _) -> Ok({})
+  try_each!([item, *rest], visit!) -> (
+    visit!(item)?
+    try_each!(rest, visit!)
   )
 
   # Combines the elements from left to right, starting from an initial value.

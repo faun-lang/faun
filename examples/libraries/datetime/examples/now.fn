@@ -37,14 +37,13 @@ shown!(host, Err(_), _, _) -> (
   host.println!("no time zone database found from here; run from / or pass --dir=PATH")
   1
 )
-shown!(host, Ok(db), now, names) -> each!(host, db, now, names.is_empty().select(["America/Toronto"], names))
-
-each! : (Host, TimeZoneDatabase, Timestamp, List(Str)) => U8
-each!(_, _, _, []) -> 0
-each!(host, db, now, [name, *rest]) -> (
-  line = described(db.get!(name), now, name)
-  host.println!(line)
-  each!(host, db, now, rest)
+shown!(host, Ok(db), now, names) -> (
+  zones = names.is_empty().select(["America/Toronto"], names)
+  written = zones.try_each!(|name| (
+    line = described(db.get!(name), now, name)
+    host.stdout.write!("${line}\n".to_utf8())
+  ))
+  written.is_ok().select(0, 1)
 )
 
 described : (Result(TimeZone, _), Timestamp, Str) -> Str
