@@ -4,8 +4,14 @@ use crate::{
     Arm, Body, Bounds, Expr, ExprId, Facts, FnId, Program, Range, TypeShape, type_shape, walk,
 };
 
-/// Match arms that the scrutinee's value, length or tag bounds allow.
-pub fn reachable(program: &Program, arms: Range, bounds: Bounds) -> impl Iterator<Item = Arm> + '_ {
+/// Match arms that the scrutinee's value, length or tag bounds allow, of
+/// constructors the program builds.
+pub fn reachable<'a>(
+    program: &'a Program,
+    facts: &'a Facts,
+    arms: Range,
+    bounds: Bounds,
+) -> impl Iterator<Item = Arm> + 'a {
     program.arms(arms).iter().copied().filter(move |arm| {
         match type_shape(program, program.ctor(arm.ctor).owner) {
             // Numeric bounds constrain values. Sequence bounds constrain
@@ -16,10 +22,8 @@ pub fn reachable(program: &Program, arms: Range, bounds: Bounds) -> impl Iterato
                 bounds.low == 0
             }
             TypeShape::Natural { .. } | TypeShape::Sequence { .. } => bounds.high != Some(0),
-            TypeShape::Enumeration | TypeShape::Sum => {
-                let tag = u64::from(program.tag(arm.ctor));
-                tag >= bounds.low && bounds.high.is_none_or(|high| tag <= high)
-            }
+            TypeShape::Enumeration => has_tag(program, *arm, bounds),
+            TypeShape::Sum => facts.is_built(arm.ctor) && has_tag(program, *arm, bounds),
             TypeShape::Uninhabited
             | TypeShape::Unit { .. }
             | TypeShape::Wrapper { .. }
@@ -27,6 +31,21 @@ pub fn reachable(program: &Program, arms: Range, bounds: Bounds) -> impl Iterato
             | TypeShape::Spine { .. } => true,
         }
     })
+}
+
+/// The arms of the match `expr` that what it matches on can reach.
+pub fn reached<'a>(
+    program: &'a Program,
+    facts: &'a Facts,
+    expr: ExprId,
+    arms: Range,
+) -> impl Iterator<Item = Arm> + 'a {
+    reachable(program, facts, arms, facts.scrutinee_bounds(expr))
+}
+
+fn has_tag(program: &Program, arm: Arm, bounds: Bounds) -> bool {
+    let tag = u64::from(program.tag(arm.ctor));
+    tag >= bounds.low && bounds.high.is_none_or(|high| tag <= high)
 }
 
 /// A loop must have an exit and every recursive call must be in tail position.

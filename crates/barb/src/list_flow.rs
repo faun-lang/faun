@@ -119,7 +119,7 @@ impl Flow<'_> {
             }
             Expr::Match(atom, arms) => {
                 let base = locals.len();
-                for arm in reachable(self.program, arms, locals[atom.0.index()]) {
+                for arm in reachable(self.program, self.facts, arms, locals[atom.0.index()]) {
                     for field in 0..self.program.fields(arm.ctor).len() {
                         locals.push(self.facts.field_bounds(self.program, arm.ctor, field));
                     }
