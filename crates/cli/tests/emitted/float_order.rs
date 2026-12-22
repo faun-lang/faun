@@ -432,7 +432,7 @@ main!(host) -> (
 "#;
 
 /// The clamp of [`CLAMPED_INTEGERS`] in a loop, of floats read as words.
-const SUMMED_INTEGERS: &str = r#"
+const SUMMED_INTEGERS: &str = r"
 main!(host) -> (
   args = host.args!()
   sum = args.fold(U64.zero, |sum, arg| (
@@ -441,7 +441,7 @@ main!(host) -> (
   ))
   host.exit!(U8.wrap(sum))
 )
-"#;
+";
 
 /// The clamp is of patterns before naturals have a form, so what it bounds
 /// is a number: nothing asks whether the integer is one or is an object.

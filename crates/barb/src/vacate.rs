@@ -296,6 +296,31 @@ impl<'a> Finder<'a> {
     /// change it, if every path past that writes it over and none reads its
     /// list otherwise.
     fn take(&mut self, reading: &Reading, exprs: &[ExprId]) -> Option<Take> {
+        let writes = self.writes(reading, exprs)?;
+        let Expr::Call(replace, _) = self.program.expr(*writes.first()?) else {
+            return None;
+        };
+        // A match within the first of `exprs` has yet to open its part.
+        let in_scope = |opened: &&Opened| opened.level < self.origins.len();
+        let opened: Vec<_> = reading
+            .opened
+            .iter()
+            .take_while(in_scope)
+            .copied()
+            .collect();
+        Some(Take {
+            list: reading.list,
+            index: reading.index,
+            replace,
+            given: self.given_later(&opened, exprs),
+            opened,
+            writes,
+        })
+    }
+
+    /// The calls past the first of `exprs` that write `reading`'s element
+    /// over, if every path makes one and none reads its list otherwise.
+    fn writes(&mut self, reading: &Reading, exprs: &[ExprId]) -> Option<Vec<ExprId>> {
         let program = self.program;
         let mut writes = Vec::new();
         let level = self.origins.len();
@@ -321,31 +346,10 @@ impl<'a> Finder<'a> {
                 .iter()
                 .any(|(_, take)| take.writes.contains(write))
         };
-        if rest.any(|rest| read(rest) > 0)
-            || read(reading.list) != writes.len()
-            || writes.iter().any(claimed)
-        {
-            return None;
-        }
-        let Expr::Call(replace, _) = program.expr(*writes.first()?) else {
-            return None;
-        };
-        // A match within the first of `exprs` has yet to open its part.
-        let in_scope = |opened: &&Opened| opened.level < level;
-        let opened: Vec<_> = reading
-            .opened
-            .iter()
-            .take_while(in_scope)
-            .copied()
-            .collect();
-        Some(Take {
-            list: reading.list,
-            index: reading.index,
-            replace,
-            given: self.given_later(&opened, exprs),
-            opened,
-            writes,
-        })
+        let only_written = !rest.any(|rest| read(rest) > 0)
+            && read(reading.list) == writes.len()
+            && !writes.iter().any(claimed);
+        only_written.then_some(writes)
     }
 
     /// The fields that matches `opened` and `exprs` do more with than build
@@ -554,9 +558,10 @@ impl Taking<'_> {
                     .given
                     .contains(&old)
                     .then(|| self.fillers.of(self.program, ty));
-                filler.flatten().map_or(locals[old.0.index()], |filler| {
-                    copy::push(self.program, scope, Expr::Static(filler))
-                })
+                filler.flatten().map_or_else(
+                    || locals[old.0.index()],
+                    |filler| copy::push(self.program, scope, Expr::Static(filler)),
+                )
             })
             .collect();
         let fields = self.program.terms.store_atoms(fields.into_iter());

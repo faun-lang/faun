@@ -2569,13 +2569,13 @@ fn narrows_under_a_test_found_not_to_hold() {
             let [zero, three, ten] = [0, 3, 10].map(|value| b.constant(Class::Word, value));
             let under = b.compare(Relation::Less, x, ten);
             let past = b.compare(Relation::Equal, under, zero);
-            let [then, otherwise] = if bounded { [three, x] } else { [x, three] };
+            let arms = if bounded { [three, x] } else { [x, three] };
             let word = [Class::Word];
             let held = b.if_(
                 past,
                 &word,
-                |b| b.yield_(&[then]),
-                |b| b.yield_(&[otherwise]),
+                |b| b.yield_(&arms[..1]),
+                |b| b.yield_(&arms[1..]),
             );
             b.ret(&held);
         });

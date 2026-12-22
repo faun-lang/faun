@@ -669,35 +669,8 @@ impl<'a> Walk<'a> {
             else {
                 continue;
             };
-            let buffer = self.source.values(operands)[0];
             if matches!(op, Op::BufferReplace { .. }) {
-                let kept = self.unchanged_fields(at, operands, shape);
-                if !kept.is_empty() {
-                    found.kept.insert(results[0], kept);
-                }
-            }
-            if !plain(shape) && matches!(op, Op::BufferReplace { .. }) {
-                let kept = if let Some(Cleared { first, left }) =
-                    self.cleared(at, operands, shape, &found.kept)
-                {
-                    let kept = self.claims_left(first, at, operands, shape, &left);
-                    found.cleared.insert(buffer);
-                    found.replaced.insert(results[0], left.clone());
-                    found.kept.insert(results[0], left);
-                    kept
-                } else {
-                    self.kept_claims(at, operands, shape)
-                };
-                let (leaves, claims): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
-                if !leaves.is_empty() {
-                    let kept = KeptClaims {
-                        buffer,
-                        shape,
-                        leaves,
-                        claims,
-                    };
-                    found.kept_claims.insert(results[0], kept);
-                }
+                self.keeps(at, operands, shape, plain, found);
             }
             if self.in_place(instruction, plain, carried, known).is_some() {
                 if matches!(op, Op::BufferAppend { .. }) {
@@ -707,6 +680,46 @@ impl<'a> Walk<'a> {
                     found.replaced.insert(results[0], unchanged);
                 }
             }
+        }
+    }
+
+    /// Note what the replacement `at` leaves as it was, and the claims it
+    /// need not take for that.
+    fn keeps(
+        &self,
+        at: usize,
+        operands: Range,
+        shape: ShapeId,
+        plain: &dyn Fn(ShapeId) -> bool,
+        found: &mut Unique,
+    ) {
+        let (buffer, result) = (self.source.values(operands)[0], self.ops[at].results[0]);
+        let unchanged = self.unchanged_fields(at, operands, shape);
+        if !unchanged.is_empty() {
+            found.kept.insert(result, unchanged);
+        }
+        if plain(shape) {
+            return;
+        }
+        let kept =
+            if let Some(Cleared { first, left }) = self.cleared(at, operands, shape, &found.kept) {
+                let kept = self.claims_left(first, at, operands, shape, &left);
+                found.cleared.insert(buffer);
+                found.replaced.insert(result, left.clone());
+                found.kept.insert(result, left);
+                kept
+            } else {
+                self.kept_claims(at, operands, shape)
+            };
+        let (leaves, claims): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
+        if !leaves.is_empty() {
+            let kept = KeptClaims {
+                buffer,
+                shape,
+                leaves,
+                claims,
+            };
+            found.kept_claims.insert(result, kept);
         }
     }
 

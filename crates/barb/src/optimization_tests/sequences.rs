@@ -1028,6 +1028,50 @@ enum Beside {
     WrittenLater,
 }
 
+/// A list of pairs of lists, and `update(xs, n)` writing its pair at `n`
+/// over by `case`.
+fn paired_update(p: &mut Program, w: &Walks, case: Beside) -> (TypeId, FnId) {
+    let pair = p.declare_type("Pair");
+    p.define_type(pair, &[constructor("Pair", &[w.list, w.list])]);
+    let rows = p.declare_type("Rows");
+    p.define_type(
+        rows,
+        &[constructor("Nil", &[]), constructor("Cons", &[pair, rows])],
+    );
+    let paired = p.ctor_at(pair, 0);
+    let grown = move |b: &mut Builder, at: Atom, lists: &[Atom]| {
+        let grown = b.con(w.cons, &[at, lists[0]]);
+        if case != Beside::Reversed {
+            return b.con(paired, &[grown, lists[1]]);
+        }
+        let empty = b.con(w.nil, &[]);
+        let reversed = b.call(w.reverse, &[lists[1], empty]);
+        b.con(paired, &[grown, reversed])
+    };
+    let drop = crate::sequence::write_drop(p, rows, w.nat);
+    let replace = crate::sequence::write_replace(p, rows, w.nat);
+    let nil = p.ctor_at(rows, 0);
+    let update = p.declare("update", &[rows, w.nat], rows);
+    p.define(update, |b, args| {
+        let (xs, at) = (args[0], args[1]);
+        let rest = b.call(drop, args);
+        b.match_(rest, rows, |b, ctor, fields| {
+            if ctor == nil {
+                return xs;
+            }
+            if case == Beside::WrittenLater {
+                let changed = b.match_(fields[0], pair, |b, _, lists| grown(b, at, lists));
+                return b.call(replace, &[xs, at, changed]);
+            }
+            b.match_(fields[0], pair, |b, _, lists| {
+                let changed = grown(b, at, lists);
+                b.call(replace, &[xs, at, changed])
+            })
+        })
+    });
+    (rows, update)
+}
+
 /// Where one list of a pair is grown, the pair left in its place still
 /// holds the other. Nothing is left of it where the other is changed too,
 /// or where the pair is not yet matched where it is taken out.
@@ -1039,42 +1083,7 @@ fn takes_out_only_the_part_that_is_changed() {
         (Beside::WrittenLater, "v5 = <Pair>"),
     ] {
         let (mut p, w) = walks();
-        let pair = p.declare_type("Pair");
-        p.define_type(pair, &[constructor("Pair", &[w.list, w.list])]);
-        let rows = p.declare_type("Rows");
-        p.define_type(
-            rows,
-            &[constructor("Nil", &[]), constructor("Cons", &[pair, rows])],
-        );
-        let (nil, cons, paired) = (p.ctor_at(rows, 0), p.ctor_at(rows, 1), p.ctor_at(pair, 0));
-        let drop = crate::sequence::write_drop(&mut p, rows, w.nat);
-        let replace = crate::sequence::write_replace(&mut p, rows, w.nat);
-        let update = p.declare("update", &[rows, w.nat], rows);
-        p.define(update, |b, args| {
-            let rest = b.call(drop, args);
-            b.match_(rest, rows, |b, ctor, fields| {
-                if ctor == nil {
-                    return args[0];
-                }
-                let grown = |b: &mut Builder, lists: &[Atom]| {
-                    let grown = b.con(w.cons, &[args[1], lists[0]]);
-                    if case != Beside::Reversed {
-                        return b.con(paired, &[grown, lists[1]]);
-                    }
-                    let empty = b.con(w.nil, &[]);
-                    let reversed = b.call(w.reverse, &[lists[1], empty]);
-                    b.con(paired, &[grown, reversed])
-                };
-                if case == Beside::WrittenLater {
-                    let changed = b.match_(fields[0], pair, |b, _, lists| grown(b, lists));
-                    return b.call(replace, &[args[0], args[1], changed]);
-                }
-                b.match_(fields[0], pair, |b, _, lists| {
-                    let changed = grown(b, lists);
-                    b.call(replace, &[args[0], args[1], changed])
-                })
-            })
-        });
+        let (rows, update) = paired_update(&mut p, &w, case);
         crate::fixture::enter(&mut p, &[update]);
         validate(&p).unwrap();
         let original = p.clone();
@@ -1083,6 +1092,8 @@ fn takes_out_only_the_part_that_is_changed() {
         assert_eq!(named_calls(&p, update, "replace"), 2, "{}", p.render());
         // The second list is `v6` where the pair is matched.
         assert!(p.render().contains(left), "{case:?} {}", p.render());
+        let (nil, cons) = (p.ctor_at(rows, 0), p.ctor_at(rows, 1));
+        let paired = p.ctor_at(p.fields(cons)[0], 0);
         let lists = vec![w.list_of(&p, &[4]), w.list_of(&p, &[5, 6])];
         let table = Value(cons, vec![Value(paired, lists), Value(nil, vec![])]);
         for index in [0, 1] {
