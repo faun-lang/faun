@@ -1,3 +1,0 @@
-import trace {show: debug}
-
-shown = debug(1)

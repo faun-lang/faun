@@ -68,13 +68,13 @@ file, a use after closing, and a `?` that would leave one open.
 - **A type is a resource because the target's `close!` consumes it.**
   Capabilities are not, and are copied freely.
 
-## `debug`
+## `dbg`
 
-`debug(value)` returns `value`. With `--debug` it also writes the source
+`dbg(value)` returns `value`. With `--debug` it also writes the source
 location, expression and value to standard error. Without the flag the
 compiler warns about the call.
 
-Pure code can call `debug`. The compiler may skip or combine pure
+Pure code can call `dbg`. The compiler may skip or combine pure
 expressions, so the number of lines printed can vary. Use an effect
 when the output is part of the program's behaviour.
 

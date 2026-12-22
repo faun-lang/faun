@@ -6,10 +6,10 @@ package {
   },
 }
 
-import shared.types {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, debug_hidden}
+import shared.types {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, dbg_hidden}
 import shared.streams {finish!, serve_stdin!}
 import shared.reader {Reader, Line}
-import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, debug_shown}
+import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
 import shared.arguments {arguments!}
 import entropy {Entropy.*}
 import clocks {WallClock.*, Monotonic.*}

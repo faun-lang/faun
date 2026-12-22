@@ -1,4 +1,4 @@
-//! Every module sees `debug(value)`. Both host implementations check that
+//! Every module sees `dbg(value)`. Both host implementations check that
 //! the value is printable and return it unchanged. With `--debug`, the host
 //! also writes the location, expression and value to standard error.
 //!
@@ -18,29 +18,29 @@ pub(crate) fn prelude(loaded: &mut LoadedProgram, mode: DebugMode) -> (Interface
     let mut implicit = loaded.module(loaded.prelude).public.clone();
     let debug_function = written_as(loaded, mode);
     if let Some(name) = debug_function {
-        implicit.values.insert(loaded.symbols.intern("debug"), name);
+        implicit.values.insert(loaded.symbols.intern("dbg"), name);
     }
     (implicit, debug_function)
 }
 
-/// Select the host implementation of `debug` for this build.
+/// Select the host implementation of `dbg` for this build.
 fn written_as(loaded: &LoadedProgram, mode: DebugMode) -> Option<Symbol> {
     let name = if mode == DebugMode::Enabled {
-        "debug_shown"
+        "dbg_shown"
     } else {
-        "debug_hidden"
+        "dbg_hidden"
     };
     crate::host::find_value(loaded, name)
 }
 
 #[derive(Clone, Copy)]
 struct DebugBinding {
-    /// The host's definition that `debug` resolved to.
+    /// The host's definition that `dbg` resolved to.
     name: Symbol,
     mode: DebugMode,
 }
 
-/// Hand each call of `debug`, which resolved to `written`, where it is
+/// Hand each call of `dbg`, which resolved to `written`, where it is
 /// written, as text before what it is passed: `[path:line] value = `.
 pub(crate) fn locate(program: &mut h::Program, written: Symbol, mode: DebugMode, cx: &mut Context) {
     let written = DebugBinding {
@@ -87,7 +87,7 @@ fn expr(expression: &mut h::Expr, module: ModuleId, written: DebugBinding, cx: &
             module,
             span: head.span,
         };
-        cx.warnings.add(at, Warning::SilentDebug);
+        cx.warnings.add(at, Warning::SilentDbg);
     }
     let [value] = arguments.as_slice() else {
         return;

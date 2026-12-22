@@ -38,7 +38,7 @@ impl Platform {
         }
     }
 
-    /// With debugging enabled, `debug` writes to standard error.
+    /// With debugging enabled, `dbg` writes to standard error.
     #[must_use]
     pub const fn with_debug(mut self, debug: DebugMode) -> Self {
         self.debug = debug;

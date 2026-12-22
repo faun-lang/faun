@@ -11,7 +11,7 @@ package {
   },
 }
 
-import shared.types {debug_hidden}
+import shared.types {dbg_hidden}
 import system {peek!, poke!, frame_shown!, exit!: system_exit!}
 
 export {Host.*, Ppu, Pad, Buttons, Bus}
@@ -187,7 +187,7 @@ colours!([colour, *rest], at) -> (
   colours!(rest, at + 1)
 )
 
-# What `debug(value)` is in a build asked for with `--debug`: `value`. A
+# What `dbg(value)` is in a build asked for with `--debug`: `value`. A
 # console has nowhere to write it.
-debug_shown : (Str, a) -> a where Printable(a)
-debug_shown(_, value) -> value
+dbg_shown : (Str, a) -> a where Printable(a)
+dbg_shown(_, value) -> value

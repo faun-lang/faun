@@ -454,7 +454,7 @@ fn fetch() -> impl Parser<Invocation> {
 
 fn debug() -> impl Parser<DebugMode> {
     long("debug")
-        .help("Write the argument of each `debug` to standard error")
+        .help("Write the argument of each `dbg` to standard error")
         .switch()
         .map(DebugMode::from)
 }

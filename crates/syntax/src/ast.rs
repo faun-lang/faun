@@ -772,7 +772,7 @@ impl Tree {
     }
 
     /// Whether a line may discard this value: an effect call, with or without
-    /// `?`, or a `debug` call, which writes its output under `--debug`.
+    /// `?`, or a `dbg` call, which writes its output under `--debug`.
     #[must_use]
     pub fn is_effect_call(&self, value: ExprId, source: &str) -> bool {
         let mut called = self.bare(value);
@@ -781,7 +781,7 @@ impl Tree {
         }
         match self[called].kind {
             ExprKind::Call(head, _) => matches!(self[self.bare(head)].kind, ExprKind::Name(name)
-                if name.is_effect(source) || name.text(source) == "debug"),
+                if name.is_effect(source) || name.text(source) == "dbg"),
             ExprKind::Method { name, .. } => name.is_effect(source),
             _ => false,
         }

@@ -72,7 +72,7 @@ pub(crate) fn report_warnings<T>(
 }
 
 pub(crate) fn report_tests(tests: &Tests, output: &Output, color: Color) -> Result<(), Diagnostic> {
-    // Standard output carries the expectations' records, so what the `debug`s
+    // Standard output carries the expectations' records, so what the `dbg`s
     // wrote is on standard error, passed on unchanged.
     io::stderr().write_all(&output.stderr).ok();
     let results = tests

@@ -7,7 +7,7 @@ import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_ma
 import system {open!}
 import calls {Handle, input, output, errors, longest_read, longest_append, outcome, opened, read_error, write_error, path, flags, rights, is_passing, open_error, close_error}
 
-export {Stdin.*, Stdout.*, Stderr.*, Files.*, File, debug_shown}
+export {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
 
 # The standard input stream.
 Stdin : [Stdin].(
@@ -248,12 +248,12 @@ without_writing(Error(Writing(never))) -> never
 read_count : Nat -> Result(Nat, ReadError)
 read_count(answer) -> outcome(answer).map_error(read_error)
 
-# What `debug(value)` is in a build asked for with `--debug`: `value`, after
-# writing it on standard error, behind `at`, which says where the `debug` is
+# What `dbg(value)` is in a build asked for with `--debug`: `value`, after
+# writing it on standard error, behind `at`, which says where the `dbg` is
 # written. It writes though it is pure, which only it may, and only on a
 # best effort: see `docs/language/effects.md`.
-debug_shown : (Str, a) -> a where Printable(a)
-debug_shown(at, value) -> (
+dbg_shown : (Str, a) -> a where Printable(a)
+dbg_shown(at, value) -> (
   errors.write!("${at}${value}\n".to_utf8())
   value
 )

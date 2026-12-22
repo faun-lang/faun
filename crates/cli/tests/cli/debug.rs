@@ -1,22 +1,22 @@
-//! `debug(value)` returns `value`. In a build with `--debug` it also writes
-//! the value to standard error after where the `debug` is written, on every
+//! `dbg(value)` returns `value`. In a build with `--debug` it also writes
+//! the value to standard error after where the `dbg` is written, on every
 //! target that runs here; in a build without, it writes nothing.
 
 use crate::support::{Package, Ran, faun};
 
 const WALK: &str = r"square : Nat -> Nat
-square(n) -> debug(n) * n
+square(n) -> dbg(n) * n
 
 total : (List(Nat), Nat) -> Nat
 total([], sum) -> sum
 total([n, *rest], sum) -> total(rest, sum + square(n))
 
 main!(host) -> (
-  host.println!(debug(total([1, 2, 3], 0)).inspect())
+  host.println!(dbg(total([1, 2, 3], 0)).inspect())
   host.exit!(0)
 )
 
-expect debug(square(3)) == 9
+expect dbg(square(3)) == 9
 ";
 
 const WRITTEN: &str = "[main.fn:4] n = 1\n\
@@ -25,8 +25,8 @@ const WRITTEN: &str = "[main.fn:4] n = 1\n\
     [main.fn:11] total([1, 2, 3], 0) = 14\n";
 
 #[test]
-fn debug_writes_location_and_value() {
-    let package = Package::new("debug-shown", WALK);
+fn dbg_writes_location_and_value() {
+    let package = Package::new("dbg-shown", WALK);
     for target in ["x86_64-linux", "wasm32-wasi", "mos6502-sim65"] {
         let Ran {
             status,
@@ -45,13 +45,13 @@ fn debug_writes_location_and_value() {
 }
 
 fn assert_only_warns(said: &str) {
-    assert!(said.starts_with("warning: this `debug` writes nothing without `--debug`\n"));
+    assert!(said.starts_with("warning: this `dbg` writes nothing without `--debug`\n"));
     assert!(!said.contains("[main.fn:"), "{said}");
 }
 
 #[test]
-fn debug_warns_when_disabled() {
-    let package = Package::new("debug-hidden", WALK);
+fn dbg_without_debug_only_warns() {
+    let package = Package::new("dbg-hidden", WALK);
     let Ran {
         status,
         stdout: out,
@@ -62,8 +62,8 @@ fn debug_warns_when_disabled() {
 }
 
 #[test]
-fn test_writes_expectation_debug() {
-    let package = Package::new("debug-tested", WALK);
+fn test_writes_expectation_dbg() {
+    let package = Package::new("dbg-tested", WALK);
     let Ran {
         status,
         stderr: said,
@@ -81,12 +81,12 @@ fn test_writes_expectation_debug() {
 }
 
 #[test]
-fn debug_stands_on_own_line() {
+fn dbg_stands_on_own_line() {
     let package = Package::new(
-        "debug-alone",
+        "dbg-alone",
         r"total : List(Nat) -> Nat
         total(xs) -> (
-          debug(xs)
+          dbg(xs)
           xs.sum()
         )
         main!(host) -> (

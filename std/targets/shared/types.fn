@@ -1,6 +1,6 @@
 # The types every target shares, and what they mean.
 
-export {Bytes, Chunk, Mode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, sockaddr, debug_hidden}
+export {Bytes, Chunk, Mode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, sockaddr, dbg_hidden}
 
 
 # A sequence of bytes.
@@ -194,7 +194,7 @@ Change : [Readable(Nat), Writable(Nat), Stopping].(
   equals : (Change, Change) -> Bool
 )
 
-# What `debug(value)` is in a build without `--debug`: `value`, which must be one
+# What `dbg(value)` is in a build without `--debug`: `value`, which must be one
 # a build with it could write.
-debug_hidden : (Str, a) -> a where Printable(a)
-debug_hidden(_, value) -> value
+dbg_hidden : (Str, a) -> a where Printable(a)
+dbg_hidden(_, value) -> value

@@ -374,8 +374,8 @@ impl Checker<'_> {
         let name = self.symbols.text(pending.name);
         if let Some(Requirement { definition, .. }) = pending.required_by {
             let definition = match self.symbols.spelling(definition) {
-                // A build replaces `debug` by one of these.
-                "debug_shown" | "debug_hidden" => "debug",
+                // A build replaces `dbg` by one of these.
+                "dbg_shown" | "dbg_hidden" => "dbg",
                 written => written,
             };
             if error.at == at {

@@ -347,7 +347,7 @@ fn resolve_after(
         None => blessed::PreludeIds::find_in(&loaded)?,
     };
     let host = host::HostIds::find_in(&loaded);
-    let (implicit, debug_function) = debug::prelude(&mut loaded, debug);
+    let (implicit, dbg) = debug::prelude(&mut loaded, debug);
     let mut warnings = Warnings::default();
     let input = modules::LoadedSources {
         modules: &loaded.modules,
@@ -372,8 +372,8 @@ fn resolve_after(
         host: Some(host),
         warnings,
     };
-    if let Some(debug_function) = debug_function {
-        debug::locate(&mut program, debug_function, debug, &mut cx);
+    if let Some(dbg) = dbg {
+        debug::locate(&mut program, dbg, debug, &mut cx);
     }
     Ok(ResolvedProgram {
         program,

@@ -1,8 +1,8 @@
 double : Nat -> Nat
-double(n) -> debug(n * 2)
+double(n) -> dbg(n * 2)
 
 main!(host) -> (
-  debug("started")
+  dbg("started")
   host.println!("${double(4)}")
   host.exit!(0)
 )

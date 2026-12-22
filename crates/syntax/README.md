@@ -82,7 +82,7 @@ number in its test together. The tests are in `src/ebnf.rs` and `src/lex.rs`.
 - **Indentation means nothing.** After an error, the parser only reports
   nothing on the lines indented below it. (`indentation_changes_no_token`)
 - **No symbol table.** A capitalised word is a type or a constructor, and a
-  trailing `!` an effect. The one name the parser knows is `debug`, which may
+  trailing `!` an effect. The one name the parser knows is `dbg`, which may
   stand on a line alone.
 - **A pattern is read as an expression,** and converted once the line shows
   what it is. So the grammar accepts forms that a later check rejects:

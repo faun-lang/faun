@@ -26,8 +26,9 @@ A verb or quantifier can stand alone, as in `xs.contains(x)` and
 **A name is long enough that no comment is needed, and no longer.**
 `slots_per_frame`, not `n`.
 
-**Write whole words.** Use `compare`, `debug` and `map_error`. Keep familiar
-type names such as `Str`, `Int` and `Nat`.
+**Write whole words.** Use `compare` and `map_error`. Keep familiar type
+names such as `Str`, `Int` and `Nat`. The temporary debugging call `dbg`
+stays short so it is easy to add and remove.
 
 **Spell out units in names.** `Duration.of_milliseconds(250)` makes the
 unit clear at the call site. Use standard symbols in output, as in `250ms`.

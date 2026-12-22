@@ -9,7 +9,7 @@ instead. The words of every message are in `crates/cli/tests/refused`,
 
 - **An error:** the program could never be what was meant.
 - **A warning:** a fact that is fine for the next five minutes, but not in
-  finished code: an unused name, a dropped `Result`, a `debug` left in, a test
+  finished code: an unused name, a dropped `Result`, a `dbg` left in, a test
   that is always true. It states a fact, never a guess. There are no levels
   or settings: each has a spelling that says "I meant this", such as a
   leading `_`. `--deny-warnings` fails on them. Only the package's own

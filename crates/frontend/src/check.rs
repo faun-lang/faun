@@ -330,8 +330,8 @@ pub(crate) fn type_check_after(
     earlier: &HashMap<Symbol, n::Data>,
 ) -> Result<Inferred, Diagnostic> {
     cx.report(declared::check(&program, &cx.target, &cx.symbols))?;
-    let debug_shown = cx.host.as_ref().and_then(|host| host.debug_shown);
-    cx.report(effects::check(&program, &cx.symbols, debug_shown))?;
+    let dbg_shown = cx.host.as_ref().and_then(|host| host.dbg_shown);
+    cx.report(effects::check(&program, &cx.symbols, dbg_shown))?;
 
     let checker = cx.report(Checker::declare_program(
         environment,
