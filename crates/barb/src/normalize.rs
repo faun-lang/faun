@@ -979,8 +979,7 @@ impl Rewrite<'_> {
     }
 
     /// Two writes to the same position have the effect of the last alone,
-    /// even out of bounds. Keep a deliberate clear across work that could
-    /// reuse the displaced element's buffer (as in `Map.update_or`).
+    /// even out of bounds.
     fn overwritten(&mut self, called: FnId, args: &[Atom], scope: &mut Scope) -> Option<Atom> {
         let &[list, at, value] = args else {
             return None;
@@ -994,24 +993,6 @@ impl Rewrite<'_> {
         if called != first || at != place || self.shadowed.iter().any(|&(i, _)| i > list.0.index())
         {
             return None;
-        }
-        // Follow the path into enclosing matches. Pattern fields bind
-        // existing values and do no work of their own.
-        for &id in self.written[list.0.index() + 1..scope.level]
-            .iter()
-            .flatten()
-        {
-            match self.program.expr(id) {
-                Expr::Atom(_) | Expr::Static(_) => (),
-                Expr::Con(ctor, _) => {
-                    let owner = self.program.ctor(ctor).owner;
-                    if super::sequence::sequence(self.program, owner).is_some() {
-                        return None;
-                    }
-                }
-                Expr::Call(f, _) if self.op(f).is_some() => (),
-                _ => return None,
-            }
         }
         Some(self.emit(called, &[original, at, value], scope))
     }

@@ -336,12 +336,9 @@ fold_slots([Filled(key, value), *rest], initial, combine) ->
 fold_slots([Removed, *rest], initial, combine) -> fold_slots(rest, initial, combine)
 
 # The slots with the value at `position` replaced by `change` applied to it.
-# The slot is emptied first, so that the value is `change`'s alone and a list
-# there can grow where it lies: left in the slot, it would be held twice, and
-# copied.
 edited : (List(Slot(k, v)), Nat, k, v -> v) -> List(Slot(k, v))
 edited(slots, position, key, change) -> slots.get(position) is (
-  Ok(Filled(_, value)) then slots.set(position, Removed).set(position, Filled(key, change(value)))
+  Ok(Filled(_, value)) then slots.set(position, Filled(key, change(value)))
   _ then slots
 )
 

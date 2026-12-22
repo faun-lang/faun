@@ -899,13 +899,13 @@ fn keeps_a_reversal_whose_walk_reads_the_rest() {
     assert!(callees(&p, outer).contains(&w.reverse), "{}", p.render());
 }
 
-/// Declare `update(xs, i)`: the element at `i` written back where it was
-/// read, then written again with `change` of it.
+/// Declare `update(xs, i)`: the element at `i` written over with what
+/// `change` makes of the list, the index and it.
 fn update(
     p: &mut Program,
     list: TypeId,
     nat: TypeId,
-    change: impl Fn(&mut Builder, Atom) -> Atom,
+    change: impl Fn(&mut Builder, [Atom; 3]) -> Atom,
 ) -> FnId {
     let drop = crate::sequence::write_drop(p, list, nat);
     let replace = crate::sequence::write_replace(p, list, nat);
@@ -918,9 +918,8 @@ fn update(
             if ctor == nil {
                 return xs;
             }
-            let kept = b.call(replace, &[xs, at, fields[0]]);
-            let changed = change(b, fields[0]);
-            b.call(replace, &[kept, at, changed])
+            let changed = change(b, [xs, at, fields[0]]);
+            b.call(replace, &[xs, at, changed])
         })
     });
     update
@@ -933,11 +932,8 @@ fn named_calls(p: &Program, id: FnId, name: &str) -> usize {
         .count()
 }
 
-/// An element of a list of lists, written back before it is changed, is
-/// taken out: a constant is left in its place.
-#[test]
-fn leaves_constant_where_element_was_read() {
-    let (mut p, w) = walks();
+/// A list of lists of numbers, and how to write one down.
+fn rows(p: &mut Program, w: &Walks) -> TypeId {
     let rows = p.declare_type("Rows");
     p.define_type(
         rows,
@@ -946,16 +942,18 @@ fn leaves_constant_where_element_was_read() {
             constructor("Cons", &[w.list, rows]),
         ],
     );
-    let update = update(&mut p, rows, w.nat, |b, row| {
-        let zero = b.con(w.zero, &[]);
-        b.con(w.cons, &[zero, row])
-    });
+    rows
+}
+
+/// Vacates `p` and checks that `update` answers as it did, writing its
+/// list `writes` times.
+fn assert_vacated(mut p: Program, w: &Walks, rows: TypeId, update: FnId, writes: usize) {
     crate::fixture::enter(&mut p, &[update]);
     validate(&p).unwrap();
     let original = p.clone();
-    crate::vacate::vacated(&mut p);
+    crate::vacate::vacate(&mut p);
     validate(&p).unwrap();
-    assert_eq!(named_calls(&p, update, "vacate"), 1, "{}", p.render());
+    assert_eq!(named_calls(&p, update, "replace"), writes, "{}", p.render());
     let (nil, cons) = (p.ctor_at(rows, 0), p.ctor_at(rows, 1));
     let table = |values: &[&[u64]]| {
         values.iter().rev().fold(Value(nil, vec![]), |rest, row| {
@@ -965,55 +963,116 @@ fn leaves_constant_where_element_was_read() {
     for (values, index) in [
         (&[][..], 0),
         (&[&[4][..]][..], 0),
+        (&[&[][..], &[5, 6][..]][..], 0),
         (&[&[4][..], &[5, 6][..]][..], 1),
         (&[&[4][..], &[5, 6][..]][..], 2),
     ] {
-        let args = vec![table(values), crate::tests::nat(&original, w.nat, index)];
+        let mut args = vec![table(values)];
+        if p.params(update).len() == 2 {
+            args.push(crate::tests::nat(&original, w.nat, index));
+        }
         let expected = run(&original, update, args.clone(), &mut vec![]);
         assert_eq!(run(&p, update, args, &mut vec![]), expected);
     }
 }
 
-/// A list of numbers has nothing to take out, so the write back is dropped;
-/// a write of something other than the element read stays.
+/// A list read from a list and grown before it is written over is taken
+/// out: a constant is left in its place.
 #[test]
-fn drops_write_back_of_a_number_and_keeps_other_writes() {
+fn takes_out_an_element_that_is_changed_and_written_over() {
     let (mut p, w) = walks();
-    let update = update(&mut p, w.list, w.nat, |b, n| b.con(w.succ, &[n]));
-    let other = update_other(&mut p, &w);
-    crate::fixture::enter(&mut p, &[update, other]);
-    let original = p.clone();
-    crate::vacate::vacated(&mut p);
-    validate(&p).unwrap();
-    assert_eq!(named_calls(&p, update, "vacate"), 0);
-    assert_eq!(named_calls(&p, update, "replace"), 1, "{}", p.render());
-    assert_eq!(named_calls(&p, other, "replace"), 2);
-    let args = vec![
-        w.list_of(&original, &[4, 5]),
-        crate::tests::nat(&original, w.nat, 1),
-    ];
-    let expected = run(&original, update, args.clone(), &mut vec![]);
-    assert_eq!(run(&p, update, args, &mut vec![]), expected);
+    let rows = rows(&mut p, &w);
+    let grown = update(&mut p, rows, w.nat, |b, [_, at, row]| {
+        b.con(w.cons, &[at, row])
+    });
+    assert_vacated(p, &w, rows, grown, 2);
+
+    let (mut p, w) = walks();
+    let rows = self::rows(&mut p, &w);
+    let reversed = update(&mut p, rows, w.nat, |b, [_, _, row]| {
+        let empty = b.con(w.nil, &[]);
+        b.call(w.reverse, &[row, empty])
+    });
+    assert_vacated(p, &w, rows, reversed, 2);
 }
 
-/// Writes the element read at `i` to `i + 1`: not where it was read.
-fn update_other(p: &mut Program, w: &Walks) -> FnId {
-    let drop = crate::sequence::write_drop(p, w.list, w.nat);
-    let replace = crate::sequence::write_replace(p, w.list, w.nat);
-    let other = p.declare("other", &[w.list, w.nat], w.list);
-    p.define(other, |b, args| {
-        let (xs, at) = (args[0], args[1]);
-        let rest = b.call(drop, &[xs, at]);
-        b.match_(rest, w.list, |b, ctor, fields| {
-            if ctor == w.nil {
-                return xs;
-            }
-            let next = b.con(w.succ, &[at]);
-            let kept = b.call(replace, &[xs, next, fields[0]]);
-            b.call(replace, &[kept, at, fields[0]])
+/// The first element is read by matching the list itself.
+#[test]
+fn takes_out_the_first_element() {
+    let (mut p, w) = walks();
+    let rows = rows(&mut p, &w);
+    let replace = crate::sequence::write_replace(&mut p, rows, w.nat);
+    let update = p.declare("update", &[rows], rows);
+    p.define(update, |b, args| {
+        b.match_(args[0], rows, |b, _, fields| {
+            let zero = b.con(w.zero, &[]);
+            let Some(&row) = fields.first() else {
+                return args[0];
+            };
+            let grown = b.con(w.cons, &[zero, row]);
+            b.call(replace, &[args[0], zero, grown])
         })
     });
-    other
+    assert_vacated(p, &w, rows, update, 2);
+}
+
+/// Each of these writes the list once, as before: the element is only
+/// looked at, the list is read again before the write, or one path never
+/// writes the element over.
+#[test]
+fn leaves_an_element_in_a_list_that_gains_nothing_or_is_read_again() {
+    let (mut p, w) = walks();
+    let rows = rows(&mut p, &w);
+    let looked_at = update(&mut p, rows, w.nat, |b, [_, at, row]| {
+        let total = b.call(w.total, &[row, at]);
+        let empty = b.con(w.nil, &[]);
+        b.con(w.cons, &[total, empty])
+    });
+    assert_vacated(p, &w, rows, looked_at, 1);
+
+    let (mut p, w) = walks();
+    let rows = self::rows(&mut p, &w);
+    let length = crate::sequence::write_length(&mut p, rows, w.nat);
+    let read_again = update(&mut p, rows, w.nat, |b, [xs, at, row]| {
+        let grown = b.con(w.cons, &[at, row]);
+        let size = b.call(length, &[xs]);
+        b.con(w.cons, &[size, grown])
+    });
+    assert_vacated(p, &w, rows, read_again, 1);
+
+    let (mut p, w) = walks();
+    let rows = self::rows(&mut p, &w);
+    let drop = crate::sequence::write_drop(&mut p, rows, w.nat);
+    let replace = crate::sequence::write_replace(&mut p, rows, w.nat);
+    let (nil, cons) = (p.ctor_at(rows, 0), p.ctor_at(rows, 1));
+    let sometimes = p.declare("sometimes", &[rows, w.nat], rows);
+    p.define(sometimes, |b, args| {
+        let rest = b.call(drop, args);
+        b.match_(rest, rows, |b, ctor, fields| {
+            if ctor == nil {
+                return args[0];
+            }
+            let grown = b.con(w.cons, &[args[1], fields[0]]);
+            b.match_(args[1], w.nat, |b, _, fewer| {
+                if fewer.is_empty() {
+                    let empty = b.con(nil, &[]);
+                    return b.con(cons, &[grown, empty]);
+                }
+                b.call(replace, &[args[0], args[1], grown])
+            })
+        })
+    });
+    assert_vacated(p, &w, rows, sometimes, 1);
+}
+
+/// A number holds nothing to take out.
+#[test]
+fn leaves_a_number_in_its_list() {
+    let (mut p, w) = walks();
+    let update = update(&mut p, w.list, w.nat, |b, [_, _, n]| b.call(w.add, &[n, n]));
+    crate::fixture::enter(&mut p, &[update]);
+    crate::vacate::vacate(&mut p);
+    assert_eq!(named_calls(&p, update, "replace"), 1, "{}", p.render());
 }
 
 /// A list reversed onto nothing and read once, by a reversal onto another,
@@ -2101,17 +2160,13 @@ fn a_fold_stays_after_a_write_between_it_and_the_first() {
 
 #[test]
 fn leaves_only_the_last_write_at_the_same_position() {
-    for (second, keep_clear) in [(1, false), (2, false), (1, true)] {
+    for (second, expected) in [(1, 1), (2, 2)] {
         let (mut p, w) = walks();
         let put = crate::sequence::write_replace(&mut p, w.list, w.nat);
         let update = p.declare("update", &[w.list, w.nat, w.nat], w.list);
         p.define(update, |b, args| {
             let cleared = b.call(put, &[args[0], args[1], args[2]]);
-            let value = if keep_clear {
-                b.call(w.total, &[args[0], args[2]])
-            } else {
-                b.call(w.add, &[args[1], args[2]])
-            };
+            let value = b.call(w.total, &[args[0], args[2]]);
             b.call(put, &[cleared, args[second], value])
         });
         crate::fixture::enter(&mut p, &[update]);
@@ -2123,24 +2178,19 @@ fn leaves_only_the_last_write_at_the_same_position() {
             .into_iter()
             .filter(|&f| f == put)
             .count();
-        assert_eq!(writes, if second == 1 && !keep_clear { 1 } else { 2 });
+        assert_eq!(writes, expected);
     }
 }
 
 #[test]
-fn overwrites_across_a_match_only_when_the_clear_can_go() {
-    for (same, work, expected) in [(true, false, 2), (false, false, 3), (true, true, 3)] {
+fn leaves_only_the_last_write_across_a_match() {
+    for (same, expected) in [(true, 2), (false, 3)] {
         let (mut p, w) = walks();
         let put = crate::sequence::write_replace(&mut p, w.list, w.nat);
         let update = p.declare("update", &[w.list, w.nat, w.nat], w.list);
         p.define(update, |b, args| {
             let cleared = b.call(put, &[args[0], args[1], args[2]]);
-            let test = if work {
-                b.call(w.total, &[args[0], args[2]])
-            } else {
-                args[2]
-            };
-            b.match_(test, w.nat, |b, _, fields| {
+            b.match_(args[2], w.nat, |b, _, fields| {
                 let value = fields.first().copied().unwrap_or(args[1]);
                 let index = if same { args[1] } else { args[2] };
                 b.call(put, &[cleared, index, value])
@@ -2154,44 +2204,8 @@ fn overwrites_across_a_match_only_when_the_clear_can_go() {
             .into_iter()
             .filter(|&f| f == put)
             .count();
-        assert_eq!(
-            writes, expected,
-            "same index {same}, intervening call {work}"
-        );
+        assert_eq!(writes, expected, "same index {same}");
     }
-}
-
-#[test]
-fn keeps_the_clear_before_growing_the_old_element() {
-    let (mut p, w) = walks();
-    let groups = p.declare_type("Groups");
-    p.define_type(
-        groups,
-        &[
-            constructor("Empty", &[]),
-            constructor("More", &[w.list, groups]),
-        ],
-    );
-    let put = crate::sequence::write_replace(&mut p, groups, w.nat);
-    let update = p.declare("update", &[groups, w.nat], groups);
-    p.define(update, |b, args| {
-        b.match_(args[0], groups, |b, _, fields| {
-            if fields.is_empty() {
-                return args[0];
-            }
-            let zero = b.con(w.zero, &[]);
-            let empty = b.con(w.nil, &[]);
-            let cleared = b.call(put, &[args[0], zero, empty]);
-            let grown = b.con(w.cons, &[args[1], fields[0]]);
-            b.call(put, &[cleared, zero, grown])
-        })
-    });
-    crate::fixture::enter(&mut p, &[update]);
-    validate(&p).unwrap();
-    crate::normalize::simplify(&mut p);
-    crate::cleanup::cleanup(&mut p);
-    validate(&p).unwrap();
-    assert_eq!(callees(&p, update), [put, put]);
 }
 
 #[test]

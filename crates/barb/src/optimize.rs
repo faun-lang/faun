@@ -167,7 +167,6 @@ const REACHED: &[Pass] = &[
 const RECOGNITION: &[Pass] = &[
     ("floats", super::floats::recognise),
     ("swap", super::swap::swaps),
-    ("vacate", super::vacate::vacated),
     ("interchange", super::interchange::interchange),
     ("forward", super::forward::forward),
     ("descent", super::descent::descend),
@@ -211,6 +210,7 @@ const CLEANUP: &[Pass] = &[
     ("cleanup", super::cleanup::cleanup),
     ("inline-helpers", super::normalize::inline_helpers),
     ("reread", super::normalize::reread),
+    ("vacate", super::vacate::vacate),
     ("filled", super::filled::filled),
     ("leaves", super::leaves::leaves),
 ];

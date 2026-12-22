@@ -761,6 +761,39 @@ fn updated_element_keeps_its_fields_claims() {
     assert_eq!(cost.calls_to("seq.own"), 0, "{cost:?}");
 }
 
+/// A node read from the list of its parent, changed and set back there is
+/// the only holder of its own list on the way down, so no list on the path
+/// is copied, however many nodes it holds.
+#[test]
+fn tree_changed_along_a_path_copies_no_list() {
+    let cost = StepCost::of(
+        "
+        Node : {value: Nat, children: List(Node)}.(
+          grown : Nat -> Node
+          grown(depth) -> Node({value: 0, children: List.range(if depth == 0 then 0 else 3).map(|_| grown(depth - 1))})
+
+          visited : (Node, Nat) -> Node
+          visited(Node(node), path) -> node.children.get(path % 3) is (
+            Ok(child) then Node({children: node.children.set(path % 3, child.visited(path / 3)), *node})
+            Error(_) then Node({value: node.value + 1, *node})
+          )
+
+          total : Node -> Nat
+          total(Node(node)) -> node.value + node.children.map(.total()).sum()
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          steps = input.stdin.size()
+          List.range(steps).fold(Node.grown(3), |tree, step| tree.visited(step)).total().inspect()
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "200");
+    assert!(cost.calls_to("Node.visited") >= STEPS, "{cost:?}");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+}
+
 /// A list another value still holds is copied, and the copy takes its own
 /// claim to each field the element kept: the list read after is whole.
 #[test]
