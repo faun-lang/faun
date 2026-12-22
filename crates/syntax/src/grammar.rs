@@ -1522,6 +1522,15 @@ impl Parser<'_> {
         let short = written.iter().all(|text| !text.contains('\n'))
             && written.iter().map(|text| text.len()).sum::<usize>() <= 48;
         let [a, b, c] = if short { written } else { ["a", "b", "c"] };
+        if is_ordering(before) && is_ordering(op) {
+            // A `Bool` has no order, so neither grouping could be meant.
+            return SyntaxError::late(
+                LateCheck::Unordered,
+                token.span(),
+                format!("`{second}` cannot compare the result of `{first}`"),
+            )
+            .help(format!("write `{a} {first} {b} & {b} {second} {c}`"));
+        }
         let grouped = format!("`({a} {first} {b}) {second} {c}`");
         // A shift takes one operand on its right, so a run of one shift
         // groups one way.
@@ -2522,6 +2531,13 @@ const fn combines_values(op: BinaryOp) -> bool {
             | BinaryOp::LessEqual
             | BinaryOp::Greater
             | BinaryOp::GreaterEqual
+    )
+}
+
+const fn is_ordering(op: BinaryOp) -> bool {
+    matches!(
+        op,
+        BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual
     )
 }
 
