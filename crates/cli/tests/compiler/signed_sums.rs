@@ -22,8 +22,8 @@ far([x, *rest], sum, scale) -> far(rest, sum + (Int.of_nat(x) - 20) * scale, sca
 
 main!(host) -> (
   args = host.args!()
-  numbers = List.range(40 + args.len())
-  read = args.get(1).and_then(Int.from_utf8).ok_or(-3)
+  numbers = List.range(40 + args.size())
+  read = args.get(1).try_map(Int.from_utf8).ok_or(-3)
   host.println!("${near(numbers, 0)} ${far(numbers, read, read)}")
   edges = [0, 4611686018427387903, -4611686018427387904, 9223372036854775807, -9223372036854775808]
   sums = edges.flat_map(|x| edges.map(|y| x + y + read - read))
@@ -85,7 +85,7 @@ moved : Nat -> Moved
 moved(x) -> if x % 2 == 0 then Up(U8.wrap(x)) else Down(x * 1000000000000000000)
 
 main!(host) -> (
-  total = List.range(host.args!().len() + 40).fold(0, |total, x| total + moved(x).to_int())
+  total = List.range(host.args!().size() + 40).fold(0, |total, x| total + moved(x).to_int())
   host.println!("${total}")
   host.exit!(0)
 )
@@ -118,8 +118,8 @@ fn flips(next: &str) -> usize {
 
         main!(host) -> (
           args = host.args!()
-          read = args.get(1).and_then(Int.from_utf8).ok_or(-3)
-          host.println!("${{walk(List.range(args.len() + 40), read, 0)}}")
+          read = args.get(1).try_map(Int.from_utf8).ok_or(-3)
+          host.println!("${{walk(List.range(args.size() + 40), read, 0)}}")
           host.exit!(0)
         )
         "#

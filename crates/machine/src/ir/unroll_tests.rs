@@ -105,8 +105,14 @@ fn keeps_a_loop_of_many_rounds() {
 /// so far where `summed`.
 fn adding(summed: bool) -> Program {
     let (mut p, main) = Program::new("main");
+    let asked = p.declare("asked", &[], &[Class::Word]);
+    p.define(asked, |b, _| {
+        let start = b.constant(Class::Word, 7);
+        b.ret(&[start]);
+    });
     p.define(main, |b, _| {
-        let [zero, rounds, start] = [0, 5, 7].map(|value| b.constant(Class::Word, value));
+        let [zero, rounds] = [0, 5].map(|value| b.constant(Class::Word, value));
+        let start = b.call_one(asked, &[]);
         let answer = b.loop_(&[zero, start], &[Class::Word], |b, state| {
             let [index, sum] = [state[0], state[1]];
             let done = b.compare(Relation::Equal, index, rounds);
