@@ -21,13 +21,14 @@
 //! expose another, so repeat until nothing changes. A parameter with no readers
 //! can also go, even if its value changes, and so can one read only by the
 //! arithmetic making its next value, as a count left behind once a loop
-//! tests an index instead. Its incoming computations stay in place until
+//! tests an index instead. One that starts and steps as an earlier one does
+//! is read from that one, as where a walk numbers items and counts them too. Its incoming computations stay in place until
 //! pruning decides which ones are safe to remove.
 
 use rustc_hash::FxHashMap as HashMap;
 
 use super::rewrite::{self, Pass, Rebuild};
-use super::{Builder, Exit, Op, Program, Range, RegionId, Terminator, ValueId};
+use super::{Binary, Builder, Exit, Op, Program, Range, RegionId, Terminator, ValueId};
 
 /// `source` with each loop's unchanging state read from before the loop.
 #[must_use]
@@ -52,9 +53,21 @@ struct LoopEntry {
     body: RegionId,
 }
 
-/// Loop parameters that can be replaced by their initial values.
+/// What the body reads for a loop parameter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// The parameter, which stays.
+    Itself,
+    /// What started it.
+    Start,
+    /// The earlier parameter of the loop at this position, always equal to it.
+    Earlier(usize),
+}
+
+/// Loop parameters that can be replaced by their initial values or by one
+/// another.
 struct Found {
-    dropped: HashMap<RegionId, Vec<bool>>,
+    dropped: HashMap<RegionId, Vec<Read>>,
     same: Vec<Option<ValueId>>,
 }
 
@@ -138,15 +151,54 @@ impl Found {
                         && source.class(start) == source.class(passed)
                         && constant == source.constant_value(passed))
             });
-            if steady || reads.only_by_itself(param, at, rounds) {
+            let read = if steady || reads.only_by_itself(param, at, rounds) {
                 self.same[param.index()] = Some(start);
-                self.dropped
-                    .entry(entry.body)
-                    .or_insert_with(|| vec![false; params.len()])[at] = true;
-                changed = true;
-            }
+                Read::Start
+            } else if let Some(earlier) = (0..at)
+                .find(|&earlier| self.steps_with(source, entry, rounds, reads, [earlier, at]))
+            {
+                self.same[param.index()] = Some(params[earlier]);
+                Read::Earlier(earlier)
+            } else {
+                continue;
+            };
+            self.dropped
+                .entry(entry.body)
+                .or_insert_with(|| vec![Read::Itself; params.len()])[at] = read;
+            changed = true;
         }
         changed
+    }
+
+    /// Whether the later of `pair` starts as the earlier does and every
+    /// round adds the same constant to each. The earlier has to stay.
+    fn steps_with(
+        &self,
+        source: &Program,
+        entry: &LoopEntry,
+        rounds: &[Vec<ValueId>],
+        reads: &Reads,
+        pair: [usize; 2],
+    ) -> bool {
+        let params = pair.map(|at| source.values(source.region(entry.body).params)[at]);
+        let equal = |[x, y]: [ValueId; 2]| {
+            let constant = source.constant_value(x);
+            source.class(x) == source.class(y)
+                && (x == y || constant.is_some() && constant == source.constant_value(y))
+        };
+        self.same[params[0].index()].is_none()
+            && source.class(params[0]) == source.class(params[1])
+            && equal(pair.map(|at| self.canonical(entry.initial[at])))
+            && rounds.iter().all(|values| {
+                let next = pair.map(|at| values[at]);
+                let [Some(first), Some(second)] = next.map(|value| reads.added[value.index()])
+                else {
+                    return false;
+                };
+                source.class(next[0]) == source.class(next[1])
+                    && [first[0], second[0]] == params
+                    && equal([first[1], second[1]])
+            })
     }
 }
 
@@ -155,13 +207,16 @@ impl Found {
 struct Reads {
     counts: Vec<usize>,
     steps: Vec<Option<[ValueId; 2]>>,
+    /// The operands of each sum.
+    added: Vec<Option<[ValueId; 2]>>,
 }
 
 impl Reads {
     fn of(source: &Program) -> Self {
         Self {
             counts: source.use_counts(),
-            steps: steps(source),
+            steps: steps(source, |_| true),
+            added: steps(source, |op| op == Binary::Add),
         }
     }
 
@@ -212,11 +267,12 @@ impl Reads {
     }
 }
 
-/// The operands of each value an arithmetic step makes.
-fn steps(source: &Program) -> Vec<Option<[ValueId; 2]>> {
+/// The operands of each value a step of a `wanted` operation makes.
+fn steps(source: &Program, wanted: impl Fn(Binary) -> bool) -> Vec<Option<[ValueId; 2]>> {
     let mut steps = vec![None; source.values_count()];
     for (op, results) in source.ops.iter().zip(&source.results) {
-        if let Op::Binary { left, right, .. } = *op
+        if let Op::Binary { op, left, right } = *op
+            && wanted(op)
             && let [result] = source.values(*results)
         {
             steps[result.index()] = Some([left, right]);
@@ -253,7 +309,7 @@ pub(super) fn continues(source: &Program, body: RegionId) -> Vec<Vec<ValueId>> {
 /// The rewrite: each loop started and forwarded without what goes, which
 /// its body reads from before it.
 struct Steady {
-    dropped: HashMap<RegionId, Vec<bool>>,
+    dropped: HashMap<RegionId, Vec<Read>>,
     /// What each loop being written keeps, innermost last.
     loops: Vec<Option<Vec<bool>>>,
 }
@@ -263,17 +319,23 @@ impl Pass for Steady {
         let Op::Loop { initial, body } = op else {
             return false;
         };
-        let Some(dropped) = self.dropped.get(&body).cloned() else {
+        let Some(reads) = self.dropped.get(&body).cloned() else {
             self.loops.push(None);
             rebuild.copy(b, op, results, self);
             self.loops.pop();
             return true;
         };
         let before = started(rebuild, b, initial, body);
+        let dropped: Vec<bool> = reads.iter().map(|&read| read != Read::Itself).collect();
         let start: Vec<ValueId> = kept(&before, &dropped);
         self.loops.push(Some(dropped.clone()));
         let fresh = b.loop_(&start, &rebuild.classes(results), |b, now| {
-            let own = within(&before, &dropped, now);
+            let mut own = within(&before, &dropped, now);
+            for (at, &read) in reads.iter().enumerate() {
+                if let Read::Earlier(earlier) = read {
+                    own[at] = own[earlier];
+                }
+            }
             rebuild.region(b, body, &own, self);
         });
         self.loops.pop();

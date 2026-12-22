@@ -2045,49 +2045,6 @@ fn forwards_only_the_length_of_a_walk_that_always_emits() {
     }
 }
 
-// The two calls to spin are unreachable exactly when a nonempty
-// input leaves a singleton suffix.
-fn suffix_score(p: &mut Program, w: &Walks, width: u64) -> FnId {
-    let drop = crate::sequence::write_drop(p, w.list, w.nat);
-    let length = crate::sequence::write_length(p, w.list, w.nat);
-    let skip = p.intern_number(w.nat, width).unwrap();
-    let spin = p.declare("spin", &[w.nat], w.nat);
-    p.define(spin, |b, args| b.call(spin, args));
-    let fold = p.declare("score", &[w.list, w.nat, w.list], w.nat);
-    p.define(fold, |b, args| {
-        b.match_(args[0], w.list, |b, ctor, fields| {
-            if ctor == w.nil {
-                return args[1];
-            }
-            let xs = args[2];
-            let n = b.known(skip);
-            let rest = b.call(drop, &[xs, n]);
-            let offset = b.call(length, &[rest]);
-            let suffix = b.call(drop, &[xs, offset]);
-            let score = b.match_(xs, w.list, |b, tag, _| {
-                if tag == w.nil {
-                    return fields[0];
-                }
-                b.match_(suffix, w.list, |b, tag, item| {
-                    if tag == w.nil {
-                        return b.call(spin, &[fields[0]]);
-                    }
-                    b.match_(item[1], w.list, |b, tag, _| {
-                        if tag == w.nil {
-                            item[0]
-                        } else {
-                            b.call(spin, &[fields[0]])
-                        }
-                    })
-                })
-            });
-            let sum = b.call(w.add, &[args[1], score]);
-            b.call(fold, &[fields[1], sum, xs])
-        })
-    });
-    fold
-}
-
 #[test]
 fn a_group_of_folds_requires_independent_seeds_and_exhaustive_reads() {
     for dependent in [false, true] {
@@ -2118,78 +2075,28 @@ fn a_group_of_folds_requires_independent_seeds_and_exhaustive_reads() {
 }
 
 #[test]
-fn pairs_independent_folds_across_a_write_only_when_the_second_finishes() {
-    for width in [0, 1, 2] {
-        let (mut p, w) = walks();
-        let fold = suffix_score(&mut p, &w, width);
-        let write = p.declare("write!", &[w.nat], w.nat);
-        let main = p.declare("summary", &[w.list, w.list], w.nat);
-        p.define(main, |b, args| {
-            let empty = b.con(w.nil, &[]);
-            let zero = b.con(w.zero, &[]);
-            let xs = b.call(w.bump, &[args[0], empty]);
-            let sum = b.call(w.total, &[xs, zero]);
-            b.call(write, &[sum]);
-            b.call(fold, &[xs, zero, args[1]])
-        });
-        p.set_entry(main);
-        let original = p.clone();
-        crate::fuse::fuse(&mut p);
-        validate(&p).unwrap();
-        assert_eq!(callees(&p, main).contains(&w.bump), width != 1);
-        if width == 1 {
-            for values in [&[][..], &[2], &[2, 4]] {
-                let args = vec![w.list_of(&p, &[1, 3]), w.list_of(&p, values)];
-                let mut trace = Vec::new();
-                let expected = run(&original, main, args.clone(), &mut vec![]);
-                assert_eq!(run(&p, main, args, &mut trace), expected);
-                assert_eq!(trace, [write]);
-            }
-        }
-    }
-}
-
-#[test]
-fn a_later_fold_can_use_a_literal_seed_but_cannot_depend_on_the_write() {
-    for dependent in [false, true] {
-        let (mut p, w) = walks();
-        let kept = filter_at_least(&mut p, &w);
-        let length = crate::sequence::write_length(&mut p, w.list, w.nat);
-        let literal = p.intern_number(w.nat, 2).unwrap();
-        let write = p.declare("write!", &[w.nat], w.nat);
-        let main = p.declare("summary", &[w.list, w.nat], w.nat);
-        p.define(main, |b, args| {
-            let nil = b.con(w.nil, &[]);
-            let xs = b.call(kept, &[args[0], args[1], nil]);
-            let count = b.call(length, &[xs]);
-            let reported = b.match_(count, w.nat, |b, tag, fields| {
-                if tag == w.zero {
-                    count
-                } else {
-                    b.con(w.succ, &[fields[0]])
-                }
-            });
-            let result = b.call(write, &[reported]);
-            let seed = if dependent { result } else { b.known(literal) };
-            let total = b.call(w.total, &[xs, seed]);
-            b.call(w.add, &[reported, total])
-        });
-        p.set_entry(main);
-        let original = p.clone();
-        crate::fuse::fuse(&mut p);
-        validate(&p).unwrap();
-        assert_eq!(callees(&p, main).contains(&kept), dependent);
-        for values in [&[][..], &[0, 2, 4]] {
-            let args = vec![
-                w.list_of(&p, values),
-                Value(w.succ, vec![Value(w.zero, vec![])]),
-            ];
-            let mut trace = Vec::new();
-            let expected = run(&original, main, args.clone(), &mut vec![]);
-            assert_eq!(run(&p, main, args, &mut trace), expected);
-            assert_eq!(trace, [write]);
-        }
-    }
+fn a_fold_stays_after_a_write_between_it_and_the_first() {
+    let (mut p, w) = walks();
+    let write = p.declare("write!", &[w.nat], w.nat);
+    let main = p.declare("summary", &[w.list], w.nat);
+    p.define(main, |b, args| {
+        let empty = b.con(w.nil, &[]);
+        let zero = b.con(w.zero, &[]);
+        let xs = b.call(w.bump, &[args[0], empty]);
+        let sum = b.call(w.total, &[xs, zero]);
+        b.call(write, &[sum]);
+        b.call(w.total, &[xs, zero])
+    });
+    p.set_entry(main);
+    let original = p.clone();
+    crate::fuse::fuse(&mut p);
+    validate(&p).unwrap();
+    assert!(callees(&p, main).contains(&w.bump));
+    let args = vec![w.list_of(&p, &[1, 3])];
+    let mut trace = Vec::new();
+    let expected = run(&original, main, args.clone(), &mut vec![]);
+    assert_eq!(run(&p, main, args, &mut trace), expected);
+    assert_eq!(trace, [write]);
 }
 
 #[test]
@@ -2359,109 +2266,6 @@ fn keeps_a_reversal_beside_a_push_returned_backwards() {
         let input = vec![w.list_of(&p, values)];
         let expected = run(&original, entry, input.clone(), &mut vec![]);
         assert_eq!(run(&p, entry, input, &mut vec![]), expected);
-    }
-}
-
-/// An effectful walk appending each element it is passed, and the
-/// constructor of its result that holds the list.
-fn appending_reader(p: &mut Program, w: &Walks) -> (FnId, crate::CtorId) {
-    let prepend = crate::sequence::write_prepend(p, w.list, w.reverse);
-    let append = crate::sequence::write_append(p, w.list, w.nat, prepend);
-    let read = p.declare_type("Read");
-    p.define_type(
-        read,
-        &[constructor("Failed", &[]), constructor("Got", &[w.list])],
-    );
-    let got = p.ctor_at(read, 1);
-    let tick = p.declare("tick!", &[], w.nat);
-    let reading = p.declare("read!", &[w.list; 2], read);
-    p.define(reading, |b, args| {
-        b.match_(args[0], w.list, |b, c, f| {
-            if c == w.nil {
-                return b.con(got, &[args[1]]);
-            }
-            b.call(tick, &[]);
-            let grown = b.call(append, &[args[1], f[0]]);
-            b.call(reading, &[f[1], grown])
-        })
-    });
-    (reading, got)
-}
-
-/// A fold that pushes each element not zero and reverses what it built at
-/// the end, stopping at a zero.
-fn gathering_fold(p: &mut Program, w: &Walks) -> FnId {
-    let gathered = p.declare_type("Gathered");
-    p.define_type(
-        gathered,
-        &[constructor("Stopped", &[]), constructor("All", &[w.list])],
-    );
-    let (stopped, all) = (p.ctor_at(gathered, 0), p.ctor_at(gathered, 1));
-    let gather = p.declare("gather", &[w.list; 2], gathered);
-    p.define(gather, |b, args| {
-        b.match_(args[0], w.list, |b, c, f| {
-            if c == w.nil {
-                let empty = b.con(w.nil, &[]);
-                let built = b.call(w.reverse, &[args[1], empty]);
-                return b.con(all, &[built]);
-            }
-            b.match_(f[0], w.nat, |b, c, _| {
-                if c == w.zero {
-                    return b.con(stopped, &[]);
-                }
-                let built = b.con(w.cons, &[f[0], args[1]]);
-                b.call(gather, &[f[1], built])
-            })
-        })
-    });
-    gather
-}
-
-/// An entry folding what the reader read, the fold started from `seed`.
-fn read_then_gathered(p: &mut Program, w: &Walks, seed: &[u64]) -> (FnId, FnId) {
-    let (reading, got) = appending_reader(p, w);
-    let gather = gathering_fold(p, w);
-    let gathered = p.function(gather).result;
-    let stopped = p.ctor_at(gathered, 0);
-    let seed = w.list_of(p, seed);
-    let read = p.function(reading).result;
-    let entry = p.declare("start!", &[w.list], gathered);
-    p.define(entry, |b, args| {
-        let empty = b.con(w.nil, &[]);
-        let result = b.call(reading, &[args[0], empty]);
-        b.match_(result, read, |b, c, f| {
-            if c != got {
-                return b.con(stopped, &[]);
-            }
-            let seed = b.value(w.list, &seed).unwrap();
-            let seed = b.known(seed);
-            b.call(gather, &[f[0], seed])
-        })
-    });
-    p.set_entry(entry);
-    (entry, gather)
-}
-
-#[test]
-fn a_fold_streamed_from_an_empty_seed_appends() {
-    for (seed, reversals) in [(&[][..], 0), (&[7, 8], 1)] {
-        let (mut p, w) = walks();
-        let (entry, gather) = read_then_gathered(&mut p, &w, seed);
-        validate(&p).unwrap();
-        let original = p.clone();
-        crate::fuse::fuse(&mut p);
-        validate(&p).unwrap();
-        let worker = super::named(&p, "read!+gather");
-        assert_eq!(super::calls_to(&p, entry, gather), 0);
-        assert_eq!(super::calls_to(&p, worker, w.reverse), reversals);
-        for values in [&[][..], &[1, 3, 2], &[1, 3, 0, 2]] {
-            let input = vec![w.list_of(&p, values)];
-            let mut effects = vec![];
-            let expected = run(&original, entry, input.clone(), &mut effects);
-            let mut fused = vec![];
-            assert_eq!(run(&p, entry, input, &mut fused), expected);
-            assert_eq!(fused, effects);
-        }
     }
 }
 

@@ -279,8 +279,9 @@ fn a_search_and_a_sum_still_share_their_producer() {
           args.get(1).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
           xs = List.range(8192).map(|n| (n * 7) % 8192)
           found = xs.fold(False, |seen, x| seen | x == at)
+          total = xs.sum()
           host.println!(found.inspect())
-          host.println!(xs.sum().inspect())
+          host.println!(total.inspect())
           host.exit!(0)
         )",
     );

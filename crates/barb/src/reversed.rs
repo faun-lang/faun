@@ -52,55 +52,6 @@ pub(crate) fn unreversed(program: &mut Program) {
     }
 }
 
-/// A walk built forwards for one caller, which copies its body: what
-/// [`Forwards::written`] has in place of each expression copied.
-pub(super) struct Forwards(Vec<(Walk, FnId)>);
-
-impl Forwards {
-    /// What `walk` changes to append to each accumulator `starts_empty`
-    /// names, a parameter the caller passes an empty list. Every caller of
-    /// [`unreversed`]'s walks starts them so; here only this one need.
-    ///
-    /// The caller edits its copy by the identity of each expression, so a
-    /// change is kept only where its expression stands once in the body.
-    pub(super) fn of(
-        program: &mut Program,
-        recognised: &Recognised,
-        walk: FnId,
-        starts_empty: &dyn Fn(usize) -> bool,
-    ) -> Self {
-        let Some(body) = program.function(walk).body() else {
-            return Self(Vec::new());
-        };
-        if recognised.is_recognised(walk) {
-            return Self(Vec::new());
-        }
-        let walks: Vec<Walk> = (0..program.params(walk).len())
-            .filter(|&at| starts_empty(at))
-            .filter_map(|at| Walk::read(program, recognised, walk, at))
-            .filter(|found| {
-                let stands = |id: &ExprId| found.changes.contains_key(id);
-                super::walk::within(program, body).filter(stands).count() == found.changes.len()
-            })
-            .collect();
-        let appended = walks.into_iter().filter_map(|found| {
-            let append = append(program, recognised, &found)?;
-            Some((found, append))
-        });
-        Self(appended.collect())
-    }
-
-    /// `expr`, the copy of the walk's expression `id`, as the walk built
-    /// forwards has it.
-    pub(super) fn written(&self, program: &mut Program, id: ExprId, expr: Expr) -> Expr {
-        let changed = self.0.iter().find_map(|(walk, append)| {
-            let change = walk.changes.get(&id)?;
-            Some(change.written(&mut program.terms, *append, expr))
-        });
-        changed.unwrap_or(expr)
-    }
-}
-
 /// The definition putting one element after a list of the walk's type:
 /// found among those recognized, or written.
 fn append(program: &mut Program, recognised: &Recognised, walk: &Walk) -> Option<FnId> {
