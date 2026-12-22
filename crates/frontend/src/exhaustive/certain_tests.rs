@@ -82,7 +82,7 @@ impl Coverage<'_> {
     fn always_matches(&self, value: &t::Expr, pattern: &t::Pattern) -> bool {
         let rows = t::Pattern::rows(std::slice::from_ref(pattern));
         let ends = from_the_end(&rows, 1);
-        let rows = rows.iter().map(|row| self.row(row, &ends)).collect();
-        self.missing(rows, &[Some(value.ty)], 1).is_empty()
+        let rows: Vec<_> = rows.iter().map(|row| self.row(row, &ends)).collect();
+        self.missing(&rows, &[Some(value.ty)], 1).is_empty()
     }
 }

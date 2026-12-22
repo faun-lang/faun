@@ -88,8 +88,8 @@ fn covered(
             .flat_map(|clause| t::Pattern::rows(&clause.patterns))
             .collect();
         let ends = from_the_end(&rows, columns.len());
-        let rows = rows.iter().map(|row| checker.row(row, &ends)).collect();
-        let missing = checker.missing(rows, &columns, ENUMERATED);
+        let rows: Vec<_> = rows.iter().map(|row| checker.row(row, &ends)).collect();
+        let missing = checker.missing(&rows, &columns, ENUMERATED);
         if !missing.is_empty() {
             let text = cx.source(function.module).text();
             return Err(checker.uncovered_function(function, clauses, &missing, &ends, text));
@@ -129,9 +129,9 @@ fn covered(
                 .flat_map(|arm| t::Pattern::rows(std::slice::from_ref(&arm.pattern)))
                 .collect();
             let ends = from_the_end(&rows, 1);
-            let rows = rows.iter().map(|row| checker.row(row, &ends)).collect();
+            let rows: Vec<_> = rows.iter().map(|row| checker.row(row, &ends)).collect();
             let column = [Some(value.ty)];
-            let missing = checker.missing(rows, &column, ENUMERATED);
+            let missing = checker.missing(&rows, &column, ENUMERATED);
             if !missing.is_empty() {
                 return Err(checker.uncovered_match(function.module, value, arms, &missing, &ends));
             }
@@ -463,7 +463,7 @@ impl<'a> Coverage<'a> {
 
     fn missing(
         &self,
-        rows: Vec<Vec<Pattern>>,
+        rows: &[Vec<Pattern>],
         columns: &[Column],
         budget: usize,
     ) -> Vec<Vec<Pattern>> {
@@ -473,233 +473,51 @@ impl<'a> Coverage<'a> {
         if columns.is_empty() {
             return vec![Vec::new()];
         }
-        if is_empty_row(&columns[0]) {
+        let column = &columns[0];
+        if is_empty_row(column) {
             return Vec::new();
         }
-        let heads = || rows.iter().map(|row| &row[0]);
-        if heads().any(|head| matches!(head, Pattern::Record(_))) {
-            return self.missing_record(rows, columns, budget);
+        let shapes = self.shapes(rows.iter().map(|row| &row[0]), column);
+        if shapes.is_empty() {
+            let is_of_unknown_type = rows
+                .iter()
+                .any(|row| matches!(row[0], Pattern::Constructor(..) | Pattern::Tag(..)));
+            if is_of_unknown_type {
+                return Vec::new();
+            }
+            return self.missing_default(rows, columns, budget);
         }
-        if let Some(arity) = heads().find_map(|head| match head {
-            Pattern::Tuple(members) => Some(members.len()),
-            _ => None,
-        }) {
-            return self.missing_tuple(rows, columns, arity, budget);
+        let mut found = Vec::new();
+        for shape in &shapes {
+            let opened = self.all_opened(rows, shape);
+            let nested = self.nested(columns, shape);
+            let missing = self.missing(&opened, &nested, budget - found.len());
+            found.extend(missing.into_iter().map(|mut fields| {
+                let rest = fields.split_off(shape.arity());
+                let mut row = vec![shape.of(fields)];
+                row.extend(rest);
+                row
+            }));
         }
-        if heads().any(|head| matches!(head, Pattern::Tag(..))) {
-            return self.missing_tag(&rows, columns, budget);
+        // Only a wildcard can cover tags from an open row tail.
+        if is_open(column) {
+            found.extend(self.missing_default(rows, columns, budget - found.len()));
         }
-        let owner = heads().find_map(|head| match head {
-            Pattern::Constructor(name, _) => Some(self.owners.get(name).copied()),
-            _ => None,
-        });
-        match owner {
-            Some(None) => Vec::new(),
-            Some(Some(owner)) => self.missing_constructor(&rows, columns, owner, budget),
-            None => self.missing_default(rows, columns, budget),
-        }
+        found
     }
 
     fn missing_default(
         &self,
-        rows: Vec<Vec<Pattern>>,
+        rows: &[Vec<Pattern>],
         columns: &[Column],
         budget: usize,
     ) -> Vec<Vec<Pattern>> {
-        let rest = rows
-            .into_iter()
-            .filter(|row| matches!(row[0], Pattern::Wild))
-            .map(|row| row[1..].to_vec())
-            .collect();
-        let mut missing = self.missing(rest, &columns[1..], budget);
+        let rest = after(rows, |found| matches!(found, Pattern::Wild));
+        let mut missing = self.missing(&rest, &columns[1..], budget);
         for row in &mut missing {
             row.insert(0, Pattern::Wild);
         }
         missing
-    }
-
-    fn missing_under(
-        &self,
-        specialized: Vec<Vec<Pattern>>,
-        nested: &[Column],
-        arity: usize,
-        budget: usize,
-        whole: impl Fn(Vec<Pattern>) -> Pattern,
-    ) -> Vec<Vec<Pattern>> {
-        self.missing(specialized, nested, budget)
-            .into_iter()
-            .map(|mut fields| {
-                let rest = fields.split_off(arity);
-                let mut row = vec![whole(fields)];
-                row.extend(rest);
-                row
-            })
-            .collect()
-    }
-
-    /// Only a wildcard can cover tags from an open row tail.
-    fn missing_tag(
-        &self,
-        rows: &[Vec<Pattern>],
-        columns: &[Column],
-        budget: usize,
-    ) -> Vec<Vec<Pattern>> {
-        let Some(View::Variants(tags, tail)) = columns[0].map(Ty::view) else {
-            return Vec::new();
-        };
-        // Sort tags by name to make missing-case diagnostics deterministic.
-        let mut tags: Vec<_> = tags
-            .iter()
-            .map(|(label, fields)| (*label, fields))
-            .collect();
-        self.symbols.sort_named(&mut tags);
-        let mut found = Vec::new();
-        for (label, field_types) in &tags {
-            let arity = field_types.len();
-            let specialized = rows
-                .iter()
-                .filter_map(|row| {
-                    let mut fields = match &row[0] {
-                        Pattern::Tag(found, fields) if found == label => fields.clone(),
-                        Pattern::Tag(..) => return None,
-                        _ => vec![Pattern::Wild; arity],
-                    };
-                    fields.extend(row[1..].iter().cloned());
-                    Some(fields)
-                })
-                .collect();
-            let mut nested: Vec<Column> = field_types.iter().copied().map(Some).collect();
-            nested.extend(columns[1..].iter().copied());
-            let left = budget - found.len();
-            found.extend(
-                self.missing_under(specialized, &nested, arity, left, |fields| {
-                    Pattern::Tag(*label, fields)
-                }),
-            );
-        }
-        if tail.is_some() {
-            let left = budget - found.len();
-            found.extend(self.missing_default(rows.to_vec(), columns, left));
-        }
-        found
-    }
-
-    /// Use the type's fields when known, because an omitted field matches any
-    /// value.
-    fn missing_record(
-        &self,
-        rows: Vec<Vec<Pattern>>,
-        columns: &[Column],
-        budget: usize,
-    ) -> Vec<Vec<Pattern>> {
-        let (names, field_types): (Vec<Symbol>, Vec<Column>) =
-            if let Some(View::Record(fields, _)) = columns[0].map(Ty::view) {
-                let mut fields: Vec<_> =
-                    fields.iter().map(|(name, ty)| (*name, Some(*ty))).collect();
-                self.symbols.sort_named(&mut fields);
-                fields.into_iter().unzip()
-            } else {
-                let mut names: Vec<Symbol> = rows
-                    .iter()
-                    .filter_map(|row| match &row[0] {
-                        Pattern::Record(fields) => Some(fields.iter().map(|(name, _)| *name)),
-                        _ => None,
-                    })
-                    .flatten()
-                    .collect();
-                names.sort_by(|a, b| self.symbols.order(*a, *b));
-                names.dedup();
-                let unknown = vec![None; names.len()];
-                (names, unknown)
-            };
-        let arity = names.len();
-        let rows = rows
-            .into_iter()
-            .map(|mut row| {
-                let rest = row.split_off(1);
-                let mut fields = match row.pop() {
-                    Some(Pattern::Record(fields)) => names
-                        .iter()
-                        .map(|name| {
-                            fields
-                                .iter()
-                                .find(|(found, _)| found == name)
-                                .map_or(Pattern::Wild, |(_, field)| field.clone())
-                        })
-                        .collect(),
-                    _ => vec![Pattern::Wild; arity],
-                };
-                fields.extend(rest);
-                fields
-            })
-            .collect();
-        let mut nested = field_types;
-        nested.extend(columns[1..].iter().copied());
-        self.missing_under(rows, &nested, arity, budget, |fields| {
-            Pattern::Record(names.iter().copied().zip(fields).collect())
-        })
-    }
-
-    fn missing_tuple(
-        &self,
-        rows: Vec<Vec<Pattern>>,
-        columns: &[Column],
-        arity: usize,
-        budget: usize,
-    ) -> Vec<Vec<Pattern>> {
-        let rows = rows
-            .into_iter()
-            .map(|mut row| {
-                let rest = row.split_off(1);
-                let mut members = match row.pop() {
-                    Some(Pattern::Tuple(members)) => members,
-                    _ => vec![Pattern::Wild; arity],
-                };
-                members.extend(rest);
-                members
-            })
-            .collect();
-        let mut nested: Vec<Column> = match columns[0].map(Ty::view) {
-            Some(View::Tuple(members)) if members.len() == arity => {
-                members.iter().copied().map(Some).collect()
-            }
-            _ => vec![None; arity],
-        };
-        nested.extend(columns[1..].iter().copied());
-        self.missing_under(rows, &nested, arity, budget, Pattern::Tuple)
-    }
-
-    fn missing_constructor(
-        &self,
-        rows: &[Vec<Pattern>],
-        columns: &[Column],
-        owner: Symbol,
-        budget: usize,
-    ) -> Vec<Vec<Pattern>> {
-        let mut found = Vec::new();
-        for &(constructor, arity) in &self.constructors[&owner] {
-            let specialized = rows
-                .iter()
-                .filter_map(|row| {
-                    let mut fields = match self.as_constructor(&row[0], owner)? {
-                        Pattern::Wild => vec![Pattern::Wild; arity],
-                        Pattern::Constructor(found, fields) if found == constructor => fields,
-                        _ => return None,
-                    };
-                    fields.extend(row[1..].iter().cloned());
-                    Some(fields)
-                })
-                .collect();
-            let mut nested = self.field_types(&columns[0], constructor, arity);
-            nested.extend(columns[1..].iter().copied());
-            let left = budget - found.len();
-            found.extend(
-                self.missing_under(specialized, &nested, arity, left, |fields| {
-                    Pattern::Constructor(constructor, fields)
-                }),
-            );
-        }
-        found
     }
 
     fn as_constructor(&self, head: &Pattern, owner: Symbol) -> Option<Pattern> {
@@ -826,50 +644,36 @@ impl Coverage<'_> {
             widened[0] = Pattern::Wild;
             return self.is_useful(earlier, &widened, columns);
         }
-        let shapes = match head {
-            Pattern::Range => unreachable!("a range was widened"),
-            Pattern::Wild => {
-                let shapes = self.shapes(earlier, &columns[0]);
-                if shapes.is_empty() || is_open(&columns[0]) {
-                    let rest = after(earlier, |found| matches!(found, Pattern::Wild));
-                    if self.is_useful(&rest, &row[1..], &columns[1..]) {
-                        return true;
-                    }
-                }
-                shapes
+        if matches!(head, Pattern::Number(..) | Pattern::Text(_)) {
+            let rest = after(earlier, |found| {
+                matches!(found, Pattern::Wild) || found == head
+            });
+            return self.is_useful(&rest, &row[1..], &columns[1..]);
+        }
+        let heads = earlier.iter().map(|row| &row[0]).chain([head]);
+        let shapes = self.shapes(heads, &columns[0]);
+        if shapes.is_empty() || (*head == Pattern::Wild && is_open(&columns[0])) {
+            let rest = after(earlier, |found| matches!(found, Pattern::Wild));
+            if self.is_useful(&rest, &row[1..], &columns[1..]) {
+                return true;
             }
-            Pattern::Number(..) | Pattern::Text(_) => {
-                let rest = after(earlier, |found| {
-                    matches!(found, Pattern::Wild) || found == head
-                });
-                return self.is_useful(&rest, &row[1..], &columns[1..]);
-            }
-            Pattern::Constructor(name, fields) => vec![Shape::Constructor(*name, fields.len())],
-            Pattern::Tag(label, fields) => vec![Shape::Tag(*label, fields.len())],
-            Pattern::Tuple(members) => vec![Shape::Tuple(members.len())],
-            Pattern::Record(_) => {
-                let written = earlier.iter().map(|row| &row[0]).chain([head]);
-                vec![Shape::Record(field_names(written))]
-            }
-        };
+        }
         shapes.iter().any(|shape| {
-            let Some(row) = self.opened(row, shape) else {
-                return false;
-            };
-            let earlier: Vec<_> = earlier
-                .iter()
-                .filter_map(|row| self.opened(row, shape))
-                .collect();
-            let mut nested = self.shape_columns(&columns[0], shape);
-            nested.extend(columns[1..].iter().copied());
-            self.is_useful(&earlier, &row, &nested)
+            self.opened(row, shape).is_some_and(|row| {
+                let earlier = self.all_opened(earlier, shape);
+                self.is_useful(&earlier, &row, &self.nested(columns, shape))
+            })
         })
     }
 
-    /// The shapes a value of the column can have, where `rows` look inside it.
-    fn shapes(&self, rows: &[Vec<Pattern>], column: &Column) -> Vec<Shape> {
-        let heads = || rows.iter().map(|row| &row[0]);
-        heads()
+    /// The shapes a value of the column can have, where `heads` look inside it.
+    fn shapes<'p>(
+        &self,
+        heads: impl Iterator<Item = &'p Pattern> + Clone,
+        column: &Column,
+    ) -> Vec<Shape> {
+        heads
+            .clone()
             .find_map(|head| match head {
                 Pattern::Constructor(name, _) => {
                     let owner = self.owners.get(name)?;
@@ -881,18 +685,51 @@ impl Coverage<'_> {
                     )
                 }
                 Pattern::Tag(..) => match column.map(Ty::view) {
-                    Some(View::Variants(tags, _)) => Some(
-                        tags.iter()
-                            .map(|(label, fields)| Shape::Tag(*label, fields.len()))
-                            .collect(),
-                    ),
+                    Some(View::Variants(tags, _)) => {
+                        // Sort tags by name to make missing-case diagnostics
+                        // deterministic.
+                        let mut tags: Vec<_> = tags
+                            .iter()
+                            .map(|(label, fields)| (*label, fields.len()))
+                            .collect();
+                        self.symbols.sort_named(&mut tags);
+                        Some(
+                            tags.into_iter()
+                                .map(|(label, arity)| Shape::Tag(label, arity))
+                                .collect(),
+                        )
+                    }
                     _ => None,
                 },
                 Pattern::Tuple(members) => Some(vec![Shape::Tuple(members.len())]),
-                Pattern::Record(_) => Some(vec![Shape::Record(field_names(heads()))]),
+                Pattern::Record(_) => {
+                    Some(vec![Shape::Record(self.field_names(heads.clone(), column))])
+                }
                 Pattern::Wild | Pattern::Number(..) | Pattern::Range | Pattern::Text(_) => None,
             })
             .unwrap_or_default()
+    }
+
+    /// Use the type's fields when known, because an omitted field matches any
+    /// value.
+    fn field_names<'p>(
+        &self,
+        heads: impl Iterator<Item = &'p Pattern>,
+        column: &Column,
+    ) -> Vec<Symbol> {
+        let mut names: Vec<_> = match column.map(Ty::view) {
+            Some(View::Record(fields, _)) => fields.iter().map(|(name, _)| *name).collect(),
+            _ => heads
+                .filter_map(|head| match head {
+                    Pattern::Record(fields) => Some(fields.iter().map(|(name, _)| *name)),
+                    _ => None,
+                })
+                .flatten()
+                .collect(),
+        };
+        names.sort_by(|a, b| self.symbols.order(*a, *b));
+        names.dedup();
+        names
     }
 
     /// Replace a row's first pattern by the ones inside it, where it can match
@@ -923,6 +760,19 @@ impl Coverage<'_> {
         };
         fields.extend(row[1..].iter().cloned());
         Some(fields)
+    }
+
+    fn all_opened(&self, rows: &[Vec<Pattern>], shape: &Shape) -> Vec<Vec<Pattern>> {
+        rows.iter()
+            .filter_map(|row| self.opened(row, shape))
+            .collect()
+    }
+
+    /// The columns of [`Self::opened`] rows.
+    fn nested(&self, columns: &[Column], shape: &Shape) -> Vec<Column> {
+        let mut nested = self.shape_columns(&columns[0], shape);
+        nested.extend(columns[1..].iter().copied());
+        nested
     }
 
     fn shape_columns(&self, column: &Column, shape: &Shape) -> Vec<Column> {
@@ -968,6 +818,16 @@ impl Shape {
             Self::Record(names) => names.len(),
         }
     }
+
+    /// The pattern of this shape with `fields` inside it.
+    fn of(&self, fields: Vec<Pattern>) -> Pattern {
+        match self {
+            Self::Constructor(name, _) => Pattern::Constructor(*name, fields),
+            Self::Tag(label, _) => Pattern::Tag(*label, fields),
+            Self::Tuple(_) => Pattern::Tuple(fields),
+            Self::Record(names) => Pattern::Record(names.iter().copied().zip(fields).collect()),
+        }
+    }
 }
 
 fn after(rows: &[Vec<Pattern>], keep: impl Fn(&Pattern) -> bool) -> Vec<Vec<Pattern>> {
@@ -986,19 +846,6 @@ fn is_open(column: &Column) -> bool {
     matches!(column.map(Ty::view), Some(View::Variants(_, Some(_))))
 }
 
-fn field_names<'p>(patterns: impl Iterator<Item = &'p Pattern>) -> Vec<Symbol> {
-    let mut names: Vec<_> = patterns
-        .filter_map(|pattern| match pattern {
-            Pattern::Record(fields) => Some(fields.iter().map(|(name, _)| *name)),
-            _ => None,
-        })
-        .flatten()
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    names
-}
-
 impl Coverage<'_> {
     fn covered_alone(
         &self,
@@ -1013,8 +860,8 @@ impl Coverage<'_> {
         let columns = written.columns();
         let rows = [patterns.to_vec()];
         let ends = from_the_end(&rows, columns.len());
-        let rows = rows.iter().map(|row| self.row(row, &ends)).collect();
-        let missing = self.missing(rows, &columns, ENUMERATED);
+        let rows: Vec<_> = rows.iter().map(|row| self.row(row, &ends)).collect();
+        let missing = self.missing(&rows, &columns, ENUMERATED);
         if missing.is_empty() {
             return match written {
                 Alone::Binding(binding) => destructured(module, binding),
