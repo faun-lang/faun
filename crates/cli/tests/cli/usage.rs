@@ -264,3 +264,17 @@ fn closed_pipe() -> std::process::Stdio {
     let (_, writer) = std::io::pipe().unwrap();
     writer.into()
 }
+
+#[test]
+fn source_without_its_suffix_names_the_file() {
+    let package = Package::new("suffix", "main!(host) -> host.exit!(0)");
+    let Ran { status, stderr, .. } = faun_in(package.root(), &["check", "main"]);
+    assert_eq!(status, Some(1));
+    assert!(stderr.starts_with("error: cannot read `main`"), "{stderr}");
+    assert!(
+        stderr.ends_with("= help: did you mean `main.fn`?\n"),
+        "{stderr}"
+    );
+    let Ran { stderr, .. } = faun_in(package.root(), &["check", "other"]);
+    assert!(!stderr.contains("help"), "{stderr}");
+}

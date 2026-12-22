@@ -30,7 +30,7 @@ mod runner;
 mod stack;
 mod targets;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use args::{Command, Invocation, Reports};
@@ -227,7 +227,20 @@ fn test(
 }
 
 fn resolve_packages(source: &Path) -> Result<Packages, Diagnostic> {
-    Fetcher::new()?.resolve(source)
+    Fetcher::new()?
+        .resolve(source)
+        .map_err(|error| match file_with_suffix(source) {
+            Some(file) => error.help(format!("did you mean `{}`?", file.display())),
+            None => error,
+        })
+}
+
+/// `hello.fn` where the path given is `hello` and only the file is there.
+fn file_with_suffix(source: &Path) -> Option<PathBuf> {
+    let mut path = source.as_os_str().to_owned();
+    path.push(".fn");
+    let file = PathBuf::from(path);
+    (!source.exists() && file.is_file()).then_some(file)
 }
 
 fn fetch(source: &Path) -> Result<(), Diagnostic> {
