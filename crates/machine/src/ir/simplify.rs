@@ -2,7 +2,6 @@
 
 mod division;
 mod float_order;
-mod float_sign;
 mod guarded;
 mod interval;
 mod lookup;
@@ -490,29 +489,6 @@ impl rewrite::Pass for Simplify<'_> {
                 });
                 self.folded[results[0].index()] = Some(result);
                 rebuild.stands_for(results[0], b.constant(Class::Word, result));
-                true
-            }
-            Op::Compare {
-                relation: Relation::Less,
-                left,
-                right,
-            } => {
-                let Some(float_sign::Difference {
-                    format,
-                    left: a,
-                    right: c,
-                }) = self
-                    .wrote
-                    .nonnegative_difference(rebuild.source(), left, right)
-                else {
-                    return false;
-                };
-                let bounded = b.compare(
-                    Relation::FloatNotAbove(format),
-                    rebuild.value(c),
-                    rebuild.value(a),
-                );
-                rebuild.stands_for(results[0], bounded);
                 true
             }
             Op::Compare {
