@@ -9,8 +9,8 @@
 //! A loop is written out where every test that decides whether it leaves
 //! reads only constants in every round, its rounds are at most
 //! [`MOST_ROUNDS`], and the rounds together hold at most [`MOST_WRITTEN`]
-//! instructions. One holding another loop is left as it is, and so is one
-//! that adds to a buffer.
+//! instructions that writing them out does not fold away. One holding
+//! another loop is left as it is, and so is one that adds to a buffer.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -21,7 +21,8 @@ use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 /// The most rounds written out, the last of which only leaves.
 const MOST_ROUNDS: usize = 9;
 
-/// The most instructions the rounds of one loop may come to.
+/// The most instructions the rounds of one loop may come to, without the
+/// constants and what is worked out from them.
 const MOST_WRITTEN: usize = 192;
 
 /// `source` with each loop of a few known rounds written out, if any is.
@@ -92,6 +93,8 @@ struct Counted<'a> {
     round: HashMap<ValueId, u64>,
     /// Which arm each deciding branch of this round took, in order.
     taken: Vec<bool>,
+    /// How many instructions the rounds so far leave to run.
+    written: usize,
 }
 
 impl<'a> Counted<'a> {
@@ -101,13 +104,13 @@ impl<'a> Counted<'a> {
             constants,
             round: HashMap::default(),
             taken: Vec::new(),
+            written: 0,
         }
     }
 
     /// The arms each round takes, where the loop is one to write out.
     fn rounds(mut self, initial: super::Range, body: RegionId) -> Option<Vec<Vec<bool>>> {
         let source = self.source;
-        let size = source.walk_within(body).count();
         if source
             .walk_within(body)
             .any(|(op, _)| matches!(op, Op::Loop { .. }) || grows(op))
@@ -122,7 +125,7 @@ impl<'a> Counted<'a> {
             .collect();
         let mut rounds = Vec::new();
         loop {
-            if rounds.len() == MOST_ROUNDS || (rounds.len() + 1) * size > MOST_WRITTEN {
+            if rounds.len() == MOST_ROUNDS || self.written > MOST_WRITTEN {
                 return None;
             }
             self.enter(params, &passed);
@@ -131,7 +134,7 @@ impl<'a> Counted<'a> {
             };
             rounds.push(std::mem::take(&mut self.taken));
             match left.exit {
-                Exit::Break => return Some(rounds),
+                Exit::Break => return (self.written <= MOST_WRITTEN).then_some(rounds),
                 Exit::Continue => {
                     passed = source
                         .values(left.values)
@@ -154,6 +157,24 @@ impl<'a> Counted<'a> {
                 self.round.insert(param, wrap(class, number));
             }
         }
+    }
+
+    /// How many instructions writing `op` out leaves to run.
+    fn left_to_run(&self, op: Op) -> usize {
+        let within = match op {
+            Op::Constant { .. } | Op::Convert { .. } => return 0,
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => [then_region, else_region]
+                .into_iter()
+                .flat_map(|arm| self.source.walk(arm))
+                .map(|(&op, _)| self.left_to_run(op))
+                .sum(),
+            _ => 0,
+        };
+        within + 1
     }
 
     fn known(&self, value: ValueId) -> Option<u64> {
@@ -192,6 +213,8 @@ impl<'a> Counted<'a> {
                         && let Some(number) = self.folded(op, source.class(result))
                     {
                         self.round.insert(result, number);
+                    } else {
+                        self.written += self.left_to_run(op);
                     }
                 }
             }
