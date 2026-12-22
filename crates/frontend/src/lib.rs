@@ -22,6 +22,7 @@ mod barb_lower;
 pub mod blessed;
 mod callbacks;
 pub mod check;
+mod circular_values;
 pub mod context;
 mod debug;
 pub mod declarations;

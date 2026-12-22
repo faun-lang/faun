@@ -8,7 +8,9 @@ use crate::library::{LoadedWithLibrary, Types};
 use crate::packages::Packages;
 use crate::platform::DebugMode;
 use crate::{Diagnostic, Platform, ResolvedProgram, WithWarnings};
-use crate::{check, declarations, derive, exhaustive, hir, host, typed, unused_definitions};
+use crate::{
+    check, circular_values, declarations, derive, exhaustive, hir, host, typed, unused_definitions,
+};
 
 /// Typed definitions and the source and symbol tables needed to inspect them.
 #[derive(Debug)]
@@ -137,6 +139,7 @@ pub(crate) fn check_program(
     types: Types,
 ) -> Result<Types, Diagnostic> {
     let declarations = declarations::normalize(program);
+    cx.report(circular_values::check(&declarations, &cx.symbols))?;
     let derived = derive::requested(declarations, cx)?;
     let Types {
         environment,
