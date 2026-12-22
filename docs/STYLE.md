@@ -155,6 +155,20 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
 - **Offer no second spelling for speed.** The language promises nothing
   about running time.
 
+### Method order
+
+`faun docs` uses source order for both the page and its sidebar.
+
+- **Start with the basics.** Put constructors and simple queries first,
+  then common operations before specialized ones.
+- **Keep related methods together.** Put the simplest first, as in
+  `map` and `try_map`. Keep pairs side by side, as in `keep`, `drop`,
+  `keep_if`, `drop_if`.
+- **Use the same relative order on related types.** For example, both
+  `Map` and `SortedMap` have `insert`, `update`, `update_or`, then `remove`.
+- **Finish with general methods** such as `equals`, `hash_into` and
+  `inspect`.
+
 ## Documentation
 
 `faun docs` shows the comment directly above a public definition. Its first
