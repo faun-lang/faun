@@ -141,6 +141,131 @@ F32 : U32.(
   expect F32.of_decimal(25, 4) == 2.5e-3
   expect F32.of_decimal(1, 400) == 0.0
 
+  # Converts the natural exactly, or returns `Error(Inexact)` when no `F32` equals
+  # it.
+  #
+  # Every natural up to `2^24` converts, and a larger one where the format holds
+  # it exactly. It rejects where `round_of_nat` rounds, as a word's `from_nat`
+  # rejects where its `wrap` wraps.
+  from_nat : Nat -> Result(F32, [Inexact])
+  from_nat(n) -> exact_int32(round_of_nat(n), Int.of_nat(n))
+  expect F32.from_nat(3) == Ok(3.0)
+  expect F32.from_nat(16777217) == Error(Inexact)
+  expect F32.from_nat(16777218) == Ok(16777218.0)
+
+  # Converts the natural to the nearest value, rounding ties to even.
+  #
+  # Every natural up to `2^24` converts exactly. A natural too large for the
+  # format becomes `infinity`. A numeral without a point is never a float, so
+  # this is how a natural becomes one. See also `from_nat`, which rejects what
+  # it would round.
+  round_of_nat : Nat -> F32
+  round_of_nat(n)
+    if n < 0x800000 then sub(wrap32(n + 0x4b000000), two_to_23)
+    if n < 0x1000000 then wrap32(n + 0x4a800000)
+    if n < 0x100000000 then add(
+      sub(wrap32(n / 0x10000 + 0x53000000), two_to_39),
+      sub(wrap32(n % 0x10000 + 0x4b000000), two_to_23),
+    )
+    else wrap32(round_pack(binary32, False, n, 450))
+  expect F32.round_of_nat(3) == 3.0
+  expect F32.round_of_nat(8388609) == 8388609.0
+  expect F32.round_of_nat(16777217) == 16777216.0
+  expect F32.round_of_nat(16777219) == 16777220.0
+  expect F32.round_of_nat(4294967295) == 4294967296.0
+  expect F32.round_of_nat(4294967167) == 4294967040.0
+  expect F32.round_of_nat(4294967296) == 4294967296.0
+  expect F32.round_of_nat(2.pow(128)) == F32.infinity
+
+  # Converts the integer exactly, or returns `Error(Inexact)` when no `F32` equals
+  # it.
+  #
+  # Every integer within `2^24` of zero converts. See also `round_of_int`.
+  from_int : Int -> Result(F32, [Inexact])
+  from_int(i) -> exact_int32(round_of_int(i), i)
+  expect F32.from_int(-3) == Ok(-3.0)
+
+  # Converts the integer to the nearest value, rounding ties to even.
+  #
+  # See also `from_int`, which rejects what it would round.
+  round_of_int : Int -> F32
+  round_of_int(Pos(n)) -> round_of_nat(n)
+  round_of_int(NegSucc(n)) -> neg(round_of_nat(n + 1))
+  expect F32.round_of_int(-3) == -3.0
+  expect F32.round_of_int(-16777217) == -16777216.0
+
+  # Converts the `U8` to an `F32`, exactly.
+  #
+  # Every `U8` fits in the 24 bits of precision. See also `round_of_nat`.
+  of_u8 : U8 -> F32
+  of_u8(w) -> round_of_nat(U8.to_nat(w))
+  expect F32.of_u8(7) == 7.0
+
+  # Converts the `U16` to an `F32`, exactly.
+  #
+  # Every `U16` fits in the 24 bits of precision. See also `round_of_nat`.
+  of_u16 : U16 -> F32
+  of_u16(w) -> round_of_nat(U16.to_nat(w))
+  expect F32.of_u16(7) == 7.0
+
+  # Converts the `U32` to the nearest `F32`, rounding ties to even.
+  #
+  # A value above `2^24` may not be exact. See also `from_nat`, which rejects
+  # what it would round.
+  round_of_u32 : U32 -> F32
+  round_of_u32(w) -> round_of_nat(U32.to_nat(w))
+  expect F32.round_of_u32(7) == 7.0
+  expect F32.round_of_u32(16777217) == 16777216.0
+
+  # Converts the `U64` to the nearest `F32`, rounding ties to even.
+  #
+  # A value above `2^24` may not be exact. See also `from_nat`, which rejects
+  # what it would round.
+  round_of_u64 : U64 -> F32
+  round_of_u64(w) -> round_of_nat(U64.to_nat(w))
+  expect F32.round_of_u64(7) == 7.0
+
+  # Converts the `F64` exactly, or returns `Error(Inexact)` when no `F32` equals
+  # it.
+  #
+  # An infinity, either zero and the NaN are exact. A writer that stores a
+  # number in four bytes where that loses nothing, as CBOR does, asks this.
+  # See also `round_of_f64`.
+  from_f64 : F64 -> Result(F32, [Inexact])
+  from_f64(x) -> exact32(round_of_f64(x), x)
+  expect F32.from_f64(1.5) == Ok(1.5)
+  expect F32.from_f64(0.1) == Error(Inexact)
+  expect F32.from_f64(F64.of_f32(0.1)) == Ok(0.1)
+  expect F32.from_f64(1.0e300) == Error(Inexact)
+  expect F32.from_f64(F64.of_bits(0x3690000000000000)) == Error(Inexact)
+  expect F32.from_f64(-0.0) == Ok(-0.0)
+  expect F32.from_f64(F64.infinity.neg()) == Ok(F32.infinity.neg())
+  expect F32.from_f64(F64.nan) == Ok(F32.nan)
+
+  # Converts the `F64` to the nearest `F32`, rounding ties to even.
+  #
+  # A finite value too large becomes an infinity of its sign, and one too small
+  # a zero of its sign. An infinity stays one, and the NaN stays the NaN. See
+  # also `from_f64`, which rejects what it would round, and `F64.of_f32`, the
+  # way back.
+  round_of_f64 : F64 -> F32
+  round_of_f64(x) ->
+    wrap32(convert(binary64, binary32, unpack(binary64, U64.to_nat(F64.to_bits(x)))))
+  expect F32.round_of_f64(1.5) == 1.5
+  expect F32.round_of_f64(0.1).to_bits() == 0x3dcccccd
+  expect F32.round_of_f64(F64.of_bits(0x3ff0000010000000)) == 1.0                       # a tie, to even
+  expect F32.round_of_f64(F64.of_bits(0x3ff0000030000000)).to_bits() == 0x3f800002      # a tie, to even
+  expect F32.round_of_f64(F64.of_bits(0x47efffffefffffff)) == F32.largest
+  expect F32.round_of_f64(F64.of_bits(0x47effffff0000000)) == F32.infinity              # halfway past the largest
+  expect F32.round_of_f64(F64.largest.neg()) == F32.infinity.neg()
+  expect F32.round_of_f64(F64.of_bits(0x36a0000000000000)) == F32.smallest_subnormal
+  expect F32.round_of_f64(F64.of_bits(0x3690000000000000)) == 0.0                       # half the smallest, to even
+  expect F32.round_of_f64(F64.of_bits(0x3690000000000001)) == F32.smallest_subnormal
+  expect F32.round_of_f64(F64.smallest_subnormal.neg()) == -0.0
+  expect F32.round_of_f64(-0.0) == -0.0
+  expect F32.round_of_f64(F64.infinity) == F32.infinity
+  expect F32.round_of_f64(F64.nan) == F32.nan
+
   # Returns whether the number is zero, `0.0` or `-0.0`.
   is_zero : F32 -> Bool
   is_zero(x) -> magnitude32(x) == 0
@@ -359,131 +484,6 @@ F32 : U32.(
   round_even : F32 -> F32
   round_even(x) -> integral32(x, Even)
   expect F32.round_even(2.5) == 2.0
-
-  # Converts the natural exactly, or returns `Error(Inexact)` when no `F32` equals
-  # it.
-  #
-  # Every natural up to `2^24` converts, and a larger one where the format holds
-  # it exactly. It rejects where `round_of_nat` rounds, as a word's `from_nat`
-  # rejects where its `wrap` wraps.
-  from_nat : Nat -> Result(F32, [Inexact])
-  from_nat(n) -> exact_int32(round_of_nat(n), Int.of_nat(n))
-  expect F32.from_nat(3) == Ok(3.0)
-  expect F32.from_nat(16777217) == Error(Inexact)
-  expect F32.from_nat(16777218) == Ok(16777218.0)
-
-  # Converts the natural to the nearest value, rounding ties to even.
-  #
-  # Every natural up to `2^24` converts exactly. A natural too large for the
-  # format becomes `infinity`. A numeral without a point is never a float, so
-  # this is how a natural becomes one. See also `from_nat`, which rejects what
-  # it would round.
-  round_of_nat : Nat -> F32
-  round_of_nat(n)
-    if n < 0x800000 then sub(wrap32(n + 0x4b000000), two_to_23)
-    if n < 0x1000000 then wrap32(n + 0x4a800000)
-    if n < 0x100000000 then add(
-      sub(wrap32(n / 0x10000 + 0x53000000), two_to_39),
-      sub(wrap32(n % 0x10000 + 0x4b000000), two_to_23),
-    )
-    else wrap32(round_pack(binary32, False, n, 450))
-  expect F32.round_of_nat(3) == 3.0
-  expect F32.round_of_nat(8388609) == 8388609.0
-  expect F32.round_of_nat(16777217) == 16777216.0
-  expect F32.round_of_nat(16777219) == 16777220.0
-  expect F32.round_of_nat(4294967295) == 4294967296.0
-  expect F32.round_of_nat(4294967167) == 4294967040.0
-  expect F32.round_of_nat(4294967296) == 4294967296.0
-  expect F32.round_of_nat(2.pow(128)) == F32.infinity
-
-  # Converts the integer exactly, or returns `Error(Inexact)` when no `F32` equals
-  # it.
-  #
-  # Every integer within `2^24` of zero converts. See also `round_of_int`.
-  from_int : Int -> Result(F32, [Inexact])
-  from_int(i) -> exact_int32(round_of_int(i), i)
-  expect F32.from_int(-3) == Ok(-3.0)
-
-  # Converts the integer to the nearest value, rounding ties to even.
-  #
-  # See also `from_int`, which rejects what it would round.
-  round_of_int : Int -> F32
-  round_of_int(Pos(n)) -> round_of_nat(n)
-  round_of_int(NegSucc(n)) -> neg(round_of_nat(n + 1))
-  expect F32.round_of_int(-3) == -3.0
-  expect F32.round_of_int(-16777217) == -16777216.0
-
-  # Converts the `U8` to an `F32`, exactly.
-  #
-  # Every `U8` fits in the 24 bits of precision. See also `round_of_nat`.
-  of_u8 : U8 -> F32
-  of_u8(w) -> round_of_nat(U8.to_nat(w))
-  expect F32.of_u8(7) == 7.0
-
-  # Converts the `U16` to an `F32`, exactly.
-  #
-  # Every `U16` fits in the 24 bits of precision. See also `round_of_nat`.
-  of_u16 : U16 -> F32
-  of_u16(w) -> round_of_nat(U16.to_nat(w))
-  expect F32.of_u16(7) == 7.0
-
-  # Converts the `U32` to the nearest `F32`, rounding ties to even.
-  #
-  # A value above `2^24` may not be exact. See also `from_nat`, which rejects
-  # what it would round.
-  round_of_u32 : U32 -> F32
-  round_of_u32(w) -> round_of_nat(U32.to_nat(w))
-  expect F32.round_of_u32(7) == 7.0
-  expect F32.round_of_u32(16777217) == 16777216.0
-
-  # Converts the `U64` to the nearest `F32`, rounding ties to even.
-  #
-  # A value above `2^24` may not be exact. See also `from_nat`, which rejects
-  # what it would round.
-  round_of_u64 : U64 -> F32
-  round_of_u64(w) -> round_of_nat(U64.to_nat(w))
-  expect F32.round_of_u64(7) == 7.0
-
-  # Converts the `F64` exactly, or returns `Error(Inexact)` when no `F32` equals
-  # it.
-  #
-  # An infinity, either zero and the NaN are exact. A writer that stores a
-  # number in four bytes where that loses nothing, as CBOR does, asks this.
-  # See also `round_of_f64`.
-  from_f64 : F64 -> Result(F32, [Inexact])
-  from_f64(x) -> exact32(round_of_f64(x), x)
-  expect F32.from_f64(1.5) == Ok(1.5)
-  expect F32.from_f64(0.1) == Error(Inexact)
-  expect F32.from_f64(F64.of_f32(0.1)) == Ok(0.1)
-  expect F32.from_f64(1.0e300) == Error(Inexact)
-  expect F32.from_f64(F64.of_bits(0x3690000000000000)) == Error(Inexact)
-  expect F32.from_f64(-0.0) == Ok(-0.0)
-  expect F32.from_f64(F64.infinity.neg()) == Ok(F32.infinity.neg())
-  expect F32.from_f64(F64.nan) == Ok(F32.nan)
-
-  # Converts the `F64` to the nearest `F32`, rounding ties to even.
-  #
-  # A finite value too large becomes an infinity of its sign, and one too small
-  # a zero of its sign. An infinity stays one, and the NaN stays the NaN. See
-  # also `from_f64`, which rejects what it would round, and `F64.of_f32`, the
-  # way back.
-  round_of_f64 : F64 -> F32
-  round_of_f64(x) ->
-    wrap32(convert(binary64, binary32, unpack(binary64, U64.to_nat(F64.to_bits(x)))))
-  expect F32.round_of_f64(1.5) == 1.5
-  expect F32.round_of_f64(0.1).to_bits() == 0x3dcccccd
-  expect F32.round_of_f64(F64.of_bits(0x3ff0000010000000)) == 1.0                       # a tie, to even
-  expect F32.round_of_f64(F64.of_bits(0x3ff0000030000000)).to_bits() == 0x3f800002      # a tie, to even
-  expect F32.round_of_f64(F64.of_bits(0x47efffffefffffff)) == F32.largest
-  expect F32.round_of_f64(F64.of_bits(0x47effffff0000000)) == F32.infinity              # halfway past the largest
-  expect F32.round_of_f64(F64.largest.neg()) == F32.infinity.neg()
-  expect F32.round_of_f64(F64.of_bits(0x36a0000000000000)) == F32.smallest_subnormal
-  expect F32.round_of_f64(F64.of_bits(0x3690000000000000)) == 0.0                       # half the smallest, to even
-  expect F32.round_of_f64(F64.of_bits(0x3690000000000001)) == F32.smallest_subnormal
-  expect F32.round_of_f64(F64.smallest_subnormal.neg()) == -0.0
-  expect F32.round_of_f64(-0.0) == -0.0
-  expect F32.round_of_f64(F64.infinity) == F32.infinity
-  expect F32.round_of_f64(F64.nan) == F32.nan
 
   # Returns the float with the given bit pattern.
   #
