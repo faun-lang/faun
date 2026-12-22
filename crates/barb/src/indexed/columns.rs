@@ -4,7 +4,7 @@
 
 use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Indexed, Local, Program, Scope, SequenceOperation,
-    TypeShape, copy, type_shape, walk, window,
+    TypeShape, copy, countdown, type_shape, walk,
 };
 use crate::{ConstId, TypeId};
 
@@ -41,7 +41,7 @@ impl Indexed<'_> {
     fn plan(&self, id: FnId) -> Option<Columns> {
         let p = &*self.program;
         let body = p.function(id).body()?;
-        let step = window::countdown(p, id, body)?;
+        let step = countdown(p, id, body)?;
         let args = p.atoms(step.args);
         let arity = p.params(id).len();
         let spine = spine(p, step.step, arity + 1);

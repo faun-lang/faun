@@ -4,7 +4,7 @@
 
 use super::{
     Arm, Atom, Body, Comparison, ConstantView, Expr, ExprId, FnId, Indexed, Local, Operation,
-    Program, Scope, SequenceOperation, TypeShape, copy, scoped, type_shape, walk, window,
+    Program, Scope, SequenceOperation, TypeShape, copy, countdown, scoped, type_shape, walk,
 };
 use crate::inplace::Operations;
 
@@ -76,7 +76,7 @@ impl Indexed<'_> {
         let shape = self.find_producer(id)?;
         let p = &*self.program;
         let body = p.function(id).body()?;
-        let step = window::countdown(p, id, body)?;
+        let step = countdown(p, id, body)?;
         let params = p.params(id);
         let acc = shape.acc;
         let count = shape.count;

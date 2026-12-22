@@ -7,7 +7,6 @@
 
 mod columns;
 mod overwrite;
-mod window;
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -32,7 +31,6 @@ pub(crate) fn positions(program: &mut Program) {
         readers: HashMap::default(),
         elements: HashMap::default(),
         copies: HashMap::default(),
-        loops: Vec::new(),
         program,
     };
     let count = indexed.program.functions().len();
@@ -40,8 +38,7 @@ pub(crate) fn positions(program: &mut Program) {
         .map(FnId::at)
         .filter(|&id| indexed.rewrite(id))
         .collect();
-    let mut copies: Vec<FnId> = indexed.copies.values().copied().collect();
-    copies.append(&mut indexed.loops);
+    let copies: Vec<FnId> = indexed.copies.values().copied().collect();
     super::normalize::reinline(indexed.program, &copies);
     affected.extend(copies);
     affected.sort_unstable();
@@ -78,7 +75,6 @@ struct ListReads {
 }
 
 struct DropRead {
-    expr: ExprId,
     level: usize,
     position: Atom,
 }
@@ -223,7 +219,6 @@ fn replace_argument<T: Copy>(args: &[T], at: usize, replacement: &[T]) -> Vec<T>
 }
 
 struct Site {
-    window: Option<window::Window>,
     call: ExprId,
     reader: FnId,
     list: usize,
@@ -239,7 +234,6 @@ struct Indexed<'a> {
     producers: HashMap<FnId, Option<Producer>>,
     readers: HashMap<(FnId, usize), Option<Reader>>,
     elements: HashMap<FnId, Element>,
-    loops: Vec<FnId>,
     copies: HashMap<(FnId, usize, FnId), FnId>,
 }
 
@@ -324,16 +318,7 @@ impl Indexed<'_> {
             .atoms(args)
             .iter()
             .position(|atom| atom.0.index() == level)?;
-        let direct = call == body.tail || later.contains(&call);
-        let window = if self.reader(reader, list).is_some() {
-            None
-        } else {
-            // Both lengths and the starting index must be in this scope.
-            if !direct {
-                return None;
-            }
-            Some(self.window(body, base, expr, call, list)?)
-        };
+        self.reader(reader, list)?;
         let producer_inputs = producer_inputs
             .iter()
             .enumerate()
@@ -341,7 +326,6 @@ impl Indexed<'_> {
             .map(|(_, &atom)| atom)
             .collect();
         Some(Site {
-            window,
             call,
             reader,
             list,
@@ -600,7 +584,6 @@ impl Indexed<'_> {
                         && args[1].0.index() != list;
                     drop = Some(callee);
                     drops.push(DropRead {
-                        expr,
                         level: bound.len(),
                         position: args[1],
                     });
@@ -731,12 +714,9 @@ impl Indexed<'_> {
         if let Some(&known) = self.copies.get(&key) {
             return Some(known);
         }
-        let reader = self.reader(site.reader, site.list);
+        let reader = self.reader(site.reader, site.list)?;
         let shape = self.producer(site.producer)?;
-        let less = self.less_than(self.program.params(site.producer)[shape.count]);
-        if site.window.is_none() && less.is_none() {
-            return None;
-        }
+        let less = self.less_than(self.program.params(site.producer)[shape.count])?;
         let element = self.element(site.producer);
         let program = &mut *self.program;
         let made_types: Vec<_> = program
@@ -768,26 +748,13 @@ impl Indexed<'_> {
             .filter(|&(at, _)| at != count_at)
             .map(|(_, &atom)| atom)
             .collect();
-        if let Some(window) = &site.window {
-            let inputs = window::Inputs {
-                id,
-                element,
-                locals,
-                kept,
-                count: producer_inputs[count_at],
-            };
-            let loop_id = window.build(program, site, &inputs);
-            self.loops.push(loop_id);
-            return Some(id);
-        }
-        let reader = reader?;
         let read = Read {
             copy: id,
             count: producer_inputs[count_at],
             kept,
             producer_inputs,
             element,
-            less: less?,
+            less,
             item,
         };
         let mut dropped: HashMap<usize, Atom> = HashMap::default();
@@ -825,4 +792,44 @@ impl Indexed<'_> {
                 })
             })
     }
+}
+
+struct Countdown {
+    step: Body,
+    args: crate::Range,
+}
+
+/// A walk that counts one parameter down to zero, calling itself last.
+fn countdown(p: &Program, reader: FnId, body: Body) -> Option<Countdown> {
+    let params = p.params(reader);
+    let arity = params.len();
+    let walk::TopMatch {
+        subject: count,
+        arms,
+    } = walk::top_match(p, body)?;
+    let TypeShape::Natural { empty, push, .. } = type_shape(p, params[count]) else {
+        return None;
+    };
+    let [_, step] = walk::split_arms(p, arms, empty, push)?;
+    // Destructuring a product does not introduce an early exit.
+    let mut tail = step.body.tail;
+    while let Expr::Match(_, arms) = p.expr(tail) {
+        let [only] = p.arms(arms) else { return None };
+        tail = only.body.tail;
+    }
+    let Expr::Call(f, actual) = p.expr(tail) else {
+        return None;
+    };
+    let args = p.atoms(actual);
+    if f != reader
+        || args[count].0.index() != arity
+        || walk::within(p, body)
+            .any(|e| e != tail && matches!(p.expr(e),Expr::Call(id,_) if id==reader))
+    {
+        return None;
+    }
+    Some(Countdown {
+        step: step.body,
+        args: actual,
+    })
 }
