@@ -6,13 +6,17 @@
 //! test instead, so that one branch a round both decides and goes back:
 //! where an arm of a branch goes round, that arm is put before the head, and
 //! where the head is the test, the head is put after the block that goes
-//! round. Entering the loop may then jump once. Only the order changes, so
-//! the allocation is the same.
+//! round. Entering the loop may then jump once.
+//!
+//! Of two arms that meet again, the first jumps over the second. An arm
+//! that only answers constants, as a read past the end does, is most often the
+//! one not taken, so it is put first and the arm that works goes on without
+//! a jump. Only the order changes, so the allocation is the same.
 
 use rustc_hash::FxHashSet as HashSet;
 
-use crate::Register;
 use crate::registers::{BlockId, Code, Terminator, successors};
+use crate::{RegSet, Register};
 
 /// Each block once, the first of each function first.
 #[must_use]
@@ -31,6 +35,9 @@ pub fn order<R: Register>(code: &Code<R>) -> Vec<BlockId> {
                 chain.move_after(exit, head);
             }
         }
+    }
+    for (branch, constant) in flow.constant_arms(&chain) {
+        chain.move_after(constant, branch);
     }
     chain.blocks()
 }
@@ -126,6 +133,50 @@ impl<'a, R: Register> Flow<'a, R> {
                 round,
                 other: self.is_only_way_into(branch, other).then_some(other),
             })
+        })
+    }
+
+    /// Each branch whose first arm jumps over the second where the second
+    /// only answers constants and the first does more, and that second arm.
+    fn constant_arms(&self, chain: &Chain) -> Vec<(BlockId, BlockId)> {
+        let blocks = self.code.blocks.iter_enumerated();
+        blocks
+            .filter_map(|(branch, block)| {
+                let Terminator::Branch {
+                    then_target,
+                    else_target,
+                    ..
+                } = block.terminator
+                else {
+                    return None;
+                };
+                let first = chain.next[branch.index()]?;
+                let second = match first {
+                    first if first == then_target => else_target,
+                    first if first == else_target => then_target,
+                    _ => return None,
+                };
+                let join = chain.next[second.index()]?;
+                let jumped_over = self.jumps_to(second, join)
+                    && chain.previous[second.index()]
+                        .is_some_and(|before| self.jumps_to(before, join));
+                (jumped_over
+                    && self.is_only_way_into(branch, second)
+                    && self.makes_constants(second)
+                    && !self.makes_constants(first))
+                .then_some((branch, second))
+            })
+            .collect()
+    }
+
+    /// Whether `block` does nothing but write values read from nowhere.
+    fn makes_constants(&self, block: BlockId) -> bool {
+        let instructions = self.code.blocks[block].instructions.range();
+        self.code.order[instructions].iter().all(|&at| {
+            let inst = &self.code.instructions[at];
+            inst.result.is_some()
+                && inst.operands.range().is_empty()
+                && inst.clobbers == RegSet::EMPTY
         })
     }
 
