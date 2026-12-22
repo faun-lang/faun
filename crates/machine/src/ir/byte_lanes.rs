@@ -295,8 +295,7 @@ fn counted<'a>(
     else {
         return None;
     };
-    (left == index && matches!(defs.op(right), Some(Op::Constant { value: 1 })))
-        .then_some((*end, state))
+    (left == index && p.constant_value(right) == Some(1)).then_some((*end, state))
 }
 
 fn carried(p: &Program, done: RegionId, again: RegionId, step: ValueId) -> Option<&[ValueId]> {

@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::Reading;
 use crate::ir::rewrite::{self, Pass, Rebuild};
-use crate::ir::steady::{continues, started};
+use crate::ir::steady::started;
 use crate::ir::{
     Binary, Builder, Class, Exit, Op, Program, Range, RegionId, Relation, Terminator, ValueId,
 };
@@ -28,7 +28,7 @@ pub(super) fn carry(source: &Program) -> Option<Program> {
                 uses: &uses,
                 body,
                 initial: source.values(initial),
-                rounds: continues(source, body),
+                rounds: source.exits(body, Exit::Continue),
             };
             find(&reading).map(|plan| (body, plan))
         })

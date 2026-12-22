@@ -599,7 +599,19 @@
       "type": "SEQ",
       "members": [
         {
-          "type": "STRING",
+          "type": "ALIAS",
+          "content": {
+            "type": "IMMEDIATE_TOKEN",
+            "content": {
+              "type": "PREC",
+              "value": 1,
+              "content": {
+                "type": "STRING",
+                "value": "("
+              }
+            }
+          },
+          "named": false,
           "value": "("
         },
         {
@@ -1140,7 +1152,19 @@
       "type": "SEQ",
       "members": [
         {
-          "type": "STRING",
+          "type": "ALIAS",
+          "content": {
+            "type": "IMMEDIATE_TOKEN",
+            "content": {
+              "type": "PREC",
+              "value": 1,
+              "content": {
+                "type": "STRING",
+                "value": "("
+              }
+            }
+          },
+          "named": false,
           "value": "("
         },
         {
@@ -1890,8 +1914,8 @@
       "type": "SEQ",
       "members": [
         {
-          "type": "SYMBOL",
-          "name": "_open"
+          "type": "STRING",
+          "value": "("
         },
         {
           "type": "SYMBOL",
@@ -2150,7 +2174,19 @@
       "type": "SEQ",
       "members": [
         {
-          "type": "STRING",
+          "type": "ALIAS",
+          "content": {
+            "type": "IMMEDIATE_TOKEN",
+            "content": {
+              "type": "PREC",
+              "value": 1,
+              "content": {
+                "type": "STRING",
+                "value": "("
+              }
+            }
+          },
+          "named": false,
           "value": "("
         },
         {
@@ -2546,8 +2582,8 @@
       "type": "SEQ",
       "members": [
         {
-          "type": "SYMBOL",
-          "name": "_open"
+          "type": "STRING",
+          "value": "("
         },
         {
           "type": "SEQ",
@@ -2592,30 +2628,12 @@
         }
       ]
     },
-    "_open": {
-      "type": "CHOICE",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "("
-        },
-        {
-          "type": "ALIAS",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_line_paren"
-          },
-          "named": false,
-          "value": "("
-        }
-      ]
-    },
     "block": {
       "type": "SEQ",
       "members": [
         {
-          "type": "SYMBOL",
-          "name": "_open"
+          "type": "STRING",
+          "value": "("
         },
         {
           "type": "CHOICE",
@@ -3050,10 +3068,6 @@
   ],
   "precedences": [],
   "externals": [
-    {
-      "type": "SYMBOL",
-      "name": "_line_paren"
-    },
     {
       "type": "SYMBOL",
       "name": "effect_identifier"

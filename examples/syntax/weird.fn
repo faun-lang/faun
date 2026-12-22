@@ -12,15 +12,21 @@ minus_minus(n) -> ----n
 expect not_quite(True) == False
 expect minus_minus(3) == 3 & minus_minus(-3) == -3
 
-# Space means nothing, so each of these reads as it would written tightly.
+# Space means nothing but before a call's `(`, so each of these reads as it
+# would written tightly.
 spaced : (List(Int), Result(Nat, Str)) -> Result(Nat, Str)
 spaced([a, * rest], r) -> (
-  total = rest .fold (0, |x, y| x + y)
-  Ok([a -total, - a, total *2] .size () + r ?)
+  total = rest .fold( 0, |x, y| x + y )
+  Ok([a -total, - a, total *2] .size( ) + r ?)
 )
 spaced([], r) -> r
 
 expect spaced([1, 2, 3], Ok(4)) == Ok(7) & spaced([1], Error("no")) == Error("no")
+
+# A line ends where the next begins, whatever row that is on.
+row : (Nat, Nat) -> Nat row(a, b) -> (c = a + b (d, e) = (c, c) d * e)
+
+expect row(1, 2) == 9 expect row(0, 1) == 1
 
 # An `if` is no operand, condition or result without parentheses.
 which : (Bool, Bool, Bool) -> Nat

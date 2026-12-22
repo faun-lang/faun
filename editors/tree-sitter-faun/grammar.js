@@ -3,10 +3,10 @@
  * `crates/syntax/src/grammar.ebnf`.
  *
  * No token marks a line's end: a line ends where what follows cannot go on
- * with it. `src/scanner.c` says whether a `(` begins a line, which opens no
- * call, and whether a name's `!` is its own. Space means nothing but inside
- * a string. A body of several lines is a block, `( )`, and a `where` list's
- * constraints are joined by `&`.
+ * with it. A call's `(` touches what it calls, and `src/scanner.c` says
+ * whether a name's `!` is its own. Space means nothing else outside a string.
+ * A body of several lines is a block, `( )`, and a `where` list's constraints
+ * are joined by `&`.
  */
 
 /// <reference types="tree-sitter-cli/dsl" />
@@ -68,14 +68,16 @@ function listElements(element, rest) {
 }
 
 
+/** A `(` that touches the operand before it: a call's, or a type's. */
+const CALL_PAREN = alias(token.immediate(prec(1, '(')), '(');
+
 module.exports = grammar({
   name: 'faun',
 
-  // A `(` beginning a line, and a name's `!`: see `src/scanner.c`.
+  // A name's `!`: see `src/scanner.c`.
   // `_splice_content` is empty: the scanner returns it after `${` only where
   // no string, brace or comment stands before the next `}`.
   externals: $ => [
-    $._line_paren,
     $.effect_identifier,
     $._splice_content,
   ],
@@ -169,7 +171,7 @@ module.exports = grammar({
     ),
 
     type_parameters: $ => seq(
-      '(',
+      CALL_PAREN,
       commaSep1(alias($.identifier, $.type_variable)),
       ')',
     ),
@@ -274,7 +276,7 @@ module.exports = grammar({
       field('arguments', $.type_arguments),
     )),
 
-    type_arguments: $ => seq('(', commaSep1($._type), ')'),
+    type_arguments: $ => seq(CALL_PAREN, commaSep1($._type), ')'),
 
     tuple_type: $ => seq('(', commaSep1($._type), ')'),
 
@@ -345,7 +347,7 @@ module.exports = grammar({
 
     // `value is ( arms )`: the first arm that matches answers, a line
     // apiece. Only `is` takes arms.
-    arms: $ => seq($._open, $.arm, repeat($.arm), ')'),
+    arms: $ => seq('(', $.arm, repeat($.arm), ')'),
 
     // Its value after `then`, how it leaves, or its guards.
     arm: $ => prec(1, seq(
@@ -401,7 +403,7 @@ module.exports = grammar({
     )),
 
     arguments: $ => seq(
-      '(',
+      CALL_PAREN,
       commaSep(choice($.lambda, $._expression)),
       ')',
     ),
@@ -464,16 +466,13 @@ module.exports = grammar({
       field('operand', choice($.number, $.char)),
     ),
 
-    tuple: $ => seq($._open, commaSep1($._expression), ')'),
-
-    // A `(` that opens no call.
-    _open: $ => choice('(', alias($._line_paren, '(')),
+    tuple: $ => seq('(', commaSep1($._expression), ')'),
 
     // Lines, answering the last where it is a
     // value and `{}` where it is not; one line is a block only where it is
     // no value, which would be grouped.
     block: $ => seq(
-      $._open,
+      '(',
       choice(seq($._block_line, repeat1($._block_line)), $._statement_line),
       ')',
     ),

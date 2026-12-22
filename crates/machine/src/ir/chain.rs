@@ -79,10 +79,10 @@ impl Chain {
                 return None;
             };
             let (tested, number) = equal_to_number(source, definitions, condition)?;
-            let answers = |region| constants(source, definitions, region);
-            let (fails, numbers) = match (answers(then_region), answers(else_region)) {
-                (Some(numbers), None) => (true, numbers),
-                (None, Some(numbers)) => (false, numbers),
+            let answered = [then_region, else_region].map(|arm| source.yielded_numbers(arm));
+            let (fails, numbers) = match answered {
+                [Some(numbers), None] => (true, numbers),
+                [None, Some(numbers)] => (false, numbers),
                 _ => return None,
             };
             if *value.get_or_insert(tested) != tested
@@ -138,40 +138,12 @@ fn equal_to_number(
     else {
         return None;
     };
-    let number = |value| match definitions.op(value) {
-        Some(Op::Constant { value: number }) => Some((number, source.class(value))),
-        _ => None,
-    };
+    let number = |value| Some((source.constant_value(value)?, source.class(value)));
     match (number(left), number(right)) {
         (None, Some(number)) => Some((left, number)),
         (Some(number), None) => Some((right, number)),
         _ => None,
     }
-}
-
-/// The numbers `region` answers, if it writes nothing but constants.
-fn constants(
-    source: &Program,
-    definitions: &Definitions<'_>,
-    region: RegionId,
-) -> Option<Vec<u64>> {
-    let terminator = source.region(region).terminator?;
-    if terminator.exit != Exit::Yield
-        || !source
-            .ops(region)
-            .iter()
-            .all(|op| matches!(op, Op::Constant { .. }))
-    {
-        return None;
-    }
-    source
-        .values(terminator.values)
-        .iter()
-        .map(|&value| match definitions.op(value) {
-            Some(Op::Constant { value: number }) => Some(number),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The branch that ends `region` and whose answers it answers, if all

@@ -1,0 +1,5 @@
+head (n) -> n
+argument(n) -> [half (n)]
+effect!(n) -> [log! (n)]
+result : List (Nat) -> Nat
+splice(n) -> "${half (n)}"

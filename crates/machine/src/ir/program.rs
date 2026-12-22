@@ -345,6 +345,42 @@ impl Program {
         (end.exit == Exit::Yield).then(|| self.values(end.values))
     }
 
+    /// The numbers `region` yields, where it writes nothing but constants.
+    pub(super) fn yielded_numbers(&self, region: RegionId) -> Option<Vec<u64>> {
+        let values = self.yielded(region)?;
+        let constants = |op: &Op| matches!(op, Op::Constant { .. });
+        self.ops(region).iter().all(constants).then_some(())?;
+        values
+            .iter()
+            .map(|&value| self.constant_value(value))
+            .collect()
+    }
+
+    /// What each `exit` of the loop of `body` carries: those in its arms,
+    /// and not those of a loop within it, which are that loop's.
+    pub(super) fn exits(&self, body: RegionId, exit: Exit) -> Vec<Vec<ValueId>> {
+        let mut found = Vec::new();
+        let mut regions = vec![body];
+        while let Some(region) = regions.pop() {
+            for op in self.ops(region) {
+                if let Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } = *op
+                {
+                    regions.extend([then_region, else_region]);
+                }
+            }
+            if let Some(end) = self.region(region).terminator
+                && end.exit == exit
+            {
+                found.push(self.values(end.values).to_vec());
+            }
+        }
+        found
+    }
+
     #[must_use]
     pub fn values(&self, operands: Range) -> &[ValueId] {
         &self.operands[operands.range()]

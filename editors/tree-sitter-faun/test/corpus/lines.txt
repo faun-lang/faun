@@ -529,7 +529,7 @@ date = P.map2.{month: number, _: slash, day: number}
           (identifier))))))
 
 ========================================
-A `(` beginning a line opens no call
+A `(` that does not touch the operand before it opens no call
 ========================================
 
 f(pair) -> (
@@ -556,3 +556,28 @@ f(pair) -> (
           (identifier))
         (identifier))
       (identifier))))
+
+========================================
+Lines may share a row
+========================================
+
+a = 1 f(x) -> (b = x (b, a))
+
+---
+
+(source_file
+  (value
+    (identifier)
+    (number))
+  (clause
+    (call_expression
+      (identifier)
+      (arguments
+        (identifier)))
+    (block
+      (binding
+        (identifier)
+        (identifier))
+      (tuple
+        (identifier)
+        (identifier)))))

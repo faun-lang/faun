@@ -1471,35 +1471,31 @@ fn keeps_a_pair_a_recursion_only_passes_on() {
     assert_eq!(p.params(named(&p, "pass")).len(), 2, "{}", p.render());
 }
 
-/// A loop building a list keeps its helper apart while fusion may still
-/// read the loop's body, and takes it in once fusion is done.
+/// A loop takes in a helper only it calls, whatever the helper costs.
 #[test]
-fn moves_a_helper_into_a_list_builder_after_fusion() {
-    use super::inline::{Fusion, Inlining};
-    for fusion in [Fusion::Pending, Fusion::Done] {
-        let (mut p, ty, _, list) = super::tests::types();
-        let effect = p.declare("effect!", &[], ty);
-        let helper = p.declare("helper", &[ty], ty);
-        let caller = p.declare("caller", &[ty], list);
-        p.define(helper, |b, _| {
-            b.call(effect, &[]);
-            b.call(effect, &[])
-        });
-        p.define(caller, |b, args| {
-            b.call(helper, &[args[0]]);
-            b.call(caller, &[args[0]])
-        });
-        let limits = InlineLimits {
-            max_callee: 1,
-            small_callee: 0,
-            ..InlineLimits::default()
-        };
-        let mut policy = Inlining::at(&p, limits, fusion).unwrap();
-        let moves = fusion == Fusion::Done;
-        assert_eq!(policy.loop_callers() == [caller], moves);
-        policy.begin_function();
-        assert_eq!(policy.callee(&p, helper, 0).is_some(), moves);
-    }
+fn moves_a_lone_helper_into_its_loop() {
+    let (mut p, ty, _, list) = super::tests::types();
+    let effect = p.declare("effect!", &[], ty);
+    let helper = p.declare("helper", &[ty], ty);
+    let caller = p.declare("caller", &[ty], list);
+    p.define(helper, |b, _| {
+        b.call(effect, &[]);
+        b.call(effect, &[])
+    });
+    p.define(caller, |b, args| {
+        b.call(helper, &[args[0]]);
+        b.call(caller, &[args[0]])
+    });
+    let limits = InlineLimits {
+        max_callee: 1,
+        small_callee: 0,
+        ..InlineLimits::default()
+    };
+    let recognised = p.recognised().clone();
+    let mut policy = super::inline::Inlining::for_loops(&p, limits, &recognised).unwrap();
+    assert_eq!(policy.loops(&p, &recognised), [caller]);
+    policy.begin_function();
+    assert!(policy.callee(&p, helper, 0).is_some());
 }
 
 #[test]
@@ -1646,11 +1642,10 @@ fn moves_a_single_use_helper_into_a_loop_within_budget() {
 /// Callers of `helper`, two effects that a copy may cost: `walk` and
 /// `long`, loops that enter no other, where `long` also calls `wide`, far
 /// past what a copy may cost; `around`, a loop that enters the loop `deep`;
-/// `onward`, a loop that goes on to `deep` as it ends; `seldom`, one that
-/// enters `deep` on one way round of two; `through`, a loop that calls
-/// `entering`, a helper that enters `deep`;
+/// `through`, a loop that calls `entering`, a helper that enters `deep`;
 /// `tree`, a recursion that waits for its own answer; and `plain`, which
-/// calls nothing else.
+/// calls nothing else. `entry` calls each, and `wide` and `entering`, so
+/// that neither is a helper with one caller.
 #[expect(
     clippy::too_many_lines,
     reason = "each caller and what it calls, built in full"
@@ -1679,32 +1674,6 @@ fn helper_callers() -> Program {
     });
     let entering = p.declare("entering", &[ty], ty);
     p.define(entering, |b, args| b.call(deep, args));
-    let onward = p.declare("onward", &[ty], ty);
-    p.define(onward, |b, args| {
-        b.match_(args[0], ty, |b, _, fields| match fields {
-            [] => b.call(deep, args),
-            fields => {
-                b.call(helper, fields);
-                b.call(onward, fields)
-            }
-        })
-    });
-    let seldom = p.declare("seldom", &[ty], ty);
-    p.define(seldom, |b, args| {
-        b.match_(args[0], ty, |b, _, fields| match fields {
-            [] => args[0],
-            fields => {
-                b.call(helper, fields);
-                b.match_(fields[0], ty, |b, _, inner| match inner {
-                    [] => b.call(seldom, fields),
-                    inner => {
-                        b.call(deep, inner);
-                        b.call(seldom, fields)
-                    }
-                })
-            }
-        })
-    });
     let stepping = |p: &mut Program, name: &str, tail: bool, others: &[FnId]| {
         let id = p.declare(name, &[ty], ty);
         p.define(id, |b, args| {
@@ -1737,29 +1706,34 @@ fn helper_callers() -> Program {
         b.call(helper, args);
         b.call(helper, args)
     });
-    let entry = named(&p, "walk");
+    let entry = p.declare("entry", &[ty], ty);
+    let callers =
+        ["walk", "tree", "long", "around", "through", "plain"].map(|name| named(&p, name));
+    p.define(entry, |b, args| {
+        for caller in callers {
+            b.call(caller, args);
+        }
+        b.call(wide, args);
+        b.call(entering, args)
+    });
     p.set_entry(entry);
     p
 }
 
-/// Once the program is simplified, a loop that enters no other on some way
-/// round takes a copy of each small helper it calls, at every call; what
-/// costs more than a copy may, and what enters a loop itself, stay calls
-/// there.
+/// Once the program is simplified, a loop that enters no other takes a
+/// copy of each small helper it calls, at every call; what costs more than
+/// a copy may, and what enters a loop itself, stay calls there.
 #[test]
 fn copies_small_helpers_into_a_loop_that_calls_them() {
     let original = helper_callers();
     let mut p = original.clone();
-    super::normalize::inline_helpers(&mut p);
+    super::normalize::inline_loops(&mut p);
     validate(&p).unwrap();
     let [helper, wide, entering, effect] =
         ["helper", "wide", "entering", "effect!"].map(|name| named(&p, name));
     let [walk, long, through] = ["walk", "long", "through"].map(|name| named(&p, name));
     assert_eq!(calls_to(&p, walk, helper), 0, "{}", p.render());
     assert_eq!(calls_to(&p, long, helper), 0, "{}", p.render());
-    for caller in ["onward", "seldom"] {
-        assert_eq!(calls_to(&p, named(&p, caller), helper), 0, "{caller}");
-    }
     assert_eq!(calls_to(&p, long, wide), 1);
     assert_eq!(calls_to(&p, through, helper), 0, "{}", p.render());
     assert_eq!(calls_to(&p, through, entering), 1);
@@ -1776,13 +1750,13 @@ fn copies_small_helpers_into_a_loop_that_calls_them() {
 
 /// A recursion that waits for its own answer makes a call each step
 /// whatever is copied into it, a definition that calls nothing but helpers
-/// runs them once, and a loop always around another spends its rounds in
-/// that one: none is a loop a helper's call is most of, and each keeps its
+/// runs them once, and a loop around another spends its rounds in that
+/// one: none is a loop a helper's call is most of, and each keeps its
 /// calls.
 #[test]
 fn leaves_helpers_called_outside_an_innermost_loop() {
     let mut p = helper_callers();
-    super::normalize::inline_helpers(&mut p);
+    super::normalize::inline_loops(&mut p);
     let helper = named(&p, "helper");
     for caller in ["tree", "plain", "around"] {
         assert_eq!(calls_to(&p, named(&p, caller), helper), 2, "{caller}");
