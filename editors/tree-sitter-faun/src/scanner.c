@@ -1,8 +1,5 @@
 // What `crates/syntax/src/lex.rs` reads by looking past a token: whether a
-// `(` begins a line, and whether a name's `!` is its own.
-//
-// No token marks a line's end. A `(` beginning a line opens no call, so it
-// is `LINE_PAREN`, which the grammar reads as a plain `(`.
+// name's `!` is its own, and where a splice ends.
 //
 // A name's trailing `!` makes it an effect's, unless it begins `!=`.
 //
@@ -15,7 +12,6 @@
 #include "tree_sitter/parser.h"
 
 enum TokenType {
-  LINE_PAREN,
   EFFECT_IDENTIFIER,
   SPLICE_CONTENT
 };
@@ -86,22 +82,14 @@ bool tree_sitter_faun_external_scanner_scan(void *payload, TSLexer *lexer,
                                             const bool *valid_symbols) {
   (void)payload;
   // While the parser recovers from an error it accepts every token.
-  if (valid_symbols[SPLICE_CONTENT] && !valid_symbols[LINE_PAREN]) {
+  if (valid_symbols[SPLICE_CONTENT] && !valid_symbols[EFFECT_IDENTIFIER]) {
     return scan_splice_content(lexer);
   }
-  // A comment is left to the grammar, and its line's end is seen after it.
-  bool line_break = false;
+  if (!valid_symbols[EFFECT_IDENTIFIER]) {
+    return false;
+  }
   while (is_space(lexer->lookahead)) {
-    line_break |= lexer->lookahead == '\n';
     lexer->advance(lexer, true);
   }
-  if (line_break && lexer->lookahead == '(' && valid_symbols[LINE_PAREN]) {
-    lexer->advance(lexer, false);
-    lexer->result_symbol = LINE_PAREN;
-    return true;
-  }
-  if (valid_symbols[EFFECT_IDENTIFIER]) {
-    return scan_effect_identifier(lexer);
-  }
-  return false;
+  return scan_effect_identifier(lexer);
 }

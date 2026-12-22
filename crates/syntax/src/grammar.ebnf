@@ -6,10 +6,10 @@
 
    Terminals are token kinds: quoted, as spelled, or named in capitals.
    Space means nothing, and no token marks a line's end: a line ends where
-   the next token cannot go on with it, since two operands never stand side
-   by side. A line break decides one thing, in the lexer:
-     CALL_PAREN  `(` after an operand on the same line: a call's, or a
-                 type's; a `(` beginning a line begins the next
+   the next token cannot continue it, since two operands never stand side
+   by side. The lexer reads one token by whether it touches the last:
+     CALL_PAREN  `(` touching an operand: a call's, or a type's; any other
+                 `(` groups, so one after an operand begins the next line
    A `-`, `*` or `==` after an operand is infix, and elsewhere a prefix, a
    rest or a pattern's, so a block's line or an arm beginning `-` or `==`
    goes on with the one before; one beginning `(-` does not. BREAK reads

@@ -405,8 +405,20 @@ impl Unexpected<'_> {
                 };
                 Some(format!("write `*` to copy the rest: `{copied}`"))
             }
+            Kind::LParen => self.spaced_call(),
             _ => self.spaced_argument(),
         }
+    }
+
+    /// Suggests `f(…)` for `f (`.
+    fn spaced_call(&self) -> Option<String> {
+        let follows_name = self.kind(-1).is_some_and(is_name) && !self.ends_line_after(-1);
+        follows_name.then(|| {
+            format!(
+                "write the `(` straight after the name: `{}(…)`",
+                self.text(-1)
+            )
+        })
     }
 
     /// Suggests `add(a, b) -> …` for `add a b = …`.

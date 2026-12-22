@@ -15,12 +15,12 @@ look-ahead; space and indentation mean nothing; few keywords.
 - **`(a)` groups.** A tuple has two members or more, and `(a,)` is rejected.
 - **A function type's parameters are parenthesized,** as a clause's are:
   `add : (Nat, Nat) -> Nat`. One may go bare, `Nat -> Nat`.
-- **Space means nothing** outside a string: `[a -b]` is `[a - b]`, and
-  `f (x)` is `f(x)`. A missing comma can so become a subtraction, which only
-  its type may report.
-- **A line goes on with the next, unless the next begins with `(`.** Two
-  operands never stand side by side, so a line ends where what follows
-  cannot go on with it, and a long condition breaks before or after its `&`.
+- **A name's `!` and its `(` touch it,** as in `log!(x)`. A `(` after a space
+  or a line break calls nothing: it groups.
+- **Space means nothing else** outside a string: `[a -b]` is `[a - b]`. A
+  missing comma can so become a subtraction, which only its type may report.
+- **A line ends where what follows cannot continue it,** since two operands
+  never stand side by side. A long condition breaks before or after its `&`.
   A block's line or an arm that begins with a prefix, `-x` or `==x`, takes
   parentheses.
 - **Lines are written one to a line.**
@@ -68,17 +68,18 @@ number in its test together. The tests are in `src/ebnf.rs` and `src/lex.rs`.
   an error. (`grammar_is_ll1_and_fully_used`)
 - **The lexer decides three things from context,** listed in `Context`.
   (`context_rules_are_the_listed_three`)
-  1. `Call`: a `(` after an operand on the same line opens arguments.
+  1. `Call`: a `(` touching an operand opens arguments.
   2. `EffectMark`: a `!` straight after a lowercase name is part of it,
      unless it begins `!=`.
   3. `Splice`: `${` begins ordinary tokens up to the next `}`, with no
      string, `{` or comment in it.
 - **Two operands never stand side by side,** but for an import's `name {`.
-  So the token before a `(`, `-`, `*` or `==` says what it is, a line needs
+  So the token before a `-`, `*` or `==` says what it is, a line needs
   no token to end it, and every construct has a word between its head and its
   body. (`operands_stand_side_by_side_only_in_an_import`)
-- **Space means nothing,** so a formatter cannot change a program.
-  (`lexes_operators_whatever_the_space`)
+- **Space means nothing between tokens** but before a call's `(`, so a
+  formatter that keeps those touching cannot change a program.
+  (`lexes_operators_whatever_the_space`, `a_call_touches_what_it_calls`)
 - **Indentation means nothing.** After an error, the parser only reports
   nothing on the lines indented below it. (`indentation_changes_no_token`)
 - **No symbol table.** A capitalised word is a type or a constructor, and a
