@@ -104,7 +104,6 @@ pub(crate) fn lower_reporting(
     if let Some(report) = report {
         super::data_layout::describe_values(report, &demand, &machine, routines.word());
         describe_functions(optimized, &callees, &machine, report);
-        report.note_destination_calls(program, optimized.destination_calls());
         report.stored_lists = stored.describe(program);
     }
 
@@ -179,10 +178,7 @@ fn describe_functions(
                 fallback: machine_id,
                 ..
             } => machine.name(machine.functions[machine_id].name),
-            Callee::Inline { .. }
-                if !optimized.returned_pieces(id).is_empty()
-                    || !optimized.destination_results(id).is_empty() =>
-            {
+            Callee::Inline { .. } if !optimized.returned_pieces(id).is_empty() => {
                 program.name(function.name)
             }
             _ => continue,

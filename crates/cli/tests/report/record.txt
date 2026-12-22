@@ -49,9 +49,3 @@ main!
   Host effects: unknown via write!
   Storage: reserve buffer capacity, may allocate (1 site)
   Storage: write into reserved buffer (1 site)
-points
-  Barb: pure, parameter v0: 0..18446744073709547522, parameter v1: length 0..140737488355327, result: length 2..140737488355327
-  result can be built in the region of parameter 2
-
-Destination calls
-start main! calling points at line 10 of record.fn: result may build in a region owned here, reset on exit edges of generated expression 49

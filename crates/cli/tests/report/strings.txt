@@ -64,12 +64,6 @@ main!
   Buffer copies: possible on growth, from stored text
   Host effects: unknown via write!
   Storage: append to unique buffer, may grow (1 site)
-texts
-  Barb: pure, parameter v0: 0..18446744073709547522, parameter v1: length 0..140737488355327, result: length 2..140737488355327
-  result can be built in the region of parameter 2
-
-Destination calls
-start main! calling texts at line 14 of strings.fn: result may build in a region owned here, reset on exit edges of generated expression 45
 
 Stored list families
 Family 1

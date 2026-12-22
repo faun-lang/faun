@@ -186,7 +186,7 @@ fn distinguishes_local_storage_from_callee_and_host_effects() {
 }
 
 #[test]
-fn selects_one_layout_or_contract_and_its_call_sites() {
+fn selects_one_layout_or_contract() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
     let query = |flags: &[&str]| report_file("x86_64-linux", &source, flags);
     assert_eq!(
@@ -209,7 +209,6 @@ fn selects_one_layout_or_contract_and_its_call_sites() {
         function.contains("Storage: allocate node in region"),
         "{function}"
     );
-    assert!(function.contains("calling tree at"), "{function}");
     assert!(
         !function.contains("Types") && !function.contains("tree reader"),
         "{function}"

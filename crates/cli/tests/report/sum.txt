@@ -48,9 +48,3 @@ main!
   Host effects: unknown via write!
   Storage: reserve buffer capacity, may allocate (1 site)
   Storage: write into reserved buffer (1 site)
-events
-  Barb: pure, parameter v0: 0..18446744073709547522, parameter v1: length 0..140737488355327, result: length 2..140737488355327
-  result can be built in the region of parameter 2
-
-Destination calls
-start main! calling events at line 22 of sum.fn: result may build in a region owned here, reset after generated expression 50

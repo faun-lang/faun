@@ -37,7 +37,6 @@ tree
   parameter v0: 0..61441 (copied in zero-page memory), by value
   result 1: Tree (owned in zero-page memory), by reference
   Barb: pure, tree builder, parameter v0: 0..61441, result: tag 0..1
-  result can be built in the caller's region
   Faun heap allocation: possible
   Mutation: none
   Buffer copies: none
@@ -49,6 +48,3 @@ size
   Faun heap allocation: possible
   Mutation: none
   Buffer copies: none
-
-Destination calls
-start main! calling tree at line 15 of tree.fn: result may build in a region owned here, reset after line 15 of tree.fn
