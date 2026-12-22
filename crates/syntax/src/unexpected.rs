@@ -26,6 +26,7 @@ impl Unexpected<'_> {
     /// Reports a mistake that says more than which token was expected.
     pub(crate) fn known_mistake(&self) -> Option<SyntaxError> {
         self.unfinished_line()
+            .or_else(|| self.braced_block())
             .or_else(|| self.foreign())
             .or_else(|| self.misplaced_dot())
             .or_else(|| self.unfinished_decimal())
@@ -60,6 +61,63 @@ impl Unexpected<'_> {
                 format!("this `{}` has nothing after it", last.text(self.source)),
             )
         })
+    }
+
+    /// Braces around a block's lines, which are read as a record's fields.
+    fn braced_block(&self) -> Option<SyntaxError> {
+        let open = self.opener()?;
+        let is_block = self.tokens[open].kind == Kind::LBrace
+            && self.begins_body(open)
+            && !self.begins_record(open + 1);
+        is_block.then(|| {
+            SyntaxError::new(
+                self.tokens[open].span(),
+                "this block needs parentheses, not braces",
+            )
+            .help("write its lines in parentheses: `( … )`")
+        })
+    }
+
+    /// Whether what is at `at` is the body of a function or a lambda, or what
+    /// a condition chooses.
+    fn begins_body(&self, at: usize) -> bool {
+        let Some(before) = at.checked_sub(1).filter(|&before| before >= self.line) else {
+            return false;
+        };
+        match self.tokens[before].kind {
+            Kind::Arrow | Kind::KwThen | Kind::KwElse => true,
+            Kind::Bar => (self.line..before)
+                .rev()
+                .find(|&at| self.tokens[at].kind == Kind::Bar)
+                .and_then(|open| self.tokens.get(open.checked_sub(1)?))
+                .is_some_and(|before| {
+                    matches!(before.kind, Kind::CallParen | Kind::Comma | Kind::Eq)
+                }),
+            _ => false,
+        }
+    }
+
+    /// Whether the tokens after a `{` are more likely fields than lines.
+    fn begins_record(&self, first: usize) -> bool {
+        let kind = |at: usize| self.tokens.get(at).map_or(Kind::Eof, |token| token.kind);
+        match kind(first) {
+            Kind::Ident => {}
+            // In other languages a string is a key, and `{...r}` copies a record.
+            Kind::RBrace | Kind::Star | Kind::Wild | Kind::StrStart | Kind::Dot | Kind::Eof => {
+                return true;
+            }
+            _ => return false,
+        }
+        let mut after = first + 1;
+        while kind(after) == Kind::Dot && kind(after + 1) == Kind::Ident {
+            after += 2;
+        }
+        match kind(after) {
+            Kind::Colon | Kind::Comma | Kind::RBrace | Kind::Ident | Kind::Eof => true,
+            // `{r | x = 1}` updates a record in other languages.
+            Kind::Bar => matches!(kind(after + 2), Kind::Eq | Kind::Colon),
+            _ => false,
+        }
     }
 
     pub(crate) fn column(&self, token: usize) -> usize {

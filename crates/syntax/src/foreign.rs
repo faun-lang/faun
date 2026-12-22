@@ -329,6 +329,9 @@ impl Unexpected<'_> {
                     "write the types in a signature above the function: `{name} : (…) -> …`"
                 ))
             }
+            Kind::LBrace if self.expects("`->`") && self.expects("`=`") => {
+                Some("write `->`, and the body in parentheses: `-> ( … )`".to_owned())
+            }
             Kind::EqEq if follows_name => {
                 Some(format!("define a value with one `=`: `{name} = …`"))
             }
@@ -385,14 +388,10 @@ impl Unexpected<'_> {
             }
             Kind::Arrow if open_kind == Some(Kind::CallParen) => self.arrow_lambda(0),
             Kind::Eq if open_kind == Some(Kind::LBrace) && self.kind(-1) == Some(Kind::Ident) => {
-                let is_body = open
-                    .and_then(|open| open.checked_sub(1))
-                    .is_some_and(|before| self.tokens[before].kind == Kind::Arrow);
-                Some(if is_body {
-                    "write a body of several lines in parentheses: `-> ( … )`".to_owned()
-                } else {
-                    format!("write a field's value after `:`: `{}: …`", self.text(-1))
-                })
+                Some(format!(
+                    "write a field's value after `:`: `{}: …`",
+                    self.text(-1)
+                ))
             }
             Kind::Number | Kind::Decimal if self.kind(-1) == Some(Kind::Dot) => {
                 Some("destructure a tuple with a pattern: `(first, _) = …`".to_owned())
