@@ -197,13 +197,14 @@ Change : [Readable(Nat), Writable(Nat), Stopping, WindowChanged].(
   equals : (Change, Change) -> Bool
 )
 
-# What a window reports. A key is its USB HID usage number,
-# which names the place on the keyboard, not the letter printed there, so
-# typing is `Text`. The pointer is in pixels from the top left. Button 0 is
-# the primary one. A request to close closes nothing. `Draw` is that the window can
-# show a picture of a width and height in pixels: once it opens, again once it has
-# shown one, and again where its size changes.
+# An input, close request or drawing event from a window.
+# Key numbers are USB HID usage codes for physical keys. `Text` carries
+# typed characters. Pointer coordinates are pixels from the top left,
+# and button zero is the primary button. `CloseRequested` leaves the
+# window open. `Draw` gives the width and height in pixels when the window
+# opens, after it shows a picture and when it changes size.
 Event : [KeyDown(Nat), KeyUp(Nat), Text(Str), Pointer(Int, Int), ButtonDown(Nat), ButtonUp(Nat), CloseRequested, Draw(Nat, Nat)].(
+  # Returns whether both events have the same tag and equal fields.
   equals : (Event, Event) -> Bool
 )
 

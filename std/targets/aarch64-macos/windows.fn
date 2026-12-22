@@ -10,10 +10,10 @@ import appkit {name, message!, message_with!, created!, text!, address, next_eve
 
 export {Windows.*, Window, WindowError}
 
-# What opening a window can meet: no screen to show it on, as over ssh.
+# A failure to open a window because no screen is available.
 WindowError = [Unavailable]
 
-# Where a program opens windows.
+# The capability to open windows on the screen.
 Windows : [Windows].(
   # Opens a window with the title, whose picture is the width and height
   # in pixels, or `Error(Unavailable)` where there is no screen.
@@ -29,8 +29,8 @@ Windows : [Windows].(
 # A window, with the size of the picture it shows. A window that is resized
 # stretches the last picture to fill it until the program presents another.
 Window : [Window(Parts)].(
-  # Has `watcher` report `WindowChanged` whenever the window may have events. A
-  # window is watched once, before its events are read.
+  # Registers the window so the watcher reports `WindowChanged` when
+  # events may be ready. Register it once, before reading events.
   watched! : (Window, Watcher) => (Window, Watcher)
   watched!(Window(parts), Watcher(queue)) -> (
     (watching, copy) = beside_windows!(queue)
@@ -39,8 +39,8 @@ Window : [Window(Parts)].(
     (Window(timed), Watcher(watching))
   )
 
-  # What has happened since it was last asked, without waiting. `Draw` comes sixty
-  # times a second at most.
+  # Returns the window and the events since the last call without waiting.
+  # Reports `Draw` at most sixty times per second.
   events! : Window => (Window, List(Event))
   events!(Window(parts)) -> (
     pool = pool!({})
