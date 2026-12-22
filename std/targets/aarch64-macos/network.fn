@@ -2,7 +2,7 @@
 # provides. The `poller` library waits on many at once with it.
 
 import shared.types {Chunk, Address, Change, CloseError, BindError, AcceptError, ReceiveError, SendError, LinesError, WatchError}
-import shared.streams {filled, send_everything!}
+import shared.streams {filled, write_everything!}
 import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
 import calls {Handle, Queue, Stops, number, open_socket!, outcome, bind_error, reuse!, sockaddr, close_error, accept!, accepts_again, accept_error, send_error, longest_read, receive_error, open_watcher!, register!, changes!, catch_stops!}
 
@@ -97,7 +97,7 @@ TcpStream : [TcpStream(Handle, Watched)].(
   # Writes all the bytes. A watched stream can return `Error(WouldWait)` after
   # a partial write. Use `write_some!` to track progress.
   write! : (TcpStream, List(U8)) => Result({}, SendError)
-  write!(stream, bytes) -> send_everything!(stream, bytes, 0)
+  write!(stream, bytes) -> write_everything!(stream, bytes, Stalled)
 
   # Applies the step to the state and each line in order, returning the
   # final state. An empty stream gives the initial state.
