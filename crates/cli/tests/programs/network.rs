@@ -341,8 +341,21 @@ fn echo_outlasts_its_descriptors() {
     let mut held: Vec<_> = (0..30).map(|_| connect(echo.port)).collect();
     assert_echoes(&mut held[0], "still served");
     std::thread::sleep(Duration::from_millis(300));
-    drop(held);
+    for client in &mut held {
+        end_and_wait(client);
+    }
     assert_echoes(&mut connect(echo.port), "served again");
+}
+
+/// Ends what `client` sends, and waits for the server to close its side, so that
+/// the server has the descriptor again. Linux keeps a connection waiting that a
+/// server has no descriptor for, but macOS closes it.
+fn end_and_wait(client: &mut TcpStream) {
+    let _ = client.shutdown(std::net::Shutdown::Write);
+    match client.read(&mut [0]) {
+        Ok(count) => assert_eq!(count, 0, "the server sends nothing more"),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
+    }
 }
 
 struct Response {
