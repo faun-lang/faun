@@ -1,0 +1,35 @@
+# A choice of true or false whose arm makes another, each followed by a call.
+# The 6502 writes the two numbers of such a choice once and jumps to them,
+# and it forgot where the outer choice's were on reaching the inner one.
+import std.host {Stdout}
+
+shown! : (Stdout, Nat) => Bool
+shown!(output, n) -> output.write!("${n} ".to_utf8()).is_ok()
+
+inner! : (Stdout, Nat) => Bool
+inner!(output, n) -> (
+  chosen = if n > 3 then (if n < 8 then shown!(output, n) else False) else True
+  went = shown!(output, n + 1)
+  if chosen then went else False
+)
+
+outer! : (Stdout, Nat) => Bool
+outer!(output, n) -> (
+  chosen = if n > 1 then (if n < 9 then inner!(output, n) else False) else True
+  went = shown!(output, n + 2)
+  if chosen then went else False
+)
+
+main!(host) -> (
+  given = Nat.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)
+  each!(host.stdout, given, 10)
+  host.exit!(0)
+)
+
+each! : (Stdout, Nat, Nat) => {}
+each!(_, _, 0) -> {}
+each!(output, n, left) -> (
+  chosen = outer!(output, n)
+  _ = output.write!((if chosen then "yes\n" else "no\n").to_utf8())
+  each!(output, n + 1, left - 1)
+)
