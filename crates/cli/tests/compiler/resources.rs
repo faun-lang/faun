@@ -405,3 +405,39 @@ fn pieces_into_closed_pipe_return_broken_pipe() {
     let status = Command::new(&image).stdout(writer).status().unwrap();
     assert_eq!(status.code(), Some(0));
 }
+
+/// The function's error comes before the one from closing, and neither keeps
+/// the resource from being closed.
+#[test]
+fn close_after_closes_whatever_was_returned() {
+    let package = Package::new(
+        "close-after",
+        "import std {close_after!}
+         import std.host {Stdout}
+
+         Door : [Door(Stdout, Result({}, [Stuck]))].(
+           close! : Door => Result({}, [Stuck])
+           close!(Door(output, closing)) -> (
+             _ = output.write!(\"closed \".to_utf8())
+             closing
+           )
+         )
+
+         main!(host) -> (
+           good = close_after!(Door(host.stdout, Ok({})), |_| Ok(1))
+           lost = close_after!(Door(host.stdout, Ok({})), |_| Error(Lost))
+           stuck = close_after!(Door(host.stdout, Error(Stuck)), |_| Ok(1))
+           both = close_after!(Door(host.stdout, Error(Stuck)), |_| Error(Lost))
+           host.println!(\"${good} ${lost} ${stuck} ${both}\")
+           host.exit!(0)
+         )",
+    );
+    for target in support::MACHINES {
+        let ran = support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(
+            ran.stdout, "closed closed closed closed Ok(1) Error(Lost) Error(Stuck) Error(Lost)\n",
+            "{target}: {}",
+            ran.stderr
+        );
+    }
+}
