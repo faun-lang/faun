@@ -12,7 +12,7 @@ enum Input {
     TooWide,
 }
 
-fn copy(input: Input, count: u64, dest: u64) -> Program {
+fn copy(input: Input, count: u64, dest: u64, test: Relation) -> Program {
     let (mut p, main) = Program::new("main");
     p.bind_layout(Layout { word_bits: 64 }).unwrap();
     let bytes: [u8; 128] = std::array::from_fn(|i| u8::try_from(i).unwrap().wrapping_mul(197));
@@ -34,8 +34,12 @@ fn copy(input: Input, count: u64, dest: u64) -> Program {
             let pointer = b.binary(Binary::Add, write, at);
             let pointer = b.convert(Class::Address, pointer);
             b.store(Width::Byte, pointer, Offset::Bytes(0), value);
-            let done = b.compare(Relation::Equal, next, limit);
-            b.if_(done, &[], |b| b.break_(&[]), |b| b.continue_(&[next]));
+            let tested = b.compare(test, next, limit);
+            if test == Relation::Less {
+                b.if_(tested, &[], |b| b.continue_(&[next]), |b| b.break_(&[]));
+            } else {
+                b.if_(tested, &[], |b| b.break_(&[]), |b| b.continue_(&[next]));
+            }
         });
         b.ret(&[zero]);
     });
@@ -75,7 +79,7 @@ fn respects_overlaps_and_tail_lengths() {
     for batch in [Batch::Eight, Batch::Sixteen] {
         for count in 1..=35 {
             for dest in [0, 16, 17, 18, 19, 24, 25, 26, 32, 33, 34, 68] {
-                let p = copy(Input::Adjacent, count, dest);
+                let p = copy(Input::Adjacent, count, dest, Relation::Equal);
                 let original = run(&p);
                 let held = run(&widen(p, batch));
                 assert_eq!(original.globals, held.globals, "{count} {dest}");
@@ -90,9 +94,26 @@ fn respects_overlaps_and_tail_lengths() {
     }
 }
 #[test]
+fn batches_loops_that_go_round_while_below_the_end() {
+    for batch in [Batch::Eight, Batch::Sixteen] {
+        for count in 0..=35 {
+            let p = copy(Input::Adjacent, count, 68, Relation::Less);
+            let original = run(&p);
+            let held = run(&widen(p, batch));
+            assert_eq!(original.globals, held.globals, "{count}");
+            assert_eq!(
+                held.counts.stores < original.counts.stores,
+                count > batch.bytes(),
+                "{count}"
+            );
+        }
+    }
+}
+
+#[test]
 fn falls_back_for_wrapping_indices_and_carries_between_lanes() {
     for kind in [Input::Wrapped, Input::TooWide] {
-        let p = copy(kind, 25, 68);
+        let p = copy(kind, 25, 68, Relation::Equal);
         let original = run(&p);
         let held = run(&widen(p, Batch::Eight));
         assert_eq!(original.globals, held.globals);
