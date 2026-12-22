@@ -117,19 +117,6 @@ impl Lowering<'_> {
         locals: &Locals,
         statics: &[Option<Fact>],
     ) -> ReturnValue<LoweredValue> {
-        // Back edges and outward transfers must still terminate their regions.
-        if let Some(at) = self.facts.forwarded_argument(expr)
-            && matches!(self.callees[function.index()], Callee::Function(_))
-            && !self.is_loop_back_edge(expr)
-            && !self.onward.borrow().contains(&expr)
-            && self.facts.pure(function)
-            && let Some(ty) = barb::peeled(self.barb, self.barb.function(function).result)
-            && self.is_sequence(ty)
-            && barb::peeled(self.barb, self.barb.params(function)[at]) == Some(ty)
-            && let Some(value) = locals[self.barb.atoms(arguments)[at].0.index()].as_ref()
-        {
-            return ReturnValue::Value(value.clone());
-        }
         if let Some(tag) = self.ascii_test(expr, function, arguments, statics) {
             return ReturnValue::Value(LoweredValue::One(
                 b.constant(self.width(expr), u64::from(self.barb.tag(tag))),

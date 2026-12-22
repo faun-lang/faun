@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use crate::Bounds;
-use crate::domain::{Constraint, Domain, Sign, node};
+use crate::domain::{Constraint, Orders};
 use crate::numeric::Payload;
 use crate::packs::{Layout, PackPosition};
 
@@ -61,9 +61,9 @@ impl Scope {
 /// pack is shared until an arm changes it, so taking a state into an arm
 /// copies only what the arm says something of.
 #[derive(Debug)]
-pub(super) struct State<D> {
+pub(super) struct State {
     pub(super) values: Vec<Bounds>,
-    pub(super) packs: Vec<Rc<D>>,
+    pub(super) packs: Vec<Rc<Orders>>,
     /// Whether each value is related to nothing yet, but by its bounds.
     pub(super) fresh: Vec<bool>,
     /// The values narrowed since this was last emptied, which what they
@@ -73,7 +73,7 @@ pub(super) struct State<D> {
     pub(super) shifts: Vec<Constraint>,
 }
 
-impl<D> Clone for State<D> {
+impl Clone for State {
     fn clone(&self) -> Self {
         Self {
             values: self.values.clone(),
@@ -94,7 +94,7 @@ impl<D> Clone for State<D> {
     }
 }
 
-impl<D: Domain> State<D> {
+impl State {
     /// Narrow each value of `pack` in scope to what its domain says of it.
     /// Answers whether every one can still be something.
     pub(super) fn sync(&mut self, pack: usize, scope: &Scope) -> bool {
@@ -116,12 +116,7 @@ impl<D: Domain> State<D> {
     }
 
     pub(super) fn keep_shift(&mut self, constraint: Constraint) {
-        let (x, y) = constraint.variables();
-        if constraint.bound < -1
-            && constraint.from == node(x, Sign::Positive)
-            && constraint.to == node(y, Sign::Positive)
-            && !self.shifts.contains(&constraint)
-        {
+        if constraint.bound < -1 && !self.shifts.contains(&constraint) {
             self.shifts.push(constraint);
         }
     }
@@ -129,10 +124,8 @@ impl<D: Domain> State<D> {
     pub(super) fn truncate(&mut self, level: usize) {
         self.values.truncate(level);
         self.fresh.truncate(level);
-        self.shifts.retain(|shift| {
-            let (x, y) = shift.variables();
-            x < level && y < level
-        });
+        self.shifts
+            .retain(|shift| shift.x < level && shift.y < level);
     }
 
     /// What either of two states holds, of the values both have.
@@ -148,7 +141,7 @@ impl<D: Domain> State<D> {
         }
     }
 
-    pub(super) fn pack(&mut self, pack: usize) -> &mut D {
+    pub(super) fn pack(&mut self, pack: usize) -> &mut Orders {
         Rc::make_mut(&mut self.packs[pack])
     }
 }

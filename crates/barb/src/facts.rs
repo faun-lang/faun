@@ -211,18 +211,6 @@ impl Facts {
         crate::additive::signed_add(program, &self.recognised, id) == Some(true)
     }
 
-    /// A call proven to return an argument unchanged, up to single-field
-    /// wrappers. Only for a terminating path with no effects.
-    #[must_use]
-    pub fn forwarded_argument(&self, id: ExprId) -> Option<usize> {
-        self.ranges
-            .forwarded
-            .get(id.index())
-            .copied()
-            .flatten()
-            .map(usize::from)
-    }
-
     /// Whether every execution of the difference fits without saturation.
     #[must_use]
     pub fn is_exact_difference(&self, id: ExprId) -> bool {

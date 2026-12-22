@@ -1,7 +1,7 @@
 //! Linear equalities and upper bounds preserved on recursive edges.
 
 use crate::Bounds;
-use crate::domain::{Bound, Domain, INFINITE, Sign, node};
+use crate::domain::{Bound, INFINITE, Orders};
 
 use super::{CONSTANT, Moved, OffsetLimit};
 use crate::solve::{ProductLimit, Thresholds};
@@ -72,10 +72,6 @@ pub(super) fn find(calls: &[Vec<Option<Moved>>], params: usize) -> Vec<Pair> {
 }
 
 impl Pair {
-    pub(crate) const fn nonincreasing_sum(&self) -> bool {
-        self.left == 1 && self.right == 1 && self.resets.is_empty()
-    }
-
     fn of(
         calls: &[Vec<Option<Moved>>],
         first: usize,
@@ -160,10 +156,10 @@ impl Pair {
             .collect()
     }
 
-    pub(crate) fn entry<D: Domain>(
+    pub(crate) fn entry(
         &self,
         values: &[Bounds],
-        relations: Option<&D>,
+        relations: Option<&Orders>,
         products: &[ProductLimit],
     ) -> Option<PairBounds> {
         let span = self.entry_span(values, relations)?;
@@ -182,7 +178,7 @@ impl Pair {
         Some(PairBounds { span, ceilings })
     }
 
-    fn entry_span<D: Domain>(&self, values: &[Bounds], relations: Option<&D>) -> Option<Span> {
+    fn entry_span(&self, values: &[Bounds], relations: Option<&Orders>) -> Option<Span> {
         // A list crossing the call has a target length limit, even if
         // the caller read it from a field with no known upper bound.
         let a = values[self.first].and(self.limits[0]);
@@ -200,13 +196,11 @@ impl Pair {
             && self.left == -self.right
             && self.left.abs() == 1
         {
-            let (first, second) = if self.left > 0 {
+            let (left, right) = if self.left > 0 {
                 (self.first, self.second)
             } else {
                 (self.second, self.first)
             };
-            let left = node(first, Sign::Positive);
-            let right = node(second, Sign::Positive);
             if !self.upper_only {
                 span.low = span.low.max(-relations.get(right, left));
             }
@@ -221,16 +215,14 @@ impl Pair {
         Some(span)
     }
 
-    fn ceiling<D: Domain>(&self, anchor: usize, values: &[Bounds], relations: Option<&D>) -> Bound {
+    fn ceiling(&self, anchor: usize, values: &[Bounds], relations: Option<&Orders>) -> Bound {
         if values[anchor].is_nothing() {
             return INFINITE;
         }
         let largest = |param: usize| values[param].high.map_or(INFINITE, Bound::from);
         let difference = |param: usize| {
             let scalar = largest(param) - Bound::from(values[anchor].low);
-            relations.map_or(scalar, |relations| {
-                scalar.min(relations.get(node(param, Sign::Positive), node(anchor, Sign::Positive)))
-            })
+            relations.map_or(scalar, |relations| scalar.min(relations.get(param, anchor)))
         };
         let add = |a: Bound, b: Bound| {
             if a >= INFINITE / 2 || b >= INFINITE / 2 {
