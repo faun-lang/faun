@@ -21,7 +21,7 @@ check:
 test *packages="--workspace":
     python3 -B eval/test_compare.py
     cargo nextest run --locked {{ packages }}
-    cargo test --locked --workspace --doc
+    cargo test --locked {{ packages }} --doc
     cd editors/tree-sitter-faun && tree-sitter generate && tree-sitter test
     fd -e fn -E refused_syntax -0 | xargs -0 tree-sitter parse --quiet --stat -p editors/tree-sitter-faun
 
