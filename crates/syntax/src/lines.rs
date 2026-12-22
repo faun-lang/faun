@@ -675,7 +675,7 @@ fn reject_discarded_values(
         let Statement::Value(value) = line else {
             continue;
         };
-        if !tree.is_unit_valued(value) && !tree.is_effect_call(value, source) {
+        if !tree.may_stand_alone(value, source) {
             return Err(discarded(tree, value, source));
         }
     }

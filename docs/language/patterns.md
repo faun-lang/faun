@@ -86,7 +86,8 @@ expect half("x") == Error(Malformed)
 - **`condition else return value`** continues where the condition is true,
   with its names: `r is Ok(v) else return 0`.
 - **`if condition return value`** leaves on a case.
-- **`expr?`** leaves with an `Error`, or is what the `Ok` contains.
+- **`expr?`** leaves with an `Error`, or is what the `Ok` contains. Alone on
+  a line, `checked(order)?` continues where that is `{}`.
 
 They return from the clause or the lambda, not from the block. A `return`
 cannot hide inside an expression.

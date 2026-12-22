@@ -658,7 +658,6 @@ fn requires_effect_for_discard() {
         "T : Nat.(\n  value(x) -> (\n    x\n    x\n  )\n)",
         "expect (\n  True\n  True\n)",
         "value(x) -> [(\n  x\n  x\n)]",
-        "value(x) -> (\n  f(x)?\n  x\n)",
     ] {
         let error = parse(source).unwrap_err();
         assert!(
@@ -671,6 +670,7 @@ fn requires_effect_for_discard() {
         "value(x) -> (\n  x.f!()\n  x\n)",
         "value(x) -> (\n  f!(x)?\n  x\n)",
         "value(x) -> (\n  x.f!()?\n  x\n)",
+        "value(x) -> (\n  f(x)?\n  x\n)",
         "value(x) -> (\n  _ = f(x)\n  x\n)",
         "value(x) -> x",
         "T : Nat.(\n  value(x) -> (\n    f!(x)\n    x\n  )\n)",
