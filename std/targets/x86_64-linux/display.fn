@@ -1,10 +1,10 @@
 # A connection to the Wayland compositor, and memory to share with it, over what
 # the system provides. The `wayland` library opens windows with them.
 
-import shared.types {Chunk, CloseError, ReceiveError, SendError, WriteError}
+import shared.types {Chunk, CloseError, WatchError, WriteError}
 import shared.streams {filled}
-import calls {Handle, outcome, opened, longest_read, receive_error, send_error, write_error, close_error, register_display!}
-import network {Watcher.*}
+import calls {Handle, outcome, opened, never_wait!, longest_read, write_error, close_error, register!}
+import network {Watcher.*, received, sent}
 import system {Handle.*, socket!, environment_byte!, memory_file!}
 
 export {Display.*, DisplaySocket.*, SharedMemory.*, DisplayError}
@@ -63,7 +63,10 @@ expect socket_path(Error(Missing), "wayland-0".to_utf8()) == Error(Missing)
 attached! : (Result(Handle, Nat), List(U8)) => Result(DisplaySocket, DisplayError)
 attached!(Error(code), _) -> Error(display_error(code))
 attached!(Ok(socket), address) -> outcome(socket.connect!(address)) is (
-  Ok(_) then Ok(DisplaySocket(socket))
+  Ok(_) then (
+    never_wait!(socket)
+    Ok(DisplaySocket(socket))
+  )
   Error(code) then (
     socket.close!()
     Error(display_error(code))
@@ -86,35 +89,45 @@ display_error(13) -> Denied
 display_error(111) -> Refused
 display_error(code) -> Other(code)
 
-# A connection to the Wayland compositor. Close it with `close!`.
+# A connection to the Wayland compositor, which never waits but in `wait!`.
+# Close it with `close!`.
 DisplaySocket : [DisplaySocket(Handle)].(
-  # Registers the socket so the watcher reports `WindowChanged` when
-  # the compositor sends data or has room for more.
-  watched! : (DisplaySocket, Watcher) => (DisplaySocket, Watcher)
-  watched!(DisplaySocket(socket), Watcher(watcher)) -> (
-    register_display!(watcher, socket)
-    (DisplaySocket(socket), Watcher(watcher))
+  # Has the watcher report under the key when the compositor sends something or
+  # has room for more. Closes the connection on failure.
+  watched! : (DisplaySocket, Watcher, U64) => Result(DisplaySocket, WatchError)
+  watched!(DisplaySocket(socket), Watcher(queue), key) -> register!(queue, socket, key) is (
+    Ok(_) then Ok(DisplaySocket(socket))
+    Error(code) then (
+      socket.close!()
+      Error(Other(code))
+    )
   )
 
-  # Writes a prefix of the bytes and returns the number written.
-  # Waits for room unless the socket is watched, in which case it
-  # returns `Error(WouldWait)`.
-  write_some! : (DisplaySocket, List(U8)) => Result(Nat, SendError)
-  write_some!(DisplaySocket(socket), bytes) -> outcome(socket.write!(bytes)).map_error(send_error)
+  # Waits until there is something to read. It may return sooner.
+  wait! : DisplaySocket => {}
+  wait!(DisplaySocket(socket)) -> (
+    socket.wait_ready!(1, 86400000)
+    {}
+  )
+
+  # Writes a prefix of the bytes and returns the number written, or
+  # `Error(WouldWait)` where there is no room.
+  write_some! : (DisplaySocket, List(U8)) => Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+  write_some!(DisplaySocket(socket), bytes) -> sent(outcome(socket.write!(bytes)))
 
   # Writes a prefix of the bytes and shares the memory with the compositor.
-  # Returns the number of bytes written. The program retains the memory.
-  write_some_sharing! : (DisplaySocket, List(U8), SharedMemory) => Result(Nat, SendError)
-  write_some_sharing!(DisplaySocket(socket), bytes, SharedMemory(file)) -> outcome(socket.send_handle!(bytes, file)).map_error(send_error)
+  # Returns the number of bytes written, as `write_some!` does. The program
+  # retains the memory.
+  write_some_sharing! : (DisplaySocket, List(U8), SharedMemory) => Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+  write_some_sharing!(DisplaySocket(socket), bytes, SharedMemory(file)) -> sent(outcome(socket.send_handle!(bytes, file)))
 
-  # Reads up to the given number of bytes. Returns `Ok(End)` when the
-  # compositor closes the connection. If no data is available, waits or
-  # returns `Error(WouldWait)` for a watched socket.
-  read_some! : (DisplaySocket, Nat) => Result(Chunk, ReceiveError)
+  # Returns up to the given number of bytes, `Ok(End)` when the compositor
+  # closes the connection, or `Error(WouldWait)` where none have come.
+  read_some! : (DisplaySocket, Nat) => Result(Chunk, [WouldWait, Reset, TimedOut, Other(Nat)])
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(DisplaySocket(socket), count) -> (
     (bytes, answer) = socket.read!([], count.min(longest_read))
-    filled(bytes, outcome(answer).map_error(receive_error))
+    filled(bytes, received(outcome(answer)))
   )
 
   # Closes the connection. The compositor destroys the objects created

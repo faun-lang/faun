@@ -48,7 +48,7 @@ when compiled. [Targets](../targets.md) says how a host is supplied, and
 
 ## Resources
 
-A `File` is a resource. Whoever opens one must consume it exactly once on
+An `InputFile` is a resource. Whoever opens one must consume it exactly once on
 every path, by closing it or returning it. The checker rejects a dropped
 file, a use after closing, and a `?` that would leave one open.
 
@@ -64,7 +64,7 @@ file, a use after closing, and a `?` that would leave one open.
   closing?
   ```
 
-- **A value that contains a resource is one,** such as a `List(File)`.
+- **A value that contains a resource is one,** such as a `List(InputFile)`.
 - **A record update moves the fields it keeps.** Close a resource before
   replacing the field that holds it, as in `{file: next, *log}`.
 - **A type is a resource because a target's `close!` or `release!` consumes

@@ -78,12 +78,11 @@ fn hosts_in_tier_agree() {
 /// records of capabilities, and plain data that grants nothing.
 #[test]
 fn no_capability_is_exported_open() {
-    const OPEN: [&str; 9] = [
+    const OPEN: [&str; 8] = [
         "Host",
         "Pins",
         "OutputMode",
         "EditMode",
-        "Change",
         "Ip",
         "Pull",
         "Source",
@@ -138,17 +137,20 @@ fn copied_target_modules_agree() {
     let packages = standard().join("targets");
     let targets = targets();
     // sim65 has nothing that reads or writes at a place in a file.
-    let agrees = |module: &str, target: &str| module != "files.fn" || target != "mos6502-sim65";
-    for module in [
-        "streams.fn",
-        "files.fn",
-        "clocks.fn",
-        "entropy.fn",
-        "network.fn",
+    let hosted = ["x86_64-windows", "wasm32-wasi"];
+    // Only the hosts with a network can watch standard input.
+    let networked = ["x86_64-linux", "aarch64-macos"];
+    let everywhere: Vec<_> = targets.iter().map(String::as_str).collect();
+    for (module, among) in [
+        ("streams.fn", &networked[..]),
+        ("streams.fn", &[&hosted[..], &["mos6502-sim65"]].concat()),
+        ("files.fn", &[hosted, networked].concat()),
+        ("clocks.fn", &everywhere),
+        ("entropy.fn", &everywhere),
+        ("network.fn", &networked),
     ] {
-        let copies: Vec<_> = targets
+        let copies: Vec<_> = among
             .iter()
-            .filter(|target| agrees(module, target))
             .map(|target| packages.join(target).join(module))
             .filter(|path| path.exists())
             .map(|path| (std::fs::read_to_string(&path).unwrap(), path))

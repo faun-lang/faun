@@ -4,7 +4,7 @@
 
 package {}
 
-import std.host {Display, DisplaySocket, SharedMemory, DisplayError, Watcher, Event.*}
+import std.host {Display, DisplaySocket, SharedMemory, DisplayError, PresentError, WatchError, Watcher, Event.*}
 import wire {Message, request, uint, int, string, split, word, fixed, text}
 import keys {usage, button}
 
@@ -26,12 +26,15 @@ WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
     Error(error) then Error(window_error(error))
   )
 
-  # Has `watcher` report `WindowChanged` whenever the window may have events. A
-  # window is watched once, before its events are read.
-  watched! : (WaylandWindow, Watcher) => (WaylandWindow, Watcher)
-  watched!(WaylandWindow(socket, memory, state), watcher) -> (
-    (watched, watching) = socket.watched!(watcher)
-    (WaylandWindow(watched, memory, state), watching)
+  # Has the watcher report under the key when the window may have events. Watch
+  # a window once, before reading its events. It is closed on failure.
+  watched! : (WaylandWindow, Watcher, U64) => (Result(WaylandWindow, WatchError), Watcher)
+  watched!(WaylandWindow(socket, memory, state), watcher, key) -> socket.watched!(watcher, key) is (
+    Ok(watched) then (Ok(WaylandWindow(watched, memory, state)), watcher)
+    Error(error) then (
+      _ = memory.close!()
+      (Error(error), watcher)
+    )
   )
 
   # What has happened since it was last asked, without waiting. A compositor
@@ -44,16 +47,17 @@ WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
 
   # Shows a picture of the size that the latest `Draw` asked for: a number to a
   # pixel, its bytes from the least significant blue, green, red and one ignored,
-  # in rows from the top. A picture of another length, or one passed before the
-  # next `Draw`, is not shown.
-  present! : (WaylandWindow, List(U32)) => WaylandWindow
-  present!(WaylandWindow(socket, memory, state), pixels) if !is_drawable(state) | pixels.size() != state.width * state.height then WaylandWindow(socket, memory, state)
+  # in rows from the top. Each `Draw` is for one picture.
+  present! : (WaylandWindow, List(U32)) => (WaylandWindow, Result({}, PresentError))
+  present!(WaylandWindow(socket, memory, state), pixels)
+    if !is_drawable(state) then (WaylandWindow(socket, memory, state), Error(NotDue))
+    if pixels.size() != state.width * state.height then (WaylandWindow(socket, memory, state), Error(WrongSize))
   present!(WaylandWindow(socket, memory, state), pixels) -> (
     fitted = fitted(state)
-    grown!(memory, fitted.pool, state.pool)
-    fitted.buffers.find(|buffer| buffer.is_busy.not()) is Ok(buffer) else return WaylandWindow(socket, memory, fitted)
-    _ = memory.write!(buffer.offset, pixels)
-    WaylandWindow(socket, memory, flushed!(socket, attached(fitted, buffer)))
+    if !grown!(memory, fitted.pool, state.pool) return (WaylandWindow(socket, memory, state), Error(NoSpace))
+    fitted.buffers.find(|buffer| buffer.is_busy.not()) is Ok(buffer) else return (WaylandWindow(socket, memory, fitted), Error(NotDue))
+    if memory.write!(buffer.offset, pixels).is_error() return (WaylandWindow(socket, memory, fitted), Error(NoSpace))
+    (WaylandWindow(socket, memory, flushed!(socket, attached(fitted, buffer))), Ok({}))
   )
 
   # Closes the window and the connection.
@@ -66,12 +70,10 @@ WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
   )
 )
 
-grown! : (SharedMemory, Nat, Nat) => {}
-grown!(memory, size, earlier) if size > earlier then (
-  _ = memory.resize!(size)
-  {}
-)
-grown!(_, _, _) -> {}
+# Grows the memory where it is too small, and returns whether it is large enough.
+grown! : (SharedMemory, Nat, Nat) => Bool
+grown!(_, size, earlier) if size <= earlier then True
+grown!(memory, size, _) -> memory.resize!(size).is_ok()
 
 window_error : DisplayError -> WindowError
 window_error(NotFound) -> NotFound
@@ -248,12 +250,18 @@ offered(state) if is_drawable(state) & !state.is_offered then {is_offered: True,
 offered(state) -> state
 
 # Waits for the compositor until it has done what the state's callback is for, or is
-# gone. The connection is not watched yet.
+# gone.
 answered! : (DisplaySocket, State) => State
 answered!(socket, state) -> (
   flushed = flushed!(socket, state)
   if flushed.is_lost | flushed.callback is Done return flushed
-  answered!(socket, read!(socket, flushed).ok_or(flushed))
+  read!(socket, flushed) is (
+    Ok(next) then answered!(socket, next)
+    Error(_) then (
+      socket.wait!()
+      answered!(socket, flushed)
+    )
+  )
 )
 
 # Sends what the state has to send, or as much as the compositor has room for.

@@ -14,7 +14,7 @@ import pixels {run!}
 
 main!(host) -> (
   host.windows.open!("Square", 320, 240) is (
-    Ok(window) then run!(host, window, start, step, color) is (
+    Ok(window) then run!(host.watchers, window, start, step, color) is (
       Ok(_) then host.exit!(0)
       Error(_) then host.exit!(1)
     )

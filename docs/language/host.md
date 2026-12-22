@@ -30,11 +30,11 @@ And in every contract:
 | ----------------------------------- | ----- | ----- | ------- | ---- | ----- |
 | arguments, streams, printing, files | yes   | yes   | yes     | yes  | yes   |
 | clocks, entropy                     | yes   | yes   | yes     | yes  |       |
-| TCP serving, the watcher, signals   | yes   | yes   |         |      |       |
+| TCP, UDP, the watcher, stopping     | yes   | yes   |         |      |       |
 | directories                         | yes   |       |         |      |       |
 | windows of pixels, keys, pointer    | yes   | yes   |         |      |       |
 
-The NES has a picture and a controller, and the board has pins and a delay.
+The NES has a picture and a controller, and the board has pins and a timer.
 
 **Streams**
 
@@ -60,7 +60,11 @@ The NES has a picture and a controller, and the board has pins and a delay.
 
 - A name is relative to where the program starts and cannot leave it, by
   `..`, a leading `/` or a link.
-- A mode is one tag, not flags.
+- What a file is opened for is its type: `open!` returns an `InputFile`,
+  `open_output!` an `OutputFile` and `open_edit!` an `EditFile`, and none has a
+  method that opening it that way would refuse.
+- `read_at!` and `write_at!` take a place, and leave alone where the next read in
+  order starts. sim65 has neither, since its system only reads and writes in order.
 - A `Directory` takes names of one part and does not follow links, so a walk
   cannot leave its tree.
 
@@ -72,18 +76,36 @@ The NES has a picture and a controller, and the board has pins and a delay.
 - `Entropy` returns bytes. Draw every secret from it. For anything
   repeatable, seed a generator once and stay pure.
 
-**Many sockets**
+**Sockets**
 
-- The host has only a watcher, which says what is ready. The
-  [poller](../../examples/libraries/poller/README.md) is a library that owns
-  the sockets, performs the operations and returns each finished one as an
-  event. So a program cannot touch a socket while an operation is under way.
+- Listening, connecting and datagrams are three capabilities, so a program that
+  only serves cannot call out.
+- Whether an operation waits is in the socket's type. A `TcpStream` waits.
+  `watched!` consumes it and returns a `WatchedTcpStream`, whose operations return
+  `Error(WouldWait)` instead. So blocking code has no `WouldWait` to handle, and
+  code with many sockets cannot block on one.
+- `duplicate!` returns another stream of the same connection, so that one part of a
+  program can send while another receives.
+- `read_onto!` reads onto the end of a list it is passed and returns it, so one
+  buffer serves a whole connection. `write_some_pieces!` sends a head and a body
+  without joining them.
+
+**Many at once**
+
+- The host has only a watcher. Each thing is registered by its own `watched!`, under
+  a key the program picks, and the watcher returns the keys of what changed.
+- It reports each change once, which costs one registration for a socket's life. In
+  return a program must use what changed until it returns `Error(WouldWait)`.
+- The [poller](../../examples/libraries/poller/README.md) is a library that does so.
+  It owns the sockets, performs the operations in turn and returns each finished one
+  as an event. So a program cannot touch a socket while an operation is under way,
+  and a busy socket does not keep the others waiting.
 - The value kept with an operation says what to do next. That is what `async`
   generates and Faun writes down. Protocol libraries are pure steps, and
   runners such as [http](../../examples/libraries/http/README.md) hide the
   events.
-- `Signals` is a capability, since keeping a program from stopping is
-  authority over it.
+- `Stops` is a capability, since keeping a program from stopping is authority
+  over it. Once what it returns is closed, the next Ctrl-C ends the program.
 
 **Windows**
 
@@ -94,10 +116,11 @@ The NES has a picture and a controller, and the board has pins and a delay.
 - What they share is four methods, and none waits. `events!` returns what has
   happened, `present!` shows a picture, `close!` closes the window, and
   `watched!` has a watcher say when there may be events. So one loop waits for
-  windows, sockets, timers and signals.
+  windows, sockets, timers and Ctrl-C.
 - `Draw` is an event, sent once the window can show another picture. A game
   presents one each time. An editor presents when something changed, and sleeps
-  between.
+  between. `present!` returns an error for a picture that cannot be shown, such as
+  one of an earlier size.
 - The [pixels](../../examples/libraries/pixels/README.md) library runs a pure
   program in anything with those methods.
 - A picture is a `List(U32)`, one `0xAARRGGBB` to a pixel, which the system
@@ -125,11 +148,10 @@ The NES has a picture and a controller, and the board has pins and a delay.
 ## Decided for what comes next
 
 - **Environment:** a snapshot with a pure lookup, and nothing to set.
-- **Files:** reads and writes at an offset, types that differ for reading and
-  writing, and atomic replacement as a library over `rename`. No working
-  directory, absolute paths, `mmap` or locks.
-- **Networking:** resolving, connecting and UDP are separate capabilities.
-  TLS and HTTP are libraries.
+- **Files:** atomic replacement as a library over `rename`, and directories on
+  every target with files. No working directory, absolute paths, `mmap` or locks.
+- **Networking:** resolving names is a capability of its own. TLS and HTTP are
+  libraries.
 - **Processes:** a complete description and no `fork`. Nothing is inherited
   unless it says so. One call runs a child and collects its output, since
   reading two pipes in turn deadlocks.
@@ -141,13 +163,13 @@ The NES has a picture and a controller, and the board has pins and a delay.
 - **C libraries:** wrapped inside a target, copying at the edge. No
   pointers, layouts or callbacks reach a program.
 
-The order: environment and files, then UDP and connecting, then processes,
-and then what needs C symbols.
+The order: environment and files, then resolving names, then processes, and then
+what needs C symbols.
 
 ## Open questions
 
-- Whether a deadline belongs on blocking calls, and not only on the poller's.
-- Whether a connection splits into halves that read and write separately.
+- Whether a deadline belongs on every blocking call, and not only on connecting
+  and the poller's.
 - Whether a target for browsers, which cannot block, calls the program once
   for each event.
 - Whether `exit!` offers only success and failure on targets with no codes.
