@@ -650,11 +650,13 @@ impl Parser<'_> {
             self.expect(Kind::Arrow, "`->`")?;
             let body = self.expr()?;
             if self.peek() == Kind::KwIf {
-                return Err(SyntaxError::new(
-                    self.current.span(),
-                    "this condition is after the clause's result",
-                )
-                .help("write the result that needs no condition last, after `else`"));
+                return Err(self.unexpected().known_mistake().unwrap_or_else(|| {
+                    SyntaxError::new(
+                        self.current.span(),
+                        "this condition is after the clause's result",
+                    )
+                    .help("write the result that needs no condition last, after `else`")
+                }));
             }
             Results::unguarded(body)
         };
@@ -1885,7 +1887,9 @@ impl Parser<'_> {
         if next != Kind::KwElse
             && (next.is_closing() || matches!(next, Kind::Eof | Kind::Comma) || self.breaks_line())
         {
-            return Err(needs_else(first));
+            self.note("`else`");
+            let foreign = self.unexpected().known_mistake();
+            return Err(foreign.unwrap_or_else(|| needs_else(first)));
         }
         let otherwise = self.expect(Kind::KwElse, "`else`")?;
         let no = self.last_result(otherwise, Case::Value)?;
@@ -2000,6 +2004,13 @@ impl Parser<'_> {
                     "this condition needs a pattern before it",
                 )
                 .help("write the pattern on the same line: `pattern if condition then …`"));
+            }
+            if self.peek() == Kind::KwElse {
+                return Err(SyntaxError::new(
+                    self.current.span(),
+                    "this `else` needs a condition before it",
+                )
+                .help("match what the other arms leave with `_`: `_ then …`"));
             }
             let pattern = self.expr()?;
             let arm = self.arm(pattern)?;

@@ -2,6 +2,7 @@
 
 use super::ast::{BinaryOp, Expr, ExprId, ExprKind, Name, Run, Tree};
 use super::error::{Advised, LateCheck, SyntaxError};
+use super::foreign::{PRINT_A_LINE, PRINTERS};
 
 pub(crate) fn discarded(tree: &Tree, value: ExprId, source: &str) -> SyntaxError {
     let error = SyntaxError::late(
@@ -24,9 +25,6 @@ pub(crate) fn discarded(tree: &Tree, value: ExprId, source: &str) -> SyntaxError
     }
     error.help("remove the line, or bind the value to a name")
 }
-
-/// What other languages call to write a line.
-const PRINTERS: [&str; 5] = ["print", "println", "printf", "puts", "echo"];
 
 struct Discarded<'a> {
     tree: &'a Tree,
@@ -74,7 +72,7 @@ impl<'a> Discarded<'a> {
         }
         PRINTERS
             .contains(&function)
-            .then(|| "print a line with the host: `host.println!(…)`".to_owned())
+            .then(|| PRINT_A_LINE.to_owned())
     }
 
     /// A method of the host, or one passed the host, is most likely an effect

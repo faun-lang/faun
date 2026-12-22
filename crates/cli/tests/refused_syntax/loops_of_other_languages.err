@@ -1,0 +1,25 @@
+error: unknown keyword `while`
+ --> loops_of_other_languages.fn:2:3
+  |
+2 |   while (n > 0) {
+  |   ^^^^^
+  |
+  = note: there are no loops in Faun
+  = help: call a list's method, or write a function that calls itself
+
+error: unknown keyword `for`
+ --> loops_of_other_languages.fn:8:3
+  |
+8 |   for (i = 0; i < n; i++) {
+  |   ^^^
+  |
+  = note: there are no loops in Faun
+  = help: call a list's method, or write a function that calls itself
+
+error: unknown keyword `for`
+  --> loops_of_other_languages.fn:13:23
+   |
+13 | doubled(xs) -> [x * 2 for x in xs]
+   |                       ^^^
+   |
+   = help: call a list's method: `xs.map(|x| …)`

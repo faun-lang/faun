@@ -258,8 +258,7 @@ impl Unexpected<'_> {
                     error.help("write what follows it on the next line")
                 }
             }
-            Some('`') => SyntaxError::new(token.span(), "unknown character `` ` ``")
-                .help("write a string in double quotes: `\"text\"`"),
+            Some('`') => self.backtick(token),
             Some('~') => SyntaxError::new(token.span(), "unknown character `~`")
                 .help("write `!` before the value: `!x`"),
             Some(character) if !character.is_ascii_graphic() => {
@@ -277,6 +276,17 @@ impl Unexpected<'_> {
                     error
                 }
             }
+        }
+    }
+
+    /// A quote of a template string, or of a function between its operands.
+    fn backtick(&self, token: Token) -> SyntaxError {
+        let error = SyntaxError::new(token.span(), "unknown character `` ` ``");
+        match (self.follows_operand(), self.text(1), self.text(2)) {
+            (true, "mod" | "rem", "`") => error.help("write `%`: `a % b`"),
+            (true, "div", "`") => error.help("write `/`: `a / b`"),
+            (true, function, "`") => error.help(format!("call the function: `{function}(a, b)`")),
+            _ => error.help("write a string in double quotes: `\"text\"`"),
         }
     }
 

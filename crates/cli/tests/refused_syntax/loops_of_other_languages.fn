@@ -1,0 +1,13 @@
+countdown(n) -> (
+  while (n > 0) {
+    n = n - 1
+  }
+  n
+)
+total(n) -> (
+  for (i = 0; i < n; i++) {
+    sum = sum + i
+  }
+  sum
+)
+doubled(xs) -> [x * 2 for x in xs]

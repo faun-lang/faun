@@ -1,0 +1,71 @@
+error: expected `)`, `,`, `then` or a new line, found `"`
+ --> calls_of_other_languages.fn:2:11
+  |
+2 |   println "hello"
+  |           ^
+  |
+  = help: print a line with the host: `host.println!(…)`
+
+error: expected `)`, `,`, `then` or a new line, found `"`
+ --> calls_of_other_languages.fn:6:17
+  |
+6 |   host.println! "hello"
+  |                 ^
+  |
+  = help: write a call's arguments in parentheses: `host.println!("hello")`
+
+error: expected a new line, found `"`
+ --> calls_of_other_languages.fn:9:16
+  |
+9 | spliced(x) -> f"hello {x}"
+  |                ^
+  |
+  = help: remove the `f`, and write a value as `${…}`
+
+error: unknown character `` ` ``
+  --> calls_of_other_languages.fn:10:22
+   |
+10 | remainder(a, b) -> a `mod` b
+   |                      ^
+   |
+   = help: write `%`: `a % b`
+
+error: unknown character `` ` ``
+  --> calls_of_other_languages.fn:11:20
+   |
+11 | largest(a, b) -> a `max` b
+   |                    ^
+   |
+   = help: call the function: `max(a, b)`
+
+error: expected `*`, `}` or a name, found `|`
+  --> calls_of_other_languages.fn:12:24
+   |
+12 | braced(xs) -> xs.map({ |x| x + 1 })
+   |                        ^
+   |
+   = help: write a lambda without braces: `|x| …`
+
+error: expected `,` or `}`, found `|`
+  --> calls_of_other_languages.fn:13:27
+   |
+13 | updated(point) -> { point | x = 1 }
+   |                           ^
+   |
+   = help: write the new fields, then the record: `{x: …, *point}`
+
+error: expected a new line, found `->`
+  --> calls_of_other_languages.fn:14:18
+   |
+14 | add : Int -> Int -> Int
+   |                  ^^
+   |
+   = help: write the parameters in parentheses: `(Int, Int) -> Int`
+
+error: expected a new line, found `->`
+  --> calls_of_other_languages.fn:15:27
+   |
+15 | nested : Int -> List(Int) -> Int
+   |                           ^^
+   |
+   = help: write the parameters in parentheses: `(a, b) -> c`
