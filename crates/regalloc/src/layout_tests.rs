@@ -88,7 +88,7 @@ fn arm_going_round_precedes_head() {
 }
 
 /// A loop tested where it begins: the head follows the block going round,
-/// and the arm leaving follows the head.
+/// and the arm leaving, with what it goes on to, follows the head.
 #[test]
 fn head_test_follows_block_going_round() {
     let code = code(&[
@@ -101,7 +101,7 @@ fn head_test_follows_block_going_round() {
         To::Jump(7),
         To::Jump(1),
     ]);
-    assert_eq!(indices(&order(&code)), [0, 3, 4, 5, 6, 7, 1, 2]);
+    assert_eq!(indices(&order(&code)), [0, 3, 5, 6, 7, 1, 2, 4]);
 }
 
 /// A head that does not test and a join going round: nothing is gained by
@@ -117,6 +117,38 @@ fn loop_without_test_stays() {
         To::Return,
     ]);
     assert_eq!(indices(&order(&code)), [0, 1, 2, 3, 4, 5]);
+}
+
+/// The arms within an arm go before the other arm and where both meet.
+#[test]
+fn arms_stay_whole() {
+    let code = code(&[
+        To::Branch(1, 2),
+        To::Branch(4, 5),
+        To::Jump(3),
+        To::Return,
+        To::Jump(6),
+        To::Jump(6),
+        To::Jump(3),
+    ]);
+    assert_eq!(indices(&order(&code)), [0, 1, 4, 5, 6, 2, 3]);
+}
+
+/// A loop left from within it goes before what follows it, whichever arm
+/// leaves.
+#[test]
+fn loop_stays_whole() {
+    for leaving in [To::Branch(2, 5), To::Branch(5, 2)] {
+        let code = code(&[
+            To::Jump(1),
+            leaving,
+            To::Return,
+            To::Jump(1),
+            To::Return,
+            To::Jump(3),
+        ]);
+        assert_eq!(indices(&order(&code)), [0, 5, 3, 1, 2, 4]);
+    }
 }
 
 /// `code` with one instruction in each of `blocks`, reading a value where

@@ -1,12 +1,17 @@
 //! The order a target writes its blocks in, entered at [`order`].
 //!
-//! Selection numbers blocks as it walks regions, so a loop's block that goes
-//! round jumps back to the head, and a test that decides whether to go round
-//! jumps forward past that jump. Each loop is laid out to go round on its
-//! test instead, so that one branch a round both decides and goes back:
-//! where an arm of a branch goes round, that arm is put before the head, and
-//! where the head is the test, the head is put after the block that goes
-//! round. Entering the loop may then jump once.
+//! Selection numbers a branch's arms and where they meet before it walks the
+//! arms, so by number the blocks within an arm come after where the arms
+//! meet, and jump back to it. The order starts instead with each arm whole,
+//! then where they meet, so that the last arm goes on without a jump.
+//!
+//! In that order a loop's block that goes round jumps back to the head, and
+//! a test that decides whether to go round jumps forward past that jump.
+//! Each loop is laid out to go round on its test instead, so that one branch
+//! a round both decides and goes back: where an arm of a branch goes round,
+//! that arm is put before the head, and where the head is the test, the head
+//! is put after the block that goes round. Entering the loop may then jump
+//! once.
 //!
 //! Of two arms that meet again, the first jumps over the second. An arm
 //! that only answers constants, as a read past the end does, is most often the
@@ -21,9 +26,10 @@ use crate::{RegSet, Register};
 /// Each block once, the first of each function first.
 #[must_use]
 pub fn order<R: Register>(code: &Code<R>) -> Vec<BlockId> {
-    let mut chain = Chain::new(code.blocks.len());
     let flow = Flow::of(code);
-    for (head, latches) in flow.loops() {
+    let loops = flow.loops();
+    let mut chain = Chain::new(&flow.nested(&loops));
+    for (head, latches) in loops {
         if let Some(arms) = flow.arm_going_round(head, &latches) {
             chain.move_before(arms.round, head);
             if let Some(other) = arms.other {
@@ -99,6 +105,63 @@ impl<'a, R: Register> Flow<'a, R> {
         }
         loops.retain(|&(head, _)| !self.is_entry[head.index()]);
         loops
+    }
+
+    /// How many loops each block is within.
+    fn depths(&self, loops: &[(BlockId, Vec<BlockId>)]) -> Vec<u32> {
+        let mut depths = vec![0; self.code.blocks.len()];
+        for (head, latches) in loops {
+            for block in self.within(*head, latches) {
+                depths[block.index()] += 1;
+            }
+        }
+        depths
+    }
+
+    /// Each block after the ones that reach it other than by going round,
+    /// each arm of a branch whole before the next, and what follows a loop
+    /// after the whole of it.
+    fn nested(&self, loops: &[(BlockId, Vec<BlockId>)]) -> Vec<BlockId> {
+        let depth = self.depths(loops);
+        let mut seen = vec![false; self.code.blocks.len()];
+        let mut order = Vec::with_capacity(self.code.blocks.len());
+        for (root, _) in self.code.blocks.iter_enumerated() {
+            if !self.is_entry[root.index()] {
+                continue;
+            }
+            // Backwards: what is finished first is written last, so the way
+            // out of a loop is followed first, and the second arm before
+            // the first.
+            let start = order.len();
+            seen[root.index()] = true;
+            let mut stack = vec![(root, 0)];
+            while let Some(&mut (block, ref mut edge)) = stack.last_mut() {
+                let [first, second] = successors(self.code.blocks[block].terminator);
+                let leaves = |target: Option<BlockId>| {
+                    target.is_some_and(|target| depth[target.index()] < depth[block.index()])
+                };
+                let targets = if leaves(first) && !leaves(second) {
+                    [first, second]
+                } else {
+                    [second, first]
+                };
+                let Some(&target) = targets.get(*edge) else {
+                    order.push(block);
+                    stack.pop();
+                    continue;
+                };
+                *edge += 1;
+                if let Some(target) = target
+                    && !std::mem::replace(&mut seen[target.index()], true)
+                {
+                    stack.push((target, 0));
+                }
+            }
+            order[start..].reverse();
+        }
+        let unreached = self.code.blocks.iter_enumerated().map(|(block, _)| block);
+        order.extend(unreached.filter(|block| !seen[block.index()]));
+        order
     }
 
     fn jumps_to(&self, block: BlockId, head: BlockId) -> bool {
@@ -274,16 +337,17 @@ struct Chain {
 }
 
 impl Chain {
-    fn new(count: usize) -> Self {
-        Self {
-            next: (1..=count)
-                .map(|at| (at < count).then(|| BlockId::at(at)))
-                .collect(),
-            previous: (0..count)
-                .map(|at| at.checked_sub(1).map(BlockId::at))
-                .collect(),
-            first: (count > 0).then(|| BlockId::at(0)),
+    fn new(order: &[BlockId]) -> Self {
+        let mut chain = Self {
+            next: vec![None; order.len()],
+            previous: vec![None; order.len()],
+            first: order.first().copied(),
+        };
+        for pair in order.windows(2) {
+            chain.next[pair[0].index()] = Some(pair[1]);
+            chain.previous[pair[1].index()] = Some(pair[0]);
         }
+        chain
     }
 
     fn unlink(&mut self, block: BlockId) {
