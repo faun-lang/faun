@@ -591,6 +591,21 @@ mod tests {
     }
 
     #[test]
+    fn source_controls_no_terminal() {
+        let mut sources = Sources::default();
+        let id = sources.add("main.fn", "x = \"\x1b[31m\u{202e}\" 1\r\ny = 2");
+        let source = sources.get(id).unwrap();
+        let report = Diagnostic::new("found `\x1b`")
+            .at(source, Span::new(15, 16))
+            .note("one\ntwo\x07")
+            .to_string();
+        let shown = "error: found `␛`\n --> main.fn:1:14\n  |\n\
+                     1 | x = \"␛[31m\u{fffd}\" 1\n  |              ^\n  |\n  \
+                     = note: one\n          two␇";
+        assert_eq!(report, shown);
+    }
+
+    #[test]
     fn places_only_defects() {
         let site = |start| ModuleSite {
             module: ModuleId::FIRST,

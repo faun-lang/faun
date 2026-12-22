@@ -15,19 +15,36 @@ fn cells(text: &str) -> usize {
         + text.bytes().filter(|&byte| byte == b'\t').count() * DIAGNOSTIC_TAB.len()
 }
 
+/// `text` with a picture for each control character, which a terminal would
+/// obey, and for each that reorders the text around it.
+fn visible(text: &str) -> String {
+    text.chars()
+        .map(|character| match character {
+            '\n' | '\t' => character,
+            '\0'..='\u{1f}' => {
+                char::from_u32(0x2400 + u32::from(character)).unwrap_or(char::REPLACEMENT_CHARACTER)
+            }
+            '\u{7f}' => '\u{2421}',
+            '\u{80}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                char::REPLACEMENT_CHARACTER
+            }
+            _ => character,
+        })
+        .collect()
+}
+
 impl Location {
+    /// The line without its `\r`, one character shown for each written.
+    fn shown_text(&self) -> String {
+        visible(self.text.trim_end_matches('\r'))
+    }
+
     fn display_marks(&self) -> (usize, usize) {
-        let mut chars = self.text.char_indices();
-        let start = chars
-            .nth(self.column - 1)
-            .map_or(self.text.len(), |(at, _)| at);
-        let end = chars
-            .nth(self.width - 1)
-            .map_or(self.text.len(), |(at, _)| at);
-        (
-            cells(&self.text[..start]) + 1,
-            cells(&self.text[start..end]).max(1),
-        )
+        let text = self.shown_text();
+        let mut chars = text.char_indices();
+        let start = chars.nth(self.column - 1).map_or(text.len(), |(at, _)| at);
+        let end = chars.nth(self.width - 1).map_or(text.len(), |(at, _)| at);
+        (cells(&text[..start]) + 1, cells(&text[start..end]).max(1))
     }
 }
 
@@ -78,7 +95,11 @@ impl Diagnostic {
                 previous = Some(at.line);
                 let width = gutter.len();
                 let number = paint.with(GUTTER, format_args!("{:<width$} |", at.line));
-                write!(f, "\n{number} {}", at.text.replace('\t', DIAGNOSTIC_TAB))?;
+                write!(
+                    f,
+                    "\n{number} {}",
+                    at.shown_text().replace('\t', DIAGNOSTIC_TAB)
+                )?;
                 write_marks(f, gutter, line, paint)?;
             }
         }
@@ -131,7 +152,7 @@ impl Diagnostic {
         let help = self.help.iter().map(|help| (help.as_str(), "help", HELP));
         for (text, kind, style) in notes.chain(help) {
             let indent = " ".repeat(gutter.len() + " = : ".len() + kind.len());
-            let text = text.replace('\n', &format!("\n{indent}"));
+            let text = visible(text).replace('\n', &format!("\n{indent}"));
             let kind = paint.with(style, kind);
             write!(f, "\n{gutter}{equals} {kind}: {text}")?;
         }
@@ -212,10 +233,10 @@ struct FileLabels<'a> {
 
 impl Paint {
     fn with(self, style: &str, text: impl fmt::Display) -> String {
-        if matches!(self, Self::Ansi) {
-            format!("\x1b[{style}m{text}\x1b[0m")
-        } else {
-            text.to_string()
+        let text = visible(&text.to_string());
+        match self {
+            Self::Ansi => format!("\x1b[{style}m{text}\x1b[0m"),
+            Self::Plain => text,
         }
     }
 
@@ -337,7 +358,7 @@ impl fmt::Display for Diagnostic {
 /// Windows makes a path absolute by a prefix, `\\?\`, that no reader wrote and
 /// many programs do not take.
 fn shown(path: &Path) -> String {
-    let path = path.display().to_string();
+    let path = visible(&path.display().to_string());
     if !cfg!(windows) {
         return path;
     }
