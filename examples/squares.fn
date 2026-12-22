@@ -6,7 +6,7 @@
 # The loops are `flat_map`, and a sorted set's `from` finds each prefix.
 
 main!(host) -> (
-  words = SortedSet.of_list(host.stdin.lines!().ok_or([]).map(.trim()))
+  words = SortedSet.of_list(host.stdin.read_lines!().ok_or([]).map(.trim()))
   host.print_lines!(squares(words))
   host.exit!(0)
 )

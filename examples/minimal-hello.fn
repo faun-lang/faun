@@ -6,6 +6,6 @@
 # writes once.
 
 main!(host) -> (
-  _ = host.stdout.write!("Hello, world!".to_utf8())
+  _ = host.stdout.write_some!("Hello, world!".to_utf8())
   host.exit!(0)
 )

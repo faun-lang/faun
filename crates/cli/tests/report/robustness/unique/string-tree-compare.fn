@@ -9,7 +9,7 @@ bytes(Empty) -> 0
 bytes(Node(name, left, right)) -> (if name == "1" then 1 else name.len()) + bytes(left) + bytes(right)
 
 main!(host) -> (
-  wrote = host.stdout.write!([])
+  wrote = host.stdout.write_some!([])
   count = wrote.ok_or(0) + 1
   host.println!(bytes(tree(count % 8 + 1)).inspect())
   host.exit!(0)

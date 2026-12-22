@@ -99,7 +99,7 @@ fn diverging_branch_closes_file() {
                  closed = file.close!()
                  host.exit!(2)
                )
-               wrote = file.write_all!(\"never\".to_utf8())
+               wrote = file.write!(\"never\".to_utf8())
                closed = file.close!()
                host.exit!(U8.wrap(n))
              )
@@ -208,7 +208,7 @@ fn consumes_record_fields() {
 
          done! : Result(File, IoError) => Nat
          done!(Ok(file)) -> (
-           wrote = file.write_all!([104, 105])
+           wrote = file.write!([104, 105])
            closed = file.close!()
            1
          )
@@ -231,9 +231,9 @@ fn lends_fake_to_generic() {
         "import std.host {Host, File, Mode.*}
 
          Logged : [Logged(File)].(
-           write_all! : (Logged, List(U8)) => Result(Nat, [Lost])
-           write_all!(Logged(file), bytes) -> (
-             wrote = file.write_all!(bytes)
+           write! : (Logged, List(U8)) => Result(Nat, [Lost])
+           write!(Logged(file), bytes) -> (
+             wrote = file.write!(bytes)
              if wrote is Ok(n) then Ok(n) else Err(Lost)
            )
 
@@ -242,7 +242,7 @@ fn lends_fake_to_generic() {
          )
 
          say!(out, text) -> (
-           wrote = out.write_all!(text.to_utf8())
+           wrote = out.write!(text.to_utf8())
            n = wrote?
            Ok(n)
          )
@@ -309,7 +309,7 @@ fn pieces_into_closed_pipe_return_broken_pipe() {
     let package = Package::new(
         "pieces-closed-pipe",
         "main!(host) -> (
-           wrote = host.stdout.write_all_pieces!([\"one\".to_utf8(), \"two\".to_utf8()])
+           wrote = host.stdout.write_pieces!([\"one\".to_utf8(), \"two\".to_utf8()])
            host.exit!(if wrote == Err(BrokenPipe) then 0 else 1)
          )",
     );

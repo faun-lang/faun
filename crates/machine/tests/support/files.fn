@@ -15,7 +15,7 @@ main!(host) -> (
 copy! : Files => Result(Nat, IoError)
 copy!(files) -> (
   source = files.open!("input.txt", Read)?
-  reading = source.read!(64)
+  reading = source.read_some!(64)
   closing = source.close!()
   chunk = reading?
   _ = closing?
@@ -43,7 +43,7 @@ twice(text) -> text.concat(text)
 
 write_and_close! : (File, List(U8)) => Result(Nat, IoError)
 write_and_close!(file, bytes) -> (
-  writing = file.write_all!(bytes)
+  writing = file.write!(bytes)
   closing = file.close!()
   count = writing?
   _ = closing?

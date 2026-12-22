@@ -72,7 +72,7 @@ fn from_standard_input(source: &str) -> String {
     assert!(source.contains(arguments), "{source}");
     source.replace(
         arguments,
-        "read = host.stdin.read!(64)
+        "read = host.stdin.read_some!(64)
                count = if read is Ok(Data(bytes)) then bytes.len() + 1 else 1",
     )
 }

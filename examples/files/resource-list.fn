@@ -10,7 +10,7 @@ import std.host {File, Files, IoError, Mode.*}
 inspect_all! : List(File) => Nat
 inspect_all!([]) -> 0
 inspect_all!([file, *rest]) -> (
-  _ = file.read!(0)
+  _ = file.read_some!(0)
   inspect_all!(rest)
 )
 

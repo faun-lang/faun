@@ -16,7 +16,7 @@ appended!(files) -> (
   pieces = read?
   target = files.open!("output.txt", Overwrite)
   output = target?
-  wrote = output.write_all_pieces!(pieces)
+  wrote = output.write_pieces!(pieces)
   done = output.close!()
   _ = done?
   wrote
@@ -25,7 +25,7 @@ appended!(files) -> (
 read! : File => Result(List(List(U8)), IoError)
 read!(file) -> (
   size = file.size!()?
-  file.read!(2)? is Data(first) else return Ok([])
+  file.read_some!(2)? is Data(first) else return Ok([])
   (one, _) = file.read_onto!(first, 3)
   (two, _) = file.read_onto!(first, 3)
   rest = read_rest!(file, first)?

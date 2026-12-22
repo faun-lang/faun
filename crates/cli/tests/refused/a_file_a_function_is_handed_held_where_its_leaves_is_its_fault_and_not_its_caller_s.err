@@ -1,8 +1,8 @@
 error: `use!` consumes the `File` in its first parameter on only some paths
   --> a_file_a_function_is_handed_held_where_its_leaves_is_its_fault_and_not_its_caller_s.fn:21:12
    |
-20 |   bytes = file.read!(4)?
-   |           -------------- not consumed before this `?` returns early
+20 |   bytes = file.read_some!(4)?
+   |           ------------------- not consumed before this `?` returns early
 21 |   closed = file.close!()?
    |            ^^^^ consumed here
    |

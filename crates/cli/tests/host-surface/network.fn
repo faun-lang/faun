@@ -22,14 +22,14 @@ listener_accept!(listener) -> listener.accept!()
 listener_close! : TcpListener => Result({}, CloseError)
 listener_close!(listener) -> listener.close!()
 
-stream_receive! : (TcpStream, Nat) => Result(Chunk, ReceiveError)
-stream_receive!(stream, count) -> stream.receive!(count)
+stream_read_some! : (TcpStream, Nat) => Result(Chunk, ReceiveError)
+stream_read_some!(stream, count) -> stream.read_some!(count)
 
-stream_send! : (TcpStream, List(U8)) => Result(Nat, SendError)
-stream_send!(stream, bytes) -> stream.send!(bytes)
+stream_write_some! : (TcpStream, List(U8)) => Result(Nat, SendError)
+stream_write_some!(stream, bytes) -> stream.write_some!(bytes)
 
-stream_send_all! : (TcpStream, List(U8)) => Result({}, SendError)
-stream_send_all!(stream, bytes) -> stream.send_all!(bytes)
+stream_write! : (TcpStream, List(U8)) => Result({}, SendError)
+stream_write!(stream, bytes) -> stream.write!(bytes)
 
 stream_close! : TcpStream => Result({}, CloseError)
 stream_close!(stream) -> stream.close!()

@@ -829,7 +829,7 @@ orbit(x, n) -> (
   orbit(x + 1.0, left)
 )
 main!(host) -> (
-  read = host.stdin.read!({})
+  read = host.stdin.read_some!({})
   read is Ok(Data([{bytes}])) else return host.exit!(255)
   x = F{bits}.of_bits(U{bits}.of_le_bytes({bytes}))
   args = host.args!()

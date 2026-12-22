@@ -83,19 +83,19 @@ TcpStream : [TcpStream(Handle, Watched)].(
   # where none have, or `End` where the peer has closed its side. Asked
   # for none, it returns none and asks the system nothing. Where the connection
   # is watched, it returns `WouldWait` rather than wait.
-  receive! : (TcpStream, Nat) => Result(Chunk, ReceiveError)
-  receive!(TcpStream(socket, _), count) -> received!(socket, count)
+  read_some! : (TcpStream, Nat) => Result(Chunk, ReceiveError)
+  read_some!(TcpStream(socket, _), count) -> received!(socket, count)
 
   # Some of `bytes`, from the first, waiting for room where there is none, or
   # `WouldWait` where the connection is watched: how many went.
-  send! : (TcpStream, List(U8)) => Result(Nat, SendError)
-  send!(TcpStream(socket, _), bytes) -> (
+  write_some! : (TcpStream, List(U8)) => Result(Nat, SendError)
+  write_some!(TcpStream(socket, _), bytes) -> (
     outcome(socket.write!(bytes)).map_err(send_error)
   )
 
   # All of `bytes`.
-  send_all! : (TcpStream, List(U8)) => Result({}, SendError)
-  send_all!(stream, bytes) -> send_everything!(stream, bytes, 0)
+  write! : (TcpStream, List(U8)) => Result({}, SendError)
+  write!(stream, bytes) -> send_everything!(stream, bytes, 0)
 
   # A number that nothing else open has.
   id : TcpStream -> Nat

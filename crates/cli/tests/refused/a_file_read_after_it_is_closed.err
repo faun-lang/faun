@@ -3,5 +3,5 @@ error: this `File` is already consumed
    |
 14 |   closed = file.close!()
    |            ---- consumed here
-15 |   bytes = file.read!(4)
+15 |   bytes = file.read_some!(4)
    |           ^^^^ used again here

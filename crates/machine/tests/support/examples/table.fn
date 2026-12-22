@@ -12,6 +12,6 @@ row(at) -> (
 )
 
 main!(host) -> (
-  wrote = host.stdout.write!([])
+  wrote = host.stdout.write_some!([])
   host.exit!(U8.wrap(row(wrote.ok_or(0))))
 )

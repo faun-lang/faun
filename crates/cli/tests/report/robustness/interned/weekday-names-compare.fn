@@ -8,7 +8,7 @@ weekday(5) -> "Sat"
 weekday(_) -> "Sun"
 
 main!(host) -> (
-  wrote = host.stdout.write!([])
+  wrote = host.stdout.write_some!([])
   count = wrote.ok_or(0) + 1
   labels = List.range(count + 1).map(|day| weekday(day % 7))
   day = labels.get(count / 2).ok_or("Mon")

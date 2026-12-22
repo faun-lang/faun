@@ -64,16 +64,16 @@ main!(host) -> (
   args = args.drop(1).try_map(Str.from_utf8).err_as(Usage)
   asked = args.and_then(|flags| options_of(flags, {level: Level.default, filter: Adaptive}))
   asked is Ok(options) else return (
-    _ = host.stderr.write_all!("${usage}\n".to_utf8())
+    _ = host.stderr.write!("${usage}\n".to_utf8())
     host.exit!(2)
   )
-  host.stdin.read_to_end!() is Ok(input) else return host.exit!(1)
+  host.stdin.read_all!() is Ok(input) else return host.exit!(1)
   encoded = image_of(input).map_ok(|image| encode_with(image.reduced(), options))
   encoded is Ok(file) else return (
-    _ = host.stderr.write_all!("topng: ${encoded}\n".to_utf8())
+    _ = host.stderr.write!("topng: ${encoded}\n".to_utf8())
     host.exit!(1)
   )
-  host.exit!(if host.stdout.write_all!(file).is_ok() then 0 else 1)
+  host.exit!(if host.stdout.write!(file).is_ok() then 0 else 1)
 )
 
 expect options_of(["-9", "--unfiltered"], {level: Level.default, filter: Adaptive}) ==

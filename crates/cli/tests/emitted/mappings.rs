@@ -50,7 +50,7 @@ fn program_without_buffers_maps_nothing() {
         total(Node(left, n, right)) -> total(left) + n + total(right)
 
         main!(host) -> (
-          wrote = host.stdout.write!([])
+          wrote = host.stdout.write_some!([])
           host.exit!(if total(built(wrote.ok_or(0) + 1)) == 7 then 0 else 1)
         )
         ",

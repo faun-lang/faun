@@ -30,7 +30,7 @@ emit!(_, 0, seed, _) -> Ok(seed)
 emit!(host, n, seed, draw) -> (
   count = n.min(width * 64)
   (seed, bytes) = block(count, width, seed, draw, [])
-  host.stdout.write_all!(bytes)?
+  host.stdout.write!(bytes)?
   emit!(host, n - count, seed, draw)
 )
 

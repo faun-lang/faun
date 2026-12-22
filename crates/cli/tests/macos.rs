@@ -112,9 +112,9 @@ fn streams_carry_every_byte() {
     let package = Package::new(
         "macos-streams",
         r#"main!(host) -> (
-          read = host.stdin.read_to_end!()
-          wrote = host.stdout.write_all!(read.ok_or([]))
-          _ = host.stderr.write_all!("${wrote}".to_utf8())
+          read = host.stdin.read_all!()
+          wrote = host.stdout.write!(read.ok_or([]))
+          _ = host.stderr.write!("${wrote}".to_utf8())
           host.exit!(0)
         )"#,
     );
@@ -201,7 +201,7 @@ put!(files, name, mode) -> (
 written! : Result(File, OpenError) => Str
 written!(Err(error)) -> "${error}"
 written!(Ok(file)) -> (
-  _ = file.write_all!("ab".to_utf8())
+  _ = file.write!("ab".to_utf8())
   closed = file.close!()
   "${closed}"
 )
@@ -215,7 +215,7 @@ get!(files, name) -> (
 read! : Result(File, OpenError) => Str
 read!(Err(error)) -> "${error}"
 read!(Ok(file)) -> (
-  text = file.read_to_str!()
+  text = file.read_text!()
   _ = file.close!()
   "${text}"
 )

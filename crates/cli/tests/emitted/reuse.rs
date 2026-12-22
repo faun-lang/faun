@@ -733,7 +733,7 @@ fn update_writes_only_the_changed_packed_field() {
         total(rs) -> rs.fold(0, |sum, r| sum + r.a.to_nat() * 100 + r.b.to_nat() * 10 + r.c.to_nat())
 
         main!(host) -> (
-          read = host.stdin.read_to_end!()
+          read = host.stdin.read_all!()
           n = read.ok_or([]).len()
           k = U8.wrap(n)
           rs = [{a: k, b: 2, c: 3}, {a: 4, b: k, c: 6}]

@@ -1,7 +1,7 @@
 Entry = {data: List(U8), id: Nat}
 
 main!(host) -> (
-  wrote = host.stdout.write!([])
+  wrote = host.stdout.write_some!([])
   n = wrote.ok_or(0) + 1
   data = List.repeat(U8.wrap(n), n + 1)
   entries = [{data: data, id: n}, {data: data, id: n + 1}]

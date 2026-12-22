@@ -28,6 +28,6 @@ main!(host) -> (
   kept = choose(piece, other, args.len() % 2)
   longer = or_fresh(kept, args.len() % 3)
   host.println!(text.split("  ").get(args.len() / 2).ok_or(""))
-  _ = host.stdout.write!(piece.concat(rest).concat(longer))
+  _ = host.stdout.write_some!(piece.concat(rest).concat(longer))
   host.exit!(0)
 )

@@ -92,7 +92,7 @@ fn whole_input_reads_twice() {
     let package = Package::new(
         "whole-input",
         "main!(host) -> (
-           read = host.stdin.read_to_end!()
+           read = host.stdin.read_all!()
            host.println!(\"${read.map_ok(|bytes| bytes.len())}\")
            host.exit!(0)
          )",
@@ -115,7 +115,7 @@ fn a_read_joined_to_a_list_leaves_the_list_as_it_was() {
         "import std.host {Stdin}
 
          step! : (Stdin, List(U8)) => (List(U8), List(U8), List(U8))
-         step!(input, bytes) -> input.read!(4) is (
+         step!(input, bytes) -> input.read_some!(4) is (
            Ok(Data(chunk)) then (bytes, chunk, bytes.concat(chunk))
            _ then (bytes, [], bytes)
          )

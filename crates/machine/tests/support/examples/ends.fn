@@ -14,7 +14,7 @@ last_byte([]) -> 0
 last_byte([*_, last]) -> last
 
 main!(host) -> (
-  wrote = host.stdout.write!([])
+  wrote = host.stdout.write_some!([])
   n = wrote.ok_or(0) + 1
   ended = ends([n, 0])
   total = ends([n, n, 2, n]) + ended - 9 + ends([])

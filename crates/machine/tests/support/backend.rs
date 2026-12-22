@@ -134,7 +134,7 @@ pub(super) const LADDER: [(&str, &str); 9] = [
 /// an empty write: what the examples read as a count nothing knows before
 /// the program runs, which allocates nothing.
 pub(super) const WROTE_NOTHING: &str = "main!(host) -> (
-  wrote = host.stdout.write!([])
+  wrote = host.stdout.write_some!([])
   count = wrote.ok_or(0) + 1
   host.exit!(U8.wrap(count))
 )

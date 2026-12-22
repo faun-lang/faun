@@ -24,7 +24,7 @@ main!(host) -> (
   eight = four + four
   sixteen = eight + eight
   limit = sixteen + sixteen
-  wrote = host.stdout.write!([])
+  wrote = host.stdout.write_some!([])
   count = wrote.ok_or(0) + 1
   finish!(host, below(count, limit), count)
 )

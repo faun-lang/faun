@@ -84,7 +84,7 @@ counted(lines) -> (
 )
 
 main!(host) -> (
-  host.stdin.lines!() is Ok(lines) else return host.exit!(1)
+  host.stdin.read_lines!() is Ok(lines) else return host.exit!(1)
   host.print_lines!(counted(lines))
   host.exit!(0)
 )

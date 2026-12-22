@@ -1,9 +1,9 @@
 main!(host) -> (
-  read = host.stdin.read_to_end!()
+  read = host.stdin.read_all!()
   bytes = read.ok_or([])
   text = Str.from_utf8(bytes).ok_or("")
   lines = text.lines()
-  wrote = host.stdout.write!([])
+  wrote = host.stdout.write_some!([])
   count = wrote.ok_or(0) + 1
   host.println!(lines.sort().get(count / 2).ok_or(""))
   host.exit!(0)

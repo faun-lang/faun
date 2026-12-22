@@ -12,6 +12,6 @@ import std.host {Files, File, IoError, Mode.*}
 program!(files) -> (
   file = files.open!("a.txt", Read)?
   closed = file.close!()
-  bytes = file.read!(4)
+  bytes = file.read_some!(4)
   Ok(0)
 )

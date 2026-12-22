@@ -277,7 +277,7 @@ fn join_builds_no_list() {
     let package = Package::new(
         "joined",
         "main!(host) -> (
-           read = host.stdin.read_to_end!()
+           read = host.stdin.read_all!()
            host.println!(sevens(read.ok_or([]).len()))
            host.exit!(0)
          )

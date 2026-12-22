@@ -3,7 +3,7 @@ error: `program!` does not consume or return the `File` from `Files.open!` on ev
    |
 13 |   file = files.open!("a.txt", Read)?
    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is created here
-14 |   bytes = file.read!(4)?
-   |           -------------- not consumed before this `?` returns early
+14 |   bytes = file.read_some!(4)?
+   |           ------------------- not consumed before this `?` returns early
    |
    = help: bind the result, consume the `File`, then apply `?` to the result

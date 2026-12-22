@@ -225,7 +225,7 @@ fn prints_factorial_beyond_machine_width() {
 
          main!(host) -> (
            args = host.args!()
-           said = host.stdout.write_all!(\"${fact(args.len() + 29, 1)}\\n\".to_utf8())
+           said = host.stdout.write!(\"${fact(args.len() + 29, 1)}\\n\".to_utf8())
            host.exit!(0)
          )",
     )
@@ -343,7 +343,7 @@ fn stores_long_string_once() {
 #[test]
 fn evaluates_expression_example_from_argc() {
     let source = include_str!("../examples/expressions.fn");
-    let unknown = "wrote = host.stdout.write!([])\n  count = wrote.ok_or(0) + 1";
+    let unknown = "wrote = host.stdout.write_some!([])\n  count = wrote.ok_or(0) + 1";
     assert!(source.contains(unknown));
     let source = source.replace(unknown, "args = host.args!()\n  count = args.len()");
     let program = TARGET

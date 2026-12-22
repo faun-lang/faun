@@ -4,7 +4,7 @@
 import types {Chunk, Appended, ReadError, WriteError, SendError}
 import reader {Unread, line_of!}
 
-export {filled, appended, read_all!, read_text!, read_lines!, write_everything!, write_every_piece!, send_everything!, finish!, serve_stdin!}
+export {filled, appended, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!, send_everything!, finish!, serve_stdin!}
 
 # What a read returns, from the bytes the target filled and what it said:
 # none is the end, since a read asked for none never reaches the target.
@@ -26,9 +26,9 @@ appended(Ok(count)) -> Ok(More(count))
 # once, and again only where the room runs out. The first read asks for all
 # of `size` and a byte more, which finds the end without making room for
 # more. A stream that never ends is read for as long as it continues.
-read_all! : (r, Nat, Nat) => Result(List(U8), ReadError) where
+read_everything! : (r, Nat, Nat) => Result(List(U8), ReadError) where
   r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
-read_all!(input, size, chunk) -> read_into!(input, [], if size > 0 then size + 1 else chunk, chunk)
+read_everything!(input, size, chunk) -> read_into!(input, [], if size > 0 then size + 1 else chunk, chunk)
 
 # What is left to read after `read`, where `room` bytes of room are after
 # it: nothing more is made until those fill, and then room for `chunk`.
@@ -41,10 +41,10 @@ read_into!(input, read, room, chunk) -> (
 )
 
 # Every byte to the end of what `input` reads, as text.
-read_text! : r => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8]) where
-  r.read_to_end! : r => Result(List(U8), ReadError)
-read_text!(input) -> (
-  bytes = input.read_to_end!()?
+read_everything_as_text! : r => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8]) where
+  r.read_all! : r => Result(List(U8), ReadError)
+read_everything_as_text!(input) -> (
+  bytes = input.read_all!()?
   text = Str.from_utf8(bytes)?
   Ok(text)
 )
@@ -52,9 +52,9 @@ read_text!(input) -> (
 # Every line of what `input` reads, without its ending, as `Str.lines`
 # parts text. Each is read a chunk at a time and checked as text, so a line
 # is a view of the chunk it was read in.
-read_lines! : r => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8]) where
+read_every_line! : r => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8]) where
   r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
-read_lines!(input) -> lines_after!(input, {bytes: [], ended: False}, [])
+read_every_line!(input) -> lines_after!(input, {bytes: [], ended: False}, [])
 
 lines_after! : (r, Unread, List(Str)) => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8]) where
   r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
@@ -67,7 +67,7 @@ lines_after!(input, unread, texts) -> (
 
 # All of `bytes`: how many that is.
 write_everything! : (w, List(U8)) => Result(Nat, WriteError) where
-  w.write! : (w, List(U8)) => Result(Nat, WriteError)
+  w.write_some! : (w, List(U8)) => Result(Nat, WriteError)
 write_everything!(output, bytes) -> (
   write_rest!(output, bytes, bytes.len()).map_ok(|_| bytes.len())
 )
@@ -79,10 +79,10 @@ write_everything!(output, bytes) -> (
 # every round, and what is left only falls, so it is never more than there
 # were.
 write_rest! : (w, List(U8), Nat) => Result({}, WriteError) where
-  w.write! : (w, List(U8)) => Result(Nat, WriteError)
+  w.write_some! : (w, List(U8)) => Result(Nat, WriteError)
 write_rest!(_, _, 0) -> Ok({})
 write_rest!(output, bytes, left) -> (
-  went = output.write!(bytes.drop(bytes.len() - left))?
+  went = output.write_some!(bytes.drop(bytes.len() - left))?
   write_on!(output, bytes, left, went)
 )
 
@@ -90,13 +90,13 @@ write_rest!(output, bytes, left) -> (
 # what it was offered would take none of it again, so that is an I/O error
 # rather than a reason to ask again.
 write_on! : (w, List(U8), Nat, Nat) => Result({}, WriteError) where
-  w.write! : (w, List(U8)) => Result(Nat, WriteError)
+  w.write_some! : (w, List(U8)) => Result(Nat, WriteError)
 write_on!(_, _, _, 0) -> Err(Other(5))
 write_on!(output, bytes, left, went) -> write_rest!(output, bytes, left - went)
 
 # All of the bytes of `pieces`, in order: how many that is.
 write_every_piece! : (w, List(List(U8))) => Result(Nat, WriteError) where
-  w.write_pieces! : (w, List(List(U8))) => Result(Nat, WriteError)
+  w.write_some_pieces! : (w, List(List(U8))) => Result(Nat, WriteError)
 write_every_piece!(output, pieces) -> (
   wrote = write_pieces_left!(output, pieces)
   wrote.map_ok(|_| pieces.fold(0, |total, piece| total + piece.len()))
@@ -106,11 +106,11 @@ write_every_piece!(output, pieces) -> (
 # a write is passed has a byte, and a write that took none of it is an I/O
 # error, as for `write_on!`.
 write_pieces_left! : (w, List(List(U8))) => Result({}, WriteError) where
-  w.write_pieces! : (w, List(List(U8))) => Result(Nat, WriteError)
+  w.write_some_pieces! : (w, List(List(U8))) => Result(Nat, WriteError)
 write_pieces_left!(_, []) -> Ok({})
 write_pieces_left!(output, [[], *rest]) -> write_pieces_left!(output, rest)
 write_pieces_left!(output, pieces) -> (
-  went = output.write_pieces!(pieces)?
+  went = output.write_some_pieces!(pieces)?
   if went == 0 then Err(Other(5)) else write_pieces_left!(output, unwritten(pieces, went))
 )
 
@@ -126,34 +126,34 @@ expect unwritten([[1]], 1) == []
 
 # All of `bytes` from `from` on.
 send_everything! : (w, List(U8), Nat) => Result({}, SendError) where
-  w.send! : (w, List(U8)) => Result(Nat, SendError)
+  w.write_some! : (w, List(U8)) => Result(Nat, SendError)
 send_everything!(_, bytes, from) if from >= bytes.len() then Ok({})
 send_everything!(stream, bytes, from) -> (
-  send_on!(stream, bytes, from, stream.send!(bytes.drop(from)))
+  send_on!(stream, bytes, from, stream.write_some!(bytes.drop(from)))
 )
 
 send_on! : (w, List(U8), Nat, Result(Nat, SendError)) => Result({}, SendError) where
-  w.send! : (w, List(U8)) => Result(Nat, SendError)
+  w.write_some! : (w, List(U8)) => Result(Nat, SendError)
 send_on!(_, _, _, Err(error)) -> Err(error)
 send_on!(stream, bytes, from, Ok(went)) -> send_everything!(stream, bytes, from + went)
 
 # Print what an app returned and a line's end on `output`: the status to finish
 # with, zero where it was written.
 finish! : (o, a) => U8 where
-  o.write_all! : (o, List(U8)) => Result(Nat, WriteError) &
+  o.write! : (o, List(U8)) => Result(Nat, WriteError) &
   Printable(a)
 finish!(output, value) -> (
-  if output.write_all!("${value}\n".to_utf8()).is_ok() then 0 else 1
+  if output.write!("${value}\n".to_utf8()).is_ok() then 0 else 1
 )
 
 # Run `app` on the arguments and what standard input held, as `finish!` does.
 # Input that could not be read is reported on `errors`, and the app is not run:
 # one, or two where even that could not be written.
 serve_stdin! : (o, w, Result(List(U8), ReadError), List(List(U8)), {args: List(List(U8)), stdin: List(U8)} -> a) => U8 where
-  o.write_all! : (o, List(U8)) => Result(Nat, WriteError) &
-  w.write_all! : (w, List(U8)) => Result(Nat, WriteError) &
+  o.write! : (o, List(U8)) => Result(Nat, WriteError) &
+  w.write! : (w, List(U8)) => Result(Nat, WriteError) &
   Printable(a)
 serve_stdin!(output, _, Ok(input), args, app) -> finish!(output, app({args: args, stdin: input}))
 serve_stdin!(_, errors, Err(error), _, _) -> (
-  if errors.write_all!("error: ${error}\n".to_utf8()).is_ok() then 1 else 2
+  if errors.write!("error: ${error}\n".to_utf8()).is_ok() then 1 else 2
 )

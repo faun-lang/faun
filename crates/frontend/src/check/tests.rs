@@ -324,13 +324,13 @@ fn infers_bound_for_shared_method() {
 }
 
 /// So is a method only one type in scope has: a type out of scope may
-/// have it too, as `Stdout` has `write_all!` where only `Host` is
+/// have it too, as `Stdout` has `write!` where only `Host` is
 /// imported, and `say!` is generic over both.
 #[test]
 fn infers_bound_for_unique_method() {
     let fixture = Fixture::new("check");
     let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
-        "Fake : [Fake].(write_all! : (Fake, Nat) => Nat\nwrite_all!(_, n) -> n)\nsay!(out, n) -> out.write_all!(n)\n",
+        "Fake : [Fake].(write! : (Fake, Nat) => Nat\nwrite!(_, n) -> n)\nsay!(out, n) -> out.write!(n)\n",
     );
     let checked = crate::checked(program, &mut cx).unwrap();
     let scheme = &checked
@@ -340,7 +340,7 @@ fn infers_bound_for_unique_method() {
         .unwrap()
         .scheme;
     assert_eq!(scheme.bounds.len(), 1);
-    assert_eq!(cx.symbols.text(scheme.bounds[0].member), "write_all!");
+    assert_eq!(cx.symbols.text(scheme.bounds[0].member), "write!");
 }
 
 /// The receiver is nothing generic: what `anything` returns, which nothing

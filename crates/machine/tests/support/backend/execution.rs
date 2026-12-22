@@ -197,7 +197,7 @@ const NUMBER_PAIR: &str = "import std {Succ}
                            small(Succ(_)) -> 1
 
                            main!(host) -> (
-                             wrote = host.stdout.write!([])
+                             wrote = host.stdout.write_some!([])
                              count = wrote.ok_or(0) + 1
                              p = swap(P(small(count), 2))
                              host.exit!(U8.wrap(both(p)))
@@ -231,7 +231,7 @@ fn bit_counts_program(bits: u16) -> String {
          byte(bytes, at) -> bytes.get(at).ok_or(0).to_nat()
 
          main!(host) -> (
-           read = host.stdin.read!({})
+           read = host.stdin.read_some!({})
            read is Ok(Data(bytes)) else return host.exit!(1)
            w = {}
            host.print!(\"${{w.count_ones()}} ${{w.count_zeros()}} ${{w.leading_zeros()}} ${{w.leading_ones()}} ${{w.trailing_zeros()}} ${{w.trailing_ones()}}\")
@@ -351,7 +351,7 @@ fn widened_counts_program(read: u16, counted: u16) -> String {
          byte(bytes, at) -> bytes.get(at).ok_or(0).to_nat()
 
          main!(host) -> (
-           read = host.stdin.read!({})
+           read = host.stdin.read_some!({})
            read is Ok(Data(bytes)) else return host.exit!(1)
            w = U{counted}.of_u{read}({})
            host.print!(\"${{w.count_ones()}} ${{w.count_zeros()}} ${{w.leading_zeros()}} ${{w.leading_ones()}} ${{w.trailing_zeros()}} ${{w.trailing_ones()}}\")

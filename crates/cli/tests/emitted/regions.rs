@@ -487,7 +487,7 @@ const FOREST: &str = "
 ";
 
 const FOREST_MAIN: &str = "
-    read = host.stdin.read_to_end!()
+    read = host.stdin.read_all!()
     text = read.ok_or([])
     forest(text, []) is Ok(forms) else return host.exit!(1)
     host.println!(forms.map(weight).sum().inspect())
@@ -645,7 +645,7 @@ fn report_marks_the_allocated_forest_and_its_layout() {
 fn forest_with_a_member_read_after_the_root_remains_counted() {
     let called = run_forest(
         "
-        read = host.stdin.read_to_end!()
+        read = host.stdin.read_all!()
         text = read.ok_or([])
         forest(text, []) is Ok(forms) else return host.exit!(1)
         kept = forms.first().ok_or(Number(0))
@@ -743,7 +743,7 @@ fn two_folds() -> String {
         size(Nested(xs)) -> 1 + xs.map(size).sum()
 
         main!(host) -> (
-          read = host.stdin.read_to_end!()
+          read = host.stdin.read_all!()
           text = read.ok_or([])
           forest(text, []) is Ok(forms) else return host.exit!(1)
           host.println!(forms.map(size).sum().inspect())

@@ -4,7 +4,7 @@ airport(1) -> "YYZ"
 airport(_) -> "SFO"
 
 main!(host) -> (
-  wrote = host.stdout.write!([])
+  wrote = host.stdout.write_some!([])
   count = wrote.ok_or(0) + 1
   codes = List.range(count + 1).map(|at| airport(at % 3))
   host.println!(codes.sort().get(count / 2).ok_or("LAX"))

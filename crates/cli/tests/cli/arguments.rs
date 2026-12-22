@@ -31,7 +31,7 @@ fn argument_preserves_non_utf8_bytes() {
             r#"main!(host) -> (
               args = host.args!()
               turned = U8.wrap(65).rotate_left(args.len() * 8)
-              _ = host.stdout.write!([turned])
+              _ = host.stdout.write_some!([turned])
               args = host.args!()
               argument = args.get(1).ok_or([])
               host.println!("${argument}")

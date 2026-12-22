@@ -451,7 +451,7 @@ fn break_at(
 
 fn spell_step(step: &Step, at: usize) -> String {
     match step {
-        Step::Read(file) => format!("seen{at} = {file}.read!(1)"),
+        Step::Read(file) => format!("seen{at} = {file}.read_some!(1)"),
         Step::Peek(file) => format!("seen{at} = peek!({file})"),
         Step::Close(file) => format!("closed{at} = {file}.close!()"),
         Step::CloseVia(file) => format!("closed{at} = close_it!({file})"),
@@ -519,7 +519,7 @@ close_wrapper!(Wrap(bundle)) -> (
 
 peek! : File => Nat
 peek!(file) -> (
-  seen = file.read!(1)
+  seen = file.read_some!(1)
   0
 )
 
