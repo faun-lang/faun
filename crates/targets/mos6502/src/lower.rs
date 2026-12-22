@@ -379,9 +379,9 @@ struct Jumps {
     planned: Option<PlannedJumps>,
     threaded: Option<Jumped>,
     jumped_result: Option<ValueId>,
-    /// A nested choice of zero or one, whose arms jump to the one place
-    /// each number is written, and the value written there.
-    shared_leaves: Option<(ValueId, BranchTargets)>,
+    /// The open choices of zero or one, innermost last, whose arms jump to
+    /// the one place each number is written, and the value written there.
+    shared_leaves: Vec<(ValueId, BranchTargets)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -3793,7 +3793,7 @@ impl Lowering<'_> {
             into: targets,
             next: None,
         });
-        self.jumps.shared_leaves = Some((result, targets));
+        self.jumps.shared_leaves.push((result, targets));
     }
 
     /// Whether every way out of `region` yields zero or one, noting in
@@ -3835,7 +3835,7 @@ impl Lowering<'_> {
         let Some((result, BranchTargets { zero, nonzero })) = self
             .jumps
             .shared_leaves
-            .take_if(|(chosen, _)| results == [*chosen])
+            .pop_if(|(chosen, _)| results == [*chosen])
         else {
             return;
         };
