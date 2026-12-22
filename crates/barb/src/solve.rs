@@ -18,7 +18,6 @@ use crate::Bounds;
 
 mod counted_result;
 mod extents;
-mod join;
 mod radix;
 mod state;
 mod steps;
@@ -513,7 +512,6 @@ struct Plan {
     loops: Vec<Option<Loop>>,
     counted_results: Vec<Option<counted_result::Length>>,
     digit_builds: Vec<Option<radix::Radix>>,
-    joins: Vec<Option<join::Join>>,
     extent_lengths: Vec<Option<counted_result::Length>>,
     extents: extents::Extents,
     /// Cached narrowing results require unchanged dependencies.
@@ -550,17 +548,12 @@ impl Plan {
     )]
     fn build(numeric: &Numeric, purpose: Purpose) -> Self {
         let count = numeric.functions.len();
-        let joins = if numeric.text_lengths {
-            join::Join::learn(numeric)
-        } else {
-            Vec::new()
-        };
         let Uses {
             calls,
             mut callers,
             mut readers,
             result_dependencies,
-        } = Uses::of(numeric, &joins);
+        } = Uses::of(numeric);
         let rounds = super::calls::rounds(&calls);
         let mut rank = vec![0; count];
         let mut recursive = vec![false; count];
@@ -716,7 +709,6 @@ impl Plan {
             } else {
                 Vec::new()
             },
-            joins,
             extent_lengths,
             extents,
             walked: RefCell::new(vec![None; count]),
@@ -852,7 +844,7 @@ struct Uses {
 }
 
 impl Uses {
-    fn of(numeric: &Numeric, joins: &[Option<join::Join>]) -> Self {
+    fn of(numeric: &Numeric) -> Self {
         let count = numeric.functions.len();
         let mut uses = Self {
             calls: vec![Vec::new(); count],
@@ -862,13 +854,13 @@ impl Uses {
         };
         for (at, function) in numeric.functions.iter().enumerate() {
             if let Evaluation::Body(body) = &function.evaluation {
-                visit(body, &mut |term| uses.read(at, &term.kind, joins));
+                visit(body, &mut |term| uses.read(at, &term.kind));
             }
         }
         uses
     }
 
-    fn read(&mut self, at: usize, kind: &Kind, joins: &[Option<join::Join>]) {
+    fn read(&mut self, at: usize, kind: &Kind) {
         match kind {
             Kind::Call(Call {
                 callee,
@@ -876,9 +868,6 @@ impl Uses {
                 ..
             }) => {
                 self.calls[at].push(super::FnId::at(*callee));
-                if let Some(Some(join)) = joins.get(*callee) {
-                    self.readers[join.slot()].push(at);
-                }
                 // Recognized operations depend on their operands alone.
                 if recognition.arithmetic.is_none() && recognition.sequence.is_none() {
                     self.callers[*callee].push(at);

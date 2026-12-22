@@ -929,9 +929,6 @@ impl FunctionWalk<'_> {
             (None, None) if let Some(Some(radix)) = self.plan.digit_builds.get(callee) => radix
                 .length(&stored)
                 .and(self.length.unwrap_or(Bounds::ANY)),
-            (None, None) if let Some(Some(join)) = self.plan.joins.get(callee) => join
-                .length(&stored, self.fields, self.elements(args[0]))
-                .and(self.length.unwrap_or(Bounds::ANY)),
             (None, None) if let Some(length) = &self.plan.counted_results[callee] => {
                 self.result_record =
                     if self.tracks_list_result(callee) && self.covered(callee, args, &stored) {
