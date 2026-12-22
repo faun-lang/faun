@@ -161,6 +161,7 @@ fn build(
     symbols: SymbolTable,
     reports: Reports,
 ) -> Result<(), Diagnostic> {
+    runner::keep_sources(source, output)?;
     let platform = faun_driver::platform(target).with_debug(debug);
     // The debug information a target writes with symbols says where source
     // defines each function.

@@ -142,6 +142,25 @@ fn image_name(source: &Path) -> String {
     }
 }
 
+/// Rejects an output path that names the program's source or another Faun file.
+pub(crate) fn keep_sources(source: &Path, output: &Path) -> Result<(), Diagnostic> {
+    let Ok(replaced) = fs::canonicalize(output) else {
+        return Ok(());
+    };
+    let is_entry = fs::canonicalize(source).is_ok_and(|source| source == replaced);
+    let is_module = replaced.is_file() && replaced.extension() == Some("fn".as_ref());
+    if !is_entry && !is_module {
+        return Ok(());
+    }
+    let error = Diagnostic::new(format!("output `{}` is a source file", output.display()));
+    let free = output.with_extension("");
+    Err(if free.exists() {
+        error.help("write to another path")
+    } else {
+        error.help(format!("write to another path: `-o {}`", free.display()))
+    })
+}
+
 pub(crate) fn write(
     target: &dyn Target,
     image: &[u8],

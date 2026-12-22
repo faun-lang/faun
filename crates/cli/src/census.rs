@@ -17,6 +17,9 @@ pub(crate) fn run(
 ) -> Result<(), Diagnostic> {
     let source = &options.source;
     let target = &faun_x86_64::X86_64_LINUX;
+    if let Some(output) = &options.output {
+        crate::runner::keep_sources(source, output)?;
+    }
     let runner = Runner::for_target(target)?;
     let platform = faun_driver::platform(target);
     let checked = faun_frontend::lower_to_barb_using(source, &platform, resolve_packages(source)?)?;
