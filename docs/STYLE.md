@@ -43,8 +43,11 @@ choice and the same ending for the same rule.
 | Until the first failed test | `keep_while(test)` | `drop_while(test)` |
 
 **Use `with` for extra information.** `with_index` pairs each element with
-its index. `map_with_state` carries state between calls. Use `append` for
-adding an element at the end of a list.
+its index. `map_with_state` carries state between calls. Use `append` to
+add an element at the end of a list.
+
+**Use `with_` when a constructor lets the caller override a default.**
+`Map.with_seed(seed)` creates an empty map with the given hash seed.
 
 **Use standard words in names and prose.** Choose the simplest word that
 keeps the meaning.
@@ -144,6 +147,9 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
 - **Group a function with the type it takes, produces or validates.**
   `Str.is_utf8` tests the input to `Str.from_utf8`. Export other functions
   plainly, as in `crc32(bytes)`. An importer can rename them.
+- **Prefer operations that work for one value or many.** A single entry
+  fits `Map.of_list([("a", 1)])`. Add a separate constructor only when it
+  lets the caller do something new.
 - **A sealed type's field is read through a getter of its name,**
   `count(c) -> c.count`, and changed through `with_count(c, n)`. Write one
   only where a caller needs it.
