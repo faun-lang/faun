@@ -16,7 +16,8 @@ package {
 }
 
 import http {Request, Response, Method.*, serve!, bytes, text, json, not_found, with_header, param, request_to}
-import std.host {Host, Files, InputFile, OpenError, Ip}
+import std {close_after!}
+import std.host {Host, Files, IoError, Ip}
 
 # The site: where its files are, and what has been asked for.
 Site = {files: Files, counts: Counts}
@@ -60,19 +61,14 @@ answered!(_, _) -> with_header(text(405, "only GET\n"), "Allow", "GET")
 # The file `name`, read whole, or not found.
 served! : (Files, Str) => Response
 served!(files, name) -> (
-  read = contents!(files.open!(name))
+  read = contents!(files, name)
   found(name, read)
 )
 
-contents! : Result(InputFile, OpenError) => Result(List(U8), [Unread])
-contents!(Ok(file)) -> (
-  read = file.read_all!()
-  _ = file.close!()
-  read.map_error(|_| Unread)
-)
-contents!(Error(_)) -> Error(Unread)
+contents! : (Files, Str) => Result(List(U8), IoError)
+contents!(files, name) -> close_after!(files.open!(name)?, |file| file.read_all!())
 
-found : (Str, Result(List(U8), [Unread])) -> Response
+found : (Str, Result(List(U8), IoError)) -> Response
 found(name, Ok(body)) -> bytes(200, content_type(name), body)
 found(_, Error(_)) -> not_found
 

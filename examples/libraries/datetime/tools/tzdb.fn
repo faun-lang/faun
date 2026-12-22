@@ -20,6 +20,7 @@ package {
 }
 
 import bundle {tzdb_source}
+import std {close_after!}
 import std.host {Host, Files, InputFile, OutputFile, OutputMode.*}
 
 main!(host) -> (
@@ -157,11 +158,7 @@ read!(files, name) -> (
 )
 
 whole! : (Result(InputFile, _), Str) => Result(List(U8), [Unread(Str)])
-whole!(Ok(file), name) -> (
-  read = file.read_all!()
-  _ = file.close!()
-  read.map_error(|_| Unread(name))
-)
+whole!(Ok(file), name) -> close_after!(file, |input| input.read_all!()).map_error(|_| Unread(name))
 whole!(Error(_), name) -> Error(Unread(name))
 
 overwritten! : (Files, Str, Str) => Result({}, [Unwritten])
@@ -170,9 +167,5 @@ overwritten!(files, name, text) -> (
 )
 
 filled! : (Result(OutputFile, _), Str) => Result({}, [Unwritten])
-filled!(Ok(file), text) -> (
-  went = file.write!(text.to_utf8())
-  _ = file.close!()
-  went.map(|_| {}).map_error(|_| Unwritten)
-)
+filled!(Ok(file), text) -> close_after!(file, |output| output.write!(text.to_utf8())).map_error(|_| Unwritten)
 filled!(Error(_), _) -> Error(Unwritten)

@@ -7,6 +7,7 @@
 # `Files` capability: a zone is otherwise built from bytes the caller
 # holds.
 
+import std {close_after!}
 import std.host {Files, InputFile, OpenError}
 import offset {Offset}
 import posix {PosixTz, LocalType, local_type_at, read_posix}
@@ -277,11 +278,7 @@ first_change(tz, now, low, high) -> (
 
 # What an opened file holds, and the file closed.
 contents! : Result(InputFile, OpenError) => Result(List(U8), TzifError)
-contents!(Ok(file)) -> (
-  read = file.read_all!()
-  _ = file.close!()
-  read.map_error(|_| Unread)
-)
+contents!(Ok(file)) -> close_after!(file, |input| input.read_all!()).map_error(|_| Unread)
 contents!(Error(error)) -> Error(Unreadable(error))
 
 # Reading TZif ---------------------------------------------------------------

@@ -1445,7 +1445,8 @@ fn effect_lambda_writes_to_captured_file() {
     assert_eq!(written, "onetwo");
 }
 
-const FILES_AT_PLACES: &str = "import std.host {Files, IoError, EditMode.*, OutputMode.*}
+const FILES_AT_PLACES: &str = "import std {close_after!}
+         import std.host {Files, IoError, EditMode.*, OutputMode.*}
 
          main!(host) -> (
            edited = edited!(host.files)
@@ -1457,9 +1458,7 @@ const FILES_AT_PLACES: &str = "import std.host {Files, IoError, EditMode.*, Outp
          edited! : Files => Result(List(Str), IoError)
          edited!(files) -> (
            output = files.open_output!(\"edited.tmp\", Overwrite)?
-           wrote = output.write!(\"0123456789\".to_utf8())
-           output.close!()?
-           _ = wrote?
+           close_after!(output, |file| file.write!(\"0123456789\".to_utf8()))?
            file = files.open_edit!(\"edited.tmp\", Existing)?
            within = file.write_at!(3, \"abc\".to_utf8())
            beyond = file.write_at!(12, \"z\".to_utf8())

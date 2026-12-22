@@ -4,6 +4,7 @@
 # returned, and arms say what reading met. Every file opened is closed
 # once, which is checked, not trusted.
 
+import std {close_after!}
 import std.host {Host, Files, OutputFile, OutputMode.*}
 
 main!(host) -> (
@@ -36,10 +37,9 @@ opening!(files, [name, *names]) -> (
 writing! : List((Str, OutputFile)) => Nat
 writing!([]) -> 0
 writing!([(name, file), *opened]) -> (
-  wrote = file.write!("${name}\n".to_utf8())
-  closed = file.close!()
+  wrote = close_after!(file, |output| output.write!("${name}\n".to_utf8()))
   others = writing!(opened)
-  if wrote is Ok(_) & closed is Ok(_) then others + 1 else others
+  if wrote.is_ok() then others + 1 else others
 )
 
 # What each of `names` holds, written out in turn.
@@ -53,10 +53,6 @@ echoed!(host, [name, *names]) -> (
 # What `name` holds, or nothing where it cannot be opened or read.
 read_back! : (Files, Str) => List(U8)
 read_back!(files, name) -> files.open!(name) is (
-  Ok(file) then (
-    read = file.read_all!()
-    _ = file.close!()
-    if read is Ok(bytes) then bytes else []
-  )
+  Ok(file) then close_after!(file, |input| input.read_all!()).ok_or([])
   Error(_) then []
 )
