@@ -59,7 +59,7 @@ initial_short(long) -> initial_byte(long.to_utf8(), long)
 initial_byte([], _) ->
   Error("an automatically shortened long option cannot be empty")
 initial_byte([first, *], _) if first.is_ascii_letter() then
-  Str.from_utf8([first]).error_as("short option was not UTF-8")
+  Str.from_utf8([first]).set_error("short option was not UTF-8")
 initial_byte(_, long) ->
   Error("option `--${long}` needs a leading ASCII letter for an automatic short")
 

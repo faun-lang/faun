@@ -53,7 +53,7 @@ models(formula, model) -> (
 )
 
 solve : Formula(v) -> Result(Model(v), [Unsat]) where Equatable(v)
-solve(formula) -> models(formula, []).first().error_as(Unsat)
+solve(formula) -> models(formula, []).first().set_error(Unsat)
 
 satisfiable : Formula(v) -> Bool where Equatable(v)
 satisfiable(formula) -> !models(formula, []).is_empty()

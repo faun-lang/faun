@@ -952,7 +952,7 @@ zone_named : (Str, List(TimeZone)) -> Result(TimeZone, [UnknownZone(Str)])
 zone_named(name, zones) -> (
   if zones.find(|tz| tz.name() == name) is Ok(tz) return Ok(tz)
   if name == "UTC" | name == "Etc/UTC" return Ok(TimeZone.utc)
-  Offset.from_str(name).map(TimeZone.fixed).error_as(UnknownZone(name))
+  Offset.from_str(name).map(TimeZone.fixed).set_error(UnknownZone(name))
 )
 
 # The moment an RFC 3339 string writes: a date, a time and an offset or

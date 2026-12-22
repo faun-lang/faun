@@ -57,22 +57,22 @@ Result(a, e) : [Ok(a), Error(e)].(
 
   # Transforms the reason inside `Error` and leaves `Ok` unchanged.
   #
-  # See also `error_as`, which replaces every error with one value.
+  # See also `set_error`, which replaces every error with one value.
   map_error : (Result(a, e), e -> g) -> Result(a, g)
   map_error(Ok(value), _) -> Ok(value)
   map_error(Error(error), f) -> Error(f(error))
   expect Nat.from_str("x").map_error(|_| Gone) == Error(Gone)
   expect Nat.from_str("5").map_error(|_| Gone) == Ok(5)
 
-  # Replaces any error with the given reason.
+  # Sets the reason for any error to the supplied value.
   #
   # An `Ok` passes through unchanged. Use `map_error` when the replacement
   # depends on the original error.
-  error_as : (Result(a, e), f) -> Result(a, f)
-  error_as(Ok(value), _) -> Ok(value)
-  error_as(Error(_), error) -> Error(error)
-  expect Ok(1).error_as(Missing) == Ok(1)
-  expect Nat.from_str("x").error_as(Missing) == Error(Missing)
+  set_error : (Result(a, e), f) -> Result(a, f)
+  set_error(Ok(value), _) -> Ok(value)
+  set_error(Error(_), error) -> Error(error)
+  expect Ok(1).set_error(Missing) == Ok(1)
+  expect Nat.from_str("x").set_error(Missing) == Error(Missing)
 
   # Returns the first result when it is `Ok`, and the second otherwise.
   #
@@ -131,6 +131,6 @@ Result(a, e) : [Ok(a), Error(e)].(
     Printable(e)
 )
 
-expect Ok(1).error_as(Missing) != Ok(2) & Ok(3).error_as(Missing) != Error(Missing)
+expect Ok(1).set_error(Missing) != Ok(2) & Ok(3).set_error(Missing) != Error(Missing)
 expect Nat.from_str("48") == Ok(48) & Nat.from_str("x") == Error(Malformed)
 expect Nat.from_str("48").inspect() == "Ok(48)" & Nat.from_str("x").inspect() == "Error(Malformed)"

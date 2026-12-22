@@ -84,12 +84,12 @@ Position : {
     )
     board = Board.from_fen(placement)?
     turn = side.to_utf8() is (
-      [letter] then color_of_letter(letter).error_as(InvalidTurn)?
+      [letter] then color_of_letter(letter).set_error(InvalidTurn)?
       _ return Error(InvalidTurn)
     )
-    castling = CastlingRights.from_str(rights).error_as(InvalidCastling)?
-    en_passant = if passing == "-" then Error(NoEnPassant) else Ok(Square.from_str(passing).error_as(InvalidEnPassant)?)
-    numbers = clocks.try_map(clock).error_as(InvalidClock)?
+    castling = CastlingRights.from_str(rights).set_error(InvalidCastling)?
+    en_passant = if passing == "-" then Error(NoEnPassant) else Ok(Square.from_str(passing).set_error(InvalidEnPassant)?)
+    numbers = clocks.try_map(clock).set_error(InvalidClock)?
     (halfmoves, fullmoves) = numbers is (
       [h, f] then (h, f)
       _ return Error(InvalidClock)
@@ -377,7 +377,7 @@ played(position is Position(fields), move) -> (
   kept = if role == King then fields.castling.without(turn, KingSide).without(turn, QueenSide) else fields.castling
   castling = untouched(untouched(kept, from), to)
   doubled = role == Pawn & distance(from.rank(), to.rank()) == 2
-  en_passant = if doubled then step(from, forward(turn)).error_as(NoEnPassant) else Error(NoEnPassant)
+  en_passant = if doubled then step(from, forward(turn)).set_error(NoEnPassant) else Error(NoEnPassant)
   halfmoves = if role == Pawn | taken then 0 else fields.halfmoves + 1
   fullmoves = if turn == Black then fields.fullmoves + 1 else fields.fullmoves
   Position({board, turn: !turn, castling, en_passant, halfmoves, fullmoves})
