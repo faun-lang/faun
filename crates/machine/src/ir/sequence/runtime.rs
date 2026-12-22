@@ -1,5 +1,6 @@
 use crate::ir::block::{Block, BlockKind, Overlap, Placement, is_short};
 use crate::ir::natural::WordAccess;
+use crate::ir::packing::BUFFER;
 use crate::ir::{Class, DataId, Direction, Slot};
 
 use super::{
@@ -48,9 +49,9 @@ pub(super) struct ElementLayout<'a> {
 
 /// How many elements a grown buffer holds, and how many it has room for.
 #[derive(Clone, Copy)]
-struct Room {
-    total: ValueId,
-    capacity: ValueId,
+pub(super) struct Room {
+    pub(super) total: ValueId,
+    pub(super) capacity: ValueId,
 }
 
 pub(super) struct Destination {
@@ -234,29 +235,17 @@ impl Runtime {
         });
     }
 
-    /// A buffer of `layout` with room for `total` elements and as many
-    /// again, and at least [`MINIMUM_CAPACITY`], holding the `len` elements
-    /// from `start` of `object` where `placed` says, with claims to what
-    /// they hold; the `total` less `len` beside them are counted as holding
-    /// claims and free to write. `object` is given up.
-    fn grown(
+    /// A buffer of `layout` with `room` whose sequence of `len` elements,
+    /// not yet written, lies where `placed` says, and where that starts.
+    pub(super) fn placed(
         self,
         b: &mut Builder<'_>,
-        BufferSlice {
-            buffer: object,
-            start,
-            len,
-        }: BufferSlice,
-        Room {
-            total,
-            capacity: room,
-        }: Room,
+        Room { total, capacity }: Room,
+        len: ValueId,
         layout: ElementLayout<'_>,
         placed: Placed,
-    ) -> ValueId {
-        let Destination { fresh, capacity } = self.destination(b, room, layout);
-        let element = layout.element.packed;
-        let stride = number(b, element.size);
+    ) -> [ValueId; 2] {
+        let Destination { fresh, capacity } = self.destination(b, capacity, layout);
         // Use the buffer end or element count directly to avoid recomputing the
         // end.
         let (first, at, high) = match placed {
@@ -273,25 +262,39 @@ impl Runtime {
             b.store(Width::Word, fresh, Offset::Words(LOW), first);
             b.store(Width::Word, fresh, Offset::Words(HIGH), high);
         }
+        [fresh, at]
+    }
+
+    /// A buffer of `layout` with room for `total` elements and as many
+    /// again, and at least [`MINIMUM_CAPACITY`], holding the `len` elements
+    /// from `start` of `object` where `placed` says, with claims to what
+    /// they hold; the `total` less `len` beside them are counted as holding
+    /// claims and free to write. `object` is given up.
+    fn grown(
+        self,
+        b: &mut Builder<'_>,
+        BufferSlice {
+            buffer: object,
+            start,
+            len,
+        }: BufferSlice,
+        room: Room,
+        layout: ElementLayout<'_>,
+        placed: Placed,
+    ) -> ValueId {
+        let [fresh, at] = self.placed(b, room, len, layout, placed);
+        let element = layout.element.packed;
+        let stride = number(b, element.size);
         // Removed elements may still have claims, even when no live
         // elements remain to copy. Always release the original buffer.
-        let copy = |b: &mut Builder| {
-            let header = layout.element.header();
-            let from = element_at(b, object, header, stride, start, self.word_bits());
-            let to = element_at(b, fresh, header, stride, at, self.word_bits());
-            let bytes = b.binary(Binary::Mul, len, stride);
-            self.moving
-                .copy(b, BufferMove::new(from, bytes, to), Overlap::Disjoint);
-            if let Some(walkers) = layout.walkers {
-                b.call(walkers.carry, &[object, start, to, len]);
-            }
-        };
-        // A zero-byte move is valid. Keep the smaller straight-line
-        // helper on targets with limited code space.
-        if self.inline_small {
-            b.when(len, copy);
-        } else {
-            copy(b);
+        let header = layout.element.header();
+        let from = element_at(b, object, header, stride, start, self.word_bits());
+        let to = element_at(b, fresh, header, stride, at, self.word_bits());
+        let bytes = b.binary(Binary::Mul, len, stride);
+        self.moving
+            .copy(b, BufferMove::new(from, bytes, to), Overlap::Disjoint);
+        if let Some(walkers) = layout.walkers {
+            b.call(walkers.carry, &[object, start, to, len]);
         }
         b.call(layout.element.held.buffer, &[object]);
         fresh
@@ -524,8 +527,13 @@ pub(super) fn copy_run(
 pub(super) fn room_for(b: &mut Builder<'_>, total: ValueId, element: &Packed) -> ValueId {
     let two = number(b, 2);
     let doubled = b.binary(Binary::Mul, total, two);
+    least_room(b, doubled, element)
+}
+
+/// `capacity`, or what the smallest buffer has room for where that is more.
+pub(super) fn least_room(b: &mut Builder<'_>, capacity: ValueId, element: &Packed) -> ValueId {
     let least = number(b, minimum_capacity(element.size));
-    greater(b, doubled, least)
+    greater(b, capacity, least)
 }
 
 fn greater(b: &mut Builder<'_>, left: ValueId, right: ValueId) -> ValueId {
@@ -1541,18 +1549,57 @@ fn define_stale(program: &mut Program, walkers: Walkers) {
     });
 }
 
+/// `seq.begin.n(object, total)`: what [`define_grow`]'s routine answers for
+/// a sequence of no elements, whose buffer, often the empty list in the
+/// image, is given up first: nothing is copied from it, and the new one may
+/// be the block it was.
+fn define_begin(
+    program: &mut Program,
+    name: &str,
+    layout: ElementLayout<'_>,
+    runtime: Runtime,
+    placed: Placed,
+) -> FunctionId {
+    let id = program.declare(name, &[A, W], &[A]);
+    program.define(id, |b, args| {
+        let (object, total) = (args[0], args[1]);
+        let last = layout.element.held.last();
+        runtime.claims.release_replaced(b, BUFFER, object, last);
+        let room = Room {
+            total,
+            capacity: room_for(b, total, layout.element.packed),
+        };
+        let none = number(b, 0);
+        let [fresh, _] = runtime.placed(b, room, none, layout, placed);
+        b.ret(&[fresh]);
+    });
+    id
+}
+
 /// `seq.grow.n(object, start, len, total)`: [`Runtime::grown`] for one
 /// layout and placement, so that each routine growing a sequence calls for
 /// a larger buffer and keeps nothing of its own across the call.
 pub(super) fn define_grow(
     program: &mut Program,
-    id: FunctionId,
+    n: usize,
     layout: ElementLayout<'_>,
     runtime: Runtime,
     placed: Placed,
-) {
+) -> FunctionId {
+    let id = program.declare(&format!("seq.grow.{n}"), &[A, W, W, W], &[A]);
+    // A zero-byte move is valid. Keep to the one routine on targets with
+    // limited code space.
+    let begin = runtime
+        .inline_small
+        .then(|| define_begin(program, &format!("seq.begin.{n}"), layout, runtime, placed));
     program.define(id, |b, args| {
         let sequence = BufferSlice::new(args[0], args[1], args[2]);
+        if let Some(begin) = begin {
+            b.exit_unless(sequence.len, |b| {
+                let fresh = b.call_one(begin, &[sequence.buffer, args[3]]);
+                b.ret(&[fresh]);
+            });
+        }
         let room = Room {
             total: args[3],
             capacity: room_for(b, args[3], layout.element.packed),
@@ -1565,4 +1612,5 @@ pub(super) fn define_grow(
         let fresh = runtime.grown(b, sequence, room, layout, placed);
         b.ret(&[fresh]);
     });
+    id
 }

@@ -153,7 +153,7 @@ fn matches_list_round_trip_cost() {
         Cost {
             allocations: 1,
             retains: 0,
-            releases: 3,
+            releases: 2,
             stored_bytes: 264,
         }
     );

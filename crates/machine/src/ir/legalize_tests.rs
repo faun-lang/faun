@@ -1263,9 +1263,7 @@ fn moves_overlapping_words_within_buffer() {
         no_live_objects(&legalized, &evaluation, config);
         moves.push(calls_to(&legalized, &evaluation, "seq.move"));
     }
-    // The compact helper also calls seq.move with zero bytes when the
-    // first push grows the empty list. The second call moves three words.
-    assert_eq!(moves, [0, 2]);
+    assert_eq!(moves, [0, 1]);
 }
 
 /// Lists of two-byte numbers, as a list of naturals below 65536 is held:
@@ -2470,6 +2468,108 @@ fn consecutive_appends_reserve_only_an_unobserved_run() {
     }
 }
 
+/// Elements pushed one after another onto the empty list go in one buffer,
+/// asked for once with room for all of them. A push reading the list before
+/// it ends the run there, and what follows grows the list as before.
+#[test]
+fn consecutive_pushes_onto_an_empty_list_ask_for_one_buffer() {
+    for interrupted in [false, true] {
+        let (mut p, main) = test_support::program("main");
+        let shape = p.shape(&[Class::Word]);
+        p.define(main, |b, _| {
+            let [zero, one, two] = [0, 1, 2].map(|n| b.constant(Class::Word, n));
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let [first, from] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[one]);
+            let next = if interrupted {
+                b.buffer_field(Class::Word, shape, [first, from].into(), 0)
+            } else {
+                two
+            };
+            let [second, middle] =
+                b.buffer_push(BufferSlice::new(first, from, one), shape, &[next]);
+            let [third, front] =
+                b.buffer_push(BufferSlice::new(second, middle, two), shape, &[two]);
+            let middle = b.binary(Binary::Add, front, one);
+            let middle = b.buffer_field(Class::Word, shape, [third, middle].into(), 0);
+            b.ret(&[middle]);
+        });
+        let found = reserved::reserved(&p, |_| true);
+        let count = if interrupted { 2 } else { 3 };
+        assert_eq!(found.batches.values().copied().collect::<Vec<_>>(), [count]);
+        for bits in [16, 32, 64] {
+            for inline_small in [true, false] {
+                let config = Config {
+                    inline_small,
+                    ..fixed_heap(bits, 512)
+                };
+                let legalized = legalize(&p, config).unwrap();
+                let evaluation = run(&legalized, main, &[], bits);
+                let answer = if interrupted { 1u8 } else { 2 };
+                assert_eq!(evaluation.returned(), Some(&[BigUint::from(answer)][..]));
+                assert_eq!(calls_to(&legalized, &evaluation, "seq.grow"), 0);
+                assert_eq!(calls_to(&legalized, &evaluation, "nat.allocate"), 1);
+                no_live_objects(&legalized, &evaluation, config);
+            }
+        }
+    }
+}
+
+/// A function that appends seven to its list and reads it back.
+fn appending(p: &mut Program, shape: ShapeId) -> FunctionId {
+    let word = Class::Word;
+    let grown = p.declare("grown", &[Class::Buffer(BUFFERS), word, word], &[word]);
+    p.define(grown, |b, args| {
+        let [buffer, start, len] = [args[0], args[1], args[2]];
+        let seven = b.constant(word, 7);
+        let [longer, from] = b.buffer_append(BufferSlice::new(buffer, start, len), shape, &[seven]);
+        let last = b.binary(Binary::Add, from, len);
+        let last = b.buffer_field(word, shape, [longer, last].into(), 0);
+        b.ret(&[last]);
+    });
+    grown
+}
+
+/// A list with elements is copied to a larger buffer; one with none only
+/// asks for a buffer, through the routine that copies nothing, unless the
+/// target is short of room for code.
+#[test]
+fn growing_an_unknown_empty_list_copies_nothing() {
+    for filled in [false, true] {
+        let (mut p, main) = test_support::program("main");
+        let word = Class::Word;
+        let shape = p.shape(&[word]);
+        let grown = appending(&mut p, shape);
+        p.define(main, |b, _| {
+            let zero = b.constant(word, 0);
+            let one = b.constant(word, 1);
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let [list, from] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[one]);
+            let passed = if filled {
+                [list, from, one]
+            } else {
+                [empty, zero, zero]
+            };
+            let answer = b.call_one(grown, &passed);
+            let kept = b.buffer_field(word, shape, [list, from].into(), 0);
+            let sum = b.binary(Binary::Add, answer, kept);
+            b.ret(&[sum]);
+        });
+        for inline_small in [true, false] {
+            let config = Config {
+                inline_small,
+                ..fixed_heap(64, 4096)
+            };
+            let legalized = legalize(&p, config).unwrap();
+            let evaluation = run(&legalized, main, &[], 64);
+            assert_eq!(evaluation.returned(), Some(&[BigUint::from(8u8)][..]));
+            no_live_objects(&legalized, &evaluation, config);
+            let begun = u64::from(inline_small && !filled);
+            assert_eq!(calls_to(&legalized, &evaluation, "seq.begin"), begun);
+            assert_eq!(calls_to(&legalized, &evaluation, "seq.move"), 1 - begun);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Rows {
     Fixed,
@@ -2917,7 +3017,7 @@ fn reuses_a_discarded_prefix_for_a_private_queue() {
                 no_live_objects(&program, &evaluation, config);
                 assert_eq!(
                     calls_to(&program, &evaluation, "seq.grow"),
-                    9 + u64::from(!inline_small || shared || remaining > 4)
+                    1 + u64::from(!inline_small || shared || remaining > 4)
                 );
             }
         }
