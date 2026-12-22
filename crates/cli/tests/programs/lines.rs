@@ -141,3 +141,27 @@ fn map_lines_says_that_writing_failed() {
     let Exited { status, written } = run_file(&package.entry(), b"a\n");
     assert_eq!((status, written.as_str()), (0, ""));
 }
+
+/// Splitting a line into words it matches needs no list, but only where the
+/// step is compiled once: a second copy for a last line without an ending
+/// would allocate for each line.
+#[test]
+fn a_folded_step_is_compiled_once() {
+    let package = Package::new(
+        "fold-lines-split",
+        r#"main!(host) -> (
+          pairs = host.stdin.fold_lines!(0, |count, line| line.split(" ") is (
+            ["pair", _] then count + 1
+            _ then count
+          ))
+          host.exit!(if pairs == Ok(200) then 0 else 1)
+        )"#,
+    );
+    let called = run_counting_calls(&package.entry(), "pair x\n".repeat(200).as_bytes());
+    assert_eq!(called.status, 0);
+    let allocated: u64 = ["nat.allocate", "seq.small", "nat.cell", "cell.take"]
+        .iter()
+        .map(|name| called.calls_to(name))
+        .sum();
+    assert!(allocated < 100, "{allocated} allocations");
+}
