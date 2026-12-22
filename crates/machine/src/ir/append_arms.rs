@@ -215,15 +215,8 @@ impl Reader<'_> {
             })
     }
 
-    fn number(&self, value: ValueId) -> Option<u64> {
-        match self.definitions.op(value) {
-            Some(Op::Constant { value }) => Some(value),
-            _ => None,
-        }
-    }
-
     fn literal(&self, slice: BufferSlice, shape: ShapeId) -> Option<Literal> {
-        let count = usize::try_from(self.number(slice.len)?).ok()?;
+        let count = usize::try_from(self.source.constant_value(slice.len)?).ok()?;
         if let Some(Op::Known(_)) = self.definitions.op(slice.buffer) {
             return Some(Literal::Known(slice));
         }
@@ -245,7 +238,7 @@ impl Reader<'_> {
                 return None;
             };
             if pushed != shape
-                || self.number(len) != u64::try_from(left).ok()
+                || self.source.constant_value(len) != u64::try_from(left).ok()
                 || !matches!(self.definitions.result(rest.start), Some((_, 1)))
                 || rest.start.index() != rest.buffer.index() + 1
             {

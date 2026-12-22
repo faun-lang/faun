@@ -566,7 +566,7 @@ impl Read {
                 returned()
                     || self.acts(source, body)
                     || returns(source, body)
-                    || !breaks(source, body)
+                    || source.exits(body, Exit::Break).is_empty()
             }
             _ => returned(),
         }
@@ -620,24 +620,6 @@ fn leaves(source: &Program, region: RegionId) -> bool {
 
 fn stops_here(source: &Program, region: RegionId) -> bool {
     source.region(region).terminator.is_none()
-}
-
-fn breaks(source: &Program, region: RegionId) -> bool {
-    let live = source.region(region);
-    if live
-        .terminator
-        .is_some_and(|terminator| terminator.exit == Exit::Break)
-    {
-        return true;
-    }
-    source.walk(region).any(|(op, _)| match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => breaks(source, then_region) || breaks(source, else_region),
-        _ => false,
-    })
 }
 
 fn returns(source: &Program, region: RegionId) -> bool {

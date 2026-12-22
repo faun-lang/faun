@@ -22,7 +22,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::super::definitions::Definitions;
 use super::super::rewrite::{self, Pass, Rebuild};
-use super::super::steady::{continues, kept, started, within};
+use super::super::steady::{kept, started, within};
 use super::super::{
     Binary, Builder, Class, Direction, Exit, Op, Program, Range, RegionId, Relation, Terminator,
     ValueId,
@@ -139,7 +139,7 @@ impl Plan {
         body: RegionId,
     ) -> Option<Self> {
         let params = source.values(source.region(body).params);
-        let rounds = continues(source, body);
+        let rounds = source.exits(body, Exit::Continue);
         if rounds.is_empty() {
             return None;
         }
@@ -256,9 +256,7 @@ fn step(
             (false, true) => left,
             _ => return None,
         };
-        let Some(Op::Constant { value }) = definitions.op(constant) else {
-            return None;
-        };
+        let value = source.constant_value(constant)?;
         let class = source.class(round[at]);
         if !class.is_number() || class == Class::Natural {
             return None;

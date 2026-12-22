@@ -149,10 +149,7 @@ impl Plans {
         let uses = source.use_counts();
         let mut plans = Self {
             constants: (0..source.values_count())
-                .map(|at| match definitions.op(ValueId::at(at)) {
-                    Some(Op::Constant { value }) => Some(value),
-                    _ => None,
-                })
+                .map(|at| source.constant_value(ValueId::at(at)))
                 .collect(),
             ..Self::default()
         };
@@ -567,10 +564,7 @@ impl Reader<'_> {
         else {
             return None;
         };
-        let number = |value| match self.definitions.op(value) {
-            Some(Op::Constant { value }) => Some(value),
-            _ => None,
-        };
+        let number = |value| self.source.constant_value(value);
         match (number(left), number(right)) {
             (None, Some(number)) => Some((left, number, holds)),
             (Some(number), None) => Some((right, number, holds)),
