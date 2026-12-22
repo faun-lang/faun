@@ -269,6 +269,32 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptErro
          echoed!(Fired(poller, Interrupted(_, _))) -> poller
          echoed!(Empty(poller)) -> poller";
 
+const MAP_CONNECTION: &str = r#"import std.host {TcpListener, TcpStream, BindError, AcceptError, Reader, Ip}
+
+        main!(host) -> (
+          port = Nat.from_utf8(host.args!().get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
+          host.exit!(served!(host.listen.bind!({ip: Ip.loopback, port})))
+        )
+
+        served! : Result(TcpListener, BindError) => U8
+        served!(Err(_)) -> 1
+        served!(Ok(listener)) -> (
+          status = answered!(listener.accept!())
+          _ = listener.close!()
+          status
+        )
+
+        answered! : Result(TcpStream, AcceptError) => U8
+        answered!(Err(_)) -> 2
+        answered!(Ok(stream)) -> (
+          (reader, greeting) = Reader.new(stream).next_line!()
+          (stream, _) = reader.to_parts()
+          _ = stream.write!("ready".to_utf8())
+          done = stream.map_lines!(stream, |line| "${line}!")
+          _ = stream.close!()
+          if greeting == Ok(Line("hello".to_utf8())) & done == Ok({}) then 0 else 3
+        )"#;
+
 fn find_free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -337,6 +363,17 @@ fn connect(port: u16) -> TcpStream {
     stream
 }
 
+fn connect_once_listening(port: u16) -> TcpStream {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(5) {
+        if let Ok(stream) = TcpStream::connect(("127.0.0.1", port)) {
+            return stream;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the server listens");
+}
+
 #[test]
 fn blocking_server_echoes() {
     let package = support::Package::new("echo-once", ECHO_ONCE);
@@ -346,21 +383,40 @@ fn blocking_server_echoes() {
         .arg(port.to_string())
         .spawn()
         .unwrap();
-    let started = Instant::now();
-    let mut stream = loop {
-        if let Ok(stream) = TcpStream::connect(("127.0.0.1", port)) {
-            break stream;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "the server listens"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let mut stream = connect_once_listening(port);
     stream.write_all(b"hello, faun").unwrap();
     let mut echoed = Vec::new();
     stream.read_to_end(&mut echoed).unwrap();
     assert_eq!(echoed, b"hello, faun");
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+/// A connection is answered line by line: a greeting through a reader, then
+/// each line as it arrives.
+#[test]
+fn blocking_server_maps_lines() {
+    let package = support::Package::new("map-connection", MAP_CONNECTION);
+    let program = build_program(&package);
+    let port = find_free_port();
+    let mut child = Command::new(&program)
+        .arg(port.to_string())
+        .spawn()
+        .unwrap();
+    let mut stream = connect_once_listening(port);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream.write_all(b"hello\n").unwrap();
+    // The reader would keep a line that arrived with the greeting.
+    let mut answer = [0; 5];
+    stream.read_exact(&mut answer).unwrap();
+    assert_eq!(&answer, b"ready");
+    for word in ["one", "two"] {
+        stream.write_all(format!("{word}\n").as_bytes()).unwrap();
+        stream.read_exact(&mut answer).unwrap();
+        assert_eq!(answer, format!("{word}!\n").as_bytes());
+    }
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 

@@ -79,14 +79,9 @@ impl Reading<'_> {
         {
             return None;
         }
-        let CountUses {
-            tests,
-            position: None,
-        } = self.only_tested(remaining, None)?
-        else {
+        let [test] = self.only_tested(remaining)?[..] else {
             return None;
         };
-        let [test] = tests[..] else { return None };
         let (Op::If { condition, .. }, results) = p.walk(active).last()? else {
             return None;
         };
@@ -163,8 +158,6 @@ impl Reading<'_> {
         value
     }
 }
-
-use super::CountUses;
 
 #[derive(Default)]
 struct Prefix {

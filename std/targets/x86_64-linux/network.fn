@@ -1,8 +1,9 @@
 # Connections, and a watcher that says which of many are ready, over what the system
 # provides. The `poller` library waits on many at once with it.
 
-import shared.types {Chunk, Address, Change, CloseError, BindError, AcceptError, ReceiveError, SendError, WatchError}
+import shared.types {Chunk, Address, Change, CloseError, BindError, AcceptError, ReceiveError, SendError, LinesError, WatchError}
 import shared.streams {filled, send_everything!}
+import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
 import calls {Handle, Queue, Stops, number, open_socket!, outcome, bind_error, reuse!, sockaddr, close_error, accept!, accepts_again, accept_error, send_error, longest_read, receive_error, open_watcher!, register!, changes!, catch_stops!}
 
 export {Listen.*, TcpListener, TcpStream, Signals.*, Watcher.*, Stops, start_watcher!}
@@ -97,6 +98,27 @@ TcpStream : [TcpStream(Handle, Watched)].(
   write! : (TcpStream, List(U8)) => Result({}, SendError)
   write!(stream, bytes) -> send_everything!(stream, bytes, 0)
 
+  # Returns `state` after `step` of it and each line to the end, in order.
+  # Lines are parted as `Str.lines` parts text.
+  fold_lines! : (TcpStream, s, (s, Str) -> s) => Result(s, [Reset, TimedOut, WouldWait, Other(Nat), InvalidUtf8])
+  fold_lines!(stream, state, step) -> without_writing(fold_every_line!(stream, state, step))
+
+  # Runs `step!` on each line to the end, in order, as each arrives.
+  each_line! : (TcpStream, Str => {}) => Result({}, [Reset, TimedOut, WouldWait, Other(Nat), InvalidUtf8])
+  each_line!(stream, step!) -> without_writing(run_every_line!(stream, step!))
+
+  # Writes `step` of each line, and a line's end, to `output`. Lines are
+  # written together, and always before a read that may wait for more.
+  map_lines! : (TcpStream, w, Str -> Str) => Result({}, LinesError(ReceiveError, f)) where
+    w.write! : (w, List(U8)) => Result({}, f)
+  map_lines!(stream, output, step) -> map_every_line!(stream, output, step)
+
+  # Writes each line that `step` returns, as `map_lines!` does: none, one or
+  # several for each line read.
+  flat_map_lines! : (TcpStream, w, Str -> List(Str)) => Result({}, LinesError(ReceiveError, f)) where
+    w.write! : (w, List(U8)) => Result({}, f)
+  flat_map_lines!(stream, output, step) -> flat_map_every_line!(stream, output, step)
+
   # A number that nothing else open has.
   id : TcpStream -> Nat
   id(TcpStream(socket, _)) -> number(socket)
@@ -108,6 +130,14 @@ TcpStream : [TcpStream(Handle, Watched)].(
   close! : TcpStream => Result({}, CloseError)
   close!(TcpStream(socket, _)) -> closing!(socket)
 )
+
+# A read of lines that writes nothing fails only where reading does, or where
+# a line is not UTF-8.
+without_writing : Result(s, LinesError(ReceiveError, [])) -> Result(s, [Reset, TimedOut, WouldWait, Other(Nat), InvalidUtf8])
+without_writing(Ok(state)) -> Ok(state)
+without_writing(Err(InvalidUtf8)) -> Err(InvalidUtf8)
+without_writing(Err(Reading(error))) -> Err(error)?
+without_writing(Err(Writing(never))) -> never
 
 received! : (Handle, Nat) => Result(Chunk, ReceiveError)
 received!(_, 0) -> Ok(Data([]))

@@ -250,8 +250,22 @@ impl Walk {
     }
 }
 
-/// Post-tested unit stride. On the last step the loop returns exactly
-/// the state it would otherwise carry, apart from the index.
+/// The arms of a branch on whether an index is at or below its end, for
+/// one before the end and for the end itself.
+const fn index_arms(
+    relation: Relation,
+    then_region: RegionId,
+    else_region: RegionId,
+) -> Option<[RegionId; 2]> {
+    match relation {
+        Relation::Equal => Some([else_region, then_region]),
+        Relation::Less => Some([then_region, else_region]),
+        Relation::FloatNotAbove(_) => None,
+    }
+}
+
+/// Post-tested unit stride: where the index ends, and the state carried
+/// beside it. The scalar loop takes the last step, so it can return anything.
 fn counted<'a>(
     p: &'a Program,
     defs: &Definitions<'_>,
@@ -261,7 +275,7 @@ fn counted<'a>(
     let [
         ..,
         Op::Compare {
-            relation: Relation::Equal,
+            relation,
             left: step,
             right: end,
         },
@@ -274,9 +288,10 @@ fn counted<'a>(
     else {
         return None;
     };
+    let [again, done] = index_arms(*relation, *then_region, *else_region)?;
     let test = p.region(body).ops.range().end - 2;
     if p.values(p.results[test]) != [*condition]
-        || !p.class(*end).fits(p.class(index), p.word())
+        || !p.class(*end).fits(W, p.word())
         || p.class(index) == W && p.class(*step) != W
         || !p.class(index).fits(W, p.word())
         || !p.ops(*then_region).is_empty()
@@ -284,7 +299,7 @@ fn counted<'a>(
     {
         return None;
     }
-    let state = carried(p, *then_region, *else_region, *step)?;
+    let state = carried(p, done, again, *step)?;
     let Op::Binary {
         op: Binary::Add,
         left,
@@ -297,18 +312,11 @@ fn counted<'a>(
         .then_some((*end, state))
 }
 
-fn carried(
-    p: &Program,
-    then_region: RegionId,
-    else_region: RegionId,
-    step: ValueId,
-) -> Option<&[ValueId]> {
-    let done = p.region(then_region).terminator?;
-    let again = p.region(else_region).terminator?;
+fn carried(p: &Program, done: RegionId, again: RegionId, step: ValueId) -> Option<&[ValueId]> {
+    let again = p.region(again).terminator?;
     let (next, state) = p.values(again.values).split_first()?;
-    (done.exit == Exit::Break
+    (p.region(done).terminator?.exit == Exit::Break
         && again.exit == Exit::Continue
-        && state == p.values(done.values)
         && *next == step)
         .then_some(state)
 }
@@ -518,7 +526,7 @@ impl Map {
         let mut bad = b.compare(Relation::Less, end, start);
         let empty = b.compare(Relation::Equal, end, start);
         bad = b.binary(Binary::Or, bad, empty);
-        // A pre-tested zip may compare a narrow index to a word length.
+        // A zip may compare a narrow index to a word length.
         if !b.class(end).fits(class, r.source().word()) {
             let cap = b.constant(W, word_limit(class));
             let wraps = b.compare(Relation::Less, cap, end);

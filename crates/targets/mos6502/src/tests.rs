@@ -1439,21 +1439,32 @@ fn walk_turn(b: &mut Builder, [pointer, left, sum]: [ValueId; 3], distances: &[i
     b.continue_(&[next, less, more]);
 }
 
-/// The code of the last loop: from the head a backward branch returns to
-/// up to that branch. A branch's offset can look like a branch itself, so
+/// The code of the last loop: from the head a backward branch or jump
+/// returns to up to that instruction. An operand can look like either, so
 /// only one landing inside the image counts.
 fn loop_code(program: &Program) -> Vec<u8> {
+    /// What precedes the code in a sim65 image, which gives its address.
+    const HEADER: usize = 12;
     let image = code(program);
+    let origin = usize::from(u16::from_le_bytes([image[8], image[9]]));
     let (head, back) = image
-        .windows(2)
+        .windows(3)
         .enumerate()
         .rev()
-        .filter(|(_, bytes)| bytes[0] & 0x1F == 0x10 && bytes[1] >= 0x80)
         .find_map(|(at, bytes)| {
-            let head = (at + 2).checked_sub(0x100 - usize::from(bytes[1]))?;
-            Some((head, at))
+            let head = match *bytes {
+                [0x4C, low, high] => {
+                    let address = usize::from(u16::from_le_bytes([low, high]));
+                    (address + HEADER).checked_sub(origin)?
+                }
+                [branch, back, _] if branch & 0x1F == 0x10 && back >= 0x80 => {
+                    (at + 2).checked_sub(0x100 - usize::from(back))?
+                }
+                _ => return None,
+            };
+            (HEADER..at).contains(&head).then_some((head, at))
         })
-        .expect("a loop's branch back to its head");
+        .expect("a loop's way back to its head");
     image[head..back].to_vec()
 }
 
