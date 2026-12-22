@@ -998,24 +998,24 @@ fn embeds_signature(small: &Signature, large: &Signature) -> bool {
 /// Memoization limits comparisons to the product of the two type sizes.
 #[derive(Default)]
 struct Embedding {
-    known: HashMap<(*const Type, *const Type), bool>,
+    known: HashMap<(Type, Type), bool>,
 }
 
 impl Embedding {
     fn signature(&mut self, small: &Signature, large: &Signature) -> bool {
-        self.all(&small.parameters, &large.parameters) && self.embeds(&small.result, &large.result)
+        self.all(&small.parameters, &large.parameters) && self.embeds(small.result, large.result)
     }
 
     fn all(&mut self, small: &[Type], large: &[Type]) -> bool {
-        small.len() == large.len() && small.iter().zip(large).all(|(a, b)| self.embeds(a, b))
+        small.len() == large.len() && small.iter().zip(large).all(|(a, b)| self.embeds(*a, *b))
     }
 
-    fn embeds(&mut self, small: &Type, large: &Type) -> bool {
-        let pair = (std::ptr::from_ref(small), std::ptr::from_ref(large));
+    fn embeds(&mut self, small: Type, large: Type) -> bool {
+        let pair = (small, large);
         if let Some(&found) = self.known.get(&pair) {
             return found;
         }
-        let found = self.couples(*small, *large) || self.within(*small, *large);
+        let found = self.couples(small, large) || self.within(small, large);
         self.known.insert(pair, found);
         found
     }
@@ -1036,7 +1036,7 @@ impl Embedding {
                     && xs
                         .iter()
                         .zip(ys)
-                        .all(|((a, x), (b, y))| a == b && self.embeds(x, y))
+                        .all(|((a, x), (b, y))| a == b && self.embeds(*x, *y))
             }
             (TypeKind::Tuple(xs), TypeKind::Tuple(ys)) => self.all(xs, ys),
             _ => false,
@@ -1046,18 +1046,18 @@ impl Embedding {
     fn within(&mut self, small: Type, large: Type) -> bool {
         match large.kind() {
             TypeKind::Named(_, parts) | TypeKind::Tuple(parts) => {
-                parts.iter().any(|part| self.embeds(&small, part))
+                parts.iter().any(|part| self.embeds(small, *part))
             }
             TypeKind::Function(signature) => signature
                 .parameters
                 .iter()
                 .chain([&signature.result])
-                .any(|part| self.embeds(&small, part)),
+                .any(|part| self.embeds(small, *part)),
             TypeKind::Variants(tags) => tags
                 .iter()
                 .flat_map(|(_, fields)| fields)
-                .any(|part| self.embeds(&small, part)),
-            TypeKind::Record(fields) => fields.iter().any(|(_, part)| self.embeds(&small, part)),
+                .any(|part| self.embeds(small, *part)),
+            TypeKind::Record(fields) => fields.iter().any(|(_, part)| self.embeds(small, *part)),
         }
     }
 }
