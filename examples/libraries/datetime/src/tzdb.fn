@@ -22890,7 +22890,7 @@ bundled_aliases = [
 # none read.
 bundled_zone : Str -> Result(TimeZone, [NotFound])
 bundled_zone(name) -> (
-  of = bundled_aliases.find(|(alias, _)| alias == name).map_ok(|(_, zone)| zone).ok_or(name)
+  of = bundled_aliases.find(|(alias, _)| alias == name).map(|(_, zone)| zone).ok_or(name)
   found = bundled_zones.find(|zone| zone.name() == of).map_error(|_| NotFound)?
   Ok(renamed(found, name))
 )

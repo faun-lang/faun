@@ -33,7 +33,7 @@ Tree : [Leaf, Node(Tree, Tree)].(
 
 main!(host) -> (  # host exposes effects of target
     depth = host.args!().get(1)
-        .and_then(Nat.from_utf8)
+        .try_map(Nat.from_utf8)
         .ok_or(10)
 
     tree = Tree.new(depth)

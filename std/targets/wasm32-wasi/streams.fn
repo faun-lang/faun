@@ -173,7 +173,7 @@ File : [File(Handle)].(
   # The file is closed even on failure.
   close! : File => Result({}, CloseError)
   close!(File(handle)) -> (
-    outcome(handle.close!()).map_ok(|_| {}).map_error(close_error)
+    outcome(handle.close!()).map(|_| {}).map_error(close_error)
   )
 
   # Reads all remaining bytes.

@@ -214,8 +214,8 @@ Date : [Date(Int, Nat, Nat)].(
 
   # The date at a time of day, where the time is one.
   at : (Date, Nat, Nat, Nat, Nat) -> Result(DateTime, [OutOfRange])
-  at(date, h, m, s, ns) -> Time.new(h, m, s, ns).map_ok(|time| DateTime(date, time))
-  expect sample_date.at(15, 22, 45, 0).map_ok(DateTime.to_iso8601) == Ok("2024-06-19T15:22:45")
+  at(date, h, m, s, ns) -> Time.new(h, m, s, ns).map(|time| DateTime(date, time))
+  expect sample_date.at(15, 22, 45, 0).map(DateTime.to_iso8601) == Ok("2024-06-19T15:22:45")
 
   # The date at `time`.
   to_datetime : (Date, Time) -> DateTime
@@ -443,7 +443,7 @@ Time : [Time(Nat, Nat, Nat, Nat)].(
 
   # The time on the date `year`-`month`-`day`, where that is one.
   on : (Time, Int, Nat, Nat) -> Result(DateTime, [OutOfRange])
-  on(time, y, m, d) -> Date.new(y, m, d).map_ok(|date| DateTime(date, time))
+  on(time, y, m, d) -> Date.new(y, m, d).map(|date| DateTime(date, time))
 
   to_datetime : (Time, Date) -> DateTime
   to_datetime(time, date) -> DateTime(date, time)
@@ -461,7 +461,7 @@ Time : [Time(Nat, Nat, Nat, Nat)].(
   from_str(text) -> (
     bytes = text.to_utf8()
     (_, after_t) = time_designator(bytes)
-    own = read_time(after_t).and_then(|(time, rest)| ended(rest).map_ok(|_| time))
+    own = read_time(after_t).try_map(|(time, rest)| ended(rest).map(|_| time))
     if own is Ok(time) return Ok(time)
     if own == Error(OutOfRange) return Error(OutOfRange)
     parts = read_iso(bytes)?
@@ -509,7 +509,7 @@ DateTime : [DateTime(Date, Time)].(
     time = Time.new(h, mi, s, ns)?
     Ok(DateTime(date, time))
   )
-  expect DateTime.new(2024, 6, 19, 15, 22, 45, 0).map_ok(DateTime.to_iso8601) == Ok("2024-06-19T15:22:45")
+  expect DateTime.new(2024, 6, 19, 15, 22, 45, 0).map(DateTime.to_iso8601) == Ok("2024-06-19T15:22:45")
 
   # A date at a time, Jiff's `from_parts`.
   of_parts : (Date, Time) -> DateTime
@@ -571,8 +571,8 @@ DateTime : [DateTime(Date, Time)].(
     moved = shifted(date, span.calendar_months(), span.calendar_days() + carried)?
     Ok(DateTime(moved, of_day_nanoseconds(total % nanoseconds_per_day)))
   )
-  expect sample_datetime.plus(Span.zero.months(1).hours(10)).map_ok(DateTime.to_iso8601) == Ok("2024-07-20T01:22:45")
-  expect sample_datetime.plus(Span.zero.hours(-16)).map_ok(DateTime.to_iso8601) == Ok("2024-06-18T23:22:45")
+  expect sample_datetime.plus(Span.zero.months(1).hours(10)).map(DateTime.to_iso8601) == Ok("2024-07-20T01:22:45")
+  expect sample_datetime.plus(Span.zero.hours(-16)).map(DateTime.to_iso8601) == Ok("2024-06-18T23:22:45")
 
   minus : (DateTime, Span) -> Result(DateTime, [OutOfRange])
   minus(datetime, span) -> datetime.plus(span.negate())
@@ -621,8 +621,8 @@ DateTime : [DateTime(Date, Time)].(
     date = of_epoch_days(nanoseconds / nanoseconds_per_day)?
     Ok(DateTime(date, of_day_nanoseconds(nanoseconds % nanoseconds_per_day)))
   )
-  expect sample_datetime.round(Hour, 1).map_ok(DateTime.to_iso8601) == Ok("2024-06-19T15:00:00")
-  expect sample_datetime.round(Day, 1).map_ok(DateTime.to_iso8601) == Ok("2024-06-20T00:00:00")
+  expect sample_datetime.round(Hour, 1).map(DateTime.to_iso8601) == Ok("2024-06-19T15:00:00")
+  expect sample_datetime.round(Day, 1).map(DateTime.to_iso8601) == Ok("2024-06-20T00:00:00")
 
   # The offsets this civil time could be at in `tz`.
   to_ambiguous_offset : (DateTime, TimeZone) -> AmbiguousOffset
@@ -726,7 +726,7 @@ Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, o
   # `timestamp` read in `tz`, where its civil time there is in range.
   new : (Timestamp, TimeZone) -> Result(Zoned, [OutOfRange])
   new(timestamp, tz) -> zoned_at(timestamp, tz)
-  expect Zoned.new(Timestamp.of_unix_seconds(1718824965), TimeZone.utc).map_ok(Zoned.to_rfc9557) ==
+  expect Zoned.new(Timestamp.of_unix_seconds(1718824965), TimeZone.utc).map(Zoned.to_rfc9557) ==
     Ok("2024-06-19T19:22:45+00:00[UTC]")
 
   timestamp : Zoned -> Timestamp
@@ -841,7 +841,7 @@ Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, o
     civil = z.datetime.round(unit, increment)?
     civil.to_zoned(z.time_zone)
   )
-  expect noon_before.plus(Span.zero.minutes(31)).and_then(|z| z.round(Hour, 1).map_error(|_| OutOfRange)).map_ok(Zoned.to_rfc9557) ==
+  expect noon_before.plus(Span.zero.minutes(31)).try_map(|z| z.round(Hour, 1).map_error(|_| OutOfRange)).map(Zoned.to_rfc9557) ==
     Ok("2024-03-09T13:00:00-05:00[Test/Toronto]")
 
   # As RFC 9557 writes it, Jiff's and Temporal's form: the civil time,
@@ -933,7 +933,7 @@ corrected : (
 ) -> (Date, Int)
 corrected(start, end_date, time, end_nanoseconds, direction, correction, most) -> (
   middle = shifted(end_date, 0, direction.neg() * Int.of_nat(correction)).ok_or(end_date)
-  moment = DateTime(middle, time).to_zoned(start.time_zone).map_ok(Zoned.timestamp).ok_or(start.timestamp)
+  moment = DateTime(middle, time).to_zoned(start.time_zone).map(Zoned.timestamp).ok_or(start.timestamp)
   rest = end_nanoseconds - moment.to_unix_nanoseconds()
   passed = direction * (rest.is_negative().select(-1, (rest == 0).select(0, 1))) == -1
   if passed & correction < most then corrected(start, end_date, time, end_nanoseconds, direction, correction + 1, most)
@@ -952,7 +952,7 @@ zone_named : (Str, List(TimeZone)) -> Result(TimeZone, [UnknownZone(Str)])
 zone_named(name, zones) -> (
   if zones.find(|tz| tz.name() == name) is Ok(tz) return Ok(tz)
   if name == "UTC" | name == "Etc/UTC" return Ok(TimeZone.utc)
-  Offset.from_str(name).map_ok(TimeZone.fixed).error_as(UnknownZone(name))
+  Offset.from_str(name).map(TimeZone.fixed).error_as(UnknownZone(name))
 )
 
 # The moment an RFC 3339 string writes: a date, a time and an offset or
@@ -1151,7 +1151,7 @@ annotations(_, _) -> Error(Malformed)
 toronto_at : (Nat, Nat, Nat, Nat, Disambiguation) -> Str
 toronto_at(month, day, hour, minute, disambiguation) -> DateTime(Date(2024, month, day), Time(hour, minute, 0, 0))
   .to_zoned_with(toronto, disambiguation)
-  .map_ok(Zoned.to_rfc9557)
+  .map(Zoned.to_rfc9557)
   .ok_or("refused")
 
 # 02:30 on 2024-03-10 was skipped and 01:30 on 2024-11-03 came twice.
@@ -1167,29 +1167,29 @@ noon_before = Zoned.from_str_in("2024-03-09T12:00-05:00[Test/Toronto]", [toronto
   .ok_or(Zoned.new(Timestamp.unix_epoch, TimeZone.utc).ok_or(noon_before))
 
 # A day keeps the time of day across the change; 24 hours do not.
-expect noon_before.plus(Span.zero.days(1)).map_ok(Zoned.to_rfc9557) == Ok("2024-03-10T12:00:00-04:00[Test/Toronto]")
-expect noon_before.plus(Span.zero.hours(24)).map_ok(Zoned.to_rfc9557) == Ok("2024-03-10T13:00:00-04:00[Test/Toronto]")
-expect noon_before.plus(Span.zero.days(1)).map_ok(|later| noon_before.until(later)) == Ok(Span.zero.hours(23))
-expect noon_before.plus(Span.zero.days(1)).map_ok(|later| noon_before.until_in(Day, later)) == Ok(Span.zero.days(1))
-expect noon_before.plus(Span.zero.months(1).hours(1)).map_ok(|later| later.since_in(Year, noon_before)) ==
+expect noon_before.plus(Span.zero.days(1)).map(Zoned.to_rfc9557) == Ok("2024-03-10T12:00:00-04:00[Test/Toronto]")
+expect noon_before.plus(Span.zero.hours(24)).map(Zoned.to_rfc9557) == Ok("2024-03-10T13:00:00-04:00[Test/Toronto]")
+expect noon_before.plus(Span.zero.days(1)).map(|later| noon_before.until(later)) == Ok(Span.zero.hours(23))
+expect noon_before.plus(Span.zero.days(1)).map(|later| noon_before.until_in(Day, later)) == Ok(Span.zero.days(1))
+expect noon_before.plus(Span.zero.months(1).hours(1)).map(|later| later.since_in(Year, noon_before)) ==
   Ok(Span.zero.months(1).hours(1))
-expect noon_before.plus(Span.zero.days(1)).map_ok(|later| later.until_in(Day, noon_before)) == Ok(Span.zero.days(-1))
+expect noon_before.plus(Span.zero.days(1)).map(|later| later.until_in(Day, noon_before)) == Ok(Span.zero.days(-1))
 expect noon_before.format("%a %b %-d %H:%M %Z %z") == Ok("Sat Mar 9 12:00 EST -0500")
 
 # A fold's later hour reads back as itself; an offset the zone never has
 # then is rejected; `Z` names the moment.
-expect Zoned.from_str_in("2024-11-03T01:30:00-05:00[Test/Toronto]", [toronto]).map_ok(Zoned.to_rfc9557) ==
+expect Zoned.from_str_in("2024-11-03T01:30:00-05:00[Test/Toronto]", [toronto]).map(Zoned.to_rfc9557) ==
   Ok("2024-11-03T01:30:00-05:00[Test/Toronto]")
 expect Zoned.from_str_in("2024-07-01T12:00:00-05:00[Test/Toronto]", [toronto]) == Error(OffsetConflict)
-expect Zoned.from_str_in("2024-07-01T16:00:00Z[Test/Toronto]", [toronto]).map_ok(Zoned.to_rfc9557) ==
+expect Zoned.from_str_in("2024-07-01T16:00:00Z[Test/Toronto]", [toronto]).map(Zoned.to_rfc9557) ==
   Ok("2024-07-01T12:00:00-04:00[Test/Toronto]")
 expect Zoned.from_str_in("2024-07-01T12:00:00[Test/Toronto]", []) == Error(UnknownZone("Test/Toronto"))
 expect Zoned.from_str("2024-07-01T12:00:00-05:00") == Error(MissingTimeZone)
-expect Zoned.from_str("2024-07-01T12:00:00-05:00[-05:00]").map_ok(Zoned.to_rfc9557) == Ok("2024-07-01T12:00:00-05:00[-05:00]")
-expect Zoned.from_str("2024-07-01T12:00:00+00:00[UTC]").map_ok(Zoned.timestamp) == Ok(Timestamp.of_unix_seconds(1719835200))
+expect Zoned.from_str("2024-07-01T12:00:00-05:00[-05:00]").map(Zoned.to_rfc9557) == Ok("2024-07-01T12:00:00-05:00[-05:00]")
+expect Zoned.from_str("2024-07-01T12:00:00+00:00[UTC]").map(Zoned.timestamp) == Ok(Timestamp.of_unix_seconds(1719835200))
 
 # 2024-03-10 was 23 hours long in Toronto, so its half was at 12:30.
-expect Zoned.from_str_in("2024-03-10T12:29:00[Test/Toronto]", [toronto]).and_then(|z| z.round(Day, 1).map_error(|_| OutOfRange))
-  .map_ok(Zoned.to_rfc9557) == Ok("2024-03-10T00:00:00-05:00[Test/Toronto]")
-expect Zoned.from_str_in("2024-03-10T12:30:00[Test/Toronto]", [toronto]).and_then(|z| z.round(Day, 1).map_error(|_| OutOfRange))
-  .map_ok(Zoned.to_rfc9557) == Ok("2024-03-11T00:00:00-04:00[Test/Toronto]")
+expect Zoned.from_str_in("2024-03-10T12:29:00[Test/Toronto]", [toronto]).try_map(|z| z.round(Day, 1).map_error(|_| OutOfRange))
+  .map(Zoned.to_rfc9557) == Ok("2024-03-10T00:00:00-05:00[Test/Toronto]")
+expect Zoned.from_str_in("2024-03-10T12:30:00[Test/Toronto]", [toronto]).try_map(|z| z.round(Day, 1).map_error(|_| OutOfRange))
+  .map(Zoned.to_rfc9557) == Ok("2024-03-11T00:00:00-04:00[Test/Toronto]")

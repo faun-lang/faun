@@ -20,7 +20,7 @@ main!(host) -> (
 
 # `now` read in `zone`, as RFC 9557 writes it.
 shown : (Timestamp, TimeZone) -> Str
-shown(now, zone) -> Zoned.new(now, zone).map_ok(|zoned| zoned.to_rfc9557()).ok_or("out of range")
+shown(now, zone) -> Zoned.new(now, zone).map(|zoned| zoned.to_rfc9557()).ok_or("out of range")
 
 # 2025-12-02T15:04:05Z, and the 2025-07-01 noon UTC, in summer up north.
 winter : Timestamp
@@ -36,7 +36,7 @@ expect shown(winter, australia_lord_howe) == "2025-12-03T02:04:05+11:00[Australi
 expect shown(summer, europe_london) == "2025-07-01T13:00:00+01:00[Europe/London]"
 # An alias holds its zone's rules under its own name, and a zone is found
 # by its name too.
-expect bundled_zone("America/Montreal").map_ok(|zone| shown(winter, zone)) == Ok("2025-12-02T10:04:05-05:00[America/Montreal]")
+expect bundled_zone("America/Montreal").map(|zone| shown(winter, zone)) == Ok("2025-12-02T10:04:05-05:00[America/Montreal]")
 expect bundled_zone("Nowhere/Else").is_error()
 
 # Alberta did not return to UTC-07:00 in November 2026.

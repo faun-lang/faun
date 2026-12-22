@@ -1100,7 +1100,7 @@ fn signed_sums(second: &str) -> String {
 
         main!(host) -> (
           args = host.args!()
-          a = args.get(1).and_then(Int.from_utf8).ok_or(0)
+          a = args.get(1).try_map(Int.from_utf8).ok_or(0)
           args = host.args!()
           b = {second}
           {prints}
@@ -1112,7 +1112,7 @@ fn signed_sums(second: &str) -> String {
 
 #[test]
 fn signed_addition_needs_both_mixed_sign_equations() {
-    let source = signed_sums("args.get(2).and_then(Int.from_utf8).ok_or(0)");
+    let source = signed_sums("args.get(2).try_map(Int.from_utf8).ok_or(0)");
     let guard = Pattern::Uses(1 << 63 | 1);
     let emitted = Emitted::of(Stage::Target, &source);
     assert_eq!(emitted.function("plus").count(guard), 1);

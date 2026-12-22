@@ -23,7 +23,7 @@ Offset : [Offset(Int)].(
   # An offset of whole hours, from -25 to 25.
   from_hours : Int -> Result(Offset, [OutOfRange])
   from_hours(hours) -> from_seconds(hours * 3600)
-  expect Offset.from_hours(-5).map_ok(Offset.seconds) == Ok(-18000)
+  expect Offset.from_hours(-5).map(Offset.seconds) == Ok(-18000)
   expect Offset.from_hours(26) == Error(OutOfRange)
 
   # An offset of `seconds`, within 25:59:59 of zero.

@@ -79,7 +79,7 @@ read_posix(bytes) -> (
   Ok(({std, dst: Dst(summer, start, end)}, rest))
 )
 expect read_posix("EST5EDT,M3.2.0,M11.1.0".to_utf8()).is_ok()
-expect read_posix("<+0330>-3:30".to_utf8()).map_ok(|(tz, _)| tz.std.offset) == Ok(12600)
+expect read_posix("<+0330>-3:30".to_utf8()).map(|(tz, _)| tz.std.offset) == Ok(12600)
 
 # An abbreviation: three letters or more, or anything but `>` between `<`
 # and `>`.
@@ -171,7 +171,7 @@ dotted(['.', *rest]) -> some_digits(rest)
 dotted(_) -> Error(Malformed)
 
 new_york : PosixTz
-new_york = read_posix("EST5EDT,M3.2.0,M11.1.0".to_utf8()).map_ok(|(tz, _)| tz).ok_or({std: {offset: 0, dst: False, abbreviation: "?"}, dst: NoDst})
+new_york = read_posix("EST5EDT,M3.2.0,M11.1.0".to_utf8()).map(|(tz, _)| tz).ok_or({std: {offset: 0, dst: False, abbreviation: "?"}, dst: NoDst})
 
 # 2024's changes in New York were at 07:00 UTC on the 10th of March and at
 # 06:00 UTC on the 3rd of November.
@@ -181,7 +181,7 @@ expect local_type_at(new_york, 1730613599).offset == -14400
 expect local_type_at(new_york, 1730613600).offset == -18000
 
 sydney : PosixTz
-sydney = read_posix("AEST-10AEDT,M10.1.0,M4.1.0/3".to_utf8()).map_ok(|(tz, _)| tz).ok_or(new_york)
+sydney = read_posix("AEST-10AEDT,M10.1.0,M4.1.0/3".to_utf8()).map(|(tz, _)| tz).ok_or(new_york)
 
 # Sydney's summer spans the new year: 2024-04-07 03:00 AEDT ended it, at
 # 16:00 UTC the day before, and 2024-10-06 02:00 AEST began the next.

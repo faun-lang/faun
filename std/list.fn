@@ -213,9 +213,9 @@ List(a) : [Nil, Cons(a, List(a))].(
     next = f(state, head)?
     try_fold(tail, next, f)
   )
-  expect ["1", "2"].try_fold(0, |total, text| Nat.from_str(text).map_ok(|n| total + n)) == Ok(3)
-  expect ["1", "x"].try_fold(0, |total, text| Nat.from_str(text).map_ok(|n| total + n)) == Error(Malformed)
-  expect [].try_fold(0, |total, text| Nat.from_str(text).map_ok(|n| total + n)) == Ok(0)
+  expect ["1", "2"].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n)) == Ok(3)
+  expect ["1", "x"].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n)) == Error(Malformed)
+  expect [].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n)) == Ok(0)
 
   # Combines the elements from right to left, starting from an initial value.
   #

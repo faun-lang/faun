@@ -111,7 +111,7 @@ colouring(regions, borders, colours) -> regions
 legend : Model((Region, Colour)) -> Str
 legend(model) -> regions
   .map(|region| (
-    colour = colour_of(model, region).map_ok(Colour.inspect).ok_or("any")
+    colour = colour_of(model, region).map(Colour.inspect).ok_or("any")
     "${region.inspect().pad_end(4)}${colour}"
   ))
   .join("\n")
@@ -122,11 +122,11 @@ colour_of(model, region) -> colours.find(|colour| model.contains(Yes((region, co
 australia : Formula((Region, Colour))
 australia = colouring(regions, borders, colours)
 
-expect solve(australia).map_ok(|model| satisfies(model, australia)) == Ok(True)
+expect solve(australia).map(|model| satisfies(model, australia)) == Ok(True)
 
 # (1 or 2) and (not 1 or 2) and (not 2 or 3): 2 and 3 must hold.
 expect solve([[Yes(1), Yes(2)], [Not(1), Yes(2)], [Not(2), Yes(3)]])
-  .map_ok(|model| model.contains(Yes(2)) & model.contains(Yes(3))) ==
+  .map(|model| model.contains(Yes(2)) & model.contains(Yes(3))) ==
   Ok(True)
 
 expect solve([[Yes(1)], [Not(1)]]) == Error(Unsat)
@@ -149,6 +149,6 @@ expect satisfiable(australia) & satisfiable(List.range(40).map(|n| [Yes(n), Not(
   !satisfiable(colouring([1, 2, 3], pairs([1, 2, 3]), [Red, Green]))
 
 app : {args: List(List(U8))} -> Str
-app(_) -> solve(australia).map_ok(legend).ok_or("no colouring")
+app(_) -> solve(australia).map(legend).ok_or("no colouring")
 
 main!(host) -> host.run!(app)

@@ -86,7 +86,7 @@ expect mean([2, 4, 9]) == 5 & mean([]) == 0
 
 # A fold whose step may fail stops at the first failure.
 parsed_sum : List(Str) -> Result(Nat, [Malformed])
-parsed_sum(texts) -> texts.try_fold(0, |total, text| Nat.from_str(text).map_ok(|n| total + n))
+parsed_sum(texts) -> texts.try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n))
 
 expect parsed_sum(["1", "2"]) == Ok(3) & parsed_sum(["1", "x"]) == Error(Malformed)
 

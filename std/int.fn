@@ -182,8 +182,8 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   # Accepts leading zeros and treats `-0` as zero. See also `from_str`.
   from_utf8 : List(U8) -> Result(Int, [Malformed])
   from_utf8(['-', '+', *_]) -> Error(Malformed)
-  from_utf8(['-', *digits]) -> Nat.from_utf8(digits).map_ok(|n| Int.of_nat(n).neg())
-  from_utf8(digits) -> Nat.from_utf8(digits).map_ok(Int.of_nat)
+  from_utf8(['-', *digits]) -> Nat.from_utf8(digits).map(|n| Int.of_nat(n).neg())
+  from_utf8(digits) -> Nat.from_utf8(digits).map(Int.of_nat)
   expect Int.from_utf8([45, 52, 50]) == Ok(-42)
   expect Int.from_utf8([45, 48]) == Ok(0)
   expect Int.from_utf8([43, 52, 50]) == Ok(42)

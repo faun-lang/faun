@@ -140,7 +140,7 @@ expect (
 # A pop leaves a heap to push onto again.
 expect (
   first = Heap.of_list([(4, 4), (2, 2), (6, 6)]).pop()
-  first.map_ok(|{key, rest, *}| (key, rest.push(1, 1).push(5, 5).to_list())) ==
+  first.map(|{key, rest, *}| (key, rest.push(1, 1).push(5, 5).to_list())) ==
     Ok((2, [(1, 1), (4, 4), (5, 5), (6, 6)]))
 )
 # A drain sees what its visits add, cheapest first: each key below three

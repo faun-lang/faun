@@ -162,7 +162,7 @@ const RUNNING: &[Program] = &[
          main!(host) -> (
            tree = [Node([Leaf(1), Leaf(5)]), Node([Leaf(2), Node([])])].max()
            rows = Row([Size(1), Size(9)]) > Row([Size(8), Size(2)])
-           host.exit!(U8.wrap(tree.map_ok(value).ok_or(0) + (if rows then 10 else 0)))
+           host.exit!(U8.wrap(tree.map(value).ok_or(0) + (if rows then 10 else 0)))
          )",
         expected: 15,
     },

@@ -392,12 +392,12 @@ F32 : U32.(
   expect F32.from_str("1e11") == Ok(1.0e11)
   expect F32.from_str("1000000000000000000") == Ok(1.0e18)
   expect F32.from_str("0.100000001490116119384765625") == Ok(0.1)
-  expect F32.from_str(F32.inspect(-0.0)).map_ok(.to_bits()) == Ok(F32.to_bits(-0.0))
-  expect F32.from_str(F32.inspect(0.1)).map_ok(.to_bits()) == Ok(F32.to_bits(0.1))
-  expect F32.from_str(F32.inspect(F32.epsilon)).map_ok(.to_bits()) == Ok(F32.to_bits(F32.epsilon))
-  expect F32.from_str(F32.inspect(F32.smallest_subnormal)).map_ok(.to_bits()) == Ok(F32.to_bits(F32.smallest_subnormal))
-  expect F32.from_str(F32.inspect(F32.largest)).map_ok(.to_bits()) == Ok(F32.to_bits(F32.largest))
-  expect F32.from_str(F32.nan.inspect()).map_ok(.is_nan()) == Ok(True)
+  expect F32.from_str(F32.inspect(-0.0)).map(.to_bits()) == Ok(F32.to_bits(-0.0))
+  expect F32.from_str(F32.inspect(0.1)).map(.to_bits()) == Ok(F32.to_bits(0.1))
+  expect F32.from_str(F32.inspect(F32.epsilon)).map(.to_bits()) == Ok(F32.to_bits(F32.epsilon))
+  expect F32.from_str(F32.inspect(F32.smallest_subnormal)).map(.to_bits()) == Ok(F32.to_bits(F32.smallest_subnormal))
+  expect F32.from_str(F32.inspect(F32.largest)).map(.to_bits()) == Ok(F32.to_bits(F32.largest))
+  expect F32.from_str(F32.nan.inspect()).map(.is_nan()) == Ok(True)
 
   # Parses the same numbers as `from_str` from bytes, rounding to the nearest
   # `F32` with ties to even. Returns `Error(Malformed)` for invalid input.
@@ -405,17 +405,17 @@ F32 : U32.(
   # Accepts decimal numbers, `NaN` and optionally signed `Infinity`. Overflow
   # gives an infinity.
   from_utf8 : List(U8) -> Result(F32, [Malformed])
-  from_utf8(bytes) -> parse(bytes).map_ok(nearest32)
+  from_utf8(bytes) -> parse(bytes).map(nearest32)
   expect F32.from_utf8("1.5".to_utf8()) == Ok(1.5)
   expect F32.from_utf8("+1.5".to_utf8()) == Ok(1.5)
   expect F32.from_utf8([]) == Error(Malformed)
   expect F32.from_utf8([49, 255]) == Error(Malformed)
-  expect F32.from_utf8(F32.inspect(-0.0).to_utf8()).map_ok(.to_bits()) == Ok(F32.to_bits(-0.0))
-  expect F32.from_utf8(F32.inspect(0.1).to_utf8()).map_ok(.to_bits()) == Ok(F32.to_bits(0.1))
-  expect F32.from_utf8(F32.inspect(F32.largest).to_utf8()).map_ok(.to_bits()) == Ok(F32.to_bits(F32.largest))
+  expect F32.from_utf8(F32.inspect(-0.0).to_utf8()).map(.to_bits()) == Ok(F32.to_bits(-0.0))
+  expect F32.from_utf8(F32.inspect(0.1).to_utf8()).map(.to_bits()) == Ok(F32.to_bits(0.1))
+  expect F32.from_utf8(F32.inspect(F32.largest).to_utf8()).map(.to_bits()) == Ok(F32.to_bits(F32.largest))
   expect F32.from_utf8(F32.infinity.inspect().to_utf8()) == Ok(F32.infinity)
   expect F32.from_utf8(F32.infinity.neg().inspect().to_utf8()) == Ok(F32.infinity.neg())
-  expect F32.from_utf8(F32.nan.inspect().to_utf8()).map_ok(.is_nan()) == Ok(True)
+  expect F32.from_utf8(F32.nan.inspect().to_utf8()).map(.is_nan()) == Ok(True)
 
   # Adds the two numbers, rounding to nearest, ties to even.
   #

@@ -32,4 +32,4 @@ app({args}) -> (
 
 main!(host) -> host.run!(app)
 
-expect app({args: ["search", "1000"].map(Str.to_utf8)}).map_ok(|{found, *}| found > 0) == Ok(True)
+expect app({args: ["search", "1000"].map(Str.to_utf8)}).map(|{found, *}| found > 0) == Ok(True)

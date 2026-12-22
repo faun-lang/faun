@@ -1,7 +1,7 @@
 # The outcome of an operation that can fail. `Ok(value)` carries the result
 # and `Error(reason)` explains why the operation failed.
 #
-# Use `map_ok` for a step that always succeeds and `and_then` for one that
+# Use `map` for a step that always succeeds and `try_map` for one that
 # can fail. In a block, `?` returns early on the first error.
 
 import bounds {Equatable, Printable}
@@ -11,13 +11,13 @@ export {Result.*}
 Result(a, e) : [Ok(a), Error(e)].(
   # Transforms the value inside `Ok` and leaves `Error` unchanged.
   #
-  # See also `map_error`, which changes the error, and `and_then`, for a function
+  # See also `map_error`, which changes the error, and `try_map`, for a function
   # that may itself fail.
-  map_ok : (Result(a, e), a -> b) -> Result(b, e)
-  map_ok(Ok(value), f) -> Ok(f(value))
-  map_ok(Error(error), _) -> Error(error)
-  expect Nat.from_str("3").map_ok(|n| n + 1) == Ok(4)
-  expect Error(Missing).map_ok(|n| Nat.add(n, 1)) == Error(Missing)
+  map : (Result(a, e), a -> b) -> Result(b, e)
+  map(Ok(value), f) -> Ok(f(value))
+  map(Error(error), _) -> Error(error)
+  expect Nat.from_str("3").map(|n| n + 1) == Ok(4)
+  expect Error(Missing).map(|n| Nat.add(n, 1)) == Error(Missing)
 
   # Transforms the reason inside `Error` and leaves `Ok` unchanged.
   #
@@ -43,11 +43,11 @@ Result(a, e) : [Ok(a), Error(e)].(
   #
   # It chains steps that may each fail: the first `Error` ends the chain.
   # Within a block, `?` after a result does the same.
-  and_then : (Result(a, e), a -> Result(b, e)) -> Result(b, e)
-  and_then(Ok(value), f) -> f(value)
-  and_then(Error(error), _) -> Error(error)
-  expect Ok("4").and_then(Nat.from_str) == Ok(4)
-  expect Ok("x").and_then(Nat.from_str) == Error(Malformed)
+  try_map : (Result(a, e), a -> Result(b, e)) -> Result(b, e)
+  try_map(Ok(value), f) -> f(value)
+  try_map(Error(error), _) -> Error(error)
+  expect Ok("4").try_map(Nat.from_str) == Ok(4)
+  expect Ok("x").try_map(Nat.from_str) == Error(Malformed)
 
   # Returns an `Ok` unchanged, or what a function returns for the error.
   #

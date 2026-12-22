@@ -31,4 +31,4 @@ app({args}) -> (
 
 main!(host) -> host.run!(app)
 
-expect app({args: ["connect", "10"].map(Str.to_utf8)}).map_ok(|{sets, *}| sets > 0 & sets < 10) == Ok(True)
+expect app({args: ["connect", "10"].map(Str.to_utf8)}).map(|{sets, *}| sets > 0 & sets < 10) == Ok(True)

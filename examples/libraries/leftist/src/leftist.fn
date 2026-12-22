@@ -110,7 +110,7 @@ expect (
 # the heap it came from as it was.
 expect (
   heap = Leftist.of_list([(4, 4), (2, 2), (6, 6)])
-  heap.pop().map_ok(|{key, rest, *}| (key, rest.push(1, 1).push(5, 5).to_list().map(|(k, _)| k), heap.size())) ==
+  heap.pop().map(|{key, rest, *}| (key, rest.push(1, 1).push(5, 5).to_list().map(|(k, _)| k), heap.size())) ==
     Ok((2, [1, 4, 5, 6], 3))
 )
 # Every node's right spine is no longer than its left's, however it was built.

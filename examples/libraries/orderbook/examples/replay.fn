@@ -61,7 +61,7 @@ checksum(book, [Submit(quote), *rest], sum) -> (
 )
 checksum(book, [Cancel(id), *rest], sum) -> (
   (cancelled, next) = book.cancel(id)
-  checksum(next, rest, sum + U64.of_u32(cancelled.map_ok(.id()).ok_or(0)))
+  checksum(next, rest, sum + U64.of_u32(cancelled.map(.id()).ok_or(0)))
 )
 checksum(book, [Reduce(id, quantity), *rest], sum) -> (
   (reduced, next) = book.reduce(id, quantity)

@@ -291,7 +291,7 @@ const TREE: &str = r#"
 
     main!(host) -> (
       args = host.args!()
-      args.get(1).and_then(Nat.from_utf8) is Ok(depth) else return host.exit!(2)
+      args.get(1).try_map(Nat.from_utf8) is Ok(depth) else return host.exit!(2)
       tree = Tree.new(depth, 12345)
       host.println!("${tree.size()}")
       host.println!("${List.range(8).map(|pass| tree.sum(pass)).sum()}")
@@ -314,7 +314,7 @@ const CHECKED: &str = r#"
 
     main!(host) -> (
       args = host.args!()
-      args.get(1).and_then(Nat.from_utf8) is Ok(depth) else return host.exit!(2)
+      args.get(1).try_map(Nat.from_utf8) is Ok(depth) else return host.exit!(2)
       total = List.range(depth).map(|d| check(make(d))).sum()
       host.println!("${total}")
       host.exit!(0)

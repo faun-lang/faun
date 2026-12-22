@@ -27,7 +27,7 @@ tally(lean, [x, *rest], sum) -> (
 main!(host) -> (
   args = host.args!()
   n = 40 + args.size()
-  read = args.get(1).and_then(Int.from_utf8).ok_or(7)
+  read = args.get(1).try_map(Int.from_utf8).ok_or(7)
   host.println!((read * read - 1).inspect())
   host.println!(tally({first}, List.range(n), 0).inspect())
   host.exit!(0)
@@ -58,7 +58,7 @@ widest(Link(x, rest), most) -> widest(rest, most.max(Nat.from_int(x * x).ok_or(0
 main!(host) -> (
   args = host.args!()
   n = 40 + args.size()
-  read = args.get(1).and_then(Int.from_utf8).ok_or(5)
+  read = args.get(1).try_map(Int.from_utf8).ok_or(5)
   host.println!((read * read - 1).inspect())
   small = chain(List.range(n), 2)
   large = chain(List.range(n), {scale})

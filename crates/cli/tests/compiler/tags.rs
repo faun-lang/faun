@@ -192,7 +192,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            yes = True
-           sum = Ok(20).map_ok(|n| n + 2).ok_or(0)
+           sum = Ok(20).map(|n| n + 2).ok_or(0)
            host.exit!(U8.wrap(sum + (yes & flag(3)).to_nat() + found(1).ok_or(5)))
          )",
         expected: 28,

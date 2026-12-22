@@ -24,7 +24,7 @@ bound!(address, Ok(socket)) -> (
   reused = reuse!(socket)
   named = socket.bind!(sockaddr(address))
   listening = socket.listen!(1024)
-  settled!(socket, outcome(reused).and_then(|_| outcome(named)).and_then(|_| outcome(listening)))
+  settled!(socket, outcome(reused).try_map(|_| outcome(named)).try_map(|_| outcome(listening)))
 )
 
 settled! : (Handle, Result(Nat, Nat)) => Result(TcpListener, BindError)
@@ -59,7 +59,7 @@ TcpListener : [TcpListener(Handle, Watched)].(
 
 closing! : Handle => Result({}, CloseError)
 closing!(handle) -> (
-  outcome(handle.close!()).map_ok(|_| {}).map_error(close_error)
+  outcome(handle.close!()).map(|_| {}).map_error(close_error)
 )
 
 # The next connection, or an error, asking again where a connection was given

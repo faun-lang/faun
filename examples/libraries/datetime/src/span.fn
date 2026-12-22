@@ -195,7 +195,7 @@ Span : {
     (u.seconds, Second),
     (u.milliseconds, Millisecond),
     (u.microseconds, Microsecond),
-  ].find(|(count, _)| count != 0).map_ok(|(_, unit)| unit).ok_or(Nanosecond)
+  ].find(|(count, _)| count != 0).map(|(_, unit)| unit).ok_or(Nanosecond)
   expect Span.zero.weeks(1).seconds(3).largest_unit() == Week
 
   # Whether the span counts years, months, weeks or days, whose lengths a

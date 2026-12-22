@@ -24,7 +24,7 @@ Mode = [Decompress, Compress(Level)]
 command_of : List(Str) -> Result((Mode, Format), [Usage])
 command_of(flags) -> flags is (
   [] then Ok((Compress(Level.default), Gzip))
-  [flag] then mode_of(flag).map_ok(|mode| (mode, Gzip)) | format_of(flag).map_ok(|format| (Compress(Level.default), format))
+  [flag] then mode_of(flag).map(|mode| (mode, Gzip)) | format_of(flag).map(|format| (Compress(Level.default), format))
   [flag, container] then (
     mode = mode_of(flag)?
     format = format_of(container)?
@@ -48,7 +48,7 @@ format_of(_) -> Error(Usage)
 main!(host) -> (
   args = host.args!()
   args = args.drop(1).try_map(Str.from_utf8).error_as(Usage)
-  command = args.and_then(command_of)
+  command = args.try_map(command_of)
   command is Ok((mode, format)) else return (
     _ = host.stderr.write!("${usage}\n".to_utf8())
     host.exit!(2)

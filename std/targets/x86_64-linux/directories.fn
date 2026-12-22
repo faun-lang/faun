@@ -58,7 +58,7 @@ Directory : [Directory(Handle)].(
   # failure.
   close! : Directory => Result({}, CloseError)
   close!(Directory(handle)) -> (
-    outcome(handle.close!()).map_ok(|_| {}).map_error(close_error)
+    outcome(handle.close!()).map(|_| {}).map_error(close_error)
   )
 )
 
@@ -172,9 +172,9 @@ record(bytes, at) -> (
 )
 expect record(dirent("a.fire", 8), 0) == Ok({name: "a.fire", code: 8, next: 32})
 expect record(dirent("b", 4).concat(dirent("..", 0)), 24) == Ok({name: "..", code: 0, next: 48})
-expect record(dirent("x", 10).concat([0, 0]), 0).map_ok(|found| found.next) == Ok(24)
+expect record(dirent("x", 10).concat([0, 0]), 0).map(|found| found.next) == Ok(24)
 expect record(dirent_bytes([102, 255], 8), 0) == Error(InvalidUtf8)
-expect record([1, 2, 3], 0).map_ok(|found| found.next) == Ok(3)
+expect record([1, 2, 3], 0).map(|found| found.next) == Ok(3)
 
 # A `struct linux_dirent64` of `name`, padded to eight bytes as Linux pads it.
 dirent : (Str, Nat) -> List(U8)

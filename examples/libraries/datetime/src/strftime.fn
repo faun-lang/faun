@@ -36,7 +36,7 @@ month_names = [
 
 # `pattern` with each directive replaced by what it asks of `fields`.
 strftime : (Fields, Str) -> Result(Str, FormatError)
-strftime(fields, pattern) -> walk(pattern.to_utf8(), fields, []).map_ok(|pieces| pieces.reverse().join(""))
+strftime(fields, pattern) -> walk(pattern.to_utf8(), fields, []).map(|pieces| pieces.reverse().join(""))
 
 # How a flag asks a directive to pad its number, or to write its name.
 Padding = [Default, Unpadded, Spaces, Zeros, Upper]

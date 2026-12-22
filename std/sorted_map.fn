@@ -96,7 +96,7 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # A missing key leaves the map unchanged. Use `update_or` to bind a
   # missing key.
   update : (SortedMap(k, v), k, v -> v) -> SortedMap(k, v) where Ordered(k)
-  update(map, key, change) -> get(map, key).map_ok(|value| insert(map, key, change(value))).ok_or(map)
+  update(map, key, change) -> get(map, key).map(|value| insert(map, key, change(value))).ok_or(map)
   expect SortedMap.of_list([(1, 10)]).update(1, |n| n + 1).update(2, |n| n + 1).to_list() == [(1, 11)]
 
   # Returns the map with the key bound to the result of applying the

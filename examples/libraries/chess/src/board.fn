@@ -227,7 +227,7 @@ knight_table : List(Bitboard)
 knight_table = List.range(64).map(|n| [
   (North, NorthWest), (North, NorthEast), (East, NorthEast), (East, SouthEast),
   (South, SouthEast), (South, SouthWest), (West, SouthWest), (West, NorthWest),
-].fold(Bitboard.empty, |jumps, (first, second)| step(Square.at(n), first).and_then(|middle| step(middle, second)) is (
+].fold(Bitboard.empty, |jumps, (first, second)| step(Square.at(n), first).try_map(|middle| step(middle, second)) is (
   Ok(landing) then jumps.with(landing)
   Error(OffBoard) then jumps
 )))

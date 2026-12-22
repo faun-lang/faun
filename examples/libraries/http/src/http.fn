@@ -236,7 +236,7 @@ hex(_) -> Error(Bad)
 
 # The body its `Content-Length` says, once that much has come.
 with_body : (List(U8), Request) -> Parsed
-with_body(rest, request) -> sized(rest, request, header(request, "content-length").and_then(|text| Nat.from_str(text).map_error(|_| Missing)), header(request, "transfer-encoding"))
+with_body(rest, request) -> sized(rest, request, header(request, "content-length").try_map(|text| Nat.from_str(text).map_error(|_| Missing)), header(request, "transfer-encoding"))
 
 sized : (List(U8), Request, Result(Nat, [Missing]), Result(Str, [Missing])) -> Parsed
 sized(_, _, _, Ok(_)) -> Malformed
@@ -247,17 +247,17 @@ sized(rest, request, Ok(length), _)
 
 # The value of the first header named `name`, in lowercase.
 header : (Request, Str) -> Result(Str, [Missing])
-header(request, name) -> request.headers.find(|(key, _)| key == name).map_ok(|(_, value)| value).map_error(|_| Missing)
+header(request, name) -> request.headers.find(|(key, _)| key == name).map(|(_, value)| value).map_error(|_| Missing)
 
 # The value of the query's parameter `name`, the first where it is given
 # more than once.
 param : (Request, Str) -> Result(Str, [Missing])
-param(request, name) -> request.query.find(|(key, _)| key == name).map_ok(|(_, value)| value).map_error(|_| Missing)
+param(request, name) -> request.query.find(|(key, _)| key == name).map(|(_, value)| value).map_error(|_| Missing)
 
 # The fields of a form sent as `application/x-www-form-urlencoded`, read
 # from the body as a query's pairs are; none where the body is not UTF-8.
 form : Request -> List((Str, Str))
-form(request) -> Str.from_utf8(request.body).map_ok(pairs).ok_or([])
+form(request) -> Str.from_utf8(request.body).map(pairs).ok_or([])
 
 # A request for `target` by `method`, with no headers or body, its path,
 # segments and query read from the target as `parse` reads them: what a
@@ -271,7 +271,7 @@ request_to(method, target) -> (
 # Whether the connection stays open after this request: HTTP/1.1 keeps it
 # unless asked to close, and HTTP/1.0 closes it unless asked to keep it.
 keeps_alive : Request -> Bool
-keeps_alive(request) -> connection(request.version, header(request, "connection").map_ok(lowercase))
+keeps_alive(request) -> connection(request.version, header(request, "connection").map(lowercase))
 
 connection : (Str, Result(Str, [Missing])) -> Bool
 connection(_, Ok("close")) -> False

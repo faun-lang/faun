@@ -178,7 +178,7 @@ const WAITING: &str = r#"
 
         main!(host) -> (
           args = host.args!()
-          n = args.get(1).and_then(Nat.from_utf8).ok_or(10)
+          n = args.get(1).try_map(Nat.from_utf8).ok_or(10)
           trail = counted(n, Start)
           one = Step(1, trail)
           two = Step(2, trail)

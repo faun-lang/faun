@@ -383,12 +383,12 @@ F64 : U64.(
   expect F64.from_str("1000000000000000000") == Ok(1.0e18)
   expect F64.from_str("18446744073709551616.5") == Ok(18446744073709551616.0)
   expect F64.from_str("0.1000000000000000055511151231257827") == Ok(0.1)
-  expect F64.from_str(F64.inspect(-0.0)).map_ok(.to_bits()) == Ok(F64.to_bits(-0.0))
-  expect F64.from_str(F64.inspect(0.1)).map_ok(.to_bits()) == Ok(F64.to_bits(0.1))
-  expect F64.from_str(F64.inspect(F64.epsilon)).map_ok(.to_bits()) == Ok(F64.to_bits(F64.epsilon))
-  expect F64.from_str(F64.inspect(F64.smallest_subnormal)).map_ok(.to_bits()) == Ok(F64.to_bits(F64.smallest_subnormal))
-  expect F64.from_str(F64.inspect(F64.largest)).map_ok(.to_bits()) == Ok(F64.to_bits(F64.largest))
-  expect F64.from_str(F64.nan.inspect()).map_ok(.is_nan()) == Ok(True)
+  expect F64.from_str(F64.inspect(-0.0)).map(.to_bits()) == Ok(F64.to_bits(-0.0))
+  expect F64.from_str(F64.inspect(0.1)).map(.to_bits()) == Ok(F64.to_bits(0.1))
+  expect F64.from_str(F64.inspect(F64.epsilon)).map(.to_bits()) == Ok(F64.to_bits(F64.epsilon))
+  expect F64.from_str(F64.inspect(F64.smallest_subnormal)).map(.to_bits()) == Ok(F64.to_bits(F64.smallest_subnormal))
+  expect F64.from_str(F64.inspect(F64.largest)).map(.to_bits()) == Ok(F64.to_bits(F64.largest))
+  expect F64.from_str(F64.nan.inspect()).map(.is_nan()) == Ok(True)
 
   # Parses the same numbers as `from_str` from bytes, rounding to the nearest
   # `F64` with ties to even. Returns `Error(Malformed)` for invalid input.
@@ -396,17 +396,17 @@ F64 : U64.(
   # Accepts decimal numbers, `NaN` and optionally signed `Infinity`. Overflow
   # gives an infinity.
   from_utf8 : List(U8) -> Result(F64, [Malformed])
-  from_utf8(bytes) -> parse(bytes).map_ok(nearest64)
+  from_utf8(bytes) -> parse(bytes).map(nearest64)
   expect F64.from_utf8("1.5".to_utf8()) == Ok(1.5)
   expect F64.from_utf8("+1.5".to_utf8()) == Ok(1.5)
   expect F64.from_utf8([]) == Error(Malformed)
   expect F64.from_utf8([49, 255]) == Error(Malformed)
-  expect F64.from_utf8(F64.inspect(-0.0).to_utf8()).map_ok(.to_bits()) == Ok(F64.to_bits(-0.0))
-  expect F64.from_utf8(F64.inspect(0.1).to_utf8()).map_ok(.to_bits()) == Ok(F64.to_bits(0.1))
-  expect F64.from_utf8(F64.inspect(F64.largest).to_utf8()).map_ok(.to_bits()) == Ok(F64.to_bits(F64.largest))
+  expect F64.from_utf8(F64.inspect(-0.0).to_utf8()).map(.to_bits()) == Ok(F64.to_bits(-0.0))
+  expect F64.from_utf8(F64.inspect(0.1).to_utf8()).map(.to_bits()) == Ok(F64.to_bits(0.1))
+  expect F64.from_utf8(F64.inspect(F64.largest).to_utf8()).map(.to_bits()) == Ok(F64.to_bits(F64.largest))
   expect F64.from_utf8(F64.infinity.inspect().to_utf8()) == Ok(F64.infinity)
   expect F64.from_utf8(F64.infinity.neg().inspect().to_utf8()) == Ok(F64.infinity.neg())
-  expect F64.from_utf8(F64.nan.inspect().to_utf8()).map_ok(.is_nan()) == Ok(True)
+  expect F64.from_utf8(F64.nan.inspect().to_utf8()).map(.is_nan()) == Ok(True)
 
   # Adds the two numbers, rounding to nearest, ties to even.
   #

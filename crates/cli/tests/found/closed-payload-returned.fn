@@ -2,7 +2,7 @@
 # place and returned: the result's row took the signature's rest before the
 # constructor was chosen, and the frontend rejected the payload with
 # "expected `[Bad, Worse]`, found `[Bad, Worse, *]`". The same came through
-# a lambda's parameter (`Ok(A0(f16)).and_then(...)`). Seeds 1421 and 4170.
+# a lambda's parameter (`Ok(A0(f16)).try_map(...)`). Seeds 1421 and 4170.
 # The callers here join their own tags, so each row is widened.
 package {}
 
@@ -16,7 +16,7 @@ h0(k) -> (A1(k) is (
   ))
 
 h1 : (Nat) -> Result(Nat, [Bad, Worse])
-h1(k) -> Ok(k).and_then(|x18| (C1(Worse) is (
+h1(k) -> Ok(k).try_map(|x18| (C1(Worse) is (
     C1(f24) then (if x18 == 3 then Error(f24) else Ok(x18))
     A1(n) then Ok(n)
   )))

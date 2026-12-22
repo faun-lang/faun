@@ -94,7 +94,7 @@ refuses(fen, uci) -> (Position.from_fen(fen), Move.from_uci(uci)) is (Ok(positio
   position.play(move) == Error(IllegalMove(move))
 
 # Every FEN read back is written as it was read.
-expect positions.all(|(fen, _)| Position.from_fen(fen).map_ok(Position.to_fen) == Ok(fen))
+expect positions.all(|(fen, _)| Position.from_fen(fen).map(Position.to_fen) == Ok(fen))
 
 # Castling: both sides at once, the rook going with the king, and the
 # rights of a king that has moved gone.

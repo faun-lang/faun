@@ -158,7 +158,7 @@ TimeZone : [
   # with the POSIX TZ footer that carries it past its last transition.
   # Leap second records are skipped, as POSIX time has none.
   of_tzif : (Str, List(U8)) -> Result(TimeZone, [Malformed])
-  of_tzif(name, bytes) -> parse_tzif(bytes).map_ok(|tzif| Zone(name, tzif))
+  of_tzif(name, bytes) -> parse_tzif(bytes).map(|tzif| Zone(name, tzif))
 
   # The zone's name: `UTC`, a fixed zone's offset, the POSIX TZ string it
   # was made from, or its IANA name, as RFC 9557 writes it in brackets.
@@ -202,7 +202,7 @@ TimeZone : [
   # The moment after `timestamp` the zone's clocks next change, where they
   # do, as Jiff's `following` finds its first.
   next_transition : (TimeZone, Timestamp) -> Result(Timestamp, [None])
-  next_transition(tz, timestamp) -> transition_after(tz, timestamp.to_unix_nanoseconds() / 1000000000).map_ok(Timestamp.of_unix_seconds)
+  next_transition(tz, timestamp) -> transition_after(tz, timestamp.to_unix_nanoseconds() / 1000000000).map(Timestamp.of_unix_seconds)
 )
 
 # What `tz` says of `at`, seconds after the epoch.
@@ -292,7 +292,7 @@ Counts = {isut: Nat, isstd: Nat, leap: Nat, time: Nat, kinds: Nat, chars: Nat}
 parse_tzif : List(U8) -> Result(Tzif, [Malformed])
 parse_tzif(bytes) -> (
   (version, counts, after_header) = header(bytes)?
-  version >= '2' else return block(after_header, counts, 4).map_ok(|(tzif, _)| tzif)
+  version >= '2' else return block(after_header, counts, 4).map(|(tzif, _)| tzif)
   after_v1 = after_header.drop(block_size(counts, 4))
   (_, wide, after_wide_header) = header(after_v1)?
   (tzif, after_block) = block(after_wide_header, wide, 8)?
@@ -326,7 +326,7 @@ block(bytes, c, width) -> (
   records = after_indices.keep(c.kinds * 6).blocks(6).complete
   names = after_indices.drop(c.kinds * 6).keep(c.chars)
   kinds = records.try_map(|record| local_type(record, names))?
-  transitions = times.zip(indices).try_map(|(at, index)| kinds.get(index).map_ok(|kind| {at, kind}))
+  transitions = times.zip(indices).try_map(|(at, index)| kinds.get(index).map(|kind| {at, kind}))
   initial = kinds.first()
   tzif = transitions.map2(initial, |all, first| {initial: first, transitions: all, rule: NoRule})
   Ok((tzif.error_as(Malformed)?, bytes.drop(block_size(c, width))))

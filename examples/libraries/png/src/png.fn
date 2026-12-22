@@ -63,30 +63,30 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
     if pixels.size() != expected return Error(WrongLength({expected, found: pixels.size()}))
     Ok(Image({width, height, color, pixels}))
   )
-  expect Image.from_pixels(2, 1, Rgb, [255, 0, 0, 0, 0, 255]).map_ok(Image.width) == Ok(2)
+  expect Image.from_pixels(2, 1, Rgb, [255, 0, 0, 0, 0, 255]).map(Image.width) == Ok(2)
   expect Image.from_pixels(2, 1, Rgb, [255, 0, 0]) == Error(WrongLength({expected: 6, found: 3}))
   expect Image.from_pixels(0, 1, Grey, []) == Error(ZeroSize)
 
   # How many pixels wide the image is.
   width : Image -> Nat
   width(Image(image)) -> image.width
-  expect Image.from_pixels(3, 1, Grey, [0, 1, 2]).map_ok(Image.width) == Ok(3)
+  expect Image.from_pixels(3, 1, Grey, [0, 1, 2]).map(Image.width) == Ok(3)
 
   # How many pixels high the image is.
   height : Image -> Nat
   height(Image(image)) -> image.height
-  expect Image.from_pixels(1, 2, Grey, [0, 1]).map_ok(Image.height) == Ok(2)
+  expect Image.from_pixels(1, 2, Grey, [0, 1]).map(Image.height) == Ok(2)
 
   # What each pixel holds.
   color : Image -> Color
   color(Image(image)) -> image.color
-  expect Image.from_pixels(1, 1, GreyAlpha, [9, 255]).map_ok(Image.color) == Ok(GreyAlpha)
+  expect Image.from_pixels(1, 1, GreyAlpha, [9, 255]).map(Image.color) == Ok(GreyAlpha)
 
   # Every pixel, rows top to bottom and each left to right, its channels
   # in the order its colour names them.
   pixels : Image -> List(U8)
   pixels(Image(image)) -> image.pixels
-  expect Image.from_pixels(2, 1, Grey, [7, 8]).map_ok(Image.pixels) == Ok([7, 8])
+  expect Image.from_pixels(2, 1, Grey, [7, 8]).map(Image.pixels) == Ok([7, 8])
 
   # The pixel in column `x` of row `y`, counting from zero at the top
   # left, as its channels.
@@ -96,15 +96,15 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
     per = channels(image.color)
     Ok(image.pixels.drop((y * image.width + x) * per).keep(per))
   )
-  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map_ok(.pixel(1, 0)) == Ok(Ok([4, 5, 6]))
-  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map_ok(.pixel(2, 0)) == Ok(Error(OutOfBounds))
+  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map(.pixel(1, 0)) == Ok(Ok([4, 5, 6]))
+  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map(.pixel(2, 0)) == Ok(Error(OutOfBounds))
 
   # The same image as red, green, blue and alpha: grey spread to all three
   # colours, and alpha 255 where there was none.
   to_rgba : Image -> Image
   to_rgba(image) -> Image({color: Rgba, pixels: rgba_of(image.pixels, image.color, []), *image})
-  expect Image.from_pixels(1, 1, GreyAlpha, [9, 128]).map_ok(.to_rgba().pixels()) == Ok([9, 9, 9, 128])
-  expect Image.from_pixels(1, 1, Rgb, [1, 2, 3]).map_ok(.to_rgba().pixels()) == Ok([1, 2, 3, 255])
+  expect Image.from_pixels(1, 1, GreyAlpha, [9, 128]).map(.to_rgba().pixels()) == Ok([9, 9, 9, 128])
+  expect Image.from_pixels(1, 1, Rgb, [1, 2, 3]).map(.to_rgba().pixels()) == Ok([1, 2, 3, 255])
 
   # The same image in the fewest channels that hold it exactly: grey where
   # every pixel's red, green and blue agree, and alpha only where some
@@ -115,9 +115,9 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
     color = fewest(rgba.pixels, {grey: True, opaque: True})
     Image({color, pixels: rgba_to(rgba.pixels, color, []), *rgba})
   )
-  expect Image.from_pixels(2, 1, Rgba, [5, 5, 5, 255, 6, 6, 6, 255]).map_ok(.reduced().pixels()) == Ok([5, 6])
-  expect Image.from_pixels(1, 1, Rgba, [1, 2, 3, 255]).map_ok(.reduced().color()) == Ok(Rgb)
-  expect Image.from_pixels(1, 1, Rgb, [4, 4, 4]).map_ok(.reduced().color()) == Ok(Grey)
+  expect Image.from_pixels(2, 1, Rgba, [5, 5, 5, 255, 6, 6, 6, 255]).map(.reduced().pixels()) == Ok([5, 6])
+  expect Image.from_pixels(1, 1, Rgba, [1, 2, 3, 255]).map(.reduced().color()) == Ok(Rgb)
+  expect Image.from_pixels(1, 1, Rgb, [4, 4, 4]).map(.reduced().color()) == Ok(Grey)
 
   # Whether two images are the same size and colour, with the same pixels.
   equals : (Image, Image) -> Bool
@@ -128,7 +128,7 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
 
 expect Image.from_pixels(1, 1, Grey, [3]).equals(Image.from_pixels(1, 1, Grey, [3]))
 expect Image.from_pixels(1, 1, Grey, [3]) != Image.from_pixels(1, 1, Grey, [4])
-expect Image.from_pixels(1, 1, Grey, [3]).map_ok(Image.inspect) == Ok("Image({color: Grey, height: 1, pixels: [3], width: 1})")
+expect Image.from_pixels(1, 1, Grey, [3]).map(Image.inspect) == Ok("Image({color: Grey, height: 1, pixels: [3], width: 1})")
 
 # Pixels of `color` as red, green, blue and alpha, appended to `out`.
 rgba_of : (List(U8), Color, List(U8)) -> List(U8)
@@ -600,7 +600,7 @@ ihdr(width, height, code) -> word(width).concat(word(height)).concat([8, code, 0
 
 # The colour and pixels a file decodes to.
 decoded : List(U8) -> Result((Color, List(U8)), PngError)
-decoded(file) -> decode(file).map_ok(|image| (image.color(), image.pixels()))
+decoded(file) -> decode(file).map(|image| (image.color(), image.pixels()))
 
 expect decoded(built(ihdr(2, 1, 2), [[0, 1, 2, 3, 4, 5, 6]])) == Ok((Rgb, [1, 2, 3, 4, 5, 6]))
 
@@ -665,7 +665,7 @@ Options = {level: Level, filter: Filter}
 # filtered adaptively. `decode` reads it back as `image`.
 encode : Image -> List(U8)
 encode(image) -> encode_with(image, {level: Level.default, filter: Adaptive})
-expect Image.from_pixels(2, 1, Rgb, [255, 0, 0, 0, 0, 255]).map_ok(|image| decode(encode(image)) == Ok(image)) == Ok(True)
+expect Image.from_pixels(2, 1, Rgb, [255, 0, 0, 0, 0, 255]).map(|image| decode(encode(image)) == Ok(image)) == Ok(True)
 
 # `image` as a PNG file, compressed and filtered as `options` say.
 # `decode` reads it back as `image`, however it was written.
@@ -678,7 +678,7 @@ encode_with(Image({width, height, color, pixels}), {level, filter}) -> (
   signature.concat(chunk("IHDR", header)).concat(data_chunks(data, [])).concat(chunk("IEND", []))
 )
 expect Image.from_pixels(2, 1, Grey, [0, 255])
-  .map_ok(|image| decode(encode_with(image, {level: Level.best, filter: Paeth})) == Ok(image)) == Ok(True)
+  .map(|image| decode(encode_with(image, {level: Level.best, filter: Paeth})) == Ok(image)) == Ok(True)
 
 # Every row with its filter byte before it. `per` is the bytes a pixel,
 # and so how far back the byte to the left is.
@@ -714,7 +714,7 @@ filter_rows(pixels, above, stride, per, filter, rows, out) -> (
 best_filter : (List(U8), List(U8), List(U8), List(U8)) -> Nat
 best_filter(row, left, above, above_left) -> (
   (none, sub_sum, up, average_sum, paeth_sum) = costs(row, left, above, above_left, (0, 0, 0, 0, 0))
-  [(none, 0), (sub_sum, 1), (up, 2), (average_sum, 3), (paeth_sum, 4)].min().map_ok(|(_, kind)| kind).ok_or(0)
+  [(none, 0), (sub_sum, 1), (up, 2), (average_sum, 3), (paeth_sum, 4)].min().map(|(_, kind)| kind).ok_or(0)
 )
 
 Costs = (Nat, Nat, Nat, Nat, Nat)
@@ -789,7 +789,7 @@ expect (
   ]
   codes = [6, 2, 0, 4]
   filters = [Adaptive, Unfiltered, Sub, Up, Average, Paeth]
-  List.map2(images, codes, |image, code| image.map_ok(|image| (
+  List.map2(images, codes, |image, code| image.map(|image| (
     file = encode(image)
     file.get(25) == Ok(code) &
       [Level.none, Level.fastest, Level.best].all(|level| filters.all(|filter|
@@ -801,7 +801,7 @@ expect (
 # gives the original back.
 expect (
   image = Image.from_pixels(2, 1, Rgba, [9, 9, 9, 255, 3, 3, 3, 255])
-  image.map_ok(|i| (
+  image.map(|i| (
     small = i.reduced()
     decode(encode(small)) == Ok(small) & small.color() == Grey & small.to_rgba() == i
   )) == Ok(True)

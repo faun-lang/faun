@@ -93,7 +93,7 @@ fn whole_input_reads_twice() {
         "whole-input",
         "main!(host) -> (
            read = host.stdin.read_all!()
-           host.println!(\"${read.map_ok(|bytes| bytes.size())}\")
+           host.println!(\"${read.map(|bytes| bytes.size())}\")
            host.exit!(0)
          )",
     );

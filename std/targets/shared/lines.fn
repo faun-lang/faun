@@ -42,13 +42,13 @@ write_lines!(input, output, add) -> (
   walk!(input, {bytes: [], ended: False}, 0, [], |pending, line| (
     pending = add(pending, line)
     if pending.size() < 65536 then Ok(pending) else flush!(output, pending)
-  ), |pending| flush!(output, pending)).map_ok(|_| {})
+  ), |pending| flush!(output, pending)).map(|_| {})
 )
 
 flush! : (w, List(U8)) => Result(List(U8), LinesError(e, f)) where
   w.write! : (w, List(U8)) => Result({}, f)
 flush!(_, []) -> Ok([])
-flush!(output, pending) -> output.write!(pending).map_ok(|_| []).map_error(Writing)
+flush!(output, pending) -> output.write!(pending).map(|_| []).map_error(Writing)
 
 with_line : (List(U8), Str) -> List(U8)
 with_line(bytes, line) -> bytes.concat(line.to_utf8()).append('\n')

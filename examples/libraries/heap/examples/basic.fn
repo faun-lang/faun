@@ -22,6 +22,6 @@ expect queued.size() == 4
 expect names(queued).drop(2) == ["post", "sweep"]
 expect (
   soonest = queued.pop()
-  soonest.map_ok(|{key, rest, *}| (key, rest.size())) == Ok((1, 3))
+  soonest.map(|{key, rest, *}| (key, rest.size())) == Ok((1, 3))
 )
 expect names(Heap.empty.push(2, "b").push(1, "a")) == ["a", "b"]

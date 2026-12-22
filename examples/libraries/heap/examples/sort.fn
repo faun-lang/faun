@@ -31,4 +31,4 @@ app({args}) -> (
 
 main!(host) -> host.run!(app)
 
-expect app({args: ["sort", "50"].map(Str.to_utf8)}).map_ok(|{count, sorted, *}| count == 50 & sorted) == Ok(True)
+expect app({args: ["sort", "50"].map(Str.to_utf8)}).map(|{count, sorted, *}| count == 50 & sorted) == Ok(True)

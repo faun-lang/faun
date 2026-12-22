@@ -109,7 +109,7 @@ right(value) -> "${value}".pad_start(7)
 # The table on standard output, or the usage on standard error and status
 # two. A write that fails leaves nothing more to say.
 main!(host) -> (
-  said = configure(host.args!()).map_ok(report)
+  said = configure(host.args!()).map(report)
   host.exit!(finish!(host, said))
 )
 

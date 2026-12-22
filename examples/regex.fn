@@ -79,7 +79,7 @@ alternatives : List(U8) -> Result((Regex, List(U8)), [Malformed])
 alternatives(bytes) -> (
   (first, rest) = sequence(bytes, Empty)?
   rest is (
-    ['|', *more] then alternatives(more).map_ok(|(second, after)| (alt(first, second), after))
+    ['|', *more] then alternatives(more).map(|(second, after)| (alt(first, second), after))
     _ then Ok((first, rest))
   )
 )
@@ -110,7 +110,7 @@ atom([byte, *rest]) if byte != '*' then Ok((Char(byte), rest))
 atom(_) -> Error(Malformed)
 
 matching : (Str, Str) -> Bool
-matching(pattern, text) -> parse(pattern).map_ok(.matches(text)).ok_or(False)
+matching(pattern, text) -> parse(pattern).map(.matches(text)).ok_or(False)
 
 expect matching("a(b|c)*d", "ad") & matching("a(b|c)*d", "abcbd") & !matching("a(b|c)*d", "abx")
 expect matching("(ab)*", "") & matching("(ab)*", "abab") & !matching("(ab)*", "aba")

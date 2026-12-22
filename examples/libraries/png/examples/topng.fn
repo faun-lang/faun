@@ -62,13 +62,13 @@ number(text) -> Nat.from_str(text).map_error(|_| NotPam)
 main!(host) -> (
   args = host.args!()
   args = args.drop(1).try_map(Str.from_utf8).error_as(Usage)
-  asked = args.and_then(|flags| options_of(flags, {level: Level.default, filter: Adaptive}))
+  asked = args.try_map(|flags| options_of(flags, {level: Level.default, filter: Adaptive}))
   asked is Ok(options) else return (
     _ = host.stderr.write!("${usage}\n".to_utf8())
     host.exit!(2)
   )
   host.stdin.read_all!() is Ok(input) else return host.exit!(1)
-  encoded = image_of(input).map_ok(|image| encode_with(image.reduced(), options))
+  encoded = image_of(input).map(|image| encode_with(image.reduced(), options))
   encoded is Ok(file) else return (
     _ = host.stderr.write!("topng: ${encoded}\n".to_utf8())
     host.exit!(1)
@@ -83,7 +83,7 @@ expect options_of(["-x"], {level: Level.default, filter: Adaptive}) == Error(Usa
 expect (
   pam = "P7\nWIDTH 2\nHEIGHT 1\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\n".to_utf8().concat([1, 2, 3, 4, 5, 6])
   image = image_of(pam)
-  image.map_ok(|i| (i.color(), i.pixels())) == Ok((Rgb, [1, 2, 3, 4, 5, 6])) &
-    image.map_ok(|i| decode(encode_with(i, {level: Level.default, filter: Adaptive})) == Ok(i)) == Ok(True)
+  image.map(|i| (i.color(), i.pixels())) == Ok((Rgb, [1, 2, 3, 4, 5, 6])) &
+    image.map(|i| decode(encode_with(i, {level: Level.default, filter: Adaptive})) == Ok(i)) == Ok(True)
 )
 expect image_of("P6\n".to_utf8()) == Error(NotPam)

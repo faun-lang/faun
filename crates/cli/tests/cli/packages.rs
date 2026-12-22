@@ -69,7 +69,7 @@ fn bool_guard_bounds_match() {
          count(n) -> 1 + count(n / 10)\n\n\
          main!(host) -> (\n\
          \x20 args = host.args!()\n\
-         \x20 digits = Small.from_nat(args.size() * 1000).map_ok(|small| small.digits()).ok_or(0)\n\
+         \x20 digits = Small.from_nat(args.size() * 1000).map(|small| small.digits()).ok_or(0)\n\
          \x20 host.exit!(U8.wrap(digits))\n\
          )\n",
     );

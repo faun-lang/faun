@@ -199,9 +199,9 @@ Position : {
   play : (Position, Move) -> Result(Position, [IllegalMove(Move)])
   play(position, move) ->
     if position.legal_moves().contains(move) then Ok(position.play_unchecked(move)) else Error(IllegalMove(move))
-  expect Move.from_uci("e2e4").map_ok(|move| Position.start.play(move).map_ok(Position.to_fen)) ==
+  expect Move.from_uci("e2e4").map(|move| Position.start.play(move).map(Position.to_fen)) ==
     Ok(Ok("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"))
-  expect Move.from_uci("e2e5").map_ok(|move| Position.start.play(move) == Error(IllegalMove(move))) == Ok(True)
+  expect Move.from_uci("e2e5").map(|move| Position.start.play(move) == Error(IllegalMove(move))) == Ok(True)
 
   # The position after `move`, without asking whether it is legal: for a
   # move `legal_moves` just gave, which needs no asking again. The move
