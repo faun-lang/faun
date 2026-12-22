@@ -192,29 +192,21 @@ with_headers(request, headers) -> {method: request.method, target: request.targe
 # A target's path, its segments and its query, each percent-decoded.
 located : Str -> (Str, List(Str), List((Str, Str)))
 located(target) -> (
-  (path, query) = split_once(target, "?")
-  (decoded(path, False), path.split("/").filter(|part| !part.is_empty()).map(|part| decoded(part, False)), pairs(query))
+  parts = target.split_once("?").ok_or({before: target, after: ""})
+  path = parts.before
+  segments = path.split("/").filter(|part| !part.is_empty()).map(|part| decoded(part, False))
+  (decoded(path, False), segments, pairs(parts.after))
 )
 
-# `text` before and after the first `separator`; all of it and nothing
-# where there is none.
-split_once : (Str, Str) -> (Str, Str)
-split_once(text, separator) -> pair_of(text.split(separator))
-
-pair_of : List(Str) -> (Str, Str)
-pair_of([]) -> ("", "")
-pair_of([only]) -> (only, "")
-pair_of([first, *rest]) -> (first, rest.join("?"))
-
-# A query's `name=value` pairs, `+` a space in each.
+# A query's `name=value` pairs, with `+` decoded as a space in each.
 pairs : Str -> List((Str, Str))
-pairs("") -> []
-pairs(query) -> query.split("&").filter(|part| !part.is_empty()).map(|part| query_pair(part.split("=")))
+pairs(query) -> query.split("&").filter(|part| !part.is_empty()).map(query_pair)
 
-query_pair : List(Str) -> (Str, Str)
-query_pair([]) -> ("", "")
-query_pair([only]) -> (decoded(only, True), "")
-query_pair([name, *rest]) -> (decoded(name, True), decoded(rest.join("="), True))
+query_pair : Str -> (Str, Str)
+query_pair(part) -> (
+  pair = part.split_once("=").ok_or({before: part, after: ""})
+  (decoded(pair.before, True), decoded(pair.after, True))
+)
 
 # `text` with each `%XX` the byte it names, and in a query each `+` a space;
 # a `%` not followed by two hexadecimal digits is kept as it is, and bytes
@@ -490,6 +482,8 @@ kept(bytes) -> bytes
 
 expect located("/users/42%20x/?tab=posts&q=a+b%21&flag") == ("/users/42 x/", ["users", "42 x"], [("tab", "posts"), ("q", "a b!"), ("flag", "")])
 expect located("/") == ("/", [], [])
+expect located("/?q=a?b=c&&=x&flag&empty=") == ("/", [], [("q", "a?b=c"), ("", "x"), ("flag", ""), ("empty", "")])
+expect located("/%3F?x%3Dy=%26") == ("/?", ["?"], [("x=y", "&")])
 expect decoded("100%", False) == "100%"
 expect request_to(Get, "/users/42?tab=posts").segments == ["users", "42"]
 expect param(request_to(Get, "/search?q=faun+lang&q=other"), "q") == Ok("faun lang")

@@ -211,6 +211,23 @@ Str : List(U8).(
   expect "café".drop_suffix("è") == "café"
   expect "a..".drop_suffix(".") == "a."
 
+  # Splits the text at the first occurrence of the separator.
+  # Returns `Err(NotFound)` when the separator is absent or empty.
+  split_once : (Str, Str) -> Result({before: Str, after: Str}, [NotFound])
+  split_once(_, Str([])) -> Err(NotFound)
+  split_once(Str(bytes), Str([first, *more])) -> (
+    at = separator_index(bytes, first, more, 0)?
+    Ok({before: Str(bytes.take(at)), after: Str(bytes.drop(at + 1 + more.len()))})
+  )
+  expect "a=b=c".split_once("=") == Ok({before: "a", after: "b=c"})
+  expect "a=".split_once("=") == Ok({before: "a", after: ""})
+  expect "a".split_once("=") == Err(NotFound)
+  expect "a".split_once("") == Err(NotFound)
+  expect "é🦌x🦌".split_once("🦌") == Ok({before: "é", after: "x🦌"})
+  expect "===".split_once("==") == Ok({before: "", after: "="})
+  expect "".split_once("=") == Err(NotFound)
+  expect "aaab".split_once("aab") == Ok({before: "a", after: ""})
+
   # Splits the text at each separator, keeping empty pieces.
   #
   # There is always one more piece than separators, so empty text gives `[""]`
@@ -218,8 +235,10 @@ Str : List(U8).(
   # leaves the text whole. Separators are matched from the start, without
   # overlapping.
   split : (Str, Str) -> List(Str)
-  split(text, Str([])) -> [text]
-  split(Str(bytes), Str([first, *more])) -> split_into(bytes, first, more, [], [])
+  split(text, separator) -> split_once(text, separator) is (
+    Ok({before, after}) then [before, *split(after, separator)]
+    Err(_) then [text]
+  )
   expect "a,b,c".split(",") == ["a", "b", "c"]
   expect "a,,b".split(",") == ["a", "", "b"]
   expect "abc".split("") == ["abc"]
@@ -283,17 +302,13 @@ trim_end : List(U8) -> List(U8)
 trim_end([*rest, byte]) if space(byte) then trim_end(rest)
 trim_end(bytes) -> bytes
 
-# Both accumulators are reversed. A separator match always consumes
-# at least its first byte, which is a parameter of its own so that a run of
-# other bytes is a search for it.
-split_into : (List(U8), U8, List(U8), List(U8), List(Str)) -> List(Str)
-split_into([byte, *rest], first, more, piece, pieces) if byte == first then (
-  if strip_prefix(rest, more) is Ok(after)
-    then split_into(after, first, more, [], [Str(piece.reverse()), *pieces])
-    else split_into(rest, first, more, [byte, *piece], pieces)
+separator_index : (List(U8), U8, List(U8), Nat) -> Result(Nat, [NotFound])
+separator_index([], _, _, _) -> Err(NotFound)
+separator_index([byte, *rest], first, more, at) if byte == first then (
+  if strip_prefix(rest, more).is_ok() then Ok(at)
+  else separator_index(rest, first, more, at + 1)
 )
-split_into([byte, *rest], first, more, piece, pieces) -> split_into(rest, first, more, [byte, *piece], pieces)
-split_into([], _, _, piece, pieces) -> [Str(piece.reverse()), *pieces].reverse()
+separator_index([_, *rest], first, more, at) -> separator_index(rest, first, more, at + 1)
 
 lines_of : List(U8) -> List(Str)
 lines_of([]) -> []
