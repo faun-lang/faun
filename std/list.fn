@@ -117,8 +117,8 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Keeps the elements that pass the test, in order.
   #
-  # Tests every element. See also `drop_if` for the rest, `partition` for
-  # both lists and `keep_while` for just the leading matches.
+  # See also `drop_if` for the rest, `partition` for both lists and
+  # `keep_while` for just the leading matches.
   keep_if : (List(a), a -> Bool) -> List(a)
   keep_if([], _) -> []
   keep_if([head, *tail], test)
@@ -130,8 +130,8 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Drops the elements that pass the test and keeps the rest in order.
   #
-  # Tests every element. See also `keep_if` for the matches, `partition` for
-  # both lists and `drop_while` to drop just the leading matches.
+  # See also `keep_if` for the matches, `partition` for both lists and
+  # `drop_while` to drop just the leading matches.
   drop_if : (List(a), a -> Bool) -> List(a)
   drop_if(values, test) -> keep_if(values, |value| !test(value))
   expect [1, 2, 5, 1].drop_if(|n| n < 3) == [5]

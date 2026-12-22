@@ -68,6 +68,7 @@ Instant : [Instant(U64)].(
   # Returns the signed duration from the second instant to the first.
   since : (Instant, Instant) -> Duration
   since(Instant(later), Instant(earlier)) -> Duration.of_nanoseconds(Int.of_nat(later.to_nat()) - Int.of_nat(earlier.to_nat()))
+
   expect Instant(U64.wrap(5000)).since(Instant(U64.wrap(2000))) == Duration.of_microseconds(3)
   expect Instant(U64.wrap(2000)).since(Instant(U64.wrap(5000))) == Duration.of_microseconds(-3)
 
@@ -76,6 +77,7 @@ Instant : [Instant(U64)].(
   # to about 584 years later.
   plus : (Instant, Duration) -> Instant
   plus(Instant(at), duration) -> Instant(clamped(Int.of_nat(at.to_nat()) + duration.to_nanoseconds()))
+
   expect Instant(U64.wrap(5)).plus(Duration.of_nanoseconds(3)) == Instant(U64.wrap(8))
   expect Instant(U64.wrap(5)).plus(Duration.of_nanoseconds(-9)) == Instant(U64.zero)
   expect Instant(U64.wrap(5)).plus(Duration.of_seconds(Int.of_nat(10.pow(12)))) == Instant(U64.wrap(18446744073709551615))
@@ -84,6 +86,7 @@ Instant : [Instant(U64)].(
   # `plus`.
   minus : (Instant, Duration) -> Instant
   minus(at, duration) -> at.plus(duration.neg())
+
   expect Instant(U64.wrap(5)).minus(Duration.of_nanoseconds(3)) == Instant(U64.wrap(2))
 )
 
