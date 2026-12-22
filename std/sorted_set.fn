@@ -23,10 +23,28 @@ SortedSet(k) : SortedMap(k, Bool).(
   empty = SortedSet(SortedMap.empty)
   expect SortedSet.empty.is_empty()
 
+  # Returns the set of distinct elements in ascending order.
+  of_list : List(k) -> SortedSet(k) where Ordered(k)
+  of_list(items) -> items.fold(empty, insert)
+  expect SortedSet.of_list([2, 1, 2]).to_list() == [1, 2]
+
+  # Returns the number of members in the set.
+  #
+  # See also `is_empty`.
+  size : SortedSet(k) -> Nat
+  size(SortedSet(members)) -> SortedMap.size(members)
+  expect SortedSet.of_list([3, 1, 3]).size() == 2
+
   # Returns whether the set has no members.
   is_empty : SortedSet(k) -> Bool
   is_empty(SortedSet(members)) -> SortedMap.is_empty(members)
   expect !SortedSet.of_list([1]).is_empty()
+
+  # Returns whether the value is a member.
+  contains : (SortedSet(k), k) -> Bool where Ordered(k)
+  contains(SortedSet(members), key) -> SortedMap.contains(members, key)
+  expect SortedSet.of_list([1, 2]).contains(2)
+  expect !SortedSet.of_list([1, 2]).contains(3)
 
   # Returns the set with the value as a member.
   #
@@ -70,28 +88,6 @@ SortedSet(k) : SortedMap(k, Bool).(
     whole.difference(other).union(whole.intersection(other)) == whole
   )
 
-  # Returns whether the value is a member.
-  contains : (SortedSet(k), k) -> Bool where Ordered(k)
-  contains(SortedSet(members), key) -> SortedMap.contains(members, key)
-  expect SortedSet.of_list([1, 2]).contains(2)
-  expect !SortedSet.of_list([1, 2]).contains(3)
-
-  # Returns the number of members in the set.
-  #
-  # See also `is_empty`.
-  size : SortedSet(k) -> Nat
-  size(SortedSet(members)) -> SortedMap.size(members)
-  expect SortedSet.of_list([3, 1, 3]).size() == 2
-
-  # Combines the members in ascending order, starting from an initial value.
-  #
-  # The function takes the current state and a member and returns the next
-  # state. An empty set gives the initial value.
-  fold : (SortedSet(k), a, (a, k) -> a) -> a
-  fold(set, initial, combine) -> to_list(set).fold(initial, combine)
-  expect SortedSet.of_list(["b", "a"]).fold("", |text, key| text.concat(key)) == "ab"
-  expect SortedSet.empty.fold(7, |total, n| total + n) == 7
-
   # Returns the members that are at least the given value, in ascending order.
   #
   # See also `range`.
@@ -111,21 +107,19 @@ SortedSet(k) : SortedMap(k, Bool).(
   expect SortedSet.of_list([5]).range(6, 9) == []
   expect SortedSet.of_list([3, 5]).range(3, 5) == [3]
 
+  # Combines the members in ascending order, starting from an initial value.
+  #
+  # The function takes the current state and a member and returns the next
+  # state. An empty set gives the initial value.
+  fold : (SortedSet(k), a, (a, k) -> a) -> a
+  fold(set, initial, combine) -> to_list(set).fold(initial, combine)
+  expect SortedSet.of_list(["b", "a"]).fold("", |text, key| text.concat(key)) == "ab"
+  expect SortedSet.empty.fold(7, |total, n| total + n) == 7
+
   # Returns the set's members in ascending order.
   to_list : SortedSet(k) -> List(k)
   to_list(SortedSet(members)) -> SortedMap.keys(members)
   expect SortedSet.of_list([3, 1, 2]).to_list() == [1, 2, 3]
-
-  # Returns the `SortedSet.of_list` call that builds the set, with its members
-  # in ascending order.
-  inspect : SortedSet(k) -> Str where Printable(k)
-  inspect(set) -> "SortedSet.of_list(${to_list(set)})"
-  expect SortedSet.of_list(["b", "a", "b"]).inspect() == "SortedSet.of_list([\"a\", \"b\"])"
-
-  # Returns the set of distinct elements in ascending order.
-  of_list : List(k) -> SortedSet(k) where Ordered(k)
-  of_list(items) -> items.fold(empty, insert)
-  expect SortedSet.of_list([2, 1, 2]).to_list() == [1, 2]
 
   # Returns whether the two sets have the same members.
   #
@@ -134,4 +128,10 @@ SortedSet(k) : SortedMap(k, Bool).(
   equals(set, other) -> to_list(set) == to_list(other)
   expect SortedSet.of_list([3, 1, 2]) == SortedSet.of_list([1, 2, 3, 1])
   expect SortedSet.of_list([1]) != SortedSet.of_list([2])
+
+  # Returns the `SortedSet.of_list` call that builds the set, with its members
+  # in ascending order.
+  inspect : SortedSet(k) -> Str where Printable(k)
+  inspect(set) -> "SortedSet.of_list(${to_list(set)})"
+  expect SortedSet.of_list(["b", "a", "b"]).inspect() == "SortedSet.of_list([\"a\", \"b\"])"
 )

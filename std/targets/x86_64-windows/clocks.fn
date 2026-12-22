@@ -40,7 +40,7 @@ Monotonic : [Monotonic].(
   sleep! : (Monotonic, Duration) => {}
   sleep!(_, duration) if duration <= Duration.zero then {}
   sleep!(clock, duration) -> (
-    clock.sleep_until!(clock.now!().plus(duration))
+    clock.sleep_until!(clock.now!().shift(duration))
   )
 )
 

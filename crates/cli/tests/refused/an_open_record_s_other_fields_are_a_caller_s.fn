@@ -2,3 +2,6 @@ import std.host {Host}
 
 same : ({x: Nat, *}, {x: Nat, *}) -> Bool
 same(a, b) -> a == b
+
+equals_self : {x: Nat, *} -> Bool
+equals_self(a) -> a == a

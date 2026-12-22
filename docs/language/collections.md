@@ -106,8 +106,9 @@ The container builds itself from a list: `Map.of_list(entries)`,
 decides the order and what a key must have, so these are not methods of
 `List`.
 
-`Map.empty` hashes from a fixed seed. Where an attacker chooses the keys, use
-`Map.seeded(seed)` with a seed from the host's `Entropy`.
+`Map.empty` uses a fixed hash seed. When keys come from untrusted input,
+start with `Map.with_seed(seed)` using a seed from the host's `Entropy`.
+Both maps start empty.
 
 **A key hashes itself into a hasher it cannot read:** `hash_into : (T, h) ->
 h where Hasher(h)`. So a key states its parts and never depends on how they

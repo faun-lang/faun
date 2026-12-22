@@ -334,7 +334,7 @@ impl std::fmt::Display for Float {
             Operation::Integral(Rounding::Even) => "round_even",
             Operation::Integral(Rounding::Down) => "floor",
             Operation::Integral(Rounding::Up) => "ceil",
-            Operation::Integral(Rounding::Toward) => "trunc",
+            Operation::Integral(Rounding::Toward) => "truncate",
         };
         write!(f, "{format} {operation}")
     }

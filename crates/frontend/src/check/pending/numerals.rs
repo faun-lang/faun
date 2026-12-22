@@ -63,7 +63,7 @@ impl Checker<'_> {
         }
     }
 
-    /// A pending `of_decimal` makes this receiver default to a float.
+    /// A pending `round_of_decimal` makes this receiver default to a float.
     pub(in crate::check) fn requires_decimal(&self, start: usize, receiver: &Ty) -> bool {
         let receiver = self.env.infer.resolve(receiver);
         self.work.pending_methods[start..].iter().any(|pending| {
@@ -390,7 +390,7 @@ impl Checker<'_> {
         numeral: &PendingNumeral,
     ) -> Result<(), PassError> {
         let (builder, operation) = if numeral.scale.is_some() {
-            ("of_decimal", NumeralOperation::Decimal)
+            ("round_of_decimal", NumeralOperation::Decimal)
         } else {
             ("from_nat", NumeralOperation::Natural)
         };

@@ -72,9 +72,9 @@ Bool : [False, True].(
   # Compares two values, with `False` before `True`.
   compare : (Bool, Bool) -> Order
 
-  # Returns `"True"` or `"False"`, the value as it is written.
-  inspect : Bool -> Str
-
   # Returns the hasher with the value fed to it, as 0 or 1.
   hash_into : (Bool, h) -> h where Hasher(h)
+
+  # Returns `"True"` or `"False"`, the value as it is written.
+  inspect : Bool -> Str
 )

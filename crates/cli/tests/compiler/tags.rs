@@ -526,8 +526,15 @@ const RUNNING: &[Program] = &[
 
          one(b) -> if b then 1 else 0
 
-         main!(host) -> host.exit!(U8.wrap(one(load(3) == other(3)) + one(wider(9) == Other) + one(same(Whatever)) + one(climbed(4) == Stopped) + one(walk([1, 5]) == Stopped) + one(same(Done)) * 10))",
-        expected: 5,
+         main!(host) -> (
+           equal = load(3) == other(3)
+           different = load(0) != other(9)
+           fallback = (load(0) | other(3)) == Ok(3)
+           tags = one(wider(9) == Other) + one(same(Whatever)) + one(same(Done)) * 10
+           stopped = one(climbed(4) == Stopped) + one(walk([1, 5]) == Stopped)
+           host.exit!(U8.wrap(one(equal) + one(different) + one(fallback) + tags + stopped))
+         )",
+        expected: 7,
     },
     Program {
         name: "the rows a message prints of a failure and of a lone tag are written in signatures",

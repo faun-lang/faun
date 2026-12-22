@@ -35,7 +35,7 @@ parse_rfc2822(text) -> (
   )
   rest is [day_text, month_text, year_text, clock, zone] else return Error(Malformed)
   day = whole(day_text, 2)?
-  month = month_names.find_index(|name| ascii(name.to_utf8().keep(3)) == month_text).error_as(Malformed)?
+  month = month_names.find_index(|name| ascii(name.to_utf8().keep(3)) == month_text).set_error(Malformed)?
   year = whole(year_text, 4)?
   year_text.size() == 4 else return Error(Malformed)
   time = clock_of(clock)?
