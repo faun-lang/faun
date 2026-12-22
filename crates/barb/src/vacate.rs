@@ -14,6 +14,10 @@
 //! one at every level. Whatever the list holds at `index` is written over
 //! before anything reads it, so it may hold a small constant until then.
 //!
+//! Where only a part of the element is changed, only that part is taken
+//! out: `other` is the element built again without it, so writing the
+//! element over writes what changed and no more.
+//!
 //! It goes just before whatever is first given the element, or a part of it,
 //! that may hand it back changed: taking out what is only looked at writes
 //! the list twice and saves nothing. Every path from there has to write the
@@ -28,7 +32,7 @@ use super::facts::Recognised;
 use super::program::FunctionBody;
 use super::scoped::{self, Origin};
 use super::sequence::sequence;
-use super::walk::{nested, reads};
+use super::walk::{nested, operands, reads};
 use super::{
     Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation,
     TypeId, TypeShape, type_shape,
@@ -39,7 +43,7 @@ use super::{
 pub(crate) fn vacate(program: &mut Program) {
     let recognised = program.recognised().clone();
     let mut bodies = Vec::new();
-    let mut fillers = HashMap::default();
+    let mut fillers = Fillers::default();
     for id in (0..program.functions().len()).map(FnId::at) {
         if recognised.is_recognised(id) {
             continue;
@@ -50,17 +54,18 @@ pub(crate) fn vacate(program: &mut Program) {
         let arity = program.params(id).len();
         let mut takes: HashMap<ExprId, Vec<_>> = HashMap::default();
         for (before, take) in Finder::found(program, &recognised, arity, body) {
-            let element = program.params(take.replace)[2];
-            let filler = *fillers
-                .entry(element)
-                .or_insert_with(|| filler(program, element));
-            if let Some(filler) = filler {
-                takes.entry(before).or_default().push((take, filler));
+            let part = take.opened.last().map_or_else(
+                || program.params(take.replace)[2],
+                |opened| program.fields(opened.ctor)[opened.at],
+            );
+            if fillers.of(program, part).is_some() {
+                takes.entry(before).or_default().push(take);
             }
         }
         if !takes.is_empty() {
             let mut taking = Taking {
                 program,
+                fillers: &mut fillers,
                 takes,
                 kept: HashMap::default(),
             };
@@ -77,12 +82,27 @@ struct Take {
     list: Atom,
     index: Option<Atom>,
     replace: FnId,
+    /// The matches before this that took the element apart, outermost first,
+    /// towards the part that is changed.
+    opened: Vec<Opened>,
+    /// The fields of those matches that something else may change later.
+    given: Vec<Atom>,
     /// The calls writing the element over.
     writes: Vec<ExprId>,
 }
 
-/// An element read from a list.
+/// One match on the way to a part of an element.
 #[derive(Clone, Copy)]
+struct Opened {
+    ctor: CtorId,
+    /// The level of its first field.
+    level: usize,
+    /// Which field holds the part.
+    at: usize,
+}
+
+/// An element read from a list.
+#[derive(Clone)]
 struct Reading {
     /// The match that read it.
     matched: ExprId,
@@ -91,6 +111,7 @@ struct Reading {
     index: Option<Atom>,
     /// What was matched, the list from the element on, and the list past it.
     rest: [Atom; 2],
+    opened: Vec<Opened>,
 }
 
 struct Finder<'a> {
@@ -149,7 +170,7 @@ impl<'a> Finder<'a> {
                 if reading.rest[1].0.index() >= outer || self.taken.contains(&reading.matched) {
                     continue;
                 }
-                if let Some(take) = self.take(reading, &exprs[at..]) {
+                if let Some(take) = self.take(&reading, &exprs[at..]) {
                     self.taken.push(reading.matched);
                     self.found.push((expr, take));
                 } else {
@@ -227,7 +248,13 @@ impl<'a> Finder<'a> {
         let Some(list) =
             sequence(program, program.ctor(ctor).owner).filter(|list| at != list.recursive)
         else {
-            return self.reading(on);
+            let mut reading = self.reading(on)?;
+            reading.opened.push(Opened {
+                ctor,
+                level: part.0.index() - at,
+                at,
+            });
+            return Some(reading);
         };
         let onward = Atom(Local::at(part.0.index() - at + list.recursive));
         let (list, index) = self
@@ -238,6 +265,7 @@ impl<'a> Finder<'a> {
             list,
             index,
             rest: [on, onward],
+            opened: Vec::new(),
         })
     }
 
@@ -256,7 +284,7 @@ impl<'a> Finder<'a> {
     /// `reading`'s element taken out before the first of `exprs`, which may
     /// change it, if every path past that writes it over and none reads its
     /// list otherwise.
-    fn take(&mut self, reading: Reading, exprs: &[ExprId]) -> Option<Take> {
+    fn take(&mut self, reading: &Reading, exprs: &[ExprId]) -> Option<Take> {
         let program = self.program;
         let mut writes = Vec::new();
         let level = self.origins.len();
@@ -291,17 +319,42 @@ impl<'a> Finder<'a> {
         let Expr::Call(replace, _) = program.expr(*writes.first()?) else {
             return None;
         };
+        // A match within the first of `exprs` has yet to open its part.
+        let in_scope = |opened: &&Opened| opened.level < level;
+        let opened: Vec<_> = reading
+            .opened
+            .iter()
+            .take_while(in_scope)
+            .copied()
+            .collect();
         Some(Take {
             list: reading.list,
             index: reading.index,
             replace,
+            given: self.given_later(&opened, exprs),
+            opened,
             writes,
         })
     }
 
+    /// The fields that matches `opened` and `exprs` do more with than build
+    /// the element again.
+    fn given_later(&self, opened: &[Opened], exprs: &[ExprId]) -> Vec<Atom> {
+        let program = self.program;
+        let used: Vec<_> = nested(program, exprs.iter().copied())
+            .filter(|&expr| !matches!(program.expr(expr), Expr::Con(..)))
+            .flat_map(|expr| operands(program, expr))
+            .collect();
+        let fields = opened.iter().flat_map(|opened| {
+            let fields = program.fields(opened.ctor).len();
+            (0..fields).map(|at| Atom(Local::at(opened.level + at)))
+        });
+        fields.filter(|field| used.contains(field)).collect()
+    }
+
     /// Whether every path through `exprs`, which stand at this level, writes
     /// `reading`'s element over, adding the calls that do to `writes`.
-    fn written(&mut self, reading: Reading, exprs: &[ExprId], writes: &mut Vec<ExprId>) -> bool {
+    fn written(&mut self, reading: &Reading, exprs: &[ExprId], writes: &mut Vec<ExprId>) -> bool {
         let program = self.program;
         let level = self.origins.len();
         let found = exprs.iter().any(|&expr| {
@@ -341,7 +394,7 @@ impl<'a> Finder<'a> {
     }
 
     /// Whether `index` counts to the element of `reading`.
-    fn is_at(&self, reading: Reading, index: Atom) -> bool {
+    fn is_at(&self, reading: &Reading, index: Atom) -> bool {
         let Some(at) = reading.index else {
             return scoped::is_empty(self.program, &self.origins, index);
         };
@@ -388,7 +441,8 @@ fn holds(program: &Program, ty: TypeId, wanted: TypeId, seen: &mut Vec<TypeId>) 
 /// Copies a body, taking elements out.
 struct Taking<'a> {
     program: &'a mut Program,
-    takes: HashMap<ExprId, Vec<(Take, ConstId)>>,
+    fillers: &'a mut Fillers,
+    takes: HashMap<ExprId, Vec<Take>>,
     /// The list without its element, for each call to write it over.
     kept: HashMap<ExprId, Atom>,
 }
@@ -406,8 +460,8 @@ impl Taking<'_> {
 
     fn expr(&mut self, id: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
         // Two arms may share an expression, so what goes before it stays.
-        for (take, filler) in self.takes.get(&id).cloned().into_iter().flatten() {
-            let kept = self.take_out(&take, filler, locals, scope);
+        for take in self.takes.get(&id).cloned().into_iter().flatten() {
+            let kept = self.take_out(&take, locals, scope);
             self.kept
                 .extend(take.writes.iter().map(|&write| (write, kept)));
         }
@@ -444,14 +498,8 @@ impl Taking<'_> {
         self.program.terms.store_arms(&copied)
     }
 
-    /// The list of `take` with `filler` where its element was.
-    fn take_out(
-        &mut self,
-        take: &Take,
-        filler: ConstId,
-        locals: &[Atom],
-        scope: &mut Scope,
-    ) -> Atom {
+    /// The list of `take` without what it takes out.
+    fn take_out(&mut self, take: &Take, locals: &[Atom], scope: &mut Scope) -> Atom {
         let index = take.index.map_or_else(
             || {
                 let zero = zero(self.program, self.program.params(take.replace)[1]);
@@ -459,12 +507,49 @@ impl Taking<'_> {
             },
             |index| locals[index.0.index()],
         );
-        let filler = copy::push(self.program, scope, Expr::Static(filler));
+        let element = self.program.params(take.replace)[2];
+        let left = self.left(take, &take.opened, element, locals, scope);
         self.call(
             take.replace,
-            [locals[take.list.0.index()], index, filler],
+            [locals[take.list.0.index()], index, left],
             scope,
         )
+    }
+
+    /// What stays of the `ty` that `opened` takes apart: itself without the
+    /// part they come to, or without anything where it is the part.
+    fn left(
+        &mut self,
+        take: &Take,
+        opened: &[Opened],
+        ty: TypeId,
+        locals: &[Atom],
+        scope: &mut Scope,
+    ) -> Atom {
+        let Some((&Opened { ctor, level, at }, inner)) = opened.split_first() else {
+            let filler = self.fillers.of(self.program, ty);
+            let filler = Expr::Static(filler.expect("only parts with a filler are taken out"));
+            return copy::push(self.program, scope, filler);
+        };
+        let fields: Vec<_> = self.program.fields(ctor).to_vec();
+        let fields: Vec<_> = (0..)
+            .zip(fields)
+            .map(|(field, ty)| {
+                let old = Atom(Local::at(level + field));
+                if field == at {
+                    return self.left(take, inner, ty, locals, scope);
+                }
+                let filler = take
+                    .given
+                    .contains(&old)
+                    .then(|| self.fillers.of(self.program, ty));
+                filler.flatten().map_or(locals[old.0.index()], |filler| {
+                    copy::push(self.program, scope, Expr::Static(filler))
+                })
+            })
+            .collect();
+        let fields = self.program.terms.store_atoms(fields.into_iter());
+        copy::push(self.program, scope, Expr::Con(ctor, fields))
     }
 
     fn call(&mut self, callee: FnId, args: [Atom; 3], scope: &mut Scope) -> Atom {
@@ -482,14 +567,22 @@ fn zero(program: &Program, count: TypeId) -> Expr {
     Expr::Con(zero.expect("a count starts at zero"), Range::default())
 }
 
-/// The constant to leave where an `element` was, or none where it holds
-/// nothing worth taking out.
-fn filler(program: &mut Program, element: TypeId) -> Option<ConstId> {
-    if !holds_storage(program, element, &mut Vec::new()) {
-        return None;
+/// The constants left where something was taken out, by its type.
+#[derive(Default)]
+struct Fillers(HashMap<TypeId, Option<ConstId>>);
+
+impl Fillers {
+    /// What to leave where a `ty` was, or none where it holds nothing worth
+    /// taking out.
+    fn of(&mut self, program: &mut Program, ty: TypeId) -> Option<ConstId> {
+        *self.0.entry(ty).or_insert_with(|| {
+            if !holds_storage(program, ty, &mut Vec::new()) {
+                return None;
+            }
+            let least = least(program, ty, &mut Vec::new())?;
+            program.intern(ty, &least).ok()
+        })
     }
-    let least = least(program, element, &mut Vec::new())?;
-    program.intern(element, &least).ok()
 }
 
 /// Whether a value of `ty` can hold a list or a tree, which an update
