@@ -75,7 +75,7 @@ pieces_written! : (w, List(List(U8)), Nat) => Nat where
 pieces_written!(_, [], went) -> went
 pieces_written!(_, _, went) if went >= longest_read then went
 pieces_written!(output, [piece, *rest], went) -> (
-  piece_written!(output, rest, went, piece.len(), output.write!(piece))
+  piece_written!(output, rest, went, piece.size(), output.write!(piece))
 )
 
 piece_written! : (w, List(List(U8)), Nat, Nat, Nat) => Nat where
@@ -108,7 +108,7 @@ path(name) -> checked(name.to_utf8())
 checked : List(U8) -> Result(List(U8), OpenError)
 checked(name)
   if name.contains(0) then Err(Other(22))
-  if name.len() > 1023 then Err(Other(36))
+  if name.size() > 1023 then Err(Other(36))
   if escapes(name) then Err(Escapes)
   else Ok(name.append(0))
 

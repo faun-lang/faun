@@ -20,7 +20,7 @@ listing : Member -> Str
 listing({header, data}) -> (
   name = text(header.name())
   comment = text(header.comment())
-  "${data.len()} ${header.mtime()} ${header.os()} ${name} ${comment}\n"
+  "${data.size()} ${header.mtime()} ${header.os()} ${name} ${comment}\n"
 )
 
 # A header's text as it was written, or a hyphen where there is none.

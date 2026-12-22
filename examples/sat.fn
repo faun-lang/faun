@@ -33,8 +33,8 @@ Model(v) = List(Literal(v))
 # its opposite is struck from the rest.
 assume : (Formula(v), Literal(v)) -> Formula(v) where Equatable(v)
 assume(formula, literal) -> formula
-  .filter(|clause| !clause.contains(literal))
-  .map(.filter(|other| other != -literal))
+  .keep_if(|clause| !clause.contains(literal))
+  .map(.keep_if(|other| other != -literal))
 
 # The literal of a clause standing alone, or `first` where none does.
 pick : (Formula(v), Literal(v)) -> Literal(v)
@@ -136,7 +136,7 @@ expect solve([[Yes(1)], [Not(1)]]) == Err(Unsat)
 expect solve(colouring([1, 2, 3], pairs([1, 2, 3]), [Red, Green])) == Err(Unsat)
 
 # Six ways to colour the mainland, and three for Tasmania.
-expect models(australia, []).len() == 18
+expect models(australia, []).size() == 18
 
 # Forty variables, each free either way, have 2^40 models. Asking for the
 # first stops at the first: a program may not rely on that, since leaving

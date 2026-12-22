@@ -345,7 +345,7 @@ fn compares_bounded_float_elements_directly_unless_the_divisor_can_be_zero() {
             "
             main!(host) -> (
               args = host.args!()
-              xs = List.range(args.len() + 3).map(|i| (
+              xs = List.range(args.size() + 3).map(|i| (
                 x = F32.round_of_nat(i % 32)
                 x / {divisor}
               ))

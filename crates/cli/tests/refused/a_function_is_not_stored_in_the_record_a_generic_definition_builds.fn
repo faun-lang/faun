@@ -4,5 +4,5 @@ increment(n) -> n + 1
 
 main!(host) -> (
   kept = keep(increment, "increment")
-  host.exit!(U8.wrap(kept.name.len()))
+  host.exit!(U8.wrap(kept.name.size()))
 )

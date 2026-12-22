@@ -45,10 +45,10 @@ Level : Nat.(
 
 # The raw DEFLATE stream of `input`, which `inflate` reads back.
 deflate : (List(U8), Level) -> List(U8)
-deflate(input, Level(0)) -> aligned(stored(empty_writer, input, 0, input.len(), True)).out
+deflate(input, Level(0)) -> aligned(stored(empty_writer, input, 0, input.size(), True)).out
 deflate(input, Level(level)) -> (
   search = search_for(level)
-  n = input.len()
+  n = input.size()
   # The tables are no bigger than the input needs: a hash of as many bits
   # as it takes to tell its positions apart, from 8 to 15, and a window as
   # long as the input where that is shorter.
@@ -171,7 +171,7 @@ greedy : (Context, Nat, List(Nat), List(Nat), List(Symbol), Nat, Writer) -> Writ
 greedy(context, at, head, prev, symbols, start, written) -> (
   n = context.n
   if at >= n return block(context, written, symbols, start, n, True)
-  if symbols.len() >= block_symbols return
+  if symbols.size() >= block_symbols return
     greedy(context, at, head, prev, [], at, block(context, written, symbols, start, at, False))
   input = context.input
   (head2, prev2, candidate) = if at + 2 < n then insert(context, head, prev, at) else (head, prev, 0)
@@ -193,7 +193,7 @@ lazy(context, at, head, prev, pending, pending_distance, waiting, symbols, start
     last = if waiting then symbols.append(literal(input, at - 1)) else symbols
     block(context, written, last, start, n, True)
   )
-  if symbols.len() >= block_symbols return (
+  if symbols.size() >= block_symbols return (
     end = if waiting then at - 1 else at
     lazy(context, at, head, prev, pending, pending_distance, waiting, [], end, block(context, written, symbols, start, end, False))
   )
@@ -316,7 +316,7 @@ block(context, written, symbols, start, end, last) -> (
   distance_lengths = huffman_lengths(distance_counts, 15)
   literal_count = used(literal_lengths, 257)
   distance_count = used(distance_lengths, 1)
-  runs = run_lengths(literal_lengths.take(literal_count).concat(distance_lengths.take(distance_count)), [])
+  runs = run_lengths(literal_lengths.keep(literal_count).concat(distance_lengths.keep(distance_count)), [])
   run_counts = runs.fold(List.repeat(0, 19), |counts, (symbol, _)| bump(counts, symbol))
   run_lengths_lengths = huffman_lengths(run_counts, 7)
   order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
@@ -332,7 +332,7 @@ block(context, written, symbols, start, end, last) -> (
   if fixed_bits <= dynamic_bits return
     symbols_put(put(written, final + 2, 3), symbols, fixed_literals, fixed_distances)
   header = put(put(put(put(written, final + 4, 3), literal_count - 257, 5), distance_count - 1, 5), order_count - 4, 4)
-  with_lengths = ordered.take(order_count).fold(header, |w, length| put(w, length, 3))
+  with_lengths = ordered.keep(order_count).fold(header, |w, length| put(w, length, 3))
   run_code = code_of(run_lengths_lengths)
   with_runs = runs.fold(with_lengths, |w, (symbol, value)| (
     w2 = put_symbol(w, run_code, symbol)
@@ -349,7 +349,7 @@ block(context, written, symbols, start, end, last) -> (
 # How many symbols a code needs sent: past its last used one, and at least
 # `least`.
 used : (List(Nat), Nat) -> Nat
-used(lengths, least) -> (lengths.len() - lengths.reverse().take_while(|length| length == 0).len()).max(least)
+used(lengths, least) -> (lengths.size() - lengths.reverse().keep_while(|length| length == 0).size()).max(least)
 
 cost : (List(Nat), List(Nat)) -> Nat
 cost(counts, lengths) -> counts.zip(lengths).fold(0, |total, (count, length)| total + count * length)
@@ -389,7 +389,7 @@ stored(written, input, start, end, last) -> (
   {out, *} = aligned(put(written, if final then 1 else 0, 3))
   (a, b) = U16.wrap(size).to_le_bytes()
   (c, d) = (!U16.wrap(size)).to_le_bytes()
-  block_written = {out: out.concat([a, b, c, d]).concat(input.drop(start).take(size)), bits: 0, count: 0}
+  block_written = {out: out.concat([a, b, c, d]).concat(input.drop(start).keep(size)), bits: 0, count: 0}
   if start + size >= end then block_written else stored(block_written, input, start + size, end, last)
 )
 
@@ -399,7 +399,7 @@ stored(written, input, start, end, last) -> (
 run_lengths : (List(Nat), List((Nat, Nat))) -> List((Nat, Nat))
 run_lengths([], runs) -> runs
 run_lengths(lengths is [length, *], runs) -> (
-  count = lengths.take_while(|l| l == length).len()
+  count = lengths.keep_while(|l| l == length).size()
   run_lengths(lengths.drop(count), run_of(length, count, runs))
 )
 
@@ -428,8 +428,8 @@ repeats(length, count, runs) -> (
 # complete, as zlib makes them.
 huffman_lengths : (List(Nat), Nat) -> List(Nat)
 huffman_lengths(counts, limit) -> (
-  seen = counts.enumerate().filter(|(_, count)| count > 0)
-  leaves = (seen.len() is (
+  seen = counts.with_index().keep_if(|(_, count)| count > 0)
+  leaves = (seen.size() is (
     0 then [(0, 1), (1, 1)]
     1 then (
       (only, _) = seen.first().ok_or((0, 0))
@@ -437,14 +437,14 @@ huffman_lengths(counts, limit) -> (
     )
     _ then seen
   )).sort_on(|(_, count)| count)
-  m = leaves.len()
+  m = leaves.size()
   weights = leaves.map(|(_, count)| count)
   parents = tree(weights, m, 0, 0, 0, [], List.repeat(0, 2 * m - 1))
   depths = depths_of(parents, 2 * m - 2, List.repeat(0, 2 * m - 1))
-  per_length = depths.take(m).fold(List.repeat(0, limit + 2), |counts, depth| bump(counts, depth.min(limit)))
+  per_length = depths.keep(m).fold(List.repeat(0, limit + 2), |counts, depth| bump(counts, depth.min(limit)))
   fitted = fit(per_length, limit)
   # The rarest symbols take the longest codes.
-  (_, lengths) = leaves.fold((longest_first(fitted, limit), List.repeat(0, counts.len())), |(left, lengths), (symbol, _)|
+  (_, lengths) = leaves.fold((longest_first(fitted, limit), List.repeat(0, counts.size())), |(left, lengths), (symbol, _)|
     left is (
       [length, *rest] then (rest, lengths.set(symbol, length))
       [] then (left, lengths)
@@ -496,7 +496,7 @@ depths_of(parents, count, depths) -> (
 # two a length longer.
 fit : (List(Nat), Nat) -> List(Nat)
 fit(per_length, limit) -> (
-  room = per_length.enumerate().drop(1).fold(0, |total, (length, count)| total + (count << (limit - length)))
+  room = per_length.with_index().drop(1).fold(0, |total, (length, count)| total + (count << (limit - length)))
   if room <= 1 << limit return per_length
   at_limit = per_length.update(limit, |count| count - 1)
   fit(split_one(at_limit, limit - 1), limit)
@@ -513,7 +513,7 @@ split_one(per_length, length) -> (
 expect Level.of_nat(12) == Level.best & Level.from_nat(10) == Err(TooBig)
 expect huffman_lengths([1, 1], 15) == [1, 1]
 expect huffman_lengths([0, 5, 0], 15) == [1, 1, 0]
-expect huffman_lengths([], 15).len() == 0
+expect huffman_lengths([], 15).size() == 0
 expect huffman_lengths([1, 1, 2, 4], 15) == [3, 3, 2, 1]
 # Fibonacci counts make the deepest tree; the limit holds and the code is
 # still complete.

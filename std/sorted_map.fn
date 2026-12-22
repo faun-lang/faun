@@ -5,7 +5,7 @@
 
 # The representation is an AVL tree, and that sentence belongs only here: the
 # constructors are not exported, so callers build through `empty`/`insert`/
-# `of_list` and observe through `get`/`len`/`to_list`. Every observation is
+# `of_list` and observe through `get`/`size`/`to_list`. Every observation is
 # stated in key order, which any ordered representation can honour — swapping
 # the tree for a B-tree is this file's business alone.
 #
@@ -38,10 +38,10 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # Returns the number of entries in the map.
   #
   # Each key counts once. See also `is_empty`.
-  len : SortedMap(k, v) -> Nat
-  len(Tip) -> 0
-  len(Bin(left, _, _, right, _)) -> len(left) + 1 + len(right)
-  expect SortedMap.of_list([(1, "a"), (2, "b"), (1, "c")]).len() == 2
+  size : SortedMap(k, v) -> Nat
+  size(Tip) -> 0
+  size(Bin(left, _, _, right, _)) -> size(left) + 1 + size(right)
+  expect SortedMap.of_list([(1, "a"), (2, "b"), (1, "c")]).size() == 2
 
   # Returns the value bound to the key, or `Err(Missing)` when the key is not
   # bound.
@@ -156,7 +156,7 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   range(map, low, high) -> range_onto(map, low, high, [])
   expect SortedMap.of_list([(2, "b"), (1, "a"), (3, "c")]).range(1, 3) == [(1, "a"), (2, "b")]
   expect SortedMap.of_list([(1, "a"), (2, "b")]).range(2, 2) == []
-  expect SortedMap.of_list([(1, "a"), (2, "b")]).range(0, 9).len() == 2
+  expect SortedMap.of_list([(1, "a"), (2, "b")]).range(0, 9).size() == 2
 
   # Returns the map's entries as key and value pairs, in ascending key order.
   to_list : SortedMap(k, v) -> List((k, v))

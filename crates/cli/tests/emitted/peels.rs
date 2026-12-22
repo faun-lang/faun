@@ -8,7 +8,7 @@ const TAKE: &str = "
     bytes = args.get(1).ok_or([])
     args = host.args!()
     count = args.get(2).ok_or([]).first().ok_or(0).to_nat()
-    host.stdout.write!(bytes.take(count)) is Ok(_) else return host.exit!(2)
+    host.stdout.write!(bytes.keep(count)) is Ok(_) else return host.exit!(2)
     host.exit!(0)
   )
 ";
@@ -16,7 +16,7 @@ const TAKE: &str = "
 const STRIKE: &str = "
   strike : (List(U8), Nat, Nat) -> List(U8)
   strike(bytes, at, step)
-    if at >= bytes.len() then bytes
+    if at >= bytes.size() then bytes
     else strike(bytes.set(at, 1), at + step, step)
 
   main!(host) -> (

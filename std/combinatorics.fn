@@ -23,7 +23,7 @@ export {
 permutations : (List(a), Nat) -> List(List(a))
 permutations(xs, k) -> generate(xs, k, Once, AnyOrder)
 expect permutations([1, 2, 3], 2) == [[1, 2], [1, 3], [2, 1], [2, 3], [3, 1], [3, 2]]
-expect permutations(["a", "b", "c"], 3).len() == 6
+expect permutations(["a", "b", "c"], 3).size() == 6
 expect permutations([1, 2], 3) == []
 expect permutations([1, 2], 0) == [[]]
 
@@ -36,7 +36,7 @@ expect permutations([1, 2], 0) == [[]]
 product : (List(a), Nat) -> List(List(a))
 product(xs, k) -> generate(xs, k, Reused, AnyOrder)
 expect product([0, 1], 2) == [[0, 0], [0, 1], [1, 0], [1, 1]]
-expect product([0, 1], 3).len() == 8
+expect product([0, 1], 3).size() == 8
 expect product(['L', 'R'], 1) == [['L'], ['R']]
 expect product([0, 1], 0) == [[]]
 
@@ -49,7 +49,7 @@ expect product([0, 1], 0) == [[]]
 combinations : (List(a), Nat) -> List(List(a))
 combinations(xs, k) -> generate(xs, k, Once, InOrder)
 expect combinations([1, 2, 3, 4], 2) == [[1, 2], [1, 3], [1, 4], [2, 3], [2, 4], [3, 4]]
-expect combinations([1, 2, 3, 4], 3).len() == 4
+expect combinations([1, 2, 3, 4], 3).size() == 4
 expect combinations([1, 2], 3) == []
 expect combinations([1, 2], 0) == [[]]
 
@@ -61,7 +61,7 @@ expect combinations([1, 2], 0) == [[]]
 combinations_with_replacement : (List(a), Nat) -> List(List(a))
 combinations_with_replacement(xs, k) -> generate(xs, k, Reused, InOrder)
 expect combinations_with_replacement([1, 2, 3], 2) == [[1, 1], [1, 2], [1, 3], [2, 2], [2, 3], [3, 3]]
-expect combinations_with_replacement(["vanilla", "mint"], 3).len() == 4
+expect combinations_with_replacement(["vanilla", "mint"], 3).size() == 4
 expect combinations_with_replacement([1], 3) == [[1, 1, 1]]
 
 # Returns every ordered pair of elements at two different positions of the
@@ -95,7 +95,7 @@ expect combinations2([1, 1]) == [(1, 1)]
 combinations3 : List(a) -> List((a, a, a))
 combinations3(xs) -> triples_onto(xs, [])
 expect combinations3([1, 2, 3, 4]) == [(1, 2, 3), (1, 2, 4), (1, 3, 4), (2, 3, 4)]
-expect combinations3([1721, 979, 366, 299, 675, 1456]).filter(|(a, b, c)| a + b + c == 2020) == [(979, 366, 675)]
+expect combinations3([1721, 979, 366, 299, 675, 1456]).keep_if(|(a, b, c)| a + b + c == 2020) == [(979, 366, 675)]
 expect combinations3([1, 2]) == []
 
 # Pairs each element of the first list with each element of the second.
@@ -106,7 +106,7 @@ expect combinations3([1, 2]) == []
 product2 : (List(a), List(b)) -> List((a, b))
 product2(xs, ys) -> xs.flat_map(|x| ys.map(|y| (x, y)))
 expect product2([1, 2], ["a", "b"]) == [(1, "a"), (1, "b"), (2, "a"), (2, "b")]
-expect product2([0, 1, 2], [0, 1]).len() == 6
+expect product2([0, 1, 2], [0, 1]).size() == 6
 expect product2([1], [0].drop(1)) == []
 
 # Returns every triple with one element from each of the three lists.
@@ -115,7 +115,7 @@ expect product2([1], [0].drop(1)) == []
 product3 : (List(a), List(b), List(c)) -> List((a, b, c))
 product3(xs, ys, zs) -> xs.flat_map(|x| ys.flat_map(|y| zs.map(|z| (x, y, z))))
 expect product3([1, 2], ["a"], [True, False]) == [(1, "a", True), (1, "a", False), (2, "a", True), (2, "a", False)]
-expect product3([0, 1], [0, 1], [0, 1]).len() == 8
+expect product3([0, 1], [0, 1], [0, 1]).size() == 8
 
 Reuse : [Once, Reused]
 Arrangement : [InOrder, AnyOrder]

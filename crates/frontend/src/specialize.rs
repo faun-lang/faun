@@ -306,7 +306,7 @@ impl Pattern {
     }
 }
 
-/// A split uses the concrete list type's `len`, `take` and `drop`.
+/// A split uses the concrete list type's `size`, `keep` and `drop`.
 #[derive(Clone, Debug)]
 pub(crate) struct Split {
     pub(crate) front: Pattern,

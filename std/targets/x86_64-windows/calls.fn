@@ -51,7 +51,7 @@ typed!(bytes, count, _, Err(_)) -> Stream(0).read!(bytes, count)
 typed!(bytes, _, [26, 0, *_], _) -> (bytes, 0)
 typed!(bytes, _, units, _) -> (
   text = utf8_lossy(units)
-  (bytes.concat(text), text.len())
+  (bytes.concat(text), text.size())
 )
 
 # Standard output or standard error.
@@ -71,7 +71,7 @@ pieces_written! : (w, List(List(U8)), Nat) => Nat where
   w.write! : (w, List(U8)) => Nat
 pieces_written!(_, [], went) -> went
 pieces_written!(output, [piece, *rest], went) -> (
-  piece_written!(output, rest, went, piece.len(), output.write!(piece))
+  piece_written!(output, rest, went, piece.size(), output.write!(piece))
 )
 
 piece_written! : (w, List(List(U8)), Nat, Nat, Nat) => Nat where

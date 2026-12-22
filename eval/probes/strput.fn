@@ -19,7 +19,7 @@ built : Nat -> List(Str)
 built(n) -> List.range(n).fold([], |words, i| words.append(spelled(size(i), i)))
 
 weight : Str -> Nat
-weight(word) -> word.len() + word.to_utf8().first().ok_or(0).to_nat()
+weight(word) -> word.size() + word.to_utf8().first().ok_or(0).to_nat()
 
 mixed : (List(Str), Nat) -> Nat
 mixed(words, sum) -> words.fold(sum, |sum, word| (sum * 31 + weight(word)) % 65521)
@@ -31,6 +31,6 @@ main!(host) -> (
     at = j * 7919 % n
     words.set(at, spelled(size(at), j))
   ))
-  host.println!("${words.len()} ${mixed(words, 0)}")
+  host.println!("${words.size()} ${mixed(words, 0)}")
   host.exit!(0)
 )

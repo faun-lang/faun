@@ -534,7 +534,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("({0} | {1})", logical),
     entry("({0} ^ {1})", logical),
     entry("(!{0})", negated),
-    entry("{0}.len()", |wanted, types| {
+    entry("{0}.size()", |wanted, types| {
         of_any_list(wanted, types, &Ty::Nat)
     }),
     entry("{0}.is_empty()", |wanted, types| {
@@ -577,8 +577,8 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("{0}.map2({1}, {2})", mapped_pairs),
     growing("{0}.flat_map({1})", flat_mapped),
     growing("{0}.flatten()", flattened),
-    entry("{0}.filter({1})", kept),
-    entry("{0}.take_while({1})", kept),
+    entry("{0}.keep_if({1})", kept),
+    entry("{0}.keep_while({1})", kept),
     entry("{0}.drop_while({1})", kept),
     entry("{0}.append({1})", with_element),
     entry("{0}.prepend({1})", with_element),
@@ -586,18 +586,18 @@ pub(crate) const ENTRIES: &[Entry] = &[
     growing("{0}.concat({1})", joined),
     entry("{0}.reverse()", same_list),
     entry("{0}.sort()", sorted),
-    entry("{0}.take({1})", cut),
+    entry("{0}.keep({1})", cut),
     entry("{0}.drop({1})", cut),
     entry("{0}.step_by({1})", cut),
     // A list cut, often past its end, and then added to.
     entry("[{2}, *{0}.drop({1})]", replaced),
     entry("{0}.drop({1}).prepend({2})", replaced),
     entry("{0}.drop({1}).append({2})", replaced),
-    entry("{0}.take({1}).append({2})", replaced),
+    entry("{0}.keep({1}).append({2})", replaced),
     replacing("{0}.set({1}, {2})", replaced),
     replacing("{0}.update({1}, {2})", updated),
     entry("{0}.zip({1})", zipped),
-    entry("{0}.enumerate()", enumerated),
+    entry("{0}.with_index()", enumerated),
     entry("{0}.split_at({1})", split),
     entry("{0}.partition({1})", partitioned),
     replacing("{0}.replace({1}, {2})", taken_out),
@@ -633,7 +633,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("{0}.drop_prefix({1})", text),
     entry("{0}.drop_suffix({1})", text),
     entry("{0}.inspect()", stringified),
-    entry("{0}.len()", |wanted, types| {
+    entry("{0}.size()", |wanted, types| {
         of_text(wanted, types, &Ty::Nat)
     }),
     entry("{0}.is_empty()", |wanted, types| {

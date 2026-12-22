@@ -151,7 +151,7 @@ impl Generator {
                 )
             }
             5 | 6 => ("{0}.drop({1})", vec![self.index(scope, inner)]),
-            7 => ("{0}.take({1})", vec![self.index(scope, inner)]),
+            7 => ("{0}.keep({1})", vec![self.index(scope, inner)]),
             8 => {
                 let added: Vec<Expr> = (0..self.rng.below(3))
                     .map(|_| self.element(element, carried, scope, inner))

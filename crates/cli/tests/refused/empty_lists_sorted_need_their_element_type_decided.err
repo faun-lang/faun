@@ -1,7 +1,7 @@
 error: the compiler cannot infer which `cmp` this calls
  --> empty_lists_sorted_need_their_element_type_decided.fn:4:15
   |
-4 | nothing(_) -> [].sort().len() == 0
+4 | nothing(_) -> [].sort().size() == 0
   |               ^^^^^^^^^
   |
   = note: `sort` on a `List(_)` needs the `cmp` of an unknown type, `_`

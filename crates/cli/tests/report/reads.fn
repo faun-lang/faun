@@ -10,13 +10,13 @@ gather!(input, bytes) -> input.read_some!(64) is (
 # Nothing is joined to what each read returns.
 count! : (Stdin, Nat) => Nat
 count!(input, total) -> input.read_some!(64) is (
-  Ok(Data(chunk)) then count!(input, total + chunk.len())
+  Ok(Data(chunk)) then count!(input, total + chunk.size())
   _ then total
 )
 
 main!(host) -> (
   bytes = gather!(host.stdin, [])
   total = count!(host.stdin, 0)
-  host.println!("${bytes.len()} ${total}")
+  host.println!("${bytes.size()} ${total}")
   host.exit!(0)
 )

@@ -138,8 +138,8 @@ arguments         = argument [ "," [ arguments ] ] ;
 argument          = lambda
                   | section
                   | expr ;
-(* `.trim().len()`, a lambda of one parameter it does not write,
-   `|x| x.trim().len()`: a chain of members read from that parameter,
+(* `.trim().size()`, a lambda of one parameter it does not write,
+   `|x| x.trim().size()`: a chain of members read from that parameter,
    which stops before an operator. *)
 section           = "." ( NAME | EFFECT | TYPE ) { postfix } ;
 (* A lambda's parameters: each may name the whole and destructure it, `f is

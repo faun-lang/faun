@@ -123,7 +123,7 @@ fn wraps_u64_arithmetic() {
     let program = read(
         "main!(host) -> (
            args = host.args!()
-           n = U64.wrap(args.len())
+           n = U64.wrap(args.size())
            state = n * 0x5851f42d4c957f2d + 0x14057b7ef767814f
            below = n - 2
            mixed = (state ^ below) * 0x100000001b3 - state
@@ -153,7 +153,7 @@ fn truncates_nat_conversions_to_low_bits() {
     let program = read(
         "main!(host) -> (
            args = host.args!()
-           n = (args.len() - 1) * 0x1000000000000000000 + 0xfedcba9876543210 + args.len()
+           n = (args.size() - 1) * 0x1000000000000000000 + 0xfedcba9876543210 + args.size()
            small = U8.wrap(n).to_nat() + U16.wrap(n).to_nat()
            word = U32.wrap(n).shift_right(24).to_nat() + U64.wrap(n).shift_right(56).to_nat()
            host.exit!(U8.wrap(small + word).shift_right(1))
@@ -225,7 +225,7 @@ fn prints_factorial_beyond_machine_width() {
 
          main!(host) -> (
            args = host.args!()
-           said = host.stdout.write!(\"${fact(args.len() + 29, 1)}\\n\".to_utf8())
+           said = host.stdout.write!(\"${fact(args.size() + 29, 1)}\\n\".to_utf8())
            host.exit!(0)
          )",
     )
@@ -289,7 +289,7 @@ fn computes_wide_numbers_using_multiple_words() {
 
          main!(host) -> (
            args = host.args!()
-           n = args.len() + 70000
+           n = args.size() + 70000
            m = n + n
            p = n * 3
            d = p - n
@@ -321,7 +321,7 @@ fn stores_long_string_once() {
 
              main!(host) -> (
                bytes = \"{}b\".to_utf8()
-               host.exit!(U8.wrap(found(bytes.contains(98)) * 100 + bytes.len() % 100))
+               host.exit!(U8.wrap(found(bytes.contains(98)) * 100 + bytes.size() % 100))
              )",
             "a".repeat(length)
         );
@@ -345,7 +345,7 @@ fn evaluates_expression_example_from_argc() {
     let source = include_str!("../examples/expressions.fn");
     let unknown = "wrote = host.stdout.write_some!([])\n  count = wrote.ok_or(0) + 1";
     assert!(source.contains(unknown));
-    let source = source.replace(unknown, "args = host.args!()\n  count = args.len()");
+    let source = source.replace(unknown, "args = host.args!()\n  count = args.size()");
     let program = TARGET
         .prepare(&read(&source).unwrap())
         .expect("this target must support the test program");
@@ -370,7 +370,7 @@ const ZERO_WIDTH: &str = "import std.host {Host}
                           keep_zero! : (Host, Nat) => Nat
                           keep_zero!(host, n) -> (
                             args = host.args!()
-                            observed = args.len()
+                            observed = args.size()
                             n
                           )
 
@@ -384,7 +384,7 @@ const ZERO_WIDTH: &str = "import std.host {Host}
 
                           main!(host) -> (
                             args = host.args!()
-                            count = args.len()
+                            count = args.size()
                             first = count.equals(1)
                             z = select_zero!(host, first)
                             host.exit!(U8.wrap(zero_or_one(first, z)))

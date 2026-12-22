@@ -342,7 +342,7 @@ mod tests {
 
              main!(host) -> (
                args = host.args!()
-               all = [Ok(True), *List.repeat(Err(Bad), args.len())]
+               all = [Ok(True), *List.repeat(Err(Bad), args.size())]
                host.exit!(U8.wrap(all.fold(0, |count, x| count + 1)))
              )",
         )

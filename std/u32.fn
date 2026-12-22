@@ -362,7 +362,7 @@ U32 : Nat.(
 # The digits after any sign: at least one, and nothing else.
 u32_unsigned : List(U8) -> Result(U32, [Malformed, TooBig])
 u32_unsigned([]) -> Err(Malformed)
-u32_unsigned(digits) if digits.len() < 10 then u32_digits(digits, U32.zero)
+u32_unsigned(digits) if digits.size() < 10 then u32_digits(digits, U32.zero)
 u32_unsigned(digits) -> u32_checked(digits, U32.zero)
 
 # Digits too few to pass the word's top, so no step can carry out of it.

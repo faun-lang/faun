@@ -38,8 +38,8 @@ pub struct PreludeIds {
     pub list_nil: Symbol,
     pub list_cons: Symbol,
     /// These methods split lists for suffix patterns such as `[*front, last]`.
-    pub list_len: Symbol,
-    pub list_take: Symbol,
+    pub list_size: Symbol,
+    pub list_keep: Symbol,
     pub list_drop: Symbol,
     /// Each ordering operator selects a view of the `cmp` result.
     pub order: Symbol,
@@ -151,8 +151,8 @@ impl PreludeIds {
             u8_constructor: constructor(program, &u8_, "U8", "U8")?,
             list_nil: constructor(program, &list, "List", "Nil")?,
             list_cons: constructor(program, &list, "List", "Cons")?,
-            list_len: method(program, &list, "List", "len")?,
-            list_take: method(program, &list, "List", "take")?,
+            list_size: method(program, &list, "List", "size")?,
+            list_keep: method(program, &list, "List", "keep")?,
             list_drop: method(program, &list, "List", "drop")?,
             order: order.canonical,
             order_lt: method(program, &order, "Order", "lt")?,

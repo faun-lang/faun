@@ -1,7 +1,7 @@
 error: this list pattern cannot contain a second `*`
  --> a_list_pattern_has_one_rest.fn:6:19
   |
-6 | split([*front, 0, *back]) -> front.len()
+6 | split([*front, 0, *back]) -> front.size()
   |                   ^^^^^
   |
   = note: which elements each `*` matches would be ambiguous

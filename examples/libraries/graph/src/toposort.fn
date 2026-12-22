@@ -18,10 +18,10 @@ toposort : g -> Result(List(Nat), [Cycle]) where
 toposort(graph) -> (
   nodes = List.range(graph.node_count())
   degrees = nodes.map(|node| graph.in_degree(node))
-  sources = nodes.filter(|node| degrees.get(node).ok_or(0) == 0)
+  sources = nodes.keep_if(|node| degrees.get(node).ok_or(0) == 0)
   order = taking(graph, {ready: sources, degrees}, [])
   # A node never ready was on a cycle.
-  if order.len() == nodes.len() then Ok(order) else Err(Cycle)
+  if order.size() == nodes.size() then Ok(order) else Err(Cycle)
 )
 
 # The nodes ready to take, and how many edges still come into each node.

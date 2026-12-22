@@ -22,7 +22,7 @@ const SOURCE: &str = r#"
 
         weight : Held -> Nat
         weight(Free) -> 0
-        weight(Held(front, at, back, rest)) -> sum(front) * at + back.len() + weight(rest)
+        weight(Held(front, at, back, rest)) -> sum(front) * at + back.size() + weight(rest)
 
         bumped : Steps -> Steps
         bumped(End) -> End
@@ -60,7 +60,7 @@ const SOURCE: &str = r#"
 
         main!(host) -> (
           args = host.args!()
-          n = args.len()
+          n = args.size()
           host.println!("${round(n, 0)} ${rounds(50, n, 0)}")
           host.exit!(0)
         )
@@ -138,7 +138,7 @@ fn lists_of_only_the_empty_step_build_everywhere() {
 
         main!(host) -> (
           args = host.args!()
-          n = args.len()
+          n = args.size()
           count = List.repeat(End, n + 6).fold(0, |count, each| count + 1)
           host.println!("${count}")
           host.exit!(0)
@@ -152,8 +152,8 @@ fn lists_of_only_the_empty_step_build_everywhere() {
 
         main!(host) -> (
           args = host.args!()
-          n = args.len()
-          count = List.range(n + 6).map(|at| Free).len()
+          n = args.size()
+          count = List.range(n + 6).map(|at| Free).size()
           host.println!("${count}")
           host.exit!(0)
         )

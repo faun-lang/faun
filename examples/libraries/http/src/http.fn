@@ -91,14 +91,14 @@ parse(bytes) -> head_at(bytes, end_of_head(bytes, 0))
 # where it has not come yet; and at most 64 KiB of head is looked at.
 end_of_head : (List(U8), Nat) -> Nat
 end_of_head(bytes, at)
-  if at + 4 > bytes.len() then 0
+  if at + 4 > bytes.size() then 0
   if at > 65536 then 0
   if bytes.get(at) != Ok(13) then end_of_head(bytes, at + 1)
   if bytes.get(at + 1) == Ok(10) & bytes.get(at + 2) == Ok(13) & bytes.get(at + 3) == Ok(10) then at
   else end_of_head(bytes, at + 1)
 
 head_at : (List(U8), Nat) -> Parsed
-head_at(bytes, 0) -> if bytes.len() > 65536 then Malformed else Incomplete
+head_at(bytes, 0) -> if bytes.size() > 65536 then Malformed else Incomplete
 head_at(bytes, at) -> request_line(bytes, at, line_from(bytes, 0, at))
 
 # Where the line starting at `from` ends, before `end`: the index of its
@@ -118,7 +118,7 @@ index_of(bytes, byte, from, end)
 
 # The text of the bytes from `from` to `to`.
 text_between : (List(U8), Nat, Nat) -> Result(Str, [InvalidUtf8])
-text_between(bytes, from, to) -> Str.from_utf8(bytes.drop(from).take(to - from))
+text_between(bytes, from, to) -> Str.from_utf8(bytes.drop(from).keep(to - from))
 
 # The request line, `METHOD TARGET HTTP/1.x`, ending at `line`, then the
 # headers after it, to the head's end at `at`.
@@ -158,7 +158,7 @@ header_at(bytes, from, colon, end) if colon == from | colon >= end then Err(BadH
 header_at(bytes, from, colon, end) -> (
   first = past_spaces(bytes, colon + 1, end)
   last = before_spaces(bytes, first, end)
-  pair(Str.from_utf8(lowered(bytes.drop(from).take(colon - from))), text_between(bytes, first, last))
+  pair(Str.from_utf8(lowered(bytes.drop(from).keep(colon - from))), text_between(bytes, first, last))
 )
 
 pair : (Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8])) -> Result((Str, Str), [BadHeader])
@@ -194,13 +194,13 @@ located : Str -> (Str, List(Str), List((Str, Str)))
 located(target) -> (
   parts = target.split_once("?").ok_or({before: target, after: ""})
   path = parts.before
-  segments = path.split("/").filter(|part| !part.is_empty()).map(|part| decoded(part, False))
+  segments = path.split("/").keep_if(|part| !part.is_empty()).map(|part| decoded(part, False))
   (decoded(path, False), segments, pairs(parts.after))
 )
 
 # A query's `name=value` pairs, with `+` decoded as a space in each.
 pairs : Str -> List((Str, Str))
-pairs(query) -> query.split("&").filter(|part| !part.is_empty()).map(query_pair)
+pairs(query) -> query.split("&").keep_if(|part| !part.is_empty()).map(query_pair)
 
 query_pair : Str -> (Str, Str)
 query_pair(part) -> (
@@ -218,7 +218,7 @@ decoded(text, query)
 
 unescaped : (List(U8), Nat, Bool, List(U8)) -> List(U8)
 unescaped(bytes, at, query, out)
-  if at >= bytes.len() then out
+  if at >= bytes.size() then out
   if bytes.get(at) == Ok(43) & query then unescaped(bytes, at + 1, query, out.append(32))
   if bytes.get(at) == Ok(37) then escaped(bytes, at, query, out, (hex(bytes.get(at + 1)), hex(bytes.get(at + 2))))
   else unescaped(bytes, at + 1, query, out.append(bytes.get(at).ok_or(0)))
@@ -242,7 +242,7 @@ sized : (List(U8), Request, Result(Nat, [Missing]), Result(Str, [Missing])) -> P
 sized(_, _, _, Ok(_)) -> Malformed
 sized(rest, request, Err(_), _) -> Complete(request, rest)
 sized(rest, request, Ok(length), _)
-  if rest.len() >= length then Complete({method: request.method, target: request.target, path: request.path, segments: request.segments, query: request.query, version: request.version, headers: request.headers, body: rest.take(length)}, rest.drop(length))
+  if rest.size() >= length then Complete({method: request.method, target: request.target, path: request.path, segments: request.segments, query: request.query, version: request.version, headers: request.headers, body: rest.keep(length)}, rest.drop(length))
   else Incomplete
 
 # The value of the first header named `name`, in lowercase.
@@ -286,7 +286,7 @@ encode : (Response, Bool) -> List(U8)
 encode(response, alive) -> (
   head = status_line(response.status)
   headed = response.headers.fold(head, |bytes, (name, value)| bytes.concat(name.to_utf8()).concat(separator).concat(value.to_utf8()).concat(line_end))
-  sized = headed.concat(length_name).concat(response.body.len().inspect().to_utf8())
+  sized = headed.concat(length_name).concat(response.body.size().inspect().to_utf8())
   sized.concat(alive.select(keep_alive_end, close_end)).concat(response.body)
 )
 

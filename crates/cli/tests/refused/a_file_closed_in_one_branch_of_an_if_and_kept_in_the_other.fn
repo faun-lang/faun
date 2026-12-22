@@ -2,7 +2,7 @@ import std.host {Files, File, IoError, Mode.*}
 
 main!(host) -> (
   args = host.args!()
-  ran = program!(host.files, args.len())
+  ran = program!(host.files, args.size())
   host.exit!(0)
 )
 

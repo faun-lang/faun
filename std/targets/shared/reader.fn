@@ -81,7 +81,7 @@ line_after!(input, {bytes, ended}, searched) -> part_line(bytes, searched) is (
 part_line : (List(U8), Nat) -> Result((List(U8), List(U8)), [NotFound])
 part_line(bytes, searched) -> (
   end = searched + bytes.drop(searched).find_index(|byte| byte == '\n')?
-  Ok((without_return(bytes.take(end)), bytes.drop(end + 1)))
+  Ok((without_return(bytes.keep(end)), bytes.drop(end + 1)))
 )
 
 # The next line, where the unread bytes hold no line's end, after reading
@@ -90,7 +90,7 @@ refilled! : (r, Unread) => (Unread, Result(Line, e)) where
   r.read_some! : (r, Nat) => Result(Chunk, e)
 refilled!(_, {bytes, ended: True}) -> last(bytes)
 refilled!(input, {bytes, ended: False}) -> (
-  searched = bytes.len()
+  searched = bytes.size()
   input.read_some!(65536) is (
     Ok(Data(read)) then line_after!(input, {bytes: bytes.concat(read), ended: False}, searched)
     Ok(End) then last(bytes)
@@ -105,4 +105,4 @@ last([]) -> ({bytes: [], ended: True}, Ok(End))
 last(bytes) -> ({bytes: [], ended: True}, Ok(Line(bytes)))
 
 without_return : List(U8) -> List(U8)
-without_return(line) -> if line.last() == Ok('\r') then line.take(line.len() - 1) else line
+without_return(line) -> if line.last() == Ok('\r') then line.keep(line.size() - 1) else line

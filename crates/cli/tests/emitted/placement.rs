@@ -30,8 +30,8 @@ const ENTRY: &str = "
 
     app : {stdin: List(U8), *} -> Str
     app(input) -> (
-      items = entries([], input.stdin.len())
-      \"${score(items, items.len() / 3)} ${score(items, items.len() / 2)} ${score(items, 7)}\"
+      items = entries([], input.stdin.size())
+      \"${score(items, items.size() / 3)} ${score(items, items.size() / 2)} ${score(items, 7)}\"
     )
 ";
 
@@ -127,7 +127,7 @@ fn tagged_result_matched_by_its_caller_uses_no_memory() {
         )
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> walk(input.stdin.len(), 0).inspect()
+        app(input) -> walk(input.stdin.size(), 0).inspect()
         "
     ));
     assert_eq!(cost.printed(), "735094295");
@@ -163,7 +163,7 @@ fn tagged_result_containing_a_list_is_not_allocated() {
         )
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> walk(input.stdin.len(), 0).inspect()
+        app(input) -> walk(input.stdin.size(), 0).inspect()
         ",
     );
     assert_eq!(cost.printed(), "2158002172");
@@ -210,7 +210,7 @@ fn tagged_result_containing_two_lists_is_not_allocated() {
         )
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> walk(input.stdin.len(), 0).inspect()
+        app(input) -> walk(input.stdin.size(), 0).inspect()
         "
     ));
     assert_eq!(cost.printed(), "1019243120");
@@ -240,8 +240,8 @@ fn two_lists_in_a_record_from_a_call_are_built_once() {
 
         app : {{stdin: List(U8), *}} -> Str
         app(input) -> (
-          items = roll([], input.stdin.len())
-          \"${{weigh(items, items.len() / 3)}} ${{weigh(items, items.len() / 2)}} ${{weigh(items, 7)}}\"
+          items = roll([], input.stdin.size())
+          \"${{weigh(items, items.size() / 3)}} ${{weigh(items, items.size() / 2)}} ${{weigh(items, 7)}}\"
         )
         "
     ));
@@ -284,8 +284,8 @@ fn tagged_result_from_a_call_is_stored_once_in_its_slot() {
 
         app : {{stdin: List(U8), *}} -> Str
         app(input) -> (
-          items = results([], input.stdin.len())
-          \"${{100000 + weigh(items, items.len() / 3)}} ${{100000 + weigh(items, items.len() / 2)}} ${{100000 + weigh(items, 7)}}\"
+          items = results([], input.stdin.size())
+          \"${{100000 + weigh(items, items.size() / 3)}} ${{100000 + weigh(items, items.size() / 2)}} ${{100000 + weigh(items, 7)}}\"
         )
         "
     ));
@@ -319,8 +319,8 @@ fn list_in_a_record_from_a_call_is_built_once() {
 
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
-          items = roll([], input.stdin.len())
-          \"${weigh(items, items.len() / 3)} ${weigh(items, items.len() / 2)} ${weigh(items, 7)}\"
+          items = roll([], input.stdin.size())
+          \"${weigh(items, items.size() / 3)} ${weigh(items, items.size() / 2)} ${weigh(items, 7)}\"
         )
         ",
     );
@@ -366,7 +366,7 @@ fn recursion_returning_a_record_uses_no_memory() {
         )
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> walk(input.stdin.len(), 0).inspect()
+        app(input) -> walk(input.stdin.size(), 0).inspect()
         ",
     );
     assert_eq!(cost.printed(), "2902608024");
@@ -406,7 +406,7 @@ fn recursion_returning_a_tagged_value_uses_no_memory() {
         walk(left, sum) -> walk(left - 1, sum * 3 + weigh(find(U32.wrap(left), 3)))
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> walk(input.stdin.len(), 0).inspect()
+        app(input) -> walk(input.stdin.size(), 0).inspect()
         "
     ));
     assert_eq!(cost.printed(), "3516158227");
@@ -425,7 +425,7 @@ fn tagged_value_is_returned_as_its_tag_and_fields() {
             "{FOUND}
             main!(host) -> (
               args = host.args!()
-              host.exit!(U8.wrap(weigh(find(U32.wrap(args.len()), 3))))
+              host.exit!(U8.wrap(weigh(find(U32.wrap(args.size()), 3))))
             )
             "
         ),
@@ -485,7 +485,7 @@ fn tagged_result_containing_a_tree_is_not_allocated() {
         )
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> walk([4, 2, 6, 1, 3, 5, 7].fold(Leaf, grown), input.stdin.len(), 0).inspect()
+        app(input) -> walk([4, 2, 6, 1, 3, 5, 7].fold(Leaf, grown), input.stdin.size(), 0).inspect()
         ",
     );
     assert_eq!(cost.printed(), "467");
@@ -502,8 +502,8 @@ fn tagged_result_containing_three_lists_is_not_allocated() {
 
         thirds : (List(U8), Nat, Nat) -> Thirds
         thirds(all, at, 0) ->
-          if at > all.len() then Short(all.len())
-          else Wide(all.take(at), all.drop(at), all)
+          if at > all.size() then Short(all.size())
+          else Wide(all.keep(at), all.drop(at), all)
         thirds(all, at, depth) -> thirds(all, at + 1, depth - 1) is (
           Wide(front, back, whole) then Wide(back, front, whole)
           Short(by) then Short(by + depth)
@@ -512,12 +512,12 @@ fn tagged_result_containing_three_lists_is_not_allocated() {
         walk : (List(U8), Nat, Nat) -> Nat
         walk(_, 0, sum) -> sum
         walk(all, left, sum) -> thirds(all, left % 7, 2) is (
-          Wide(front, back, whole) then walk(all, left - 1, sum + front.len() * 3 + back.len() + whole.len())
+          Wide(front, back, whole) then walk(all, left - 1, sum + front.size() * 3 + back.size() + whole.size())
           Short(by) then walk(all, left - 1, sum + by)
         )
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.len(), 0).inspect()
+        app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.size(), 0).inspect()
         ",
     );
     assert_eq!(cost.printed(), "3388");
@@ -542,7 +542,7 @@ fn tagged_state_of_ten_numbers_carried_by_a_loop_uses_no_memory() {
         scan(n, Number(a, b, c, d, e, f, g, h, i, j), sum) -> scan(n - 1, Number(a + 1, c, d, e, f, g, h, i, j, b ^ a), sum + e)
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> scan(input.stdin.len(), Start, 0).inspect()
+        app(input) -> scan(input.stdin.size(), Start, 0).inspect()
         ",
     );
     assert_eq!(cost.allocations(), 0, "{cost:?}");
@@ -559,8 +559,8 @@ fn tagged_result_wider_than_twelve_leaves_is_a_cell() {
 
         fourths : (List(U8), Nat, Nat) -> Fourths
         fourths(all, at, 0) ->
-          if at > all.len() then Short(all.len())
-          else Wide(all.take(at), all.drop(at), all, all.drop(1))
+          if at > all.size() then Short(all.size())
+          else Wide(all.keep(at), all.drop(at), all, all.drop(1))
         fourths(all, at, depth) -> fourths(all, at + 1, depth - 1) is (
           Wide(front, back, whole, rest) then Wide(back, front, rest, whole)
           Short(by) then Short(by + depth)
@@ -569,12 +569,12 @@ fn tagged_result_wider_than_twelve_leaves_is_a_cell() {
         walk : (List(U8), Nat, Nat) -> Nat
         walk(_, 0, sum) -> sum
         walk(all, left, sum) -> fourths(all, left % 7, 2) is (
-          Wide(front, back, whole, rest) then walk(all, left - 1, sum + front.len() * 3 + back.len() + whole.len() + rest.len())
+          Wide(front, back, whole, rest) then walk(all, left - 1, sum + front.size() * 3 + back.size() + whole.size() + rest.size())
           Short(by) then walk(all, left - 1, sum + by)
         )
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.len(), 0).inspect()
+        app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.size(), 0).inspect()
         ",
     );
     assert!(cost.calls_to("fourths") >= STEPS, "{cost:?}");

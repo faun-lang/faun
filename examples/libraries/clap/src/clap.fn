@@ -215,9 +215,9 @@ finish_match(argv, Matched(value, claims), n) -> (
   with_rest(value, rest, n)
 )
 
-with_rest(value, rest, n) if n <= rest.len() then Ok({rest, *value})
+with_rest(value, rest, n) if n <= rest.size() then Ok({rest, *value})
 with_rest(_, rest, n) -> (
-  got = rest.len()
+  got = rest.size()
   Err(Invalid("expected at least ${n} positional values, got ${got}"))
 )
 

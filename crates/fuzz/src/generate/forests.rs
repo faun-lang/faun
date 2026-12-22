@@ -153,7 +153,7 @@ impl Shape {
     fn read(&self, payload: &Ty) -> Helper {
         let value = Expr::var("payload", payload.clone());
         let weight = if *payload == Ty::Str {
-            Expr::apply(Ty::Nat, "{0}.len()", vec![value])
+            Expr::apply(Ty::Nat, "{0}.size()", vec![value])
         } else {
             value
         };

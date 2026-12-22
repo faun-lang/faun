@@ -51,11 +51,11 @@ generated : (Str, Str, (Str, List(U8)), (List(Str), Str)) -> Result((Str, Str), 
 generated(release, version, _, _) if release != version then Err("Jiff's bundle is release ${release}, the IANA files ${version}")
 generated(release, _, (index, data), (links, root)) -> (
   entries = entries(index)
-  aliased = links.map(|line| line.split("\t").filter(|part| !part.is_empty()).last().ok_or(""))
+  aliased = links.map(|line| line.split("\t").keep_if(|part| !part.is_empty()).last().ok_or(""))
   starts = distinct(entries.map(|it| it.start))
   zones = starts.map(|start| canonical(start, entries, aliased))
-  kept = zones.map(|it| (it.name, data.drop(it.start).take(it.end - it.start)))
-  aliases = entries.filter(|it| !zones.any(|zone| zone.name == it.name)).map(|it| (it.name, canonical(it.start, entries, aliased).name))
+  kept = zones.map(|it| (it.name, data.drop(it.start).keep(it.end - it.start)))
+  aliases = entries.keep_if(|it| !zones.any(|zone| zone.name == it.name)).map(|it| (it.name, canonical(it.start, entries, aliased).name))
   (module, block) = tzdb_source(release, kept, aliases).map_err(|_| "a zone's bytes are not TZif")?
   spliced(root, block).map_ok(|root| (module, root))
 )
@@ -96,7 +96,7 @@ Entry = {name: Str, start: Nat, end: Nat}
 entries : Str -> List(Entry)
 entries(text) ->
   text.lines()
-    .filter(|line| line.trim().starts_with("(r\""))
+    .keep_if(|line| line.trim().starts_with("(r\""))
     .map(|line| entry(line.trim().drop_prefix("(r\"").drop_suffix("),").split("\", ")))
 
 entry : List(Str) -> Entry
@@ -126,7 +126,7 @@ expect released("pub(super) static VERSION: Option<&str> = Some(r\"2025b\");") =
 # first of all.
 canonical : (Nat, List(Entry), List(Str)) -> Entry
 canonical(start, entries, aliased) -> (
-  sharing = entries.filter(|it| it.start == start)
+  sharing = entries.keep_if(|it| it.start == start)
   plain = sharing.find(|it| !aliased.contains(it.name))
   plain.ok_or(sharing.first().ok_or({name: "", start: 0, end: 0}))
 )
@@ -143,7 +143,7 @@ region_links!(files, [name, *rest], found) -> (
 )
 
 linked! : (Files, (Result(Str, [Unread(Str)]), List(Str)), List(Str)) => Result(List(Str), [Unread(Str)])
-linked!(files, (Ok(text), rest), found) -> region_links!(files, rest, found.concat(text.lines().filter(|line| line.starts_with("Link"))))
+linked!(files, (Ok(text), rest), found) -> region_links!(files, rest, found.concat(text.lines().keep_if(|line| line.starts_with("Link"))))
 linked!(_, (Err(why), _), _) -> Err(why)
 
 text! : (Files, Str) => Result(Str, [Unread(Str)])

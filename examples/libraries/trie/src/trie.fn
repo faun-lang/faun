@@ -21,8 +21,8 @@ Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
   is_empty(Trie({value, children})) -> value.is_err() & children.is_empty()
 
   # How many keys it holds, counted by walking every node.
-  len : Trie(v) -> Nat
-  len(Trie({value, children})) -> children.fold(value.is_ok().to_nat(), |count, _, child| count + child.len())
+  size : Trie(v) -> Nat
+  size(Trie({value, children})) -> children.fold(value.is_ok().to_nat(), |count, _, child| count + child.size())
 
   # The trie with `key` holding `value`, in place of any it held.
   insert : (Trie(v), Str, v) -> Trie(v)
@@ -56,7 +56,7 @@ Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
   prefixes : (Trie(v), Str) -> List((Str, v))
   prefixes(trie, text) -> (
     bytes = text.to_utf8()
-    beginnings(trie, bytes, 0, []).reverse().map(|(length, value)| (key_of(bytes.take(length)), value))
+    beginnings(trie, bytes, 0, []).reverse().map(|(length, value)| (key_of(bytes.keep(length)), value))
   )
 
   # Returns the longest stored key that begins `text`, with its value.
@@ -124,8 +124,8 @@ words = Trie.of_list([("tea", 1), ("ten", 2), ("to", 3), ("inn", 4), ("in", 5), 
 nothing : Trie(Nat)
 nothing = Trie.empty
 
-expect nothing.is_empty() & nothing.len() == 0 & nothing.get("") == Err(Missing)
-expect words.len() == 6 & words.get("tea") == Ok(7) & words.get("te") == Err(Missing)
+expect nothing.is_empty() & nothing.size() == 0 & nothing.get("") == Err(Missing)
+expect words.size() == 6 & words.get("tea") == Ok(7) & words.get("te") == Err(Missing)
 expect words.contains("i") & !words.contains("inns") & !words.contains("")
 expect words.keys() == ["i", "in", "inn", "tea", "ten", "to"]
 expect words.with_prefix("te") == [("tea", 7), ("ten", 2)] & words.with_prefix("x") == []
@@ -139,5 +139,5 @@ expect (
 )
 expect words.remove("tea").remove("ten").remove("to").remove("i").remove("in").remove("inn").is_empty()
 # The empty key is a key like any other, and bytes beyond ASCII are bytes.
-expect nothing.insert("", 1).get("") == Ok(1) & nothing.insert("", 1).len() == 1
+expect nothing.insert("", 1).get("") == Ok(1) & nothing.insert("", 1).size() == 1
 expect Trie.of_list([("héllo", 1), ("hé", 2), ("h", 3)]).with_prefix("hé") == [("hé", 2), ("héllo", 1)]

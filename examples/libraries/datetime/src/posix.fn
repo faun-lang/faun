@@ -85,15 +85,15 @@ expect read_posix("<+0330>-3:30".to_utf8()).map_ok(|(tz, _)| tz.std.offset) == O
 # and `>`.
 read_name : List(U8) -> Result((Str, List(U8)), [Malformed])
 read_name(['<', *rest]) -> (
-  name = rest.take_while(|b| b != '>')
-  after = rest.drop(name.len())
-  after is ['>', *tail] & name.len() >= 3 else return Err(Malformed)
+  name = rest.keep_while(|b| b != '>')
+  after = rest.drop(name.size())
+  after is ['>', *tail] & name.size() >= 3 else return Err(Malformed)
   Ok((ascii(name), tail))
 )
 read_name(bytes) -> (
-  name = bytes.take_while(U8.is_ascii_letter)
-  name.len() >= 3 else return Err(Malformed)
-  Ok((ascii(name), bytes.drop(name.len())))
+  name = bytes.keep_while(U8.is_ascii_letter)
+  name.size() >= 3 else return Err(Malformed)
+  Ok((ascii(name), bytes.drop(name.size())))
 )
 
 # A signed time of day, `[+-]h[h[h]][:mm[:ss]]`, as seconds, its hours no

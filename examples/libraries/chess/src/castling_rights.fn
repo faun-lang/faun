@@ -66,7 +66,7 @@ CastlingRights : {white_king: Bool, white_queen: Bool, black_king: Bool, black_q
   to_fen : CastlingRights -> Str
   to_fen(rights) -> (
     letters = [(White, KingSide, 'K'), (White, QueenSide, 'Q'), (Black, KingSide, 'k'), (Black, QueenSide, 'q')]
-      .filter(|(color, side, _)| rights.has(color, side))
+      .keep_if(|(color, side, _)| rights.has(color, side))
       .map(|(_, _, letter)| letter)
     if letters.is_empty() then "-" else Str.from_ascii(letters).ok_or("-")
   )

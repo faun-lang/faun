@@ -84,7 +84,7 @@ fn arguments_arrive_whole() {
           ))
           host.print_lines!(lines)
           args = host.args!()
-          host.exit!(U8.wrap(199 + args.len()))
+          host.exit!(U8.wrap(199 + args.size()))
         )"#,
     );
     let args = [
@@ -170,7 +170,7 @@ fn clock_sleeps_and_entropy_draws() {
           bytes = drawn.ok_or([])
           slept = after.since(before) >= Duration.of_millis(60)
           late = time > Timestamp.of_unix_nanos(Int.of_nat(1700000000000000000))
-          fresh = bytes.len() == 70000 & bytes.take(32) != bytes.drop(32).take(32)
+          fresh = bytes.size() == 70000 & bytes.keep(32) != bytes.drop(32).keep(32)
           host.exit!(if slept & late & fresh then 0 else 1)
         )",
     );

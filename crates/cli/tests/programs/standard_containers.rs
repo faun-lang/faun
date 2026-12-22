@@ -19,7 +19,7 @@ fn values_hash_their_parts() {
 
            write_bytes : (Trace, List(U8)) -> Trace
            write_bytes(Trace(seen), bytes) ->
-             Trace(seen.append(bytes.len()).concat(bytes.map(|byte| byte.to_nat())))
+             Trace(seen.append(bytes.size()).concat(bytes.map(|byte| byte.to_nat())))
          )
 
          traced : Trace -> List(Nat)
@@ -33,7 +33,7 @@ fn values_hash_their_parts() {
          expect fed("hi") == [2, 104, 105]
          expect fed([4, 5]) == [2, 4, 5]
          expect fed((1, "a")) == [1, 1, 97]
-         expect fed({x: 2, y: [3]}) == fed({y: [3], x: 2}) & fed({x: 2, y: [3]}).len() == 3
+         expect fed({x: 2, y: [3]}) == fed({y: [3], x: 2}) & fed({x: 2, y: [3]}).size() == 3
          expect fed(((1, 2), [(3, True)])) == [1, 2, 1, 3, 1]"#,
     );
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(8));
@@ -46,15 +46,15 @@ fn sorted_keep_key_order() {
         r#"built : SortedMap(Nat, Str)
          built = SortedMap.of_list([(5, "five"), (1, "one"), (9, "nine"), (3, "three"), (7, "seven"), (1, "uno")])
 
-         expect built.len() == 5
+         expect built.size() == 5
          expect built.keys() == [1, 3, 5, 7, 9]
          expect built.get(1) == Ok("uno")
          expect built.get(4).is_err()
          expect built.remove(5).keys() == [1, 3, 7, 9]
-         expect built.remove(4).len() == 5
+         expect built.remove(4).size() == 5
          expect built.fold(0, |total, key, _| total + key) == 25
-         expect List.range(200).fold(SortedMap.empty, |map, n| map.insert(n * 7 % 200, n)).len() == 200
-         expect List.range(100).fold(SortedMap.empty, |map, n| map.insert(n, n)).remove(50).remove(3).keys().len() == 98
+         expect List.range(200).fold(SortedMap.empty, |map, n| map.insert(n * 7 % 200, n)).size() == 200
+         expect List.range(100).fold(SortedMap.empty, |map, n| map.insert(n, n)).remove(50).remove(3).keys().size() == 98
          expect SortedMap.of_list([((1, 2), "a"), ((0, 5), "b")]).keys() == [(0, 5), (1, 2)]
          expect SortedSet.of_list([1, 2, 3]).intersection(SortedSet.of_list([2, 3, 4])).to_list() == [2, 3]
          expect SortedSet.of_list([1, 2, 3]).difference(SortedSet.of_list([2])).to_list() == [1, 3]
@@ -78,10 +78,10 @@ fn hashed_keep_insertion_order() {
          expect counts.get("a") == Ok(1)
          expect counts.get("z") == Err(Missing)
          expect counts.get("z").ok_or(0) == 0
-         expect counts.len() == 3 & !counts.is_empty() & Map.empty.is_empty()
+         expect counts.size() == 3 & !counts.is_empty() & Map.empty.is_empty()
          expect counts.keys() == ["b", "a", "c"]
          expect counts.insert("a", 10).to_list() == [("b", 2), ("a", 10), ("c", 3)]
-         expect counts.remove("a").keys() == ["b", "c"] & counts.remove("a").len() == 2
+         expect counts.remove("a").keys() == ["b", "c"] & counts.remove("a").size() == 2
          expect counts.remove("q") == counts
          expect counts.update("c", |n| n * 2).get("c") == Ok(6)
          expect counts.map_values(|n| n + 1).values() == [3, 2, 4]
@@ -89,13 +89,13 @@ fn hashed_keep_insertion_order() {
          expect counts == Map.of_list([("c", 3), ("a", 1), ("b", 2)])
          expect counts != counts.insert("a", 5)
          expect Map.of_list(List.range(100).map(|n| (n, n * n))).get(77) == Ok(5929)
-         expect Map.of_list(List.range(100).map(|n| (n, n))).len() == 100
+         expect Map.of_list(List.range(100).map(|n| (n, n))).size() == 100
          expect Map.of_list([((1, "x"), True)]).contains((1, "x"))
          expect Map.of_list([({a: 1, b: [2]}, 7)]).get({b: [2], a: 1}) == Ok(7)
-         expect Map.of_list(List.range(40).map(|n| (n, n))).remove(3).remove(20).insert(3, 9).keys().len() == 39
+         expect Map.of_list(List.range(40).map(|n| (n, n))).remove(3).remove(20).insert(3, 9).keys().size() == 39
 
          expect Map.grouped([1, 2, 3, 4, 5, 6], |n| n % 3).to_list() == [(1, [1, 4]), (2, [2, 5]), (0, [3, 6])]
-         expect Map.grouped(["ab", "c", "de", "f"], |word| word.len()).values() == [["ab", "de"], ["c", "f"]]
+         expect Map.grouped(["ab", "c", "de", "f"], |word| word.size()).values() == [["ab", "de"], ["c", "f"]]
          expect Map.counted(["b", "a", "b"]).to_list() == [("b", 2), ("a", 1)]
 
          letters : Set(Str)
@@ -103,7 +103,7 @@ fn hashed_keep_insertion_order() {
 
          expect letters.to_list() == ["x", "y", "z"]
          expect letters.contains("y") & !letters.contains("w")
-         expect letters.union(Set.of_list(["w"])).len() == 4
+         expect letters.union(Set.of_list(["w"])).size() == 4
          expect letters.intersection(Set.of_list(["z", "x", "q"])).to_list() == ["x", "z"]
          expect letters.difference(Set.of_list(["x"])).to_list() == ["y", "z"]
          expect letters == Set.of_list(["z", "y", "x"])"#,

@@ -53,7 +53,7 @@ checksum : (Quotes, List(Action), U64) -> U64
 checksum(_, [], sum) -> sum
 checksum(book, [Submit(quote), *rest], sum) -> (
   (fills, next) = book.submit(quote)
-  counted = fills.fold(sum + U64.wrap(fills.len()), |total, fill| (
+  counted = fills.fold(sum + U64.wrap(fills.size()), |total, fill| (
     maker = made(fill)
     total * 31 + U64.of_u32(maker.id()) + U64.of_u32(maker.quantity())
   ))
@@ -70,8 +70,8 @@ checksum(book, [Reduce(id, quantity), *rest], sum) -> (
 
 replayed : (List(Str), Nat) -> U64
 replayed(lines, rounds) -> (
-  resting = lines.take_while(|line| line != "-")
-  actions = lines.drop(resting.len() + 1).map(action)
+  resting = lines.keep_while(|line| line != "-")
+  actions = lines.drop(resting.size() + 1).map(action)
   start = resting.map(action).fold(Book.empty, |book, step| step is (
     Submit(quote) then (
       (_, next) = book.submit(quote)

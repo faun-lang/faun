@@ -68,12 +68,12 @@ fn guarded_expressions_within_size_and_cycle_ceilings() {
 /// The program `source` is, reading its count from standard input in place
 /// of its arguments.
 fn from_standard_input(source: &str) -> String {
-    let arguments = "args = host.args!()\n               count = args.len()";
+    let arguments = "args = host.args!()\n               count = args.size()";
     assert!(source.contains(arguments), "{source}");
     source.replace(
         arguments,
         "read = host.stdin.read_some!(64)
-               count = if read is Ok(Data(bytes)) then bytes.len() + 1 else 1",
+               count = if read is Ok(Data(bytes)) then bytes.size() + 1 else 1",
     )
 }
 

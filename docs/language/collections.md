@@ -12,7 +12,7 @@ and arguments are bytes.
 
 - **There is no index and no slice.** A position could count bytes, scalars
   or graphemes. Split at a separator, drop a prefix, or work on the bytes.
-  `len` counts bytes. `pad_start` and `pad_end` count Unicode scalars.
+  `size` counts bytes. `pad_start` and `pad_end` count Unicode scalars.
 - **`split_once` keeps the rest intact.** `"a=b=c".split_once("=")` gives
   `Ok({before: "a", after: "b=c"})`. A missing or empty separator gives
   `Err(NotFound)`. Use `split` for all the pieces.

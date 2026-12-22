@@ -24,11 +24,11 @@ DiGraph(e) : {outgoing: List(List(Edge(e))), incoming: List(List(Edge(e))), edge
     turned = edges.map(turned_round)
     outgoing = adjacency_of(edges, nodes)
     incoming = adjacency_of(turned, nodes)
-    DiGraph({outgoing, incoming, edges: edges.len()})
+    DiGraph({outgoing, incoming, edges: edges.size()})
   )
 
   node_count : DiGraph(e) -> Nat
-  node_count(DiGraph({outgoing, *})) -> outgoing.len()
+  node_count(DiGraph({outgoing, *})) -> outgoing.size()
 
   edge_count : DiGraph(e) -> Nat
   edge_count(DiGraph({edges, *})) -> edges
@@ -44,7 +44,7 @@ DiGraph(e) : {outgoing: List(List(Edge(e))), incoming: List(List(Edge(e))), edge
 
   # How many edges come into `node`.
   in_degree : (DiGraph(e), Nat) -> Nat
-  in_degree(DiGraph({incoming, *}), node) -> incoming.get(node).ok_or([]).len()
+  in_degree(DiGraph({incoming, *}), node) -> incoming.get(node).ok_or([]).size()
 
   # The graph with every edge turned round: what reaches a node here leaves
   # it there.
@@ -53,5 +53,5 @@ DiGraph(e) : {outgoing: List(List(Edge(e))), incoming: List(List(Edge(e))), edge
 
   # The graph with every edge followed either way.
   undirected : DiGraph(e) -> UnGraph(e)
-  undirected(DiGraph({outgoing, *})) -> UnGraph.from_weighted_edges(outgoing.len(), arcs(outgoing))
+  undirected(DiGraph({outgoing, *})) -> UnGraph.from_weighted_edges(outgoing.size(), arcs(outgoing))
 )

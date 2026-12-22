@@ -38,11 +38,11 @@ fn fill_and_sum() {
     let package = Package::new(
         "loops-fill",
         r#"fill : (List(U8), Nat, U8) -> List(U8)
-        fill(bytes, at, _) if at >= bytes.len() then bytes
+        fill(bytes, at, _) if at >= bytes.size() then bytes
         fill(bytes, at, seed) -> fill(bytes.set(at, U8.wrap(at) * 7 + seed), at + 1, seed)
 
         total : (List(U8), Nat, U16) -> U16
-        total(bytes, at, sum) if at >= bytes.len() then sum
+        total(bytes, at, sum) if at >= bytes.size() then sum
         total(bytes, at, sum) -> total(bytes, at + 1, sum + U16.wrap(bytes.get(at).ok_or(0)))
 
         main!(host) -> (
@@ -156,11 +156,11 @@ fn count_to_known_length() {
             &format!("loops-known-{length}"),
             &format!(
                 r#"fill : (List(U8), Nat, U8) -> List(U8)
-        fill(bytes, at, _) if at >= bytes.len() then bytes
+        fill(bytes, at, _) if at >= bytes.size() then bytes
         fill(bytes, at, seed) -> fill(bytes.set(at, U8.wrap(at) * 7 + seed), at + 1, seed)
 
         total : (List(U8), Nat, U16) -> U16
-        total(bytes, at, sum) if at >= bytes.len() then sum
+        total(bytes, at, sum) if at >= bytes.size() then sum
         total(bytes, at, sum) -> total(bytes, at + 1, sum + U16.wrap(bytes.get(at).ok_or(0)))
 
         main!(host) -> (
@@ -310,11 +310,11 @@ fn search_stops_at_match() {
     let package = Package::new(
         "loops-search",
         r#"fill : (List(U8), Nat) -> List(U8)
-        fill(bytes, at) if at >= bytes.len() then bytes
+        fill(bytes, at) if at >= bytes.size() then bytes
         fill(bytes, at) -> fill(bytes.set(at, U8.wrap(at) * 7), at + 1)
 
         find : (List(U8), Nat, U8) -> Nat
-        find(bytes, at, _) if at >= bytes.len() then at
+        find(bytes, at, _) if at >= bytes.size() then at
         find(bytes, at, wanted) if bytes.get(at).ok_or(0) == wanted then at
         find(bytes, at, wanted) -> find(bytes, at + 1, wanted)
 

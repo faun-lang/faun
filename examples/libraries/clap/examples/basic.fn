@@ -82,7 +82,7 @@ report(Err(Help(text))) -> Ok(text)
 report(Err(Invalid(message))) -> Err(message)
 report(Ok(config)) -> (
   lead = "verbose=${config.verbose} count=${config.count}"
-  tail = "mode=${config.mode} files=${config.rest.len()}"
+  tail = "mode=${config.mode} files=${config.rest.size()}"
   Ok("${lead} output=${config.output} ${tail}")
 )
 

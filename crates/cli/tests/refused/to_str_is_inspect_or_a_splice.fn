@@ -1,4 +1,4 @@
 label : Nat -> Str
 label(n) -> n.to_str()
 
-main!(host) -> host.run!(|input| label(input.args.len()))
+main!(host) -> host.run!(|input| label(input.args.size()))

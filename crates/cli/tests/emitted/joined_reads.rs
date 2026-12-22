@@ -13,14 +13,14 @@ byte : (List(U8), Nat) -> U8
 byte(bytes, i) -> bytes.get(i).ok_or(0)
 
 hashed : (List(U8), Nat, Nat) -> Nat
-hashed(bytes, at, sum) if at + 4 <= bytes.len() then (
+hashed(bytes, at, sum) if at + 4 <= bytes.size() then (
   v = U32.of_le_bytes(byte(bytes, at), byte(bytes, at + 1), byte(bytes, at + 2), byte(bytes, at + 3))
   hashed(bytes, at + 1, (sum + ((v * 2654435761) >> 16).to_nat()) % 1000000007)
 )
 hashed(_, _, sum) -> sum
 
 main!(host) -> (
-  n = host.args!().len()
+  n = host.args!().size()
   bytes = List.range(300 + n).map(|i| U8.wrap(i * 7 + i / 3))
   host.println!("${hashed(bytes, 0, 0)}")
   host.exit!(0)

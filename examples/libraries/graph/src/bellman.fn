@@ -29,7 +29,7 @@ relaxed(graph, costs) -> List.range(graph.node_count()).fold({costs, changed: Fa
   graph.edges_from(node).fold(state, |{costs, changed}, edge| (
     through = here + edge.weight
     if costs.get(edge.target) is Ok(Ok(known)) & known <= through return {costs, changed}
-    if edge.target >= costs.len() return {costs, changed}
+    if edge.target >= costs.size() return {costs, changed}
     {costs: costs.set(edge.target, Ok(through)), changed: True}
   ))
 ))

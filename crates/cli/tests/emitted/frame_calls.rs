@@ -34,11 +34,11 @@ count([], sum) -> sum
 count([n, *rest], sum) -> count(rest, sum + n)
 
 shown : Ledger -> Str
-shown(ledger) -> "${ledger.a.len()} ${ledger.b.len()} ${count(ledger.c, ledger.total)} ${ledger.d.len()}"
+shown(ledger) -> "${ledger.a.size()} ${ledger.b.size()} ${count(ledger.c, ledger.total)} ${ledger.d.size()}"
 
 main!(host) -> (
   args = host.args!()
-  start = {a: [1], b: List.range(args.len() + 2), c: [], d: [], total: args.len()}
+  start = {a: [1], b: List.range(args.size() + 2), c: [], d: [], total: args.size()}
   host.println!("${shown(fill(start, 9))} ${shown(undo(start, 9, 1))} ${shown(undo(start, 4, 2))}")
   host.exit!(0)
 )
@@ -108,7 +108,7 @@ stir : (Words, List(U32), List(U32)) -> Words
 stir(words, keys, values) -> keys.zip(values).fold(words, |words, (k, w)| step(words, k, w))
 
 main!(host) -> (
-  n = host.args!().len()
+  n = host.args!().size()
   keys = List.range(16 + n).map(U32.wrap)
   back = keys.reverse()
   start = {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: U32.wrap(n)}

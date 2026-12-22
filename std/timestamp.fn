@@ -125,7 +125,7 @@ padded : (Int, Nat) -> Str
 padded(n, width) if n.is_negative() then "-".concat(padded(Int.of_nat(n.abs()), width))
 padded(n, width) -> (
   text = n.abs().inspect()
-  "0".repeat(width - text.len()).concat(text)
+  "0".repeat(width - text.size()).concat(text)
 )
 
 two : Nat -> Str

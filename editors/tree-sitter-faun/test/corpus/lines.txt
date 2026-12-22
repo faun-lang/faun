@@ -4,7 +4,7 @@ A chain goes on at a line that begins with a dot
 
 f(x) -> x
   .map(g) # a comment between
-  .filter(h) +
+  .keep_if(h) +
   1
 
 ---

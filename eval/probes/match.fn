@@ -17,7 +17,7 @@ matching(input, a, b, count, most)
 
 walk : (List(U8), Nat, Nat) -> Nat
 walk(input, at, total) -> (
-  if at + 258 >= input.len() return total
+  if at + 258 >= input.size() return total
   walk(input, at + 1, total + matching(input, at - 64, at, 0, 258))
 )
 

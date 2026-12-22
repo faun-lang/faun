@@ -27,7 +27,10 @@ fn types(source: &str) -> Vec<String> {
 /// read where it is made, and none built.
 fn tokens(other: &str, pairs: bool) -> String {
     let (case, clause) = if pairs {
-        ("Pairs(List(Pair)), ", "weight(Pairs(pairs)) -> pairs.len()")
+        (
+            "Pairs(List(Pair)), ",
+            "weight(Pairs(pairs)) -> pairs.size()",
+        )
     } else {
         ("", "")
     };
@@ -45,14 +48,14 @@ fn tokens(other: &str, pairs: bool) -> String {
     )
 
     weight : Token -> Nat
-    weight(Text(text)) -> text.len()
+    weight(Text(text)) -> text.size()
     {clause}
-    weight(Name(name)) -> name.len() + 1
+    weight(Name(name)) -> name.size() + 1
     weight(Nothing) -> 0
 
     main!(host) -> (
       args = host.args!()
-      tokens = List.range(args.len() + 9).map(|i| token(i))
+      tokens = List.range(args.size() + 9).map(|i| token(i))
       total = tokens.fold(0, |sum, each| sum + weight(each))
       host.exit!(U8.wrap(tokens.reverse().fold(total, |sum, each| sum + weight(each))))
     )
@@ -101,7 +104,7 @@ fn cell_read_from_a_leaf_holding_two_types_is_read_as_its_own() {
 
         main!(host) -> (
           args = host.args!()
-          n = args.len() + 5
+          n = args.size() + 5
           none = A0({a: "", b: 0}, List.repeat(U32.wrap(0), 0))
           built = List.range(n).fold(none, |_, _| D0(none, 0, none))
           host.println!("${built}")

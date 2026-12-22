@@ -21,10 +21,10 @@ bumped(tally, by) -> if by > 2 then {{count: tally.count + by, *tally}} else {re
 
 main!(host) -> (
   args = host.args!()
-  items = List.range(args.len() + 5)
+  items = List.range(args.size() + 5)
   tally = {{items, count: 1}}
   before = total(tally.items, 0)
-  after = bumped(tally, args.len() + before % 3)
+  after = bumped(tally, args.size() + before % 3)
   host.println!("${{before}} ${{total(after.items, 0)}} ${{after.count}}")
   host.exit!(0)
 )

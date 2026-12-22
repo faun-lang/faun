@@ -94,7 +94,7 @@ fn diverging_branch_closes_file() {
            opened is (
              Ok(file) then (
                args = host.args!()
-               n = if args.len() > 1 then 3 else (
+               n = if args.size() > 1 then 3 else (
                  closed = file.close!()
                  host.exit!(2)
                )
@@ -123,7 +123,7 @@ fn if_closes_file_once() {
 
          main!(host) -> (
            args = host.args!()
-           ran = program!(host.files, args.len())
+           ran = program!(host.files, args.size())
            host.exit!(if ran == Ok(1) then 0 else 1)
          )
 
@@ -158,7 +158,7 @@ fn fileless_value_needs_no_close() {
            none = close_all!([])
            some = close_all!([other])
            args = host.args!()
-           shut = shut!(opened, args.len() == 0)
+           shut = shut!(opened, args.size() == 0)
            host.exit!(U8.wrap(none + some + shut))
          )
 

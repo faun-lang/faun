@@ -279,7 +279,7 @@ template_list_header_parts([item_first, *item_rest], [expression_first, *express
 template_read_until : (List(U8), List(U8), List(U8)) -> TemplateRead
 template_read_until(bytes, delimiter, reversed)
   if template_starts_with(bytes, delimiter) then
-  TemplateFound(template_text(reversed.reverse()), bytes.drop(delimiter.len()))
+  TemplateFound(template_text(reversed.reverse()), bytes.drop(delimiter.size()))
 template_read_until([], _, _) -> TemplateNotFound
 template_read_until([byte, *rest], delimiter, reversed) ->
   template_read_until(rest, delimiter, reversed.prepend(byte))

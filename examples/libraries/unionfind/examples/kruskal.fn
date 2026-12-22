@@ -31,7 +31,7 @@ example = [
   (3, 4, 15), (3, 5, 6), (4, 5, 8), (4, 6, 9), (5, 6, 11),
 ].map(|(from, to, weight)| {from, to, weight})
 
-expect total(spanning(7, example)) == 39 & spanning(7, example).len() == 6
-expect spanning(7, example).take(2).map(|edge| (edge.from, edge.to)) == [(0, 3), (2, 4)]
+expect total(spanning(7, example)) == 39 & spanning(7, example).size() == 6
+expect spanning(7, example).keep(2).map(|edge| (edge.from, edge.to)) == [(0, 3), (2, 4)]
 # Two islands span as two trees: one edge fewer than the nodes for each.
-expect spanning(4, [{from: 0, to: 1, weight: 3}, {from: 2, to: 3, weight: 1}]).len() == 2
+expect spanning(4, [{from: 0, to: 1, weight: 3}, {from: 2, to: 3, weight: 1}]).size() == 2

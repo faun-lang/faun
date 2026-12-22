@@ -8,7 +8,7 @@ stored(n) -> (
 read : Nat -> Nat
 read(n) -> (
   add = |v| v + n
-  add.len()
+  add.size()
 )
 
 uneven : Nat -> Nat

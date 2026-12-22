@@ -304,7 +304,7 @@ parse_tzif(bytes) -> (
 header : List(U8) -> Result((U8, Counts, List(U8)), [Malformed])
 header(['T', 'Z', 'i', 'f', version, *rest]) if version == 0 | version >= '2' then (
   after_unused = rest.drop(15)
-  counts = after_unused.take(24).blocks(4).complete.map(|word| big_endian(word))
+  counts = after_unused.keep(24).blocks(4).complete.map(|word| big_endian(word))
   counts is [isut, isstd, leap, time, kinds, chars] else return Err(Malformed)
   kinds >= 1 & (isut == 0 | isut == kinds) & (isstd == 0 | isstd == kinds) else return Err(Malformed)
   Ok((version, {isut, isstd, leap, time, kinds, chars}, after_unused.drop(24)))
@@ -318,13 +318,13 @@ block_size(c, width) -> c.time * width + c.time + c.kinds * 6 + c.chars + c.leap
 # A data block's transitions and local times, and the bytes after it.
 block : (List(U8), Counts, Nat) -> Result((Tzif, List(U8)), [Malformed])
 block(bytes, c, width) -> (
-  bytes.len() >= block_size(c, width) else return Err(Malformed)
-  times = bytes.take(c.time * width).blocks(width).complete.map(|word| signed(word))
+  bytes.size() >= block_size(c, width) else return Err(Malformed)
+  times = bytes.keep(c.time * width).blocks(width).complete.map(|word| signed(word))
   after_times = bytes.drop(c.time * width)
-  indices = after_times.take(c.time).map(U8.to_nat)
+  indices = after_times.keep(c.time).map(U8.to_nat)
   after_indices = after_times.drop(c.time)
-  records = after_indices.take(c.kinds * 6).blocks(6).complete
-  names = after_indices.drop(c.kinds * 6).take(c.chars)
+  records = after_indices.keep(c.kinds * 6).blocks(6).complete
+  names = after_indices.drop(c.kinds * 6).keep(c.chars)
   kinds = records.try_map(|record| local_type(record, names))?
   transitions = times.zip(indices).try_map(|(at, index)| kinds.get(index).map_ok(|kind| {at, kind}))
   initial = kinds.first()
@@ -337,8 +337,8 @@ block(bytes, c, width) -> (
 local_type : (List(U8), List(U8)) -> Result(LocalType, [Malformed])
 local_type([a, b, c, d, dst, index], names) -> (
   offset = signed([a, b, c, d])
-  offset.abs() <= 93599 & dst <= 1 & index.to_nat() < names.len() else return Err(Malformed)
-  abbreviation = ascii(names.drop(index.to_nat()).take_while(|byte| byte != 0))
+  offset.abs() <= 93599 & dst <= 1 & index.to_nat() < names.size() else return Err(Malformed)
+  abbreviation = ascii(names.drop(index.to_nat()).keep_while(|byte| byte != 0))
   Ok({offset, dst: dst == 1, abbreviation})
 )
 local_type(_, _) -> Err(Malformed)
@@ -362,7 +362,7 @@ signed : List(U8) -> Int
 signed([]) -> Int.zero
 signed(bytes is [top, *_]) -> (
   value = Int.of_nat(big_endian(bytes))
-  (top < 128).select(value, value - Int.of_nat(256.pow(bytes.len())))
+  (top < 128).select(value, value - Int.of_nat(256.pow(bytes.size())))
 )
 expect signed([0xff, 0xff, 0xff, 0xfe]) == -2 & signed([0x7f, 0xff]) == 32767
 
@@ -433,4 +433,4 @@ expect toronto.ambiguous_at(1730597400) == Fold(Offset.from_hours(-4).ok_or(Offs
 expect toronto.ambiguous_at(1730600000 + 86400) == Unambiguous(Offset.from_hours(-5).ok_or(Offset.utc))
 
 expect TimeZone.of_tzif("x", "TZif".to_utf8()) == Err(Malformed)
-expect TimeZone.of_tzif("x", toronto_bytes.take(300)) == Err(Malformed)
+expect TimeZone.of_tzif("x", toronto_bytes.keep(300)) == Err(Malformed)

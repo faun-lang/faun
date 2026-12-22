@@ -18,7 +18,7 @@ built : Nat -> List(List(Nat))
 built(n) -> List.range(n).fold([], |rows, i| rows.append(row(i)))
 
 weight : List(Nat) -> Nat
-weight(row) -> row.fold(row.len(), |sum, value| (sum * 7 + value) % 65521)
+weight(row) -> row.fold(row.size(), |sum, value| (sum * 7 + value) % 65521)
 
 mixed : (List(List(Nat)), Nat) -> Nat
 mixed(rows, sum) -> rows.fold(sum, |sum, row| (sum * 31 + weight(row)) % 65521)
@@ -30,6 +30,6 @@ main!(host) -> (
     at = j * 7919 % n
     rows.set(at, List.range(width(at)).map(|k| cell(j, k)))
   ))
-  host.println!("${rows.len()} ${mixed(rows, 0)}")
+  host.println!("${rows.size()} ${mixed(rows, 0)}")
   host.exit!(0)
 )

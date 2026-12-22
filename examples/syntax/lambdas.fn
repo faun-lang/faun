@@ -27,7 +27,7 @@ expect [1, 2].map(Ok).map(|r| r.ok_or(0)) == [1, 2]
 
 # A section, `.member`, is a lambda of one parameter it does not write: a
 # chain of members read from the argument passed. `.cost` is `|x| x.cost`,
-# and `.trim().len()` is `|x| x.trim().len()`. It stops before an
+# and `.trim().size()` is `|x| x.trim().size()`. It stops before an
 # operator, whose method a chain may call: `.damage.cmp(5).ge()`.
 Gear = {cost: Nat, damage: Nat}
 
@@ -35,9 +35,9 @@ gear : List(Gear)
 gear = [{cost: 8, damage: 4}, {cost: 74, damage: 8}, {cost: 10, damage: 5}]
 
 expect gear.map(.cost) == [8, 74, 10]
-expect gear.filter(.damage.cmp(5).ge()).map(.cost) == [74, 10]
+expect gear.keep_if(.damage.cmp(5).ge()).map(.cost) == [74, 10]
 expect gear.sort_on(.cost).map(.damage) == [4, 5, 8]
-expect [[1, 2], [3]].map(.len()) == [2, 1]
+expect [[1, 2], [3]].map(.size()) == [2, 1]
 expect ["4", "x"].map(.trim().is_empty()) == [False, False]
 
 # A section within a section's arguments is its own, reading the
@@ -46,5 +46,5 @@ expect [[1, 2], [3]].map(.map(.add(1))) == [[2, 3], [4]]
 
 # Where the argument continues past its chain, is read again, or stands
 # anywhere but first, write the lambda.
-expect gear.filter(|item| item.damage >= 5).map(.cost) == [74, 10]
-expect [3, 8].filter(|n| n > 2 & n < 5) == [3]
+expect gear.keep_if(|item| item.damage >= 5).map(.cost) == [74, 10]
+expect [3, 8].keep_if(|n| n > 2 & n < 5) == [3]

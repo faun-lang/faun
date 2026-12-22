@@ -13,7 +13,7 @@ leaves(at, depth) -> Fork(leaves(at * 2, depth - 1), leaves(at * 2 + 1, depth - 
 
 total : Tree -> Nat
 total(Empty) -> 0
-total(Leaf(code)) -> code.len()
+total(Leaf(code)) -> code.size()
 total(Fork(left, right)) -> total(left) + total(right)
 
 edge : Tree -> Nat
@@ -23,7 +23,7 @@ edge(Fork(_, right)) -> edge(right)
 
 main!(host) -> (
   args = host.args!()
-  tree = leaves(args.len(), 4)
+  tree = leaves(args.size(), 4)
   host.println!(total(tree).inspect())
   host.println!(edge(tree).inspect())
   host.exit!(0)
@@ -37,7 +37,7 @@ names(n) -> [if n % 2 == 0 then \"red\" else \"forest\", *names(n - 1)]
 
 total : List(Str) -> Nat
 total([]) -> 0
-total([name, *rest]) -> name.len() + total(rest)
+total([name, *rest]) -> name.size() + total(rest)
 ";
 
 const ESCAPES: &str = "
@@ -48,11 +48,11 @@ pick([_, *rest], n) -> pick(rest, n - 1)
 
 main!(host) -> (
   args = host.args!()
-  items = names(args.len() + 6)
-  host.println!(items.len().inspect())
+  items = names(args.size() + 6)
+  host.println!(items.size().inspect())
   host.println!(pick(items, 0))
   args = host.args!()
-  name = pick(items, args.len())
+  name = pick(items, args.size())
   host.println!(name)
   host.exit!(0)
 )
@@ -65,7 +65,7 @@ turn([word, *rest]) -> rest.append(word)
 
 main!(host) -> (
   args = host.args!()
-  items = names(args.len() + 6)
+  items = names(args.size() + 6)
   turned = turn(items)
   host.println!(turned.join(\" \"))
   host.println!(items.join(\" \"))
@@ -76,11 +76,11 @@ main!(host) -> (
 const LENGTHS: &str = "
 first : List(Str) -> Nat
 first([]) -> 0
-first([name, *_]) -> name.len()
+first([name, *_]) -> name.size()
 
 main!(host) -> (
   args = host.args!()
-  items = names(args.len() + 6)
+  items = names(args.size() + 6)
   host.println!(total(items).inspect())
   host.println!(first(items).inspect())
   host.exit!(0)
@@ -135,8 +135,8 @@ fn joins_copy_from_a_live_slot_at_either_end() {
             r#"{NAMES}
             main!(host) -> (
               args = host.args!()
-              items = names(args.len() + 5)
-              out = List.range(items.len() + 1).fold("", |text, i| (
+              items = names(args.size() + 5)
+              out = List.range(items.size() + 1).fold("", |text, i| (
                 word = items.get(i).ok_or("")
                 {join}
               ))
@@ -269,14 +269,14 @@ events(n) -> (
 )
 
 score : Event -> Nat
-score(Say({code, text})) -> code + text.len()
+score(Say({code, text})) -> code + text.size()
 score(Add({left, right})) -> left + right
 
 main!(host) -> (
   args = host.args!()
-  values = events(args.len() + 2)
+  values = events(args.size() + 2)
   args = host.args!()
-  at = values.get(args.len()).ok_or(Add({left: 0, right: 0}))
+  at = values.get(args.size()).ok_or(Add({left: 0, right: 0}))
   host.println!(score(at).inspect())
   host.println!(values.map(score).sum().inspect())
   host.exit!(0)
@@ -288,8 +288,8 @@ main!(host) -> (
     assert!(!layout(&longer).contains("bounded text at byte"));
     assert_runs(&longer, "5\n13\n");
     let static_prefix = source.replace(
-        "events(args.len() + 2)",
-        "[Add({left: 1, right: 2}), Add({left: 3, right: 4})].concat(events(args.len() + 2))",
+        "events(args.size() + 2)",
+        "[Add({left: 1, right: 2}), Add({left: 3, right: 4})].concat(events(args.size() + 2))",
     );
     assert!(!layout(&static_prefix).contains("bounded text at byte"));
     assert_runs(&static_prefix, "7\n23\n");
@@ -311,7 +311,7 @@ fn replaces_a_bounded_element_in_a_unique_list() {
         "
 main!(host) -> (
   args = host.args!()
-  items = names(args.len() + 1)
+  items = names(args.size() + 1)
   updated = items.set(0, \"blue\")
   host.println!(updated.join(\" \"))
   host.exit!(0)

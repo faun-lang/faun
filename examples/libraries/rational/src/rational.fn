@@ -163,7 +163,7 @@ decimal(text) -> (
     _ return Err(Malformed)
   )
   digits = Nat.from_str(whole.concat(fraction))?
-  magnitude = Rational.of_parts(Int.of_nat(digits), Int.of_nat(10.pow(fraction.len())))
+  magnitude = Rational.of_parts(Int.of_nat(digits), Int.of_nat(10.pow(fraction.size())))
   Ok(if negative then -magnitude else magnitude)
 )
 

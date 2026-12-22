@@ -6,5 +6,5 @@ main!(host) -> (
   input = read.ok_or([])
   _ = host.stdout.write!(input)
   _ = host.stderr.write!(input)
-  host.exit!(U8.wrap(input.len() + 4))
+  host.exit!(U8.wrap(input.size() + 4))
 )

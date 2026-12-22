@@ -12,8 +12,8 @@ fn census_keeps_stdout_and_balances_a_growing_list() {
     main!(host) -> (
         args = host.args!()
         Nat.from_utf8(args.get(1).ok_or([])) is Ok(n) else return host.exit!(2)
-        values = n.times([], |xs| xs.append(xs.len() % 251))
-        host.println!("${values.len()} ${values.last().ok_or(0)}")
+        values = n.times([], |xs| xs.append(xs.size() % 251))
+        host.println!("${values.size()} ${values.last().ok_or(0)}")
         host.exit!(0)
     )"#,
     );
@@ -153,8 +153,8 @@ fn a_decisive_update_needs_no_next_element() {
           args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
           args = host.args!()
           args.get(2).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
-          found = List.range(n).filter(|x| x < 8).fold(True, |ok, x| ok & x != at)
-          answer = List.range(n).filter(|x| x < 8).fold(Looking, |state, x| state is (
+          found = List.range(n).keep_if(|x| x < 8).fold(True, |ok, x| ok & x != at)
+          answer = List.range(n).keep_if(|x| x < 8).fold(Looking, |state, x| state is (
             Hit(i) then Hit(i)
             Past then Past
             Looking then (if x == at then Hit(x + 10) if x == 7 then Past else Looking)
@@ -187,7 +187,7 @@ fn distinct_continuing_states_survive_until_the_exit() {
         main!(host) -> (
           args = host.args!()
           args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
-          answer = List.range(n).filter(|x| x < 8).fold(Start, |state, x| state is (
+          answer = List.range(n).keep_if(|x| x < 8).fold(Start, |state, x| state is (
             Start then (if x == 6 then Pending else Start)
             Pending then (if x == 7 then Found(x) else Start)
             Found(i) then Found(i)

@@ -18,8 +18,8 @@ main!(host) -> (
   naturals = List.repeat(0, count + 3).set(count, 1 << 70)
   copied = naturals.set(count + 2, 1 << 71)
   sum = |list| list.fold(0, |sum, natural| sum + natural)
-  host.println!("${flags.count(|flag| flag)} ${bytes.fold(0, |sum, byte| sum + byte.to_nat())} ${words.fold(0, |sum, word| sum + word.to_nat())} ${words.len()}")
-  host.println!("${sum(naturals)} ${sum(copied)} ${naturals.len()}")
+  host.println!("${flags.count(|flag| flag)} ${bytes.fold(0, |sum, byte| sum + byte.to_nat())} ${words.fold(0, |sum, word| sum + word.to_nat())} ${words.size()}")
+  host.println!("${sum(naturals)} ${sum(copied)} ${naturals.size()}")
   host.exit!(0)
 )
 "#;
@@ -71,7 +71,7 @@ fn fills_repeated_zero_words() {
         r#"
         main!(host) -> (
           args = host.args!()
-          count = args.len() * 1000
+          count = args.size() * 1000
           host.println!("${List.repeat(U64.zero, count).set(3, U64.wrap(count)).fold(0, |sum, n| sum + n.to_nat())}")
           host.exit!(0)
         )
@@ -88,7 +88,7 @@ fn pushes_a_repeated_word_that_is_not_zero() {
         r#"
         main!(host) -> (
           args = host.args!()
-          count = args.len() * 1000
+          count = args.size() * 1000
           host.println!("${List.repeat(U64.wrap(257), count).fold(0, |sum, n| sum + n.to_nat())}")
           host.exit!(0)
         )
@@ -105,7 +105,7 @@ fn fills_repeated_zero_naturals() {
         r#"
         main!(host) -> (
           args = host.args!()
-          count = args.len() * 1000
+          count = args.size() * 1000
           host.println!("${List.repeat(0, count).set(3, 1 << 70).fold(0, |sum, n| sum + n)}")
           host.exit!(0)
         )
@@ -122,7 +122,7 @@ fn pushes_a_repeated_natural_that_is_not_zero() {
         r#"
         main!(host) -> (
           args = host.args!()
-          count = args.len() * 1000
+          count = args.size() * 1000
           host.println!("${List.repeat(1, count).set(3, 1 << 70).fold(0, |sum, n| sum + n)}")
           host.exit!(0)
         )
@@ -139,7 +139,7 @@ fn pushes_a_repeated_natural() {
         r#"
         main!(host) -> (
           args = host.args!()
-          count = args.len()
+          count = args.size()
           host.println!("${List.repeat(count + 1000, count).fold(0, |sum, n| sum + n)}")
           host.exit!(0)
         )

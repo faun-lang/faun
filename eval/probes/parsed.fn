@@ -46,7 +46,7 @@ value(Add(a, b)) -> value(a) + value(b)
 written : U32 -> List(U8)
 written(seed) -> (
   text = [digit(seed), '+', '-', '(', digit(seed >> 3), '+', digit(seed >> 6), ')', '+', digit(seed >> 9)]
-  if seed % 8 == 0 then text.take(6) else text
+  if seed % 8 == 0 then text.keep(6) else text
 )
 
 digit : U32 -> U8

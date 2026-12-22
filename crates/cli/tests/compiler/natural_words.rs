@@ -76,7 +76,7 @@ fn assert_as_cheap(name: &str, slack: u64, natural: &str, workaround: &str) {
 
 #[test]
 fn index_below_length() {
-    // `at + 2 < input.len()` bounds `at` itself, and the walk passes `at + 1`
+    // `at + 2 < input.size()` bounds `at` itself, and the walk passes `at + 1`
     // on only there, so every position is below the length.
     assert_as_cheap(
         "guarded-position",
@@ -84,7 +84,7 @@ fn index_below_length() {
         r"
         step : (List(U8), Nat, Nat) -> Nat
         step(input, at, total) -> (
-          if at + 2 >= input.len() return total
+          if at + 2 >= input.size() return total
           step(input, at + 1, total + input.get(at).ok_or(0).to_nat() + input.get(at + 2).ok_or(0).to_nat())
         )
 
@@ -94,7 +94,7 @@ fn index_below_length() {
         r"
         step : (List(U8), U64, Nat) -> Nat
         step(input, at, total) -> (
-          if (at + 2).to_nat() >= input.len() return total
+          if (at + 2).to_nat() >= input.size() return total
           step(input, at + 1, total + input.get(at.to_nat()).ok_or(0).to_nat() + input.get((at + 2).to_nat()).ok_or(0).to_nat())
         )
 
@@ -106,7 +106,7 @@ fn index_below_length() {
 
 #[test]
 fn drop_below_length() {
-    // `at < input.len()` holds where the walk drops `at`, so Barb bounds
+    // `at < input.size()` holds where the walk drops `at`, so Barb bounds
     // the count and the drop reads it as that number.
     assert_as_cheap(
         "guarded-drop",
@@ -114,9 +114,9 @@ fn drop_below_length() {
         r"
         step : (List(U8), Nat, Nat) -> Nat
         step(input, at, total) -> (
-          if at >= input.len() return total
+          if at >= input.size() return total
           rest = input.drop(at)
-          step(input, at + 1, total + rest.get(0).ok_or(0).to_nat() + rest.len())
+          step(input, at + 1, total + rest.get(0).ok_or(0).to_nat() + rest.size())
         )
 
         walk : List(U8) -> Nat
@@ -125,9 +125,9 @@ fn drop_below_length() {
         r"
         step : (List(U8), U64, Nat) -> Nat
         step(input, at, total) -> (
-          if at.to_nat() >= input.len() return total
+          if at.to_nat() >= input.size() return total
           rest = input.drop(at.to_nat())
-          step(input, at + 1, total + rest.get(0).ok_or(0).to_nat() + rest.len())
+          step(input, at + 1, total + rest.get(0).ok_or(0).to_nat() + rest.size())
         )
 
         walk : List(U8) -> Nat
@@ -151,7 +151,7 @@ fn count_to_stop() {
 
         step : (List(U8), Nat, Nat) -> Nat
         step(input, at, total) -> (
-          if at >= input.len() return total
+          if at >= input.size() return total
           step(input, at + 1, total + spread(0, input.get(at).ok_or(0).to_nat()))
         )
 
@@ -165,7 +165,7 @@ fn count_to_stop() {
 
         step : (List(U8), Nat, Nat) -> Nat
         step(input, at, total) -> (
-          if at >= input.len() return total
+          if at >= input.size() return total
           step(input, at + 1, total + spread(U64.wrap(0), input.get(at).ok_or(0).to_nat()))
         )
 
@@ -193,7 +193,7 @@ fn table_symbol() {
 
         step : (List(U8), Nat, Nat) -> Nat
         step(input, at, total) -> (
-          if at >= input.len() return total
+          if at >= input.size() return total
           step(input, at + 1, total + symbol_of(input.get(at).ok_or(0).to_nat() * 20, 0))
         )
 
@@ -210,7 +210,7 @@ fn table_symbol() {
 
         step : (List(U8), Nat, Nat) -> Nat
         step(input, at, total) -> (
-          if at >= input.len() return total
+          if at >= input.size() return total
           step(input, at + 1, total + symbol_of(input.get(at).ok_or(0).to_nat() * 20, U64.wrap(0)))
         )
 
@@ -240,7 +240,7 @@ fn record_keeps_guard_bound() {
 
         step : (List(U8), Nat, Writer) -> Nat
         step(input, at, writer) -> (
-          if at >= input.len() return writer.total
+          if at >= input.size() return writer.total
           step(input, at + 1, put(writer, input.get(at).ok_or(0).to_nat() % 8))
         )
 
@@ -259,7 +259,7 @@ fn record_keeps_guard_bound() {
 
         step : (List(U8), Nat, Writer) -> Nat
         step(input, at, writer) -> (
-          if at >= input.len() return writer.total
+          if at >= input.size() return writer.total
           step(input, at + 1, put(writer, input.get(at).ok_or(0).to_nat() % 8))
         )
 
@@ -284,7 +284,7 @@ fn count_below_constant_and() {
 
         step : (List(U8), Nat, Nat) -> Nat
         step(input, at, total) -> (
-          if at >= input.len() return total
+          if at >= input.size() return total
           step(input, at + 1, total + agree(input, at, 0))
         )
 
@@ -299,7 +299,7 @@ fn count_below_constant_and() {
 
         step : (List(U8), Nat, Nat) -> Nat
         step(input, at, total) -> (
-          if at >= input.len() return total
+          if at >= input.size() return total
           step(input, at + 1, total + agree(input, at, U64.wrap(0)).to_nat())
         )
 
@@ -320,7 +320,7 @@ fn negate_in_word() {
         r"
         step : (List(U8), Nat, U64, U64) -> U64
         step(input, at, word, total) -> (
-          if at >= input.len() return total
+          if at >= input.size() return total
           next = word * 6364136223846793005 + U64.wrap(input.get(at).ok_or(0).to_nat())
           step(input, at + 1, next, total + (next & (0 - next)))
         )
@@ -331,7 +331,7 @@ fn negate_in_word() {
         r"
         step : (List(U8), Nat, U64, U64) -> U64
         step(input, at, word, total) -> (
-          if at >= input.len() return total
+          if at >= input.size() return total
           next = word * 6364136223846793005 + U64.wrap(input.get(at).ok_or(0).to_nat())
           step(input, at + 1, next, total + (next & (!next + 1)))
         )
@@ -383,7 +383,7 @@ fn unbounded_natural_exact() {
 
         main!(host) -> (
           args = host.args!()
-          lift = args.len()
+          lift = args.size()
           lines = [16, 32, 64].map(|bits| walk(2.pow(bits) - 7 + lift, 2.pow(bits) + 8, 0, 0))
           host.println!(lines.join(" | "))
           host.exit!(0)
@@ -413,7 +413,7 @@ fn branch_narrows_natural() {
 
         main!(host) -> (
           args = host.args!()
-          host.println!("${digits(12345 + args.len(), 0)}")
+          host.println!("${digits(12345 + args.size(), 0)}")
           host.exit!(0)
         )
         "#,
@@ -444,7 +444,7 @@ fn power_of_two_divide_shifts() {
         r#"
         main!(host) -> (
           args = host.args!()
-          lift = args.len()
+          lift = args.size()
           x = (1000 + lift) * 97 % 65536
           ks = [0, 1, 7, 15, 16, 17, 63, 64, 1000, 2.pow(64)].map(|k| k + lift - 1)
           lines = ks.map(|k| "${x / 2.pow(k)} ${x % 2.pow(k)}")
@@ -483,7 +483,7 @@ fn power_of_two_divisor_unbuilt() {
 
         main!(host) -> (
           args = host.args!()
-          k = args.len() + 3
+          k = args.size() + 3
           host.println!("${walk([5, 6, 7, 200], k, 1, 0)}")
           host.exit!(0)
         )
@@ -510,7 +510,7 @@ fn natural_shifts_by_digits() {
         r#"
         main!(host) -> (
           args = host.args!()
-          lift = args.len() - 1
+          lift = args.size() - 1
           xs = [5, 65535, 4294967297, 2.pow(100) + 12345, 3.pow(90)].map(|x| x + lift)
           ks = [0, 1, 3, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 200, 2.pow(70)].map(|k| k + lift)
           lines = xs.map(|x| ks.map(|k| "${x >> k} ${(x << k.min(300)) >> k.min(300) == x}").join(" "))
@@ -577,12 +577,12 @@ fn bounded_dividend_divides_by_any_natural() {
         r#"
         split : (List(U8), Nat, Nat, Nat) -> Nat
         split(cells, by, at, sum) ->
-          if at >= cells.len() then sum
+          if at >= cells.size() then sum
           else split(cells, by, at + 1, (sum + at % by * 3 + at / by) % 65521)
 
         main!(host) -> (
           args = host.args!()
-          lift = args.len()
+          lift = args.size()
           cells = List.range(40 + lift).map(|n| U8.wrap(n))
           divisors = [0, 1, 2, 7, 40, 41, 42, 1000, 2.pow(40), 2.pow(64), 2.pow(70)].map(|d| d + lift - 1)
           host.println!("${divisors.map(|by| split(cells, by, 0, 0))}")
@@ -613,11 +613,11 @@ fn unbounded_position_reads_a_list() {
         "unbounded-positions",
         r#"
         probe : (List(Nat), Nat) -> Str
-        probe(xs, at) -> "${xs.get(at).ok_or(99)}:${xs.drop(at).len()}:${xs.set(at, 7).sum()}"
+        probe(xs, at) -> "${xs.get(at).ok_or(99)}:${xs.drop(at).size()}:${xs.set(at, 7).sum()}"
 
         main!(host) -> (
           args = host.args!()
-          lift = args.len()
+          lift = args.size()
           xs = List.range(5 + lift)
           positions = [0, 4, 5, 6, 2.pow(14), 2.pow(30), 2.pow(62), 2.pow(64)]
           printed = host.println!(positions.map(|at| probe(xs, at + lift - 1)).join(" "))

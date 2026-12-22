@@ -54,7 +54,7 @@ second!(Err(_), a) -> (
 second!(Ok(b), a) -> (
   files = [a].concat([b]).reverse()
   remaining = close_head!(files.concat([]))
-  length = remaining.len()
+  length = remaining.size()
   inspect_all!(remaining)
   U8.wrap(close_all!(remaining) - length)
 )

@@ -13,27 +13,27 @@ export {select, median, smallest, radix_sort, merge, dedup, inversions, is_sorte
 # Quickselect partitions the input without sorting the whole list.
 select : (List(a), Nat) -> Result(a, [OutOfBounds]) where Ordered(a) & Equatable(a)
 select(values, k) -> (
-  pivot = values.get(values.len() / 2)?
+  pivot = values.get(values.size() / 2)?
   (below, rest) = values.partition(|value| value < pivot)
   (equal, above) = rest.partition(|value| value == pivot)
-  if k < below.len() return select(below, k)
-  if k < below.len() + equal.len() return Ok(pivot)
-  select(above, k - below.len() - equal.len())
+  if k < below.size() return select(below, k)
+  if k < below.size() + equal.size() return Ok(pivot)
+  select(above, k - below.size() - equal.size())
 )
 
 # Returns the middle element, or the lower middle for an even length.
 # Returns `Err(Empty)` if the list has no elements.
 median : List(a) -> Result(a, [Empty]) where Ordered(a) & Equatable(a)
-median(values) -> select(values, (values.len() - 1) / 2).err_as(Empty)
+median(values) -> select(values, (values.size() - 1) / 2).err_as(Empty)
 
 # The `k` smallest elements in order, all of them where there are fewer:
 # selection parts off the front, and only the front is sorted.
 smallest : (List(a), Nat) -> List(a) where Ordered(a) & Equatable(a)
 smallest(values, k) -> (
-  if k >= values.len() return values.sort()
+  if k >= values.size() return values.sort()
   select(values, k) is Ok(bound) else return []
-  below = values.filter(|value| value < bound)
-  below.sort().concat(List.repeat(bound, k - below.len()))
+  below = values.keep_if(|value| value < bound)
+  below.sort().concat(List.repeat(bound, k - below.size()))
 )
 
 # Naturals in order, a byte a pass from the least significant, each pass
@@ -77,10 +77,10 @@ counted : List(a) -> (List(a), Nat) where Ordered(a)
 counted([]) -> ([], 0)
 counted(one is [_]) -> (one, 0)
 counted(values) -> (
-  (front, back) = values.split_at(values.len() / 2)
+  (front, back) = values.split_at(values.size() / 2)
   (left, within_left) = counted(front)
   (right, within_right) = counted(back)
-  (merged, across) = merged_counting(left, left.len(), right, [], 0)
+  (merged, across) = merged_counting(left, left.size(), right, [], 0)
   (merged, within_left + within_right + across)
 )
 

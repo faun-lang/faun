@@ -8,7 +8,7 @@ leaf(weight) -> Node({weight, children: []})
 
 grown : Node -> Node
 grown(Node({weight, children})) -> Node({
-  weight: if weight > 1.0 then weight + F32.round_of_nat(weight.inspect().len()) else weight,
+  weight: if weight > 1.0 then weight + F32.round_of_nat(weight.inspect().size()) else weight,
   children: children.map(grown),
 })
 
@@ -16,7 +16,7 @@ total : Node -> F32
 total(Node({weight, children})) -> children.map(total).fold(weight, |a, b| a + b)
 
 main!(host) -> (
-  n = F32.round_of_nat(host.args!().len())
+  n = F32.round_of_nat(host.args!().size())
   tree = Node({weight: n, children: [leaf(n * 2.5), Node({weight: n, children: [leaf(n)]})]})
   host.println!(total(grown(grown(tree))).inspect())
   host.exit!(0)

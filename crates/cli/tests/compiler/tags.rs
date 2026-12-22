@@ -140,7 +140,7 @@ const RUNNING: &[Program] = &[
          main!(host) -> (
            here = Box({held: Here})
            kinds = code(opened(here)) + code(unwrapped(Wrapped(Gone))) * 10 + code(read(here)) * 60
-           found = status(first([Ok(40)])) + status(first([Ok(40)].take(0)))
+           found = status(first([Ok(40)])) + status(first([Ok(40)].keep(0)))
            tabled = status(doubled(Table({rows: [Ok(3)], size: 1})))
            host.exit!(U8.wrap(kinds + found + tabled))
          )",
@@ -155,7 +155,7 @@ const RUNNING: &[Program] = &[
          unwrap(Err(Outer(Empty))) -> 5
          unwrap(Ok(n)) -> n
 
-         main!(host) -> host.exit!(U8.wrap(unwrap(wrap([7].take(0).first())) + unwrap(wrap([7].first()))))",
+         main!(host) -> host.exit!(U8.wrap(unwrap(wrap([7].keep(0).first())) + unwrap(wrap([7].first()))))",
         expected: 12,
     },
     Program {
@@ -180,7 +180,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            kept = Low
-           shown = glow(0).inspect().len()
+           shown = glow(0).inspect().size()
            host.exit!(U8.wrap(kept.brightness() + shown + bright(High) * 10 + is_low(High).to_nat() * 100))
          )",
         expected: 24,
@@ -286,7 +286,7 @@ const RUNNING: &[Program] = &[
          code(Ok(n)) -> n
          code(Err(CatFailure(NotFound))) -> 7
 
-         main!(host) -> host.exit!(U8.wrap(code(cat(0).map_err(CatFailure)) + code(cat(3).map_err(CatFailure)) + [1, 2].map(Boxed).len()))",
+         main!(host) -> host.exit!(U8.wrap(code(cat(0).map_err(CatFailure)) + code(cat(3).map_err(CatFailure)) + [1, 2].map(Boxed).size()))",
         expected: 12,
     },
     Program {
@@ -309,7 +309,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           host.exit!(U8.wrap(code(wide(args.len() - 1)) + code(wide(7))))
+           host.exit!(U8.wrap(code(wide(args.size() - 1)) + code(wide(7))))
          )",
         expected: 57,
     },
@@ -488,12 +488,12 @@ const RUNNING: &[Program] = &[
 
          one(b) -> if b then 1 else 0
 
-         main!(host) -> host.exit!(U8.wrap(one(stopped([1, 5])) + one(stopped([1])) * 10 + one(both([1, 5], [8])) + one(both([5], [2])) * 10 + trail([1, 5]).len() + one(hunt([1, 5])) + one(wide([5]) is Stopped) + one(wide([]) is Missing)))",
+         main!(host) -> host.exit!(U8.wrap(one(stopped([1, 5])) + one(stopped([1])) * 10 + one(both([1, 5], [8])) + one(both([5], [2])) * 10 + trail([1, 5]).size() + one(hunt([1, 5])) + one(wide([5]) is Stopped) + one(wide([]) is Missing)))",
         expected: 7,
     },
     Program {
         name: "an unsigned definition calls a method on what a record's, tuple's or row's own method returns",
-        source: "shown(x) -> x.inspect().len()
+        source: "shown(x) -> x.inspect().size()
 
          differs(x, y) -> x.equals(y).not()
 
@@ -591,13 +591,13 @@ fn a_returned_value_is_built_in_its_caller_s_row() {
         count(0) -> Err(Low)
         count(n) -> (
           m = stop(n - 1)?
-          if m > 3 then count(m - 1) else Ok(all([m])?.len())
+          if m > 3 then count(m - 1) else Ok(all([m])?.size())
         )
 
         wider : Nat -> Result(Nat, [Stop, Low, High])
         wider(n) -> if n > 9 then Err(High) else count(n)
 
-        main!(host) -> host.exit!(U8.wrap(wider(host.args!().len()) is (
+        main!(host) -> host.exit!(U8.wrap(wider(host.args!().size()) is (
           Ok(n) then n
           Err(High) then 1
           Err(_) then 2
@@ -626,7 +626,7 @@ fn a_held_value_is_rebuilt_in_its_caller_s_row() {
         wider : Nat -> [Stop, Go, Other]
         wider(n) -> if n > 9 then Other else held(n)
 
-        main!(host) -> host.exit!(wider(host.args!().len()) is (
+        main!(host) -> host.exit!(wider(host.args!().size()) is (
           Stop then 1
           Go then 2
           Other then 3

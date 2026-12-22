@@ -44,7 +44,7 @@ const PROBE: &str = r#"import std.host {Host, Directory, OpenError}
       listed = directory.entries!()
       _ = directory.close!()
       listed is (
-        Ok(entries) then "${entries.len()}"
+        Ok(entries) then "${entries.size()}"
         Err(error) then "${error}"
       )
     )

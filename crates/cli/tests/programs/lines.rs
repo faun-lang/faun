@@ -88,7 +88,7 @@ fn folds_lines_and_runs_an_effect_on_each() {
     let package = Package::new(
         "fold-lines",
         r#"main!(host) -> (
-          longest = host.stdin.fold_lines!("", |longest, line| if line.len() > longest.len() then line else longest)
+          longest = host.stdin.fold_lines!("", |longest, line| if line.size() > longest.size() then line else longest)
           host.println!("${longest}")
           again = host.stdin.each_line!(|line| host.println!(line))
           host.println!("${again}")

@@ -32,7 +32,7 @@ fn recognizes_rotations_by_equation() {
             )
             main!(host) -> (
               args = host.args!()
-              host.exit!(U8.wrap(turn(args.len() % {modulus}, args.len())))
+              host.exit!(U8.wrap(turn(args.size() % {modulus}, args.size())))
             )
         "
             ),
@@ -81,7 +81,7 @@ fn every_bit_count() -> Package {
     Package::new(
         "every-bit-count",
         &format!(
-            "main!(host) -> (\n  args = host.args!()\n  n = args.len()\n  host.exit!(U8.wrap(0{calls}))\n)"
+            "main!(host) -> (\n  args = host.args!()\n  n = args.size()\n  host.exit!(U8.wrap(0{calls}))\n)"
         ),
     )
 }
@@ -148,7 +148,7 @@ fn recognizes_written_bit_counts() {
 
         main!(host) -> (
           args = host.args!()
-          n = args.len()
+          n = args.size()
           host.exit!(U8.wrap(weight(U32.wrap(n)) + lowest(U32.wrap(n)) + clear_above(U16.wrap(n))))
         )
     ",
@@ -216,7 +216,7 @@ fn near_misses_run_their_bodies() {
     );
     write!(
         source,
-        "main!(host) -> (\n  args = host.args!()\n  w = U32.wrap(args.len() + 0x57fff)\n  host.exit!(U8.wrap({sum} + clearing(w, 0)))\n)"
+        "main!(host) -> (\n  args = host.args!()\n  w = U32.wrap(args.size() + 0x57fff)\n  host.exit!(U8.wrap({sum} + clearing(w, 0)))\n)"
     )
     .unwrap();
     let package = Package::new("near-bit-counts", &source);
@@ -259,7 +259,7 @@ fn float_sign_keeps_signed_zero() {
             answer(value, n) -> answer(value, n - 1)
             main!(host) -> (
               args = host.args!()
-              host.exit!(answer(F64.round_of_nat(args.len()), args.len()).select(1, 0))
+              host.exit!(answer(F64.round_of_nat(args.size()), args.size()).select(1, 0))
             )
         "
             ),
@@ -280,9 +280,9 @@ const TREE: &str = r#"
       new(0, seed) -> Leaf(seed % 1000)
       new(depth, seed) -> Node(seed % 1000, new(depth - 1, seed * 3 + 1), new(depth - 1, seed * 5 + 2))
 
-      len : Tree -> Nat
-      len(Leaf(_)) -> 1
-      len(Node(_, left, right)) -> 1 + left.len() + right.len()
+      size : Tree -> Nat
+      size(Leaf(_)) -> 1
+      size(Node(_, left, right)) -> 1 + left.size() + right.size()
 
       sum : (Tree, Nat) -> Nat
       sum(Leaf(value), pass) -> value.xor(pass)
@@ -293,7 +293,7 @@ const TREE: &str = r#"
       args = host.args!()
       args.get(1).and_then(Nat.from_utf8) is Ok(depth) else return host.exit!(2)
       tree = Tree.new(depth, 12345)
-      host.println!("${tree.len()}")
+      host.println!("${tree.size()}")
       host.println!("${List.range(8).map(|pass| tree.sum(pass)).sum()}")
       host.exit!(0)
     )
@@ -360,7 +360,7 @@ fn rewrites_float_doubling_early() {
         twice(value, n) -> twice(value, n - 1)
         main!(host) -> (
           args = host.args!()
-          host.print!(twice(F64.round_of_nat(args.len()), args.len()).inspect())
+          host.print!(twice(F64.round_of_nat(args.size()), args.size()).inspect())
           host.exit!(0)
         )
     ",
@@ -458,7 +458,7 @@ fn every_float_operation() -> Package {
         r"
         main!(host) -> (
           args = host.args!()
-          n = args.len()
+          n = args.size()
           wide = F64.round_of_nat(n)
           narrow = F32.round_of_nat(n)
           host.print!((wide + wide - wide * wide / wide).sqrt().fma(wide, wide).inspect())
@@ -613,7 +613,7 @@ fn program_calling(float: &str, method: &str) -> Package {
             r"
         main!(host) -> (
           args = host.args!()
-          x = {float}.round_of_nat(args.len())
+          x = {float}.round_of_nat(args.size())
           host.print!(({expression}).inspect())
           host.exit!(0)
         )
@@ -680,7 +680,7 @@ at : Nat -> Note
 
 main!(host) -> (
   args = host.args!()
-  host.exit!(U8.wrap(index(at(args.len())) + index(at(args.len() + 3))))
+  host.exit!(U8.wrap(index(at(args.size())) + index(at(args.size() + 3))))
 )
 "
     );
@@ -747,7 +747,7 @@ weighed(other) -> index(other) * 3 + 1
 
 main!(host) -> (
   args = host.args!()
-  from = args.len()
+  from = args.size()
   host.println!("${List.range(9).map(|n| named(at(from + n - 1)))} ${List.range(9).map(|n| weighed(at(from + n - 1)))}")
   host.exit!(0)
 )
@@ -792,7 +792,7 @@ halved(n) -> More(halved(n - 2))
 
 main!(host) -> (
   args = host.args!()
-  count = of_nat(args.len() + 6)
+  count = of_nat(args.size() + 6)
   host.println!("${to_nat(count)} ${doubled(count)} ${from_one(count)} ${to_nat(halved(to_nat(count)))}")
   host.exit!(0)
 )
@@ -846,7 +846,7 @@ close(_, _) -> False
 
 main!(host) -> (
   args = host.args!()
-  from = args.len()
+  from = args.size()
   pairs = List.range(5).map(|n| (at(from + n - 1), at((n * 2 + 1) % 5)))
   host.println!("${pairs.map(|(l, r)| same(l, r))} ${pairs.map(|(l, r)| differs(l, r))} ${pairs.map(|(l, r)| close(l, r))}")
   host.exit!(0)
@@ -972,7 +972,7 @@ const WALKS: [(&str, &str, &str, bool); 4] = [
         after(Eq, left, right) -> walk(left, right)
         after(decided, _, _) -> decided
         ",
-        "input.stdin.take(3), input.stdin.drop(3)",
+        "input.stdin.keep(3), input.stdin.drop(3)",
         true,
     ),
     (
@@ -983,7 +983,7 @@ const WALKS: [(&str, &str, &str, bool); 4] = [
         walk([x, *left], [y, *right]) if x == y then walk(left, right)
         walk(_, _) -> False
         ",
-        "input.stdin.take(3), input.stdin.drop(3)",
+        "input.stdin.keep(3), input.stdin.drop(3)",
         true,
     ),
     (
@@ -993,7 +993,7 @@ const WALKS: [(&str, &str, &str, bool); 4] = [
         walk([x, *left], [y, *right]) if x == y then 1 + walk(left, right)
         walk(_, _) -> 0
         ",
-        "input.stdin.take(3), input.stdin.drop(3)",
+        "input.stdin.keep(3), input.stdin.drop(3)",
         false,
     ),
     (
@@ -1003,7 +1003,7 @@ const WALKS: [(&str, &str, &str, bool); 4] = [
         walk([x, *left], [y, *right]) if x != y then walk(left, right)
         walk(_, _) -> 0
         ",
-        "input.stdin.take(3), input.stdin.drop(3)",
+        "input.stdin.keep(3), input.stdin.drop(3)",
         false,
     ),
 ];
@@ -1061,7 +1061,7 @@ fn a_scalar_choice_can_combine_children_but_must_not_skip_them() {
 
             main!(host) -> (
               args = host.args!()
-              host.exit!(U8.wrap(height(page(args.len(), 1))))
+              host.exit!(U8.wrap(height(page(args.size(), 1))))
             )
         "
             ),
@@ -1080,14 +1080,14 @@ const RECURSIVE_CHILDREN: &str = r"
         build : (Nat,Nat) -> (Nat,Tree)
         build(depth,n) -> (
           width = if depth == 0 then 0 else 1 + n % 3
-          (after, children) = List.range(width).map_accum(n + 1, |i, x| build(depth - 1, i + x))
+          (after, children) = List.range(width).map_with_state(n + 1, |i, x| build(depth - 1, i + x))
           (after, Tree({children, n}))
         )
         score : Tree -> Nat
         score(Tree({children, n})) -> n + children.map(score).sum()
         main!(host) -> (
           args = host.args!()
-          (n, tree) = build(args.len(), 1)
+          (n, tree) = build(args.size(), 1)
           host.println!((n + score(tree)).inspect())
           host.exit!(0)
         )
@@ -1098,11 +1098,11 @@ fn only_whole_child_lists_can_use_the_header_length() {
     for (stored, whole) in [
         ("children", true),
         ("children.drop(1)", false),
-        ("children.take(1)", false),
+        ("children.keep(1)", false),
         ("if n % 2 == 0 then children else children.drop(1)", false),
     ] {
         let source = RECURSIVE_CHILDREN
-            .replace("args.len()", "args.len() + 3")
+            .replace("args.size()", "args.size() + 3")
             .replace(
                 "(after, Tree({children, n}))",
                 &format!("(after, Tree({{children: {stored}, n}}))"),
@@ -1162,7 +1162,7 @@ fn a_skipped_append_is_not_a_counted_builder() {
           else collect(k - 1, n + 1, xs.append(n))
         main!(host) -> (
           args = host.args!()
-          (n, xs) = collect(args.len(), 0, [])
+          (n, xs) = collect(args.size(), 0, [])
           host.println!((n + xs.sum()).inspect())
           host.exit!(0)
         )
@@ -1315,7 +1315,7 @@ fn recognizes_the_standard_truncation() {
             &format!(
                 r"
             main!(host) -> (
-              x = {float}.round_of_nat(host.args!().len()) / 3.0
+              x = {float}.round_of_nat(host.args!().size()) / 3.0
               host.print!(x.integer_part().ok_or(0).inspect())
               host.exit!(0)
             )
@@ -1351,7 +1351,7 @@ fn declines_code_shaped_like_a_truncation() {
           else (mantissa + 2.pow(149 - field)) / 2.pow(150 - field)
         )
         main!(host) -> (
-          host.print!(cut(F32.round_of_nat(host.args!().len()) / 3.0).inspect())
+          host.print!(cut(F32.round_of_nat(host.args!().size()) / 3.0).inspect())
           host.exit!(0)
         )
     ",

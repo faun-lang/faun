@@ -41,7 +41,7 @@ write_lines! : (r, w, (List(U8), Str) -> List(U8)) => Result({}, LinesError(e, f
 write_lines!(input, output, add) -> (
   walk!(input, {bytes: [], ended: False}, 0, [], |pending, line| (
     pending = add(pending, line)
-    if pending.len() < 65536 then Ok(pending) else flush!(output, pending)
+    if pending.size() < 65536 then Ok(pending) else flush!(output, pending)
   ), |pending| flush!(output, pending)).map_ok(|_| {})
 )
 
@@ -72,8 +72,8 @@ walk!(input, {bytes, ended}, searched, state, step!, settle!) -> next_line(bytes
   Err(_) then (
     state = settle!(state)?
     if ended then Ok(state) else input.read_some!(65536) is (
-      Ok(Data(read)) then walk!(input, {bytes: bytes.concat(read), ended}, bytes.len(), state, step!, settle!)
-      Ok(End) then walk!(input, {bytes, ended: True}, bytes.len(), state, step!, settle!)
+      Ok(Data(read)) then walk!(input, {bytes: bytes.concat(read), ended}, bytes.size(), state, step!, settle!)
+      Ok(End) then walk!(input, {bytes, ended: True}, bytes.size(), state, step!, settle!)
       Err(error) then Err(Reading(error))
     )
   )

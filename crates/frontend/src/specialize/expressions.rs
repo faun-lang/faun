@@ -277,8 +277,8 @@ impl Specializer<'_> {
                     self.method_key(name, ty, arguments, result)
                         .or_defect_at(site)
                 };
-                let len = method(self.prelude.list_len, &[], nat)?;
-                let take = method(self.prelude.list_take, &[nat], ty)?;
+                let len = method(self.prelude.list_size, &[], nat)?;
+                let take = method(self.prelude.list_keep, &[nat], ty)?;
                 let drop = method(self.prelude.list_drop, &[nat], ty)?;
                 for key in [&len, &take, &drop] {
                     self.work.add(key.clone());

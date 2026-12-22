@@ -1133,8 +1133,8 @@ read_annotations(bytes) -> annotations(bytes, NoZone)
 annotations : (List(U8), [NoZone, Named(Str)]) -> Result([NoZone, Named(Str)], [Malformed])
 annotations([], zone) -> Ok(zone)
 annotations(['[', *rest], zone) -> (
-  inside = rest.take_while(|b| b != ']')
-  after = rest.drop(inside.len())
+  inside = rest.keep_while(|b| b != ']')
+  after = rest.drop(inside.size())
   after is [']', *tail] & !inside.is_empty() else return Err(Malformed)
   name = inside is (
     ['!', *tail_name] then tail_name

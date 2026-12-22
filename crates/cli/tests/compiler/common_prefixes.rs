@@ -102,7 +102,7 @@ fn counts_common_prefix_element_by_element() {
         common(_, _) -> 0
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> "${common(input.stdin.take(3), input.stdin.drop(3))}"
+        app(input) -> "${common(input.stdin.keep(3), input.stdin.drop(3))}"
 
         main!(host) -> host.run_stdin!(app)
         "#,

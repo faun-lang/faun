@@ -12,7 +12,7 @@ of three objects with a reference count:
 - **A cell:** a value of a recursive type, or one too wide to pass by value,
   with more than 12 fields with a tag or 32 without.
 - **A sequence buffer:** a `List` or a `Str` is a buffer, a start and a
-  length. A tail, `drop` or `take` is the same buffer with another start or
+  length. A tail, `drop` or `keep` is the same buffer with another start or
   length, so it copies nothing. A declared type shaped as a list is stored
   so too, unless the program extends values of it that it still uses, as a
   search does. Then it is a chain of cells, whose steps share their rest.
@@ -52,7 +52,7 @@ where it lies. Anything shared is copied first.
 - An append, a join, a prepend or a `set` on an unshared list writes into
   its buffer. A list that outgrows the buffer moves to one with as much room
   again.
-- `out.concat(out.drop(i).take(n))` appends a run of a list to itself in
+- `out.concat(out.drop(i).keep(n))` appends a run of a list to itself in
   place, where the run is taken in the same function.
 - A rebuilt cell reuses the block of a cell of its size just given up, as
   each node on the path of a tree insert does.

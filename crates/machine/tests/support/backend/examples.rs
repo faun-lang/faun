@@ -29,7 +29,7 @@ fn preserves_values_across_list_layouts() {
          strings(n) -> [\"a${n}\", \"bb\", \"c\"].concat([\"d\"]).reverse() == [\"d\", \"c\", \"bb\", \"a1\"]
 
          nested : Nat -> Bool
-         nested(n) -> [[n, 2], [3]].concat([[4, 5, 6]]).map(|xs| xs.len()) == [2, 1, 3]
+         nested(n) -> [[n, 2], [3]].concat([[4, 5, 6]]).map(|xs| xs.size()) == [2, 1, 3]
 
          records : Nat -> Bool
          records(n) -> named([{name: \"a${n}\", size: n}, {name: \"b\", size: 2}])
@@ -46,7 +46,7 @@ fn preserves_values_across_list_layouts() {
 
              main!(host) -> (
                args = host.args!()
-               n = args.len() % 4
+               n = args.size() % 4
                host.exit!(U8.wrap(held({first}(n)) + held({second}(n)) * 2))
              )
 
@@ -123,7 +123,7 @@ fn preserves_effect_order_in_recursive_walks() {
 
          main!(host) -> (
            args = host.args!()
-           tried = counted!(host.stdout, args.len())
+           tried = counted!(host.stdout, args.size())
            answer = tried.ok_or(99)
            host.exit!(U8.wrap(answer))
          )",
@@ -147,7 +147,7 @@ fn reads_optional_greeting_argument() {
            name = Str.from_utf8(args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
            host.println!(\"Hello, ${name}!\")
            args = host.args!()
-           host.exit!(U8.wrap(args.len()))
+           host.exit!(U8.wrap(args.size()))
          )",
     )
     .expect("a program reading its arguments");
@@ -208,9 +208,9 @@ fn keeps_argument_strings_distinct_from_number_lists() {
            args = host.args!()
            name = Str.from_utf8(args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
            args = host.args!()
-           sizes = [name.len(), args.len()]
+           sizes = [name.size(), args.size()]
            host.println!(\"Hello, ${name}!\")
-           host.exit!(U8.wrap((sizes.len() + sizes.sum()) % 8))
+           host.exit!(U8.wrap((sizes.size() + sizes.sum()) % 8))
          )",
     )
     .expect("a program reading its arguments");
@@ -270,9 +270,9 @@ fn builds_recursive_lists_in_constant_stack() {
 
          main!(host) -> (
            args = host.args!()
-           xs = List.range({length} + args.len() - 1)
+           xs = List.range({length} + args.size() - 1)
            (last, totals) = running(odd(xs), 0)
-           both = doubled(xs).len() + totals.len()
+           both = doubled(xs).size() + totals.size()
            host.exit!(U8.wrap((both + last) % 100))
          )"
     );
@@ -373,7 +373,7 @@ fn runs_nested_walks_in_constant_stack() {
 
          main!(host) -> (
            args = host.args!()
-           count = {rounds} + args.len() - 1
+           count = {rounds} + args.size() - 1
            two = marked(count) + first_past(count, count - 2)
            three = nested(count) + skipping(count)
            host.exit!(U8.wrap((two + three) % 100))
@@ -418,7 +418,7 @@ fn preserves_sums_across_loop_specialization_threshold() {
 
          main!(host) -> (
            args = host.args!()
-           n = {base} + args.len()
+           n = {base} + args.size()
            down = summed(List.range(n).map(|i| i * 7919 % 251), 0)
            host.println!(\"${{down}} ${{below(0, n, 0)}}\")
            host.exit!(0)
@@ -465,7 +465,7 @@ fn indexes_mapped_ranges_and_checks_bounds() {
         (
             "past : (List(Nat), Nat, Nat) -> Nat
              past(xs, i, sum) -> (
-               if i >= xs.len() + 3 return sum
+               if i >= xs.size() + 3 return sum
                past(xs, i + 1, sum + xs.get(i).ok_or(1000))
              )",
             "past(List.range(n).map(|i| i * i + 1), 0, 0)",
@@ -477,7 +477,7 @@ fn indexes_mapped_ranges_and_checks_bounds() {
         (
             "pairs : (List(Nat), Nat, Nat) -> Nat
              pairs(xs, i, sum) -> (
-               if i > xs.len() return sum
+               if i > xs.size() return sum
                pairs(xs, i + 2, sum * 3 + xs.get(i).ok_or(5))
              )",
             "pairs(List.range(n).map(|i| i * 11 % 7), 0, 0)",
@@ -497,7 +497,7 @@ fn indexes_mapped_ranges_and_checks_bounds() {
         (
             "kept : (List(Nat), Nat, Nat) -> Nat
              kept(xs, i, sum) -> (
-               if i >= xs.len() + 3 return sum
+               if i >= xs.size() + 3 return sum
                kept(xs, i + 1, sum + xs.get(i).ok_or(1000))
              )
 
@@ -512,8 +512,8 @@ fn indexes_mapped_ranges_and_checks_bounds() {
         (
             "back : (List(Nat), Nat, Nat) -> Nat
              back(xs, i, sum) -> (
-               if i >= xs.len() return sum
-               back(xs, i + 1, sum * 7 % 1000003 + xs.get(xs.len() - 1 - i).ok_or(0))
+               if i >= xs.size() return sum
+               back(xs, i + 1, sum * 7 % 1000003 + xs.get(xs.size() - 1 - i).ok_or(0))
              )",
             "back(List.range(n).map(|i| i + 2), 0, 0)",
             |n| (0..n).fold(0, |sum, i| sum * 7 % 1_000_003 + (n - 1 - i) + 2),
@@ -537,7 +537,7 @@ fn indexes_mapped_ranges_and_checks_bounds() {
 
              main!(host) -> (
                args = host.args!()
-               n = 3 + args.len()
+               n = 3 + args.size()
                host.println!(\"{}\")
                host.exit!(0)
              )",
@@ -578,7 +578,7 @@ fn runs_animated_lights_example() {
         "main!(host) -> host.run_stdin!(app)",
         "main!(host) -> (
            args = host.args!()
-           cell = U8.wrap(args.len() % 2)
+           cell = U8.wrap(args.size() % 2)
            row = [cell, 1, cell]
            next = row.map2(row_sums(row), |current, total| next_light(current, total - current))
            ordinary = next.count(|light| light == 1)
@@ -637,11 +637,11 @@ fn replaces_overlapping_molecule_matches() {
         "main!(host) -> host.run_stdin!(app)",
         "main!(host) -> (
            args = host.args!()
-           count = args.len()
+           count = args.size()
            rule = Rule(\"AA\".to_utf8(), \"B\".to_utf8())
            made = replace_each(rule, [], List.repeat('A', count), [])
-           valid = made.all(|molecule| molecule.len() == count - 1 & molecule.count(|byte| byte == 'B') == 1)
-           host.exit!(U8.wrap(valid.select(made.len(), 99) % 256))
+           valid = made.all(|molecule| molecule.size() == count - 1 & molecule.count(|byte| byte == 'B') == 1)
+           host.exit!(U8.wrap(valid.select(made.size(), 99) % 256))
     )",
     );
     let program = read(&kernel).expect("the day 19 replacement kernel compiles");
@@ -721,7 +721,7 @@ fn orders_molecule_search_by_estimated_cost() {
          main!(host) -> (
            args = host.args!()
            queue = List.range(6).fold(Empty, |queue, at|
-             merge_work(Queued((at + args.len()) % 6, at, [], Empty, Empty), queue))
+             merge_work(Queued((at + args.size()) % 6, at, [], Empty, Empty), queue))
            host.exit!(U8.wrap(ordered(queue, 0, 6).select(0, 1)))
          )",
     );
@@ -780,7 +780,7 @@ fn preserves_distinct_generated_callbacks() {
 
                   main!(host) -> (
                     args = host.args!()
-                    n = args.len()
+                    n = args.size()
                     r = built(n).ok_or({a: 0, b: 0, c: False})
                     host.println!("${show(r.a)} ${r.b.inspect()} ${r.c}")
                     host.exit!(0)

@@ -353,7 +353,7 @@ expect !'@'.is_ascii_letter() & !'['.is_ascii_letter()
 # The digits after any sign: at least one, and nothing else.
 u8_unsigned : List(U8) -> Result(U8, [Malformed, TooBig])
 u8_unsigned([]) -> Err(Malformed)
-u8_unsigned(digits) if digits.len() < 3 then u8_digits(digits, U8.zero)
+u8_unsigned(digits) if digits.size() < 3 then u8_digits(digits, U8.zero)
 u8_unsigned(digits) -> u8_checked(digits, U8.zero)
 
 # Digits too few to pass the word's top, so no step can carry out of it.

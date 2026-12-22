@@ -16,7 +16,7 @@ expect minus_minus(3) == 3 & minus_minus(-3) == -3
 spaced : (List(Int), Result(Nat, Str)) -> Result(Nat, Str)
 spaced([a, * rest], r) -> (
   total = rest .fold (0, |x, y| x + y)
-  Ok([a -total, - a, total *2] .len () + r ?)
+  Ok([a -total, - a, total *2] .size () + r ?)
 )
 spaced([], r) -> r
 
@@ -107,7 +107,7 @@ answer : Nat
 answer = 42
 
 pairs_of : (Nat, List(Nat)) -> Nat
-pairs_of(limit, all is [first, ==first, *rest]) if all.len() > limit then first + rest.len()
+pairs_of(limit, all is [first, ==first, *rest]) if all.size() > limit then first + rest.size()
 pairs_of(limit, [==limit, *_]) -> 1000
 pairs_of(_, [==answer]) -> answer
 pairs_of(_, _) -> 0

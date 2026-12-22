@@ -42,7 +42,7 @@ const EVERY_LIST: &str = r#"
 
     main!(host) -> (
       args = host.args!()
-      n = args.len()
+      n = args.size()
       turned = U8.wrap(65).rotate_left(n * 8)
       built = List.range(n + 2).map(|i| turned + U8.wrap(i))
       plain = List.range(n + 2).map(|i| U8.wrap(i + 97))
@@ -62,7 +62,7 @@ const EVERY_LIST: &str = r#"
       _ = host.stdout.write_some!(plain.append(10))
       _ = host.stdout.write_some!(empty.append(10))
       _ = host.stdout.write_some!(fixed.append(10))
-      _ = host.stdout.write_some!(built.drop(1).take(2).append(10))
+      _ = host.stdout.write_some!(built.drop(1).keep(2).append(10))
       _ = host.stdout.write_some!(read.concat(built).append(10))
       host.println!("${name} ${opened}")
       host.exit!(0)
@@ -80,7 +80,7 @@ const EVERY_LIST: &str = r#"
 const READ_ONLY: &str = r"
     main!(host) -> (
       args = host.args!()
-      n = args.len()
+      n = args.size()
       turned = U8.wrap(2).rotate_right(n)
       appended = if n > 5 then List.range(n).map(|_| turned) else []
       read = host.stdin.read_all!() is (
@@ -134,11 +134,11 @@ fn skips_ascii_validation_only_when_every_byte_fits() {
     let source = r#"
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
-          letters = List.range(input.stdin.len()).map(|n| U8.wrap(97 + n % 26))
+          letters = List.range(input.stdin.size()).map(|n| U8.wrap(97 + n % 26))
           bytes = letters.append(U8.wrap(127))
           text = Str.from_ascii(bytes).ok_or("")
           score = bytes.fold(0, |sum, x| sum + (if x < 97 then 200 if x < 128 then 1 else 300))
-          "${text.len()} ${score}"
+          "${text.size()} ${score}"
         )
         main!(host) -> host.run_stdin!(app)
     "#;
@@ -164,10 +164,10 @@ fn a_shared_validator_still_checks_unknown_input() {
     let source = r#"
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
-          letters = List.range(input.stdin.len()).map(|n| U8.wrap(97 + n % 26))
+          letters = List.range(input.stdin.size()).map(|n| U8.wrap(97 + n % 26))
           text = Str.from_ascii(letters).ok_or("")
           other = Str.from_ascii(input.stdin).ok_or("")
-          "${text.len()} ${other.len()}"
+          "${text.size()} ${other.size()}"
         )
         main!(host) -> host.run_stdin!(app)
     "#;
@@ -225,11 +225,11 @@ fn misses_that_only_pass_the_rest_on_skip_to_the_first_matching_byte() {
     let source = r#"
         after : (List(U8), Nat, Nat) -> Nat
         after([], at, base) -> base * 1000 + at
-        after(['!', *rest], at, base) -> base * 1000 + at * 10 + rest.len()
+        after(['!', *rest], at, base) -> base * 1000 + at * 10 + rest.size()
         after([_, *rest], at, base) -> after(MISS)
         main!(host) -> (
           text = host.stdin.read_all!().ok_or([])
-          host.println!("${after(text, 2, 3)} ${text.drop_while(|byte| byte != '!').len()}")
+          host.println!("${after(text, 2, 3)} ${text.drop_while(|byte| byte != '!').size()}")
           host.exit!(0)
         )
     "#;
@@ -337,7 +337,7 @@ fn split_searches_for_a_separator_read_from_input() {
           bytes is [first, second, *rest] else return host.exit!(1)
           separator = Str.from_utf8([first, second]).ok_or("")
           text = Str.from_utf8(rest).ok_or("")
-          host.println!(text.split(separator).map(.len()).inspect())
+          host.println!(text.split(separator).map(.size()).inspect())
           host.exit!(0)
         )
     "#;
@@ -393,7 +393,7 @@ fn singleton_bytes_survive_validation_and_a_decimal_suffix() {
         show([]) -> ""
         show([byte, *rest]) -> (
           first = Str.from_ascii([byte]).ok_or("?")
-          "${first}${rest.len()}${show(rest)}"
+          "${first}${rest.size()}${show(rest)}"
         )
         main!(host) -> (
           bytes = host.stdin.read_all!()

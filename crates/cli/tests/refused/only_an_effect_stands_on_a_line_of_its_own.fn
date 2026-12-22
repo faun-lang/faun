@@ -1,4 +1,4 @@
 main!(host) -> (
-  [1, 2].len()
+  [1, 2].size()
   host.exit!(0)
 )

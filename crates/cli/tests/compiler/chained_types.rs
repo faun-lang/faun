@@ -54,7 +54,7 @@ const BRANCHING: &str = r#"
 
         main!(host) -> (
           args = host.args!()
-          n = args.len()
+          n = args.size()
           host.println!("${round(n)} ${round(n + 1)} ${total(known, 0)}")
           host.exit!(0)
         )
@@ -144,7 +144,7 @@ fn a_type_built_once_and_folded_over_stays_a_buffer() {
 
         main!(host) -> (
           args = host.args!()
-          n = args.len()
+          n = args.size()
           host.println!("${total(built(n + 9, Start), 0)}")
           host.exit!(0)
         )

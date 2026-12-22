@@ -27,4 +27,4 @@ drawing!(count, got) -> (
 drew! : (Nat, List(U8), List(U8), Result(Nat, Nat)) => Result(List(U8), EntropyError)
 drew!(_, _, _, Err(_)) -> Err(EntropyUnavailable)
 drew!(_, _, [], Ok(_)) -> Err(EntropyUnavailable)
-drew!(count, got, bytes, Ok(_)) -> drawing!(count - bytes.len(), got.concat(bytes))
+drew!(count, got, bytes, Ok(_)) -> drawing!(count - bytes.size(), got.concat(bytes))

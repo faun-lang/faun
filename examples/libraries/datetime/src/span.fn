@@ -311,7 +311,7 @@ resigned(span, count, put)
 
 # The counts of `parts` that are not zero, each with its designator.
 written : List((Int, Str)) -> Str
-written(parts) -> parts.filter(|(count, _)| count != 0).map(|(count, letter)| "${count}${letter}").join("")
+written(parts) -> parts.keep_if(|(count, _)| count != 0).map(|(count, letter)| "${count}${letter}").join("")
 
 date_units : List((U8, Unit))
 date_units = [('Y', Year), ('M', Month), ('W', Week), ('D', Day)]
@@ -344,7 +344,7 @@ read_units(bytes, units, read) -> (
   after_fraction is [letter, *rest] else return (read.reverse(), bytes)
   units.drop_while(|(l, _)| l != letter.to_ascii_upper()) is [(_, unit), *later] else return (read.reverse(), bytes)
   whole = [(unit, Int.of_nat(count)), *read]
-  decimal = after_fraction.len() < after_count.len()
+  decimal = after_fraction.size() < after_count.size()
   if decimal return (whole.reverse().concat(fractional(unit, part)), rest_or_stop(rest))
   read_units(rest, later, whole)
 )
@@ -368,7 +368,7 @@ fractional(unit, part) -> (
     (Millisecond, units.milliseconds),
     (Microsecond, units.microseconds),
     (Nanosecond, units.nanoseconds),
-  ].filter(|(_, count)| count != 0)
+  ].keep_if(|(_, count)| count != 0)
 )
 
 # How many nanoseconds one of `unit` is, a day 24 hours and a week 7 days;
@@ -391,7 +391,7 @@ balanced(largest, nanos) -> (
   whole = Int.of_nat(nanos.abs())
   direction = nanos.is_negative().select(-1, 1)
   top = (largest < Hour).select(largest, Hour)
-  units = [Hour, Minute, Second, Millisecond, Microsecond, Nanosecond].filter(|unit| unit <= top)
+  units = [Hour, Minute, Second, Millisecond, Microsecond, Nanosecond].keep_if(|unit| unit <= top)
   (_, span) = units.fold((whole, Span.zero), |(left, span), unit| (
     size = unit_nanos(unit)
     taken = left / size

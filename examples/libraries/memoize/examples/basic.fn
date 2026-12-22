@@ -32,7 +32,7 @@ memo_len(items) -> (
 
 memo_walk : (List(Nat), Numbers) -> (Nat, Numbers)
 memo_walk([], memo) -> (0, memo)
-memo_walk([_, *rest], memo) -> memo.memoize(rest.len() + 1, rest, memo_step)
+memo_walk([_, *rest], memo) -> memo.memoize(rest.size() + 1, rest, memo_step)
 
 memo_step : (Numbers, List(Nat)) -> (Nat, Numbers)
 memo_step(memo, rest) -> (

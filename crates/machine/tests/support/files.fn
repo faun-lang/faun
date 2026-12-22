@@ -47,7 +47,7 @@ write_and_close!(file, bytes) -> (
   closing = file.close!()
   _ = writing?
   _ = closing?
-  Ok(bytes.len())
+  Ok(bytes.size())
 )
 
 refused! : (Result(File, IoError), Result(File, IoError), Result(File, IoError)) => Result(Nat, IoError)

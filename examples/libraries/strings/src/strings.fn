@@ -35,10 +35,10 @@ fallen(pattern, borders, border, value) -> (
 # Every place `pattern` begins in `text`, in order, overlapping ones too.
 # An empty pattern begins at every place, the end included.
 find_all : (List(a), List(a)) -> List(Nat) where Equatable(a)
-find_all(text, []) -> List.range(text.len() + 1)
+find_all(text, []) -> List.range(text.size() + 1)
 find_all(text, pattern) -> (
   borders = prefix_function(pattern)
-  matched(text, pattern, borders, pattern.len(), 0, 0, [])
+  matched(text, pattern, borders, pattern.size(), 0, 0, [])
 )
 
 # The first place `pattern` begins in `text`.
@@ -65,7 +65,7 @@ matched([value, *rest], pattern, borders, length, at, border, found) -> (
 z_function : List(a) -> List(Nat) where Equatable(a)
 z_function([]) -> []
 z_function(values) -> (
-  n = values.len()
+  n = values.size()
   (_, _, z) = List.range(n).drop(1).fold((0, 0, [0]), |(left, right, z), at| (
     known = if at < right then (right - at).min(z.get(at - left).ok_or(0)) else 0
     length = extended(values, known, at, n)
@@ -85,7 +85,7 @@ extended(values, length, at, n)
 # `b`, Levenshtein's distance, a row of the table at a time.
 edit_distance : (List(t), List(t)) -> Nat where Equatable(t)
 edit_distance(a, b) -> (
-  last = a.fold(List.range(b.len() + 1), |above, x| row_below(above, x, b))
+  last = a.fold(List.range(b.size() + 1), |above, x| row_below(above, x, b))
   last.last().ok_or(0)
 )
 
@@ -117,7 +117,7 @@ common_subsequence(a, b) -> (
   # A row for each suffix of `a`, the whole of it first, each saying how
   # long a common subsequence it has with each suffix of `b`, shortest
   # first.
-  rows = a.reverse().fold([List.repeat(0, b.len() + 1)], |rows, x| [suffix_row(rows.first().ok_or([]), x, b.reverse()), *rows])
+  rows = a.reverse().fold([List.repeat(0, b.size() + 1)], |rows, x| [suffix_row(rows.first().ok_or([]), x, b.reverse()), *rows])
   traced(a, b, rows, [])
 )
 
@@ -141,7 +141,7 @@ lengths(_, _, _, _, _) -> []
 traced : (List(a), List(a), List(List(Nat)), List(a)) -> List(a) where Equatable(a)
 traced([x, *xs], [y, *ys], rows, found) if x == y then traced(xs, ys, rows.drop(1), [x, *found])
 traced(whole is [_, *xs], bs is [_, *ys], rows is [row, next, *], found) -> (
-  if next.get(bs.len()).ok_or(0) >= row.get(ys.len()).ok_or(0)
+  if next.get(bs.size()).ok_or(0) >= row.get(ys.size()).ok_or(0)
     then traced(xs, bs, rows.drop(1), found)
     else traced(whole, ys, rows, found)
 )
@@ -175,6 +175,6 @@ expect edit_distance("kitten".to_utf8(), "sitting".to_utf8()) == 3 & edit_distan
 expect edit_distance("flaw".to_utf8(), "lawn".to_utf8()) == 2 & edit_distance([0].drop(1), [7]) == 1
 expect text_distance("café", "cafe") == 1 & edit_distance("café".to_utf8(), "cafe".to_utf8()) == 2
 expect scalars("aé€🦌") == [0x61, 0xe9, 0x20ac, 0x1f98c]
-expect common_subsequence("ABCBDAB".to_utf8(), "BDCABA".to_utf8()).len() == 4
+expect common_subsequence("ABCBDAB".to_utf8(), "BDCABA".to_utf8()).size() == 4
 expect common_subsequence([1, 2, 3, 4, 1], [3, 4, 1, 2, 1, 3]) == [3, 4, 1] & common_subsequence([1], [2]) == []
 expect common_subsequence("the quick fox".split(" "), "the lazy fox".split(" ")) == ["the", "fox"]

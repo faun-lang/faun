@@ -35,7 +35,7 @@ definition a parameter where that matters.
 
 There are no loops. A walk is one of three things:
 
-- **A list's own method,** `map`, `filter`, `any`, `find`, `zip`.
+- **A list's own method,** `map`, `keep_if`, `any`, `find`, `zip`.
 - **A fold.** `try_fold` stops at the first `Err`. A plain `fold` also stops
   reading in [the shapes the compiler recognizes](../../crates/barb/README.md#the-schedule),
   which is an optimization and not a promise.

@@ -1,6 +1,6 @@
 # A sequence of Unicode scalar values encoded as UTF-8.
 #
-# `len` counts bytes. `pad_start` and `pad_end` count Unicode scalar values.
+# `size` counts bytes. `pad_start` and `pad_end` count Unicode scalar values.
 # `trim` removes only ASCII whitespace.
 
 import nat {Succ}
@@ -13,10 +13,10 @@ Str : List(U8).(
   #
   # For text beyond ASCII that is more than the number of characters: `é` is two
   # bytes, and `🦌` is four.
-  len : Str -> Nat
-  len(Str(bytes)) -> bytes.len()
-  expect "deer".len() == 4
-  expect "café".len() == 5
+  size : Str -> Nat
+  size(Str(bytes)) -> bytes.size()
+  expect "deer".size() == 4
+  expect "café".size() == 5
 
   # The empty string, `""`.
   empty : Str
@@ -177,7 +177,7 @@ Str : List(U8).(
   # Every text ends with `""`. A suffix never matches part of a character. See
   # also `drop_suffix`.
   ends_with : (Str, Str) -> Bool
-  ends_with(Str(bytes), Str(suffix)) -> bytes.drop(bytes.len() - suffix.len()) == suffix
+  ends_with(Str(bytes), Str(suffix)) -> bytes.drop(bytes.size() - suffix.size()) == suffix
   expect "file.txt".ends_with(".txt")
   expect "file".ends_with("") & "".ends_with("")
   expect !"".ends_with("é") & !"é".ends_with("bé")
@@ -200,7 +200,7 @@ Str : List(U8).(
   # One suffix is removed, not every repeat of it.
   drop_suffix : (Str, Str) -> Str
   drop_suffix(Str(bytes), suffix)
-    if Str(bytes).ends_with(suffix) then Str(bytes.take(bytes.len() - suffix.len()))
+    if Str(bytes).ends_with(suffix) then Str(bytes.keep(bytes.size() - suffix.size()))
   drop_suffix(text, _) -> text
   expect "file.txt".drop_suffix(".txt") == "file"
   expect "file".drop_suffix(".txt") == "file"
@@ -217,7 +217,7 @@ Str : List(U8).(
   split_once(_, Str([])) -> Err(NotFound)
   split_once(Str(bytes), Str([first, *more])) -> (
     at = separator_index(bytes, first, more, 0)?
-    Ok({before: Str(bytes.take(at)), after: Str(bytes.drop(at + 1 + more.len()))})
+    Ok({before: Str(bytes.keep(at)), after: Str(bytes.drop(at + 1 + more.size()))})
   )
   expect "a=b=c".split_once("=") == Ok({before: "a", after: "b=c"})
   expect "a=".split_once("=") == Ok({before: "a", after: ""})
@@ -313,7 +313,7 @@ separator_index([_, *rest], first, more, at) -> separator_index(rest, first, mor
 lines_of : List(U8) -> List(Str)
 lines_of([]) -> []
 lines_of(bytes) -> bytes.find_index(|byte| byte == '\n') is (
-  Ok(at) then [Str(without_return(bytes.take(at))), *lines_of(bytes.drop(at + 1))]
+  Ok(at) then [Str(without_return(bytes.keep(at))), *lines_of(bytes.drop(at + 1))]
   Err(_) then [Str(bytes)]
 )
 

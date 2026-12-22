@@ -1,7 +1,7 @@
-error: `List(Nat)` has no field `lenn`
+error: `List(Nat)` has no field `sizee`
  --> a_misspelled_field_suggests_a_method_s_call.fn:2:19
   |
-2 | count(numbers) -> numbers.lenn
-  |                   ^^^^^^^^^^^^
+2 | count(numbers) -> numbers.sizee
+  |                   ^^^^^^^^^^^^^
   |
-  = help: did you mean `len()`?
+  = help: did you mean `size()`?

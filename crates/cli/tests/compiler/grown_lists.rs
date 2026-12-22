@@ -47,13 +47,13 @@ fn grown_lists_keep_each_claim_once() {
         rounds(Succ(left), big, sum) -> (
           first = big + left + 1
           grown = appended(40, first, [])
-          regrown = grown.take(10).append(first)
+          regrown = grown.keep(10).append(first)
           rounds(left, big, (sum + total(grown) + total(pushed(40, first, [])) + total(regrown)) % 1000003)
         )
 
         main!(host) -> (
           args = host.args!()
-          host.println!(rounds(120, 1180591620717411303424 * args.len(), 0).inspect())
+          host.println!(rounds(120, 1180591620717411303424 * args.size(), 0).inspect())
           host.exit!(0)
         )
         ",
@@ -87,7 +87,7 @@ const STRINGS: &str = r#"
     pushed(Succ(left), at, words) -> pushed(left, at + 3, [word(at), *words])
 
     weight : List(Str) -> Nat
-    weight(words) -> words.fold(0, |sum, each| (sum * 31 + each.len() + each.to_utf8().first().ok_or(0).to_nat()) % 1000003)
+    weight(words) -> words.fold(0, |sum, each| (sum * 31 + each.size() + each.to_utf8().first().ok_or(0).to_nat()) % 1000003)
 
     rounds : (Nat, Nat) -> Nat
     rounds(0, sum) -> sum
@@ -98,13 +98,13 @@ const STRINGS: &str = r#"
       known = ["a", "bb", "ccc"].concat(grown).concat(["dddd"])
       turned = joined.reverse()
       changed = grown.set(3, word(left + 5))
-      regrown = grown.take(10).append("x")
+      regrown = grown.keep(10).append("x")
       rounds(left, (sum + weight(joined) + weight(known) + weight(turned) + weight(changed) + weight(regrown)) % 1000003)
     )
 
     main!(host) -> (
       args = host.args!()
-      host.println!(rounds(120 + args.len(), 0).inspect())
+      host.println!(rounds(120 + args.size(), 0).inspect())
       host.exit!(0)
     )
 "#;
@@ -149,10 +149,10 @@ fn list_shared_on_entry_to_an_appending_loop_is_copied() {
 
         main!(host) -> (
           args = host.args!()
-          base = List.repeat(U32.wrap(args.len()), 5).append(7)
+          base = List.repeat(U32.wrap(args.size()), 5).append(7)
           first = grown(base, 1)
           second = grown(base, 2)
-          sums = [base.sum(), first.sum(), second.sum(), U32.wrap(first.len() + second.len())]
+          sums = [base.sum(), first.sum(), second.sum(), U32.wrap(first.size() + second.size())]
           host.println!(sums.map(|sum| sum.inspect()).join(" "))
           host.exit!(0)
         )
@@ -192,20 +192,20 @@ const TEXTS: &str = r#"
     named(names, Succ(left)) -> named(names.append(left.inspect()), left)
 
     weight : List(Str) -> Nat
-    weight(words) -> words.fold(0, |sum, each| (sum * 31 + each.len()) % 1000003)
+    weight(words) -> words.fold(0, |sum, each| (sum * 31 + each.size()) % 1000003)
 
     rounds : (Nat, Nat) -> Nat
     rounds(0, sum) -> sum
     rounds(Succ(left), sum) -> (
       text = Str.from_ascii(spelled([], 600 + left * 37, left)).ok_or("")
-      words = text.split(" ").filter(|word| !word.is_empty())
+      words = text.split(" ").keep_if(|word| !word.is_empty())
       names = named([], 50 + left)
-      rounds(left, (sum + weight(words) + weight(names) + text.len()) % 1000003)
+      rounds(left, (sum + weight(words) + weight(names) + text.size()) % 1000003)
     )
 
     main!(host) -> (
       args = host.args!()
-      host.println!(rounds(20 + args.len(), 0).inspect())
+      host.println!(rounds(20 + args.size(), 0).inspect())
       host.exit!(0)
     )
 "#;

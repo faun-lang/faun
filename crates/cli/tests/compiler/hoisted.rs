@@ -30,19 +30,19 @@ fn hoists_string_list_from_loop() {
 
         walk : (Nat, Nat, List(U8)) -> Str
         walk(0, total, out) -> (
-          front = Str.from_utf8(out.take(24)).ok_or("")
-          "${out.len()} ${total} ${front}"
+          front = Str.from_utf8(out.keep(24)).ok_or("")
+          "${out.size()} ${total} ${front}"
         )
         walk(Succ(left), total, out) -> (
           words = ["the", "quick", "brown", "fox"].map(|word| word.to_utf8())
           word = words.get(left % 4).ok_or([])
           grown = words.append("over".to_utf8())
-          walk(left, total + grown.len(), out.concat(word).append(' '))
+          walk(left, total + grown.size(), out.concat(word).append(' '))
         )
 
         main!(host) -> (
           args = host.args!()
-          host.println!(walk(9 + args.len(), 0, []))
+          host.println!(walk(9 + args.size(), 0, []))
           host.exit!(0)
         )
         "#,
@@ -138,11 +138,11 @@ fn write_records_source() -> String {
 
         main!(host) -> (
           args = host.args!()
-          at = 149 + args.len()
+          at = 149 + args.size()
           row = rows.get(at).ok_or({{name: "none", tags: [], size: Small(0)}})
           grown = row.tags.append("more")
           tags = row.tags.join(",")
-          host.println!("${{row.name}} ${{tags}} ${{grown.len()}} ${{measure(row.size)}} ${{rows.len()}}")
+          host.println!("${{row.name}} ${{tags}} ${{grown.size()}} ${{measure(row.size)}} ${{rows.size()}}")
           host.exit!(0)
         )
         "#,

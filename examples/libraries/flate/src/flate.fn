@@ -94,17 +94,17 @@ gzip_members(input, at, out) -> (
   trailer = (end + 7) / 8
   input.drop(trailer) is [a, b, c, d, e, f, g, h, *] else return Err(Truncated)
   if U32.of_le_bytes(a, b, c, d) != crc32(member) return Err(ChecksumMismatch)
-  if U32.of_le_bytes(e, f, g, h) != U32.wrap(member.len()) return Err(LengthMismatch)
+  if U32.of_le_bytes(e, f, g, h) != U32.wrap(member.size()) return Err(LengthMismatch)
   next = trailer + 8
   joined = out.concat(member)
-  if next >= input.len() return Ok(joined)
+  if next >= input.size() return Ok(joined)
   gzip_members(input, next, joined)
 )
 
 # Where the deflated data of the gzip member at `at` starts.
 gzip_header : (List(U8), Nat) -> Result(Nat, InflateError)
 gzip_header(input, at) -> (
-  if at + 10 > input.len() return Err(Truncated)
+  if at + 10 > input.size() return Err(Truncated)
   if byte(input, at) != 0x1f | byte(input, at + 1) != 0x8b | byte(input, at + 2) != 8 return Err(BadHeader)
   flags = byte(input, at + 3)
   # The reserved flags must be clear.
@@ -113,7 +113,7 @@ gzip_header(input, at) -> (
   name = if (flags & 8) == 0 then extra else past_zero(input, extra)?
   comment = if (flags & 16) == 0 then name else past_zero(input, name)?
   header_crc = if (flags & 2) == 0 then comment else comment + 2
-  if header_crc > input.len() return Err(Truncated)
+  if header_crc > input.size() return Err(Truncated)
   Ok(header_crc)
 )
 
@@ -155,14 +155,14 @@ gzip_compress(input, level) -> (
     _ then 0
   )
   (a, b, c, d) = crc32(input).to_le_bytes()
-  (e, f, g, h) = U32.wrap(input.len()).to_le_bytes()
+  (e, f, g, h) = U32.wrap(input.size()).to_le_bytes()
   [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, extra, 255].concat(deflate(input, level)).concat([a, b, c, d, e, f, g, h])
 )
 
 # The output of the stream starting at bit `start`, and the bit just past
 # its final block.
 inflate_at : (List(U8), Nat) -> Result((List(U8), Nat), InflateError)
-inflate_at(input, start) -> blocks(input, input.len() * 8, start, [])
+inflate_at(input, start) -> blocks(input, input.size() * 8, start, [])
 
 blocks : (List(U8), Nat, Nat, List(U8)) -> Result((List(U8), Nat), InflateError)
 blocks(input, total, bit, out) -> (
@@ -196,7 +196,7 @@ stored(input, total, bit, out) -> (
   if length + complement != 65535 return Err(BadStoredLength)
   start = at + 4
   if (start + length) * 8 > total return Err(Truncated)
-  Ok((out.concat(input.drop(start).take(length)), (start + length) * 8))
+  Ok((out.concat(input.drop(start).keep(length)), (start + length) * 8))
 )
 
 # A Huffman code read through a table indexed by its next bits, least
@@ -230,7 +230,7 @@ huffman(lengths, lone) -> (
   firsts = first_codes(counts, 1, 0, [0])
   quick = width.min(quick_bits)
   size = 1 << quick
-  (_, table) = lengths.enumerate().fold((firsts, List.repeat(0, size)), |(next, table), (symbol, length)|
+  (_, table) = lengths.with_index().fold((firsts, List.repeat(0, size)), |(next, table), (symbol, length)|
     if length == 0 then (next, table)
     else (
       code = next.get(length).ok_or(0)
@@ -252,7 +252,7 @@ place(table, at, length, size, entry)
 # length, which is the order of their codes.
 in_code_order : List(Nat) -> List(Nat)
 in_code_order(lengths) ->
-  lengths.enumerate().filter(|(_, length)| length > 0).sort_on(|(symbol, length)| length * 512 + symbol).map(|(symbol, _)| symbol)
+  lengths.with_index().keep_if(|(_, length)| length > 0).sort_on(|(symbol, length)| length * 512 + symbol).map(|(symbol, _)| symbol)
 
 # How many codes of the longest length are left unused, or `BadCode`
 # where some length has more codes than are left for it.
@@ -326,13 +326,13 @@ dynamic_header(input, total, bit) -> (
   lengths_start = bit + 14 + length_count * 3
   if lengths_start > total return Err(Truncated)
   order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
-  code_lengths = order.take(length_count).enumerate().fold(List.repeat(0, 19), |lengths, (i, symbol)|
+  code_lengths = order.keep(length_count).with_index().fold(List.repeat(0, 19), |lengths, (i, symbol)|
     lengths.set(symbol, bits(input, bit + 14 + i * 3, 3)))
   length_code = huffman(code_lengths, False)?
   (lengths, start) = code_lengths_read(input, total, length_code, lengths_start, literal_count + distance_count, [])?
   # A block with no end-of-block code could never end.
   if lengths.get(256).ok_or(0) == 0 return Err(BadCode)
-  literals = huffman(lengths.take(literal_count), True)?
+  literals = huffman(lengths.keep(literal_count), True)?
   distances = huffman(lengths.drop(literal_count), True)?
   Ok((literals, distances, start))
 )
@@ -340,9 +340,9 @@ dynamic_header(input, total, bit) -> (
 # `count` code lengths, read through the code-length code, with its runs.
 code_lengths_read : (List(U8), Nat, Huffman, Nat, Nat, List(Nat)) -> Result((List(Nat), Nat), InflateError)
 code_lengths_read(input, total, code, bit, count, lengths) -> (
-  if lengths.len() == count return Ok((lengths, bit))
+  if lengths.size() == count return Ok((lengths, bit))
   # A run past the last length is rejected.
-  if lengths.len() > count return Err(BadCode)
+  if lengths.size() > count return Err(BadCode)
   (symbol, at) = decode(input, total, code, bit)?
   if symbol < 16 return code_lengths_read(input, total, code, at, count, lengths.append(symbol))
   (value, extra, least) = symbol is (
@@ -369,8 +369,8 @@ codes(input, total, literals, distances, bit, out) -> (
   (distance_symbol, at2) = decode(input, total, distances, after_length)?
   distance_table.get(distance_symbol) is Ok(distance_entry) else return Err(BadDistance)
   (distance, after) = extra(input, total, distance_entry, at2)?
-  if distance > out.len() return Err(BadDistance)
-  codes(input, total, literals, distances, after, copy(out, out.len() - distance, length))
+  if distance > out.size() return Err(BadDistance)
+  codes(input, total, literals, distances, after, copy(out, out.size() - distance, length))
 )
 
 # A base read from its table's entry, plus its extra bits, and the bit
@@ -386,7 +386,7 @@ extra(input, total, (base, count), bit) -> (
 # that overlaps what it writes repeats it, a byte at a time.
 copy : (List(U8), Nat, Nat) -> List(U8)
 copy(out, from, length)
-  if from + length <= out.len() then out.concat(out.drop(from).take(length))
+  if from + length <= out.size() then out.concat(out.drop(from).keep(length))
   else repeat(out, from, length)
 
 # `left` bytes from `from` on appended, one at a time.

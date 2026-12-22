@@ -10,7 +10,7 @@ const LINES: &str = r#"import std.host {Host, Reader}
       (_, read) = Reader.new(host.stdin).fold_lines!([], |lines, line| lines.append(Str.from_utf8(line).ok_or("?")))
       read is Ok(lines) else return host.exit!(1)
       joined = lines.join("|")
-      host.println!("|${joined}| ${lines.len()}")
+      host.println!("|${joined}| ${lines.size()}")
       host.exit!(0)
     )"#;
 
@@ -93,7 +93,7 @@ fn whole_input_reads_twice() {
         "whole-input",
         "main!(host) -> (
            read = host.stdin.read_all!()
-           host.println!(\"${read.map_ok(|bytes| bytes.len())}\")
+           host.println!(\"${read.map_ok(|bytes| bytes.size())}\")
            host.exit!(0)
          )",
     );

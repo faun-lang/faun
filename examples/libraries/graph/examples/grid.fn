@@ -24,8 +24,8 @@ Maze : {width: Nat, height: Nat, walls: List(Nat)}.(
     x = cell % width
     y = cell / width
     beside = [(x > 0, cell - 1), (x + 1 < width, cell + 1), (y > 0, cell - width), (y + 1 < height, cell + width)]
-    inside = beside.filter(|(within, _)| within)
-    open = inside.filter(|(_, next)| !walls.contains(next))
+    inside = beside.keep_if(|(within, _)| within)
+    open = inside.keep_if(|(_, next)| !walls.contains(next))
     open.map(|(_, next)| {target: next, weight: 1})
   )
 
@@ -41,7 +41,7 @@ Maze : {width: Nat, height: Nat, walls: List(Nat)}.(
 forward_steps : (Maze, Nat) -> List((Nat, Nat, Nat))
 forward_steps(maze, cell) -> (
   steps = maze.edges_from(cell)
-  later = steps.filter(|step| step.target > cell)
+  later = steps.keep_if(|step| step.target > cell)
   later.map(|step| (cell, step.target, step.weight))
 )
 

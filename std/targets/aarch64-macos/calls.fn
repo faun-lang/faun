@@ -132,7 +132,7 @@ reuse!(socket) -> option!(socket, 65535, 4, [1, 0, 0, 0])
 sockaddr : Address -> List(U8)
 sockaddr(address) -> (
   linux = linux_sockaddr(address)
-  [U8.wrap(linux.len()), U8.wrap(family(address))].concat(linux.drop(2))
+  [U8.wrap(linux.size()), U8.wrap(family(address))].concat(linux.drop(2))
 )
 expect sockaddr({ip: V4(0x7f000001), port: 8080}) == [16, 2, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
 
@@ -197,7 +197,7 @@ changes!(watcher, timeout) -> (
 # What `events` says from the event at `at`, after `found`.
 changes_from : (List(U8), Nat, List(Change)) -> List(Change)
 changes_from(events, at, found)
-  if at + 32 > events.len() then found
+  if at + 32 > events.size() then found
   else changes_from(events, at + 32, changed(found, number_at(events, at, 4), number_at(events, at + 8, 2), number_at(events, at + 10, 2)))
 expect changes_from(kevent(5, reading).concat(kevent(6, writing)), 0, []) == [Readable(5), Writable(6)]
 expect changes_from(kevent(2, signal), 0, []) == [Stopping]

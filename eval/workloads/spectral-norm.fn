@@ -25,7 +25,7 @@ entry(i, j) -> (
 # `u` multiplied by the matrix whose entries `at` gives by row and column:
 # each row's entries times `u`, summed left to right.
 times : (List(F64), (F64, F64) -> F64) -> List(F64)
-times(u, at) -> List.range(u.len()).map(|i| (
+times(u, at) -> List.range(u.size()).map(|i| (
   row = F64.round_of_nat(i)
   (_, sum) = u.fold((0.0, 0.0), |(column, sum), x| (column + 1.0, sum + at(row, column) * x))
   sum

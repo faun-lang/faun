@@ -39,7 +39,7 @@ describe([a, b, *]) -> a * b
 expect describe([]) == 0 & describe([5]) == 5 & describe([2, 3]) == 5 & describe([2, 3, 4]) == 6
 
 tail_len : List(Nat) -> Nat
-tail_len([_, *rest]) -> rest.len()
+tail_len([_, *rest]) -> rest.size()
 tail_len([]) -> 0
 
 expect tail_len([1, 2, 3]) == 2 & tail_len([]) == 0

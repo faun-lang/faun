@@ -84,7 +84,7 @@ fn program() -> (Package, String) {
         show(Err(NotFinite)) -> \"NotFinite\"
 
         main!(host) -> (
-          zero = host.args!().len() - 1
+          zero = host.args!().size() - 1
         ",
     );
     let mut expected = String::new();

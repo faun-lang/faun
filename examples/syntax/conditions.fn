@@ -52,7 +52,7 @@ expect parsed(True, "x").is_err()
 # What the pattern binds is seen where the test is known to have held: the
 # rest of an `&` chain, and the `then` of an `if` asking it.
 present : List(Result(Nat, [Gone])) -> Nat
-present(results) -> results.filter(|result| result is Ok(_)).len()
+present(results) -> results.keep_if(|result| result is Ok(_)).size()
 
 doubled : Result(Nat, [Gone]) -> Nat
 doubled(r) -> if r is Ok(v) & v < 100 then v * 2 else 0
@@ -199,7 +199,7 @@ expect completed([Done, Skipped, Done]) == Ok(2) & completed([Done, Failed]) == 
 # where the branch is.
 tally : (List(Nat), Bool) -> (Nat, Nat)
 tally(xs, strict) -> (
-  count = xs.len()
+  count = xs.size()
   total = xs.sum()
   (count, total) = if strict then (count + 1, total * 2) else (count, total)
   (count, total)

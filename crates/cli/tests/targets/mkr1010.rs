@@ -172,8 +172,8 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
 
         main!(host) -> (
           squares = build!(host.timer, 100, [])
-          kept = squares.map(|n| n + 1).filter(|n| n % 3 == 0)
-          host.exit!(U8.wrap(kept.sum() + squares.reverse().len()))
+          kept = squares.map(|n| n + 1).keep_if(|n| n % 3 == 0)
+          host.exit!(U8.wrap(kept.sum() + squares.reverse().size()))
         )",
     ),
     // Bytes are copied from and to addresses no word is loaded from.
@@ -185,7 +185,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
 
         shift!(timer, n, bytes) -> (
           timer.sleep_ms!(1)
-          if n == 0 then bytes else shift!(timer, n - 1, bytes.drop(1).concat(bytes.take(9)).take(40))
+          if n == 0 then bytes else shift!(timer, n - 1, bytes.drop(1).concat(bytes.keep(9)).keep(40))
         )
 
         main!(host) -> (
@@ -228,7 +228,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
         "turn!(timer, n, kept) -> (
           timer.sleep_ms!(1)
           next = List.range(n % 37).map(|k| k * n)
-          if n == 0 then kept else turn!(timer, n - 1, [next, *kept].take(20))
+          if n == 0 then kept else turn!(timer, n - 1, [next, *kept].keep(20))
         )
 
         main!(host) -> (

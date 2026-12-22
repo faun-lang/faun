@@ -16,7 +16,7 @@ part1(input) -> parse(input).sum()
 # never enters the basement returns 0, which no position is.
 part2 : Str -> Nat
 part2(input) -> parse(input)
-  .trail(0, Int.add)
+  .running_fold(0, Int.add)
   .find_index(.equals(-1))
   .map_ok(.add(1))
   .ok_or(0)

@@ -62,7 +62,7 @@ named(key, k) -> (
 # first and runs as frequent in order.
 shares : (List(U64), Nat) -> List(Str)
 shares(codes, k) -> (
-  total = codes.len() - k + 1
+  total = codes.size() - k + 1
   runs(codes, k).to_list().sort_on(|(key, count)| (Reverse(count), key)).map(|(key, count)| (
     share = 100.0 * F64.of_u32(count) / F64.round_of_nat(total)
     "${named(key, k)} ${share.to_fixed(3)}"
@@ -73,7 +73,7 @@ shares(codes, k) -> (
 occurrences : (List(U64), Str) -> Str
 occurrences(codes, run) -> (
   key = run.to_utf8().fold(0, |key, base| key.shift_left(2) | code(base))
-  "${runs(codes, run.len()).get(key).ok_or(0)}\t${run}"
+  "${runs(codes, run.size()).get(key).ok_or(0)}\t${run}"
 )
 
 counted : List(Str) -> List(Str)

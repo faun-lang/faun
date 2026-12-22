@@ -81,7 +81,7 @@ fn counts_bits_one_word_at_a_time() {
 
                  main!(host) -> (
                    args = host.args!()
-                   host.exit!(U8.wrap({word}.wrap(args.len()).{method}()))
+                   host.exit!(U8.wrap({word}.wrap(args.size()).{method}()))
                  )"
             );
             let prepared = TARGET
@@ -111,7 +111,7 @@ fn folded_list(number: &str) -> String {
 
          main!(host) -> (
            args = host.args!()
-           list = List.range(args.len() + 9).map(|n| {number}.wrap(n * 4000000000))
+           list = List.range(args.size() + 9).map(|n| {number}.wrap(n * 4000000000))
            doubled = list.concat(list.reverse())
            total = doubled.fold({number}.wrap(1), |sum, x| sum * 31 + x)
            host.exit!(U8.wrap(total.to_nat() % 100))
@@ -199,7 +199,7 @@ fn float_checks(float: &str, patterns: [u64; 5]) -> String {
 
          main!(host) -> (
            args = host.args!()
-           host.exit!(U8.wrap(from(args.len())))
+           host.exit!(U8.wrap(from(args.size())))
          )"
     )
 }

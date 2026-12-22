@@ -27,7 +27,7 @@ in `exit!` or in a runner such as `run!`:
 
 ```ruby ignore
 main!(host) -> (
-  host.println!("${host.args!().len()} arguments")
+  host.println!("${host.args!().size()} arguments")
   host.exit!(0)
 )
 ```

@@ -64,7 +64,7 @@ Position : {
     fullmoves: 1,
   })
   expect Position.start.to_fen() == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
-  expect Position.start.legal_moves().len() == 20
+  expect Position.start.legal_moves().size() == 20
 
   # The position a FEN writes: the board, the side to move, the castling
   # rights, the en passant square, and the two clocks, parted by spaces.
@@ -76,7 +76,7 @@ Position : {
   # not to move in check.
   from_fen : Str -> Result(Position, FenError)
   from_fen(text) -> (
-    fields = text.trim().split(" ").filter(|field| !field.is_empty())
+    fields = text.trim().split(" ").keep_if(|field| !field.is_empty())
     (placement, side, rights, passing, clocks) = fields is (
       [a, b, c, d] then (a, b, c, d, ["0", "1"])
       [a, b, c, d, e, f] then (a, b, c, d, [e, f])
@@ -186,9 +186,9 @@ Position : {
   # Every legal move of the side to move: those its pieces may make that
   # leave its own king unattacked.
   legal_moves : Position -> List(Move)
-  legal_moves(position) -> candidates(position).filter(|move| leaves_king_safe(position, move))
-  expect Position.start.legal_moves().len() == 20
-  expect Position.start.legal_moves().map(Move.to_uci).take(3) == ["b1a3", "b1c3", "g1f3"]
+  legal_moves(position) -> candidates(position).keep_if(|move| leaves_king_safe(position, move))
+  expect Position.start.legal_moves().size() == 20
+  expect Position.start.legal_moves().map(Move.to_uci).keep(3) == ["b1a3", "b1c3", "g1f3"]
 
   # The position after `move`, where it is one of this position's legal
   # moves, and `IllegalMove` holding the move where it is not: no piece of
@@ -215,7 +215,7 @@ Position : {
     # Every position one move from the start, each move found by
     # `legal_moves` and so played unchecked.
     replies = Position.start.legal_moves().map(|move| Position.start.play_unchecked(move))
-    replies.len() == 20 & replies.all(|after| after.turn() == Black & after.legal_moves().len() == 20)
+    replies.size() == 20 & replies.all(|after| after.turn() == Black & after.legal_moves().size() == 20)
   )
 
   equals : (Position, Position) -> Bool
@@ -336,9 +336,9 @@ promoting(from, to)
 # every move alike.
 castles : Position -> List(Move)
 castles(Position({board, turn, castling, *})) -> CastlingSide.all
-  .filter(|side| castling.has(turn, side))
+  .keep_if(|side| castling.has(turn, side))
   .map(|side| (side, castle_squares(turn, side)))
-  .filter(|(_, castle)| castle.empty.all(|square| board.piece_at(square) == Err(Empty)) &
+  .keep_if(|(_, castle)| castle.empty.all(|square| board.piece_at(square) == Err(Empty)) &
     castle.safe.all(|square| !board.is_attacked(square, !turn)))
   .map(|(_, castle)| plain(castle.king_from, castle.king_to))
 

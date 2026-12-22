@@ -109,7 +109,7 @@ fn program() -> (Package, String) {
     let mut source = String::from(
         "
         main!(host) -> (
-          zero = host.args!().len() - 1
+          zero = host.args!().size() - 1
         ",
     );
     let mut expected = String::new();

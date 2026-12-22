@@ -30,7 +30,7 @@ fn argument_preserves_non_utf8_bytes() {
             target,
             r#"main!(host) -> (
               args = host.args!()
-              turned = U8.wrap(65).rotate_left(args.len() * 8)
+              turned = U8.wrap(65).rotate_left(args.size() * 8)
               _ = host.stdout.write_some!([turned])
               args = host.args!()
               argument = args.get(1).ok_or([])
@@ -83,7 +83,7 @@ fn arguments_stay_as_they_were() {
         "late-arguments",
         r#"main!(host) -> (
           args = host.args!()
-          host.println!("${args.len()}")
+          host.println!("${args.size()}")
           opened = host.files.open!("there is no such file", Read)
           none = opened is (
             Err(_) then "none"

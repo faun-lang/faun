@@ -377,7 +377,7 @@ U64 : Nat.(
 # The digits after any sign: at least one, and nothing else.
 u64_unsigned : List(U8) -> Result(U64, [Malformed, TooBig])
 u64_unsigned([]) -> Err(Malformed)
-u64_unsigned(digits) if digits.len() < 20 then u64_digits(digits, U64.zero)
+u64_unsigned(digits) if digits.size() < 20 then u64_digits(digits, U64.zero)
 u64_unsigned(digits) -> u64_checked(digits, U64.zero)
 
 # Digits too few to pass the word's top, so no step can carry out of it.

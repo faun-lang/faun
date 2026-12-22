@@ -50,11 +50,11 @@ Kahn = {ready: List(Nat), degrees: Map(Nat, Nat)}
 
 toposort : List(List(Nat)) -> Result(List(Nat), [Cycle])
 toposort(graph) -> (
-  nodes = List.range(graph.len())
+  nodes = List.range(graph.size())
   degrees = Map.counted(graph.flatten())
-  ready = nodes.filter(|node| degrees.get(node).ok_or(0) == 0)
+  ready = nodes.keep_if(|node| degrees.get(node).ok_or(0) == 0)
   order = taken(graph, {ready, degrees}, [])
-  if order.len() == nodes.len() then Ok(order) else Err(Cycle)
+  if order.size() == nodes.size() then Ok(order) else Err(Cycle)
 )
 
 taken : (List(List(Nat)), Kahn, List(Nat)) -> List(Nat)

@@ -16,13 +16,13 @@ struct Case {
 /// Each status follows from `xs`, `[0, 1, 2, 3, 4]`, and `n`, its length.
 const CASES: &[Case] = &[
     Case {
-        name: "len",
-        expression: "xs.len() + xs.take(0).len()",
+        name: "size",
+        expression: "xs.size() + xs.keep(0).size()",
         expected: 5,
     },
     Case {
         name: "is_empty",
-        expression: "xs.is_empty().to_nat() + xs.take(0).is_empty().to_nat() * 2",
+        expression: "xs.is_empty().to_nat() + xs.keep(0).is_empty().to_nat() * 2",
         expected: 2,
     },
     Case {
@@ -33,22 +33,22 @@ const CASES: &[Case] = &[
     // Dropped past its end, a list is empty wherever it starts.
     Case {
         name: "drop past the end",
-        expression: "xs.drop(7).len() + xs.drop(7).append(9).get(0).ok_or(0) * 10 + xs.drop(9).concat([4]).len() * 100",
+        expression: "xs.drop(7).size() + xs.drop(7).append(9).get(0).ok_or(0) * 10 + xs.drop(9).concat([4]).size() * 100",
         expected: 190,
     },
     Case {
         name: "taken and dropped past the end",
-        expression: "xs.drop(6).take(3).len() + xs.drop(6).drop(2).len() * 10 + xs.drop(5).append(7).append(8).get(1).ok_or(0) * 20",
+        expression: "xs.drop(6).keep(3).size() + xs.drop(6).drop(2).size() * 10 + xs.drop(5).append(7).append(8).get(1).ok_or(0) * 20",
         expected: 160,
     },
     Case {
         name: "concat",
-        expression: "xs.concat([7, 8]).get(6).ok_or(0) + xs.concat([7, 8]).len() * 10",
+        expression: "xs.concat([7, 8]).get(6).ok_or(0) + xs.concat([7, 8]).size() * 10",
         expected: 78,
     },
     Case {
         name: "prepend",
-        expression: "xs.prepend(9).get(0).ok_or(0) + xs.prepend(9).len() * 10",
+        expression: "xs.prepend(9).get(0).ok_or(0) + xs.prepend(9).size() * 10",
         expected: 69,
     },
     Case {
@@ -63,22 +63,22 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "flat_map",
-        expression: "xs.flat_map(|x| [x, x]).len()",
+        expression: "xs.flat_map(|x| [x, x]).size()",
         expected: 10,
     },
     Case {
         name: "flatten",
-        expression: "[[1, 2], [], [3]].flatten().len()",
+        expression: "[[1, 2], [], [3]].flatten().size()",
         expected: 3,
     },
     Case {
         name: "join",
-        expression: "[[1], [2, 3], [4]].join([0, 0]).len() + [[7]].join([0]).len() * 10",
+        expression: "[[1], [2, 3], [4]].join([0, 0]).size() + [[7]].join([0]).size() * 10",
         expected: 18,
     },
     Case {
-        name: "filter",
-        expression: "xs.filter(|x| x % 2 == 1).fold(0, |s, x| s + x)",
+        name: "keep_if",
+        expression: "xs.keep_if(|x| x % 2 == 1).fold(0, |s, x| s + x)",
         expected: 4,
     },
     Case {
@@ -107,23 +107,23 @@ const CASES: &[Case] = &[
         expected: 43_210 % 256,
     },
     Case {
-        name: "trail",
-        expression: "xs.trail(0, |s, x| s + x).get(4).ok_or(0) + xs.trail(0, |s, x| s + x).len() * 20",
+        name: "running_fold",
+        expression: "xs.running_fold(0, |s, x| s + x).get(4).ok_or(0) + xs.running_fold(0, |s, x| s + x).size() * 20",
         expected: 110,
     },
     Case {
         name: "reverse",
-        expression: "xs.reverse().get(0).ok_or(9) + xs.reverse().len() * 10",
+        expression: "xs.reverse().get(0).ok_or(9) + xs.reverse().size() * 10",
         expected: 54,
     },
     Case {
         name: "first",
-        expression: "xs.first().ok_or(9) + xs.take(0).first().ok_or(9) * 10",
+        expression: "xs.first().ok_or(9) + xs.keep(0).first().ok_or(9) * 10",
         expected: 90,
     },
     Case {
         name: "last",
-        expression: "xs.last().ok_or(9) + xs.take(0).last().ok_or(9) * 10",
+        expression: "xs.last().ok_or(9) + xs.keep(0).last().ok_or(9) * 10",
         expected: 94,
     },
     Case {
@@ -138,7 +138,7 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "set",
-        expression: "xs.set(1, 7).get(1).ok_or(0) + xs.set(n, 7).len() * 10 + xs.set(n, 7).get(4).ok_or(0) * 100",
+        expression: "xs.set(1, 7).get(1).ok_or(0) + xs.set(n, 7).size() * 10 + xs.set(n, 7).get(4).ok_or(0) * 100",
         expected: (7 + 50 + 400) % 256,
     },
     Case {
@@ -162,18 +162,18 @@ const CASES: &[Case] = &[
         expected: 4 + 2 * 100,
     },
     Case {
-        name: "take",
-        expression: "xs.take(2).len() + xs.take(9).len() * 10",
+        name: "keep",
+        expression: "xs.keep(2).size() + xs.keep(9).size() * 10",
         expected: 52,
     },
     Case {
         name: "drop",
-        expression: "xs.drop(1).get(0).ok_or(9) + xs.drop(9).len() * 10",
+        expression: "xs.drop(1).get(0).ok_or(9) + xs.drop(9).size() * 10",
         expected: 1,
     },
     Case {
-        name: "take_while",
-        expression: "xs.take_while(|x| x % 4 == x).len()",
+        name: "keep_while",
+        expression: "xs.keep_while(|x| x % 4 == x).size()",
         expected: 4,
     },
     Case {
@@ -183,12 +183,12 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "range",
-        expression: "List.range(n).fold(0, |s, x| s + x) + List.range(0).len()",
+        expression: "List.range(n).fold(0, |s, x| s + x) + List.range(0).size()",
         expected: 10,
     },
     Case {
         name: "repeat",
-        expression: "List.repeat(7, 3).fold(0, |s, x| s + x) + List.repeat(7, 0).len()",
+        expression: "List.repeat(7, 3).fold(0, |s, x| s + x) + List.repeat(7, 0).size()",
         expected: 21,
     },
 ];
@@ -212,7 +212,7 @@ fn functions_match_ori() {
 
                  main!(host) -> (
                    args = host.args!()
-                   n = 4 + small(args.len())
+                   n = 4 + small(args.size())
                    xs = [0, 1, 2, 3, n - 1]
                    host.exit!(U8.wrap({expression}))
                  )"
@@ -224,7 +224,7 @@ fn functions_match_ori() {
 
 /// A list's first elements are the same buffer containing fewer, so taking
 /// them, splitting a list, and cutting one into blocks copy nothing: the
-/// standard library's walk for `take` becomes a view, and no walk is left.
+/// standard library's walk for `keep` becomes a view, and no walk is left.
 #[test]
 fn take_is_view() {
     let package = Package::new(
@@ -239,9 +239,9 @@ fn take_is_view() {
            cut = xs.blocks(3)
            (front, back) = xs.split_at(2)
            [
-             xs.take(4).fold(0, |s, x| s * 10 + x),
-             xs.take(99).len(),
-             front.len() * 10 + back.len(),
+             xs.keep(4).fold(0, |s, x| s * 10 + x),
+             xs.keep(99).size(),
+             front.size() * 10 + back.size(),
              cut.complete.map(|b| b.fold(0, |s, x| s * 10 + x)).fold(0, |s, x| s + x),
              cut.remainder.fold(0, |s, x| s * 10 + x),
            ].map(|n| n.inspect()).join(\",\")
@@ -278,7 +278,7 @@ fn join_builds_no_list() {
         "joined",
         "main!(host) -> (
            read = host.stdin.read_all!()
-           host.println!(sevens(read.ok_or([]).len()))
+           host.println!(sevens(read.ok_or([]).size()))
            host.exit!(0)
          )
 
@@ -315,7 +315,7 @@ fn head_and_fold_build_no_list() {
 
          app : {stdin: List(U8), *} -> Str
          app(input) -> (
-           n = input.stdin.len()
+           n = input.stdin.size()
            most = List.range(n).map(|i| (i * 7) % 11).max().ok_or(99)
            least = List.range(n).map(|i| (i * 5 + 3) % 13).min().ok_or(99)
            \"${most} ${least} ${spelled(List.range(n).map(|i| i * i))}\"

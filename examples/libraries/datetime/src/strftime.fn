@@ -55,8 +55,8 @@ walk(['%', *rest], fields, pieces) -> (
   walk(tail, fields, [piece, *pieces])
 )
 walk(bytes, fields, pieces) -> (
-  plain = bytes.take_while(|b| b != '%')
-  walk(bytes.drop(plain.len()), fields, [Str.from_utf8(plain).ok_or(ascii(plain)), *pieces])
+  plain = bytes.keep_while(|b| b != '%')
+  walk(bytes.drop(plain.size()), fields, [Str.from_utf8(plain).ok_or(ascii(plain)), *pieces])
 )
 
 flag : List(U8) -> (Padding, List(U8))
@@ -161,7 +161,7 @@ numeral(n, width, _, _) -> spaced(n, width)
 spaced : (Int, Nat) -> Str
 spaced(n, width) -> (
   text = n.inspect()
-  " ".repeat(width - text.len()).concat(text)
+  " ".repeat(width - text.size()).concat(text)
 )
 
 # The `index`-th name, counting from 1, whole or as its first three
@@ -169,7 +169,7 @@ spaced(n, width) -> (
 named : (List(Str), Nat, Bool, Padding) -> Str
 named(names, index, short, padding) -> (
   full = names.get(index - 1).ok_or("")
-  name = short.select(ascii(full.to_utf8().take(3)), full)
+  name = short.select(ascii(full.to_utf8().keep(3)), full)
   (padding == Upper).select(ascii(name.to_utf8().map(U8.to_ascii_upper)), name)
 )
 

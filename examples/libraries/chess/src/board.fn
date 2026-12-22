@@ -103,7 +103,7 @@ Board : Sets.(
     Ok(piece) then [(square, piece)]
     Err(Empty) then []
   ))
-  expect Board.start.pieces().len() == 32
+  expect Board.start.pieces().size() == 32
 
   # Where `color`'s king stands. A position always has one; a board
   # without one returns `a1`.
@@ -166,7 +166,7 @@ Board : Sets.(
   from_fen : Str -> Result(Board, [InvalidBoard])
   from_fen(text) -> (
     rows = text.split("/")
-    if rows.len() != 8 return Err(InvalidBoard)
+    if rows.size() != 8 return Err(InvalidBoard)
     cells = rows.reverse().try_map(row)?
     Ok(of_cells(cells.flatten()))
   )
@@ -181,7 +181,7 @@ Board : Sets.(
   to_fen(board) -> (
     cells = List.range(64).map(|n| board.piece_at(Square.at(n)))
     List.range(8).reverse()
-      .map(|rank| written(cells.drop(rank * 8).take(8), 0, []))
+      .map(|rank| written(cells.drop(rank * 8).keep(8), 0, []))
       .join("/")
   )
   expect Board.empty.put(E1, Piece(White, King)).put(E8, Piece(Black, King)).to_fen() == "4k3/8/8/8/8/8/8/4K3"
@@ -191,7 +191,7 @@ Board : Sets.(
 
 # The board with each square's piece, `a1` first.
 of_cells : List(Result(Piece, [Empty])) -> Board
-of_cells(cells) -> cells.enumerate().fold(Board.empty, |board, (n, cell)| cell is (
+of_cells(cells) -> cells.with_index().fold(Board.empty, |board, (n, cell)| cell is (
   Ok(piece) then board.put(Square.at(n), piece)
   Err(Empty) then board
 ))
@@ -286,7 +286,7 @@ row(text) -> (
     piece = piece_of_letter(letter).err_as(InvalidBoard)?
     Ok(cells.append(Ok(piece)))
   ))?
-  if cells.len() == 8 then Ok(cells) else Err(InvalidBoard)
+  if cells.size() == 8 then Ok(cells) else Err(InvalidBoard)
 )
 
 # A rank's squares as FEN writes them, after `empty` empty squares not yet

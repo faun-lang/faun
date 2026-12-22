@@ -1,7 +1,7 @@
 error: `Map.empty` is a value, not a function
  --> a_type_s_value_is_not_called.fn:1:35
   |
-1 | main!(host) -> host.exit!(U8.wrap(Map.empty().len()))
+1 | main!(host) -> host.exit!(U8.wrap(Map.empty().size()))
   |                                   ^^^^^^^^^
   |
   = help: remove the parentheses: `Map.empty`

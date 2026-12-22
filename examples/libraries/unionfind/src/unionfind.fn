@@ -20,8 +20,8 @@ UnionFind : {parent: List(Nat), size: List(Nat), sets: Nat}.(
   of_count(count) -> UnionFind({parent: List.range(count), size: List.repeat(1, count), sets: count})
 
   # How many elements there are, in every set together.
-  len : UnionFind -> Nat
-  len(UnionFind({parent, *})) -> parent.len()
+  size : UnionFind -> Nat
+  size(UnionFind({parent, *})) -> parent.size()
 
   # How many sets there are.
   sets : UnionFind -> Nat
@@ -56,7 +56,7 @@ UnionFind : {parent: List(Nat), size: List(Nat), sets: Nat}.(
     (left, forest) = forest.find(a)
     (right, forest) = forest.find(b)
     UnionFind({parent, size, sets}) = forest
-    if left == right | left >= parent.len() | right >= parent.len() return forest
+    if left == right | left >= parent.size() | right >= parent.size() return forest
     small = size.get(left).ok_or(1)
     large = size.get(right).ok_or(1)
     (child, top) = if small <= large then (left, right) else (right, left)
@@ -74,7 +74,7 @@ UnionFind : {parent: List(Nat), size: List(Nat), sets: Nat}.(
   # Every set, each its elements in order, the sets in the order of their
   # least elements.
   groups : UnionFind -> List(List(Nat))
-  groups(forest) -> Map.grouped(List.range(forest.len()), |element| forest.root(element)).values()
+  groups(forest) -> Map.grouped(List.range(forest.size()), |element| forest.root(element)).values()
 )
 
 # The root above `element`, each node passed pointed at its grandparent.

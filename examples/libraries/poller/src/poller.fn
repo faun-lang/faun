@@ -204,7 +204,7 @@ performed!(poller, id, Ok(Stream(stream)), Receiving(count, _, payload)) -> (
   received_now!(poller, id, stream, (count, stream.read_some!(count), payload))
 )
 performed!(poller, id, Ok(Stream(stream)), Sending(bytes, _, payload)) -> (
-  sent_now!(poller, id, stream, (bytes.len(), stream.write_some!(bytes), payload))
+  sent_now!(poller, id, stream, (bytes.size(), stream.write_some!(bytes), payload))
 )
 performed!(poller, id, found, _) -> passed_over!(poller, id, found)
 
@@ -218,7 +218,7 @@ accepted_now!(poller, id, listener, (accepted, payload)) -> Fired(finished(polle
 # something; fewer bytes than asked for leave nothing more to read.
 received_now! : (Poller(c), Nat, TcpStream, (Nat, Result(Chunk, ReceiveError), c)) => Next(c)
 received_now!(poller, id, stream, (_, Err(WouldWait), _)) -> waited!(poller, id, Stream(stream), readable)
-received_now!(poller, id, stream, (count, Ok(Data(bytes)), payload)) if bytes.len() < count then Fired(finished(poller, id, readable), Received(stream, Ok(Data(bytes)), payload))
+received_now!(poller, id, stream, (count, Ok(Data(bytes)), payload)) if bytes.size() < count then Fired(finished(poller, id, readable), Received(stream, Ok(Data(bytes)), payload))
 received_now!(poller, id, stream, (_, got, payload)) -> Fired(finished(poller, id, 0), Received(stream, got, payload))
 
 # What sending returned: where there was no room after all, wait for some;

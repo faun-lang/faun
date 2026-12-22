@@ -570,7 +570,7 @@ fn byte_arm_result_read_in_full() {
     let program = shared::read(
         "main!(host) -> (
            args = host.args!()
-           n = args.len() * 4030 + 1
+           n = args.size() * 4030 + 1
            bits = U64.wrap(n % 512).shift_left(n % 32)
            kept = if n % 32 < 23 then bits else bits.shift_right(32)
            host.println!(kept.to_nat().inspect())
@@ -1156,7 +1156,7 @@ fn deep_recursion_reports_stack_overflow() {
 
          main!(host) -> (
            args = host.args!()
-           host.println!(again(200 + args.len()).inspect())
+           host.println!(again(200 + args.size()).inspect())
            host.exit!(0)
          )",
     )

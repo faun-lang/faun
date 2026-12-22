@@ -32,7 +32,7 @@ stream_write! : (TcpStream, List(U8)) => Result({}, SendError)
 stream_write!(stream, bytes) -> stream.write!(bytes)
 
 stream_fold_lines! : (TcpStream, Nat) => Result(Nat, [Reset, TimedOut, WouldWait, Other(Nat), InvalidUtf8])
-stream_fold_lines!(stream, count) -> stream.fold_lines!(count, |n, line| n + line.len())
+stream_fold_lines!(stream, count) -> stream.fold_lines!(count, |n, line| n + line.size())
 
 stream_each_line! : (TcpStream, Stdout) => Result({}, [Reset, TimedOut, WouldWait, Other(Nat), InvalidUtf8])
 stream_each_line!(stream, output) -> stream.each_line!(|line| (

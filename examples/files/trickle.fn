@@ -14,7 +14,7 @@ trickled! : (File, File, Nat) => Result(Nat, IoError)
 trickled!(source, target, copied) -> (
   source.read_some!(2)? is Data(bytes) else return Ok(copied)
   target.write!(bytes)?
-  trickled!(source, target, copied + bytes.len())
+  trickled!(source, target, copied + bytes.size())
 )
 
 copy! : (Files, Stdout) => Result(Nat, IoError)

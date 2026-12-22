@@ -21,14 +21,14 @@ fn split_by_width_passed(passed: &str, split: &str) -> Emitted {
             "
         cells : (List(U8), Nat, Nat, Nat) -> Nat
         cells(image, width, at, sum) ->
-          if at >= image.len() then sum
+          if at >= image.size() then sum
           else cells(image, {passed}, at + 1, {split})
 
         main!(host) -> (
           args = host.args!()
           width = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
           args = host.args!()
-          image = List.range(args.len() + 40).map(|n| U8.wrap(n))
+          image = List.range(args.size() + 40).map(|n| U8.wrap(n))
           host.exit!(U8.wrap(cells(image, width, 0, 0) + cells(image, width + 1, 1, 0)))
         )
         "
@@ -102,9 +102,9 @@ fn compared_with_limit(compared: &str) -> Emitted {
           args = host.args!()
           limit = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
           args = host.args!()
-          once = walk(limit, limit * limit, args.len() + 40, 0)
+          once = walk(limit, limit * limit, args.size() + 40, 0)
           args = host.args!()
-          host.exit!(U8.wrap(once + walk(limit + 1, limit * limit, args.len() + 30, 1)))
+          host.exit!(U8.wrap(once + walk(limit + 1, limit * limit, args.size() + 30, 1)))
         )
         "
         ),
@@ -202,7 +202,7 @@ fn summed() -> Emitted {
 
         main!(host) -> (
           args = host.args!()
-          xs = List.range(args.len() + 40).map(|n| n * n)
+          xs = List.range(args.size() + 40).map(|n| n * n)
           host.exit!(U8.wrap(total(xs, 0, 0) + total(xs, 1, 2)))
         )
         ",
@@ -248,7 +248,7 @@ fn a_sum_returned_beside_a_list_keeps_its_bound() {
         app(input) -> (
           terms = input.stdin.map(.to_nat())
           (seen, result) = total(terms, 0, [])
-          "${seen.len()} ${result}"
+          "${seen.size()} ${result}"
         )
         main!(host) -> host.run_stdin!(app)
     "#;
@@ -407,8 +407,8 @@ fn natural_split_into_words_leaves_no_division_unread() {
 
         main!(host) -> (
           args = host.args!()
-          out = walk(args.len() * 100, 1, {out: [], bits: 0, count: 0}).out
-          host.exit!(U8.wrap(out.len()))
+          out = walk(args.size() * 100, 1, {out: [], bits: 0, count: 0}).out
+          host.exit!(U8.wrap(out.size()))
         )
         ",
     );
@@ -620,7 +620,7 @@ fn counted_down(target: &str) -> Emitted {
 
         main!(host) -> (
           args = host.args!()
-          host.exit!(U8.wrap(total(args.len() + 100) + kept(0, args.len() + 50, 0)))
+          host.exit!(U8.wrap(total(args.size() + 100) + kept(0, args.size() + 50, 0)))
         )
         ",
     )
@@ -671,7 +671,7 @@ fn summed_terms(element: &str, term: &str) -> Emitted {
 
         main!(host) -> (
           args = host.args!()
-          elements = List.range(args.len() * 4 + 40).map(|i| {element}.wrap(i * 7919))
+          elements = List.range(args.size() * 4 + 40).map(|i| {element}.wrap(i * 7919))
           host.exit!(U8.wrap(walk(elements, 0)))
         )
         "
@@ -719,9 +719,9 @@ fn dotted(count: &str) -> Emitted {
 
         main!(host) -> (
           args = host.args!()
-          xs = List.range(args.len() + 40).map(|i| U8.wrap(i * 7))
+          xs = List.range(args.size() + 40).map(|i| U8.wrap(i * 7))
           args = host.args!()
-          ys = List.range(args.len() + 30).map(|i| U8.wrap(i * 5))
+          ys = List.range(args.size() + 30).map(|i| U8.wrap(i * 5))
           host.exit!(U8.wrap(dot(xs, ys)))
         )
         "
@@ -729,14 +729,14 @@ fn dotted(count: &str) -> Emitted {
     )
 }
 
-/// Counted from zero up to `xs.len()`, the number is below it each round,
+/// Counted from zero up to `xs.size()`, the number is below it each round,
 /// so only reading `ys`, which may be shorter, asks.
 #[test]
 fn read_at_a_number_below_the_length_it_counts_to_is_not_checked() {
-    let counted = dotted("xs.len()")
+    let counted = dotted("xs.size()")
         .function("main!")
         .count_in_loops(Pattern::Compare(Relation::Less));
-    let beyond = dotted("xs.len() + 1")
+    let beyond = dotted("xs.size() + 1")
         .function("main!")
         .count_in_loops(Pattern::Compare(Relation::Less));
     assert_eq!(counted + 1, beyond);
@@ -841,7 +841,7 @@ fn rectangular_times(guard: &str, backedge: &str) -> Emitted {
         &format!(
             r"
 next : (List(U8), List(U8), Nat, Nat) -> List(U8)
-next(image, onto, width, height) -> onto.enumerate().map(|(at, old)| (
+next(image, onto, width, height) -> onto.with_index().map(|(at, old)| (
   x = at % width
   y = at / width
   if x > 0 & x + 1 < width & y > 0 & {guard} then (
@@ -910,7 +910,7 @@ fn divides_past_nought(count: &str) -> bool {
 
             main!(host) -> (
               args = host.args!()
-              host.exit!(U8.wrap(mixed(args.len() % 50, args.len() % 40)))
+              host.exit!(U8.wrap(mixed(args.size() % 50, args.size() % 40)))
             )
             "
         ),
@@ -1031,7 +1031,7 @@ fn repeated_update(index: &str, item: &str, next: &str) -> usize {
             )
             main!(host) -> (
               args = host.args!()
-              xs = List.range(args.len() + 5)
+              xs = List.range(args.size() + 5)
               args = host.args!()
               result = args.fold(xs, |row, _| bump(row, 0))
               host.print_lines!([result.inspect()])
@@ -1126,7 +1126,7 @@ fn signed_addition_needs_both_mixed_sign_equations() {
 /// of its own and neither has a bound. The adder is still one definition.
 #[test]
 fn signed_addition_keeps_its_word_path_between_families() {
-    let source = signed_sums("args.fold(0, |sum, word| Int.of_nat(word.len()) - sum * 3)");
+    let source = signed_sums("args.fold(0, |sum, word| Int.of_nat(word.size()) - sum * 3)");
     let emitted = Emitted::of(Stage::Target, &source);
     let guard = Pattern::Uses(1 << 63 | 1);
     assert_eq!(emitted.function("plus").count(guard), 1);
@@ -1294,7 +1294,7 @@ fn a_countdown_product_bounds_the_quotient_by_its_invariant_factor() {
                 main!(host) -> (
                   args = host.args!()
                   w = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
-                  h = args.len() % 18
+                  h = args.size() % 18
                   cells = List.range({length}).map(|i| if i / w <= 17 then i else 246)
                   host.println!(cells.inspect())
                   host.exit!(0)
@@ -1332,12 +1332,12 @@ fn a_list_as_long_as_a_product_bounds_the_split_of_its_positions() {
         let fallbacks = split_fallbacks(&format!(
             "
             marks : (List(Nat), Nat) -> List(Nat)
-            marks(cells, w) -> cells.enumerate().map({SPLIT})
+            marks(cells, w) -> cells.with_index().map({SPLIT})
 
             main!(host) -> (
               args = host.args!()
               w = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
-              h = args.len() % 18
+              h = args.size() % 18
               cells = List.range({first}).map(|i| i % 7)
               others = List.range({second}).map(|i| i % 5)
               host.println!(marks(cells, w).inspect())
@@ -1362,9 +1362,9 @@ fn a_list_built_beside_state_keeps_the_product_it_was_counted_over() {
             main!(host) -> (
               args = host.args!()
               w = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
-              h = args.len() % 18
-              (_, cells) = List.range({length}).map_accum(1, |state, i| (state * 5 % 7, state + i))
-              host.println!(cells.enumerate().map({SPLIT}).inspect())
+              h = args.size() % 18
+              (_, cells) = List.range({length}).map_with_state(1, |state, i| (state * 5 % 7, state + i))
+              host.println!(cells.with_index().map({SPLIT}).inspect())
               host.println!(cells.inspect())
               host.exit!(0)
             )
@@ -1388,8 +1388,8 @@ fn plain_subtraction_needs_ordered_operands_that_fit_the_result() {
                 "
                 main!(host) -> (
                   args = host.args!()
-                  x = args.len() % 17
-                  y = args.get(1).ok_or([]).len() % 17
+                  x = args.size() % 17
+                  y = args.get(1).ok_or([]).size() % 17
                   answer = if {guard} then y - x else 99
                   host.exit!(U8.wrap(answer))
                 )
@@ -1408,7 +1408,7 @@ fn plain_subtraction_needs_ordered_operands_that_fit_the_result() {
 fn nested_grids_need_a_common_extent_on_every_path() {
     for (grids, checks) in [
         ("[a, b].drop(j)", 0),
-        ("[a, b].take(i).reverse()", 0),
+        ("[a, b].keep(i).reverse()", 0),
         ("[a, b].set(i, a).drop(j)", 0),
         (
             "List.range(j).map(|k| List.repeat(U8.wrap(k), m * n)).drop(i)",

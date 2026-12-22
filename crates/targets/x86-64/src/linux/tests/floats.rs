@@ -833,7 +833,7 @@ main!(host) -> (
   read is Ok(Data([{bytes}])) else return host.exit!(255)
   x = F{bits}.of_bits(U{bits}.of_le_bytes({bytes}))
   args = host.args!()
-  host.exit!(orbit(x, args.len() - 1).select(0, 1))
+  host.exit!(orbit(x, args.size() - 1).select(0, 1))
 )
 ",
         bits / 8

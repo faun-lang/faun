@@ -32,7 +32,7 @@ Fields = {width: Nat, height: Nat, depth: Nat, maxval: Nat}
 
 image_of : List(U8) -> Result(Image, [NotPam])
 image_of(input) -> (
-  if input.take(3) != "P7\n".to_utf8() return Err(NotPam)
+  if input.keep(3) != "P7\n".to_utf8() return Err(NotPam)
   (fields, at) = header(input, 3, {width: 0, height: 0, depth: 0, maxval: 0})?
   {width, height, depth, maxval} = fields
   if maxval != 255 | (depth != 3 & depth != 4) return Err(NotPam)
@@ -41,9 +41,9 @@ image_of(input) -> (
 
 header : (List(U8), Nat, Fields) -> Result((Fields, Nat), [NotPam])
 header(input, at, fields) -> (
-  line = input.drop(at).take_while(|byte| byte != '\n')
-  next = at + line.len() + 1
-  if next > input.len() return Err(NotPam)
+  line = input.drop(at).keep_while(|byte| byte != '\n')
+  next = at + line.size() + 1
+  if next > input.size() return Err(NotPam)
   text = Str.from_ascii(line).ok_or("")
   words = text.split(" ")
   words is (

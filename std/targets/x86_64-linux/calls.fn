@@ -181,7 +181,7 @@ changes!(watcher, timeout) -> (
 # What `events` says from the event at `at`, after `found`.
 changes_from : (List(U8), Nat, List(Change)) -> List(Change)
 changes_from(events, at, found)
-  if at + 12 > events.len() then found
+  if at + 12 > events.size() then found
   if word_at(events, at + 8) == stopping then changes_from(events, at + 12, found.append(Stopping))
   else changes_from(events, at + 12, changed(found, word_at(events, at), word_at(events, at + 4)))
 expect changes_from(epoll_event(1, 5, 0).concat(epoll_event(4, 6, 0)), 0, []) == [Readable(5), Writable(6)]

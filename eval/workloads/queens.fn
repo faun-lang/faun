@@ -15,7 +15,7 @@ clear(column, [queen, *queens], distance)
 ways : (Nat, Nat, List(Nat)) -> Nat
 ways(_, 0, _) -> 1
 ways(size, rows, queens) -> List.range(size)
-  .filter(|column| clear(column, queens, 1))
+  .keep_if(|column| clear(column, queens, 1))
   .map(|column| ways(size, rows - 1, [column, *queens]))
   .sum()
 

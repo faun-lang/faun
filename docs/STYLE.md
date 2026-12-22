@@ -18,7 +18,7 @@ first.
 ## Names
 
 **Types are nouns, functions are verb phrases.** `Allocation`, `allocate`.
-A property is named for itself, `len`, without `get_`. A predicate reads
+A property is named for itself, `size`, without `get_`. A predicate reads
 as a question. Use `is_`, `has_` or `can_` for a property, as in `is_empty`.
 A verb or quantifier can stand alone, as in `xs.contains(x)` and
 `xs.all(test)`.
@@ -27,7 +27,7 @@ A verb or quantifier can stand alone, as in `xs.contains(x)` and
 `slots_per_frame`, not `n`.
 
 **Write whole words.** `count`, not `cnt`. Keep familiar short names such as
-`Str`, `len`, `cmp` and `dbg`, operator names such as `sub`, and units such
+`Str`, `Int`, `cmp` and `dbg`, operator names such as `sub`, and units such
 as `millis`.
 
 **Use standard words**, in names and in prose:

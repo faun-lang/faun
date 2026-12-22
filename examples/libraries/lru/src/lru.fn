@@ -5,7 +5,7 @@
 # as a memo table — and a caller who drops the returned cache forfeits the
 # refresh. The recency order is the data structure itself: a list of entries,
 # most recently used first, so touching an entry is moving it to the front
-# and eviction is `take` — the list simply forgets its tail.
+# and eviction is `keep` — the list simply forgets its tail.
 #
 # Every operation walks the list once, O(room). That is the right trade for
 # the small caches this is for; the O(log n) spelling stamps entries with a
@@ -22,8 +22,8 @@ Lru(k, v) : {recent: List((k, v)), room: Nat}.(
   empty(room) -> Lru({recent: [], room})
 
   # Returns the number of entries currently stored.
-  len : Lru(k, v) -> Nat
-  len(Lru({recent, *})) -> List.len(recent)
+  size : Lru(k, v) -> Nat
+  size(Lru({recent, *})) -> List.size(recent)
 
   # The keys, most recently used first — the eviction order, reversed.
   keys : Lru(k, v) -> List(k)
@@ -45,7 +45,7 @@ Lru(k, v) : {recent: List((k, v)), room: Nat}.(
   put : (Lru(k, v), k, v) -> Lru(k, v) where Equatable(k)
   put(Lru({recent, room}), key, value) -> (
     (_, remaining) = pluck(recent, key)
-    Lru({recent: [(key, value), *remaining].take(room), room})
+    Lru({recent: [(key, value), *remaining].keep(room), room})
   )
 )
 
@@ -69,7 +69,7 @@ expect (
 expect (
   cache = Lru.empty(2).put(1, "one").put(2, "two").put(3, "three")
   (found, _) = cache.get(1)
-  found.is_err() & cache.len() == 2
+  found.is_err() & cache.size() == 2
 )
 
 # Reading refreshes: after a get, the *other* entry is the eviction victim.
@@ -94,8 +94,8 @@ expect (
 expect (
   cache = Lru.empty(2).put(1, "one").put(2, "two").put(1, "uno")
   (found, _) = cache.get(1)
-  found == Ok("uno") & cache.len() == 2 & cache.keys() == [1, 2]
+  found == Ok("uno") & cache.size() == 2 & cache.keys() == [1, 2]
 )
 
 # A zero-room cache remembers nothing, totally.
-expect Lru.empty(0).put(1, "one").len() == 0
+expect Lru.empty(0).put(1, "one").size() == 0

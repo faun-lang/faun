@@ -22,7 +22,7 @@ fn runs_every_expectation() {
          expect double(half(6)) == 7
          expect (
            doubled = [1, 2, 3].map(double)
-           doubled.len() == 3 &
+           doubled.size() == 3 &
              doubled.last().ok_or(0) == 6
          )
 

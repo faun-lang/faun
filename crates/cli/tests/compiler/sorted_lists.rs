@@ -42,7 +42,7 @@ fn sort_is_stable_and_leaves_its_argument() {
         mixed(digest, list) -> list.fold(digest, |digest, entry| (digest * 31 + entry.big % 1009 + entry.key) % 65521)
 
         main!(host) -> (
-          big = 1180591620717411303424 * host.args!().len()
+          big = 1180591620717411303424 * host.args!().size()
           every = List.range(40).fold(0, |digest, length| mixed(digest, entries(length, big).sort_on(.key)))
           before = entries(39, big)
           after = before.sort_on(.key)
@@ -86,7 +86,7 @@ fn sort_writes_its_lists_in_place() {
         r#"
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
-          sorted = List.range(input.stdin.len()).map(|at| at * 7919 % 1009).sort()
+          sorted = List.range(input.stdin.size()).map(|at| at * 7919 % 1009).sort()
           "${sorted.fold(0, |digest, value| (digest * 31 + value) % 65521)}"
         )
 
@@ -128,11 +128,11 @@ fn sort_copies_no_list_to_move_a_word_stored_in_it() {
         spelled(at) -> Str.from_ascii(List.range(3 + at % 5).map(|letter| 'a' + U8.wrap((at * 31 + letter * 17) % 26))).ok_or("")
 
         weight : Str -> Nat
-        weight(word) -> word.len() + word.to_utf8().first().ok_or(0).to_nat()
+        weight(word) -> word.size() + word.to_utf8().first().ok_or(0).to_nat()
 
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
-          sorted = List.range(input.stdin.len()).map(spelled).sort()
+          sorted = List.range(input.stdin.size()).map(spelled).sort()
           "${sorted.fold(0, |digest, word| (digest * 31 + weight(word)) % 65521)}"
         )
 

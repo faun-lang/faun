@@ -69,7 +69,7 @@ fn bool_guard_bounds_match() {
          count(n) -> 1 + count(n / 10)\n\n\
          main!(host) -> (\n\
          \x20 args = host.args!()\n\
-         \x20 digits = Small.from_nat(args.len() * 1000).map_ok(|small| small.digits()).ok_or(0)\n\
+         \x20 digits = Small.from_nat(args.size() * 1000).map_ok(|small| small.digits()).ok_or(0)\n\
          \x20 host.exit!(U8.wrap(digits))\n\
          )\n",
     );
@@ -93,7 +93,7 @@ fn folds_shared_loop_argument() {
          seek(name, Succ(fuel)) -> seek(name, fuel)\n\n\
          main!(host) -> (\n\
          \x20 args = host.args!()\n\
-         \x20 host.exit!(U8.wrap(seek(\"a.txt\".to_utf8(), args.len())))\n\
+         \x20 host.exit!(U8.wrap(seek(\"a.txt\".to_utf8(), args.size())))\n\
          )\n",
     );
     let barb =
@@ -113,14 +113,14 @@ fn specializes_loop_per_string() {
                 seek(name, Succ(fuel)) -> seek(name, fuel)\n\n\
                 count : (List(U8), Nat) -> Nat\n\
                 count(_, 0) -> 0\n\
-                count(name, Succ(fuel)) -> name.len() + count(name, fuel)\n\n";
+                count(name, Succ(fuel)) -> name.size() + count(name, fuel)\n\n";
     let package = Package::verbatim(
         "specialized",
         &format!(
             "import std.host {{Host}}\nimport std {{Succ}}\n\n{seek}\
              main!(host) -> (\n  \
                args = host.args!()\n  \
-               n = args.len()\n  \
+               n = args.size()\n  \
                host.exit!(U8.wrap(seek(\"a.txt\".to_utf8(), n) + seek(\"b.txt\".to_utf8(), n) \
                + count(\"a\".to_utf8(), n) + count(\"bb\".to_utf8(), n)))\n\
              )\n"

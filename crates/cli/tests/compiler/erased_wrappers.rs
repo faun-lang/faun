@@ -28,7 +28,7 @@ const TEMPLATE: &str = "
 
     picked : (List({T}), Nat, List({T})) -> List({T})
     picked(_, 0, out) -> out
-    picked(items, left, out) -> picked(items, left - 1, items.get(left * 7 % items.len()).map_ok(|item| out.append(item)).ok_or(out))
+    picked(items, left, out) -> picked(items, left - 1, items.get(left * 7 % items.size()).map_ok(|item| out.append(item)).ok_or(out))
 
     measure : ({T}) -> Nat
     measure(item) -> [item].map({READ}).sum()
@@ -118,13 +118,13 @@ fn string_wrapper_costs_nothing() {
             declaration: "Email : [Email(Str)]",
             item: "Email",
             build: "Email(\"a${i}\")",
-            read: "|Email(m)| m.len()",
+            read: "|Email(m)| m.size()",
         },
         bare: Spelling {
             declaration: "",
             item: "Str",
             build: "\"a${i}\"",
-            read: "|m| m.len()",
+            read: "|m| m.size()",
         },
     };
     assert_same_images(&case, &EVERY_TARGET);

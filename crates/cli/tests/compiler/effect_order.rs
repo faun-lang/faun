@@ -12,7 +12,7 @@ const SAYING: &str = r"
     say! : (Host, Str) => Nat
     say!(host, text) -> (
       host.print!(text)
-      text.len()
+      text.size()
     )
 
     failed! : (Host, Str) => Result(Nat, [Failed])
@@ -136,7 +136,7 @@ fn an_effect_heads_a_method_chain() {
         "effect-in-a-chain",
         "",
         r#"
-      read = host.stdin.read_all!().ok_or([]).len()
+      read = host.stdin.read_all!().ok_or([]).size()
       host.exit!(if host.args!().get(0) is Ok(_) then U8.wrap(read + say!(host, "a")) else 0)
         "#,
         b"abcdef",

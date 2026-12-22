@@ -21,7 +21,7 @@ export {
 padded : (Int, Nat) -> Str
 padded(n, width) -> (
   text = n.abs().inspect()
-  zeros = "0".repeat(width - text.len())
+  zeros = "0".repeat(width - text.size())
   n.is_negative().select("-", "").concat(zeros).concat(text)
 )
 expect padded(7, 2) == "07" & padded(-7, 3) == "-007" & padded(123, 2) == "123"
@@ -111,4 +111,4 @@ decimals(bytes, count, value) -> Ok((value * 10.pow(9 - count), bytes))
 
 # Bytes known to be ASCII as text; anything else is dropped.
 ascii : List(U8) -> Str
-ascii(bytes) -> Str.from_ascii(bytes.filter(|b| b < 128)).ok_or("")
+ascii(bytes) -> Str.from_ascii(bytes.keep_if(|b| b < 128)).ok_or("")

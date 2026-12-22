@@ -10,12 +10,12 @@ const SOURCE: &str = r#"
         Held : [Listed(List(Nat)), Counted(Nat)]
 
         read : Held -> Nat
-        read(Listed(list)) -> list.len()
+        read(Listed(list)) -> list.size()
         read(Counted(count)) -> count
 
         grown : (List(Nat), Nat, Nat) -> Held
         grown(list, 0, sum) -> if sum > 5 then Listed(list) else Counted(sum + LIMIT)
-        grown(list, steps, sum) -> grown(list, steps - 1, sum + list.len())
+        grown(list, steps, sum) -> grown(list, steps - 1, sum + list.size())
 
         later : ({held: Held, steps: Nat}, Nat) -> Nat
         later({held, steps}, 0) -> read(held) + steps
@@ -23,29 +23,29 @@ const SOURCE: &str = r#"
 
         named : (Str, Nat, Nat) -> [Named(Str), Numbered(Nat)]
         named(name, 0, number) -> if number > LIMIT + 3 then Named(name) else Numbered(number)
-        named(name, steps, number) -> named(name, steps - 1, number + name.len())
+        named(name, steps, number) -> named(name, steps - 1, number + name.size())
 
         parsed : (List(Nat), Nat, Nat) -> Result(List(Nat), Nat)
-        parsed(list, 0, number) -> Err(number + list.len())
+        parsed(list, 0, number) -> Err(number + list.size())
         parsed(list, steps, number) -> if steps > 3 then Ok(list) else parsed(list.drop(1), steps - 1, number)
 
         main!(host) -> (
           args = host.args!()
           n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           list = List.range(n + 3)
-          chosen = if n > 0 then Listed(list) else Counted(LIMIT + list.len())
+          chosen = if n > 0 then Listed(list) else Counted(LIMIT + list.size())
           default = List.repeat(Listed(list), n).get(0).ok_or(Counted(LIMIT))
-          all = [Listed(list), Counted(LIMIT + list.len()), Counted(LIMIT + 1)]
+          all = [Listed(list), Counted(LIMIT + list.size()), Counted(LIMIT + 1)]
           total = all.map(read).fold(0, |sum, each| sum + each)
           name = named("abc", n, LIMIT) is (
-            Named(name) then name.len()
+            Named(name) then name.size()
             Numbered(number) then number
           )
           number = parsed(list, n, LIMIT) is (
-            Ok(rest) then rest.len()
+            Ok(rest) then rest.size()
             Err(number) then number
           )
-          kept = later({held: Counted(LIMIT + list.len()), steps: 0}, n + 2)
+          kept = later({held: Counted(LIMIT + list.size()), steps: 0}, n + 2)
           host.println!("${read(chosen)} ${read(default)} ${total} ${read(grown(list, n, 0))} ${kept} ${name} ${number}")
           host.exit!(0)
         )

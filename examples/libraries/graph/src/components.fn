@@ -23,7 +23,7 @@ components(graph) -> (
   parents = edges.fold(alone, joined)
   empty = List.repeat([], count)
   members = alone.fold(empty, |groups, node| gathered(parents, groups, node))
-  members.filter(|group| !group.is_empty())
+  members.keep_if(|group| !group.is_empty())
 )
 
 # The set holding `node` is named by its least node, which is its own

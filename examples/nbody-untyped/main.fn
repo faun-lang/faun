@@ -85,9 +85,9 @@ pair(b, other, dt) -> (
 
 # Every velocity after every pair has pulled on each other for `dt`: the head
 # is paired with each body after it, carrying its own updates along through
-# `map_accum`, and the rest, as many as before, then kick each other.
+# `map_with_state`, and the rest, as many as before, then kick each other.
 kick([body, *rest], dt) -> (
-  (pulled, others) = rest.map_accum(body, |b, other| pair(b, other, dt))
+  (pulled, others) = rest.map_with_state(body, |b, other| pair(b, other, dt))
   [pulled, *kick(others, dt)]
 )
 kick(bodies, _) -> bodies

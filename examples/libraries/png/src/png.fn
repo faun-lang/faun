@@ -60,7 +60,7 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
     if width == 0 | height == 0 return Err(ZeroSize)
     if width > widest | height > widest return Err(TooLarge)
     expected = width * height * channels(color)
-    if pixels.len() != expected return Err(WrongLength({expected, found: pixels.len()}))
+    if pixels.size() != expected return Err(WrongLength({expected, found: pixels.size()}))
     Ok(Image({width, height, color, pixels}))
   )
   expect Image.from_pixels(2, 1, Rgb, [255, 0, 0, 0, 0, 255]).map_ok(Image.width) == Ok(2)
@@ -94,7 +94,7 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
   pixel(Image(image), x, y) -> (
     if x >= image.width | y >= image.height return Err(OutOfBounds)
     per = channels(image.color)
-    Ok(image.pixels.drop((y * image.width + x) * per).take(per))
+    Ok(image.pixels.drop((y * image.width + x) * per).keep(per))
   )
   expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map_ok(.pixel(1, 0)) == Ok(Ok([4, 5, 6]))
   expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map_ok(.pixel(2, 0)) == Ok(Err(OutOfBounds))
@@ -231,7 +231,7 @@ expect read_info(built(ihdr(2, 1, 2), [[0, 1, 2, 3, 4, 5, 6]])) ==
 # The header, and where the chunk after IHDR starts.
 read_header : List(U8) -> Result((Info, Nat), PngError)
 read_header(file) -> (
-  if file.take(8) != signature return Err(NotPng)
+  if file.keep(8) != signature return Err(NotPng)
   chunk = read_chunk(file, 8)?
   if chunk.kind != "IHDR" | chunk.length != 13 return Err(BadHeader)
   at = chunk.start
@@ -274,13 +274,13 @@ Chunk = {kind: Str, start: Nat, length: Nat, next: Nat}
 
 read_chunk : (List(U8), Nat) -> Result(Chunk, PngError)
 read_chunk(file, at) -> (
-  if at + 12 > file.len() return Err(Truncated)
+  if at + 12 > file.size() return Err(Truncated)
   length = read_word(file, at)?.to_nat()
   start = at + 8
   next = start + length + 4
-  if next > file.len() return Err(Truncated)
-  kind = Str.from_ascii(file.drop(at + 4).take(4)).ok_or("")
-  checked = Crc32.empty.update(file.drop(at + 4).take(length + 4)).value()
+  if next > file.size() return Err(Truncated)
+  kind = Str.from_ascii(file.drop(at + 4).keep(4)).ok_or("")
+  checked = Crc32.empty.update(file.drop(at + 4).keep(length + 4)).value()
   if checked != read_word(file, start + length)? return Err(ChecksumMismatch)
   Ok({kind, start, length, next})
 )
@@ -292,7 +292,7 @@ Parts = {palette: List(U8), transparency: List(U8), data: List(U8), seen_data: B
 chunks : (List(U8), Nat, Parts) -> Result(Parts, PngError)
 chunks(file, at, parts) -> (
   chunk = read_chunk(file, at)?
-  body = file.drop(chunk.start).take(chunk.length)
+  body = file.drop(chunk.start).keep(chunk.length)
   next = chunk.next
   chunk.kind is (
     "IEND" then Ok(parts)
@@ -313,15 +313,15 @@ Format = {color_type: ColorType, depth: Nat, color: Color, palette: List(U8), ke
 
 format_of : (Info, List(U8), List(U8)) -> Result(Format, PngError)
 format_of(info, palette, transparency) -> (
-  entries = palette.len() / 3
-  if palette.len() % 3 != 0 | entries > 256 return Err(BadPalette)
+  entries = palette.size() / 3
+  if palette.size() % 3 != 0 | entries > 256 return Err(BadPalette)
   if info.color_type == Indexed & entries == 0 return Err(BadPalette)
   key = info.color_type is (
-    Grey if transparency.len() >= 2 then [sample16(transparency, 0)] else []
-    Rgb if transparency.len() >= 6 then [sample16(transparency, 0), sample16(transparency, 2), sample16(transparency, 4)] else []
+    Grey if transparency.size() >= 2 then [sample16(transparency, 0)] else []
+    Rgb if transparency.size() >= 6 then [sample16(transparency, 0), sample16(transparency, 2), sample16(transparency, 4)] else []
     _ then []
   )
-  if info.color_type == Indexed & transparency.len() > entries return Err(BadTransparency)
+  if info.color_type == Indexed & transparency.size() > entries return Err(BadTransparency)
   # An index past the palette reads as opaque black, as libpng reads it.
   table = List.range(256).flat_map(|index| if index < entries then [
     palette.get(index * 3).ok_or(0),
@@ -381,11 +381,11 @@ unfilter_passes(data, [pass, *rest], bits, at, raw) -> (
   stride = (pass.columns * bits + 7) / 8
   # The bytes back to the same sample of the pixel before, at least one.
   back = (bits + 7) / 8
-  if at + pass.rows * (stride + 1) > data.len() return Err(ShortData)
+  if at + pass.rows * (stride + 1) > data.size() return Err(ShortData)
   done = List.range(pass.rows).try_fold(raw, |raw, y| (
     start = at + y * (stride + 1)
     filter = byte(data, start)
-    if filter > 4 then Err(BadFilter) else Ok(unfilter_row(data.drop(start + 1).take(stride), raw, stride, back, y == 0, filter))
+    if filter > 4 then Err(BadFilter) else Ok(unfilter_row(data.drop(start + 1).keep(stride), raw, stride, back, y == 0, filter))
   ))?
   unfilter_passes(data, rest, bits, at + pass.rows * (stride + 1), done)
 )
@@ -400,25 +400,25 @@ unfilter_passes(data, [pass, *rest], bits, at, raw) -> (
 unfilter_row : (List(U8), List(U8), Nat, Nat, Bool, Nat) -> List(U8)
 unfilter_row(row, raw, _, _, True, 0) -> raw.concat(row)
 unfilter_row(row, raw, _, _, True, 2) -> raw.concat(row)
-unfilter_row(row, raw, _, back, True, 1) -> sub(row.drop(back), raw.concat(row.take(back)), back)
-unfilter_row(row, raw, _, back, True, 4) -> sub(row.drop(back), raw.concat(row.take(back)), back)
-unfilter_row(row, raw, _, back, True, _) -> average_first(row.drop(back), raw.concat(row.take(back)), back)
+unfilter_row(row, raw, _, back, True, 1) -> sub(row.drop(back), raw.concat(row.keep(back)), back)
+unfilter_row(row, raw, _, back, True, 4) -> sub(row.drop(back), raw.concat(row.keep(back)), back)
+unfilter_row(row, raw, _, back, True, _) -> average_first(row.drop(back), raw.concat(row.keep(back)), back)
 unfilter_row(row, raw, _, _, False, 0) -> raw.concat(row)
-unfilter_row(row, raw, _, back, False, 1) -> sub(row.drop(back), raw.concat(row.take(back)), back)
-unfilter_row(row, raw, stride, _, False, 2) -> raw.concat(List.map2(row, raw.drop(raw.len() - stride), |x, b| x + b))
-unfilter_row(row, raw, stride, back, False, 3) -> average(row, raw, raw.len() - stride, back, 0)
-unfilter_row(row, raw, stride, back, False, _) -> paeth_row(row, raw, raw.len() - stride, back, 0)
+unfilter_row(row, raw, _, back, False, 1) -> sub(row.drop(back), raw.concat(row.keep(back)), back)
+unfilter_row(row, raw, stride, _, False, 2) -> raw.concat(List.map2(row, raw.drop(raw.size() - stride), |x, b| x + b))
+unfilter_row(row, raw, stride, back, False, 3) -> average(row, raw, raw.size() - stride, back, 0)
+unfilter_row(row, raw, stride, back, False, _) -> paeth_row(row, raw, raw.size() - stride, back, 0)
 
 # Each byte plus `a`.
 sub : (List(U8), List(U8), Nat) -> List(U8)
 sub([], raw, _) -> raw
-sub([x, *rest], raw, back) -> sub(rest, raw.append(x + raw.get(raw.len() - back).ok_or(0)), back)
+sub([x, *rest], raw, back) -> sub(rest, raw.append(x + raw.get(raw.size() - back).ok_or(0)), back)
 
 # Each byte plus half of `a`, on a first row.
 average_first : (List(U8), List(U8), Nat) -> List(U8)
 average_first([], raw, _) -> raw
 average_first([x, *rest], raw, back) ->
-  average_first(rest, raw.append(x + (raw.get(raw.len() - back).ok_or(0) >> 1)), back)
+  average_first(rest, raw.append(x + (raw.get(raw.size() - back).ok_or(0) >> 1)), back)
 
 # Each byte plus the mean of `a` and `b`, rounded down; `column` counts to
 # `back`, before which there is no `a`.
@@ -426,7 +426,7 @@ average : (List(U8), List(U8), Nat, Nat, Nat) -> List(U8)
 average([], raw, _, _, _) -> raw
 average([x, *rest], raw, above, back, column) -> (
   b = raw.get(above).ok_or(0).to_nat()
-  a = if column >= back then raw.get(raw.len() - back).ok_or(0).to_nat() else 0
+  a = if column >= back then raw.get(raw.size() - back).ok_or(0).to_nat() else 0
   average(rest, raw.append(x + U8.wrap((a + b) / 2)), above + 1, back, column + 1)
 )
 
@@ -434,7 +434,7 @@ paeth_row : (List(U8), List(U8), Nat, Nat, Nat) -> List(U8)
 paeth_row([], raw, _, _, _) -> raw
 paeth_row([x, *rest], raw, above, back, column) -> (
   b = raw.get(above).ok_or(0)
-  predicted = if column < back then b else paeth(raw.get(raw.len() - back).ok_or(0), b, raw.get(above - back).ok_or(0))
+  predicted = if column < back then b else paeth(raw.get(raw.size() - back).ok_or(0), b, raw.get(above - back).ok_or(0))
   paeth_row(rest, raw.append(x + predicted), above + 1, back, column + 1)
 )
 
@@ -587,7 +587,7 @@ read_word(file, at) -> (
 built : (List(U8), List(List(U8))) -> List(U8)
 built(header, rows) -> (
   data = rows.flatten()
-  length = data.len()
+  length = data.size()
   stream = [0x78, 0x01, 1, U8.wrap(length), U8.wrap(length >> 8), !U8.wrap(length), !U8.wrap(length >> 8)]
     .concat(data).concat(word(adler32(data).to_nat()))
   signature.concat(chunk("IHDR", header)).concat(chunk("IDAT", stream)).concat(chunk("IEND", []))
@@ -617,14 +617,14 @@ expect (
   header = ihdr(2, 1, 3)
   palette = chunk("PLTE", [10, 20, 30, 40, 50, 60])
   plain = built(header, [[0, 1, 0]])
-  with_palette = plain.take(33).concat(palette).concat(plain.drop(33))
-  see_through = plain.take(33).concat(palette).concat(chunk("tRNS", [128])).concat(plain.drop(33))
+  with_palette = plain.keep(33).concat(palette).concat(plain.drop(33))
+  see_through = plain.keep(33).concat(palette).concat(chunk("tRNS", [128])).concat(plain.drop(33))
   decoded(with_palette) == Ok((Rgb, [40, 50, 60, 10, 20, 30])) &
     decoded(see_through) == Ok((Rgba, [40, 50, 60, 255, 10, 20, 30, 128]))
 )
 expect (
   plain = built(ihdr(2, 1, 0), [[0, 7, 9]])
-  keyed = plain.take(33).concat(chunk("tRNS", [0, 9])).concat(plain.drop(33))
+  keyed = plain.keep(33).concat(chunk("tRNS", [0, 9])).concat(plain.drop(33))
   decoded(keyed) == Ok((GreyAlpha, [7, 255, 9, 0]))
 )
 
@@ -642,8 +642,8 @@ expect (
 # A chunk no decoder may skip, and a CRC-32 a bit off.
 expect (
   file = built(ihdr(1, 1, 0), [[0, 0]])
-  decode(file.take(33).concat(chunk("QQQQ", [])).concat(file.drop(33))) == Err(UnknownCriticalChunk("QQQQ")) &
-    decode(file.take(33).concat(chunk("qqQQ", [1])).concat(file.drop(33))).is_ok() &
+  decode(file.keep(33).concat(chunk("QQQQ", [])).concat(file.drop(33))) == Err(UnknownCriticalChunk("QQQQ")) &
+    decode(file.keep(33).concat(chunk("qqQQ", [1])).concat(file.drop(33))).is_ok() &
     decode(file.set(32, file.get(32).ok_or(0) ^ 1)) == Err(ChecksumMismatch)
 )
 
@@ -688,12 +688,12 @@ expect Image.from_pixels(2, 1, Grey, [0, 255])
 # Before the first row, and left of the first pixel, there are zeros.
 filtered : (List(U8), Nat, Nat, Filter) -> List(U8)
 filtered(pixels, stride, per, filter) ->
-  filter_rows(pixels, List.repeat(0, stride), stride, per, filter, pixels.len() / stride, [])
+  filter_rows(pixels, List.repeat(0, stride), stride, per, filter, pixels.size() / stride, [])
 
 filter_rows : (List(U8), List(U8), Nat, Nat, Filter, Nat, List(U8)) -> List(U8)
 filter_rows(_, _, _, _, _, 0, out) -> out
 filter_rows(pixels, above, stride, per, filter, rows, out) -> (
-  row = pixels.take(stride)
+  row = pixels.keep(stride)
   left = List.repeat(0, per).concat(row)
   above_left = List.repeat(0, per).concat(above)
   kind = filter is (
@@ -761,13 +761,13 @@ signed(value) -> (
 # the 12 bytes each chunk adds are a fraction of a percent.
 data_chunks : (List(U8), List(U8)) -> List(U8)
 data_chunks([], out) -> out
-data_chunks(data, out) -> data_chunks(data.drop(65536), out.concat(chunk("IDAT", data.take(65536))))
+data_chunks(data, out) -> data_chunks(data.drop(65536), out.concat(chunk("IDAT", data.keep(65536))))
 
 # A chunk: its length, its type and body, and their CRC-32.
 chunk : (Str, List(U8)) -> List(U8)
 chunk(kind, body) -> (
   typed = kind.to_utf8().concat(body)
-  word(body.len()).concat(typed).concat(word(crc32(typed).to_nat()))
+  word(body.size()).concat(typed).concat(word(crc32(typed).to_nat()))
 )
 
 # `n`'s low 32 bits, most significant first.

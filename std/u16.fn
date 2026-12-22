@@ -349,7 +349,7 @@ U16 : Nat.(
 # The digits after any sign: at least one, and nothing else.
 u16_unsigned : List(U8) -> Result(U16, [Malformed, TooBig])
 u16_unsigned([]) -> Err(Malformed)
-u16_unsigned(digits) if digits.len() < 5 then u16_digits(digits, U16.zero)
+u16_unsigned(digits) if digits.size() < 5 then u16_digits(digits, U16.zero)
 u16_unsigned(digits) -> u16_checked(digits, U16.zero)
 
 # Digits too few to pass the word's top, so no step can carry out of it.

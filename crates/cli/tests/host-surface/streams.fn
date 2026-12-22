@@ -65,7 +65,7 @@ stdin_read_lines! : Stdin => Result(List(Str), [IsADirectory, Other(Nat), Invali
 stdin_read_lines!(input) -> input.read_lines!()
 
 stdin_fold_lines! : (Stdin, Nat) => Result(Nat, [IsADirectory, Other(Nat), InvalidUtf8])
-stdin_fold_lines!(input, count) -> input.fold_lines!(count, |n, line| n + line.len())
+stdin_fold_lines!(input, count) -> input.fold_lines!(count, |n, line| n + line.size())
 
 stdin_each_line! : (Stdin, Stdout) => Result({}, [IsADirectory, Other(Nat), InvalidUtf8])
 stdin_each_line!(input, output) -> input.each_line!(|line| (
@@ -134,7 +134,7 @@ file_read_lines! : File => Result(List(Str), [IsADirectory, Other(Nat), InvalidU
 file_read_lines!(file) -> file.read_lines!()
 
 file_fold_lines! : (File, Nat) => Result(Nat, [IsADirectory, Other(Nat), InvalidUtf8])
-file_fold_lines!(file, count) -> file.fold_lines!(count, |n, line| n + line.len())
+file_fold_lines!(file, count) -> file.fold_lines!(count, |n, line| n + line.size())
 
 file_each_line! : (File, Stdout) => Result({}, [IsADirectory, Other(Nat), InvalidUtf8])
 file_each_line!(file, output) -> file.each_line!(|line| (

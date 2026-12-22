@@ -24,8 +24,8 @@ expect size(["a", "b"]) == 2
 - **A lambda,** `|x| x + 1`, is an argument of a call, or is bound to a name
   in a body, `scaled = |v| v * k`. A bound one is called or passed, and
   nothing else: each use is the lambda written there. It cannot call itself.
-- **A section,** `.name` or `.trim().len()`, is a lambda that reads its
-  argument: `xs.map(.len())`. It stops before an operator, so `|x| x.cost >=
+- **A section,** `.name` or `.trim().size()`, is a lambda that reads its
+  argument: `xs.map(.size())`. It stops before an operator, so `|x| x.cost >=
   5` is a lambda.
 - **A function may be passed to a call, and nothing else.** It cannot be
   stored or returned.

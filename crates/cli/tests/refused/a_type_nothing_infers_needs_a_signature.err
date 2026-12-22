@@ -1,7 +1,7 @@
 error: `lengths` needs a signature
  --> a_type_nothing_infers_needs_a_signature.fn:1:45
   |
-1 | lengths(rows) -> rows.map(|_| []).map(|row| row.len()).sum()
-  |                                             ^^^^^^^^^ the compiler cannot infer a type here
+1 | lengths(rows) -> rows.map(|_| []).map(|row| row.size()).sum()
+  |                                             ^^^^^^^^^^ the compiler cannot infer a type here
   |
   = help: write one above the definition: `lengths : … -> …`

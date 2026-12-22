@@ -58,7 +58,7 @@ lines_after!(input, unread, texts) -> (
 
 write_everything! : (w, List(U8)) => Result({}, WriteError) where
   w.write_some! : (w, List(U8)) => Result(Nat, WriteError)
-write_everything!(output, bytes) -> write_rest!(output, bytes, bytes.len())
+write_everything!(output, bytes) -> write_rest!(output, bytes, bytes.size())
 
 # Write the last `left` of `bytes` until none are left. Nothing is counted,
 # since a total would be a number the host's returns add up to, wider than
@@ -70,7 +70,7 @@ write_rest! : (w, List(U8), Nat) => Result({}, WriteError) where
   w.write_some! : (w, List(U8)) => Result(Nat, WriteError)
 write_rest!(_, _, 0) -> Ok({})
 write_rest!(output, bytes, left) -> (
-  went = output.write_some!(bytes.drop(bytes.len() - left))?
+  went = output.write_some!(bytes.drop(bytes.size() - left))?
   write_on!(output, bytes, left, went)
 )
 
@@ -98,7 +98,7 @@ write_every_piece!(output, pieces) -> (
 unwritten : (List(List(U8)), Nat) -> List(List(U8))
 unwritten([], _) -> []
 unwritten([piece, *rest], went)
-  if went >= piece.len() then unwritten(rest, went - piece.len())
+  if went >= piece.size() then unwritten(rest, went - piece.size())
   else rest.prepend(piece.drop(went))
 expect unwritten([[1, 2], [3], [4, 5]], 4) == [[5]]
 expect unwritten([[1, 2], [3]], 1) == [[2], [3]]
@@ -107,7 +107,7 @@ expect unwritten([[1]], 1) == []
 # All of `bytes` from `from` on.
 send_everything! : (w, List(U8), Nat) => Result({}, SendError) where
   w.write_some! : (w, List(U8)) => Result(Nat, SendError)
-send_everything!(_, bytes, from) if from >= bytes.len() then Ok({})
+send_everything!(_, bytes, from) if from >= bytes.size() then Ok({})
 send_everything!(stream, bytes, from) -> (
   send_on!(stream, bytes, from, stream.write_some!(bytes.drop(from)))
 )

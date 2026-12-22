@@ -120,7 +120,7 @@ fn helper_takes_stream_or_fake() {
         "fake-stream",
         "Marked : [Marked(Host, Nat)].(
            write! : (Marked, List(U8)) => Result({}, [Full])
-           write!(Marked(_, room), bytes) if bytes.len() > room then Err(Full)
+           write!(Marked(_, room), bytes) if bytes.size() > room then Err(Full)
            write!(Marked(host, _), bytes) -> (
              text = Str.from_utf8(bytes).ok_or(\"\")
              host.print!(\"<${text}>\")
@@ -173,8 +173,8 @@ fn runners_print_result() {
     let checking = support::Package::new(
         "run-stdin",
         "check : {stdin: List(U8), *} -> Result(Nat, Str)
-         check({stdin, *}) if stdin.len() > 3 then Err(\"too long\")
-         check({stdin, *}) -> Ok(stdin.len())
+         check({stdin, *}) if stdin.size() > 3 then Err(\"too long\")
+         check({stdin, *}) -> Ok(stdin.size())
 
          main!(host) -> host.run_stdin!(check)",
     );
@@ -288,7 +288,7 @@ fn runners_pass_arguments() {
     let counting = support::Package::new(
         "run-args",
         "count : {args: List(List(U8))} -> Nat
-         count({args}) -> args.len()
+         count({args}) -> args.size()
 
          main!(host) -> host.run!(count)",
     );
@@ -386,7 +386,7 @@ fn diverging_five_argument_call() {
          count!(host, a, b, c, d, e) -> (
            read = host.stdin.read_some!(4)
            read is Ok(chunk) else return host.exit!(1)
-           if chunk is Data(bytes) then count!(host, b, c, d, e, a + U16.wrap(bytes.len()))
+           if chunk is Data(bytes) then count!(host, b, c, d, e, a + U16.wrap(bytes.size()))
            else (
              host.println!((a.to_nat() + b.to_nat() + c.to_nat() + d.to_nat() + e.to_nat()).inspect())
              host.exit!(0)
@@ -417,7 +417,7 @@ fn arm_byte_prints_unchanged() {
         "arm-byte",
         "main!(host) -> (
            args = host.args!()
-           n = args.len() * 4030 + 1
+           n = args.size() * 4030 + 1
            bits = U64.wrap(n % 512).shift_left(n % 32)
            kept = if n % 32 < 23 then bits else bits.shift_right(32)
            host.println!(kept.to_nat().inspect())
@@ -485,7 +485,7 @@ fn write_shift_program(name: &str, width: u32) -> String {
 
          main!(host) -> (
            args = host.args!()
-           x = args.len() * 0x8421842184218421
+           x = args.size() * 0x8421842184218421
            w = {one}
            top = w << {last}
            host.println!([
@@ -499,7 +499,7 @@ fn write_shift_program(name: &str, width: u32) -> String {
            host.exit!(0)
          )",
         x = of("x"),
-        one = of("args.len()"),
+        one = of("args.size()"),
         last = width - 1,
         nat = if name == "Nat" { "w" } else { "w.to_nat()" },
     )
@@ -520,7 +520,7 @@ fn records_sort_by_key_or_cmp() {
 
          main!(host) -> (
            args = host.args!()
-           n = 8 + args.len()
+           n = 8 + args.size()
            keyed = items(n).sort_on(|r| r.score).map(|r| r.id)
            written = items(n).map(|r| Item(r)).sort().map(|Item(r)| r.id)
            host.println!(\"${keyed} ${written == keyed}\")
@@ -560,7 +560,7 @@ fn reports_stack_overflow() {
 
          main!(host) -> (
            args = host.args!()
-           host.println!(again(10000000 + args.len()).inspect())
+           host.println!(again(10000000 + args.size()).inspect())
            host.exit!(0)
          )",
     );
@@ -581,7 +581,7 @@ fn reports_stack_overflow() {
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const WAITS: &str = "waits : {args: List(List(U8)), stdin: List(U8)} -> Nat
-    waits(input) -> input.stdin.len()
+    waits(input) -> input.stdin.size()
 
     main!(host) -> host.run_stdin!(waits)";
 
@@ -690,7 +690,7 @@ fn stdin_runner_passes_input() {
         "both : {args: List(List(U8)), stdin: List(U8)} -> Str
          both({args, stdin}) -> (
            text = Str.from_utf8(stdin).ok_or(\"\")
-           \"${args.len()} ${text}\"
+           \"${args.size()} ${text}\"
          )
 
          main!(host) -> host.run_stdin!(both)",
@@ -1008,7 +1008,7 @@ fn entropy_draws_exact_count() {
          )
 
          checked : (Result(List(U8), EntropyError), Result(List(U8), EntropyError), Result(List(U8), EntropyError), Result(List(U8), EntropyError)) -> U8
-         checked(Ok([]), Ok(a), Ok(b), Ok(big)) if a.len() == 32 & b.len() == 32 & big.len() == 100000 & a != b then 0
+         checked(Ok([]), Ok(a), Ok(b), Ok(big)) if a.size() == 32 & b.size() == 32 & big.size() == 100000 & a != b then 0
          checked(_, _, _, _) -> 1",
     );
     for target in ["x86_64-linux", "wasm32-wasi"] {
@@ -1272,7 +1272,7 @@ fn push_after_dropping_past_end() {
         "drop-past-end",
         "main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            left = [n].drop(300).drop(100)
            pushed = [n + 4, n + 5, *left]
            host.println!(\"${pushed.fold(0, |total, x| total * 100 + x) - n * 101}\")
@@ -1307,13 +1307,13 @@ fn constant_division_and_equality() {
 
          main!(host) -> (
            args = host.args!()
-           count = args.len() * 300
+           count = args.size() * 300
            small = List.range(count).all(|n| whole(n % 300))
            large = List.range(count).all(|n| whole(n * 1000003))
            same = List.range(count).count(|n| bytes.get(n % 5) == Ok('b'))
            different = List.range(count).count(|n| bytes.get(n % 5) != Ok('b'))
            args = host.args!()
-           host.println!(\"${small} ${large} ${same / args.len()} ${different / args.len()}\")
+           host.println!(\"${small} ${large} ${same / args.size()} ${different / args.size()}\")
            host.exit!(0)
          )",
     );
@@ -1450,7 +1450,7 @@ fn appends_are_linear() {
 
          main!(host) -> (
            values = built(20000, [])
-           host.exit!(U8.wrap(values.len() % 256 + values.get(19999).ok_or(9)))
+           host.exit!(U8.wrap(values.size() % 256 + values.get(19999).ok_or(9)))
          )",
     );
     assert_eq!(package.run(), 20000 % 256);
@@ -1490,17 +1490,17 @@ fn first_answer_stops_walk() {
 
          main!(host) -> (
            deep = [
-             leaves(60, 1).filter(|n| n % 2 == 1).first() == Ok(1152921504606846977),
+             leaves(60, 1).keep_if(|n| n % 2 == 1).first() == Ok(1152921504606846977),
              leaves(60, 2).map(|n| n % 1000).first() == Ok(952),
              !leaves(60, 3).is_empty(),
              leaves(60, 4).find(|n| n % 3 == 0) == Ok(4611686018427387906),
              leaves(60, 5).any(|n| n % 5 == 0),
            ]
            small = [
-             leaves(4, 1).filter(|n| n % 2 == 1).first() == Ok(17),
+             leaves(4, 1).keep_if(|n| n % 2 == 1).first() == Ok(17),
              leaves(4, 2).map(|n| n % 1000).first() == Ok(32),
              leaves(4, 4).find(|n| n % 3 == 0) == Ok(66),
-             leaves(4, 6).filter(|n| n > 200).first() == Err(Empty),
+             leaves(4, 6).keep_if(|n| n > 200).first() == Err(Empty),
              leaves(4, 7).find(|n| n > 200) == Err(NotFound),
              !leaves(4, 8).any(|n| n > 200),
            ]
@@ -1524,7 +1524,7 @@ fn joins_before_list_are_linear() {
 
          main!(host) -> (
            values = built(200000, [])
-           host.exit!(U8.wrap(values.len() % 256 + values.get(0).ok_or(9)))
+           host.exit!(U8.wrap(values.size() % 256 + values.get(0).ok_or(9)))
          )",
     );
     assert_eq!(package.run(), 400_000 % 256);
