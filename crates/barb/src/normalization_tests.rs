@@ -646,10 +646,10 @@ fn declare_result(
 
 /// `main(a, b, c)`: a `Result` decided as a call would decide it, `Ok(a)`
 /// where `a` is below `b`, else `Ok(c)` where `a` is `c`, else `Err` of
-/// `b - a`, then taken apart by `reads` matches, the first adding its value
+/// `b` less `a` as many times as `steps`, then taken apart by `reads` matches, the first adding its value
 /// to `c` or multiplying it by `c`, the second doing so with `b`, the
 /// answers added: `main` as the whole schedule leaves it.
-fn result_read(reads: usize) -> String {
+fn result_read(reads: usize, steps: usize) -> String {
     let library = super::fixture::Library::new();
     let (nat, bool_, true_) = (library.nat, library.bool_, library.true_);
     let mut program = library.program;
@@ -666,7 +666,8 @@ fn result_read(reads: usize) -> String {
                 if ctor == true_ {
                     return b.con(ok, &[args[2]]);
                 }
-                let left = b.call(library.sub, &[args[1], args[0]]);
+                let left =
+                    (0..steps).fold(args[1], |left, _| b.call(library.sub, &[left, args[0]]));
                 b.con(err, &[left])
             })
         });
@@ -699,19 +700,21 @@ fn scheduled_main(mut program: Program, main: FnId) -> String {
 
 /// A `Result` matched once, right where it was decided, is never built:
 /// each arm that decided it goes on to what the match does with it,
-/// working out again what it worked out before building.
+/// with what it evaluated before building, however much that is.
 #[test]
 fn reads_through_a_result_decided_after_work() {
-    let body = result_read(1);
-    assert!(!body.contains("Ok(") && !body.contains("Err("), "{body}");
-    assert_eq!(body.matches("sub(").count(), 1, "{body}");
+    for steps in [1, 20] {
+        let body = result_read(1, steps);
+        assert!(!body.contains("Ok(") && !body.contains("Err("), "{body}");
+        assert_eq!(body.matches("sub(").count(), steps, "{body}");
+    }
 }
 
 /// Read twice, working out again what the arms worked out would work it
 /// out twice, so the `Result` is built and read.
 #[test]
 fn builds_a_result_read_twice_after_work() {
-    let body = result_read(2);
+    let body = result_read(2, 1);
     assert!(body.contains("Err("), "{body}");
     assert_eq!(body.matches("sub(").count(), 1, "{body}");
 }
