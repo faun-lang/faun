@@ -32,7 +32,7 @@ Next(c) : [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 # timer is the nearest deadline it is asked to wait no longer than.
 #
 # A listener or connection a poller has held is watched from then on, so its own
-# `accept!`, `receive!` and `send!` answer `WouldWait` where they would.
+# `accept!`, `read_some!` and `write_some!` answer `WouldWait` where they would.
 Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
   open! : Host => Result(Poller(c), WatchError)
   open!(host) -> (
@@ -201,10 +201,10 @@ performed!(poller, id, Ok(Listener(listener)), Accepting(payload)) -> (
   accepted_now!(poller, id, listener, (listener.accept!(), payload))
 )
 performed!(poller, id, Ok(Stream(stream)), Receiving(count, _, payload)) -> (
-  received_now!(poller, id, stream, (count, stream.receive!(count), payload))
+  received_now!(poller, id, stream, (count, stream.read_some!(count), payload))
 )
 performed!(poller, id, Ok(Stream(stream)), Sending(bytes, _, payload)) -> (
-  sent_now!(poller, id, stream, (bytes.len(), stream.send!(bytes), payload))
+  sent_now!(poller, id, stream, (bytes.len(), stream.write_some!(bytes), payload))
 )
 performed!(poller, id, found, _) -> passed_over!(poller, id, found)
 

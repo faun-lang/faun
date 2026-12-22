@@ -25,7 +25,7 @@ fn program() -> Package {
         )
 
         main!(host) -> (
-          host.stdin.lines!() is Ok(lines) else return host.exit!(1)
+          host.stdin.read_lines!() is Ok(lines) else return host.exit!(1)
           host.print_lines!(lines.map(|line| "${show64(line)} ${show32(line)}"))
           host.exit!(0)
         )

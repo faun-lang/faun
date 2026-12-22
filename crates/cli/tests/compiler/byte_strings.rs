@@ -48,7 +48,7 @@ const EVERY_LIST: &str = r#"
       plain = List.range(n + 2).map(|i| U8.wrap(i + 97))
       empty = if n > 50 then [turned] else []
       fixed = if n > 50 then [turned] else [66, 67]
-      read = host.stdin.read_to_end!() is (
+      read = host.stdin.read_all!() is (
         Ok(bytes) then bytes
         Err(_) then []
       )
@@ -57,13 +57,13 @@ const EVERY_LIST: &str = r#"
         Ok(file) then closed!(file)
         Err(_) then "absent"
       )
-      _ = host.stdout.write!([turned, 10])
-      _ = host.stdout.write!(built.append(10))
-      _ = host.stdout.write!(plain.append(10))
-      _ = host.stdout.write!(empty.append(10))
-      _ = host.stdout.write!(fixed.append(10))
-      _ = host.stdout.write!(built.drop(1).take(2).append(10))
-      _ = host.stdout.write!(read.concat(built).append(10))
+      _ = host.stdout.write_some!([turned, 10])
+      _ = host.stdout.write_some!(built.append(10))
+      _ = host.stdout.write_some!(plain.append(10))
+      _ = host.stdout.write_some!(empty.append(10))
+      _ = host.stdout.write_some!(fixed.append(10))
+      _ = host.stdout.write_some!(built.drop(1).take(2).append(10))
+      _ = host.stdout.write_some!(read.concat(built).append(10))
       host.println!("${name} ${opened}")
       host.exit!(0)
     )
@@ -83,7 +83,7 @@ const READ_ONLY: &str = r"
       n = args.len()
       turned = U8.wrap(2).rotate_right(n)
       appended = if n > 5 then List.range(n).map(|_| turned) else []
-      read = host.stdin.read_to_end!() is (
+      read = host.stdin.read_all!() is (
         Ok(bytes) then bytes.concat(appended)
         Err(_) then appended
       )
@@ -192,7 +192,7 @@ fn only_unit_steps_can_skip_to_the_first_matching_byte() {
         index(['!', *_], at) -> at
         index([_, *rest], at) -> index(rest, at + 1)
         main!(host) -> (
-          text = host.stdin.read_to_end!()
+          text = host.stdin.read_all!()
           host.println!("${index(text.ok_or([]), 7)}")
           host.exit!(0)
         )
@@ -228,7 +228,7 @@ fn misses_that_only_pass_the_rest_on_skip_to_the_first_matching_byte() {
         after(['!', *rest], at, base) -> base * 1000 + at * 10 + rest.len()
         after([_, *rest], at, base) -> after(MISS)
         main!(host) -> (
-          text = host.stdin.read_to_end!().ok_or([])
+          text = host.stdin.read_all!().ok_or([])
           host.println!("${after(text, 2, 3)} ${text.drop_while(|byte| byte != '!').len()}")
           host.exit!(0)
         )
@@ -293,7 +293,7 @@ fn a_parameter_passed_on_unchanged_can_be_the_byte_searched_for() {
         index([byte, *_], key, at) if byte == key then at
         index([byte, *rest], key, at) -> index(rest, KEY, at + 1)
         main!(host) -> (
-          text = host.stdin.read_to_end!().ok_or([])
+          text = host.stdin.read_all!().ok_or([])
           text is [key, *rest] else return host.exit!(1)
           host.println!("${index(rest, key, 7)}")
           host.exit!(0)
@@ -333,7 +333,7 @@ fn a_parameter_passed_on_unchanged_can_be_the_byte_searched_for() {
 fn split_searches_for_a_separator_read_from_input() {
     let source = r#"
         main!(host) -> (
-          bytes = host.stdin.read_to_end!().ok_or([])
+          bytes = host.stdin.read_all!().ok_or([])
           bytes is [first, second, *rest] else return host.exit!(1)
           separator = Str.from_utf8([first, second]).ok_or("")
           text = Str.from_utf8(rest).ok_or("")
@@ -371,7 +371,7 @@ fn misses_with_effects_do_not_skip() {
           )
         )
         main!(host) -> (
-          text = host.stdin.read_to_end!().ok_or([])
+          text = host.stdin.read_all!().ok_or([])
           echo!(host, text)
           host.exit!(0)
         )
@@ -396,7 +396,7 @@ fn singleton_bytes_survive_validation_and_a_decimal_suffix() {
           "${first}${rest.len()}${show(rest)}"
         )
         main!(host) -> (
-          bytes = host.stdin.read_to_end!()
+          bytes = host.stdin.read_all!()
           host.print!(show(bytes.ok_or([])))
           host.exit!(0)
         )

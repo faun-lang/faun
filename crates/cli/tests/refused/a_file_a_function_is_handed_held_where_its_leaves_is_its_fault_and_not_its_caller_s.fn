@@ -17,7 +17,7 @@ program!(files) -> (
 
 use! : File => Result(Nat, IoError)
 use!(file) -> (
-  bytes = file.read!(4)?
+  bytes = file.read_some!(4)?
   closed = file.close!()?
   Ok(0)
 )

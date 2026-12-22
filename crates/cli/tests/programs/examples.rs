@@ -73,20 +73,20 @@ fn minimal_hello_prints_hello() {
 }
 
 #[test]
-fn streams_return_count_or_error() {
+fn streams_return_success_or_error() {
     let package = support::Package::new(
         "streams",
         "import std.host {Host, IoError}
 
          main!(host) -> (
-           read = host.stdin.read_to_str!()
+           read = host.stdin.read_text!()
            text = read.ok_or(\"unreadable\")
-           wrote = host.stdout.write_all!(text.to_utf8())
-           host.exit!(U8.wrap(status(wrote)))
+           wrote = host.stdout.write!(text.to_utf8())
+           host.exit!(status(wrote))
          )
 
-         status : Result(Nat, IoError) -> Nat
-         status(Ok(n)) -> n % 100
+         status : Result({}, IoError) -> U8
+         status(Ok({})) -> 0
          status(Err(BrokenPipe)) -> 101
          status(Err(NoSpace)) -> 102
          status(Err(_)) -> 103",
@@ -96,7 +96,7 @@ fn streams_return_count_or_error() {
     assert_eq!(
         program.run(long.as_bytes()),
         Exited {
-            status: 1400 % 100,
+            status: 0,
             written: long.clone()
         }
     );
@@ -104,7 +104,7 @@ fn streams_return_count_or_error() {
     assert_eq!(
         program.run(&[0x66, 0xC0, 0x80]),
         Exited {
-            status: 10,
+            status: 0,
             written: "unreadable".to_owned()
         }
     );
@@ -119,20 +119,20 @@ fn helper_takes_stream_or_fake() {
     let package = support::Package::new(
         "fake-stream",
         "Marked : [Marked(Host, Nat)].(
-           write_all! : (Marked, List(U8)) => Result(Nat, [Full])
-           write_all!(Marked(_, room), bytes) if bytes.len() > room then Err(Full)
-           write_all!(Marked(host, _), bytes) -> (
+           write! : (Marked, List(U8)) => Result({}, [Full])
+           write!(Marked(_, room), bytes) if bytes.len() > room then Err(Full)
+           write!(Marked(host, _), bytes) -> (
              text = Str.from_utf8(bytes).ok_or(\"\")
              host.print!(\"<${text}>\")
-             Ok(bytes.len())
+             Ok({})
            )
          )
 
-         say!(out, text) -> out.write_all!(text.to_utf8())
+         say!(out, text) -> out.write!(text.to_utf8())
 
-         shout! : (o, Str) => Result(Nat, e) where
-           o.write_all! : (o, List(U8)) => Result(Nat, e)
-         shout!(out, text) -> out.write_all!(\"${text}!\".to_utf8())
+         shout! : (o, Str) => Result({}, e) where
+           o.write! : (o, List(U8)) => Result({}, e)
+         shout!(out, text) -> out.write!(\"${text}!\".to_utf8())
 
          main!(host) -> (
            a = say!(host.stdout, \"a\")
@@ -140,7 +140,7 @@ fn helper_takes_stream_or_fake() {
            c = shout!(host.stdout, \"c\")
            d = shout!(Marked(host, 9), \"d\")
            full = say!(Marked(host, 1), \"too long\")
-           host.exit!(if full == Err(Full) & a == Ok(1) & d == Ok(2) then 0 else 1)
+           host.exit!(if full == Err(Full) & a == Ok({}) & d == Ok({}) then 0 else 1)
          )",
     );
     assert_eq!(
@@ -235,8 +235,8 @@ fn forwarded_failure_continues() {
 
          greet! : Host => Result({}, WriteError)
          greet!(host) -> (
-           host.stdout.write_all!(\"Hi, \".to_utf8())?
-           host.stdout.write_all!(\"Faun\\n\".to_utf8())?
+           host.stdout.write!(\"Hi, \".to_utf8())?
+           host.stdout.write!(\"Faun\\n\".to_utf8())?
            Ok({})
          )",
     );
@@ -384,7 +384,7 @@ fn diverging_five_argument_call() {
         "never-five",
         "count! : (Host, U16, U16, U16, U16, U16) => []
          count!(host, a, b, c, d, e) -> (
-           read = host.stdin.read!(4)
+           read = host.stdin.read_some!(4)
            read is Ok(chunk) else return host.exit!(1)
            if chunk is Data(bytes) then count!(host, b, c, d, e, a + U16.wrap(bytes.len()))
            else (
@@ -964,7 +964,7 @@ fn open_returns_error_kind() {
 
          said! : (Result(File, IoError), Result(File, IoError), Result(File, IoError), Result(File, IoError)) => Nat
          said!(Err(NotFound), Err(AlreadyExists), Err(Escapes), Ok(file)) -> (
-           wrote = file.write_all!(\"!\".to_utf8())
+           wrote = file.write!(\"!\".to_utf8())
            closed = file.close!()
            0
          )
@@ -1207,7 +1207,7 @@ fn effect_calls_callback_in_order() {
 
          shout! : (Stdout, Str) => {}
          shout!(out, word) -> (
-           wrote = out.write_all!(\"${word}!\\n\".to_utf8())
+           wrote = out.write!(\"${word}!\\n\".to_utf8())
            {}
          )
 
@@ -1346,7 +1346,7 @@ fn effect_lambda_writes_to_captured_file() {
            opened is (
              Ok(file) then (
                [\"one\", \"two\"].each!(|word| (
-                 _ = file.write_all!(word.to_utf8())
+                 _ = file.write!(word.to_utf8())
                  [1, 2].each!(|n| host.println!(\"${word} ${n}\"))
                ))
                _ = file.close!()
@@ -1389,7 +1389,7 @@ fn failed_read_returns_error() {
          tried! : Result(File, OpenError) => U8
          tried!(Err(_)) -> 1
          tried!(Ok(file)) -> (
-           got = file.read!(100)
+           got = file.read_some!(100)
            closed = file.close!()
            said(got)
          )

@@ -3,8 +3,8 @@ import std.host {Mode.*}
 # Without a signature, only the calls below say what each line returns.
 save!(files, name) -> (
   file = files.open!(name, Overwrite)?
-  file.write_all!("saved".to_utf8())
-  _ = file.write_all!("again".to_utf8())
+  file.write!("saved".to_utf8())
+  _ = file.write!("again".to_utf8())
   file.close!()
   Ok({})
 )

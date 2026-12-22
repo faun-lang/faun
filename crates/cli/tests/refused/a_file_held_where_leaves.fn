@@ -11,7 +11,7 @@ import std.host {Files, File, IoError, Mode.*}
     program! : Files => Result(Nat, IoError)
 program!(files) -> (
   file = files.open!("a.txt", Read)?
-  bytes = file.read!(4)?
+  bytes = file.read_some!(4)?
   closed = file.close!()
   Ok(0)
 )

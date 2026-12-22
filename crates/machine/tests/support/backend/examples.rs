@@ -109,7 +109,7 @@ fn preserves_effect_order_in_recursive_walks() {
          summed!(_, [4, *_], total) -> Ok(total)
          summed!(out, [x, *xs], total) if x % 2 == 0 then summed!(out, xs, total)
          summed!(out, [x, *xs], total) -> (
-           written = out.write_all!(\"${x};\".to_utf8())?
+           written = out.write!(\"${x};\".to_utf8())?
            summed!(out, xs, total + x)
          )
 
@@ -869,7 +869,7 @@ fn matches_recorded_image_sizes() {
     let examples = EXAMPLES.iter().map(|&name| {
         let text = fs::read_to_string(written().join(format!("{name}.fn"))).expect("an example");
         let program = read(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let past = usize::from(text.contains("host.stdout.write!([])")) * wrote;
+        let past = usize::from(text.contains("host.stdout.write_some!([])")) * wrote;
         (name, bytes(&program).len() - past)
     });
     let arithmetic = [

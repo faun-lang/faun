@@ -103,6 +103,7 @@ pub(crate) fn lower_reporting(
     if let Some(report) = report {
         super::data_layout::describe_values(report, &demand, &machine, routines.word());
         describe_functions(optimized, &callees, &machine, report);
+        report.note_host_reads(program, &optimized.host_reads());
         report.stored_lists = stored.describe(program);
     }
 

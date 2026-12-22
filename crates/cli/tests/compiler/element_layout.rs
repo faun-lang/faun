@@ -79,7 +79,7 @@ fn write_gathering_program(
     main!(host) -> (
       symbols = gather(1000000, 1, [])
       host.println!("${{symbols.fold(0, |total, symbol| {weighed})}}")
-      waited = host.stdin.read!(1)
+      waited = host.stdin.read_some!(1)
       host.exit!(if symbols.len() == 1000000 & symbols.get(999999).is_ok() then 0 else 1)
     )
 "#

@@ -10,19 +10,19 @@ import std.host {Files, Stdout, Chunk, IoError, Mode.*}
 copy! : (Files, Stdout) => Result(Nat, IoError)
 copy!(files, output) -> (
   source = files.open!("input.txt", Read)?
-  reading = source.read!(4096)
+  reading = source.read_some!(4096)
   closing_source = source.close!()
   chunk = reading?
   _ = closing_source?
   contents = bytes(chunk)
 
   target = files.open!("output.txt", Overwrite)?
-  writing = target.write_all!(contents)
+  writing = target.write!(contents)
   closing_target = target.close!()
   _ = writing?
   _ = closing_target?
 
-  output.write_all!("copied\n".to_utf8())?
+  output.write!("copied\n".to_utf8())?
   Ok(0)
 )
 

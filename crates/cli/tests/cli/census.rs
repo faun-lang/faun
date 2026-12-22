@@ -93,7 +93,7 @@ fn a_fold_stops_at_the_first_decisive_element() {
           Ok(n) then (if x == '!' then Err(x) else Ok(n + 1))
         ))
         main!(host) -> (
-          read = host.stdin.read_to_end!()
+          read = host.stdin.read_all!()
           bytes = read.ok_or([])
           found = bytes.fold(False, |seen, x| seen | x == '!')
           host.println!(found.inspect())

@@ -1,8 +1,8 @@
-error: effect `read_to_end!` cannot run in a guard
+error: effect `read_all!` cannot run in a guard
  --> an_effect_in_an_arm_s_guard_could_be_skipped.fn:4:11
   |
-4 |     [] if host.stdin.read_to_end!() is Ok(_) then 0
-  |           ^^^^^^^^^^^^^^^^^^^^^^^^^
+4 |     [] if host.stdin.read_all!() is Ok(_) then 0
+  |           ^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: a guard runs only where the patterns before it match
   = help: call it above the `is`, and use its result here

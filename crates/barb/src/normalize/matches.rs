@@ -60,6 +60,21 @@ const REWORKED: usize = 8;
 /// The most expressions more that reading through a built value writes.
 const COPIED: usize = 24;
 
+/// What the arms of a match build for a later match to take apart.
+#[derive(Default)]
+struct Builds {
+    reached: Vec<Build>,
+    /// How many expressions the arms evaluate before they build.
+    reworked: usize,
+}
+
+/// An arm of the later match reached by one constructor built, and the
+/// constructors its fields were built by, where known.
+struct Build {
+    arm: Arm,
+    fields: Vec<Option<CtorId>>,
+}
+
 /// Questions about tags, answered with tags.
 #[derive(Clone)]
 enum Tags {
@@ -276,8 +291,13 @@ impl Rewrite<'_> {
     fn selected<'l>(&mut self, scope: &mut Scope, site: &Matching<'l>) -> Option<MatchStep<'l>> {
         let (ctor, fields) = match self.written_as(site.scrutinee)? {
             Expr::Con(ctor, fields) => (ctor, self.program.atoms(fields).to_vec()),
-            // Rereading changes nothing it has not built.
-            Expr::Static(_) if site_rereads(self) => return None,
+            // Rereading takes apart no known value but one an arm it reads
+            // through to was written for.
+            Expr::Static(_)
+                if matches!(self.rules, super::Rules::Reread) && !self.reading_through =>
+            {
+                return None;
+            }
             Expr::Static(value) => self.opened(value, scope)?,
             Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => return None,
         };
@@ -368,8 +388,9 @@ impl Rewrite<'_> {
     /// what the other built, so nothing is worked out twice; at most
     /// [`REWORKED`] expressions of it. An
     /// arm of this match reached from more than one place is written at
-    /// each, at most [`COPIED`] expressions more in all, and only where it
-    /// calls no definition with a body: a second call of a definition
+    /// each, without the arms inside it that what was built there rules out:
+    /// at most [`COPIED`] expressions more in all, and no call of a
+    /// definition with a body more than once. A second call of a definition
     /// called once would keep it from being inlined, its arguments handed
     /// over where they were known. Nor is an arm copied to read through a
     /// value of bare tags, such as a `Bool`, or through one value in the
@@ -390,29 +411,25 @@ impl Rewrite<'_> {
             return None;
         }
         let outer = self.program.arms(site.arms).to_vec();
-        let mut reached = vec![0usize; outer.len()];
         // Work worked out again is not worked out twice where nothing else
         // reads what the other match built, which is then left unread.
         let sole = self.sole_readers.binary_search(&site.id).is_ok();
-        let mut reworked = 0;
+        let mut builds = Builds::default();
         for arm in self.program.arms(inner).to_vec() {
-            self.builds_into(arm.body, &outer, &mut reached, &mut reworked)?;
+            let known = vec![None; self.program.fields(arm.ctor).len()];
+            self.builds_into(arm.body, level, known, &outer, &mut builds)?;
         }
-        if reworked > 0 && !sole {
+        if builds.reworked > 0 && !sole {
             return None;
         }
-        let copied: usize = outer
-            .iter()
-            .zip(&reached)
-            .map(|(arm, &times)| times.saturating_sub(1) * self.size(arm.body))
-            .sum();
-        if reworked > REWORKED || copied > COPIED {
+        let repeated = self.repeated(&builds.reached, site.locals.len());
+        if builds.reworked > REWORKED || repeated.len() > COPIED {
             return None;
         }
-        if copied > 0 && self.free_to_build(&outer) {
+        if !repeated.is_empty() && self.free_to_build(&outer) {
             return None;
         }
-        if self.copies_a_call(&outer, &reached) {
+        if repeated.iter().any(|&expr| self.calls_a_body(expr)) {
             return None;
         }
         // What the arms read from outside them is where it was, below the
@@ -435,49 +452,102 @@ impl Rewrite<'_> {
             || matches!(outer, [arm] if self.program.fields(arm.ctor).len() == 1)
     }
 
-    /// Whether an arm of `outer` reached from more than one place calls a
-    /// definition with a body. Barb has no local join points, so such an
-    /// arm is copied, and the copy would call the definition again.
-    fn copies_a_call(&self, outer: &[Arm], reached: &[usize]) -> bool {
-        outer.iter().zip(reached).any(|(arm, &times)| {
-            times > 1
-                && walk::within(self.program, arm.body).any(|expr| {
-                    matches!(self.program.expr(expr), Expr::Call(callee, _)
-                        if self.program.function(callee).body().is_some()
-                            && !self.recognised.is_recognised(callee))
-                })
-        })
+    /// Each expression written again where the arms `reached`, whose fields
+    /// take their locals from `level`, are written at each place that builds
+    /// for them. An arm inside one that takes a field apart is written only
+    /// where it takes the constructor the field was built by.
+    fn repeated(&self, reached: &[Build], level: usize) -> Vec<ExprId> {
+        let mut written = Vec::new();
+        for build in reached {
+            self.taken(build.arm.body, level, &build.fields, &mut written);
+        }
+        written.sort_unstable();
+        let pairs = written.windows(2).filter(|pair| pair[0] == pair[1]);
+        pairs.map(|pair| pair[0]).collect()
     }
 
-    /// Whether `body` ends by building a constructor one of `outer` takes,
-    /// or by a match each of whose arms does, having worked out only what
-    /// is pure: counting the arms of `outer` it reaches, and what it works
-    /// out.
+    /// Adds to `written` the expressions of `body` evaluated where the locals
+    /// from `level` were built by `fields`.
+    fn taken(
+        &self,
+        body: Body,
+        level: usize,
+        fields: &[Option<CtorId>],
+        written: &mut Vec<ExprId>,
+    ) {
+        let bindings = self.program.bindings(body.bindings);
+        for &expr in bindings.iter().chain([&body.tail]) {
+            written.push(expr);
+            let Expr::Match(on, arms) = self.program.expr(expr) else {
+                continue;
+            };
+            let built = on.0.index().checked_sub(level);
+            let built = built.and_then(|at| fields.get(at).copied().flatten());
+            for arm in self.program.arms(arms) {
+                if built.is_none_or(|ctor| ctor == arm.ctor) {
+                    self.taken(arm.body, level, fields, written);
+                }
+            }
+        }
+    }
+
+    /// Whether `expr` calls a definition with a body. Barb has no local join
+    /// points, so an arm reached from two places is copied, and the copy
+    /// would call the definition again.
+    fn calls_a_body(&self, expr: ExprId) -> bool {
+        matches!(self.program.expr(expr), Expr::Call(callee, _)
+            if self.program.function(callee).body().is_some()
+                && !self.recognised.is_recognised(callee))
+    }
+
+    /// Adds to `builds` each constructor `body` ends by building for an arm
+    /// of `outer`, or nothing where it ends otherwise or evaluates something
+    /// impure. `known` has the constructor each local from `level` to the
+    /// body's first binding was built by.
     fn builds_into(
         &mut self,
         body: Body,
+        level: usize,
+        mut known: Vec<Option<CtorId>>,
         outer: &[Arm],
-        reached: &mut [usize],
-        reworked: &mut usize,
+        builds: &mut Builds,
     ) -> Option<()> {
-        for &binding in self.program.bindings(body.bindings) {
-            if !self.nothing_built(binding) && !self.quiet(binding, reworked) {
+        for at in body.bindings.range() {
+            let binding = self.program.terms.binding(at);
+            if !self.nothing_built(binding) && !self.quiet(binding, &mut builds.reworked) {
                 return None;
             }
+            known.push(match self.program.expr(binding) {
+                Expr::Con(ctor, _) => Some(ctor),
+                Expr::Static(value) => Some(self.program.constant(value).constructor()),
+                _ => None,
+            });
         }
-        let ctor = match self.program.expr(body.tail) {
-            Expr::Con(ctor, _) => ctor,
-            Expr::Static(value) => self.known_fields(value)?.0,
+        let (ctor, fields) = match self.program.expr(body.tail) {
+            Expr::Con(ctor, fields) => {
+                let built = |atom: &Atom| {
+                    let at = atom.0.index().checked_sub(level)?;
+                    known.get(at).copied().flatten()
+                };
+                (ctor, self.program.atoms(fields).iter().map(built).collect())
+            }
+            Expr::Static(value) => {
+                let (ctor, fields) = self.known_fields(value)?;
+                let built = |&field: &_| Some(self.program.constant(field).constructor());
+                (ctor, fields.iter().map(built).collect())
+            }
             Expr::Match(_, arms) => {
                 for arm in self.program.arms(arms).to_vec() {
-                    self.builds_into(arm.body, outer, reached, reworked)?;
+                    let mut known = known.clone();
+                    known.resize(known.len() + self.program.fields(arm.ctor).len(), None);
+                    self.builds_into(arm.body, level, known, outer, builds)?;
                 }
                 return Some(());
             }
             Expr::Atom(_) | Expr::Call(..) => return None,
         };
-        let at = outer.iter().position(|arm| arm.ctor == ctor)?;
-        reached[at] += 1;
+        let arm = *outer.iter().find(|arm| arm.ctor == ctor)?;
+        builds.reached.push(Build { arm, fields });
         Some(())
     }
 
@@ -496,28 +566,6 @@ impl Rewrite<'_> {
                     .all(|&inner| self.quiet(inner, size))
             }),
         }
-    }
-
-    /// How many expressions `body` holds.
-    fn size(&self, body: Body) -> usize {
-        let mut size = 0;
-        for &expr in self
-            .program
-            .bindings(body.bindings)
-            .iter()
-            .chain(std::iter::once(&body.tail))
-        {
-            size += 1;
-            if let Expr::Match(_, arms) = self.program.expr(expr) {
-                size += self
-                    .program
-                    .arms(arms)
-                    .iter()
-                    .map(|arm| self.size(arm.body))
-                    .sum::<usize>();
-            }
-        }
-        size
     }
 
     /// The match `on` and `arms`, its arms written at `locals`, each going
@@ -586,7 +634,10 @@ impl Rewrite<'_> {
             .iter()
             .find(|arm| arm.ctor == ctor)
             .expect("every constructor built has an arm");
-        self.into(next.body, [site, &built].concat(), scope)
+        let outer = std::mem::replace(&mut self.reading_through, true);
+        let result = self.into(next.body, [site, &built].concat(), scope);
+        self.reading_through = outer;
+        result
     }
 
     /// Whether `atom` was written as a call that may write a list in place.
@@ -944,10 +995,6 @@ impl Rewrite<'_> {
             Expr::Atom(_) | Expr::Static(_) | Expr::Call(..) => false,
         }
     }
-}
-
-const fn site_rereads(rewrite: &Rewrite<'_>) -> bool {
-    matches!(rewrite.rules, super::Rules::Reread)
 }
 
 /// Whether `expr` is a known value or a constructor without fields,

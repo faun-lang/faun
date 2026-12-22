@@ -1,8 +1,8 @@
 # The standard streams and files, over what the system provides.
 
 import std {Succ}
-import shared.types {Chunk, Appended, Mode, OpenError, ReadError, WriteError, CloseError}
-import shared.streams {filled, appended, read_all!, read_text!, read_lines!, write_everything!, write_every_piece!}
+import shared.types {Chunk, Mode, OpenError, ReadError, WriteError, CloseError}
+import shared.streams {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!}
 import system {open!}
 import calls {Handle, input, output, errors, longest_read, longest_append, outcome, opened, read_error, write_error, path, flags, rights, is_passing, open_error, close_error}
 
@@ -11,83 +11,70 @@ export {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
 Stdin : [Stdin].(
   # Up to `count` bytes, fewer where fewer are ready, or `End` where none
   # are left. Asked for none, it returns none and asks the system nothing.
-  read! : (Stdin, Nat) => Result(Chunk, ReadError)
-  read!(_, 0) -> Ok(Data([]))
-  read!(_, count) -> (
+  read_some! : (Stdin, Nat) => Result(Chunk, ReadError)
+  read_some!(_, 0) -> Ok(Data([]))
+  read_some!(_, count) -> (
     (bytes, answer) = input.read!([], longest_read - (longest_read - count))
     filled(bytes, outcome(answer).map_err(read_error))
   )
 
-  # `bytes`, followed by up to `count` bytes read now, fewer where fewer are
-  # ready, in the room after `bytes` where nothing else holds them; and how
-  # many came, or `End` where none are left. On an error `bytes` come back
-  # as they were. Asked for none, it asks the system nothing.
-  read_onto! : (Stdin, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
-  read_onto!(_, bytes, 0) -> (bytes, Ok(More(0)))
-  read_onto!(_, bytes, count) -> (
-    (read, answer) = input.read!(bytes, longest_append - (longest_append - count))
-    (read, appended(outcome(answer).map_err(read_error)))
-  )
-
   # Every byte to the end.
-  read_to_end! : Stdin => Result(List(U8), ReadError)
-  read_to_end!(stdin) -> (
-    read_all!(stdin, hint(input.size!()), longest_read)
-  )
+  read_all! : Stdin => Result(List(U8), ReadError)
+  read_all!(_) -> read_everything!(input, room(input.size!()), longest_read, read_count)
 
   # Every byte to the end, as text.
-  read_to_str! : Stdin => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
-  read_to_str!(input) -> read_text!(input)
+  read_text! : Stdin => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+  read_text!(input) -> read_everything_as_text!(input)
 
   # Every line to the end, without its ending.
-  lines! : Stdin => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
-  lines!(input) -> read_lines!(input)
+  read_lines! : Stdin => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+  read_lines!(input) -> read_every_line!(input)
 )
 
 Stdout : [Stdout].(
   # Some of `bytes`, from the first: how many went.
-  write! : (Stdout, List(U8)) => Result(Nat, WriteError)
-  write!(_, bytes) -> (
+  write_some! : (Stdout, List(U8)) => Result(Nat, WriteError)
+  write_some!(_, bytes) -> (
     outcome(output.write!(bytes)).map_err(write_error)
   )
 
-  # All of `bytes`: how many that is.
-  write_all! : (Stdout, List(U8)) => Result(Nat, WriteError)
-  write_all!(output, bytes) -> write_everything!(output, bytes)
+  # Writes all of `bytes`.
+  write! : (Stdout, List(U8)) => Result({}, WriteError)
+  write!(output, bytes) -> write_everything!(output, bytes)
 
   # Some of the bytes of `pieces`, in one call where the system writes
   # several at once: how many went, from the first piece's first.
-  write_pieces! : (Stdout, List(List(U8))) => Result(Nat, WriteError)
-  write_pieces!(_, pieces) -> (
+  write_some_pieces! : (Stdout, List(List(U8))) => Result(Nat, WriteError)
+  write_some_pieces!(_, pieces) -> (
     outcome(output.write_pieces!(pieces)).map_err(write_error)
   )
 
-  # All of the bytes of `pieces`, in order: how many that is.
-  write_all_pieces! : (Stdout, List(List(U8))) => Result(Nat, WriteError)
-  write_all_pieces!(output, pieces) -> write_every_piece!(output, pieces)
+  # Writes all of the bytes of `pieces`, in order.
+  write_pieces! : (Stdout, List(List(U8))) => Result({}, WriteError)
+  write_pieces!(output, pieces) -> write_every_piece!(output, pieces)
 )
 
 Stderr : [Stderr].(
   # Some of `bytes`, from the first: how many went.
-  write! : (Stderr, List(U8)) => Result(Nat, WriteError)
-  write!(_, bytes) -> (
+  write_some! : (Stderr, List(U8)) => Result(Nat, WriteError)
+  write_some!(_, bytes) -> (
     outcome(errors.write!(bytes)).map_err(write_error)
   )
 
-  # All of `bytes`: how many that is.
-  write_all! : (Stderr, List(U8)) => Result(Nat, WriteError)
-  write_all!(output, bytes) -> write_everything!(output, bytes)
+  # Writes all of `bytes`.
+  write! : (Stderr, List(U8)) => Result({}, WriteError)
+  write!(output, bytes) -> write_everything!(output, bytes)
 
   # Some of the bytes of `pieces`, in one call where the system writes
   # several at once: how many went, from the first piece's first.
-  write_pieces! : (Stderr, List(List(U8))) => Result(Nat, WriteError)
-  write_pieces!(_, pieces) -> (
+  write_some_pieces! : (Stderr, List(List(U8))) => Result(Nat, WriteError)
+  write_some_pieces!(_, pieces) -> (
     outcome(errors.write_pieces!(pieces)).map_err(write_error)
   )
 
-  # All of the bytes of `pieces`, in order: how many that is.
-  write_all_pieces! : (Stderr, List(List(U8))) => Result(Nat, WriteError)
-  write_all_pieces!(output, pieces) -> write_every_piece!(output, pieces)
+  # Writes all of the bytes of `pieces`, in order.
+  write_pieces! : (Stderr, List(List(U8))) => Result({}, WriteError)
+  write_pieces!(output, pieces) -> write_every_piece!(output, pieces)
 )
 
 # Where a program opens files: beneath where it runs, and nowhere else.
@@ -119,22 +106,11 @@ opening_again!(_, _, _, Err(code)) -> Err(open_error(code))
 File : [File(Handle)].(
   # Up to `count` bytes, fewer where fewer are ready, or `End` where none
   # are left. Asked for none, it returns none and asks the system nothing.
-  read! : (File, Nat) => Result(Chunk, ReadError)
-  read!(_, 0) -> Ok(Data([]))
-  read!(File(handle), count) -> (
+  read_some! : (File, Nat) => Result(Chunk, ReadError)
+  read_some!(_, 0) -> Ok(Data([]))
+  read_some!(File(handle), count) -> (
     (bytes, answer) = handle.read!([], longest_read - (longest_read - count))
     filled(bytes, outcome(answer).map_err(read_error))
-  )
-
-  # `bytes`, followed by up to `count` bytes read now, fewer where fewer are
-  # ready, in the room after `bytes` where nothing else holds them; and how
-  # many came, or `End` where none are left. On an error `bytes` come back
-  # as they were. Asked for none, it asks the system nothing.
-  read_onto! : (File, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
-  read_onto!(_, bytes, 0) -> (bytes, Ok(More(0)))
-  read_onto!(File(handle), bytes, count) -> (
-    (read, answer) = handle.read!(bytes, longest_append - (longest_append - count))
-    (read, appended(outcome(answer).map_err(read_error)))
   )
 
   # How many bytes the file holds now. Another program may change that
@@ -142,20 +118,18 @@ File : [File(Handle)].(
   # as one under `/proc`, may say zero, so it says how much room to make, not
   # where the end is.
   size! : File => Result(Nat, [Other(Nat)])
-  size!(file) -> (
-    outcome(size_of!(file)).map_err(Other)
-  )
+  size!(File(handle)) -> outcome(handle.size!()).map_err(Other)
 
   # Some of `bytes`, from the first: how many went.
-  write! : (File, List(U8)) => Result(Nat, WriteError)
-  write!(File(handle), bytes) -> (
+  write_some! : (File, List(U8)) => Result(Nat, WriteError)
+  write_some!(File(handle), bytes) -> (
     outcome(handle.write!(bytes)).map_err(write_error)
   )
 
   # Some of the bytes of `pieces`, in one call where the system writes
   # several at once: how many went, from the first piece's first.
-  write_pieces! : (File, List(List(U8))) => Result(Nat, WriteError)
-  write_pieces!(File(handle), pieces) -> (
+  write_some_pieces! : (File, List(List(U8))) => Result(Nat, WriteError)
+  write_some_pieces!(File(handle), pieces) -> (
     outcome(handle.write_pieces!(pieces)).map_err(write_error)
   )
 
@@ -167,37 +141,37 @@ File : [File(Handle)].(
   )
 
   # Every byte to the end.
-  read_to_end! : File => Result(List(U8), ReadError)
-  read_to_end!(file) -> (
-    read_all!(file, hint(size_of!(file)), longest_read)
-  )
+  read_all! : File => Result(List(U8), ReadError)
+  read_all!(File(handle)) -> read_everything!(handle, room(handle.size!()), longest_read, read_count)
 
   # Every byte to the end, as text.
-  read_to_str! : File => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
-  read_to_str!(file) -> read_text!(file)
+  read_text! : File => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+  read_text!(file) -> read_everything_as_text!(file)
 
   # Every line to the end, without its ending.
-  lines! : File => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
-  lines!(file) -> read_lines!(file)
+  read_lines! : File => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+  read_lines!(file) -> read_every_line!(file)
 
-  # All of `bytes`: how many that is.
-  write_all! : (File, List(U8)) => Result(Nat, WriteError)
-  write_all!(file, bytes) -> write_everything!(file, bytes)
+  # Writes all of `bytes`.
+  write! : (File, List(U8)) => Result({}, WriteError)
+  write!(file, bytes) -> write_everything!(file, bytes)
 
-  # All of the bytes of `pieces`, in order: how many that is.
-  write_all_pieces! : (File, List(List(U8))) => Result(Nat, WriteError)
-  write_all_pieces!(file, pieces) -> write_every_piece!(file, pieces)
+  # Writes all of the bytes of `pieces`, in order.
+  write_pieces! : (File, List(List(U8))) => Result({}, WriteError)
+  write_pieces!(file, pieces) -> write_every_piece!(file, pieces)
 )
 
-# What the system says of the size of `file`: how many bytes, or an error.
-size_of! : File => Nat
-size_of!(File(handle)) -> handle.size!()
+# How much the first read to a stream's end asks for: the size the system
+# gave and a byte more, which finds the end, or a chunk where it gave none.
+room : Nat -> Nat
+room(size) -> outcome(size) is (
+  Err(_) | Ok(0) then longest_read
+  Ok(held) then longest_append - (longest_append - (held + 1))
+)
 
-# How much room to make for a stream the system said `size` of: what it
-# said, where that was a size, but no more than one read onto a list asks
-# for, and none where it was an error.
-hint : Nat -> Nat
-hint(size) -> longest_append - (longest_append - outcome(size).ok_or(0))
+# How many bytes the system says a read returned.
+read_count : Nat -> Result(Nat, ReadError)
+read_count(answer) -> outcome(answer).map_err(read_error)
 
 # What `dbg(value)` is in a build asked for with `--debug`: `value`, after
 # writing it on standard error, behind `at`, which says where the `dbg` is

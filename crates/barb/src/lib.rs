@@ -33,6 +33,7 @@ mod entered;
 mod evaluate;
 mod external_bounds;
 mod facts;
+mod filled;
 mod fingerprint;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixture;
@@ -110,6 +111,7 @@ pub(crate) use constant::Shape;
 pub use counting::{BitCount, Count, Counts};
 pub use external_bounds::ExternalValueBounds;
 pub use facts::{Facts, Operation, SequenceOperation};
+pub use filled::{HostRead, ReadApart, ReadPlace};
 pub use float_compare::FloatComparison;
 pub use float_ranges::{ExactSplit, FloatRanges};
 pub use prefix::SequenceEquality;

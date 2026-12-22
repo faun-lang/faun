@@ -88,7 +88,7 @@ nothing else, and there is no debug build.
 - **Why does `?` close nothing?** An early return would then hide effects.
 - **Why does a failed `println!` end the program?** It returns `{}`, and
   exits with status 1 where its output cannot be written. A `Result` would
-  cost every program, hello world first. Use `host.stdout.write_all!` to see
+  cost every program, hello world first. Use `host.stdout.write!` to see
   the failure.
 
 ## Open questions

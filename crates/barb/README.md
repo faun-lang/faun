@@ -72,6 +72,8 @@ What a program gains:
   state or one constant.
 - **A value one match builds and the next destructures is never built,**
   such as a `Result` a call returned.
+- **Bytes read and joined to a list are read after that list,** not into a
+  buffer that the join then copies.
 - **A constant is evaluated once,** at compile time within a budget, or
   before what reads it.
 - **A function that adds to its own result,** `x + summed(xs)`, carries a
@@ -95,6 +97,10 @@ What a program gains:
 - **Why copy a recursive definition for a known argument?** Inlining stops
   at recursion, and most readers of lists recurse. A copy is kept only where
   it decides a match and stays small.
+- **Why does Barb choose the list a read fills?** Machine IR sees a read,
+  then a copy onto a list with later uses. Barb sees the join, makes those
+  uses slices of the result, and so makes the read the list's last use.
+  Machine IR still decides whether it fills in place.
 - **Why not LLVM's design?** LLVM makes a frontend choose a layout before
   the target is known, needs alias analysis for its pointers, and has
   undefined behavior. Barb has none of the three.

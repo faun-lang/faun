@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use crate::support;
+use barb::{ReadApart, ReadPlace};
 use faun_machine::ir::{MemoryEffect, Report, StorageSite};
 
 fn report(name: &str) -> Report {
@@ -63,4 +64,14 @@ fn a_mapping_step_may_call_a_scalar_helper_in_a_branch() {
     let text = report("grown-text");
     let rebuilt = text.function("List.map.forward").unwrap();
     assert_eq!(rebuilt.site_count(StorageSite::Map), 0);
+}
+
+#[test]
+fn a_read_fills_after_the_list_its_bytes_are_joined_to() {
+    let reads = report("reads");
+    assert_eq!(reads.read_places("gather!"), [ReadPlace::AfterList]);
+    assert_eq!(
+        reads.read_places("count!"),
+        [ReadPlace::Apart(ReadApart::Unjoined)]
+    );
 }

@@ -8,7 +8,7 @@ const TAKE: &str = "
     bytes = args.get(1).ok_or([])
     args = host.args!()
     count = args.get(2).ok_or([]).first().ok_or(0).to_nat()
-    host.stdout.write_all!(bytes.take(count)) is Ok(_) else return host.exit!(2)
+    host.stdout.write!(bytes.take(count)) is Ok(_) else return host.exit!(2)
     host.exit!(0)
   )
 ";
@@ -23,7 +23,7 @@ const STRIKE: &str = "
     args = host.args!()
     length = Nat.from_utf8(args.get(1).ok_or([])).ok_or(19)
     bytes = List.repeat(0, length)
-    host.stdout.write_all!(strike(bytes, 0, 3)) is Ok(_) else return host.exit!(2)
+    host.stdout.write!(strike(bytes, 0, 3)) is Ok(_) else return host.exit!(2)
     host.exit!(0)
   )
 ";
@@ -51,7 +51,7 @@ fn a_fixed_block_size_keeps_the_branch() {
         args = host.args!()
         bytes = args.get(1).ok_or([])
         blocks = bytes.blocks(10)
-        host.stdout.write_all_pieces!(blocks.complete) is Ok(_) else return host.exit!(2)
+        host.stdout.write_pieces!(blocks.complete) is Ok(_) else return host.exit!(2)
         host.exit!(0)
       )
     ";

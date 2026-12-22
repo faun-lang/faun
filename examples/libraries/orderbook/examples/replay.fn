@@ -92,7 +92,7 @@ expect replayed(["B 1 5 100", "-", "S 2 3 100", "C 1", "R 1 1"], 2) == 103
 main!(host) -> (
   args = host.args!()
   rounds = Nat.from_str(Str.from_utf8(args.get(1).ok_or([])).ok_or("")).ok_or(1)
-  host.stdin.lines!() is Ok(lines) else return host.exit!(1)
+  host.stdin.read_lines!() is Ok(lines) else return host.exit!(1)
   host.print_lines!(["${replayed(lines, rounds)}"])
   host.exit!(0)
 )

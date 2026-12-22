@@ -99,14 +99,14 @@ main!(host) -> (
 fn live_slices_survive_overlapping_reads_and_eof() {
     let source = r"
 main!(host) -> (
-  first = host.stdin.read!(4)
+  first = host.stdin.read_some!(4)
   first is Ok(Data(a)) else return host.exit!(1)
   kept = a.drop(1)
-  second = host.stdin.read!(8)
+  second = host.stdin.read_some!(8)
   second is Ok(Data(b)) else return host.exit!(2)
-  third = host.stdin.read!(4)
+  third = host.stdin.read_some!(4)
   third is Ok(Data(c)) else return host.exit!(3)
-  last = host.stdin.read!(8)
+  last = host.stdin.read_some!(8)
   last is Ok(End) else return host.exit!(4)
   host.print!(Str.hex(c).concat(Str.hex(b)).concat(Str.hex(kept)))
   host.exit!(0)
@@ -154,7 +154,7 @@ fn buffer_room_covers_parameter_range() {
 fn short_buffers_keep_snapshots_across_growth() {
     let source = r"
 main!(host) -> (
-  read = host.stdin.read!(2)
+  read = host.stdin.read_some!(2)
   read is Ok(Data(bytes)) else return host.exit!(1)
   byte = bytes.get(0).ok_or(0)
   a = List.repeat(byte, 7)

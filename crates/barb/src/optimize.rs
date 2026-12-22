@@ -5,7 +5,7 @@ use super::split::CountedSequences;
 use super::target::ChainRelease;
 use std::cell::OnceCell;
 
-use super::{Facts, FnId, InlineLimits, Program, ReturnedPiece, Target};
+use super::{Facts, FnId, HostRead, InlineLimits, Program, ReturnedPiece, Target};
 
 /// A program optimized for a target, with what is known of it there.
 ///
@@ -48,6 +48,12 @@ impl Optimized {
             super::pieces::analyze(&self.program, &|id| self.facts.sequence_operation(id))
         });
         &pieces[id.index()]
+    }
+
+    /// Each call that has the host fill a list, and where it lands.
+    #[must_use]
+    pub fn host_reads(&self) -> Vec<HostRead> {
+        super::filled::host_reads(&self.program, self.facts.recognised())
     }
 
     /// The magnitudes of floats, and which products' errors split
@@ -205,6 +211,7 @@ const CLEANUP: &[Pass] = &[
     ("cleanup", super::cleanup::cleanup),
     ("inline-helpers", super::normalize::inline_helpers),
     ("reread", super::normalize::reread),
+    ("filled", super::filled::filled),
 ];
 
 // Count callers only after sweeping unreachable definitions. Replacing a

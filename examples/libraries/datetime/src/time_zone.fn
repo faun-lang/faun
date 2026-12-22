@@ -278,7 +278,7 @@ first_change(tz, now, low, high) -> (
 # What an opened file holds, and the file closed.
 contents! : Result(File, OpenError) => Result(List(U8), TzifError)
 contents!(Ok(file)) -> (
-  read = file.read_to_end!()
+  read = file.read_all!()
   _ = file.close!()
   read.map_err(|_| Unread)
 )

@@ -1,0 +1,22 @@
+import std.host {Stdin}
+
+# The list is known before the read and joined to what it reads.
+gather! : (Stdin, List(U8)) => List(U8)
+gather!(input, bytes) -> input.read_some!(64) is (
+  Ok(Data(chunk)) then gather!(input, bytes.concat(chunk))
+  _ then bytes
+)
+
+# Nothing is joined to what each read returns.
+count! : (Stdin, Nat) => Nat
+count!(input, total) -> input.read_some!(64) is (
+  Ok(Data(chunk)) then count!(input, total + chunk.len())
+  _ then total
+)
+
+main!(host) -> (
+  bytes = gather!(host.stdin, [])
+  total = count!(host.stdin, 0)
+  host.println!("${bytes.len()} ${total}")
+  host.exit!(0)
+)

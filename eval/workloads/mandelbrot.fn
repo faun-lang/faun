@@ -64,7 +64,7 @@ expect pixel(-0.5, 0.0) & !pixel(1.0, 1.0)
 drawn! : (Host, Nat, Nat) => Result({}, WriteError)
 drawn!(_, y, n) if y == n then Ok({})
 drawn!(host, y, n) -> (
-  host.stdout.write_all!(row(y, n))?
+  host.stdout.write!(row(y, n))?
   drawn!(host, y + 1, n)
 )
 

@@ -42,8 +42,12 @@ The NES has a picture and a controller, and the board has pins and a delay.
 - A broken pipe is `Err(BrokenPipe)` everywhere, and never a signal.
 - The host does not buffer. A `Reader` is a value that holds what was read
   and not yet returned, and each read returns the reader to continue with.
-- A read can fill onto a list, `read_onto!`, so reading to the end copies each
-  byte once. Several pieces can be written in one call.
+- `read_all!`, `read_text!`, `read_lines!`, `write!` and `write_pieces!` do the
+  whole job. `read_some!`, `write_some!` and `write_some_pieces!` may move
+  fewer bytes than asked, and return what they moved.
+- Join a read to a list with `concat`. The compiler reads into the list's
+  own storage where nothing else holds it, and `faun emit storage` says where
+  each read lands.
 
 **Files**
 

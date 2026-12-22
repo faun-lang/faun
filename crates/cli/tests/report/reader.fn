@@ -1,5 +1,5 @@
 main!(host) -> (
-  host.stdin.lines!() is Ok(lines) else return host.exit!(1)
+  host.stdin.read_lines!() is Ok(lines) else return host.exit!(1)
   host.print_lines!(lines.map(|line| Str.from_ascii(line.to_utf8().set(0, '-')).ok_or("")))
   host.exit!(0)
 )

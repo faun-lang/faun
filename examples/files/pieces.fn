@@ -1,0 +1,34 @@
+# Joining reads and writing pieces. Three reads are each joined to the same
+# first bytes, so no join may change what another holds. The file's size and
+# the three are then written as pieces.
+
+import std.host {Files, File, IoError, Mode.*}
+
+copy! : Files => Result({}, IoError)
+copy!(files) -> (
+  source = files.open!("input.txt", Read)?
+  read = read_pieces!(source)
+  _ = source.close!()
+  pieces = read?
+  target = files.open!("output.txt", Overwrite)?
+  wrote = target.write_pieces!(pieces)
+  target.close!()?
+  _ = wrote?
+  Ok({})
+)
+
+read_pieces! : File => Result(List(List(U8)), IoError)
+read_pieces!(file) -> (
+  size = file.size!()?
+  file.read_some!(2)? is Data(first) else return Ok([])
+  file.read_some!(3)? is Data(second) else return Ok([first])
+  file.read_some!(3)? is Data(third) else return Ok([first, second])
+  rest = file.read_all!()?
+  Ok(["${size}".to_utf8(), first.concat(second), first.concat(third), first.concat(rest)])
+)
+
+main!(host) -> (
+  copied = copy!(host.files)
+  host.println!("${copied}")
+  host.exit!(0)
+)

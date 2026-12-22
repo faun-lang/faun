@@ -7,6 +7,7 @@ mod memory;
 pub use effects::Effect as MemoryEffect;
 pub use memory::StorageSite;
 mod print;
+mod reads;
 
 use super::{Aggregate, Cause, CellForm, CellPlan, ListForm, Packing, Storage};
 use crate::ir::cell::Layout;
@@ -21,6 +22,7 @@ use crate::targets::CallAbi;
 pub struct Report {
     abi: CallAbi,
     source_functions: BTreeMap<String, ResultStorage>,
+    host_reads: Vec<reads::Read>,
     pub(in crate::ir) stored_lists: Vec<String>,
     stored_accesses: Vec<(String, String)>,
     values: Vec<ValueLayout>,
@@ -219,11 +221,13 @@ impl Report {
             .retain(|key, storage| key == name && !storage.pieces.is_empty());
         self.variants
             .retain(|variant| variant.name == name || variant.original == name);
+        self.host_reads.retain(|read| read.involves(name));
         if self.values.is_empty()
             && self.objects.is_empty()
             && self.functions.is_empty()
             && self.source_functions.is_empty()
             && self.variants.is_empty()
+            && self.host_reads.is_empty()
         {
             return None;
         }

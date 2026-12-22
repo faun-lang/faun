@@ -82,7 +82,7 @@ const WRITTEN: &[(&str, &str, i32)] = &[
          finish!(host, True, n) -> host.exit!(U8.wrap(n + n))
          finish!(host, False, _) -> host.exit!(0)
          main!(host) -> (
-           wrote = host.stdout.write!([])
+           wrote = host.stdout.write_some!([])
            count = wrote.ok_or(0) + 1
            finish!(host, below(count, 2), count)
          )",
@@ -100,7 +100,7 @@ const WRITTEN: &[(&str, &str, i32)] = &[
          finish!(host, True, n) -> host.exit!(U8.wrap(n))
          finish!(host, False, _) -> host.exit!(7)
          main!(host) -> (
-           wrote = host.stdout.write!([])
+           wrote = host.stdout.write_some!([])
            count = wrote.ok_or(0) + 1
            finish!(host, below(count, 1), count)
          )",
@@ -203,7 +203,7 @@ macro_rules! arithmetic {
             "))
              )
              main!(host) -> (
-               wrote = host.stdout.write!([])
+               wrote = host.stdout.write_some!([])
                count = wrote.ok_or(0) + 1
                finish!(host, below(count, 2), count)
              )"

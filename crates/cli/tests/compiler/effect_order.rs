@@ -136,7 +136,7 @@ fn an_effect_heads_a_method_chain() {
         "effect-in-a-chain",
         "",
         r#"
-      read = host.stdin.read_to_end!().ok_or([]).len()
+      read = host.stdin.read_all!().ok_or([]).len()
       host.exit!(if host.args!().get(0) is Ok(_) then U8.wrap(read + say!(host, "a")) else 0)
         "#,
         b"abcdef",

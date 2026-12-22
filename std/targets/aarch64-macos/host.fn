@@ -6,7 +6,7 @@ package {
   },
 }
 
-import shared.types {Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, dbg_hidden}
+import shared.types {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, dbg_hidden}
 import shared.streams {finish!, serve_stdin!}
 import shared.reader {Reader, Line}
 import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
@@ -16,7 +16,7 @@ import clocks {WallClock.*, Monotonic.*}
 import network {Listen.*, TcpListener, TcpStream, Signals.*, Watcher, Stops, start_watcher!}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
-export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, Signals, TcpListener, TcpStream, Watcher, Stops, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
+export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, Signals, TcpListener, TcpStream, Watcher, Stops, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
@@ -71,9 +71,9 @@ Host : {
   # `text` on standard output, all of it. If it cannot be written, the
   # program finishes at once with status one, and writes nothing about it.
   # A program that must handle the failure itself writes with
-  # `host.stdout.write_all!`, which returns it.
+  # `host.stdout.write!`, which returns it.
   print! : (Host, Str) => {}
-  print!(host, text) -> host.stdout.write_all!(text.to_utf8()) is (
+  print!(host, text) -> host.stdout.write!(text.to_utf8()) is (
     Ok(_) then {}
     Err(_) then host.exit!(1)
   )
@@ -107,7 +107,7 @@ Host : {
   run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> a) => [] where Printable(a)
   run_stdin!(host, app) -> (
     args = host.args!()
-    input = host.stdin.read_to_end!()
+    input = host.stdin.read_all!()
     host.exit!(serve_stdin!(host.stdout, host.stderr, input, args, app))
   )
 )

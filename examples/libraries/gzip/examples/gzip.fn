@@ -34,11 +34,11 @@ main!(host) -> (
   args = host.args!()
   args = args.drop(1).try_map(Str.from_utf8).err_as(Usage)
   args.and_then(|flags| options(flags, Header.empty, Level.default)) is Ok((header, level)) else return (
-    _ = host.stderr.write_all!("${usage}\n".to_utf8())
+    _ = host.stderr.write!("${usage}\n".to_utf8())
     host.exit!(2)
   )
-  host.stdin.read_to_end!() is Ok(input) else return host.exit!(1)
-  wrote = host.stdout.write_all!(header.compress(input, level))
+  host.stdin.read_all!() is Ok(input) else return host.exit!(1)
+  wrote = host.stdout.write!(header.compress(input, level))
   host.exit!(if wrote.is_ok() then 0 else 1)
 )
 

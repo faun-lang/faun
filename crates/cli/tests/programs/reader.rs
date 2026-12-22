@@ -92,7 +92,7 @@ fn whole_input_reads_twice() {
     let package = Package::new(
         "whole-input",
         "main!(host) -> (
-           read = host.stdin.read_to_end!()
+           read = host.stdin.read_all!()
            host.println!(\"${read.map_ok(|bytes| bytes.len())}\")
            host.exit!(0)
          )",
@@ -104,4 +104,38 @@ fn whole_input_reads_twice() {
         (0, "Ok(200000)\n")
     );
     assert_eq!(called.calls_to("read!"), 2);
+}
+
+/// Each read fills after the list it is joined to, which another list may
+/// still use: `start` keeps its value through three reads joined to it.
+#[test]
+fn a_read_joined_to_a_list_leaves_the_list_as_it_was() {
+    let package = Package::new(
+        "reader-shared",
+        "import std.host {Stdin}
+
+         step! : (Stdin, List(U8)) => (List(U8), List(U8), List(U8))
+         step!(input, bytes) -> input.read_some!(4) is (
+           Ok(Data(chunk)) then (bytes, chunk, bytes.concat(chunk))
+           _ then (bytes, [], bytes)
+         )
+
+         main!(host) -> (
+           (_, _, start) = step!(host.stdin, \"xy\".to_utf8())
+           (a, b, c) = step!(host.stdin, start)
+           (d, e, f) = step!(host.stdin, start)
+           (g, h, i) = step!(host.stdin, start)
+           shown = [a, b, c, d, e, f, g, h, i].map(|part| Str.from_utf8(part).ok_or(\"?\"))
+           host.println!(shown.join(\"|\"))
+           host.exit!(0)
+         )",
+    );
+    let called = run_counting_calls(&package.entry(), b"0123456789abc");
+    assert_eq!(
+        (called.status, called.written.as_str()),
+        (
+            0,
+            "xy0123|4567|xy01234567|xy0123|89ab|xy012389ab|xy0123|c|xy0123c\n"
+        )
+    );
 }

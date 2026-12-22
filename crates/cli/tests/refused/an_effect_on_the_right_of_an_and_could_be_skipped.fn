@@ -1,5 +1,5 @@
 main!(host) -> (
   args = host.args!()
-  if args.is_empty() & host.stdin.read_to_end!() is Ok(_) return host.exit!(0)
+  if args.is_empty() & host.stdin.read_all!() is Ok(_) return host.exit!(0)
   host.exit!(1)
 )

@@ -36,7 +36,7 @@ opening!(files, [name, *names]) -> (
 writing! : List((Str, File)) => Nat
 writing!([]) -> 0
 writing!([(name, file), *opened]) -> (
-  wrote = file.write_all!("${name}\n".to_utf8())
+  wrote = file.write!("${name}\n".to_utf8())
   closed = file.close!()
   others = writing!(opened)
   if wrote is Ok(_) & closed is Ok(_) then others + 1 else others
@@ -46,7 +46,7 @@ writing!([(name, file), *opened]) -> (
 echoed! : (Host, List(Str)) => {}
 echoed!(_, []) -> {}
 echoed!(host, [name, *names]) -> (
-  _ = host.stdout.write_all!(read_back!(host.files, name))
+  _ = host.stdout.write!(read_back!(host.files, name))
   echoed!(host, names)
 )
 
@@ -54,7 +54,7 @@ echoed!(host, [name, *names]) -> (
 read_back! : (Files, Str) => List(U8)
 read_back!(files, name) -> files.open!(name, Read) is (
   Ok(file) then (
-    read = file.read_to_end!()
+    read = file.read_all!()
     _ = file.close!()
     if read is Ok(bytes) then bytes else []
   )

@@ -37,7 +37,7 @@ fn baseline_for(asked: u32) -> String {
     format!(
         "import std.host {{Host}}
 
-main!(host) -> host.exit!(if host.stdin.read!({asked}) is Ok(_) then 1 else 0)
+main!(host) -> host.exit!(if host.stdin.read_some!({asked}) is Ok(_) then 1 else 0)
 "
     )
 }
@@ -45,7 +45,7 @@ main!(host) -> host.exit!(if host.stdin.read!({asked}) is Ok(_) then 1 else 0)
 /// The baseline for `source`, which asks for as many bytes as it reads.
 fn baseline_of(source: &str) -> String {
     let (_, after) = source
-        .split_once("read!(")
+        .split_once("read_some!(")
         .expect("a rung that reads its input");
     let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
     baseline_for(
@@ -99,7 +99,7 @@ fn add_two_bytes() {
     rung(
         "add_two_bytes",
         "main!(host) -> (
-  status = if host.stdin.read!(2) is Ok(Data([a, b])) then a + b else 0
+  status = if host.stdin.read_some!(2) is Ok(Data([a, b])) then a + b else 0
   host.exit!(status)
 )
 ",
@@ -122,7 +122,7 @@ fn add_two_words() {
     rung(
         "add_two_words",
         "main!(host) -> (
-  status = if host.stdin.read!(4) is Ok(Data([a0, a1, b0, b1])) then (
+  status = if host.stdin.read_some!(4) is Ok(Data([a0, a1, b0, b1])) then (
     (low, high) = (U16.of_le_bytes(a0, a1) + U16.of_le_bytes(b0, b1)).to_le_bytes()
     low ^ high
   ) else 0
@@ -146,7 +146,7 @@ fn larger_of_two() {
     rung(
         "larger_of_two",
         "main!(host) -> (
-  status = if host.stdin.read!(2) is Ok(Data([a, b])) then (if a < b then b else a) else 0
+  status = if host.stdin.read_some!(2) is Ok(Data([a, b])) then (if a < b then b else a) else 0
   host.exit!(status)
 )
 ",
@@ -170,7 +170,7 @@ fn counted_loop() {
     rung(
         "counted_loop",
         "main!(host) -> (
-  status = if host.stdin.read!(10) is Ok(Data(bytes)) then List.range(10).fold(U8.zero, |sum, i| sum + bytes.get(i).ok_or(0)) else 0
+  status = if host.stdin.read_some!(10) is Ok(Data(bytes)) then List.range(10).fold(U8.zero, |sum, i| sum + bytes.get(i).ok_or(0)) else 0
   host.exit!(status)
 )
 ",
@@ -193,7 +193,7 @@ fn sum_a_list() {
     rung(
         "sum_a_list",
         "main!(host) -> (
-  status = if host.stdin.read!(255) is Ok(Data(bytes)) then bytes.sum() else 0
+  status = if host.stdin.read_some!(255) is Ok(Data(bytes)) then bytes.sum() else 0
   host.exit!(status)
 )
 ",
@@ -218,8 +218,8 @@ fn reverse_a_list() {
     writing_rung(
         "reverse_a_list",
         "main!(host) -> (
-  status = if host.stdin.read!(255) is Ok(Data(bytes)) then (
-    _ = host.stdout.write!(bytes.reverse())
+  status = if host.stdin.read_some!(255) is Ok(Data(bytes)) then (
+    _ = host.stdout.write_some!(bytes.reverse())
     0
   ) else 0
   host.exit!(status)
@@ -243,7 +243,7 @@ fn string_length() {
     rung(
         "string_length",
         "main!(host) -> (
-  status = if host.stdin.read!(255) is Ok(Data(bytes)) then U8.wrap(bytes.find_index(|byte| byte == 0).ok_or(bytes.len())) else 0
+  status = if host.stdin.read_some!(255) is Ok(Data(bytes)) then U8.wrap(bytes.find_index(|byte| byte == 0).ok_or(bytes.len())) else 0
   host.exit!(status)
 )
 ",
@@ -265,7 +265,7 @@ fn multiply_bytes() {
     rung(
         "multiply_bytes",
         "main!(host) -> (
-  status = if host.stdin.read!(2) is Ok(Data([a, b])) then (
+  status = if host.stdin.read_some!(2) is Ok(Data([a, b])) then (
     (low, high) = (U16.wrap(a) * U16.wrap(b)).to_le_bytes()
     low ^ high
   ) else 0
@@ -289,7 +289,7 @@ fn divide_words() {
     rung(
         "divide_words",
         "main!(host) -> (
-  status = if host.stdin.read!(4) is Ok(Data([a0, a1, b0, b1])) then (
+  status = if host.stdin.read_some!(4) is Ok(Data([a0, a1, b0, b1])) then (
     (low, high) = (U16.of_le_bytes(a0, a1) / U16.of_le_bytes(b0, b1)).to_le_bytes()
     low ^ high
   ) else 0
@@ -327,7 +327,7 @@ apply(And, a, b) -> a & b
 apply(Or, a, b) -> a | b
 
 main!(host) -> (
-  status = if host.stdin.read!(3) is Ok(Data([code, a, b])) then apply(decode(code), a, b) else 0
+  status = if host.stdin.read_some!(3) is Ok(Data([code, a, b])) then apply(decode(code), a, b) else 0
   host.exit!(status)
 )
 ",
@@ -354,7 +354,7 @@ hit : (Player, U8) -> Player
 hit(Player(fields), damage) -> Player({health: fields.health - damage, *fields})
 
 main!(host) -> (
-  status = if host.stdin.read!(4) is Ok(Data([x, y, health, damage])) then (
+  status = if host.stdin.read_some!(4) is Ok(Data([x, y, health, damage])) then (
     player = hit(Player({x: x, y: y, health: health}), damage)
     player.x ^ player.y ^ player.health
   ) else 0
@@ -384,7 +384,7 @@ distance : (U8, U8, U8, U8) -> U8
 distance(x0, y0, x1, y1) -> gap(x0, x1) + gap(y0, y1)
 
 main!(host) -> (
-  status = if host.stdin.read!(6) is Ok(Data([x0, y0, x1, y1, x2, y2])) then distance(x0, y0, x1, y1) + distance(x1, y1, x2, y2) else 0
+  status = if host.stdin.read_some!(6) is Ok(Data([x0, y0, x1, y1, x2, y2])) then distance(x0, y0, x1, y1) + distance(x1, y1, x2, y2) else 0
   host.exit!(status)
 )
 ",
@@ -410,7 +410,7 @@ fn recursion() {
 fibonacci(n) -> if n < 2 then n else fibonacci(n - 1) + fibonacci(n - 2)
 
 main!(host) -> (
-  status = if host.stdin.read!(1) is Ok(Data([n])) then fibonacci(n) else 0
+  status = if host.stdin.read_some!(1) is Ok(Data([n])) then fibonacci(n) else 0
   host.exit!(status)
 )
 ",
@@ -423,8 +423,8 @@ main!(host) -> (
 
 /// Rung 15: count the bytes above the first with a lambda that captures it.
 ///
-/// By hand: 1249 cycles and 24 bytes. Faun: 2423 and 158, 2 times the
-/// cycles and 7 times the bytes. The main cost: 24 cycles a byte against
+/// By hand: 1249 cycles and 24 bytes. Faun: 2406 and 149, 2 times the
+/// cycles and 6 times the bytes. The main cost: 24 cycles a byte against
 /// 12.5: the lambda is inlined, `byte > limit` is one comparison, and the
 /// turns left are kept in `X` and the index in `Y`, but the list is reached
 /// through a pointer, where the hand version reads `buffer,x`, and the
@@ -435,14 +435,14 @@ fn closure() {
     rung(
         "closure",
         "main!(host) -> (
-  status = if host.stdin.read!(255) is Ok(Data([limit, *rest])) then U8.wrap(rest.count(|byte| byte > limit)) else 0
+  status = if host.stdin.read_some!(255) is Ok(Data([limit, *rest])) then U8.wrap(rest.count(|byte| byte > limit)) else 0
   host.exit!(status)
 )
 ",
         &above(99),
         47,
-        2_423,
-        158,
+        2_406,
+        149,
     );
 }
 
@@ -463,7 +463,7 @@ fletcher16(bytes) -> bytes.fold((U16.zero, U16.zero), |(low, high), byte| (
 ))
 
 main!(host) -> (
-  status = if host.stdin.read!(255) is Ok(Data(bytes)) then (
+  status = if host.stdin.read_some!(255) is Ok(Data(bytes)) then (
     (low, high) = fletcher16(bytes)
     U8.wrap(low) ^ U8.wrap(high)
   ) else 0
@@ -490,7 +490,7 @@ fn lookup_table() {
 wave = [0, 49, 90, 117, 127, 117, 90, 49, 0, 207, 166, 139, 129, 139, 166, 207]
 
 main!(host) -> (
-  status = if host.stdin.read!(1) is Ok(Data([step])) then wave.get((step & 15).to_nat()).ok_or(0) else 0
+  status = if host.stdin.read_some!(1) is Ok(Data([step])) then wave.get((step & 15).to_nat()).ok_or(0) else 0
   host.exit!(status)
 )
 ",
@@ -512,7 +512,7 @@ fn histogram() {
     rung(
         "histogram",
         "main!(host) -> (
-  status = if host.stdin.read!(255) is Ok(Data(bytes)) then (
+  status = if host.stdin.read_some!(255) is Ok(Data(bytes)) then (
     counts = bytes.fold(List.repeat(U8.zero, 8), |counts, byte| counts.update((byte & 7).to_nat(), |count| count + 1))
     counts.fold(U8.zero, |mixed, count| mixed * 3 + count)
   ) else 0
@@ -548,7 +548,7 @@ map = [
 ]
 
 main!(host) -> (
-  status = if host.stdin.read!(2) is Ok(Data([x, y])) then map.get((y & 7).to_nat() * 8 + (x & 7).to_nat()).ok_or(0) else 0
+  status = if host.stdin.read_some!(2) is Ok(Data([x, y])) then map.get((y & 7).to_nat() * 8 + (x & 7).to_nat()).ok_or(0) else 0
   host.exit!(status)
 )
 ",

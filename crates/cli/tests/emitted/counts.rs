@@ -299,7 +299,7 @@ fn replaced_piles(filler: &str, kept: &str) -> String {
     size(Disk(_, rest)) -> 1 + size(rest)
 
     main!(host) -> (
-      read = host.stdin.read_to_end!()
+      read = host.stdin.read_all!()
       n = read.ok_or([]).len()
       piles = moved([Disk(1, Bottom), Bottom, Bottom], n, 0)
       host.println!(piles.map(size).sum().inspect())
@@ -350,7 +350,7 @@ fn stepped_tasks(fresh: &str) -> String {
     )
 
     main!(host) -> (
-      read = host.stdin.read_to_end!()
+      read = host.stdin.read_all!()
       n = read.ok_or([]).len()
       tasks = stepped([{{count: 0, queue: []}}, {{count: 1, queue: []}}, {{count: 2, queue: []}}], n, 0)
       host.println!(tasks.map(|task| task.count + task.queue.len()).sum().inspect())

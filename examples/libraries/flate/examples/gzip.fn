@@ -50,10 +50,10 @@ main!(host) -> (
   args = args.drop(1).try_map(Str.from_utf8).err_as(Usage)
   command = args.and_then(command_of)
   command is Ok((mode, format)) else return (
-    _ = host.stderr.write_all!("${usage}\n".to_utf8())
+    _ = host.stderr.write!("${usage}\n".to_utf8())
     host.exit!(2)
   )
-  host.stdin.read_to_end!() is Ok(input) else return host.exit!(1)
+  host.stdin.read_all!() is Ok(input) else return host.exit!(1)
   result = mode is (
     Compress(level) then Ok(format is (
       Gzip then gzip_compress(input, level)
@@ -67,10 +67,10 @@ main!(host) -> (
     )
   )
   result is Ok(output) else return (
-    _ = host.stderr.write_all!("gzip: ${result}\n".to_utf8())
+    _ = host.stderr.write!("gzip: ${result}\n".to_utf8())
     host.exit!(1)
   )
-  host.exit!(if host.stdout.write_all!(output).is_ok() then 0 else 1)
+  host.exit!(if host.stdout.write!(output).is_ok() then 0 else 1)
 )
 
 expect command_of([]) == Ok((Compress(Level.default), Gzip))

@@ -17,7 +17,7 @@ total(Key(key)) -> key
 total(Move(x, y)) -> x + y
 
 main!(host) -> (
-  wrote = host.stdout.write!([])
+  wrote = host.stdout.write_some!([])
   n = wrote.ok_or(0) + 1
   event = events(n + 1, []).get(n / 2).ok_or(Tick)
   host.exit!(total(event))

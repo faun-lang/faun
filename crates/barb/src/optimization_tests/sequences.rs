@@ -2464,3 +2464,119 @@ fn a_fold_streamed_from_an_empty_seed_appends() {
         }
     }
 }
+
+/// What a program does with what it reads onto nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reading {
+    /// Returns the list with it joined, then it alone, then the list.
+    Joined,
+    /// As above, where something is evaluated between the read and the join.
+    Interrupted,
+    /// Joins it after a list built from the count.
+    JoinedLater,
+    /// Puts it before the list.
+    Unjoined,
+    /// Joins it where the body evaluates more afterwards.
+    Whole,
+}
+
+/// `(chunk, n) = read!([], room)`, and what `reading` does with `chunk`.
+fn host_reading(reading: Reading) -> (Program, Walks, FnId, FnId) {
+    let (mut p, w) = walks();
+    let prepend = crate::sequence::write_prepend(&mut p, w.list, w.reverse);
+    let read_bytes = p.declare_type("ReadBytes");
+    p.define_type(read_bytes, &[constructor("ReadBytes", &[w.list, w.nat])]);
+    let read = p.declare("read!", &[w.list, w.nat], read_bytes);
+    let tick = p.declare("tick!", &[], w.nat);
+    let entry = p.declare("start!", &[w.list, w.nat], w.list);
+    p.define(entry, |b, args| {
+        let (bytes, room) = (args[0], args[1]);
+        let empty = b.con(w.nil, &[]);
+        let result = b.call(read, &[empty, room]);
+        if reading == Reading::Interrupted {
+            b.call(tick, &[]);
+        }
+        let used = b.match_(result, read_bytes, |b, _, fields| {
+            let (chunk, count) = (fields[0], fields[1]);
+            match reading {
+                Reading::Unjoined => b.call(prepend, &[chunk, bytes]),
+                Reading::JoinedLater => {
+                    let before = b.con(w.cons, &[count, bytes]);
+                    b.call(prepend, &[before, chunk])
+                }
+                Reading::Joined | Reading::Interrupted | Reading::Whole => {
+                    let all = b.call(prepend, &[bytes, chunk]);
+                    let rest = b.call(prepend, &[chunk, bytes]);
+                    b.call(prepend, &[all, rest])
+                }
+            }
+        });
+        if reading == Reading::Whole {
+            b.con(w.cons, &[room, used])
+        } else {
+            used
+        }
+    });
+    p.set_entry(entry);
+    validate(&p).unwrap();
+    (p, w, entry, read)
+}
+
+fn read_places(p: &Program) -> Vec<crate::ReadPlace> {
+    let reads = crate::filled::host_reads(p, &p.recognition());
+    reads.iter().map(|read| read.place).collect()
+}
+
+/// Gives the routine `read` a body that fills as a host does: it returns the
+/// list it is passed with the count pushed after it.
+fn play_host(p: &mut Program, w: &Walks, read: FnId) {
+    let result = p.function(read).result;
+    let filled = p.ctor_at(result, 0);
+    let prepend = crate::sequence::write_prepend(p, w.list, w.reverse);
+    p.define(read, |b, args| {
+        let empty = b.con(w.nil, &[]);
+        let chunk = b.con(w.cons, &[args[1], empty]);
+        let all = b.call(prepend, &[args[0], chunk]);
+        b.con(filled, &[all, args[1]])
+    });
+}
+
+/// The list, what was read and the two joined keep their values, though all
+/// three come from the one list the read returns.
+#[test]
+fn fills_after_a_list_what_was_read_is_joined_to() {
+    let (mut p, w, entry, read) = host_reading(Reading::Joined);
+    let mut original = p.clone();
+    crate::filled::filled(&mut p);
+    validate(&p).unwrap();
+    assert_eq!(
+        read_places(&p),
+        [crate::ReadPlace::AfterList],
+        "{}",
+        p.render()
+    );
+    play_host(&mut original, &w, read);
+    play_host(&mut p, &w, read);
+    for values in [&[][..], &[4], &[1, 2, 3]] {
+        let args = |p: &Program| vec![w.list_of(p, values), crate::tests::nat(p, w.nat, 9)];
+        let expected = run(&original, entry, args(&original), &mut vec![]);
+        assert_eq!(run(&p, entry, args(&p), &mut vec![]), expected);
+    }
+}
+
+#[test]
+fn leaves_a_read_no_earlier_list_is_joined_to() {
+    use crate::ReadApart;
+    for (reading, why) in [
+        (Reading::Interrupted, ReadApart::Interrupted),
+        (Reading::JoinedLater, ReadApart::LaterList),
+        (Reading::Unjoined, ReadApart::Unjoined),
+        (Reading::Whole, ReadApart::Whole),
+    ] {
+        let (mut p, ..) = host_reading(reading);
+        let before = p.render();
+        crate::filled::filled(&mut p);
+        assert_eq!(p.render(), before, "{reading:?}");
+        assert_eq!(read_places(&p), [crate::ReadPlace::Apart(why)]);
+    }
+}

@@ -2,9 +2,9 @@
 # error, exiting with four more than how many bytes it was.
 
 main!(host) -> (
-  read = host.stdin.read_to_end!()
+  read = host.stdin.read_all!()
   input = read.ok_or([])
-  _ = host.stdout.write_all!(input)
-  _ = host.stderr.write_all!(input)
+  _ = host.stdout.write!(input)
+  _ = host.stderr.write!(input)
   host.exit!(U8.wrap(input.len() + 4))
 )

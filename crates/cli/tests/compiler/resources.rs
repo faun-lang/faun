@@ -68,17 +68,16 @@ fn lent_file_outlives_call() {
     assert_eq!(left["output.txt"], text);
 }
 
-/// A read onto bytes another value still holds copies them first, and one
-/// onto bytes nothing else holds lands in place.
+/// Three reads joined to one list each leave it as it was for the others.
 #[test]
-fn reads_onto_bytes_and_writes_pieces() {
+fn joins_reads_and_writes_pieces() {
     let files = [("input.txt".to_owned(), b"abcdefghijklmnop".to_vec())].into();
     let ExitedAmongFiles {
         status,
         written,
         files: left,
-    } = support::run_with_files(&example("appended.fn"), files);
-    assert_eq!((status, written.as_str()), (0, "Ok(22)\n"));
+    } = support::run_with_files(&example("pieces.fn"), files);
+    assert_eq!((status, written.as_str()), (0, "Ok({})\n"));
     assert_eq!(left["output.txt"], b"16abcdeabfghabijklmnop");
 }
 
@@ -99,7 +98,7 @@ fn diverging_branch_closes_file() {
                  closed = file.close!()
                  host.exit!(2)
                )
-               wrote = file.write_all!(\"never\".to_utf8())
+               wrote = file.write!(\"never\".to_utf8())
                closed = file.close!()
                host.exit!(U8.wrap(n))
              )
@@ -208,7 +207,7 @@ fn consumes_record_fields() {
 
          done! : Result(File, IoError) => Nat
          done!(Ok(file)) -> (
-           wrote = file.write_all!([104, 105])
+           wrote = file.write!([104, 105])
            closed = file.close!()
            1
          )
@@ -231,10 +230,10 @@ fn lends_fake_to_generic() {
         "import std.host {Host, File, Mode.*}
 
          Logged : [Logged(File)].(
-           write_all! : (Logged, List(U8)) => Result(Nat, [Lost])
-           write_all!(Logged(file), bytes) -> (
-             wrote = file.write_all!(bytes)
-             if wrote is Ok(n) then Ok(n) else Err(Lost)
+           write! : (Logged, List(U8)) => Result({}, [Lost])
+           write!(Logged(file), bytes) -> (
+             wrote = file.write!(bytes)
+             wrote.map_err(|_| Lost)
            )
 
            close! : Logged => Nat
@@ -242,9 +241,8 @@ fn lends_fake_to_generic() {
          )
 
          say!(out, text) -> (
-           wrote = out.write_all!(text.to_utf8())
-           n = wrote?
-           Ok(n)
+           out.write!(text.to_utf8())?
+           Ok({})
          )
 
          main!(host) -> (
@@ -309,7 +307,7 @@ fn pieces_into_closed_pipe_return_broken_pipe() {
     let package = Package::new(
         "pieces-closed-pipe",
         "main!(host) -> (
-           wrote = host.stdout.write_all_pieces!([\"one\".to_utf8(), \"two\".to_utf8()])
+           wrote = host.stdout.write_pieces!([\"one\".to_utf8(), \"two\".to_utf8()])
            host.exit!(if wrote == Err(BrokenPipe) then 0 else 1)
          )",
     );

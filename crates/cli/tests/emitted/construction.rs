@@ -42,7 +42,7 @@ const SINGLETON: &str = "
       bytes = args.get(1).ok_or([])
       byte = U8.wrap(bytes.len() + 48)
       piece = [byte]
-      host.stdout.write_all!(bytes.concat(piece))
+      host.stdout.write!(bytes.concat(piece))
       host.exit!(0)
     )
     ";
@@ -150,7 +150,7 @@ fn short_pieces_append_their_elements_in_order() {
 
 #[test]
 fn short_pieces_stay_materialized_across_effects_and_other_readers() {
-    for effect in ["host.print!(\"begin\")", "host.stdout.write_all!(piece)"] {
+    for effect in ["host.print!(\"begin\")", "host.stdout.write!(piece)"] {
         let source = SINGLETON.replace("[byte]", &format!("[' ', byte, ' ']\n      {effect}"));
         let emitted = Emitted::of(Stage::Claims, &source);
         assert!(emitted.function("main!").count(Pattern::BufferExtend) > 0);
@@ -161,7 +161,7 @@ fn short_pieces_stay_materialized_across_effects_and_other_readers() {
 fn a_byte_piece_with_another_reader_stays_materialized() {
     let source = SINGLETON.replace(
         "piece = [byte]",
-        "piece = [byte]\n      host.stdout.write_all!(piece)",
+        "piece = [byte]\n      host.stdout.write!(piece)",
     );
     let emitted = Emitted::of(Stage::Claims, &source);
     assert!(emitted.function("main!").count(Pattern::BufferExtend) > 0);
@@ -184,7 +184,7 @@ const MAPPED_BYTE: &str = "
       args = host.args!()
       input = args.get(1).ok_or([])
       output = input.map(to_byte).join([','])
-      host.stdout.write_all!(output)
+      host.stdout.write!(output)
       host.exit!(0)
     )
     ";
@@ -211,10 +211,10 @@ fn a_mapped_piece_of_unproven_length_stays_materialized() {
 
 const MAPPED_SLICES: &str = r#"
     main!(host) -> (
-      bytes = host.stdin.read_to_end!()
+      bytes = host.stdin.read_all!()
       input = bytes.ok_or([])
       output = input.map(|byte| input.drop(byte.to_nat()).concat("!".to_utf8())).join([])
-      host.stdout.write_all!(output)
+      host.stdout.write!(output)
       host.exit!(0)
     )
     "#;
@@ -274,12 +274,12 @@ fn a_join_keeps_a_shortened_piece() {
 
 const APPEND_DECIMAL: &str = r"
         main!(host) -> (
-          read = host.stdin.read_to_end!()
+          read = host.stdin.read_all!()
           bytes = read.ok_or([])
           n = Nat.from_utf8(bytes).ok_or(0) % 100000
           digits = n.inspect().to_utf8()
           joined = bytes.concat(digits)
-          host.stdout.write_all!(joined) is Ok(_) else return host.exit!(1)
+          host.stdout.write!(joined) is Ok(_) else return host.exit!(1)
           host.println!(bytes.len().inspect())
           host.exit!(0)
         )
@@ -337,7 +337,7 @@ fn bounded_decimals_are_written_in_the_join() {
 fn short_pieces_and_a_single_digit_need_no_descriptor_table() {
     let source = DECIMAL.replace("input % 1000", "input % 10").replace(
         "input = Nat.from_utf8(args.get(1)",
-        "read = host.stdin.read_to_end!()\n      input = Nat.from_utf8(read",
+        "read = host.stdin.read_all!()\n      input = Nat.from_utf8(read",
     );
     let emitted = Emitted::of(Stage::Target, &source);
     let main = emitted.function("main!");
@@ -357,7 +357,7 @@ fn short_pieces_and_a_single_digit_need_no_descriptor_table() {
 fn small_decimals_can_share_and_slice_their_digits() {
     let source = r#"
         main!(host) -> (
-          read = host.stdin.read_to_end!()
+          read = host.stdin.read_all!()
           n = Nat.from_utf8(read.ok_or([])).ok_or(0) % 100
           digits = n.inspect()
           host.print!(digits)
@@ -481,7 +481,7 @@ fn a_signed_decimal_with_a_second_reader_is_materialized() {
 fn destination_decimals_write_zero_and_cross_the_word_boundary() {
     let source = SIGNED_DECIMAL.replace(
         "n = Int.from_utf8(args.get(1).ok_or([])).ok_or(0)",
-        "read = host.stdin.read_to_end!()\n      n = Int.from_utf8(read.ok_or([])).ok_or(0)",
+        "read = host.stdin.read_all!()\n      n = Int.from_utf8(read.ok_or([])).ok_or(0)",
     );
     let package = support::Package::new("destination-decimals", &source);
     let program = package.compile();
@@ -541,7 +541,7 @@ fn a_digit_buffer_with_unproved_bytes_keeps_the_ascii_test() {
 fn a_long_template_copies_repeated_slices_and_writes_two_numbers_directly() {
     let source = r#"
         main!(host) -> (
-          seen = host.stdin.read_to_end!()
+          seen = host.stdin.read_all!()
           bytes = seen.ok_or([])
           name = Str.from_utf8(bytes).ok_or("")
           n = bytes.len() % 1000
@@ -658,7 +658,7 @@ fn chain_starting_with_a_borrowed_piece_is_written_in_one_buffer() {
         lines(named) -> named.map(|n| "${n.name} is ${n.rank}: ${n.size} bytes, ${n.rank} of ${n.size};").join("")
 
         main!(host) -> (
-          text = Str.from_utf8(host.stdin.read_to_end!().ok_or([])).ok_or("")
+          text = Str.from_utf8(host.stdin.read_all!().ok_or([])).ok_or("")
           named = text.split(" ").enumerate().map(|(rank, name)| {name, size: name.len(), rank})
           host.print!(lines(named))
           host.print!(lines(named.drop(1)))
@@ -1232,7 +1232,7 @@ fn only_strings_too_long_for_the_slot_need_a_claim_per_step() {
 fn split_skips_empty_fields_only_when_the_filter_is_its_only_reader() {
     let source = r#"
     main!(host) -> (
-      read = host.stdin.read_to_end!()
+      read = host.stdin.read_all!()
       text = Str.from_ascii(read.ok_or([])).ok_or("")
       parts = text.split(" ")
       words = parts.filter(|word| !word.is_empty())
@@ -1266,7 +1266,7 @@ const PREFIX: &str = r#"
     prefix(_, built) -> built
 
     main!(host) -> (
-      read = host.stdin.read_to_end!()
+      read = host.stdin.read_all!()
       text = read.ok_or([])
       part = prefix(text, [])
       rest = text.drop(part.len())
@@ -1331,7 +1331,7 @@ fn skipping_a_delimiter_preserves_the_prefix_at_end_of_input() {
 
 const JOIN_SLICES: &str = r#"
     main!(host) -> (
-      read = host.stdin.read_to_end!()
+      read = host.stdin.read_all!()
       x = Str.from_utf8(read.ok_or([])).ok_or("")
       host.println!(x.split("a").join("__"))
       host.println!(x.split("b").join("XY"))
@@ -1382,7 +1382,7 @@ fn joining_slices_keeps_a_list_with_another_reader() {
 fn slices_feed_the_consumers_own_step() {
     let source = r#"
     main!(host) -> (
-      read = host.stdin.read_to_end!()
+      read = host.stdin.read_all!()
       x = Str.from_ascii(read.ok_or([])).ok_or("")
       host.println!(x.split("a").CONSUME)
       host.exit!(0)
@@ -1410,7 +1410,7 @@ fn slices_feed_the_consumers_own_step() {
 fn barb_fuses_a_private_split_before_machine_lowering() {
     let source = r#"
     main!(host) -> (
-      read = host.stdin.read_to_end!()
+      read = host.stdin.read_all!()
       x = Str.from_ascii(read.ok_or([])).ok_or("")
       args = host.args!()
       separator = Str.from_ascii(args.get(1).ok_or([])).ok_or("")
@@ -1450,7 +1450,7 @@ fn barb_fuses_a_private_split_before_machine_lowering() {
 fn an_inspected_list_keeps_its_brackets_at_every_length() {
     let source = r"
     main!(host) -> (
-      read = host.stdin.read_to_end!()
+      read = host.stdin.read_all!()
       host.println!(List.range(read.ok_or([]).len()).inspect())
       host.exit!(0)
     )
@@ -1467,7 +1467,7 @@ fn an_inspected_list_keeps_its_brackets_at_every_length() {
 fn formatting_pairs_does_not_build_a_list_for_each_piece() {
     let source = r#"
     main!(host) -> (
-      read = host.stdin.read_to_end!()
+      read = host.stdin.read_all!()
       x = Str.from_ascii(read.ok_or([])).ok_or("")
       host.println!(x.split("a").map(|s| [s.len(), s.len()]).inspect())
       host.exit!(0)
@@ -1486,7 +1486,7 @@ fn formatting_pairs_does_not_build_a_list_for_each_piece() {
 fn grouping_does_not_materialize_temporary_strings() {
     let source = r#"
     main!(host) -> (
-      read = host.stdin.read_to_end!()
+      read = host.stdin.read_all!()
       x = Str.from_ascii(read.ok_or([])).ok_or("")
       host.print!(EXPRESSION)
       host.exit!(0)
@@ -1515,7 +1515,7 @@ fn grouping_does_not_materialize_temporary_strings() {
 fn an_unshared_string_can_still_grow_in_place() {
     let source = r#"
     main!(host) -> (
-      read = host.stdin.read_to_end!()
+      read = host.stdin.read_all!()
       x = Str.from_ascii(read.ok_or([])).ok_or("")
       host.print!(x.concat("a").concat("b").concat("c"))
       host.exit!(0)
@@ -1530,7 +1530,7 @@ fn an_unshared_string_can_still_grow_in_place() {
 fn seed_only_the_branch_that_builds_a_fresh_list() {
     let source = r#"
         main!(host) -> (
-          read = host.stdin.read_to_end!()
+          read = host.stdin.read_all!()
           input = read.ok_or([])
           part = if input.len() % 2 == 0 then
             List.range(input.len()).map(|i| U8.wrap(i + 65))
@@ -1604,7 +1604,7 @@ fn returning_an_argument_still_runs_effects() {
 
 const LINE_FOLD: &str = r#"
 main!(host) -> (
-  host.stdin.lines!() is Ok(lines) else return host.exit!(2)
+  host.stdin.read_lines!() is Ok(lines) else return host.exit!(2)
   sum = lines.try_fold(0, |total,line| (
     line.split(":") is [_,value] else return Err(Bad)
     Ok(total + value.len())

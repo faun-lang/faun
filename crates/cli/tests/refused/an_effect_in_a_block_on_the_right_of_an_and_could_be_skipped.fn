@@ -1,7 +1,7 @@
 main!(host) -> (
   args = host.args!()
   ok = args.is_empty() & (
-    written = host.stdout.write_all!("the right side ran\n".to_utf8())
+    written = host.stdout.write!("the right side ran\n".to_utf8())
     written.is_ok()
   )
   host.exit!(if ok then 0 else 1)

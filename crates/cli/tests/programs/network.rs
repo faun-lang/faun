@@ -37,7 +37,7 @@ const ECHO_ONCE: &str =
          echo! : Result(TcpStream, AcceptError) => U8
          echo!(Err(_)) -> 2
          echo!(Ok(stream)) -> (
-           got = stream.receive!(1024)
+           got = stream.read_some!(1024)
            replied = reply!(stream, got)
            closed = stream.close!()
            replied
@@ -45,7 +45,7 @@ const ECHO_ONCE: &str =
 
          reply! : (TcpStream, Result([Data(List(U8)), End], ReceiveError)) => U8
          reply!(stream, Ok(Data(bytes))) -> (
-           sent = stream.send_all!(bytes)
+           sent = stream.write!(bytes)
            sent.is_ok().select(0, 3)
          )
          reply!(_, _) -> 4";
@@ -241,7 +241,7 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptErro
 
          echoed! : Next({}) => Poller({})
          echoed!(Fired(poller, Received(stream, Ok(Data(bytes)), _))) -> (
-           _ = stream.send_all!(bytes)
+           _ = stream.write!(bytes)
            _ = stream.close!()
            poller
          )

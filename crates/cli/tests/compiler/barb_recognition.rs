@@ -1244,7 +1244,7 @@ const PRIVATE_TREE: &str = r#"
         parse([n, *xs]) -> Ok((Leaf(n), xs))
 
         main!(host) -> (
-          read = host.stdin.read_to_end!()
+          read = host.stdin.read_all!()
           result = parse(read.ok_or([])) is (
             Ok((tree, [])) then tree.folded().inspect()
             _ then "bad"
