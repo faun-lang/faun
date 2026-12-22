@@ -196,7 +196,7 @@ fn keeps_a_loop_adding_to_a_list() {
 fn searching(sought: u64, asked: bool) -> Program {
     let (mut p, main) = Program::new("main");
     let ask = p.declare("ask", &[Class::Word], &[Class::Word]);
-    p.define(ask, |b, params| b.ret(params));
+    p.define(ask, |b, params| b.ret(&[params[0]]));
     p.define(main, |b, _| {
         let [zero, one, four, sought] =
             [0, 1, 4, sought].map(|value| b.constant(Class::Word, value));
