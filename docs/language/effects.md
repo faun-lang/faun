@@ -55,15 +55,24 @@ file, a use after closing, and a `?` that would leave one open.
 - **Nothing is written about borrowing.** The compiler reads each function's
   body: one that only reads or writes a file borrows it, and one that closes
   or returns it on every path takes it.
-- **Close before applying `?`:**
+- **`close_after!` closes a resource once a function has used it,** whatever
+  the function returned, so the function can return early with `?`:
 
-  ```ruby ignore
-  counted = size!(source)
-  closing = source.close!()
-  n = counted?
-  closing?
+  ```ruby
+  import std {close_after!}
+  import std.host {Files, IoError}
+
+  first_line! : (Files, Str) => Result(Str, IoError)
+  first_line!(files, path) -> close_after!(files.open!(path)?, |file| (
+    lines = file.read_lines!().set_error(Malformed)?
+    lines.first().set_error(Malformed)
+  ))
   ```
 
+  It returns the function's error, or the one from closing where only that
+  failed. The function cannot close or return the resource itself.
+- **Without it, close before applying `?`.** Keep both results, as in
+  `read = file.read_all!()` and `closed = file.close!()`, and then apply `?`.
 - **A value that contains a resource is one,** such as a `List(InputFile)`.
 - **A record update moves the fields it keeps.** Close a resource before
   replacing the field that holds it, as in `{file: next, *log}`.
@@ -90,8 +99,8 @@ when the output is part of the program's behaviour.
 - **Why no handlers, monad or `async`?** Each needs functions stored as
   values ([functions](functions.md#why-are-functions-never-stored)).
 - **Why no destructors?** Closing can fail and can be done more than one way,
-  and a hidden call has nowhere to put its error. Memory is freed implicitly
-  because that cannot fail and runs no code.
+  and a hidden call has nowhere to put its error, which `close_after!` returns.
+  Memory is freed implicitly because that cannot fail and runs no code.
 - **Why does `?` close nothing?** An early return would then hide effects.
 - **Why does a failed `println!` end the program?** It returns `{}`, and
   exits with status 1 where its output cannot be written. A `Result` would
