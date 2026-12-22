@@ -194,7 +194,7 @@ const EXAMPLES: [&str; 10] = [
 const SIZES: &[(&str, [usize; 3])] = &[
     // Targets with ample code space build the argument list with a buffer
     // begun for its first element, managed queue compaction and inline append.
-    ("reading the count", [5552, 3591, 4894]),
+    ("reading the count", [5472, 3591, 4894]),
     ("an empty write", [185, 64, 203]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
@@ -203,13 +203,13 @@ const SIZES: &[(&str, [usize; 3])] = &[
     // guarded rungs and the count down are larger than when the count came
     // straight from the host.
     ("a constant", [127, 17, 36]),
-    ("the count", [8, 8, 16]),
-    ("the count and a constant", [16, 11, 19]),
-    ("the low bits of a sum", [16, 9, 19]),
-    ("the count under a guard", [24, 27, 26]),
-    ("the count and more", [32, 29, 29]),
-    ("a shared intermediate", [32, 37, 41]),
-    ("a count down", [56, 67, 97]),
+    ("the count", [0, 8, 16]),
+    ("the count and a constant", [0, 11, 19]),
+    ("the low bits of a sum", [0, 9, 19]),
+    ("the count under a guard", [0, 27, 26]),
+    ("the count and more", [0, 29, 29]),
+    ("a shared intermediate", [8, 37, 41]),
+    ("a count down", [16, 67, 97]),
     ("a greeting", [178, 51, 137]),
     // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),
@@ -224,10 +224,10 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("eight bits", [133, 41, 104]),
     ("a flag", [205, 90, 124]),
     ("a carried total", [147, 75, 152]),
-    ("a step first", [201, 79, 165]),
+    ("a step first", [199, 79, 165]),
     // On x86-64 each of the forty additions of one carries its byte rather
     // than reading a register that already holds the number.
-    ("a long arm", [301, 559, 237]),
+    ("a long arm", [300, 559, 237]),
     // The examples.
     ("exit", [128, 17, 96]),
     ("two-and-two", [128, 17, 96]),
