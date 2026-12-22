@@ -72,22 +72,18 @@ Instant : [Instant(U64)].(
   expect Instant(U64.wrap(5000)).since(Instant(U64.wrap(2000))) == Duration.of_microseconds(3)
   expect Instant(U64.wrap(2000)).since(Instant(U64.wrap(5000))) == Duration.of_microseconds(-3)
 
-  # Returns the instant shifted forward by the duration. Negative durations
-  # move backwards. The result stays within the clock’s range, from its start
-  # to about 584 years later.
-  plus : (Instant, Duration) -> Instant
-  plus(Instant(at), duration) -> Instant(clamped(Int.of_nat(at.to_nat()) + duration.to_nanoseconds()))
-
-  expect Instant(U64.wrap(5)).plus(Duration.of_nanoseconds(3)) == Instant(U64.wrap(8))
-  expect Instant(U64.wrap(5)).plus(Duration.of_nanoseconds(-9)) == Instant(U64.zero)
-  expect Instant(U64.wrap(5)).plus(Duration.of_seconds(Int.of_nat(10.pow(12)))) == Instant(U64.wrap(18446744073709551615))
-
-  # Returns the instant shifted back by the duration, with the same limits as
-  # `plus`.
-  minus : (Instant, Duration) -> Instant
-  minus(at, duration) -> at.plus(duration.neg())
-
-  expect Instant(U64.wrap(5)).minus(Duration.of_nanoseconds(3)) == Instant(U64.wrap(2))
+  # Returns the instant shifted by the given duration.
+  #
+  # A negative duration moves the instant back. A shift past the start of
+  # the clock gives its first instant. A shift past the end gives its last
+  # instant, about 584 years after the first.
+  shift : (Instant, Duration) -> Instant
+  shift(Instant(at), duration) -> Instant(clamped(Int.of_nat(at.to_nat()) + duration.to_nanoseconds()))
+  expect Instant(U64.wrap(5)).shift(Duration.of_nanoseconds(3)) == Instant(U64.wrap(8))
+  expect Instant(U64.wrap(5)).shift(-Duration.of_nanoseconds(3)) == Instant(U64.wrap(2))
+  expect Instant(U64.wrap(5)).shift(Duration.zero) == Instant(U64.wrap(5))
+  expect Instant(U64.wrap(5)).shift(Duration.of_nanoseconds(-9)) == Instant(U64.zero)
+  expect Instant(U64.wrap(5)).shift(Duration.of_seconds(Int.of_nat(10.pow(12)))) == Instant(U64.wrap(18446744073709551615))
 )
 
 # `nanoseconds` as an `Instant` holds it, kept to the moments one can hold.

@@ -425,7 +425,7 @@ const OPERATIONS: [Spelling; 10] = [
     spelled("round_even", "Integral(Even)"),
     spelled("floor", "Integral(Down)"),
     spelled("ceil", "Integral(Up)"),
-    spelled("trunc", "Integral(Toward)"),
+    spelled("truncate", "Integral(Toward)"),
 ];
 /// What only `F64` has, as `sin` and `cos` need it.
 const WIDE_OPERATIONS: [Spelling; 1] = [spelled("product_error", "ProductError")];
@@ -463,9 +463,9 @@ fn every_float_operation() -> Package {
           narrow = F32.round_of_nat(n)
           host.print!((wide + wide - wide * wide / wide).sqrt().fma(wide, wide).inspect())
           host.print!(wide.product_error(wide).inspect())
-          host.print!(wide.round_even().floor().ceil().trunc().inspect())
+          host.print!(wide.round_even().floor().ceil().truncate().inspect())
           host.print!((narrow + narrow - narrow * narrow / narrow).sqrt().fma(narrow, narrow).inspect())
-          host.print!(narrow.round_even().floor().ceil().trunc().inspect())
+          host.print!(narrow.round_even().floor().ceil().truncate().inspect())
           host.print!(wide.integer_part().ok_or(0).inspect())
           host.print!(narrow.integer_part().ok_or(0).inspect())
           host.exit!(0)
@@ -592,7 +592,10 @@ const STALE: &str = "Barb's table of the standard's float code (crates/barb/src/
      barb_recognition::float_table_matches_standard) and read the diff";
 
 fn program_calling(float: &str, method: &str) -> Package {
-    let expression = if matches!(method, "sqrt" | "round_even" | "floor" | "ceil" | "trunc") {
+    let expression = if matches!(
+        method,
+        "sqrt" | "round_even" | "floor" | "ceil" | "truncate"
+    ) {
         format!("x.{method}()")
     } else if method == "fma" {
         "x.fma(x, x)".to_owned()

@@ -151,6 +151,6 @@ main!(host) -> host.run!(cli)
 
 cli : {args: List(List(U8))} -> Result(Str, Str)
 cli(input) -> (
-  args = input.args.drop(1).try_map(Str.from_utf8).error_as("arguments must be UTF-8")?
+  args = input.args.drop(1).try_map(Str.from_utf8).set_error("arguments must be UTF-8")?
   app({args})
 )

@@ -66,11 +66,11 @@ Order : [Lt, Eq, Gt].(
   # Returns whether the two are the same order.
   equals : (Order, Order) -> Bool
 
-  # Returns `"Lt"`, `"Eq"` or `"Gt"`, the order as it is written.
-  inspect : Order -> Str
-
   # Returns the hasher with the comparison tag fed to it.
   hash_into : (Order, h) -> h where Hasher(h)
+
+  # Returns `"Lt"`, `"Eq"` or `"Gt"`, the order as it is written.
+  inspect : Order -> Str
 )
 
 expect 1.compare(2) == Lt & Gt != Eq & Gt.inspect() == "Gt"

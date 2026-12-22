@@ -23,12 +23,23 @@ as a question. Use `is_`, `has_` or `can_` for a property, as in `is_empty`.
 A verb or quantifier can stand alone, as in `xs.contains(x)` and
 `xs.all(test)`.
 
+**Name the target when the verb alone leaves it unclear.** On a `Result`,
+`map` transforms the value in `Ok` and `map_error` transforms the reason in
+`Error`. On a map, `map_values` leaves the keys alone.
+
+**Use `set` for a supplied value and `map` for a transformation.**
+`set_error(reason)` gives any error a fixed reason. `map_error(f)` computes
+one from the original reason. Both leave `Ok` unchanged. Use `update` for a
+function applied at one key or index. Reserve `replace` for an operation
+that also returns the displaced value and `swap` for exchanging two values.
+
 **A name is long enough that no comment is needed, and no longer.**
 `slots_per_frame`, not `n`.
 
-**Write whole words.** Use `compare` and `map_error`. Keep familiar type
-names such as `Str`, `Int` and `Nat`. The temporary debugging call `dbg`
-stays short so it is easy to add and remove.
+**Write whole words.** Use `compare`, `map_error` and `truncate`. Keep familiar
+names for types (`Str`, `Int`, `Nat`), math (`abs`, `pow`) and
+[operators](language/functions.md#operators) (`sub`, `mul`). The temporary
+debugging call `dbg` stays short so it is easy to add and remove.
 
 **Spell out units in names.** `Duration.of_milliseconds(250)` makes the
 unit clear at the call site. Use standard symbols in output, as in `250ms`.
@@ -43,8 +54,13 @@ choice and the same ending for the same rule.
 | Until the first failed test | `keep_while(test)` | `drop_while(test)` |
 
 **Use `with` for extra information.** `with_index` pairs each element with
-its index. `map_with_state` carries state between calls. Use `append` for
-adding an element at the end of a list.
+its index. `map_with_state` carries state between calls. Use `append` to
+add an element at the end of a list.
+
+**Name constructors for what they produce.** `Map.empty`, `Map.grouped`
+and `Map.counted` describe the resulting map. Use `with_` when the caller
+overrides a default.
+`Map.with_seed(seed)` creates an empty map with the given hash seed.
 
 **Use standard words in names and prose.** Choose the simplest word that
 keeps the meaning.
@@ -99,8 +115,6 @@ The name says what happens to the value. `X` and `T` are types:
 | `t.inspect()`       | the value as Faun source writes it                    | a `Str` in quotes                 |
 | `t.to_rfc3339()`, … | text in a format, named for the format                | `Str.hex`, `message` for an error |
 
-- **`of_decimal` is the one `of_` that rounds.** It is what a numeral with
-  a point calls.
 - **`T.from_utf8(bytes)` is the `T` that UTF-8 text spells:** for `Str` the
   text, for a number its value. Program input is bytes, so this is the
   direct path from input to a value.
@@ -144,6 +158,9 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
 - **Group a function with the type it takes, produces or validates.**
   `Str.is_utf8` tests the input to `Str.from_utf8`. Export other functions
   plainly, as in `crc32(bytes)`. An importer can rename them.
+- **Prefer operations that work for one value or many.** A single entry
+  fits `Map.of_list([("a", 1)])`. Add a separate constructor only when it
+  lets the caller do something new.
 - **A sealed type's field is read through a getter of its name,**
   `count(c) -> c.count`, and changed through `with_count(c, n)`. Write one
   only where a caller needs it.
@@ -154,6 +171,23 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
   ([operators](language/functions.md#operators)).
 - **Offer no second spelling for speed.** The language promises nothing
   about running time.
+
+### Method order
+
+`faun docs` uses source order for both the page and its sidebar.
+
+- **Start with the basics.** Put constructors and simple queries first,
+  then common operations before specialized ones.
+- **Keep related methods together.** Put the simplest first, as in
+  `map` and `try_map`. Keep pairs side by side, as in `keep`, `drop`,
+  `keep_if`, `drop_if`.
+- **Use the same relative order on related types.** For example, both
+  `Map` and `SortedMap` have `insert`, `update`, `update_or`, then `remove`.
+- **On numbers, put numeric conversions after parsing, before arithmetic.**
+  Keep conversions from the same type together, as in `from_nat` and
+  `round_of_nat`. Put bit patterns, byte encodings and text formats later.
+- **Finish with general methods** such as `equals`, `hash_into` and
+  `inspect`.
 
 ## Documentation
 

@@ -24,7 +24,7 @@ select(values, k) -> (
 # Returns the middle element, or the lower middle for an even length.
 # Returns `Error(Empty)` if the list has no elements.
 median : List(a) -> Result(a, [Empty]) where Ordered(a) & Equatable(a)
-median(values) -> select(values, (values.size() - 1) / 2).error_as(Empty)
+median(values) -> select(values, (values.size() - 1) / 2).set_error(Empty)
 
 # The `k` smallest elements in order, all of them where there are fewer:
 # selection parts off the front, and only the front is sorted.

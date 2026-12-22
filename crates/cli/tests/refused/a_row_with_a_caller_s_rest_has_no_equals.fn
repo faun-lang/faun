@@ -1,3 +1,6 @@
 # Each `*` is a rest of its own, which the body cannot compare.
 same : ([A, *], [A, *]) -> Bool
 same(a, b) -> a == b
+
+equals_self : [A, *] -> Bool
+equals_self(a) -> a == a

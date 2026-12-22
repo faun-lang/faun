@@ -15,6 +15,54 @@ U16 : Nat.(
   zero = U16(0)
   expect U16.zero == 0
 
+  # Parses decimal text with an optional leading `+`. Returns `Error(Malformed)`
+  # unless the rest is one or more ASCII digits, or `Error(TooBig)` for a valid
+  # number above 65535.
+  #
+  # Accepts leading zeros. See also `from_utf8`.
+  from_str : Str -> Result(U16, [Malformed, TooBig])
+  from_str(text) -> from_utf8(text.to_utf8())
+  expect [0, 1, 65535].all(|value| U16.from_str(value.inspect()) == Ok(value))
+  expect [0, 1, 65535].all(|value| U16.from_utf8(value.inspect().to_utf8()) == Ok(value))
+  expect U16.from_str("65535") == Ok(65535)
+  expect U16.from_str("65536") == Error(TooBig)
+  expect U16.from_str("+7") == Ok(7)
+  expect U16.from_str("+-1") == Error(Malformed)
+  expect U16.from_str("-1") == Error(Malformed)
+
+  # Parses a decimal number from bytes. Returns `Error(Malformed)` for invalid
+  # input or `Error(TooBig)` for a valid number above 65535.
+  #
+  # Accepts one or more ASCII digits after an optional `+`, including leading
+  # zeros. A stray character anywhere gives `Error(Malformed)`, even after the
+  # value exceeds the limit. See also `from_str`.
+  from_utf8 : List(U8) -> Result(U16, [Malformed, TooBig])
+  from_utf8(['+', *digits]) -> u16_unsigned(digits)
+  from_utf8(digits) -> u16_unsigned(digits)
+  expect U16.from_utf8("65535".to_utf8()) == Ok(65535)
+  expect U16.from_utf8("65536".to_utf8()) == Error(TooBig)
+  expect U16.from_utf8([]) == Error(Malformed)
+  expect U16.from_utf8("+65535".to_utf8()) == Ok(65535)
+  expect U16.from_utf8("+".to_utf8()) == Error(Malformed)
+  expect U16.from_utf8("++1".to_utf8()) == Error(Malformed)
+  expect U16.from_utf8("1x".to_utf8()) == Error(Malformed)
+  expect U16.from_utf8("0".to_utf8()) == Ok(0)
+  expect U16.from_utf8("9999".to_utf8()) == Ok(9999)
+  expect U16.from_utf8("00065535".to_utf8()) == Ok(65535)
+  expect U16.from_utf8("655350".to_utf8()) == Error(TooBig)
+  expect U16.from_utf8("65536x".to_utf8()) == Error(Malformed)
+  expect U16.from_utf8("x".to_utf8()) == Error(Malformed)
+  expect U16.from_utf8("999x".to_utf8()) == Error(Malformed)
+
+  # Converts a natural to a `U16`, or returns `Error(TooBig)` for a value above
+  # 65535.
+  #
+  # See also `wrap`, which keeps the low 16 bits.
+  from_nat : Nat -> Result(U16, [TooBig])
+  from_nat(n) -> if n <= 0xffff then Ok(U16(n)) else Error(TooBig)
+  expect U16.from_nat(65535) == Ok(65535)
+  expect U16.from_nat(65536) == Error(TooBig)
+
   # Returns the value modulo 2^16, its low 16 bits, without checking that
   # it fits.
   #
@@ -27,6 +75,13 @@ U16 : Nat.(
   expect U16.wrap(65536) == 0
   expect U16.wrap(-1) == 0xffff
   expect U16.wrap(-65536) == 0
+
+  # Widens a `U8` to a `U16`, keeping its value.
+  #
+  # Widening never wraps. See also `wrap`, which narrows.
+  of_u8 : U8 -> U16
+  of_u8(word) -> U16(U8.to_nat(word))
+  expect U16.of_u8(200) == 200
 
   # Returns the word's value as a natural.
   to_nat : U16 -> Nat
@@ -75,12 +130,31 @@ U16 : Nat.(
   expect U16.wrap(7) % 2 == 1
   expect U16.wrap(7) % 0 == 7
 
+  # Raises the word to a power, wrapping modulo 2^16.
+  #
+  # Any word to the power 0 gives 1.
+  pow : (U16, Nat) -> U16
+  pow(U16(base), exponent) -> U16(base.pow(exponent) % 0x10000)
+  expect U16.wrap(3).pow(4) == 81
+  expect U16.wrap(2).pow(16) == 0
+  expect U16.wrap(5).pow(0) == 1
+
   # Compares two words as naturals.
   compare : (U16, U16) -> Order
 
-  # Returns the word as decimal text, with no leading zeros.
-  inspect : U16 -> Str
-  inspect(U16(value)) -> value.inspect()
+  # Returns the smaller of two words.
+  #
+  # See also `max`.
+  min : (U16, U16) -> U16
+  min(U16(a), U16(b)) -> U16(a.min(b))
+  expect U16.wrap(7).min(3) == 3
+
+  # Returns the larger of two words.
+  #
+  # See also `min`.
+  max : (U16, U16) -> U16
+  max(U16(a), U16(b)) -> U16(a.max(b))
+  expect U16.wrap(7).max(9) == 9
 
   # Computes the bitwise and of two words, setting each bit that both have.
   and : (U16, U16) -> U16
@@ -164,35 +238,6 @@ U16 : Nat.(
   expect U16.wrap(0xffff).count_ones() == 16
   expect U16.wrap(0x0580).count_ones() == 3
 
-  # Counts the clear bits below the lowest set bit, which is that bit's index.
-  #
-  # Zero has no bit set, so it gives 16, the width. Subtracting one borrows from
-  # the lowest set bit and sets every bit below it, and those are the bits
-  # counted.
-  trailing_zeros : U16 -> Nat
-  trailing_zeros(word) -> count_ones(!word & (word - 1))
-  expect U16.wrap(0).trailing_zeros() == 16
-  expect U16.wrap(1).trailing_zeros() == 0
-  expect U16.wrap(0x8000).trailing_zeros() == 15
-  expect U16.wrap(0xffff).trailing_zeros() == 0
-  expect U16.wrap(0x0580).trailing_zeros() == 7
-
-  # Counts the clear bits above the highest set bit.
-  #
-  # Zero has no bit set, so it gives 16, the width.
-  leading_zeros : U16 -> Nat
-  leading_zeros(word) -> (
-    pairs = word | word.shift_right(1)
-    nibbles = pairs | pairs.shift_right(2)
-    bytes = nibbles | nibbles.shift_right(4)
-    16 - count_ones(bytes | bytes.shift_right(8))
-  )
-  expect U16.wrap(0).leading_zeros() == 16
-  expect U16.wrap(1).leading_zeros() == 15
-  expect U16.wrap(0x8000).leading_zeros() == 0
-  expect U16.wrap(0xffff).leading_zeros() == 0
-  expect U16.wrap(0x0580).leading_zeros() == 5
-
   # Counts the clear bits.
   #
   # It is the count of set bits in the complement. See also `count_ones`.
@@ -213,6 +258,22 @@ U16 : Nat.(
   expect U16.wrap(0xffff).leading_ones() == 16
   expect U16.wrap(0xfff8).leading_ones() == 13
 
+  # Counts the clear bits above the highest set bit.
+  #
+  # Zero has no bit set, so it gives 16, the width.
+  leading_zeros : U16 -> Nat
+  leading_zeros(word) -> (
+    pairs = word | word.shift_right(1)
+    nibbles = pairs | pairs.shift_right(2)
+    bytes = nibbles | nibbles.shift_right(4)
+    16 - count_ones(bytes | bytes.shift_right(8))
+  )
+  expect U16.wrap(0).leading_zeros() == 16
+  expect U16.wrap(1).leading_zeros() == 15
+  expect U16.wrap(0x8000).leading_zeros() == 0
+  expect U16.wrap(0xffff).leading_zeros() == 0
+  expect U16.wrap(0x0580).leading_zeros() == 5
+
   # Counts the set bits below the lowest clear bit.
   #
   # It is the trailing zeros of the complement, so a word of all ones gives 16.
@@ -223,83 +284,28 @@ U16 : Nat.(
   expect U16.wrap(0xffff).trailing_ones() == 16
   expect U16.wrap(0x1fff).trailing_ones() == 13
 
-  # Converts a natural to a `U16`, or returns `Error(TooBig)` for a value above
-  # 65535.
+  # Counts the clear bits below the lowest set bit, which is that bit's index.
   #
-  # See also `wrap`, which keeps the low 16 bits.
-  from_nat : Nat -> Result(U16, [TooBig])
-  from_nat(n) -> if n <= 0xffff then Ok(U16(n)) else Error(TooBig)
-  expect U16.from_nat(65535) == Ok(65535)
-  expect U16.from_nat(65536) == Error(TooBig)
+  # Zero has no bit set, so it gives 16, the width. Subtracting one borrows from
+  # the lowest set bit and sets every bit below it, and those are the bits
+  # counted.
+  trailing_zeros : U16 -> Nat
+  trailing_zeros(word) -> count_ones(!word & (word - 1))
+  expect U16.wrap(0).trailing_zeros() == 16
+  expect U16.wrap(1).trailing_zeros() == 0
+  expect U16.wrap(0x8000).trailing_zeros() == 15
+  expect U16.wrap(0xffff).trailing_zeros() == 0
+  expect U16.wrap(0x0580).trailing_zeros() == 7
 
-  # Parses a decimal number from bytes. Returns `Error(Malformed)` for invalid
-  # input or `Error(TooBig)` for a valid number above 65535.
+  # Combines bytes, least significant first, into a word.
   #
-  # Accepts one or more ASCII digits after an optional `+`, including leading
-  # zeros. A stray character anywhere gives `Error(Malformed)`, even after the
-  # value exceeds the limit. See also `from_str`.
-  from_utf8 : List(U8) -> Result(U16, [Malformed, TooBig])
-  from_utf8(['+', *digits]) -> u16_unsigned(digits)
-  from_utf8(digits) -> u16_unsigned(digits)
-  expect U16.from_utf8("65535".to_utf8()) == Ok(65535)
-  expect U16.from_utf8("65536".to_utf8()) == Error(TooBig)
-  expect U16.from_utf8([]) == Error(Malformed)
-  expect U16.from_utf8("+65535".to_utf8()) == Ok(65535)
-  expect U16.from_utf8("+".to_utf8()) == Error(Malformed)
-  expect U16.from_utf8("++1".to_utf8()) == Error(Malformed)
-  expect U16.from_utf8("1x".to_utf8()) == Error(Malformed)
-  expect U16.from_utf8("0".to_utf8()) == Ok(0)
-  expect U16.from_utf8("9999".to_utf8()) == Ok(9999)
-  expect U16.from_utf8("00065535".to_utf8()) == Ok(65535)
-  expect U16.from_utf8("655350".to_utf8()) == Error(TooBig)
-  expect U16.from_utf8("65536x".to_utf8()) == Error(Malformed)
-  expect U16.from_utf8("x".to_utf8()) == Error(Malformed)
-  expect U16.from_utf8("999x".to_utf8()) == Error(Malformed)
-
-  # Parses decimal text with an optional leading `+`. Returns `Error(Malformed)`
-  # unless the rest is one or more ASCII digits, or `Error(TooBig)` for a valid
-  # number above 65535.
-  #
-  # Accepts leading zeros. See also `from_utf8`.
-  from_str : Str -> Result(U16, [Malformed, TooBig])
-  from_str(text) -> from_utf8(text.to_utf8())
-  expect [0, 1, 65535].all(|value| U16.from_str(value.inspect()) == Ok(value))
-  expect [0, 1, 65535].all(|value| U16.from_utf8(value.inspect().to_utf8()) == Ok(value))
-  expect U16.from_str("65535") == Ok(65535)
-  expect U16.from_str("65536") == Error(TooBig)
-  expect U16.from_str("+7") == Ok(7)
-  expect U16.from_str("+-1") == Error(Malformed)
-  expect U16.from_str("-1") == Error(Malformed)
-
-  # Raises the word to a power, wrapping modulo 2^16.
-  #
-  # Any word to the power 0 gives 1.
-  pow : (U16, Nat) -> U16
-  pow(U16(base), exponent) -> U16(base.pow(exponent) % 0x10000)
-  expect U16.wrap(3).pow(4) == 81
-  expect U16.wrap(2).pow(16) == 0
-  expect U16.wrap(5).pow(0) == 1
-
-  # Returns the smaller of two words.
-  #
-  # See also `max`.
-  min : (U16, U16) -> U16
-  min(U16(a), U16(b)) -> U16(a.min(b))
-  expect U16.wrap(7).min(3) == 3
-
-  # Returns the larger of two words.
-  #
-  # See also `min`.
-  max : (U16, U16) -> U16
-  max(U16(a), U16(b)) -> U16(a.max(b))
-  expect U16.wrap(7).max(9) == 9
-
-  # Widens a `U8` to a `U16`, keeping its value.
-  #
-  # Widening never wraps. See also `wrap`, which narrows.
-  of_u8 : U8 -> U16
-  of_u8(word) -> U16(U8.to_nat(word))
-  expect U16.of_u8(200) == 200
+  # The number of bytes fixes the width, so every input converts. See also
+  # `to_le_bytes`, its inverse.
+  of_le_bytes : (U8, U8) -> U16
+  of_le_bytes(a, b) ->
+    of_u8(a) |
+    shift_left(of_u8(b), 8)
+  expect U16.of_le_bytes(0xcd, 0xab) == 0xabcd
 
   # Returns the word's 2 bytes, least significant first.
   #
@@ -312,15 +318,13 @@ U16 : Nat.(
   )
   expect U16.wrap(0xabcd).to_le_bytes() == (0xcd, 0xab)
 
-  # Combines bytes, least significant first, into a word.
+  # Combines bytes, most significant first, into a word.
   #
-  # The number of bytes fixes the width, so every input converts. See also
-  # `to_le_bytes`, its inverse.
-  of_le_bytes : (U8, U8) -> U16
-  of_le_bytes(a, b) ->
-    of_u8(a) |
-    shift_left(of_u8(b), 8)
-  expect U16.of_le_bytes(0xcd, 0xab) == 0xabcd
+  # See also `to_be_bytes`, its inverse, and `of_le_bytes` for the opposite
+  # byte order.
+  of_be_bytes : (U8, U8) -> U16
+  of_be_bytes(a, b) -> of_le_bytes(b, a)
+  expect U16.of_be_bytes(0x80, 1) == 0x8001
 
   # Returns the word's 2 bytes, most significant first.
   #
@@ -333,17 +337,13 @@ U16 : Nat.(
   )
   expect U16.wrap(0x8001).to_be_bytes() == (0x80, 1)
 
-  # Combines bytes, most significant first, into a word.
-  #
-  # See also `to_be_bytes`, its inverse, and `of_le_bytes` for the opposite
-  # byte order.
-  of_be_bytes : (U8, U8) -> U16
-  of_be_bytes(a, b) -> of_le_bytes(b, a)
-  expect U16.of_be_bytes(0x80, 1) == 0x8001
-
   # Feeds the word to the hasher, widened to a `U64`, and returns the hasher.
   hash_into : (U16, h) -> h where Hasher(h)
   hash_into(a, hasher) -> hasher.write_u64(U64.wrap(to_nat(a)))
+
+  # Returns the word as decimal text, with no leading zeros.
+  inspect : U16 -> Str
+  inspect(U16(value)) -> value.inspect()
 )
 
 # The digits after any sign: at least one, and nothing else.

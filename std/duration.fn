@@ -10,33 +10,10 @@ import hasher {Hasher}
 export {Duration}
 
 Duration : [Duration(Int)].(
-  # Compares two lengths, shorter before longer.
-  #
-  # A negative length is before zero.
-  compare : (Duration, Duration) -> Order
-
-  # Feeds the length's nanoseconds to the hasher, and returns the hasher.
-  hash_into : (Duration, h) -> h where Hasher(h)
-
   # A duration of zero nanoseconds.
   zero : Duration
   zero = Duration(Int.zero)
   expect Duration.zero.to_nanoseconds() == 0
-
-  # Returns a duration from a count of nanoseconds.
-  of_nanoseconds : Int -> Duration
-  of_nanoseconds(count) -> Duration(count)
-  expect Duration.of_nanoseconds(5).to_nanoseconds() == 5
-
-  # Returns a duration from a count of microseconds.
-  of_microseconds : Int -> Duration
-  of_microseconds(count) -> Duration(count * 1000)
-  expect Duration.of_microseconds(2) == Duration.of_nanoseconds(2000)
-
-  # Returns a duration from a count of milliseconds.
-  of_milliseconds : Int -> Duration
-  of_milliseconds(count) -> Duration(count * 1000000)
-  expect Duration.of_milliseconds(2) == Duration.of_microseconds(2000)
 
   # Returns a duration from a count of seconds.
   #
@@ -46,10 +23,38 @@ Duration : [Duration(Int)].(
   expect Duration.of_seconds(2) == Duration.of_milliseconds(2000)
   expect Duration.of_microseconds(-3) < Duration.zero
 
-  # Returns the length as a whole number of nanoseconds, exactly.
-  to_nanoseconds : Duration -> Int
-  to_nanoseconds(Duration(count)) -> count
-  expect Duration.of_milliseconds(3).to_nanoseconds() == 3000000
+  # Returns a duration from a count of milliseconds.
+  of_milliseconds : Int -> Duration
+  of_milliseconds(count) -> Duration(count * 1000000)
+  expect Duration.of_milliseconds(2) == Duration.of_microseconds(2000)
+
+  # Returns a duration from a count of microseconds.
+  of_microseconds : Int -> Duration
+  of_microseconds(count) -> Duration(count * 1000)
+  expect Duration.of_microseconds(2) == Duration.of_nanoseconds(2000)
+
+  # Returns a duration from a count of nanoseconds.
+  of_nanoseconds : Int -> Duration
+  of_nanoseconds(count) -> Duration(count)
+  expect Duration.of_nanoseconds(5).to_nanoseconds() == 5
+
+  # Returns whether the length is below zero.
+  is_negative : Duration -> Bool
+  is_negative(Duration(count)) -> count.is_negative()
+  expect Duration.of_nanoseconds(-1).is_negative()
+  expect !Duration.zero.is_negative()
+
+  # Negates the length.
+  neg : Duration -> Duration
+  neg(Duration(count)) -> Duration(count.neg())
+  expect Duration.of_seconds(2).neg() == Duration.of_seconds(-2)
+  expect Duration.zero.neg() == Duration.zero
+
+  # Returns the length without its sign.
+  abs : Duration -> Duration
+  abs(Duration(count)) -> Duration(Int.of_nat(count.abs()))
+  expect Duration.of_seconds(-2).abs() == Duration.of_seconds(2)
+  expect Duration.of_seconds(2).abs() == Duration.of_seconds(2)
 
   # Adds two lengths.
   #
@@ -65,31 +70,19 @@ Duration : [Duration(Int)].(
   sub(Duration(a), Duration(b)) -> Duration(a - b)
   expect Duration.of_seconds(1) - Duration.of_milliseconds(1500) == Duration.of_milliseconds(-500)
 
-  # Negates the length.
-  neg : Duration -> Duration
-  neg(Duration(count)) -> Duration(count.neg())
-  expect Duration.of_seconds(2).neg() == Duration.of_seconds(-2)
-  expect Duration.zero.neg() == Duration.zero
-
-  # Returns the length without its sign.
-  abs : Duration -> Duration
-  abs(Duration(count)) -> Duration(Int.of_nat(count.abs()))
-  expect Duration.of_seconds(-2).abs() == Duration.of_seconds(2)
-  expect Duration.of_seconds(2).abs() == Duration.of_seconds(2)
-
-  # Returns whether the length is below zero.
-  is_negative : Duration -> Bool
-  is_negative(Duration(count)) -> count.is_negative()
-  expect Duration.of_nanoseconds(-1).is_negative()
-  expect !Duration.zero.is_negative()
-
-  # Multiplies the length by an integer.
+  # Scales the duration by an integer factor.
   #
-  # A negative factor negates the length.
-  times : (Duration, Int) -> Duration
-  times(Duration(count), factor) -> Duration(count * factor)
-  expect Duration.of_milliseconds(250).times(4) == Duration.of_seconds(1)
-  expect Duration.of_seconds(1).times(-2) == Duration.of_seconds(-2)
+  # A negative factor reverses the sign. The result never overflows.
+  scale : (Duration, Int) -> Duration
+  scale(Duration(count), factor) -> Duration(count * factor)
+  expect Duration.of_milliseconds(250).scale(4) == Duration.of_seconds(1)
+  expect Duration.of_seconds(1).scale(-2) == Duration.of_seconds(-2)
+  expect Duration.of_seconds(-1).scale(0) == Duration.zero
+
+  # Returns the length as a whole number of nanoseconds, exactly.
+  to_nanoseconds : Duration -> Int
+  to_nanoseconds(Duration(count)) -> count
+  expect Duration.of_milliseconds(3).to_nanoseconds() == 3000000
 
   # Returns the length as text in the largest unit it reaches: `s`, `ms`, `µs`
   # or `ns`.
@@ -107,6 +100,14 @@ Duration : [Duration(Int)].(
   expect Duration.of_seconds(-2).to_text() == "-2s"
   expect Duration.zero.to_text() == "0s"
   expect Duration.of_nanoseconds(1000000001).to_text() == "1.000000001s"
+
+  # Compares two lengths, shorter before longer.
+  #
+  # A negative length is before zero.
+  compare : (Duration, Duration) -> Order
+
+  # Feeds the length's nanoseconds to the hasher, and returns the hasher.
+  hash_into : (Duration, h) -> h where Hasher(h)
 )
 
 # `nanoseconds` in the largest unit it reaches.

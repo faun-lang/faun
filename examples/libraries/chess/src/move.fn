@@ -73,4 +73,4 @@ Move : {from: Square, to: Square, promotion: Result(Role, [NoPromotion])}.(
 
 # The square a file's letter and a rank's digit name.
 square : (U8, U8) -> Result(Square, [Malformed])
-square(letter, digit) -> Square.from_str(Str.from_ascii([letter, digit]).error_as(Malformed)?)
+square(letter, digit) -> Square.from_str(Str.from_ascii([letter, digit]).set_error(Malformed)?)

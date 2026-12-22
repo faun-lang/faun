@@ -473,6 +473,7 @@ struct Places {
     receiver: super::ast::Span,
     /// Operators have no explicit member name.
     member: Option<super::ast::Span>,
+    same_operands: bool,
     arguments: Vec<super::ast::Span>,
 }
 

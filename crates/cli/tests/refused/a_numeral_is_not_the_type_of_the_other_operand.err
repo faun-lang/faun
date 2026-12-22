@@ -1,7 +1,7 @@
-error: mismatched types
- --> a_numeral_is_not_the_type_of_the_other_operand.fn:2:14
+error: this numeral cannot be a `Str`
+ --> a_numeral_is_not_the_type_of_the_other_operand.fn:2:9
   |
 2 | f(s) -> 1 == s
-  |         -    ^ expected `Nat`, found `Str`
-  |         |
-  |         expected because this is `Nat`
+  |         ^ expected `Str`, found a numeral
+  |
+  = note: a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`
