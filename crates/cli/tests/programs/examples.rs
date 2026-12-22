@@ -771,13 +771,13 @@ fn ported_programs_pass() {
     });
 }
 
-/// The macOS entry runs only on a Mac, and is built everywhere.
+/// The macOS entries run only on a Mac, and are built everywhere. A program
+/// loads `AppKit` only where it opens a window, though every poller can wait
+/// for one.
 #[test]
-fn the_square_game_builds_for_macos() {
-    let game = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/libraries/pixels/examples/aarch64-macos.fn");
-    let package = support::Package::new("macos-game", "main!(host) -> host.exit!(0)");
-    let image = package.entry().with_file_name("game");
+fn macos_programs_load_appkit_only_for_a_window() {
+    let directory = support::Package::new("macos-images", "main!(host) -> host.exit!(0)");
+    let image = directory.entry().with_file_name("image");
     let build = [
         "build",
         "--target",
@@ -785,8 +785,17 @@ fn the_square_game_builds_for_macos() {
         "-o",
         image.to_str().unwrap(),
     ];
-    let ran = support::faun(&build, &game, &[], b"");
-    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    for (entry, has_window) in [
+        ("pixels/examples/aarch64-macos.fn", true),
+        ("pixels/examples/knock/aarch64-macos.fn", true),
+        ("poller/examples/echo.fn", false),
+    ] {
+        let ran = support::faun(&build, &example("libraries").join(entry), &[], b"");
+        assert_eq!(ran.status, Some(0), "{entry}: {}", ran.stderr);
+        let bytes = std::fs::read(&image).unwrap();
+        let loads = bytes.windows(6).any(|name| name == b"AppKit");
+        assert_eq!(loads, has_window, "{entry}");
+    }
 }
 
 /// An entry named for a target, such as `aarch64-macos.fn`, opens what
