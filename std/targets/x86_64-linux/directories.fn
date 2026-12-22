@@ -8,13 +8,13 @@ import calls {Handle, outcome, opened, path, is_passing, open_error, close_error
 
 export {Directories.*, Directory}
 
-# Where a program opens directories: beneath where it runs, and nowhere else.
+# The capability to open directories under the working directory.
 Directories : [Directories].(
-  # The directory `name` names, opened to list and inspect what is in it:
-  # `.` names where the program runs. Parts of a name are separated by `/`. A
-  # name reaching above where the program runs, by `..` or from the root or
-  # through a link, is rejected as `Escapes`, and one that is not a
-  # directory as `NotADirectory`.
+  # Opens a directory relative to the working directory (`.`). Use `/` to
+  # separate path components.
+  #
+  # Returns `Err(Escapes)` for absolute paths or paths that escape through
+  # `..` or a link, and `Err(NotADirectory)` for a file.
   open! : (Directories, Str) => Result(Directory, OpenError)
   open!(_, name) -> (
     path = path(name)?
@@ -22,23 +22,23 @@ Directories : [Directories].(
   )
 )
 
-# An open directory: what `Directories.open!` and `open_directory!` return,
-# and the program's to close.
+# An open directory. Call `close!` when finished.
 Directory : [Directory(Handle)].(
-  # Every entry but `.` and `..`, each with its kind, in an order the system
-  # chooses. Each call lists the whole directory as it is then. A name that
-  # is not UTF-8 is `InvalidUtf8`, never skipped. The kind of a link is
-  # `Link`, whatever it leads to.
+  # Lists all entries except `.` and `..` in system order. Each call lists
+  # the whole directory. A link has kind `Link`. An invalid UTF-8 name
+  # returns `Err(InvalidUtf8)`.
   entries! : Directory => Result(List(Entry), ListError)
   entries!(Directory(handle)) -> (
     _ = outcome(handle.seek!(0, 0)).map_err(directory_error)?
     listed!(handle, [])
   )
 
-  # The kind of what `name` names in the directory, and how many bytes it
-  # holds. A link is inspected itself, never what it leads to. The name is
-  # one part: `..` is rejected as `Escapes`, and a name that is empty, is
-  # `.`, or holds `/` or a zero byte as `Malformed`.
+  # Returns the kind and size in bytes of a named entry without following
+  # links.
+  #
+  # The name must be a single path component. Returns `Err(Escapes)` for `..`
+  # and `Err(Malformed)` for an empty name, `.` or a name containing `/` or a
+  # zero byte.
   inspect! : (Directory, Str) => Result(Info, InspectError)
   inspect!(Directory(handle), name) -> (
     path = component(name)?
@@ -46,17 +46,16 @@ Directory : [Directory(Handle)].(
     Ok(info)
   )
 
-  # The directory `name` names in the directory, opened. The name is one
-  # part, as for `inspect!`, and a link is never followed, so a link to a
-  # directory is `NotADirectory`.
+  # Opens a child directory by a single name, as for `inspect!`. Returns
+  # `Err(NotADirectory)` for a symbolic link, even one to a directory.
   open_directory! : (Directory, Str) => Result(Directory, OpenError)
   open_directory!(Directory(handle), name) -> (
     path = component(name)?
     opening_in!(handle, path, 8)
   )
 
-  # Done with it: the error closing it met, if any. Nothing may be asked of
-  # it after.
+  # Closes the directory. The directory cannot be used again, even on
+  # failure.
   close! : Directory => Result({}, CloseError)
   close!(Directory(handle)) -> (
     outcome(handle.close!()).map_ok(|_| {}).map_err(close_error)

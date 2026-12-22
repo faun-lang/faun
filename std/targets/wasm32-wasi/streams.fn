@@ -9,9 +9,11 @@ import calls {Handle, input, output, errors, longest_read, longest_append, outco
 
 export {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
 
+# The standard input stream.
 Stdin : [Stdin].(
-  # Up to `count` bytes, fewer where fewer are ready, or `End` where none
-  # are left. Asked for none, it returns none and asks the system nothing.
+  # Reads up to the requested number of bytes, or returns `Ok(End)` at the
+  # end of the stream. A request for zero returns `Ok(Data([]))` without
+  # reading.
   read_some! : (Stdin, Nat) => Result(Chunk, ReadError)
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(_, count) -> (
@@ -19,42 +21,53 @@ Stdin : [Stdin].(
     filled(bytes, outcome(answer).map_err(read_error))
   )
 
-  # Every byte to the end.
+  # Reads all remaining bytes.
   read_all! : Stdin => Result(List(U8), ReadError)
   read_all!(_) -> read_everything!(input, room(input.size!()), longest_read, read_count)
 
-  # Every byte to the end, as text.
+  # Reads the remaining bytes as text, or returns `Err(InvalidUtf8)` for
+  # invalid UTF-8.
   read_text! : Stdin => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
   read_text!(input) -> read_everything_as_text!(input)
 
-  # Every line to the end, without its ending.
+  # Reads the remaining text as lines without their endings, as `Str.lines`
+  # does. Returns `Err(InvalidUtf8)` for invalid UTF-8.
   read_lines! : Stdin => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
   read_lines!(input) -> read_every_line!(input)
 
-  # Returns `state` after `step` of it and each line to the end, in order.
-  # Lines are parted as `Str.lines` parts text.
+  # Applies the step to the state and each line in order, returning the
+  # final state. An empty stream gives the initial state.
+  #
+  # Strips line endings as `Str.lines` does. Stops at the first read error
+  # or returns `Err(InvalidUtf8)` for a line with invalid UTF-8.
   fold_lines! : (Stdin, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), InvalidUtf8])
   fold_lines!(input, state, step) -> without_writing(fold_every_line!(input, state, step))
 
-  # Runs `step!` on each line to the end, in order, as each arrives.
+  # Calls an effectful function on each line in order, without its line
+  # ending. Stops at the first read error or invalid UTF-8 line. Earlier
+  # effects remain visible.
   each_line! : (Stdin, Str => {}) => Result({}, [IsADirectory, Other(Nat), InvalidUtf8])
   each_line!(input, step!) -> without_writing(run_every_line!(input, step!))
 
-  # Writes `step` of each line, and a line's end, to `output`. Lines are
-  # written together, and always before a read that may wait for more.
+  # Transforms each line without its ending and writes the result followed
+  # by a newline. Writes pending lines before reading more input.
+  #
+  # Returns `Err(InvalidUtf8)` for invalid text, `Err(Reading(error))` for a
+  # read failure or `Err(Writing(error))` for a write failure.
   map_lines! : (Stdin, w, Str -> Str) => Result({}, LinesError(ReadError, f)) where
     w.write! : (w, List(U8)) => Result({}, f)
   map_lines!(input, output, step) -> map_every_line!(input, output, step)
 
-  # Writes each line that `step` returns, as `map_lines!` does: none, one or
-  # several for each line read.
+  # Writes zero or more lines for each input line, in order, with a newline
+  # after each output line. Handles buffering and errors as `map_lines!` does.
   flat_map_lines! : (Stdin, w, Str -> List(Str)) => Result({}, LinesError(ReadError, f)) where
     w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(input, output, step) -> flat_map_every_line!(input, output, step)
 )
 
+# The standard output stream.
 Stdout : [Stdout].(
-  # Some of `bytes`, from the first: how many went.
+  # Writes a prefix of the bytes and returns the number written.
   write_some! : (Stdout, List(U8)) => Result(Nat, WriteError)
   write_some!(_, bytes) -> (
     outcome(output.write!(bytes)).map_err(write_error)
@@ -64,8 +77,8 @@ Stdout : [Stdout].(
   write! : (Stdout, List(U8)) => Result({}, WriteError)
   write!(output, bytes) -> write_everything!(output, bytes)
 
-  # Some of the bytes of `pieces`, in one call where the system writes
-  # several at once: how many went, from the first piece's first.
+  # Writes a prefix of the pieces in order and returns the total number of
+  # bytes written. The write may end partway through a piece.
   write_some_pieces! : (Stdout, List(List(U8))) => Result(Nat, WriteError)
   write_some_pieces!(_, pieces) -> (
     outcome(output.write_pieces!(pieces)).map_err(write_error)
@@ -76,8 +89,9 @@ Stdout : [Stdout].(
   write_pieces!(output, pieces) -> write_every_piece!(output, pieces)
 )
 
+# The standard error stream.
 Stderr : [Stderr].(
-  # Some of `bytes`, from the first: how many went.
+  # Writes a prefix of the bytes and returns the number written.
   write_some! : (Stderr, List(U8)) => Result(Nat, WriteError)
   write_some!(_, bytes) -> (
     outcome(errors.write!(bytes)).map_err(write_error)
@@ -87,8 +101,8 @@ Stderr : [Stderr].(
   write! : (Stderr, List(U8)) => Result({}, WriteError)
   write!(output, bytes) -> write_everything!(output, bytes)
 
-  # Some of the bytes of `pieces`, in one call where the system writes
-  # several at once: how many went, from the first piece's first.
+  # Writes a prefix of the pieces in order and returns the total number of
+  # bytes written. The write may end partway through a piece.
   write_some_pieces! : (Stderr, List(List(U8))) => Result(Nat, WriteError)
   write_some_pieces!(_, pieces) -> (
     outcome(errors.write_pieces!(pieces)).map_err(write_error)
@@ -99,13 +113,13 @@ Stderr : [Stderr].(
   write_pieces!(output, pieces) -> write_every_piece!(output, pieces)
 )
 
-# Where a program opens files: beneath where it runs, and nowhere else.
+# The capability to open files under the working directory.
 Files : [Files].(
-  # What `name` names, opened as `mode` says. Parts of a name are separated by
-  # `/`. A name reaching above where the program runs, by `..` or from the root
-  # or through a link, is rejected as `Escapes`. On Windows so is one through
-  # any link, since it does not say where one leads. macOS 15 reports such
-  # a name as `Denied`, since its error does not say which it is.
+  # Opens a file in the given mode. Use `/` to separate path components.
+  #
+  # An absolute path or a path that escapes the working directory through
+  # `..` or a link returns `Err(Escapes)`. Windows rejects all links. On
+  # macOS 15 the error may be `Err(Denied)`.
   open! : (Files, Str, Mode) => Result(File, OpenError)
   open!(_, name, mode) -> (
     path = path(name)?
@@ -124,10 +138,11 @@ opening_again!(_, _, _, Ok(handle)) -> Ok(File(handle))
 opening_again!(path, mode, Succ(tries), Err(code)) if is_passing(code) then opening!(path, mode, tries)
 opening_again!(_, _, _, Err(code)) -> Err(open_error(code))
 
-# An open file: what `Files.open!` returns, and the program's to close.
+# An open file. Call `close!` when finished.
 File : [File(Handle)].(
-  # Up to `count` bytes, fewer where fewer are ready, or `End` where none
-  # are left. Asked for none, it returns none and asks the system nothing.
+  # Reads up to the requested number of bytes, or returns `Ok(End)` at the
+  # end of the stream. A request for zero returns `Ok(Data([]))` without
+  # reading.
   read_some! : (File, Nat) => Result(Chunk, ReadError)
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(File(handle), count) -> (
@@ -135,62 +150,71 @@ File : [File(Handle)].(
     filled(bytes, outcome(answer).map_err(read_error))
   )
 
-  # How many bytes the file holds now. Another program may change that
-  # while this one reads it, and a file the system makes as it is read, such
-  # as one under `/proc`, may say zero, so it says how much room to make, not
-  # where the end is.
+  # Returns the size in bytes reported by the system. It can change between
+  # reads. Files such as those in `/proc` can report zero even when they
+  # contain data.
   size! : File => Result(Nat, [Other(Nat)])
   size!(File(handle)) -> outcome(handle.size!()).map_err(Other)
 
-  # Some of `bytes`, from the first: how many went.
+  # Writes a prefix of the bytes and returns the number written.
   write_some! : (File, List(U8)) => Result(Nat, WriteError)
   write_some!(File(handle), bytes) -> (
     outcome(handle.write!(bytes)).map_err(write_error)
   )
 
-  # Some of the bytes of `pieces`, in one call where the system writes
-  # several at once: how many went, from the first piece's first.
+  # Writes a prefix of the pieces in order and returns the total number of
+  # bytes written. The write may end partway through a piece.
   write_some_pieces! : (File, List(List(U8))) => Result(Nat, WriteError)
   write_some_pieces!(File(handle), pieces) -> (
     outcome(handle.write_pieces!(pieces)).map_err(write_error)
   )
 
-  # Done with it, whether or not what was written got where it was going:
-  # the error closing it met, if any. Nothing may be asked of it after.
+  # Closes the file and reports any error, including a delayed write error.
+  # The file is closed even on failure.
   close! : File => Result({}, CloseError)
   close!(File(handle)) -> (
     outcome(handle.close!()).map_ok(|_| {}).map_err(close_error)
   )
 
-  # Every byte to the end.
+  # Reads all remaining bytes.
   read_all! : File => Result(List(U8), ReadError)
   read_all!(File(handle)) -> read_everything!(handle, room(handle.size!()), longest_read, read_count)
 
-  # Every byte to the end, as text.
+  # Reads the remaining bytes as text, or returns `Err(InvalidUtf8)` for
+  # invalid UTF-8.
   read_text! : File => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
   read_text!(file) -> read_everything_as_text!(file)
 
-  # Every line to the end, without its ending.
+  # Reads the remaining text as lines without their endings, as `Str.lines`
+  # does. Returns `Err(InvalidUtf8)` for invalid UTF-8.
   read_lines! : File => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
   read_lines!(file) -> read_every_line!(file)
 
-  # Returns `state` after `step` of it and each line to the end, in order.
-  # Lines are parted as `Str.lines` parts text.
+  # Applies the step to the state and each line in order, returning the
+  # final state. An empty stream gives the initial state.
+  #
+  # Strips line endings as `Str.lines` does. Stops at the first read error
+  # or returns `Err(InvalidUtf8)` for a line with invalid UTF-8.
   fold_lines! : (File, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), InvalidUtf8])
   fold_lines!(file, state, step) -> without_writing(fold_every_line!(file, state, step))
 
-  # Runs `step!` on each line to the end, in order, as each arrives.
+  # Calls an effectful function on each line in order, without its line
+  # ending. Stops at the first read error or invalid UTF-8 line. Earlier
+  # effects remain visible.
   each_line! : (File, Str => {}) => Result({}, [IsADirectory, Other(Nat), InvalidUtf8])
   each_line!(file, step!) -> without_writing(run_every_line!(file, step!))
 
-  # Writes `step` of each line, and a line's end, to `output`. Lines are
-  # written together, and always before a read that may wait for more.
+  # Transforms each line without its ending and writes the result followed
+  # by a newline. Writes pending lines before reading more input.
+  #
+  # Returns `Err(InvalidUtf8)` for invalid text, `Err(Reading(error))` for a
+  # read failure or `Err(Writing(error))` for a write failure.
   map_lines! : (File, w, Str -> Str) => Result({}, LinesError(ReadError, f)) where
     w.write! : (w, List(U8)) => Result({}, f)
   map_lines!(file, output, step) -> map_every_line!(file, output, step)
 
-  # Writes each line that `step` returns, as `map_lines!` does: none, one or
-  # several for each line read.
+  # Writes zero or more lines for each input line, in order, with a newline
+  # after each output line. Handles buffering and errors as `map_lines!` does.
   flat_map_lines! : (File, w, Str -> List(Str)) => Result({}, LinesError(ReadError, f)) where
     w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(file, output, step) -> flat_map_every_line!(file, output, step)

@@ -8,7 +8,8 @@
 
 export {Mixer, mixer_seeded, mixer_finish}
 
-# A multiply-and-xor over each word fed.
+# The hasher used by `Map` and `Set`. A key can feed it words and bytes
+# through `hash_into`. Only the container can read the digest.
 Mixer : U64.(
   # Returns the hasher with the word fed to it.
   write_u64 : (Mixer, U64) -> Mixer

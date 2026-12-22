@@ -1,6 +1,8 @@
-# Arithmetic on `U16` wraps modulo 2^16. The private wrapper keeps
-# values below that modulus. Numerals use `from_nat` at compile time,
-# where out-of-range literals are errors.
+# An unsigned 16-bit integer.
+#
+# Addition, subtraction and multiplication wrap modulo `2^16`. A numeral
+# outside the range 0 to 65535 is a compile error. Use `from_nat` to check a
+# value or `wrap` to keep its low 16 bits.
 
 import hasher {Hasher}
 import int {Pos, NegSucc}
@@ -221,26 +223,21 @@ U16 : Nat.(
   expect U16.wrap(0xffff).trailing_ones() == 16
   expect U16.wrap(0x1fff).trailing_ones() == 13
 
-  # Converts a natural to a `U16`, or returns `Err(TooBig)` when it is above
+  # Converts a natural to a `U16`, or returns `Err(TooBig)` for a value above
   # 65535.
   #
-  # It is the checked narrowing, where `wrap` keeps the low bits instead. A
-  # numeral is what this returns for the number written, evaluated where it is
-  # compiled, so a numeral out of range is a compile error.
+  # See also `wrap`, which keeps the low 16 bits.
   from_nat : Nat -> Result(U16, [TooBig])
   from_nat(n) -> if n <= 0xffff then Ok(U16(n)) else Err(TooBig)
   expect U16.from_nat(65535) == Ok(65535)
   expect U16.from_nat(65536) == Err(TooBig)
 
-  # Parses decimal digits, or returns `Err(Malformed)` when a byte isn't a digit
-  # and `Err(TooBig)` when the number is above 65535.
+  # Parses a decimal number from bytes. Returns `Err(Malformed)` for invalid
+  # input or `Err(TooBig)` for a valid number above 65535.
   #
-  # One `+` before the digits is read. No digits give `Err(Malformed)`, and so
-  # does a byte other than a digit even past the bound. Leading zeros are read,
-  # and a `-` is not. It is the checked
-  # parse, as `from_nat` is the checked narrowing, so a number too large is
-  # rejected rather than wrapped. It undoes `inspect` followed by `to_utf8`.
-  # See also `from_str`.
+  # Accepts one or more ASCII digits after an optional `+`, including leading
+  # zeros. A stray character anywhere gives `Err(Malformed)`, even after the
+  # value exceeds the limit. See also `from_str`.
   from_utf8 : List(U8) -> Result(U16, [Malformed, TooBig])
   from_utf8(['+', *digits]) -> u16_unsigned(digits)
   from_utf8(digits) -> u16_unsigned(digits)
@@ -259,9 +256,11 @@ U16 : Nat.(
   expect U16.from_utf8("x".to_utf8()) == Err(Malformed)
   expect U16.from_utf8("999x".to_utf8()) == Err(Malformed)
 
-  # Parses decimal text, with the errors of `from_utf8`.
+  # Parses decimal text with an optional leading `+`. Returns `Err(Malformed)`
+  # unless the rest is one or more ASCII digits, or `Err(TooBig)` for a valid
+  # number above 65535.
   #
-  # It undoes `inspect`. See also `from_utf8`.
+  # Accepts leading zeros. See also `from_utf8`.
   from_str : Str -> Result(U16, [Malformed, TooBig])
   from_str(text) -> from_utf8(text.to_utf8())
   expect [0, 1, 65535].all(|value| U16.from_str(value.inspect()) == Ok(value))
@@ -304,8 +303,7 @@ U16 : Nat.(
 
   # Returns the word's 2 bytes, least significant first.
   #
-  # The tuple's size is fixed, so taking it apart always matches. See also
-  # `of_le_bytes`, its inverse.
+  # See also `of_le_bytes`, its inverse.
   to_le_bytes : U16 -> (U8, U8)
   to_le_bytes(word) -> (
     U8.wrap(word),

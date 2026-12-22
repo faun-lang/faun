@@ -21,11 +21,11 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   of_nat(n) -> Pos(n)
   expect Int.of_nat(3) == 3
 
-  # Returns the natural as an integer in an `Ok`; it never fails.
+  # Returns the natural as an integer in `Ok`. This conversion always
+  # succeeds.
   #
-  # It is what a numeral of a generic type asks for: a type that holds only some
-  # numbers returns `Err` for the rest, and every natural is an integer. See
-  # also `of_nat`, which returns the integer itself.
+  # Generic code can require `from_nat` even for types that represent only
+  # some naturals. See also `of_nat`, which returns the integer directly.
   from_nat : Nat -> Result(Int, [])
   from_nat(n) -> Ok(Pos(n))
   expect Int.from_nat(3) == Ok(3)
@@ -97,15 +97,11 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect -2 * 3 == -6
   expect -2 * -3 == 6
 
-  # Divides, rounding so the remainder is never negative. Dividing by zero gives
-  # zero.
+  # Returns the Euclidean quotient, or zero when the divisor is zero.
   #
-  # Written `/`. The division is Euclidean: `0 <= a % b < |b|` whatever the
-  # signs, and `a == (a / b) * b + a % b` holds throughout. That makes `%`
-  # usable as an index; truncating division would give `-7 % 3 == -1`, which
-  # indexes nothing. So a negative dividend rounds away from zero where the
-  # division is not exact. At a zero divisor, `a / 0` is 0 and `a % 0` is `a`,
-  # as for `Nat`, which keeps the identity there too.
+  # Written `/`. For a nonzero divisor, the quotient rounds down when the
+  # divisor is positive and up when it is negative. The identity `a == (a / b)
+  # * b + a % b` holds even when `b` is zero. See also `mod`.
   div : (Int, Int) -> Int
   div(_, Pos(0)) -> Pos(0)
   div(Pos(a), Pos(b)) -> Pos(a / b)
@@ -116,13 +112,10 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect 7 / -3 == -2
   expect -7 / 0 == 0
 
-  # Returns the remainder after dividing the first integer by the second, which
-  # is never negative.
+  # Returns the Euclidean remainder, or the dividend when the divisor is zero.
   #
-  # Written `%`. It is the one `r` with `0 <= r < |b|` and `a == q * b + r`,
-  # where `q` is `a / b`. The divisor's sign does not reach the remainder, and a
-  # negative dividend's is folded up into that range. Dividing by zero gives the
-  # first integer. See `div` for why.
+  # Written `%`. For a nonzero divisor, `0 <= a % b < |b|` regardless of the
+  # signs of the two integers. See also `div`.
   mod : (Int, Int) -> Int
   mod(a, Pos(0)) -> a
   mod(Pos(a), Pos(b)) -> Pos(a % b)
@@ -167,13 +160,11 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect (-12).inspect() == "-12"
   expect Int.of_nat(12).inspect() == "12"
 
-  # Parses decimal text with an optional `+` or `-`, or returns `Err(Malformed)`
-  # when the text writes no integer.
+  # Parses a decimal integer from text. Returns `Err(Malformed)` unless the
+  # input contains only an optional `+` or `-` followed by one or more ASCII
+  # digits.
   #
-  # It undoes `inspect`. One `-` before the digits makes it negative, one `+`
-  # leaves it as it is, and `-0` is 0. The digits are read as `Nat.from_str`
-  # reads them: ASCII only, at least one, with no second sign, space or other
-  # text. See also `from_utf8`.
+  # Accepts leading zeros and treats `-0` as zero. See also `from_utf8`.
   from_str : Str -> Result(Int, [Malformed])
   from_str(text) -> from_utf8(text.to_utf8())
   expect [0, 1, -1, -9223372036854775808, -18446744073709551616, Int.of_nat(2.pow(200)), Int.of_nat(2.pow(200)).neg()].all(|n| Int.from_str(n.inspect()) == Ok(n))
@@ -184,11 +175,11 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect Int.from_str("-+1") == Err(Malformed)
   expect Int.from_str("-0") == Ok(0)
 
-  # Parses decimal digits with an optional `+` or `-`, or returns
-  # `Err(Malformed)` when the bytes write no integer.
+  # Parses a decimal integer from bytes. Returns `Err(Malformed)` unless the
+  # input contains only an optional `+` or `-` followed by one or more ASCII
+  # digits.
   #
-  # It reads as `from_str` does, without first making a text. It undoes
-  # `inspect` followed by `to_utf8`.
+  # Accepts leading zeros and treats `-0` as zero. See also `from_str`.
   from_utf8 : List(U8) -> Result(Int, [Malformed])
   from_utf8(['-', '+', *_]) -> Err(Malformed)
   from_utf8(['-', *digits]) -> Nat.from_utf8(digits).map_ok(|n| Int.of_nat(n).neg())
@@ -201,19 +192,19 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect Int.from_utf8([45, 255]) == Err(Malformed)
   expect [0, 1, -1, -18446744073709551616, Int.of_nat(2.pow(200)).neg()].all(|n| Int.from_utf8(n.inspect().to_utf8()) == Ok(n))
 
-  # Raises the integer to a power.
+  # Raises the integer to a natural power.
   #
-  # The exponent is a natural, since a negative one would need a rational
-  # answer. Any integer to the power 0 is 1. It takes as many multiplications as
-  # the exponent, where `Nat.pow` squares as the exponent halves.
+  # Any integer to the power 0 is 1, including zero.
   pow : (Int, Nat) -> Int
   pow(_, 0) -> of_nat(1)
   pow(base, Succ(rest)) -> base * pow(base, rest)
   expect (-3).pow(3) == -27
   expect (-3).pow(0) == 1
 
-  # Feeds the integer's sign, then its distance from zero, to the hasher, and
-  # returns the hasher.
+  # Returns the hasher after writing the integer's sign and the low 64 bits of
+  # its magnitude.
+  #
+  # The sign is 1 for negative integers and 0 otherwise.
   hash_into : (Int, h) -> h where Hasher(h)
   hash_into(a, hasher) -> hasher.write_u64(U64.wrap(is_negative(a).to_nat())).write_u64(U64.wrap(abs(a)))
 )

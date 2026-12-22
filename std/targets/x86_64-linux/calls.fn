@@ -228,10 +228,10 @@ caught!(_, Err(code)) -> (
   Err(code)
 )
 
-# What keeps the program from being stopped, until it is closed.
+# A subscription to stop requests. Closing it restores normal signal
+# handling.
 Stops : [Stops(Handle)].(
-  # Let it be stopped again. What came is read first, so that it does not stop the
-  # program, and closing the descriptor takes it out of `epoll`.
+  # Restores normal handling of stop requests after consuming pending ones.
   close! : Stops => {}
   close!(Stops(signals)) -> (
     signals.read!([], 256)

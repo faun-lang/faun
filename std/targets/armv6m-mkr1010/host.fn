@@ -33,6 +33,7 @@ start!(main!) -> main!(Host({
   bus: Bus,
 }))
 
+# The capabilities this target passes to `main!`.
 Host : {
   # The orange light beside the 5V pin.
   led: Led,
@@ -42,14 +43,13 @@ Host : {
   # out.
   bus: Bus,
 }.(
-  # Stop with `status` and restart the board in its loader, ready for the
-  # next program. The status stays in memory, where a test reads it.
+  # Stores the exit status in memory and restarts the board in its loader.
   exit! : (Host, U8) => []
   exit!(_, status) -> system_exit!(status)
 
-  # Sleep until one of `sources` is ready, and return what it was given. Of
-  # several that are ready, the first in the list returns. A change that
-  # comes while the program is busy is kept for the next wait.
+  # Waits for a source and returns its value. If several are ready, the first
+  # in list order wins. Changes that arrive between waits count towards the
+  # next wait.
   wait! : (Host, List(Source(c))) => c
   wait!(_, sources) -> (
     poke32!(line_enable, lines(sources, 0))
@@ -72,14 +72,16 @@ Host : {
 # ready that many thousandths of a second after the wait began.
 Source(c) : [Changed(Input, c), After(U32, c)]
 
-# The light is off until a program turns it on.
+# The onboard light, initially off.
 Led : [Led].(
+  # Turns the light on.
   on! : Led => {}
   on!(_) -> (
     poke32!(port_a + direction_set, led_pin)
     poke32!(port_a + output_set, led_pin)
   )
 
+  # Turns the light off.
   off! : Led => {}
   off!(_) -> (
     poke32!(port_a + direction_set, led_pin)
@@ -87,8 +89,9 @@ Led : [Led].(
   )
 )
 
+# A timer for delays in milliseconds.
 Timer : [Timer].(
-  # Return after this many thousandths of a second.
+  # Waits for the given number of milliseconds.
   sleep_ms! : (Timer, U32) => {}
   sleep_ms!(_, ms) -> pause!(ms)
 )
@@ -110,6 +113,7 @@ Pins : {
 # here has an interrupt line of its own, so any of them can be waited for
 # together.
 Pin : [Pin({port: U32, number: U32, line: U32})].(
+  # Configures the pin as an input with the given pull setting.
   input! : (Pin, Pull) => Input
   input!(Pin(pin), pull) -> (
     start_lines!({})
@@ -124,6 +128,7 @@ Pin : [Pin({port: U32, number: U32, line: U32})].(
     Input(pin)
   )
 
+  # Configures the pin as an output.
   output! : Pin => Output
   output!(Pin(pin)) -> (
     poke8!(pin.port + pin_settings + pin.number, 0)
@@ -136,17 +141,22 @@ Pin : [Pin({port: U32, number: U32, line: U32})].(
 # and reads low while it is closed.
 Pull : [Floating, Up, Down]
 
+# A pin configured for reading.
 Input : [Input({port: U32, number: U32, line: U32})].(
+  # Returns whether the input is high.
   is_high! : Input => Bool
   is_high!(Input(pin)) -> (
     peek32!(pin.port + port_levels).and(bit(pin.number)) != 0
   )
 )
 
+# A pin configured for writing.
 Output : [Output({port: U32, number: U32})].(
+  # Drives the pin high.
   high! : Output => {}
   high!(Output(pin)) -> poke32!(pin.port + output_set, bit(pin.number))
 
+  # Drives the pin low.
   low! : Output => {}
   low!(Output(pin)) -> poke32!(pin.port + output_clear, bit(pin.number))
 )
@@ -158,26 +168,32 @@ Output : [Output({port: U32, number: U32})].(
 # whatever is asked for. So the program's own memory, which is below, is out
 # of reach, except to a device told to write there.
 Bus : [Bus].(
+  # Reads an 8-bit value from the given address.
   read8! : (Bus, U32) => U8
   read8!(_, at) -> peek8!(at.or(devices))
 
+  # Reads a 16-bit value from the given address.
   read16! : (Bus, U32) => U16
   read16!(_, at) -> peek16!(at.or(devices))
 
+  # Reads a 32-bit value from the given address.
   read32! : (Bus, U32) => U32
   read32!(_, at) -> peek32!(at.or(devices))
 
+  # Writes an 8-bit value to the given address.
   write8! : (Bus, U32, U8) => {}
   write8!(_, at, value) -> poke8!(at.or(devices), value)
 
+  # Writes a 16-bit value to the given address.
   write16! : (Bus, U32, U16) => {}
   write16!(_, at, value) -> poke16!(at.or(devices), value)
 
+  # Writes a 32-bit value to the given address.
   write32! : (Bus, U32, U32) => {}
   write32!(_, at, value) -> poke32!(at.or(devices), value)
 
-  # Sleep until an interrupt is pending, and return at once if one is. None
-  # runs a handler: what asked is read from the device that did.
+  # Waits for a pending interrupt. Returns immediately if one is pending. No
+  # handler runs. Read the device to identify the cause.
   wait_interrupt! : Bus => {}
   wait_interrupt!(_) -> system_wait_interrupt!({})
 )

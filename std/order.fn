@@ -1,7 +1,6 @@
-# The result of a three-way comparison. A type is ordered by defining one
-# `cmp : (T, T) -> Order`, and `<`, `<=`, `>` and `>=` are fixed views of its
-# answer, so they cannot disagree about it: exactly one of `Lt`, `Eq`, `Gt`
-# holds for any pair.
+# The result of a three-way comparison, `Lt`, `Eq` or `Gt`.
+#
+# The operators `<`, `<=`, `>` and `>=` all use the same `cmp` method.
 
 import hasher {Hasher}
 
@@ -70,7 +69,7 @@ Order : [Lt, Eq, Gt].(
   # Returns `"Lt"`, `"Eq"` or `"Gt"`, the order as it is written.
   inspect : Order -> Str
 
-  # Returns the hasher with the order fed to it, as which of the three it is.
+  # Returns the hasher with the comparison tag fed to it.
   hash_into : (Order, h) -> h where Hasher(h)
 )
 

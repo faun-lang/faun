@@ -1,6 +1,7 @@
-# Strings are UTF-8 bytes in a nominal wrapper. String syntax alone may build
-# the private Str and U8 wrappers directly; everything else reaches a string
-# through these methods, and cannot take one apart by shape.
+# A sequence of Unicode scalar values encoded as UTF-8.
+#
+# `len` counts bytes. `pad_start` and `pad_end` count Unicode scalar values.
+# `trim` removes only ASCII whitespace.
 
 import nat {Succ}
 import hasher {Hasher}
@@ -8,7 +9,7 @@ import hasher {Hasher}
 export {Str}
 
 Str : List(U8).(
-  # Returns the number of bytes in the text's UTF-8.
+  # Returns the number of bytes in the UTF-8 encoding.
   #
   # For text beyond ASCII that is more than the number of characters: `é` is two
   # bytes, and `🦌` is four.
@@ -17,7 +18,7 @@ Str : List(U8).(
   expect "deer".len() == 4
   expect "café".len() == 5
 
-  # The text holding nothing, `""`.
+  # The empty string, `""`.
   empty : Str
   empty = Str([])
   expect Str.empty == "" & Str.empty.is_empty()
@@ -91,8 +92,7 @@ Str : List(U8).(
   # Converts bytes to a text, or returns `Err(NotAscii)` when a byte is 0x80 or
   # above.
   #
-  # ASCII is always valid UTF-8, so this makes the one check. See also
-  # `from_utf8`, which takes any well-formed UTF-8.
+  # All ASCII text is valid UTF-8. See also `from_utf8`.
   from_ascii : List(U8) -> Result(Str, [NotAscii])
   from_ascii(bytes)
     if bytes.all(|byte| byte.to_nat() < 128) then Ok(Str(bytes))
@@ -122,7 +122,7 @@ Str : List(U8).(
 
   # Returns whether the text is `""`.
   #
-  # White space is not empty; `trim` first where it should count as empty.
+  # Use `trim` first to ignore surrounding ASCII whitespace.
   is_empty : Str -> Bool
   is_empty(Str(bytes)) -> bytes.is_empty()
   expect "".is_empty() & !" ".is_empty()

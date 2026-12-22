@@ -1,4 +1,8 @@
-# Result utilities.
+# The outcome of an operation that can fail. `Ok(value)` carries the result
+# and `Err(error)` carries the cause.
+#
+# Use `map_ok` for a step that always succeeds and `and_then` for one that
+# can fail. In a block, `?` returns early on the first error.
 
 import bounds {Equatable, Printable}
 
@@ -26,8 +30,8 @@ Result(a, e) : [Ok(a), Err(e)].(
 
   # Returns the result with any error replaced by the given one.
   #
-  # An `Ok` comes back unchanged. It names a failure for a caller that does not
-  # need the cause. See also `map_err`.
+  # An `Ok` passes through unchanged. Use `map_err` when the replacement
+  # depends on the original error.
   err_as : (Result(a, e), f) -> Result(a, f)
   err_as(Ok(value), _) -> Ok(value)
   err_as(Err(_), error) -> Err(error)
@@ -47,8 +51,8 @@ Result(a, e) : [Ok(a), Err(e)].(
 
   # Returns an `Ok` unchanged, or what a function returns for the error.
   #
-  # The function is the next thing to try, and it is called only for an `Err`.
-  # See also `or`, which evaluates both.
+  # Calls the function only for an `Err`. See also `or`, which takes an
+  # alternative result directly.
   or_else : (Result(a, e), e -> Result(a, f)) -> Result(a, f)
   or_else(Ok(value), _) -> Ok(value)
   or_else(Err(error), alternative) -> alternative(error)

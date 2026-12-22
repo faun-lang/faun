@@ -1,7 +1,7 @@
-# A sort key ordered from greatest to least: `Reverse(a) < Reverse(b)`
-# where `a > b`. In a tuple key it reverses one position and leaves the
-# others ascending, which reversing the sorted list cannot, since that
-# reverses the order of ties too.
+# A sort key that orders values from greatest to least.
+#
+# Wrap one part of a tuple key in `Reverse` to change the order of that part
+# alone. A stable sort keeps equal keys in their original order.
 
 import order {Order}
 import bounds {Ordered, Printable}

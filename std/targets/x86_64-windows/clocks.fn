@@ -11,34 +11,32 @@ wall = 0
 monotonic : Nat
 monotonic = 1
 
-# Where a program reads the time of day: the moment it is now, after the
-# Unix epoch, to make a date and a time of day of. Whoever runs the machine may set it, and
-# a network may correct it, so it can go backwards between two reads: to
-# measure how long something took, read `Monotonic`.
+# A clock for reading the date and time of day. System and network
+# adjustments can move it backwards. Use `Monotonic` to measure elapsed
+# time.
 WallClock : [WallClock].(
+  # Reads the current time of day. The clock can move backwards.
   now! : WallClock => Timestamp
   now!(_) -> (
     Timestamp.of_unix_nanos(Int.of_nat(clock!(wall).to_nat()))
   )
 )
 
-# Where a program reads the monotonic clock, as moments to measure between.
+# A clock for measuring elapsed time within a run.
 Monotonic : [Monotonic].(
-  # The moment it is now, never earlier than one read before it.
+  # Returns the current instant, never earlier than a previous reading.
   now! : Monotonic => Instant
   now!(_) -> (
     Instant(clock!(monotonic))
   )
 
-  # Sleep until it is `deadline`: never waking before it, and at once
-  # where it is past. Waking later is the system's to say, as a kernel
-  # schedules; nothing here promises how much.
+  # Waits until the deadline. Returns immediately if it has passed and may
+  # wake later than requested.
   sleep_until! : (Monotonic, Instant) => {}
   sleep_until!(_, Instant(deadline)) -> sleeping!(deadline)
 
-  # Sleep for `duration`: until it is that long from now, as
-  # `sleep_until!` sleeps. None, or a negative one, asks the system
-  # nothing.
+  # Waits at least the given duration. Returns immediately for zero or a
+  # negative duration.
   sleep! : (Monotonic, Duration) => {}
   sleep!(_, duration) if duration <= Duration.zero then {}
   sleep!(clock, duration) -> (

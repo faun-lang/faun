@@ -243,9 +243,10 @@ catch_stops!(watcher) -> (
   Ok(Stops)
 )
 
-# What keeps the program from being stopped, until it is closed.
+# A subscription to stop requests. Closing it restores normal signal
+# handling.
 Stops : [Stops].(
-  # Let it be stopped again.
+  # Restores normal handling of stop requests.
   close! : Stops => {}
   close!(_) -> (
     signal_action!(2, defaulted)

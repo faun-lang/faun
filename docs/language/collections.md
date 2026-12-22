@@ -11,9 +11,8 @@ through `to_utf8`. What may not be text stays `List(U8)`: the host's streams
 and arguments are bytes.
 
 - **There is no index and no slice.** A position could count bytes, scalars
-  or graphemes. `Str.slice` existed for two weeks, counted bytes without
-  saying so, and hid a bug. Split at a separator, drop a prefix, or work on
-  the bytes. `len` counts bytes.
+  or graphemes. Split at a separator, drop a prefix, or work on the bytes.
+  `len` counts bytes. `pad_start` and `pad_end` count Unicode scalars.
 - **`cmp` is byte order,** which is Unicode scalar order and not a
   dictionary's: `"Zebra" < "apple"`.
 
@@ -30,14 +29,14 @@ display. A format of its own has a name of its own, `at.to_rfc3339()`.
 ## `List`
 
 A list is written `[1, 2, 3]`, and `*` copies another into it, `[0, *xs, 8,
-*ys]`. It is stored as an array: reading an index, `drop` and `take` take the
-same time at any length, and a list with one owner is changed in place
+*ys]`. The compiler can reuse storage for a list with one owner
 ([memory](../memory.md#writing-in-place)).
 
 - `get(i)` returns `Err(OutOfBounds)` past the end. `set` and `swap` leave
   the list unchanged there.
-- `replace(i, x)` returns the old element with the new list. It copies
-  neither, so it works on a list of open files.
+- `replace(i, x)` returns the displaced element and the resulting list.
+  Past the end it returns `x` and the unchanged list. Either way, each
+  resource, such as an open file, appears exactly once in the result.
 
 ## `Map` and `Set`
 
@@ -45,8 +44,8 @@ same time at any length, and a list with one owner is changed in place
 the hash, and the mixer can change. Any record or tuple can be a key.
 Two maps are equal if they have the same entries in any order.
 
-**A `SortedMap` is ordered by the key's `cmp`.** Every operation is
-logarithmic in the worst case.
+**A `SortedMap` is ordered by the key's `cmp`.** Its `to_list()`
+returns entries in ascending key order.
 
 The container builds itself from a list: `Map.of_list(entries)`,
 `SortedMap.counted(words)`, `Map.grouped(xs, key)`. The choice of container

@@ -1,4 +1,4 @@
-# Concrete Boolean utilities. Equality is `cmp`'s, derived with it.
+# A truth value, `False` or `True`. In comparisons, `False` comes first.
 
 import hasher {Hasher}
 

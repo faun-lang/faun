@@ -29,6 +29,7 @@ start!(main!) -> main!(Host({
   wall_clock: WallClock,
 }))
 
+# The capabilities this target passes to `main!`.
 Host : {
   stdin: Stdin,
   stdout: Stdout,
@@ -39,59 +40,55 @@ Host : {
   entropy: Entropy,
   # The monotonic clock: moments to measure between, never the time of day.
   monotonic: Monotonic,
-  # The wall clock: the moment it is now, as anyone anywhere would agree
-  # on it, to read the date and time of day from.
+  # The clock for reading the date and time of day.
   wall_clock: WallClock,
 }.(
-  # Finish with `status`: zero is done, and anything else says what went
-  # wrong. A status is a byte, which is all of one every target keeps.
+  # Exits the program with the given status. Zero indicates success.
   exit! : (Host, U8) => []
   exit!(_, status) -> system_exit!(status)
 
-  # The arguments the program was run with, its own name first, each as the
-  # bytes it was given. They come from outside the program, so reading them
-  # is an effect.
+  # Returns the command-line arguments as byte strings, starting with the
+  # program name.
   args! : Host => List(List(U8))
   args!(_) -> (
     arguments!(argument_count!({}), argument_byte!)
   )
 
-  # `text` on standard output, all of it. If it cannot be written, the
-  # program finishes at once with status one, and writes nothing about it.
-  # A program that must handle the failure itself writes with
-  # `host.stdout.write!`, which returns it.
+  # Writes the text to standard output. Exits with status 1 on failure.
+  #
+  # Use `host.stdout.write!` to handle the error yourself.
   print! : (Host, Str) => {}
   print!(host, text) -> host.stdout.write!(text.to_utf8()) is (
     Ok(_) then {}
     Err(_) then host.exit!(1)
   )
 
-  # `text` and a line's end on standard output, finishing as `print!` does
-  # if it cannot be written.
+  # Writes the text followed by a newline to standard output. Exits with
+  # status 1 on failure.
   println! : (Host, Str) => {}
   println!(host, text) -> host.print!("${text}\n")
 
-  # Each of `lines`, and a line's end after each, on standard output,
-  # finishing as `print!` does if they cannot be written.
+  # Writes each line followed by a newline to standard output. Exits with
+  # status 1 on failure.
   print_lines! : (Host, List(Str)) => {}
   print_lines!(host, lines) -> host.print!(lines.map(|line| "${line}\n").join(""))
 
-  # Run `app` on the arguments the program was run with, its own name
-  # first, and print what it returns and a line's end, finishing with
-  # status zero. It declares the fields it reads, `{args: List(List(U8)), *}` or
-  # none at all. This is the quick way to a whole program: an app returning a
-  # `Result` prints `Ok(...)` or `Err(...)`, which says which it was, and one
-  # that must finish with another status writes its own `main!`.
+  # Runs the app with the command-line arguments, prints its result followed
+  # by a newline and exits.
+  #
+  # The exit status is 0 if the write succeeds and 1 if it fails. An app that
+  # returns a `Result` prints the whole tag, including `Err(…)`.
   run! : (Host, {args: List(List(U8))} -> a) => [] where Printable(a)
   run!(host, app) -> (
     args = host.args!()
     host.exit!(finish!(host.stdout, app({args: args})))
   )
 
-  # The same, having read standard input to its end first, passed to `app`
-  # as bytes beside the arguments: an app wanting text asks
-  # `Str.from_utf8` itself. Input that cannot be read is reported on
-  # standard error, and the app is not run.
+  # Reads standard input to the end and passes the bytes and command-line
+  # arguments to the app. Prints the result and exits as `run!` does.
+  #
+  # On a read error, skips the app and writes the error to standard error.
+  # Exits with status 1 if the report succeeds and 2 if it fails.
   run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> a) => [] where Printable(a)
   run_stdin!(host, app) -> (
     args = host.args!()
