@@ -300,6 +300,14 @@ pub(super) fn read(
     byte_map(p, defs, body, batch, index, coords)
 }
 
+fn locals(p: &Program, body: RegionId) -> FxHashSet<ValueId> {
+    let mut local = FxHashSet::default();
+    for (_, results) in p.walk_within(body) {
+        local.extend(results.iter().copied());
+    }
+    local
+}
+
 fn byte_map(
     p: &Program,
     defs: &Definitions<'_>,
@@ -308,14 +316,12 @@ fn byte_map(
     index: ValueId,
     coords: &[ValueId],
 ) -> Option<(ValueId, Row)> {
-    let (end, region) = header(p, body, index)?;
-    let region = skip_constants(p, defs, region)?;
-    let (next, grid) = step(p, defs, region, index, coords)?;
-    let mut local = FxHashSet::default();
+    let mut local = locals(p, body);
     local.extend(p.values(p.region(body).params).iter().copied());
-    for (_, outs) in p.walk_within(body) {
-        local.extend(outs.iter().copied());
-    }
+    let header = header(p, defs, body, index, &local)?;
+    let end = header.end;
+    let region = skip_constants(p, defs, header.region)?;
+    let (next, grid) = step(p, defs, region, index, coords)?;
     if grid.is_some_and(|g| local.contains(&g.width)) || local.contains(&end) {
         return None;
     }
@@ -325,7 +331,10 @@ fn byte_map(
     let (&[stored], &[first]) = (p.yielded(arm)?, p.walk(arm).next()?.1) else {
         return None;
     };
-    let ops = calculation(p, defs, arm, index, next, dest, local)?;
+    let mut indices = header.positions;
+    indices.push(next);
+    let ops = calculation(p, defs, arm, index, &indices, dest, local)?;
+    indices.push(dest);
     let walk = Walk {
         index,
         end,
@@ -335,7 +344,7 @@ fn byte_map(
         format: None,
         cursor: None,
     };
-    let map = Map::scan(p, batch, walk, ops, store.prefix, &[dest, next])?;
+    let map = Map::scan(p, batch, walk, ops, store.prefix, &indices)?;
     Some((
         first,
         Row {
@@ -482,30 +491,75 @@ fn store(p: &Program, region: RegionId, rollover: bool) -> Option<Store> {
     })
 }
 
-fn header(p: &Program, body: RegionId, index: ValueId) -> Option<(ValueId, RegionId)> {
+/// The test a loop starts each round with.
+struct Header {
+    end: ValueId,
+    /// The arm for every index before the end.
+    region: RegionId,
+    /// Sums of the index and an invariant, made before the test.
+    positions: Vec<ValueId>,
+}
+
+fn header(
+    p: &Program,
+    defs: &Definitions<'_>,
+    body: RegionId,
+    index: ValueId,
+    local: &FxHashSet<ValueId>,
+) -> Option<Header> {
     let [
+        ..,
         Op::Compare {
-            relation: Relation::Equal,
+            relation,
             left,
             right: end,
         },
         Op::If {
             condition,
+            then_region,
             else_region,
-            ..
         },
     ] = *p.ops(body)
     else {
         return None;
     };
+    let region = match relation {
+        Relation::Equal => else_region,
+        Relation::Less => then_region,
+        Relation::FloatNotAbove(_) => return None,
+    };
     if left != index
-        || p.walk(body).next()?.1 != [condition]
+        || p.walk(body).nth_back(1)?.1 != [condition]
         || !p.class(end).fits(W, p.word())
         || !p.class(index).fits(W, p.word())
     {
         return None;
     }
-    Some((end, else_region))
+    Some(Header {
+        end,
+        region,
+        positions: positions(p, defs, body, index, local)?,
+    })
+}
+
+/// What `body` makes before its test, if only sums of `index` and an
+/// invariant.
+fn positions(
+    p: &Program,
+    defs: &Definitions<'_>,
+    body: RegionId,
+    index: ValueId,
+    local: &FxHashSet<ValueId>,
+) -> Option<Vec<ValueId>> {
+    p.walk(body)
+        .take(p.ops(body).len() - 2)
+        .map(|(&op, outs)| match (op, outs) {
+            (Op::Binary { .. }, &[out]) if p.class(out) == W => {
+                (address_input(p, defs, op, out, local)? == index).then_some(out)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn skip_constants(p: &Program, defs: &Definitions<'_>, else_region: RegionId) -> Option<RegionId> {
@@ -534,7 +588,7 @@ fn calculation<'a>(
     defs: &Definitions<'_>,
     arm: RegionId,
     index: ValueId,
-    next: ValueId,
+    indices: &[ValueId],
     dest: ValueId,
     mut local: FxHashSet<ValueId>,
 ) -> Option<Vec<(&'a Op, &'a [ValueId])>> {
@@ -546,7 +600,9 @@ fn calculation<'a>(
     let ops = checked_reads(p, arm)?;
     // Free operands of the map scanner must be invariant or unit stride.
     local.remove(&index);
-    local.remove(&next);
+    for at in indices {
+        local.remove(at);
+    }
     for (op, outs) in &ops {
         if p.operands(op).any(|v| local.contains(&v)) {
             return None;

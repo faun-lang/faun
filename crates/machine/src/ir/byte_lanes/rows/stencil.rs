@@ -2,7 +2,7 @@
 //! its handle through several joins, or simply store on every iteration.
 use super::{
     Batch, Definitions, Exit, FxHashSet, Grid, Map, Op, Program, RegionId, Relation, Row, ValueId,
-    W, Walk, border, plus_one, pure, rollover,
+    W, Walk, border, locals, plus_one, pure, rollover,
 };
 
 pub(super) fn read(
@@ -127,14 +127,6 @@ impl Map {
     }
 }
 
-fn locals(p: &Program, body: RegionId) -> FxHashSet<ValueId> {
-    let mut local = FxHashSet::default();
-    for (_, results) in p.walk_within(body) {
-        local.extend(results.iter().copied());
-    }
-    local
-}
-
 struct Iteration<'a> {
     end: ValueId,
     step: ValueId,
@@ -161,8 +153,10 @@ fn iteration<'a>(
     body: RegionId,
     index: ValueId,
 ) -> Option<Iteration<'a>> {
-    let (region, end, back, tail) = if let Some((end, region)) = super::header(p, body, index) {
-        (region, end, region, 0)
+    let header = super::header(p, defs, body, index, &locals(p, body))
+        .filter(|header| header.positions.is_empty());
+    let (region, end, back, tail) = if let Some(header) = header {
+        (header.region, header.end, header.region, 0)
     } else {
         let (end, back) = back_edge(p, defs, body)?;
         (body, end, back, 2)
