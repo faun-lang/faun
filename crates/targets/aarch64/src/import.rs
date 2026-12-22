@@ -7,7 +7,6 @@
 pub(crate) enum Library {
     System,
     Objc,
-    CoreFoundation,
     CoreGraphics,
     /// Loaded for its classes, which a program finds by name, and never
     /// called directly.
@@ -19,9 +18,6 @@ impl Library {
         match self {
             Self::System => "/usr/lib/libSystem.B.dylib",
             Self::Objc => "/usr/lib/libobjc.A.dylib",
-            Self::CoreFoundation => {
-                "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation"
-            }
             Self::CoreGraphics => {
                 "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics"
             }
@@ -39,7 +35,7 @@ pub(crate) enum Import {
     ObjcMsgSend,
     ObjcAutoreleasePoolPush,
     ObjcAutoreleasePoolPop,
-    CfRelease,
+    ObjcRelease,
     CgColorSpaceCreateDeviceRgb,
     CgBitmapContextCreate,
     CgBitmapContextGetData,
@@ -56,7 +52,7 @@ impl Import {
             Self::ObjcMsgSend => "_objc_msgSend",
             Self::ObjcAutoreleasePoolPush => "_objc_autoreleasePoolPush",
             Self::ObjcAutoreleasePoolPop => "_objc_autoreleasePoolPop",
-            Self::CfRelease => "_CFRelease",
+            Self::ObjcRelease => "_objc_release",
             Self::CgColorSpaceCreateDeviceRgb => "_CGColorSpaceCreateDeviceRGB",
             Self::CgBitmapContextCreate => "_CGBitmapContextCreate",
             Self::CgBitmapContextGetData => "_CGBitmapContextGetData",
@@ -71,8 +67,8 @@ impl Import {
             | Self::SelRegisterName
             | Self::ObjcMsgSend
             | Self::ObjcAutoreleasePoolPush
-            | Self::ObjcAutoreleasePoolPop => Library::Objc,
-            Self::CfRelease => Library::CoreFoundation,
+            | Self::ObjcAutoreleasePoolPop
+            | Self::ObjcRelease => Library::Objc,
             Self::CgColorSpaceCreateDeviceRgb
             | Self::CgBitmapContextCreate
             | Self::CgBitmapContextGetData

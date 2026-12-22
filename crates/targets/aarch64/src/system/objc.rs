@@ -75,8 +75,10 @@ pub(super) fn drain(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.foreign(Import::ObjcAutoreleasePoolPop, &[args[0]], &[])
 }
 
+/// Gives up a claim on an object, or does nothing where it is zero. Core
+/// Graphics's objects are Objective-C's too.
 pub(super) fn release(builder: &mut Builder, args: &[VReg]) -> VReg {
-    builder.foreign(Import::CfRelease, &[args[0]], &[])
+    builder.foreign(Import::ObjcRelease, &[args[0]], &[])
 }
 
 /// A picture of the width and height in pixels, in the order [`BGRX`]
@@ -93,7 +95,7 @@ pub(super) fn bitmap(builder: &mut Builder, args: &[VReg]) -> VReg {
         &[anywhere, width, height, bits, row, space, order],
         &[],
     );
-    builder.foreign(Import::CfRelease, &[space], &[]);
+    builder.foreign(Import::ObjcRelease, &[space], &[]);
     context
 }
 
