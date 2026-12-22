@@ -3212,3 +3212,46 @@ fn a_guard_of_a_narrowed_length_bounds_the_length() {
         assert_eq!(compares(3, false), compares(4, false), "{len} {at}");
     }
 }
+
+/// Under `at + by < 10`, whether a sum worked out there is below ten too:
+/// `at + by` again where `repeated`, and `at + 6` where not.
+fn sum_worked_out_again(at: u64, by: u64, repeated: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let [at, by, six, len] = [at, by, 6, 10].map(|number| unknown(b, SMALL, number));
+        let reach = b.binary_at(SUMMED, Binary::Add, at, by);
+        let within = b.compare(Relation::Less, reach, len);
+        let result = b.if_(
+            within,
+            &[Class::Word],
+            |b| {
+                let more = if repeated { by } else { six };
+                let reach = b.binary_at(SUMMED, Binary::Add, at, more);
+                let within = b.compare(Relation::Less, reach, len);
+                let within = b.convert(Class::Word, within);
+                b.yield_(&[within]);
+            },
+            |b| {
+                let missed = b.constant(Class::Word, 7);
+                b.yield_(&[missed]);
+            },
+        );
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn a_sum_worked_out_again_is_the_sum_a_guard_compared() {
+    for (at, by) in [(3, 4), (6, 2), (6, 4), (50, 50)] {
+        let answered = |repeated| {
+            let source = sum_worked_out_again(at, by, repeated);
+            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+            let held = super::prune::prune(&held);
+            assert_eq!(returns(&held), returns(&source), "{at} {by}");
+            count(&source, |op| matches!(op, Op::Compare { .. }))
+                - count(&held, |op| matches!(op, Op::Compare { .. }))
+        };
+        assert_eq!(answered(true), answered(false) + 1, "{at} {by}");
+    }
+}

@@ -26,6 +26,12 @@
 //! `at < end & at + 4 <= len`, is lowered to a branch answering a branch;
 //! where only one path through them answers what the arm was chosen by,
 //! the conditions along it are found too.
+//!
+//! Two calculations of one number are one value here, where the first has
+//! always run by the second: a guard of `at + n < len` and a read at `at +
+//! n` each work the sum out.
+
+use rustc_hash::FxHashMap as HashMap;
 
 use super::super::{Binary, Class, Op, Program, RegionId, Relation, ValueId, model::Comparison};
 use super::Wrote;
@@ -59,6 +65,9 @@ struct Found {
     holds: bool,
 }
 
+/// A calculation of one width, by the operands it reads.
+type Calculation = (Class, Binary, ValueId, ValueId);
+
 /// What the branches above each comparison answered of it, by the value it
 /// writes.
 pub(super) fn implied(program: &Program, wrote: &Wrote<'_>) -> Vec<Option<u64>> {
@@ -71,6 +80,8 @@ pub(super) fn implied(program: &Program, wrote: &Wrote<'_>) -> Vec<Option<u64>> 
         narrowed: vec![None; program.values_count()],
         comparisons: vec![None; program.values_count()],
         found: Vec::new(),
+        calculated: HashMap::default(),
+        entered: Vec::new(),
     };
     for function in program.functions() {
         if let Some(body) = function.body() {
@@ -87,7 +98,8 @@ struct Walk<'a> {
     /// The number each value is, where it is written as one.
     constants: Vec<Option<u64>>,
     /// What each value is known to be the same as: a branch's answer where
-    /// the arm it takes only forwards what was there before it.
+    /// the arm it takes only forwards what was there before it, and a
+    /// calculation made before.
     same: Vec<ValueId>,
     /// The value each one is the low bits of, where those are fewer than
     /// its source's: never more than that source.
@@ -95,11 +107,18 @@ struct Walk<'a> {
     comparisons: Vec<Option<Comparison>>,
     /// What the branches enclosing the walk found.
     found: Vec<Found>,
+    /// What each calculation in the region walked and those around it
+    /// wrote. One in an arm left says nothing after: the class it was
+    /// written at can hold only in that arm.
+    calculated: HashMap<Calculation, ValueId>,
+    /// The keys of `calculated`, in the order they were added.
+    entered: Vec<Calculation>,
 }
 
 impl Walk<'_> {
     fn region(&mut self, region: RegionId) {
         let program = self.program;
+        let depth = self.entered.len();
         for (op, results) in program.walk(region) {
             match *op {
                 Op::Compare {
@@ -119,8 +138,29 @@ impl Walk<'_> {
                     else_region,
                 } => self.branch(condition, [then_region, else_region], results),
                 Op::Loop { body, .. } => self.region(body),
+                Op::Binary { op, left, right } => self.calculate(op, left, right, results[0]),
                 _ => {}
             }
+        }
+        for key in self.entered.drain(depth..) {
+            self.calculated.remove(&key);
+        }
+    }
+
+    /// Note `result` as what an equal calculation before it wrote, if there
+    /// is one.
+    fn calculate(&mut self, op: Binary, left: ValueId, right: ValueId, result: ValueId) {
+        let class = self.program.class(result);
+        if !matches!(class, Class::Word | Class::Bounded(_)) {
+            return;
+        }
+        let [left, right] = [left, right].map(|value| self.same[value.index()]);
+        let key = (class.whole_width(), op, left, right);
+        if let Some(&before) = self.calculated.get(&key) {
+            self.same[result.index()] = before;
+        } else {
+            self.calculated.insert(key, result);
+            self.entered.push(key);
         }
     }
 
