@@ -41,6 +41,22 @@ A list is written `[1, 2, 3]`, and `*` copies another into it, `[0, *xs, 8,
   Past the end it returns `x` and the unchanged list. Either way, each
   resource, such as an open file, appears exactly once in the result.
 
+### Mapping lists and results
+
+`map` keeps each value the callback returns. If the callback can fail,
+use `try_map` to return one `Result` for the whole operation. On a `Result`,
+both methods leave an existing `Error` unchanged.
+
+```ruby
+expect ["4", "x"].map(Nat.from_str) == [Ok(4), Error(Malformed)]
+expect ["4", "x"].try_map(Nat.from_str) == Error(Malformed)
+expect ["4", "5"].try_map(Nat.from_str) == Ok([4, 5])
+
+expect Ok("x").map(Nat.from_str) == Ok(Error(Malformed))
+expect Ok("x").try_map(Nat.from_str) == Error(Malformed)
+expect Ok("4").try_map(Nat.from_str) == Ok(4)
+```
+
 ### Keeping and dropping elements
 
 `keep` and `drop` work from the start of the list. Add `_if` to test every

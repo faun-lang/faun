@@ -11,12 +11,13 @@ export {Result.*}
 Result(a, e) : [Ok(a), Error(e)].(
   # Transforms the value inside `Ok` and leaves `Error` unchanged.
   #
-  # See also `map_error`, which changes the error, and `try_map`, for a function
-  # that may itself fail.
+  # Wraps the function's return value in `Ok`. If the function returns a
+  # `Result`, use `try_map` to avoid nesting. See also `map_error`.
   map : (Result(a, e), a -> b) -> Result(b, e)
   map(Ok(value), f) -> Ok(f(value))
   map(Error(error), _) -> Error(error)
   expect Nat.from_str("3").map(|n| n + 1) == Ok(4)
+  expect Nat.from_str("4").map(|n| n.checked_sub(5)) == Ok(Error(Negative))
   expect Error(Missing).map(|n| Nat.add(n, 1)) == Error(Missing)
 
   # Transforms the reason inside `Error` and leaves `Ok` unchanged.
@@ -41,13 +42,15 @@ Result(a, e) : [Ok(a), Error(e)].(
   # Applies a function that may fail to the value of an `Ok`, leaving an `Error`
   # unchanged.
   #
-  # It chains steps that may each fail: the first `Error` ends the chain.
-  # Within a block, `?` after a result does the same.
+  # Returns the function's `Result` directly. The first `Error` ends the
+  # chain. Use `map` for a function that returns a plain value.
   try_map : (Result(a, e), a -> Result(b, e)) -> Result(b, e)
   try_map(Ok(value), f) -> f(value)
   try_map(Error(error), _) -> Error(error)
   expect Ok("4").try_map(Nat.from_str) == Ok(4)
   expect Ok("x").try_map(Nat.from_str) == Error(Malformed)
+  expect Nat.from_str("4").try_map(|n| n.checked_sub(5)) == Error(Negative)
+  expect Nat.from_str("x").try_map(|n| n.checked_sub(5)) == Error(Malformed)
 
   # Returns an `Ok` unchanged, or what a function returns for the error.
   #

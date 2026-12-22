@@ -126,7 +126,10 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
   or `x` itself on a miss.
 - **`update(key, change)`** changes a value by a function.
   `update_or(key, missing, change)` changes `missing` where there is none.
-- **`try_x`** is `x` that stops at the first `Error`: `try_map`.
+- **Use `try_` to propagate callback errors.** On both `List` and `Result`,
+  `map` keeps the callback's return value as is. `try_map` takes a callback
+  that returns a `Result` and propagates the first `Error`. The same rule
+  pairs `fold` with `try_fold` and `each!` with `try_each!`.
 - **`checked_x`** returns an `Error` where `x` returns a value that could hide
   a mistake: `3 - 5` is `0`, `3.checked_sub(5)` is `Error(Negative)`.
 - **`x_unchecked`** skips a check its caller has made. Its documentation
