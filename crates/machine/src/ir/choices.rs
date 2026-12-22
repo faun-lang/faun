@@ -6,9 +6,9 @@
 //! run it, which `docs/language/computation.md` allows only for work that cannot fail to
 //! finish. So an arm is chosen only where it computes nothing but a few
 //! cheap operations that are total: no load, call, store, division or loop.
-//! A number the arm computes may have been narrowed by the test it would now
-//! run without, so each is computed at the class its operands imply, and
-//! the select holds the one it chooses at the narrower class.
+//! The test may have narrowed a number the arm it would now run without
+//! computes, so each is computed in a word, which wraps where it does not
+//! fit. Only the number chosen has to be right, and that one fits.
 //!
 //! A branch between a bit and its opposite needs no choice: see [`bits`].
 
@@ -19,15 +19,13 @@ use bits::Bit;
 
 use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
-use super::{
-    Binary, Builder, Class, Direction, Exit, Op, Program, RegionId, Relation, ValueId, WordWidth,
-};
+use super::{Binary, Builder, Class, Exit, Op, Program, RegionId, Relation, ValueId, WordWidth};
 
 mod bits;
 
-/// The most operations an arm may compute, besides constants, and still be
-/// run on a path that would not have run it.
-const CHEAP: usize = 2;
+/// The most operations an arm may compute, besides constants and
+/// conversions, and still be run on a path that would not have run it.
+const CHEAP: usize = 4;
 
 /// `program` with each `If` whose arms compute only cheap total operations
 /// and leave alike written as a choice of the values they leave with.
@@ -36,7 +34,16 @@ pub fn choose(program: &Program) -> Program {
     choose_if_needed(program).unwrap_or_else(|| program.clone())
 }
 
+/// An arm holding a branch may be chosen once that branch is.
 pub(crate) fn choose_if_needed(program: &Program) -> Option<Program> {
+    let mut chosen = choose_innermost(program)?;
+    while let Some(outer) = choose_innermost(&chosen) {
+        chosen = outer;
+    }
+    Some(chosen)
+}
+
+fn choose_innermost(program: &Program) -> Option<Program> {
     let defined = program.definitions();
     let tested = tested(program, &defined);
     let looped = looped(program);
@@ -248,7 +255,7 @@ fn picks_operands(program: &Program, arms: [RegionId; 2], left: ValueId, right: 
 /// only where a branch would often be mispredicted, as on the flags a sieve
 /// counts.
 fn is_unpredictable(defined: &Definitions<'_>, value: ValueId, depth: u32) -> bool {
-    if depth > 3 {
+    if depth > 6 {
         return false;
     }
     let read = |value| is_unpredictable(defined, value, depth + 1);
@@ -404,14 +411,40 @@ fn speculate(
     widened: &HashMap<ValueId, Class>,
     pass: &mut Choices<'_>,
 ) {
-    if let Op::Binary { op, left, right } = op
-        && let Some(&class) = widened.get(&results[0])
-    {
-        let value = b.binary_at(class, op, rebuild.value(left), rebuild.value(right));
-        rebuild.stands_for(results[0], value);
+    let Some(&class) = widened.get(&results[0]) else {
+        rebuild.copy(b, op, results, pass);
         return;
-    }
-    rebuild.copy(b, op, results, pass);
+    };
+    let value = match op {
+        Op::Binary { op, left, right } => {
+            // A difference that is never zero did not stop there.
+            let own = rebuild.source().class(results[0]);
+            let above_zero = own.facts().is_some_and(|facts| facts.low > 0);
+            let op = match op {
+                Binary::Monus if above_zero => Binary::Sub,
+                _ => op,
+            };
+            b.binary_at(class, op, rebuild.value(left), rebuild.value(right))
+        }
+        Op::Shift {
+            direction,
+            value,
+            by,
+        } => b.shift(class, direction, rebuild.value(value), by),
+        Op::Select {
+            condition,
+            then,
+            otherwise,
+        } => b.select_at(
+            class,
+            rebuild.value(condition),
+            rebuild.value(then),
+            rebuild.value(otherwise),
+        ),
+        Op::Convert { value } => b.convert(class, rebuild.value(value)),
+        _ => unreachable!("only arithmetic is widened"),
+    };
+    rebuild.stands_for(results[0], value);
 }
 
 /// How both arms of an `If` leave: their values and the classes a choice
@@ -484,9 +517,9 @@ fn is_register(class: Class, word: WordWidth) -> bool {
     matches!(class, Class::Address | Class::Frame(_)) || class.fits(Class::Word, word)
 }
 
-/// The class each number the arms compute is computed at where that is
-/// wider than its own, or `None` where an arm computes more than a few
-/// operations, or one that may not run on a path that would not have run it.
+/// The class each number the arms compute is computed at where that is not
+/// its own, or `None` where an arm computes more than a few operations, or
+/// one that may not run on a path that would not have run it.
 fn speculated(source: &Program, arms: [RegionId; 2]) -> Option<HashMap<ValueId, Class>> {
     let mut widened = HashMap::default();
     for arm in arms {
@@ -495,11 +528,11 @@ fn speculated(source: &Program, arms: [RegionId; 2]) -> Option<HashMap<ValueId, 
             let &[result] = results else {
                 return None;
             };
-            let class = computed_at(source, &widened, *op, result)?;
+            let class = computed_at(source, source.class(result), *op)?;
             if class != source.class(result) {
                 widened.insert(result, class);
             }
-            if !matches!(op, Op::Constant { .. }) {
+            if !matches!(op, Op::Constant { .. } | Op::Convert { .. }) {
                 counted += 1;
             }
         }
@@ -510,18 +543,11 @@ fn speculated(source: &Program, arms: [RegionId; 2]) -> Option<HashMap<ValueId, 
     Some(widened)
 }
 
-/// The class `op` is computed at so that it finishes and holds what it
-/// computes from any operands of the classes they are computed at, if it
-/// may run on any path.
-fn computed_at(
-    source: &Program,
-    widened: &HashMap<ValueId, Class>,
-    op: Op,
-    result: ValueId,
-) -> Option<Class> {
-    let (word, class) = (source.word(), source.class(result));
-    let range_of = |value| computed_range(source, widened, value);
-    if !is_register(class, word) {
+/// The class `op`, whose result is of `class`, is computed at so that it
+/// finishes whatever its operands are, if it may run on any path.
+fn computed_at(source: &Program, class: Class, op: Op) -> Option<Class> {
+    let in_register = |value| is_register(source.class(value), source.word());
+    if !is_register(class, source.word()) {
         return None;
     }
     match op {
@@ -530,57 +556,19 @@ fn computed_at(
             relation: Relation::Equal | Relation::Less,
             ..
         } => Some(class),
-        Op::Convert { value } => holds(class, range_of(value)?, word).then_some(class),
-        Op::Shift {
-            direction: Direction::Down,
-            value,
-            by,
-        } => {
-            let (_, high) = range_of(value)?;
-            holds(class, (0, high >> by.min(63)), word).then_some(class)
-        }
+        // A conversion keeps the low bits, which may be any its width holds.
+        Op::Convert { .. } => Some(class.width().map_or(class, Class::fixed)),
         Op::Binary {
-            op: Binary::Mul | Binary::Add | Binary::Sub | Binary::And | Binary::Or | Binary::Xor,
+            op: Binary::Monus,
+            left,
+            right,
+        } => (in_register(left) && in_register(right)).then_some(Class::Word),
+        Op::Shift { .. }
+        | Op::Select { .. }
+        | Op::Binary {
+            op: Binary::Add | Binary::Sub | Binary::Mul | Binary::And | Binary::Or | Binary::Xor,
             ..
-        } if class == Class::Word || class == Class::fixed(64) => Some(class),
-        Op::Binary { op, left, right } => {
-            let implied = implied(op, range_of(left)?, range_of(right)?)?;
-            // Computed at a word where its own class does not hold it, so
-            // that it stays in one register.
-            if holds(class, implied, word) {
-                Some(class)
-            } else {
-                holds(Class::Word, implied, word).then_some(Class::Word)
-            }
-        }
-        _ => None,
-    }
-}
-
-/// The least and greatest `value` can be, at the class it is computed at.
-fn computed_range(
-    source: &Program,
-    widened: &HashMap<ValueId, Class>,
-    value: ValueId,
-) -> Option<(u64, u64)> {
-    let class = widened.get(&value).copied();
-    range(class.unwrap_or_else(|| source.class(value)), source.word())
-}
-
-/// The least and greatest `op` computes from operands in `left` and
-/// `right`, where it is one an arm may compute.
-fn implied(op: Binary, left: (u64, u64), right: (u64, u64)) -> Option<(u64, u64)> {
-    let ((left_low, left_high), (right_low, right_high)) = (left, right);
-    match op {
-        Binary::Add => Some((
-            left_low.checked_add(right_low)?,
-            left_high.checked_add(right_high)?,
-        )),
-        Binary::And => Some((0, left_high.min(right_high))),
-        Binary::Or | Binary::Xor => {
-            let high = left_high.max(right_high);
-            Some((0, u64::MAX >> high.leading_zeros()))
-        }
+        } if class.is_number() => Some(Class::Word),
         _ => None,
     }
 }
