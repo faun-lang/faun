@@ -400,7 +400,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # Returns the index of the first element that passes the test, or
   # `Err(NotFound)` when none does.
   #
-  # Indexes count from zero. See also `find` and `partition_point`.
+  # Indexes count from zero. See also `find` and `bisect`.
   find_index : (List(a), a -> Bool) -> Result(Nat, [NotFound])
   find_index(values, test) -> find_index_from(values, test, 0)
   expect ["a", "b"].find_index(|s| s == "b") == Ok(1)
@@ -413,14 +413,14 @@ List(a) : [Nil, Cons(a, List(a))].(
   # On an ascending list, `<` finds the position before equal values and
   # `<=` finds the position after them. For an arbitrary list, use
   # `keep_while(test).size()` to count leading matches.
-  partition_point : (List(a), a -> Bool) -> Nat
-  partition_point(values, test) -> partition_between(values, test, 0, values.size())
-  expect [1, 3, 3, 7].partition_point(|n| n < 3) == 1
-  expect [1, 3, 3, 7].partition_point(|n| n <= 3) == 3
-  expect [2, 1, 9, 7].partition_point(|n| n < 5) == 2
-  expect [1, 3].partition_point(|n| n < 9) == 2
-  expect [0].drop(1).partition_point(|n| n < 5) == 0
-  expect ["a", "c", "e"].partition_point(|word| word < "d") == 2
+  bisect : (List(a), a -> Bool) -> Nat
+  bisect(values, test) -> bisect_between(values, test, 0, values.size())
+  expect [1, 3, 3, 7].bisect(|n| n < 3) == 1
+  expect [1, 3, 3, 7].bisect(|n| n <= 3) == 3
+  expect [2, 1, 9, 7].bisect(|n| n < 5) == 2
+  expect [1, 3].bisect(|n| n < 9) == 2
+  expect [0].drop(1).bisect(|n| n < 5) == 0
+  expect ["a", "c", "e"].bisect(|word| word < "d") == 2
 
   # Keeps the first `count` elements.
   #
@@ -674,12 +674,12 @@ try_map_into([head, *tail], f, built) -> (
   try_map_into(tail, f, [converted, *built])
 )
 
-partition_between : (List(a), a -> Bool, Nat, Nat) -> Nat
-partition_between(_, _, low, high) if low >= high then low
-partition_between(values, test, low, high) -> (
+bisect_between : (List(a), a -> Bool, Nat, Nat) -> Nat
+bisect_between(_, _, low, high) if low >= high then low
+bisect_between(values, test, low, high) -> (
   middle = (low + high) / 2
-  values.get(middle) is Ok(value) & test(value) else return partition_between(values, test, low, middle)
-  partition_between(values, test, middle + 1, high)
+  values.get(middle) is Ok(value) & test(value) else return bisect_between(values, test, low, middle)
+  bisect_between(values, test, middle + 1, high)
 )
 
 find_index_from : (List(a), a -> Bool, Nat) -> Result(Nat, [NotFound])
@@ -756,5 +756,5 @@ expect ["a"].join(", ") == "a" & ["", ""].join("-") == "-" & ["x"].drop(1).join(
 expect [0].drop(1).sort().is_empty()
 expect [5, 3, 9, 1, 5, 6, 2, 8, 7, 4, 0].sort() == [0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9]
 expect [1, 20, 3].inspect() == "[1, 20, 3]" & [0].drop(1).inspect() == "[]" & "${[[1], []]}" == "[[1], []]"
-expect [1, 3].partition_point(|x| x < 0) == 0 & [0].drop(1).partition_point(|x| x < 1) == 0
+expect [1, 3].bisect(|x| x < 0) == 0 & [0].drop(1).bisect(|x| x < 1) == 0
 expect [0].drop(1).update(0, |x| x + 1) == [0].drop(1)

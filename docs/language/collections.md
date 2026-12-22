@@ -62,17 +62,17 @@ expect xs.keep_while(|n| n < 3).size() == 2
 
 ### Binary search
 
-`partition_point` finds the boundary between elements that pass a test and
+`bisect` finds the boundary between elements that pass a test and
 those that fail. Use it only when all the matches come first. On an
 ascending list, choose which side of equal values to insert on by changing
 the comparison. On a descending list, reverse the comparison.
 
 ```ruby
 prices = [1, 3, 3, 7]
-expect prices.partition_point(|n| n < 3) == 1
-expect prices.partition_point(|n| n <= 3) == 3
-expect prices.partition_point(|n| n < 4) == 3
-expect [7, 3, 3, 1].partition_point(|n| n > 3) == 1
+expect prices.bisect(|n| n < 3) == 1
+expect prices.bisect(|n| n <= 3) == 3
+expect prices.bisect(|n| n < 4) == 3
+expect [7, 3, 3, 1].bisect(|n| n > 3) == 1
 ```
 
 ## `Map` and `Set`

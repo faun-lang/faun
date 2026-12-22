@@ -228,7 +228,7 @@ rest(parts, order) -> (
 # ascend and asks descend.
 position : (Prices(p), p, Bool) -> Nat where Ordered(p)
 position(prices, price, buying) ->
-  if buying then prices.partition_point(|(at, _)| at < price) else prices.partition_point(|(at, _)| at > price)
+  if buying then prices.bisect(|(at, _)| at < price) else prices.bisect(|(at, _)| at > price)
 
 # The slots with a value at a key, which is either a slot freed earlier or
 # the next past the end.

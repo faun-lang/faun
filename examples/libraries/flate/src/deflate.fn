@@ -280,7 +280,7 @@ bases(entries) -> entries.map(|(base, _)| base)
 
 # The symbol whose base is the last at or below `value`.
 symbol_at : (List(Nat), Nat) -> Nat
-symbol_at(bases, value) -> bases.partition_point(|base| base <= value) - 1
+symbol_at(bases, value) -> bases.bisect(|base| base <= value) - 1
 
 # A match's length and distance symbols.
 symbols_of : (Nat, Nat) -> (Nat, Nat)
