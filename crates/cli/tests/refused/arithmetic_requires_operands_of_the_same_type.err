@@ -6,7 +6,7 @@ error: mismatched types
   |                        |
   |                        expected because this is `Price`
 
-error: arithmetic operands must have the same type
+error: both operands of this operator must have the same type
   --> arithmetic_requires_operands_of_the_same_type.fn:10:18
    |
 10 | double(price) -> price * 2

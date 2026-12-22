@@ -1239,12 +1239,12 @@ impl Checker<'_> {
         let (Some(places), Some(argument)) = (&pending.places, argument_at(pending, at)) else {
             return self.misfit_bound(pending, at, parameter, &reason);
         };
-        if places.arithmetic {
+        if places.same_operands {
             let name = self.symbols.text(pending.name);
             return PassError::at(
                 module,
                 pending.span,
-                "arithmetic operands must have the same type",
+                "both operands of this operator must have the same type",
             )
             .note(format!("`{name}` takes two different types"))
             .help(format!("call `{name}` as a method"));

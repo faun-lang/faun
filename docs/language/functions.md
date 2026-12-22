@@ -115,9 +115,12 @@ a [test](patterns.md#tests). `|` is also "the first that succeeded" on
 **Give an operator one obvious meaning.** Follow the laws its symbol
 suggests. The compiler does not check them.
 
-**Both operands of `+`, `-`, `*`, `/` and `%` must have the same type.**
-The method decides the result type. Multiplying two lengths can give
-an area.
+**Both operands must have the same type, except in bit shifts.**
+In `word << count` and `word >> count`, `count` can be a `Nat` even
+when `word` is a `U32`.
+
+Comparisons return a `Bool`. For other operators, the method decides
+the result type. Multiplying two lengths can give an area.
 
 ```ruby
 Area : [Area(Nat)].(
@@ -134,9 +137,6 @@ expect Length(3) * Length(4) == Area(12)
 
 A named call such as `x.mul(y)` takes the types in the method's signature.
 Prefer a descriptive name for different types, as in `duration.scale(4)`.
-
-A bit shift takes a separate count. For example, `word << count` can
-shift a `U32` by a `Nat`.
 
 Each type has only one `sub`. For a timestamp, subtraction could mean
 measuring elapsed time or moving back by a duration. Use

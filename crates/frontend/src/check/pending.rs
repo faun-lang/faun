@@ -88,16 +88,10 @@ impl Checker<'_> {
         let places = Places {
             receiver: receiver.span,
             member,
-            arithmetic: matches!(
+            same_operands: matches!(
                 expression.kind,
-                h::ExprKind::Binary(
-                    BinaryOp::Add
-                        | BinaryOp::Subtract
-                        | BinaryOp::Multiply
-                        | BinaryOp::Divide
-                        | BinaryOp::Remainder,
-                    ..
-                )
+                h::ExprKind::Binary(op, ..)
+                    if !matches!(op, BinaryOp::ShiftLeft | BinaryOp::ShiftRight)
             ),
             arguments: arguments.iter().map(|argument| argument.span).collect(),
         };
@@ -113,7 +107,20 @@ impl Checker<'_> {
                 }),
                 |member| Callee::method(member, None).argument(at, arguments.len()),
             );
-            if places.arithmetic {
+            if self.prelude.equals == Some(name) && arguments.len() == 1 {
+                // Check written tags before unification can widen either row.
+                self.settle(marks)?;
+                let left = Compared {
+                    expression: receiver,
+                    ty: receiver_type,
+                };
+                let right = Compared {
+                    expression: argument,
+                    ty,
+                };
+                self.check_comparison(module, left, right)?;
+            }
+            if places.same_operands {
                 self.expect_type(module, argument, &ty, &receiver_type, cause)?;
             } else {
                 self.record_cause(module, argument, &ty, cause);
@@ -126,21 +133,6 @@ impl Checker<'_> {
                 self.record_cause(module, receiver, &receiver_type, Cause::Equal(operand));
             }
             argument_types.push(ty);
-        }
-        if self.prelude.equals == Some(name)
-            && let ([argument], [argument_type]) = (arguments, argument_types.as_slice())
-        {
-            // The sides must meet the tags that each can have.
-            self.settle(marks)?;
-            let left = Compared {
-                expression: receiver,
-                ty: receiver_type,
-            };
-            let right = Compared {
-                expression: argument,
-                ty: *argument_type,
-            };
-            self.check_comparison(module, left, right)?;
         }
         Ok(self.defer_method(
             module,
