@@ -226,6 +226,7 @@ const CLEANUP: &[Pass] = &[
     ("inline-matched", super::normalize::inline_matched),
     ("observed", super::observed::project),
     ("reread", super::normalize::reread),
+    ("filled", super::filled::filled),
 ];
 
 // Count callers only after sweeping unreachable definitions. Replacing a
