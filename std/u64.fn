@@ -319,7 +319,8 @@ U64 : Nat.(
 
   # Returns the word's 8 bytes, least significant first.
   #
-  # See also `of_le_bytes`, its inverse.
+  # See also `of_le_bytes`, its inverse, and `to_be_bytes` for the opposite
+  # byte order.
   to_le_bytes : U64 -> (U8, U8, U8, U8, U8, U8, U8, U8)
   to_le_bytes(word) -> (
     U8.wrap(word),
@@ -348,6 +349,25 @@ U64 : Nat.(
     shift_left(of_u8(g), 48) |
     shift_left(of_u8(h), 56)
   expect U64.of_le_bytes(1, 0, 0, 0, 0, 0, 0, 0x80) == 0x8000000000000001
+
+  # Returns the word's 8 bytes, most significant first.
+  #
+  # See also `of_be_bytes`, its inverse, and `to_le_bytes` for the opposite
+  # byte order.
+  to_be_bytes : U64 -> (U8, U8, U8, U8, U8, U8, U8, U8)
+  to_be_bytes(word) -> (
+    (a, b, c, d, e, f, g, h) = to_le_bytes(word)
+    (h, g, f, e, d, c, b, a)
+  )
+  expect U64.wrap(0x8001020304050607).to_be_bytes() == (0x80, 1, 2, 3, 4, 5, 6, 7)
+
+  # Combines bytes, most significant first, into a word.
+  #
+  # See also `to_be_bytes`, its inverse, and `of_le_bytes` for the opposite
+  # byte order.
+  of_be_bytes : (U8, U8, U8, U8, U8, U8, U8, U8) -> U64
+  of_be_bytes(a, b, c, d, e, f, g, h) -> of_le_bytes(h, g, f, e, d, c, b, a)
+  expect U64.of_be_bytes(0x80, 1, 2, 3, 4, 5, 6, 7) == 0x8001020304050607
 
   # Feeds the word to the hasher as one word, and returns the hasher.
   hash_into : (U64, h) -> h where Hasher(h)

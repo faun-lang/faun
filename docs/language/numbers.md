@@ -29,6 +29,14 @@ definition and not how it runs, since the compiler recognizes arithmetic
 
 How conversions are named is in the [style guide](../STYLE.md#conversions).
 
+## Byte order
+
+`U16`, `U32` and `U64` accept one argument per byte. For example,
+`U16.of_be_bytes(0x12, 0x34)` and `U16.of_le_bytes(0x34, 0x12)` both give
+`0x1234`. The inverse methods return tuples. Use `to_be_bytes` for the
+most significant byte first and `to_le_bytes` for the least significant
+byte first. The target's byte order has no effect.
+
 ## Every operation returns
 
 | Expression         | Result          | Rule                                     |
