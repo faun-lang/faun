@@ -798,11 +798,18 @@ impl FrameCalls {
         self.given.is_some() || self.own.is_some()
     }
 
+    /// Whether a word of `block` is known to hold `value`, or what it was
+    /// read again for.
+    fn holds(&self, block: ValueId, word: usize, value: ValueId) -> bool {
+        let value = self.alias.get(&value).unwrap_or(&value);
+        self.known.get(&(block, word)) == Some(value)
+    }
+
     /// Write `value` into a word of `block`, unless it already holds it.
     fn put(&mut self, b: &mut Builder, block: ValueId, word: usize, value: ValueId) {
-        let value = self.alias.get(&value).copied().unwrap_or(value);
-        if self.known.get(&(block, word)) != Some(&value) {
+        if !self.holds(block, word, value) {
             b.store(Width::Word, block, offset(word), value);
+            let value = self.alias.get(&value).copied().unwrap_or(value);
             self.known.insert((block, word), value);
             self.wrote(block, word..=word);
         }
@@ -941,9 +948,7 @@ impl FrameCalls {
         let in_place = |block: Block, from: usize| {
             plan.block_params
                 .iter()
-                .filter(|&&(param, word)| {
-                    self.known.get(&(block.at, from + word)) == Some(&args[param])
-                })
+                .filter(|&&(param, word)| self.holds(block.at, from + word, args[param]))
                 .count()
         };
         let mut best = (in_place(own, 0), own, 0);

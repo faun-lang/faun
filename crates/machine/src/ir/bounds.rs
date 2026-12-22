@@ -576,16 +576,25 @@ impl Walk<'_> {
 
     /// What each arm of an `if` on `condition` knows about a value: under
     /// `v < c`, `v` is at most one below `c` where it holds, and under
-    /// `c < v`, at most `c` where it does not.
+    /// `c < v`, at most `c` where it does not. A comparison found equal to
+    /// zero does not hold.
     fn arm_bounds(&self, condition: ValueId) -> [Option<UpperBound>; 2] {
         let Some(Comparison {
-            relation: Relation::Less,
+            relation,
             left,
             right,
         }) = self.guards.comparisons[condition.index()]
         else {
             return [None, None];
         };
+        match relation {
+            Relation::Less => {}
+            Relation::Equal if self.guards.constants[right.index()] == Some(0) => {
+                let [holds, fails] = self.arm_bounds(left);
+                return [fails, holds];
+            }
+            _ => return [None, None],
+        }
         let under = self.guards.constants[right.index()]
             .and_then(|limit| limit.checked_sub(1))
             .map(|high| UpperBound { value: left, high });

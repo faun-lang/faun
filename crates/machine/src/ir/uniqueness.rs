@@ -24,6 +24,7 @@ use super::{Binary, Class, Exit, Op, Program, Range, RegionId, ShapeId, ValueId}
 pub(super) struct Unique {
     /// A slot cleared only to take its contents, then filled before
     /// the buffer is observed. Give up its claims but omit the stores.
+    /// What the refill keeps was never cleared.
     pub(super) cleared: HashSet<ValueId>,
     /// Each in-place replacement's unchanged leaves, in shape order.
     pub(super) replaced: HashMap<ValueId, Vec<usize>>,
@@ -129,6 +130,13 @@ fn makes_empty_list(source: &Program, op: Op) -> bool {
         }
         _ => false,
     }
+}
+
+/// A slot cleared by the replacement `first` for the next one to refill,
+/// and the leaves both leave as they were.
+struct Cleared {
+    first: usize,
+    left: Vec<usize>,
 }
 
 /// The leaves of a replacement in `buffer`'s elements of `shape` that keep
@@ -661,29 +669,8 @@ impl<'a> Walk<'a> {
             else {
                 continue;
             };
-            let buffer = self.source.values(operands)[0];
             if matches!(op, Op::BufferReplace { .. }) {
-                let kept = self.unchanged_fields(at, operands, shape);
-                if !kept.is_empty() {
-                    found.kept.insert(results[0], kept);
-                }
-            }
-            if !plain(shape) && matches!(op, Op::BufferReplace { .. }) {
-                if let Some(clear) = self.cleared(at, operands, shape) {
-                    found.cleared.insert(clear);
-                    found.replaced.insert(results[0], vec![]);
-                }
-                let (leaves, claims): (Vec<_>, Vec<_>) =
-                    self.kept_claims(at, operands, shape).into_iter().unzip();
-                if !leaves.is_empty() {
-                    let kept = KeptClaims {
-                        buffer,
-                        shape,
-                        leaves,
-                        claims,
-                    };
-                    found.kept_claims.insert(results[0], kept);
-                }
+                self.keeps(at, operands, shape, plain, found);
             }
             if self.in_place(instruction, plain, carried, known).is_some() {
                 if matches!(op, Op::BufferAppend { .. }) {
@@ -696,11 +683,58 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// Note what the replacement `at` leaves as it was, and the claims it
+    /// need not take for that.
+    fn keeps(
+        &self,
+        at: usize,
+        operands: Range,
+        shape: ShapeId,
+        plain: &dyn Fn(ShapeId) -> bool,
+        found: &mut Unique,
+    ) {
+        let (buffer, result) = (self.source.values(operands)[0], self.ops[at].results[0]);
+        let unchanged = self.unchanged_fields(at, operands, shape);
+        if !unchanged.is_empty() {
+            found.kept.insert(result, unchanged);
+        }
+        if plain(shape) {
+            return;
+        }
+        let kept =
+            if let Some(Cleared { first, left }) = self.cleared(at, operands, shape, &found.kept) {
+                let kept = self.claims_left(first, at, operands, shape, &left);
+                found.cleared.insert(buffer);
+                found.replaced.insert(result, left.clone());
+                found.kept.insert(result, left);
+                kept
+            } else {
+                self.kept_claims(at, operands, shape)
+            };
+        let (leaves, claims): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
+        if !leaves.is_empty() {
+            let kept = KeptClaims {
+                buffer,
+                shape,
+                leaves,
+                claims,
+            };
+            found.kept_claims.insert(result, kept);
+        }
+    }
+
     /// Updating a nested list takes the element out, appends to a
     /// field and puts the element back. The first replacement returns
     /// an exclusive buffer. Its only use must refill the same slot,
-    /// and every managed field between the writes must be immortal.
-    fn cleared(&self, at: usize, operands: Range, shape: ShapeId) -> Option<ValueId> {
+    /// and every managed field between the writes must be immortal or,
+    /// by `kept`, left as it was by both.
+    fn cleared(
+        &self,
+        at: usize,
+        operands: Range,
+        shape: ShapeId,
+        kept: &HashMap<ValueId, Vec<usize>>,
+    ) -> Option<Cleared> {
         let args = self.source.values(operands);
         let buffer = args[0];
         let Def::Result(first, 0) = *self.defs.get(&buffer)? else {
@@ -734,17 +768,53 @@ impl<'a> Walk<'a> {
         {
             return None;
         }
-        self.empty_claims(&previous[4..], shape).then_some(buffer)
+        let mut left = kept.get(&buffer).cloned().unwrap_or_default();
+        left.retain(|&leaf| previous[4 + leaf] == args[4 + leaf]);
+        self.empty_claims(&previous[4..], shape, &left)
+            .then_some(Cleared { first, left })
     }
 
-    fn empty_claims(&self, leaves: &[ValueId], shape: ShapeId) -> bool {
+    /// Whether each of `leaves` that may hold a claim holds none or is one
+    /// of those `left`.
+    fn empty_claims(&self, leaves: &[ValueId], shape: ShapeId, left: &[usize]) -> bool {
         leaves
             .iter()
             .zip(self.source.shaped(shape))
-            .all(|(&v, &class)| {
+            .enumerate()
+            .all(|(leaf, (&v, &class))| {
                 !ownership::managed(class)
+                    || left.contains(&leaf)
                     || matches!(self.definition(v), Some(Op::BufferEmpty { .. }))
             })
+    }
+
+    /// The claims taken for the replacement `at` to the leaves `left` in
+    /// their slot since before the replacement `first` cleared it: the slot
+    /// holds its own claim to each throughout.
+    fn claims_left(
+        &self,
+        first: usize,
+        at: usize,
+        operands: Range,
+        shape: ShapeId,
+        left: &[usize],
+    ) -> Vec<((usize, ValueId), Place)> {
+        let fields = &self.source.values(operands)[4..];
+        let classes = self.source.shaped(shape);
+        left.iter()
+            .filter(|&&leaf| ownership::managed(classes[leaf]))
+            .filter(|&&leaf| {
+                fields
+                    .iter()
+                    .filter(|&&field| field == fields[leaf])
+                    .count()
+                    == 1
+            })
+            .filter_map(|&leaf| {
+                let claim = self.claim_for(fields[leaf], Some(first), at)?;
+                Some(((leaf, fields[leaf]), claim))
+            })
+            .collect()
     }
 
     /// The buffer of `instruction`, where that is a replacement or an
@@ -835,7 +905,7 @@ impl<'a> Walk<'a> {
                         if !matches!(self.source.class(held), Class::Buffer(_)) {
                             return None;
                         }
-                        let claim = self.claim_for(held, read, at)?;
+                        let claim = self.claim_for(held, None, at)?;
                         Some(((leaf, held), claim))
                     });
                 }
@@ -843,23 +913,31 @@ impl<'a> Walk<'a> {
                 let passed = fields.iter().filter(|&&field| field == value).count();
                 let alike = std::mem::discriminant(&self.source.class(value))
                     == std::mem::discriminant(&class);
-                let claim = self.claim_for(value, read, at)?;
+                let claim = self.claim_for(value, None, at)?;
                 (read >= first && alike && passed == 1).then_some(((leaf, value), claim))
             })
             .collect()
     }
 
     /// The claim to `value` taken for the instruction `at` to take: the
-    /// last one after `read` where every way on from it reaches `at` with
-    /// the claim still held, nothing between having taken it or given it
-    /// up. The claim the replaced element gives up there is that one.
-    fn claim_for(&self, value: ValueId, read: usize, at: usize) -> Option<Place> {
+    /// last one before it where every way on from it reaches `at` with the
+    /// claim still held, nothing between having taken it or given it up.
+    /// The claim the replaced element gives up there is that one. Where
+    /// `first` takes a claim too, before `at`, the last one is for that and
+    /// the one before it for `at`.
+    fn claim_for(&self, value: ValueId, first: Option<usize>, at: usize) -> Option<Place> {
         let taken = self.ops[at].site;
-        let claim = read
-            + 1
-            + self.ops[read + 1..at].iter().rposition(|instruction| {
-                matches!(instruction.op, Op::Claim { value: claimed } if claimed == value)
-            })?;
+        let mut claims = (0..first.unwrap_or(at)).rev().filter(
+            |&at| matches!(self.ops[at].op, Op::Claim { value: claimed } if claimed == value),
+        );
+        let passed = match first {
+            Some(first) => vec![
+                self.ops[first].site.position,
+                self.ops[claims.next()?].site.position,
+            ],
+            None => vec![],
+        };
+        let claim = claims.next()?;
         let claimed = self.ops[claim].site;
         let held = (claimed.inside, claimed.path) == (taken.inside, taken.path)
             && !self.ops[claim + 1..at].iter().any(|instruction| {
@@ -869,6 +947,7 @@ impl<'a> Walk<'a> {
                 reading.kind == UseKind::Borrow
                     || reading.site.position <= claimed.position
                     || reading.site.position >= taken.position
+                    || passed.contains(&reading.site.position)
             });
         held.then_some(self.ops[claim].place)
     }

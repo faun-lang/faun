@@ -419,3 +419,73 @@ fn shared_clamps_preserve_zero_sign_and_sort_nan_last() {
         assert_eq!(ran.stdout, format!("{expected:?}"), "{bits:x}");
     }
 }
+
+/// A float clamped and made an integer, within a byte and far past a word.
+const CLAMPED_INTEGERS: &str = r#"
+main!(host) -> (
+  args = host.args!()
+  x = F64.of_bits(U64.wrap(Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)))
+  byte = x.max(0.0).min(255.0).integer_part().ok_or(0)
+  host.println!("${U8.wrap(byte)}")
+  host.exit!(0)
+)
+"#;
+
+/// The clamp of [`CLAMPED_INTEGERS`] in a loop, of floats read as words.
+const SUMMED_INTEGERS: &str = r"
+main!(host) -> (
+  args = host.args!()
+  sum = args.fold(U64.zero, |sum, arg| (
+    x = F64.of_bits(sum * 31 + U64.wrap(arg.size()))
+    sum + U64.wrap(U8.wrap(x.max(0.0).min(255.0).integer_part().ok_or(0)))
+  ))
+  host.exit!(U8.wrap(sum))
+)
+";
+
+/// The clamp is of patterns before naturals have a form, so what it bounds
+/// is a number: nothing asks whether the integer is one or is an object.
+/// Past a word it may be an object.
+#[test]
+fn an_integer_clamped_within_a_word_is_never_an_object() {
+    let large = SUMMED_INTEGERS.replace("255.0", "1.0e30");
+    for (source, objects) in [(SUMMED_INTEGERS, false), (large.as_str(), true)] {
+        let emitted = Emitted::of(Stage::Target, source);
+        let main = emitted.function("main!");
+        let asked = main.count(Pattern::Call("nat.to_word"));
+        assert_eq!(asked > 0, objects, "{main:?}");
+    }
+}
+
+#[test]
+fn clamped_integers_print_alike_whatever_the_float() {
+    let large = CLAMPED_INTEGERS.replace("255.0", "1.0e30");
+    let within = Package::new("clamped-integer", CLAMPED_INTEGERS);
+    let past = Package::new("clamped-large-integer", &large);
+    for (value, byte, wide) in [
+        (0.0_f64, "0", "0"),
+        (-0.0, "0", "0"),
+        (-3.5, "0", "0"),
+        (0.999, "0", "0"),
+        (254.99, "254", "254"),
+        (255.0, "255", "255"),
+        (256.0, "255", "0"),
+        (513.5, "255", "1"),
+        (18_446_744_073_709_551_616.0, "255", "0"),
+        (f64::INFINITY, "255", "0"),
+        (f64::NEG_INFINITY, "0", "0"),
+        (f64::NAN, "255", "0"),
+        (-f64::NAN, "255", "0"),
+    ] {
+        let bits = value.to_bits().to_string();
+        for (package, expected) in [(&within, byte), (&past, wide)] {
+            let ran = faun(&["run"], &package.entry(), &[&bits], b"");
+            assert_eq!(
+                (ran.status, ran.stdout.trim()),
+                (Some(0), expected),
+                "{value}: {}",
+                ran.stderr
+            );
+        }
+    }
+}

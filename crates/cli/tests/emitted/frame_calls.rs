@@ -177,3 +177,34 @@ fn turned_words_print_alike_on_every_target() {
         );
     }
 }
+
+/// Three lists and a count threaded through a recursion that calls itself
+/// twice, the lists in other places each time, as the towers of Hanoi do.
+const PILES: &str = r#"
+Piles = {from: List(U64), to: List(U64), via: List(U64), moves: U64}
+
+move : (Nat, Piles) -> Piles
+move(0, piles) -> piles
+move(disks, {from, to, via, moves}) -> (
+  {from, to: via, via: to, moves} = move(disks - 1, {from, to: via, via: to, moves})
+  from is [disk, *from] else return {from, to, via, moves}
+  {from: via, to, via: from, moves} = move(disks - 1, {from: via, to: [disk, *to], via: from, moves: moves + 1})
+  {from, to, via, moves}
+)
+
+main!(host) -> (
+  disks = host.args!().size() + 4
+  {from, to, via, moves} = move(disks, {from: List.range(disks).map(U64.wrap), to: [], via: [], moves: 0})
+  host.println!("${from.size()} ${to} ${via.size()} ${moves}")
+  host.exit!(0)
+)
+"#;
+
+/// Most words of each call are already in the block the function was given,
+/// so it passes that on, with no block of its own to copy them to.
+#[test]
+fn a_call_given_what_its_caller_was_reuses_the_block() {
+    let emitted = Emitted::of_target(Stage::Target, "x86_64-linux", PILES);
+    assert!(takes_a_block(&emitted, "move"));
+    assert_eq!(emitted.function("move").count(Pattern::Frame(80, 8)), 0);
+}

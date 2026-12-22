@@ -1263,9 +1263,7 @@ fn moves_overlapping_words_within_buffer() {
         no_live_objects(&legalized, &evaluation, config);
         moves.push(calls_to(&legalized, &evaluation, "seq.move"));
     }
-    // The compact helper also calls seq.move with zero bytes when the
-    // first push grows the empty list. The second call moves three words.
-    assert_eq!(moves, [0, 2]);
+    assert_eq!(moves, [0, 1]);
 }
 
 /// Lists of two-byte numbers, as a list of naturals below 65536 is held:
@@ -2470,6 +2468,108 @@ fn consecutive_appends_reserve_only_an_unobserved_run() {
     }
 }
 
+/// Elements pushed one after another onto the empty list go in one buffer,
+/// asked for once with room for all of them. A push reading the list before
+/// it ends the run there, and what follows grows the list as before.
+#[test]
+fn consecutive_pushes_onto_an_empty_list_ask_for_one_buffer() {
+    for interrupted in [false, true] {
+        let (mut p, main) = test_support::program("main");
+        let shape = p.shape(&[Class::Word]);
+        p.define(main, |b, _| {
+            let [zero, one, two] = [0, 1, 2].map(|n| b.constant(Class::Word, n));
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let [first, from] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[one]);
+            let next = if interrupted {
+                b.buffer_field(Class::Word, shape, [first, from].into(), 0)
+            } else {
+                two
+            };
+            let [second, middle] =
+                b.buffer_push(BufferSlice::new(first, from, one), shape, &[next]);
+            let [third, front] =
+                b.buffer_push(BufferSlice::new(second, middle, two), shape, &[two]);
+            let middle = b.binary(Binary::Add, front, one);
+            let middle = b.buffer_field(Class::Word, shape, [third, middle].into(), 0);
+            b.ret(&[middle]);
+        });
+        let found = reserved::reserved(&p, |_| true);
+        let count = if interrupted { 2 } else { 3 };
+        assert_eq!(found.batches.values().copied().collect::<Vec<_>>(), [count]);
+        for bits in [16, 32, 64] {
+            for inline_small in [true, false] {
+                let config = Config {
+                    inline_small,
+                    ..fixed_heap(bits, 512)
+                };
+                let legalized = legalize(&p, config).unwrap();
+                let evaluation = run(&legalized, main, &[], bits);
+                let answer = if interrupted { 1u8 } else { 2 };
+                assert_eq!(evaluation.returned(), Some(&[BigUint::from(answer)][..]));
+                assert_eq!(calls_to(&legalized, &evaluation, "seq.grow"), 0);
+                assert_eq!(calls_to(&legalized, &evaluation, "nat.allocate"), 1);
+                no_live_objects(&legalized, &evaluation, config);
+            }
+        }
+    }
+}
+
+/// A function that appends seven to its list and reads it back.
+fn appending(p: &mut Program, shape: ShapeId) -> FunctionId {
+    let word = Class::Word;
+    let grown = p.declare("grown", &[Class::Buffer(BUFFERS), word, word], &[word]);
+    p.define(grown, |b, args| {
+        let [buffer, start, len] = [args[0], args[1], args[2]];
+        let seven = b.constant(word, 7);
+        let [longer, from] = b.buffer_append(BufferSlice::new(buffer, start, len), shape, &[seven]);
+        let last = b.binary(Binary::Add, from, len);
+        let last = b.buffer_field(word, shape, [longer, last].into(), 0);
+        b.ret(&[last]);
+    });
+    grown
+}
+
+/// A list with elements is copied to a larger buffer; one with none only
+/// asks for a buffer, through the routine that copies nothing, unless the
+/// target is short of room for code.
+#[test]
+fn growing_an_unknown_empty_list_copies_nothing() {
+    for filled in [false, true] {
+        let (mut p, main) = test_support::program("main");
+        let word = Class::Word;
+        let shape = p.shape(&[word]);
+        let grown = appending(&mut p, shape);
+        p.define(main, |b, _| {
+            let zero = b.constant(word, 0);
+            let one = b.constant(word, 1);
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let [list, from] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[one]);
+            let passed = if filled {
+                [list, from, one]
+            } else {
+                [empty, zero, zero]
+            };
+            let answer = b.call_one(grown, &passed);
+            let kept = b.buffer_field(word, shape, [list, from].into(), 0);
+            let sum = b.binary(Binary::Add, answer, kept);
+            b.ret(&[sum]);
+        });
+        for inline_small in [true, false] {
+            let config = Config {
+                inline_small,
+                ..fixed_heap(64, 4096)
+            };
+            let legalized = legalize(&p, config).unwrap();
+            let evaluation = run(&legalized, main, &[], 64);
+            assert_eq!(evaluation.returned(), Some(&[BigUint::from(8u8)][..]));
+            no_live_objects(&legalized, &evaluation, config);
+            let begun = u64::from(inline_small && !filled);
+            assert_eq!(calls_to(&legalized, &evaluation, "seq.begin"), begun);
+            assert_eq!(calls_to(&legalized, &evaluation, "seq.move"), 1 - begun);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Rows {
     Fixed,
@@ -2859,6 +2959,88 @@ fn refills_a_cleared_slot_only_when_unobserved() {
     }
 }
 
+/// Taking one list out of an element, appending to it and putting it back
+/// beside another. The slot holds the other throughout, whether or not the
+/// outer list is shared, unless the refill replaces it: each is given up
+/// once.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one nested list fixture for all combinations of sharing and replacing"
+)]
+fn refills_a_cleared_slot_around_what_it_keeps() {
+    for (shared, other) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut source, main) = test_support::program("main");
+        source.define(main, |b, _| {
+            let word = Class::Word;
+            let buffer = Class::Buffer(BUFFERS);
+            let inner = b.shape(&[word]);
+            let outer = b.shape(&[buffer, word, word, buffer, word]);
+            let [zero, one, two, five] = [0, 1, 2, 5].map(|n| b.constant(word, n));
+            let empty = b.buffer_empty(BUFFERS, inner);
+            let list = |b: &mut Builder, n| {
+                b.buffer_push(BufferSlice::new(empty, zero, zero), inner, &[n])
+            };
+            let [grown, start] = list(b, one);
+            let [beside, place] = list(b, five);
+            let [instead, _] = list(b, two);
+            let rows = b.buffer_empty(BUFFERS, outer);
+            let [rows, front] = b.buffer_push(
+                BufferSlice::new(rows, zero, zero),
+                outer,
+                &[grown, start, one, beside, place],
+            );
+            let at = BufferPosition::new(rows, front);
+            let held = b.buffer_field(buffer, outer, at, 0);
+            let first = b.buffer_field(word, outer, at, 1);
+            let left = b.buffer_field(buffer, outer, at, 3);
+            let place = b.buffer_field(word, outer, at, 4);
+            let [hole, offset] = b.buffer_replace(
+                BufferSlice::new(rows, front, one),
+                zero,
+                outer,
+                &[empty, zero, zero, left, place],
+            );
+            let [longer, from] = b.buffer_append(BufferSlice::new(held, first, one), inner, &[two]);
+            let [filled, pos] = b.buffer_replace(
+                BufferSlice::new(hole, offset, one),
+                zero,
+                outer,
+                &[longer, from, two, if other { instead } else { left }, place],
+            );
+            let old = if shared {
+                b.buffer_field(word, outer, at, 2)
+            } else {
+                one
+            };
+            let at = BufferPosition::new(filled, pos);
+            let updated = b.buffer_field(buffer, outer, at, 0);
+            let first = b.buffer_field(word, outer, at, 1);
+            let second = b.binary(Binary::Add, first, one);
+            let value = b.buffer_field(word, inner, BufferPosition::new(updated, second), 0);
+            let beside = b.buffer_field(buffer, outer, at, 3);
+            let place = b.buffer_field(word, outer, at, 4);
+            let kept = b.buffer_field(word, inner, BufferPosition::new(beside, place), 0);
+            let sum = b.binary(Binary::Add, value, old);
+            let answer = b.binary(Binary::Add, sum, kept);
+            b.ret(&[answer]);
+        });
+        let config = Config {
+            reference_counts: ReferenceCounts::Inline,
+            ..fixed_heap(64, 4096)
+        };
+        let program = legalize(&source, config).unwrap();
+        let evaluation = run(&program, main, &[], 64);
+        let expected: u8 = if other { 5 } else { 8 };
+        assert_eq!(
+            evaluation.returned().unwrap(),
+            &[BigUint::from(expected)],
+            "{shared} {other}"
+        );
+        no_live_objects(&program, &evaluation, config);
+    }
+}
+
 /// Retain a suffix of a full queue. Shared storage and overlapping
 /// ranges still grow, but a private short suffix fits at the front.
 #[test]
@@ -2917,7 +3099,7 @@ fn reuses_a_discarded_prefix_for_a_private_queue() {
                 no_live_objects(&program, &evaluation, config);
                 assert_eq!(
                     calls_to(&program, &evaluation, "seq.grow"),
-                    9 + u64::from(!inline_small || shared || remaining > 4)
+                    1 + u64::from(!inline_small || shared || remaining > 4)
                 );
             }
         }

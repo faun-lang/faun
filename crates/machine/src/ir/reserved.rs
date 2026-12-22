@@ -13,13 +13,24 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::{Binary, Class, Exit, Op, Program, RegionId, Relation, ShapeId, ValueId};
+use super::sequence::Placed;
+use super::{Binary, Class, Exit, Op, Program, Range, RegionId, Relation, ShapeId, ValueId};
 
 /// Which end of its list a loop writes at.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum End {
     Front,
     Back,
+}
+
+impl End {
+    /// Where a sequence growing at this end lies in a new buffer.
+    pub(super) const fn placed(self) -> Placed {
+        match self {
+            Self::Front => Placed::AtEnd,
+            Self::Back => Placed::AtStart,
+        }
+    }
 }
 
 /// The loop writes `count` rows of `width` elements (one if absent).
@@ -39,7 +50,7 @@ pub(super) struct Counted {
 
 #[derive(Default)]
 pub(super) struct Reserved {
-    /// Consecutive appends, keyed by the first result buffer.
+    /// Consecutive appends or pushes, keyed by the first result buffer.
     pub(super) batches: HashMap<ValueId, u8>,
     pub(super) loops: HashMap<RegionId, Counted>,
     /// The buffer each such loop's write answers, which needs no asking.
@@ -214,11 +225,13 @@ struct Run {
     count: u8,
     output: [ValueId; 2],
     len: ValueId,
+    end: End,
     shape: ShapeId,
 }
 
 /// A run may share one capacity check if every intermediate buffer goes
-/// straight to the next append. Only scalar calculations may intervene.
+/// straight to the next write at the same end. Only scalar calculations may
+/// intervene.
 /// Limit each reservation to 255 extra elements even on small targets.
 impl Reserved {
     fn batches(
@@ -236,7 +249,7 @@ impl Reserved {
                 if scalar_step(op) {
                     continue;
                 }
-                let Op::BufferAppend { operands, shape } = *op else {
+                let Some((end, operands, shape)) = write_at_end(op) else {
                     run = None;
                     continue;
                 };
@@ -244,7 +257,7 @@ impl Reserved {
                 let eligible = plain(shape) && !self.written.contains(&results[0]);
                 let (first, count) = if eligible
                     && let Some(prev) = run
-                    && prev.shape == shape
+                    && (prev.end, prev.shape) == (end, shape)
                     && args[..2] == prev.output
                     && prev.output.iter().all(single)
                     && let Some(count) = prev.count.checked_add(1)
@@ -261,10 +274,20 @@ impl Reserved {
                     count,
                     output: [results[0], results[1]],
                     len: args[2],
+                    end,
                     shape,
                 });
             }
         }
+    }
+}
+
+/// The end `op` adds an element at, and its operands.
+const fn write_at_end(op: &Op) -> Option<(End, Range, ShapeId)> {
+    match *op {
+        Op::BufferAppend { operands, shape } => Some((End::Back, operands, shape)),
+        Op::BufferPush { operands, shape } => Some((End::Front, operands, shape)),
+        _ => None,
     }
 }
 
@@ -285,13 +308,19 @@ fn successor(
     value: ValueId,
     len: ValueId,
 ) -> bool {
-    let Some(Op::Binary {
-        op: Binary::Add,
-        left,
-        right,
-    }) = defs.op(value)
-    else {
-        return false;
+    let (left, right) = match (defs.op(len), defs.op(value)) {
+        (Some(Op::Constant { value: len }), Some(Op::Constant { value })) => {
+            return len.checked_add(1) == Some(value);
+        }
+        (
+            _,
+            Some(Op::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            }),
+        ) => (left, right),
+        _ => return false,
     };
     let step = |x, y| x == len && matches!(defs.op(y), Some(Op::Constant { value: 1 }));
     source.class(value) == Class::Word && (step(left, right) || step(right, left))

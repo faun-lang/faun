@@ -370,7 +370,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # element can be a resource such as an open file.
   update : (List(a), Nat, a -> a) -> List(a)
   update(values, index, change) -> drop(values, index) is (
-    [found, *_] then set(values, index, found).set(index, change(found))
+    [found, *_] then set(values, index, change(found))
     [] then values
   )
   expect [1, 2, 3].update(0, |n| n * 10) == [10, 2, 3]
