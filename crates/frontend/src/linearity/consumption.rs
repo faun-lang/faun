@@ -196,14 +196,16 @@ impl Walk<'_, '_> {
         if is_local(base)
             && let Some(slot) = self.local(base)
         {
-            let leaves = match self.fields.get(&slot) {
-                Some(fields) => fields
-                    .iter()
-                    .filter(|(name, _)| !is_replaced(name))
-                    .flat_map(|(_, field)| self.leaves(*field))
-                    .collect(),
-                None => vec![slot],
-            };
+            let leaves = self.fields.get(&slot).map_or_else(
+                || vec![slot],
+                |fields| {
+                    fields
+                        .iter()
+                        .filter(|(name, _)| !is_replaced(name))
+                        .flat_map(|(_, field)| self.leaves(*field))
+                        .collect()
+                },
+            );
             origins.extend(self.take_leaves(base, leaves));
         }
         origins
