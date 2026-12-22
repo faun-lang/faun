@@ -724,25 +724,6 @@ fn update_writes_only_the_changed_packed_field() {
     }
 }
 
-#[test]
-fn overlapping_reads_load_one_byte_per_step_even_with_a_gap() {
-    let emitted = Emitted::of(
-        Stage::Target,
-        "
-        app(input) -> (
-          xs = input.stdin
-          List.range(xs.len() + 2).fold(0, |s, i|
-            s + xs.get(i + 2).ok_or(7).to_nat() * 3 + xs.get(i).ok_or(7).to_nat()
-          ).inspect()
-        )
-        main!(host) -> host.run_stdin!(app)
-        ",
-    );
-    let walk = emitted.function("range_from.forward+List.fold");
-    let byte = Pattern::Load(faun_machine::ir::Width::Byte);
-    assert_eq!(walk.count_in_loops(byte), 1, "{walk:?}");
-}
-
 /// Records holding three counted fields, `Task`, and `tick`, which counts
 /// a step in one of two each round, leaving its other fields as they were.
 const TASKS: &str = "

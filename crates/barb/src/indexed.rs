@@ -5,7 +5,6 @@
 //! skipped. The reader must advance its position so no element is evaluated
 //! twice. For existing lists, carry reads shared by successive iterations.
 
-mod columns;
 mod overwrite;
 
 use rustc_hash::FxHashMap as HashMap;
@@ -44,7 +43,6 @@ pub(crate) fn positions(program: &mut Program) {
     affected.sort_unstable();
     affected.dedup();
     super::normalize::resimplify(indexed.program, &affected);
-    indexed.columns(count);
     indexed.overwrite(count);
 }
 
@@ -432,20 +430,9 @@ impl Indexed<'_> {
         if arg == start {
             return Some(0);
         }
-        self.distance(start, arg, |a| {
-            walk::bound(self.program, body, base, a.0.index())
-        })
-        .map(|(n, _)| n)
-    }
-
-    fn distance(
-        &self,
-        start: Atom,
-        value: Atom,
-        bound: impl Fn(Atom) -> Option<ExprId>,
-    ) -> Option<(u64, FnId)> {
         let p = &*self.program;
-        let Expr::Call(add, operands) = p.expr(bound(value)?) else {
+        let bound = |a: Atom| walk::bound(p, body, base, a.0.index());
+        let Expr::Call(add, operands) = p.expr(bound(arg)?) else {
             return None;
         };
         if self.recognised.operations.get(add.index()) != Some(&Some(Operation::Add)) {
@@ -462,7 +449,7 @@ impl Indexed<'_> {
         let ConstantView::Natural(n) = p.constant(value).view() else {
             return None;
         };
-        Some((n.try_u64().ok()?, add))
+        n.try_u64().ok()
     }
 
     fn reader(&mut self, id: FnId, list: usize) -> Option<Reader> {

@@ -255,8 +255,7 @@ fn conditional(
         let base = level + p.fields(arm.ctor).len();
         let mut bindings = vec![None; base];
         bindings.extend(p.bindings(arm.body.bindings).iter().copied().map(Some));
-        let Some((read, _)) = super::columns::lookup(p, &bindings, bindings.len(), arm.body.tail)
-        else {
+        let Some(read) = lookup(p, &bindings, bindings.len(), arm.body.tail) else {
             return false;
         };
         matches!(p.expr(read),Expr::Call(f,args) if f==drop && p.atoms(args)==[list,index])
@@ -278,4 +277,51 @@ fn conditional(
     scope.bindings.pop();
     scope.level -= 1;
     Some(Expr::Match(test, p.terms.store_arms(&arms)))
+}
+
+// Recognise the two projections in get(i).ok_or(k) by their constructors.
+// Any other work in either projection must stay in place.
+fn lookup(p: &Program, spine: &[Option<ExprId>], level: usize, e: ExprId) -> Option<ExprId> {
+    let Expr::Match(result, arms) = p.expr(e) else {
+        return None;
+    };
+    let at = result.0.index();
+    let Expr::Match(suffix, branches) = p.expr(spine[at]?) else {
+        return None;
+    };
+    let get = spine[suffix.0.index()]?;
+    let Expr::Call(drop, _) = p.expr(get) else {
+        return None;
+    };
+    let crate::sequence::SequenceConstructors {
+        empty,
+        push,
+        recursive,
+    } = crate::sequence::sequence(p, p.function(drop).result)?;
+    let [nil, cons] = walk::split_arms(p, branches, empty, push)?;
+    let Expr::Static(miss) = p.expr(nil.body.tail) else {
+        return None;
+    };
+    let Expr::Con(hit, args) = p.expr(cons.body.tail) else {
+        return None;
+    };
+    if p.atoms(args) != [Atom(Local::at(at + 1 - recursive))] || !cons.body.bindings.is_empty() {
+        return None;
+    }
+    let [bad, good] = walk::split_arms(p, arms, p.constant(miss).constructor(), hit)?;
+    if !matches!(p.expr(bad.body.tail), Expr::Static(_))
+        || !matches!(p.expr(good.body.tail), Expr::Atom(a) if a.0.index() == level)
+    {
+        return None;
+    }
+    [nil, bad, good]
+        .iter()
+        .all(|arm| static_bindings(p, arm.body))
+        .then_some(get)
+}
+
+fn static_bindings(p: &Program, body: Body) -> bool {
+    p.bindings(body.bindings)
+        .iter()
+        .all(|&id| matches!(p.expr(id), Expr::Static(_)))
 }
