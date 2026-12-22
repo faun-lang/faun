@@ -889,11 +889,10 @@ fn list_returned_is_not_copied() {
         ",
     );
     assert_eq!(cost.printed(), "40953");
-    let built = cost.calls_to("seq.grow");
-    assert!(built >= STEPS, "{cost:?}");
-    assert_eq!(cost.allocations(), built, "{cost:?}");
+    assert!(cost.calls_to("row") >= STEPS, "{cost:?}");
+    assert_eq!(cost.allocations(), cost.calls_to("row"), "{cost:?}");
     assert_eq!(
-        cost.calls_to("seq.own") + cost.calls_to("seq.copy"),
+        cost.calls_to("seq.grow") + cost.calls_to("seq.own") + cost.calls_to("seq.copy"),
         0,
         "{cost:?}"
     );
@@ -1140,10 +1139,15 @@ fn list_reversed_where_it_is_returned_is_built_forwards() {
     };
     let forwards = cost_started("[]");
     assert_eq!(forwards.printed(), "493");
-    assert_eq!(forwards.calls_to("seq.reserve"), 0, "{forwards:?}");
+    assert_eq!(forwards.calls_to("nat.release"), STEPS, "{forwards:?}");
     let backwards = cost_started("[sum]");
     assert_eq!(backwards.printed(), "501");
-    assert_eq!(backwards.calls_to("seq.reserve"), STEPS, "{backwards:?}");
+    let reversed = STEPS;
+    assert_eq!(
+        backwards.calls_to("nat.release"),
+        STEPS + reversed,
+        "{backwards:?}"
+    );
 }
 
 /// The four steps are the same every time round, so the list of them

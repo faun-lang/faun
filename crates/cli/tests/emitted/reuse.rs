@@ -46,6 +46,7 @@ fn rebuilt_node_reuses_its_block() {
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
+/// The tree of the round before is still to be read.
 #[test]
 fn shared_node_is_copied() {
     let cost = StepCost::of(
@@ -64,18 +65,18 @@ fn shared_node_is_copied() {
         bump(Leaf) -> Leaf
         bump(Node(left, key, right)) -> Node(bump(left), key + 1, bump(right))
 
-        rounds : (Tree, Nat, U32) -> U32
-        rounds(tree, 0, sum) -> sum + total(tree)
-        rounds(tree, left, sum) -> (
-          next = bump(tree)
-          rounds(next, left - 1, sum + total(tree))
-        )
+        rounds : (Tree, Tree, Nat, U32) -> U32
+        rounds(tree, _, 0, sum) -> sum + total(tree)
+        rounds(tree, older, left, sum) -> rounds(bump(tree), tree, left - 1, sum + total(older))
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> rounds(build(4, 1), input.stdin.size(), 0).inspect()
+        app(input) -> (
+          tree = build(4, 1)
+          rounds(tree, tree, input.stdin.size(), 0).inspect()
+        )
         ",
     );
-    assert_eq!(cost.printed(), "325620");
+    assert_eq!(cost.printed(), "322635");
     assert_eq!(cost.allocations(), NODES * STEPS, "{cost:?}");
 }
 
@@ -759,6 +760,78 @@ fn updated_element_keeps_its_fields_claims() {
     ));
     assert_eq!(cost.printed(), "20044");
     assert_eq!(cost.calls_to("seq.own"), 0, "{cost:?}");
+}
+
+/// A node read from the list of its parent, changed and set back there is
+/// the only holder of its own list on the way down, so no list on the path
+/// is copied, however many nodes it holds.
+#[test]
+fn tree_changed_along_a_path_copies_no_list() {
+    let cost = StepCost::of(
+        "
+        Node : {value: Nat, children: List(Node)}.(
+          grown : Nat -> Node
+          grown(depth) -> Node({value: 0, children: List.range(if depth == 0 then 0 else 3).map(|_| grown(depth - 1))})
+
+          visited : (Node, Nat) -> Node
+          visited(Node(node), path) -> node.children.get(path % 3) is (
+            Ok(child) then Node({children: node.children.set(path % 3, child.visited(path / 3)), *node})
+            Error(_) then Node({value: node.value + 1, *node})
+          )
+
+          total : Node -> Nat
+          total(Node(node)) -> node.value + node.children.map(.total()).sum()
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          steps = input.stdin.size()
+          List.range(steps).fold(Node.grown(3), |tree, step| tree.visited(step)).total().inspect()
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "200");
+    assert!(cost.calls_to("Node.visited") >= STEPS, "{cost:?}");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+}
+
+/// The same where the changed node comes back beside something else, and is
+/// set back only once the two are taken apart.
+#[test]
+fn tree_changed_beside_a_count_copies_no_list() {
+    let cost = StepCost::of(
+        "
+        Node : {value: Nat, children: List(Node)}.(
+          grown : Nat -> Node
+          grown(depth) -> Node({value: 0, children: List.range(if depth == 0 then 0 else 3).map(|_| grown(depth - 1))})
+
+          visited : (Node, Nat) -> (Nat, Node)
+          visited(Node(node), path) -> node.children.get(path % 3) is (
+            Ok(child) then (
+              (depth, child) = child.visited(path / 3)
+              (depth + 1, Node({children: node.children.set(path % 3, child), *node}))
+            )
+            Error(_) then (0, Node({value: node.value + 1, *node}))
+          )
+
+          total : Node -> Nat
+          total(Node(node)) -> node.value + node.children.map(.total()).sum()
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          steps = input.stdin.size()
+          (depths, tree) = List.range(steps).fold((0, Node.grown(3)), |(depths, tree), step| (
+            (depth, tree) = tree.visited(step)
+            (depths + depth, tree)
+          ))
+          (depths + tree.total()).inspect()
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "800");
+    assert!(cost.calls_to("Node.visited") >= STEPS, "{cost:?}");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
 /// A list another value still holds is copied, and the copy takes its own

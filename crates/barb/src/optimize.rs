@@ -167,7 +167,6 @@ const REACHED: &[Pass] = &[
 const RECOGNITION: &[Pass] = &[
     ("floats", super::floats::recognise),
     ("swap", super::swap::swaps),
-    ("vacate", super::vacate::vacated),
     ("interchange", super::interchange::interchange),
     ("forward", super::forward::forward),
     ("descent", super::descent::descend),
@@ -213,6 +212,9 @@ const CLEANUP: &[Pass] = &[
     ("reread", super::normalize::reread),
     ("filled", super::filled::filled),
     ("leaves", super::leaves::leaves),
+    ("reclean", super::cleanup::cleanup),
+    // Cleanup would move what this writes past the change it is for.
+    ("vacate", super::vacate::vacate),
 ];
 
 // Count callers only after sweeping unreachable definitions. Replacing a

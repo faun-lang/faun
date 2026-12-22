@@ -27,7 +27,9 @@ use runtime::define_walkers;
 use runtime::in_place;
 use runtime::scalar_width;
 use runtime::scalar_workspace;
-use runtime::{CopyOrder, Destination, ElementLayout, Mover, Runtime, Walkers, room_for};
+use runtime::{
+    CopyOrder, Destination, ElementLayout, Mover, Room, Runtime, Walkers, least_room, room_for,
+};
 pub(super) use runtime::{acquire_input, allocate, input_storage};
 
 use std::collections::BTreeMap;
@@ -219,7 +221,7 @@ enum Joining {
 /// before for what is put in front, or at its start, with room after for
 /// what follows.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Placed {
+pub(super) enum Placed {
     AtEnd,
     AtStart,
 }
@@ -1295,8 +1297,7 @@ impl Library {
         end: super::reserved::End,
     ) -> [ValueId; 2] {
         let back = end == super::reserved::End::Back;
-        let placed = if back { Placed::AtStart } else { Placed::AtEnd };
-        let grow = self.grows[&(placed, key(element))];
+        let grow = self.grows[&(end.placed(), key(element))];
         let one = number(b, 1);
         let moved = |b: &mut Builder<'_>| {
             let total = b.binary(Binary::Add, len, count);
@@ -1333,6 +1334,28 @@ impl Library {
         )[0];
         let result = b.if_(crowded, &[A, W], moved, |b| b.yield_(&[buffer, start]));
         [result[0], result[1]]
+    }
+
+    /// A new buffer to write `count` elements of `element` to, from the
+    /// `end` they are added at, and where a sequence of none starts in it.
+    /// The slots for them are counted as holding claims.
+    pub(super) fn begun(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        count: ValueId,
+        end: super::reserved::End,
+    ) -> [ValueId; 2] {
+        let layout = ElementLayout {
+            element,
+            walkers: self.walkers.get(&key(element)).copied(),
+        };
+        let room = Room {
+            total: count,
+            capacity: least_room(b, count, element.packed),
+        };
+        let none = number(b, 0);
+        self.runtime.placed(b, room, none, layout, end.placed())
     }
 
     /// Start a short, empty byte builder after the space its consumer
@@ -2011,7 +2034,7 @@ fn define_growths<'a>(
             let n = routines.len();
             let grow = *grows
                 .entry((Placed::of(growth), key.1.clone()))
-                .or_insert_with(|| declare_grow(program, growth, layout, runtime, n));
+                .or_insert_with(|| define_grow(program, n, layout, runtime, Placed::of(growth)));
             let numbered = Numbered { n, grow };
             let id = define_growth(program, growth, layout, runtime, numbered);
             routines.insert(key, id);
@@ -2057,18 +2080,6 @@ fn define_join(
         let joined = library.extended(b, element, first, then, Joining::Either);
         b.ret(&joined);
     });
-    id
-}
-
-fn declare_grow(
-    program: &mut Program,
-    growth: Growth,
-    layout: ElementLayout<'_>,
-    runtime: Runtime,
-    n: usize,
-) -> FunctionId {
-    let id = program.declare(&format!("seq.grow.{n}"), &[A, W, W, W], &[A]);
-    define_grow(program, id, layout, runtime, Placed::of(growth));
     id
 }
 

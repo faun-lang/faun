@@ -552,6 +552,7 @@ fn read_taken_apart(called_for_either: bool) -> (Program, usize) {
     program.set_entry(main);
     validate(&program).unwrap();
     super::normalize::reread(&mut program);
+    super::cleanup::cleanup(&mut program);
     validate(&program).unwrap();
     let body = program.function(main).body().unwrap();
     let calls = super::walk::within(&program, body)

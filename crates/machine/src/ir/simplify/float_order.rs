@@ -124,6 +124,16 @@ impl Wrote<'_> {
         Some(self.compared(rebuild, b, comparison))
     }
 
+    /// Whether this comparison is of a float's rank.
+    pub(super) fn orders(
+        &self,
+        source: &Program,
+        relation: Relation,
+        operands: [ValueId; 2],
+    ) -> bool {
+        self.rank_comparison(source, relation, operands).is_some()
+    }
+
     /// Whether a comparison of two floats' ranks holds, written in place of
     /// the ranks.
     fn compared(

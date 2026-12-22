@@ -832,12 +832,14 @@ impl Pass<'_> {
         let [owned, front, element] = if self.unique.replaced.contains_key(&result) {
             self.record(Storage::ReplaceUnique);
             let written = sequences.replace_unique(b, typed, sequence, index);
+            let mut retained = self.retained_leaves(result);
             // A refill follows a logical clear which already gave up
-            // the old claims, even though the bytes are still there.
-            if !self.unique.cleared.contains(&operands[0]) {
-                let retained = self.retained_leaves(result);
-                sequences.release_except(b, typed, written[2], &retained);
+            // the old claims, even though the bytes are still there, but
+            // for those of the leaves it left alone.
+            if self.unique.cleared.contains(&operands[0]) {
+                retained.extend((0..claimed.len()).filter(|leaf| !kept.contains(leaf)));
             }
+            sequences.release_except(b, typed, written[2], &retained);
             written
         } else if let Some(leaves) = self.keeping(result) {
             self.record(Storage::Replace);
@@ -1049,8 +1051,7 @@ impl Pass<'_> {
         self.record(Storage::Reserve);
         let fresh = end == End::Back
             && (prefix != 0 || minimum != 0)
-            && b.constant_value(len) == Some(0)
-            && self.immortal.get_or_init(|| super::immortal(self.source))[roots[at].index()];
+            && self.starts_empty(b, roots[at], len);
         let [room, front] = if let Some(width) = plan.width {
             let width = word(b, initial[width]);
             self.reserve_product(b, [count, width], sequence, element, end)
@@ -1058,7 +1059,7 @@ impl Pass<'_> {
             self.reserved.prefixed.borrow_mut().insert(body);
             room
         } else {
-            sequences.reserved(b, element, sequence, count, end)
+            self.reserve(b, roots[at], element, sequence, count, end)
         };
         initial[at] = room;
         initial[at + 1] = b.convert(b.class(initial[at + 1]), front);
@@ -1098,8 +1099,34 @@ impl Pass<'_> {
         sequences.concat_bytes(b, element, &parts, dynamic)
     }
 
-    /// One element written at `end` of a sequence a counted loop made room
-    /// for before it began.
+    /// Whether the sequence of `len` in `root` is the empty list in the
+    /// image, whose buffer has no room and no claims to count.
+    fn starts_empty(&self, b: &Builder, root: ValueId, len: ValueId) -> bool {
+        b.constant_value(len) == Some(0)
+            && self.immortal.get_or_init(|| super::immortal(self.source))[root.index()]
+    }
+
+    /// The sequence `root` holds with room for `count` more elements at its
+    /// `end`: the buffer, nothing else holds, and where it starts there. One
+    /// that starts empty has nothing to copy or give up.
+    fn reserve(
+        &self,
+        b: &mut Builder,
+        root: ValueId,
+        element: sequence::Element<'_>,
+        sequence: BufferSlice,
+        count: ValueId,
+        end: End,
+    ) -> [ValueId; 2] {
+        let sequences = self.sequence_library();
+        if self.starts_empty(b, root, sequence.len) {
+            sequences.begun(b, element, count, end)
+        } else {
+            sequences.reserved(b, element, sequence, count, end)
+        }
+    }
+
+    /// One element written at `end` of a sequence that has room for it.
     fn write_reserved(
         &self,
         b: &mut Builder,
@@ -2179,6 +2206,22 @@ impl Pass<'_> {
                     );
                 }
                 let element = self.element(operands[0], shape);
+                let batch = self.reserved.batches.get(&results[0]);
+                if batch.is_some() || self.starts_empty(b, operands[0], len) {
+                    let sequence = BufferSlice::new(buffer, start, len);
+                    let count = u64::from(batch.copied().unwrap_or(1));
+                    let count = b.constant(Class::Word, count);
+                    self.record(Storage::Reserve);
+                    let [room, front] =
+                        self.reserve(b, operands[0], element, sequence, count, End::Front);
+                    return self.write_reserved(
+                        b,
+                        BufferSlice::new(room, front, len),
+                        End::Front,
+                        (shape, self.list_form(operands[0])),
+                        &claimed,
+                    );
+                }
                 self.record(Storage::Extend);
                 return self
                     .push(b, BufferSlice::new(buffer, start, len), element, &claimed)
@@ -2198,11 +2241,8 @@ impl Pass<'_> {
                     let element = self.element(old.buffer, shape);
                     let count = b.constant(Class::Word, u64::from(count));
                     self.record(Storage::Reserve);
-                    let sequences = self
-                        .sequences
-                        .as_ref()
-                        .expect("buffer helpers were requested");
-                    let [room, front] = sequences.reserved(b, element, sequence, count, End::Back);
+                    let [room, front] =
+                        self.reserve(b, operands[0], element, sequence, count, End::Back);
                     return self.write_reserved(
                         b,
                         BufferSlice::new(room, front, len),
@@ -2258,17 +2298,10 @@ impl Pass<'_> {
                 let operands = self.source.values(operands);
                 let buffer = v(operands[0]);
                 let [start, len, count] = [1, 2, 3].map(|at| word(b, v(operands[at])));
+                let element = self.element(operands[0], shape);
+                let sequence = BufferSlice::new(buffer, start, len);
                 return self
-                    .sequences
-                    .as_ref()
-                    .expect("buffer helpers were requested")
-                    .reserved(
-                        b,
-                        self.element(operands[0], shape),
-                        BufferSlice::new(buffer, start, len),
-                        count,
-                        End::Back,
-                    )
+                    .reserve(b, operands[0], element, sequence, count, End::Back)
                     .to_vec();
             }
             Op::BufferPrepend { operands, shape } => {

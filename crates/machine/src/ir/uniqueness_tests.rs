@@ -439,6 +439,79 @@ fn keeps_the_claim_taken_for_a_replacement() {
     }
 }
 
+/// What a refill writes beside the list taken out of an element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Beside {
+    /// The natural there before, with a claim for each write.
+    Kept,
+    /// That, with a claim for one write only.
+    ClaimedOnce,
+    /// Another natural.
+    Another,
+}
+
+/// An element of a list and a natural with the list taken out, by a write
+/// that leaves the natural, and then put back beside a natural.
+fn refilled(case: Beside) -> Program {
+    let (mut program, main) = test_support::program("main");
+    program.define(main, |b, _| {
+        let list = Class::Buffer(BUFFERS);
+        let shape = b.shape(&[list, Class::Natural]);
+        let [zero, one] = [0, 1].map(|value| b.constant(Class::Word, value));
+        let large = b.constant(Class::Natural, u64::MAX);
+        let nothing = b.buffer_empty(BUFFERS, shape);
+        let none = BufferSlice::new(nothing, zero, zero);
+        let [rows, start] = b.buffer_push(none, shape, &[nothing, large]);
+        let at = BufferPosition::new(rows, start);
+        let natural = b.buffer_field(Class::Natural, shape, at, 1);
+        b.claim(natural);
+        if case == Beside::Kept {
+            b.claim(natural);
+        }
+        let taken = BufferSlice::new(rows, start, one);
+        let [hole, start] = b.buffer_replace(taken, zero, shape, &[nothing, natural]);
+        let beside = if case == Beside::Another {
+            large
+        } else {
+            natural
+        };
+        let hole = BufferSlice::new(hole, start, one);
+        b.buffer_replace(hole, zero, shape, &[nothing, beside]);
+        b.ret(&[zero]);
+    });
+    program
+}
+
+/// What both writes leave as it was stays in the slot, on the first claim
+/// taken for it where there is one for each.
+#[test]
+fn keeps_what_a_refill_leaves_as_it_was() {
+    for (case, clears, claims) in [
+        (Beside::Kept, true, Some(1)),
+        (Beside::ClaimedOnce, true, None),
+        (Beside::Another, false, None),
+    ] {
+        let program = refilled(case);
+        validate(&program).unwrap();
+        let body = program.function(program.entry()).body().unwrap();
+        let writes: Vec<_> = program
+            .walk(body)
+            .filter(|(op, _)| matches!(op, Op::BufferReplace { .. }))
+            .map(|(_, results)| results[0])
+            .collect();
+        let found = unique(&program, &ownership::owned_parameters(&program), &|_| false);
+        assert_eq!(found.cleared.contains(&writes[0]), clears, "{case:?}");
+        assert_eq!(
+            found
+                .kept_claims
+                .get(&writes[1])
+                .map(|kept| kept.claims.len()),
+            claims,
+            "{case:?}"
+        );
+    }
+}
+
 #[test]
 #[expect(
     clippy::too_many_lines,

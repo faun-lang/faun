@@ -192,9 +192,9 @@ const EXAMPLES: [&str; 10] = [
 /// read it from an empty write, and each is recorded past "an empty write",
 /// which leaves with that count.
 const SIZES: &[(&str, [usize; 3])] = &[
-    // Targets with ample code space build the argument list with an empty
-    // growth check, managed queue compaction and inline append.
-    ("reading the count", [5280, 3591, 4673]),
+    // Targets with ample code space build the argument list with a buffer
+    // begun for its first element, managed queue compaction and inline append.
+    ("reading the count", [5552, 3591, 4894]),
     ("an empty write", [185, 64, 203]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,

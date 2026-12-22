@@ -17,6 +17,7 @@ emit barb --facts` shows the result.
   position in one fits a word.
 - A total: at most the walk's count times the most a step adds.
 - A list built `w * h` long: a position in it divided by `w` is at most `h`.
+  A side may be a parameter less a constant, as `w - 2` is inside a border.
 - An operation: a remainder is below its divisor, and a checked product
   bounds its operands.
 - The target, for a value from outside: a byte read from a file is a byte

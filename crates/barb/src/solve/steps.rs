@@ -722,11 +722,12 @@ mod tests {
 
     #[test]
     fn the_quotient_bound_requires_an_invariant_factor_on_every_entry() {
-        use crate::solve::ProductLimit;
+        use crate::solve::{Divisor, ProductLimit};
 
+        let whole = Divisor::whole(2);
         let product = ProductLimit {
             product: 0,
-            divisor: 2,
+            divisor: whole,
             high: 17,
         };
         let values = [Bounds::ANY, Bounds::at(2), Bounds::ANY];
@@ -737,13 +738,44 @@ mod tests {
             let entry = pair
                 .entry(&values, None, std::slice::from_ref(&product))
                 .unwrap();
-            assert_eq!(pair.quotient(&entry, 1, 2), (step == 0).then_some(19));
+            assert_eq!(pair.quotient(&entry, 1, whole), (step == 0).then_some(19));
             let mut joined = Some(entry);
             pair.entry(&values, None, &[])
                 .unwrap()
                 .merge(&mut joined, None);
-            assert_eq!(pair.quotient(joined.as_ref().unwrap(), 1, 2), None);
+            assert_eq!(pair.quotient(joined.as_ref().unwrap(), 1, whole), None);
         }
+    }
+
+    #[test]
+    fn the_quotient_bound_is_by_the_anchor_less_what_every_entry_takes_off() {
+        use crate::solve::{Divisor, ProductLimit};
+
+        let less = |less| Divisor { param: 2, less };
+        let product = |divisor| ProductLimit {
+            product: 0,
+            divisor,
+            high: 17,
+        };
+        let values = [Bounds::ANY, Bounds::at(0), Bounds::ANY];
+        let edges = moves(&[&[Some(-1), Some(1), Some(0)]], None);
+        let plan = Loop::new(&edges, 3, Caps::default()).unwrap();
+        let pair = &plan.pairs[0];
+        let entry = |divisor| pair.entry(&values, None, &[product(divisor)]).unwrap();
+        let inside = entry(less(2));
+        assert_eq!(pair.quotient(&inside, 1, less(2)), Some(17));
+        assert_eq!(pair.quotient(&inside, 1, less(0)), None);
+        // A sum past what it is where the divisor is nought has the anchor
+        // past what is taken off it.
+        assert_eq!(pair.anchors_past(&inside, 1).collect::<Vec<_>>(), [(2, 3)]);
+        assert_eq!(pair.anchors_past(&inside, 0).count(), 0);
+        let mut joined = Some(inside);
+        entry(less(3)).merge(&mut joined, None);
+        let joined = joined.unwrap();
+        for by in [0, 2, 3] {
+            assert_eq!(pair.quotient(&joined, 1, less(by)), None);
+        }
+        assert_eq!(pair.anchors_past(&joined, 1).count(), 0);
     }
 
     #[test]

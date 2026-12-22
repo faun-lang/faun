@@ -1414,13 +1414,27 @@ struct CallInputs {
     from_itself: bool,
 }
 
-/// The argument at `product` is the argument at `divisor` times a value
-/// no greater than `high`. The other factor need not be passed.
+/// The argument at `product` is `divisor` times a value no greater than
+/// `high`. The other factor need not be passed.
 #[derive(Clone, Debug)]
 struct ProductLimit {
     product: usize,
-    divisor: usize,
+    divisor: Divisor,
     high: u64,
+}
+
+/// The parameter or argument at `param` with `less` taken off it, down to
+/// nought, as a walk of the inside of a grid divides by `width - 2`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Divisor {
+    param: usize,
+    less: u64,
+}
+
+impl Divisor {
+    const fn whole(param: usize) -> Self {
+        Self { param, less: 0 }
+    }
 }
 
 /// What the walk has evaluated so far.

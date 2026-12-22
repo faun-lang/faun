@@ -155,7 +155,7 @@ pub(super) fn inline_loops(program: &mut Program) {
 
 /// Copy into each loop the small helpers it still calls: see
 /// [`Inlining::helper_loops`]. A copy meets the loop's own values, so each
-/// such loop is simplified again and what that leaves unread is removed.
+/// such loop is simplified again.
 pub(super) fn inline_helpers(program: &mut Program) {
     let limits = InlineLimits::for_program(program);
     let recognised = program.recognised().clone();
@@ -174,7 +174,6 @@ pub(super) fn inline_helpers(program: &mut Program) {
         Some(&loops),
     );
     resimplify(program, &loops);
-    super::cleanup::unused(program, &loops);
 }
 
 pub(super) fn reinline(program: &mut Program, changed: &[FnId]) {
@@ -232,10 +231,6 @@ pub(super) fn reread(program: &mut Program) {
             FoldLimits::default(),
             Some(&reading),
         );
-        // What was built only to be read through is no longer read, and a
-        // value left built would still count as read by what built it. The
-        // rest stays where cleanup placed it.
-        super::cleanup::unused(program, &reading);
     }
 }
 
@@ -979,8 +974,7 @@ impl Rewrite<'_> {
     }
 
     /// Two writes to the same position have the effect of the last alone,
-    /// even out of bounds. Keep a deliberate clear across work that could
-    /// reuse the displaced element's buffer (as in `Map.update_or`).
+    /// even out of bounds.
     fn overwritten(&mut self, called: FnId, args: &[Atom], scope: &mut Scope) -> Option<Atom> {
         let &[list, at, value] = args else {
             return None;
@@ -994,24 +988,6 @@ impl Rewrite<'_> {
         if called != first || at != place || self.shadowed.iter().any(|&(i, _)| i > list.0.index())
         {
             return None;
-        }
-        // Follow the path into enclosing matches. Pattern fields bind
-        // existing values and do no work of their own.
-        for &id in self.written[list.0.index() + 1..scope.level]
-            .iter()
-            .flatten()
-        {
-            match self.program.expr(id) {
-                Expr::Atom(_) | Expr::Static(_) => (),
-                Expr::Con(ctor, _) => {
-                    let owner = self.program.ctor(ctor).owner;
-                    if super::sequence::sequence(self.program, owner).is_some() {
-                        return None;
-                    }
-                }
-                Expr::Call(f, _) if self.op(f).is_some() => (),
-                _ => return None,
-            }
         }
         Some(self.emit(called, &[original, at, value], scope))
     }

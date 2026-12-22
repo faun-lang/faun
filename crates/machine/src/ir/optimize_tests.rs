@@ -2558,6 +2558,33 @@ fn narrows_a_branch_result_to_what_its_arms_answer() {
     assert_eq!(branch_classes(&narrowed), [Class::Bounded(bounds)]);
 }
 
+/// `if (x < 10) == 0 then 3 else x` answers less than ten too, and with
+/// its arms the other way round, `x` past the test, nothing is bounded.
+#[test]
+fn narrows_under_a_test_found_not_to_hold() {
+    for (bounded, classes) in [(true, vec![up_to(9)]), (false, vec![])] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let x = opaque(b, 3);
+            let [zero, three, ten] = [0, 3, 10].map(|value| b.constant(Class::Word, value));
+            let under = b.compare(Relation::Less, x, ten);
+            let past = b.compare(Relation::Equal, under, zero);
+            let arms = if bounded { [three, x] } else { [x, three] };
+            let word = [Class::Word];
+            let held = b.if_(
+                past,
+                &word,
+                |b| b.yield_(&arms[..1]),
+                |b| b.yield_(&arms[1..]),
+            );
+            b.ret(&held);
+        });
+        let narrowed = super::branch_bounds::narrow_branches(&p, None);
+        let found = narrowed.map_or(vec![], |narrowed| branch_classes(&narrowed));
+        assert_eq!(found, classes);
+    }
+}
+
 /// An arm that answers `x` past the test bounds nothing, so the branch's
 /// result stays a word.
 #[test]

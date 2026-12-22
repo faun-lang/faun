@@ -51,6 +51,25 @@ pub(super) fn simplify_orders(source: &Program, optimization: Optimization) -> P
     }
 }
 
+/// [`simplify_orders`], if `source` still compares two floats by rank.
+#[must_use]
+pub(super) fn simplify_left_orders(
+    source: &Program,
+    optimization: Optimization,
+) -> Option<Program> {
+    let wrote = Wrote::of(source);
+    let mut ops = source.regions.ids().flat_map(|region| source.walk(region));
+    ops.any(|(op, _)| match *op {
+        Op::Compare {
+            relation,
+            left,
+            right,
+        } => wrote.orders(source, relation, [left, right]),
+        _ => false,
+    })
+    .then(|| simplify_orders(source, optimization))
+}
+
 /// The program simplified, and whether a float's order was rewritten.
 fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
     let lowered_for = match optimization {
