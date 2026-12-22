@@ -1,0 +1,13 @@
+import std {close_after!}
+import std.host {Files, InputFile, IoError}
+
+opened! : Files => Result(InputFile, IoError)
+opened!(files) -> close_after!(files.open!("a.txt")?, |file| Ok(file))
+
+main!(host) -> opened!(host.files) is (
+  Ok(file) then (
+    _ = file.close!()
+    host.exit!(0)
+  )
+  Error(_) then host.exit!(1)
+)

@@ -24,6 +24,7 @@ impl<'f, 'a> Walk<'f, 'a> {
             parameters_site,
             flow: BranchFlow::Continues,
             destructured: HashSet::default(),
+            taken_by_lambda: HashMap::default(),
             fields: HashMap::default(),
         }
     }

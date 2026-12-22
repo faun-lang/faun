@@ -1,7 +1,7 @@
 use super::{
     Consumption, Contract, Created, Creation, DroppedResource, ExprKind, FunctionKey, GoneBy,
-    Origin, PassError, Path, PathEnd, Place, ResourceError, ResourceSlot, State, Symbol, Walk,
-    WalkContext, d, is_local, place,
+    Instance, LambdaParameter, Origin, PassError, Path, PathEnd, Place, ResourceError,
+    ResourceSlot, State, Symbol, Walk, WalkContext, d, is_local, place,
 };
 
 impl Walk<'_, '_> {
@@ -44,6 +44,16 @@ impl Walk<'_, '_> {
             }
         }
         self.consume_local_arguments(arguments, contract);
+        if let Instance::Lambda(_) = callee.instance
+            && let Some(&lambda) = self.facts.functions.get(callee)
+        {
+            for (parameter, argument) in arguments.iter().enumerate() {
+                if contract(parameter) == Contract::Taken {
+                    let taker = LambdaParameter { lambda, parameter };
+                    self.taken_by_lambda.insert(place(argument), taker);
+                }
+            }
+        }
         if self.facts.carries(expr.ty) {
             let created = Created {
                 resource: self.facts.resource_in(expr.ty),
@@ -240,6 +250,14 @@ impl Walk<'_, '_> {
 
     /// A resource used again at `expr`, which was consumed at `gone`.
     pub(super) fn used_twice(&self, expr: &d::Expr, gone: Place) -> PassError {
+        if let Some(consumed) = self.consumed_by_lambda(gone) {
+            let error = ResourceError::ConsumedByLambda {
+                resource: self.facts.called(self.facts.resource_in(expr.ty)),
+                function: self.facts.name(self.function).to_owned(),
+                again: place(expr),
+            };
+            return error.at(consumed);
+        }
         let is_partly_consumed = self
             .local(expr)
             .is_some_and(|slot| self.fields.contains_key(&slot));
@@ -250,6 +268,13 @@ impl Walk<'_, '_> {
             is_partly_consumed,
         };
         error.at(place(expr))
+    }
+
+    /// Where a lambda consumed what it was passed at `gone`.
+    fn consumed_by_lambda(&self, gone: Place) -> Option<Place> {
+        let LambdaParameter { lambda, parameter } = *self.taken_by_lambda.get(&gone)?;
+        let (paths, _) = self.facts.paths(lambda, self.known);
+        paths.iter().find_map(|path| path.taken_at(parameter))
     }
 
     pub(super) fn gone_by(&self, gone: Place) -> GoneBy {
