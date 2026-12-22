@@ -29,18 +29,10 @@ Slot(k, v) : [Filled(k, v), Removed].(
 Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # The empty map.
   #
-  # The same as `seeded(0)`.
+  # The same as `with_seed(0)`.
   empty : Map(k, v)
-  empty = seeded(0)
+  empty = with_seed(0)
   expect Map.empty.is_empty()
-
-  # Returns an empty map that hashes keys with the given seed.
-  #
-  # The seed affects neither insertion order nor equality. When the keys come
-  # from untrusted input, use a seed from the host's `Entropy`.
-  seeded : U64 -> Map(k, v)
-  seeded(seed) -> Map({seed: seed, slots: [], index: List.repeat(0, 16), size: 0})
-  expect Map.seeded(7).insert("a", 1) == Map.empty.insert("a", 1)
 
   # Returns a map of the list's key and value pairs.
   #
@@ -69,6 +61,15 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   expect Map.counted(["a", "b", "a"]).to_list() == [("a", 2), ("b", 1)]
   expect Map.counted([0].drop(1)).is_empty()
   expect Map.counted(["a"]).get("z").ok_or(0) == 0
+
+  # Returns an empty map that hashes keys with the given seed.
+  #
+  # The seed affects neither insertion order nor equality. When the keys come
+  # from untrusted input, use a seed from the host's `Entropy`.
+  with_seed : U64 -> Map(k, v)
+  with_seed(seed) -> Map({seed: seed, slots: [], index: List.repeat(0, 16), size: 0})
+  expect Map.with_seed(7).is_empty()
+  expect Map.with_seed(7).insert("a", 1) == Map.of_list([("a", 1)])
 
   # Returns the number of entries in the map.
   #
