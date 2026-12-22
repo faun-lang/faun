@@ -546,6 +546,32 @@ fn checked_message(source: &str) -> Result<(), String> {
         .map_err(|failure| failure.message)
 }
 
+#[test]
+fn arithmetic_requires_matching_operands_only_in_operator_form() {
+    for (op, name) in [
+        ("+", "add"),
+        ("-", "sub"),
+        ("*", "mul"),
+        ("/", "div"),
+        ("%", "mod"),
+    ] {
+        let source =
+            format!("apply : (a, Nat) -> a where a.{name} : (a, Nat) -> a\napply(x, n) -> ");
+        assert_eq!(checked_message(&format!("{source}x.{name}(n)")), Ok(()));
+        assert_eq!(
+            checked_message(&format!("{source}x {op} n")),
+            Err("mismatched types".to_owned()),
+            "{op}"
+        );
+    }
+}
+
+#[test]
+fn arithmetic_leaves_the_result_type_to_the_method() {
+    let source = "product : (a, a) -> b where a.mul : (a, a) -> b\nproduct(x, y) -> x * y\n";
+    assert_eq!(checked_message(source), Ok(()));
+}
+
 const PAYLOAD: &str = "T1 : [A1(Nat), C1([Bad, Worse])]\n";
 
 /// A payload is the closed row its constructor declares, even where the

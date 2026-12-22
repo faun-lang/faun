@@ -4,7 +4,7 @@
 //! is. Each is settled once unification has said what it can, at the end
 //! of a binding, a clause, or a group of definitions inferred together.
 
-use crate::ast::Arrow;
+use crate::ast::{Arrow, BinaryOp};
 use crate::literal::{IntegerLiteral, Notation, Sign};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -76,7 +76,7 @@ impl Checker<'_> {
     pub(super) fn method(
         &mut self,
         module: ModuleId,
-        site: ExpressionSite,
+        expression: &h::Expr,
         MethodName {
             receiver,
             name,
@@ -88,6 +88,17 @@ impl Checker<'_> {
         let places = Places {
             receiver: receiver.span,
             member,
+            arithmetic: matches!(
+                expression.kind,
+                h::ExprKind::Binary(
+                    BinaryOp::Add
+                        | BinaryOp::Subtract
+                        | BinaryOp::Multiply
+                        | BinaryOp::Divide
+                        | BinaryOp::Remainder,
+                    ..
+                )
+            ),
             arguments: arguments.iter().map(|argument| argument.span).collect(),
         };
         let marks = self.marks();
@@ -102,7 +113,11 @@ impl Checker<'_> {
                 }),
                 |member| Callee::method(member, None).argument(at, arguments.len()),
             );
-            self.record_cause(module, argument, &ty, cause);
+            if places.arithmetic {
+                self.expect_type(module, argument, &ty, &receiver_type, cause)?;
+            } else {
+                self.record_cause(module, argument, &ty, cause);
+            }
             if member.is_none() {
                 let operand = TypedSpan {
                     span: argument.span,
@@ -129,7 +144,10 @@ impl Checker<'_> {
         }
         Ok(self.defer_method(
             module,
-            site,
+            ExpressionSite {
+                site: expression.site,
+                span: expression.span,
+            },
             MethodCall {
                 receiver: receiver_type,
                 name,
