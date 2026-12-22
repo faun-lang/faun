@@ -48,9 +48,6 @@ enum Node {
     Repeated(Box<Self>),
     /// Indexes [`Grammar::terminals`].
     Token(usize),
-    /// `BREAK`: the next token begins a line. It reads no token, so the
-    /// LL(1) analysis sees nothing.
-    Break,
     Rule(usize),
 }
 
@@ -226,7 +223,7 @@ impl Grammar {
         match node {
             Node::Sequence(items) => items.iter().all(|item| self.nullable(item)),
             Node::Choice(branches) => branches.iter().any(|branch| self.nullable(branch)),
-            Node::Optional(_) | Node::Repeated(_) | Node::Break => true,
+            Node::Optional(_) | Node::Repeated(_) => true,
             Node::Token(_) => false,
             Node::Rule(rule) => self.nullable[*rule],
         }
@@ -249,7 +246,6 @@ impl Grammar {
             }),
             Node::Optional(inner) | Node::Repeated(inner) => self.first(inner),
             Node::Token(terminal) => Kinds::one(*terminal),
-            Node::Break => Kinds::default(),
             Node::Rule(rule) => self.first[*rule],
         }
     }
@@ -276,7 +272,7 @@ impl Grammar {
             }
             Node::Optional(inner) => self.visit(inner, after, seen),
             Node::Repeated(inner) => self.visit(inner, after.with(self.first(inner)), seen),
-            Node::Token(_) | Node::Rule(_) | Node::Break => {}
+            Node::Token(_) | Node::Rule(_) => {}
         }
     }
 
@@ -323,9 +319,9 @@ impl Grammar {
         conflicts
     }
 
-    fn reads(&self, tokens: &[Token], source: &str) -> Result<(), usize> {
+    fn reads(&self, tokens: &[Token]) -> Result<(), usize> {
         let mut at = 0;
-        self.read_node(&self.rules[0], tokens, source, &mut at)?;
+        self.read_node(&self.rules[0], tokens, &mut at)?;
         if at == tokens.len() { Ok(()) } else { Err(at) }
     }
 
@@ -334,35 +330,29 @@ impl Grammar {
         self.terminals.iter().position(|terminal| *terminal == kind)
     }
 
-    fn read_node(
-        &self,
-        node: &Node,
-        tokens: &[Token],
-        source: &str,
-        at: &mut usize,
-    ) -> Result<(), usize> {
+    fn read_node(&self, node: &Node, tokens: &[Token], at: &mut usize) -> Result<(), usize> {
         let next = self.terminal_at(tokens, *at);
         match node {
             Node::Sequence(items) => items
                 .iter()
-                .try_for_each(|item| self.read_node(item, tokens, source, at)),
+                .try_for_each(|item| self.read_node(item, tokens, at)),
             Node::Choice(branches) => {
                 let branch = branches
                     .iter()
                     .find(|branch| self.first(branch).has(next))
                     .or_else(|| branches.iter().find(|branch| self.nullable(branch)))
                     .ok_or(*at)?;
-                self.read_node(branch, tokens, source, at)
+                self.read_node(branch, tokens, at)
             }
             Node::Optional(inner) => {
                 if self.first(inner).has(next) {
-                    self.read_node(inner, tokens, source, at)?;
+                    self.read_node(inner, tokens, at)?;
                 }
                 Ok(())
             }
             Node::Repeated(inner) => {
                 while self.first(inner).has(self.terminal_at(tokens, *at)) {
-                    self.read_node(inner, tokens, source, at)?;
+                    self.read_node(inner, tokens, at)?;
                 }
                 Ok(())
             }
@@ -374,11 +364,7 @@ impl Grammar {
                     Err(*at)
                 }
             }
-            Node::Rule(rule) => self.read_node(&self.rules[*rule], tokens, source, at),
-            Node::Break => match tokens.get(*at) {
-                Some(token) if !token.begins_line(source) => Err(*at),
-                _ => Ok(()),
-            },
+            Node::Rule(rule) => self.read_node(&self.rules[*rule], tokens, at),
         }
     }
 
@@ -460,7 +446,6 @@ impl Reader<'_> {
             "[" => Node::Optional(Box::new(closed(self, "]"))),
             "{" => Node::Repeated(Box::new(closed(self, "}"))),
             "(" => closed(self, ")"),
-            "BREAK" => Node::Break,
             name if name.starts_with(|c: char| c.is_ascii_lowercase()) => Node::Rule(
                 *self
                     .index
@@ -521,7 +506,7 @@ pub(crate) fn repository_sources() -> impl Iterator<Item = (String, String)> {
 
 fn parse_with_both(grammar: &Grammar, label: &str, source: &str) -> bool {
     let tokens = lex::lex(source).expect("a small source");
-    let grammar_reads = grammar.reads(&tokens, source);
+    let grammar_reads = grammar.reads(&tokens);
     let parser_reads = super::grammar::parse(&tokens, source).errors.is_empty();
     assert_eq!(
         grammar_reads.is_ok(),
@@ -581,6 +566,11 @@ const ACCEPTED: &[&str] = &[
     "f([x, *r], {a, *}) if x.p(|y| y) ^ !a then\n  r\nf(_, _) if\n  (a, b) == c then 0\n",
     "T : [A, B].(\n  f(A) if g then 1\n  f(_) -> 0\n)\n",
     "",
+    "main! : Host => [] main!(host) -> 0\n",
+    "a = 1 b = 2 f(x) -> (y = x z = y (z, y)) T : Nat.(zero = 0 one = 1)\n",
+    "f(x) -> x is (A then 1 (B, C) then 2 D if a then 3 if b then 4 _ return 0)\n",
+    "f(x) -> x is (\n  A\n  if a then 1\n  _ then 0\n)\n",
+    "f(x) -> (if x return 1 y = x if y then 2 else 3)\n",
     "x = 1\nT : Nat.(\n  zero = 0\n)\n",
     "table =\n  [1, 2]\n",
     "f(x) -> if x > 0 then -x if x == 0 then 0 else x.abs() + 1\n",
@@ -612,7 +602,6 @@ const ACCEPTED: &[&str] = &[
 /// Programs both reject.
 const REJECTED: &[&str] = &[
     "f : a -> a where a.zero : a b.one : b\n",
-    "main! : Host => [] main!(host) -> 0\n",
     "Name = 1 + 2\n",
     "f(x) -> g.{_, a}\n",
     "f(x) -> g.{_.a: x, b}\n",
@@ -906,10 +895,7 @@ fn each_late_check_rejects_what_the_grammar_reads() {
     }
     for &(check, source) in LATE {
         let tokens = lex::lex(source).expect("a small source");
-        assert!(
-            grammar.reads(&tokens, source).is_ok(),
-            "the grammar reads {source}"
-        );
+        assert!(grammar.reads(&tokens).is_ok(), "the grammar reads {source}");
         let error = first_error(source).unwrap_or_else(|| panic!("{source} is rejected"));
         assert_eq!(error.late, Some(check), "{source}: {}", error.message);
     }
@@ -930,7 +916,7 @@ fn only_late_checks_reject_what_the_grammar_reads() {
         };
         let tokens = lex::lex(&source).expect("a small source");
         assert!(
-            grammar.reads(&tokens, &source).is_err() || error.late.is_some(),
+            grammar.reads(&tokens).is_err() || error.late.is_some(),
             "{}: {source}",
             error.message
         );
@@ -1022,16 +1008,27 @@ fn tree_sitter_declares_one_conflict() {
     let rules = tree_sitter_section("rules")
         .filter(|line| line.starts_with("    \"") && line.ends_with(": {"))
         .count();
-    assert!(rules <= 82, "{rules} tree-sitter rules: {INVARIANT}");
+    assert!(rules <= 81, "{rules} tree-sitter rules: {INVARIANT}");
     assert!(rules > 40, "the rules of `grammar.json` are found");
 }
 
-/// Commas, operators and words stand between operands everywhere, so the
-/// lexer can read a `(`, `-` or `*` by whether an operand ends before it.
+/// Commas, operators and words stand between operands within a line, so a
+/// line ends where an operand follows another, and a missing comma is an
+/// error inside brackets.
 #[test]
 fn operands_stand_side_by_side_only_in_an_import() {
-    // Lines meet at a line break, which the end of the text stands for.
-    let grammar = Grammar::read(&GRAMMAR.replace("BREAK", "EOF"));
+    // `EOF` before each rule that begins a line keeps two lines apart.
+    let words = words(GRAMMAR);
+    let mut parted = String::new();
+    for (at, word) in words.iter().enumerate() {
+        let begins_line = matches!(*word, "line" | "arms" | "next-line" | "line-value");
+        if begins_line && words.get(at + 1) != Some(&"=") {
+            parted.push_str("EOF ");
+        }
+        parted.push_str(word);
+        parted.push(' ');
+    }
+    let grammar = Grammar::read(&parted);
     let begins_operand = |kind: Kind| {
         super::grammar::can_begin_expr(kind)
             && !matches!(kind, Kind::Minus | Kind::Bang | Kind::EqEq | Kind::KwIf)
@@ -1056,6 +1053,32 @@ fn operands_stand_side_by_side_only_in_an_import() {
     pairs.sort_unstable();
     pairs.dedup();
     assert_eq!(pairs, ["Ident LBrace"], "{INVARIANT}");
+}
+
+/// Every line of a program may stand on one row: a space in place of each
+/// line break and comment gives the same tree.
+#[test]
+fn line_breaks_change_no_tree() {
+    let programs = repository_programs()
+        .into_iter()
+        .chain(ACCEPTED.iter().map(|&source| SourceFile {
+            path: source.to_owned(),
+            source: source.to_owned(),
+        }));
+    for SourceFile { path, source } in programs {
+        let Ok(module) = super::parse(&source) else {
+            continue;
+        };
+        let mut row = String::with_capacity(source.len());
+        for token in lex::lex(&source).expect("a small source") {
+            let start = usize::try_from(token.start).expect("u32 fits usize");
+            // One space for each byte keeps every span.
+            row.extend(std::iter::repeat_n(' ', start - row.len()));
+            row.push_str(token.text(&source));
+        }
+        let read = super::parse(&row).unwrap_or_else(|errors| panic!("{path}: {errors:?}"));
+        assert!(read == module, "{path}: {INVARIANT}");
+    }
 }
 
 #[test]

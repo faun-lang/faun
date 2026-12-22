@@ -20,10 +20,10 @@ look-ahead; space and indentation mean nothing; few keywords.
 - **Space means nothing else** outside a string: `[a -b]` is `[a - b]`. A
   missing comma can so become a subtraction, which only its type may report.
 - **A line ends where what follows cannot continue it,** since two operands
-  never stand side by side. A long condition breaks before or after its `&`.
+  never stand side by side in one. A long condition breaks before or after
+  its `&`, and `a = 1 b = 2` is two lines, which a formatter would part.
   A block's line or an arm that begins with a prefix, `-x` or `==x`, takes
   parentheses.
-- **Lines are written one to a line.**
 
 ```ruby
 within : (Nat, Nat) -> Bool
@@ -34,8 +34,9 @@ expect within(3, 5)
 ```
 
 **Why commas?** Every reader expects them, an argument such as `r * 10`
-needs no parentheses, and a missing operator is an error at the gap. The
-syntax had none until September 2026, and then spacing decided what `-`, `*`
+needs no parentheses, and a missing operator inside brackets is an error at
+the gap. In a block it begins a line, `y = a` and `b`, so the value unread or
+of the wrong type is what is reported. The syntax had none until September 2026, and then spacing decided what `-`, `*`
 and `|` meant. The cost is about 3% longer lines, most of it in clause
 heads.
 
@@ -73,13 +74,13 @@ number in its test together. The tests are in `src/ebnf.rs` and `src/lex.rs`.
      unless it begins `!=`.
   3. `Splice`: `${` begins ordinary tokens up to the next `}`, with no
      string, `{` or comment in it.
-- **Two operands never stand side by side,** but for an import's `name {`.
-  So the token before a `-`, `*` or `==` says what it is, a line needs
-  no token to end it, and every construct has a word between its head and its
-  body. (`operands_stand_side_by_side_only_in_an_import`)
-- **Space means nothing between tokens** but before a call's `(`, so a
-  formatter that keeps those touching cannot change a program.
-  (`lexes_operators_whatever_the_space`, `a_call_touches_what_it_calls`)
+- **Two operands never stand side by side in a line,** but for an import's
+  `name {`. So the token before a `-`, `*` or `==` says what it is, a line
+  needs no token to end it, and every construct has a word between its head
+  and its body. (`operands_stand_side_by_side_only_in_an_import`)
+- **Space and line breaks mean nothing between tokens** but before a call's
+  `(`, so a formatter that keeps those touching cannot change a program.
+  (`line_breaks_change_no_tree`, `a_call_touches_what_it_calls`)
 - **Indentation means nothing.** After an error, the parser only reports
   nothing on the lines indented below it. (`indentation_changes_no_token`)
 - **No symbol table.** A capitalised word is a type or a constructor, and a
@@ -94,7 +95,7 @@ number in its test together. The tests are in `src/ebnf.rs` and `src/lex.rs`.
   (`one_regular_expression_reads_every_string`)
 - **Size:** 10 keywords, 30 spellings of punctuation, 17 infix operators on 7
   levels, 2 prefix operators, and 59 productions with 148 alternatives. The
-  editor grammar has 82 rules, 1 declared conflict and a scanner with no
+  editor grammar has 81 rules, 1 declared conflict and a scanner with no
   state. (`keywords_are_the_listed_ten`,
   `operators_and_their_levels_are_counted`,
   `grammar_is_no_larger_than_pinned`, `tree_sitter_declares_one_conflict`)

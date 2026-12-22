@@ -23,6 +23,13 @@ impl Unexpected<'_> {
         self.known_mistake().unwrap_or_else(|| self.in_faun())
     }
 
+    /// Reports a mistake with a fix, and nothing where only the expected
+    /// token would be named.
+    pub(crate) fn mistake(&self) -> Option<SyntaxError> {
+        self.known_mistake()
+            .or_else(|| self.likely_fix().map(|_| self.in_faun()))
+    }
+
     /// Reports a mistake that says more than which token was expected.
     pub(crate) fn known_mistake(&self) -> Option<SyntaxError> {
         self.unfinished_line()

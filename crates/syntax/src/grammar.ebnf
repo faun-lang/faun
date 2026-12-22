@@ -5,18 +5,17 @@
    Editors read by its port in `editors/tree-sitter-faun`: change both.
 
    Terminals are token kinds: quoted, as spelled, or named in capitals.
-   Space means nothing, and no token marks a line's end: a line ends where
-   the next token cannot continue it, since two operands never stand side
-   by side. The lexer reads one token by whether it touches the last:
+   Space means nothing, and a line break is a space: a line ends where the
+   next token cannot continue it, since two operands never stand side by
+   side in one. The lexer reads one token by whether it touches the last:
      CALL_PAREN  `(` touching an operand: a call's, or a type's; any other
                  `(` groups, so one after an operand begins the next line
    A `-`, `*` or `==` after an operand is infix, and elsewhere a prefix, a
    rest or a pattern's, so a block's line or an arm beginning `-` or `==`
-   goes on with the one before; one beginning `(-` does not. BREAK reads
-   no token, and says that the next begins a line: lines are written one to
-   a line. A splice ends at its first `}`: between SPLICE_START and SPLICE_END
-   the lexer reads no string, no `{` and no comment, so a whole string is
-   one regular expression.
+   continues the one before; one beginning `(-` does not. A splice ends at
+   its first `}`: between SPLICE_START and SPLICE_END the lexer reads no
+   string, no `{` and no comment, so a whole string is one regular
+   expression.
 
    Elements are parted by commas, and a sequence may end with one: each
    `xs = x [ "," [ xs ] ]` below is one or more `x`, commas between, and
@@ -24,11 +23,11 @@
 
    A pattern is written as the expression that builds what it matches, so a
    binding and a clause's arguments are expressions here; the parser makes
-   each a pattern once its line says it is one. A line is one item whole: a body of
-   several lines is a block, and a `where` list's constraints are joined by
-   `&`. *)
+   each a pattern once its line says it is one. A line is one item whole: a
+   body of several lines is a block, and a `where` list's constraints are
+   joined by `&`. *)
 
-file              = [ line { BREAK line } ] EOF ;
+file              = { line } EOF ;
 
 (* A keyword's line, or a name and what follows it. After a type's name,
    and its parameters, `=` names a type; after a value's name, `=` gives
@@ -70,7 +69,7 @@ any-name          = NAME | EFFECT | TYPE ;
    function type's parameters are the parenthesized types before its arrow,
    or the one type there: `(Nat, Nat) -> Nat`, `Nat -> Nat`. *)
 typed             = type [ constraints ] [ methods ] ;
-methods           = "." "(" [ line { BREAK line } ] ")" ;
+methods           = "." "(" { line } ")" ;
 
 (* Constraints are joined by `&`, which no type contains. *)
 constraints       = "where" constraint { "&" constraint } ;
@@ -166,13 +165,13 @@ exprs             = expr [ "," [ exprs ] ] ;
    `)` one value grouped, where the line is one. After `is`, `if` begins
    arms too. That a tuple's member and an arm's pattern are values is told
    after parsing. *)
-parenthesized     = block-line [ "," [ exprs ] | ( "then" plain | leave ) [ BREAK arms ] | lines ] ;
-matched           = block-line [ "," [ exprs ] | arm-tail | BREAK line-value [ lines ] ] ;
+parenthesized     = block-line [ "," [ exprs ] | ( "then" plain | leave ) [ arms ] | lines ] ;
+matched           = block-line [ "," [ exprs ] | arm-tail | line-value [ lines ] ] ;
 (* Arms a line apiece, which an `is` takes: `x is (P then a` … `)`. Arms no
    `is` takes are refused after parsing, and so is an arm leaving where its
    `is` is not a line's value or a body's answer. *)
 arms              = line-plain arm-tail ;
-arm-tail          = ( "then" plain | leave | guards [ otherwise ] ) [ BREAK arms ] ;
+arm-tail          = ( "then" plain | leave | guards [ otherwise ] ) [ arms ] ;
 (* A block's lines: bindings, leaving lines and values. A line beginning
    `if` is a choice, or, where a leave follows its condition, a line leaving
    where the condition holds and continuing with the line below where it
@@ -181,7 +180,7 @@ arm-tail          = ( "then" plain | leave | guards [ otherwise ] ) [ BREAK arms
    answers its last line
    where that is a value, and `{}` where it is a binding or a leaving line;
    that is told after parsing. *)
-lines             = BREAK next-line { BREAK next-line } ;
+lines             = next-line { next-line } ;
 block-line        = choice-line | plain [ line-tail ] ;
 next-line         = choice-line | line-value ;
 choice-line       = condition ( leave | "then" plain [ guards ] otherwise ) ;

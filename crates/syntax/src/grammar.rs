@@ -37,6 +37,7 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
         errors: Vec::new(),
         tree: Tree::default(),
         stacks: Stacks::default(),
+        joints: Vec::new(),
     };
     let mut grouping = Grouping::new(source, None);
     parser.lines(Enclosing::File, |parser, line, span| {
@@ -56,6 +57,7 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
         },
         first_error,
         errors: parser.errors,
+        joints: parser.joints,
     }
 }
 
@@ -63,6 +65,7 @@ pub(crate) struct File {
     pub(crate) module: Module,
     pub(crate) first_error: Option<SyntaxError>,
     pub(crate) errors: Vec<SyntaxError>,
+    pub(crate) joints: Vec<Joint>,
 }
 
 struct Parser<'a> {
@@ -77,6 +80,39 @@ struct Parser<'a> {
     errors: Vec<SyntaxError>,
     tree: Tree,
     stacks: Stacks,
+    joints: Vec<Joint>,
+}
+
+/// Where a line follows another on the same row. What another language would
+/// write there, `let x = 1` or `f x`, reads as two lines, and an error after
+/// it is most likely that one mistake.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Joint {
+    /// The index of the second line's first token.
+    pub(crate) at: usize,
+    /// The index of the first token of the item the first line is in.
+    line: usize,
+}
+
+impl Joint {
+    /// The mistake here that `error` follows from, if a known one.
+    pub(crate) fn mistake(
+        self,
+        error: &SyntaxError,
+        tokens: &[Token],
+        source: &str,
+    ) -> Option<SyntaxError> {
+        let unexpected = Unexpected {
+            tokens,
+            line: self.line,
+            at: self.at,
+            source,
+            expected: &["a new line"],
+        };
+        let mut mistake = unexpected.mistake()?;
+        mistake.late = error.late;
+        Some(mistake)
+    }
 }
 
 /// What the conditions of an `if` choose the result of.
@@ -265,15 +301,62 @@ impl Parser<'_> {
         self.current = self.tokens[at];
     }
 
-    /// Whether a line break stands before the next token, which begins a
-    /// line of a block or of arms.
+    /// Whether a line break stands before the next token. It words errors and
+    /// recovers from them, and decides nothing about a valid program.
     fn breaks_line(&self) -> bool {
         self.current.begins_line(self.source)
     }
 
     /// Whether another line of a block or of arms follows.
-    fn next_line(&self) -> bool {
-        !matches!(self.peek(), Kind::RParen | Kind::Eof) && self.breaks_line()
+    fn next_line(&mut self) -> bool {
+        if self.breaks_line() {
+            return !matches!(self.peek(), Kind::RParen | Kind::Eof);
+        }
+        let follows = can_begin_expr(self.peek());
+        if follows {
+            self.join_lines();
+        }
+        follows
+    }
+
+    fn join_lines(&mut self) {
+        if self.joints.last().is_none_or(|last| last.at != self.at) {
+            self.joints.push(Joint {
+                at: self.at,
+                line: self.line,
+            });
+        }
+    }
+
+    /// The index of the first token on the row of the token at `at`.
+    fn row_start(&self, at: usize) -> usize {
+        (0..=at)
+            .rev()
+            .find(|&at| self.tokens[at].begins_line(self.source))
+            .unwrap_or(0)
+    }
+
+    fn row_column(&self, at: usize) -> usize {
+        self.unexpected().column(self.row_start(at))
+    }
+
+    /// Reports the first mistake where two lines meet on the row of `error`,
+    /// up to it, or else `error`.
+    fn mistake_on_row(&self, error: SyntaxError) -> SyntaxError {
+        // A discarded name is itself the mistake, with the joint after it.
+        let last = if error.late == Some(LateCheck::DiscardedValue) {
+            self.current.start
+        } else {
+            error.span.start
+        };
+        let after = self.tokens.partition_point(|token| token.start <= last);
+        let row = self.row_start(after.saturating_sub(1));
+        let from = self.joints.partition_point(|joint| joint.at <= row);
+        self.joints[from..]
+            .iter()
+            .take_while(|joint| joint.at < after)
+            .find_map(|joint| joint.mistake(&error, self.tokens, self.source))
+            .unwrap_or(error)
     }
 
     fn bump(&mut self) -> Token {
@@ -403,7 +486,7 @@ impl Parser<'_> {
             // Lines indented below a failed one are most likely its own, and
             // what is wrong with them follows from its error.
             let follows_failure =
-                failed_column.is_some_and(|failed| self.unexpected().column(start) > failed);
+                failed_column.is_some_and(|failed| self.row_column(start) > failed);
             match self
                 .line()
                 .and_then(|line| self.line_end(enclosing).map(|()| line))
@@ -415,8 +498,8 @@ impl Parser<'_> {
                 Err(error) => {
                     failures += 1;
                     if !follows_failure {
-                        failed_column = Some(self.unexpected().column(start));
-                        self.errors.push(error);
+                        failed_column = Some(self.row_column(start));
+                        self.errors.push(self.mistake_on_row(error));
                     }
                     self.recover(start, marks, failures, enclosing);
                     let span = self.written_since(start);
@@ -448,13 +531,16 @@ impl Parser<'_> {
             .map_or(first, |last| first.through(self.tokens[last].span()))
     }
 
-    /// A line ends where the next token cannot go on with it, and the next
-    /// line begins on a line of its own.
+    /// A line ends where the next token cannot continue it.
     fn line_end(&mut self, enclosing: Enclosing) -> Parsed<()> {
         match self.peek() {
             Kind::Eof => Ok(()),
             Kind::RParen if enclosing == Enclosing::MethodBlock => Ok(()),
             _ if self.breaks_line() => Ok(()),
+            kind if begins_item(kind) && kind != Kind::LParen => {
+                self.join_lines();
+                Ok(())
+            }
             _ => {
                 self.note("a new line");
                 if enclosing == Enclosing::MethodBlock {
@@ -1884,7 +1970,7 @@ impl Parser<'_> {
                 let first = value_of(&self.tree, first, "this arm's pattern")?;
                 self.arms(open, first)
             }
-            _ if self.breaks_line() && self.peek() != Kind::RParen => self.lines_from(open, first),
+            _ if self.next_line() => self.lines_from(open, first),
             _ => {
                 let Written::Value(first) = first else {
                     return self.lines_from(open, first);
@@ -1896,18 +1982,6 @@ impl Parser<'_> {
                 Ok(self.add(open.span().through(close.span()), ExprKind::Paren(first)))
             }
         }
-    }
-
-    /// A condition begins its pattern's line.
-    fn guard_on_pattern_line(&self) -> Parsed<()> {
-        if self.peek() != Kind::KwIf || !self.breaks_line() {
-            return Ok(());
-        }
-        Err(
-            SyntaxError::new(self.current.span(), "this condition is below its pattern").help(
-                "write the first condition on the pattern's line: `pattern if condition then …`",
-            ),
-        )
     }
 
     fn arms(&mut self, open: Token, first: ExprId) -> Parsed<ExprId> {
@@ -1933,7 +2007,6 @@ impl Parser<'_> {
     }
 
     fn arm(&mut self, written: ExprId) -> Parsed<Arm> {
-        self.guard_on_pattern_line()?;
         let results = match self.peek() {
             Kind::KwIf => self.guards(Case::Arm)?,
             Kind::KwReturn => Results::unguarded(self.return_expr()?),
@@ -1982,10 +2055,25 @@ impl Parser<'_> {
         Ok(self.add(span, ExprKind::Tuple(members)))
     }
 
+    /// A name alone does nothing on a line before the last. With a line after
+    /// it on its row it is most likely another language's keyword or call,
+    /// `let x = 1`, so it is reported here, whatever else fails in the file.
+    fn no_name_before_line(&self) -> Parsed<()> {
+        match self.stacks.statements.last() {
+            Some(&Written::Value(value))
+                if matches!(self.tree[value].kind, ExprKind::Name(_)) && !self.breaks_line() =>
+            {
+                Err(lines::discarded(&self.tree, value, self.source))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn lines_from(&mut self, open: Token, first: Written) -> Parsed<ExprId> {
         let mark = self.stacks.statements.len();
         self.stacks.statements.push(first);
         while self.next_line() {
+            self.no_name_before_line()?;
             let statement = self.statement()?;
             self.stacks.statements.push(statement);
         }

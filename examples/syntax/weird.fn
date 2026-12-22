@@ -23,6 +23,11 @@ spaced([], r) -> r
 
 expect spaced([1, 2, 3], Ok(4)) == Ok(7) & spaced([1], Error("no")) == Error("no")
 
+# A line ends where the next begins, whatever row that is on.
+row : (Nat, Nat) -> Nat row(a, b) -> (c = a + b (d, e) = (c, c) d * e)
+
+expect row(1, 2) == 9 expect row(0, 1) == 1
+
 # An `if` is no operand, condition or result without parentheses.
 which : (Bool, Bool, Bool) -> Nat
 which(a, b, c) -> if (if a then b else c) then 1 else 2
