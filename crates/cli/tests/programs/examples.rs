@@ -5,7 +5,6 @@ use crate::support;
 use crate::support::{Checked, Exited, Ran};
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn example(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1488,7 +1487,7 @@ const FILES_AT_PLACES: &str = "import std.host {Files, IoError, EditMode.*, Outp
 fn files_are_read_and_written_at_places() {
     let package = support::Package::new("files-at-places", FILES_AT_PLACES);
     for target in ["x86_64-linux", "wasm32-wasi"] {
-        let ran = Command::new(env!("CARGO_BIN_EXE_faun"))
+        let ran = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["run", "--target", target, "main.fn"])
             .current_dir(package.entry().parent().unwrap())
             .output()
@@ -1499,6 +1498,42 @@ fn files_are_read_and_written_at_places() {
              Ok([\"Ok(Data([48, 49]))\", \"Ok(Data([0, 0, 122]))\", \"Ok(Data([50, 97]))\", \"True\"])\n",
             "{target}: {}",
             String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+}
+
+/// Pieces short enough to lie in the list of them are written from there, and
+/// more than one call takes are written by several.
+#[test]
+fn short_pieces_are_written() {
+    let package = support::Package::new(
+        "short-pieces",
+        "main!(host) -> (
+           short = List.range(100).map(|at| [U8.wrap(at % 10 + 48)])
+           mixed = List.range(100).map(|at| \"${at};\".to_utf8())
+           long = List.range(3).map(|at| List.repeat(U8.wrap(at + 97), 40))
+           wrote = host.stdout.write_pieces!(short)
+           also = host.stdout.write_pieces!(mixed.concat(long).append([10]))
+           host.exit!(if wrote.is_ok() & also.is_ok() then 0 else 1)
+         )",
+    );
+    let numbers = (0..100)
+        .map(|at| at.to_string())
+        .collect::<Vec<_>>()
+        .join(";");
+    let expected = format!(
+        "{}{numbers};{}{}{}\n",
+        "0123456789".repeat(10),
+        "a".repeat(40),
+        "b".repeat(40),
+        "c".repeat(40)
+    );
+    for target in support::MACHINES {
+        let ran = support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(
+            (ran.status, ran.stdout.as_str()),
+            (Some(0), expected.as_str()),
+            "{target}"
         );
     }
 }
