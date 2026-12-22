@@ -44,6 +44,17 @@ pub(super) fn sink(p: &mut Program) {
     }
 }
 
+const fn delays(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Binary { .. }
+            | Op::Float { .. }
+            | Op::Load { .. }
+            | Op::Convert { .. }
+            | Op::Shift { .. }
+    )
+}
+
 impl Plan {
     /// Note that `region` reads `value`. Reads in different arms are one
     /// read in the innermost region holding both, where branches nest.
@@ -80,6 +91,9 @@ impl Plan {
         at: usize,
         barrier: usize,
     ) -> Option<RegionId> {
+        if !delays(&p.ops[at]) {
+            return None;
+        }
         let [result] = p.values(p.results[at]) else {
             return None;
         };
@@ -120,14 +134,13 @@ impl Plan {
                     self.loops[body.index()] = true;
                     self.visit_child(p, (id, at), body);
                 }
-                Op::Float { .. } | Op::Load { .. } | Op::Convert { .. } | Op::Shift { .. } => {
+                _ => {
                     if let Some(arm) = self.destination(p, id, at, barrier) {
                         self.moved[at] = true;
                         self.prefix[arm.index()].push(at);
                         here = arm;
                     }
                 }
-                _ => {}
             }
             if !preserves {
                 barrier = at;
@@ -164,7 +177,7 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Binary, Class, Direction, test_support::returned, validate};
+    use crate::ir::{Binary, Builder, Class, Direction, test_support::returned, validate};
     use barb::float::{Float, Format, Operation};
 
     #[test]
@@ -290,15 +303,17 @@ mod tests {
         }
     }
 
-    /// A program reading one shift in an arm's arm and another in a loop in
-    /// the other arm.
-    fn nested_and_looped_shifts() -> (Program, crate::ir::FunctionId) {
+    /// A program reading one result of `compute` in an arm's arm and another
+    /// in a loop in the other arm.
+    fn nested_and_looped(
+        compute: fn(&mut Builder, ValueId, u16) -> ValueId,
+    ) -> (Program, crate::ir::FunctionId) {
         let (mut p, main) = Program::new("main");
         p.define(main, |b, _| {
             let one = b.constant(Class::Word, 1);
             let word = b.constant(Class::Word, 0xff00);
-            let nested = b.shift(Class::Word, Direction::Down, word, 8);
-            let looped = b.shift(Class::Word, Direction::Down, word, 4);
+            let nested = compute(b, word, 8);
+            let looped = compute(b, word, 4);
             let result = b.if_(
                 one,
                 &[Class::Word],
@@ -339,28 +354,43 @@ mod tests {
             .unwrap()
     }
 
-    /// A shift read in an arm's arm moves to the arm that reads it, a level
-    /// a round, and one a loop reads moves to the arm holding the loop but
-    /// not into the loop.
-    #[test]
-    fn delays_shifts_into_nested_arms_but_never_into_a_loop() {
-        let (mut p, main) = nested_and_looped_shifts();
+    /// What an arm's arm reads moves to it, a level a round, and what a loop
+    /// reads moves to the arm holding the loop but not into the loop.
+    fn check_nested_and_looped(
+        compute: fn(&mut Builder, ValueId, u16) -> ValueId,
+        computes: fn(&Op) -> bool,
+    ) {
+        let (mut p, main) = nested_and_looped(compute);
         let expected = returned(&p, main);
         sink(&mut p);
         validate(&p).unwrap();
         assert_eq!(returned(&p, main), expected);
-        let shifts = |region| {
-            p.ops(region)
-                .iter()
-                .filter(|op| matches!(op, Op::Shift { .. }))
-                .count()
-        };
+        let count = |region| p.ops(region).iter().filter(|op| computes(op)).count();
         let body = p.function(main).body().unwrap();
         let (then_region, else_region) = arms(&p, body);
         let (innermost, _) = arms(&p, then_region);
         assert_eq!(
-            [body, then_region, innermost, else_region].map(shifts),
+            [body, then_region, innermost, else_region].map(count),
             [0, 0, 1, 1]
+        );
+    }
+
+    #[test]
+    fn delays_shifts_into_nested_arms_but_never_into_a_loop() {
+        check_nested_and_looped(
+            |b, word, by| b.shift(Class::Word, Direction::Down, word, by),
+            |op| matches!(op, Op::Shift { .. }),
+        );
+    }
+
+    #[test]
+    fn delays_integer_arithmetic_into_nested_arms_but_never_into_a_loop() {
+        check_nested_and_looped(
+            |b, word, by| {
+                let by = b.constant(Class::Word, by.into());
+                b.binary(Binary::Sub, word, by)
+            },
+            |op| matches!(op, Op::Binary { .. }),
         );
     }
 }

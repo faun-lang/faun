@@ -1,8 +1,8 @@
 //! Row maps with an entry or exit test. The inner path can update a buffer and yield
 //! its handle through several joins, or simply store on every iteration.
 use super::{
-    Batch, Definitions, Exit, FxHashSet, Grid, Map, Op, Program, RegionId, Relation, Row, ValueId,
-    W, Walk, border, locals, plus_one, pure, rollover,
+    Batch, Definitions, FxHashSet, Grid, Iteration, Map, Op, Program, RegionId, Row, ValueId, W,
+    Walk, border, iteration, locals, plus_one, pure, rollover,
 };
 
 pub(super) fn read(
@@ -12,15 +12,15 @@ pub(super) fn read(
     index: ValueId,
     params: &[ValueId],
 ) -> Option<(ValueId, Row)> {
-    let pass = iteration(p, defs, body, index)?;
+    let local = locals(p, body);
+    let pass = iteration(p, defs, body, index, &local)?;
     let (state, coords) = params.split_at(params.len() - 2);
-    if params.len() != pass.updates.len() {
+    if params.len() != pass.updates.len() || !pass.positions.is_empty() {
         return None;
     }
     let (changes, rollover_values) = pass.updates.split_at(state.len());
     let grid = rollover(p, defs, pass.region, coords, rollover_values, pass.tail)?;
     let mut changes = changes.to_vec();
-    let local = locals(p, body);
     if [pass.end, grid.width]
         .iter()
         .any(|v| local.contains(v) || params.contains(v) || *v == index)
@@ -125,89 +125,6 @@ impl Map {
         }
         limits
     }
-}
-
-struct Iteration<'a> {
-    end: ValueId,
-    step: ValueId,
-    updates: &'a [ValueId],
-    region: RegionId,
-    // Instructions following the coordinate rollover.
-    tail: usize,
-}
-
-impl Iteration<'_> {
-    fn prefix(&self, p: &Program, region: RegionId) -> usize {
-        p.ops(region).len()
-            - if self.region == region {
-                self.tail + 1
-            } else {
-                0
-            }
-    }
-}
-
-fn iteration<'a>(
-    p: &'a Program,
-    defs: &Definitions<'_>,
-    body: RegionId,
-    index: ValueId,
-) -> Option<Iteration<'a>> {
-    let header = super::header(p, defs, body, index, &locals(p, body))
-        .filter(|header| header.positions.is_empty());
-    let (region, end, back, tail) = if let Some(header) = header {
-        (header.region, header.end, header.region, 0)
-    } else {
-        let (end, back) = back_edge(p, defs, body)?;
-        (body, end, back, 2)
-    };
-    let exit = p.region(back).terminator?;
-    let (&step, updates) = p.values(exit.values).split_first()?;
-    if exit.exit != Exit::Continue
-        || !plus_one(defs, step, index)
-        || !p.class(index).fits(W, p.word())
-        || !p.class(index).fits(p.class(step), p.word())
-        || !p.class(end).fits(W, p.word())
-    {
-        return None;
-    }
-    Some(Iteration {
-        end,
-        step,
-        updates,
-        region,
-        tail,
-    })
-}
-
-fn back_edge(p: &Program, defs: &Definitions<'_>, body: RegionId) -> Option<(ValueId, RegionId)> {
-    let (
-        Op::If {
-            condition,
-            else_region,
-            ..
-        },
-        _,
-    ) = p.walk(body).next_back()?
-    else {
-        return None;
-    };
-    let Op::Compare {
-        relation: Relation::Equal,
-        left,
-        right: end,
-    } = defs.op(*condition)?
-    else {
-        return None;
-    };
-    let exit = p.region(*else_region).terminator?;
-    if p.walk(body).nth_back(1)?.1 != [*condition]
-        || !p.ops(*else_region).is_empty()
-        || p.values(exit.values).first()? != &left
-    {
-        return None;
-    }
-    Some((end, *else_region))
 }
 
 // Follow only tests whose outcomes cannot change before the last

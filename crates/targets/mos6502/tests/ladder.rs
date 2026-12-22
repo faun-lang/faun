@@ -234,8 +234,8 @@ fn reverse_a_list() {
 
 /// Rung 8: the length of a string ended by a zero byte, 100 bytes long.
 ///
-/// By hand: 920 cycles and 18 bytes. Faun: 3009 and 130, 3 times the cycles
-/// and 7 times the bytes. The main cost: 31 cycles a byte against 9, as
+/// By hand: 920 cycles and 18 bytes. Faun: 2805 and 128, 3 times the cycles
+/// and 7 times the bytes. The main cost: 29 cycles a byte against 9, as
 /// rung 6; the hand version stores a zero after the input and scans
 /// `buffer,x`.
 #[test]
@@ -249,8 +249,8 @@ fn string_length() {
 ",
         &terminated(100),
         100,
-        3_009,
-        130,
+        2_805,
+        128,
     );
 }
 
