@@ -645,11 +645,13 @@ mod tests {
             assert!(end <= run.from && run.from < run.to && run.to <= code.bytes.len());
             end = run.to;
         }
-        // Not only calls have a line.
+        // A call has a line, with the moves of its arguments, and so has code
+        // that calls nothing.
+        let calls = |run: &crate::Run| code.bytes[run.from..run.to].contains(&0xE8);
         let here = |run: &&crate::Run| program.name(run.site.file).ends_with("regex.fn");
         let written: Vec<_> = code.runs.iter().filter(here).collect();
-        assert!(written.iter().any(|run| code.bytes[run.from] == 0xE8));
-        assert!(written.iter().any(|run| code.bytes[run.from] != 0xE8));
+        assert!(written.iter().any(|run| calls(run)));
+        assert!(written.iter().any(|run| !calls(run)));
     }
 
     /// The writable segment's file offset, address and length in memory.

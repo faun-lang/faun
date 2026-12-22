@@ -194,7 +194,7 @@ const EXAMPLES: [&str; 10] = [
 const SIZES: &[(&str, [usize; 3])] = &[
     // Targets with ample code space build the argument list with an empty
     // growth check, managed queue compaction and inline append.
-    ("reading the count", [5304, 3709, 4703]),
+    ("reading the count", [5280, 3591, 4673]),
     ("an empty write", [185, 64, 203]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
@@ -203,13 +203,13 @@ const SIZES: &[(&str, [usize; 3])] = &[
     // guarded rungs and the count down are larger than when the count came
     // straight from the host.
     ("a constant", [127, 17, 36]),
-    ("the count", [32, 8, 16]),
-    ("the count and a constant", [32, 11, 19]),
-    ("the low bits of a sum", [32, 9, 19]),
-    ("the count under a guard", [32, 27, 26]),
+    ("the count", [8, 8, 16]),
+    ("the count and a constant", [16, 11, 19]),
+    ("the low bits of a sum", [16, 9, 19]),
+    ("the count under a guard", [24, 27, 26]),
     ("the count and more", [32, 29, 29]),
     ("a shared intermediate", [32, 37, 41]),
-    ("a count down", [48, 67, 97]),
+    ("a count down", [56, 67, 97]),
     ("a greeting", [178, 51, 137]),
     // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),
@@ -234,7 +234,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("double", [128, 17, 96]),
     ("leave", [128, 17, 96]),
     ("bool", [5, 39, 13]),
-    ("nat", [20, 66, 21]),
+    ("nat", [20, 49, 18]),
     ("width", [6, 35, 15]),
     ("argc", [7, 41, 28]),
     ("expressions", [10, 39, 21]),
