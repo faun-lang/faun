@@ -1,4 +1,4 @@
-# Strange, but valid: corners of the grammar, each asked to hold, after
+# Strange, but valid: corners of the grammar, each with an expectation, after
 # rustc's `tests/ui/expr/weird-exprs.rs`. Nothing here is how a program
 # should read; everything here is how one may.
 
@@ -136,7 +136,7 @@ at_once(n) -> (
 
 expect at_once(3) == 300 & at_once(20) == 7
 
-# `return` takes any expression, a ternary or a block holding arms among
+# `return` takes any expression, a ternary or a block containing arms among
 # them.
 returned : (Nat, Bool) -> Str
 returned(n, loud) -> (
@@ -165,8 +165,8 @@ shuffled(a, b) -> (
 
 expect shuffled(1, 2) == ("2", 1)
 
-# A string spliced into a string spliced into a string: a splice holds no
-# string, so each is bound first.
+# A string spliced into a string spliced into a string: a splice contains
+# no string, so each is bound first.
 nested : Nat -> Str
 nested(n) -> (
   inner = "<${n}>"
@@ -176,8 +176,8 @@ nested(n) -> (
 
 expect nested(1) == "<<<1>>>"
 
-# A pattern naming the whole and its parts, asking two of its parts equal,
-# a part equal to a parameter, and one equal to a name from outside.
+# A pattern naming the whole and its parts, matching two equal parts, a part
+# equal to a parameter, and one equal to a name from outside.
 answer : Nat
 answer = 42
 
@@ -248,7 +248,7 @@ weighed(rows) -> rows.map(.map(.trim().size()).keep_if(.compare(1).ge()).fold(0,
 
 expect weighed([[" a ", "bc"], [" "]]) == [3]
 
-# A splice with every kind of bar and bracket it may hold.
+# A splice with every kind of bar and bracket it may contain.
 spliced : List(Nat) -> Str
 spliced(xs) -> "|${xs.map(|x| x | 1)}|${(if xs is [_, *] then xs else [9]).size()}|"
 
@@ -281,7 +281,7 @@ around(x) -> x is (
 
 expect around(-2) == 1 & around(7) == 2 & around(-9) == 3
 
-# `*` taking a record apart, of a record built with `*`.
+# `*` in a pattern that destructures a record built with `*`.
 moved : {a: Nat, b: Nat} -> Nat
 moved(r) -> (
   {a: shifted, *} = {a: r.a + 10, *r}
