@@ -1491,8 +1491,9 @@ fn moves_a_lone_helper_into_its_loop() {
         small_callee: 0,
         ..InlineLimits::default()
     };
-    let mut policy = super::inline::Inlining::new(&p, limits).unwrap();
-    assert_eq!(policy.loop_callers(), [caller]);
+    let recognised = p.recognised().clone();
+    let mut policy = super::inline::Inlining::for_loops(&p, limits, &recognised).unwrap();
+    assert_eq!(policy.loops(&p, &recognised), [caller]);
     policy.begin_function();
     assert!(policy.callee(&p, helper, 0).is_some());
 }
@@ -1645,7 +1646,8 @@ fn moves_a_single_use_helper_into_a_loop_within_budget() {
 /// enters `deep` on one way round of two; `through`, a loop that calls
 /// `entering`, a helper that enters `deep`;
 /// `tree`, a recursion that waits for its own answer; and `plain`, which
-/// calls nothing else.
+/// calls nothing else. `entry` calls each, and `wide` and `entering`, so
+/// that neither is a helper with one caller.
 #[expect(
     clippy::too_many_lines,
     reason = "each caller and what it calls, built in full"
@@ -1732,7 +1734,18 @@ fn helper_callers() -> Program {
         b.call(helper, args);
         b.call(helper, args)
     });
-    let entry = named(&p, "walk");
+    let entry = p.declare("entry", &[ty], ty);
+    let callers = [
+        "walk", "tree", "long", "around", "onward", "seldom", "through", "plain",
+    ]
+    .map(|name| named(&p, name));
+    p.define(entry, |b, args| {
+        for caller in callers {
+            b.call(caller, args);
+        }
+        b.call(wide, args);
+        b.call(entering, args)
+    });
     p.set_entry(entry);
     p
 }
@@ -1745,7 +1758,7 @@ fn helper_callers() -> Program {
 fn copies_small_helpers_into_a_loop_that_calls_them() {
     let original = helper_callers();
     let mut p = original.clone();
-    super::normalize::inline_helpers(&mut p);
+    super::normalize::inline_loops(&mut p);
     validate(&p).unwrap();
     let [helper, wide, entering, effect] =
         ["helper", "wide", "entering", "effect!"].map(|name| named(&p, name));
@@ -1777,7 +1790,7 @@ fn copies_small_helpers_into_a_loop_that_calls_them() {
 #[test]
 fn leaves_helpers_called_outside_an_innermost_loop() {
     let mut p = helper_callers();
-    super::normalize::inline_helpers(&mut p);
+    super::normalize::inline_loops(&mut p);
     let helper = named(&p, "helper");
     for caller in ["tree", "plain", "around"] {
         assert_eq!(calls_to(&p, named(&p, caller), helper), 2, "{caller}");

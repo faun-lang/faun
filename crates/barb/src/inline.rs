@@ -54,8 +54,9 @@ pub(super) struct Inlining {
     limits: InlineLimits,
     function_left: usize,
     total_left: usize,
-    /// The callees that stay calls whatever they cost.
-    kept: Vec<bool>,
+    /// The callees that enter a loop, where one is to be moved but never
+    /// copied.
+    enter_loops: Vec<bool>,
 }
 
 impl Inlining {
@@ -80,40 +81,37 @@ impl Inlining {
             limits,
             function_left: 0,
             total_left: limits.total,
-            kept: vec![false; program.functions().len()],
+            enter_loops: vec![false; program.functions().len()],
         })
     }
 
-    /// The policy for copying helpers into loops once the program is
-    /// simplified and cleaned. A helper is priced by its body as it stands
-    /// by then, and none is moved: [`Self::loop_callers`] has done that.
-    /// What enters a loop of its own stays a call: see
-    /// [`Self::helper_loops`].
-    pub(super) fn for_helpers(
+    /// The policy for giving loops their helpers once the program is
+    /// simplified and cleaned, so that a helper is priced by its body as it
+    /// stands by then. One that enters a loop is not copied: see
+    /// [`Self::loops`].
+    pub(super) fn for_loops(
         program: &Program,
         limits: InlineLimits,
         recognised: &Recognised,
     ) -> Option<Self> {
         let mut inlining = Self::new(program, limits)?;
-        for movement in &mut inlining.moved {
-            *movement = Move::No;
-        }
         let breakers = &inlining.breakers;
         let enters = |(at, called): (usize, &Vec<FnId>)| {
             called.iter().any(|loops| {
                 loops.index() != at && breakers[loops.index()] && !recognised.is_recognised(*loops)
             })
         };
-        let kept = super::calls::graph(program)
+        let enter_loops = super::calls::graph(program)
             .iter()
             .enumerate()
             .map(enters)
             .collect();
-        inlining.kept = kept;
+        inlining.enter_loops = enter_loops;
         Some(inlining)
     }
 
-    /// The loops that call a helper small enough to copy.
+    /// The loops that call a helper nothing else calls, or one small enough
+    /// to copy.
     ///
     /// The first pass prices a definition before anything in it is folded,
     /// and charges its caller for everything copied inside the copy. A
@@ -123,56 +121,51 @@ impl Inlining {
     /// simplifies to a few operations stays a call the loop makes every
     /// round. Priced as it now stands, a helper costs what a copy adds.
     ///
-    /// Only a definition lowered as a loop counts, and only one that enters
-    /// no other on some way round. A recursion that uses its own result makes
-    /// a call each step whatever is copied into it, and a loop around another
-    /// spends its rounds in the inner one, so a copy beside that saves one
-    /// call a round for the whole size of the copy. One that enters another
-    /// only as it ends, or for a rare value, is around neither.
+    /// Only a definition lowered as a loop takes a copy, and only one that
+    /// enters no other on some way round. A recursion that uses its own
+    /// result makes a call each step whatever is copied into it, and a loop
+    /// around another spends its rounds in the inner one, so a copy beside
+    /// that saves one call a round for the whole size of the copy. One that
+    /// enters another only as it ends, or for a rare value, is around
+    /// neither.
     ///
     /// A helper that calls itself, or is recognized as an operation, is
     /// never copied, and neither is one that enters a loop. Such a helper
     /// is the loop's one caller and tells it where it starts and how far it
     /// goes; copied to two places, the loop has two callers and learns from
     /// neither.
-    pub(super) fn helper_loops(&self, program: &Program, recognised: &Recognised) -> Vec<FnId> {
-        let helper = |called: &FnId| {
+    pub(super) fn loops(&self, program: &Program, recognised: &Recognised) -> Vec<FnId> {
+        let copied = |called: &FnId| {
             !self.breakers[called.index()]
-                && !self.kept[called.index()]
+                && !self.enter_loops[called.index()]
                 && !recognised.is_recognised(*called)
                 && program.function(*called).body().is_some()
                 && self.costs[called.index()] <= self.limits.max_callee
+        };
+        let moved = |called: &FnId| {
+            matches!(self.moved[called.index()], Move::IntoLoop)
+                && self.costs[called.index()] <= self.limits.per_function
         };
         let around = |id: FnId| {
             let enters =
                 |called: FnId| self.breakers[called.index()] && !recognised.is_recognised(called);
             let body = program.function(id).body();
-            self.kept[id.index()]
+            self.enter_loops[id.index()]
                 && body.is_some_and(|body| always_enters(program, body, id, true, &enters))
         };
         super::calls::graph(program)
             .iter()
             .enumerate()
-            .filter(|(_, called)| called.iter().any(helper))
-            .map(|(at, _)| FnId::at(at))
-            .filter(|&id| !recognised.is_recognised(id) && super::flow::tail_recursive(program, id))
-            .filter(|&id| !around(id))
+            .map(|(at, called)| (FnId::at(at), called))
+            .filter(|&(id, called)| {
+                called.iter().any(moved)
+                    || (called.iter().any(copied)
+                        && !recognised.is_recognised(id)
+                        && super::flow::tail_recursive(program, id)
+                        && !around(id))
+            })
+            .map(|(id, _)| id)
             .collect()
-    }
-
-    /// The loops each taking a helper called nowhere else.
-    pub(super) fn loop_callers(&self) -> Vec<FnId> {
-        let mut callers = Vec::new();
-        for (movement, &cost) in self.moved.iter().zip(&self.costs) {
-            if let Move::IntoLoop(from) = movement
-                && cost <= self.limits.per_function
-            {
-                callers.push(*from);
-            }
-        }
-        callers.sort_unstable_by_key(|id| id.index());
-        callers.dedup();
-        callers
     }
 
     pub(super) const fn begin_function(&mut self) {
@@ -186,16 +179,17 @@ impl Inlining {
     /// A permitted expansion, charged before the rewriter copies its body.
     /// The caller protects recognized definitions and checks cycles.
     pub(super) fn callee(&mut self, program: &Program, called: FnId, depth: usize) -> Option<Body> {
-        if depth >= self.limits.max_depth || self.kept[called.index()] {
+        let movement = &mut self.moved[called.index()];
+        let copied = matches!(movement, Move::No);
+        if depth >= self.limits.max_depth || (copied && self.enter_loops[called.index()]) {
             return None;
         }
-        let movement = &mut self.moved[called.index()];
         if matches!(movement, Move::Cycle) {
             *movement = Move::No;
             return program.function(called).body();
         }
         let cost = self.costs[called.index()];
-        if (cost > self.limits.max_callee && matches!(movement, Move::No))
+        if (cost > self.limits.max_callee && copied)
             || (cost > self.function_left
                 && cost > self.limits.small_callee + field_allowance(program, called))
             || cost > self.total_left
@@ -236,7 +230,7 @@ enum Move {
     /// A helper used once inside a loop can see the loop's counter bounds
     /// there. Moving it does not duplicate code, so charge the caller and
     /// program budgets but waive the per-copy limit.
-    IntoLoop(FnId),
+    IntoLoop,
     /// The helper calls its caller back. Join the cycle regardless of cost.
     Cycle,
 }
@@ -262,7 +256,7 @@ fn moved(program: &Program, calls: &[Vec<FnId>], breakers: &[bool]) -> Vec<Move>
             } else if program.params(FnId::at(at)).is_empty() {
                 Move::No
             } else {
-                Move::IntoLoop(from)
+                Move::IntoLoop
             }
         })
         .collect()
