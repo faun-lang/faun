@@ -91,6 +91,9 @@ pub(crate) fn optimize_lowering(
     // What a function or a loop passes only to itself goes.
     let pruned = super::unread_params::unread_params(&pruned).map_or(pruned, |cut| prune(&cut));
     watch("unread-params", &pruned);
+    // What an arm builds only to be appended goes straight after the list.
+    let pruned = super::append_arms::append_arms(&pruned).map_or(pruned, |onto| prune(&onto));
+    watch("append-arms", &pruned);
     let pruned = branches(pruned, word, &mut *watch);
     report_unused(&pruned);
     pruned
