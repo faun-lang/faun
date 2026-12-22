@@ -665,26 +665,30 @@ fn reject_discarded_values(
             continue;
         };
         if !tree.is_unit_valued(value) && !tree.is_effect_call(value, source) {
-            let error = SyntaxError::late(
-                LateCheck::DiscardedValue,
-                tree[value].span,
-                "this expression's result is discarded",
-            )
-            .label("unused");
-            return Err(match tree[value].kind {
-                ExprKind::Binary {
-                    op: BinaryOp::Equal,
-                    left,
-                    ..
-                } if matches!(tree[left].kind, ExprKind::Name(_)) => error.help(format!(
-                    "bind the name with one `=`: `{} = …`",
-                    tree[left].span.text(source)
-                )),
-                _ => error.help("remove the line, or bind the value to a name"),
-            });
+            return Err(discarded(tree, value, source));
         }
     }
     Ok(())
+}
+
+pub(crate) fn discarded(tree: &Tree, value: ExprId, source: &str) -> SyntaxError {
+    let error = SyntaxError::late(
+        LateCheck::DiscardedValue,
+        tree[value].span,
+        "this expression's result is discarded",
+    )
+    .label("unused");
+    match tree[value].kind {
+        ExprKind::Binary {
+            op: BinaryOp::Equal,
+            left,
+            ..
+        } if matches!(tree[left].kind, ExprKind::Name(_)) => error.help(format!(
+            "bind the name with one `=`: `{} = …`",
+            tree[left].span.text(source)
+        )),
+        _ => error.help("remove the line, or bind the value to a name"),
+    }
 }
 
 /// Only an effect, or a lambda, which has no `clause`, may take a callback

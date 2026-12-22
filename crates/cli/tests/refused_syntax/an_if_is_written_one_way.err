@@ -86,35 +86,19 @@ error: this condition needs a pattern before it
    |
    = help: write the pattern on the same line: `pattern if condition then …`
 
-error: this condition is below its pattern
-  --> an_if_is_written_one_way.fn:47:5
-   |
-47 |     if n > 3 then "big"
-   |     ^^
-   |
-   = help: write the first condition on the pattern's line: `pattern if condition then …`
-
-error: this condition is below its pattern
-  --> an_if_is_written_one_way.fn:53:5
-   |
-53 |     if n > 3 then "big"
-   |     ^^
-   |
-   = help: write the first condition on the pattern's line: `pattern if condition then …`
-
 error: this `if` needs an `else`
-  --> an_if_is_written_one_way.fn:59:7
+  --> an_if_is_written_one_way.fn:45:7
    |
-59 |   a = if p then 1
+45 |   a = if p then 1
    |       ^^
    |
    = help: write the value for a false condition: `if a then b else c`
    = help: to return early, write `if condition return …` on a line above this `if`
 
 error: this condition is after the clause's result
-  --> an_if_is_written_one_way.fn:65:3
+  --> an_if_is_written_one_way.fn:51:3
    |
-65 |   if n > 3 then "big"
+51 |   if n > 3 then "big"
    |   ^^
    |
    = help: write the result that needs no condition last, after `else`

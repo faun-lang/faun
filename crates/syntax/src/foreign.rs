@@ -405,8 +405,20 @@ impl Unexpected<'_> {
                 };
                 Some(format!("write `*` to copy the rest: `{copied}`"))
             }
+            Kind::LParen => self.spaced_call(),
             _ => self.spaced_argument(),
         }
+    }
+
+    /// Suggests `f(…)` for `f (`.
+    fn spaced_call(&self) -> Option<String> {
+        let follows_name = self.kind(-1).is_some_and(is_name) && !self.ends_line_after(-1);
+        follows_name.then(|| {
+            format!(
+                "write the `(` straight after the name: `{}(…)`",
+                self.text(-1)
+            )
+        })
     }
 
     /// Suggests `add(a, b) -> …` for `add a b = …`.
@@ -426,17 +438,29 @@ impl Unexpected<'_> {
         })
     }
 
-    /// Suggests `f(x)` for `f x`, where `x` ends the line.
+    /// Suggests `f(x, y)` for `f x y`, where `y` ends the line.
     fn spaced_argument(&self) -> Option<String> {
         let is_call = matches!(self.kind(-1), Some(Kind::Ident | Kind::EffectIdent))
             && self.kind(-2) != Some(Kind::Dot)
-            && matches!(self.kind(0), Some(Kind::Ident | Kind::Number))
-            && self.ends_line_after(0)
             && !self.expects("`,`")
             && self.expects("a new line");
-        is_call.then(|| {
-            let (function, argument) = (self.text(-1), self.text(0));
-            format!("write a call's arguments in parentheses: `{function}({argument})`")
+        if !is_call {
+            return None;
+        }
+        let row = self.tokens[self.at..]
+            .iter()
+            .take_while(|token| token.kind != Kind::Eof && !self.is_first_on_line(**token));
+        let arguments = row
+            .map(|token| {
+                matches!(token.kind, Kind::Ident | Kind::Number).then(|| token.text(self.source))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (!arguments.is_empty()).then(|| {
+            format!(
+                "write a call's arguments in parentheses: `{}({})`",
+                self.text(-1),
+                arguments.join(", ")
+            )
         })
     }
 
