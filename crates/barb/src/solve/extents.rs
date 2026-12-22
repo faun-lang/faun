@@ -1,8 +1,6 @@
 //! Products and row bounds across calls, record fields and uniform sequence elements.
 
-mod rectangle;
 mod rows;
-use rectangle::Rectangle;
 
 use std::collections::VecDeque;
 
@@ -231,7 +229,6 @@ impl Value {
 pub(super) struct Extents {
     observed: FxHashMap<(usize, usize), Observation>,
     factored: FxHashMap<(usize, usize), Vec<Factored>>,
-    rectangles: Vec<Option<Rectangle>>,
     coordinates: Vec<bool>,
 }
 
@@ -275,10 +272,6 @@ impl Extents {
         self.coordinates.get(id) == Some(&true)
     }
 
-    pub(super) fn rectangle(&self, call: &Call) -> Option<[Var; 3]> {
-        Some(self.rectangles.get(call.callee)?.as_ref()?.inputs(call))
-    }
-
     pub(super) fn at(&self, function: usize, expr: usize) -> Option<[Var; 2]> {
         self.observed.get(&(function, expr))?.factors
     }
@@ -305,10 +298,8 @@ pub(super) fn solve(
     loops: &[Option<super::steps::Loop>],
 ) -> Extents {
     let count = numeric.functions.len();
-    let rectangles = Rectangle::infer(numeric, lengths);
     let divides_in_step = divides_in_step(numeric, loops);
     let mut flow = Flow {
-        rectangles: &rectangles,
         numeric,
         loops,
         lengths,
@@ -341,7 +332,6 @@ pub(super) fn solve(
     Extents {
         observed,
         factored,
-        rectangles,
         coordinates,
     }
 }
@@ -373,7 +363,6 @@ fn divides_in_step(numeric: &Numeric, loops: &[Option<super::steps::Loop>]) -> V
 }
 
 struct Flow<'a> {
-    rectangles: &'a [Option<Rectangle>],
     numeric: &'a Numeric,
     loops: &'a [Option<super::steps::Loop>],
     lengths: &'a [Option<Length>],
@@ -705,12 +694,6 @@ impl Read<'_, '_> {
             let mut entry = call_entry(&args, self.flow.loops[call.callee].as_ref());
             self.enter_rows(call, &args, &mut entry);
             self.scan.calls.push((call.callee, entry));
-        }
-        if let Some(rect) = self.flow.rectangles[call.callee] {
-            let [a, b, seed] = rect.inputs(call);
-            if self.scope[seed].zero {
-                return Some(self.arithmetic(Operation::Mul, &[a, b]));
-            }
         }
         self.call_result(call, &args)
     }

@@ -340,21 +340,6 @@ impl FunctionWalk<'_> {
         let Kind::Call(call) = &term.kind else {
             return true;
         };
-        if let Some([a, b, _]) = self.plan.extents.rectangle(call)
-            && let Some(&Some(limit)) = self.numeric.result_length_limits.get(call.callee)
-        {
-            // Even a nonempty seed only reduces space for the product.
-            let product = Bounds {
-                low: 0,
-                high: Some(limit),
-            };
-            let holds = if a == b {
-                self.narrow(a, crate::backward::square_root(product))
-            } else {
-                self.ordered_product(a, b, product)
-            };
-            return holds && self.backward();
-        }
         let &[checked] = &call.args[..] else {
             return true;
         };
