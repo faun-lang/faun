@@ -1,7 +1,7 @@
 //! Linear equalities and upper bounds preserved on recursive edges.
 
 use crate::Bounds;
-use crate::domain::{Bound, Domain, INFINITE};
+use crate::domain::{Bound, INFINITE, Orders};
 
 use super::{CONSTANT, Moved, OffsetLimit};
 use crate::solve::{ProductLimit, Thresholds};
@@ -160,10 +160,10 @@ impl Pair {
             .collect()
     }
 
-    pub(crate) fn entry<D: Domain>(
+    pub(crate) fn entry(
         &self,
         values: &[Bounds],
-        relations: Option<&D>,
+        relations: Option<&Orders>,
         products: &[ProductLimit],
     ) -> Option<PairBounds> {
         let span = self.entry_span(values, relations)?;
@@ -182,7 +182,7 @@ impl Pair {
         Some(PairBounds { span, ceilings })
     }
 
-    fn entry_span<D: Domain>(&self, values: &[Bounds], relations: Option<&D>) -> Option<Span> {
+    fn entry_span(&self, values: &[Bounds], relations: Option<&Orders>) -> Option<Span> {
         // A list crossing the call has a target length limit, even if
         // the caller read it from a field with no known upper bound.
         let a = values[self.first].and(self.limits[0]);
@@ -219,7 +219,7 @@ impl Pair {
         Some(span)
     }
 
-    fn ceiling<D: Domain>(&self, anchor: usize, values: &[Bounds], relations: Option<&D>) -> Bound {
+    fn ceiling(&self, anchor: usize, values: &[Bounds], relations: Option<&Orders>) -> Bound {
         if values[anchor].is_nothing() {
             return INFINITE;
         }

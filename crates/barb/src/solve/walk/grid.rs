@@ -1,6 +1,6 @@
 //! Relate flat positions to the coordinates that the program computes.
 
-use crate::domain::{Bound, Domain};
+use crate::domain::Bound;
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{Evaluation, Kind, Numeric, Var};
 
@@ -97,7 +97,7 @@ impl Coordinates {
     }
 }
 
-impl<D: Domain> FunctionWalk<'_, D> {
+impl FunctionWalk<'_> {
     pub(super) fn product_limits(
         &self,
         called: usize,

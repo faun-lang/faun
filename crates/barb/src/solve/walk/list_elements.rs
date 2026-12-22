@@ -1,14 +1,13 @@
 use std::rc::Rc;
 
 use crate::Bounds;
-use crate::domain::Domain;
 use crate::facts::SequenceOperation;
 use crate::list_elements::Elements;
 use crate::numeric::{Arm, Built, ConstructorBounds, Field, Test, Var};
 
 use super::{Defined, FunctionWalk, Record};
 
-impl<D: Domain> FunctionWalk<'_, D> {
+impl FunctionWalk<'_> {
     pub(super) fn constant_record(
         &self,
         expr: usize,
@@ -170,7 +169,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 }
 
-impl<D> super::CallInputs<D> {
+impl super::CallInputs {
     pub(super) fn set_elements(&mut self, at: usize, elements: Bounds) {
         if self.records.len() <= at {
             self.records.resize(at + 1, None);

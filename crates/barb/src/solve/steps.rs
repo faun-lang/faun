@@ -704,11 +704,7 @@ mod tests {
         let plan = Loop::new(&stepped, 2, Caps::default()).unwrap();
         let pair = &plan.pairs[0];
         let entry = pair
-            .entry::<super::super::super::domain::Intervals>(
-                &[Bounds::at(10), Bounds::at(0)],
-                None,
-                &[],
-            )
+            .entry(&[Bounds::at(10), Bounds::at(0)], None, &[])
             .unwrap();
         assert_eq!(
             pair.bounds(&entry, Bounds::at(0), variable).1,
@@ -726,7 +722,6 @@ mod tests {
 
     #[test]
     fn the_quotient_bound_requires_an_invariant_factor_on_every_entry() {
-        use crate::domain::Intervals;
         use crate::solve::ProductLimit;
 
         let product = ProductLimit {
@@ -740,11 +735,11 @@ mod tests {
             let plan = Loop::new(&edges, 3, Caps::default()).unwrap();
             let pair = &plan.pairs[0];
             let entry = pair
-                .entry::<Intervals>(&values, None, std::slice::from_ref(&product))
+                .entry(&values, None, std::slice::from_ref(&product))
                 .unwrap();
             assert_eq!(pair.quotient(&entry, 1, 2), (step == 0).then_some(19));
             let mut joined = Some(entry);
-            pair.entry::<Intervals>(&values, None, &[])
+            pair.entry(&values, None, &[])
                 .unwrap()
                 .merge(&mut joined, None);
             assert_eq!(pair.quotient(joined.as_ref().unwrap(), 1, 2), None);
@@ -760,7 +755,7 @@ mod tests {
         let stepping = Loop::new(&edges, 2, Caps::default()).unwrap();
         let pair = &stepping.pairs[0];
         let entry = pair
-            .entry::<crate::domain::Intervals>(&[Bounds::at(100), Bounds::at(0)], None, &[])
+            .entry(&[Bounds::at(100), Bounds::at(0)], None, &[])
             .unwrap();
         assert_eq!(
             pair.bounds(&entry, Bounds::at(2), Bounds::ANY).1,
@@ -783,7 +778,7 @@ mod tests {
         for limit in [Bounds::ANY, bounds(0, 255)] {
             pair.limits[0] = limit;
             let entry = pair
-                .entry::<crate::domain::Intervals>(&[Bounds::ANY, Bounds::at(0)], None, &[])
+                .entry(&[Bounds::ANY, Bounds::at(0)], None, &[])
                 .unwrap();
             assert_eq!(pair.bounds(&entry, Bounds::ANY, Bounds::ANY).1, limit);
         }
@@ -796,7 +791,7 @@ mod tests {
         let stepping = Loop::new(&edges, 2, Caps::default()).unwrap();
         let pair = &stepping.pairs[0];
         let entry = pair
-            .entry::<crate::domain::Intervals>(&[Bounds::at(1), Bounds::at(1)], None, &[])
+            .entry(&[Bounds::at(1), Bounds::at(1)], None, &[])
             .unwrap();
         let mut parameters = [Bounds::ANY, bounds(1, 16)];
         pair.bound_ordered_parameters(&entry, &mut parameters);

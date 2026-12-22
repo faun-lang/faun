@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::Bounds;
-use crate::domain::{Bound, Constraint, Domain, INFINITE};
+use crate::domain::{Bound, Constraint, INFINITE, Orders};
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
     ArithmeticRecognition, Arm, Block, Built, Call, CallExit, CallRecognition, ComparisonTags,
@@ -29,13 +29,13 @@ pub(super) use grid::{has_coordinates, reads_coordinates};
     clippy::too_many_lines,
     reason = "the cached start and the answers a definition gives without its body, each short"
 )]
-pub(super) fn walk<D: Domain>(
+pub(super) fn walk(
     numeric: &Numeric,
-    plan: &Plan<D>,
-    stored: &Propagation<D>,
+    plan: &Plan,
+    stored: &Propagation,
     at: usize,
     arguments: Option<&mut Vec<Argument>>,
-) -> Option<WalkResult<D>> {
+) -> Option<WalkResult> {
     let layout = &plan.layouts[at];
     let entry = &stored.entries[at];
     let cached = plan.started.borrow()[at]
@@ -45,7 +45,7 @@ pub(super) fn walk<D: Domain>(
     let initial = if let Some(cached) = cached {
         cached
     } else {
-        let initial = started::<D>(layout, entry)?;
+        let initial = started(layout, entry)?;
         plan.started.borrow_mut()[at] = Some(CachedStart {
             entry: entry.clone(),
             state: initial.clone(),
@@ -198,12 +198,12 @@ enum Continuation {
     Resume,
 }
 
-struct FunctionWalk<'a, D> {
+struct FunctionWalk<'a> {
     id: usize,
     induction: &'a [Option<super::steps::PairBounds>],
     length: Option<Bounds>,
     numeric: &'a Numeric,
-    plan: &'a Plan<D>,
+    plan: &'a Plan,
     layouts: &'a [Layout],
     counts_down: &'a [Vec<usize>],
     entries: &'a [Entry],
@@ -213,9 +213,9 @@ struct FunctionWalk<'a, D> {
     budget: &'a Cell<usize>,
     results: &'a [Option<Bounds>],
     fields: &'a [Option<Bounds>],
-    found: Found<D>,
+    found: Found,
     scope: Scope,
-    state: State<D>,
+    state: State,
     phase: Phase,
     implied: Vec<Option<Rc<Implications>>>,
     /// A record is available only when all paths construct it alike.
@@ -233,8 +233,8 @@ struct FunctionWalk<'a, D> {
     arguments: Option<&'a mut Vec<Argument>>,
 }
 
-impl<D: Domain> FunctionWalk<'_, D> {
-    fn finish(mut self, body: &Block) -> WalkResult<D> {
+impl FunctionWalk<'_> {
+    fn finish(mut self, body: &Block) -> WalkResult {
         let computed = if self.induction(true) {
             self.block(body, Continuation::Return)
         } else {
@@ -725,7 +725,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         self.common_pack(first, second)
     }
 
-    fn said_since(&self, outer: &State<D>, level: usize) -> Vec<Said> {
+    fn said_since(&self, outer: &State, level: usize) -> Vec<Said> {
         let mut said: Vec<Said> = (0..level)
             .filter(|&at| self.state.values[at] != outer.values[at])
             .map(|at| Said::Within(at, self.state.values[at]))
@@ -1100,12 +1100,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
 
     /// Propagate only changed extrema on monotone recursive arguments so caller
     /// bounds settle without one update per iteration.
-    fn build_call_inputs(
-        &self,
-        called: usize,
-        atoms: &[usize],
-        values: Vec<Bounds>,
-    ) -> CallInputs<D> {
+    fn build_call_inputs(&self, called: usize, atoms: &[usize], values: Vec<Bounds>) -> CallInputs {
         let mut inputs = self.unmodified_inputs(called, atoms, values);
         // Specialized inputs may be outside the general entry's bounds, so
         // propagate them unchanged.
@@ -1244,7 +1239,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         // Only a cache miss consumes budget.
         self.budget.set(self.budget.get().saturating_sub(1));
         let layout = &self.layouts[callee];
-        let initial = started::<D>(layout, &entry)?;
+        let initial = started(layout, &entry)?;
         let Evaluation::Body(body) = &self.numeric.functions[callee].evaluation else {
             return None;
         };
@@ -1300,7 +1295,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         Some(self.record_specialization(&kept))
     }
 
-    fn record_specialization(&mut self, kept: &Rc<Kept<D>>) -> (Bounds, Option<Rc<Record>>) {
+    fn record_specialization(&mut self, kept: &Rc<Kept>) -> (Bounds, Option<Rc<Record>>) {
         self.forwarded = kept.forwarded;
         self.found.parts.push(Rc::clone(kept));
         (kept.computed, kept.found.result_shape.clone())
@@ -1318,12 +1313,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         !entry.merge_inputs(&inputs, None, self.plan.loops[callee].as_ref())
     }
 
-    fn unmodified_inputs(
-        &self,
-        called: usize,
-        atoms: &[usize],
-        values: Vec<Bounds>,
-    ) -> CallInputs<D> {
+    fn unmodified_inputs(&self, called: usize, atoms: &[usize], values: Vec<Bounds>) -> CallInputs {
         let (relations, unknown) = if self.layouts[called].relates_parameters {
             let unknown = values.iter().map(|stored| stored.is_nothing()).collect();
             (Some(self.related(atoms, &values)), unknown)
@@ -1638,8 +1628,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
         stored.and(bounds)
     }
 
-    fn related(&self, atoms: &[usize], values: &[Bounds]) -> D {
-        let mut domain = D::top(atoms.len());
+    fn related(&self, atoms: &[usize], values: &[Bounds]) -> Orders {
+        let mut domain = Orders::top(atoms.len());
         for (x, &first) in atoms.iter().enumerate() {
             for (y, &second) in atoms.iter().enumerate() {
                 if x == y {
@@ -1741,7 +1731,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     ) -> Implications {
         let outer = self.state.clone();
         let level = outer.values.len();
-        let mut surviving: Option<State<D>> = None;
+        let mut surviving: Option<State> = None;
         let mut implications = Vec::new();
         let mut arms = arms.enumerate().peekable();
         while let Some((index, arm)) = arms.next() {
@@ -1809,7 +1799,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         implications: &mut Implications,
         found: Bounds,
         result_shape: Option<Rc<Implications>>,
-        outer: &State<D>,
+        outer: &State,
         level: usize,
     ) {
         let said = self.said_since(outer, level);

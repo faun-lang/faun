@@ -4,7 +4,6 @@
 //! choose storage. See docs/ranges.md.
 
 use super::ExternalValueBounds;
-use super::domain::{Intervals, Orders};
 use super::model::{CtorId, FnId, TypeId};
 use super::program::Program;
 use super::solve::{Solution, solve, solve_fields};
@@ -39,7 +38,7 @@ pub(super) fn analyze(
         numeric.growth = growth::infer(program, &numeric);
         numeric.reductions = sums::recognize(program, &numeric);
     }
-    let mut ranges = mapped(program, solve::<Orders>(&numeric));
+    let mut ranges = mapped(program, solve(&numeric));
     ranges.builders = numeric
         .returned_lengths
         .iter()
@@ -57,7 +56,7 @@ pub(super) fn for_inlining(
     callers: &[usize],
 ) -> Vec<Vec<Bounds>> {
     let numeric = super::numeric::extract(program, recognised, assumed);
-    super::solve::solve_calls::<Intervals>(&numeric, callers)
+    super::solve::solve_calls(&numeric, callers)
 }
 
 pub(super) fn fields(
@@ -68,7 +67,7 @@ pub(super) fn fields(
     // Layout splitting can separate a list from the accumulator in its
     // append routine. Use numeric element bounds only after that choice.
     let numeric = numeric(program, recognised, assumed, false);
-    field_bounds(program, solve_fields::<Intervals>(&numeric))
+    field_bounds(program, solve_fields(&numeric))
 }
 
 fn numeric(

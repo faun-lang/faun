@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use crate::Bounds;
-use crate::domain::{Constraint, Domain};
+use crate::domain::{Constraint, Orders};
 use crate::numeric::Payload;
 use crate::packs::{Layout, PackPosition};
 
@@ -61,9 +61,9 @@ impl Scope {
 /// pack is shared until an arm changes it, so taking a state into an arm
 /// copies only what the arm says something of.
 #[derive(Debug)]
-pub(super) struct State<D> {
+pub(super) struct State {
     pub(super) values: Vec<Bounds>,
-    pub(super) packs: Vec<Rc<D>>,
+    pub(super) packs: Vec<Rc<Orders>>,
     /// Whether each value is related to nothing yet, but by its bounds.
     pub(super) fresh: Vec<bool>,
     /// The values narrowed since this was last emptied, which what they
@@ -73,7 +73,7 @@ pub(super) struct State<D> {
     pub(super) shifts: Vec<Constraint>,
 }
 
-impl<D> Clone for State<D> {
+impl Clone for State {
     fn clone(&self) -> Self {
         Self {
             values: self.values.clone(),
@@ -94,7 +94,7 @@ impl<D> Clone for State<D> {
     }
 }
 
-impl<D: Domain> State<D> {
+impl State {
     /// Narrow each value of `pack` in scope to what its domain says of it.
     /// Answers whether every one can still be something.
     pub(super) fn sync(&mut self, pack: usize, scope: &Scope) -> bool {
@@ -141,7 +141,7 @@ impl<D: Domain> State<D> {
         }
     }
 
-    pub(super) fn pack(&mut self, pack: usize) -> &mut D {
+    pub(super) fn pack(&mut self, pack: usize) -> &mut Orders {
         Rc::make_mut(&mut self.packs[pack])
     }
 }
