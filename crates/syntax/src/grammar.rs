@@ -92,6 +92,9 @@ pub(crate) struct Joint {
     pub(crate) at: usize,
     /// The index of the first token of the item the first line is in.
     line: usize,
+    /// Whether the second line turned out to be a binding or an early return,
+    /// which no mistaken half of a line does.
+    is_meant: bool,
 }
 
 impl Joint {
@@ -324,7 +327,15 @@ impl Parser<'_> {
             self.joints.push(Joint {
                 at: self.at,
                 line: self.line,
+                is_meant: false,
             });
+        }
+    }
+
+    /// Marks the joint before the line that began at `start`, if there is one.
+    fn mark_meant(&mut self, start: usize) {
+        if let Ok(joint) = self.joints.binary_search_by_key(&start, |joint| joint.at) {
+            self.joints[joint].is_meant = true;
         }
     }
 
@@ -341,7 +352,8 @@ impl Parser<'_> {
     }
 
     /// Reports the first mistake where two lines meet on the row of `error`,
-    /// up to it, or else `error`.
+    /// up to it, or else `error`. A token that cannot be read is a mistake of
+    /// its own.
     fn mistake_on_row(&self, error: SyntaxError) -> SyntaxError {
         // A discarded name is itself the mistake, with the joint after it.
         let last = if error.late == Some(LateCheck::DiscardedValue) {
@@ -350,11 +362,16 @@ impl Parser<'_> {
             error.span.start
         };
         let after = self.tokens.partition_point(|token| token.start <= last);
-        let row = self.row_start(after.saturating_sub(1));
+        let at = after.saturating_sub(1);
+        if self.tokens[at].kind == Kind::Error {
+            return error;
+        }
+        let row = self.row_start(at);
         let from = self.joints.partition_point(|joint| joint.at <= row);
         self.joints[from..]
             .iter()
             .take_while(|joint| joint.at < after)
+            .filter(|joint| !joint.is_meant)
             .find_map(|joint| joint.mistake(&error, self.tokens, self.source))
             .unwrap_or(error)
     }
@@ -2074,7 +2091,11 @@ impl Parser<'_> {
         self.stacks.statements.push(first);
         while self.next_line() {
             self.no_name_before_line()?;
+            let start = self.at;
             let statement = self.statement()?;
+            if !matches!(statement, Written::Value(_)) {
+                self.mark_meant(start);
+            }
             self.stacks.statements.push(statement);
         }
         // A clause's `->` and a signature's `:` never appear inside a block,
