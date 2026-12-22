@@ -15,8 +15,8 @@ const WIDE: &str = "
 
     fourths : (List(U8), Nat, Nat) -> Fourths
     fourths(all, at, 0) ->
-      if at > all.len() then Short(all.len())
-      else Wide(all.take(at), all.drop(at), all, all.drop(1))
+      if at > all.size() then Short(all.size())
+      else Wide(all.keep(at), all.drop(at), all, all.drop(1))
     fourths(all, at, depth) -> fourths(all, at + 1, depth - 1) is (
       Wide(front, back, whole, rest) then Wide(back, front, rest, whole)
       Short(by) then Short(by + depth)
@@ -30,12 +30,12 @@ fn block_given_up_is_taken_back_from_its_list() {
         walk : (List(U8), Nat, Nat) -> Nat
         walk(_, 0, sum) -> sum
         walk(all, left, sum) -> fourths(all, left % 7, 2) is (
-          Wide(front, back, whole, rest) then walk(all, left - 1, sum + front.len() * 3 + back.len() + whole.len() + rest.len())
+          Wide(front, back, whole, rest) then walk(all, left - 1, sum + front.size() * 3 + back.size() + whole.size() + rest.size())
           Short(by) then walk(all, left - 1, sum + by)
         )
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.len(), 0).inspect()
+        app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.size(), 0).inspect()
         "
     ));
     assert!(cost.calls_to("cell.take") >= STEPS, "{cost:?}");
@@ -54,7 +54,7 @@ fn block_of_a_growing_heap_is_taken_without_a_search() {
         kept(bytes, left, all) -> kept(bytes, left - 1, [fourths(bytes, left % 7, 0), *all])
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> kept([1, 2, 3, 4, 5, 6], input.stdin.len(), []).len().inspect()
+        app(input) -> kept([1, 2, 3, 4, 5, 6], input.stdin.size(), []).size().inspect()
         "
     ));
     assert!(cost.calls_to("cell.take") >= STEPS, "{cost:?}");
@@ -113,7 +113,7 @@ fn kept_trees(cases: &str) -> String {
         kept(left, all) -> kept(left - 1, [simplify(build(2, U64.wrap(left))), *all])
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> kept(input.stdin.len(), []).map(evaluate).fold(U64.wrap(0), |sum, value| sum + value).inspect()
+        app(input) -> kept(input.stdin.size(), []).map(evaluate).fold(U64.wrap(0), |sum, value| sum + value).inspect()
         "
     )
 }

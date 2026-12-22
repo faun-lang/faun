@@ -1,0 +1,6 @@
+Size : [Small, Large].(
+  compare : (Size, Size) -> Order
+
+  equals : (Size, Size) -> Bool
+  equals(a, b) -> compare(a, b).eq()
+)

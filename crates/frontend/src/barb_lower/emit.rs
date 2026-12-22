@@ -440,7 +440,7 @@ fn emit_body(
 }
 
 /// Emit bindings in order, then the result. A binding of `value?` takes the
-/// value apart: its `Ok` continues to the rest of the body, and its `Err` is
+/// value apart: its `Ok` continues to the rest of the body, and its `Error` is
 /// what this answers, at once.
 fn emit_bindings(
     context: &EmitContext<'_>,
@@ -497,7 +497,7 @@ fn emit_bindings(
                 let error = context.widen(builder, fields[0], taken_types[1], result_types[1]);
                 context.construct(
                     builder,
-                    context.prelude.result_err,
+                    context.prelude.result_error,
                     context.result_type,
                     &[error],
                 )

@@ -2,7 +2,7 @@ import std.combinatorics {permutations}
 
 Deck : [Deck(List(Nat))].(
   permutations : List(Nat) -> Nat
-  permutations(cards) -> cards.len()
+  permutations(cards) -> cards.size()
 
   orders : Deck -> Nat
   orders(Deck(cards)) -> permutations(cards)

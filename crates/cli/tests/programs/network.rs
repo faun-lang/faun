@@ -19,14 +19,14 @@ const ECHO_ONCE: &str =
 
          main!(host) -> (
            args = host.args!()
-           port = Nat.from_utf8(args.get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
+           port = Nat.from_utf8(args.get(1).ok_or([])).try_map(|n| U16.from_nat(n)).ok_or(0)
            bound = host.listen.bind!({ip: Ip.loopback, port})
            status = served!(bound)
            host.exit!(status)
          )
 
          served! : Result(TcpListener, BindError) => U8
-         served!(Err(_)) -> 1
+         served!(Error(_)) -> 1
          served!(Ok(listener)) -> (
            accepted = listener.accept!()
            echoed = echo!(accepted)
@@ -35,7 +35,7 @@ const ECHO_ONCE: &str =
          )
 
          echo! : Result(TcpStream, AcceptError) => U8
-         echo!(Err(_)) -> 2
+         echo!(Error(_)) -> 2
          echo!(Ok(stream)) -> (
            got = stream.read_some!(1024)
            replied = reply!(stream, got)
@@ -57,7 +57,7 @@ const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError
 
          main!(host) -> (
            args = host.args!()
-           port = Nat.from_utf8(args.get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
+           port = Nat.from_utf8(args.get(1).ok_or([])).try_map(|n| U16.from_nat(n)).ok_or(0)
            bound = host.listen.bind!({ip: Ip.loopback, port})
            polling = Poller.open!(host)
            status = start!(bound, polling)
@@ -70,15 +70,15 @@ const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError
            served = serve!(Running(watching))
            served
          )
-         start!(Ok(listener), Err(_)) -> (
+         start!(Ok(listener), Error(_)) -> (
            closed = listener.close!()
            1
          )
-         start!(Err(_), Ok(poller)) -> (
+         start!(Error(_), Ok(poller)) -> (
            closed = poller.close!()
            1
          )
-         start!(Err(_), Err(_)) -> 1
+         start!(Error(_), Error(_)) -> 1
 
          Turn : [Running(Poller(Step)), Stopped(U8)]
 
@@ -91,7 +91,7 @@ const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError
          )
 
          within : Duration
-         within = Duration.of_secs(1)
+         within = Duration.of_seconds(1)
 
          step! : Next(Step) => Turn
          step!(Empty(poller)) -> (
@@ -103,7 +103,7 @@ const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError
            reading = again.add!(Receive(stream, 4096, within, Reading))
            Running(reading)
          )
-         step!(Fired(poller, Accepted(listener, Err(_), _))) -> (
+         step!(Fired(poller, Accepted(listener, Error(_), _))) -> (
            again = poller.add!(Accept(listener, Listening))
            Running(again)
          )
@@ -119,7 +119,7 @@ const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError
            reading = poller.add!(Receive(stream, 4096, within, Reading))
            Running(reading)
          )
-         step!(Fired(poller, Sent(stream, Err(_), _))) -> (
+         step!(Fired(poller, Sent(stream, Error(_), _))) -> (
            closed = stream.close!()
            Running(poller)
          )
@@ -137,13 +137,13 @@ const TIMER: &str = "import std.host {Monotonic, Instant, WatchError, TcpStream,
          )
 
          timed! : (Monotonic, Result(Poller({}), WatchError)) => U8
-         timed!(_, Err(_)) -> 1
+         timed!(_, Error(_)) -> 1
          timed!(clock, Ok(poller)) -> (
            start = clock.now!()
-           waiting = poller.add!(After(Duration.of_millis(30), {}))
+           waiting = poller.add!(After(Duration.of_milliseconds(30), {}))
            fired = waiting.wait!()
            now = clock.now!()
-           emptied!(fired, now.since(start) >= Duration.of_millis(30))
+           emptied!(fired, now.since(start) >= Duration.of_milliseconds(30))
          )
 
          emptied! : (Next({}), Bool) => U8
@@ -179,7 +179,7 @@ const TIMER: &str = "import std.host {Monotonic, Instant, WatchError, TcpStream,
            b = listener.close!()
            {}
          )
-         dropped!(Accepted(listener, Err(_), _)) -> (
+         dropped!(Accepted(listener, Error(_), _)) -> (
            a = listener.close!()
            {}
          )
@@ -202,7 +202,7 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptErro
 
          main!(host) -> (
            args = host.args!()
-           port = Nat.from_utf8(args.get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
+           port = Nat.from_utf8(args.get(1).ok_or([])).try_map(|n| U16.from_nat(n)).ok_or(0)
            bound = host.listen.bind!({ip: Ip.loopback, port})
            opened = Poller.open!(host)
            ready!(host, bound, opened)
@@ -215,15 +215,15 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptErro
            _ = listener.close!()
            host.exit!(0)
          )
-         ready!(host, Ok(listener), Err(_)) -> (
+         ready!(host, Ok(listener), Error(_)) -> (
            _ = listener.close!()
            host.exit!(1)
          )
-         ready!(host, Err(_), Ok(poller)) -> (
+         ready!(host, Error(_), Ok(poller)) -> (
            _ = poller.close!()
            host.exit!(1)
          )
-         ready!(host, Err(_), Err(_)) -> host.exit!(1)
+         ready!(host, Error(_), Error(_)) -> host.exit!(1)
 
          serve! : (TcpListener, Poller({}), Nat) => Poller({})
          serve!(_, poller, 0) -> poller
@@ -234,9 +234,9 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptErro
          )
 
          taken! : (Poller({}), Result(TcpStream, AcceptError)) => Poller({})
-         taken!(poller, Err(_)) -> poller
+         taken!(poller, Error(_)) -> poller
          taken!(poller, Ok(stream)) -> (
-           waiting = poller.add!(Receive(stream, 64, Duration.of_secs(5), {}))
+           waiting = poller.add!(Receive(stream, 64, Duration.of_seconds(5), {}))
            next = waiting.wait!()
            echoed!(next)
          )
@@ -260,7 +260,7 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptErro
            _ = stream.close!()
            poller
          )
-         echoed!(Fired(poller, Accepted(listener, Err(_), _))) -> (
+         echoed!(Fired(poller, Accepted(listener, Error(_), _))) -> (
            _ = listener.close!()
            poller
          )
@@ -272,12 +272,12 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptErro
 const MAP_CONNECTION: &str = r#"import std.host {TcpListener, TcpStream, BindError, AcceptError, Reader, Ip}
 
         main!(host) -> (
-          port = Nat.from_utf8(host.args!().get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
+          port = Nat.from_utf8(host.args!().get(1).ok_or([])).try_map(|n| U16.from_nat(n)).ok_or(0)
           host.exit!(served!(host.listen.bind!({ip: Ip.loopback, port})))
         )
 
         served! : Result(TcpListener, BindError) => U8
-        served!(Err(_)) -> 1
+        served!(Error(_)) -> 1
         served!(Ok(listener)) -> (
           status = answered!(listener.accept!())
           _ = listener.close!()
@@ -285,7 +285,7 @@ const MAP_CONNECTION: &str = r#"import std.host {TcpListener, TcpStream, BindErr
         )
 
         answered! : Result(TcpStream, AcceptError) => U8
-        answered!(Err(_)) -> 2
+        answered!(Error(_)) -> 2
         answered!(Ok(stream)) -> (
           (reader, greeting) = Reader.new(stream).next_line!()
           (stream, _) = reader.to_parts()

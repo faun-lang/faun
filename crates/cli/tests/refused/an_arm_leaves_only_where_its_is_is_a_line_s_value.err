@@ -1,7 +1,7 @@
 error: this arm cannot return early from inside an expression
- --> an_arm_leaves_only_where_its_is_is_a_line_s_value.fn:7:10
+ --> an_arm_leaves_only_where_its_is_is_a_line_s_value.fn:7:12
   |
-7 |   Err(_) return 0
-  |          ^^^^^^^^
+7 |   Error(_) return 0
+  |            ^^^^^^^^
   |
   = help: bind the result of the `is` on its own line, and use its name here

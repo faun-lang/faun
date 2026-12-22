@@ -1,7 +1,6 @@
-# The result of a three-way comparison. A type is ordered by defining one
-# `cmp : (T, T) -> Order`, and `<`, `<=`, `>` and `>=` are fixed views of its
-# answer, so they cannot disagree about it: exactly one of `Lt`, `Eq`, `Gt`
-# holds for any pair.
+# The result of a three-way comparison, `Lt`, `Eq` or `Gt`.
+#
+# The operators `<`, `<=`, `>` and `>=` all use the same `compare` method.
 
 import hasher {Hasher}
 
@@ -15,7 +14,7 @@ Order : [Lt, Eq, Gt].(
   lt(Lt) -> True
   lt(_) -> False
   expect Lt.lt() & !Eq.lt()
-  expect 1.cmp(2).lt() == (1 < 2)
+  expect 1.compare(2).lt() == (1 < 2)
 
   # Returns whether the comparison found less or equal, which is anything but
   # `Gt`.
@@ -31,7 +30,7 @@ Order : [Lt, Eq, Gt].(
   gt(Gt) -> True
   gt(_) -> False
   expect Gt.gt() & !Eq.gt()
-  expect 2.cmp(1).gt() == (2 > 1)
+  expect 2.compare(1).gt() == (2 > 1)
 
   # Returns whether the comparison found greater or equal, which is anything
   # but `Lt`.
@@ -61,8 +60,8 @@ Order : [Lt, Eq, Gt].(
   or(Eq, next) -> next
   or(decided, _) -> decided
   expect Eq.or(Gt) == Gt
-  expect (1.cmp(2) | 5.cmp(3)) == Lt
-  expect ("ab".cmp("ab") | 2.cmp(1)) == Gt
+  expect (1.compare(2) | 5.compare(3)) == Lt
+  expect ("ab".compare("ab") | 2.compare(1)) == Gt
 
   # Returns whether the two are the same order.
   equals : (Order, Order) -> Bool
@@ -70,8 +69,8 @@ Order : [Lt, Eq, Gt].(
   # Returns `"Lt"`, `"Eq"` or `"Gt"`, the order as it is written.
   inspect : Order -> Str
 
-  # Returns the hasher with the order fed to it, as which of the three it is.
+  # Returns the hasher with the comparison tag fed to it.
   hash_into : (Order, h) -> h where Hasher(h)
 )
 
-expect 1.cmp(2) == Lt & Gt != Eq & Gt.inspect() == "Gt"
+expect 1.compare(2) == Lt & Gt != Eq & Gt.inspect() == "Gt"

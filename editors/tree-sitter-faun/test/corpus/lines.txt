@@ -4,7 +4,7 @@ A chain goes on at a line that begins with a dot
 
 f(x) -> x
   .map(g) # a comment between
-  .filter(h) +
+  .keep_if(h) +
   1
 
 ---
@@ -307,7 +307,7 @@ An arm answers after `then`, or leaves
 f(r) -> (
   y = r is (
     Ok(v) if v > 0 then v
-    Err(e) return e
+    Error(e) return e
   )
   y
 )

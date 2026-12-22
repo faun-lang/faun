@@ -53,7 +53,7 @@ fn corpus() -> [(&'static str, Program); 12] {
 macro_rules! counted {
     ($body:literal) => {
         concat!(
-            "main!(host) -> (\n  args = host.args!()\n  count = args.len()\n",
+            "main!(host) -> (\n  args = host.args!()\n  count = args.size()\n",
             $body,
             "\n)\n"
         )
@@ -119,7 +119,7 @@ pub(super) const LADDER: [(&str, &str); 9] = [
 
          main!(host) -> (
            args = host.args!()
-           count = args.len()
+           count = args.size()
            kept = if count < 12 then count else host.exit!(0)
            host.exit!(U8.wrap(total(kept, 0)))
          )",

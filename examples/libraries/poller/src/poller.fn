@@ -86,7 +86,7 @@ Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
 Tools = {watcher: Watcher, stops: Hearing, clock: Clock}
 
 started : (Result(Watcher, WatchError), Clock) -> Result(Poller(c), WatchError)
-started(Err(error), _) -> Err(error)
+started(Error(error), _) -> Error(error)
 started(Ok(watcher), clock) -> Ok(Poller({watcher, stops: Deaf, clock}, [], polling))
 
 after! : (Poller(c), Duration) => U64
@@ -96,20 +96,20 @@ after!(Poller(tools, _, _), within) -> tools.clock.after!(within)
 Clock : {monotonic: Monotonic, opened: Instant}.(
   now! : Clock => U64
   now!(clock) -> (
-    nanos(clock.monotonic.now!().since(clock.opened))
+    nanoseconds(clock.monotonic.now!().since(clock.opened))
   )
 
   # When `within` from now runs out.
   after! : (Clock, Duration) => U64
   after!(clock, within) -> (
-    nanos(clock.monotonic.now!().plus(within).since(clock.opened))
+    nanoseconds(clock.monotonic.now!().plus(within).since(clock.opened))
   )
 )
 
-nanos : Duration -> U64
-nanos(duration)
+nanoseconds : Duration -> U64
+nanoseconds(duration)
   if duration <= Duration.zero then U64.zero
-  else U64.wrap(duration.to_nanos().abs())
+  else U64.wrap(duration.to_nanoseconds().abs())
 
 # Whether the poller hears that the program is asked to stop.
 Hearing : [Deaf, Hearing(Stops, Signals)].(
@@ -119,7 +119,7 @@ Hearing : [Deaf, Hearing(Stops, Signals)].(
   hear!(Deaf, watcher, signals) -> (
     watcher.watch_stops!(signals) is (
       Ok(stops) then Hearing(stops, signals)
-      Err(_) then Deaf
+      Error(_) then Deaf
     )
   )
 
@@ -185,7 +185,7 @@ stepped!(tools, sockets, Expire(state, id, pending)) -> (
 )
 stepped!(tools, sockets, Fire(state, payload)) -> Fired(Poller(tools, sockets, state), Timer(payload))
 stepped!(tools, sockets, Wait(state, timeout)) -> (
-  changes = tools.watcher.wait!(Duration.of_nanos(Int.of_nat(timeout.to_nat())))
+  changes = tools.watcher.wait!(Duration.of_nanoseconds(Int.of_nat(timeout.to_nat())))
   stepped!(tools, sockets, poller_step(reported(state, changes)))
 )
 stepped!(tools, sockets, Timed(state)) -> (
@@ -201,8 +201,8 @@ stepped!(tools, sockets, Signal(state, _)) -> stepped!(tools, sockets, poller_st
 
 # An operation past its deadline, passed back as timed out.
 expired! : (Poller(c), Nat, Result(Socket, [Missing]), Pending(c)) => Next(c)
-expired!(poller, id, Ok(Stream(stream)), Receiving(_, _, payload)) -> Fired(finished(poller, id, 0), Received(stream, Err(TimedOut), payload))
-expired!(poller, id, Ok(Stream(stream)), Sending(_, _, payload)) -> Fired(finished(poller, id, 0), Sent(stream, Err(TimedOut), payload))
+expired!(poller, id, Ok(Stream(stream)), Receiving(_, _, payload)) -> Fired(finished(poller, id, 0), Received(stream, Error(TimedOut), payload))
+expired!(poller, id, Ok(Stream(stream)), Sending(_, _, payload)) -> Fired(finished(poller, id, 0), Sent(stream, Error(TimedOut), payload))
 expired!(poller, id, found, _) -> passed_over!(poller, id, found)
 
 # Do what a socket was waited on for, now the system last said it will not wait.
@@ -214,27 +214,27 @@ performed!(poller, id, Ok(Stream(stream)), Receiving(count, _, payload)) -> (
   received_now!(poller, id, stream, (count, stream.read_some!(count), payload))
 )
 performed!(poller, id, Ok(Stream(stream)), Sending(bytes, _, payload)) -> (
-  sent_now!(poller, id, stream, (bytes.len(), stream.write_some!(bytes), payload))
+  sent_now!(poller, id, stream, (bytes.size(), stream.write_some!(bytes), payload))
 )
 performed!(poller, id, found, _) -> passed_over!(poller, id, found)
 
 # What accepting returned: where no connection was there after all, wait
 # for the next.
 accepted_now! : (Poller(c), Nat, TcpListener, (Result(TcpStream, AcceptError), c)) => Next(c)
-accepted_now!(poller, id, listener, (Err(WouldWait), _)) -> waited!(poller, id, Listener(listener), readable)
+accepted_now!(poller, id, listener, (Error(WouldWait), _)) -> waited!(poller, id, Listener(listener), readable)
 accepted_now!(poller, id, listener, (accepted, payload)) -> Fired(finished(poller, id, 0), Accepted(listener, accepted, payload))
 
 # What receiving returned: where nothing had come after all, wait for
 # something; fewer bytes than asked for leave nothing more to read.
 received_now! : (Poller(c), Nat, TcpStream, (Nat, Result(Chunk, ReceiveError), c)) => Next(c)
-received_now!(poller, id, stream, (_, Err(WouldWait), _)) -> waited!(poller, id, Stream(stream), readable)
-received_now!(poller, id, stream, (count, Ok(Data(bytes)), payload)) if bytes.len() < count then Fired(finished(poller, id, readable), Received(stream, Ok(Data(bytes)), payload))
+received_now!(poller, id, stream, (_, Error(WouldWait), _)) -> waited!(poller, id, Stream(stream), readable)
+received_now!(poller, id, stream, (count, Ok(Data(bytes)), payload)) if bytes.size() < count then Fired(finished(poller, id, readable), Received(stream, Ok(Data(bytes)), payload))
 received_now!(poller, id, stream, (_, got, payload)) -> Fired(finished(poller, id, 0), Received(stream, got, payload))
 
 # What sending returned: where there was no room after all, wait for some;
 # fewer bytes than offered leave no more room.
 sent_now! : (Poller(c), Nat, TcpStream, (Nat, Result(Nat, SendError), c)) => Next(c)
-sent_now!(poller, id, stream, (_, Err(WouldWait), _)) -> waited!(poller, id, Stream(stream), writable)
+sent_now!(poller, id, stream, (_, Error(WouldWait), _)) -> waited!(poller, id, Stream(stream), writable)
 sent_now!(poller, id, stream, (offered, Ok(went), payload)) if went < offered then Fired(finished(poller, id, writable), Sent(stream, Ok(went), payload))
 sent_now!(poller, id, stream, (_, went, payload)) -> Fired(finished(poller, id, 0), Sent(stream, went, payload))
 
@@ -251,7 +251,7 @@ waited!(Poller(tools, sockets, state), id, socket, way) -> (
 # The bookkeeping names only sockets the poller owns, each for what it can do, so
 # nothing comes here.
 passed_over! : (Poller(c), Nat, Result(Socket, [Missing])) => Next(c)
-passed_over!(Poller(tools, sockets, state), _, Err(_)) -> stepped!(tools, sockets, poller_step(state))
+passed_over!(Poller(tools, sockets, state), _, Error(_)) -> stepped!(tools, sockets, poller_step(state))
 passed_over!(Poller(tools, sockets, state), id, Ok(socket)) -> (
   stepped!(tools, put!(sockets, id, socket), poller_step(state))
 )

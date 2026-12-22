@@ -42,7 +42,7 @@ square(size, color, pixel) -> (
   pixels = List.range(size).flat_map(|y| List.range(size).flat_map(|x| pixel(x, y)))
   Image.from_pixels(size, size, color, pixels) is (
     Ok(image) then report(image)
-    Err(error) then "${error}"
+    Error(error) then "${error}"
   )
 )
 
@@ -54,7 +54,7 @@ report(image) -> decode(encode(image)) is (
     matched = if back == image then "matches" else "differs"
     "${back.width()}x${back.height()} crc32 ${hex(crc32(back.pixels()))} ${matched}"
   )
-  Err(error) then "${error}"
+  Error(error) then "${error}"
 )
 
 # The word's 8 hex digits, most significant first.

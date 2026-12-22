@@ -43,8 +43,8 @@ fn keeps_an_index_below_a_length_read_at_run_time() {
     let source = "
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(5)
-          j = Str.from_ascii(args.get(2).ok_or([])).and_then(Nat.from_str).ok_or(3)
+          n = Str.from_ascii(args.get(1).ok_or([])).try_map(Nat.from_str).ok_or(5)
+          j = Str.from_ascii(args.get(2).ok_or([])).try_map(Nat.from_str).ok_or(3)
           status = if j < n then j % n + j / n * 100 else 9
           host.exit!(U8.wrap(status))
         )
@@ -58,7 +58,7 @@ fn keeps_a_remainder_below_a_larger_constant() {
     let source = "
         main!(host) -> (
           args = host.args!()
-          j = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(3)
+          j = Str.from_ascii(args.get(1).ok_or([])).try_map(Nat.from_str).ok_or(3)
           k = j % 8
           host.exit!(U8.wrap(k % 8 + k % 16 + k / 8 + k % 10))
         )

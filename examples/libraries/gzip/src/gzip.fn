@@ -7,7 +7,7 @@
 # was last changed, a comment, an extra field and the system that wrote
 # it, each optional. Reading checks all of it: the magic bytes, the
 # method, the reserved flags, the header's own CRC-16 where it has one,
-# the compressed data, and the trailer. What is rejected returns `Err`
+# the compressed data, and the trailer. What is rejected returns `Error`
 # naming why; nothing panics or reads past the end.
 #
 # The flate library compresses and inflates, and the crc library checks.
@@ -40,14 +40,14 @@ expect compress([], Level.none) == [
 # `gunzip` writes them, each checked by its CRC-32 and length. `members`
 # also returns each member's header.
 decompress : List(U8) -> Result(List(U8), GzipError)
-decompress(input) -> members(input).map_ok(.map(.data).flatten())
+decompress(input) -> members(input).map(.map(.data).flatten())
 # What `gzip -n` writes for "hello".
 expect decompress([
   0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00,
   0x86, 0xa6, 0x10, 0x36, 5, 0, 0, 0,
 ]) == Ok("hello".to_utf8())
-expect decompress("hello".to_utf8()) == Err(NotGzip)
-expect decompress(compress("hello".to_utf8(), Level.default).take(20)) == Err(Truncated)
+expect decompress("hello".to_utf8()) == Error(NotGzip)
+expect decompress(compress("hello".to_utf8(), Level.default).keep(20)) == Error(Truncated)
 # Two members read as one file, as `cat a.gz b.gz` makes.
 expect decompress(compress("ab".to_utf8(), Level.best).concat(compress("cd".to_utf8(), Level.none))) == Ok("abcd".to_utf8())
 
@@ -63,7 +63,7 @@ expect (
   read == Ok([{header: named, data: "one".to_utf8()}, {header: Header.empty, data: "two".to_utf8()}])
 )
 expect members(compress("x".to_utf8(), Level.default).concat([0, 0])) == Ok([{header: Header.empty, data: "x".to_utf8()}])
-expect members(compress("x".to_utf8(), Level.default).concat([0, 1])) == Err(TrailingData)
+expect members(compress("x".to_utf8(), Level.default).concat([0, 1])) == Error(TrailingData)
 
 # One member of a gzip file: the header it carried, and the bytes it held.
 Member = {header: Header, data: List(U8)}
@@ -87,8 +87,8 @@ Header : {
   # No name, no comment, no extra field, no time and an unknown system,
   # as `gzip -n` writes but for the system.
   empty : Header
-  empty = Header({name: Err(Missing), comment: Err(Missing), extra: Err(Missing), mtime: 0, os: Unknown})
-  expect Header.empty.name() == Err(Missing) & Header.empty.os() == Unknown
+  empty = Header({name: Error(Missing), comment: Error(Missing), extra: Error(Missing), mtime: 0, os: Unknown})
+  expect Header.empty.name() == Error(Missing) & Header.empty.os() == Unknown
 
   # The original file's name.
   name : Header -> Result(List(U8), [Missing])
@@ -131,8 +131,8 @@ Header : {
   # `header` with `extra` as its extra field, up to the 65535 bytes the
   # field's length can say.
   with_extra : (Header, List(U8)) -> Header
-  with_extra(header, extra) -> Header({extra: Ok(extra.take(65535)), *header})
-  expect Header.empty.with_extra(List.repeat(0, 70000)).extra().map_ok(.len()) == Ok(65535)
+  with_extra(header, extra) -> Header({extra: Ok(extra.keep(65535)), *header})
+  expect Header.empty.with_extra(List.repeat(0, 70000)).extra().map(.size()) == Ok(65535)
 
   # `header` saying the original file was last changed at `mtime`, in
   # seconds since the start of 1970 UTC; zero gives no time.
@@ -150,7 +150,7 @@ Header : {
   compress : (Header, List(U8), Level) -> List(U8)
   compress(header, data, level) -> (
     (a, b, c, d) = crc32(data).to_le_bytes()
-    (e, f, g, h) = U32.wrap(data.len()).to_le_bytes()
+    (e, f, g, h) = U32.wrap(data.size()).to_le_bytes()
     header.to_bytes(level).concat(deflate(data, level)).concat([a, b, c, d, e, f, g, h])
   )
   expect (
@@ -171,8 +171,8 @@ Header : {
     )
     fixed = [0x1f, 0x8b, 8, U8.wrap(flags), a, b, c, d, slowest, os_byte(os)]
     extra_bytes = extra is (
-      Ok(field) then [U8.wrap(field.len() % 256), U8.wrap(field.len() / 256)].concat(field)
-      Err(_) then []
+      Ok(field) then [U8.wrap(field.size() % 256), U8.wrap(field.size() / 256)].concat(field)
+      Error(_) then []
     )
     fixed.concat(extra_bytes).concat(zero_ended(name)).concat(zero_ended(comment))
   )
@@ -229,7 +229,7 @@ members_from(input, at, found) -> (
   (member, next) = member_at(input, at)?
   more = found.append(member)
   if padding(input, next) return Ok(more)
-  if !begins_member(input, next) return Err(TrailingData)
+  if !begins_member(input, next) return Error(TrailingData)
   members_from(input, next, more)
 )
 
@@ -238,17 +238,17 @@ padding : (List(U8), Nat) -> Bool
 padding(input, at) -> input.get(at) is (
   Ok(0) then padding(input, at + 1)
   Ok(_) then False
-  Err(_) then True
+  Error(_) then True
 )
 
 # The member at `at`, and where what follows it starts.
 member_at : (List(U8), Nat) -> Result((Member, Nat), GzipError)
 member_at(input, at) -> (
   (header, start) = header_at(input, at)?
-  (data, end) = inflate_from(input, start).map_err(refused)?
-  if end + 8 > input.len() return Err(Truncated)
-  if word(input, end) != crc32(data) return Err(ChecksumMismatch)
-  if word(input, end + 4) != U32.wrap(data.len()) return Err(LengthMismatch)
+  (data, end) = inflate_from(input, start).map_error(refused)?
+  if end + 8 > input.size() return Error(Truncated)
+  if word(input, end) != crc32(data) return Error(ChecksumMismatch)
+  if word(input, end + 4) != U32.wrap(data.size()) return Error(LengthMismatch)
   Ok(({header, data}, end + 8))
 )
 
@@ -262,17 +262,17 @@ refused(why) -> BadDeflate(why)
 # as there is.
 begins_member : (List(U8), Nat) -> Bool
 begins_member(input, at) ->
-  input.get(at) == Ok(0x1f) & (at + 1 == input.len() | input.get(at + 1) == Ok(0x8b))
+  input.get(at) == Ok(0x1f) & (at + 1 == input.size() | input.get(at + 1) == Ok(0x8b))
 
 # The header of the member at `at`, and where its compressed data starts.
 header_at : (List(U8), Nat) -> Result((Header, Nat), GzipError)
 header_at(input, at) -> (
-  if at < input.len() & !begins_member(input, at) return Err(NotGzip)
-  if at + 10 > input.len() return Err(Truncated)
+  if at < input.size() & !begins_member(input, at) return Error(NotGzip)
+  if at + 10 > input.size() return Error(Truncated)
   method = byte(input, at + 2)
-  if method != 8 return Err(UnsupportedMethod(method))
+  if method != 8 return Error(UnsupportedMethod(method))
   flags = byte(input, at + 3)
-  if (flags & 0xe0) != 0 return Err(ReservedFlags)
+  if (flags & 0xe0) != 0 return Error(ReservedFlags)
   mtime = word(input, at + 4)
   os = os_of(byte(input, at + 9))
   (extra, after_extra) = extra_at(input, flags, at + 10)?
@@ -285,22 +285,22 @@ header_at(input, at) -> (
 # The extra field at `at`, where the flags say there is one, and where
 # what follows it starts.
 extra_at : (List(U8), U8, Nat) -> Result((Result(List(U8), [Missing]), Nat), GzipError)
-extra_at(_, flags, at) if (flags & 4) == 0 then Ok((Err(Missing), at))
+extra_at(_, flags, at) if (flags & 4) == 0 then Ok((Error(Missing), at))
 extra_at(input, _, at) -> (
-  if at + 2 > input.len() return Err(Truncated)
+  if at + 2 > input.size() return Error(Truncated)
   length = byte(input, at).to_nat() + byte(input, at + 1).to_nat() * 256
   end = at + 2 + length
-  if end > input.len() return Err(Truncated)
-  Ok((Ok(input.drop(at + 2).take(length)), end))
+  if end > input.size() return Error(Truncated)
+  Ok((Ok(input.drop(at + 2).keep(length)), end))
 )
 
 # The zero-ended text at `at`, where its flag, the bit of the flags given,
 # is set, and where what follows it starts.
 text_at : (List(U8), U8, Nat) -> Result((Result(List(U8), [Missing]), Nat), GzipError)
-text_at(_, 0, at) -> Ok((Err(Missing), at))
+text_at(_, 0, at) -> Ok((Error(Missing), at))
 text_at(input, _, at) -> (
   end = zero_at(input, at)?
-  Ok((Ok(input.drop(at).take(end - at)), end + 1))
+  Ok((Ok(input.drop(at).keep(end - at)), end + 1))
 )
 
 # Where the first zero from `at` on is.
@@ -308,7 +308,7 @@ zero_at : (List(U8), Nat) -> Result(Nat, GzipError)
 zero_at(input, at) -> input.get(at) is (
   Ok(0) then Ok(at)
   Ok(_) then zero_at(input, at + 1)
-  Err(_) then Err(Truncated)
+  Error(_) then Error(Truncated)
 )
 
 # Where the compressed data starts, `end` or past the header's CRC-16
@@ -317,9 +317,9 @@ zero_at(input, at) -> input.get(at) is (
 header_checked : (List(U8), U8, Nat, Nat) -> Result(Nat, GzipError)
 header_checked(_, flags, _, end) if (flags & 2) == 0 then Ok(end)
 header_checked(input, _, at, end) -> (
-  if end + 2 > input.len() return Err(Truncated)
-  (a, b, _, _) = crc32(input.drop(at).take(end - at)).to_le_bytes()
-  if byte(input, end) != a | byte(input, end + 1) != b return Err(HeaderChecksumMismatch)
+  if end + 2 > input.size() return Error(Truncated)
+  (a, b, _, _) = crc32(input.drop(at).keep(end - at)).to_le_bytes()
+  if byte(input, end) != a | byte(input, end + 1) != b return Error(HeaderChecksumMismatch)
   Ok(end + 2)
 )
 
@@ -333,16 +333,16 @@ word(input, at) -> U32.of_le_bytes(byte(input, at), byte(input, at + 1), byte(in
 # A header flag's bit, where its field is there.
 flag : (Result(List(U8), [Missing]), Nat) -> Nat
 flag(Ok(_), bit) -> bit
-flag(Err(_), _) -> 0
+flag(Error(_), _) -> 0
 
 # A text field as the header holds it, its zero after it, or nothing
 # where there is none.
 zero_ended : Result(List(U8), [Missing]) -> List(U8)
 zero_ended(Ok(text)) -> text.append(0)
-zero_ended(Err(_)) -> []
+zero_ended(Error(_)) -> []
 
 up_to_zero : List(U8) -> List(U8)
-up_to_zero(text) -> text.take_while(|byte| byte != 0)
+up_to_zero(text) -> text.keep_while(|byte| byte != 0)
 
 os_byte : Os -> U8
 os_byte(os) -> os is (
@@ -392,11 +392,11 @@ expect (
     (good.set(0, 0x1e), NotGzip),
     (good.set(2, 7), UnsupportedMethod(7)),
     (good.set(3, 0x20), ReservedFlags),
-    (good.take(good.len() - 1), Truncated),
-    (good.update(good.len() - 8, |b| b ^ 1), ChecksumMismatch),
-    (good.update(good.len() - 4, |b| b ^ 1), LengthMismatch),
+    (good.keep(good.size() - 1), Truncated),
+    (good.update(good.size() - 8, |b| b ^ 1), ChecksumMismatch),
+    (good.update(good.size() - 4, |b| b ^ 1), LengthMismatch),
     (good.set(10, 0xff), BadDeflate(BadBlockType)),
-  ].all(|(bad, why)| decompress(bad) == Err(why))
+  ].all(|(bad, why)| decompress(bad) == Error(why))
 )
 
 # A header's CRC-16, where the flags say it has one, is checked.
@@ -405,7 +405,7 @@ expect (
   (a, b, _, _) = crc32(header).to_le_bytes()
   rest = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
   decompress(header.concat([a, b]).concat(rest)) == Ok([]) &
-    decompress(header.concat([a ^ 1, b]).concat(rest)) == Err(HeaderChecksumMismatch)
+    decompress(header.concat([a ^ 1, b]).concat(rest)) == Error(HeaderChecksumMismatch)
 )
 
 # Every input at every level reads back, and as one file when joined.

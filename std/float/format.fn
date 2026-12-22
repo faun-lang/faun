@@ -19,7 +19,7 @@
 # raise: invalid operations answer NaN, and overflow returns an infinity.
 #
 # There is one NaN. A NaN's sign and payload are not part of its value: the
-# methods that read a pattern, `to_bits`, `cmp`, and `sign_bit`, read every
+# methods that read a pattern, `to_bits`, `compare`, and `sign_bit`, read every
 # NaN as the canonical one through `observe`, and no other method reads the
 # bits, so nothing a program can do tells two NaN patterns apart. Arithmetic
 # here produces that pattern; a hardware backend may produce any NaN and skip
@@ -510,7 +510,7 @@ truncated({hidden, field_max, offset, precision, *}, bits) -> (
 # number, which `truncated` computes.
 integer : (Format, Nat, Nat) -> Result(Int, [NotFinite])
 integer({hidden, field_max, sign, *}, bits, magnitude)
-  if bits / hidden % (field_max + 1) == field_max then Err(NotFinite)
+  if bits / hidden % (field_max + 1) == field_max then Error(NotFinite)
   else Ok(signed_int(bits / sign == 1, magnitude))
 
 signed_int : (Bool, Nat) -> Int
@@ -591,10 +591,10 @@ step(digit, rest, s, _, _, _, _, True, True) -> if rest * 2 < s then [digit] els
 # The point position `k` is offset by 1000.
 layout : ((List(Nat), Nat)) -> List(U8)
 layout((digits, k))
-  if k >= digits.len() + 1000 & k <= 1016 then
-    digit_bytes(digits).concat(zeros(k - 1000 - digits.len())).concat(".0".to_utf8())
+  if k >= digits.size() + 1000 & k <= 1016 then
+    digit_bytes(digits).concat(zeros(k - 1000 - digits.size())).concat(".0".to_utf8())
   if k > 1000 & k <= 1016 then
-    digit_bytes(digits.take(k - 1000)).append('.').concat(digit_bytes(digits.drop(k - 1000)))
+    digit_bytes(digits.keep(k - 1000)).append('.').concat(digit_bytes(digits.drop(k - 1000)))
   if k >= 997 & k <= 1000 then "0.".to_utf8().concat(zeros(1000 - k)).concat(digit_bytes(digits))
   else scientific(digits, k)
 
@@ -696,7 +696,7 @@ leading(fmt, mantissa, field) -> (
 
 lead_from : (Nat, Nat, Nat) -> Nat
 lead_from(0, mantissa, unit) -> 1001 - below(mantissa, unit, 1)
-lead_from(whole, _, _) -> 1000 + Nat.inspect(whole).len()
+lead_from(whole, _, _) -> 1000 + Nat.inspect(whole).size()
 
 below : (Nat, Nat, Nat) -> Nat
 below(0, _, j) -> j
@@ -704,7 +704,7 @@ below(tenths, unit, j) -> if tenths * 10 < unit then below(tenths * 10, unit, j 
 
 plain : (List(U8), Nat) -> List(U8)
 plain(digits, k)
-  if k > 1000 then digits.take(k - 1000).concat(point(digits.drop(k - 1000)))
+  if k > 1000 then digits.keep(k - 1000).concat(point(digits.drop(k - 1000)))
   else "0.".to_utf8().concat(zeros(1000 - k)).concat(digits)
 
 exponent_form : (List(U8), Nat) -> List(U8)
@@ -718,7 +718,7 @@ point(bytes) -> ['.', *bytes]
 digits_of : (Nat, Nat) -> List(U8)
 digits_of(n, width) -> (
   digits = Nat.inspect(n).to_utf8()
-  zeros(width - digits.len()).concat(digits)
+  zeros(width - digits.size()).concat(digits)
 )
 
 # What a number's text spells. `Times(negative, digits, power)` is
@@ -744,9 +744,9 @@ parse_magnitude(bytes, negative) -> parse_digits(bytes, negative, 0, 0, False, F
 parse_digits : (List(U8), Bool, Nat, Nat, Bool, Bool) -> Result(Spelled, [Malformed])
 parse_digits([b, *rest], negative, n, mark, _, point) if n < word_digits & b.is_digit() then
   parse_digits(rest, negative, n * 10 + (b.to_nat() - '0'), mark, True, point)
-parse_digits(['.', *rest], negative, n, _, seen, False) -> parse_digits(rest, negative, n, rest.len(), seen, True)
+parse_digits(['.', *rest], negative, n, _, seen, False) -> parse_digits(rest, negative, n, rest.size(), seen, True)
 parse_digits(bytes, negative, n, mark, True, point) -> parse_long_digits(bytes, negative, n, mark, point)
-parse_digits(_, _, _, _, _, _) -> Err(Malformed)
+parse_digits(_, _, _, _, _, _) -> Error(Malformed)
 
 # `10^18`, below which one more digit fits 64 bits.
 word_digits : Nat
@@ -755,14 +755,14 @@ word_digits = 1000000000000000000
 parse_long_digits : (List(U8), Bool, Nat, Nat, Bool) -> Result(Spelled, [Malformed])
 parse_long_digits([b, *rest], negative, n, mark, point) if b.is_digit() then
   parse_long_digits(rest, negative, n * 10 + (b.to_nat() - '0'), mark, point)
-parse_long_digits(['.', *rest], negative, n, _, False) -> parse_long_digits(rest, negative, n, rest.len(), True)
-parse_long_digits(bytes, negative, n, mark, _) -> parse_scale(bytes, negative, n, mark - bytes.len())
+parse_long_digits(['.', *rest], negative, n, _, False) -> parse_long_digits(rest, negative, n, rest.size(), True)
+parse_long_digits(bytes, negative, n, mark, _) -> parse_scale(bytes, negative, n, mark - bytes.size())
 
 parse_scale : (List(U8), Bool, Nat, Nat) -> Result(Spelled, [Malformed])
 parse_scale(['e', *rest], negative, n, after) -> parse_exponent(rest, negative, n, after)
 parse_scale(['E', *rest], negative, n, after) -> parse_exponent(rest, negative, n, after)
 parse_scale([], negative, n, after) -> Ok(raised(negative, n, after, 0))
-parse_scale(_, _, _, _) -> Err(Malformed)
+parse_scale(_, _, _, _) -> Error(Malformed)
 
 parse_exponent : (List(U8), Bool, Nat, Nat) -> Result(Spelled, [Malformed])
 parse_exponent(['-', *rest], negative, n, after) -> parse_exponent_digits(rest, negative, n, after, True, 0, False)
@@ -774,7 +774,7 @@ parse_exponent_digits([b, *rest], negative, n, after, minus, e, _) if b.is_digit
   parse_exponent_digits(rest, negative, n, after, minus, e * 10 + (b.to_nat() - '0'), True)
 parse_exponent_digits([], negative, n, after, True, e, True) -> Ok(Over(negative, n, after + e))
 parse_exponent_digits([], negative, n, after, False, e, True) -> Ok(raised(negative, n, after, e))
-parse_exponent_digits(_, _, _, _, _, _, _) -> Err(Malformed)
+parse_exponent_digits(_, _, _, _, _, _, _) -> Error(Malformed)
 
 # `n * 10^e / 10^after`, as one power of ten.
 raised : (Bool, Nat, Nat, Nat) -> Spelled

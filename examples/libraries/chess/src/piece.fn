@@ -40,4 +40,4 @@ piece_of_letter(letter) -> (
 )
 expect piece_of_letter('k') == Ok(Piece(Black, King))
 expect piece_of_letter('P') == Ok(Piece(White, Pawn))
-expect piece_of_letter('1') == Err(Malformed)
+expect piece_of_letter('1') == Error(Malformed)

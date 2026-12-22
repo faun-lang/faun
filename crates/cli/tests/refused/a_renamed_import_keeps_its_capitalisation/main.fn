@@ -1,3 +1,3 @@
 import shapes {boxed: Make}
 
-main!(host) -> host.exit!(U8.wrap(Make(1).len()))
+main!(host) -> host.exit!(U8.wrap(Make(1).size()))

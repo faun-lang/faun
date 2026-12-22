@@ -69,17 +69,17 @@ fn keeps_block_lines_as_written() {
 
 #[test]
 fn keeps_parentheses_and_sections_as_nodes() {
-    let source = "f(xs) -> ((xs.map(.trim().len())))\n";
+    let source = "f(xs) -> ((xs.map(.trim().size())))\n";
     let (module, body) = clause_body(source);
     let tree = &module.tree;
     assert!(matches!(tree[body].kind, ExprKind::Paren(_)));
-    assert_eq!(tree[body].span.text(source), "((xs.map(.trim().len())))");
+    assert_eq!(tree[body].span.text(source), "((xs.map(.trim().size())))");
     let ExprKind::Method { arguments, .. } = tree[tree.bare(body)].kind else {
         panic!("a method call");
     };
     let section = tree.get(arguments, 0);
     assert!(matches!(tree[section].kind, ExprKind::Section(_)));
-    assert_eq!(tree[section].span.text(source), ".trim().len()");
+    assert_eq!(tree[section].span.text(source), ".trim().size()");
     let (module, _) = clause_body("f((x)) -> x\n");
     let Some(Item::Clause(clause)) = module.items.first() else {
         panic!("a clause");

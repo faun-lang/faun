@@ -685,7 +685,7 @@ pub enum ExprKind {
     Method(Box<Expr>, Symbol, Span, Vec<Expr>),
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
-    /// An `Err` returns from the enclosing clause or lambda.
+    /// An `Error` returns from the enclosing clause or lambda.
     Try(Box<Expr>),
     Return(Box<Expr>),
     If(Box<Expr>, Box<Expr>, Box<Expr>),

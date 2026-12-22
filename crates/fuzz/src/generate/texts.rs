@@ -76,7 +76,7 @@ impl Generator {
         );
         let piece = Expr::apply(
             Ty::Str,
-            r#"Str.from_utf8({0}.to_utf8().take({1})).ok_or("")"#,
+            r#"Str.from_utf8({0}.to_utf8().keep({1})).ok_or("")"#,
             vec![built, width],
         );
         let kept = self.named(&mut scene, piece, Shown::No);
@@ -198,7 +198,7 @@ impl Generator {
         let element = Expr::var(&each, Ty::Str);
         let (template, body) = match self.rng.below(5) {
             0 => return Expr::apply(texts, "{0}.sort()", vec![list]),
-            1 => ("{0}.filter({1})", self.tested(element)),
+            1 => ("{0}.keep_if({1})", self.tested(element)),
             2 => ("{0}.map({1})", self.cut(element)),
             3 if self.may_overwrite(&texts) => return self.replaced_in(list, &each),
             _ => ("{0}.map({1})", self.resized(element)),
@@ -210,9 +210,9 @@ impl Generator {
     fn tested(&mut self, text: Expr) -> Expr {
         let piece = self.piece();
         match self.rng.below(5) {
-            0 => Expr::apply(Ty::Bool, "({0}.len() > 8)", vec![text]),
-            1 => Expr::apply(Ty::Bool, "({0}.len() < 16)", vec![text]),
-            2 => Expr::apply(Ty::Bool, "({0}.len() % 2 == 0)", vec![text]),
+            0 => Expr::apply(Ty::Bool, "({0}.size() > 8)", vec![text]),
+            1 => Expr::apply(Ty::Bool, "({0}.size() < 16)", vec![text]),
+            2 => Expr::apply(Ty::Bool, "({0}.size() % 2 == 0)", vec![text]),
             3 => Expr::apply(Ty::Bool, "{0}.ends_with({1})", vec![text, piece]),
             _ => Expr::apply(Ty::Bool, "{0}.starts_with({1})", vec![text, piece]),
         }

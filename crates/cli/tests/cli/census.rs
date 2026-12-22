@@ -12,8 +12,8 @@ fn census_keeps_stdout_and_balances_a_growing_list() {
     main!(host) -> (
         args = host.args!()
         Nat.from_utf8(args.get(1).ok_or([])) is Ok(n) else return host.exit!(2)
-        values = n.times([], |xs| xs.append(xs.len() % 251))
-        host.println!("${values.len()} ${values.last().ok_or(0)}")
+        values = n.times([], |xs| xs.append(xs.size() % 251))
+        host.println!("${values.size()} ${values.last().ok_or(0)}")
         host.exit!(0)
     )"#,
     );
@@ -45,7 +45,7 @@ fn code_counts_bulk_bytes_and_skips_the_continuation_on_early_exit() {
         r#"
         main!(host) -> (
             args = host.args!()
-            args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(0)
+            args.get(1).try_map(Nat.from_utf8) is Ok(n) else return host.exit!(0)
             bytes = List.repeat(U8.wrap(n), n)
             sum = bytes.fold(0, |total, byte| total + byte.to_nat())
             if sum != n * U8.wrap(n).to_nat() return host.exit!(1)
@@ -89,8 +89,8 @@ fn a_fold_stops_at_the_first_decisive_element() {
         r"
         scan : List(U8) -> Result(Nat, U8)
         scan(xs) -> xs.fold(Ok(0), |state, x| state is (
-          Err(e) then Err(e)
-          Ok(n) then (if x == '!' then Err(x) else Ok(n + 1))
+          Error(e) then Error(e)
+          Ok(n) then (if x == '!' then Error(x) else Ok(n + 1))
         ))
         main!(host) -> (
           read = host.stdin.read_all!()
@@ -98,7 +98,7 @@ fn a_fold_stops_at_the_first_decisive_element() {
           found = bytes.fold(False, |seen, x| seen | x == '!')
           host.println!(found.inspect())
           host.println!(scan(bytes) is (
-            Err(e) then e.inspect()
+            Error(e) then e.inspect()
             Ok(n) then n.inspect()
           ))
           host.exit!(0)
@@ -121,15 +121,15 @@ fn a_fused_range_stops_at_the_first_decisive_element() {
         r"
         main!(host) -> (
           args = host.args!()
-          args.get(1).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
+          args.get(1).try_map(Nat.from_utf8) is Ok(at) else return host.exit!(2)
           found = List.range(8192).fold(False, |seen, x| seen | x == at)
           answer = List.range(8192).fold(Ok(0), |state, x| state is (
-            Err(e) then Err(e)
-            Ok(n) then (if x == at then Err(x) else Ok(n + 1))
+            Error(e) then Error(e)
+            Ok(n) then (if x == at then Error(x) else Ok(n + 1))
           ))
           host.println!(found.inspect())
           host.println!(answer is (
-            Err(e) then e.inspect()
+            Error(e) then e.inspect()
             Ok(n) then n.inspect()
           ))
           host.exit!(0)
@@ -150,11 +150,11 @@ fn a_decisive_update_needs_no_next_element() {
 
         main!(host) -> (
           args = host.args!()
-          args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
+          args.get(1).try_map(Nat.from_utf8) is Ok(n) else return host.exit!(2)
           args = host.args!()
-          args.get(2).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
-          found = List.range(n).filter(|x| x < 8).fold(True, |ok, x| ok & x != at)
-          answer = List.range(n).filter(|x| x < 8).fold(Looking, |state, x| state is (
+          args.get(2).try_map(Nat.from_utf8) is Ok(at) else return host.exit!(2)
+          found = List.range(n).keep_if(|x| x < 8).fold(True, |ok, x| ok & x != at)
+          answer = List.range(n).keep_if(|x| x < 8).fold(Looking, |state, x| state is (
             Hit(i) then Hit(i)
             Past then Past
             Looking then (if x == at then Hit(x + 10) if x == 7 then Past else Looking)
@@ -186,8 +186,8 @@ fn distinct_continuing_states_survive_until_the_exit() {
 
         main!(host) -> (
           args = host.args!()
-          args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
-          answer = List.range(n).filter(|x| x < 8).fold(Start, |state, x| state is (
+          args.get(1).try_map(Nat.from_utf8) is Ok(n) else return host.exit!(2)
+          answer = List.range(n).keep_if(|x| x < 8).fold(Start, |state, x| state is (
             Start then (if x == 6 then Pending else Start)
             Pending then (if x == 7 then Found(x) else Start)
             Found(i) then Found(i)
@@ -218,8 +218,8 @@ fn a_chain_of_tests_stops_once_its_answer_is_decided() {
 
         main!(host) -> (
           args = host.args!()
-          args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
-          args.get(2).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
+          args.get(1).try_map(Nat.from_utf8) is Ok(n) else return host.exit!(2)
+          args.get(2).try_map(Nat.from_utf8) is Ok(at) else return host.exit!(2)
           host.println!(List.range(n).fold(True, |ok, x| ok & x != at & costly(x)).inspect())
           host.println!(List.range(n).fold(False, |seen, x| seen | x == at | x == at + n).inspect())
           host.exit!(0)
@@ -239,8 +239,8 @@ fn a_constant_the_step_keeps_ends_the_fold() {
         r#"
         main!(host) -> (
           args = host.args!()
-          args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
-          args.get(2).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
+          args.get(1).try_map(Nat.from_utf8) is Ok(n) else return host.exit!(2)
+          args.get(2).try_map(Nat.from_utf8) is Ok(at) else return host.exit!(2)
           found = List.range(n).fold(Looking, |s, x| if x == at then Found else s)
           host.println!(found is (
             Found then "found"
@@ -276,7 +276,7 @@ fn a_search_and_a_sum_still_share_their_producer() {
         r"
         main!(host) -> (
           args = host.args!()
-          args.get(1).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
+          args.get(1).try_map(Nat.from_utf8) is Ok(at) else return host.exit!(2)
           xs = List.range(8192).map(|n| (n * 7) % 8192)
           found = xs.fold(False, |seen, x| seen | x == at)
           total = xs.sum()

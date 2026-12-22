@@ -10,4 +10,4 @@ import regex {Regex, matches}
 
 expect matches(".*a.*&.*b.*", "xbya") == Ok(True) & matches(".*a.*&.*b.*", "xya") == Ok(False)
 expect matches("~(.*--.*)", "a-b-c") == Ok(True) & matches("~(.*--.*)", "a--b") == Ok(False)
-expect Regex.compile("[a-z]+&~(.*q.*)").map_ok(|regex| regex.matched("quiet stone aqua")) == Ok(["uiet", "stone", "a", "ua"])
+expect Regex.compile("[a-z]+&~(.*q.*)").map(|regex| regex.matched("quiet stone aqua")) == Ok(["uiet", "stone", "a", "ua"])

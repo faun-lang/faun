@@ -51,15 +51,15 @@ run!(host, window, state, step, color) -> host.open_watcher!() is (
     _ = watching.close!()
     Ok({})
   )
-  Err(error) then (
+  Error(error) then (
     window.close!()
-    Err(error)
+    Error(error)
   )
 )
 
 looped! : (Watcher, w, s, Frame, (s, Frame) -> Step(s), (s, Nat, Nat) -> Color) => {} where Window(w)
 looped!(watcher, window, state, earlier, step, color) -> (
-  watcher.wait!(Duration.of_secs(3600))
+  watcher.wait!(Duration.of_seconds(3600))
   (heard, events) = window.events!()
   frame = events.fold(earlier, noted)
   if !events.any(is_due) return looped!(watcher, heard, state, frame, step, color)

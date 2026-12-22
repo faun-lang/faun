@@ -30,4 +30,4 @@ app({args}) -> (
 
 main!(host) -> host.run!(app)
 
-expect app({args: ["rank", "100"].map(Str.to_utf8)}).map_ok(|{agree, *}| agree) == Ok(True)
+expect app({args: ["rank", "100"].map(Str.to_utf8)}).map(|{agree, *}| agree) == Ok(True)

@@ -11,17 +11,17 @@ Direction : [North, NorthEast, East, SouthEast, South, SouthWest, West, NorthWes
   # The four along a file or a rank, the ways a rook moves.
   straight : List(Direction)
   straight = [North, East, South, West]
-  expect Direction.straight.len() == 4
+  expect Direction.straight.size() == 4
 
   # The four along a diagonal, the ways a bishop moves.
   diagonal : List(Direction)
   diagonal = [NorthEast, SouthEast, SouthWest, NorthWest]
-  expect Direction.diagonal.len() == 4
+  expect Direction.diagonal.size() == 4
 
   # All eight, the ways a king and a queen move.
   all : List(Direction)
   all = straight.concat(diagonal)
-  expect Direction.all.len() == 8
+  expect Direction.all.size() == 8
 
   # The way pointing back.
   opposite : Direction -> Direction
@@ -44,7 +44,7 @@ Direction : [North, NorthEast, East, SouthEast, South, SouthWest, West, NorthWes
 step : (Square, Direction) -> Result(Square, [OffBoard])
 step(square, direction) -> stepped(square.index(), direction)
 expect step(E4, NorthEast) == Ok(F5)
-expect step(H4, East) == Err(OffBoard)
+expect step(H4, East) == Error(OffBoard)
 
 stepped : (Nat, Direction) -> Result(Square, [OffBoard])
 stepped(n, North) if n < 56 then Ok(Square.at(n + 8))
@@ -55,4 +55,4 @@ stepped(n, NorthEast) if n < 56 & n % 8 < 7 then Ok(Square.at(n + 9))
 stepped(n, NorthWest) if n < 56 & n % 8 > 0 then Ok(Square.at(n + 7))
 stepped(n, SouthEast) if n >= 8 & n % 8 < 7 then Ok(Square.at(n - 7))
 stepped(n, SouthWest) if n >= 8 & n % 8 > 0 then Ok(Square.at(n - 9))
-stepped(_, _) -> Err(OffBoard)
+stepped(_, _) -> Error(OffBoard)

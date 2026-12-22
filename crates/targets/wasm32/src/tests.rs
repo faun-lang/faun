@@ -81,7 +81,7 @@ fn counts_bits_one_word_at_a_time() {
 
                  main!(host) -> (
                    args = host.args!()
-                   host.exit!(U8.wrap({word}.wrap(args.len()).{method}()))
+                   host.exit!(U8.wrap({word}.wrap(args.size()).{method}()))
                  )"
             );
             let prepared = TARGET
@@ -111,7 +111,7 @@ fn folded_list(number: &str) -> String {
 
          main!(host) -> (
            args = host.args!()
-           list = List.range(args.len() + 9).map(|n| {number}.wrap(n * 4000000000))
+           list = List.range(args.size() + 9).map(|n| {number}.wrap(n * 4000000000))
            doubled = list.concat(list.reverse())
            total = doubled.fold({number}.wrap(1), |sum, x| sum * 31 + x)
            host.exit!(U8.wrap(total.to_nat() % 100))
@@ -180,8 +180,8 @@ fn float_checks(float: &str, patterns: [u64; 5]) -> String {
            count(a.sqrt().to_bits().to_nat() == {root}) +
            count(a < b) + count(!(b < a)) + count(a <= a) +
            count(a < nan) + count(!(nan < a)) +
-           count(a.partial_cmp(b) == Ok(Lt)) +
-           count(a.partial_cmp(nan) == Err(Unordered)) +
+           count(a.partial_compare(b) == Ok(Lt)) +
+           count(a.partial_compare(nan) == Error(Unordered)) +
            steps(a, 5) + steps(a.sub(a), 9) + steps(nan, 2)
 
          steps : ({float}, Nat) -> Nat
@@ -199,7 +199,7 @@ fn float_checks(float: &str, patterns: [u64; 5]) -> String {
 
          main!(host) -> (
            args = host.args!()
-           host.exit!(U8.wrap(from(args.len())))
+           host.exit!(U8.wrap(from(args.size())))
          )"
     )
 }

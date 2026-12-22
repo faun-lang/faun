@@ -50,11 +50,11 @@ Kahn = {ready: List(Nat), degrees: Map(Nat, Nat)}
 
 toposort : List(List(Nat)) -> Result(List(Nat), [Cycle])
 toposort(graph) -> (
-  nodes = List.range(graph.len())
+  nodes = List.range(graph.size())
   degrees = Map.counted(graph.flatten())
-  ready = nodes.filter(|node| degrees.get(node).ok_or(0) == 0)
+  ready = nodes.keep_if(|node| degrees.get(node).ok_or(0) == 0)
   order = taken(graph, {ready, degrees}, [])
-  if order.len() == nodes.len() then Ok(order) else Err(Cycle)
+  if order.size() == nodes.size() then Ok(order) else Error(Cycle)
 )
 
 taken : (List(List(Nat)), Kahn, List(Nat)) -> List(Nat)
@@ -70,7 +70,7 @@ released({ready, degrees}, target) -> (
   if degrees.get(target).ok_or(0) > 0 then {ready, degrees} else {ready: [target, *ready], degrees}
 )
 
-expect toposort([[1, 2], [2], []]) == Ok([0, 1, 2]) & toposort([[1], [0]]) == Err(Cycle)
+expect toposort([[1, 2], [2], []]) == Ok([0, 1, 2]) & toposort([[1], [0]]) == Error(Cycle)
 
 # A lambda's parameters are its own, so a fold may name its record's fields
 # as the names it folds into.
@@ -86,9 +86,9 @@ expect mean([2, 4, 9]) == 5 & mean([]) == 0
 
 # A fold whose step may fail stops at the first failure.
 parsed_sum : List(Str) -> Result(Nat, [Malformed])
-parsed_sum(texts) -> texts.try_fold(0, |total, text| Nat.from_str(text).map_ok(|n| total + n))
+parsed_sum(texts) -> texts.try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n))
 
-expect parsed_sum(["1", "2"]) == Ok(3) & parsed_sum(["1", "x"]) == Err(Malformed)
+expect parsed_sum(["1", "2"]) == Ok(3) & parsed_sum(["1", "x"]) == Error(Malformed)
 
 # Arms counting both ways at once, folded.
 signs : List(Int) -> (Nat, Nat)

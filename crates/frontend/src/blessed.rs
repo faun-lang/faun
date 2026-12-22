@@ -38,10 +38,10 @@ pub struct PreludeIds {
     pub list_nil: Symbol,
     pub list_cons: Symbol,
     /// These methods split lists for suffix patterns such as `[*front, last]`.
-    pub list_len: Symbol,
-    pub list_take: Symbol,
+    pub list_size: Symbol,
+    pub list_keep: Symbol,
     pub list_drop: Symbol,
-    /// Each ordering operator selects a view of the `cmp` result.
+    /// Each ordering operator selects a view of the `compare` result.
     pub order: Symbol,
     pub order_lt: Symbol,
     pub order_le: Symbol,
@@ -55,7 +55,7 @@ pub struct PreludeIds {
     pub order_is_eq: Symbol,
     /// Structural members are discovered by their spelling when used.
     pub equals: Option<Symbol>,
-    pub cmp: Option<Symbol>,
+    pub compare: Option<Symbol>,
     pub inspect: Option<Symbol>,
     pub hash_into: Option<Symbol>,
     /// Hashing feeds the constructor index before its fields.
@@ -63,7 +63,7 @@ pub struct PreludeIds {
     /// The constructors used to lower `?`.
     pub result: Symbol,
     pub result_ok: Symbol,
-    pub result_err: Symbol,
+    pub result_error: Symbol,
     pub words: Vec<Word>,
     /// Use the first float when no context selects one.
     pub floats: Vec<Float>,
@@ -151,8 +151,8 @@ impl PreludeIds {
             u8_constructor: constructor(program, &u8_, "U8", "U8")?,
             list_nil: constructor(program, &list, "List", "Nil")?,
             list_cons: constructor(program, &list, "List", "Cons")?,
-            list_len: method(program, &list, "List", "len")?,
-            list_take: method(program, &list, "List", "take")?,
+            list_size: method(program, &list, "List", "size")?,
+            list_keep: method(program, &list, "List", "keep")?,
             list_drop: method(program, &list, "List", "drop")?,
             order: order.canonical,
             order_lt: method(program, &order, "Order", "lt")?,
@@ -165,13 +165,13 @@ impl PreludeIds {
             order_greater: constructor(program, &order, "Order", "Gt")?,
             order_is_eq: method(program, &order, "Order", "eq")?,
             equals: program.symbols.find("equals"),
-            cmp: program.symbols.find("cmp"),
+            compare: program.symbols.find("compare"),
             inspect: program.symbols.find("inspect"),
             hash_into: program.symbols.find("hash_into"),
             write_u64: program.symbols.find("write_u64"),
             result: result.canonical,
             result_ok: constructor(program, &result, "Result", "Ok")?,
-            result_err: constructor(program, &result, "Result", "Err")?,
+            result_error: constructor(program, &result, "Result", "Error")?,
             words,
             floats,
         })
@@ -288,7 +288,7 @@ pub fn character(
 pub enum LiteralElaborationError {
     NegativeNat,
     Negative(String),
-    /// The conversion returned `Err` for the numeral.
+    /// The conversion returned `Error` for the numeral.
     TooLarge {
         written: BigUint,
         notation: Notation,

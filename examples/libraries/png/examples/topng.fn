@@ -23,7 +23,7 @@ options_of([], options) -> Ok(options)
 options_of(["--unfiltered", *rest], options) -> options_of(rest, {filter: Unfiltered, *options})
 options_of([flag, *rest], options) -> flag.to_utf8() is (
   ['-', digit] if digit.is_digit() then options_of(rest, {level: Level.of_nat((digit - '0').to_nat()), *options})
-  _ then Err(Usage)
+  _ then Error(Usage)
 )
 
 # A PAM file's header, line by line until ENDHDR, each line a name and a
@@ -32,18 +32,18 @@ Fields = {width: Nat, height: Nat, depth: Nat, maxval: Nat}
 
 image_of : List(U8) -> Result(Image, [NotPam])
 image_of(input) -> (
-  if input.take(3) != "P7\n".to_utf8() return Err(NotPam)
+  if input.keep(3) != "P7\n".to_utf8() return Error(NotPam)
   (fields, at) = header(input, 3, {width: 0, height: 0, depth: 0, maxval: 0})?
   {width, height, depth, maxval} = fields
-  if maxval != 255 | (depth != 3 & depth != 4) return Err(NotPam)
-  Image.from_pixels(width, height, if depth == 4 then Rgba else Rgb, input.drop(at)).map_err(|_| NotPam)
+  if maxval != 255 | (depth != 3 & depth != 4) return Error(NotPam)
+  Image.from_pixels(width, height, if depth == 4 then Rgba else Rgb, input.drop(at)).map_error(|_| NotPam)
 )
 
 header : (List(U8), Nat, Fields) -> Result((Fields, Nat), [NotPam])
 header(input, at, fields) -> (
-  line = input.drop(at).take_while(|byte| byte != '\n')
-  next = at + line.len() + 1
-  if next > input.len() return Err(NotPam)
+  line = input.drop(at).keep_while(|byte| byte != '\n')
+  next = at + line.size() + 1
+  if next > input.size() return Error(NotPam)
   text = Str.from_ascii(line).ok_or("")
   words = text.split(" ")
   words is (
@@ -57,18 +57,18 @@ header(input, at, fields) -> (
 )
 
 number : Str -> Result(Nat, [NotPam])
-number(text) -> Nat.from_str(text).map_err(|_| NotPam)
+number(text) -> Nat.from_str(text).map_error(|_| NotPam)
 
 main!(host) -> (
   args = host.args!()
-  args = args.drop(1).try_map(Str.from_utf8).err_as(Usage)
-  asked = args.and_then(|flags| options_of(flags, {level: Level.default, filter: Adaptive}))
+  args = args.drop(1).try_map(Str.from_utf8).error_as(Usage)
+  asked = args.try_map(|flags| options_of(flags, {level: Level.default, filter: Adaptive}))
   asked is Ok(options) else return (
     _ = host.stderr.write!("${usage}\n".to_utf8())
     host.exit!(2)
   )
   host.stdin.read_all!() is Ok(input) else return host.exit!(1)
-  encoded = image_of(input).map_ok(|image| encode_with(image.reduced(), options))
+  encoded = image_of(input).map(|image| encode_with(image.reduced(), options))
   encoded is Ok(file) else return (
     _ = host.stderr.write!("topng: ${encoded}\n".to_utf8())
     host.exit!(1)
@@ -78,12 +78,12 @@ main!(host) -> (
 
 expect options_of(["-9", "--unfiltered"], {level: Level.default, filter: Adaptive}) ==
   Ok({level: Level.best, filter: Unfiltered})
-expect options_of(["-x"], {level: Level.default, filter: Adaptive}) == Err(Usage)
+expect options_of(["-x"], {level: Level.default, filter: Adaptive}) == Error(Usage)
 
 expect (
   pam = "P7\nWIDTH 2\nHEIGHT 1\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\n".to_utf8().concat([1, 2, 3, 4, 5, 6])
   image = image_of(pam)
-  image.map_ok(|i| (i.color(), i.pixels())) == Ok((Rgb, [1, 2, 3, 4, 5, 6])) &
-    image.map_ok(|i| decode(encode_with(i, {level: Level.default, filter: Adaptive})) == Ok(i)) == Ok(True)
+  image.map(|i| (i.color(), i.pixels())) == Ok((Rgb, [1, 2, 3, 4, 5, 6])) &
+    image.map(|i| decode(encode_with(i, {level: Level.default, filter: Adaptive})) == Ok(i)) == Ok(True)
 )
-expect image_of("P6\n".to_utf8()) == Err(NotPam)
+expect image_of("P6\n".to_utf8()) == Error(NotPam)

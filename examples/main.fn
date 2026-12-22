@@ -1,4 +1,4 @@
 main!(host) -> (
-  count = host.args!().len()
+  count = host.args!().size()
   host.exit!(U8.wrap(count))
 )

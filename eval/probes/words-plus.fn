@@ -13,7 +13,7 @@ word(input, at) -> byte(input, at) + byte(input, at + 1) * 256 + byte(input, at 
 
 walk : (List(U8), Nat, Nat) -> Nat
 walk(input, at, sum)
-  if at + 3 < input.len() then walk(input, at + 4, sum + word(input, at))
+  if at + 3 < input.size() then walk(input, at + 4, sum + word(input, at))
   else sum
 
 main!(host) -> (

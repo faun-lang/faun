@@ -576,7 +576,7 @@ const ACCEPTED: &[&str] = &[
     "Edge(e) = {target: Nat, weight: e}\ng(x) if (\n  y = x\n  y\n) then x.map(|z| (\n  w = z\n  w\n))\n",
     "expect 'a'..'z' == \"s${x}t\"\n",
     "f(x) -> [(x), (x, y), _, 1.5, -2, *xs]\n",
-    "f(x) -> x\n  .map(g)\n  .filter(h) +\n  1\n",
+    "f(x) -> x\n  .map(g)\n  .keep_if(h) +\n  1\n",
     "f(x) -> Result.map2.{_: x, a: y, b}\ng(x) -> h(map2.{a: x.y, b: c.{d, e}} == k, 1 + g.{a, b})\n",
     "f([x, *r], {a, *}) if x.p(|y| y) ^ !a then\n  r\nf(_, _) if\n  (a, b) == c then 0\n",
     "T : [A, B].(\n  f(A) if g then 1\n  f(_) -> 0\n)\n",
@@ -593,7 +593,7 @@ const ACCEPTED: &[&str] = &[
     "f(x, ==y, all is [_, *_]) -> x is Some(==y) | x is (==z, w)\n",
     "f(x) -> (\n  (if x then True else False) else return 0\n  if x then 1 else 2\n)\n",
     "f(xs) -> (\n  total = 0\n  total = total + xs.sum()\n  total\n)\n",
-    "f(r) -> (\n  if r is Err(e) return Err(e)\n  if done return 0\n  r\n)\n",
+    "f(r) -> (\n  if r is Error(e) return Error(e)\n  if done return 0\n  r\n)\n",
     "f(x) -> (if x return 1\n  2\n)\n",
     "f(x) -> x is (\n  A(v) if v > 0 then v\n  B | C then (\n    y = 1\n    y\n  )\n  _ then 0\n)\n",
     "f(x) -> (\n  y = x is (\n    A(v) return v\n    B if b then 2\n    _ then 1\n  )\n  y\n)\n",
@@ -753,8 +753,8 @@ fn grammar_matches_parser_on_range_ends() {
 #[test]
 fn grammar_matches_parser_on_sections() {
     let grammar = Grammar::read(GRAMMAR);
-    let read = "f(xs) -> xs.map(.cost).filter(.damaged.not()) == ok & xs.any(.ok)\n\
-                g(xs) -> xs.fold(0, .len()).map(\n  .items.all(.ok()?).equals(True),\n)\n\
+    let read = "f(xs) -> xs.map(.cost).keep_if(.damaged.not()) == ok & xs.any(.ok)\n\
+                g(xs) -> xs.fold(0, .size()).map(\n  .items.all(.ok()?).equals(True),\n)\n\
                 h(xs) -> xs.map(.Ok, .walk!())\n";
     assert!(parse_with_both(&grammar, read, read), "{read} is read");
     for rejected in [
@@ -762,8 +762,8 @@ fn grammar_matches_parser_on_sections() {
         "f(xs) -> xs.map(.a | .b)\n",
         "f(xs) -> xs.map(1 + .a)\n",
         "f(xs) -> xs.map(.a + 1)\n",
-        "f(xs) -> xs.filter(.a >= b, c)\n",
-        "f(xs) -> xs.filter(.a is Ok(_))\n",
+        "f(xs) -> xs.keep_if(.a >= b, c)\n",
+        "f(xs) -> xs.keep_if(.a is Ok(_))\n",
         "f(xs) -> .a\n",
         "f(xs) -> [.a]\n",
         "f(xs) -> xs.map(.)\n",

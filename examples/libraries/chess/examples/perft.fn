@@ -28,8 +28,8 @@ report(args) -> (
 
 expect report(["perft", "1"].map(Str.to_utf8)) is Ok(text) & text.ends_with("Nodes searched: 20")
 expect report(["perft", "2", "4k3/8/8/8/8/8/8/4K2R w K - 0 1"].map(Str.to_utf8)) is Ok(text) & text.ends_with("Nodes searched: 66")
-expect report(["perft", "x"].map(Str.to_utf8)) == Err(Malformed)
-expect report(["perft", "1", "8/8/8/8/8/8/8/8 w - - 0 1"].map(Str.to_utf8)) == Err(InvalidKings)
+expect report(["perft", "x"].map(Str.to_utf8)) == Error(Malformed)
+expect report(["perft", "1", "8/8/8/8/8/8/8/8 w - - 0 1"].map(Str.to_utf8)) == Error(InvalidKings)
 
 main!(host) -> (
   report(host.args!()) is (
@@ -37,7 +37,7 @@ main!(host) -> (
       host.println!(text)
       host.exit!(0)
     )
-    Err(error) then (
+    Error(error) then (
       host.println!("perft: ${error}")
       host.exit!(2)
     )

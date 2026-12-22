@@ -85,9 +85,9 @@ pair(b, other, dt) -> (
 
 # Every velocity after every pair has pulled on each other for `dt`: the head
 # is paired with each body after it, carrying its own updates along through
-# `map_accum`, and the rest, as many as before, then kick each other.
+# `map_with_state`, and the rest, as many as before, then kick each other.
 kick([body, *rest], dt) -> (
-  (pulled, others) = rest.map_accum(body, |b, other| pair(b, other, dt))
+  (pulled, others) = rest.map_with_state(body, |b, other| pair(b, other, dt))
   [pulled, *kick(others, dt)]
 )
 kick(bodies, _) -> bodies
@@ -107,7 +107,7 @@ energy([body, *rest]) -> (
 # How many steps to take, held in 32 bits as a C program would hold it in
 # a fixed word: the game's workload is 50,000,000. A count past that word
 # is rejected rather than wrapped.
-step_count(n) -> if n < 4294967296 then Ok(U32.wrap(n)) else Err(OutOfBounds)
+step_count(n) -> if n < 4294967296 then Ok(U32.wrap(n)) else Error(OutOfBounds)
 
 app(input) -> (
   n = step_count(Nat.from_utf8(input.args.get(1)?)?)?

@@ -498,7 +498,7 @@ impl Checker<'_> {
                 Ok(join_ty)
             }
             // A bare tag can be a nullary value or a constructor function, as
-            // in `map_err(Wrap)`.
+            // in `map_error(Wrap)`.
             h::ExprKind::Tag(label) => {
                 let span = expression.span;
                 let ty = self.env.infer.fresh();
@@ -851,7 +851,7 @@ impl Checker<'_> {
                         | crate::ast::BinaryOp::Greater
                         | crate::ast::BinaryOp::GreaterEqual
                 ) {
-                    // Every ordering operator lowers to a single `cmp`.
+                    // Every ordering operator lowers to a single `compare`.
                     let order = Ty::named(self.prelude.order, Vec::new());
                     self.unify_at(module, expression.span, &result, &order)?;
                     Ok(self.bool_type())

@@ -1,4 +1,4 @@
 signed : Result(Nat, [Gone, Lost]) -> Bool
-signed(r) -> r is Err(Gone) | Err(Lost)
+signed(r) -> r is Error(Gone) | Error(Lost)
 
 main!(host) -> host.exit!(0)

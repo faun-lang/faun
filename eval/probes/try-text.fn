@@ -11,7 +11,7 @@ Fault = [Unreadable(Str), TooDeep(Str), Empty]
 Shape : [Leaf(Nat), Pair(Shape, Shape)].(
   total : (Shape, Nat) -> Result(Nat, Fault)
   total(Leaf(value), seed) ->
-    if value + seed > 1000000000 then Err(Unreadable("leaf ${value}")) else Ok((value + seed) % 65521)
+    if value + seed > 1000000000 then Error(Unreadable("leaf ${value}")) else Ok((value + seed) % 65521)
   total(Pair(left, right), seed) -> Ok((left.total(seed)? * 3 + right.total(seed + 1)?) % 65521)
 )
 

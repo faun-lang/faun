@@ -39,7 +39,7 @@ Regex : [
   matches : (Regex, Str) -> Bool
   matches(regex, text) -> text.to_utf8().fold(regex, derive).nullable()
 
-  cmp : (Regex, Regex) -> Order
+  compare : (Regex, Regex) -> Order
 )
 
 # A sequence and a choice, simplified as they are built, which keeps every
@@ -72,14 +72,14 @@ alt(a, b)
 parse : Str -> Result(Regex, [Malformed])
 parse(text) -> (
   (regex, rest) = alternatives(text.to_utf8())?
-  if rest is [] then Ok(regex) else Err(Malformed)
+  if rest is [] then Ok(regex) else Error(Malformed)
 )
 
 alternatives : List(U8) -> Result((Regex, List(U8)), [Malformed])
 alternatives(bytes) -> (
   (first, rest) = sequence(bytes, Empty)?
   rest is (
-    ['|', *more] then alternatives(more).map_ok(|(second, after)| (alt(first, second), after))
+    ['|', *more] then alternatives(more).map(|(second, after)| (alt(first, second), after))
     _ then Ok((first, rest))
   )
 )
@@ -101,22 +101,22 @@ stars(regex, rest) -> (regex, rest)
 atom : List(U8) -> Result((Regex, List(U8)), [Malformed])
 atom(['(', *rest]) -> (
   (inner, after) = alternatives(rest)?
-  after is [')', *more] else return Err(Malformed)
+  after is [')', *more] else return Error(Malformed)
   Ok((inner, more))
 )
 atom(['.', *rest]) -> Ok((Any, rest))
 atom(['\\', byte, *rest]) -> Ok((Char(byte), rest))
 atom([byte, *rest]) if byte != '*' then Ok((Char(byte), rest))
-atom(_) -> Err(Malformed)
+atom(_) -> Error(Malformed)
 
 matching : (Str, Str) -> Bool
-matching(pattern, text) -> parse(pattern).map_ok(.matches(text)).ok_or(False)
+matching(pattern, text) -> parse(pattern).map(.matches(text)).ok_or(False)
 
 expect matching("a(b|c)*d", "ad") & matching("a(b|c)*d", "abcbd") & !matching("a(b|c)*d", "abx")
 expect matching("(ab)*", "") & matching("(ab)*", "abab") & !matching("(ab)*", "aba")
 expect matching(".*cat.*", "concatenate") & !matching(".*cat.*", "dog")
 expect matching("a\\*", "a*") & !matching("a\\*", "aa") & matching("café|tea", "café")
-expect parse("(ab") == Err(Malformed) & parse("*a") == Err(Malformed) & parse("a)") == Err(Malformed)
+expect parse("(ab") == Error(Malformed) & parse("*a") == Error(Malformed) & parse("a)") == Error(Malformed)
 
 # The pattern that sends a backtracking matcher exponential, on forty
 # bytes that fail at the end, and on ten thousand.

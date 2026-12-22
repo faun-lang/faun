@@ -3,11 +3,11 @@ prefix_count([' ', *rest], count) -> prefix_count(rest, count + 1)
 prefix_count(_, count) -> count
 
 step : List(U8) -> Result((List(U8), List(U8)), [Done])
-step([]) -> Err(Done)
+step([]) -> Error(Done)
 step(['\t', *rest]) -> step(rest)
 step(bytes) -> (
   length = prefix_count(bytes, 0)
-  Ok((bytes.take(length), bytes.drop(length + 1)))
+  Ok((bytes.keep(length), bytes.drop(length + 1)))
 )
 
 choose : (List(U8), List(U8), Nat) -> List(U8)
@@ -25,9 +25,9 @@ main!(host) -> (
   text = Str.from_utf8(bytes).ok_or("")
   host.println!(text.trim())
   (piece, rest) = step(bytes).ok_or(([], []))
-  kept = choose(piece, other, args.len() % 2)
-  longer = or_fresh(kept, args.len() % 3)
-  host.println!(text.split("  ").get(args.len() / 2).ok_or(""))
+  kept = choose(piece, other, args.size() % 2)
+  longer = or_fresh(kept, args.size() % 3)
+  host.println!(text.split("  ").get(args.size() / 2).ok_or(""))
   _ = host.stdout.write_some!(piece.concat(rest).concat(longer))
   host.exit!(0)
 )

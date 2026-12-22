@@ -294,7 +294,7 @@ f(x) if x > 0 then (
 Sections
 ========================================
 
-f(gear) -> gear.filter(.broken.not()).map(.cost, .items.all(.ok()))
+f(gear) -> gear.keep_if(.broken.not()).map(.cost, .items.all(.ok()))
 
 ---
 

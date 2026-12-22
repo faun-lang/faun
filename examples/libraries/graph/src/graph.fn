@@ -41,9 +41,9 @@ expect (
   paths = dijkstra(diamond, 0)
   paths.cost(3) == Ok(4) & paths.path(3) == Ok([0, 1, 2, 3]) & paths.path(0) == Ok([0])
 )
-expect dijkstra(diamond, 3).cost(0) == Err(Unreachable)
+expect dijkstra(diamond, 3).cost(0) == Error(Unreachable)
 # A source the graph does not have reaches nothing, itself included.
-expect dijkstra(diamond, 9).cost(9) == Err(Unreachable) & dijkstra(diamond, 9).path(0) == Err(Unreachable)
+expect dijkstra(diamond, 9).cost(9) == Error(Unreachable) & dijkstra(diamond, 9).path(0) == Error(Unreachable)
 # Turned round, the sink reaches everything and the source nothing, and
 # what came in goes out.
 expect bfs(diamond.reversed(), 3) == [3, 1, 2, 0] & bfs(diamond.reversed(), 0) == [0]
@@ -89,15 +89,15 @@ expect toposort(diamond) == Ok([0, 1, 2, 3])
 # Two edges into one node both have to be taken, and a node no edge touches
 # is ready from the start.
 expect toposort(DiGraph.from_edges(3, [(0, 1), (0, 1)])) == Ok([0, 1, 2])
-expect toposort(DiGraph.from_edges(3, [(0, 1), (1, 2), (2, 1)])) == Err(Cycle)
+expect toposort(DiGraph.from_edges(3, [(0, 1), (1, 2), (2, 1)])) == Error(Cycle)
 # The Python cookbook's graph, its nodes 2, 3, 5, 7, 8, 9, 10 and 11 numbered
 # in that order: 3, 5, 7, 8, 11, 10, 9, 2. The cookbook takes the nodes ready
 # from the start last first, and returns 7, 5, 11, 2, 3, 8, 10, 9.
 expect toposort(DiGraph.from_edges(8, [(1, 4), (1, 6), (2, 7), (3, 7), (3, 4), (4, 5), (4, 6), (7, 0), (7, 5), (7, 6)])) == Ok([1, 2, 3, 4, 7, 6, 5, 0])
 
 # A* with no guess is Dijkstra's search, stopped at the goal.
-expect astar(diamond, 0, 3, |_| 0) == Ok({cost: 4, path: [0, 1, 2, 3]}) & astar(diamond, 3, 0, |_| 0) == Err(Unreachable)
-expect astar(diamond, 2, 2, |_| 0) == Ok({cost: 0, path: [2]}) & astar(diamond, 9, 0, |_| 0) == Err(Unreachable)
+expect astar(diamond, 0, 3, |_| 0) == Ok({cost: 4, path: [0, 1, 2, 3]}) & astar(diamond, 3, 0, |_| 0) == Error(Unreachable)
+expect astar(diamond, 2, 2, |_| 0) == Ok({cost: 0, path: [2]}) & astar(diamond, 9, 0, |_| 0) == Error(Unreachable)
 
 # Bellman-Ford takes negative weights, and rejects a cycle below zero.
 expect (
@@ -105,6 +105,6 @@ expect (
   bellman_ford(signed, 0) == Ok([Ok(0), Ok(3), Ok(5), Ok(0)])
 )
 expect bellman_ford(diamond, 0) == Ok([Ok(0), Ok(1), Ok(3), Ok(4)])
-expect bellman_ford(diamond, 2) == Ok([Err(Unreachable), Err(Unreachable), Ok(0), Ok(1)])
-expect bellman_ford(diamond, 4) == Err(InvalidSource)
-expect bellman_ford(DiGraph.from_weighted_edges(3, [(0, 1, 1), (1, 2, -2), (2, 1, 1)]), 0) == Err(NegativeCycle)
+expect bellman_ford(diamond, 2) == Ok([Error(Unreachable), Error(Unreachable), Ok(0), Ok(1)])
+expect bellman_ford(diamond, 4) == Error(InvalidSource)
+expect bellman_ford(DiGraph.from_weighted_edges(3, [(0, 1, 1), (1, 2, -2), (2, 1, 1)]), 0) == Error(NegativeCycle)

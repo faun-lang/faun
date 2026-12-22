@@ -50,31 +50,31 @@ validate_short(name) -> checked_short(name.to_utf8(), name)
 
 checked_short([byte], name)
   if byte.is_ascii_letter() then Ok(name)
-  else Err("short option `-${name}` must be an ASCII letter")
+  else Error("short option `-${name}` must be an ASCII letter")
 checked_short(_, _) ->
-  Err("short option names must contain exactly one ASCII letter")
+  Error("short option names must contain exactly one ASCII letter")
 
 initial_short(long) -> initial_byte(long.to_utf8(), long)
 
 initial_byte([], _) ->
-  Err("an automatically shortened long option cannot be empty")
+  Error("an automatically shortened long option cannot be empty")
 initial_byte([first, *], _) if first.is_ascii_letter() then
-  Str.from_utf8([first]).err_as("short option was not UTF-8")
+  Str.from_utf8([first]).error_as("short option was not UTF-8")
 initial_byte(_, long) ->
-  Err("option `--${long}` needs a leading ASCII letter for an automatic short")
+  Error("option `--${long}` needs a leading ASCII letter for an automatic short")
 
 scan_flag_spec : ArgSpec -> FlagScan
 scan_flag_spec(ArgSpec({argv, long, short, *})) ->
   flag_scanned(resolve_short(long, short), argv, long)
 
-flag_scanned(Err(message), _, _) -> BadSpec(message)
+flag_scanned(Error(message), _, _) -> BadSpec(message)
 flag_scanned(Ok(short), argv, long) -> scan_flag(argv, long, short, 0)
 
 scan_value_spec : ArgSpec -> ValueScan
 scan_value_spec(ArgSpec({argv, long, short, *})) ->
   value_scanned(resolve_short(long, short), argv, long)
 
-value_scanned(Err(message), _, _) -> BadSpec(message)
+value_scanned(Error(message), _, _) -> BadSpec(message)
 value_scanned(Ok(short), argv, long) -> scan_value(argv, long, short, 0)
 
 long_name(name) -> "--${name}"
@@ -131,6 +131,6 @@ unclaimed([], _, _) -> Ok([])
 unclaimed([_, *rest], claims, index) if claims.contains(index) then
   unclaimed(rest, claims, index + 1)
 unclaimed(["--", *rest], _, _) -> Ok(rest)
-unclaimed([arg, *], _, _) if option_like(arg) then Err("unknown option `${arg}`")
+unclaimed([arg, *], _, _) if option_like(arg) then Error("unknown option `${arg}`")
 unclaimed([arg, *rest], claims, index) ->
   Ok(unclaimed(rest, claims, index + 1)?.prepend(arg))

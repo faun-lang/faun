@@ -222,7 +222,7 @@ impl Collector<'_> {
             ExprKind::Project(value, _) | ExprKind::Return(value) => {
                 self.collect_expr(value, result_type)?;
             }
-            // An early `Err` may need widening to the function's result type.
+            // An early `Error` may need widening to the function's result type.
             ExprKind::Try(value) => {
                 self.collect_expr(value, result_type)?;
                 if let (TypeKind::Named(_, taken), TypeKind::Named(_, result_types)) =

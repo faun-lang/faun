@@ -126,7 +126,7 @@ x_of(v) -> v.x
 both(v) -> v.x + v.y
 deep(r) -> r.at.x
 xs(ps) -> ps.map(|p| p.x)
-named(r) -> r.name.len() + r.x
+named(r) -> r.name.size() + r.x
 bumped(r) -> {x: r.x + 1, *r}
 double(n) -> n.add(n)
 total(xs) -> xs.fold(0, |sum, x| sum + x)
@@ -137,7 +137,7 @@ limit = 7
 main!(host) -> (
   r = {x: 1, y: 2, name: \"r\", at: {x: 3}}
   n = x_of(r) + both(r) + deep(r) + named(r) + bumped(r).x + double(2) + total([1, 2])
-  m = xs([r]).len() + point_x(Point.of(1, 2)) + limit
+  m = xs([r]).size() + point_x(Point.of(1, 2)) + limit
   host.exit!(U8.wrap(n + m + (if found(n) is Found(k) then k else 0)))
 )
 ";

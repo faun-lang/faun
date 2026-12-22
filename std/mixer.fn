@@ -8,11 +8,13 @@
 
 export {Mixer, mixer_seeded, mixer_finish}
 
-# A multiply-and-xor over each word fed.
+# The hasher used by `Map` and `Set`. A key can feed it words and bytes
+# through `hash_into`. Only the container can read the digest.
 Mixer : U64.(
   # Returns the hasher with the word fed to it.
   write_u64 : (Mixer, U64) -> Mixer
   write_u64(Mixer(state), word) -> Mixer(state.xor(word).mul(0x100000001b3))
+
   expect mixer_finish(mixer_seeded(0).write_u64(1).write_u64(2)) != mixer_finish(mixer_seeded(0).write_u64(2).write_u64(1))
 
   # Returns the hasher with the byte string fed to it: its length, then its
@@ -23,9 +25,10 @@ Mixer : U64.(
   write_bytes : (Mixer, List(U8)) -> Mixer
   write_bytes(mixer, bytes) ->
     bytes.fold(
-      write_u64(mixer, U64.wrap(bytes.len())),
+      write_u64(mixer, U64.wrap(bytes.size())),
       |fed, byte| write_u64(fed, U64.wrap(byte.to_nat())),
     )
+
   expect mixer_finish(mixer_seeded(0).write_bytes([1]).write_bytes([2])) != mixer_finish(mixer_seeded(0).write_bytes([1, 2]))
 )
 

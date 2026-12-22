@@ -46,13 +46,13 @@ expect count(4) == 4
 expect spread(3, 7) == 4 & spread(5, 5) == 0
 expect (if True then 1 else 2) + 1 == 2
 expect parsed(True, "41") == Ok(42) & parsed(False, "x") == Ok(1)
-expect parsed(True, "x").is_err()
+expect parsed(True, "x").is_error()
 
 # `value is pattern` asks whether a value has a shape, returning a `Bool`.
 # What the pattern binds is seen where the test is known to have held: the
 # rest of an `&` chain, and the `then` of an `if` asking it.
 present : List(Result(Nat, [Gone])) -> Nat
-present(results) -> results.filter(|result| result is Ok(_)).len()
+present(results) -> results.keep_if(|result| result is Ok(_)).size()
 
 doubled : Result(Nat, [Gone]) -> Nat
 doubled(r) -> if r is Ok(v) & v < 100 then v * 2 else 0
@@ -83,13 +83,13 @@ limited(r, limit) -> (
 capped : (Result(Nat, [Gone]), Nat) -> Bool
 capped(r, limit) -> r is Ok(==limit)
 
-expect present([Ok(1), Err(Gone), Ok(3)]) == 2
-expect doubled(Ok(4)) == 8 & doubled(Ok(400)) == 0 & doubled(Err(Gone)) == 0
-expect both(Ok(2), Ok(5)) == 3 & both(Ok(5), Ok(2)) == 0 & both(Err(Gone), Ok(1)) == 0
+expect present([Ok(1), Error(Gone), Ok(3)]) == 2
+expect doubled(Ok(4)) == 8 & doubled(Ok(400)) == 0 & doubled(Error(Gone)) == 0
+expect both(Ok(2), Ok(5)) == 3 & both(Ok(5), Ok(2)) == 0 & both(Error(Gone), Ok(1)) == 0
 expect word("get") == 1 & word("fetch") == 1 & word("put") == 0
 expect last([4, 7]) == 7 & last([4, 70]) == 0 & last([]) == 0
-expect inner(Ok(6)) == 6 & inner(Err(Gone)) == 0
-expect limited(Ok(3), 9) == 4 & limited(Err(Gone), 9) == 9
+expect inner(Ok(6)) == 6 & inner(Error(Gone)) == 0
+expect limited(Ok(3), 9) == 4 & limited(Error(Gone), 9) == 9
 expect capped(Ok(9), 9) & !capped(Ok(3), 9)
 expect [1, 2] is [_, *_] & !([] is [_, *_])
 
@@ -105,16 +105,16 @@ head_doubled(xs) -> (
 
 checked : (Str, Nat) -> Result(Nat, [Invalid])
 checked(name, limit) -> (
-  name.starts_with("_") else return Err(Invalid)
+  name.starts_with("_") else return Error(Invalid)
   Nat.from_str(name.drop_prefix("_")) is Ok(n) & n < limit else return (
     reason = Invalid
-    Err(reason)
+    Error(reason)
   )
   Ok(n)
 )
 
 expect head_doubled([4, 5]) == 9 & head_doubled([]) == 0
-expect checked("_12", 20) == Ok(12) & checked("x", 20) == Err(Invalid) & checked("_30", 20) == Err(Invalid)
+expect checked("_12", 20) == Ok(12) & checked("x", 20) == Error(Invalid) & checked("_30", 20) == Error(Invalid)
 
 # A name both sides of an `|` bind is seen where either held.
 Shape : [Circle(Nat), Square(Nat), Dot]
@@ -167,14 +167,14 @@ warmest([reading, *readings]) -> (
       if k < 273 return warmest(readings)
       k - 273
     )
-    Missing return Err(Unreadable)
+    Missing return Error(Unreadable)
   )
   best = warmest(readings)?
   Ok(c.max(best))
 )
 
 expect warmest([Celsius(12), Kelvin(300), Kelvin(100)]) == Ok(27)
-expect warmest([Celsius(12), Missing]) == Err(Unreadable)
+expect warmest([Celsius(12), Missing]) == Error(Unreadable)
 
 # Arms on a line of their own go on with nothing: each that does not leave
 # returns `{}`.
@@ -185,21 +185,21 @@ completed([]) -> Ok(0)
 completed([outcome, *outcomes]) -> (
   outcome is (
     Skipped return completed(outcomes)
-    Failed return Err(Failed)
+    Failed return Error(Failed)
     Done then {}
   )
   count = completed(outcomes)?
   Ok(count + 1)
 )
 
-expect completed([Done, Skipped, Done]) == Ok(2) & completed([Done, Failed]) == Err(Failed)
+expect completed([Done, Skipped, Done]) == Ok(2) & completed([Done, Failed]) == Error(Failed)
 
 # A binding naming a name in scope shadows it on the lines below, to the
 # end of its block. What a branch decides is the branch's value, bound
 # where the branch is.
 tally : (List(Nat), Bool) -> (Nat, Nat)
 tally(xs, strict) -> (
-  count = xs.len()
+  count = xs.size()
   total = xs.sum()
   (count, total) = if strict then (count + 1, total * 2) else (count, total)
   (count, total)
@@ -212,37 +212,37 @@ expect tally([1, 2], True) == (3, 6) & tally([1, 2], False) == (2, 3)
 # where it fails.
 explained : Result(Nat, [Bad(Str)]) -> Str
 explained(r) -> (
-  if r is Err(Bad(why)) return "bad: ${why}"
+  if r is Error(Bad(why)) return "bad: ${why}"
   if r is Ok(0) return "nothing"
   "some"
 )
 
-expect explained(Err(Bad("x"))) == "bad: x" & explained(Ok(0)) == "nothing" & explained(Ok(2)) == "some"
+expect explained(Error(Bad("x"))) == "bad: x" & explained(Ok(0)) == "nothing" & explained(Ok(2)) == "some"
 
 # What a `return` returns meets the signature as the body's last line does:
 # a closed row is rebuilt in the signature's wider one.
 looked_up : Nat -> Result(Nat, [Missing])
-looked_up(0) -> Err(Missing)
+looked_up(0) -> Error(Missing)
 looked_up(n) -> Ok(n)
 
 allowed : (Nat, Bool) -> Result(Nat, [Missing, Refused])
 allowed(n, open) -> (
   if open return looked_up(n)
-  Err(Refused)
+  Error(Refused)
 )
 
-expect allowed(0, True) == Err(Missing) & allowed(3, True) == Ok(3) & allowed(3, False) == Err(Refused)
+expect allowed(0, True) == Error(Missing) & allowed(3, True) == Ok(3) & allowed(3, False) == Error(Refused)
 
 # A branch of an `if` never returns early: the early return has its own
 # line, above the binding.
 priced : (Nat, Nat) -> Result(Nat, [SoldOut])
 priced(stock, price) -> (
-  if stock == 0 return Err(SoldOut)
+  if stock == 0 return Error(SoldOut)
   discount = if stock > 100 then price / 2 else 0
   Ok(price - discount)
 )
 
-expect priced(0, 10) == Err(SoldOut) & priced(200, 10) == Ok(5) & priced(3, 10) == Ok(10)
+expect priced(0, 10) == Error(SoldOut) & priced(200, 10) == Ok(5) & priced(3, 10) == Ok(10)
 
 # In a lambda, `return` leaves the lambda.
 expect [0, 3, 200].map(|stock| (

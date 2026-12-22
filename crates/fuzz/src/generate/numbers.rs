@@ -117,7 +117,7 @@ impl Generator {
             0 => {
                 let count = self.count(scope, depth);
                 let range = Expr::apply(Ty::list(Ty::Nat), "List.range({0})", vec![count]);
-                Expr::apply(Ty::Nat, "{0}.len()", vec![range])
+                Expr::apply(Ty::Nat, "{0}.size()", vec![range])
             }
             1 => {
                 let word = Ty::Word(self.types().word());
@@ -127,7 +127,7 @@ impl Generator {
             _ => {
                 let list = Ty::list(self.types().element());
                 let list = self.expr(&list, scope, depth);
-                Expr::apply(Ty::Nat, "{0}.len()", vec![list])
+                Expr::apply(Ty::Nat, "{0}.size()", vec![list])
             }
         }
     }

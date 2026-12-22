@@ -11,9 +11,9 @@ Rule : [Rule(List(U8), List(U8))]
 # Keep the puzzle's ASCII letters and digits, without interpreting elements.
 molecule : Str -> Result(List(U8), [EmptyMolecule, MalformedMolecule])
 molecule(text)
-  if text.is_empty() then Err(EmptyMolecule)
+  if text.is_empty() then Error(EmptyMolecule)
   if !text.to_utf8().all(|byte| byte.is_ascii_letter() | byte.is_digit()) then
-    Err(MalformedMolecule)
+    Error(MalformedMolecule)
   else Ok(text.to_utf8())
 
 parse_rule : Str -> Result(Rule, _)
@@ -21,17 +21,17 @@ parse_rule(line) -> rule_parts(line.split(" => "))
 
 rule_parts : List(Str) -> Result(Rule, _)
 rule_parts([from, to]) -> Ok(Rule(molecule(from)?, molecule(to)?))
-rule_parts(_) -> Err(MalformedRule)
+rule_parts(_) -> Error(MalformedRule)
 
 parse : Str -> Result({rules: List(Rule), medicine: List(U8)}, _)
 parse(input) -> instructions(input.lines(), [])
 
 # A blank line separates the rules from exactly one medicine molecule.
 instructions : (List(Str), List(Rule)) -> Result({rules: List(Rule), medicine: List(U8)}, _)
-instructions(["", _], []) -> Err(NoRules)
+instructions(["", _], []) -> Error(NoRules)
 instructions(["", medicine], rules) -> Ok({rules: rules.reverse(), medicine: molecule(medicine)?})
-instructions(["", *_], _) -> Err(ManyMedicines)
-instructions([], _) -> Err(NoMedicine)
+instructions(["", *_], _) -> Error(ManyMedicines)
+instructions([], _) -> Error(NoMedicine)
 instructions([line, *rest], rules) -> instructions(rest, [parse_rule(line)?, *rules])
 
 # Keep the prefix backwards while walking the original suffix. Advance only
@@ -45,8 +45,8 @@ replace_each(rule, before, after is [byte, *rest], found) -> (
 )
 
 replace_here : (Rule, List(U8), List(U8), List(List(U8))) -> List(List(U8))
-replace_here(Rule(from, to), before, after, found) if after.take(from.len()) == from then
-  [before.reverse().concat(to).concat(after.drop(from.len())), *found]
+replace_here(Rule(from, to), before, after, found) if after.keep(from.size()) == from then
+  [before.reverse().concat(to).concat(after.drop(from.size())), *found]
 replace_here(_, _, _, found) -> found
 
 products : (List(Rule), List(U8)) -> Set(List(U8))
@@ -56,7 +56,7 @@ products(rules, medicine) -> Set.of_list(rules.flat_map(|rule|
 part1 : Str -> Result(Nat, _)
 part1(input) -> (
   {rules, medicine} = parse(input)?
-  Ok(products(rules, medicine).len())
+  Ok(products(rules, medicine).size())
 )
 
 # Search backwards with A*: every edge undoes exactly one replacement.
@@ -71,7 +71,7 @@ merge_work : (Work, Work) -> Work
 merge_work(Empty, right) -> right
 merge_work(left, Empty) -> left
 merge_work(Queued(f, steps, text, left, right), Queued(g, other_steps, other, other_left, other_right))
-  if (f, text.len()) <= (g, other.len()) then
+  if (f, text.size()) <= (g, other.size()) then
   Queued(f, steps, text, merge_work(right, Queued(g, other_steps, other, other_left, other_right)), left)
 merge_work(left, Queued(f, steps, text, before, after)) ->
   Queued(f, steps, text, merge_work(left, after), before)
@@ -90,7 +90,7 @@ weight(text) -> text.map(byte_weight).sum()
 
 bounds : List(Rule) -> Bounds
 bounds(rules) -> rules.fold({bytes: 0, weight: 0, electron_only: True}, |limits, Rule(from, to)|
-  {bytes: limits.bytes.max(to.len() - from.len()),
+  {bytes: limits.bytes.max(to.size() - from.size()),
    weight: limits.weight.max(Nat.from_int(weight(to) - weight(from)).ok_or(0)),
    electron_only: limits.electron_only & !to.contains('e')})
 
@@ -98,7 +98,7 @@ bounds(rules) -> rules.fold({bytes: 0, weight: 0, electron_only: True}, |limits,
 # rule. Rounding each required increase up gives two independent lower bounds.
 remaining : (List(U8), Bounds) -> Nat
 remaining(text, limits) -> (
-  bytes = (text.len() - 1 + limits.bytes - 1) / limits.bytes
+  bytes = (text.size() - 1 + limits.bytes - 1) / limits.bytes
   weighted = (Nat.from_int(weight(text) - 1).ok_or(0) + limits.weight - 1) / limits.weight
   bytes.max(weighted)
 )
@@ -106,7 +106,7 @@ remaining(text, limits) -> (
 offer : (List(U8), Nat, Bounds, Search) -> Search
 offer(text, steps, limits, state)
   if state.seen.get(text).ok_or(steps + 1) <= steps then state
-  if limits.bytes == 0 & text.len() > 1 then state
+  if limits.bytes == 0 & text.size() > 1 then state
   if limits.weight == 0 & weight(text) > 1 then state
   # If no forward RHS contains e, the initial electron disappears on the first
   # step and can never occur inside a later molecule.
@@ -122,9 +122,9 @@ expand(reverse_rules, limits, text, steps, state)
     products(reverse_rules, text).to_list().fold(state, |next, made| offer(made, steps + 1, limits, next))
 
 search : (List(Rule), Bounds, Work, Map(List(U8), Nat), Nat) -> Result(Nat, [Unfabricable, SearchLimit])
-search(_, _, Empty, _, _) -> Err(Unfabricable)
+search(_, _, Empty, _, _) -> Error(Unfabricable)
 search(_, _, Queued(_, steps, ['e'], _, _), _, _) -> Ok(steps)
-search(_, _, _, _, 0) -> Err(SearchLimit)
+search(_, _, _, _, 0) -> Error(SearchLimit)
 search(reverse_rules, limits, Queued(_, steps, text, left, right), seen, budget) -> (
   next = expand(reverse_rules, limits, text, steps, {work: merge_work(left, right), seen})
   search(reverse_rules, limits, next.work, next.seen, budget - 1)
@@ -155,7 +155,7 @@ app : {stdin: List(U8), *} -> Result({part1: Nat, part2: Nat}, _)
 app(input) -> (
   stdin = Str.from_ascii(input.stdin)?
   {rules, medicine} = parse(stdin)?
-  Ok({part1: products(rules, medicine).len(), part2: fabricate(rules, medicine)?})
+  Ok({part1: products(rules, medicine).size(), part2: fabricate(rules, medicine)?})
 )
 
 example_rules : Str
@@ -190,16 +190,16 @@ expect products([Rule("H".to_utf8(), "O".to_utf8())], "HH".to_utf8()) ==
 expect part1("H => O\nO => OO\n\nH") == Ok(1)
 expect part1("H => O\r\n\r\nH\r\n") == Ok(1)
 
-expect part1("").is_err()
-expect part1("\nH").is_err()
-expect part1("H => O\nH").is_err()
-expect part1("H => O\n\n").is_err()
-expect part1("H => O\n\nH\nO").is_err()
-expect part1("H -> O\n\nH").is_err()
-expect part1(" => O\n\nH").is_err()
-expect part1("H => \n\nH").is_err()
-expect part1("H => O => H\n\nH").is_err()
-expect part1("H => O\n\nH O").is_err()
+expect part1("").is_error()
+expect part1("\nH").is_error()
+expect part1("H => O\nH").is_error()
+expect part1("H => O\n\n").is_error()
+expect part1("H => O\n\nH\nO").is_error()
+expect part1("H -> O\n\nH").is_error()
+expect part1(" => O\n\nH").is_error()
+expect part1("H => \n\nH").is_error()
+expect part1("H => O => H\n\nH").is_error()
+expect part1("H => O\n\nH O").is_error()
 
 fabrication_rules : Str
 fabrication_rules = "e => H\ne => O\n".concat(example_rules)
@@ -230,16 +230,16 @@ expect part2("e => AB\nA => ARnBAr\n\nARnBArB") == Ok(2)
 expect part2("e => AB\nA => ARnBYBAr\n\nARnBYBArB") == Ok(2)
 expect part2("e => YY\n\nYY") == Ok(1)
 expect part2("e => HHH\nH => HHH\n\nHHHHH") == Ok(2)
-expect part2("e => AB\nA => ARnBAr\n\nCC") == Err(Unfabricable)
-expect part2("e => A\nA => B\nB => A\n\nC") == Err(Unfabricable)
-expect part2("H => O\n\nHO") == Err(Unfabricable)
+expect part2("e => AB\nA => ARnBAr\n\nCC") == Error(Unfabricable)
+expect part2("e => A\nA => B\nB => A\n\nC") == Error(Unfabricable)
+expect part2("H => O\n\nHO") == Error(Unfabricable)
 expect (
   {rules, medicine} = parse("e => H\nH => HH\nAA => A\n\nA").ok_or({rules: [], medicine: []})
-  fabricate_with_limit(rules, medicine, 5) == Err(SearchLimit)
+  fabricate_with_limit(rules, medicine, 5) == Error(SearchLimit)
 )
 expect fabricate_with_limit([], ['e'], 0) == Ok(0)
-expect fabricate_with_limit([Rule(['e'], ['H'])], ['H'], 0) == Err(SearchLimit)
+expect fabricate_with_limit([Rule(['e'], ['H'])], ['H'], 0) == Error(SearchLimit)
 expect fabricate_with_limit([Rule(['e'], ['H'])], ['H'], 1) == Ok(1)
-expect part2("").is_err()
+expect part2("").is_error()
 
 main!(host) -> host.run_stdin!(app)

@@ -64,7 +64,7 @@ fn comparisons_at(width: &str) -> String {
           host.println!("${{a{width}}} ${{walked{width}}}")
           b{width} = if {width}.wrap(n) != 0 then 0 else 1
           grown{width} = [n, n + 1].map(|each| each + 1)
-          host.println!("${{b{width}}} ${{grown{width}.len()}}")
+          host.println!("${{b{width}}} ${{grown{width}.size()}}")
           held{width} = {width}.wrap(n + 1)
           c{width} = if held{width} == 0 then 0 else 1
           host.println!("${{c{width}}} ${{held{width}}}")"#

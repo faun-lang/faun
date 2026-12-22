@@ -158,11 +158,11 @@ macro_rules! columns {
              sub(0, _) -> 0
              sub(Succ(m), 0) -> Succ(m)
              sub(Succ(m), Succ(n)) -> sub(m, n)
-             cmp : (Nat, Nat) -> Order
-             cmp(0, 0) -> Eq
-             cmp(0, Succ(_)) -> Lt
-             cmp(Succ(_), 0) -> Gt
-             cmp(Succ(m), Succ(n)) -> cmp(m, n)
+             compare : (Nat, Nat) -> Order
+             compare(0, 0) -> Eq
+             compare(0, Succ(_)) -> Lt
+             compare(Succ(_), 0) -> Gt
+             compare(Succ(m), Succ(n)) -> compare(m, n)
              rank : Order -> Nat
              rank(Lt) -> 0
              rank(Eq) -> 1
@@ -175,9 +175,9 @@ macro_rules! columns {
 }
 const COLUMNS_MONUS: &str = columns!("sub(3, 1)");
 const COLUMNS_UNDERFLOW: &str = columns!("sub(1, 3)");
-const COLUMNS_LESS: &str = columns!("rank(cmp(1, 3))");
-const COLUMNS_SAME: &str = columns!("rank(cmp(3, 3))");
-const COLUMNS_MORE: &str = columns!("rank(cmp(3, 1))");
+const COLUMNS_LESS: &str = columns!("rank(compare(1, 3))");
+const COLUMNS_SAME: &str = columns!("rank(compare(3, 3))");
+const COLUMNS_MORE: &str = columns!("rank(compare(3, 1))");
 
 /// Runtime arithmetic: the count cannot fold, and the guard is what makes
 /// what follows fit even on the smallest target. The count is one more than
@@ -234,7 +234,7 @@ macro_rules! listed {
              small(Succ(_)) -> 1
              main!(host) -> (
                args = host.args!()
-               n = 4 + small(args.len())
+               n = 4 + small(args.size())
                xs = [0, 1, 2, 3, n - 1]
                host.exit!(U8.wrap(",
             $expected,
@@ -247,9 +247,9 @@ const LIST_GET: &str = listed!("xs.get(3).ok_or(9) + xs.get(n).ok_or(9) * 10");
 const LIST_SET: &str = listed!("xs.set(1, 7).get(1).ok_or(0)");
 const LIST_FIND: &str =
     listed!("xs.find(|x| x % 2 == 1).ok_or(9) + xs.find(|x| x == 7).ok_or(9) * 10");
-const LIST_FILTER: &str = listed!("xs.filter(|x| x % 2 == 1).len()");
-const LIST_DROP_TAKE: &str = listed!("xs.drop(1).take(2).get(1).ok_or(9)");
-const LIST_TAKE_PAST: &str = listed!("xs.take(9).len()");
+const LIST_FILTER: &str = listed!("xs.keep_if(|x| x % 2 == 1).size()");
+const LIST_DROP_TAKE: &str = listed!("xs.drop(1).keep(2).get(1).ok_or(9)");
+const LIST_TAKE_PAST: &str = listed!("xs.keep(9).size()");
 const LIST_LAST: &str = listed!("xs.last().ok_or(9)");
 // A list put before itself, which its buffer is shared with.
 const LIST_CONCAT: &str =
@@ -299,7 +299,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len() % 4
+           n = args.size() % 4
            symbols = [Literal(U8.wrap(n + 6))].concat([Match(n + 257, n + 32767), Literal(200)]).append(Match(3, 1))
            changed = symbols.set(2, Match(258, 32768)).reverse()
            same = symbols.reverse().reverse() == symbols & symbols != changed
@@ -315,7 +315,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         "a shift down read narrow keeps what it moves down",
         "main!(host) -> (
            args = host.args!()
-           x = U16.wrap(args.len() * 1000 + 300)
+           x = U16.wrap(args.size() * 1000 + 300)
            host.exit!(U8.wrap((x.shift_right(9) & 0x7f).to_nat()))
          )",
         &[1],
@@ -346,7 +346,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main!(host) -> (
            args = host.args!()
-           bits = 0x4008000000000000 + args.len() - 1
+           bits = 0x4008000000000000 + args.size() - 1
            field = bits / 0x10000000000000 % 2048
            host.exit!(U8.wrap(add(classify(field, bits % 0x10000000000000)) % 251))
          )",
@@ -363,7 +363,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            answer = if n > 1 then 99 else (
              more = n + 4
              count(more)
@@ -379,11 +379,11 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     (
         "a test binds where it holds",
         "parsed : Nat -> Result(Nat, [Few])
-         parsed(n) -> if n > 1 then Ok(n * 10) else Err(Few)
+         parsed(n) -> if n > 1 then Ok(n * 10) else Error(Few)
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            r = parsed(n)
            a = if r is Ok(v) & v < 25 then v else 1
            b = if (r, n) is (Ok(_), 2) then 2 else 3
@@ -405,7 +405,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            listed = if n > 1 then [n] else []
            answer = first_or(listed, 7)
            host.exit!(U8.wrap(answer))
@@ -433,12 +433,12 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            merged = merge([n, 5], [2, 4])
            second = lookup(merged, 1)
            found = if merged is [_, ==n, *_] then 100 else 0
-           tried = if n > 1 then Ok(n) else Err(Gone)
-           answer = second + found + either(Err(Gone), tried) * 10
+           tried = if n > 1 then Ok(n) else Error(Gone)
+           answer = second + found + either(Error(Gone), tried) * 10
            host.exit!(U8.wrap(answer))
          )",
         &[1, 2],
@@ -469,7 +469,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            answer = picked([1, n + 1, 0, 7]) + picked([0, 5])
            host.exit!(U8.wrap(answer))
          )",
@@ -495,12 +495,12 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            Ok(n) if n > 1 then 100
            Ok(1 | 0) then 10
            Ok(_) then 5
-           Err(_) then 1
+           Error(_) then 1
          )
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            shape = if n > 1 then Square(n) else Dot
            counted = sized([n]) + sized([])
            answer = area(shape) + counted
@@ -531,7 +531,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            text = if n > 1 then \"x\" else \"5\"
            tried = parsed(True, text).ok_or(9) + parsed(False, text).ok_or(9)
            answer = tried + scaled(4, n - 1)
@@ -558,7 +558,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main!(host) -> (
            args = host.args!()
-           count = args.len()
+           count = args.size()
            n = if count > 1 then 3 else host.exit!(2)
            p = port!(host, if count == 3 then \"x\" else \"1\")
            m = count is (
@@ -576,7 +576,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         "a name bound again shadows to the end of its block",
         "main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            count = n
            count = count * 10
            label = if n > 1 then (
@@ -596,7 +596,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         "a list set where nothing else holds it is written in place",
         "main!(host) -> (
            args = host.args!()
-           n = args.len() % 4
+           n = args.size() % 4
            host.exit!(U8.wrap(held(threaded(n)) + held(shared(n)) * 2 + held(strings(n)) * 4 + held(past(n)) * 8))
          )
 

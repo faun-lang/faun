@@ -29,7 +29,7 @@ const SHARED_TREE: &str = "
 
     main!(host) -> (
       args = host.args!()
-      tree = simplify(build(args.len() + 3, U64.wrap(args.len())))
+      tree = simplify(build(args.size() + 3, U64.wrap(args.size())))
       host.exit!(U8.wrap(evaluate(tree)))
     )
 ";
@@ -91,7 +91,7 @@ fn cell_laid_out_in_the_image_keeps_its_tag_in_its_address() {
 
         main!(host) -> (
           args = host.args!()
-          n = U64.wrap(args.len())
+          n = U64.wrap(args.size())
           fixed = [Square(U64.wrap(5), U64.wrap(7)), Dot, Circle(U64.wrap(2))]
           all = fixed.append(Circle(n))
           host.exit!(U8.wrap(all.fold(U64.wrap(0), |sum, shape| sum + area(shape))))
@@ -134,7 +134,7 @@ fn shared_trees_given_up_free_every_cell() {
         )
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> weigh(input.stdin.len(), 0).inspect()
+        app(input) -> weigh(input.stdin.size(), 0).inspect()
         ",
         SHARED_TREE.split("main!").next().unwrap()
     ));
@@ -185,8 +185,8 @@ fn buffer_release_walks_no_descriptor() {
 
         main!(host) -> (
           args = host.args!()
-          words = built(args.len() + 3)
-          host.exit!(U8.wrap(words.len()))
+          words = built(args.size() + 3)
+          host.exit!(U8.wrap(words.size()))
         )
         ",
     );

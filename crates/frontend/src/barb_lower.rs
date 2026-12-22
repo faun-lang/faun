@@ -458,7 +458,7 @@ struct EmitContext<'a> {
     unreachable_ids: &'a HashMap<Type, FnId>,
     prelude: &'a PreludeIds,
     numerals: Option<Numerals>,
-    /// The function's result type is the destination for a propagated `Err`.
+    /// The function's result type is the destination for a propagated `Error`.
     result_type: Type,
     source: Option<Source<'a>>,
 }

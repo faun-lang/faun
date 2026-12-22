@@ -12,6 +12,6 @@ main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
   out = built(0, n)
-  host.println!("${out.len()} ${out.sum()}")
+  host.println!("${out.size()} ${out.sum()}")
   host.exit!(0)
 )

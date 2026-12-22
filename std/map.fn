@@ -1,13 +1,7 @@
-# The map, and the hashing that keys it. A key says what it is made of by
-# feeding its parts to a hasher through `hash_into`, generic over any type
-# meeting `Hasher`; the hasher decides how to mix them, and no key can see
-# how. `Map` feeds the standard library's own, `Mixer` (mixer.fn), internal
-# to the library, and keeps its entries in insertion order, so what the mixer
-# makes of the writes is never observed: `to_list` returns the same whatever
-# the algorithm, and the algorithm can change without changing a program. A
-# library may write a hasher of its own and containers over it, reusing every
-# `hash_into` there is. `Set` (set.fn) is a map whose values say nothing;
-# `SortedMap` is the alternative for keys that must come back in order.
+# Maps with entries in insertion order.
+#
+# A key supplies `equals` and `hash_into`. Equal keys must supply the same
+# input to the hasher. See also `SortedMap` for keys ordered by `compare`.
 
 import mixer {Mixer, mixer_seeded, mixer_finish}
 import bounds {Equatable, Printable, Hashable}
@@ -27,18 +21,11 @@ Slot(k, v) : [Filled(k, v), Removed].(
     Equatable(v)
 )
 
-# A persistent map keyed by hash. Entries live in a list in insertion order
-# and an index points into it by position, so every observation is in
-# insertion order and the hash decides only where a key is looked up. The
-# index is open addressed. Each occupied place holds one plus a slot's
-# position and the high bits of its hash. Zero marks a free place. Lookup
-# walks from the place the hash names until a match or a free place, and an
-# insert takes the place where it stopped. Removing a key frees its place
-# and moves back the places after it that a walk would no longer reach, so
-# no place names a removed slot. The index doubles once three quarters of it
-# name slots, and removed slots are compacted away when it does. The map
-# carries the seed every key's hashing starts from, which is the one thing
-# `seeded` changes.
+# A map from keys to values, with entries in insertion order.
+#
+# Equal keys must hash alike. Insertion order determines
+# the order of `to_list` and `fold` but does not affect equality. See also
+# `SortedMap` for entries in key order.
 Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # The empty map.
   #
@@ -47,40 +34,38 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   empty = seeded(0)
   expect Map.empty.is_empty()
 
-  # Returns the empty map whose hashing begins from the seed.
+  # Returns an empty map that hashes keys with the given seed.
   #
-  # Two maps with different seeds file the same keys under different digests,
-  # and behave alike in every way a program can see. A seed drawn from the host
-  # as an effect makes a table's collisions unforeseeable to whoever chose its
-  # keys.
+  # The seed affects neither insertion order nor equality. When the keys come
+  # from untrusted input, use a seed from the host's `Entropy`.
   seeded : U64 -> Map(k, v)
   seeded(seed) -> Map({seed: seed, slots: [], index: List.repeat(0, 16), size: 0})
   expect Map.seeded(7).insert("a", 1) == Map.empty.insert("a", 1)
 
   # Returns whether the map has no entries.
   is_empty : Map(k, v) -> Bool
-  is_empty(map) -> len(map) == 0
+  is_empty(map) -> size(map) == 0
   expect !Map.of_list([("a", 1)]).is_empty()
   expect Map.of_list([("a", 1)]).remove("a").is_empty()
 
   # Returns the number of entries in the map.
   #
   # Each key counts once, however many times it was inserted.
-  len : Map(k, v) -> Nat
-  len(Map({size, *})) -> size
-  expect Map.of_list([("a", 1), ("b", 2), ("a", 3)]).len() == 2
+  size : Map(k, v) -> Nat
+  size(Map({size, *})) -> size
+  expect Map.of_list([("a", 1), ("b", 2), ("a", 3)]).size() == 2
 
-  # Returns the value bound to the key, or `Err(Missing)` when the key is not
+  # Returns the value bound to the key, or `Error(Missing)` when the key is not
   # bound.
   #
   # See also `contains`.
   get : (Map(k, v), k) -> Result(v, [Missing]) where Hashable(k)
   get(Map({seed, slots, index, *}), key) -> slot_of(seed, index, slots, key) is (
     Found(_, position) then value_at(slots, position)
-    Vacant(_) then Err(Missing)
+    Vacant(_) then Error(Missing)
   )
   expect Map.of_list([("a", 1)]).get("a") == Ok(1)
-  expect Map.of_list([("a", 1)]).get("b") == Err(Missing)
+  expect Map.of_list([("a", 1)]).get("b") == Error(Missing)
 
   # Returns whether the key is bound.
   #
@@ -90,11 +75,10 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   expect Map.of_list([("a", 1)]).contains("a")
   expect !Map.of_list([("a", 1)]).contains("b")
 
-  # Returns the map with the key bound to the value, replacing any earlier
-  # value.
+  # Returns the map with the key bound to the value.
   #
-  # A key already bound keeps its place in insertion order. A key not yet
-  # bound goes at the end. See also `update` and `update_or`.
+  # An equal key replaces both the stored key and its value in the same
+  # position. A new key goes at the end. See also `update` and `update_or`.
   insert : (Map(k, v), k, v) -> Map(k, v) where Hashable(k)
   insert(Map({seed, slots, index, size}), key, value) -> (
     digest = digest_of(seed, key)
@@ -108,8 +92,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
 
   # Returns the map with a function applied to the value bound to the key.
   #
-  # When the key is not bound, the map comes back unchanged. See also
-  # `update_or`, which also binds a missing key.
+  # A missing key leaves the map unchanged. Use `update_or` to bind a
+  # missing key.
   update : (Map(k, v), k, v -> v) -> Map(k, v) where Hashable(k)
   update(map, key, change) -> (
     Map({seed, slots, index, size}) = map
@@ -124,10 +108,10 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     before.get("a") == Ok([1]) & after.get("a") == Ok([1, 2])
   )
 
-  # Returns the map with a function applied to the value bound to the key, or
-  # to the default when the key is not bound.
+  # Returns the map with the key bound to the result of applying the
+  # function to its current value or, if absent, to the default.
   #
-  # A key not yet bound goes at the end of insertion order. See also `update`.
+  # A missing key goes at the end. See also `update`.
   update_or : (Map(k, v), k, v, v -> v) -> Map(k, v) where Hashable(k)
   update_or(Map({seed, slots, index, size}), key, missing, change) -> (
     digest = digest_of(seed, key)
@@ -145,13 +129,13 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
 
   # Returns the map without the key and its value.
   #
-  # When the key is not bound, the map comes back unchanged. The other entries
-  # keep their order.
+  # A missing key leaves the map unchanged. Other entries keep their order.
+  # Inserting a removed key again puts it at the end.
   remove : (Map(k, v), k) -> Map(k, v) where Hashable(k)
   remove(map, key) -> (
     Map({seed, slots, index, size}) = map
     slot_of(seed, index, slots, key) is Found(place, position) else return map
-    mask = index_mask(index.len())
+    mask = index_mask(index.size())
     at = U64.wrap(place)
     shifted = closed(seed, index, slots, mask, at, (at + 1) & mask)
     Map({seed: seed, slots: slots.set(position, Removed), index: shifted, size: size - 1})
@@ -159,6 +143,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   expect Map.of_list([("a", 1), ("b", 2)]).remove("a").to_list() == [("b", 2)]
   expect Map.of_list([("a", 1)]).remove("b").to_list() == [("a", 1)]
   expect List.range(20).fold(Map.empty, |map, n| map.insert(n, n).remove(n)).insert(5, 1).to_list() == [(5, 1)]
+
   # Keys coming and going leave the index the size of what is held.
   # Two batches keep each fold within the constant evaluator’s work budget.
   expect (
@@ -167,7 +152,6 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     first = keys.fold(Map.empty, churn)
     room(first) == 16 & room(keys.fold(first, |map, n| churn(map, n + 50))) == 16
   )
-
 
   # Returns the map's entries as key and value pairs, in insertion order.
   to_list : Map(k, v) -> List((k, v))
@@ -202,8 +186,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
 
   # Combines the entries in insertion order, starting from an initial value.
   #
-  # The function takes the accumulator, a key and its value, and returns the
-  # next accumulator. An empty map gives the initial value.
+  # The function takes the current state, a key and its value, and returns the
+  # next state. An empty map gives the initial value.
   fold : (Map(k, v), a, (a, k, v) -> a) -> a
   fold(Map({slots, *}), initial, combine) -> fold_slots(slots, initial, combine)
   expect Map.of_list([("b", 2), ("a", 1)]).fold("", |text, key, _| text.concat(key)) == "ba"
@@ -212,30 +196,26 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
 
   # Returns a map of the list's key and value pairs.
   #
-  # It inserts each pair in order, so a later value for a key replaces an
-  # earlier one, as `insert` does, and the key keeps the place of its first
-  # appearance.
+  # For a repeated key, the first occurrence determines its position and
+  # the last supplies both the key and the value. See also `insert`.
   of_list : List((k, v)) -> Map(k, v) where Hashable(k)
   of_list(entries) -> entries.fold(empty, |built, (key, value)| insert(built, key, value))
   expect Map.of_list([("a", 1), ("b", 2), ("a", 3)]).to_list() == [("a", 3), ("b", 2)]
   expect Map.of_list([("b", 1), ("a", 2), ("b", 3)]).keys() == ["b", "a"]
 
-  # Groups the list's elements by a key function.
+  # Groups the list's elements by the key the function returns for each one.
   #
-  # Each key is bound to the elements that give it, in the order of the list,
-  # and the keys are in the order they first appear. Each element lands in
-  # exactly one group, so the map's length is the number of distinct keys. See
-  # also `counted`.
+  # Keys appear in order of first occurrence. Each group keeps the order
+  # of the list. See also `counted`.
   grouped : (List(v), v -> k) -> Map(k, List(v)) where Hashable(k)
   grouped(values, key) -> values.fold(empty, |table, value| update_or(table, key(value), [], .append(value)))
   expect Map.grouped([1, 2, 3, 4, 5], |n| n % 2).to_list() == [(1, [1, 3, 5]), (0, [2, 4])]
-  expect Map.grouped(["apple", "bean", "avocado"], |word| word.len() > 4).get(True) == Ok(["apple", "avocado"])
+  expect Map.grouped(["apple", "bean", "avocado"], |word| word.size() > 4).get(True) == Ok(["apple", "avocado"])
 
-  # Counts how many times each element of the list occurs.
+  # Counts the occurrences of each element in the list.
   #
-  # The keys are in the order each element first appears. An element that
-  # never occurs is not bound, so `get` with `ok_or(0)` reads its count. See
-  # also `grouped`.
+  # Keys appear in order of first occurrence. Use `counts.get(key).ok_or(0)`
+  # to count an absent key as zero. See also `grouped`.
   counted : List(k) -> Map(k, Nat) where Hashable(k)
   counted(values) -> values.fold(empty, |tally, value| update_or(tally, value, 0, |count| count + 1))
   expect Map.counted(["a", "b", "a"]).to_list() == [("a", 2), ("b", 1)]
@@ -249,7 +229,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     Hashable(k) &
     Equatable(v)
   equals(map, other) ->
-    len(map) == len(other) & to_list(map).all(|(key, value)| get(other, key) == Ok(value))
+    size(map) == size(other) & to_list(map).all(|(key, value)| get(other, key) == Ok(value))
   expect Map.of_list([("a", 1), ("b", 2)]) == Map.of_list([("b", 2), ("a", 1)])
   expect Map.of_list([("a", 1)]) != Map.of_list([("a", 2)])
 )
@@ -270,7 +250,7 @@ slot_of(seed, index, slots, key) -> probed(index, slots, digest_of(seed, key), k
 
 probed : (List(U64), List(Slot(k, v)), U64, k) -> Probe where Equatable(k)
 probed(index, slots, digest, key) -> (
-  mask = index_mask(index.len())
+  mask = index_mask(index.size())
   probed_from(index, mask, digest & mask, digest & !mask, slots, key)
 )
 
@@ -340,14 +320,14 @@ holds(Removed, _) -> False
 
 # How many places `map`'s index has.
 room : Map(k, v) -> Nat
-room(Map({index, *})) -> index.len()
+room(Map({index, *})) -> index.size()
 
 value_at : (List(Slot(k, v)), Nat) -> Result(v, [Missing])
 value_at(slots, position) -> slot_value(slots.get(position).ok_or(Removed))
 
 slot_value : Slot(k, v) -> Result(v, [Missing])
 slot_value(Filled(_, value)) -> Ok(value)
-slot_value(Removed) -> Err(Missing)
+slot_value(Removed) -> Error(Missing)
 
 fold_slots : (List(Slot(k, v)), a, (a, k, v) -> a) -> a
 fold_slots([], initial, _) -> initial
@@ -379,7 +359,7 @@ filled(Removed) -> []
 added : (Map(k, v), Nat, U64, k, v) -> Map(k, v) where
   k.hash_into : (k, Mixer) -> Mixer
 added(Map({seed, slots, index, size}), place, digest, key, value) -> (
-  entry = (digest & !index_mask(index.len())) | U64.wrap(slots.len() + 1)
+  entry = (digest & !index_mask(index.size())) | U64.wrap(slots.size() + 1)
   resized(Map({seed: seed, slots: slots.append(Filled(key, value)), index: index.set(place, entry), size: size + 1}))
 )
 
@@ -394,9 +374,9 @@ added(Map({seed, slots, index, size}), place, digest, key, value) -> (
 # filled again before it is rebuilt. Where none was removed the slots stay
 # as they are, and the index is built by walking them, counting positions.
 resized : Map(k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
-resized(Map({seed, slots, index, size})) if index.len() * 3 < slots.len() * 4 then (
-  live = if slots.len() == size then slots else slots.filter(is_filled)
-  room = if size * 2 < index.len() then index.len() else index.len() * 2
+resized(Map({seed, slots, index, size})) if index.size() * 3 < slots.size() * 4 then (
+  live = if slots.size() == size then slots else slots.keep_if(is_filled)
+  room = if size * 2 < index.size() then index.size() else index.size() * 2
   Map({seed: seed, slots: live, index: indexed(live, 0, List.repeat(0, room), room, seed), size: size})
 )
 resized(map) -> map

@@ -8,9 +8,9 @@ Held(a) = List(Result(a, [Missing]))
 
 # The value at `key`, where there is one, and the rest.
 take : (Held(a), Nat) -> (Result(a, [Missing]), Held(a))
-take(values, key) -> values.replace(key, Err(Missing))
-expect take([Ok("a"), Ok("b")], 1) == (Ok("b"), [Ok("a"), Err(Missing)])
-expect take([Ok("a")], 5) == (Err(Missing), [Ok("a")])
+take(values, key) -> values.replace(key, Error(Missing))
+expect take([Ok("a"), Ok("b")], 1) == (Ok("b"), [Ok("a"), Error(Missing)])
+expect take([Ok("a")], 5) == (Error(Missing), [Ok("a")])
 
 # `values` with `value` at `key`. Anything there before it is closed.
 put! : (Held(a), Nat, a) => Held(a) where a.close! : a => {}
@@ -23,9 +23,9 @@ put!(values, key, value) -> (
 # `values` with room for `count`.
 with_room : (Held(a), Nat) -> Held(a)
 with_room(values, count)
-  if count <= values.len() then values
-  else values.concat(List.range(count - values.len()).map(|_| Err(Missing)))
-expect with_room([Ok("a")], 3) == [Ok("a"), Err(Missing), Err(Missing)]
+  if count <= values.size() then values
+  else values.concat(List.range(count - values.size()).map(|_| Error(Missing)))
+expect with_room([Ok("a")], 3) == [Ok("a"), Error(Missing), Error(Missing)]
 expect with_room([Ok("a"), Ok("b")], 1) == [Ok("a"), Ok("b")]
 
 # Close every value.
@@ -38,4 +38,4 @@ close_all!([value, *rest]) -> (
 
 close_one! : Result(a, [Missing]) => {} where a.close! : a => {}
 close_one!(Ok(value)) -> value.close!()
-close_one!(Err(_)) -> {}
+close_one!(Error(_)) -> {}

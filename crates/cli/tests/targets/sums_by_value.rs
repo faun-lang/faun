@@ -14,8 +14,8 @@ const SOURCE: &str = r#"
         Wide : [Narrow(Nat), Wide(List(Nat), List(Nat), List(Nat))]
 
         cut : (List(Nat), Nat) -> Cut
-        cut(list, at) if at > list.len() then Short(list.len())
-        cut(list, at) -> Cut(list.take(at), list.drop(at))
+        cut(list, at) if at > list.size() then Short(list.size())
+        cut(list, at) -> Cut(list.keep(at), list.drop(at))
 
         inserted : (Tree, Nat) -> Tree
         inserted(Leaf, key) -> Node(Leaf, key, Leaf)
@@ -33,8 +33,8 @@ const SOURCE: &str = r#"
         size(Node(left, _, right)) -> 1 + size(left) + size(right)
 
         wide : (List(Nat), Nat) -> Wide
-        wide(list, 0) -> Narrow(list.len())
-        wide(list, n) -> Wide(list.take(n), list.drop(n), list)
+        wide(list, 0) -> Narrow(list.size())
+        wide(list, n) -> Wide(list.keep(n), list.drop(n), list)
 
         total : List(Nat) -> Nat
         total(list) -> list.fold(0, |sum, each| sum + each)
@@ -52,7 +52,7 @@ const SOURCE: &str = r#"
 
         main!(host) -> (
           args = host.args!()
-          n = args.len()
+          n = args.size()
           list = List.range(n + 5)
           tree = [4, 2, 6, 1, 3].fold(Leaf, |tree, key| inserted(tree, key + n))
           cuts = [cut(list, n + 1), cut(list, n + 9), Short(7), Cut([n], [n + 1])]
@@ -66,7 +66,7 @@ const SOURCE: &str = r#"
           )
           wider = [wide(list, n), wide(list, n + 2)].map(|each| each is (
             Narrow(len) then len
-            Wide(front, back, all) then total(front) + back.len() + all.len()
+            Wide(front, back, all) then total(front) + back.size() + all.size()
           ))
           tabled = table.drop(n - 1).map(depth).fold(0, |sum, each| sum * 100 + each)
           scores = cuts.map(score).map(|each| each.inspect()).join(",")

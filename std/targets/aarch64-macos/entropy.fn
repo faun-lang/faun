@@ -4,14 +4,12 @@ import calls {longest_read, outcome}
 
 export {Entropy.*}
 
-# Where a program asks for random bytes: a cryptographically secure
-# generator, asked afresh every time. A key, a nonce or a token is drawn
-# here, every time: nothing a program holds can be copied and repeat it.
-# Anything wanting many draws, or a run it can repeat, seeds a generator
-# once from here and draws from that, which is ordinary pure library code.
+# A source of cryptographically secure random bytes. Each call draws fresh
+# bytes from the system. For repeatable sequences, use a separate
+# generator with a known seed.
 Entropy : [Entropy].(
-  # Exactly `count` random bytes, or `EntropyUnavailable` where the
-  # generator has none to give.
+  # Returns the requested number of random bytes, or
+  # `Error(EntropyUnavailable)` if the generator cannot supply them.
   bytes! : (Entropy, Nat) => Result(List(U8), EntropyError)
   bytes!(_, count) -> drawing!(count, [])
 )
@@ -27,6 +25,6 @@ drawing!(count, got) -> (
 )
 
 drew! : (Nat, List(U8), List(U8), Result(Nat, Nat)) => Result(List(U8), EntropyError)
-drew!(_, _, _, Err(_)) -> Err(EntropyUnavailable)
-drew!(_, _, [], Ok(_)) -> Err(EntropyUnavailable)
-drew!(count, got, bytes, Ok(_)) -> drawing!(count - bytes.len(), got.concat(bytes))
+drew!(_, _, _, Error(_)) -> Error(EntropyUnavailable)
+drew!(_, _, [], Ok(_)) -> Error(EntropyUnavailable)
+drew!(count, got, bytes, Ok(_)) -> drawing!(count - bytes.size(), got.concat(bytes))

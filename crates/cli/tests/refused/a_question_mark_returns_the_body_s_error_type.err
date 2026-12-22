@@ -8,4 +8,4 @@ error: mismatched types
   |
   = note: expected `Result(Nat, Nat)`
              found `Result(Nat, Str)`
-  = note: `?` returns an `Err` early from this body
+  = note: `?` returns an `Error` early from this body

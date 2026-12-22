@@ -51,7 +51,7 @@ impl Scratch {
         self.write("u8.fn", "export {U8}\nU8 : Nat\n");
         self.write(
             "list.fn",
-            "export {List.*}\nList(a) : [Nil, Cons(a, List(a))].(len : List(a) -> Nat\nlen(_) -> 0\ntake : (List(a), Nat) -> List(a)\ntake(values, _) -> values\ndrop : (List(a), Nat) -> List(a)\ndrop(values, _) -> values)\n",
+            "export {List.*}\nList(a) : [Nil, Cons(a, List(a))].(size : List(a) -> Nat\nsize(_) -> 0\nkeep : (List(a), Nat) -> List(a)\nkeep(values, _) -> values\ndrop : (List(a), Nat) -> List(a)\ndrop(values, _) -> values)\n",
         );
         self.write(
             "str.fn",
@@ -59,7 +59,7 @@ impl Scratch {
         );
         self.write(
             "result.fn",
-            "export {Result.*}\nResult(a, e) : [Ok(a), Err(e)]\n",
+            "export {Result.*}\nResult(a, e) : [Ok(a), Error(e)]\n",
         );
         self.write(
             "order.fn",

@@ -1,5 +1,8 @@
-# The standard package's root: its public API. The prelude's names, and
-# the modules a program imports by name, as `import std.combinatorics`.
+# The Faun standard library.
+#
+# The prelude makes common types available without an import. Import
+# `Reverse` from `std` for descending sort keys, or `std.combinatorics` for
+# permutations and combinations.
 
 package {}
 

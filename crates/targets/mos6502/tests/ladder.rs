@@ -243,7 +243,7 @@ fn string_length() {
     rung(
         "string_length",
         "main!(host) -> (
-  status = if host.stdin.read_some!(255) is Ok(Data(bytes)) then U8.wrap(bytes.find_index(|byte| byte == 0).ok_or(bytes.len())) else 0
+  status = if host.stdin.read_some!(255) is Ok(Data(bytes)) then U8.wrap(bytes.find_index(|byte| byte == 0).ok_or(bytes.size())) else 0
   host.exit!(status)
 )
 ",

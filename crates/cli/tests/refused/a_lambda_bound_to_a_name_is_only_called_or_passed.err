@@ -10,7 +10,7 @@ error: `add` is a lambda, which can only be called or passed
 error: `add` is a lambda, which can only be called or passed
   --> a_lambda_bound_to_a_name_is_only_called_or_passed.fn:11:3
    |
-11 |   add.len()
+11 |   add.size()
    |   ^^^
    |
    = note: a function is never stored, so no closure exists at run time

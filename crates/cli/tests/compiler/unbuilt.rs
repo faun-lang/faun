@@ -50,7 +50,7 @@ fn build_stepping_program(name: &str, source: &str) -> Package {
             steps(at, Succ(left), total) -> steps(at + 1, left, step(at, total))
 
             app : {{stdin: List(U8), *}} -> Str
-            app(input) -> "${{steps(0, input.stdin.len(), 0)}}"
+            app(input) -> "${{steps(0, input.stdin.size(), 0)}}"
 
             main!(host) -> host.run_stdin!(app)
             "#
@@ -128,7 +128,7 @@ fn build_reading_program(name: &str, source: &str) -> Package {
             app : {{stdin: List(U8), *}} -> Str
             app(input) -> (
               read = input.stdin.fold(0, |n, byte| n * 256 + byte.to_nat())
-              "${{fib(read + input.stdin.len())}}"
+              "${{fib(read + input.stdin.size())}}"
             )
 
             main!(host) -> host.run_stdin!(app)
@@ -212,7 +212,7 @@ fn recursive_filter_map() {
         ways : (Nat, Nat, List(Nat)) -> Nat
         ways(_, 0, _) -> 1
         ways(size, rows, queens) -> List.range(size)
-          .filter(|column| clear(column, queens, 1))
+          .keep_if(|column| clear(column, queens, 1))
           .map(|column| ways(size, rows - 1, [column, *queens]))
           .sum()
 
@@ -314,7 +314,7 @@ fn mapped_range_indexed() {
         r"
         indexed : (List(Nat), Nat, Nat) -> Nat
         indexed(xs, i, sum) -> (
-          if i >= xs.len() + 2 return sum
+          if i >= xs.size() + 2 return sum
           indexed(xs, i + 1, sum + xs.get(i).ok_or(7))
         )
 
@@ -338,7 +338,7 @@ fn neighbouring_rows_can_each_be_returned() {
         "neighbouring-rows",
         r"
         app(input) -> (
-          n = input.stdin.len()
+          n = input.stdin.size()
           rows = List.range(n + 2).map(|y| List.range(n + 1).map(|x| y * 10 + x))
           List.range(n).map(|y| [
             rows.get(y).ok_or([]),
@@ -370,7 +370,7 @@ fn overlapping_reads_keep_their_own_fallbacks() {
                 "
                 app(input) -> (
                   xs = input.stdin
-                  List.range(xs.len() + 2).fold(0, |s, i|
+                  List.range(xs.size() + 2).fold(0, |s, i|
                     s + xs.get(i + 2).ok_or(7).to_nat() * 3 + xs.get(i).ok_or({fallback}).to_nat()
                   ).inspect()
                 )

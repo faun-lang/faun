@@ -3,7 +3,7 @@ error: `program!` consumes the `File` in its first parameter on only some paths
    |
 13 |   pair = (opened, quiet)
    |           ^^^^^^ consumed here
-14 |   pair is ((Err(_), _) | (_, True)) else return 1
-   |                                          -------- not consumed before `program!` returns
+14 |   pair is ((Error(_), _) | (_, True)) else return 1
+   |                                            -------- not consumed before `program!` returns
    |
    = help: consume it on every path, or on none and let the caller consume it

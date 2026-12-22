@@ -72,12 +72,12 @@ Settings = {seed: Nat, rounds: Nat}
 configure : List(List(U8)) -> Result(Settings, Str)
 configure([_, seed]) -> settings(seed, "100".to_utf8())
 configure([_, seed, rounds]) -> settings(seed, rounds)
-configure(_) -> Err(usage)
+configure(_) -> Error(usage)
 
 settings : (List(U8), List(U8)) -> Result(Settings, Str)
 settings(seed, rounds) -> (
-  seed_nat = Nat.from_utf8(seed).err_as(usage)?
-  rounds_nat = Nat.from_utf8(rounds).err_as(usage)?
+  seed_nat = Nat.from_utf8(seed).error_as(usage)?
+  rounds_nat = Nat.from_utf8(rounds).error_as(usage)?
   Ok({seed: seed_nat, rounds: rounds_nat})
 )
 
@@ -109,7 +109,7 @@ right(value) -> "${value}".pad_start(7)
 # The table on standard output, or the usage on standard error and status
 # two. A write that fails leaves nothing more to say.
 main!(host) -> (
-  said = configure(host.args!()).map_ok(report)
+  said = configure(host.args!()).map(report)
   host.exit!(finish!(host, said))
 )
 
@@ -118,7 +118,7 @@ finish!(host, Ok(table)) -> (
   host.print!(table)
   0
 )
-finish!(host, Err(message)) -> (
+finish!(host, Error(message)) -> (
   _ = host.stderr.write!("${message}\n".to_utf8())
   2
 )

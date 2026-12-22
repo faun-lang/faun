@@ -10,13 +10,13 @@ import appkit {name, message!, message_with!, created!, text!, address, next_eve
 
 export {Windows.*, Window, WindowError}
 
-# What opening a window can meet: no screen to show it on, as over ssh.
+# A failure to open a window because no screen is available.
 WindowError = [Unavailable]
 
-# Where a program opens windows.
+# The capability to open windows on the screen.
 Windows : [Windows].(
   # Opens a window with the title, whose picture is the width and height
-  # in pixels, or `Err(Unavailable)` where there is no screen.
+  # in pixels, or `Error(Unavailable)` where there is no screen.
   open! : (Windows, Str, Nat, Nat) => Result(Window, WindowError)
   open!(_, title, width, height) -> (
     pool = pool!({})
@@ -29,8 +29,8 @@ Windows : [Windows].(
 # A window, with the size of the picture it shows. A window that is resized
 # stretches the last picture to fill it until the program presents another.
 Window : [Window(Parts)].(
-  # Has `watcher` report `WindowChanged` whenever the window may have events. A
-  # window is watched once, before its events are read.
+  # Registers the window so the watcher reports `WindowChanged` when
+  # events may be ready. Register it once, before reading events.
   watched! : (Window, Watcher) => (Window, Watcher)
   watched!(Window(parts), Watcher(queue)) -> (
     (watching, copy) = beside_windows!(queue)
@@ -39,8 +39,8 @@ Window : [Window(Parts)].(
     (Window(timed), Watcher(watching))
   )
 
-  # What has happened since it was last asked, without waiting. `Draw` comes sixty
-  # times a second at most.
+  # Returns the window and the events since the last call without waiting.
+  # Reports `Draw` at most sixty times per second.
   events! : Window => (Window, List(Event))
   events!(Window(parts)) -> (
     pool = pool!({})
@@ -59,7 +59,7 @@ Window : [Window(Parts)].(
   # red and one ignored, row by row from the top. A picture of any other
   # length, or one passed before the next `Draw`, is not shown.
   present! : (Window, List(U32)) => Window
-  present!(Window(parts), pixels) if !parts.is_offered | pixels.len() != parts.width * parts.height then Window(parts)
+  present!(Window(parts), pixels) if !parts.is_offered | pixels.size() != parts.width * parts.height then Window(parts)
   present!(Window(parts), pixels) -> (
     image = draw!(parts.bitmap, pixels)
     # A layer fades between its contents unless the change disables it.
@@ -106,7 +106,7 @@ Timer : [Unwatched, Watched(Handle)].(
     timer.close!()
     copy is (
       Ok(watcher) then Watched(watcher)
-      Err(_) then Unwatched
+      Error(_) then Unwatched
     )
   )
 
@@ -130,7 +130,7 @@ Timer : [Unwatched, Watched(Handle)].(
 Parts = {application: U64, view: U64, window: Object, layer: Object, mode: Object, closes: Object, bitmap: Object, width: Nat, height: Nat, timer: Timer, is_offered: Bool, due: Nat}
 
 opening! : (U64, Str, Nat, Nat) => Result(Window, WindowError)
-opening!(application_class, _, _, _) if application_class == U64.zero then Err(Unavailable)
+opening!(application_class, _, _, _) if application_class == U64.zero then Error(Unavailable)
 opening!(application_class, title, width, height) -> (
   application = message!(application_class, "sharedApplication")
   message_with!(application, "setActivationPolicy:", regular_policy)
@@ -240,7 +240,7 @@ typed! : U64 => List(Event)
 typed!(characters) if characters == U64.zero then []
 typed!(characters) -> (
   (bytes, _) = copy_text!(message!(characters, "UTF8String"), [], 64)
-  if is_text(bytes) then Str.from_utf8(bytes).map_ok(|text| [Text(text)]).ok_or([]) else []
+  if is_text(bytes) then Str.from_utf8(bytes).map(|text| [Text(text)]).ok_or([]) else []
 )
 
 is_text : List(U8) -> Bool
@@ -278,7 +278,7 @@ modifier_flag(_) -> U64.zero
 # The USB HID usage of a key macOS numbers by its place, or none for a
 # key this table leaves out.
 key : Nat -> List(Nat)
-key(code) -> usages.find(|(mac, _)| mac == code).map_ok(|(_, usage)| [usage]).ok_or([])
+key(code) -> usages.find(|(mac, _)| mac == code).map(|(_, usage)| [usage]).ok_or([])
 expect key(0) == [4]
 expect key(126) == [82]
 expect key(200) == []
@@ -316,7 +316,7 @@ float(number) -> F64.round_of_nat(number).to_bits()
 
 # The float at a place in the bytes a rectangle is measured into.
 float_at : (List(U8), Nat) -> F64
-float_at(bytes, at) -> F64.of_bits(U64.wrap(little_endian(bytes.drop(at * 8).take(8))))
+float_at(bytes, at) -> F64.of_bits(U64.wrap(little_endian(bytes.drop(at * 8).keep(8))))
 
 little_endian : List(U8) -> Nat
 little_endian(bytes) -> bytes.fold_right(0, |byte, total| total * 256 + byte.to_nat())

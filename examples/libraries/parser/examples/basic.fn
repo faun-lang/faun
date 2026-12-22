@@ -20,4 +20,4 @@ pair_row : ((Nat, Nat)) -> {left: Nat, right: Nat}
 pair_row((left, right)) -> {left, right}
 
 expect pairs("3x14\n2x5\n") == Ok([{left: 3, right: 14}, {left: 2, right: 5}])
-expect pairs("3x\n").is_err()
+expect pairs("3x\n").is_error()

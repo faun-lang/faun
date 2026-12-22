@@ -5,9 +5,9 @@ Log = {file: File, lines: Nat}
 rotated! : (Files, Log) => Result(Log, OpenError)
 rotated!(files, log) -> files.open!("next", Overwrite) is (
   Ok(next) then Ok({file: next, *log})
-  Err(error) then (
+  Error(error) then (
     _ = log.file.close!()
-    Err(error)
+    Error(error)
   )
 )
 

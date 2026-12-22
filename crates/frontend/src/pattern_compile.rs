@@ -425,7 +425,7 @@ impl Compiler<'_> {
 
     /// Whether a binding's pattern names a constructor of a type with
     /// others. Coverage accepts that only where the others cannot be built,
-    /// as `Err` of `Result(a, [])`.
+    /// as `Error` of `Result(a, [])`.
     fn names_one_of_several(&self, pattern: &Pattern, ty: Type) -> Result<bool, Defect> {
         let parts: Vec<(&Pattern, Type)> = match (pattern, ty.kind()) {
             (Pattern::As(_, inner), _) => vec![(&**inner, ty)],

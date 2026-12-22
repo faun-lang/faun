@@ -71,7 +71,7 @@ fn ordering_still_finds_the_first_difference() {
         left = Str.from_utf8(args.get(1).ok_or([])).ok_or("")
         args = host.args!()
         right = Str.from_utf8(args.get(2).ok_or([])).ok_or("")
-        code = left.cmp(right) is (
+        code = left.compare(right) is (
           Lt then 1
           Eq then 0
           Gt then 2
@@ -98,7 +98,7 @@ fn ordering_and_inequality_share_the_scan() {
         right = Str.from_utf8(args.get(2).ok_or([])).ok_or("")
         args = host.args!()
         other = args.get(3).ok_or([])
-        code = left.cmp(right) is (
+        code = left.compare(right) is (
           Lt then 1
           Eq then 0
           Gt then 2

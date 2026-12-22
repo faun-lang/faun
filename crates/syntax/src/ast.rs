@@ -1180,7 +1180,7 @@ pub enum ExprKind {
         left: ExprId,
         right: ExprId,
     },
-    /// `value?` evaluates to the `Ok`'s value, or returns the `Err` at once.
+    /// `value?` evaluates to the `Ok`'s value, or returns the `Error` at once.
     Try(ExprId),
     /// Only the branch the condition chooses is evaluated.
     If {

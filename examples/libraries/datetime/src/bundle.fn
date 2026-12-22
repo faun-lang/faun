@@ -15,12 +15,12 @@ export {tzdb_source}
 # imports and exports them by. A zone whose bytes are not TZif is named.
 tzdb_source : (Str, List((Str, List(U8))), List((Str, Str))) -> Result((Str, Str), [Malformed(Str)])
 tzdb_source(release, zones, aliases) -> (
-  read = zones.try_map(|(name, bytes)| parse_tzif(bytes).map_ok(|tzif| (name, tzif)).map_err(|_| Malformed(name)))?
+  read = zones.try_map(|(name, bytes)| parse_tzif(bytes).map(|tzif| (name, tzif)).map_error(|_| Malformed(name)))?
   names = zones.map(|(name, _)| name).concat(aliases.map(|(alias, _)| alias)).sort()
   identifiers = names.map(identifier)
   listed = ["bundled_zone", "bundled_zones", "bundled_aliases"].concat(identifiers).map(|name| "  ${name},").join("\n")
   module = [
-    header(release, zones.len(), aliases.len()).concat("export {\n${listed}\n}\n"),
+    header(release, zones.size(), aliases.size()).concat("export {\n${listed}\n}\n"),
     read.map(|(name, tzif)| zone_source(name, tzif)).join("\n"),
     aliases.map(|(alias, of)| "${identifier(alias)} : TimeZone\n${identifier(alias)} = Zone(\"${alias}\", tzif_${identifier(of)})\n").join("\n"),
     lookup(zones.map(|(name, _)| name).sort(), aliases),
@@ -90,7 +90,7 @@ lookup : (List(Str), List((Str, Str))) -> Str
 lookup(names, aliases) -> (
   listed = names.map(|name| "  ${identifier(name)},").join("\n")
   aliased = aliases.map(|(alias, of)| "  (\"${alias}\", \"${of}\"),").join("\n")
-  "# Every zone the database holds, but aliases, in order of name.\nbundled_zones : List(TimeZone)\nbundled_zones = [\n${listed}\n]\n\n# Each alias, and the zone it names.\nbundled_aliases : List((Str, Str))\nbundled_aliases = [\n${aliased}\n]\n\n# The zone `name` names, such as `America/Toronto`, an alias under its own\n# name: what `TimeZoneDatabase.get!` reads from the system's files, with\n# none read.\nbundled_zone : Str -> Result(TimeZone, [NotFound])\nbundled_zone(name) -> (\n  of = bundled_aliases.find(|(alias, _)| alias == name).map_ok(|(_, zone)| zone).ok_or(name)\n  found = bundled_zones.find(|zone| zone.name() == of).map_err(|_| NotFound)?\n  Ok(renamed(found, name))\n)\n\nrenamed : (TimeZone, Str) -> TimeZone\nrenamed(Zone(_, tzif), name) -> Zone(name, tzif)\nrenamed(zone, _) -> zone\n"
+  "# Every zone the database holds, but aliases, in order of name.\nbundled_zones : List(TimeZone)\nbundled_zones = [\n${listed}\n]\n\n# Each alias, and the zone it names.\nbundled_aliases : List((Str, Str))\nbundled_aliases = [\n${aliased}\n]\n\n# The zone `name` names, such as `America/Toronto`, an alias under its own\n# name: what `TimeZoneDatabase.get!` reads from the system's files, with\n# none read.\nbundled_zone : Str -> Result(TimeZone, [NotFound])\nbundled_zone(name) -> (\n  of = bundled_aliases.find(|(alias, _)| alias == name).map(|(_, zone)| zone).ok_or(name)\n  found = bundled_zones.find(|zone| zone.name() == of).map_error(|_| NotFound)?\n  Ok(renamed(found, name))\n)\n\nrenamed : (TimeZone, Str) -> TimeZone\nrenamed(Zone(_, tzif), name) -> Zone(name, tzif)\nrenamed(zone, _) -> zone\n"
 )
 
 # `text` as a string literal.
@@ -102,7 +102,7 @@ quoted(text) -> "\"".concat(text.split("\\").join("\\\\").split("\"").join("\\\"
 identifier : Str -> Str
 identifier(name) -> (
   bytes = name.to_utf8()
-  spelled = bytes.enumerate().map(|(at, byte)| spelled_byte(byte, bytes.get(at + 1).ok_or(U8.wrap(0))))
+  spelled = bytes.with_index().map(|(at, byte)| spelled_byte(byte, bytes.get(at + 1).ok_or(U8.wrap(0))))
   collapsed(spelled.join(""))
 )
 
@@ -116,7 +116,7 @@ spelled_byte(_, _) -> "_"
 
 collapsed : Str -> Str
 collapsed(text)
-  if text.split("__").len() > 1 then collapsed(text.split("__").join("_"))
+  if text.split("__").size() > 1 then collapsed(text.split("__").join("_"))
   else text
 
 expect identifier("America/Port-au-Prince") == "america_port_au_prince"

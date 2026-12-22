@@ -1,0 +1,4 @@
+Color : [Red, Green]
+
+pick(0) -> Error(Red)
+pick(_) -> Error(Gren)

@@ -79,21 +79,21 @@ read_posix(bytes) -> (
   Ok(({std, dst: Dst(summer, start, end)}, rest))
 )
 expect read_posix("EST5EDT,M3.2.0,M11.1.0".to_utf8()).is_ok()
-expect read_posix("<+0330>-3:30".to_utf8()).map_ok(|(tz, _)| tz.std.offset) == Ok(12600)
+expect read_posix("<+0330>-3:30".to_utf8()).map(|(tz, _)| tz.std.offset) == Ok(12600)
 
 # An abbreviation: three letters or more, or anything but `>` between `<`
 # and `>`.
 read_name : List(U8) -> Result((Str, List(U8)), [Malformed])
 read_name(['<', *rest]) -> (
-  name = rest.take_while(|b| b != '>')
-  after = rest.drop(name.len())
-  after is ['>', *tail] & name.len() >= 3 else return Err(Malformed)
+  name = rest.keep_while(|b| b != '>')
+  after = rest.drop(name.size())
+  after is ['>', *tail] & name.size() >= 3 else return Error(Malformed)
   Ok((ascii(name), tail))
 )
 read_name(bytes) -> (
-  name = bytes.take_while(U8.is_ascii_letter)
-  name.len() >= 3 else return Err(Malformed)
-  Ok((ascii(name), bytes.drop(name.len())))
+  name = bytes.keep_while(U8.is_ascii_letter)
+  name.size() >= 3 else return Error(Malformed)
+  Ok((ascii(name), bytes.drop(name.size())))
 )
 
 # A signed time of day, `[+-]h[h[h]][:mm[:ss]]`, as seconds, its hours no
@@ -102,10 +102,10 @@ read_hms : (List(U8), Nat) -> Result((Int, List(U8)), [Malformed])
 read_hms(bytes, limit) -> (
   (direction, after_sign) = signed(bytes)
   (hours, after_hours) = some_digits(after_sign)?
-  hours <= limit else return Err(Malformed)
+  hours <= limit else return Error(Malformed)
   (minutes, after_minutes) = colon_two(after_hours)?
   (seconds, rest) = colon_two(after_minutes)?
-  minutes <= 59 & seconds <= 59 else return Err(Malformed)
+  minutes <= 59 & seconds <= 59 else return Error(Malformed)
   Ok((direction * Int.of_nat(hours * 3600 + minutes * 60 + seconds), rest))
 )
 
@@ -125,7 +125,7 @@ read_rules([',', *rest]) -> (
   (start, after_start) = read_rule(rest)?
   after_comma = after_start is (
     [',', *tail] then tail
-    _ return Err(Malformed)
+    _ return Error(Malformed)
   )
   (end, after_end) = read_rule(after_comma)?
   Ok(((start, end), after_end))
@@ -150,28 +150,28 @@ read_rule(bytes) -> (
 read_day : List(U8) -> Result((RuleDay, List(U8)), [Malformed])
 read_day(['J', *rest]) -> (
   (n, after) = some_digits(rest)?
-  n >= 1 & n <= 365 else return Err(Malformed)
+  n >= 1 & n <= 365 else return Error(Malformed)
   Ok((Julian(n), after))
 )
 read_day(['M', *rest]) -> (
   (month, after_month) = some_digits(rest)?
   (week, after_week) = dotted(after_month)?
   (weekday, after) = dotted(after_week)?
-  month >= 1 & month <= 12 & week >= 1 & week <= 5 & weekday <= 6 else return Err(Malformed)
+  month >= 1 & month <= 12 & week >= 1 & week <= 5 & weekday <= 6 else return Error(Malformed)
   Ok((Week(month, week, weekday), after))
 )
 read_day(bytes) -> (
   (n, after) = some_digits(bytes)?
-  n <= 365 else return Err(Malformed)
+  n <= 365 else return Error(Malformed)
   Ok((Zero(n), after))
 )
 
 dotted : List(U8) -> Result((Nat, List(U8)), [Malformed])
 dotted(['.', *rest]) -> some_digits(rest)
-dotted(_) -> Err(Malformed)
+dotted(_) -> Error(Malformed)
 
 new_york : PosixTz
-new_york = read_posix("EST5EDT,M3.2.0,M11.1.0".to_utf8()).map_ok(|(tz, _)| tz).ok_or({std: {offset: 0, dst: False, abbreviation: "?"}, dst: NoDst})
+new_york = read_posix("EST5EDT,M3.2.0,M11.1.0".to_utf8()).map(|(tz, _)| tz).ok_or({std: {offset: 0, dst: False, abbreviation: "?"}, dst: NoDst})
 
 # 2024's changes in New York were at 07:00 UTC on the 10th of March and at
 # 06:00 UTC on the 3rd of November.
@@ -181,7 +181,7 @@ expect local_type_at(new_york, 1730613599).offset == -14400
 expect local_type_at(new_york, 1730613600).offset == -18000
 
 sydney : PosixTz
-sydney = read_posix("AEST-10AEDT,M10.1.0,M4.1.0/3".to_utf8()).map_ok(|(tz, _)| tz).ok_or(new_york)
+sydney = read_posix("AEST-10AEDT,M10.1.0,M4.1.0/3".to_utf8()).map(|(tz, _)| tz).ok_or(new_york)
 
 # Sydney's summer spans the new year: 2024-04-07 03:00 AEDT ended it, at
 # 16:00 UTC the day before, and 2024-10-06 02:00 AEST began the next.

@@ -6,7 +6,7 @@ named : Nat -> Bool
 named(n) -> n is m & m > 3
 
 covered : Result(Nat, Str) -> Bool
-covered(result) -> result is (Ok(_) | Err(_))
+covered(result) -> result is (Ok(_) | Error(_))
 
 first : Pair -> Nat
 first(pair) -> (
@@ -15,7 +15,7 @@ first(pair) -> (
 )
 
 either : Result(Nat, Nat) -> Nat
-either(result) -> if result is (Ok(n) | Err(n)) then n else 0
+either(result) -> if result is (Ok(n) | Error(n)) then n else 0
 
 # Each of these can be false.
 starts : ((Nat, Nat), Nat) -> Bool

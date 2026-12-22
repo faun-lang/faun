@@ -1,2 +1,2 @@
 f : List(Nat) -> List(Nat)
-f(xs) -> xs.filter(|x| x + 1)
+f(xs) -> xs.keep_if(|x| x + 1)

@@ -29,9 +29,9 @@ const SOURCE: &str = r#"
           args = host.args!()
           n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           list = List.range(n + 3)
-          w = list.len()
+          w = list.size()
           v = LIMIT + w
-          counts = list.drop(v).len() * 100 + list.take(v).len() * 10 + list.drop(v - LIMIT - 1).len()
+          counts = list.drop(v).size() * 100 + list.keep(v).size() * 10 + list.drop(v - LIMIT - 1).size()
           got = list.get(v).ok_or(7)
           sum = w + v
           over = v - w
@@ -93,9 +93,9 @@ const COUNTED: &str = r#"
           args = host.args!()
           n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           list = List.range(n + 3)
-          k = if n > 0 then LIMIT + list.len() - 2 else 1
+          k = if n > 0 then LIMIT + list.size() - 2 else 1
           dropped = list.drop(k).fold(0, |a, x| a + x + 1)
-          taken = list.take(k).fold(0, |a, x| a + x + 1)
+          taken = list.keep(k).fold(0, |a, x| a + x + 1)
           indexed = list.get(k).ok_or(7)
           host.println!("${dropped} ${taken} ${indexed}")
           host.exit!(0)

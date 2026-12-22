@@ -7,7 +7,7 @@ f64 : U64 -> F64
 f64(bits) -> F64.of_bits(bits)
 
 is_unordered : Result(Order, [Unordered]) -> Bool
-is_unordered(Err(Unordered)) -> True
+is_unordered(Error(Unordered)) -> True
 is_unordered(_) -> False
 
 is_eq : Result(Order, [Unordered]) -> Bool

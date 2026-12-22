@@ -91,14 +91,14 @@ parse(bytes) -> head_at(bytes, end_of_head(bytes, 0))
 # where it has not come yet; and at most 64 KiB of head is looked at.
 end_of_head : (List(U8), Nat) -> Nat
 end_of_head(bytes, at)
-  if at + 4 > bytes.len() then 0
+  if at + 4 > bytes.size() then 0
   if at > 65536 then 0
   if bytes.get(at) != Ok(13) then end_of_head(bytes, at + 1)
   if bytes.get(at + 1) == Ok(10) & bytes.get(at + 2) == Ok(13) & bytes.get(at + 3) == Ok(10) then at
   else end_of_head(bytes, at + 1)
 
 head_at : (List(U8), Nat) -> Parsed
-head_at(bytes, 0) -> if bytes.len() > 65536 then Malformed else Incomplete
+head_at(bytes, 0) -> if bytes.size() > 65536 then Malformed else Incomplete
 head_at(bytes, at) -> request_line(bytes, at, line_from(bytes, 0, at))
 
 # Where the line starting at `from` ends, before `end`: the index of its
@@ -118,7 +118,7 @@ index_of(bytes, byte, from, end)
 
 # The text of the bytes from `from` to `to`.
 text_between : (List(U8), Nat, Nat) -> Result(Str, [InvalidUtf8])
-text_between(bytes, from, to) -> Str.from_utf8(bytes.drop(from).take(to - from))
+text_between(bytes, from, to) -> Str.from_utf8(bytes.drop(from).keep(to - from))
 
 # The request line, `METHOD TARGET HTTP/1.x`, ending at `line`, then the
 # headers after it, to the head's end at `at`.
@@ -149,21 +149,21 @@ headed(bytes, at, from, request) -> (
 
 header_added : (List(U8), Nat, Nat, Request, Result((Str, Str), [BadHeader])) -> Parsed
 header_added(bytes, at, next, request, Ok(header)) -> headed(bytes, at, next, with_headers(request, request.headers.prepend(header)))
-header_added(_, _, _, _, Err(_)) -> Malformed
+header_added(_, _, _, _, Error(_)) -> Malformed
 
 # A header's lowercase name, before `colon`, and its value after it,
 # without the spaces around it.
 header_at : (List(U8), Nat, Nat, Nat) -> Result((Str, Str), [BadHeader])
-header_at(bytes, from, colon, end) if colon == from | colon >= end then Err(BadHeader)
+header_at(bytes, from, colon, end) if colon == from | colon >= end then Error(BadHeader)
 header_at(bytes, from, colon, end) -> (
   first = past_spaces(bytes, colon + 1, end)
   last = before_spaces(bytes, first, end)
-  pair(Str.from_utf8(lowered(bytes.drop(from).take(colon - from))), text_between(bytes, first, last))
+  pair(Str.from_utf8(lowered(bytes.drop(from).keep(colon - from))), text_between(bytes, first, last))
 )
 
 pair : (Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8])) -> Result((Str, Str), [BadHeader])
 pair(Ok(name), Ok(value)) -> Ok((name, value))
-pair(_, _) -> Err(BadHeader)
+pair(_, _) -> Error(BadHeader)
 
 past_spaces : (List(U8), Nat, Nat) -> Nat
 past_spaces(bytes, at, end)
@@ -192,29 +192,21 @@ with_headers(request, headers) -> {method: request.method, target: request.targe
 # A target's path, its segments and its query, each percent-decoded.
 located : Str -> (Str, List(Str), List((Str, Str)))
 located(target) -> (
-  (path, query) = split_once(target, "?")
-  (decoded(path, False), path.split("/").filter(|part| !part.is_empty()).map(|part| decoded(part, False)), pairs(query))
+  parts = target.split_once("?").ok_or({before: target, after: ""})
+  path = parts.before
+  segments = path.split("/").drop_if(.is_empty()).map(|part| decoded(part, False))
+  (decoded(path, False), segments, pairs(parts.after))
 )
 
-# `text` before and after the first `separator`; all of it and nothing
-# where there is none.
-split_once : (Str, Str) -> (Str, Str)
-split_once(text, separator) -> pair_of(text.split(separator))
-
-pair_of : List(Str) -> (Str, Str)
-pair_of([]) -> ("", "")
-pair_of([only]) -> (only, "")
-pair_of([first, *rest]) -> (first, rest.join("?"))
-
-# A query's `name=value` pairs, `+` a space in each.
+# A query's `name=value` pairs, with `+` decoded as a space in each.
 pairs : Str -> List((Str, Str))
-pairs("") -> []
-pairs(query) -> query.split("&").filter(|part| !part.is_empty()).map(|part| query_pair(part.split("=")))
+pairs(query) -> query.split("&").drop_if(.is_empty()).map(query_pair)
 
-query_pair : List(Str) -> (Str, Str)
-query_pair([]) -> ("", "")
-query_pair([only]) -> (decoded(only, True), "")
-query_pair([name, *rest]) -> (decoded(name, True), decoded(rest.join("="), True))
+query_pair : Str -> (Str, Str)
+query_pair(part) -> (
+  pair = part.split_once("=").ok_or({before: part, after: ""})
+  (decoded(pair.before, True), decoded(pair.after, True))
+)
 
 # `text` with each `%XX` the byte it names, and in a query each `+` a space;
 # a `%` not followed by two hexadecimal digits is kept as it is, and bytes
@@ -226,7 +218,7 @@ decoded(text, query)
 
 unescaped : (List(U8), Nat, Bool, List(U8)) -> List(U8)
 unescaped(bytes, at, query, out)
-  if at >= bytes.len() then out
+  if at >= bytes.size() then out
   if bytes.get(at) == Ok(43) & query then unescaped(bytes, at + 1, query, out.append(32))
   if bytes.get(at) == Ok(37) then escaped(bytes, at, query, out, (hex(bytes.get(at + 1)), hex(bytes.get(at + 2))))
   else unescaped(bytes, at + 1, query, out.append(bytes.get(at).ok_or(0)))
@@ -240,32 +232,32 @@ hex(Ok(byte))
   if byte >= 48 & byte <= 57 then Ok(byte.to_nat() - 48)
   if byte >= 97 & byte <= 102 then Ok(byte.to_nat() - 87)
   if byte >= 65 & byte <= 70 then Ok(byte.to_nat() - 55)
-hex(_) -> Err(Bad)
+hex(_) -> Error(Bad)
 
 # The body its `Content-Length` says, once that much has come.
 with_body : (List(U8), Request) -> Parsed
-with_body(rest, request) -> sized(rest, request, header(request, "content-length").and_then(|text| Nat.from_str(text).map_err(|_| Missing)), header(request, "transfer-encoding"))
+with_body(rest, request) -> sized(rest, request, header(request, "content-length").try_map(|text| Nat.from_str(text).map_error(|_| Missing)), header(request, "transfer-encoding"))
 
 sized : (List(U8), Request, Result(Nat, [Missing]), Result(Str, [Missing])) -> Parsed
 sized(_, _, _, Ok(_)) -> Malformed
-sized(rest, request, Err(_), _) -> Complete(request, rest)
+sized(rest, request, Error(_), _) -> Complete(request, rest)
 sized(rest, request, Ok(length), _)
-  if rest.len() >= length then Complete({method: request.method, target: request.target, path: request.path, segments: request.segments, query: request.query, version: request.version, headers: request.headers, body: rest.take(length)}, rest.drop(length))
+  if rest.size() >= length then Complete({method: request.method, target: request.target, path: request.path, segments: request.segments, query: request.query, version: request.version, headers: request.headers, body: rest.keep(length)}, rest.drop(length))
   else Incomplete
 
 # The value of the first header named `name`, in lowercase.
 header : (Request, Str) -> Result(Str, [Missing])
-header(request, name) -> request.headers.find(|(key, _)| key == name).map_ok(|(_, value)| value).map_err(|_| Missing)
+header(request, name) -> request.headers.find(|(key, _)| key == name).map(|(_, value)| value).map_error(|_| Missing)
 
 # The value of the query's parameter `name`, the first where it is given
 # more than once.
 param : (Request, Str) -> Result(Str, [Missing])
-param(request, name) -> request.query.find(|(key, _)| key == name).map_ok(|(_, value)| value).map_err(|_| Missing)
+param(request, name) -> request.query.find(|(key, _)| key == name).map(|(_, value)| value).map_error(|_| Missing)
 
 # The fields of a form sent as `application/x-www-form-urlencoded`, read
 # from the body as a query's pairs are; none where the body is not UTF-8.
 form : Request -> List((Str, Str))
-form(request) -> Str.from_utf8(request.body).map_ok(pairs).ok_or([])
+form(request) -> Str.from_utf8(request.body).map(pairs).ok_or([])
 
 # A request for `target` by `method`, with no headers or body, its path,
 # segments and query read from the target as `parse` reads them: what a
@@ -279,7 +271,7 @@ request_to(method, target) -> (
 # Whether the connection stays open after this request: HTTP/1.1 keeps it
 # unless asked to close, and HTTP/1.0 closes it unless asked to keep it.
 keeps_alive : Request -> Bool
-keeps_alive(request) -> connection(request.version, header(request, "connection").map_ok(lowercase))
+keeps_alive(request) -> connection(request.version, header(request, "connection").map(lowercase))
 
 connection : (Str, Result(Str, [Missing])) -> Bool
 connection(_, Ok("close")) -> False
@@ -294,7 +286,7 @@ encode : (Response, Bool) -> List(U8)
 encode(response, alive) -> (
   head = status_line(response.status)
   headed = response.headers.fold(head, |bytes, (name, value)| bytes.concat(name.to_utf8()).concat(separator).concat(value.to_utf8()).concat(line_end))
-  sized = headed.concat(length_name).concat(response.body.len().inspect().to_utf8())
+  sized = headed.concat(length_name).concat(response.body.size().inspect().to_utf8())
   sized.concat(alive.select(keep_alive_end, close_end)).concat(response.body)
 )
 
@@ -361,7 +353,7 @@ read_size = 4096
 # How long a connection may say nothing, or take nothing, before it is
 # closed.
 idle : Duration
-idle = Duration.of_secs(10)
+idle = Duration.of_seconds(10)
 
 # What each operation the runner asks of its poller is for: taking
 # connections; reading a request, with what has come so far; or writing a
@@ -392,17 +384,17 @@ started!(host, (Ok(listener), Ok(poller)), app, route!) -> (
   guarded = watching.add!(Interrupt(host.signals, Stopping))
   loop!(Running(guarded, app), route!)
 )
-started!(host, (Ok(listener), Err(error)), app, _) -> (
+started!(host, (Ok(listener), Error(error)), app, _) -> (
   _ = listener.close!()
   _ = host.stderr.write!("cannot wait on connections: ${error}\n".to_utf8())
   (app, 1)
 )
-started!(host, (Err(error), Ok(poller)), app, _) -> (
+started!(host, (Error(error), Ok(poller)), app, _) -> (
   _ = poller.close!()
   _ = host.stderr.write!("cannot listen: ${error}\n".to_utf8())
   (app, 1)
 )
-started!(host, (Err(error), Err(_)), app, _) -> (
+started!(host, (Error(error), Error(_)), app, _) -> (
   _ = host.stderr.write!("cannot listen: ${error}\n".to_utf8())
   (app, 1)
 )
@@ -433,7 +425,7 @@ handled!(Fired(poller, Accepted(listener, Ok(stream), _)), app, route!) -> (
   again = poller.add!(Accept(listener, Listening))
   Running(again.add!(Receive(stream, read_size, idle, Reading([]))), app)
 )
-handled!(Fired(poller, Accepted(listener, Err(_), _)), app, route!) -> (
+handled!(Fired(poller, Accepted(listener, Error(_), _)), app, route!) -> (
   Running(poller.add!(Accept(listener, Listening)), app)
 )
 handled!(Fired(poller, Received(stream, Ok(Data(bytes)), Reading(before))), app, route!) ->
@@ -491,9 +483,11 @@ kept(bytes) -> bytes
 
 expect located("/users/42%20x/?tab=posts&q=a+b%21&flag") == ("/users/42 x/", ["users", "42 x"], [("tab", "posts"), ("q", "a b!"), ("flag", "")])
 expect located("/") == ("/", [], [])
+expect located("/?q=a?b=c&&=x&flag&empty=") == ("/", [], [("q", "a?b=c"), ("", "x"), ("flag", ""), ("empty", "")])
+expect located("/%3F?x%3Dy=%26") == ("/?", ["?"], [("x=y", "&")])
 expect decoded("100%", False) == "100%"
 expect request_to(Get, "/users/42?tab=posts").segments == ["users", "42"]
 expect param(request_to(Get, "/search?q=faun+lang&q=other"), "q") == Ok("faun lang")
-expect param(request_to(Get, "/search"), "q") == Err(Missing)
+expect param(request_to(Get, "/search"), "q") == Error(Missing)
 expect form({method: Post, target: "/", path: "/", segments: [], query: [], version: "HTTP/1.1", headers: [], body: "name=J%C3%BCrgen&note=hi+there".to_utf8()}) == [("name", "Jürgen"), ("note", "hi there")]
 expect text(200, "hi") == {status: 200, headers: [("Content-Type", "text/plain; charset=utf-8")], body: "hi".to_utf8()}

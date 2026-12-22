@@ -37,7 +37,7 @@ started!(host, Ok(port)) -> (
   host.println!("stopped after ${site.counts.requests} requests: ${stats(site.counts)}")
   status
 )
-started!(host, Err(_)) -> (
+started!(host, Error(_)) -> (
   _ = host.stderr.write!("a port is a number below 65536\n".to_utf8())
   2
 )
@@ -68,13 +68,13 @@ contents! : Result(File, OpenError) => Result(List(U8), [Unread])
 contents!(Ok(file)) -> (
   read = file.read_all!()
   _ = file.close!()
-  read.map_err(|_| Unread)
+  read.map_error(|_| Unread)
 )
-contents!(Err(_)) -> Err(Unread)
+contents!(Error(_)) -> Error(Unread)
 
 found : (Str, Result(List(U8), [Unread])) -> Response
 found(name, Ok(body)) -> bytes(200, content_type(name), body)
-found(_, Err(_)) -> not_found
+found(_, Error(_)) -> not_found
 
 content_type : Str -> Str
 content_type(name)
