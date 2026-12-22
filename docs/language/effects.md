@@ -62,6 +62,8 @@ file, a use after closing, and a `?` that would leave one open.
   ```
 
 - **A value that contains a resource is one,** such as a `List(File)`.
+- **A record update moves the fields it keeps.** Close a resource before
+  replacing the field that holds it, as in `{file: next, *log}`.
 - **A type is a resource because the target's `close!` consumes it.**
   Capabilities are not, and are copied freely.
 

@@ -228,9 +228,7 @@ impl<'f, 'a> Walk<'f, 'a> {
                 origins
             }
             ExprKind::Record(fields) => self.values(fields.iter().map(|(_, field)| field)),
-            ExprKind::Update(base, fields) => self.values(
-                std::iter::once(base.as_ref()).chain(fields.iter().map(|(_, field)| field)),
-            ),
+            ExprKind::Update(base, fields) => self.update(base, fields),
             // A field holding no resource is read freely off a name.
             ExprKind::Project(receiver, _) if !self.facts.carries(expr.ty) => {
                 if !is_local(receiver) {

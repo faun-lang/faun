@@ -1,7 +1,7 @@
 use super::{
     Consumption, Contract, Created, Creation, DroppedResource, ExprKind, FunctionKey, GoneBy,
-    Origin, PassError, Path, PathEnd, Place, ResourceError, ResourceSlot, State, Walk, WalkContext,
-    d, is_local, place,
+    Origin, PassError, Path, PathEnd, Place, ResourceError, ResourceSlot, State, Symbol, Walk,
+    WalkContext, d, is_local, place,
 };
 
 impl Walk<'_, '_> {
@@ -169,9 +169,51 @@ impl Walk<'_, '_> {
         let Some(slot) = self.local(expr) else {
             return Vec::new();
         };
+        let leaves = self.leaves(slot);
+        self.take_leaves(expr, leaves)
+    }
+
+    /// The record `base` with `replaced` in place of its own fields of those
+    /// names. It takes only the others, so a resource in a field it replaces
+    /// must be consumed elsewhere.
+    pub(super) fn update(&mut self, base: &d::Expr, replaced: &[(Symbol, d::Expr)]) -> Vec<Origin> {
+        let is_replaced = |field: &Symbol| replaced.iter().any(|(name, _)| name == field);
+        let mut origins = Vec::new();
+        if !is_local(base) {
+            let held = self.value(base);
+            if self
+                .facts
+                .record_fields(base.ty)
+                .into_iter()
+                .flatten()
+                .any(|(name, ty)| is_replaced(&name) && self.facts.carries(ty))
+            {
+                self.track_unconsumed(&held);
+            }
+            origins.extend(held);
+        }
+        origins.extend(self.values(replaced.iter().map(|(_, field)| field)));
+        if is_local(base)
+            && let Some(slot) = self.local(base)
+        {
+            let leaves = match self.fields.get(&slot) {
+                Some(fields) => fields
+                    .iter()
+                    .filter(|(name, _)| !is_replaced(name))
+                    .flat_map(|(_, field)| self.leaves(*field))
+                    .collect(),
+                None => vec![slot],
+            };
+            origins.extend(self.take_leaves(base, leaves));
+        }
+        origins
+    }
+
+    /// What `expr` held at `leaves`, which it holds no longer.
+    fn take_leaves(&mut self, expr: &d::Expr, leaves: Vec<usize>) -> Vec<Origin> {
         let mut origins = Vec::new();
         let mut used_twice = None;
-        for leaf in self.leaves(slot) {
+        for leaf in leaves {
             match self.slots[leaf].state {
                 State::Available => {
                     self.slots[leaf].state = State::Gone(place(expr));
