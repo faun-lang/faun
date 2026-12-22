@@ -283,6 +283,20 @@ impl rewrite::Pass for Simplify<'_> {
                 }
                 let index = usize::try_from(index).expect("a validated field index");
                 let field = rebuild.source().values(fields)[index];
+            Op::BufferField {
+                buffer,
+                start,
+                index,
+                shape,
+            } => {
+                let source = rebuild.source();
+                let Some(number) = self.known_field(source, buffer, start, (index, shape)) else {
+                    return false;
+                };
+                self.folded[results[0].index()] = Some(number);
+                rebuild.stands_for(results[0], b.constant(source.class(results[0]), number));
+                true
+            }
                 let bounded = rebuild.value(field);
                 if !b
                     .class(bounded)
@@ -701,6 +715,30 @@ impl Simplify<'_> {
                 width,
             },
             _ => Step {
+    /// The number in a field of a list written in the program, at an
+    /// element known too.
+    fn known_field(
+        &self,
+        source: &Program,
+        buffer: ValueId,
+        start: ValueId,
+        (index, shape): (u32, ShapeId),
+    ) -> Option<u64> {
+        let Op::Known(id) = self.wrote.op(buffer)? else {
+            return None;
+        };
+        let known = source.known(id);
+        let start = usize::try_from(self.number(start)?).ok()?;
+        if known.shape != shape || start >= usize::try_from(known.count).ok()? {
+            return None;
+        }
+        let at = start * source.shaped(shape).len() + usize::try_from(index).ok()?;
+        match known.leaves.iter().nth(at)? {
+            crate::ir::KnownLeaf::Number(number) => Some(number),
+            _ => None,
+        }
+    }
+
                 from: left,
                 by,
                 width,
