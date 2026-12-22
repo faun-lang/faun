@@ -1,6 +1,6 @@
 # A signed length of time in nanoseconds.
 #
-# Construct a duration in the unit of the measurement and use `to_nanos`
+# Construct a duration in the unit of the measurement and use `to_nanoseconds`
 # to read its exact value. Sums and differences never overflow. A duration
 # of 86400 seconds stays the same even when a local calendar day is shorter
 # or longer.
@@ -13,7 +13,7 @@ Duration : [Duration(Int)].(
   # Compares two lengths, shorter before longer.
   #
   # A negative length is before zero.
-  cmp : (Duration, Duration) -> Order
+  compare : (Duration, Duration) -> Order
 
   # Feeds the length's nanoseconds to the hasher, and returns the hasher.
   hash_into : (Duration, h) -> h where Hasher(h)
@@ -21,66 +21,66 @@ Duration : [Duration(Int)].(
   # A duration of zero nanoseconds.
   zero : Duration
   zero = Duration(Int.zero)
-  expect Duration.zero.to_nanos() == 0
+  expect Duration.zero.to_nanoseconds() == 0
 
   # Returns a duration from a count of nanoseconds.
-  of_nanos : Int -> Duration
-  of_nanos(count) -> Duration(count)
-  expect Duration.of_nanos(5).to_nanos() == 5
+  of_nanoseconds : Int -> Duration
+  of_nanoseconds(count) -> Duration(count)
+  expect Duration.of_nanoseconds(5).to_nanoseconds() == 5
 
   # Returns a duration from a count of microseconds.
-  of_micros : Int -> Duration
-  of_micros(count) -> Duration(count * 1000)
-  expect Duration.of_micros(2) == Duration.of_nanos(2000)
+  of_microseconds : Int -> Duration
+  of_microseconds(count) -> Duration(count * 1000)
+  expect Duration.of_microseconds(2) == Duration.of_nanoseconds(2000)
 
   # Returns a duration from a count of milliseconds.
-  of_millis : Int -> Duration
-  of_millis(count) -> Duration(count * 1000000)
-  expect Duration.of_millis(2) == Duration.of_micros(2000)
+  of_milliseconds : Int -> Duration
+  of_milliseconds(count) -> Duration(count * 1000000)
+  expect Duration.of_milliseconds(2) == Duration.of_microseconds(2000)
 
   # Returns a duration from a count of seconds.
   #
   # A negative number gives a negative length.
-  of_secs : Int -> Duration
-  of_secs(count) -> Duration(count * 1000000000)
-  expect Duration.of_secs(2) == Duration.of_millis(2000)
-  expect Duration.of_micros(-3) < Duration.zero
+  of_seconds : Int -> Duration
+  of_seconds(count) -> Duration(count * 1000000000)
+  expect Duration.of_seconds(2) == Duration.of_milliseconds(2000)
+  expect Duration.of_microseconds(-3) < Duration.zero
 
   # Returns the length as a whole number of nanoseconds, exactly.
-  to_nanos : Duration -> Int
-  to_nanos(Duration(count)) -> count
-  expect Duration.of_millis(3).to_nanos() == 3000000
+  to_nanoseconds : Duration -> Int
+  to_nanoseconds(Duration(count)) -> count
+  expect Duration.of_milliseconds(3).to_nanoseconds() == 3000000
 
   # Adds two lengths.
   #
   # It never overflows.
   add : (Duration, Duration) -> Duration
   add(Duration(a), Duration(b)) -> Duration(a + b)
-  expect Duration.of_secs(1) + Duration.of_millis(500) == Duration.of_millis(1500)
+  expect Duration.of_seconds(1) + Duration.of_milliseconds(500) == Duration.of_milliseconds(1500)
 
   # Subtracts the second length from the first.
   #
   # A longer second length gives a negative length. It never overflows.
   sub : (Duration, Duration) -> Duration
   sub(Duration(a), Duration(b)) -> Duration(a - b)
-  expect Duration.of_secs(1) - Duration.of_millis(1500) == Duration.of_millis(-500)
+  expect Duration.of_seconds(1) - Duration.of_milliseconds(1500) == Duration.of_milliseconds(-500)
 
   # Negates the length.
   neg : Duration -> Duration
   neg(Duration(count)) -> Duration(count.neg())
-  expect Duration.of_secs(2).neg() == Duration.of_secs(-2)
+  expect Duration.of_seconds(2).neg() == Duration.of_seconds(-2)
   expect Duration.zero.neg() == Duration.zero
 
   # Returns the length without its sign.
   abs : Duration -> Duration
   abs(Duration(count)) -> Duration(Int.of_nat(count.abs()))
-  expect Duration.of_secs(-2).abs() == Duration.of_secs(2)
-  expect Duration.of_secs(2).abs() == Duration.of_secs(2)
+  expect Duration.of_seconds(-2).abs() == Duration.of_seconds(2)
+  expect Duration.of_seconds(2).abs() == Duration.of_seconds(2)
 
   # Returns whether the length is below zero.
   is_negative : Duration -> Bool
   is_negative(Duration(count)) -> count.is_negative()
-  expect Duration.of_nanos(-1).is_negative()
+  expect Duration.of_nanoseconds(-1).is_negative()
   expect !Duration.zero.is_negative()
 
   # Multiplies the length by an integer.
@@ -88,8 +88,8 @@ Duration : [Duration(Int)].(
   # A negative factor negates the length.
   times : (Duration, Int) -> Duration
   times(Duration(count), factor) -> Duration(count * factor)
-  expect Duration.of_millis(250).times(4) == Duration.of_secs(1)
-  expect Duration.of_secs(1).times(-2) == Duration.of_secs(-2)
+  expect Duration.of_milliseconds(250).times(4) == Duration.of_seconds(1)
+  expect Duration.of_seconds(1).times(-2) == Duration.of_seconds(-2)
 
   # Returns the length as text in the largest unit it reaches: `s`, `ms`, `µs`
   # or `ns`.
@@ -100,30 +100,30 @@ Duration : [Duration(Int)].(
   to_text(Duration(count))
     if count.is_negative() then "-".concat(written(count.abs()))
     else written(count.abs())
-  expect Duration.of_millis(1500).to_text() == "1.5s"
-  expect Duration.of_millis(250).to_text() == "250ms"
-  expect Duration.of_nanos(3250).to_text() == "3.25µs"
-  expect Duration.of_nanos(12).to_text() == "12ns"
-  expect Duration.of_secs(-2).to_text() == "-2s"
+  expect Duration.of_milliseconds(1500).to_text() == "1.5s"
+  expect Duration.of_milliseconds(250).to_text() == "250ms"
+  expect Duration.of_nanoseconds(3250).to_text() == "3.25µs"
+  expect Duration.of_nanoseconds(12).to_text() == "12ns"
+  expect Duration.of_seconds(-2).to_text() == "-2s"
   expect Duration.zero.to_text() == "0s"
-  expect Duration.of_nanos(1000000001).to_text() == "1.000000001s"
+  expect Duration.of_nanoseconds(1000000001).to_text() == "1.000000001s"
 )
 
-# `nanos` in the largest unit it reaches.
+# `nanoseconds` in the largest unit it reaches.
 written : Nat -> Str
 written(0) -> "0s"
-written(nanos)
-  if nanos >= 1000000000 then in_unit(nanos, 1000000000, 9, "s")
-  if nanos >= 1000000 then in_unit(nanos, 1000000, 6, "ms")
-  if nanos >= 1000 then in_unit(nanos, 1000, 3, "µs")
-  else nanos.inspect().concat("ns")
+written(nanoseconds)
+  if nanoseconds >= 1000000000 then in_unit(nanoseconds, 1000000000, 9, "s")
+  if nanoseconds >= 1000000 then in_unit(nanoseconds, 1000000, 6, "ms")
+  if nanoseconds >= 1000 then in_unit(nanoseconds, 1000, 3, "µs")
+  else nanoseconds.inspect().concat("ns")
 
-# `nanos` as whole units of `scale`, then the rest as `digits` decimals
+# `nanoseconds` as whole units of `scale`, then the rest as `digits` decimals
 # with the zeros that end them dropped, then `unit`.
 in_unit : (Nat, Nat, Nat, Str) -> Str
-in_unit(nanos, scale, digits, unit) -> (
-  whole = (nanos / scale).inspect()
-  rest = nanos % scale
+in_unit(nanoseconds, scale, digits, unit) -> (
+  whole = (nanoseconds / scale).inspect()
+  rest = nanoseconds % scale
   fraction = (rest == 0).select("", ".".concat(trimmed(zeros(rest.inspect(), digits))))
   whole.concat(fraction).concat(unit)
 )

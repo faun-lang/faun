@@ -80,7 +80,7 @@ U8 : Nat.(
   expect U8.wrap(7) % 0 == 7
 
   # Compares two words as naturals.
-  cmp : (U8, U8) -> Order
+  compare : (U8, U8) -> Order
 
   # Returns the smaller of two words.
   #
@@ -285,41 +285,41 @@ U8 : Nat.(
   expect U8.wrap(0xff).trailing_ones() == 8
   expect U8.wrap(0x1f).trailing_ones() == 5
 
-  # Converts a natural to a `U8`, or returns `Err(TooBig)` for a value above
+  # Converts a natural to a `U8`, or returns `Error(TooBig)` for a value above
   # 255.
   #
   # See also `wrap`, which keeps the low 8 bits.
   from_nat : Nat -> Result(U8, [TooBig])
-  from_nat(n) -> if n <= 0xff then Ok(U8(n)) else Err(TooBig)
+  from_nat(n) -> if n <= 0xff then Ok(U8(n)) else Error(TooBig)
   expect U8.from_nat(255) == Ok(255)
-  expect U8.from_nat(256) == Err(TooBig)
+  expect U8.from_nat(256) == Error(TooBig)
 
-  # Parses a decimal number from bytes. Returns `Err(Malformed)` for invalid
-  # input or `Err(TooBig)` for a valid number above 255.
+  # Parses a decimal number from bytes. Returns `Error(Malformed)` for invalid
+  # input or `Error(TooBig)` for a valid number above 255.
   #
   # Accepts one or more ASCII digits after an optional `+`, including leading
-  # zeros. A stray character anywhere gives `Err(Malformed)`, even after the
+  # zeros. A stray character anywhere gives `Error(Malformed)`, even after the
   # value exceeds the limit. See also `from_str`.
   from_utf8 : List(U8) -> Result(U8, [Malformed, TooBig])
   from_utf8(['+', *digits]) -> u8_unsigned(digits)
   from_utf8(digits) -> u8_unsigned(digits)
   expect U8.from_utf8("255".to_utf8()) == Ok(255)
-  expect U8.from_utf8("256".to_utf8()) == Err(TooBig)
-  expect U8.from_utf8([]) == Err(Malformed)
+  expect U8.from_utf8("256".to_utf8()) == Error(TooBig)
+  expect U8.from_utf8([]) == Error(Malformed)
   expect U8.from_utf8("+255".to_utf8()) == Ok(255)
-  expect U8.from_utf8("+".to_utf8()) == Err(Malformed)
-  expect U8.from_utf8("++1".to_utf8()) == Err(Malformed)
-  expect U8.from_utf8("1x".to_utf8()) == Err(Malformed)
+  expect U8.from_utf8("+".to_utf8()) == Error(Malformed)
+  expect U8.from_utf8("++1".to_utf8()) == Error(Malformed)
+  expect U8.from_utf8("1x".to_utf8()) == Error(Malformed)
   expect U8.from_utf8("0".to_utf8()) == Ok(0)
   expect U8.from_utf8("99".to_utf8()) == Ok(99)
   expect U8.from_utf8("000255".to_utf8()) == Ok(255)
-  expect U8.from_utf8("2550".to_utf8()) == Err(TooBig)
-  expect U8.from_utf8("256x".to_utf8()) == Err(Malformed)
-  expect U8.from_utf8("x".to_utf8()) == Err(Malformed)
-  expect U8.from_utf8("9x".to_utf8()) == Err(Malformed)
+  expect U8.from_utf8("2550".to_utf8()) == Error(TooBig)
+  expect U8.from_utf8("256x".to_utf8()) == Error(Malformed)
+  expect U8.from_utf8("x".to_utf8()) == Error(Malformed)
+  expect U8.from_utf8("9x".to_utf8()) == Error(Malformed)
 
-  # Parses decimal text with an optional leading `+`. Returns `Err(Malformed)`
-  # unless the rest is one or more ASCII digits, or `Err(TooBig)` for a valid
+  # Parses decimal text with an optional leading `+`. Returns `Error(Malformed)`
+  # unless the rest is one or more ASCII digits, or `Error(TooBig)` for a valid
   # number above 255.
   #
   # Accepts leading zeros. See also `from_utf8`.
@@ -328,10 +328,10 @@ U8 : Nat.(
   expect [0, 1, 255].all(|value| U8.from_str(value.inspect()) == Ok(value))
   expect [0, 1, 255].all(|value| U8.from_utf8(value.inspect().to_utf8()) == Ok(value))
   expect U8.from_str("255") == Ok(255)
-  expect U8.from_str("256") == Err(TooBig)
+  expect U8.from_str("256") == Error(TooBig)
   expect U8.from_str("+7") == Ok(7)
-  expect U8.from_str("+-1") == Err(Malformed)
-  expect U8.from_str("-1") == Err(Malformed)
+  expect U8.from_str("+-1") == Error(Malformed)
+  expect U8.from_str("-1") == Error(Malformed)
 
   # Raises the word to a power, wrapping modulo 2^8.
   #
@@ -352,7 +352,7 @@ expect !'@'.is_ascii_letter() & !'['.is_ascii_letter()
 
 # The digits after any sign: at least one, and nothing else.
 u8_unsigned : List(U8) -> Result(U8, [Malformed, TooBig])
-u8_unsigned([]) -> Err(Malformed)
+u8_unsigned([]) -> Error(Malformed)
 u8_unsigned(digits) if digits.size() < 3 then u8_digits(digits, U8.zero)
 u8_unsigned(digits) -> u8_checked(digits, U8.zero)
 
@@ -362,7 +362,7 @@ u8_digits([], value) -> Ok(value)
 u8_digits([byte, *rest], value) -> (
   digit = byte - '0'
   if digit < 10 then u8_digits(rest, value * 10 + digit)
-  else Err(Malformed)
+  else Error(Malformed)
 )
 
 # Each digit is taken while the value times ten plus it still fits. Past
@@ -372,10 +372,10 @@ u8_checked : (List(U8), U8) -> Result(U8, [Malformed, TooBig])
 u8_checked([], value) -> Ok(value)
 u8_checked([byte, *rest], value) -> (
   digit = byte - '0'
-  if 9 < digit return Err(Malformed)
+  if 9 < digit return Error(Malformed)
   if value < 25 | (value == 25 & digit <= 5) then u8_checked(rest, value * 10 + digit)
-  if rest.all(.is_digit()) then Err(TooBig)
-  else Err(Malformed)
+  if rest.all(.is_digit()) then Error(TooBig)
+  else Error(Malformed)
 )
 
 # The integer modulo 2^8. `NegSucc(n)` is `-(n + 1)`. Matching the

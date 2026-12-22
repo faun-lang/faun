@@ -84,7 +84,7 @@ fn compares_strings_by_one_block_comparison() {
     );
     assert_eq!(
         emitted
-            .function("bytes_cmp")
+            .function("compare_bytes")
             .count(Pattern::BufferDifference),
         1
     );

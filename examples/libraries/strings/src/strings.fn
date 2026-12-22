@@ -43,7 +43,7 @@ find_all(text, pattern) -> (
 
 # The first place `pattern` begins in `text`.
 find_first : (List(a), List(a)) -> Result(Nat, [NotFound]) where Equatable(a)
-find_first(text, pattern) -> find_all(text, pattern).first().err_as(NotFound)
+find_first(text, pattern) -> find_all(text, pattern).first().error_as(NotFound)
 
 # Every byte offset where `pattern` begins in `text`.
 occurrences : (Str, Str) -> List(Nat)
@@ -169,7 +169,7 @@ expect find_all([1, 1, 1, 1], [1, 1]) == [0, 1, 2] & find_all([1, 2], [3]) == []
 expect occurrences("abracadabra", "abra") == [0, 7] & occurrences("aaa", "") == [0, 1, 2, 3]
 expect occurrences("héhé", "é") == [1, 4]
 expect find_first("needle in a haystack".split(" "), ["a", "haystack"]) == Ok(2)
-expect find_first([1, 2, 3], [3, 2]) == Err(NotFound)
+expect find_first([1, 2, 3], [3, 2]) == Error(NotFound)
 expect z_function("aabxaab".to_utf8()) == [0, 1, 0, 0, 3, 1, 0] & z_function("aaaa".to_utf8()) == [0, 3, 2, 1]
 expect edit_distance("kitten".to_utf8(), "sitting".to_utf8()) == 3 & edit_distance([1, 2], [0].drop(1)) == 2
 expect edit_distance("flaw".to_utf8(), "lawn".to_utf8()) == 2 & edit_distance([0].drop(1), [7]) == 1

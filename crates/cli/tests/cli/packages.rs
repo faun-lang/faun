@@ -58,7 +58,7 @@ fn bool_guard_bounds_match() {
         "Small : Nat.(\n\
          \x20 from_nat : Nat -> Result(Small, [TooBig])\n\
          \x20 from_nat(n) if fits(n) then Ok(Small(n))\n\
-         \x20 from_nat(_) -> Err(TooBig)\n\n\
+         \x20 from_nat(_) -> Error(TooBig)\n\n\
          \x20 digits : Small -> Nat\n\
          \x20 digits(Small(n)) -> count(n)\n\
          )\n\n\

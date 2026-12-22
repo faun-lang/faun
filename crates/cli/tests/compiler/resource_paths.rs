@@ -557,7 +557,7 @@ release!(Ok(file)) -> (
   closed = file.close!()
   0
 )
-release!(Err(_)) -> 0
+release!(Error(_)) -> 0
 ";
 
 fn join_as_tuple(parts: &[String]) -> String {

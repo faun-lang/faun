@@ -31,10 +31,10 @@ factor(['-', *rest]) -> (
 )
 factor(['(', *rest]) -> sum(rest)? is (
   (inner, [')', *rest]) then Ok((Group(inner), rest))
-  _ then Err(Stopped)
+  _ then Error(Stopped)
 )
 factor([digit, *rest]) if digit.is_digit() then Ok((Number(U32.of_u8(digit - '0')), rest))
-factor(_) -> Err(Stopped)
+factor(_) -> Error(Stopped)
 
 value : Expr -> U32
 value(Number(n)) -> n

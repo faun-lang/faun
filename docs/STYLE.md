@@ -89,7 +89,7 @@ The name says what happens to the value. `X` and `T` are types:
 | ------------------- | ----------------------------------------------------- | --------------------------------- |
 | `T.of_x(x)`         | the `T`, exactly and always                           | `Int.of_nat`, `F64.of_f32`        |
 | `T.round_of_x(x)`   | the nearest `T`, ties to even                         | `F64.round_of_nat`                |
-| `T.from_x(x)`       | a `Result`, whose `Err` says why it does not fit      | `U8.from_nat`, `Nat.from_str`     |
+| `T.from_x(x)`       | a `Result`, whose `Error` says why it does not fit      | `U8.from_nat`, `Nat.from_str`     |
 | `T.wrap(x)`         | the value modulo the destination's size               | `U8.wrap(256)` is `0`             |
 | `t.to_x()`          | an `X` of the same value; on an `X`, the value itself | `to_nat`, `to_int`                |
 | `t.inspect()`       | the value as Faun source writes it                    | a `Str` in quotes                 |
@@ -102,7 +102,7 @@ The name says what happens to the value. `X` and `T` are types:
   direct path from input to a value.
 - **Parsing undoes `inspect`:** `T.from_str(v.inspect())` is `Ok(v)` for
   every number. One leading `+` is accepted. Digits past a word's largest
-  value are `Err(TooBig)`, and anything else is `Err(Malformed)`.
+  value are `Error(TooBig)`, and anything else is `Error(Malformed)`.
 - **There is no `as_` or `into_`.** Faun has no borrows to distinguish.
 
 A generic function requires a conversion by name, `where a.from_nat : Nat
@@ -122,9 +122,9 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
   or `x` itself on a miss.
 - **`update(key, change)`** changes a value by a function.
   `update_or(key, missing, change)` changes `missing` where there is none.
-- **`try_x`** is `x` that stops at the first `Err`: `try_map`.
-- **`checked_x`** returns an `Err` where `x` returns a value that could hide
-  a mistake: `3 - 5` is `0`, `3.checked_sub(5)` is `Err(Negative)`.
+- **`try_x`** is `x` that stops at the first `Error`: `try_map`.
+- **`checked_x`** returns an `Error` where `x` returns a value that could hide
+  a mistake: `3 - 5` is `0`, `3.checked_sub(5)` is `Error(Negative)`.
 - **`x_unchecked`** skips a check its caller has made. Its documentation
   says what the caller must guarantee. Offer one only where the check costs
   more than the work it guards.
@@ -168,7 +168,7 @@ one more `expect` to a sentence.
   output." Say what can happen before a failure, what the caller gets
   back and whether it can try again.
 - **Name the error and when it occurs.** "Returns the first element, or
-  `Err(Empty)` when the list is empty." Where possible, show both outcomes
+  `Error(Empty)` when the list is empty." Where possible, show both outcomes
   in adjacent `expect` lines.
 - **Name parameters by role,** since a signature shows only types.
 - **Say what is returned, not how.** No running time, algorithm or copying:

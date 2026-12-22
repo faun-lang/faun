@@ -483,7 +483,7 @@ impl Checker<'_> {
                     .help("match the `Result` in the clause's body"),
             );
         };
-        // An early `Err` counts as a result input.
+        // An early `Error` counts as a result input.
         self.record_return_input(join);
         let join_ty = self.join_type(join);
         let returned_error = self.env.infer.fresh();
@@ -497,7 +497,7 @@ impl Checker<'_> {
                     module,
                     span,
                     format!(
-                        "`?` can return an `Err` early, but this body returns `{}`",
+                        "`?` can return an `Error` early, but this body returns `{}`",
                         show(self.env.infer.resolve(join_ty), &self.names)
                     ),
                 )
@@ -510,7 +510,7 @@ impl Checker<'_> {
                 let returned = Ty::named(self.prelude.result, vec![unknown, error]);
                 let error = self
                     .mismatch(module, span, &returned, &join_ty, &reason)
-                    .note("`?` returns an `Err` early from this body");
+                    .note("`?` returns an `Error` early from this body");
                 self.explain(error, module, Cause::Join(join), None)
             })?;
         Ok(ok)

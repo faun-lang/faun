@@ -48,7 +48,7 @@ write_lines!(input, output, add) -> (
 flush! : (w, List(U8)) => Result(List(U8), LinesError(e, f)) where
   w.write! : (w, List(U8)) => Result({}, f)
 flush!(_, []) -> Ok([])
-flush!(output, pending) -> output.write!(pending).map_ok(|_| []).map_err(Writing)
+flush!(output, pending) -> output.write!(pending).map_ok(|_| []).map_error(Writing)
 
 with_line : (List(U8), Str) -> List(U8)
 with_line(bytes, line) -> bytes.concat(line.to_utf8()).append('\n')
@@ -64,17 +64,17 @@ walk!(input, {bytes, ended}, searched, state, step!, settle!) -> next_line(bytes
       state = step!(state, text)?
       walk!(input, {bytes: rest, ended}, 0, state, step!, settle!)
     )
-    Err(InvalidUtf8) then (
+    Error(InvalidUtf8) then (
       _ = settle!(state)?
-      Err(InvalidUtf8)
+      Error(InvalidUtf8)
     )
   )
-  Err(_) then (
+  Error(_) then (
     state = settle!(state)?
     if ended then Ok(state) else input.read_some!(65536) is (
       Ok(Data(read)) then walk!(input, {bytes: bytes.concat(read), ended}, bytes.size(), state, step!, settle!)
       Ok(End) then walk!(input, {bytes, ended: True}, bytes.size(), state, step!, settle!)
-      Err(error) then Err(Reading(error))
+      Error(error) then Error(Reading(error))
     )
   )
 )
@@ -84,6 +84,6 @@ walk!(input, {bytes, ended}, searched, state, step!, settle!) -> next_line(bytes
 next_line : (List(U8), Bool, Nat) -> Result((List(U8), List(U8)), [NotFound])
 next_line(bytes, ended, searched) -> part_line(bytes, searched) is (
   Ok(parted) then Ok(parted)
-  Err(_) if ended & bytes != [] then Ok((bytes, []))
-  Err(_) then Err(NotFound)
+  Error(_) if ended & bytes != [] then Ok((bytes, []))
+  Error(_) then Error(NotFound)
 )

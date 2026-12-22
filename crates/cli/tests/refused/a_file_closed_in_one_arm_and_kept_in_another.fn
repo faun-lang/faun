@@ -11,5 +11,5 @@ program!(opened, how) -> opened is (
     )
     1
   )
-  Err(_) then 0
+  Error(_) then 0
 )

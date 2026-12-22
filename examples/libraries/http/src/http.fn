@@ -149,12 +149,12 @@ headed(bytes, at, from, request) -> (
 
 header_added : (List(U8), Nat, Nat, Request, Result((Str, Str), [BadHeader])) -> Parsed
 header_added(bytes, at, next, request, Ok(header)) -> headed(bytes, at, next, with_headers(request, request.headers.prepend(header)))
-header_added(_, _, _, _, Err(_)) -> Malformed
+header_added(_, _, _, _, Error(_)) -> Malformed
 
 # A header's lowercase name, before `colon`, and its value after it,
 # without the spaces around it.
 header_at : (List(U8), Nat, Nat, Nat) -> Result((Str, Str), [BadHeader])
-header_at(bytes, from, colon, end) if colon == from | colon >= end then Err(BadHeader)
+header_at(bytes, from, colon, end) if colon == from | colon >= end then Error(BadHeader)
 header_at(bytes, from, colon, end) -> (
   first = past_spaces(bytes, colon + 1, end)
   last = before_spaces(bytes, first, end)
@@ -163,7 +163,7 @@ header_at(bytes, from, colon, end) -> (
 
 pair : (Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8])) -> Result((Str, Str), [BadHeader])
 pair(Ok(name), Ok(value)) -> Ok((name, value))
-pair(_, _) -> Err(BadHeader)
+pair(_, _) -> Error(BadHeader)
 
 past_spaces : (List(U8), Nat, Nat) -> Nat
 past_spaces(bytes, at, end)
@@ -232,27 +232,27 @@ hex(Ok(byte))
   if byte >= 48 & byte <= 57 then Ok(byte.to_nat() - 48)
   if byte >= 97 & byte <= 102 then Ok(byte.to_nat() - 87)
   if byte >= 65 & byte <= 70 then Ok(byte.to_nat() - 55)
-hex(_) -> Err(Bad)
+hex(_) -> Error(Bad)
 
 # The body its `Content-Length` says, once that much has come.
 with_body : (List(U8), Request) -> Parsed
-with_body(rest, request) -> sized(rest, request, header(request, "content-length").and_then(|text| Nat.from_str(text).map_err(|_| Missing)), header(request, "transfer-encoding"))
+with_body(rest, request) -> sized(rest, request, header(request, "content-length").and_then(|text| Nat.from_str(text).map_error(|_| Missing)), header(request, "transfer-encoding"))
 
 sized : (List(U8), Request, Result(Nat, [Missing]), Result(Str, [Missing])) -> Parsed
 sized(_, _, _, Ok(_)) -> Malformed
-sized(rest, request, Err(_), _) -> Complete(request, rest)
+sized(rest, request, Error(_), _) -> Complete(request, rest)
 sized(rest, request, Ok(length), _)
   if rest.size() >= length then Complete({method: request.method, target: request.target, path: request.path, segments: request.segments, query: request.query, version: request.version, headers: request.headers, body: rest.keep(length)}, rest.drop(length))
   else Incomplete
 
 # The value of the first header named `name`, in lowercase.
 header : (Request, Str) -> Result(Str, [Missing])
-header(request, name) -> request.headers.find(|(key, _)| key == name).map_ok(|(_, value)| value).map_err(|_| Missing)
+header(request, name) -> request.headers.find(|(key, _)| key == name).map_ok(|(_, value)| value).map_error(|_| Missing)
 
 # The value of the query's parameter `name`, the first where it is given
 # more than once.
 param : (Request, Str) -> Result(Str, [Missing])
-param(request, name) -> request.query.find(|(key, _)| key == name).map_ok(|(_, value)| value).map_err(|_| Missing)
+param(request, name) -> request.query.find(|(key, _)| key == name).map_ok(|(_, value)| value).map_error(|_| Missing)
 
 # The fields of a form sent as `application/x-www-form-urlencoded`, read
 # from the body as a query's pairs are; none where the body is not UTF-8.
@@ -353,7 +353,7 @@ read_size = 4096
 # How long a connection may say nothing, or take nothing, before it is
 # closed.
 idle : Duration
-idle = Duration.of_secs(10)
+idle = Duration.of_seconds(10)
 
 # What each operation the runner asks of its poller is for: taking
 # connections; reading a request, with what has come so far; or writing a
@@ -384,17 +384,17 @@ started!(host, (Ok(listener), Ok(poller)), app, route!) -> (
   guarded = watching.add!(Interrupt(host.signals, Stopping))
   loop!(Running(guarded, app), route!)
 )
-started!(host, (Ok(listener), Err(error)), app, _) -> (
+started!(host, (Ok(listener), Error(error)), app, _) -> (
   _ = listener.close!()
   _ = host.stderr.write!("cannot wait on connections: ${error}\n".to_utf8())
   (app, 1)
 )
-started!(host, (Err(error), Ok(poller)), app, _) -> (
+started!(host, (Error(error), Ok(poller)), app, _) -> (
   _ = poller.close!()
   _ = host.stderr.write!("cannot listen: ${error}\n".to_utf8())
   (app, 1)
 )
-started!(host, (Err(error), Err(_)), app, _) -> (
+started!(host, (Error(error), Error(_)), app, _) -> (
   _ = host.stderr.write!("cannot listen: ${error}\n".to_utf8())
   (app, 1)
 )
@@ -425,7 +425,7 @@ handled!(Fired(poller, Accepted(listener, Ok(stream), _)), app, route!) -> (
   again = poller.add!(Accept(listener, Listening))
   Running(again.add!(Receive(stream, read_size, idle, Reading([]))), app)
 )
-handled!(Fired(poller, Accepted(listener, Err(_), _)), app, route!) -> (
+handled!(Fired(poller, Accepted(listener, Error(_), _)), app, route!) -> (
   Running(poller.add!(Accept(listener, Listening)), app)
 )
 handled!(Fired(poller, Received(stream, Ok(Data(bytes)), Reading(before))), app, route!) ->
@@ -487,6 +487,6 @@ expect located("/%3F?x%3Dy=%26") == ("/?", ["?"], [("x=y", "&")])
 expect decoded("100%", False) == "100%"
 expect request_to(Get, "/users/42?tab=posts").segments == ["users", "42"]
 expect param(request_to(Get, "/search?q=faun+lang&q=other"), "q") == Ok("faun lang")
-expect param(request_to(Get, "/search"), "q") == Err(Missing)
+expect param(request_to(Get, "/search"), "q") == Error(Missing)
 expect form({method: Post, target: "/", path: "/", segments: [], query: [], version: "HTTP/1.1", headers: [], body: "name=J%C3%BCrgen&note=hi+there".to_utf8()}) == [("name", "Jürgen"), ("note", "hi there")]
 expect text(200, "hi") == {status: 200, headers: [("Content-Type", "text/plain; charset=utf-8")], body: "hi".to_utf8()}

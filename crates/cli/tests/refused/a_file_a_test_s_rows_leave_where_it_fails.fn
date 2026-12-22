@@ -11,7 +11,7 @@ main!(host) -> (
 program! : (Result(File, IoError), Bool) => Nat
 program!(opened, quiet) -> (
   pair = (opened, quiet)
-  pair is ((Err(_), _) | (_, True)) else return 1
+  pair is ((Error(_), _) | (_, True)) else return 1
   (result, _) = pair
   result is Ok(file) else return 2
   closed = file.close!()

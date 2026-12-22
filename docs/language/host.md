@@ -39,7 +39,7 @@ The NES has a picture and a controller, and the board has pins and a delay.
 
 - A read returns `End`, since an empty list could be a short read.
 - Arguments are bytes. `Nat.from_utf8` reads a number from them directly.
-- A broken pipe is `Err(BrokenPipe)` everywhere, and never a signal.
+- A broken pipe is `Error(BrokenPipe)` everywhere, and never a signal.
 - The host does not buffer. A `Reader` is a value that holds what was read
   and not yet returned, and each read returns the reader to continue with.
 - `read_all!`, `read_text!`, `read_lines!`, `write!` and `write_pieces!` do the

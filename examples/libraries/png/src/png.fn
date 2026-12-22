@@ -57,15 +57,15 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
   # or why there is none.
   from_pixels : (Nat, Nat, Color, List(U8)) -> Result(Image, ImageError)
   from_pixels(width, height, color, pixels) -> (
-    if width == 0 | height == 0 return Err(ZeroSize)
-    if width > widest | height > widest return Err(TooLarge)
+    if width == 0 | height == 0 return Error(ZeroSize)
+    if width > widest | height > widest return Error(TooLarge)
     expected = width * height * channels(color)
-    if pixels.size() != expected return Err(WrongLength({expected, found: pixels.size()}))
+    if pixels.size() != expected return Error(WrongLength({expected, found: pixels.size()}))
     Ok(Image({width, height, color, pixels}))
   )
   expect Image.from_pixels(2, 1, Rgb, [255, 0, 0, 0, 0, 255]).map_ok(Image.width) == Ok(2)
-  expect Image.from_pixels(2, 1, Rgb, [255, 0, 0]) == Err(WrongLength({expected: 6, found: 3}))
-  expect Image.from_pixels(0, 1, Grey, []) == Err(ZeroSize)
+  expect Image.from_pixels(2, 1, Rgb, [255, 0, 0]) == Error(WrongLength({expected: 6, found: 3}))
+  expect Image.from_pixels(0, 1, Grey, []) == Error(ZeroSize)
 
   # How many pixels wide the image is.
   width : Image -> Nat
@@ -92,12 +92,12 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
   # left, as its channels.
   pixel : (Image, Nat, Nat) -> Result(List(U8), [OutOfBounds])
   pixel(Image(image), x, y) -> (
-    if x >= image.width | y >= image.height return Err(OutOfBounds)
+    if x >= image.width | y >= image.height return Error(OutOfBounds)
     per = channels(image.color)
     Ok(image.pixels.drop((y * image.width + x) * per).keep(per))
   )
   expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map_ok(.pixel(1, 0)) == Ok(Ok([4, 5, 6]))
-  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map_ok(.pixel(2, 0)) == Ok(Err(OutOfBounds))
+  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map_ok(.pixel(2, 0)) == Ok(Error(OutOfBounds))
 
   # The same image as red, green, blue and alpha: grey spread to all three
   # colours, and alpha 255 where there was none.
@@ -206,17 +206,17 @@ decode : List(U8) -> Result(Image, PngError)
 decode(file) -> (
   (info, after) = read_header(file)?
   parts = chunks(file, after, {palette: [], transparency: [], data: [], seen_data: False})?
-  if !parts.seen_data return Err(MissingData)
+  if !parts.seen_data return Error(MissingData)
   format = format_of(info, parts.palette, parts.transparency)?
-  data = zlib_decompress(parts.data).map_err(BadImageData)?
+  data = zlib_decompress(parts.data).map_error(BadImageData)?
   passes = layout(info)
   raw = unfilter_passes(data, passes, bits_per_pixel(info), 0, [])?
   pixels = if info.interlaced then interlaced_pixels(raw, info, passes, format)
     else straight_pixels(raw, info, format)
   Ok(Image({width: info.width, height: info.height, color: format.color, pixels}))
 )
-expect decode([]) == Err(NotPng)
-expect decode(signature) == Err(Truncated)
+expect decode([]) == Error(NotPng)
+expect decode(signature) == Error(Truncated)
 
 # What a PNG file's header says, its signature and IHDR read and checked,
 # without decoding the rest.
@@ -231,19 +231,19 @@ expect read_info(built(ihdr(2, 1, 2), [[0, 1, 2, 3, 4, 5, 6]])) ==
 # The header, and where the chunk after IHDR starts.
 read_header : List(U8) -> Result((Info, Nat), PngError)
 read_header(file) -> (
-  if file.keep(8) != signature return Err(NotPng)
+  if file.keep(8) != signature return Error(NotPng)
   chunk = read_chunk(file, 8)?
-  if chunk.kind != "IHDR" | chunk.length != 13 return Err(BadHeader)
+  if chunk.kind != "IHDR" | chunk.length != 13 return Error(BadHeader)
   at = chunk.start
   width = read_word(file, at)?.to_nat()
   height = read_word(file, at + 4)?.to_nat()
   depth = byte(file, at + 8)
   color_type = color_type_of(byte(file, at + 9))?
   interlace = byte(file, at + 12)
-  if width == 0 | height == 0 | width > widest | height > widest return Err(BadHeader)
-  if !allowed_depth(color_type, depth) return Err(BadHeader)
+  if width == 0 | height == 0 | width > widest | height > widest return Error(BadHeader)
+  if !allowed_depth(color_type, depth) return Error(BadHeader)
   # Compression, filtering and interlacing each have one or two methods.
-  if byte(file, at + 10) != 0 | byte(file, at + 11) != 0 | interlace > 1 return Err(BadHeader)
+  if byte(file, at + 10) != 0 | byte(file, at + 11) != 0 | interlace > 1 return Error(BadHeader)
   Ok(({width, height, color_type, depth, interlaced: interlace == 1}, chunk.next))
 )
 
@@ -254,7 +254,7 @@ color_type_of(2) -> Ok(Rgb)
 color_type_of(3) -> Ok(Indexed)
 color_type_of(4) -> Ok(GreyAlpha)
 color_type_of(6) -> Ok(Rgba)
-color_type_of(_) -> Err(BadHeader)
+color_type_of(_) -> Error(BadHeader)
 
 # The number IHDR gives the colour type that stores `color`.
 color_code : Color -> U8
@@ -274,14 +274,14 @@ Chunk = {kind: Str, start: Nat, length: Nat, next: Nat}
 
 read_chunk : (List(U8), Nat) -> Result(Chunk, PngError)
 read_chunk(file, at) -> (
-  if at + 12 > file.size() return Err(Truncated)
+  if at + 12 > file.size() return Error(Truncated)
   length = read_word(file, at)?.to_nat()
   start = at + 8
   next = start + length + 4
-  if next > file.size() return Err(Truncated)
+  if next > file.size() return Error(Truncated)
   kind = Str.from_ascii(file.drop(at + 4).keep(4)).ok_or("")
   checked = Crc32.empty.update(file.drop(at + 4).keep(length + 4)).value()
-  if checked != read_word(file, start + length)? return Err(ChecksumMismatch)
+  if checked != read_word(file, start + length)? return Error(ChecksumMismatch)
   Ok({kind, start, length, next})
 )
 
@@ -299,9 +299,9 @@ chunks(file, at, parts) -> (
     "IDAT" then chunks(file, next, {data: parts.data.concat(body), seen_data: True, *parts})
     "PLTE" then chunks(file, next, {palette: body, *parts})
     "tRNS" then chunks(file, next, {transparency: body, *parts})
-    "IHDR" then Err(BadHeader)
+    "IHDR" then Error(BadHeader)
     # A capital first letter marks a chunk no decoder may skip.
-    _ if file.get(at + 4).ok_or(0).is_ascii_upper() then Err(UnknownCriticalChunk(chunk.kind))
+    _ if file.get(at + 4).ok_or(0).is_ascii_upper() then Error(UnknownCriticalChunk(chunk.kind))
       else chunks(file, next, parts)
   )
 )
@@ -314,14 +314,14 @@ Format = {color_type: ColorType, depth: Nat, color: Color, palette: List(U8), ke
 format_of : (Info, List(U8), List(U8)) -> Result(Format, PngError)
 format_of(info, palette, transparency) -> (
   entries = palette.size() / 3
-  if palette.size() % 3 != 0 | entries > 256 return Err(BadPalette)
-  if info.color_type == Indexed & entries == 0 return Err(BadPalette)
+  if palette.size() % 3 != 0 | entries > 256 return Error(BadPalette)
+  if info.color_type == Indexed & entries == 0 return Error(BadPalette)
   key = info.color_type is (
     Grey if transparency.size() >= 2 then [sample16(transparency, 0)] else []
     Rgb if transparency.size() >= 6 then [sample16(transparency, 0), sample16(transparency, 2), sample16(transparency, 4)] else []
     _ then []
   )
-  if info.color_type == Indexed & transparency.size() > entries return Err(BadTransparency)
+  if info.color_type == Indexed & transparency.size() > entries return Error(BadTransparency)
   # An index past the palette reads as opaque black, as libpng reads it.
   table = List.range(256).flat_map(|index| if index < entries then [
     palette.get(index * 3).ok_or(0),
@@ -381,11 +381,11 @@ unfilter_passes(data, [pass, *rest], bits, at, raw) -> (
   stride = (pass.columns * bits + 7) / 8
   # The bytes back to the same sample of the pixel before, at least one.
   back = (bits + 7) / 8
-  if at + pass.rows * (stride + 1) > data.size() return Err(ShortData)
+  if at + pass.rows * (stride + 1) > data.size() return Error(ShortData)
   done = List.range(pass.rows).try_fold(raw, |raw, y| (
     start = at + y * (stride + 1)
     filter = byte(data, start)
-    if filter > 4 then Err(BadFilter) else Ok(unfilter_row(data.drop(start + 1).keep(stride), raw, stride, back, y == 0, filter))
+    if filter > 4 then Error(BadFilter) else Ok(unfilter_row(data.drop(start + 1).keep(stride), raw, stride, back, y == 0, filter))
   ))?
   unfilter_passes(data, rest, bits, at + pass.rows * (stride + 1), done)
 )
@@ -577,7 +577,7 @@ sample16(file, at) -> U16.of_be_bytes(file.get(at).ok_or(0), file.get(at + 1).ok
 
 read_word : (List(U8), Nat) -> Result(U32, [Truncated])
 read_word(file, at) -> (
-  file.drop(at) is [a, b, c, d, *] else return Err(Truncated)
+  file.drop(at) is [a, b, c, d, *] else return Error(Truncated)
   Ok(U32.of_be_bytes(a, b, c, d))
 )
 
@@ -628,23 +628,23 @@ expect (
   decoded(keyed) == Ok((GreyAlpha, [7, 255, 9, 0]))
 )
 
-expect decode(built(ihdr(1, 1, 0), [[5, 0]])) == Err(BadFilter)
-expect decode(built(ihdr(2, 2, 0), [[0, 1, 2]])) == Err(ShortData)
-expect decode(built(ihdr(1, 1, 3), [[0, 0]])) == Err(BadPalette)
-expect decode(built(word(1).concat(word(1)).concat([8, 1, 0, 0, 0]), [[0, 0]])) == Err(BadHeader)
-expect decode(built(word(1).concat(word(1)).concat([3, 0, 0, 0, 0]), [[0, 0]])) == Err(BadHeader)
+expect decode(built(ihdr(1, 1, 0), [[5, 0]])) == Error(BadFilter)
+expect decode(built(ihdr(2, 2, 0), [[0, 1, 2]])) == Error(ShortData)
+expect decode(built(ihdr(1, 1, 3), [[0, 0]])) == Error(BadPalette)
+expect decode(built(word(1).concat(word(1)).concat([8, 1, 0, 0, 0]), [[0, 0]])) == Error(BadHeader)
+expect decode(built(word(1).concat(word(1)).concat([3, 0, 0, 0, 0]), [[0, 0]])) == Error(BadHeader)
 # Image data that is no zlib stream says why: a block of type 3.
 expect (
   file = signature.concat(chunk("IHDR", ihdr(1, 1, 0))).concat(chunk("IDAT", [0x78, 0x01, 7])).concat(chunk("IEND", []))
-  decode(file) == Err(BadImageData(BadBlockType))
+  decode(file) == Error(BadImageData(BadBlockType))
 )
 
 # A chunk no decoder may skip, and a CRC-32 a bit off.
 expect (
   file = built(ihdr(1, 1, 0), [[0, 0]])
-  decode(file.keep(33).concat(chunk("QQQQ", [])).concat(file.drop(33))) == Err(UnknownCriticalChunk("QQQQ")) &
+  decode(file.keep(33).concat(chunk("QQQQ", [])).concat(file.drop(33))) == Error(UnknownCriticalChunk("QQQQ")) &
     decode(file.keep(33).concat(chunk("qqQQ", [1])).concat(file.drop(33))).is_ok() &
-    decode(file.set(32, file.get(32).ok_or(0) ^ 1)) == Err(ChecksumMismatch)
+    decode(file.set(32, file.get(32).ok_or(0) ^ 1)) == Error(ChecksumMismatch)
 )
 
 # --- Encoding ---

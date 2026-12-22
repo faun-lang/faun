@@ -42,7 +42,7 @@ byte first. The target's byte order has no effect.
 | Expression         | Result          | Rule                                     |
 | ------------------ | --------------- | ---------------------------------------- |
 | `3 - 5`            | `0`             | a `Nat` stops at zero                    |
-| `3.checked_sub(5)` | `Err(Negative)` | the checked form                         |
+| `3.checked_sub(5)` | `Error(Negative)` | the checked form                         |
 | `7 / 0`, `7 % 0`   | `0`, `7`        | for every integer type                   |
 | `-7 / 3`, `-7 % 3` | `-3`, `2`       | Euclidean: a remainder is never negative |
 | `U8.wrap(3) - 5`   | `254`           | words wrap                               |
@@ -61,10 +61,10 @@ words alone. A shift by a word's width or more is zero.
 - **No modes and no flags.** An invalid operation returns the NaN.
 - **One NaN.** Its sign and payload cannot be read, so machines that differ
   about them agree.
-- **A total order.** `==` and `<` read `cmp`, which is IEEE 754's
+- **A total order.** `==` and `<` read `compare`, which is IEEE 754's
   `totalOrder`: the NaN equals itself and comes last, and `-0.0 < 0.0`. So a
   float works as a key. The standard's own comparisons are `numeric_equals`
-  and `partial_cmp`.
+  and `partial_compare`.
 - **`inspect` writes the shortest text that reads back** as the same value.
 - **A float is never a pattern.** Test it in a guard.
 - `F64` alone has `sin` and `cos`, and nothing has `exp`, `log` or `tan`.
@@ -74,10 +74,10 @@ expect F64.nan == F64.nan & !F64.nan.numeric_equals(F64.nan)
 expect -0.0 < 0.0 & (-0.0).numeric_equals(0.0)
 expect 0.1 * 10.0 - 1.0 == 0.0
 expect 0.1.fma(10.0, -1.0) == 5.551115123125783e-17
-expect F64.from_nat(2.pow(53) + 1) == Err(Inexact)
+expect F64.from_nat(2.pow(53) + 1) == Error(Inexact)
 expect F64.round_of_nat(2.pow(53) + 1) == 9007199254740992.0
 expect (-2.5).integer_part() == Ok(-2)
-expect F64.nan.integer_part() == Err(NotFinite)
+expect F64.nan.integer_part() == Error(NotFinite)
 expect 1.0e16.inspect() == "1.0e16"
 expect 0.125.to_fixed(2) == "0.12"
 ```

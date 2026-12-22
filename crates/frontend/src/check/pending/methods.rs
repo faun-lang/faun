@@ -288,7 +288,7 @@ impl Checker<'_> {
             let name = self.symbols.spelling(data.name);
             return error
                 .note(format!("`{name}` contains a record, which has no order"))
-                .help(self.write_cmp(data));
+                .help(self.write_compare(data));
         }
         if let Some(help) = self.derivable(pending.name, receiver) {
             return error.help(help);
@@ -374,8 +374,8 @@ impl Checker<'_> {
         let name = self.symbols.text(pending.name);
         if let Some(Requirement { definition, .. }) = pending.required_by {
             let definition = match self.symbols.spelling(definition) {
-                // A build replaces `dbg` by one of these.
-                "dbg_shown" | "dbg_hidden" => "dbg",
+                // A build replaces `debug` by one of these.
+                "debug_shown" | "debug_hidden" => "debug",
                 written => written,
             };
             if error.at == at {
@@ -391,14 +391,14 @@ impl Checker<'_> {
     }
 
     /// Records lack an intrinsic order, so a declared type supplies its own
-    /// `cmp`.
+    /// `compare`.
     fn record_to_order(&self, member: Symbol, receiver: &Ty) -> Option<&n::Data> {
         let View::Named(owner, _) = receiver.view() else {
             return None;
         };
         let data = self.declaration(owner)?;
         let is_wrapper = || self.wrapped_record(data).is_some();
-        (self.prelude.cmp == Some(member) && is_wrapper()).then_some(data)
+        (self.prelude.compare == Some(member) && is_wrapper()).then_some(data)
     }
 
     /// The constructor of a type of one constructor, holding one record
@@ -454,7 +454,7 @@ impl Checker<'_> {
             (format!("({ty}, {ty}) -> Bool"), |a| {
                 format!("Equatable({a})")
             })
-        } else if is(self.prelude.cmp) {
+        } else if is(self.prelude.compare) {
             (format!("({ty}, {ty}) -> Order"), |a| {
                 format!("Ordered({a})")
             })
@@ -490,7 +490,7 @@ impl Checker<'_> {
         let View::Record(fields, _) = receiver.view() else {
             return None;
         };
-        if self.prelude.cmp != Some(pending.name) {
+        if self.prelude.compare != Some(pending.name) {
             return None;
         }
         let record = show(receiver, &self.names);
@@ -508,16 +508,16 @@ impl Checker<'_> {
             .and_then(|method| self.program.data.get(&method.owner));
         if let Some(data) = deriving {
             let name = self.symbols.spelling(data.name);
-            let message = format!("the compiler cannot derive `cmp` for `{name}`");
+            let message = format!("the compiler cannot derive `compare` for `{name}`");
             return Some(
                 PassError::at(pending.module, pending.span, message)
                     .note(format!(
                         "`{name}` contains `{record}`, and a record has no order"
                     ))
-                    .help(self.write_cmp(data)),
+                    .help(self.write_compare(data)),
             );
         }
-        let message = format!("`{record}` has no {} `cmp`", member_noun(pending));
+        let message = format!("`{record}` has no {} `compare`", member_noun(pending));
         let error = PassError::at(pending.module, pending.span, message);
         let error = self.explain_use(error, pending);
         let error = error.note("a record has no order");
@@ -529,7 +529,7 @@ impl Checker<'_> {
                 format!("sort by a key: `sort_on(|r| {key})`")
             }
             (Some(key), None) => format!("compare a key of each record, such as `{key}`"),
-            _ => "wrap the record in a type with a `cmp` clause".to_owned(),
+            _ => "wrap the record in a type with a `compare` clause".to_owned(),
         }))
     }
 
@@ -569,17 +569,17 @@ impl Checker<'_> {
         })
     }
 
-    pub(in crate::check) fn write_cmp(&self, data: &n::Data) -> String {
+    pub(in crate::check) fn write_compare(&self, data: &n::Data) -> String {
         let name = self.symbols.spelling(data.name);
         let example = self.wrapped_record(data).and_then(|record| {
             let field = self.symbols.spelling(record.first?);
             let constructor = self.symbols.spelling(record.constructor);
             Some(format!(
-                ": `cmp({constructor}(a), {constructor}(b)) -> a.{field}.cmp(b.{field})`"
+                ": `compare({constructor}(a), {constructor}(b)) -> a.{field}.compare(b.{field})`"
             ))
         });
         format!(
-            "write a `cmp` clause in the block of `{name}`{}",
+            "write a `compare` clause in the block of `{name}`{}",
             example.unwrap_or_default()
         )
     }
@@ -941,7 +941,7 @@ impl Checker<'_> {
             && pending.arguments.len() == 1;
         let return_ty = if is(self.prelude.equals) {
             Ty::named(self.prelude.bool_, Vec::new())
-        } else if is(self.prelude.cmp) && matches!(receiver.view(), View::Tuple(_)) {
+        } else if is(self.prelude.compare) && matches!(receiver.view(), View::Tuple(_)) {
             Ty::named(self.prelude.order, Vec::new())
         } else if is(self.prelude.inspect) {
             Ty::named(self.prelude.str_, Vec::new())

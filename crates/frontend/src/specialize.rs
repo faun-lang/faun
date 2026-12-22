@@ -646,7 +646,7 @@ struct Specializer<'a> {
     test_locals: u32,
     narrowings: Rc<Narrowings<'a>>,
     /// The result of the function or lambda being specialized, which an
-    /// early `Err` from `?` is given at.
+    /// early `Error` from `?` is given at.
     answer: Option<Type>,
 }
 

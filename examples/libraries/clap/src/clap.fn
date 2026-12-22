@@ -69,7 +69,7 @@ Args : List(Str).(
   # Help is an alternate successful process outcome, but cannot construct the
   # requested record. Keep it distinct from invalid input in the Result error.
   finish(Args(argv), matched)
-    if help_requested(argv) then Err(Help(render_help(help_items(matched))))
+    if help_requested(argv) then Error(Help(render_help(help_items(matched))))
     else finish_match(argv, matched, rest_min(matched))
 
   # Declares a long option by name, without the leading `--`.
@@ -133,10 +133,10 @@ ParsedArg(a) : [
   arg(Value(found, doc)) -> won(doc, Required, found)
   arg(Failed(message, doc)) -> lost(doc, Required, message)
 
-  # Returns `Ok(value)` for a valid option or `Err(Missing)` for absence.
+  # Returns `Ok(value)` for a valid option or `Error(Missing)` for absence.
   # An invalid supplied value still fails the outer parse.
   opt : ParsedArg(a) -> Match(Result(a, [Missing]))
-  opt(Omitted(doc)) -> won(doc, Optional, Err(Missing))
+  opt(Omitted(doc)) -> won(doc, Optional, Error(Missing))
   opt(Value(found, doc)) -> won(doc, Optional, Ok(found))
   opt(Failed(message, doc)) -> lost(doc, Optional, message)
 
@@ -209,16 +209,16 @@ missing({spec, shape: Named(_), *}) ->
 
 finish_match(argv, Documented(inner, _), n) ->
   finish_match(argv, inner, n)
-finish_match(_, Match.Failed(message), _) -> Err(Invalid(message))
+finish_match(_, Match.Failed(message), _) -> Error(Invalid(message))
 finish_match(argv, Matched(value, claims), n) -> (
-  rest = collect_rest(argv, claims).map_err(Invalid)?
+  rest = collect_rest(argv, claims).map_error(Invalid)?
   with_rest(value, rest, n)
 )
 
 with_rest(value, rest, n) if n <= rest.size() then Ok({rest, *value})
 with_rest(_, rest, n) -> (
   got = rest.size()
-  Err(Invalid("expected at least ${n} positional values, got ${got}"))
+  Error(Invalid("expected at least ${n} positional values, got ${got}"))
 )
 
 # The positional requirement, recovered from the one Rest item the

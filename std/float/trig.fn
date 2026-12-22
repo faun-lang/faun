@@ -182,7 +182,7 @@ cosine_exception(0x3e88000000000009) -> Ok(0x3fefffffffffff70)
 cosine_exception(0x3e98000000000024) -> Ok(0x3feffffffffffdc0)
 cosine_exception(0x3ea8000000000090) -> Ok(0x3feffffffffff700)
 cosine_exception(0x3eb20000000000f3) -> Ok(0x3fefffffffffebc0)
-cosine_exception(_) -> Err(Ordinary)
+cosine_exception(_) -> Error(Ordinary)
 
 # `(-1)^sign r/2^128` rounded: the 53 bits from the leading one, up by one
 # where the next bit is set. `r` is at least `2^-61` (`2^128`), so the result

@@ -9,11 +9,11 @@ Fault = [Unreadable, TooLarge]
 
 # The last digit of `i`, unreadable at every multiple of 11.
 digit : Nat -> Result(Nat, Fault)
-digit(i) -> if i % 11 == 0 then Err(Unreadable) else Ok(i % 10)
+digit(i) -> if i % 11 == 0 then Error(Unreadable) else Ok(i % 10)
 
 # A digit scaled, too large where it is 7.
 scaled : Nat -> Result(Nat, Fault)
-scaled(7) -> Err(TooLarge)
+scaled(7) -> Error(TooLarge)
 scaled(d) -> Ok(d * 3 + 1)
 
 reading : Nat -> Result(Nat, Fault)

@@ -126,7 +126,7 @@ impl Shape {
         let stop = Expr::apply(Ty::Bool, "{0} == {1}", vec![fuel, nat("stop")]);
         let error = constructor(
             result.clone(),
-            "Err",
+            "Error",
             vec![constructor(Ty::Fault, "Bad", vec![])],
         );
         let again = call("forest", &result, vec![rest, extended, nat("stop")]);
@@ -250,7 +250,7 @@ impl Shape {
                 let stopped = self.start(items_name.clone(), true);
                 let abort = Expr::apply(
                     Ty::Nat,
-                    "(if {0}.is_err() then {1} else 0)",
+                    "(if {0}.is_error() then {1} else 0)",
                     vec![stopped, Self::sum(items_name)],
                 );
                 main.push(Statement::Exit(abort));

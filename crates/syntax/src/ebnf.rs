@@ -593,7 +593,7 @@ const ACCEPTED: &[&str] = &[
     "f(x, ==y, all is [_, *_]) -> x is Some(==y) | x is (==z, w)\n",
     "f(x) -> (\n  (if x then True else False) else return 0\n  if x then 1 else 2\n)\n",
     "f(xs) -> (\n  total = 0\n  total = total + xs.sum()\n  total\n)\n",
-    "f(r) -> (\n  if r is Err(e) return Err(e)\n  if done return 0\n  r\n)\n",
+    "f(r) -> (\n  if r is Error(e) return Error(e)\n  if done return 0\n  r\n)\n",
     "f(x) -> (if x return 1\n  2\n)\n",
     "f(x) -> x is (\n  A(v) if v > 0 then v\n  B | C then (\n    y = 1\n    y\n  )\n  _ then 0\n)\n",
     "f(x) -> (\n  y = x is (\n    A(v) return v\n    B if b then 2\n    _ then 1\n  )\n  y\n)\n",

@@ -77,7 +77,7 @@ U32 : Nat.(
   expect U32.wrap(7) % 0 == 7
 
   # Compares two words as naturals.
-  cmp : (U32, U32) -> Order
+  compare : (U32, U32) -> Order
 
   # Returns the word as decimal text, with no leading zeros.
   inspect : U32 -> Str
@@ -225,41 +225,41 @@ U32 : Nat.(
   expect U32.wrap(0xffffffff).trailing_ones() == 32
   expect U32.wrap(0x1fffffff).trailing_ones() == 29
 
-  # Converts a natural to a `U32`, or returns `Err(TooBig)` for a value above
+  # Converts a natural to a `U32`, or returns `Error(TooBig)` for a value above
   # 4294967295.
   #
   # See also `wrap`, which keeps the low 32 bits.
   from_nat : Nat -> Result(U32, [TooBig])
-  from_nat(n) -> if n <= 0xffffffff then Ok(U32(n)) else Err(TooBig)
+  from_nat(n) -> if n <= 0xffffffff then Ok(U32(n)) else Error(TooBig)
   expect U32.from_nat(70000) == Ok(70000)
-  expect U32.from_nat(4294967296) == Err(TooBig)
+  expect U32.from_nat(4294967296) == Error(TooBig)
 
-  # Parses a decimal number from bytes. Returns `Err(Malformed)` for invalid
-  # input or `Err(TooBig)` for a valid number above 4294967295.
+  # Parses a decimal number from bytes. Returns `Error(Malformed)` for invalid
+  # input or `Error(TooBig)` for a valid number above 4294967295.
   #
   # Accepts one or more ASCII digits after an optional `+`, including leading
-  # zeros. A stray character anywhere gives `Err(Malformed)`, even after the
+  # zeros. A stray character anywhere gives `Error(Malformed)`, even after the
   # value exceeds the limit. See also `from_str`.
   from_utf8 : List(U8) -> Result(U32, [Malformed, TooBig])
   from_utf8(['+', *digits]) -> u32_unsigned(digits)
   from_utf8(digits) -> u32_unsigned(digits)
   expect U32.from_utf8("4294967295".to_utf8()) == Ok(4294967295)
-  expect U32.from_utf8("4294967296".to_utf8()) == Err(TooBig)
-  expect U32.from_utf8([]) == Err(Malformed)
+  expect U32.from_utf8("4294967296".to_utf8()) == Error(TooBig)
+  expect U32.from_utf8([]) == Error(Malformed)
   expect U32.from_utf8("+4294967295".to_utf8()) == Ok(4294967295)
-  expect U32.from_utf8("+".to_utf8()) == Err(Malformed)
-  expect U32.from_utf8("++1".to_utf8()) == Err(Malformed)
-  expect U32.from_utf8("1x".to_utf8()) == Err(Malformed)
+  expect U32.from_utf8("+".to_utf8()) == Error(Malformed)
+  expect U32.from_utf8("++1".to_utf8()) == Error(Malformed)
+  expect U32.from_utf8("1x".to_utf8()) == Error(Malformed)
   expect U32.from_utf8("0".to_utf8()) == Ok(0)
   expect U32.from_utf8("999999999".to_utf8()) == Ok(999999999)
   expect U32.from_utf8("0004294967295".to_utf8()) == Ok(4294967295)
-  expect U32.from_utf8("42949672950".to_utf8()) == Err(TooBig)
-  expect U32.from_utf8("4294967296x".to_utf8()) == Err(Malformed)
-  expect U32.from_utf8("x".to_utf8()) == Err(Malformed)
-  expect U32.from_utf8("99999999x".to_utf8()) == Err(Malformed)
+  expect U32.from_utf8("42949672950".to_utf8()) == Error(TooBig)
+  expect U32.from_utf8("4294967296x".to_utf8()) == Error(Malformed)
+  expect U32.from_utf8("x".to_utf8()) == Error(Malformed)
+  expect U32.from_utf8("99999999x".to_utf8()) == Error(Malformed)
 
-  # Parses decimal text with an optional leading `+`. Returns `Err(Malformed)`
-  # unless the rest is one or more ASCII digits, or `Err(TooBig)` for a valid
+  # Parses decimal text with an optional leading `+`. Returns `Error(Malformed)`
+  # unless the rest is one or more ASCII digits, or `Error(TooBig)` for a valid
   # number above 4294967295.
   #
   # Accepts leading zeros. See also `from_utf8`.
@@ -268,10 +268,10 @@ U32 : Nat.(
   expect [0, 1, 4294967295].all(|value| U32.from_str(value.inspect()) == Ok(value))
   expect [0, 1, 4294967295].all(|value| U32.from_utf8(value.inspect().to_utf8()) == Ok(value))
   expect U32.from_str("4294967295") == Ok(4294967295)
-  expect U32.from_str("4294967296") == Err(TooBig)
+  expect U32.from_str("4294967296") == Error(TooBig)
   expect U32.from_str("+7") == Ok(7)
-  expect U32.from_str("+-1") == Err(Malformed)
-  expect U32.from_str("-1") == Err(Malformed)
+  expect U32.from_str("+-1") == Error(Malformed)
+  expect U32.from_str("-1") == Error(Malformed)
 
   # Raises the word to a power, wrapping modulo 2^32.
   #
@@ -361,7 +361,7 @@ U32 : Nat.(
 
 # The digits after any sign: at least one, and nothing else.
 u32_unsigned : List(U8) -> Result(U32, [Malformed, TooBig])
-u32_unsigned([]) -> Err(Malformed)
+u32_unsigned([]) -> Error(Malformed)
 u32_unsigned(digits) if digits.size() < 10 then u32_digits(digits, U32.zero)
 u32_unsigned(digits) -> u32_checked(digits, U32.zero)
 
@@ -371,7 +371,7 @@ u32_digits([], value) -> Ok(value)
 u32_digits([byte, *rest], value) -> (
   digit = byte - '0'
   if digit < 10 then u32_digits(rest, value * 10 + U32.of_u8(digit))
-  else Err(Malformed)
+  else Error(Malformed)
 )
 
 # Each digit is taken while the value times ten plus it still fits. Past
@@ -381,10 +381,10 @@ u32_checked : (List(U8), U32) -> Result(U32, [Malformed, TooBig])
 u32_checked([], value) -> Ok(value)
 u32_checked([byte, *rest], value) -> (
   digit = byte - '0'
-  if 9 < digit return Err(Malformed)
+  if 9 < digit return Error(Malformed)
   if value < 429496729 | (value == 429496729 & digit <= 5) then u32_checked(rest, value * 10 + U32.of_u8(digit))
-  if rest.all(.is_digit()) then Err(TooBig)
-  else Err(Malformed)
+  if rest.all(.is_digit()) then Error(TooBig)
+  else Error(Malformed)
 )
 
 # The integer modulo 2^32. `NegSucc(n)` is `-(n + 1)`. Matching the

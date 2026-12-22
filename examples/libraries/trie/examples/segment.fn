@@ -22,7 +22,7 @@ segmented(text) -> (
   bytes = text.to_utf8()
   length = bytes.size()
   splits = List.range(length + 1).fold([], |later, done| [split_from(bytes, length - done, later), *later])
-  splits.first().ok_or(Err(Unsplittable))
+  splits.first().ok_or(Error(Unsplittable))
 )
 
 # The best split from byte offset `start`, given the splits after it,
@@ -33,14 +33,14 @@ split_from(bytes, start, later)
   if Str.from_utf8(bytes.drop(start)) is Ok(rest) then (
     choices = dictionary.prefixes(rest).flat_map(|(word, _)|
       if later.get(word.size() - 1) is Ok(Ok(words)) then [[word, *words]] else [])
-    choices.sort_on(.size()).first().err_as(Unsplittable)
+    choices.sort_on(.size()).first().error_as(Unsplittable)
   )
-  else Err(Unsplittable)
+  else Error(Unsplittable)
 
 # Of splits as short, the one whose first word is shortest wins, since the
 # trie returns the words beginning a text shortest first.
 expect segmented("catsanddog") == Ok(["cat", "sand", "dog"])
 expect segmented("askanddogs") == Ok(["ask", "and", "dogs"])
-expect segmented("") == Ok([]) & segmented("catz") == Err(Unsplittable)
+expect segmented("") == Ok([]) & segmented("catz") == Error(Unsplittable)
 expect segmented("catété🐝") == Ok(["cat", "été", "🐝"])
-expect segmented("caté🐝") == Err(Unsplittable)
+expect segmented("caté🐝") == Error(Unsplittable)

@@ -76,7 +76,7 @@ U64 : Nat.(
   expect U64.wrap(7) % 0 == 7
 
   # Compares two words as naturals.
-  cmp : (U64, U64) -> Order
+  compare : (U64, U64) -> Order
 
   # Returns the word as decimal text, with no leading zeros.
   inspect : U64 -> Str
@@ -225,41 +225,41 @@ U64 : Nat.(
   expect U64.wrap(0xffffffffffffffff).trailing_ones() == 64
   expect U64.wrap(0x1fffffffffffffff).trailing_ones() == 61
 
-  # Converts a natural to a `U64`, or returns `Err(TooBig)` for a value above
+  # Converts a natural to a `U64`, or returns `Error(TooBig)` for a value above
   # 18446744073709551615.
   #
   # See also `wrap`, which keeps the low 64 bits.
   from_nat : Nat -> Result(U64, [TooBig])
-  from_nat(n) -> if n <= 0xffffffffffffffff then Ok(U64(n)) else Err(TooBig)
+  from_nat(n) -> if n <= 0xffffffffffffffff then Ok(U64(n)) else Error(TooBig)
   expect U64.from_nat(18446744073709551615) == Ok(0xffffffffffffffff)
-  expect U64.from_nat(18446744073709551616) == Err(TooBig)
+  expect U64.from_nat(18446744073709551616) == Error(TooBig)
 
-  # Parses a decimal number from bytes. Returns `Err(Malformed)` for invalid
-  # input or `Err(TooBig)` for a valid number above 18446744073709551615.
+  # Parses a decimal number from bytes. Returns `Error(Malformed)` for invalid
+  # input or `Error(TooBig)` for a valid number above 18446744073709551615.
   #
   # Accepts one or more ASCII digits after an optional `+`, including leading
-  # zeros. A stray character anywhere gives `Err(Malformed)`, even after the
+  # zeros. A stray character anywhere gives `Error(Malformed)`, even after the
   # value exceeds the limit. See also `from_str`.
   from_utf8 : List(U8) -> Result(U64, [Malformed, TooBig])
   from_utf8(['+', *digits]) -> u64_unsigned(digits)
   from_utf8(digits) -> u64_unsigned(digits)
   expect U64.from_utf8("18446744073709551615".to_utf8()) == Ok(18446744073709551615)
-  expect U64.from_utf8("18446744073709551616".to_utf8()) == Err(TooBig)
-  expect U64.from_utf8([]) == Err(Malformed)
+  expect U64.from_utf8("18446744073709551616".to_utf8()) == Error(TooBig)
+  expect U64.from_utf8([]) == Error(Malformed)
   expect U64.from_utf8("+18446744073709551615".to_utf8()) == Ok(18446744073709551615)
-  expect U64.from_utf8("+".to_utf8()) == Err(Malformed)
-  expect U64.from_utf8("++1".to_utf8()) == Err(Malformed)
-  expect U64.from_utf8("1x".to_utf8()) == Err(Malformed)
+  expect U64.from_utf8("+".to_utf8()) == Error(Malformed)
+  expect U64.from_utf8("++1".to_utf8()) == Error(Malformed)
+  expect U64.from_utf8("1x".to_utf8()) == Error(Malformed)
   expect U64.from_utf8("0".to_utf8()) == Ok(0)
   expect U64.from_utf8("9999999999999999999".to_utf8()) == Ok(9999999999999999999)
   expect U64.from_utf8("00018446744073709551615".to_utf8()) == Ok(18446744073709551615)
-  expect U64.from_utf8("184467440737095516150".to_utf8()) == Err(TooBig)
-  expect U64.from_utf8("18446744073709551616x".to_utf8()) == Err(Malformed)
-  expect U64.from_utf8("x".to_utf8()) == Err(Malformed)
-  expect U64.from_utf8("999999999999999999x".to_utf8()) == Err(Malformed)
+  expect U64.from_utf8("184467440737095516150".to_utf8()) == Error(TooBig)
+  expect U64.from_utf8("18446744073709551616x".to_utf8()) == Error(Malformed)
+  expect U64.from_utf8("x".to_utf8()) == Error(Malformed)
+  expect U64.from_utf8("999999999999999999x".to_utf8()) == Error(Malformed)
 
-  # Parses decimal text with an optional leading `+`. Returns `Err(Malformed)`
-  # unless the rest is one or more ASCII digits, or `Err(TooBig)` for a valid
+  # Parses decimal text with an optional leading `+`. Returns `Error(Malformed)`
+  # unless the rest is one or more ASCII digits, or `Error(TooBig)` for a valid
   # number above 18446744073709551615.
   #
   # Accepts leading zeros. See also `from_utf8`.
@@ -268,10 +268,10 @@ U64 : Nat.(
   expect [0, 1, 18446744073709551615].all(|value| U64.from_str(value.inspect()) == Ok(value))
   expect [0, 1, 18446744073709551615].all(|value| U64.from_utf8(value.inspect().to_utf8()) == Ok(value))
   expect U64.from_str("18446744073709551615") == Ok(18446744073709551615)
-  expect U64.from_str("18446744073709551616") == Err(TooBig)
+  expect U64.from_str("18446744073709551616") == Error(TooBig)
   expect U64.from_str("+7") == Ok(7)
-  expect U64.from_str("+-1") == Err(Malformed)
-  expect U64.from_str("-1") == Err(Malformed)
+  expect U64.from_str("+-1") == Error(Malformed)
+  expect U64.from_str("-1") == Error(Malformed)
 
   # Raises the word to a power, wrapping modulo 2^64.
   #
@@ -376,7 +376,7 @@ U64 : Nat.(
 
 # The digits after any sign: at least one, and nothing else.
 u64_unsigned : List(U8) -> Result(U64, [Malformed, TooBig])
-u64_unsigned([]) -> Err(Malformed)
+u64_unsigned([]) -> Error(Malformed)
 u64_unsigned(digits) if digits.size() < 20 then u64_digits(digits, U64.zero)
 u64_unsigned(digits) -> u64_checked(digits, U64.zero)
 
@@ -386,7 +386,7 @@ u64_digits([], value) -> Ok(value)
 u64_digits([byte, *rest], value) -> (
   digit = byte - '0'
   if digit < 10 then u64_digits(rest, value * 10 + U64.of_u8(digit))
-  else Err(Malformed)
+  else Error(Malformed)
 )
 
 # Each digit is taken while the value times ten plus it still fits. Past
@@ -396,10 +396,10 @@ u64_checked : (List(U8), U64) -> Result(U64, [Malformed, TooBig])
 u64_checked([], value) -> Ok(value)
 u64_checked([byte, *rest], value) -> (
   digit = byte - '0'
-  if 9 < digit return Err(Malformed)
+  if 9 < digit return Error(Malformed)
   if value < 1844674407370955161 | (value == 1844674407370955161 & digit <= 5) then u64_checked(rest, value * 10 + U64.of_u8(digit))
-  if rest.all(.is_digit()) then Err(TooBig)
-  else Err(Malformed)
+  if rest.all(.is_digit()) then Error(TooBig)
+  else Error(Malformed)
 )
 
 # The integer modulo 2^64. `NegSucc(n)` is `-(n + 1)`. Matching the

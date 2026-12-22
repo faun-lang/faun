@@ -59,7 +59,7 @@ impl Scratch {
         );
         self.write(
             "result.fn",
-            "export {Result.*}\nResult(a, e) : [Ok(a), Err(e)]\n",
+            "export {Result.*}\nResult(a, e) : [Ok(a), Error(e)]\n",
         );
         self.write(
             "order.fn",

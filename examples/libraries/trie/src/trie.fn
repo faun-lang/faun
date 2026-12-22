@@ -15,10 +15,10 @@ export {Trie}
 Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
   # The trie holding no key.
   empty : Trie(v)
-  empty = Trie({value: Err(Missing), children: SortedMap.empty})
+  empty = Trie({value: Error(Missing), children: SortedMap.empty})
 
   is_empty : Trie(v) -> Bool
-  is_empty(Trie({value, children})) -> value.is_err() & children.is_empty()
+  is_empty(Trie({value, children})) -> value.is_error() & children.is_empty()
 
   # How many keys it holds, counted by walking every node.
   size : Trie(v) -> Nat
@@ -28,7 +28,7 @@ Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
   insert : (Trie(v), Str, v) -> Trie(v)
   insert(trie, key, value) -> inserted(trie, key.to_utf8(), value)
 
-  # Returns the value under the exact key, or `Err(Missing)`.
+  # Returns the value under the exact key, or `Error(Missing)`.
   # A stored key sharing the prefix does not count as a match.
   get : (Trie(v), Str) -> Result(v, [Missing])
   get(trie, key) -> (
@@ -60,9 +60,9 @@ Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
   )
 
   # Returns the longest stored key that begins `text`, with its value.
-  # Returns `Err(Missing)` if no stored key matches, including the empty key.
+  # Returns `Error(Missing)` if no stored key matches, including the empty key.
   longest_prefix : (Trie(v), Str) -> Result((Str, v), [Missing])
-  longest_prefix(trie, text) -> trie.prefixes(text).last().err_as(Missing)
+  longest_prefix(trie, text) -> trie.prefixes(text).last().error_as(Missing)
 
   keys : Trie(v) -> List(Str)
   keys(trie) -> trie.to_list().map(|(key, _)| key)
@@ -88,7 +88,7 @@ below(trie, []) -> Ok(trie)
 below(Trie({children, *}), [byte, *rest]) -> below(children.get(byte)?, rest)
 
 removed : (Trie(v), List(U8)) -> Trie(v)
-removed(Trie({children, *}), []) -> Trie({value: Err(Missing), children})
+removed(Trie({children, *}), []) -> Trie({value: Error(Missing), children})
 removed(trie is Trie({value, children}), [byte, *rest]) -> (
   children.get(byte) is Ok(child) else return trie
   left = removed(child, rest)
@@ -124,14 +124,14 @@ words = Trie.of_list([("tea", 1), ("ten", 2), ("to", 3), ("inn", 4), ("in", 5), 
 nothing : Trie(Nat)
 nothing = Trie.empty
 
-expect nothing.is_empty() & nothing.size() == 0 & nothing.get("") == Err(Missing)
-expect words.size() == 6 & words.get("tea") == Ok(7) & words.get("te") == Err(Missing)
+expect nothing.is_empty() & nothing.size() == 0 & nothing.get("") == Error(Missing)
+expect words.size() == 6 & words.get("tea") == Ok(7) & words.get("te") == Error(Missing)
 expect words.contains("i") & !words.contains("inns") & !words.contains("")
 expect words.keys() == ["i", "in", "inn", "tea", "ten", "to"]
 expect words.with_prefix("te") == [("tea", 7), ("ten", 2)] & words.with_prefix("x") == []
 expect words.with_prefix("") == words.to_list()
 expect words.prefixes("inner") == [("i", 6), ("in", 5), ("inn", 4)] & words.prefixes("zoo") == []
-expect words.longest_prefix("tent") == Ok(("ten", 2)) & words.longest_prefix("t") == Err(Missing)
+expect words.longest_prefix("tent") == Ok(("ten", 2)) & words.longest_prefix("t") == Error(Missing)
 # Removing a key prunes what led only to it, and keeps what others share.
 expect (
   fewer = words.remove("inn").remove("to").remove("tex")

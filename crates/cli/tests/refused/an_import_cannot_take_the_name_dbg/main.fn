@@ -1,3 +1,0 @@
-import trace {show: dbg}
-
-shown = dbg(1)

@@ -1,6 +1,6 @@
 # Sets with members in ascending order.
 #
-# The member's `cmp` determines the order. See also `Set` for members in
+# The member's `compare` determines the order. See also `Set` for members in
 # insertion order.
 
 # A SortedMap whose keys are the members. The wrapper is private, so what the map carries beside each key is
@@ -15,7 +15,7 @@ export {SortedSet}
 
 # A collection of distinct values in ascending order.
 #
-# Values that compare `Eq` by `cmp` identify the same member. See also
+# Values that compare `Eq` by `compare` identify the same member. See also
 # `Set` for members in insertion order.
 SortedSet(k) : SortedMap(k, Bool).(
   # The empty set.

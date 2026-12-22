@@ -1,0 +1,8 @@
+error: `Size` declares both `equals` and `compare`
+ --> an_ordered_type_s_equals_is_its_compare_s.fn:4:3
+  |
+4 |   equals : (Size, Size) -> Bool
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: two values are equal when `compare` returns `Eq`
+  = help: remove `equals`

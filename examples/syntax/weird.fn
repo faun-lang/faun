@@ -20,7 +20,7 @@ spaced([a, * rest], r) -> (
 )
 spaced([], r) -> r
 
-expect spaced([1, 2, 3], Ok(4)) == Ok(7) & spaced([1], Err("no")) == Err("no")
+expect spaced([1, 2, 3], Ok(4)) == Ok(7) & spaced([1], Error("no")) == Error("no")
 
 # An `if` is no operand, condition or result without parentheses.
 which : (Bool, Bool, Bool) -> Nat
@@ -119,7 +119,7 @@ expect pairs_of(0, [42]) == 42 & pairs_of(0, []) == 0
 deep : Result(Result(Result(Nat, [A]), [A]), [A]) -> Result(Nat, [A])
 deep(r) -> Ok(r???)
 
-expect deep(Ok(Ok(Ok(1)))) == Ok(1) & deep(Ok(Err(A))) == Err(A)
+expect deep(Ok(Ok(Ok(1)))) == Ok(1) & deep(Ok(Error(A))) == Error(A)
 
 # Names flowing along a chain of tests, each reading what the last bound.
 fibby : List(Nat) -> Bool
@@ -132,18 +132,18 @@ somewhere : Result(Nat, [Gone]) -> Nat
 somewhere(r) -> (
   r is (
     Ok(n) then n > 0
-    Err(_) then False
+    Error(_) then False
   ) else return 0
   1
 )
 
-expect somewhere(Ok(3)) == 1 & somewhere(Ok(0)) == 0 & somewhere(Err(Gone)) == 0
+expect somewhere(Ok(3)) == 1 & somewhere(Ok(0)) == 0 & somewhere(Error(Gone)) == 0
 
 # `|` three ways in one argument: a lambda's bars, a pattern's
 # alternatives, and the `Bool` or, a lambda's body taking all after its
 # bars. On a `Nat`, `|` is a bitwise or.
 three_bars : List(Result(Nat, Nat)) -> List(Bool)
-three_bars(rs) -> rs.map(|r| r is (Ok(1) | Err(_)) | r is Ok(5))
+three_bars(rs) -> rs.map(|r| r is (Ok(1) | Error(_)) | r is Ok(5))
 
 either_way : (Bool, Bool) -> List(Bool)
 either_way(b, c) -> [False, True].map(|x| x | b | c)
@@ -151,7 +151,7 @@ either_way(b, c) -> [False, True].map(|x| x | b | c)
 odd_up : List(Nat) -> List(Nat)
 odd_up(xs) -> xs.map(|x| x | 1)
 
-expect three_bars([Ok(1), Ok(5), Ok(2), Err(0)]) == [True, True, False, True]
+expect three_bars([Ok(1), Ok(5), Ok(2), Error(0)]) == [True, True, False, True]
 expect either_way(False, False) == [False, True] & odd_up([2, 3]) == [3, 3]
 
 # After a value a minus subtracts, touching or spaced alike; anywhere else

@@ -1,5 +1,5 @@
 # `n` cards moved between two piles, one at a time: each move returns both
-# piles in `Ok`, or `Err` once the pile it takes from is spent.
+# piles in `Ok`, or `Error` once the pile it takes from is spent.
 #
 # Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
@@ -9,7 +9,7 @@ Fault = [Spent]
 
 # The first of `from` that is not zero put onto `onto`, one larger.
 moved : (List(Nat), List(Nat)) -> Result((List(Nat), List(Nat)), Fault)
-moved([], _) -> Err(Spent)
+moved([], _) -> Error(Spent)
 moved([0, *rest], onto) -> moved(rest, onto)
 moved([first, *rest], onto) -> Ok((rest, [(first + 1) % 5, *onto]))
 
@@ -19,7 +19,7 @@ dealt : (Nat, List(Nat), List(Nat), Nat) -> Nat
 dealt(0, from, onto, sum) -> sum + from.size() + 2 * onto.size()
 dealt(rounds, from, onto, sum) -> moved(from, onto) is (
   Ok((rest, more)) then dealt(rounds - 1, more, rest, (sum + more.get(0).ok_or(0)) % 65521)
-  Err(_) then dealt(rounds - 1, [1, 2, 3, 4, 5, 6], [], sum + 1)
+  Error(_) then dealt(rounds - 1, [1, 2, 3, 4, 5, 6], [], sum + 1)
 )
 
 main!(host) -> (

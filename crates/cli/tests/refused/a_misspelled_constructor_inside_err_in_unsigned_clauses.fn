@@ -1,4 +1,0 @@
-Color : [Red, Green]
-
-pick(0) -> Err(Red)
-pick(_) -> Err(Gren)

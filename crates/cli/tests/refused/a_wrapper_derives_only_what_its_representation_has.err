@@ -1,8 +1,8 @@
-error: the compiler cannot derive `cmp` for `Point`
+error: the compiler cannot derive `compare` for `Point`
  --> a_wrapper_derives_only_what_its_representation_has.fn:2:3
   |
-2 |   cmp : (Point, Point) -> Order
-  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2 |   compare : (Point, Point) -> Order
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: `Point` contains `{x: Nat, y: Nat}`, and a record has no order
-  = help: write a `cmp` clause in the block of `Point`: `cmp(Point(a), Point(b)) -> a.x.cmp(b.x)`
+  = help: write a `compare` clause in the block of `Point`: `compare(Point(a), Point(b)) -> a.x.compare(b.x)`

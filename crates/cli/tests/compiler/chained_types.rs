@@ -33,7 +33,7 @@ const BRANCHING: &str = r#"
         branches(trail, Succ(left), built) -> branches(trail, left, [Step(left, trail), *built])
 
         longest : (List(Trail), Trail) -> Result(Trail, [None])
-        longest([], Start) -> Err(None)
+        longest([], Start) -> Error(None)
         longest([], best) -> Ok(best)
         longest([each, *rest], best) if total(each, 0) > total(best, 0) then longest(rest, each)
         longest([_, *rest], best) -> longest(rest, best)
@@ -46,7 +46,7 @@ const BRANCHING: &str = r#"
           best = longest(second, Start) is (
             Ok(Step(top, rest)) then top * 100 + total(rest, 0)
             Ok(Start) then 1
-            Err(None) then 2
+            Error(None) then 2
           )
           twins = first.fold(0, |count, each| if same(each, Step(n, known)) then count + 1 else count)
           sum * 1000 + best * 10 + twins

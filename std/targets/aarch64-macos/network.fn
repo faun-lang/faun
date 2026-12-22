@@ -19,7 +19,7 @@ Listen : [Listen].(
 )
 
 bound! : (Address, Result(Handle, Nat)) => Result(TcpListener, BindError)
-bound!(_, Err(code)) -> Err(bind_error(code))
+bound!(_, Error(code)) -> Error(bind_error(code))
 bound!(address, Ok(socket)) -> (
   reused = reuse!(socket)
   named = socket.bind!(sockaddr(address))
@@ -29,9 +29,9 @@ bound!(address, Ok(socket)) -> (
 
 settled! : (Handle, Result(Nat, Nat)) => Result(TcpListener, BindError)
 settled!(socket, Ok(_)) -> Ok(TcpListener(socket, Unwatched))
-settled!(socket, Err(code)) -> (
+settled!(socket, Error(code)) -> (
   socket.close!()
-  Err(bind_error(code))
+  Error(bind_error(code))
 )
 
 # Whether a watcher was told of a socket, after which it never waits.
@@ -40,7 +40,7 @@ Watched : [Unwatched, Watched]
 # A socket that accepts incoming connections. Call `close!` when finished.
 TcpListener : [TcpListener(Handle, Watched)].(
   # Accepts the next connection. If none is ready, a watched listener returns
-  # `Err(WouldWait)` and an unwatched listener waits.
+  # `Error(WouldWait)` and an unwatched listener waits.
   accept! : TcpListener => Result(TcpStream, AcceptError)
   accept!(TcpListener(socket, _)) -> accepting!(socket)
 
@@ -59,7 +59,7 @@ TcpListener : [TcpListener(Handle, Watched)].(
 
 closing! : Handle => Result({}, CloseError)
 closing!(handle) -> (
-  outcome(handle.close!()).map_ok(|_| {}).map_err(close_error)
+  outcome(handle.close!()).map_ok(|_| {}).map_error(close_error)
 )
 
 # The next connection, or an error, asking again where a connection was given
@@ -71,9 +71,9 @@ accepting!(socket) -> (
 
 taken! : (Handle, Result(Handle, Nat)) => Result(TcpStream, AcceptError)
 taken!(_, Ok(stream)) -> Ok(TcpStream(stream, Unwatched))
-taken!(socket, Err(code))
+taken!(socket, Error(code))
   if accepts_again(code) then accepting!(socket)
-  else Err(accept_error(code))
+  else Error(accept_error(code))
 
 # A two-way byte stream over a TCP connection. Call `close!` when
 # finished.
@@ -81,20 +81,20 @@ TcpStream : [TcpStream(Handle, Watched)].(
   # Reads up to the requested number of bytes, or returns `Ok(End)` when the
   # peer finishes sending. A request for zero returns `Ok(Data([]))`.
   #
-  # If no bytes are ready, a watched stream returns `Err(WouldWait)` and an
+  # If no bytes are ready, a watched stream returns `Error(WouldWait)` and an
   # unwatched stream waits.
   read_some! : (TcpStream, Nat) => Result(Chunk, ReceiveError)
   read_some!(TcpStream(socket, _), count) -> received!(socket, count)
 
   # Writes a prefix of the bytes and returns the number written. If no space
-  # is available, a watched stream returns `Err(WouldWait)` and an unwatched
+  # is available, a watched stream returns `Error(WouldWait)` and an unwatched
   # stream waits.
   write_some! : (TcpStream, List(U8)) => Result(Nat, SendError)
   write_some!(TcpStream(socket, _), bytes) -> (
-    outcome(socket.write!(bytes)).map_err(send_error)
+    outcome(socket.write!(bytes)).map_error(send_error)
   )
 
-  # Writes all the bytes. A watched stream can return `Err(WouldWait)` after
+  # Writes all the bytes. A watched stream can return `Error(WouldWait)` after
   # a partial write. Use `write_some!` to track progress.
   write! : (TcpStream, List(U8)) => Result({}, SendError)
   write!(stream, bytes) -> send_everything!(stream, bytes, 0)
@@ -103,7 +103,7 @@ TcpStream : [TcpStream(Handle, Watched)].(
   # final state. An empty stream gives the initial state.
   #
   # Strips line endings as `Str.lines` does. Stops at the first read error
-  # or returns `Err(InvalidUtf8)` for a line with invalid UTF-8.
+  # or returns `Error(InvalidUtf8)` for a line with invalid UTF-8.
   fold_lines! : (TcpStream, s, (s, Str) -> s) => Result(s, [Reset, TimedOut, WouldWait, Other(Nat), InvalidUtf8])
   fold_lines!(stream, state, step) -> without_writing(fold_every_line!(stream, state, step))
 
@@ -116,8 +116,8 @@ TcpStream : [TcpStream(Handle, Watched)].(
   # Transforms each line without its ending and writes the result followed
   # by a newline. Writes pending lines before reading more input.
   #
-  # Returns `Err(InvalidUtf8)` for invalid text, `Err(Reading(error))` for a
-  # read failure or `Err(Writing(error))` for a write failure.
+  # Returns `Error(InvalidUtf8)` for invalid text, `Error(Reading(error))` for a
+  # read failure or `Error(Writing(error))` for a write failure.
   map_lines! : (TcpStream, w, Str -> Str) => Result({}, LinesError(ReceiveError, f)) where
     w.write! : (w, List(U8)) => Result({}, f)
   map_lines!(stream, output, step) -> map_every_line!(stream, output, step)
@@ -145,15 +145,15 @@ TcpStream : [TcpStream(Handle, Watched)].(
 # a line is not UTF-8.
 without_writing : Result(s, LinesError(ReceiveError, [])) -> Result(s, [Reset, TimedOut, WouldWait, Other(Nat), InvalidUtf8])
 without_writing(Ok(state)) -> Ok(state)
-without_writing(Err(InvalidUtf8)) -> Err(InvalidUtf8)
-without_writing(Err(Reading(error))) -> Err(error)?
-without_writing(Err(Writing(never))) -> never
+without_writing(Error(InvalidUtf8)) -> Error(InvalidUtf8)
+without_writing(Error(Reading(error))) -> Error(error)?
+without_writing(Error(Writing(never))) -> never
 
 received! : (Handle, Nat) => Result(Chunk, ReceiveError)
 received!(_, 0) -> Ok(Data([]))
 received!(socket, count) -> (
   (bytes, answer) = socket.read!([], longest_read - (longest_read - count))
-  filled(bytes, outcome(answer).map_err(receive_error))
+  filled(bytes, outcome(answer).map_error(receive_error))
 )
 
 # The capability to receive stop requests, such as Ctrl-C, through a
@@ -162,7 +162,7 @@ Signals : [Signals]
 
 # A source of socket readiness events and stop requests. Watched sockets
 # never wait. Each transition to readiness produces one notification.
-# Read, write or accept until `Err(WouldWait)` before waiting again.
+# Read, write or accept until `Error(WouldWait)` before waiting again.
 Watcher : [Watcher(Handle)].(
   # Registers the listener and returns its watched value. The watcher reports
   # readiness by socket identifier.
@@ -184,7 +184,7 @@ Watcher : [Watcher(Handle)].(
   # closed. During this time the requests do not stop the program.
   watch_stops! : (Watcher, Signals) => Result(Stops, WatchError)
   watch_stops!(Watcher(watcher), _) -> (
-    catch_stops!(watcher).map_err(|code| Other(code))
+    catch_stops!(watcher).map_error(|code| Other(code))
   )
 
   # Waits for changes and returns the events. A nonpositive timeout checks
@@ -205,10 +205,10 @@ start_watcher!(_) -> (
 
 opened_watcher : Result(Handle, Nat) -> Result(Watcher, WatchError)
 opened_watcher(Ok(watcher)) -> Ok(Watcher(watcher))
-opened_watcher(Err(code)) -> Err(Other(code))
+opened_watcher(Error(code)) -> Error(Other(code))
 
 # Rounded up, so that a wait never ends early, and no more than a day.
 milliseconds : Duration -> Nat
 milliseconds(timeout)
   if timeout <= Duration.zero then 0
-  else ((timeout.to_nanos().abs() + 999999) / 1000000).min(86400000)
+  else ((timeout.to_nanoseconds().abs() + 999999) / 1000000).min(86400000)

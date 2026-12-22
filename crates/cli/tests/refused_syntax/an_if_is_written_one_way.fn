@@ -32,17 +32,17 @@ returning_else(n) if n > 3 then "big" else return "small"
 
 arm(r) -> r is (
   Ok(n) then if n > 3 then "big" else "small"
-  Err(_) then "none"
+  Error(_) then "none"
 )
 
 unguarded_arm(r) -> r is (
   Ok(_) then "some"
     if True then "more"
-  Err(_) then "none"
+  Error(_) then "none"
 )
 
 pattern_alone(r) -> r is (
-  Err(_) then "none"
+  Error(_) then "none"
   Ok(n)
     if n > 3 then "big"
     else "small"
@@ -52,7 +52,7 @@ first_pattern_alone(r) -> r is (
   Ok(n)
     if n > 3 then "big"
     else "small"
-  Err(_) then "none"
+  Error(_) then "none"
 )
 
 unfinished(p, q) -> (

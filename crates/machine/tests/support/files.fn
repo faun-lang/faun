@@ -51,7 +51,7 @@ write_and_close!(file, bytes) -> (
 )
 
 refused! : (Result(File, IoError), Result(File, IoError), Result(File, IoError)) => Result(Nat, IoError)
-refused!(Err(_), Err(_), Err(_)) -> Ok(0)
+refused!(Error(_), Error(_), Error(_)) -> Ok(0)
 refused!(again, above, long) -> (
   shut!(again)
   shut!(above)
@@ -65,4 +65,4 @@ shut!(Ok(file)) -> (
   _ = file.close!()
   1
 )
-shut!(Err(_)) -> 0
+shut!(Error(_)) -> 0

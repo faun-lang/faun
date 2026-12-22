@@ -39,15 +39,15 @@ Leftist(k, v) : [Leaf, Node(Nat, k, v, Leftist(k, v), Leftist(k, v))].(
   push : (Leftist(k, v), k, v) -> Leftist(k, v) where Ordered(k)
   push(heap, key, value) -> merge(heap, Node(1, key, value, Leaf, Leaf))
 
-  # Returns the minimum entry without removing it, or `Err(Empty)`.
+  # Returns the minimum entry without removing it, or `Error(Empty)`.
   peek : Leftist(k, v) -> Result((k, v), [Empty])
-  peek(Leaf) -> Err(Empty)
+  peek(Leaf) -> Error(Empty)
   peek(Node(_, key, value, _, _)) -> Ok((key, value))
 
-  # Returns the minimum entry and the remaining heap, or `Err(Empty)`.
+  # Returns the minimum entry and the remaining heap, or `Error(Empty)`.
   # The order of entries with equal keys is unspecified.
   pop : Leftist(k, v) -> Result({key: k, value: v, rest: Leftist(k, v)}, [Empty]) where Ordered(k)
-  pop(Leaf) -> Err(Empty)
+  pop(Leaf) -> Error(Empty)
   pop(Node(_, key, value, left, right)) -> Ok({key, value, rest: merge(left, right)})
 
   # The heap of `entries`, each `(key, value)`, built by merging pairs of
@@ -90,7 +90,7 @@ drained(heap, found) -> (
 nothing : Leftist(Nat, Str)
 nothing = Leftist.empty
 
-expect nothing.pop().is_err() & nothing.peek() == Err(Empty) & nothing.is_empty() & nothing.size() == 0
+expect nothing.pop().is_error() & nothing.peek() == Error(Empty) & nothing.is_empty() & nothing.size() == 0
 expect (
   heap = Leftist.of_list([(5, "e"), (1, "a"), (4, "d"), (2, "b"), (3, "c")])
   heap.size() == 5 & heap.peek() == Ok((1, "a")) & heap.to_list().map(|(_, name)| name) == ["a", "b", "c", "d", "e"]

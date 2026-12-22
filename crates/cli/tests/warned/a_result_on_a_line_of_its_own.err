@@ -1,8 +1,8 @@
-warning: this `dbg` writes nothing without `--debug`
+warning: this `debug` writes nothing without `--debug`
  --> a_result_on_a_line_of_its_own.fn:9:3
   |
-9 |   dbg(bytes.get(0))
-  |   ^^^
+9 |   debug(bytes.get(0))
+  |   ^^^^^
   |
   = help: remove it, or pass `--debug`
 

@@ -1,7 +1,7 @@
 # Sets with members in insertion order.
 #
 # Members have the same requirements as `Map` keys. See also `SortedSet`
-# for members ordered by `cmp`.
+# for members ordered by `compare`.
 
 import map {Map}
 import bounds {Printable, Hashable}

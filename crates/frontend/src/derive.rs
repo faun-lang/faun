@@ -1,7 +1,7 @@
 //! Generate structural members requested by bodyless signatures.
 //!
-//! Derive `equals`, `cmp`, `inspect`, and `hash_into` from constructors or a
-//! wrapped representation. A type with `cmp` derives equality from it.
+//! Derive `equals`, `compare`, `inspect`, and `hash_into` from constructors or a
+//! wrapped representation. A type with `compare` derives equality from it.
 //! Generated bodies are checked against their written signatures and bounds.
 
 use crate::ast::Arrow;
@@ -63,15 +63,15 @@ pub(crate) fn requested(
     Ok(program)
 }
 
-/// Derive equality from `cmp(a, b).eq()` using its canonical binding.
+/// Derive equality from `compare(a, b).eq()` using its canonical binding.
 fn ordered(program: &mut n::Program, cx: &mut Context) -> Result<(), Diagnostic> {
-    let (Some(cmp), Some(equals)) = (cx.prelude.cmp, cx.prelude.equals) else {
+    let (Some(compare), Some(equals)) = (cx.prelude.compare, cx.prelude.equals) else {
         return Ok(());
     };
     let members = owned_members(program, &cx.symbols);
     let mut ordered: Vec<(Symbol, usize)> = members
         .iter()
-        .filter(|((_, spelling), _)| *spelling == cmp)
+        .filter(|((_, spelling), _)| *spelling == compare)
         .map(|(&(owner, _), &index)| (owner, index))
         .collect();
     ordered.sort_unstable_by_key(|&(_, index)| index);
@@ -79,10 +79,10 @@ fn ordered(program: &mut n::Program, cx: &mut Context) -> Result<(), Diagnostic>
         if let Some(&index) = members.get(&(owner, equals)) {
             let declared = &program.functions[index];
             let type_name = cx.symbols.spelling(owner);
-            let message = format!("`{type_name}` declares both `equals` and `cmp`");
+            let message = format!("`{type_name}` declares both `equals` and `compare`");
             return Err(cx
                 .diagnostic(declared.module, declared_at(declared), message)
-                .note("two values are equal when `cmp` returns `Eq`")
+                .note("two values are equal when `compare` returns `Eq`")
                 .help("remove `equals`"));
         }
         let implied = equals_of(program, cx, at, equals);
@@ -114,7 +114,7 @@ fn equals_of(program: &n::Program, cx: &mut Context, at: usize, equals: Symbol) 
     let (module, owner, order_name, span) =
         (order.module, order.owner, order.name, declared_at(order));
     let text = cx.symbols.text(order_name);
-    let type_path = text.strip_suffix("cmp").unwrap_or(text).to_owned();
+    let type_path = text.strip_suffix("compare").unwrap_or(text).to_owned();
     let name = cx.symbols.intern(&format!("{type_path}equals"));
     let order = &program.functions[at];
     let signature = order.signature.as_ref().map(|signature| h::SignatureDecl {
@@ -182,7 +182,7 @@ fn equal_order(
 #[derive(Clone, Copy)]
 enum Member {
     Equals,
-    Cmp,
+    Compare,
     ToStr,
     HashInto,
 }
@@ -192,8 +192,8 @@ impl Member {
         let spelling = Some(spelling);
         if spelling == prelude.equals {
             Some(Self::Equals)
-        } else if spelling == prelude.cmp {
-            Some(Self::Cmp)
+        } else if spelling == prelude.compare {
+            Some(Self::Compare)
         } else if spelling == prelude.inspect {
             Some(Self::ToStr)
         } else if spelling == prelude.hash_into {
@@ -210,7 +210,7 @@ impl Member {
         let named = |expected_name: Symbol| matches!(&signature.result, h::Type::Named(name, arguments) if *name == expected_name && arguments.is_empty());
         match (self, signature.parameters.as_slice()) {
             (Self::Equals, [a, b]) => own(a) && own(b) && named(prelude.bool_),
-            (Self::Cmp, [a, b]) => own(a) && own(b) && named(prelude.order),
+            (Self::Compare, [a, b]) => own(a) && own(b) && named(prelude.order),
             (Self::ToStr, [a]) => own(a) && named(prelude.str_),
             (Self::HashInto, [a, hasher @ h::Type::Variable(_)]) => {
                 own(a) && signature.result == *hasher
@@ -258,7 +258,7 @@ fn derive(
             })
             .collect(),
         Member::Equals => writer.equals(&constructors(data)),
-        Member::Cmp => writer.cmp(&constructors(data)),
+        Member::Compare => writer.compare(&constructors(data)),
         Member::HashInto => writer.hash_into(&constructors(data)),
     };
     Ok(clauses)
@@ -307,7 +307,7 @@ fn derivable_signature(
     }
     let expected = match member {
         Member::Equals => format!("({own}, {own}) -> Bool"),
-        Member::Cmp => format!("({own}, {own}) -> Order"),
+        Member::Compare => format!("({own}, {own}) -> Order"),
         Member::ToStr => format!("{own} -> Str"),
         Member::HashInto => format!("({own}, h) -> h"),
     };
@@ -358,7 +358,7 @@ impl Writer<'_> {
     }
 
     /// Order constructors by declaration and their fields lexicographically.
-    fn cmp(&mut self, constructors: &[ConstructorShape]) -> Vec<h::Clause> {
+    fn compare(&mut self, constructors: &[ConstructorShape]) -> Vec<h::Clause> {
         let mut clauses = Vec::with_capacity(constructors.len() * 3);
         for (
             at,

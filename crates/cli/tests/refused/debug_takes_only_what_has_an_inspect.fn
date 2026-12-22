@@ -4,4 +4,4 @@ area : Shape -> Nat
 area(Dot) -> 0
 area(Square(side)) -> side * side
 
-main!(host) -> host.exit!(U8.wrap(area(dbg(Dot))))
+main!(host) -> host.exit!(U8.wrap(area(debug(Dot))))

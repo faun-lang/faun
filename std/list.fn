@@ -167,7 +167,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Calls an effectful function with each element, first to last.
   #
-  # Discards every return value, including any `Err`. Use `try_each!` to
+  # Discards every return value, including any `Error`. Use `try_each!` to
   # stop at the first error.
   each! : (List(a), a => b) => {}
   each!([], _) -> {}
@@ -177,7 +177,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   )
 
   # Calls an effectful function from first to last and returns the first
-  # `Err`, skipping the remaining elements.
+  # `Error`, skipping the remaining elements.
   #
   # Returns `Ok({})` if every call succeeds or the list is empty. Effects
   # that occurred before the error remain visible. See also `each!` and
@@ -203,7 +203,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [].fold(7, |total, n| total + n) == 7
 
   # Combines the elements from left to right and returns the final state
-  # in `Ok`, or the first `Err` in list order.
+  # in `Ok`, or the first `Error` in list order.
   #
   # The function takes the current state and an element. An empty list gives
   # `Ok` of the initial value. See also `fold` and `try_map`.
@@ -214,7 +214,7 @@ List(a) : [Nil, Cons(a, List(a))].(
     try_fold(tail, next, f)
   )
   expect ["1", "2"].try_fold(0, |total, text| Nat.from_str(text).map_ok(|n| total + n)) == Ok(3)
-  expect ["1", "x"].try_fold(0, |total, text| Nat.from_str(text).map_ok(|n| total + n)) == Err(Malformed)
+  expect ["1", "x"].try_fold(0, |total, text| Nat.from_str(text).map_ok(|n| total + n)) == Error(Malformed)
   expect [].try_fold(0, |total, text| Nat.from_str(text).map_ok(|n| total + n)) == Ok(0)
 
   # Combines the elements from right to left, starting from an initial value.
@@ -285,34 +285,34 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 2, 3].reverse() == [3, 2, 1]
   expect [].reverse() == []
 
-  # Returns the first element, or `Err(Empty)` when the list is empty.
+  # Returns the first element, or `Error(Empty)` when the list is empty.
   #
   # See also `last` and `get`.
   first : List(a) -> Result(a, [Empty])
-  first([]) -> Err(Empty)
+  first([]) -> Error(Empty)
   first([head, *_]) -> Ok(head)
   expect [7, 8].first() == Ok(7)
-  expect [3, 4].keep_if(|n| n > 5).first() == Err(Empty)
+  expect [3, 4].keep_if(|n| n > 5).first() == Error(Empty)
 
-  # Returns the last element, or `Err(Empty)` when the list is empty.
+  # Returns the last element, or `Error(Empty)` when the list is empty.
   #
   # See also `first`.
   last : List(a) -> Result(a, [Empty])
-  last([]) -> Err(Empty)
+  last([]) -> Error(Empty)
   last([*_, only]) -> Ok(only)
   expect [7, 8].last() == Ok(8)
   expect [7].last() == Ok(7)
-  expect [].last() == Err(Empty)
+  expect [].last() == Error(Empty)
 
-  # Returns the element at an index, or `Err(OutOfBounds)` when the index is
+  # Returns the element at an index, or `Error(OutOfBounds)` when the index is
   # past the end.
   #
   # Indexes count from zero. See also `first` and `set`.
   get : (List(a), Nat) -> Result(a, [OutOfBounds])
   get(values, index) -> front(drop(values, index))
   expect ["a", "b"].get(1) == Ok("b")
-  expect ["a", "b"].get(2) == Err(OutOfBounds)
-  expect [].get(0) == Err(OutOfBounds)
+  expect ["a", "b"].get(2) == Error(OutOfBounds)
+  expect [].get(0) == Error(OutOfBounds)
 
   # Returns the list with the element at an index replaced by a value.
   #
@@ -377,34 +377,34 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 2, 3].update(3, |n| n + 1) == [1, 2, 3]
   expect [[1], [2]].update(1, .append(3)) == [[1], [2, 3]]
 
-  # Returns the mapped elements in `Ok`, or the first `Err` in list order.
+  # Returns the mapped elements in `Ok`, or the first `Error` in list order.
   #
   # The results keep the order of the list. An empty list gives `Ok([])`.
   # See also `map` and `try_fold`.
   try_map : (List(a), a -> Result(b, e)) -> Result(List(b), e)
   try_map(values, f) -> try_map_into(values, f, [])
   expect ["1", "2"].try_map(Nat.from_str) == Ok([1, 2])
-  expect ["1", "x"].try_map(Nat.from_str) == Err(Malformed)
+  expect ["1", "x"].try_map(Nat.from_str) == Error(Malformed)
   expect [].try_map(Nat.from_str) == Ok([])
 
-  # Returns the first element that passes the test, or `Err(NotFound)` when none
+  # Returns the first element that passes the test, or `Error(NotFound)` when none
   # does.
   #
   # See also `find_index`, `any` and `contains`.
   find : (List(a), a -> Bool) -> Result(a, [NotFound])
-  find([], _) -> Err(NotFound)
+  find([], _) -> Error(NotFound)
   find([head, *tail], test) -> if test(head) then Ok(head) else find(tail, test)
   expect [3, 8, 12].find(|n| n > 5) == Ok(8)
-  expect [3].find(|n| n > 5) == Err(NotFound)
+  expect [3].find(|n| n > 5) == Error(NotFound)
 
   # Returns the index of the first element that passes the test, or
-  # `Err(NotFound)` when none does.
+  # `Error(NotFound)` when none does.
   #
   # Indexes count from zero. See also `find` and `bisect`.
   find_index : (List(a), a -> Bool) -> Result(Nat, [NotFound])
   find_index(values, test) -> find_index_from(values, test, 0)
   expect ["a", "b"].find_index(|s| s == "b") == Ok(1)
-  expect ["a"].find_index(|s| s == "b") == Err(NotFound)
+  expect ["a"].find_index(|s| s == "b") == Error(NotFound)
 
   # Uses binary search to find the first index where the test fails.
   #
@@ -585,27 +585,27 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect ["a"].inspect() == "[\"a\"]"
   expect [].inspect() == "[]"
 
-  # Returns the least element, or `Err(Empty)` when the list is empty.
+  # Returns the least element, or `Error(Empty)` when the list is empty.
   #
   # Ties give the first of the least elements. See also `max` and `sort`.
   min : List(a) -> Result(a, [Empty]) where Ordered(a)
-  min([]) -> Err(Empty)
+  min([]) -> Error(Empty)
   min([head, *tail]) -> Ok(tail.fold(head, |least, value| (value < least).select(value, least)))
   expect [4, 9, 2].min() == Ok(2)
-  expect [3, 4].keep_if(|n| n > 5).min() == Err(Empty)
+  expect [3, 4].keep_if(|n| n > 5).min() == Error(Empty)
   expect [2, 1, 1].min() == Ok(1)
 
-  # Returns the greatest element, or `Err(Empty)` when the list is empty.
+  # Returns the greatest element, or `Error(Empty)` when the list is empty.
   #
   # Ties give the first of the greatest elements. See also `min`.
   max : List(a) -> Result(a, [Empty]) where Ordered(a)
-  max([]) -> Err(Empty)
+  max([]) -> Error(Empty)
   max([head, *tail]) -> Ok(tail.fold(head, |most, value| (value > most).select(value, most)))
   expect [4, 9, 2].max() == Ok(9)
   expect [9, 2, 9].max() == Ok(9)
-  expect [3, 4].keep_if(|n| n > 5).max() == Err(Empty)
+  expect [3, 4].keep_if(|n| n > 5).max() == Error(Empty)
 
-  # Returns the elements in ascending order by their type's `cmp`.
+  # Returns the elements in ascending order by their type's `compare`.
   #
   # Elements that compare equal keep their order. Strings sort by byte, so
   # ASCII capitals precede ASCII lowercase letters. See also `sort_on`.
@@ -664,7 +664,7 @@ blocks_from(values, size, complete) if values.size() < size then {complete, rema
 blocks_from(values, size, complete) -> blocks_from(values.drop(size), size, complete.append(values.keep(size)))
 
 front : List(a) -> Result(a, [OutOfBounds])
-front([]) -> Err(OutOfBounds)
+front([]) -> Error(OutOfBounds)
 front([head, *_]) -> Ok(head)
 
 try_map_into : (List(a), a -> Result(b, e), List(b)) -> Result(List(b), e)
@@ -683,7 +683,7 @@ bisect_between(values, test, low, high) -> (
 )
 
 find_index_from : (List(a), a -> Bool, Nat) -> Result(Nat, [NotFound])
-find_index_from([], _, _) -> Err(NotFound)
+find_index_from([], _, _) -> Error(NotFound)
 find_index_from([head, *tail], test, at)
   if test(head) then Ok(at)
   else find_index_from(tail, test, at + 1)

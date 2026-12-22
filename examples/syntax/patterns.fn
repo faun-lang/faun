@@ -24,10 +24,10 @@ expect flat(Dot) & flat(Rect(0, 3)) & !flat(Rect(1, 1)) & !flat(Circle(0))
 
 unwrap : Result(Result(Nat, Str), Str) -> Nat
 unwrap(Ok(Ok(n))) -> n
-unwrap(Ok(Err(_))) -> 1
-unwrap(Err(_)) -> 0
+unwrap(Ok(Error(_))) -> 1
+unwrap(Error(_)) -> 0
 
-expect unwrap(Ok(Ok(7))) == 7 & unwrap(Ok(Err("no"))) == 1 & unwrap(Err("no")) == 0
+expect unwrap(Ok(Ok(7))) == 7 & unwrap(Ok(Error("no"))) == 1 & unwrap(Error("no")) == 0
 
 # Lists: empty, fixed, and with a rest, named or not.
 describe : List(Nat) -> Nat

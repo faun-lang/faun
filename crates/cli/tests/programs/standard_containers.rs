@@ -49,7 +49,7 @@ fn sorted_keep_key_order() {
          expect built.size() == 5
          expect built.keys() == [1, 3, 5, 7, 9]
          expect built.get(1) == Ok("uno")
-         expect built.get(4).is_err()
+         expect built.get(4).is_error()
          expect built.remove(5).keys() == [1, 3, 7, 9]
          expect built.remove(4).size() == 5
          expect built.fold(0, |total, key, _| total + key) == 25
@@ -76,7 +76,7 @@ fn hashed_keep_insertion_order() {
          counts = Map.of_list([("b", 2), ("a", 1), ("c", 3)])
 
          expect counts.get("a") == Ok(1)
-         expect counts.get("z") == Err(Missing)
+         expect counts.get("z") == Error(Missing)
          expect counts.get("z").ok_or(0) == 0
          expect counts.size() == 3 & !counts.is_empty() & Map.empty.is_empty()
          expect counts.keys() == ["b", "a", "c"]

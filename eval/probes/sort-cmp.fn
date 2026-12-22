@@ -1,6 +1,6 @@
 # `n` items, item `i` scoring `i * 7919 % 101`, in order of score, then of
 # position, and the positions so ordered hashed:
-# each item a type of its own, whose `cmp` compares scores, then
+# each item a type of its own, whose `compare` compares scores, then
 # positions.
 #
 # Sizes: x86_64-linux 20000, wasm32-wasi 5000, mos6502-sim65 100
@@ -8,8 +8,8 @@
 package {}
 
 Item : {id: Nat, score: Nat}.(
-  cmp : (Item, Item) -> Order
-  cmp(Item(a), Item(b)) -> a.score.cmp(b.score).or(a.id.cmp(b.id))
+  compare : (Item, Item) -> Order
+  compare(Item(a), Item(b)) -> a.score.compare(b.score).or(a.id.compare(b.id))
 )
 
 ordered : Nat -> List(Nat)

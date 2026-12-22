@@ -25,9 +25,9 @@ copy!(files, output) -> (
 )
 
 made! : (Result(File, IoError), File, Stdout) => Result(Nat, IoError)
-made!(Err(error), source, _) -> (
+made!(Error(error), source, _) -> (
   _ = source.close!()
-  Err(error)
+  Error(error)
 )
 made!(Ok(target), source, output) -> (
   copying = trickle!(source, target)

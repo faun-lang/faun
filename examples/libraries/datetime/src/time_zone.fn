@@ -57,7 +57,7 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
   system! : Files => Result(TimeZoneDatabase, [NotFound])
   system!(files) -> (
     found = existing!(files, system_directories.flat_map(|dir| [dir, dir.drop_prefix("/")]), [])
-    found is [_, *_] else return Err(NotFound)
+    found is [_, *_] else return Error(NotFound)
     Ok(Database(files, found))
   )
 
@@ -65,7 +65,7 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
   from_dir! : (Files, Str) => Result(TimeZoneDatabase, [NotFound])
   from_dir!(files, directory) -> (
     found = existing!(files, [directory], [])
-    found is [_, *_] else return Err(NotFound)
+    found is [_, *_] else return Error(NotFound)
     Ok(Database(files, found))
   )
 
@@ -80,9 +80,9 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
   # `_-+/`.
   get! : (TimeZoneDatabase, Str) => Result(TimeZone, TzifError)
   get!(Database(files, dirs), name) -> (
-    valid_name(name) else return Err(InvalidName)
+    valid_name(name) else return Error(InvalidName)
     bytes = first_reading!(files, dirs, name)?
-    TimeZone.of_tzif(name, bytes).map_err(|_| Malformed)
+    TimeZone.of_tzif(name, bytes).map_error(|_| Malformed)
   )
 )
 
@@ -107,10 +107,10 @@ existing!(files, [dir, *rest], found) -> (
 
 # The bytes of `name` in the first of `dirs` that has it.
 first_reading! : (Files, List(Str), Str) => Result(List(U8), TzifError)
-first_reading!(_, [], _) -> Err(NotFound)
+first_reading!(_, [], _) -> Error(NotFound)
 first_reading!(files, [dir, *rest], name) -> (
   read = contents!(files.open!("${dir}/${name}", Read))
-  if read is Err(Unreadable(NotFound) | Unreadable(Escapes) | Unreadable(NotADirectory)) return first_reading!(files, rest, name)
+  if read is Error(Unreadable(NotFound) | Unreadable(Escapes) | Unreadable(NotADirectory)) return first_reading!(files, rest, name)
   read
 )
 
@@ -147,11 +147,11 @@ TimeZone : [
   posix : Str -> Result(TimeZone, [Malformed])
   posix(text) -> (
     (tz, rest) = read_posix(text.to_utf8())?
-    rest is [] else return Err(Malformed)
+    rest is [] else return Error(Malformed)
     Ok(Posix(text, tz))
   )
   expect TimeZone.posix("EST5EDT,M3.2.0,M11.1.0").is_ok()
-  expect TimeZone.posix("EST5EDT,M3.2.0") == Err(Malformed)
+  expect TimeZone.posix("EST5EDT,M3.2.0") == Error(Malformed)
 
   # The zone named `name`, such as `America/Toronto`, from the bytes of
   # its TZif file: version 1, or the 64-bit data of version 2 and later
@@ -172,7 +172,7 @@ TimeZone : [
   # The IANA name of a zone read from the database, as Jiff's `iana_name`.
   iana_name : TimeZone -> Result(Str, [NotIana])
   iana_name(Zone(name, _)) -> Ok(name)
-  iana_name(_) -> Err(NotIana)
+  iana_name(_) -> Error(NotIana)
 
   # The offset from UTC the zone's clocks have at `timestamp`.
   to_offset : (TimeZone, Timestamp) -> Offset
@@ -181,7 +181,7 @@ TimeZone : [
   # The offset, whether it is daylight saving time, and the abbreviation,
   # at `timestamp`.
   to_offset_info : (TimeZone, Timestamp) -> OffsetInfo
-  to_offset_info(tz, timestamp) -> info(tz, timestamp.to_unix_nanos() / 1000000000)
+  to_offset_info(tz, timestamp) -> info(tz, timestamp.to_unix_nanoseconds() / 1000000000)
 
   # The offsets a civil time, given as seconds after 1970-01-01T00:00:00
   # on the zone's clocks, could be at. A clock change is taken to be at
@@ -202,7 +202,7 @@ TimeZone : [
   # The moment after `timestamp` the zone's clocks next change, where they
   # do, as Jiff's `following` finds its first.
   next_transition : (TimeZone, Timestamp) -> Result(Timestamp, [None])
-  next_transition(tz, timestamp) -> transition_after(tz, timestamp.to_unix_nanos() / 1000000000).map_ok(Timestamp.of_unix_secs)
+  next_transition(tz, timestamp) -> transition_after(tz, timestamp.to_unix_nanoseconds() / 1000000000).map_ok(Timestamp.of_unix_seconds)
 )
 
 # What `tz` says of `at`, seconds after the epoch.
@@ -234,14 +234,14 @@ split_at_moment(later, _, passed) -> (passed, later)
 
 # The first moment after `at` the zone's clocks change.
 transition_after : (TimeZone, Int) -> Result(Int, [None])
-transition_after(Utc | Fixed(_), _) -> Err(None)
+transition_after(Utc | Fixed(_), _) -> Error(None)
 transition_after(Posix(_, tz), at) -> rule_change_after(tz, at)
 transition_after(Zone(_, tzif), at) -> (
   (_, later) = split_at_moment(tzif.transitions, at, [])
   (later, tzif.rule) is (
     ([next, *_], _) then Ok(next.at)
     ([], Rule(tz)) then rule_change_after(tz, at)
-    ([], NoRule) then Err(None)
+    ([], NoRule) then Error(None)
   )
 )
 
@@ -249,7 +249,7 @@ transition_after(Zone(_, tzif), at) -> (
 # first week's end reading otherwise, then the second within that week by
 # halving. A rule whose clocks read alike all the next year changes none.
 rule_change_after : (PosixTz, Int) -> Result(Int, [None])
-rule_change_after({dst: NoDst, *}, _) -> Err(None)
+rule_change_after({dst: NoDst, *}, _) -> Error(None)
 rule_change_after(tz, at) -> (
   now = local_type_at(tz, at)
   week = 7 * seconds_per_day
@@ -260,7 +260,7 @@ rule_change_after(tz, at) -> (
 # The first probe a week apart from `probe` whose clocks read otherwise
 # than `now`, within `weeks` of them.
 earliest_change : (PosixTz, LocalType, Int, Int, Nat) -> Result(Int, [None])
-earliest_change(_, _, _, _, 0) -> Err(None)
+earliest_change(_, _, _, _, 0) -> Error(None)
 earliest_change(tz, now, from, probe, weeks)
   if local_type_at(tz, probe) == now then
     earliest_change(tz, now, probe, probe + 7 * seconds_per_day, weeks - 1)
@@ -280,9 +280,9 @@ contents! : Result(File, OpenError) => Result(List(U8), TzifError)
 contents!(Ok(file)) -> (
   read = file.read_all!()
   _ = file.close!()
-  read.map_err(|_| Unread)
+  read.map_error(|_| Unread)
 )
-contents!(Err(error)) -> Err(Unreadable(error))
+contents!(Error(error)) -> Error(Unreadable(error))
 
 # Reading TZif ---------------------------------------------------------------
 
@@ -305,11 +305,11 @@ header : List(U8) -> Result((U8, Counts, List(U8)), [Malformed])
 header(['T', 'Z', 'i', 'f', version, *rest]) if version == 0 | version >= '2' then (
   after_unused = rest.drop(15)
   counts = after_unused.keep(24).blocks(4).complete.map(|word| big_endian(word))
-  counts is [isut, isstd, leap, time, kinds, chars] else return Err(Malformed)
-  kinds >= 1 & (isut == 0 | isut == kinds) & (isstd == 0 | isstd == kinds) else return Err(Malformed)
+  counts is [isut, isstd, leap, time, kinds, chars] else return Error(Malformed)
+  kinds >= 1 & (isut == 0 | isut == kinds) & (isstd == 0 | isstd == kinds) else return Error(Malformed)
   Ok((version, {isut, isstd, leap, time, kinds, chars}, after_unused.drop(24)))
 )
-header(_) -> Err(Malformed)
+header(_) -> Error(Malformed)
 
 # How many bytes a data block with `counts` and `width`-byte times takes.
 block_size : (Counts, Nat) -> Nat
@@ -318,7 +318,7 @@ block_size(c, width) -> c.time * width + c.time + c.kinds * 6 + c.chars + c.leap
 # A data block's transitions and local times, and the bytes after it.
 block : (List(U8), Counts, Nat) -> Result((Tzif, List(U8)), [Malformed])
 block(bytes, c, width) -> (
-  bytes.size() >= block_size(c, width) else return Err(Malformed)
+  bytes.size() >= block_size(c, width) else return Error(Malformed)
   times = bytes.keep(c.time * width).blocks(width).complete.map(|word| signed(word))
   after_times = bytes.drop(c.time * width)
   indices = after_times.keep(c.time).map(U8.to_nat)
@@ -329,7 +329,7 @@ block(bytes, c, width) -> (
   transitions = times.zip(indices).try_map(|(at, index)| kinds.get(index).map_ok(|kind| {at, kind}))
   initial = kinds.first()
   tzif = transitions.map2(initial, |all, first| {initial: first, transitions: all, rule: NoRule})
-  Ok((tzif.err_as(Malformed)?, bytes.drop(block_size(c, width))))
+  Ok((tzif.error_as(Malformed)?, bytes.drop(block_size(c, width))))
 )
 
 # A local time record: four bytes of offset, a byte saying whether it is
@@ -337,11 +337,11 @@ block(bytes, c, width) -> (
 local_type : (List(U8), List(U8)) -> Result(LocalType, [Malformed])
 local_type([a, b, c, d, dst, index], names) -> (
   offset = signed([a, b, c, d])
-  offset.abs() <= 93599 & dst <= 1 & index.to_nat() < names.size() else return Err(Malformed)
+  offset.abs() <= 93599 & dst <= 1 & index.to_nat() < names.size() else return Error(Malformed)
   abbreviation = ascii(names.drop(index.to_nat()).keep_while(|byte| byte != 0))
   Ok({offset, dst: dst == 1, abbreviation})
 )
-local_type(_, _) -> Err(Malformed)
+local_type(_, _) -> Error(Malformed)
 
 # The POSIX TZ string between two newlines after the data, or no rule
 # where it is empty.
@@ -349,10 +349,10 @@ footer : List(U8) -> Result([NoRule, Rule(PosixTz)], [Malformed])
 footer(['\n', '\n', *_]) -> Ok(NoRule)
 footer(['\n', *rest]) -> (
   (tz, after) = read_posix(rest)?
-  after is ['\n', *_] else return Err(Malformed)
+  after is ['\n', *_] else return Error(Malformed)
   Ok(Rule(tz))
 )
-footer(_) -> Err(Malformed)
+footer(_) -> Error(Malformed)
 
 big_endian : List(U8) -> Nat
 big_endian(bytes) -> bytes.fold(0, |value, byte| value * 256 + byte.to_nat())
@@ -410,11 +410,11 @@ toronto : TimeZone
 toronto = TimeZone.of_tzif("Test/Toronto", toronto_bytes).ok_or(Utc)
 
 abbreviation_at : (TimeZone, Int) -> Str
-abbreviation_at(tz, at) -> tz.to_offset_info(Timestamp.of_unix_secs(at)).abbreviation
+abbreviation_at(tz, at) -> tz.to_offset_info(Timestamp.of_unix_seconds(at)).abbreviation
 
 expect toronto.name() == "Test/Toronto"
 # Local mean time until 1895, then standard time.
-expect toronto.to_offset(Timestamp.of_unix_secs(-2366736149)).seconds() == -19052
+expect toronto.to_offset(Timestamp.of_unix_seconds(-2366736149)).seconds() == -19052
 expect abbreviation_at(toronto, -2366736148) == "EST"
 # From the transitions: 2006-04-30 07:00 UTC began daylight saving time.
 expect abbreviation_at(toronto, 1146380399) == "EST"
@@ -422,9 +422,9 @@ expect abbreviation_at(toronto, 1146380400) == "EDT"
 # From the footer: 2024-03-10 07:00 UTC and 2024-11-03 06:00 UTC.
 expect abbreviation_at(toronto, 1710053999) == "EST"
 expect abbreviation_at(toronto, 1710054000) == "EDT"
-expect toronto.to_offset(Timestamp.of_unix_secs(1730613600)).seconds() == -18000
-expect toronto.next_transition(Timestamp.of_unix_secs(1710000000)) == Ok(Timestamp.of_unix_secs(1710054000))
-expect toronto.next_transition(Timestamp.of_unix_secs(1146000000)) == Ok(Timestamp.of_unix_secs(1146380400))
+expect toronto.to_offset(Timestamp.of_unix_seconds(1730613600)).seconds() == -18000
+expect toronto.next_transition(Timestamp.of_unix_seconds(1710000000)) == Ok(Timestamp.of_unix_seconds(1710054000))
+expect toronto.next_transition(Timestamp.of_unix_seconds(1146000000)) == Ok(Timestamp.of_unix_seconds(1146380400))
 
 # 2024-03-10 02:30 never happened in Toronto, and 2024-11-03 01:30 happened
 # twice.
@@ -432,5 +432,5 @@ expect toronto.ambiguous_at(1710037800) == Gap(Offset.from_hours(-5).ok_or(Offse
 expect toronto.ambiguous_at(1730597400) == Fold(Offset.from_hours(-4).ok_or(Offset.utc), Offset.from_hours(-5).ok_or(Offset.utc))
 expect toronto.ambiguous_at(1730600000 + 86400) == Unambiguous(Offset.from_hours(-5).ok_or(Offset.utc))
 
-expect TimeZone.of_tzif("x", "TZif".to_utf8()) == Err(Malformed)
-expect TimeZone.of_tzif("x", toronto_bytes.keep(300)) == Err(Malformed)
+expect TimeZone.of_tzif("x", "TZif".to_utf8()) == Error(Malformed)
+expect TimeZone.of_tzif("x", toronto_bytes.keep(300)) == Error(Malformed)

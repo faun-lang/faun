@@ -33,6 +33,6 @@ expect color_letter(Black) == 'b'
 color_of_letter : U8 -> Result(Color, [Malformed])
 color_of_letter('w') -> Ok(White)
 color_of_letter('b') -> Ok(Black)
-color_of_letter(_) -> Err(Malformed)
+color_of_letter(_) -> Error(Malformed)
 expect color_of_letter('w') == Ok(White)
-expect color_of_letter('x') == Err(Malformed)
+expect color_of_letter('x') == Error(Malformed)

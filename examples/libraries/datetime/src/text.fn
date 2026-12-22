@@ -13,7 +13,7 @@ export {
   byte,
   optional_byte,
   sign,
-  fraction_nanos,
+  fraction_nanoseconds,
   ascii,
 }
 
@@ -40,11 +40,11 @@ year_text(year)
 expect year_text(2024) == "2024" & year_text(5) == "0005"
 expect year_text(-5) == "-000005" & year_text(10000) == "+010000"
 
-# The decimals of a second `nanos` writes after a `.`, none where it is
+# The decimals of a second `nanoseconds` writes after a `.`, none where it is
 # whole: `.5` for half a second, `.000000001` for a nanosecond.
 fraction : Nat -> Str
 fraction(0) -> ""
-fraction(nanos) -> ".".concat(trimmed(padded(Int.of_nat(nanos), 9)))
+fraction(nanoseconds) -> ".".concat(trimmed(padded(Int.of_nat(nanoseconds), 9)))
 expect fraction(500000000) == ".5" & fraction(1) == ".000000001" & fraction(0) == ""
 
 # `text` without the zeros that end it.
@@ -55,18 +55,18 @@ trimmed(text) -> if text.ends_with("0") then trimmed(text.drop_suffix("0")) else
 digits : (List(U8), Nat) -> Result((Nat, List(U8)), [Malformed])
 digits(bytes, count) -> digits_into(bytes, count, 0)
 expect digits("2024-".to_utf8(), 4) == Ok((2024, ['-']))
-expect digits("20".to_utf8(), 4) == Err(Malformed)
+expect digits("20".to_utf8(), 4) == Error(Malformed)
 
 digits_into : (List(U8), Nat, Nat) -> Result((Nat, List(U8)), [Malformed])
 digits_into(bytes, 0, value) -> Ok((value, bytes))
 digits_into([b, *rest], count, value) if b.is_digit() then
   digits_into(rest, count - 1, value * 10 + (b - '0').to_nat())
-digits_into(_, _, _) -> Err(Malformed)
+digits_into(_, _, _) -> Error(Malformed)
 
 # One decimal digit or more, as many as there are, as a number.
 some_digits : List(U8) -> Result((Nat, List(U8)), [Malformed])
 some_digits([b, *rest]) if b.is_digit() then Ok(more_digits(rest, (b - '0').to_nat()))
-some_digits(_) -> Err(Malformed)
+some_digits(_) -> Error(Malformed)
 expect some_digits("12a".to_utf8()) == Ok((12, ['a']))
 
 more_digits : (List(U8), Nat) -> (Nat, List(U8))
@@ -76,7 +76,7 @@ more_digits(bytes, value) -> (value, bytes)
 # The bytes after `wanted`, where they begin with it.
 byte : (List(U8), U8) -> Result(List(U8), [Malformed])
 byte([b, *rest], wanted) if b == wanted then Ok(rest)
-byte(_, _) -> Err(Malformed)
+byte(_, _) -> Error(Malformed)
 
 # Whether the bytes begin with `wanted`, and the bytes after it where they
 # do, or all of them.
@@ -90,23 +90,23 @@ sign : List(U8) -> Result((Int, List(U8)), [Malformed])
 sign(['+', *rest]) -> Ok((1, rest))
 sign(['-', *rest]) -> Ok((-1, rest))
 sign([0xe2, 0x88, 0x92, *rest]) -> Ok((-1, rest))
-sign(_) -> Err(Malformed)
+sign(_) -> Error(Malformed)
 
 # The decimals of a second after a `.` or a `,`, one to nine of them, as
 # nanoseconds; none where neither begins the bytes.
-fraction_nanos : List(U8) -> Result((Nat, List(U8)), [Malformed])
-fraction_nanos(['.' | ',', *rest]) -> decimals(rest, 0, 0)
-fraction_nanos(bytes) -> Ok((0, bytes))
-expect fraction_nanos(".5Z".to_utf8()) == Ok((500000000, ['Z']))
-expect fraction_nanos(",123456789".to_utf8()) == Ok((123456789, []))
-expect fraction_nanos(".".to_utf8()) == Err(Malformed)
-expect fraction_nanos(".1234567891".to_utf8()) == Err(Malformed)
+fraction_nanoseconds : List(U8) -> Result((Nat, List(U8)), [Malformed])
+fraction_nanoseconds(['.' | ',', *rest]) -> decimals(rest, 0, 0)
+fraction_nanoseconds(bytes) -> Ok((0, bytes))
+expect fraction_nanoseconds(".5Z".to_utf8()) == Ok((500000000, ['Z']))
+expect fraction_nanoseconds(",123456789".to_utf8()) == Ok((123456789, []))
+expect fraction_nanoseconds(".".to_utf8()) == Error(Malformed)
+expect fraction_nanoseconds(".1234567891".to_utf8()) == Error(Malformed)
 
 decimals : (List(U8), Nat, Nat) -> Result((Nat, List(U8)), [Malformed])
 decimals([b, *rest], count, value)
   if b.is_digit() & count < 9 then decimals(rest, count + 1, value * 10 + (b - '0').to_nat())
-  if b.is_digit() then Err(Malformed)
-decimals(_, 0, _) -> Err(Malformed)
+  if b.is_digit() then Error(Malformed)
+decimals(_, 0, _) -> Error(Malformed)
 decimals(bytes, count, value) -> Ok((value * 10.pow(9 - count), bytes))
 
 # Bytes known to be ASCII as text; anything else is dropped.

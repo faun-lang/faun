@@ -2,4 +2,4 @@ import std.host {Host}
 
 describe : Result(Nat, [Missing, Invalid(Nat)]) -> Nat
 describe(Ok(n)) -> n
-describe(Err(Missing)) -> 1
+describe(Error(Missing)) -> 1

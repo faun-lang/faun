@@ -30,24 +30,24 @@ command_of(flags) -> flags is (
     format = format_of(container)?
     Ok((mode, format))
   )
-  _ then Err(Usage)
+  _ then Error(Usage)
 )
 
 mode_of : Str -> Result(Mode, [Usage])
 mode_of("-d") -> Ok(Decompress)
 mode_of(flag) -> flag.to_utf8() is (
   ['-', digit] if digit.is_digit() then Ok(Compress(Level.of_nat((digit - '0').to_nat())))
-  _ then Err(Usage)
+  _ then Error(Usage)
 )
 
 format_of : Str -> Result(Format, [Usage])
 format_of("--zlib") -> Ok(Zlib)
 format_of("--raw") -> Ok(Raw)
-format_of(_) -> Err(Usage)
+format_of(_) -> Error(Usage)
 
 main!(host) -> (
   args = host.args!()
-  args = args.drop(1).try_map(Str.from_utf8).err_as(Usage)
+  args = args.drop(1).try_map(Str.from_utf8).error_as(Usage)
   command = args.and_then(command_of)
   command is Ok((mode, format)) else return (
     _ = host.stderr.write!("${usage}\n".to_utf8())
@@ -77,5 +77,5 @@ expect command_of([]) == Ok((Compress(Level.default), Gzip))
 expect command_of(["-9", "--raw"]) == Ok((Compress(Level.best), Raw))
 expect command_of(["-d", "--zlib"]) == Ok((Decompress, Zlib))
 expect command_of(["--zlib"]) == Ok((Compress(Level.default), Zlib))
-expect command_of(["-0"]) == Ok((Compress(Level.none), Gzip)) & command_of(["-x"]) == Err(Usage)
+expect command_of(["-0"]) == Ok((Compress(Level.none), Gzip)) & command_of(["-x"]) == Error(Usage)
 expect gzip_decompress(gzip_compress("hello".to_utf8(), Level.fastest)) == Ok("hello".to_utf8())

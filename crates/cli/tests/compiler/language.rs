@@ -140,21 +140,21 @@ const RUNNING: &[Program] = &[
     Program {
         name: "an unsigned definition needs a method through a bound that uses the definition",
         source: "Tree : [Leaf(Nat), Node(List(Tree))].(
-           cmp(a, b) -> value(a).cmp(value(b))
+           compare(a, b) -> value(a).compare(value(b))
          )
 
          value(Leaf(n)) -> n
          value(Node(trees)) -> trees.max() is (
            Ok(tree) then value(tree)
-           Err(_) then 0
+           Error(_) then 0
          )
 
          Size : [Size(Nat)].(
-           cmp(Size(a), Size(b)) -> a.cmp(b)
+           compare(Size(a), Size(b)) -> a.compare(b)
          )
 
          Row : [Row(List(Size))].(
-           cmp(a, b) -> widest(a).cmp(widest(b))
+           compare(a, b) -> widest(a).compare(widest(b))
          )
 
          widest(Row(sizes)) -> sizes.max().ok_or(Size(0))
@@ -169,7 +169,7 @@ const RUNNING: &[Program] = &[
     Program {
         name: "an unsigned definition needs an unsigned method only through a bound",
         source: "Size : [Size(Nat)].(
-           cmp(Size(a), Size(b)) -> a.cmp(b)
+           compare(Size(a), Size(b)) -> a.compare(b)
          )
 
          Key : [Key(Nat)].(
@@ -284,7 +284,7 @@ const RUNNING: &[Program] = &[
         source: "Level : Nat.(
            from_nat : Nat -> Result(Level, [TooHigh])
            from_nat(n) if n <= 9 then Ok(Level(n))
-           from_nat(_) -> Err(TooHigh)
+           from_nat(_) -> Error(TooHigh)
          
            rung : Level -> Nat
            rung(Level(n)) -> n
@@ -534,7 +534,7 @@ const RUNNING: &[Program] = &[
          main!(host) -> (
            args = host.args!()
            n = args.size()
-           order = n.cmp(n + 1) | forever(n).cmp(0)
+           order = n.compare(n + 1) | forever(n).compare(0)
            host.exit!(if order.lt() then 7 else 0)
          )",
         expected: 7,
@@ -675,8 +675,8 @@ const RUNNING: &[Program] = &[
          Numbers = List(Nat)
 
          cat : Nat -> Result(Nat, MyError)
-         cat(0) -> Err(NotFound)
-         cat(1) -> Err(SomethingElse)
+         cat(0) -> Error(NotFound)
+         cat(1) -> Error(SomethingElse)
          cat(n) -> Ok(n)
 
          sum : Point -> Nat
@@ -712,7 +712,7 @@ const RUNNING: &[Program] = &[
         expected: 34,
     },
     Program {
-        name: "the ordering operators are views of one cmp",
+        name: "the ordering operators are views of one compare",
         source: "bit : Bool -> Nat
          bit(b) -> b.to_nat()
 
@@ -726,27 +726,27 @@ const RUNNING: &[Program] = &[
         expected: 123,
     },
     Program {
-        name: "a type is ordered by defining cmp",
+        name: "a type is ordered by defining compare",
         source: "Size : [Small, Large].(
-           cmp : (Size, Size) -> Order
-           cmp(Small, Large) -> Lt
-           cmp(Large, Small) -> Gt
-           cmp(_, _) -> Eq
+           compare : (Size, Size) -> Order
+           compare(Small, Large) -> Lt
+           compare(Large, Small) -> Gt
+           compare(_, _) -> Eq
          )
 
          main!(host) -> host.exit!(U8.wrap((Small < Large).to_nat() + (Large <= Small).to_nat() * 2))",
         expected: 1,
     },
     Program {
-        name: "? answers an Err early and joins its producers' rows",
+        name: "? answers an Error early and joins its producers' rows",
         source: "cat : Nat -> Result(Nat, [NotFound, SomethingElse])
-         cat(0) -> Err(NotFound)
-         cat(1) -> Err(SomethingElse)
+         cat(0) -> Error(NotFound)
+         cat(1) -> Error(SomethingElse)
          cat(n) -> Ok(n)
 
          dog : Nat -> Result(Nat, [Blah, NotFound])
-         dog(0) -> Err(NotFound)
-         dog(1) -> Err(Blah)
+         dog(0) -> Error(NotFound)
+         dog(1) -> Error(Blah)
          dog(n) -> Ok(n)
 
          foo : Nat -> Result(Nat, [Blah, NotFound, SomethingElse])
@@ -760,9 +760,9 @@ const RUNNING: &[Program] = &[
 
          code : Result(Nat, [Blah, NotFound, SomethingElse]) -> Nat
          code(Ok(n)) -> n
-         code(Err(NotFound)) -> 100
-         code(Err(SomethingElse)) -> 101
-         code(Err(Blah)) -> 102
+         code(Error(NotFound)) -> 100
+         code(Error(SomethingElse)) -> 101
+         code(Error(Blah)) -> 102
 
          main!(host) -> host.exit!(U8.wrap(code(foo(5)) + code(foo(1)) + code(foo(0)) + code(inline(3)) - 190))",
         expected: 31,
@@ -771,7 +771,7 @@ const RUNNING: &[Program] = &[
         name: "? in a lambda answers from the lambda",
         source: "half : Nat -> Result(Nat, [Odd])
          half(n) if n % 2 == 0 then Ok(n / 2)
-         half(_) -> Err(Odd)
+         half(_) -> Error(Odd)
 
          main!(host) -> (
            halves = [2, 4].map(|n| Ok(half(n)? + 1))
@@ -999,12 +999,12 @@ const RUNNING: &[Program] = &[
          until([_, *rest], stop, seen) -> until(rest, stop, seen + 1)
 
          value : List(Nat) -> Result((Nat, List(Nat)), [Bad])
-         value([]) -> Err(Bad)
+         value([]) -> Error(Bad)
          value([0, *rest]) -> list(rest, 0)
          value([x, *rest]) -> Ok((x, rest))
 
          list : (List(Nat), Nat) -> Result((Nat, List(Nat)), [Bad])
-         list([], _) -> Err(Bad)
+         list([], _) -> Error(Bad)
          list([1, *rest], total) -> Ok((total, rest))
          list(bytes, total) -> (
            (x, after) = value(bytes)?
@@ -1296,10 +1296,10 @@ const RUNNING: &[Program] = &[
 
          nested : Result(U8, Str) -> Nat
          nested(Ok(7)) -> 1
-         nested(Err(\"x\")) -> 2
+         nested(Error(\"x\")) -> 2
          nested(_) -> 3
 
-         main!(host) -> host.exit!(U8.wrap(verb(\"put\") + verb(\"post\") * 10 + bytes(255) + bytes(150) + bytes(3) + nested(Ok(7)) + nested(Err(\"x\")) * 10))",
+         main!(host) -> host.exit!(U8.wrap(verb(\"put\") + verb(\"post\") * 10 + bytes(255) + bytes(150) + bytes(3) + nested(Ok(7)) + nested(Error(\"x\")) * 10))",
         expected: 113,
     },
     Program {
@@ -1317,14 +1317,14 @@ const RUNNING: &[Program] = &[
         expected: 63,
     },
     Program {
-        name: "a declared type asks for equals, cmp, inspect and hash_into by its signature alone",
+        name: "a declared type asks for equals, compare, inspect and hash_into by its signature alone",
         source: "Point : {x: Nat, y: Nat}.(
            equals : (Point, Point) -> Bool
            inspect : Point -> Str
          )
 
          Slot(k) : [Filled(k, Nat), Removed].(
-           cmp : (Slot(k), Slot(k)) -> Order where k.cmp : (k, k) -> Order
+           compare : (Slot(k), Slot(k)) -> Order where k.compare : (k, k) -> Order
            inspect : Slot(k) -> Str where k.inspect : k -> Str
            hash_into : (Slot(k), h) -> h where
              Hasher(h) &
@@ -1504,7 +1504,7 @@ const RUNNING: &[Program] = &[
          main!(host) -> (
            tags = bit(kind(3) == Small) + bit(kind(30) == Big(30)) * 2 + bit(kind(30) != Big(31)) * 4
            printed = bit(\"${kind(30)} ${kind(1)}\" == \"Big(30) Small\") * 8
-           results = bit(parse(\"48\") == Ok(48)) * 16 + bit(parse(\"x\") == Err(Malformed)) * 32
+           results = bit(parse(\"48\") == Ok(48)) * 16 + bit(parse(\"x\") == Error(Malformed)) * 32
            host.exit!(U8.wrap(tags + printed + results + opens([1, 2, 9]) * 64))
          )",
         expected: 63 + 3 * 64,
@@ -1581,7 +1581,7 @@ const RUNNING: &[Program] = &[
 
          last_two : List(a) -> Result((a, a), [Short])
          last_two([*, x, y]) -> Ok((x, y))
-         last_two(_) -> Err(Short)
+         last_two(_) -> Error(Short)
 
          beside : ((List(Nat), Nat)) -> Nat
          beside(([*, x], y)) -> x * y
@@ -1688,7 +1688,7 @@ const RUNNING: &[Program] = &[
            text = if args.size() > 1 then \"forty\" else \"42\"
            v = Nat.from_str(text) is (
              Ok(v) then v
-             Err(_) then (
+             Error(_) then (
                status = 1
                host.exit!(U8.wrap(status))
              )
@@ -1704,7 +1704,7 @@ const RUNNING: &[Program] = &[
            text = if args.size() > 0 then \"forty\" else \"42\"
            v = Nat.from_str(text) is (
              Ok(v) then v
-             Err(_) then host.exit!(1)
+             Error(_) then host.exit!(1)
            )
            host.exit!(U8.wrap(v))
          )",
@@ -1990,11 +1990,11 @@ const BELOW_THE_LEAST: &[Program] = &[
          main!(host) -> (
            args = host.args!()
            n = args.size()
-           done = List.repeat(0, 0).fold(Err(Bad), |_, _| Ok({a: n, b: False, c: U16.wrap(0)}))
-           last = [Ok({a: 0, b: True, c: U16.wrap(0)}), done].last().ok_or(Err(Bad))
+           done = List.repeat(0, 0).fold(Error(Bad), |_, _| Ok({a: n, b: False, c: U16.wrap(0)}))
+           last = [Ok({a: 0, b: True, c: U16.wrap(0)}), done].last().ok_or(Error(Bad))
            host.exit!(last is (
              Ok(record) then U8.wrap(record.a)
-             Err(_) then 9
+             Error(_) then 9
            ))
          )",
         expected: 9,

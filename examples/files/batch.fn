@@ -27,7 +27,7 @@ opening!(files, [name, *names]) -> (
   rest = opening!(files, names)
   opened is (
     Ok(file) then [(name, file), *rest]
-    Err(_) then rest
+    Error(_) then rest
   )
 )
 
@@ -58,5 +58,5 @@ read_back!(files, name) -> files.open!(name, Read) is (
     _ = file.close!()
     if read is Ok(bytes) then bytes else []
   )
-  Err(_) then []
+  Error(_) then []
 )

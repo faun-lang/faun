@@ -129,13 +129,13 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   # Compares two integers in the order of the number line.
   #
   # Every negative is before zero and every positive.
-  cmp : (Int, Int) -> Order
-  cmp(Pos(a), Pos(b)) -> a.cmp(b)
-  cmp(NegSucc(a), NegSucc(b)) -> b.cmp(a)
-  cmp(Pos(_), NegSucc(_)) -> Gt
-  cmp(NegSucc(_), Pos(_)) -> Lt
-  expect (-2).cmp(1) == Lt
-  expect (-3).cmp(-2) == Lt
+  compare : (Int, Int) -> Order
+  compare(Pos(a), Pos(b)) -> a.compare(b)
+  compare(NegSucc(a), NegSucc(b)) -> b.compare(a)
+  compare(Pos(_), NegSucc(_)) -> Gt
+  compare(NegSucc(_), Pos(_)) -> Lt
+  expect (-2).compare(1) == Lt
+  expect (-3).compare(-2) == Lt
 
   # Returns the smaller of two integers.
   #
@@ -160,7 +160,7 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect (-12).inspect() == "-12"
   expect Int.of_nat(12).inspect() == "12"
 
-  # Parses a decimal integer from text. Returns `Err(Malformed)` unless the
+  # Parses a decimal integer from text. Returns `Error(Malformed)` unless the
   # input contains only an optional `+` or `-` followed by one or more ASCII
   # digits.
   #
@@ -169,27 +169,27 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   from_str(text) -> from_utf8(text.to_utf8())
   expect [0, 1, -1, -9223372036854775808, -18446744073709551616, Int.of_nat(2.pow(200)), Int.of_nat(2.pow(200)).neg()].all(|n| Int.from_str(n.inspect()) == Ok(n))
   expect Int.from_str("-42") == Ok(-42)
-  expect Int.from_str("--1") == Err(Malformed)
+  expect Int.from_str("--1") == Error(Malformed)
   expect Int.from_str("+42") == Ok(42)
-  expect Int.from_str("+-1") == Err(Malformed)
-  expect Int.from_str("-+1") == Err(Malformed)
+  expect Int.from_str("+-1") == Error(Malformed)
+  expect Int.from_str("-+1") == Error(Malformed)
   expect Int.from_str("-0") == Ok(0)
 
-  # Parses a decimal integer from bytes. Returns `Err(Malformed)` unless the
+  # Parses a decimal integer from bytes. Returns `Error(Malformed)` unless the
   # input contains only an optional `+` or `-` followed by one or more ASCII
   # digits.
   #
   # Accepts leading zeros and treats `-0` as zero. See also `from_str`.
   from_utf8 : List(U8) -> Result(Int, [Malformed])
-  from_utf8(['-', '+', *_]) -> Err(Malformed)
+  from_utf8(['-', '+', *_]) -> Error(Malformed)
   from_utf8(['-', *digits]) -> Nat.from_utf8(digits).map_ok(|n| Int.of_nat(n).neg())
   from_utf8(digits) -> Nat.from_utf8(digits).map_ok(Int.of_nat)
   expect Int.from_utf8([45, 52, 50]) == Ok(-42)
   expect Int.from_utf8([45, 48]) == Ok(0)
   expect Int.from_utf8([43, 52, 50]) == Ok(42)
-  expect Int.from_utf8([45, 43, 49]) == Err(Malformed)
-  expect Int.from_utf8([45]) == Err(Malformed)
-  expect Int.from_utf8([45, 255]) == Err(Malformed)
+  expect Int.from_utf8([45, 43, 49]) == Error(Malformed)
+  expect Int.from_utf8([45]) == Error(Malformed)
+  expect Int.from_utf8([45, 255]) == Error(Malformed)
   expect [0, 1, -1, -18446744073709551616, Int.of_nat(2.pow(200)).neg()].all(|n| Int.from_utf8(n.inspect().to_utf8()) == Ok(n))
 
   # Raises the integer to a natural power.
@@ -222,6 +222,6 @@ folded_up : (Nat, Nat) -> Int
 folded_up(0, _) -> Pos(0)
 folded_up(r, magnitude) -> Pos(magnitude - r)
 
-expect Int.from_str("17") == Ok(17) & Int.from_str("-") == Err(Malformed)
+expect Int.from_str("17") == Ok(17) & Int.from_str("-") == Error(Malformed)
 expect -7 / -3 == 3 & -7 % -3 == 2 & -6 / 3 == -2 & -6 % 3 == 0
 expect 5 / 0 == 0 & -5 % 0 == -5 & -1 / 2 == -1 & -1 % 2 == 1

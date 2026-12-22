@@ -24,10 +24,10 @@ shown(now, zone) -> Zoned.new(now, zone).map_ok(|zoned| zoned.to_rfc9557()).ok_o
 
 # 2025-12-02T15:04:05Z, and the 2025-07-01 noon UTC, in summer up north.
 winter : Timestamp
-winter = Timestamp.of_unix_secs(1764687845)
+winter = Timestamp.of_unix_seconds(1764687845)
 
 summer : Timestamp
-summer = Timestamp.of_unix_secs(1751371200)
+summer = Timestamp.of_unix_seconds(1751371200)
 
 expect shown(winter, america_toronto) == "2025-12-02T10:04:05-05:00[America/Toronto]"
 expect shown(summer, america_toronto) == "2025-07-01T08:00:00-04:00[America/Toronto]"
@@ -37,7 +37,7 @@ expect shown(summer, europe_london) == "2025-07-01T13:00:00+01:00[Europe/London]
 # An alias holds its zone's rules under its own name, and a zone is found
 # by its name too.
 expect bundled_zone("America/Montreal").map_ok(|zone| shown(winter, zone)) == Ok("2025-12-02T10:04:05-05:00[America/Montreal]")
-expect bundled_zone("Nowhere/Else").is_err()
+expect bundled_zone("Nowhere/Else").is_error()
 
 # Alberta did not return to UTC-07:00 in November 2026.
-expect shown(Timestamp.of_unix_secs(1802001600), america_edmonton) == "2027-02-07T06:00:00-06:00[America/Edmonton]"
+expect shown(Timestamp.of_unix_seconds(1802001600), america_edmonton) == "2027-02-07T06:00:00-06:00[America/Edmonton]"

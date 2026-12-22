@@ -1,5 +1,5 @@
 Card : {rank : Nat}.(
-  cmp(_, _) -> "less" + 1
+  compare(_, _) -> "less" + 1
 )
 
 sorted : List(Card) -> List(Card)

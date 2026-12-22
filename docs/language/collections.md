@@ -15,8 +15,8 @@ and arguments are bytes.
   `size` counts bytes. `pad_start` and `pad_end` count Unicode scalars.
 - **`split_once` keeps the rest intact.** `"a=b=c".split_once("=")` gives
   `Ok({before: "a", after: "b=c"})`. A missing or empty separator gives
-  `Err(NotFound)`. Use `split` for all the pieces.
-- **`cmp` is byte order,** which is Unicode scalar order and not a
+  `Error(NotFound)`. Use `split` for all the pieces.
+- **`compare` is byte order,** which is Unicode scalar order and not a
   dictionary's: `"Zebra" < "apple"`.
 
 **A splice inserts text.** `"${x}"` inserts a `Str` as it is, and any other
@@ -35,7 +35,7 @@ A list is written `[1, 2, 3]`, and `*` copies another into it, `[0, *xs, 8,
 *ys]`. The compiler can reuse storage for a list with one owner
 ([memory](../memory.md#writing-in-place)).
 
-- `get(i)` returns `Err(OutOfBounds)` past the end. `set` and `swap` leave
+- `get(i)` returns `Error(OutOfBounds)` past the end. `set` and `swap` leave
   the list unchanged there.
 - `replace(i, x)` returns the displaced element and the resulting list.
   Past the end it returns `x` and the unchanged list. Either way, each
@@ -81,7 +81,7 @@ expect [7, 3, 3, 1].bisect(|n| n > 3) == 1
 the hash, and the mixer can change. Any record or tuple can be a key.
 Two maps are equal if they have the same entries in any order.
 
-**A `SortedMap` is ordered by the key's `cmp`.** Its `to_list()`
+**A `SortedMap` is ordered by the key's `compare`.** Its `to_list()`
 returns entries in ascending key order.
 
 The container builds itself from a list: `Map.of_list(entries)`,
@@ -96,7 +96,7 @@ decides the order and what a key must have, so these are not methods of
 h where Hasher(h)`. So a key states its parts and never depends on how they
 are mixed.
 
-**A type has one `equals`, one `hash_into` and one `cmp`,** so every
+**A type has one `equals`, one `hash_into` and one `compare`,** so every
 container agrees on its keys. To compare another way, wrap the key: the
 standard `Reverse`, or a type of your own.
 

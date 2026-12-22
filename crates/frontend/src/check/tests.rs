@@ -454,19 +454,19 @@ fn reports_constructor_type_mismatch() {
     assert_eq!(failure.labels[0].text, "expected `Nat`, found `Bool`");
 }
 
-/// A record has no `cmp`: asked of one, the help names a key to order
+/// A record has no `compare`: asked of one, the help names a key to order
 /// by, its first two fields in name order, rather than offering to
 /// derive what no record has.
 #[test]
 fn suggests_record_sort_key() {
     let fixture = Fixture::new("check");
     let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
-        "less : ({score: Nat, id: Nat, name: Str}, {score: Nat, id: Nat, name: Str}) -> Order\nless(a, b) -> a.cmp(b)\n",
+        "less : ({score: Nat, id: Nat, name: Str}, {score: Nat, id: Nat, name: Str}) -> Order\nless(a, b) -> a.compare(b)\n",
     );
     let failure = crate::checked(program, &mut cx).unwrap_err();
     assert_eq!(
         failure.message,
-        "`{id: Nat, name: Str, score: Nat}` has no method `cmp`"
+        "`{id: Nat, name: Str, score: Nat}` has no method `compare`"
     );
     assert_eq!(
         failure.help,
@@ -474,40 +474,42 @@ fn suggests_record_sort_key() {
     );
 }
 
-/// A type over a record is not offered a derived `cmp`, which would be
+/// A type over a record is not offered a derived `compare`, which would be
 /// rejected: it is told to write one.
 #[test]
-fn suggests_explicit_record_cmp() {
+fn suggests_explicit_record_comparison() {
     let fixture = Fixture::new("check");
     let crate::ResolvedProgram {
         program,
         context: mut cx,
     } = fixture.load(
-        "Item : {score: Nat, id: Nat}\nless : (Item, Item) -> Order\nless(a, b) -> a.cmp(b)\n",
+        "Item : {score: Nat, id: Nat}\nless : (Item, Item) -> Order\nless(a, b) -> a.compare(b)\n",
     );
     let failure = crate::checked(program, &mut cx).unwrap_err();
-    assert_eq!(failure.message, "`Item` has no method `cmp`");
+    assert_eq!(failure.message, "`Item` has no method `compare`");
     assert_eq!(
         failure.help,
-        ["write a `cmp` clause in the block of `Item`: `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`"]
+        [
+            "write a `compare` clause in the block of `Item`: `compare(Item(a), Item(b)) -> a.id.compare(b.id)`"
+        ]
     );
 }
 
-/// A bodyless `cmp` over a record, or over a sum with a record in a
+/// A bodyless `compare` over a record, or over a sum with a record in a
 /// constructor, is rejected as the type's, not as the record's missing
 /// method; only a wrapper's help shows the clause to write.
 #[test]
-fn rejects_derived_record_cmp() {
+fn rejects_derived_record_comparison() {
     for (source, message, help) in [
         (
-            "Item : {score: Nat, id: Nat}.(\n  cmp : (Item, Item) -> Order\n)\n",
-            "the compiler cannot derive `cmp` for `Item`",
-            "write a `cmp` clause in the block of `Item`: `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`",
+            "Item : {score: Nat, id: Nat}.(\n  compare : (Item, Item) -> Order\n)\n",
+            "the compiler cannot derive `compare` for `Item`",
+            "write a `compare` clause in the block of `Item`: `compare(Item(a), Item(b)) -> a.id.compare(b.id)`",
         ),
         (
-            "Shape : [Dot, Box({w: Nat})].(\n  cmp : (Shape, Shape) -> Order\n)\n",
-            "the compiler cannot derive `cmp` for `Shape`",
-            "write a `cmp` clause in the block of `Shape`",
+            "Shape : [Dot, Box({w: Nat})].(\n  compare : (Shape, Shape) -> Order\n)\n",
+            "the compiler cannot derive `compare` for `Shape`",
+            "write a `compare` clause in the block of `Shape`",
         ),
     ] {
         let fixture = Fixture::new("check");
@@ -553,7 +555,7 @@ const PAYLOAD: &str = "T1 : [A1(Nat), C1([Bad, Worse])]\n";
 fn returns_a_closed_payload_matched_before_its_constructor_is_chosen() {
     for body in [
         "h0 : Nat -> [Bad, Worse]\nh0(k) -> (A1(k) is (\n  C1(f) then f\n  A1(n) then Bad\n))\n",
-        "chain : (Result(a, e), a -> Result(b, e)) -> Result(b, e)\nchain(Ok(value), next) -> next(value)\nchain(Err(error), _) -> Err(error)\nh0 : Nat -> Result(Nat, [Bad, Worse])\nh0(k) -> chain(Ok(k), |x| C1(Bad) is (\n  C1(f) then Err(f)\n  A1(n) then Ok(n)\n))\n",
+        "chain : (Result(a, e), a -> Result(b, e)) -> Result(b, e)\nchain(Ok(value), next) -> next(value)\nchain(Error(error), _) -> Error(error)\nh0 : Nat -> Result(Nat, [Bad, Worse])\nh0(k) -> chain(Ok(k), |x| C1(Bad) is (\n  C1(f) then Error(f)\n  A1(n) then Ok(n)\n))\n",
     ] {
         assert_eq!(checked_message(&format!("{PAYLOAD}{body}")), Ok(()));
     }

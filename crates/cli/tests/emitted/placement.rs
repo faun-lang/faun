@@ -44,8 +44,8 @@ const PARSED: &str = "
 
     try_parse : (U32, Nat) -> Parsed
     try_parse(at, 0) ->
-      if at % 7 == 0 then Err(Blank)
-      if at % 11 == 0 then Err(Long(at))
+      if at % 7 == 0 then Error(Blank)
+      if at % 11 == 0 then Error(Long(at))
       else Ok({id: at, score: at * 7, flags: U8.wrap(at)})
     try_parse(at, depth) -> try_parse(at * 3 + 1, depth - 1) is (
       Ok(low) then try_parse(at * 5 + 2, depth - 1) is (
@@ -54,9 +54,9 @@ const PARSED: &str = "
           score: low.score.max(high.score),
           flags: low.flags + high.flags,
         })
-        Err(reason) then Err(reason)
+        Error(reason) then Error(reason)
       )
-      Err(_) then try_parse(at + 1, depth - 1)
+      Error(_) then try_parse(at + 1, depth - 1)
     )
 ";
 
@@ -122,8 +122,8 @@ fn tagged_result_matched_by_its_caller_uses_no_memory() {
         walk(0, sum) -> sum
         walk(left, sum) -> try_parse(U32.wrap(left), 1) is (
           Ok(entry) then walk(left - 1, sum * 3 + entry.id + entry.score + U32.wrap(entry.flags))
-          Err(Blank) then walk(left - 1, sum + 1)
-          Err(Long(by)) then walk(left - 1, sum + by)
+          Error(Blank) then walk(left - 1, sum + 1)
+          Error(Long(by)) then walk(left - 1, sum + by)
         )
 
         app : {{stdin: List(U8), *}} -> Str
@@ -146,20 +146,20 @@ fn tagged_result_containing_a_list_is_not_allocated() {
 
         try_row : (U32, Nat) -> Result(Row, [Blank, Long(U32)])
         try_row(at, 0) ->
-          if at % 7 == 0 then Err(Blank)
-          if at % 11 == 0 then Err(Long(at))
+          if at % 7 == 0 then Error(Blank)
+          if at % 11 == 0 then Error(Long(at))
           else Ok({id: at, cells: [U8.wrap(at), U8.wrap(at * 3), U8.wrap(at * 5), U8.wrap(at * 7)]})
         try_row(at, depth) -> try_row(at * 3 + 1, depth - 1) is (
           Ok(row) then Ok({id: row.id + at, *row})
-          Err(_) then try_row(at + 1, depth - 1)
+          Error(_) then try_row(at + 1, depth - 1)
         )
 
         walk : (Nat, U32) -> U32
         walk(0, sum) -> sum
         walk(left, sum) -> try_row(U32.wrap(left), 2) is (
           Ok(row) then walk(left - 1, sum * 3 + row.id + U32.wrap(row.cells.get(left % 4).ok_or(0)))
-          Err(Blank) then walk(left - 1, sum + 1)
-          Err(Long(by)) then walk(left - 1, sum + by)
+          Error(Blank) then walk(left - 1, sum + 1)
+          Error(Long(by)) then walk(left - 1, sum + by)
         )
 
         app : {stdin: List(U8), *} -> Str
@@ -193,20 +193,20 @@ fn tagged_result_containing_two_lists_is_not_allocated() {
         "{HALVES}
         try_halves : (U32, Nat) -> Result(Halves, [Blank, Long(U32)])
         try_halves(at, 0) ->
-          if at % 7 == 0 then Err(Blank)
-          if at % 11 == 0 then Err(Long(at))
+          if at % 7 == 0 then Error(Blank)
+          if at % 11 == 0 then Error(Long(at))
           else Ok(pair(at))
         try_halves(at, depth) -> try_halves(at * 3 + 1, depth - 1) is (
           Ok(halves) then Ok({{id: halves.id + at, *halves}})
-          Err(_) then try_halves(at + 1, depth - 1)
+          Error(_) then try_halves(at + 1, depth - 1)
         )
 
         walk : (Nat, U32) -> U32
         walk(0, sum) -> sum
         walk(left, sum) -> try_halves(U32.wrap(left), 2) is (
           Ok(halves) then walk(left - 1, sum * 3 + weight(halves, left))
-          Err(Blank) then walk(left - 1, sum + 1)
-          Err(Long(by)) then walk(left - 1, sum + by)
+          Error(Blank) then walk(left - 1, sum + 1)
+          Error(Long(by)) then walk(left - 1, sum + by)
         )
 
         app : {{stdin: List(U8), *}} -> Str
@@ -278,7 +278,7 @@ fn tagged_result_from_a_call_is_stored_once_in_its_slot() {
         weigh : (List(Parsed), Nat) -> U32
         weigh(items, at) -> items.get(at) is (
           Ok(Ok(entry)) then entry.id + entry.score + U32.wrap(entry.flags)
-          Ok(Err(Long(by))) then by
+          Ok(Error(Long(by))) then by
           _ then 1
         )
 

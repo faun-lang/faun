@@ -37,7 +37,7 @@ Pcg32 : U64.(
   )
 
   # An element chosen from `xs`, paired with the state after the draw
-  # that chose it, or `Err(Empty)` when `xs` holds no element to choose. The
+  # that chose it, or `Error(Empty)` when `xs` holds no element to choose. The
   # draw is one `next` reduced `mod xs.size()`, sharing the bias `shuffle`
   # documents, followed by one indexed read. No permutation stands behind
   # it: one element out of `n` costs one draw, not `n`.
@@ -48,7 +48,7 @@ Pcg32 : U64.(
   choice : (Pcg32, List(a)) -> Result((a, Pcg32), [Empty])
   choice(state, xs) -> (
     (value, after) = next(state)
-    picked = xs.get(value.to_nat() % xs.size()).err_as(Empty)?
+    picked = xs.get(value.to_nat() % xs.size()).error_as(Empty)?
     Ok((picked, after))
   )
 
@@ -120,7 +120,7 @@ expect draws(Pcg32.seed(42), [10, 20, 30, 40, 50], 3) == Ok([20, 50, 10])
 # A one-element list returns with that element at every draw, and an empty
 # one returns with the miss instead of a value.
 expect draws(Pcg32.seed(7), [9], 4) == Ok([9, 9, 9, 9])
-expect Pcg32.seed(7).choice(List.range(0)).is_err()
+expect Pcg32.seed(7).choice(List.range(0)).is_error()
 
 # A choice is always a member: 64 draws over a four-element list stay inside
 # it, whatever the reduction does to the word.

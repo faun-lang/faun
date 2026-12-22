@@ -50,12 +50,12 @@ const EVERY_LIST: &str = r#"
       fixed = if n > 50 then [turned] else [66, 67]
       read = host.stdin.read_all!() is (
         Ok(bytes) then bytes
-        Err(_) then []
+        Error(_) then []
       )
       name = Str.from_utf8(built.append(turned)).ok_or("none")
       opened = host.files.open!(name, Read) is (
         Ok(file) then closed!(file)
-        Err(_) then "absent"
+        Error(_) then "absent"
       )
       _ = host.stdout.write_some!([turned, 10])
       _ = host.stdout.write_some!(built.append(10))
@@ -85,7 +85,7 @@ const READ_ONLY: &str = r"
       appended = if n > 5 then List.range(n).map(|_| turned) else []
       read = host.stdin.read_all!() is (
         Ok(bytes) then bytes.concat(appended)
-        Err(_) then appended
+        Error(_) then appended
       )
       host.exit!(read.get(1).ok_or(U8.wrap(99)))
     )

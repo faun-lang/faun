@@ -180,8 +180,8 @@ fn float_checks(float: &str, patterns: [u64; 5]) -> String {
            count(a.sqrt().to_bits().to_nat() == {root}) +
            count(a < b) + count(!(b < a)) + count(a <= a) +
            count(a < nan) + count(!(nan < a)) +
-           count(a.partial_cmp(b) == Ok(Lt)) +
-           count(a.partial_cmp(nan) == Err(Unordered)) +
+           count(a.partial_compare(b) == Ok(Lt)) +
+           count(a.partial_compare(nan) == Error(Unordered)) +
            steps(a, 5) + steps(a.sub(a), 9) + steps(nan, 2)
 
          steps : ({float}, Nat) -> Nat

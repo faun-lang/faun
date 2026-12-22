@@ -46,7 +46,7 @@ expect F32.nan.neg().to_bits() == 0x7fc00000
 expect f(0xffc00001).abs().to_bits() == 0x7fc00000
 expect f(0xffc00000) == f(0x7f800001)
 expect f(0xffc00000).sign_bit().not()
-expect is_unordered(F32.partial_cmp(f(0xffffffff), f(0xffffffff)))
+expect is_unordered(F32.partial_compare(f(0xffffffff), f(0xffffffff)))
 expect f(0xffffffff).add(1.0).to_bits() == 0x7fc00000
 
 # Structural equality: the NaN equals itself and the zeros differ; the
@@ -64,8 +64,8 @@ expect f(0x00000000) < f(0x3f800000)
 expect 1.0 < F32.infinity
 expect F32.infinity < F32.nan
 expect F32.infinity < f(0xffc00000)   # whatever pattern the NaN has
-expect is_eq(F32.partial_cmp(-0.0, 0.0))
-expect is_unordered(F32.partial_cmp(F32.nan, 1.0))
+expect is_eq(F32.partial_compare(-0.0, 0.0))
+expect is_unordered(F32.partial_compare(F32.nan, 1.0))
 
 # Gradual underflow: subnormals are values, and rounding reaches them.
 expect f(0x00000001).add(f(0x00000001)).to_bits() == 0x00000002
@@ -99,8 +99,8 @@ expect F32.from_str("0.1") == Ok(0.1)
 expect F32.from_str("16777217") == Ok(16777216.0)   # a tie, to even
 expect F32.from_str("3.4028236e38") == Ok(F32.infinity)
 expect F32.from_str("1e-46") == Ok(0.0)
-expect F32.from_str("1e") == Err(Malformed)
-expect F32.from_str("") == Err(Malformed)
+expect F32.from_str("1e") == Error(Malformed)
+expect F32.from_str("") == Error(Malformed)
 expect F32.from_str(0.3.inspect()) == Ok(0.3)
 
 # Decimal numerals: a point always, the type from context, correctly rounded,
@@ -130,8 +130,8 @@ expect F32.integer_part(-1.0) == Ok(-1)
 expect F32.integer_part(2.75) == Ok(2)
 expect F32.integer_part(-2.75) == Ok(-2)
 expect F32.integer_part(3.4028235e38) == Ok(Int.of_nat(2.pow(128) - 2.pow(104)))
-expect F32.integer_part(F32.nan) == Err(NotFinite)
-expect F32.integer_part(F32.infinity) == Err(NotFinite)
+expect F32.integer_part(F32.nan) == Error(NotFinite)
+expect F32.integer_part(F32.infinity) == Error(NotFinite)
 expect F32.trunc(2.5) == 2.0
 expect F32.trunc(-2.5) == -2.0
 expect F32.floor(-2.5) == -3.0

@@ -89,8 +89,8 @@ fn a_fold_stops_at_the_first_decisive_element() {
         r"
         scan : List(U8) -> Result(Nat, U8)
         scan(xs) -> xs.fold(Ok(0), |state, x| state is (
-          Err(e) then Err(e)
-          Ok(n) then (if x == '!' then Err(x) else Ok(n + 1))
+          Error(e) then Error(e)
+          Ok(n) then (if x == '!' then Error(x) else Ok(n + 1))
         ))
         main!(host) -> (
           read = host.stdin.read_all!()
@@ -98,7 +98,7 @@ fn a_fold_stops_at_the_first_decisive_element() {
           found = bytes.fold(False, |seen, x| seen | x == '!')
           host.println!(found.inspect())
           host.println!(scan(bytes) is (
-            Err(e) then e.inspect()
+            Error(e) then e.inspect()
             Ok(n) then n.inspect()
           ))
           host.exit!(0)
@@ -124,12 +124,12 @@ fn a_fused_range_stops_at_the_first_decisive_element() {
           args.get(1).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
           found = List.range(8192).fold(False, |seen, x| seen | x == at)
           answer = List.range(8192).fold(Ok(0), |state, x| state is (
-            Err(e) then Err(e)
-            Ok(n) then (if x == at then Err(x) else Ok(n + 1))
+            Error(e) then Error(e)
+            Ok(n) then (if x == at then Error(x) else Ok(n + 1))
           ))
           host.println!(found.inspect())
           host.println!(answer is (
-            Err(e) then e.inspect()
+            Error(e) then e.inspect()
             Ok(n) then n.inspect()
           ))
           host.exit!(0)

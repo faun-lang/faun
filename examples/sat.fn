@@ -53,7 +53,7 @@ models(formula, model) -> (
 )
 
 solve : Formula(v) -> Result(Model(v), [Unsat]) where Equatable(v)
-solve(formula) -> models(formula, []).first().err_as(Unsat)
+solve(formula) -> models(formula, []).first().error_as(Unsat)
 
 satisfiable : Formula(v) -> Bool where Equatable(v)
 satisfiable(formula) -> !models(formula, []).is_empty()
@@ -129,11 +129,11 @@ expect solve([[Yes(1), Yes(2)], [Not(1), Yes(2)], [Not(2), Yes(3)]])
   .map_ok(|model| model.contains(Yes(2)) & model.contains(Yes(3))) ==
   Ok(True)
 
-expect solve([[Yes(1)], [Not(1)]]) == Err(Unsat)
+expect solve([[Yes(1)], [Not(1)]]) == Error(Unsat)
 
 # A triangle takes three colours, so two are not enough: the same formula
 # as three pigeons in two holes.
-expect solve(colouring([1, 2, 3], pairs([1, 2, 3]), [Red, Green])) == Err(Unsat)
+expect solve(colouring([1, 2, 3], pairs([1, 2, 3]), [Red, Green])) == Error(Unsat)
 
 # Six ways to colour the mainland, and three for Tasmania.
 expect models(australia, []).size() == 18

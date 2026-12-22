@@ -24,7 +24,7 @@ const PROBE: &str = r#"import std.host {Host, Directory, OpenError}
       host.println!("same ${first == second}")
       shown = first is (
         Ok(entries) then entries.map(|entry| "${entry.name} ${entry.kind}").sort()
-        Err(error) then ["${error}"]
+        Error(error) then ["${error}"]
       )
       _ = host.print_lines!(shown)
       host.args!().drop(1).each!(|arg| (
@@ -45,10 +45,10 @@ const PROBE: &str = r#"import std.host {Host, Directory, OpenError}
       _ = directory.close!()
       listed is (
         Ok(entries) then "${entries.size()}"
-        Err(error) then "${error}"
+        Error(error) then "${error}"
       )
     )
-    listed!(Err(error)) -> "${error}""#;
+    listed!(Error(error)) -> "${error}""#;
 
 /// The probe, built, and a fresh directory for it to run in, both removed
 /// with the package.
@@ -135,12 +135,12 @@ fn lists_and_inspects_without_following_links() {
              to-big: Ok({{kind: Link, size: 3}}) NotADirectory\n\
              folder: Ok({{kind: Folder, size: {folder}}}) 1\n\
              to-folder: Ok({{kind: Link, size: 6}}) NotADirectory\n\
-             missing: Err(NotFound) NotFound\n\
-             ..: Err(Escapes) Escapes\n\
-             .: Err(Malformed) Malformed\n\
-             : Err(Malformed) Malformed\n\
-             folder/inside: Err(Malformed) Malformed\n\
-             ../tree: Err(Malformed) Malformed\n"
+             missing: Error(NotFound) NotFound\n\
+             ..: Error(Escapes) Escapes\n\
+             .: Error(Malformed) Malformed\n\
+             : Error(Malformed) Malformed\n\
+             folder/inside: Error(Malformed) Malformed\n\
+             ../tree: Error(Malformed) Malformed\n"
         )
     );
 }

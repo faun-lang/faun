@@ -79,17 +79,17 @@ A signature with no clauses asks the compiler for a member:
 
 ```ruby
 Suit : [Clubs, Hearts, Spades].(
-  cmp : (Suit, Suit) -> Order
+  compare : (Suit, Suit) -> Order
   inspect : Suit -> Str
 )
 
 expect Clubs < Spades & "${Hearts}" == "Hearts"
 ```
 
-Only `equals`, `cmp`, `inspect` and `hash_into` can be derived. A sum is
+Only `equals`, `compare`, `inspect` and `hash_into` can be derived. A sum is
 ordered by its constructors as declared, then by their fields.
 
-- **A type with `cmp` has `equals` from it,** and may not declare both, so
+- **A type with `compare` has `equals` from it,** and may not declare both, so
   the two cannot disagree.
 - **A declared type has none until it asks.** Its name says that its meaning
   may differ from its shape: 2/4 equals 1/2.
@@ -103,7 +103,7 @@ An operator is a method of its left operand:
 | `+` `-` `*` `/` `%` | `add` `sub` `mul` `div` `mod`         |
 | `-x` `!x`           | `neg` `not`                           |
 | `==` `!=`           | `equals`                              |
-| `<` `<=` `>` `>=`   | `cmp`, which returns `Lt`, `Eq`, `Gt` |
+| `<` `<=` `>` `>=`   | `compare`, which returns `Lt`, `Eq`, `Gt` |
 | `&` `\|` `^`        | `and` `or` `xor`                      |
 | `<<` `>>`           | `shift_left` `shift_right`            |
 

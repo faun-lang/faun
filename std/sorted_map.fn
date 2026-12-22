@@ -1,6 +1,6 @@
 # Maps with entries in ascending key order.
 #
-# The key's `cmp` determines the order. See also `Map` for entries in
+# The key's `compare` determines the order. See also `Map` for entries in
 # insertion order.
 
 # The representation is an AVL tree, and that sentence belongs only here: the
@@ -19,7 +19,7 @@ export {SortedMap}
 
 # A map from keys to values, with entries in ascending key order.
 #
-# Keys that compare `Eq` by `cmp` identify the same entry. See also `Map`
+# Keys that compare `Eq` by `compare` identify the same entry. See also `Map`
 # for entries in insertion order.
 SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # The empty map.
@@ -43,24 +43,24 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   size(Bin(left, _, _, right, _)) -> size(left) + 1 + size(right)
   expect SortedMap.of_list([(1, "a"), (2, "b"), (1, "c")]).size() == 2
 
-  # Returns the value bound to the key, or `Err(Missing)` when the key is not
+  # Returns the value bound to the key, or `Error(Missing)` when the key is not
   # bound.
   #
   # See also `contains`.
   get : (SortedMap(k, v), k) -> Result(v, [Missing]) where Ordered(k)
-  get(Tip, _) -> Err(Missing)
-  get(Bin(left, found, value, right, _), key) -> got(key.cmp(found), left, value, right, key)
+  get(Tip, _) -> Error(Missing)
+  get(Bin(left, found, value, right, _), key) -> got(key.compare(found), left, value, right, key)
   expect SortedMap.of_list([(1, "a")]).get(1) == Ok("a")
-  expect SortedMap.of_list([(1, "a")]).get(2) == Err(Missing)
+  expect SortedMap.of_list([(1, "a")]).get(2) == Error(Missing)
 
-  # Returns the entry with the least key, or `Err(Empty)` when the map is
+  # Returns the entry with the least key, or `Error(Empty)` when the map is
   # empty.
   first : SortedMap(k, v) -> Result((k, v), [Empty])
-  first(Tip) -> Err(Empty)
+  first(Tip) -> Error(Empty)
   first(Bin(Tip, key, value, _, _)) -> Ok((key, value))
   first(Bin(left, _, _, _, _)) -> first(left)
   expect SortedMap.of_list([(2, "b"), (1, "a"), (3, "c")]).first() == Ok((1, "a"))
-  expect SortedMap.empty.first().is_err()
+  expect SortedMap.empty.first().is_error()
 
   # Returns whether the key is bound.
   #
@@ -77,7 +77,7 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   insert : (SortedMap(k, v), k, v) -> SortedMap(k, v) where Ordered(k)
   insert(Tip, key, value) -> Bin(Tip, key, value, Tip, 1)
   insert(Bin(left, found, existing, right, depth), key, value) ->
-    inserted_at(key.cmp(found), left, found, existing, right, depth, key, value)
+    inserted_at(key.compare(found), left, found, existing, right, depth, key, value)
   expect SortedMap.empty.insert(2, "b").insert(1, "a").insert(2, "c").to_list() == [(1, "a"), (2, "c")]
   expect SortedMap.empty.insert(1, "a").get(1) == Ok("a")
 
@@ -87,7 +87,7 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   remove : (SortedMap(k, v), k) -> SortedMap(k, v) where Ordered(k)
   remove(Tip, _) -> Tip
   remove(Bin(left, found, value, right, _), key) ->
-    removed_at(key.cmp(found), left, found, value, right, key)
+    removed_at(key.compare(found), left, found, value, right, key)
   expect SortedMap.of_list([(1, "a"), (2, "b")]).remove(1).to_list() == [(2, "b")]
   expect SortedMap.of_list([(1, "a")]).remove(2).to_list() == [(1, "a")]
 

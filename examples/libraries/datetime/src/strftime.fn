@@ -50,7 +50,7 @@ walk(['%', *rest], fields, pieces) -> (
     [':', *tail] then (True, tail)
     _ then (False, after_flag)
   )
-  after_colon is [letter, *tail] else return Err(UnknownDirective("%"))
+  after_colon is [letter, *tail] else return Error(UnknownDirective("%"))
   piece = directive(fields, letter, padding, colon)?
   walk(tail, fields, [piece, *pieces])
 )
@@ -106,21 +106,21 @@ directive(fields, letter, padding, colon) -> (
     'Z' then on_zone(fields, name, |(_, abbreviation, _)| abbreviation)
     'Q' then on_zone(fields, name, |(_, _, zone)| zone)
     's' then unix_seconds(fields, name)
-    _ then Err(UnknownDirective(name))
+    _ then Error(UnknownDirective(name))
   )
 )
 
 on_date : (Fields, Str, ((Int, Nat, Nat)) -> Str) -> Result(Str, FormatError)
 on_date({date: OnDate(y, m, d), *}, _, write) -> Ok(write((y, m, d)))
-on_date(_, name, _) -> Err(MissingField(name))
+on_date(_, name, _) -> Error(MissingField(name))
 
 on_time : (Fields, Str, ((Nat, Nat, Nat, Nat)) -> Str) -> Result(Str, FormatError)
 on_time({time: AtTime(h, m, s, n), *}, _, write) -> Ok(write((h, m, s, n)))
-on_time(_, name, _) -> Err(MissingField(name))
+on_time(_, name, _) -> Error(MissingField(name))
 
 on_zone : (Fields, Str, ((Int, Str, Str)) -> Str) -> Result(Str, FormatError)
 on_zone({zone: InZone(offset, abbreviation, zone), *}, _, write) -> Ok(write((offset, abbreviation, zone)))
-on_zone(_, name, _) -> Err(MissingField(name))
+on_zone(_, name, _) -> Error(MissingField(name))
 
 # The seconds after the Unix epoch, where the date, the time and the
 # offset are all known.
@@ -129,7 +129,7 @@ unix_seconds({date: OnDate(y, m, d), time: AtTime(h, mi, s, _), zone: InZone(off
   local = days_from_civil(y, m, d) * seconds_per_day + Int.of_nat(h * 3600 + mi * 60 + s)
   Ok((local - offset).inspect())
 )
-unix_seconds(_, name) -> Err(MissingField(name))
+unix_seconds(_, name) -> Error(MissingField(name))
 
 # The ISO weekday number, 1 for Monday to 7 for Sunday.
 weekday : ((Int, Nat, Nat)) -> Nat
@@ -177,7 +177,7 @@ named(names, index, short, padding) -> (
 # for none.
 decimals : Nat -> Str
 decimals(0) -> "0"
-decimals(nanos) -> trimmed(padded(Int.of_nat(nanos), 9))
+decimals(nanoseconds) -> trimmed(padded(Int.of_nat(nanoseconds), 9))
 
 # An offset as `+hhmm`, or `+hh:mm` after a colon, with seconds where it
 # has some.
@@ -199,5 +199,5 @@ expect strftime(sample, "%a %A %b %B %j %u %w %e") == Ok("Thu Thursday Jul July 
 expect strftime(sample, "%-d/%-m %I%p %:z %Q %%") == Ok("4/7 09AM -04:00 America/Toronto %")
 expect strftime(sample, "%^a %_H %F %T %s") == Ok("THU  9 2024-07-04 09:05:07 1720098307")
 expect strftime(sample, "%G-W%V") == Ok("2024-W27")
-expect strftime({zone: NoZone, *sample}, "%z") == Err(MissingField("%z"))
-expect strftime(sample, "%E") == Err(UnknownDirective("%E"))
+expect strftime({zone: NoZone, *sample}, "%z") == Error(MissingField("%z"))
+expect strftime(sample, "%E") == Error(UnknownDirective("%E"))

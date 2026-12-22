@@ -17,8 +17,8 @@ warning: this test is always true
 warning: this test is always true
  --> a_test_that_is_always_true.fn:9:20
   |
-9 | covered(result) -> result is (Ok(_) | Err(_))
-  |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+9 | covered(result) -> result is (Ok(_) | Error(_))
+  |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = help: remove the test
 
@@ -33,6 +33,6 @@ warning: this test is always true
 warning: this test is always true
   --> a_test_that_is_always_true.fn:18:22
    |
-18 | either(result) -> if result is (Ok(n) | Err(n)) then n else 0
-   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^
+18 | either(result) -> if result is (Ok(n) | Error(n)) then n else 0
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

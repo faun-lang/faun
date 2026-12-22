@@ -1,6 +1,6 @@
 # The types every target shares, and what they mean.
 
-export {Bytes, Chunk, Mode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, sockaddr, dbg_hidden}
+export {Bytes, Chunk, Mode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, sockaddr, debug_hidden}
 
 
 # A sequence of bytes.
@@ -14,7 +14,7 @@ Chunk = [Data(List(U8)), End]
 # `Edit` but creates a missing file.
 #
 # `Overwrite` truncates the file and `Append` writes at the end. Both
-# create a missing file. `CreateNew` fails with `Err(AlreadyExists)` if
+# create a missing file. `CreateNew` fails with `Error(AlreadyExists)` if
 # the file exists.
 Mode : [Read, Overwrite, Append, CreateNew, Edit, Load]
 
@@ -63,35 +63,35 @@ IoError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpt
 # during system sleep.
 Instant : [Instant(U64)].(
   # Compares two instants, earlier first.
-  cmp : (Instant, Instant) -> Order
+  compare : (Instant, Instant) -> Order
 
   # Returns the signed duration from the second instant to the first.
   since : (Instant, Instant) -> Duration
-  since(Instant(later), Instant(earlier)) -> Duration.of_nanos(Int.of_nat(later.to_nat()) - Int.of_nat(earlier.to_nat()))
-  expect Instant(U64.wrap(5000)).since(Instant(U64.wrap(2000))) == Duration.of_micros(3)
-  expect Instant(U64.wrap(2000)).since(Instant(U64.wrap(5000))) == Duration.of_micros(-3)
+  since(Instant(later), Instant(earlier)) -> Duration.of_nanoseconds(Int.of_nat(later.to_nat()) - Int.of_nat(earlier.to_nat()))
+  expect Instant(U64.wrap(5000)).since(Instant(U64.wrap(2000))) == Duration.of_microseconds(3)
+  expect Instant(U64.wrap(2000)).since(Instant(U64.wrap(5000))) == Duration.of_microseconds(-3)
 
   # Returns the instant shifted forward by the duration. Negative durations
   # move backwards. The result stays within the clock’s range, from its start
   # to about 584 years later.
   plus : (Instant, Duration) -> Instant
-  plus(Instant(at), duration) -> Instant(clamped(Int.of_nat(at.to_nat()) + duration.to_nanos()))
-  expect Instant(U64.wrap(5)).plus(Duration.of_nanos(3)) == Instant(U64.wrap(8))
-  expect Instant(U64.wrap(5)).plus(Duration.of_nanos(-9)) == Instant(U64.zero)
-  expect Instant(U64.wrap(5)).plus(Duration.of_secs(Int.of_nat(10.pow(12)))) == Instant(U64.wrap(18446744073709551615))
+  plus(Instant(at), duration) -> Instant(clamped(Int.of_nat(at.to_nat()) + duration.to_nanoseconds()))
+  expect Instant(U64.wrap(5)).plus(Duration.of_nanoseconds(3)) == Instant(U64.wrap(8))
+  expect Instant(U64.wrap(5)).plus(Duration.of_nanoseconds(-9)) == Instant(U64.zero)
+  expect Instant(U64.wrap(5)).plus(Duration.of_seconds(Int.of_nat(10.pow(12)))) == Instant(U64.wrap(18446744073709551615))
 
   # Returns the instant shifted back by the duration, with the same limits as
   # `plus`.
   minus : (Instant, Duration) -> Instant
   minus(at, duration) -> at.plus(duration.neg())
-  expect Instant(U64.wrap(5)).minus(Duration.of_nanos(3)) == Instant(U64.wrap(2))
+  expect Instant(U64.wrap(5)).minus(Duration.of_nanoseconds(3)) == Instant(U64.wrap(2))
 )
 
-# `nanos` as an `Instant` holds it, kept to the moments one can hold.
+# `nanoseconds` as an `Instant` holds it, kept to the moments one can hold.
 clamped : Int -> U64
-clamped(nanos)
-  if nanos.is_negative() then U64.zero
-  else U64.from_nat(nanos.abs()).ok_or(U64.wrap(18446744073709551615))
+clamped(nanoseconds)
+  if nanoseconds.is_negative() then U64.zero
+  else U64.from_nat(nanoseconds.abs()).ok_or(U64.wrap(18446744073709551615))
 
 # An IPv4 or IPv6 address in network byte order, most significant byte
 # first.
@@ -115,25 +115,25 @@ Ip : [V4(U32), V6(U64, U64)].(
   loopback = V4(0x7f000001)
 
   # Parses four dot-separated decimal numbers from 0 through 255. Returns
-  # `Err(Malformed)` for other input, including IPv6 addresses.
+  # `Error(Malformed)` for other input, including IPv6 addresses.
   #
   # Each part accepts leading zeros and an optional `+` as `Nat.from_str` does.
   from_str : Str -> Result(Ip, [Malformed])
   from_str(text) -> v4(text.split("."), U32.zero, 0)
   expect Ip.from_str("127.0.0.1") == Ok(V4(0x7f000001))
-  expect Ip.from_str("256.0.0.1") == Err(Malformed)
-  expect Ip.from_str("1.2.3") == Err(Malformed)
+  expect Ip.from_str("256.0.0.1") == Error(Malformed)
+  expect Ip.from_str("1.2.3") == Error(Malformed)
 )
 
 # The four parts `parts` write, after `word` holds `count` of them.
 v4 : (List(Str), U32, Nat) -> Result(Ip, [Malformed])
 v4([], word, 4) -> Ok(V4(word))
 v4([part, *rest], word, count) if count < 4 then v4_part(rest, word, count, Nat.from_str(part))
-v4(_, _, _) -> Err(Malformed)
+v4(_, _, _) -> Error(Malformed)
 
 v4_part : (List(Str), U32, Nat, Result(Nat, [Malformed])) -> Result(Ip, [Malformed])
 v4_part(rest, word, count, Ok(byte)) if byte < 256 then v4(rest, (word << 8) | U32.wrap(byte), count + 1)
-v4_part(_, _, _, _) -> Err(Malformed)
+v4_part(_, _, _, _) -> Error(Malformed)
 
 # Sixteen bits in hexadecimal, without leading zeros.
 hex16 : U64 -> Str
@@ -194,7 +194,7 @@ Change : [Readable(Nat), Writable(Nat), Stopping].(
   equals : (Change, Change) -> Bool
 )
 
-# What `dbg(value)` is in a build without `--debug`: `value`, which must be one
+# What `debug(value)` is in a build without `--debug`: `value`, which must be one
 # a build with it could write.
-dbg_hidden : (Str, a) -> a where Printable(a)
-dbg_hidden(_, value) -> value
+debug_hidden : (Str, a) -> a where Printable(a)
+debug_hidden(_, value) -> value

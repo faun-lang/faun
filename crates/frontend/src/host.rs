@@ -18,11 +18,11 @@ use crate::{ModuleId, Symbol};
 pub struct HostIds {
     /// This runs a `main!`. A program cannot name it.
     pub start: Option<Symbol>,
-    /// The pure definition that may write: `dbg`, in a build with `--debug`.
-    pub dbg_shown: Option<Symbol>,
+    /// The pure definition that may write: `debug`, in a build with `--debug`.
+    pub debug_shown: Option<Symbol>,
     /// The types the host exports without their constructors.
     pub opaque: HashSet<Symbol>,
-    /// What a program may call without looking at the `Result`: `dbg`, which
+    /// What a program may call without looking at the `Result`: `debug`, which
     /// returns its argument.
     pub ignorable: Vec<Symbol>,
 }
@@ -31,16 +31,16 @@ impl HostIds {
     #[must_use]
     pub fn find_in(program: &LoadedProgram) -> Self {
         let types = &program.module(program.host).public.types;
-        let dbg = ["dbg_shown", "dbg_hidden"];
+        let debug_function = ["debug_shown", "debug_hidden"];
         Self {
             start: find_value(program, "start!"),
-            dbg_shown: find_value(program, "dbg_shown"),
+            debug_shown: find_value(program, "debug_shown"),
             opaque: types
                 .values()
                 .filter(|exported| exported.constructors.is_empty())
                 .map(|exported| exported.canonical)
                 .collect(),
-            ignorable: dbg
+            ignorable: debug_function
                 .into_iter()
                 .filter_map(|name| find_value(program, name))
                 .collect(),

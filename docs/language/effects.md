@@ -68,9 +68,9 @@ file, a use after closing, and a `?` that would leave one open.
 - **A type is a resource because the target's `close!` consumes it.**
   Capabilities are not, and are copied freely.
 
-## `dbg`
+## `debug`
 
-`dbg(value)` returns `value`, and pure code may call it anywhere. Under
+`debug(value)` returns `value`, and pure code may call it anywhere. Under
 `--debug` it also writes its position, the expression and the value to
 standard error. It promises nothing: the compiler may skip or merge pure
 work, and the writing with it. One left in is a warning. `--debug` changes

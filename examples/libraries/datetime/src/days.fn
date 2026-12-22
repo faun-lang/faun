@@ -13,24 +13,24 @@ export {
   ordinal,
   iso_week,
   weeks_in_iso_year,
-  nanos_per_second,
-  nanos_per_minute,
-  nanos_per_hour,
-  nanos_per_day,
+  nanoseconds_per_second,
+  nanoseconds_per_minute,
+  nanoseconds_per_hour,
+  nanoseconds_per_day,
   seconds_per_day,
 }
 
-nanos_per_second : Int
-nanos_per_second = 1000000000
+nanoseconds_per_second : Int
+nanoseconds_per_second = 1000000000
 
-nanos_per_minute : Int
-nanos_per_minute = 60000000000
+nanoseconds_per_minute : Int
+nanoseconds_per_minute = 60000000000
 
-nanos_per_hour : Int
-nanos_per_hour = 3600000000000
+nanoseconds_per_hour : Int
+nanoseconds_per_hour = 3600000000000
 
-nanos_per_day : Int
-nanos_per_day = 86400000000000
+nanoseconds_per_day : Int
+nanoseconds_per_day = 86400000000000
 
 seconds_per_day : Int
 seconds_per_day = 86400

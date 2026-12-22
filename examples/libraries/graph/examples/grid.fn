@@ -61,7 +61,7 @@ expect (
   paths.cost(11) == Ok(7) & paths.path(11) == Ok([8, 4, 0, 1, 2, 3, 7, 11])
 )
 # A wall is a cell no step enters.
-expect dijkstra(maze, 0).cost(5) == Err(Unreachable)
+expect dijkstra(maze, 0).cost(5) == Error(Unreachable)
 # Every cell but a wall is reached from the first, and each wall, which no
 # step enters, is a group of its own.
 expect components(maze) == [[0, 1, 2, 3, 4, 7, 8, 9, 11], [5], [6], [10]]
@@ -70,7 +70,7 @@ expect maze.edges_from(5) == []
 # A* guided by the steps a cell is from the goal, walls aside, which never
 # overestimates, finds a route as cheap as Dijkstra's.
 expect astar(maze, 8, 11, |cell| manhattan(cell, 11)).map_ok(.cost) == Ok(7)
-expect astar(maze, 0, 5, |cell| manhattan(cell, 5)) == Err(Unreachable)
+expect astar(maze, 0, 5, |cell| manhattan(cell, 5)) == Error(Unreachable)
 
 # How many steps apart two cells are, along rows and columns.
 manhattan : (Nat, Nat) -> Nat

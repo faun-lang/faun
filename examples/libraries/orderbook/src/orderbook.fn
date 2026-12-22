@@ -61,12 +61,12 @@ Book(o, i, p) : Parts(o, i, p).(
   is_empty : Book(o, i, p) -> Bool
   is_empty(Book(parts)) -> parts.by_id.is_empty()
 
-  # Returns the resting order with an identifier, or `Err(Missing)` when none
+  # Returns the resting order with an identifier, or `Error(Missing)` when none
   # rests.
   get : (Book(o, i, p), i) -> Result(o, [Missing]) where Hashable(i)
   get(Book(parts), id) -> (
     key = parts.by_id.get(id)?
-    parts.orders.get(key) is Ok(node) else return Err(Missing)
+    parts.orders.get(key) is Ok(node) else return Error(Missing)
     Ok(node.order)
   )
 
@@ -84,11 +84,11 @@ Book(o, i, p) : Parts(o, i, p).(
   asks : Book(o, i, p) -> List(o)
   asks(Book(parts)) -> side_orders(parts, parts.asks)
 
-  # Returns the first bid in priority, or `Err(Empty)` when there is none.
+  # Returns the first bid in priority, or `Error(Empty)` when there is none.
   best_bid : Book(o, i, p) -> Result(o, [Empty])
   best_bid(Book(parts)) -> best_order(parts, parts.bids)
 
-  # Returns the first ask in priority, or `Err(Empty)` when there is none.
+  # Returns the first ask in priority, or `Error(Empty)` when there is none.
   best_ask : Book(o, i, p) -> Result(o, [Empty])
   best_ask(Book(parts)) -> best_order(parts, parts.asks)
 
@@ -105,24 +105,24 @@ Book(o, i, p) : Parts(o, i, p).(
   )
 
   # Returns the resting order with an identifier, and the book without it, or
-  # `Err(Missing)` and the book unchanged when none rests.
+  # `Error(Missing)` and the book unchanged when none rests.
   cancel : (Book(o, i, p), i) -> (Result(o, [Missing]), Book(o, i, p)) where LimitOrder(o, i, q, p)
   cancel(Book(parts), id) -> (
-    parts.by_id.get(id) is Ok(key) else return (Err(Missing), Book(parts))
-    parts.orders.get(key) is Ok(node) else return (Err(Missing), Book(parts))
+    parts.by_id.get(id) is Ok(key) else return (Error(Missing), Book(parts))
+    parts.orders.get(key) is Ok(node) else return (Error(Missing), Book(parts))
     unlinked = unlink(parts, key, node)
     (Ok(node.order), Book({by_id: unlinked.by_id.remove(id), *unlinked}))
   )
 
   # Lowers a resting order's quantity without changing its priority, and
-  # returns the book. Returns `Err(Missing)` when no order rests with the
-  # identifier and `Err(NotReduced)` when the quantity is not lower, each
+  # returns the book. Returns `Error(Missing)` when no order rests with the
+  # identifier and `Error(NotReduced)` when the quantity is not lower, each
   # with the book unchanged.
   reduce : (Book(o, i, p), i, q) -> (Result({}, [Missing, NotReduced]), Book(o, i, p)) where LimitOrder(o, i, q, p)
   reduce(Book(parts), id, quantity) -> (
-    parts.by_id.get(id) is Ok(key) else return (Err(Missing), Book(parts))
-    parts.orders.get(key) is Ok(node) else return (Err(Missing), Book(parts))
-    if node.order.quantity() <= quantity return (Err(NotReduced), Book(parts))
+    parts.by_id.get(id) is Ok(key) else return (Error(Missing), Book(parts))
+    parts.orders.get(key) is Ok(node) else return (Error(Missing), Book(parts))
+    if node.order.quantity() <= quantity return (Error(NotReduced), Book(parts))
     reduced = {order: node.order.with_quantity(quantity), *node}
     (Ok({}), Book({orders: parts.orders.set(key, reduced), *parts}))
   )
@@ -144,8 +144,8 @@ queue(orders, At(key), found) -> (
 best_order : (Parts(o, i, p), Prices(p)) -> Result(o, [Empty])
 best_order(parts, prices) -> (
   (_, level) = prices.last()?
-  parts.levels.get(level) is Ok({head, *}) else return Err(Empty)
-  parts.orders.get(head) is Ok(node) else return Err(Empty)
+  parts.levels.get(level) is Ok({head, *}) else return Error(Empty)
+  parts.orders.get(head) is Ok(node) else return Error(Empty)
   Ok(node.order)
 )
 
@@ -161,7 +161,7 @@ matching(parts, taker, fills) -> (
   if !crossing return (fills, rest(parts, taker))
   wanted = taker.quantity()
   offered = maker.quantity()
-  wanted.cmp(offered) is (
+  wanted.compare(offered) is (
     Eq then (fills.append(Full(maker)), remove(parts, key, node))
     Gt then matching(remove(parts, key, node), taker.with_quantity(wanted - offered), fills.append(Full(maker)))
     Lt then (
@@ -174,7 +174,7 @@ matching(parts, taker, fills) -> (
 best_maker : (Parts(o, i, p), Bool) -> Result(Nat, [Empty])
 best_maker(parts, buying) -> (
   (_, level) = (if buying then parts.asks else parts.bids).last()?
-  parts.levels.get(level) is Ok({head, *}) else return Err(Empty)
+  parts.levels.get(level) is Ok({head, *}) else return Error(Empty)
   Ok(head)
 )
 
@@ -301,7 +301,7 @@ ladder = placed([buy(0, 4, 99), buy(1, 3, 100), buy(2, 2, 100), sell(3, 2, 101),
 empty_book : Book(Simple, Nat, Nat)
 empty_book = Book.empty
 
-expect empty_book.is_empty() & empty_book.best_bid() == Err(Empty) & empty_book.best_ask() == Err(Empty)
+expect empty_book.is_empty() & empty_book.best_bid() == Error(Empty) & empty_book.best_ask() == Error(Empty)
 
 # Bids come highest first and asks lowest first, each price in time order.
 expect ladder.bids() == [buy(1, 3, 100), buy(2, 2, 100), buy(0, 4, 99)]
@@ -340,7 +340,7 @@ expect (
   (cancelled, book) = ladder.cancel(2)
   (again, _) = book.cancel(2)
   (_, gone) = book.cancel(0)
-  cancelled == Ok(buy(2, 2, 100)) & again == Err(Missing) & book.bids() == [buy(1, 3, 100), buy(0, 4, 99)] &
+  cancelled == Ok(buy(2, 2, 100)) & again == Error(Missing) & book.bids() == [buy(1, 3, 100), buy(0, 4, 99)] &
     gone.bids() == [buy(1, 3, 100)]
 )
 
@@ -349,7 +349,7 @@ expect (
   (reduced, book) = ladder.reduce(1, 1)
   (same, _) = book.reduce(1, 1)
   (unknown, _) = book.reduce(9, 1)
-  reduced == Ok({}) & same == Err(NotReduced) & unknown == Err(Missing) & book.best_bid() == Ok(buy(1, 1, 100))
+  reduced == Ok({}) & same == Error(NotReduced) & unknown == Error(Missing) & book.best_bid() == Ok(buy(1, 1, 100))
 )
 
 # A freed slot is used again, and a sweep through every level empties the side.

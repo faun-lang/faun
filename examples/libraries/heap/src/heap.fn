@@ -37,11 +37,11 @@ Heap(k, v) : List((k, v)).(
   push_all : (Heap(k, v), List((k, v))) -> Heap(k, v) where Ordered(k)
   push_all(heap, entries) -> entries.fold(heap, |grown, (key, value)| push(grown, key, value))
 
-  # Returns the minimum entry without removing it, or `Err(Empty)`.
+  # Returns the minimum entry without removing it, or `Error(Empty)`.
   peek : Heap(k, v) -> Result((k, v), [Empty])
   peek(Heap(entries)) -> entries.first()
 
-  # Returns the minimum entry and the remaining heap, or `Err(Empty)`.
+  # Returns the minimum entry and the remaining heap, or `Error(Empty)`.
   # The order of entries with equal keys is unspecified.
   pop : Heap(k, v) -> Result({key: k, value: v, rest: Heap(k, v)}, [Empty]) where Ordered(k)
   pop(Heap(entries)) -> (
@@ -124,7 +124,7 @@ empty_onto(heap, found) -> (
 nothing : Heap(Nat, Str)
 nothing = Heap.empty
 
-expect nothing.pop().is_err() & nothing.peek() == Err(Empty) & nothing.is_empty()
+expect nothing.pop().is_error() & nothing.peek() == Error(Empty) & nothing.is_empty()
 expect (
   heap = Heap.of_list([(5, "e"), (1, "a"), (4, "d"), (2, "b"), (3, "c")])
   heap.size() == 5 & heap.peek() == Ok((1, "a"))

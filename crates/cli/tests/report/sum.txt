@@ -25,7 +25,7 @@ Nat: scalar
   Why: scalar width follows the value's bounds
 Result<Nat, [BrokenPipe NoSpace Other(Nat)]>: tag and shared fields, 11 bytes. Tag comes first
   Barb: Ok field 1 (Nat): 0..18446744073709547520
-  Barb: Err field 1 ([BrokenPipe NoSpace Other(Nat)]): tag 0..2
+  Barb: Error field 1 ([BrokenPipe NoSpace Other(Nat)]): tag 0..2
   Why: acyclic sum fits the slot limit
   Value fields: 0..1, 0..18446744073709547520, 1..4095
 Stream: scalar

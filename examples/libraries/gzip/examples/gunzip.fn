@@ -27,9 +27,9 @@ listing({header, data}) -> (
 text : Result(List(U8), [Missing]) -> Str
 text(Ok(bytes)) -> Str.from_utf8(bytes) is (
   Ok(decoded) then decoded
-  Err(_) then Str.hex(bytes)
+  Error(_) then Str.hex(bytes)
 )
-text(Err(Missing)) -> "-"
+text(Error(Missing)) -> "-"
 
 main!(host) -> (
   list = host.args!().drop(1).map(|arg| Str.from_utf8(arg).ok_or("")) is (
@@ -43,7 +43,7 @@ main!(host) -> (
   host.stdin.read_all!() is Ok(input) else return host.exit!(1)
   found = members(input) is (
     Ok(found) then found
-    Err(why) return (
+    Error(why) return (
       _ = host.stderr.write!("gunzip: ${why}\n".to_utf8())
       host.exit!(1)
     )
@@ -53,5 +53,5 @@ main!(host) -> (
   host.exit!(if host.stdout.write!(output).is_ok() then 0 else 1)
 )
 
-expect text(Err(Missing)) == "-" & text(Ok("a.txt".to_utf8())) == "a.txt"
+expect text(Error(Missing)) == "-" & text(Ok("a.txt".to_utf8())) == "a.txt"
 expect text(Ok([0xff])) == "ff"

@@ -33,8 +33,8 @@ pub(crate) enum Warning {
     SelfComparison,
     /// An expectation is `True` whatever the code does.
     CertainExpectation,
-    /// A `dbg` is in a build without `--debug`.
-    SilentDbg,
+    /// A `debug` is in a build without `--debug`.
+    SilentDebug,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +90,7 @@ impl From<Warning> for Unplaced {
                 .help("compare it with the value it should be, or call `equals` to test that"),
             Warning::CertainExpectation => Self::from("this expectation is always true")
                 .help("remove the `True`, or the expectation"),
-            Warning::SilentDbg => Self::from("this `dbg` writes nothing without `--debug`")
+            Warning::SilentDebug => Self::from("this `debug` writes nothing without `--debug`")
                 .help("remove it, or pass `--debug`"),
             Warning::UnusedBinding { name, kind } => unused_binding(&name, kind),
         }

@@ -3,7 +3,7 @@ prefix_count([' ', *rest], count) -> prefix_count(rest, count + 1)
 prefix_count(_, count) -> count
 
 step : List(U8) -> Result((List(U8), List(U8)), [Done])
-step([]) -> Err(Done)
+step([]) -> Error(Done)
 step(['\t', *rest]) -> step(rest)
 step(bytes) -> (
   length = prefix_count(bytes, 0)

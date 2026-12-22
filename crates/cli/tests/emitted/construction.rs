@@ -1174,7 +1174,7 @@ fn tagged_result_destructured_at_once_is_not_built() {
     let cost = StepCost::of(
         "
         following : (List(U8), List(U8), Nat) -> Result((List(U8), List(U8), Nat), [Done])
-        following(perm, _, r) if r == perm.size() then Err(Done)
+        following(perm, _, r) if r == perm.size() then Error(Done)
         following(perm, count, r) -> (
           left = count.get(r).ok_or(1) - 1
           perm = perm.set(r, perm.get(r).ok_or(0) + 1)
@@ -1606,7 +1606,7 @@ const LINE_FOLD: &str = r#"
 main!(host) -> (
   host.stdin.read_lines!() is Ok(lines) else return host.exit!(2)
   sum = lines.try_fold(0, |total,line| (
-    line.split(":") is [_,value] else return Err(Bad)
+    line.split(":") is [_,value] else return Error(Bad)
     Ok(total + value.size())
   ))
   host.println!("${sum.ok_or(99)}")

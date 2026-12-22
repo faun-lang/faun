@@ -87,12 +87,12 @@ read_name : List(U8) -> Result((Str, List(U8)), [Malformed])
 read_name(['<', *rest]) -> (
   name = rest.keep_while(|b| b != '>')
   after = rest.drop(name.size())
-  after is ['>', *tail] & name.size() >= 3 else return Err(Malformed)
+  after is ['>', *tail] & name.size() >= 3 else return Error(Malformed)
   Ok((ascii(name), tail))
 )
 read_name(bytes) -> (
   name = bytes.keep_while(U8.is_ascii_letter)
-  name.size() >= 3 else return Err(Malformed)
+  name.size() >= 3 else return Error(Malformed)
   Ok((ascii(name), bytes.drop(name.size())))
 )
 
@@ -102,10 +102,10 @@ read_hms : (List(U8), Nat) -> Result((Int, List(U8)), [Malformed])
 read_hms(bytes, limit) -> (
   (direction, after_sign) = signed(bytes)
   (hours, after_hours) = some_digits(after_sign)?
-  hours <= limit else return Err(Malformed)
+  hours <= limit else return Error(Malformed)
   (minutes, after_minutes) = colon_two(after_hours)?
   (seconds, rest) = colon_two(after_minutes)?
-  minutes <= 59 & seconds <= 59 else return Err(Malformed)
+  minutes <= 59 & seconds <= 59 else return Error(Malformed)
   Ok((direction * Int.of_nat(hours * 3600 + minutes * 60 + seconds), rest))
 )
 
@@ -125,7 +125,7 @@ read_rules([',', *rest]) -> (
   (start, after_start) = read_rule(rest)?
   after_comma = after_start is (
     [',', *tail] then tail
-    _ return Err(Malformed)
+    _ return Error(Malformed)
   )
   (end, after_end) = read_rule(after_comma)?
   Ok(((start, end), after_end))
@@ -150,25 +150,25 @@ read_rule(bytes) -> (
 read_day : List(U8) -> Result((RuleDay, List(U8)), [Malformed])
 read_day(['J', *rest]) -> (
   (n, after) = some_digits(rest)?
-  n >= 1 & n <= 365 else return Err(Malformed)
+  n >= 1 & n <= 365 else return Error(Malformed)
   Ok((Julian(n), after))
 )
 read_day(['M', *rest]) -> (
   (month, after_month) = some_digits(rest)?
   (week, after_week) = dotted(after_month)?
   (weekday, after) = dotted(after_week)?
-  month >= 1 & month <= 12 & week >= 1 & week <= 5 & weekday <= 6 else return Err(Malformed)
+  month >= 1 & month <= 12 & week >= 1 & week <= 5 & weekday <= 6 else return Error(Malformed)
   Ok((Week(month, week, weekday), after))
 )
 read_day(bytes) -> (
   (n, after) = some_digits(bytes)?
-  n <= 365 else return Err(Malformed)
+  n <= 365 else return Error(Malformed)
   Ok((Zero(n), after))
 )
 
 dotted : List(U8) -> Result((Nat, List(U8)), [Malformed])
 dotted(['.', *rest]) -> some_digits(rest)
-dotted(_) -> Err(Malformed)
+dotted(_) -> Error(Malformed)
 
 new_york : PosixTz
 new_york = read_posix("EST5EDT,M3.2.0,M11.1.0".to_utf8()).map_ok(|(tz, _)| tz).ok_or({std: {offset: 0, dst: False, abbreviation: "?"}, dst: NoDst})

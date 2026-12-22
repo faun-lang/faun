@@ -13,8 +13,8 @@ Directories : [Directories].(
   # Opens a directory relative to the working directory (`.`). Use `/` to
   # separate path components.
   #
-  # Returns `Err(Escapes)` for absolute paths or paths that escape through
-  # `..` or a link, and `Err(NotADirectory)` for a file.
+  # Returns `Error(Escapes)` for absolute paths or paths that escape through
+  # `..` or a link, and `Error(NotADirectory)` for a file.
   open! : (Directories, Str) => Result(Directory, OpenError)
   open!(_, name) -> (
     path = path(name)?
@@ -26,18 +26,18 @@ Directories : [Directories].(
 Directory : [Directory(Handle)].(
   # Lists all entries except `.` and `..` in system order. Each call lists
   # the whole directory. A link has kind `Link`. An invalid UTF-8 name
-  # returns `Err(InvalidUtf8)`.
+  # returns `Error(InvalidUtf8)`.
   entries! : Directory => Result(List(Entry), ListError)
   entries!(Directory(handle)) -> (
-    _ = outcome(handle.seek!(0, 0)).map_err(directory_error)?
+    _ = outcome(handle.seek!(0, 0)).map_error(directory_error)?
     listed!(handle, [])
   )
 
   # Returns the kind and size in bytes of a named entry without following
   # links.
   #
-  # The name must be a single path component. Returns `Err(Escapes)` for `..`
-  # and `Err(Malformed)` for an empty name, `.` or a name containing `/` or a
+  # The name must be a single path component. Returns `Error(Escapes)` for `..`
+  # and `Error(Malformed)` for an empty name, `.` or a name containing `/` or a
   # zero byte.
   inspect! : (Directory, Str) => Result(Info, InspectError)
   inspect!(Directory(handle), name) -> (
@@ -47,7 +47,7 @@ Directory : [Directory(Handle)].(
   )
 
   # Opens a child directory by a single name, as for `inspect!`. Returns
-  # `Err(NotADirectory)` for a symbolic link, even one to a directory.
+  # `Error(NotADirectory)` for a symbolic link, even one to a directory.
   open_directory! : (Directory, Str) => Result(Directory, OpenError)
   open_directory!(Directory(handle), name) -> (
     path = component(name)?
@@ -58,7 +58,7 @@ Directory : [Directory(Handle)].(
   # failure.
   close! : Directory => Result({}, CloseError)
   close!(Directory(handle)) -> (
-    outcome(handle.close!()).map_ok(|_| {}).map_err(close_error)
+    outcome(handle.close!()).map_ok(|_| {}).map_error(close_error)
   )
 )
 
@@ -92,8 +92,8 @@ opening!(path, tries) -> (
 
 opening_again! : (List(U8), Nat, Result(Handle, Nat)) => Result(Directory, OpenError)
 opening_again!(_, _, Ok(handle)) -> Ok(Directory(handle))
-opening_again!(path, Succ(tries), Err(code)) if is_passing(code) then opening!(path, tries)
-opening_again!(_, _, Err(code)) -> Err(open_error(code))
+opening_again!(path, Succ(tries), Error(code)) if is_passing(code) then opening!(path, tries)
+opening_again!(_, _, Error(code)) -> Error(open_error(code))
 
 # Open `path` in `directory`, as `opening!` does beneath where the program
 # runs.
@@ -104,22 +104,22 @@ opening_in!(directory, path, tries) -> (
 
 opening_in_again! : (Handle, List(U8), Nat, Result(Handle, Nat)) => Result(Directory, OpenError)
 opening_in_again!(_, _, _, Ok(handle)) -> Ok(Directory(handle))
-opening_in_again!(directory, path, Succ(tries), Err(code)) if is_passing(code) then opening_in!(directory, path, tries)
-opening_in_again!(_, _, _, Err(code)) -> Err(open_error(code))
+opening_in_again!(directory, path, Succ(tries), Error(code)) if is_passing(code) then opening_in!(directory, path, tries)
+opening_in_again!(_, _, _, Error(code)) -> Error(open_error(code))
 
 # `name` as the system reads it, where it is one part of a name.
 component : Str -> Result(List(U8), [Escapes, Malformed])
 component(name)
-  if name == ".." then Err(Escapes)
-  if name == "" | name == "." | name.to_utf8().any(|byte| byte == '/' | byte == 0) then Err(Malformed)
+  if name == ".." then Error(Escapes)
+  if name == "" | name == "." | name.to_utf8().any(|byte| byte == '/' | byte == 0) then Error(Malformed)
   else Ok(name.to_utf8().append(0))
 expect component("a.txt") == Ok("a.txt".to_utf8().append(0))
-expect component("..") == Err(Escapes)
-expect component("../a") == Err(Malformed)
-expect component("a/b") == Err(Malformed)
-expect component(".") == Err(Malformed)
-expect component("") == Err(Malformed)
-expect component(Str.from_utf8([97, 0, 98]).ok_or("")) == Err(Malformed)
+expect component("..") == Error(Escapes)
+expect component("../a") == Error(Malformed)
+expect component("a/b") == Error(Malformed)
+expect component(".") == Error(Malformed)
+expect component("") == Error(Malformed)
+expect component(Str.from_utf8([97, 0, 98]).ok_or("")) == Error(Malformed)
 expect component("...") == Ok("...".to_utf8().append(0))
 
 # `found`, followed by the entries of the directory from where the last
@@ -127,7 +127,7 @@ expect component("...") == Ok("...".to_utf8().append(0))
 listed! : (Handle, List(Entry)) => Result(List(Entry), ListError)
 listed!(directory, found) -> (
   (bytes, answer) = directory.read_directory!([], listing_room)
-  read = outcome(answer).map_err(directory_error)?
+  read = outcome(answer).map_error(directory_error)?
   if read == 0 then Ok(found)
   else listed!(directory, entries_in!(directory, bytes, 0, found)?)
 )
@@ -173,7 +173,7 @@ record(bytes, at) -> (
 expect record(dirent("a.fire", 8), 0) == Ok({name: "a.fire", code: 8, next: 32})
 expect record(dirent("b", 4).concat(dirent("..", 0)), 24) == Ok({name: "..", code: 0, next: 48})
 expect record(dirent("x", 10).concat([0, 0]), 0).map_ok(|found| found.next) == Ok(24)
-expect record(dirent_bytes([102, 255], 8), 0) == Err(InvalidUtf8)
+expect record(dirent_bytes([102, 255], 8), 0) == Error(InvalidUtf8)
 expect record([1, 2, 3], 0).map_ok(|found| found.next) == Ok(3)
 
 # A `struct linux_dirent64` of `name`, padded to eight bytes as Linux pads it.
@@ -204,7 +204,7 @@ listed_kind(_) -> Special
 inspected! : (Handle, List(U8)) => Result(Info, [NotFound, Denied, Other(Nat)])
 inspected!(directory, path) -> (
   (stat, answer) = directory.status!(path, not_following, stat_bytes)
-  _ = outcome(answer).map_err(directory_error)?
+  _ = outcome(answer).map_error(directory_error)?
   Ok(info(stat))
 )
 

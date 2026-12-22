@@ -2,7 +2,7 @@
 #
 # Arithmetic rounds to the nearest value, breaking ties to even. The total
 # order distinguishes `-0.0` from `0.0` and places the single NaN above
-# positive infinity. See `partial_cmp` and `numeric_equals` for IEEE 754
+# positive infinity. See `partial_compare` and `numeric_equals` for IEEE 754
 # arithmetic comparisons.
 
 import int {Pos, NegSucc}
@@ -184,7 +184,7 @@ F32 : U32.(
   expect F32.round_of_int(-3) == -3.0
   expect F32.round_of_int(-16777217) == -16777216.0
 
-  # Converts the natural exactly, or returns `Err(Inexact)` when no `F32` equals
+  # Converts the natural exactly, or returns `Error(Inexact)` when no `F32` equals
   # it.
   #
   # Every natural up to `2^24` converts, and a larger one where the format holds
@@ -193,10 +193,10 @@ F32 : U32.(
   from_nat : Nat -> Result(F32, [Inexact])
   from_nat(n) -> exact_int32(round_of_nat(n), Int.of_nat(n))
   expect F32.from_nat(3) == Ok(3.0)
-  expect F32.from_nat(16777217) == Err(Inexact)
+  expect F32.from_nat(16777217) == Error(Inexact)
   expect F32.from_nat(16777218) == Ok(16777218.0)
 
-  # Converts the integer exactly, or returns `Err(Inexact)` when no `F32` equals
+  # Converts the integer exactly, or returns `Error(Inexact)` when no `F32` equals
   # it.
   #
   # Every integer within `2^24` of zero converts. See also `round_of_int`.
@@ -228,7 +228,7 @@ F32 : U32.(
   expect F32.round_of_f64(F64.infinity) == F32.infinity
   expect F32.round_of_f64(F64.nan) == F32.nan
 
-  # Converts the `F64` exactly, or returns `Err(Inexact)` when no `F32` equals
+  # Converts the `F64` exactly, or returns `Error(Inexact)` when no `F32` equals
   # it.
   #
   # An infinity, either zero and the NaN are exact. A writer that stores a
@@ -237,15 +237,15 @@ F32 : U32.(
   from_f64 : F64 -> Result(F32, [Inexact])
   from_f64(x) -> exact32(round_of_f64(x), x)
   expect F32.from_f64(1.5) == Ok(1.5)
-  expect F32.from_f64(0.1) == Err(Inexact)
+  expect F32.from_f64(0.1) == Error(Inexact)
   expect F32.from_f64(F64.of_f32(0.1)) == Ok(0.1)
-  expect F32.from_f64(1.0e300) == Err(Inexact)
-  expect F32.from_f64(F64.of_bits(0x3690000000000000)) == Err(Inexact)
+  expect F32.from_f64(1.0e300) == Error(Inexact)
+  expect F32.from_f64(F64.of_bits(0x3690000000000000)) == Error(Inexact)
   expect F32.from_f64(-0.0) == Ok(-0.0)
   expect F32.from_f64(F64.infinity.neg()) == Ok(F32.infinity.neg())
   expect F32.from_f64(F64.nan) == Ok(F32.nan)
 
-  # Returns the integer part, rounded toward zero, or `Err(NotFinite)` when the
+  # Returns the integer part, rounded toward zero, or `Error(NotFinite)` when the
   # number is the NaN or an infinity.
   #
   # The integer is exact. See also `trunc`, which rounds the same way and
@@ -256,7 +256,7 @@ F32 : U32.(
   # computed from.
   integer_part(F32(word)) -> integer(binary32, U32.to_nat(word), truncated32(F32(word)))
   expect F32.integer_part(-2.5) == Ok(-2)
-  expect F32.nan.integer_part() == Err(NotFinite)
+  expect F32.nan.integer_part() == Error(NotFinite)
 
   # Rounds the number toward zero, to an integer value.
   #
@@ -364,7 +364,7 @@ F32 : U32.(
   expect F32.to_precision(123456.0, 3) == "1.23e5"
 
   # Parses decimal text, rounding to the nearest `F32` with ties to even.
-  # Returns `Err(Malformed)` for invalid text.
+  # Returns `Error(Malformed)` for invalid text.
   #
   # Accepts an optional sign, ASCII digits with an optional decimal point, and
   # an optional exponent (`e` or `E`, optional sign and digits). Digits on
@@ -375,16 +375,16 @@ F32 : U32.(
   from_str : Str -> Result(F32, [Malformed])
   from_str(text) -> from_utf8(text.to_utf8())
   expect F32.from_str("1.5") == Ok(1.5)
-  expect F32.from_str("x") == Err(Malformed)
+  expect F32.from_str("x") == Error(Malformed)
   expect F32.from_str("2.5E+2") == Ok(250.0)
   expect F32.from_str(".5") == Ok(0.5)
   expect F32.from_str("1e3") == Ok(1000.0)
   expect F32.from_str("-Infinity") == Ok(F32.infinity.neg())
-  expect F32.from_str(" 1.0") == Err(Malformed)
+  expect F32.from_str(" 1.0") == Error(Malformed)
   expect F32.from_str("+1.5") == Ok(1.5)
   expect F32.from_str("+Infinity") == Ok(F32.infinity)
-  expect F32.from_str("+-1.5") == Err(Malformed)
-  expect F32.from_str("+") == Err(Malformed)
+  expect F32.from_str("+-1.5") == Error(Malformed)
+  expect F32.from_str("+") == Error(Malformed)
   expect F32.from_str("23.75") == Ok(23.75)
   expect F32.from_str("16777215e10") == Ok(16777215.0e10)
   expect F32.from_str("16777215e-10") == Ok(16777215.0e-10)
@@ -400,7 +400,7 @@ F32 : U32.(
   expect F32.from_str(F32.nan.inspect()).map_ok(.is_nan()) == Ok(True)
 
   # Parses the same numbers as `from_str` from bytes, rounding to the nearest
-  # `F32` with ties to even. Returns `Err(Malformed)` for invalid input.
+  # `F32` with ties to even. Returns `Error(Malformed)` for invalid input.
   #
   # Accepts decimal numbers, `NaN` and optionally signed `Infinity`. Overflow
   # gives an infinity.
@@ -408,8 +408,8 @@ F32 : U32.(
   from_utf8(bytes) -> parse(bytes).map_ok(nearest32)
   expect F32.from_utf8("1.5".to_utf8()) == Ok(1.5)
   expect F32.from_utf8("+1.5".to_utf8()) == Ok(1.5)
-  expect F32.from_utf8([]) == Err(Malformed)
-  expect F32.from_utf8([49, 255]) == Err(Malformed)
+  expect F32.from_utf8([]) == Error(Malformed)
+  expect F32.from_utf8([49, 255]) == Error(Malformed)
   expect F32.from_utf8(F32.inspect(-0.0).to_utf8()).map_ok(.to_bits()) == Ok(F32.to_bits(-0.0))
   expect F32.from_utf8(F32.inspect(0.1).to_utf8()).map_ok(.to_bits()) == Ok(F32.to_bits(0.1))
   expect F32.from_utf8(F32.inspect(F32.largest).to_utf8()).map_ok(.to_bits()) == Ok(F32.to_bits(F32.largest))
@@ -472,13 +472,13 @@ F32 : U32.(
   # Compares two numbers in the total order used by `==` and `<`.
   #
   # Negative zero comes before positive zero. NaN equals itself and comes
-  # after positive infinity. See also `partial_cmp` and `numeric_equals` for
+  # after positive infinity. See also `partial_compare` and `numeric_equals` for
   # IEEE 754 arithmetic comparisons.
-  cmp : (F32, F32) -> Order
-  cmp(F32(a), F32(b)) ->
-    Nat.cmp(rank(binary32, U32.to_nat(a)), rank(binary32, U32.to_nat(b)))
-  expect F32.cmp(-0.0, 0.0) == Lt
-  expect F32.infinity.cmp(F32.nan) == Lt
+  compare : (F32, F32) -> Order
+  compare(F32(a), F32(b)) ->
+    Nat.compare(rank(binary32, U32.to_nat(a)), rank(binary32, U32.to_nat(b)))
+  expect F32.compare(-0.0, 0.0) == Lt
+  expect F32.infinity.compare(F32.nan) == Lt
 
   # Returns the hasher after writing the number's bit pattern.
   #
@@ -488,25 +488,25 @@ F32 : U32.(
   hash_into(x, hasher) -> hasher.write_u64(U64.of_u32(to_bits(x)))
 
   # Compares two numbers using IEEE 754 arithmetic comparison, or returns
-  # `Err(Unordered)` if either is NaN.
+  # `Error(Unordered)` if either is NaN.
   #
   # The two zeros compare as `Ok(Eq)`. All other ordered pairs agree with
-  # `cmp`.
-  partial_cmp : (F32, F32) -> Result(Order, [Unordered])
-  partial_cmp(x, y)
-    if is_nan(x) | is_nan(y) then Err(Unordered)
+  # `compare`.
+  partial_compare : (F32, F32) -> Result(Order, [Unordered])
+  partial_compare(x, y)
+    if is_nan(x) | is_nan(y) then Error(Unordered)
     if is_zero(x) & is_zero(y) then Ok(Eq)
-    else Ok(cmp(x, y))
-  expect F32.partial_cmp(-0.0, 0.0) == Ok(Eq)
-  expect F32.partial_cmp(1.0, F32.nan) == Err(Unordered)
+    else Ok(compare(x, y))
+  expect F32.partial_compare(-0.0, 0.0) == Ok(Eq)
+  expect F32.partial_compare(1.0, F32.nan) == Error(Unordered)
 
   # Returns whether two numbers are equal under IEEE 754 arithmetic
   # comparison.
   #
   # The two zeros compare equal. NaN compares unequal to every value,
-  # including itself. See also `cmp` for the total order used by `==`.
+  # including itself. See also `compare` for the total order used by `==`.
   numeric_equals : (F32, F32) -> Bool
-  numeric_equals(x, y) -> is_eq(partial_cmp(x, y))
+  numeric_equals(x, y) -> is_eq(partial_compare(x, y))
   expect F32.numeric_equals(-0.0, 0.0)
   expect !F32.nan.numeric_equals(F32.nan)
 
@@ -627,10 +627,10 @@ rounded32(Finite(sign, mantissa, field), rule, _) if field < 150 then
 rounded32(_, _, x) -> x
 
 exact32 : (F32, F64) -> Result(F32, [Inexact])
-exact32(y, x) -> if F64.of_f32(y) == x then Ok(y) else Err(Inexact)
+exact32(y, x) -> if F64.of_f32(y) == x then Ok(y) else Error(Inexact)
 
 exact_int32 : (F32, Int) -> Result(F32, [Inexact])
-exact_int32(x, i) -> if F32.integer_part(x) == Ok(i) then Ok(x) else Err(Inexact)
+exact_int32(x, i) -> if F32.integer_part(x) == Ok(i) then Ok(x) else Error(Inexact)
 
 # The magnitude of the integer part, and zero for an infinity or the NaN.
 # Barb knows this definition by its code, so a target with the instruction

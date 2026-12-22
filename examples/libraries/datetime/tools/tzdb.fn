@@ -48,7 +48,7 @@ written!(host, _, _) -> (
 
 # The module and the root module, or why there are none.
 generated : (Str, Str, (Str, List(U8)), (List(Str), Str)) -> Result((Str, Str), Str)
-generated(release, version, _, _) if release != version then Err("Jiff's bundle is release ${release}, the IANA files ${version}")
+generated(release, version, _, _) if release != version then Error("Jiff's bundle is release ${release}, the IANA files ${version}")
 generated(release, _, (index, data), (links, root)) -> (
   entries = entries(index)
   aliased = links.map(|line| line.split("\t").drop_if(.is_empty()).last().ok_or(""))
@@ -56,7 +56,7 @@ generated(release, _, (index, data), (links, root)) -> (
   zones = starts.map(|start| canonical(start, entries, aliased))
   kept = zones.map(|it| (it.name, data.drop(it.start).keep(it.end - it.start)))
   aliases = entries.drop_if(|it| zones.any(|zone| zone.name == it.name)).map(|it| (it.name, canonical(it.start, entries, aliased).name))
-  (module, block) = tzdb_source(release, kept, aliases).map_err(|_| "a zone's bytes are not TZif")?
+  (module, block) = tzdb_source(release, kept, aliases).map_error(|_| "a zone's bytes are not TZif")?
   spliced(root, block).map_ok(|root| (module, root))
 )
 
@@ -68,7 +68,7 @@ wrote!(host, Ok((module, root))) -> (
   host.println!("wrote src/tzdb.fn and the zones of src/datetime.fn")
   U8.wrap(status)
 )
-wrote!(host, Err(why)) -> (
+wrote!(host, Error(why)) -> (
   _ = host.stderr.write!("${why}\n".to_utf8())
   1
 )
@@ -77,9 +77,9 @@ wrote!(host, Err(why)) -> (
 spliced : (Str, Str) -> Result(Str, Str)
 spliced(root, block) -> (
   parts = root.split(begin)
-  parts is [before, after] else return Err("src/datetime.fn has no line `${begin.trim()}`")
+  parts is [before, after] else return Error("src/datetime.fn has no line `${begin.trim()}`")
   rest = after.split(end)
-  rest is [_, tail] else return Err("src/datetime.fn has no line `${end.trim()}`")
+  rest is [_, tail] else return Error("src/datetime.fn has no line `${end.trim()}`")
   Ok("${before}${begin}${block}${end}${tail}")
 )
 
@@ -144,11 +144,11 @@ region_links!(files, [name, *rest], found) -> (
 
 linked! : (Files, (Result(Str, [Unread(Str)]), List(Str)), List(Str)) => Result(List(Str), [Unread(Str)])
 linked!(files, (Ok(text), rest), found) -> region_links!(files, rest, found.concat(text.lines().keep_if(|line| line.starts_with("Link"))))
-linked!(_, (Err(why), _), _) -> Err(why)
+linked!(_, (Error(why), _), _) -> Error(why)
 
 text! : (Files, Str) => Result(Str, [Unread(Str)])
 text!(files, name) -> (
-  read!(files, name).and_then(|bytes| Str.from_utf8(bytes).map_err(|_| Unread(name)))
+  read!(files, name).and_then(|bytes| Str.from_utf8(bytes).map_error(|_| Unread(name)))
 )
 
 read! : (Files, Str) => Result(List(U8), [Unread(Str)])
@@ -160,9 +160,9 @@ whole! : (Result(File, _), Str) => Result(List(U8), [Unread(Str)])
 whole!(Ok(file), name) -> (
   read = file.read_all!()
   _ = file.close!()
-  read.map_err(|_| Unread(name))
+  read.map_error(|_| Unread(name))
 )
-whole!(Err(_), name) -> Err(Unread(name))
+whole!(Error(_), name) -> Error(Unread(name))
 
 overwritten! : (Files, Str, Str) => Result({}, [Unwritten])
 overwritten!(files, name, text) -> (
@@ -173,6 +173,6 @@ filled! : (Result(File, _), Str) => Result({}, [Unwritten])
 filled!(Ok(file), text) -> (
   went = file.write!(text.to_utf8())
   _ = file.close!()
-  went.map_ok(|_| {}).map_err(|_| Unwritten)
+  went.map_ok(|_| {}).map_error(|_| Unwritten)
 )
-filled!(Err(_), _) -> Err(Unwritten)
+filled!(Error(_), _) -> Error(Unwritten)

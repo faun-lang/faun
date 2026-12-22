@@ -1,7 +1,7 @@
 # Maps with entries in insertion order.
 #
 # A key supplies `equals` and `hash_into`. Equal keys must supply the same
-# input to the hasher. See also `SortedMap` for keys ordered by `cmp`.
+# input to the hasher. See also `SortedMap` for keys ordered by `compare`.
 
 import mixer {Mixer, mixer_seeded, mixer_finish}
 import bounds {Equatable, Printable, Hashable}
@@ -55,17 +55,17 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   size(Map({size, *})) -> size
   expect Map.of_list([("a", 1), ("b", 2), ("a", 3)]).size() == 2
 
-  # Returns the value bound to the key, or `Err(Missing)` when the key is not
+  # Returns the value bound to the key, or `Error(Missing)` when the key is not
   # bound.
   #
   # See also `contains`.
   get : (Map(k, v), k) -> Result(v, [Missing]) where Hashable(k)
   get(Map({seed, slots, index, *}), key) -> slot_of(seed, index, slots, key) is (
     Found(_, position) then value_at(slots, position)
-    Vacant(_) then Err(Missing)
+    Vacant(_) then Error(Missing)
   )
   expect Map.of_list([("a", 1)]).get("a") == Ok(1)
-  expect Map.of_list([("a", 1)]).get("b") == Err(Missing)
+  expect Map.of_list([("a", 1)]).get("b") == Error(Missing)
 
   # Returns whether the key is bound.
   #
@@ -327,7 +327,7 @@ value_at(slots, position) -> slot_value(slots.get(position).ok_or(Removed))
 
 slot_value : Slot(k, v) -> Result(v, [Missing])
 slot_value(Filled(_, value)) -> Ok(value)
-slot_value(Removed) -> Err(Missing)
+slot_value(Removed) -> Error(Missing)
 
 fold_slots : (List(Slot(k, v)), a, (a, k, v) -> a) -> a
 fold_slots([], initial, _) -> initial

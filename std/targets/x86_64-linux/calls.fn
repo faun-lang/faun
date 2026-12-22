@@ -23,7 +23,7 @@ number(Handle(number)) -> number.to_nat()
 outcome : Nat -> Result(Nat, Nat)
 outcome(answer)
   if answer < 18446744073709547521 then Ok(answer)
-  else Err(18446744073709551615 - (answer - 1))
+  else Error(18446744073709551615 - (answer - 1))
 
 # What an answer opened, where the system answered one by opening something.
 opened : Nat -> Result(Handle, Nat)
@@ -31,7 +31,7 @@ opened(answer) -> handled(outcome(answer))
 
 handled : Result(Nat, Nat) -> Result(Handle, Nat)
 handled(Ok(number)) -> Ok(Handle(U32.wrap(number)))
-handled(Err(code)) -> Err(code)
+handled(Error(code)) -> Error(code)
 
 # The most bytes one read asks for, and the most one read onto a list asks
 # for, which is all Linux reads at once.
@@ -43,7 +43,7 @@ longest_append = 2147479552
 
 # A name as the system reads it, ended by a zero byte, so none may be in it.
 path : Str -> Result(List(U8), OpenError)
-path(name) -> if name.to_utf8().contains(0) then Err(Other(22)) else Ok(name.to_utf8().append(0))
+path(name) -> if name.to_utf8().contains(0) then Error(Other(22)) else Ok(name.to_utf8().append(0))
 
 # Whether an error says only to ask again: a signal came first, or the name was
 # moving.
@@ -223,9 +223,9 @@ caught!(watcher, Ok(signals)) -> (
   watch!(watcher, 1, signals, epoll_event(2147483649, number(signals), stopping))
   Ok(Stops(signals))
 )
-caught!(_, Err(code)) -> (
+caught!(_, Error(code)) -> (
   signal_mask!(1, stop_signals)
-  Err(code)
+  Error(code)
 )
 
 # A subscription to stop requests. Closing it restores normal signal

@@ -59,7 +59,7 @@ Position : {
     board: Board.start,
     turn: White,
     castling: CastlingRights.all,
-    en_passant: Err(NoEnPassant),
+    en_passant: Error(NoEnPassant),
     halfmoves: 0,
     fullmoves: 1,
   })
@@ -80,43 +80,43 @@ Position : {
     (placement, side, rights, passing, clocks) = fields is (
       [a, b, c, d] then (a, b, c, d, ["0", "1"])
       [a, b, c, d, e, f] then (a, b, c, d, [e, f])
-      _ return Err(WrongFieldCount)
+      _ return Error(WrongFieldCount)
     )
     board = Board.from_fen(placement)?
     turn = side.to_utf8() is (
-      [letter] then color_of_letter(letter).err_as(InvalidTurn)?
-      _ return Err(InvalidTurn)
+      [letter] then color_of_letter(letter).error_as(InvalidTurn)?
+      _ return Error(InvalidTurn)
     )
-    castling = CastlingRights.from_str(rights).err_as(InvalidCastling)?
-    en_passant = if passing == "-" then Err(NoEnPassant) else Ok(Square.from_str(passing).err_as(InvalidEnPassant)?)
-    numbers = clocks.try_map(clock).err_as(InvalidClock)?
+    castling = CastlingRights.from_str(rights).error_as(InvalidCastling)?
+    en_passant = if passing == "-" then Error(NoEnPassant) else Ok(Square.from_str(passing).error_as(InvalidEnPassant)?)
+    numbers = clocks.try_map(clock).error_as(InvalidClock)?
     (halfmoves, fullmoves) = numbers is (
       [h, f] then (h, f)
-      _ return Err(InvalidClock)
+      _ return Error(InvalidClock)
     )
-    if fullmoves == 0 return Err(InvalidClock)
+    if fullmoves == 0 return Error(InvalidClock)
     checked(Position({board, turn, castling, en_passant, halfmoves, fullmoves}))
   )
   expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1") == Ok(Position.start)
   expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -") == Ok(Position.start)
-  expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq") == Err(WrongFieldCount)
-  expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN w KQkq - 0 1") == Err(InvalidBoard)
-  expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x KQkq - 0 1") == Err(InvalidTurn)
-  expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkx - 0 1") == Err(InvalidCastling)
-  expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq e9 0 1") == Err(InvalidEnPassant)
-  expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 0") == Err(InvalidClock)
-  expect Position.from_fen("rnbqqbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQ - 0 1") == Err(InvalidKings)
-  expect Position.from_fen("4k3/8/8/8/8/8/8/P3K3 w - - 0 1") == Err(PawnOnBackRank)
-  expect Position.from_fen("4k3/8/8/8/8/8/8/4K3 w K - 0 1") == Err(InvalidCastling)
-  expect Position.from_fen("4k3/8/8/8/8/8/8/4K3 w - e6 0 1") == Err(InvalidEnPassant)
-  expect Position.from_fen("4k3/8/8/8/8/8/8/4R1K1 w - - 0 1") == Err(OpponentInCheck)
+  expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq") == Error(WrongFieldCount)
+  expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN w KQkq - 0 1") == Error(InvalidBoard)
+  expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x KQkq - 0 1") == Error(InvalidTurn)
+  expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkx - 0 1") == Error(InvalidCastling)
+  expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq e9 0 1") == Error(InvalidEnPassant)
+  expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 0") == Error(InvalidClock)
+  expect Position.from_fen("rnbqqbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQ - 0 1") == Error(InvalidKings)
+  expect Position.from_fen("4k3/8/8/8/8/8/8/P3K3 w - - 0 1") == Error(PawnOnBackRank)
+  expect Position.from_fen("4k3/8/8/8/8/8/8/4K3 w K - 0 1") == Error(InvalidCastling)
+  expect Position.from_fen("4k3/8/8/8/8/8/8/4K3 w - e6 0 1") == Error(InvalidEnPassant)
+  expect Position.from_fen("4k3/8/8/8/8/8/8/4R1K1 w - - 0 1") == Error(OpponentInCheck)
 
   # The position as FEN writes it, all six fields.
   to_fen : Position -> Str
   to_fen(Position(position)) -> (
     passing = position.en_passant is (
       Ok(square) then square.name()
-      Err(NoEnPassant) then "-"
+      Error(NoEnPassant) then "-"
     )
     turn = Str.from_ascii([color_letter(position.turn)]).ok_or("w")
     "${position.board.to_fen()} ${turn} ${position.castling.to_fen()} ${passing} ${position.halfmoves} ${position.fullmoves}"
@@ -127,7 +127,7 @@ Position : {
   piece_at : (Position, Square) -> Result(Piece, [Empty])
   piece_at(Position({board, *}), square) -> board.piece_at(square)
   expect Position.start.piece_at(E1) == Ok(Piece(White, King))
-  expect Position.start.piece_at(E4) == Err(Empty)
+  expect Position.start.piece_at(E4) == Error(Empty)
 
   # The squares holding a piece, either side's.
   occupied : Position -> Bitboard
@@ -198,10 +198,10 @@ Position : {
   # castle is the king moving two files, `e1g1`.
   play : (Position, Move) -> Result(Position, [IllegalMove(Move)])
   play(position, move) ->
-    if position.legal_moves().contains(move) then Ok(position.play_unchecked(move)) else Err(IllegalMove(move))
+    if position.legal_moves().contains(move) then Ok(position.play_unchecked(move)) else Error(IllegalMove(move))
   expect Move.from_uci("e2e4").map_ok(|move| Position.start.play(move).map_ok(Position.to_fen)) ==
     Ok(Ok("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"))
-  expect Move.from_uci("e2e5").map_ok(|move| Position.start.play(move) == Err(IllegalMove(move))) == Ok(True)
+  expect Move.from_uci("e2e5").map_ok(|move| Position.start.play(move) == Error(IllegalMove(move))) == Ok(True)
 
   # The position after `move`, without asking whether it is legal: for a
   # move `legal_moves` just gave, which needs no asking again. The move
@@ -228,12 +228,12 @@ checked : Position -> Result(Position, FenError)
 checked(position is Position({board, turn, castling, en_passant, *})) -> (
   pieces = board.pieces()
   kings = [White, Black].map(|color| pieces.count(|(_, piece)| piece == Piece(color, King)))
-  if kings != [1, 1] return Err(InvalidKings)
-  if pieces.any(|(square, piece)| piece.role() == Pawn & (square.rank() == 0 | square.rank() == 7)) return Err(PawnOnBackRank)
+  if kings != [1, 1] return Error(InvalidKings)
+  if pieces.any(|(square, piece)| piece.role() == Pawn & (square.rank() == 0 | square.rank() == 7)) return Error(PawnOnBackRank)
   homes = product2([White, Black], CastlingSide.all)
-  if !homes.all(|(color, side)| !castling.has(color, side) | castle_ready(board, color, side)) return Err(InvalidCastling)
-  if en_passant is Ok(passed) & !passed_over(board, turn, passed) return Err(InvalidEnPassant)
-  if board.is_attacked(board.king(!turn), turn) return Err(OpponentInCheck)
+  if !homes.all(|(color, side)| !castling.has(color, side) | castle_ready(board, color, side)) return Error(InvalidCastling)
+  if en_passant is Ok(passed) & !passed_over(board, turn, passed) return Error(InvalidEnPassant)
+  if board.is_attacked(board.king(!turn), turn) return Error(OpponentInCheck)
   Ok(position)
 )
 
@@ -256,8 +256,8 @@ passed_over(board, turn, square) -> (
   step(square, forward(mover)) is Ok(landed) &
     step(square, forward(turn)) is Ok(start) &
     board.piece_at(landed) == Ok(Piece(mover, Pawn)) &
-    board.piece_at(square) == Err(Empty) &
-    board.piece_at(start) == Err(Empty)
+    board.piece_at(square) == Error(Empty) &
+    board.piece_at(start) == Error(Empty)
 )
 
 
@@ -266,7 +266,7 @@ passed_over(board, turn, square) -> (
 clock : Str -> Result(U16, [Malformed])
 clock(text) -> (
   count = Nat.from_str(text)?
-  if count > 65535 return Err(Malformed)
+  if count > 65535 return Error(Malformed)
   Ok(U16.wrap(count))
 )
 
@@ -276,7 +276,7 @@ candidates : Position -> List(Move)
 candidates(position is Position({board, turn, *})) -> board.by_color(turn).squares()
   .flat_map(|from| board.piece_at(from) is (
     Ok(Piece(_, role)) then moves_of(position, from, role)
-    Err(Empty) then []
+    Error(Empty) then []
   ))
   .concat(castles(position))
 
@@ -301,9 +301,9 @@ pawn_moves(Position({board, turn, en_passant, *}), from) -> (
   ahead = forward(turn)
   start = if turn == White then 1 else 6
   pushes = step(from, ahead) is (
-    Ok(one) if board.piece_at(one) == Err(Empty) then (
+    Ok(one) if board.piece_at(one) == Error(Empty) then (
       double = step(one, ahead) is (
-        Ok(two) if from.rank() == start & board.piece_at(two) == Err(Empty) then
+        Ok(two) if from.rank() == start & board.piece_at(two) == Error(Empty) then
           [plain(from, two)]
         _ then []
       )
@@ -314,11 +314,11 @@ pawn_moves(Position({board, turn, en_passant, *}), from) -> (
   takes = pawn_captures(turn).flat_map(|way| step(from, way) is (
     Ok(to) then board.piece_at(to) is (
       Ok(Piece(color, _)) if color != turn then promoting(from, to)
-      Err(Empty) if en_passant == Ok(to) then
+      Error(Empty) if en_passant == Ok(to) then
         [plain(from, to)]
       _ then []
     )
-    Err(OffBoard) then []
+    Error(OffBoard) then []
   ))
   pushes.concat(takes)
 )
@@ -338,7 +338,7 @@ castles : Position -> List(Move)
 castles(Position({board, turn, castling, *})) -> CastlingSide.all
   .keep_if(|side| castling.has(turn, side))
   .map(|side| (side, castle_squares(turn, side)))
-  .keep_if(|(_, castle)| castle.empty.all(|square| board.piece_at(square) == Err(Empty)) &
+  .keep_if(|(_, castle)| castle.empty.all(|square| board.piece_at(square) == Error(Empty)) &
     castle.safe.all(|square| !board.is_attacked(square, !turn)))
   .map(|(_, castle)| plain(castle.king_from, castle.king_to))
 
@@ -365,19 +365,19 @@ played(position is Position(fields), move) -> (
   fields.board.piece_at(from) is Ok(Piece(==turn, role)) else return position
   taken = fields.board.piece_at(to).is_ok()
   passing = role == Pawn & from.file() != to.file() & fields.en_passant == Ok(to)
-  castling_to = if role == King & distance(from.file(), to.file()) == 2 then (if to.file() == 6 then Ok(KingSide) else Ok(QueenSide)) else Err(NoCastle)
+  castling_to = if role == King & distance(from.file(), to.file()) == 2 then (if to.file() == 6 then Ok(KingSide) else Ok(QueenSide)) else Error(NoCastle)
   moved = fields.board.remove(from).put(to, Piece(turn, move.promotion().ok_or(role)))
   board = castling_to is (
     Ok(side) then (
       castle = castle_squares(turn, side)
       moved.remove(castle.rook_from).put(castle.rook_to, Piece(turn, Rook))
     )
-    Err(NoCastle) if passing then moved.remove(Square.at(from.rank() * 8 + to.file())) else moved
+    Error(NoCastle) if passing then moved.remove(Square.at(from.rank() * 8 + to.file())) else moved
   )
   kept = if role == King then fields.castling.without(turn, KingSide).without(turn, QueenSide) else fields.castling
   castling = untouched(untouched(kept, from), to)
   doubled = role == Pawn & distance(from.rank(), to.rank()) == 2
-  en_passant = if doubled then step(from, forward(turn)).err_as(NoEnPassant) else Err(NoEnPassant)
+  en_passant = if doubled then step(from, forward(turn)).error_as(NoEnPassant) else Error(NoEnPassant)
   halfmoves = if role == Pawn | taken then 0 else fields.halfmoves + 1
   fullmoves = if turn == Black then fields.fullmoves + 1 else fields.fullmoves
   Position({board, turn: !turn, castling, en_passant, halfmoves, fullmoves})

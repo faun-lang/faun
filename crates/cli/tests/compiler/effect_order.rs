@@ -18,7 +18,7 @@ const SAYING: &str = r"
     failed! : (Host, Str) => Result(Nat, [Failed])
     failed!(host, text) -> (
       host.print!(text)
-      Err(Failed)
+      Error(Failed)
     )
 
     pair : (Nat, Nat) -> Nat

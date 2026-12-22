@@ -19,7 +19,7 @@
 # raise: invalid operations answer NaN, and overflow returns an infinity.
 #
 # There is one NaN. A NaN's sign and payload are not part of its value: the
-# methods that read a pattern, `to_bits`, `cmp`, and `sign_bit`, read every
+# methods that read a pattern, `to_bits`, `compare`, and `sign_bit`, read every
 # NaN as the canonical one through `observe`, and no other method reads the
 # bits, so nothing a program can do tells two NaN patterns apart. Arithmetic
 # here produces that pattern; a hardware backend may produce any NaN and skip
@@ -510,7 +510,7 @@ truncated({hidden, field_max, offset, precision, *}, bits) -> (
 # number, which `truncated` computes.
 integer : (Format, Nat, Nat) -> Result(Int, [NotFinite])
 integer({hidden, field_max, sign, *}, bits, magnitude)
-  if bits / hidden % (field_max + 1) == field_max then Err(NotFinite)
+  if bits / hidden % (field_max + 1) == field_max then Error(NotFinite)
   else Ok(signed_int(bits / sign == 1, magnitude))
 
 signed_int : (Bool, Nat) -> Int
@@ -746,7 +746,7 @@ parse_digits([b, *rest], negative, n, mark, _, point) if n < word_digits & b.is_
   parse_digits(rest, negative, n * 10 + (b.to_nat() - '0'), mark, True, point)
 parse_digits(['.', *rest], negative, n, _, seen, False) -> parse_digits(rest, negative, n, rest.size(), seen, True)
 parse_digits(bytes, negative, n, mark, True, point) -> parse_long_digits(bytes, negative, n, mark, point)
-parse_digits(_, _, _, _, _, _) -> Err(Malformed)
+parse_digits(_, _, _, _, _, _) -> Error(Malformed)
 
 # `10^18`, below which one more digit fits 64 bits.
 word_digits : Nat
@@ -762,7 +762,7 @@ parse_scale : (List(U8), Bool, Nat, Nat) -> Result(Spelled, [Malformed])
 parse_scale(['e', *rest], negative, n, after) -> parse_exponent(rest, negative, n, after)
 parse_scale(['E', *rest], negative, n, after) -> parse_exponent(rest, negative, n, after)
 parse_scale([], negative, n, after) -> Ok(raised(negative, n, after, 0))
-parse_scale(_, _, _, _) -> Err(Malformed)
+parse_scale(_, _, _, _) -> Error(Malformed)
 
 parse_exponent : (List(U8), Bool, Nat, Nat) -> Result(Spelled, [Malformed])
 parse_exponent(['-', *rest], negative, n, after) -> parse_exponent_digits(rest, negative, n, after, True, 0, False)
@@ -774,7 +774,7 @@ parse_exponent_digits([b, *rest], negative, n, after, minus, e, _) if b.is_digit
   parse_exponent_digits(rest, negative, n, after, minus, e * 10 + (b.to_nat() - '0'), True)
 parse_exponent_digits([], negative, n, after, True, e, True) -> Ok(Over(negative, n, after + e))
 parse_exponent_digits([], negative, n, after, False, e, True) -> Ok(raised(negative, n, after, e))
-parse_exponent_digits(_, _, _, _, _, _, _) -> Err(Malformed)
+parse_exponent_digits(_, _, _, _, _, _, _) -> Error(Malformed)
 
 # `n * 10^e / 10^after`, as one power of ten.
 raised : (Bool, Nat, Nat, Nat) -> Spelled

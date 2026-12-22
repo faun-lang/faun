@@ -4,7 +4,7 @@ g(n) -> n + 1
 f : Result(Nat, Str) -> Nat
 f(r) -> g(r is (
   Ok(n) then n
-  Err(_) return 0
+  Error(_) return 0
 ))
 
 main!(host) -> host.exit!(0)

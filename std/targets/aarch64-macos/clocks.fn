@@ -18,7 +18,7 @@ WallClock : [WallClock].(
   # Reads the current time of day. The clock can move backwards.
   now! : WallClock => Timestamp
   now!(_) -> (
-    Timestamp.of_unix_nanos(Int.of_nat(clock!(wall).to_nat()))
+    Timestamp.of_unix_nanoseconds(Int.of_nat(clock!(wall).to_nat()))
   )
 )
 
@@ -53,5 +53,5 @@ sleeping!(deadline) -> (
 )
 
 woke! : (U64, Result(Nat, Nat)) => {}
-woke!(deadline, Err(code)) if is_passing(code) then sleeping!(deadline)
+woke!(deadline, Error(code)) if is_passing(code) then sleeping!(deadline)
 woke!(_, _) -> {}

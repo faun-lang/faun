@@ -142,7 +142,7 @@ impl Checker<'_> {
         self.work.joins[join].result_ty
     }
 
-    /// An early `Err` counts as a returning input even though `?` continues
+    /// An early `Error` counts as a returning input even though `?` continues
     /// with the success value.
     pub(super) fn record_return_input(&mut self, join: usize) {
         self.work.joins[join].result = JoinResult::Constrained;

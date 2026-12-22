@@ -488,7 +488,7 @@ fn keeps_constructor_built_after_a_call() {
     assert!(option_read(&program, main), "{}", program.render());
 }
 
-/// `Ok(Data(n))`, `Ok(End)` or `Err`, as a read returns, taken apart by an
+/// `Ok(Data(n))`, `Ok(End)` or `Error`, as a read returns, taken apart by an
 /// arm for `Ok` that calls a definition: for `Data` alone, or for either.
 #[expect(
     clippy::too_many_lines,
@@ -507,7 +507,7 @@ fn read_taken_apart(called_for_either: bool) -> (Program, usize) {
     let read = program.declare_type("Read");
     program.define_type(
         read,
-        &[constructor("Err", &[]), constructor("Ok", &[chunk])],
+        &[constructor("Error", &[]), constructor("Ok", &[chunk])],
     );
     let [err, ok] = [0, 1].map(|at| program.ctor_at(read, at));
     let next = program.declare("next", &[nat], nat);
@@ -639,13 +639,13 @@ fn declare_result(
     let result = program.declare_type("Result");
     program.define_type(
         result,
-        &[constructor("Ok", &[nat]), constructor("Err", &[nat])],
+        &[constructor("Ok", &[nat]), constructor("Error", &[nat])],
     );
     (result, [0, 1].map(|at| program.ctor_at(result, at)))
 }
 
 /// `main(a, b, c)`: a `Result` decided as a call would decide it, `Ok(a)`
-/// where `a` is below `b`, else `Ok(c)` where `a` is `c`, else `Err` of
+/// where `a` is below `b`, else `Ok(c)` where `a` is `c`, else `Error` of
 /// `b - a`, then taken apart by `reads` matches, the first adding its value
 /// to `c` or multiplying it by `c`, the second doing so with `b`, the
 /// answers added: `main` as the whole schedule leaves it.
@@ -703,7 +703,7 @@ fn scheduled_main(mut program: Program, main: FnId) -> String {
 #[test]
 fn reads_through_a_result_decided_after_work() {
     let body = result_read(1);
-    assert!(!body.contains("Ok(") && !body.contains("Err("), "{body}");
+    assert!(!body.contains("Ok(") && !body.contains("Error("), "{body}");
     assert_eq!(body.matches("sub(").count(), 1, "{body}");
 }
 
@@ -712,7 +712,7 @@ fn reads_through_a_result_decided_after_work() {
 #[test]
 fn builds_a_result_read_twice_after_work() {
     let body = result_read(2);
-    assert!(body.contains("Err("), "{body}");
+    assert!(body.contains("Error("), "{body}");
     assert_eq!(body.matches("sub(").count(), 1, "{body}");
 }
 

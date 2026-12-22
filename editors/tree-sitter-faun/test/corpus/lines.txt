@@ -307,7 +307,7 @@ An arm answers after `then`, or leaves
 f(r) -> (
   y = r is (
     Ok(v) if v > 0 then v
-    Err(e) return e
+    Error(e) return e
   )
   y
 )

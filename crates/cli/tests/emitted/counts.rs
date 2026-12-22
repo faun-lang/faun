@@ -217,7 +217,7 @@ fn walk_down_borrowed_tree_is_borrowed() {
             "{TREE}
             found : (Tree, U32) -> Bool
             found(Leaf, _) -> False
-            found(Node(left, key, right), wanted) -> wanted.cmp(key) is (
+            found(Node(left, key, right), wanted) -> wanted.compare(key) is (
               Lt then found(left, wanted)
               Gt then found(right, wanted)
               Eq then True
@@ -225,7 +225,7 @@ fn walk_down_borrowed_tree_is_borrowed() {
 
             below : (Tree, U32) -> Tree
             below(Leaf, _) -> Leaf
-            below(Node(left, key, right), wanted) -> wanted.cmp(key) is (
+            below(Node(left, key, right), wanted) -> wanted.compare(key) is (
               Lt then below(left, wanted)
               Gt then below(right, wanted)
               Eq then Node(left, key, right)

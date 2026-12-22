@@ -129,14 +129,14 @@ fn builder_calls_the_function_it_names() {
         "record-builder",
         "both : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
          both(Ok(x), Ok(y), f) -> Ok(f(x, y))
-         both(Err(error), _, _) -> Err(error)
-         both(_, Err(error), _) -> Err(error)
+         both(Error(error), _, _) -> Error(error)
+         both(_, Error(error), _) -> Error(error)
 
          dims : (Str, Str, Str) -> Result({width: Nat, height: Nat, depth: Nat}, [Malformed])
          dims(w, h, d) -> both.{width: Nat.from_str(w), height: Nat.from_str(h), depth: Nat.from_str(d)}
 
          expect dims(\"3\", \"4\", \"5\") == Ok({width: 3, height: 4, depth: 5})
-         expect dims(\"3\", \"x\", \"5\") == Err(Malformed)",
+         expect dims(\"3\", \"x\", \"5\") == Error(Malformed)",
     );
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
@@ -162,11 +162,11 @@ fn builder_combines_fields_in_written_order() {
          value(Logged(built, _)) -> built
 
          run = Logged.map2.{open: step(\"open\", 1), write: step(\"write\", 2), close: step(\"close\", 3)}
-         first = Result.map2.{zeta: Err(Z), alpha: Err(A)}
+         first = Result.map2.{zeta: Error(Z), alpha: Error(A)}
 
          expect entries(run) == [\"open\", \"write\", \"close\"]
          expect value(run) == {open: 1, write: 2, close: 3}
-         expect first == Err(Z)",
+         expect first == Error(Z)",
     );
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
@@ -197,7 +197,7 @@ fn builder_calls_any_function_its_calls_fit() {
          either = Either.both.{a: Right(1), b: Right(True)}
 
          expect both.{a: Ok(1), b: Ok(2), c: Ok(3)} == Ok({a: 1, b: 2, c: 3})
-         expect unsigned.{a: Ok(1), b: Err(Bad)} == Err(Bad)
+         expect unsigned.{a: Ok(1), b: Error(Bad)} == Error(Bad)
          expect either == Right({a: 1, b: True})",
     );
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
@@ -243,8 +243,8 @@ fn record_builders_ignore_whitespace() {
             &format!(
                 "both : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
                  both(Ok(x), Ok(y), f) -> Ok(f(x, y))
-                 both(Err(error), _, _) -> Err(error)
-                 both(_, Err(error), _) -> Err(error)
+                 both(Error(error), _, _) -> Error(error)
+                 both(_, Error(error), _) -> Error(error)
 
                  built : Result({{a: Nat, b: Bool, c: Nat, d: Nat, e: Nat, f: Nat, g: Nat, h: Nat, i: Nat, j: Nat}}, [Malformed])
                  built = both.{{a: Ok(1), b: Ok(True), c: Ok(3), d: Ok(4), e: Ok(5), f: Ok(6), g: Ok(7), h: Ok(8), i: Ok(9), j: Ok(10){padding}}}
@@ -715,7 +715,7 @@ fn floats_parse_compute_and_print() {
          expect F32.add(0.1, 0.2) == 0.3
          expect third.inspect() == \"0.33333334\"
          expect (-2.5).inspect() == \"-2.5\" & 2.5E2 == 250.0 & 1.0e-12.inspect() == \"1.0e-12\"
-         expect F64.from_str(\"0.1\") == Ok(0.1) & F32.from_str(\"1e\") == Err(Malformed)
+         expect F64.from_str(\"0.1\") == Ok(0.1) & F32.from_str(\"1e\") == Error(Malformed)
          expect F32.sqrt(2.0).to_bits() == 0x3fb504f3 & F32.nan == F32.nan
          expect 1e-4 == 0.0001 & 2E10 == 20000000000.0 & F32.mul(1e+2, 1.0) == 100.0
          expect Ok(1e-4) == F64.from_str(\"1e-4\") & Ok(2e10) == F32.from_str(\"2e10\")",
@@ -817,7 +817,7 @@ fn reads_float_from_stdin() {
 
          read : Result(F64, [Malformed]) -> Str
          read(Ok(x)) -> x.mul(2.0).inspect()
-         read(Err(Malformed)) -> \"err\"",
+         read(Error(Malformed)) -> \"err\"",
     );
     for (input, said) in [("1.25", "2.5\n"), ("x", "err\n")] {
         assert_eq!(

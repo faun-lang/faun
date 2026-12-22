@@ -11,10 +11,10 @@ Weekday : [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday].(
 
   # The day numbered `n`, from 1 for Monday to 7 for Sunday.
   from_monday_one_offset : Nat -> Result(Weekday, [OutOfRange])
-  from_monday_one_offset(0) -> Err(OutOfRange)
-  from_monday_one_offset(n) -> [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday].get(n - 1).err_as(OutOfRange)
+  from_monday_one_offset(0) -> Error(OutOfRange)
+  from_monday_one_offset(n) -> [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday].get(n - 1).error_as(OutOfRange)
   expect Weekday.from_monday_one_offset(7) == Ok(Sunday)
-  expect Weekday.from_monday_one_offset(0) == Err(OutOfRange)
+  expect Weekday.from_monday_one_offset(0) == Error(OutOfRange)
 
   # The day's number from 1 for Monday to 7 for Sunday.
   to_monday_one_offset : Weekday -> Nat

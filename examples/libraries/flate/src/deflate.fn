@@ -35,7 +35,7 @@ Level : Nat.(
   of_nat(n) -> Level(n.min(9))
 
   from_nat : Nat -> Result(Level, [TooBig])
-  from_nat(n) -> if n <= 9 then Ok(Level(n)) else Err(TooBig)
+  from_nat(n) -> if n <= 9 then Ok(Level(n)) else Error(TooBig)
 
   to_nat : Level -> Nat
   to_nat(Level(n)) -> n
@@ -510,7 +510,7 @@ split_one(per_length, length) -> (
   else per_length.set(length, count - 1).update(length + 1, |longer| longer + 2)
 )
 
-expect Level.of_nat(12) == Level.best & Level.from_nat(10) == Err(TooBig)
+expect Level.of_nat(12) == Level.best & Level.from_nat(10) == Error(TooBig)
 expect huffman_lengths([1, 1], 15) == [1, 1]
 expect huffman_lengths([0, 5, 0], 15) == [1, 1, 0]
 expect huffman_lengths([], 15).size() == 0

@@ -23,26 +23,26 @@ started!(host, Ok(listener), Ok(poller)) -> (
   stoppable = poller.add!(Accept(listener, {})).add!(Interrupt(host.signals, {}))
   serve!(stoppable.wait!())
 )
-started!(_, Ok(listener), Err(_)) -> (
+started!(_, Ok(listener), Error(_)) -> (
   _ = listener.close!()
   1
 )
-started!(_, Err(_), Ok(poller)) -> (
+started!(_, Error(_), Ok(poller)) -> (
   _ = poller.close!()
   1
 )
-started!(_, Err(_), Err(_)) -> 1
+started!(_, Error(_), Error(_)) -> 1
 
 # A client may be silent for this long.
 idle : Duration
-idle = Duration.of_secs(30)
+idle = Duration.of_seconds(30)
 
 serve! : Next({}) => U8
 serve!(Fired(poller, Accepted(listener, Ok(stream), _))) -> (
   receiving = poller.add!(Accept(listener, {})).add!(Receive(stream, 4096, idle, {}))
   serve!(receiving.wait!())
 )
-serve!(Fired(poller, Accepted(listener, Err(_), _))) -> (
+serve!(Fired(poller, Accepted(listener, Error(_), _))) -> (
   next = poller.add!(Accept(listener, {})).wait!()
   serve!(next)
 )
@@ -58,7 +58,7 @@ serve!(Fired(poller, Received(stream, _, _))) -> (
   _ = stream.close!()
   serve!(poller.wait!())
 )
-serve!(Fired(poller, Sent(stream, Err(_), _))) -> (
+serve!(Fired(poller, Sent(stream, Error(_), _))) -> (
   _ = stream.close!()
   serve!(poller.wait!())
 )

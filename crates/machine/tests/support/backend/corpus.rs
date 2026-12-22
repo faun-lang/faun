@@ -158,11 +158,11 @@ macro_rules! columns {
              sub(0, _) -> 0
              sub(Succ(m), 0) -> Succ(m)
              sub(Succ(m), Succ(n)) -> sub(m, n)
-             cmp : (Nat, Nat) -> Order
-             cmp(0, 0) -> Eq
-             cmp(0, Succ(_)) -> Lt
-             cmp(Succ(_), 0) -> Gt
-             cmp(Succ(m), Succ(n)) -> cmp(m, n)
+             compare : (Nat, Nat) -> Order
+             compare(0, 0) -> Eq
+             compare(0, Succ(_)) -> Lt
+             compare(Succ(_), 0) -> Gt
+             compare(Succ(m), Succ(n)) -> compare(m, n)
              rank : Order -> Nat
              rank(Lt) -> 0
              rank(Eq) -> 1
@@ -175,9 +175,9 @@ macro_rules! columns {
 }
 const COLUMNS_MONUS: &str = columns!("sub(3, 1)");
 const COLUMNS_UNDERFLOW: &str = columns!("sub(1, 3)");
-const COLUMNS_LESS: &str = columns!("rank(cmp(1, 3))");
-const COLUMNS_SAME: &str = columns!("rank(cmp(3, 3))");
-const COLUMNS_MORE: &str = columns!("rank(cmp(3, 1))");
+const COLUMNS_LESS: &str = columns!("rank(compare(1, 3))");
+const COLUMNS_SAME: &str = columns!("rank(compare(3, 3))");
+const COLUMNS_MORE: &str = columns!("rank(compare(3, 1))");
 
 /// Runtime arithmetic: the count cannot fold, and the guard is what makes
 /// what follows fit even on the smallest target. The count is one more than
@@ -379,7 +379,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     (
         "a test binds where it holds",
         "parsed : Nat -> Result(Nat, [Few])
-         parsed(n) -> if n > 1 then Ok(n * 10) else Err(Few)
+         parsed(n) -> if n > 1 then Ok(n * 10) else Error(Few)
 
          main!(host) -> (
            args = host.args!()
@@ -437,8 +437,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            merged = merge([n, 5], [2, 4])
            second = lookup(merged, 1)
            found = if merged is [_, ==n, *_] then 100 else 0
-           tried = if n > 1 then Ok(n) else Err(Gone)
-           answer = second + found + either(Err(Gone), tried) * 10
+           tried = if n > 1 then Ok(n) else Error(Gone)
+           answer = second + found + either(Error(Gone), tried) * 10
            host.exit!(U8.wrap(answer))
          )",
         &[1, 2],
@@ -495,7 +495,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            Ok(n) if n > 1 then 100
            Ok(1 | 0) then 10
            Ok(_) then 5
-           Err(_) then 1
+           Error(_) then 1
          )
 
          main!(host) -> (

@@ -9,7 +9,7 @@ package {}
 Func = F64 -> F64
 
 newton : (Func, Func, F64, Nat) -> Result(F64, [NoConvergence])
-newton(_, _, _, 0) -> Err(NoConvergence)
+newton(_, _, _, 0) -> Error(NoConvergence)
 newton(f, df, x, n)
   if f(x).abs() < 1.0e-12 then Ok(x)
   else newton(f, df, x - f(x) / df(x), n - 1)
@@ -25,10 +25,10 @@ root_two : Result(F64, [NoConvergence])
 root_two = newton(f, df, 2.0, 50)
 
 expect root_two.ok_or(0.0).to_fixed(12) == "1.414213562373"
-expect newton(f, df, 2.0, 2).is_err()
+expect newton(f, df, 2.0, 2).is_error()
 # From zero the derivative vanishes, the first step is infinite, and the
 # iteration never settles: the fuel runs out and the failure is reported.
-expect newton(f, df, 0.0, 50) == Err(NoConvergence)
+expect newton(f, df, 0.0, 50) == Error(NoConvergence)
 
 # `faun run examples/newton.fn` prints the square root of two.
 app : {args: List(List(U8))} -> Result(F64, [NoConvergence])

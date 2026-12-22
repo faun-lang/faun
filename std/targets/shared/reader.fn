@@ -53,7 +53,7 @@ Reader(r) : {input: r, unread: Unread}.(
     line is (
       Ok(Line(bytes)) then rest.fold_lines!(step(state, bytes), step)
       Ok(End) then (rest, Ok(state))
-      Err(error) then (rest, Err(error))
+      Error(error) then (rest, Error(error))
     )
   )
 )
@@ -73,7 +73,7 @@ line_after! : (r, Unread, Nat) => (Unread, Result(Line, e)) where
   r.read_some! : (r, Nat) => Result(Chunk, e)
 line_after!(input, {bytes, ended}, searched) -> part_line(bytes, searched) is (
   Ok((line, rest)) then ({bytes: rest, ended}, Ok(Line(line)))
-  Err(_) then refilled!(input, {bytes, ended})
+  Error(_) then refilled!(input, {bytes, ended})
 )
 
 # The first line of `bytes`, without its ending, and what follows it, where
@@ -94,7 +94,7 @@ refilled!(input, {bytes, ended: False}) -> (
   input.read_some!(65536) is (
     Ok(Data(read)) then line_after!(input, {bytes: bytes.concat(read), ended: False}, searched)
     Ok(End) then last(bytes)
-    Err(error) then ({bytes, ended: False}, Err(error))
+    Error(error) then ({bytes, ended: False}, Error(error))
   )
 )
 

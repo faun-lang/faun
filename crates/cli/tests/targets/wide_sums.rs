@@ -26,7 +26,7 @@ const SOURCE: &str = r#"
         named(name, steps, number) -> named(name, steps - 1, number + name.size())
 
         parsed : (List(Nat), Nat, Nat) -> Result(List(Nat), Nat)
-        parsed(list, 0, number) -> Err(number + list.size())
+        parsed(list, 0, number) -> Error(number + list.size())
         parsed(list, steps, number) -> if steps > 3 then Ok(list) else parsed(list.drop(1), steps - 1, number)
 
         main!(host) -> (
@@ -43,7 +43,7 @@ const SOURCE: &str = r#"
           )
           number = parsed(list, n, LIMIT) is (
             Ok(rest) then rest.size()
-            Err(number) then number
+            Error(number) then number
           )
           kept = later({held: Counted(LIMIT + list.size()), steps: 0}, n + 2)
           host.println!("${read(chosen)} ${read(default)} ${total} ${read(grown(list, n, 0))} ${kept} ${name} ${number}")

@@ -196,19 +196,19 @@ InflateError = [BadBlock, BadSymbol, BadDistance]
 # bit reads zero, so no well formed stream gets there.
 symbols : (List(U8), Nat, List(U8)) -> Result(List(U8), InflateError)
 symbols(input, at, out) -> (
-  if at > input.size() * 8 + 64 return Err(BadBlock)
+  if at > input.size() * 8 + 64 return Error(BadBlock)
   (symbol, after) = literal_symbol(input, at)
   if symbol < 256 return symbols(input, after, out.append(U8.wrap(symbol)))
   if symbol == 256 return Ok(out)
-  if symbol > 285 return Err(BadSymbol)
+  if symbol > 285 return Error(BadSymbol)
   l = symbol - 257
   extra = length_extras.get(l).ok_or(0)
   length = length_bases.get(l).ok_or(0) + bits(input, after, extra)
   d = code_bits(input, after + extra, 5, 0)
-  if d >= 30 return Err(BadSymbol)
+  if d >= 30 return Error(BadSymbol)
   d_extra = distance_extras.get(d).ok_or(0)
   distance = distance_bases.get(d).ok_or(0) + bits(input, after + extra + 5, d_extra)
-  if distance > out.size() return Err(BadDistance)
+  if distance > out.size() return Error(BadDistance)
   symbols(input, after + extra + 5 + d_extra, copy(out, out.size() - distance, length))
 )
 
@@ -231,9 +231,9 @@ inflate(input) -> blocks(input, 0, [])
 
 blocks : (List(U8), Nat, List(U8)) -> Result(List(U8), InflateError)
 blocks(input, at, out) -> (
-  if bits(input, at + 1, 2) != 1 return Err(BadBlock)
+  if bits(input, at + 1, 2) != 1 return Error(BadBlock)
   read = symbols(input, at + 3, out)?
-  if bit(input, at) == 1 then Ok(read) else Err(BadBlock)
+  if bit(input, at) == 1 then Ok(read) else Error(BadBlock)
 )
 
 # --- Checking ---
@@ -256,7 +256,7 @@ report(size) -> (
   compressed = compress(text(size))
   inflate(compressed) is (
     Ok(out) then "${compressed.size()} ${out.size()} ${crc32(out)}"
-    Err(_) then "corrupt"
+    Error(_) then "corrupt"
   )
 )
 

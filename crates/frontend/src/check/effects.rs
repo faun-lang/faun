@@ -22,15 +22,15 @@ use errors::{EffectError, EffectUse, PureCode};
 
 /// Reject the first effect called where it may not be.
 ///
-/// The host's `dbg_shown`, what `dbg` is in a build with `--debug`, is
+/// The host's `debug_shown`, what `debug` is in a build with `--debug`, is
 /// pure and writes, as nothing else may: see [`crate::debug`].
 pub(super) fn check(
     program: &n::Program,
     symbols: &Symbols,
-    dbg_shown: Option<Symbol>,
+    debug_shown: Option<Symbol>,
 ) -> Result<(), PassError> {
     for function in &program.functions {
-        if Some(function.name) == dbg_shown {
+        if Some(function.name) == debug_shown {
             continue;
         }
         arrow_agrees(function, symbols)?;

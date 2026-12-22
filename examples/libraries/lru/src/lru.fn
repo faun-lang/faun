@@ -31,7 +31,7 @@ Lru(k, v) : {recent: List((k, v)), room: Nat}.(
 
   # Returns the lookup result and the cache with that use remembered.
   # Keep the returned cache to refresh a hit. A miss returns
-  # `Err(Missing)` and leaves the cache unchanged.
+  # `Error(Missing)` and leaves the cache unchanged.
   get : (Lru(k, v), k) -> (Result(v, [Missing]), Lru(k, v)) where Equatable(k)
   get(Lru({recent, room}), key) -> (
     (found, remaining) = pluck(recent, key)
@@ -52,7 +52,7 @@ Lru(k, v) : {recent: List((k, v)), room: Nat}.(
 # The entry under `wanted` pulled out in one walk: what was found, and the
 # list without it.
 pluck : (List((k, v)), k) -> (Result(v, [Missing]), List((k, v))) where Equatable(k)
-pluck([], _) -> (Err(Missing), [])
+pluck([], _) -> (Error(Missing), [])
 pluck([(key, value), *rest], wanted) if key == wanted then (Ok(value), rest)
 pluck([entry, *rest], wanted) -> (
   (found, remaining) = pluck(rest, wanted)
@@ -69,7 +69,7 @@ expect (
 expect (
   cache = Lru.empty(2).put(1, "one").put(2, "two").put(3, "three")
   (found, _) = cache.get(1)
-  found.is_err() & cache.size() == 2
+  found.is_error() & cache.size() == 2
 )
 
 # Reading refreshes: after a get, the *other* entry is the eviction victim.
@@ -79,7 +79,7 @@ expect (
   after = touched.put(3, "three")
   (one, _) = after.get(1)
   (two, _) = after.get(2)
-  one.is_ok() & two.is_err()
+  one.is_ok() & two.is_error()
 )
 
 # ...and dropping the returned cache forfeits the refresh: without the touch,
@@ -87,7 +87,7 @@ expect (
 expect (
   cold = Lru.empty(2).put(1, "one").put(2, "two").put(3, "three")
   (one, _) = cold.get(1)
-  one.is_err()
+  one.is_error()
 )
 
 # Re-putting a key refreshes and replaces without growing.

@@ -966,7 +966,7 @@ const WALKS: [(&str, &str, &str, bool); 4] = [
         walk([], []) -> Eq
         walk([], [_, *]) -> Lt
         walk([_, *], []) -> Gt
-        walk([a, *left], [b, *right]) -> after(a.cmp(b), left, right)
+        walk([a, *left], [b, *right]) -> after(a.compare(b), left, right)
 
         after : (Order, List(U8), List(U8)) -> Order
         after(Eq, left, right) -> walk(left, right)
@@ -1224,14 +1224,14 @@ fn indexed_overwrite_needs_the_original_suffix() {
 const PRIVATE_TREE: &str = r#"
         Tree : [Leaf(U8), Group(Tree), Branch(Tree, Tree)].(
           folded : Tree -> Result(Nat, [Left, Right, Short])
-          folded(Leaf(0)) -> Err(Left)
-          folded(Leaf(1)) -> Err(Right)
+          folded(Leaf(0)) -> Error(Left)
+          folded(Leaf(1)) -> Error(Right)
           folded(Leaf(n)) -> Ok(n.to_nat())
           folded(Group(inner)) -> inner.folded()
           folded(Branch(a, b)) -> Ok(a.folded()? + b.folded()?)
         )
         parse : List(U8) -> Result((Tree, List(U8)), [Left, Right, Short])
-        parse([]) -> Err(Short)
+        parse([]) -> Error(Short)
         parse([254, *xs]) -> (
           (a, xs) = parse(xs)?
           Ok((Group(a), xs))
@@ -1272,9 +1272,9 @@ fn private_tree_fold_preserves_parser_and_child_error_order() {
         (&[][..], "bad"),
         (&[3], "Ok(3)"),
         (&[254, 254, 3], "Ok(3)"),
-        (&[254, 1], "Err(Right)"),
-        (&[255, 0, 1], "Err(Left)"),
-        (&[255, 1, 0], "Err(Right)"),
+        (&[254, 1], "Error(Right)"),
+        (&[255, 0, 1], "Error(Left)"),
+        (&[255, 1, 0], "Error(Right)"),
         (&[255, 0], "bad"),
         (&[255, 2, 255, 4, 5], "Ok(11)"),
         (&[255, 0, 1, 2], "bad"),

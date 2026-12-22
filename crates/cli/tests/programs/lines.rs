@@ -117,7 +117,7 @@ fn a_line_that_is_not_text_stops_after_those_before_it() {
         "map-lines-invalid",
         r#"main!(host) -> (
           done = host.stdin.map_lines!(host.stdout, |line| "${line}!")
-          host.exit!(if done == Err(InvalidUtf8) then 0 else 1)
+          host.exit!(if done == Error(InvalidUtf8) then 0 else 1)
         )"#,
     );
     let Exited { status, written } = run_file(&package.entry(), b"a\nb\n\xff\nc\n");
@@ -130,12 +130,12 @@ fn map_lines_says_that_writing_failed() {
         "map-lines-full",
         r"Disk : [Disk].(
           write! : (Disk, List(U8)) => Result({}, [Full])
-          write!(_, _) -> Err(Full)
+          write!(_, _) -> Error(Full)
         )
 
         main!(host) -> (
           done = host.stdin.map_lines!(Disk, |line| line)
-          host.exit!(if done == Err(Writing(Full)) then 0 else 1)
+          host.exit!(if done == Error(Writing(Full)) then 0 else 1)
         )",
     );
     let Exited { status, written } = run_file(&package.entry(), b"a\n");

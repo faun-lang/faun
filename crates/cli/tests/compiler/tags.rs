@@ -21,13 +21,13 @@ const RUNNING: &[Program] = &[
     Program {
         name: "failures from two producers join in one row",
         source: "cat : Nat -> Result(Nat, [NotFound, SomethingElse])
-         cat(0) -> Err(NotFound)
-         cat(1) -> Err(SomethingElse)
+         cat(0) -> Error(NotFound)
+         cat(1) -> Error(SomethingElse)
          cat(n) -> Ok(n)
 
          dog : Nat -> Result(Nat, [Blah, NotFound])
-         dog(0) -> Err(NotFound)
-         dog(1) -> Err(Blah)
+         dog(0) -> Error(NotFound)
+         dog(1) -> Error(Blah)
          dog(n) -> Ok(n)
 
          pick : (Bool, Nat) -> Result(Nat, [Blah, NotFound, SomethingElse])
@@ -36,9 +36,9 @@ const RUNNING: &[Program] = &[
 
          code : Result(Nat, [Blah, NotFound, SomethingElse]) -> Nat
          code(Ok(n)) -> n
-         code(Err(NotFound)) -> 100
-         code(Err(SomethingElse)) -> 101
-         code(Err(Blah)) -> 102
+         code(Error(NotFound)) -> 100
+         code(Error(SomethingElse)) -> 101
+         code(Error(Blah)) -> 102
 
          main!(host) -> host.exit!(U8.wrap(code(pick(False, 1)) + code(pick(True, 0)) - 200))",
         expected: 2,
@@ -56,26 +56,26 @@ const RUNNING: &[Program] = &[
         name: "unsigned arms with no catch-all close their row as clauses do, and a test does not",
         source: "describe(r) -> r is (
            Ok(n) then n
-           Err(Empty) then 10
-           Err(Zero) then 20
+           Error(Empty) then 10
+           Error(Zero) then 20
          )
 
-         tested(r) -> if r is Err(Empty) then 1 else 2
+         tested(r) -> if r is Error(Empty) then 1 else 2
 
-         main!(host) -> host.exit!(U8.wrap(describe(Ok(3)) + describe(Err(Empty)) + describe(Err(Zero)) + tested(Err(Other))))",
+         main!(host) -> host.exit!(U8.wrap(describe(Ok(3)) + describe(Error(Empty)) + describe(Error(Zero)) + tested(Error(Other))))",
         expected: 35,
     },
     Program {
         name: "the words of numbers' constructors are ordinary tags",
-        source: "eval(0, _) -> Err(Zero)
-         eval(v, env) -> env.get(v).map_err(|_| Unbound)
+        source: "eval(0, _) -> Error(Zero)
+         eval(v, env) -> env.get(v).map_error(|_| Unbound)
 
          code(Ok(n)) -> n
-         code(Err(Zero)) -> 10
-         code(Err(Unbound)) -> 20
+         code(Error(Zero)) -> 10
+         code(Error(Unbound)) -> 20
 
          main!(host) -> (
-           unbound = if eval(7, [1]) == Err(Unbound) then 100 else 0
+           unbound = if eval(7, [1]) == Error(Unbound) then 100 else 0
            host.exit!(U8.wrap(unbound + code(eval(0, [1])) + code(eval(7, [1])) + code(eval(1, [1, 5]))))
          )",
         expected: 135,
@@ -118,13 +118,13 @@ const RUNNING: &[Program] = &[
          read(Box(inner)) -> inner.held
 
          first : List(Result(e, [Gone])) -> Result(e, [Gone])
-         first(results) -> results.get(0).ok_or(Err(Gone))
+         first(results) -> results.get(0).ok_or(Error(Gone))
 
          Table : {rows: List(Result(Nat, [Gone])), size: Nat}
 
          doubled : Table -> Result(Nat, [Gone])
          doubled(Table({rows, *})) -> (
-           n = rows.get(0).ok_or(Err(Gone))?
+           n = rows.get(0).ok_or(Error(Gone))?
            Ok(n * 2)
          )
 
@@ -135,7 +135,7 @@ const RUNNING: &[Program] = &[
 
          status : Result(Nat, [Gone]) -> Nat
          status(Ok(n)) -> n
-         status(Err(Gone)) -> 5
+         status(Error(Gone)) -> 5
 
          main!(host) -> (
            here = Box({held: Here})
@@ -150,9 +150,9 @@ const RUNNING: &[Program] = &[
         name: "a row inside a tag is widened with it",
         source: "wrap : Result(Nat, [Empty]) -> Result(Nat, [Outer([Empty])])
          wrap(Ok(n)) -> Ok(n)
-         wrap(Err(e)) -> Err(Outer(e))
+         wrap(Error(e)) -> Error(Outer(e))
 
-         unwrap(Err(Outer(Empty))) -> 5
+         unwrap(Error(Outer(Empty))) -> 5
          unwrap(Ok(n)) -> n
 
          main!(host) -> host.exit!(U8.wrap(unwrap(wrap([7].keep(0).first())) + unwrap(wrap([7].first()))))",
@@ -160,7 +160,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a lambda matches the tag a library answers",
-        source: "main!(host) -> host.exit!(U8.wrap([1, 2].get(5).map_err(|OutOfBounds| 9).err_or(0)))",
+        source: "main!(host) -> host.exit!(U8.wrap([1, 2].get(5).map_error(|OutOfBounds| 9).error_or(0)))",
         expected: 9,
     },
     Program {
@@ -188,7 +188,7 @@ const RUNNING: &[Program] = &[
     Program {
         name: "the prelude's words are its constructors where nothing else decides",
         source: "flag(n) -> n > 2
-         found(n) -> if n > 2 then Ok(n) else Err(Missing)
+         found(n) -> if n > 2 then Ok(n) else Error(Missing)
 
          main!(host) -> (
            yes = True
@@ -235,19 +235,19 @@ const RUNNING: &[Program] = &[
         name: "a row of errors joins through `?` beside the prelude's words",
         source: "AppError = [Missing, Bad(Str)]
 
-         check(n) -> if n > 3 then Ok(n) else Err(Missing)
+         check(n) -> if n > 3 then Ok(n) else Error(Missing)
 
          run : Nat -> Result(Nat, [Missing, Bad(Str), Other])
          run(n) -> (
            m = check(n)?
-           if m > 9 then Err(Other) else Ok(m)
+           if m > 9 then Error(Other) else Ok(m)
          )
 
          code : Result(Nat, [Missing, Bad(Str), Other]) -> Nat
          code(Ok(n)) -> n
-         code(Err(Missing)) -> 20
-         code(Err(Bad(_))) -> 30
-         code(Err(Other)) -> 40
+         code(Error(Missing)) -> 20
+         code(Error(Bad(_))) -> 30
+         code(Error(Other)) -> 40
 
          main!(host) -> host.exit!(U8.wrap(code(run(5)) + code(run(1)) + code(run(12))))",
         expected: 65,
@@ -279,20 +279,20 @@ const RUNNING: &[Program] = &[
     Program {
         name: "a tag where a function is wanted builds the tag from its fields",
         source: "cat : Nat -> Result(Nat, [NotFound])
-         cat(0) -> Err(NotFound)
+         cat(0) -> Error(NotFound)
          cat(n) -> Ok(n)
 
          code : Result(Nat, [CatFailure([NotFound])]) -> Nat
          code(Ok(n)) -> n
-         code(Err(CatFailure(NotFound))) -> 7
+         code(Error(CatFailure(NotFound))) -> 7
 
-         main!(host) -> host.exit!(U8.wrap(code(cat(0).map_err(CatFailure)) + code(cat(3).map_err(CatFailure)) + [1, 2].map(Boxed).size()))",
+         main!(host) -> host.exit!(U8.wrap(code(cat(0).map_error(CatFailure)) + code(cat(3).map_error(CatFailure)) + [1, 2].map(Boxed).size()))",
         expected: 12,
     },
     Program {
         name: "a result bound before `?` answers its error at the wider row",
         source: "narrow : Nat -> Result(Nat, [A])
-         narrow(0) -> Err(A)
+         narrow(0) -> Error(A)
          narrow(n) -> Ok(n)
 
          wide : Nat -> Result(Nat, [B, A])
@@ -304,8 +304,8 @@ const RUNNING: &[Program] = &[
 
          code : Result(Nat, [B, A]) -> Nat
          code(Ok(n)) -> n % 10
-         code(Err(A)) -> 50
-         code(Err(B)) -> 60
+         code(Error(A)) -> 50
+         code(Error(B)) -> 60
 
          main!(host) -> (
            args = host.args!()
@@ -317,19 +317,19 @@ const RUNNING: &[Program] = &[
         name: "a signature's `_` is the row its clauses fail with",
         source: "half : Nat -> Result(Nat, [Odd])
          half(n) if n % 2 == 0 then Ok(n / 2)
-         half(_) -> Err(Odd)
+         half(_) -> Error(Odd)
 
          small : Nat -> Result(Nat, [Big])
          small(n) if n < 10 then Ok(n)
-         small(_) -> Err(Big)
+         small(_) -> Error(Big)
 
          both : Nat -> Result(Nat, _)
          both(n) -> small(half(n)?)
 
          code : Result(Nat, [Odd, Big]) -> Nat
          code(Ok(n)) -> n
-         code(Err(Odd)) -> 10
-         code(Err(Big)) -> 20
+         code(Error(Odd)) -> 10
+         code(Error(Big)) -> 20
 
          main!(host) -> host.exit!(U8.wrap(code(both(8)) + code(both(3)) + code(both(40))))",
         expected: 34,
@@ -342,12 +342,12 @@ const RUNNING: &[Program] = &[
          describe(_) -> 50
 
          lookup : Nat -> Result(Nat, [NotFound, TimedOut])
-         lookup(0) -> Err(NotFound)
-         lookup(1) -> Err(TimedOut)
+         lookup(0) -> Error(NotFound)
+         lookup(1) -> Error(TimedOut)
          lookup(n) -> Ok(n)
 
          failure(n) -> lookup(n) is (
-           Err(e) then describe(e)
+           Error(e) then describe(e)
            Ok(_) then 0
          )
 
@@ -405,12 +405,12 @@ const RUNNING: &[Program] = &[
            Stop then n
            _ then first_code(rest, judge)
          )
-         first_code([Err(NotFound), *rest], judge) -> 100 + first_code(rest, judge)
-         first_code([Err(_), *rest], judge) -> 10 + first_code(rest, judge)
+         first_code([Error(NotFound), *rest], judge) -> 100 + first_code(rest, judge)
+         first_code([Error(_), *rest], judge) -> 10 + first_code(rest, judge)
 
          judge(n) -> if n > 5 then Stop if n == 0 then Zero else Go(n)
 
-         main!(host) -> host.exit!(U8.wrap(first_code([Err(Odd), Ok(1), Err(NotFound), Ok(0), Ok(9), Ok(20)], judge)))",
+         main!(host) -> host.exit!(U8.wrap(first_code([Error(Odd), Ok(1), Error(NotFound), Ok(0), Ok(9), Ok(20)], judge)))",
         expected: 119,
     },
     Program {
@@ -497,7 +497,7 @@ const RUNNING: &[Program] = &[
 
          differs(x, y) -> x.equals(y).not()
 
-         least(x, y) -> x.cmp(y).or(Lt) == Lt
+         least(x, y) -> x.compare(y).or(Lt) == Lt
 
          one(b) -> if b then 1 else 0
 
@@ -510,10 +510,10 @@ const RUNNING: &[Program] = &[
          status(n) -> if n == 0 then Done else Failed
 
          load : Nat -> Result(Nat, [Missing])
-         load(n) -> if n == 0 then Err(Missing) else Ok(n)
+         load(n) -> if n == 0 then Error(Missing) else Ok(n)
 
          other : Nat -> Result(Nat, [Gone])
-         other(n) -> if n == 9 then Err(Gone) else Ok(n)
+         other(n) -> if n == 9 then Error(Gone) else Ok(n)
 
          wider(n) -> if n > 5 then Other else status(n)
 
@@ -541,7 +541,7 @@ const RUNNING: &[Program] = &[
          main!(host) -> (
            said = say!(host) is (
              Ok(_) then 1
-             Err(_) then 0
+             Error(_) then 0
            )
            host.exit!(U8.wrap(said + found(NotFound) + found(Other)))
          )",
@@ -581,26 +581,26 @@ fn lowered(source: &str, name: &str) -> usize {
 fn a_returned_value_is_built_in_its_caller_s_row() {
     let built = "
         stop : Nat -> Result(Nat, [Stop])
-        stop(0) -> Err(Stop)
+        stop(0) -> Error(Stop)
         stop(n) -> Ok(n)
 
         all : List(Nat) -> Result(List(Nat), [Stop])
         all(values) -> values.try_map(|n| stop(n))
 
         count : Nat -> Result(Nat, [Stop, Low])
-        count(0) -> Err(Low)
+        count(0) -> Error(Low)
         count(n) -> (
           m = stop(n - 1)?
           if m > 3 then count(m - 1) else Ok(all([m])?.size())
         )
 
         wider : Nat -> Result(Nat, [Stop, Low, High])
-        wider(n) -> if n > 9 then Err(High) else count(n)
+        wider(n) -> if n > 9 then Error(High) else count(n)
 
         main!(host) -> host.exit!(U8.wrap(wider(host.args!().size()) is (
           Ok(n) then n
-          Err(High) then 1
-          Err(_) then 2
+          Error(High) then 1
+          Error(_) then 2
         )))";
     assert_eq!(lowered(built, "widen"), 0);
 }

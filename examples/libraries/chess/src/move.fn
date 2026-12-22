@@ -13,7 +13,7 @@ Move : {from: Square, to: Square, promotion: Result(Role, [NoPromotion])}.(
   # The move from `from` to `to`, nothing promoted. A castle is the king's
   # move of two squares, `e1` to `g1`.
   of_squares : (Square, Square) -> Move
-  of_squares(from, to) -> Move({from, to, promotion: Err(NoPromotion)})
+  of_squares(from, to) -> Move({from, to, promotion: Error(NoPromotion)})
   expect Move.from_uci("g1f3") == Ok(Move.of_squares(G1, F3))
 
   # A pawn's move from `from` to `to`, on the last rank, becoming `role`.
@@ -35,7 +35,7 @@ Move : {from: Square, to: Square, promotion: Result(Role, [NoPromotion])}.(
   promotion : Move -> Result(Role, [NoPromotion])
   promotion(Move({promotion, *})) -> promotion
   expect Move.from_uci("e7e8n").map_ok(Move.promotion) == Ok(Ok(Knight))
-  expect Move.from_uci("e2e4").map_ok(Move.promotion) == Ok(Err(NoPromotion))
+  expect Move.from_uci("e2e4").map_ok(Move.promotion) == Ok(Error(NoPromotion))
 
   # The move UCI's `text` writes: the squares it goes from and to, and the
   # small letter of a role a pawn may become, as `e2e4` or `e7e8q`.
@@ -45,16 +45,16 @@ Move : {from: Square, to: Square, promotion: Result(Role, [NoPromotion])}.(
     [a, b, c, d] then Ok(of_squares(square(a, b)?, square(c, d)?))
     [a, b, c, d, letter] then (
       role = role_of_letter(letter)?
-      if !promotions.contains(role) | letter.is_ascii_upper() return Err(Malformed)
+      if !promotions.contains(role) | letter.is_ascii_upper() return Error(Malformed)
       Ok(of_promotion(square(a, b)?, square(c, d)?, role))
     )
-    _ then Err(Malformed)
+    _ then Error(Malformed)
   )
   expect Move.from_uci("e2e4").map_ok(Move.to_uci) == Ok("e2e4")
-  expect Move.from_uci("e7e8k") == Err(Malformed)
-  expect Move.from_uci("e7e8Q") == Err(Malformed)
-  expect Move.from_uci("e2") == Err(Malformed)
-  expect Move.from_uci("e2e9") == Err(Malformed)
+  expect Move.from_uci("e7e8k") == Error(Malformed)
+  expect Move.from_uci("e7e8Q") == Error(Malformed)
+  expect Move.from_uci("e2") == Error(Malformed)
+  expect Move.from_uci("e2e9") == Error(Malformed)
 
   # The move as UCI writes it: the squares it goes from and to, and the
   # small letter of the role a pawn becomes.
@@ -62,7 +62,7 @@ Move : {from: Square, to: Square, promotion: Result(Role, [NoPromotion])}.(
   to_uci(Move(move)) -> (
     promoted = move.promotion is (
       Ok(role) then Str.from_ascii([role_letter(role)]).ok_or("")
-      Err(NoPromotion) then ""
+      Error(NoPromotion) then ""
     )
     "${move.from.name()}${move.to.name()}${promoted}"
   )
@@ -73,4 +73,4 @@ Move : {from: Square, to: Square, promotion: Result(Role, [NoPromotion])}.(
 
 # The square a file's letter and a rank's digit name.
 square : (U8, U8) -> Result(Square, [Malformed])
-square(letter, digit) -> Square.from_str(Str.from_ascii([letter, digit]).err_as(Malformed)?)
+square(letter, digit) -> Square.from_str(Str.from_ascii([letter, digit]).error_as(Malformed)?)

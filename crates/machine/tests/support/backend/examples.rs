@@ -174,7 +174,7 @@ fn reads_wall_clock_epoch_seconds() {
     let program = read(
         "main!(host) -> (
            now = host.wall_clock.now!()
-           host.println!(\"${now.to_unix_nanos() / 1000000000}\")
+           host.println!(\"${now.to_unix_nanoseconds() / 1000000000}\")
            host.exit!(0)
          )",
     )
@@ -334,7 +334,7 @@ fn runs_nested_walks_in_constant_stack() {
          )
 
          beyond : (List(Nat), Nat) -> Result(Nat, [Missing])
-         beyond([], _) -> Err(Missing)
+         beyond([], _) -> Error(Missing)
          beyond([*_, node], limit) if node >= limit then Ok(node)
          beyond([*stack, _], limit) -> beyond(stack, limit)
 
@@ -613,7 +613,7 @@ fn runs_animated_lights_example() {
         ("##\n##\n", "Ok({part1: 4, part2: 4})\n"),
         ("..\n..\n", "Ok({part1: 0, part2: 4})\n"),
         ("#\n", "Ok({part1: 0, part2: 1})\n"),
-        ("..\n.\n", "Err(UnequalRows)\n"),
+        ("..\n.\n", "Error(UnequalRows)\n"),
     ] {
         assert_eq!(
             execute_with_input(&program, input.as_bytes()),
@@ -686,8 +686,8 @@ fn replaces_overlapping_molecule_matches() {
             "e => H\nH => AB\nX => AB\n\nAB",
             "Ok({part1: 0, part2: 2})\n",
         ),
-        ("e => A\nA => B\nB => A\n\nC", "Err(Unfabricable)\n"),
-        ("H -> O\n\nH", "Err(MalformedRule)\n"),
+        ("e => A\nA => B\nB => A\n\nC", "Error(Unfabricable)\n"),
+        ("H -> O\n\nH", "Error(MalformedRule)\n"),
     ] {
         assert_eq!(
             execute_with_input(&program, input.as_bytes()),
@@ -770,8 +770,8 @@ fn reports_failed_package_expectations() {
 fn preserves_distinct_generated_callbacks() {
     let text = r#"both : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
                   both(Ok(x), Ok(y), f) -> Ok(f(x, y))
-                  both(Err(error), _, _) -> Err(error)
-                  both(_, Err(error), _) -> Err(error)
+                  both(Error(error), _, _) -> Error(error)
+                  both(_, Error(error), _) -> Error(error)
 
                   built : Nat -> Result({a: Nat, b: Nat, c: Bool}, [Malformed])
                   built(n) -> both.{a: Ok([n, 2].map(|x| x + n).sum()), b: Ok(n + 3), c: Ok(True)}

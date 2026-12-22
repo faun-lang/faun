@@ -73,8 +73,8 @@ Rational : {num: Int, den: Nat}.(
   )
 
   # Compared by cross-multiplying, the denominators being positive.
-  cmp : (Rational, Rational) -> Order
-  cmp(Rational(a), Rational(b)) -> (a.num * Int.of_nat(b.den)).cmp(b.num * Int.of_nat(a.den))
+  compare : (Rational, Rational) -> Order
+  compare(Rational(a), Rational(b)) -> (a.num * Int.of_nat(b.den)).compare(b.num * Int.of_nat(a.den))
 
   hash_into : (Rational, h) -> h where Hasher(h)
   hash_into(Rational({num, den}), hasher) -> den.hash_into(num.hash_into(hasher))
@@ -112,10 +112,10 @@ Rational : {num: Int, den: Nat}.(
     [top, bottom] then (
       num = Int.from_str(top)?
       den = Nat.from_str(bottom)?
-      if den == 0 return Err(Malformed)
+      if den == 0 return Error(Malformed)
       Ok(of_parts(num, Int.of_nat(den)))
     )
-    _ then Err(Malformed)
+    _ then Error(Malformed)
   )
 
   # The fraction to `places` decimal places, rounded half to even:
@@ -160,7 +160,7 @@ decimal(text) -> (
   (whole, fraction) = unsigned.split(".") is (
     [whole] then (whole, "")
     [whole, fraction] if !fraction.is_empty() then (whole, fraction)
-    _ return Err(Malformed)
+    _ return Error(Malformed)
   )
   digits = Nat.from_str(whole.concat(fraction))?
   magnitude = Rational.of_parts(Int.of_nat(digits), Int.of_nat(10.pow(fraction.size())))
@@ -212,9 +212,9 @@ expect Rational.of_parts(2, 3).pow(-2) == Rational.of_parts(9, 4) & half.pow(0) 
 expect Rational.of_parts(-7, 2).floor() == -4 & Rational.of_parts(-7, 2).ceil() == -3 & Rational.of_parts(7, 2).floor() == 3
 expect Rational.of_parts(5, 2).round() == 2 & Rational.of_parts(7, 2).round() == 4 & Rational.of_parts(-5, 2).round() == -2
 expect Rational.of_parts(8, 3).round() == 3 & Rational.of_parts(-8, 3).round() == -3
-expect Rational.from_str("3/-4") == Err(Malformed) & Rational.from_str("-6/8") == Ok(Rational.of_parts(-3, 4))
+expect Rational.from_str("3/-4") == Error(Malformed) & Rational.from_str("-6/8") == Ok(Rational.of_parts(-3, 4))
 expect Rational.from_str("1.25") == Ok(Rational.of_parts(5, 4)) & Rational.from_str("-0.5") == Ok(-half)
-expect Rational.from_str("7") == Ok(Rational.of_nat(7)) & Rational.from_str("1/0") == Err(Malformed) & Rational.from_str("1.") == Err(Malformed)
+expect Rational.from_str("7") == Ok(Rational.of_nat(7)) & Rational.from_str("1/0") == Error(Malformed) & Rational.from_str("1.") == Error(Malformed)
 expect Rational.of_parts(2, 3).to_fixed(3) == "0.667" & Rational.of_parts(-1, 8).to_fixed(2) == "-0.12" & Rational.of_parts(1, 40).to_fixed(3) == "0.025"
 expect Rational.of_parts(22, 7).to_fixed(0) == "3"
 expect Rational.of_parts(415, 93).to_continued() == [4, 2, 6, 7] & Rational.of_continued([4, 2, 6, 7]) == Rational.of_parts(415, 93)

@@ -11,6 +11,6 @@ main!(host) -> (
       closed = file.close!()
       host.exit!(U8.wrap(n))
     )
-    Err(_) then host.exit!(4)
+    Error(_) then host.exit!(4)
   )
 )

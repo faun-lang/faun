@@ -1,0 +1,2 @@
+debug : Nat -> Nat
+debug(n) -> n

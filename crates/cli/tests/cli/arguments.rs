@@ -55,7 +55,7 @@ fn stdin_runner_passes_non_utf8_arguments() {
             app({args, stdin: _}) -> Str.from_utf8(args.get(1).ok_or([]))",
         );
         assert_eq!(ran.status.code(), Some(0), "{target}");
-        assert_eq!(ran.stdout, b"Err(InvalidUtf8)\n", "{target}");
+        assert_eq!(ran.stdout, b"Error(InvalidUtf8)\n", "{target}");
         assert!(ran.stderr.is_empty(), "{target}: {ran:?}");
     }
 }
@@ -86,7 +86,7 @@ fn arguments_stay_as_they_were() {
           host.println!("${args.size()}")
           opened = host.files.open!("there is no such file", Read)
           none = opened is (
-            Err(_) then "none"
+            Error(_) then "none"
             Ok(file) then held!(file)
           )
           args = host.args!()

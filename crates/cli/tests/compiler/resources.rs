@@ -102,7 +102,7 @@ fn diverging_branch_closes_file() {
                closed = file.close!()
                host.exit!(U8.wrap(n))
              )
-             Err(_) then host.exit!(4)
+             Error(_) then host.exit!(4)
            )
          )",
     );
@@ -174,7 +174,7 @@ fn fileless_value_needs_no_close() {
          shut! : (Result(File, IoError), Bool) => Nat
          shut!(opened, quiet) -> (
            pair = (opened, quiet)
-           pair is ((Err(_), _) | (_, True) | (_, False)) else return 9
+           pair is ((Error(_), _) | (_, True) | (_, False)) else return 9
            (result, _) = pair
            result is Ok(file) else return 7
            closed = file.close!()
@@ -211,7 +211,7 @@ fn consumes_record_fields() {
            closed = file.close!()
            1
          )
-         done!(Err(_)) -> 0",
+         done!(Error(_)) -> 0",
     );
     let ExitedAmongFiles {
         status,
@@ -233,7 +233,7 @@ fn lends_fake_to_generic() {
            write! : (Logged, List(U8)) => Result({}, [Lost])
            write!(Logged(file), bytes) -> (
              wrote = file.write!(bytes)
-             wrote.map_err(|_| Lost)
+             wrote.map_error(|_| Lost)
            )
 
            close! : Logged => Nat
@@ -288,8 +288,8 @@ fn rejects_zero_byte_name() {
            closed = file.close!()
            0
          )
-         shut!(Err(Other(_))) -> 6
-         shut!(Err(_)) -> 7",
+         shut!(Error(Other(_))) -> 6
+         shut!(Error(_)) -> 7",
     );
     let ExitedAmongFiles {
         status,
@@ -308,7 +308,7 @@ fn pieces_into_closed_pipe_return_broken_pipe() {
         "pieces-closed-pipe",
         "main!(host) -> (
            wrote = host.stdout.write_pieces!([\"one\".to_utf8(), \"two\".to_utf8()])
-           host.exit!(if wrote == Err(BrokenPipe) then 0 else 1)
+           host.exit!(if wrote == Error(BrokenPipe) then 0 else 1)
          )",
     );
     let image = package.entry().with_file_name("image");

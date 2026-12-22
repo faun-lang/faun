@@ -81,7 +81,7 @@ fn program() -> (Package, String) {
         "
         show : Result(Int, [NotFinite]) -> Str
         show(Ok(n)) -> n.inspect()
-        show(Err(NotFinite)) -> \"NotFinite\"
+        show(Error(NotFinite)) -> \"NotFinite\"
 
         main!(host) -> (
           zero = host.args!().size() - 1

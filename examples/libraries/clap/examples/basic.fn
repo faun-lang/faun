@@ -17,7 +17,7 @@ Mode : [Fast, Slow].(
   from_str : Str -> Result(Mode, [Malformed])
   from_str("fast") -> Ok(Fast)
   from_str("slow") -> Ok(Slow)
-  from_str(_) -> Err(Malformed)
+  from_str(_) -> Error(Malformed)
 
   equals : (Mode, Mode) -> Bool
   equals(Fast, Fast) -> True
@@ -78,8 +78,8 @@ optional_args(argv) -> (
 app : {args: List(Str)} -> Result(Str, Str)
 app(input) -> report(parse_args(input.args))
 
-report(Err(Help(text))) -> Ok(text)
-report(Err(Invalid(message))) -> Err(message)
+report(Error(Help(text))) -> Ok(text)
+report(Error(Invalid(message))) -> Error(message)
 report(Ok(config)) -> (
   lead = "verbose=${config.verbose} count=${config.count}"
   tail = "mode=${config.mode} files=${config.rest.size()}"
@@ -109,8 +109,8 @@ help_text = "Options:\n"
 
 # Help is generated from the same declarations and bypasses positional and
 # required-option validation.
-expect parse_args(["--help"]) == Err(Help(help_text))
-expect parse_args(["-h"]) == Err(Help(help_text))
+expect parse_args(["--help"]) == Error(Help(help_text))
+expect parse_args(["-h"]) == Error(Help(help_text))
 
 # Defaults and the end-of-options marker are explicit. After `--`, a value
 # beginning with a dash is positional rather than an unknown option.
@@ -121,27 +121,27 @@ expect parse_args(["--", "--help"]) == Ok({
   verbose: False, count: 1, output: "<stdout>", mode: Fast, rest: ["--help"]
 })
 
-expect parse_args([]).is_err()
-expect parse_args(["--mystery"]).is_err()
-expect parse_args(["--count", "many"]).is_err()
-expect parse_args(["input.ori", "--mode", "unknown"]).is_err()
+expect parse_args([]).is_error()
+expect parse_args(["--mystery"]).is_error()
+expect parse_args(["--count", "many"]).is_error()
+expect parse_args(["input.ori", "--mode", "unknown"]).is_error()
 expect parse_args(["input.ori", "--mode", "slow"]) == Ok({
   verbose: False, count: 1, output: "<stdout>", mode: Slow, rest: ["input.ori"]
 })
-expect parse_args(["--verbose", "-v"]).is_err()
-expect parse_args(["--verbose", "--no-verbose"]).is_err()
+expect parse_args(["--verbose", "-v"]).is_error()
+expect parse_args(["--verbose", "--no-verbose"]).is_error()
 expect parse_args(["--no-verbose", "input.ori"]) == Ok({
   verbose: False, count: 1, output: "<stdout>", mode: Fast, rest: ["input.ori"]
 })
 
-expect required_args([]).is_err()
+expect required_args([]).is_error()
 expect required_args(["--count", "2", "--output", "out.c", "--mode", "fast"]) == Ok({
   count: 2, output: "out.c", mode: Fast, rest: []
 })
 
 expect optional_args([]) == Ok({
-  verbose: Err(Missing), count: Err(Missing), output: Err(Missing),
-  mode: Err(Missing), rest: []
+  verbose: Error(Missing), count: Error(Missing), output: Error(Missing),
+  mode: Error(Missing), rest: []
 })
 expect optional_args(["--no-verbose", "-c", "2", "-o", "out.c", "-m", "slow"]) == Ok({
   verbose: Ok(False), count: Ok(2), output: Ok("out.c"), mode: Ok(Slow), rest: []
@@ -151,6 +151,6 @@ main!(host) -> host.run!(cli)
 
 cli : {args: List(List(U8))} -> Result(Str, Str)
 cli(input) -> (
-  args = input.args.drop(1).try_map(Str.from_utf8).err_as("arguments must be UTF-8")?
+  args = input.args.drop(1).try_map(Str.from_utf8).error_as("arguments must be UTF-8")?
   app({args})
 )

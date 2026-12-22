@@ -6,10 +6,10 @@ package {
   },
 }
 
-import shared.types {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, dbg_hidden}
+import shared.types {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, debug_hidden}
 import shared.streams {finish!, serve_stdin!}
 import shared.reader {Reader, Line}
-import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
+import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, debug_shown}
 import shared.arguments {arguments!}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
@@ -49,7 +49,7 @@ Host : {
   print! : (Host, Str) => {}
   print!(host, text) -> host.stdout.write!(text.to_utf8()) is (
     Ok(_) then {}
-    Err(_) then host.exit!(1)
+    Error(_) then host.exit!(1)
   )
 
   # Writes the text followed by a newline to standard output. Exits with
@@ -66,7 +66,7 @@ Host : {
   # by a newline and exits.
   #
   # The exit status is 0 if the write succeeds and 1 if it fails. An app that
-  # returns a `Result` prints the whole tag, including `Err(…)`.
+  # returns a `Result` prints the whole tag, including `Error(…)`.
   run! : (Host, {args: List(List(U8))} -> a) => [] where Printable(a)
   run!(host, app) -> (
     args = host.args!()
