@@ -443,6 +443,7 @@ handled!(Fired(poller, Sent(stream, Ok(went), Writing(bytes, alive, after))), ap
 handled!(Fired(poller, Received(stream, _, _)), app, route!) -> dropped!(poller, stream, app, route!)
 handled!(Fired(poller, Sent(stream, _, _)), app, route!) -> dropped!(poller, stream, app, route!)
 handled!(Fired(poller, Timer(_)), app, route!) -> Running(poller, app)
+handled!(Fired(poller, WindowChanged(_)), app, route!) -> Running(poller, app)
 
 # Done with a connection: it closed, failed, or said nothing in time.
 dropped! : (Poller(Step), TcpStream, s, (s, Request) => (s, Response)) => Turn(s)

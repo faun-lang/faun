@@ -86,6 +86,9 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("release!", objc::release),
     ("bitmap!", objc::bitmap),
     ("draw!", objc::draw),
+    ("waker!", objc::waker),
+    ("arm!", objc::arm),
+    ("invalidate!", objc::invalidate),
 ];
 
 /// Passes the call's words to the system call `NUMBER`, where it reads
@@ -294,6 +297,15 @@ impl<'s, 'a> Builder<'s, 'a> {
         self.emit(
             Opcode::Target(Extra::ForeignCall(foreign)),
             &operands,
+            Immediate::None,
+        )
+    }
+
+    /// The address of `import`, for a library to call.
+    fn foreign_address(&mut self, import: Import) -> VReg {
+        self.emit(
+            Opcode::Target(Extra::ForeignAddress(import)),
+            &[],
             Immediate::None,
         )
     }

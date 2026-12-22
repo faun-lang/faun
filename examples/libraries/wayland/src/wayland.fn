@@ -4,7 +4,7 @@
 
 package {}
 
-import std.host {Display, DisplaySocket, SharedMemory, DisplayError, Event.*, Frame}
+import std.host {Display, DisplaySocket, SharedMemory, DisplayError, Watcher, Event.*}
 import wire {Message, request, uint, int, string, split, word, fixed, text}
 import keys {usage, button}
 
@@ -15,7 +15,8 @@ export {WaylandWindow, WindowError}
 # the connection.
 WindowError = [NotFound, Denied, Refused, Unsupported, Disconnected, Other(Nat)]
 
-# A window, which the program draws in frame by frame and must close.
+# A window. It never waits: a program has a watcher say when it may have events, as
+# the `poller` library does, reads them, and shows a picture each time one is `Draw`.
 WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
   # A window with a title, which asks to be a size in pixels. It shows
   # nothing until the first picture is presented.
@@ -25,30 +26,34 @@ WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
     Err(error) then Err(window_error(error))
   )
 
-  # Waits until it is time to draw, and returns the size to draw at and what
-  # happened since the last frame. The size is the one the compositor asks
-  # for, or the size the window was opened with. A request to close returns
-  # at once, and so does every frame once the compositor is gone, each with
-  # `CloseRequested`.
-  frame! : WaylandWindow => (WaylandWindow, Frame)
-  frame!(WaylandWindow(socket, memory, state)) -> (
-    ready = settled!(socket, state, is_drawable)
-    events = if ready.is_lost then ready.events.append(CloseRequested) else ready.events
-    shown = WaylandWindow(socket, memory, {events: [], is_closing: False, *ready})
-    (shown, {width: ready.width, height: ready.height, events})
+  # Has `watcher` report `WindowChanged` whenever the window may have events. A
+  # window is watched once, before its events are read.
+  watched! : (WaylandWindow, Watcher) => (WaylandWindow, Watcher)
+  watched!(WaylandWindow(socket, memory, state), watcher) -> (
+    (watched, watching) = socket.watched!(watcher)
+    (WaylandWindow(watched, memory, state), watching)
   )
 
-  # Shows a picture at the size of the latest frame: a number to a pixel,
-  # its bytes from the least significant blue, green, red and one ignored,
-  # in rows from the top.
+  # What has happened since it was last asked, without waiting. A compositor
+  # that is gone is a request to close, reported once.
+  events! : WaylandWindow => (WaylandWindow, List(Event))
+  events!(WaylandWindow(socket, memory, state)) -> (
+    heard = flushed!(socket, offered(received!(socket, state)))
+    (WaylandWindow(socket, memory, {events: [], *heard}), heard.events)
+  )
+
+  # Shows a picture of the size that the latest `Draw` asked for: a number to a
+  # pixel, its bytes from the least significant blue, green, red and one ignored,
+  # in rows from the top. A picture of another length, or one passed before the
+  # next `Draw`, is not shown.
   present! : (WaylandWindow, List(U32)) => WaylandWindow
+  present!(WaylandWindow(socket, memory, state), pixels) if !is_drawable(state) | pixels.len() != state.width * state.height then WaylandWindow(socket, memory, state)
   present!(WaylandWindow(socket, memory, state), pixels) -> (
     fitted = fitted(state)
     grown!(memory, fitted.pool, state.pool)
-    free = settled!(socket, fitted, has_free_buffer)
-    free.buffers.find(|buffer| buffer.is_busy.not()) is Ok(buffer) else return WaylandWindow(socket, memory, free)
+    fitted.buffers.find(|buffer| buffer.is_busy.not()) is Ok(buffer) else return WaylandWindow(socket, memory, fitted)
     _ = memory.write!(buffer.offset, pixels)
-    WaylandWindow(socket, memory, flushed!(socket, attached(free, buffer)))
+    WaylandWindow(socket, memory, flushed!(socket, attached(fitted, buffer)))
   )
 
   # Closes the window and the connection.
@@ -109,7 +114,7 @@ State = {
   buffers: List(Buffer),
   pool: Nat,
   events: List(Event),
-  is_closing: Bool,
+  is_offered: Bool,
   is_lost: Bool,
 }
 
@@ -121,7 +126,7 @@ registry = 2
 
 introduced! : (Display, DisplaySocket, Str, Nat, Nat) => Result(WaylandWindow, WindowError)
 introduced!(display, socket, title, width, height) -> (
-  greeted = settled!(socket, greeting(width, height), |state| state.callback is Done)
+  greeted = answered!(socket, greeting(width, height))
   if greeted.is_lost return (
     _ = socket.close!()
     Err(Disconnected)
@@ -158,7 +163,7 @@ greeting(width, height) -> {
   buffers: [],
   pool: 0,
   events: [],
-  is_closing: False,
+  is_offered: False,
   is_lost: False,
 }
 
@@ -232,36 +237,56 @@ allocated(state) -> state.free_ids is (
 sent : (State, List(U8)) -> State
 sent(state, bytes) -> {outgoing: state.outgoing.concat(bytes), *state}
 
+# Whether a picture can be shown: the compositor has said to draw, and has let go
+# of a buffer to draw in.
 is_drawable : State -> Bool
-is_drawable(state) -> state.is_closing | (state.is_configured & state.callback is Done)
+is_drawable(state) -> state.is_configured & state.callback is Done & !state.is_lost & (!is_fitted(state) | state.buffers.any(|buffer| !buffer.is_busy))
 
-has_free_buffer : State -> Bool
-has_free_buffer(state) -> state.buffers.any(|buffer| buffer.is_busy.not())
+# The state asking for a picture, where one can be shown and none is asked for.
+offered : State -> State
+offered(state) if is_drawable(state) & !state.is_offered then {is_offered: True, *reported(state, Draw(state.width, state.height))}
+offered(state) -> state
 
-# Sends what the state has to send, then reads and handles what the compositor
-# sends until the state is ready, or the compositor is gone.
-settled! : (DisplaySocket, State, State -> Bool) => State
-settled!(socket, state, is_ready) -> (
+# Waits for the compositor until it has done what the state's callback is for, or is
+# gone. The connection is not watched yet.
+answered! : (DisplaySocket, State) => State
+answered!(socket, state) -> (
   flushed = flushed!(socket, state)
-  if flushed.is_lost | is_ready(flushed) return flushed
-  settled!(socket, received!(socket, flushed), is_ready)
+  if flushed.is_lost | flushed.callback is Done return flushed
+  answered!(socket, read!(socket, flushed).ok_or(flushed))
 )
 
+# Sends what the state has to send, or as much as the compositor has room for.
 flushed! : (DisplaySocket, State) => State
 flushed!(_, state) if state.outgoing.is_empty() then state
-flushed!(socket, state) -> socket.write!(state.outgoing) is (
-  Ok(_) then {outgoing: [], *state}
-  Err(_) then {outgoing: [], is_lost: True, *state}
+flushed!(socket, state) -> socket.write_some!(state.outgoing) is (
+  Ok(count) then flushed!(socket, {outgoing: state.outgoing.drop(count), *state})
+  Err(WouldWait) then state
+  Err(_) then lost(state)
 )
 
+# Handles all that the compositor has sent.
 received! : (DisplaySocket, State) => State
-received!(socket, state) -> socket.read_some!(4096) is (
+received!(_, state) if state.is_lost then state
+received!(socket, state) -> read!(socket, state) is (
+  Ok(next) then received!(socket, next)
+  Err(_) then state
+)
+
+# Handles some of what the compositor has sent, or fails where there is nothing yet.
+read! : (DisplaySocket, State) => Result(State, [Empty])
+read!(socket, state) -> socket.read_some!(4096) is (
   Ok(Data(bytes)) then (
     (messages, rest) = split(state.incoming.concat(bytes))
-    messages.fold({incoming: rest, *state}, handled)
+    Ok(messages.fold({incoming: rest, *state}, handled))
   )
-  _ then {is_lost: True, *state}
+  Err(WouldWait) then Err(Empty)
+  _ then Ok(lost(state))
 )
+
+lost : State -> State
+lost(state) if state.is_lost then state
+lost(state) -> {is_lost: True, outgoing: [], *reported(state, CloseRequested)}
 
 # The state after a message from the compositor.
 handled : (State, Message) -> State
@@ -270,7 +295,7 @@ handled(state, {object, opcode, arguments})
   if object == registry then from_registry(state, opcode, arguments)
   if state.callback is Pending(id) & object == id & opcode == 0 then {callback: Done, *state}
   if object == state.ids.wm_base & opcode == 0 then sent(state, request(object, 3, [uint(word(arguments, 0))]))
-  if object == state.ids.xdg_surface & opcode == 0 then {is_configured: True, configure: Unacknowledged(word(arguments, 0)), *state}
+  if object == state.ids.xdg_surface & opcode == 0 then {is_configured: True, configure: Unacknowledged(word(arguments, 0)), is_offered: False, *state}
   if object == state.ids.toplevel then from_toplevel(state, opcode, arguments)
   if object == state.ids.seat & opcode == 0 then with_devices(state, word(arguments, 0))
   if object == state.ids.pointer then from_pointer(state, opcode, arguments)
@@ -280,7 +305,7 @@ handled(state, {object, opcode, arguments})
 
 # An error ends the connection, and a deleted id may be used again.
 from_display : (State, Nat, List(U8)) -> State
-from_display(state, 0, _) -> {is_lost: True, *state}
+from_display(state, 0, _) -> lost(state)
 from_display(state, 1, arguments) -> {free_ids: state.free_ids.append(word(arguments, 0)), *state}
 from_display(state, _, _) -> state
 
@@ -298,7 +323,7 @@ from_toplevel(state, 0, arguments) -> (
   (width, height) = (word(arguments, 0), word(arguments, 4))
   if width == 0 | height == 0 then state else {width, height, *state}
 )
-from_toplevel(state, 1, _) -> {events: state.events.append(CloseRequested), is_closing: True, *state}
+from_toplevel(state, 1, _) -> reported(state, CloseRequested)
 from_toplevel(state, _, _) -> state
 
 # The pointer and the keyboard, asked for once the seat says it has them.
@@ -334,10 +359,13 @@ reported(state, event) -> {events: state.events.append(event), *state}
 released : (State, Nat) -> State
 released(state, object) -> {buffers: state.buffers.map(|buffer| if buffer.id == object then {is_busy: False, *buffer} else buffer), *state}
 
+is_fitted : State -> Bool
+is_fitted(state) -> state.buffers.len() == 2 & state.buffers.all(|buffer| buffer.width == state.width & buffer.height == state.height)
+
 # Two buffers at the size to draw, replacing any at another size, in a pool
 # grown to hold them. The memory under the pool must grow first.
 fitted : State -> State
-fitted(state) if state.buffers.len() == 2 & state.buffers.all(|buffer| buffer.width == state.width & buffer.height == state.height) then state
+fitted(state) if is_fitted(state) then state
 fitted(state) -> (
   picture = state.width * state.height * 4
   destroyed = sent({buffers: [], *state}, state.buffers.flat_map(|buffer| request(buffer.id, 0, [])))
@@ -364,7 +392,7 @@ attached(state, buffer) -> (
   )
   requests = acknowledged.concat(request(surface, 1, [uint(buffer.id), int(0), int(0)])).concat(request(surface, 2, [int(0), int(0), int(Int.of_nat(buffer.width)), int(Int.of_nat(buffer.height))])).concat(request(surface, 3, [uint(callback)])).concat(request(surface, 6, []))
   busy = next.buffers.map(|each| if each.id == buffer.id then {is_busy: True, *each} else each)
-  sent({buffers: busy, callback: Pending(callback), configure: Acknowledged, *next}, requests)
+  sent({buffers: busy, callback: Pending(callback), configure: Acknowledged, is_offered: False, *next}, requests)
 )
 
 # Every object the window asked for destroyed, the newest first.
@@ -401,3 +429,13 @@ expect handled(listening, {object: 7, opcode: 0, arguments: uint(6)}).configure 
 expect handled(listening, {object: 1, opcode: 0, arguments: []}).is_lost
 expect handled(listening, {object: 3, opcode: 0, arguments: uint(0)}).callback is Done
 expect handled(listening, {object: 2, opcode: 0, arguments: uint(1).concat(string("wl_seat")).concat(uint(7))}).globals == [{name: 1, interface: "wl_seat", version: 7}]
+
+# A window that can be drawn in, and what it reports once each message is handled.
+ready : State
+ready = {callback: Done, is_configured: True, *listening}
+expect offered(listening).events == []
+expect offered(ready).events == [Draw(320, 240)]
+expect offered(offered(ready)).events == [Draw(320, 240)]
+expect offered(attached(fitted(ready), {id: 4, width: 320, height: 240, offset: 0, is_busy: False})).events == []
+expect offered(handled(offered(ready), {object: 7, opcode: 0, arguments: uint(6)})).events == [Draw(320, 240), Draw(320, 240)]
+expect lost(lost(ready)).events == [CloseRequested]

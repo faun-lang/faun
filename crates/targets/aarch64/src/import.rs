@@ -7,6 +7,7 @@
 pub(crate) enum Library {
     System,
     Objc,
+    CoreFoundation,
     CoreGraphics,
     /// Loaded for its classes, which a program finds by name, and never
     /// called directly.
@@ -18,6 +19,9 @@ impl Library {
         match self {
             Self::System => "/usr/lib/libSystem.B.dylib",
             Self::Objc => "/usr/lib/libobjc.A.dylib",
+            Self::CoreFoundation => {
+                "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation"
+            }
             Self::CoreGraphics => {
                 "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics"
             }
@@ -36,6 +40,13 @@ pub(crate) enum Import {
     ObjcAutoreleasePoolPush,
     ObjcAutoreleasePoolPop,
     ObjcRelease,
+    CfFileDescriptorCreate,
+    CfFileDescriptorCreateRunLoopSource,
+    CfFileDescriptorEnableCallBacks,
+    CfFileDescriptorDisableCallBacks,
+    CfFileDescriptorInvalidate,
+    CfRunLoopGetCurrent,
+    CfRunLoopAddSource,
     CgColorSpaceCreateDeviceRgb,
     CgBitmapContextCreate,
     CgBitmapContextGetData,
@@ -53,6 +64,13 @@ impl Import {
             Self::ObjcAutoreleasePoolPush => "_objc_autoreleasePoolPush",
             Self::ObjcAutoreleasePoolPop => "_objc_autoreleasePoolPop",
             Self::ObjcRelease => "_objc_release",
+            Self::CfFileDescriptorCreate => "_CFFileDescriptorCreate",
+            Self::CfFileDescriptorCreateRunLoopSource => "_CFFileDescriptorCreateRunLoopSource",
+            Self::CfFileDescriptorEnableCallBacks => "_CFFileDescriptorEnableCallBacks",
+            Self::CfFileDescriptorDisableCallBacks => "_CFFileDescriptorDisableCallBacks",
+            Self::CfFileDescriptorInvalidate => "_CFFileDescriptorInvalidate",
+            Self::CfRunLoopGetCurrent => "_CFRunLoopGetCurrent",
+            Self::CfRunLoopAddSource => "_CFRunLoopAddSource",
             Self::CgColorSpaceCreateDeviceRgb => "_CGColorSpaceCreateDeviceRGB",
             Self::CgBitmapContextCreate => "_CGBitmapContextCreate",
             Self::CgBitmapContextGetData => "_CGBitmapContextGetData",
@@ -69,6 +87,13 @@ impl Import {
             | Self::ObjcAutoreleasePoolPush
             | Self::ObjcAutoreleasePoolPop
             | Self::ObjcRelease => Library::Objc,
+            Self::CfFileDescriptorCreate
+            | Self::CfFileDescriptorCreateRunLoopSource
+            | Self::CfFileDescriptorEnableCallBacks
+            | Self::CfFileDescriptorDisableCallBacks
+            | Self::CfFileDescriptorInvalidate
+            | Self::CfRunLoopGetCurrent
+            | Self::CfRunLoopAddSource => Library::CoreFoundation,
             Self::CgColorSpaceCreateDeviceRgb
             | Self::CgBitmapContextCreate
             | Self::CgBitmapContextGetData

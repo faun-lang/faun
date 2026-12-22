@@ -67,6 +67,9 @@ pub(crate) enum Extra {
     Arguments,
     /// `blr` of a function of a library, through the table dyld fills.
     ForeignCall(Foreign),
+    /// The address of a function of a library, from the same table, for a
+    /// library to call.
+    ForeignAddress(Import),
 }
 
 /// A call under the C convention. Its operands are its integers, in x0 up,
@@ -151,6 +154,7 @@ impl Selected {
                 .iter()
                 .filter_map(|inst| match inst.opcode {
                     Opcode::Target(Extra::ForeignCall(foreign)) => Some(foreign.import),
+                    Opcode::Target(Extra::ForeignAddress(import)) => Some(import),
                     _ => None,
                 }),
         )

@@ -107,3 +107,47 @@ pub(super) fn draw(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.foreign(Import::Memcpy, &[data, pixels, length], &[]);
     builder.foreign(Import::CgBitmapContextCreateImage, &[context], &[])
 }
+
+/// `kCFFileDescriptorReadCallBack`.
+const READABLE: u64 = 1;
+
+/// What ends a wait of the current run loop in the mode it is passed once
+/// the descriptor has something to read. It must be armed again after each
+/// time.
+///
+/// A run loop's wait ends once it has called back, so nothing is left for
+/// the callback to do. `CFFileDescriptorDisableCallBacks` takes what a
+/// callback is passed first, and does what was already done.
+pub(super) fn waker(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (descriptor, mode) = (args[0], args[1]);
+    let none = builder.word(0);
+    let callback = builder.foreign_address(Import::CfFileDescriptorDisableCallBacks);
+    let waker = builder.foreign(
+        Import::CfFileDescriptorCreate,
+        &[none, descriptor, none, callback, none],
+        &[],
+    );
+    let source = builder.foreign(
+        Import::CfFileDescriptorCreateRunLoopSource,
+        &[none, waker, none],
+        &[],
+    );
+    let run_loop = builder.foreign(Import::CfRunLoopGetCurrent, &[], &[]);
+    builder.foreign(Import::CfRunLoopAddSource, &[run_loop, source, mode], &[]);
+    builder.foreign(Import::ObjcRelease, &[source], &[]);
+    waker
+}
+
+pub(super) fn arm(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let readable = builder.word(READABLE);
+    builder.foreign(
+        Import::CfFileDescriptorEnableCallBacks,
+        &[args[0], readable],
+        &[],
+    )
+}
+
+/// Takes the waker out of its run loop.
+pub(super) fn invalidate(builder: &mut Builder, args: &[VReg]) -> VReg {
+    builder.foreign(Import::CfFileDescriptorInvalidate, &[args[0]], &[])
+}

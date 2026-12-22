@@ -1,7 +1,7 @@
 # wayland
 
-A window on a Wayland compositor that shows pixels a program computed, frame
-by frame, and reports the keys, pointer and buttons.
+A window on a Wayland compositor that shows pixels a program computed and
+reports the keys, pointer and buttons.
 
 The API and its `expect` examples are in [`src/`](src).
 
@@ -19,9 +19,12 @@ The API and its `expect` examples are in [`src/`](src).
   so the program holds no address. Two buffers alternate, so the program
   draws into one while the compositor reads the other.
 - **The window is threaded through each call,** since its state is a value
-  that each frame changes. It contains the connection, so it is closed
+  that each event changes. It contains the connection, so it is closed
   exactly once.
-- **The same frame and events as every host's window.** A key is its USB
+- **It never waits once it is open.** The host's `Watcher` says when the
+  compositor has sent something, so a program waits for windows, sockets and
+  timers in one loop, as the [poller](../poller/README.md) does.
+- **The same events as every host's window.** A key is its USB
   HID usage, so a program reads keys alike on every system.
 
 ## Limits

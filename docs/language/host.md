@@ -85,14 +85,22 @@ The NES has a picture and a controller, and the board has pins and a delay.
   has only a connection to the Wayland compositor and memory to share with it,
   and the [wayland](../../examples/libraries/wayland/README.md) library speaks
   the protocol.
-- What they share is three methods: `frame!` waits and returns the events since
-  the last frame, `present!` shows a picture, and `close!` closes the window.
-  The [pixels](../../examples/libraries/pixels/README.md) library runs a pure
-  program in anything with them.
+- What they share is four methods, and none waits. `events!` returns what has
+  happened, `present!` shows a picture, `close!` closes the window, and
+  `watched!` has a watcher say when there may be events. So one loop waits for
+  windows, sockets, timers and signals.
+- `Draw` is an event, sent once the window can show another picture. A game
+  presents one each time. An editor presents when something changed, and sleeps
+  between.
+- The [pixels](../../examples/libraries/pixels/README.md) library runs a pure
+  program in anything with those methods.
 - A picture is a `List(U32)`, one `0xAARRGGBB` to a pixel, which the system
   reads as it lies. A program never holds the address of shared memory.
+- AppKit reads its events from a run loop, so with a window open the watcher
+  waits in that loop, and its kqueue wakes the loop. A program without a window
+  waits on the kqueue alone and never loads AppKit.
 - AppKit's callbacks stop in the target. The close button adds itself to an
-  array that `frame!` reads.
+  array that `events!` reads.
 - A window is a resource on both. On Linux it contains a connection, and on
   macOS the AppKit objects it owns, so a program closes it exactly once.
 

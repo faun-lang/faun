@@ -3,9 +3,9 @@
 
 import shared.types {Chunk, Address, Change, CloseError, BindError, AcceptError, ReceiveError, SendError, WatchError}
 import shared.streams {filled, send_everything!}
-import calls {Handle, Stops, number, open_socket!, outcome, bind_error, reuse!, sockaddr, close_error, accept!, accepts_again, accept_error, send_error, longest_read, receive_error, open_watcher!, register!, changes!, catch_stops!}
+import calls {Handle, Queue, Stops, number, open_socket!, outcome, bind_error, reuse!, sockaddr, close_error, accept!, accepts_again, accept_error, send_error, longest_read, receive_error, open_watcher!, register!, changes!, catch_stops!}
 
-export {Listen.*, TcpListener, TcpStream, Signals.*, Watcher, Stops, start_watcher!}
+export {Listen.*, TcpListener, TcpStream, Signals.*, Watcher.*, Stops, start_watcher!}
 
 # Where a program listens for connections: on an address it binds.
 Listen : [Listen].(
@@ -123,7 +123,7 @@ Signals : [Signals]
 # What is told of sockets, and says which of them changed. A watched socket never
 # waits, and what can be done with it is reported once, as it comes to be: so do it
 # until it answers `WouldWait`, and then wait for the next report.
-Watcher : [Watcher(Handle)].(
+Watcher : [Watcher(Queue)].(
   # Watch a socket, until it is closed. Each is reported by its `id`.
   watch_listener! : (Watcher, TcpListener) => TcpListener
   watch_listener!(Watcher(watcher), TcpListener(socket, _)) -> (
@@ -144,13 +144,14 @@ Watcher : [Watcher(Handle)].(
     catch_stops!(watcher).map_err(|code| Other(code))
   )
 
-  # What changed, waiting `timeout` at most for something.
+  # What changed, waiting `timeout` at most for something. A window is watched by its
+  # own `watched!`.
   wait! : (Watcher, Duration) => List(Change)
   wait!(Watcher(watcher), timeout) -> changes!(watcher, milliseconds(timeout))
 
   # Done with it. Nothing it watched is closed.
   close! : Watcher => Result({}, CloseError)
-  close!(Watcher(watcher)) -> closing!(watcher)
+  close!(Watcher(watcher)) -> outcome(watcher.close!()).map_ok(|_| {}).map_err(close_error)
 )
 
 start_watcher! : {} => Result(Watcher, WatchError)
@@ -158,7 +159,7 @@ start_watcher!(_) -> (
   opened_watcher(open_watcher!({}))
 )
 
-opened_watcher : Result(Handle, Nat) -> Result(Watcher, WatchError)
+opened_watcher : Result(Queue, Nat) -> Result(Watcher, WatchError)
 opened_watcher(Ok(watcher)) -> Ok(Watcher(watcher))
 opened_watcher(Err(code)) -> Err(Other(code))
 

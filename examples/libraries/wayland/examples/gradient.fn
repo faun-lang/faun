@@ -9,45 +9,52 @@ package {
   },
 }
 
-import std.host {Host, Event.*, Frame}
+import std.host {Host, Watcher, Event.*}
 import wayland {WaylandWindow}
 
 main!(host) -> (
   frames = Nat.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)
-  WaylandWindow.open!(host.display, "Gradient", 320, 240) is (
-    Ok(window) then (
-      drawn = drawn!(host, window, 0, frames)
+  WaylandWindow.open!(host.display, "Gradient", 320, 240) is Ok(window) else return (
+    host.println!("could not open a window")
+    host.exit!(1)
+  )
+  host.open_watcher!() is (
+    Ok(watcher) then (
+      (watched, watching) = window.watched!(watcher)
+      drawn = drawn!(host, watching, watched, 0, frames)
+      _ = watching.close!()
       host.println!("drew ${drawn} frames")
       host.exit!(0)
     )
-    Err(error) then (
-      host.println!("could not open a window: ${error}")
+    Err(_) then (
+      window.close!()
       host.exit!(1)
     )
   )
 )
 
-# Draws frames until the window is asked to close or `last` is reached, where
-# `last` is not zero, and returns how many it drew.
-drawn! : (Host, WaylandWindow, Nat, Nat) => Nat
-drawn!(host, window, count, last) -> (
-  (ready, frame) = window.frame!()
-  frame.events.map(described) is (
-    [] then {}
-    reported then host.println!(reported.join(" "))
-  )
-  if frame.events.contains(CloseRequested) | (last != 0 & count >= last) return (
-    ready.close!()
+# Draws a picture each time the window can show one, until it is asked to close or
+# `last` are drawn, where `last` is not zero, and returns how many it drew.
+drawn! : (Host, Watcher, WaylandWindow, Nat, Nat) => Nat
+drawn!(host, watcher, window, count, last) -> (
+  watcher.wait!(Duration.of_secs(3600))
+  (heard, events) = window.events!()
+  events.each!(|event| host.println!(described(event)))
+  if events.contains(CloseRequested) | (last != 0 & count >= last) return (
+    heard.close!()
     count
   )
-  drawn!(host, ready.present!(picture(frame, count)), count + 1, last)
+  events.find(|event| event is Draw(_, _)) is (
+    Ok(Draw(width, height)) then drawn!(host, watcher, heard.present!(picture(width, height, count)), count + 1, last)
+    _ then drawn!(host, watcher, heard, count, last)
+  )
 )
 
 # Blue across, green down, and red moving with time.
-picture : (Frame, Nat) -> List(U32)
-picture(frame, time) -> List.range(frame.width * frame.height).map(|at| (
-  blue = at % frame.width * 255 / frame.width
-  green = at / frame.width * 255 / frame.height
+picture : (Nat, Nat, Nat) -> List(U32)
+picture(width, height, time) -> List.range(width * height).map(|at| (
+  blue = at % width * 255 / width
+  green = at / width * 255 / height
   red = time * 4 % 256
   U32.wrap(4278190080 + red * 65536 + green * 256 + blue)
 ))
@@ -60,3 +67,4 @@ described(Pointer(x, y)) -> "pointer ${x},${y}"
 described(ButtonDown(button)) -> "button ${button} down"
 described(ButtonUp(button)) -> "button ${button} up"
 described(CloseRequested) -> "close requested"
+described(Draw(width, height)) -> "draw ${width}x${height}"

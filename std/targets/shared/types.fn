@@ -1,6 +1,6 @@
 # The types every target shares, and what they mean.
 
-export {Bytes, Chunk, Mode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, Event.*, Frame, sockaddr, dbg_hidden}
+export {Bytes, Chunk, Mode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, Event.*, sockaddr, dbg_hidden}
 
 
 # What a stream or a file moves.
@@ -183,23 +183,22 @@ SendError = [Reset, BrokenPipe, TimedOut, WouldWait, Other(Nat)]
 WatchError = [Other(Nat)]
 
 # What a watcher reports: that there is something to read from a socket, by its
-# `id`, or room to write to it, or that the program was asked to stop. Reading and
-# writing both answer for a socket that failed, so it is reported as both.
-Change : [Readable(Nat), Writable(Nat), Stopping].(
+# `id`, or room to write to it, that the program was asked to stop, or that a
+# window may have events. Reading and writing both answer for a socket that failed, so
+# it is reported as both.
+Change : [Readable(Nat), Writable(Nat), Stopping, WindowChanged].(
   equals : (Change, Change) -> Bool
 )
 
-# What a window reports between frames. A key is its USB HID usage number,
+# What a window reports. A key is its USB HID usage number,
 # which names the place on the keyboard, not the letter printed there, so
 # typing is `Text`. The pointer is in pixels from the top left. Button 0 is
-# the primary one. A request to close closes nothing.
-Event : [KeyDown(Nat), KeyUp(Nat), Text(Str), Pointer(Int, Int), ButtonDown(Nat), ButtonUp(Nat), CloseRequested].(
+# the primary one. A request to close closes nothing. `Draw` is that the window can
+# show a picture of a width and height in pixels: once it opens, again once it has
+# shown one, and again where its size changes.
+Event : [KeyDown(Nat), KeyUp(Nat), Text(Str), Pointer(Int, Int), ButtonDown(Nat), ButtonUp(Nat), CloseRequested, Draw(Nat, Nat)].(
   equals : (Event, Event) -> Bool
 )
-
-# What a window's `frame!` returns once it is time to draw: the size of the
-# picture to present, in pixels, and what happened since the last frame.
-Frame = {width: Nat, height: Nat, events: List(Event)}
 
 # What `dbg(value)` is in a build without `--debug`: `value`, which must be one
 # a build with it could write.

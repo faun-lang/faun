@@ -2,8 +2,9 @@
 # the system provides. The `wayland` library opens windows with them.
 
 import shared.types {Chunk, CloseError, ReceiveError, SendError, WriteError}
-import shared.streams {filled, send_everything!}
-import calls {Handle, outcome, opened, longest_read, receive_error, send_error, write_error, close_error}
+import shared.streams {filled}
+import calls {Handle, outcome, opened, longest_read, receive_error, send_error, write_error, close_error, register_display!}
+import network {Watcher.*}
 import system {Handle.*, socket!, environment_byte!, memory_file!}
 
 export {Display.*, DisplaySocket.*, SharedMemory.*, DisplayError}
@@ -91,21 +92,27 @@ display_error(code) -> Other(code)
 # A connection to the compositor: what `Display.connect!` returns, and the
 # program's to close.
 DisplaySocket : [DisplaySocket(Handle)].(
-  # Some of the bytes, from the first: how many went.
+  # Has the watcher report `WindowChanged` when the compositor has sent something or
+  # has room for more.
+  watched! : (DisplaySocket, Watcher) => (DisplaySocket, Watcher)
+  watched!(DisplaySocket(socket), Watcher(watcher)) -> (
+    register_display!(watcher, socket)
+    (DisplaySocket(socket), Watcher(watcher))
+  )
+
+  # Some of the bytes, from the first: how many went. It waits for room where
+  # there is none, or returns `WouldWait` where the connection is watched.
   write_some! : (DisplaySocket, List(U8)) => Result(Nat, SendError)
   write_some!(DisplaySocket(socket), bytes) -> outcome(socket.write!(bytes)).map_err(send_error)
-
-  # All of the bytes.
-  write! : (DisplaySocket, List(U8)) => Result({}, SendError)
-  write!(connection, bytes) -> send_everything!(connection, bytes, 0)
 
   # Some of the bytes, with the memory passed beside them, so that the
   # compositor can see it: how many went. The memory stays the program's.
   write_some_sharing! : (DisplaySocket, List(U8), SharedMemory) => Result(Nat, SendError)
   write_some_sharing!(DisplaySocket(socket), bytes, SharedMemory(file)) -> outcome(socket.send_handle!(bytes, file)).map_err(send_error)
 
-  # Up to a count of bytes, fewer where fewer have come, waiting for some
-  # where none have, or `End` where the compositor has closed the connection.
+  # Up to a count of bytes, fewer where fewer have come, or `End` where the
+  # compositor has closed the connection. Where none have come it waits for
+  # some, or returns `WouldWait` where the connection is watched.
   read_some! : (DisplaySocket, Nat) => Result(Chunk, ReceiveError)
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(DisplaySocket(socket), count) -> (

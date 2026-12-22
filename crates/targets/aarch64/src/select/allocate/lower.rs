@@ -6,6 +6,7 @@
 //! the paths that need it.
 
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
+use crate::import::Import;
 use crate::machine::{
     ADDRESS_SCRATCH, AddImmediate, AddOp, Address, Alu, BitfieldKind, Builder, COPY, Cond, FloatOp,
     Inst, Label, MemWidth, ProductOp, Reg, RegisterWidth, ShiftKind, add_immediate,
@@ -725,6 +726,23 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// Reads the address of `import` from the table dyld fills.
+    fn foreign_address(&mut self, to: Reg, import: Import) -> Result<(), String> {
+        let table = self
+            .selected
+            .import_table
+            .ok_or("aarch64 has no table of imports")?;
+        let slot = self
+            .selected
+            .imports()
+            .slot(import)
+            .ok_or("aarch64 use of a function not imported")?;
+        self.asm.data_address(COPY, table);
+        self.asm
+            .load(MemWidth::B64, to, COPY, i64::try_from(slot).expect("small"));
+        Ok(())
+    }
+
     #[expect(clippy::too_many_lines, reason = "one expansion per selected opcode")]
     #[expect(
         clippy::cognitive_complexity,
@@ -1218,23 +1236,11 @@ impl<'a> Lowering<'a> {
                     .ok_or("aarch64 keeps no arguments for the program")?;
                 self.asm.data_address(result()?, slot);
             }
+            (Opcode::Target(Extra::ForeignAddress(import)), _) => {
+                self.foreign_address(result()?, import)?;
+            }
             (Opcode::Target(Extra::ForeignCall(foreign)), _) => {
-                let table = self
-                    .selected
-                    .import_table
-                    .ok_or("aarch64 has no table of imports")?;
-                let slot = self
-                    .selected
-                    .imports()
-                    .slot(foreign.import)
-                    .ok_or("aarch64 call of a function not imported")?;
-                self.asm.data_address(COPY, table);
-                self.asm.load(
-                    MemWidth::B64,
-                    COPY,
-                    COPY,
-                    i64::try_from(slot).expect("small"),
-                );
+                self.foreign_address(COPY, foreign.import)?;
                 self.asm.push(Inst::Raw(BLR_X16));
                 if foreign.float_results > 0 {
                     let at = reg(usize::from(foreign.integers + foreign.floats))?;

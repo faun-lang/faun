@@ -1,9 +1,12 @@
 # Windows on the screen, made of AppKit's objects, which only this module
-# holds. The program drives the application's events itself, between
-# frames, so nothing calls into it.
+# holds. The program asks for the application's events itself, so nothing calls into
+# it.
 
-import shared.types {Event.*, Frame}
-import system {class!, selector!, send!, send_rect!, send_bytes!, measure!, copy_text!, pool!, drain!, bitmap!, draw!, clock!, Object.*}
+import shared.types {Event.*}
+import system {class!, selector!, send_rect!, measure!, copy_text!, pool!, drain!, bitmap!, draw!, clock!, Handle, Object.*}
+import calls {beside_windows!, tick!}
+import network {Watcher.*}
+import appkit {name, message!, message_with!, created!, text!, address, next_event!}
 
 export {Windows.*, Window, WindowError}
 
@@ -26,28 +29,37 @@ Windows : [Windows].(
 # A window, with the size of the picture it shows. A window that is resized
 # stretches the last picture to fill it until the program presents another.
 Window : [Window(Parts)].(
-  # Returns once it is time to draw the next picture, with its size and the
-  # events since the last frame. Frames come sixty times a second.
-  frame! : Window => (Window, Frame)
-  frame!(Window(parts)) -> (
-    pool = pool!({})
-    events = pumped!(parts, next_frame(clock!(monotonic).to_nat()), [])
-    (measured, _) = measure!(parts.view, selector!(name("frame")), [], 32)
-    closes = send!(address(parts.closes), selector!(name("count")), 0, 0, 0, 0)
-    send!(address(parts.closes), selector!(name("removeAllObjects")), 0, 0, 0, 0)
-    drain!(pool)
-    width = whole(float_at(measured, 2))
-    height = whole(float_at(measured, 3))
-    reported = if closes == U64.zero then events else events.append(CloseRequested)
-    (Window(resized!(parts, width, height)), {width, height, events: reported})
+  # Has `watcher` report `WindowChanged` whenever the window may have events. A
+  # window is watched once, before its events are read.
+  watched! : (Window, Watcher) => (Window, Watcher)
+  watched!(Window(parts), Watcher(queue)) -> (
+    (watching, copy) = beside_windows!(queue)
+    timed = {timer: Timer.replaced!(parts.timer, copy), *parts}
+    timed.timer.start!(address(timed.window), 1)
+    (Window(timed), Watcher(watching))
   )
 
-  # Shows the picture, which is its frame's width times its height pixels,
+  # What has happened since it was last asked, without waiting. `Draw` comes sixty
+  # times a second at most.
+  events! : Window => (Window, List(Event))
+  events!(Window(parts)) -> (
+    pool = pool!({})
+    heard = pumped!(parts, [])
+    (measured, _) = measure!(parts.view, selector!(name("frame")), [], 32)
+    closes = message!(address(parts.closes), "count")
+    message!(address(parts.closes), "removeAllObjects")
+    drain!(pool)
+    sized = resized!(parts, whole(float_at(measured, 2)), whole(float_at(measured, 3)))
+    events = if closes == U64.zero then heard else heard.append(CloseRequested)
+    offered!(sized, events, clock!(monotonic).to_nat())
+  )
+
+  # Shows the picture, as many pixels as the latest `Draw` asked for,
   # each a number whose bytes from the least significant are blue, green,
   # red and one ignored, row by row from the top. A picture of any other
-  # length is not shown.
+  # length, or one passed before the next `Draw`, is not shown.
   present! : (Window, List(U32)) => Window
-  present!(Window(parts), pixels) if pixels.len() != parts.width * parts.height then Window(parts)
+  present!(Window(parts), pixels) if !parts.is_offered | pixels.len() != parts.width * parts.height then Window(parts)
   present!(Window(parts), pixels) -> (
     image = draw!(parts.bitmap, pixels)
     # A layer fades between its contents unless the change disables it.
@@ -57,7 +69,10 @@ Window : [Window(Parts)].(
     message_with!(address(parts.layer), "setContents:", address(image))
     message!(transaction, "commit")
     image.release!()
-    Window(parts)
+    now = clock!(monotonic).to_nat()
+    due = next_frame(now)
+    parts.timer.start!(address(parts.window), due - now)
+    Window({is_offered: False, due, *parts})
   )
 
   # Closes the window.
@@ -69,15 +84,50 @@ Window : [Window(Parts)].(
     parts.closes.release!()
     parts.mode.release!()
     parts.bitmap.release!()
+    parts.timer.close!()
   )
 )
 
-# The objects a window is made of, and the size of the bitmap it draws into.
-# The application and the view are AppKit's own, each by its address.
-Parts = {application: U64, view: U64, window: Object, layer: Object, mode: Object, closes: Object, bitmap: Object, width: Nat, height: Nat}
+# The window and its events, with `Draw` where it is due and not asked for, or its timer
+# started where it is not due yet.
+offered! : (Parts, List(Event), Nat) => (Window, List(Event))
+offered!(parts, events, _) if parts.is_offered then (Window(parts), events)
+offered!(parts, events, now) if now >= parts.due then (Window({is_offered: True, *parts}), events.append(Draw(parts.width, parts.height)))
+offered!(parts, events, now) -> (
+  parts.timer.start!(address(parts.window), parts.due - now)
+  (Window(parts), events)
+)
 
-address : Object -> U64
-address(Object(address)) -> address
+# What wakes the program for a window's next picture, once a watcher watches it.
+Timer : [Unwatched, Watched(Handle)].(
+  # The timer of a window watched with another descriptor of the watcher's kqueue.
+  replaced! : (Timer, Result(Handle, Nat)) => Timer
+  replaced!(timer, copy) -> (
+    timer.close!()
+    copy is (
+      Ok(watcher) then Watched(watcher)
+      Err(_) then Unwatched
+    )
+  )
+
+  # Have the watcher report that the window, by its address, changed, after some
+  # nanoseconds.
+  start! : (Timer, U64, Nat) => {}
+  start!(Unwatched, _, _) -> {}
+  start!(Watched(watcher), window, nanoseconds) -> tick!(watcher, window.to_nat(), nanoseconds)
+
+  close! : Timer => {}
+  close!(Unwatched) -> {}
+  close!(Watched(watcher)) -> (
+    watcher.close!()
+    {}
+  )
+)
+
+# The objects a window is made of, the size of the bitmap it draws into, whether it
+# has asked for a picture, and when it next may, in nanoseconds.
+# The application and the view are AppKit's own, each by its address.
+Parts = {application: U64, view: U64, window: Object, layer: Object, mode: Object, closes: Object, bitmap: Object, width: Nat, height: Nat, timer: Timer, is_offered: Bool, due: Nat}
 
 opening! : (U64, Str, Nat, Nat) => Result(Window, WindowError)
 opening!(application_class, _, _, _) if application_class == U64.zero then Err(Unavailable)
@@ -109,10 +159,10 @@ opening!(application_class, title, width, height) -> (
   message_with!(address(window), "makeKeyAndOrderFront:", 0)
   message_with!(application, "activateIgnoringOtherApps:", 1)
   mode = text!("kCFRunLoopDefaultMode")
-  Ok(Window({application, window, view, layer, mode, closes, bitmap: bitmap!(U64.wrap(width), U64.wrap(height)), width, height}))
+  Ok(Window({application, window, view, layer, mode, closes, bitmap: bitmap!(U64.wrap(width), U64.wrap(height)), width, height, timer: Unwatched, is_offered: False, due: 0}))
 )
 
-# The close button adds itself to `closes`, which `frame!` counts: a
+# The close button adds itself to `closes`, which `events!` counts: a
 # request to close that leaves the window open.
 #
 # `NSApplicationActivationPolicyRegular`: a window and a place in the Dock.
@@ -138,26 +188,16 @@ next_frame(now) -> (now / frame_nanos + 1) * frame_nanos
 expect next_frame(0) == 16666667
 expect next_frame(16666667) == 33333334
 
-# Each event until the deadline, reported, and passed on to AppKit so that
-# the window can be moved, resized and closed.
-pumped! : (Parts, Nat, List(Event)) => List(Event)
-pumped!(parts, deadline, events) -> (
-  seconds = F64.round_of_nat(deadline - clock!(monotonic).to_nat()) / 1000000000.0
-  date = send_rect!(class!(name("NSDate")), selector!(name("dateWithTimeIntervalSinceNow:")), seconds.to_bits(), 0, 0, 0, 0, 0, 0)
-  event = send!(parts.application, selector!(name("nextEventMatchingMask:untilDate:inMode:dequeue:")), any_event, date, address(parts.mode), 1)
-  received!(parts, deadline, events, event)
-)
-
-any_event : U64
-any_event = 18446744073709551615
-
-received! : (Parts, Nat, List(Event), U64) => List(Event)
-received!(_, _, events, event) if event == U64.zero then events
-received!(parts, deadline, events, event) -> (
+# Each event that has come, reported, and passed on to AppKit so that the window can
+# be moved, resized and closed.
+pumped! : (Parts, List(Event)) => List(Event)
+pumped!(parts, events) -> (
+  event = next_event!(address(parts.mode), True)
+  if event == U64.zero return events
   kind = message!(event, "type").to_nat()
   reported = events.concat(translated!(parts, event, kind))
   forwarded!(parts, event, kind)
-  pumped!(parts, deadline, reported)
+  pumped!(parts, reported)
 )
 
 # A key AppKit is passed and no menu takes is answered with a beep.
@@ -268,30 +308,8 @@ resized! : (Parts, Nat, Nat) => Parts
 resized!(parts, width, height) if width == parts.width & height == parts.height then parts
 resized!(parts, width, height) -> (
   parts.bitmap.release!()
-  {bitmap: bitmap!(U64.wrap(width), U64.wrap(height)), width, height, *parts}
+  {bitmap: bitmap!(U64.wrap(width), U64.wrap(height)), width, height, is_offered: False, *parts}
 )
-
-message! : (U64, Str) => U64
-message!(receiver, selector) -> send!(receiver, selector!(name(selector)), 0, 0, 0, 0)
-
-message_with! : (U64, Str, U64) => U64
-message_with!(receiver, selector, argument) -> send!(receiver, selector!(name(selector)), argument, 0, 0, 0)
-
-created! : Str => Object
-created!(class) -> Object(message!(message!(class!(name(class)), "alloc"), "init"))
-
-text! : Str => Object
-text!(content) -> (
-  allocated = message!(class!(name("NSString")), "alloc")
-  Object(send_bytes!(allocated, selector!(name("initWithBytes:length:encoding:")), content.to_utf8(), utf8_encoding))
-)
-
-utf8_encoding : U64
-utf8_encoding = 4
-
-# A name as the runtime reads it, ended by a zero byte.
-name : Str -> List(U8)
-name(text) -> text.to_utf8().append(0)
 
 float : Nat -> U64
 float(number) -> F64.round_of_nat(number).to_bits()
