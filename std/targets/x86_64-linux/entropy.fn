@@ -11,20 +11,17 @@ Entropy : [Entropy].(
   # Returns the requested number of random bytes, or
   # `Error(EntropyUnavailable)` if the generator cannot supply them.
   bytes! : (Entropy, Nat) => Result(List(U8), EntropyError)
-  bytes!(_, count) -> drawing!(count, [])
+  bytes!(_, count) -> drawn!([], count)
 )
 
-# Exactly `count` more random bytes after `got`, however few each draw returns.
-# A draw that returns none where some were asked is the generator having none
-# to give, rather than a reason to ask forever.
-drawing! : (Nat, List(U8)) => Result(List(U8), EntropyError)
-drawing!(0, got) -> Ok(got)
-drawing!(count, got) -> (
-  (bytes, answer) = random!(longest_read - (longest_read - count))
-  drew!(count, got, bytes, outcome(answer))
+# `count` more random bytes after `bytes`, however few each draw returns. A
+# draw of none where some were asked is the generator having none to give.
+drawn! : (List(U8), Nat) => Result(List(U8), EntropyError)
+drawn!(bytes, 0) -> Ok(bytes)
+drawn!(bytes, count) -> (
+  (more, answer) = random!(bytes, count.min(longest_read))
+  outcome(answer) is (
+    Ok(drawn) if drawn > 0 then drawn!(more, count - drawn)
+    _ then Error(EntropyUnavailable)
+  )
 )
-
-drew! : (Nat, List(U8), List(U8), Result(Nat, Nat)) => Result(List(U8), EntropyError)
-drew!(_, _, _, Error(_)) -> Error(EntropyUnavailable)
-drew!(_, _, [], Ok(_)) -> Error(EntropyUnavailable)
-drew!(count, got, bytes, Ok(_)) -> drawing!(count - bytes.size(), got.concat(bytes))

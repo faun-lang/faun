@@ -25,7 +25,7 @@ Stream : [Stream(U32)].(
 )
 
 open! : (List(U8), Nat, Nat) => Nat
-random! : Nat => (List(U8), Nat)
+random! : (List(U8), Nat) => (List(U8), Nat)
 clock! : Nat => U64
 sleep! : (Nat, U64) => Nat
 exit! : U8 => []
