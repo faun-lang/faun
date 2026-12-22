@@ -92,8 +92,8 @@ Led : [Led].(
 # A timer for delays in milliseconds.
 Timer : [Timer].(
   # Waits for the given number of milliseconds.
-  sleep_ms! : (Timer, U32) => {}
-  sleep_ms!(_, ms) -> pause!(ms)
+  sleep_milliseconds! : (Timer, U32) => {}
+  sleep_milliseconds!(_, milliseconds) -> pause!(milliseconds)
 )
 
 # The pins a program can use, by the names printed beside them. Their
@@ -206,7 +206,7 @@ bit(n) -> U32.wrap(1).shift_left(n.to_nat())
 
 start_ticks! : U32 => {}
 start_ticks!(control) -> (
-  poke32!(tick_reload, cycles_per_ms - 1)
+  poke32!(tick_reload, cycles_per_millisecond - 1)
   poke32!(tick_current, 0)
   poke32!(tick_control, control)
 )
@@ -222,9 +222,9 @@ ticked!(_) -> (
 )
 
 pause! : U32 => {}
-pause!(ms) -> (
+pause!(milliseconds) -> (
   start_ticks!(tick_waking)
-  ticks!(ms)
+  ticks!(milliseconds)
   poke32!(tick_control, 0)
 )
 
@@ -257,7 +257,7 @@ Readiness(c) : [Ready(U32, c), Waiting]
 first_ready : (List(Source(c)), U32, U32) -> Readiness(c)
 first_ready([], _, _) -> Waiting
 first_ready([Changed(Input(pin), value), *_], changed, _) if changed.and(bit(pin.line)) != 0 then Ready(bit(pin.line), value)
-first_ready([After(ms, value), *_], _, elapsed) if elapsed >= ms then Ready(0, value)
+first_ready([After(milliseconds, value), *_], _, elapsed) if elapsed >= milliseconds then Ready(0, value)
 first_ready([_, *rest], changed, elapsed) -> first_ready(rest, changed, elapsed)
 
 # Only a wait for a time wakes the processor to count it.
@@ -308,8 +308,8 @@ input_settings(Floating) -> 3
 input_settings(_) -> 7
 
 # The start of the program sets the processor's clock to 8 MHz.
-cycles_per_ms : U32
-cycles_per_ms = 8000
+cycles_per_millisecond : U32
+cycles_per_millisecond = 8000
 
 # The processor's own timer, SysTick, in the Armv6-M manual.
 tick_control : U32
