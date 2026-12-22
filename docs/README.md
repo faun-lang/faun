@@ -14,7 +14,7 @@ topic has one note, which says what is true today and why.
 | [Functions](language/functions.md)     | lambdas, callbacks, methods and operators               |
 | [Patterns](language/patterns.md)       | patterns, conditions, blocks, coverage, binding         |
 | [Modules](language/modules.md)         | imports, exports, packages, `expect`                    |
-| [Effects](language/effects.md)         | `!`, `Host`, resources, `debug`                           |
+| [Effects](language/effects.md)         | `!`, `Host`, resources, `debug`                         |
 | [Host API](language/host.md)           | why each host contract has its shape, and what is next  |
 | [Syntax](../crates/syntax/README.md)   | commas, lines and what keeps the grammar small          |
 

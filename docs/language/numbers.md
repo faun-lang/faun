@@ -39,14 +39,14 @@ byte first. The target's byte order has no effect.
 
 ## Every operation returns
 
-| Expression         | Result          | Rule                                     |
-| ------------------ | --------------- | ---------------------------------------- |
-| `3 - 5`            | `0`             | a `Nat` stops at zero                    |
+| Expression         | Result            | Rule                                     |
+| ------------------ | ----------------- | ---------------------------------------- |
+| `3 - 5`            | `0`               | a `Nat` stops at zero                    |
 | `3.checked_sub(5)` | `Error(Negative)` | the checked form                         |
-| `7 / 0`, `7 % 0`   | `0`, `7`        | for every integer type                   |
-| `-7 / 3`, `-7 % 3` | `-3`, `2`       | Euclidean: a remainder is never negative |
-| `U8.wrap(3) - 5`   | `254`           | words wrap                               |
-| `1.0 / 0.0`        | infinity        | IEEE 754                                 |
+| `7 / 0`, `7 % 0`   | `0`, `7`          | for every integer type                   |
+| `-7 / 3`, `-7 % 3` | `-3`, `2`         | Euclidean: a remainder is never negative |
+| `U8.wrap(3) - 5`   | `254`             | words wrap                               |
+| `1.0 / 0.0`        | infinity          | IEEE 754                                 |
 
 `a == (a / b) * b + a % b` holds for all integers, zero included. `&`, `|`,
 `^` and the shifts work on `Nat` and the words, and `!` and the rotations on

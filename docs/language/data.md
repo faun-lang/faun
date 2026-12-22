@@ -25,8 +25,8 @@ A tag is a capitalised word with or without values, `Missing`,
 - **A row in a result** is closed for the body and open to callers.
 - **A row in a parameter** is what the definition handles. `[A, *]` also
   takes other tags, and the body then needs a catch-all.
-- **A test names only a tag its value can have,** so `xs.first() is
-  Error(Emtpy)` is an error.
+- **A test names only a tag its value can have.** The compiler accepts
+  `xs.first() is Error(Empty)` and catches a typo such as `Error(Emtpy)`.
 
 ## Declared types
 
@@ -90,7 +90,7 @@ position around.
 | `equals`    | yes            | yes   | yes        | when it [asks](functions.md#derived-members) |
 | `inspect`   | yes            | yes   | yes        | when it asks                                 |
 | `hash_into` | yes            | yes   | no         | when it asks                                 |
-| `compare`       | no             | yes   | no         | when it asks, unless it wraps a record       |
+| `compare`   | no             | yes   | no         | when it asks, unless it wraps a record       |
 
 A record has no order, because nothing says which field comes first. It is
 written and hashed in the order of its fields' names.

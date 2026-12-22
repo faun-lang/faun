@@ -70,11 +70,13 @@ file, a use after closing, and a `?` that would leave one open.
 
 ## `debug`
 
-`debug(value)` returns `value`, and pure code may call it anywhere. Under
-`--debug` it also writes its position, the expression and the value to
-standard error. It promises nothing: the compiler may skip or merge pure
-work, and the writing with it. One left in is a warning. `--debug` changes
-nothing else, and there is no debug build.
+`debug(value)` returns `value`. With `--debug` it also writes the source
+location, expression and value to standard error. Without the flag the
+compiler warns about the call.
+
+Pure code can call `debug`. The compiler may skip or combine pure
+expressions, so the number of lines printed can vary. Use an effect
+when the output is part of the program's behaviour.
 
 ## Why?
 

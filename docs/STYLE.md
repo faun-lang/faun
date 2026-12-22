@@ -26,8 +26,11 @@ A verb or quantifier can stand alone, as in `xs.contains(x)` and
 **A name is long enough that no comment is needed, and no longer.**
 `slots_per_frame`, not `n`.
 
-**Write whole words.** Prefer `count` to `cnt`. Keep widely understood
-type names such as `Str` and `Int`. Spell out new terms by default.
+**Write whole words.** Use `compare`, `debug` and `map_error`. Keep familiar
+type names such as `Str`, `Int` and `Nat`.
+
+**Spell out units in names.** `Duration.of_milliseconds(250)` makes the
+unit clear at the call site. Use standard symbols in output, as in `250ms`.
 
 **Name related operations together.** Keep the same verb for the same
 choice and the same ending for the same rule.
@@ -89,7 +92,7 @@ The name says what happens to the value. `X` and `T` are types:
 | ------------------- | ----------------------------------------------------- | --------------------------------- |
 | `T.of_x(x)`         | the `T`, exactly and always                           | `Int.of_nat`, `F64.of_f32`        |
 | `T.round_of_x(x)`   | the nearest `T`, ties to even                         | `F64.round_of_nat`                |
-| `T.from_x(x)`       | a `Result`, whose `Error` says why it does not fit      | `U8.from_nat`, `Nat.from_str`     |
+| `T.from_x(x)`       | a `Result`, whose `Error` says why it does not fit    | `U8.from_nat`, `Nat.from_str`     |
 | `T.wrap(x)`         | the value modulo the destination's size               | `U8.wrap(256)` is `0`             |
 | `t.to_x()`          | an `X` of the same value; on an `X`, the value itself | `to_nat`, `to_int`                |
 | `t.inspect()`       | the value as Faun source writes it                    | a `Str` in quotes                 |

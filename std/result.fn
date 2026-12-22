@@ -1,5 +1,5 @@
 # The outcome of an operation that can fail. `Ok(value)` carries the result
-# and `Error(error)` carries the cause.
+# and `Error(reason)` explains why the operation failed.
 #
 # Use `map_ok` for a step that always succeeds and `and_then` for one that
 # can fail. In a block, `?` returns early on the first error.
@@ -9,7 +9,7 @@ import bounds {Equatable, Printable}
 export {Result.*}
 
 Result(a, e) : [Ok(a), Error(e)].(
-  # Applies a function to the value of an `Ok`, leaving an `Error` unchanged.
+  # Transforms the value inside `Ok` and leaves `Error` unchanged.
   #
   # See also `map_error`, which changes the error, and `and_then`, for a function
   # that may itself fail.
@@ -19,7 +19,7 @@ Result(a, e) : [Ok(a), Error(e)].(
   expect Nat.from_str("3").map_ok(|n| n + 1) == Ok(4)
   expect Error(Missing).map_ok(|n| Nat.add(n, 1)) == Error(Missing)
 
-  # Applies a function to the error of an `Error`, leaving an `Ok` unchanged.
+  # Transforms the reason inside `Error` and leaves `Ok` unchanged.
   #
   # See also `error_as`, which replaces every error with one value.
   map_error : (Result(a, e), e -> g) -> Result(a, g)
@@ -28,7 +28,7 @@ Result(a, e) : [Ok(a), Error(e)].(
   expect Nat.from_str("x").map_error(|_| Gone) == Error(Gone)
   expect Nat.from_str("5").map_error(|_| Gone) == Ok(5)
 
-  # Returns the result with any error replaced by the given one.
+  # Replaces any error with the given reason.
   #
   # An `Ok` passes through unchanged. Use `map_error` when the replacement
   # depends on the original error.
@@ -104,7 +104,7 @@ Result(a, e) : [Ok(a), Error(e)].(
   expect Nat.from_str("x").ok_or(0) == 0
   expect Nat.from_str("7").ok_or(0) == 7
 
-  # Returns the error of an `Error`, or the fallback for an `Ok`.
+  # Returns the reason inside `Error`, or the fallback for an `Ok`.
   error_or : (Result(a, e), e) -> e
   error_or(Ok(_), fallback) -> fallback
   error_or(Error(error), _) -> error
@@ -118,8 +118,8 @@ Result(a, e) : [Ok(a), Error(e)].(
     Printable(a) &
     Printable(e)
 
-  # Returns whether both are `Ok` with equal values, or both `Error` with equal
-  # errors.
+  # Returns whether both results have the same tag and equal contents.
+  # An `Ok` and an `Error` are always unequal.
   #
   # Each part is compared by its own type's `equals`. A tag row's equality is
   # structural.

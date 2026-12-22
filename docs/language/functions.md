@@ -98,14 +98,14 @@ ordered by its constructors as declared, then by their fields.
 
 An operator is a method of its left operand:
 
-| Operator            | Method                                |
-| ------------------- | ------------------------------------- |
-| `+` `-` `*` `/` `%` | `add` `sub` `mul` `div` `mod`         |
-| `-x` `!x`           | `neg` `not`                           |
-| `==` `!=`           | `equals`                              |
+| Operator            | Method                                    |
+| ------------------- | ----------------------------------------- |
+| `+` `-` `*` `/` `%` | `add` `sub` `mul` `div` `mod`             |
+| `-x` `!x`           | `neg` `not`                               |
+| `==` `!=`           | `equals`                                  |
 | `<` `<=` `>` `>=`   | `compare`, which returns `Lt`, `Eq`, `Gt` |
-| `&` `\|` `^`        | `and` `or` `xor`                      |
-| `<<` `>>`           | `shift_left` `shift_right`            |
+| `&` `\|` `^`        | `and` `or` `xor`                          |
+| `<<` `>>`           | `shift_left` `shift_right`                |
 
 Two operators do a little more. `&` and `|` on `Bool`
 [skip their right side](computation.md#skipping-the-right-side), and pass names bound by
