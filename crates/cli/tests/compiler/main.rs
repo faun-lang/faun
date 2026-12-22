@@ -30,6 +30,7 @@ mod resource_paths;
 mod resources;
 mod settled_bounds;
 mod signed_families;
+mod signed_sums;
 mod slot_types;
 mod smaller_dividends;
 mod sorted_lists;
