@@ -31,15 +31,8 @@ pub fn choose(program: &Program) -> Program {
 }
 
 pub(crate) fn choose_if_needed(program: &Program) -> Option<Program> {
-    plan(program, program.bodies()).map(|mut pass| rewrite::rebuild(program, &mut pass))
-}
-
-pub(super) fn plan(
-    program: &Program,
-    roots: impl Iterator<Item = RegionId>,
-) -> Option<impl Pass + '_> {
     let defined = program.definitions();
-    let chosen = chosen(program, &defined, roots);
+    let chosen = chosen(program, &defined);
     if chosen.is_empty() {
         return None;
     }
@@ -53,22 +46,19 @@ pub(super) fn plan(
             (reads[condition.index()] == 1).then_some((condition, op))
         })
         .collect();
-    Some(Choices {
+    let mut pass = Choices {
         defined,
         moved,
         chosen,
-    })
+    };
+    Some(rewrite::rebuild(program, &mut pass))
 }
 
 /// The conditions of the `If`s to choose: in a loop, testing what was
 /// loaded, and yielding nothing a later branch tests.
-fn chosen(
-    program: &Program,
-    defined: &Definitions<'_>,
-    roots: impl Iterator<Item = RegionId>,
-) -> HashSet<ValueId> {
+fn chosen(program: &Program, defined: &Definitions<'_>) -> HashSet<ValueId> {
     let tested = tested(program, defined);
-    looped(program, roots)
+    looped(program)
         .iter()
         .flat_map(|&region| program.walk(region))
         .filter_map(|(op, results)| match *op {
@@ -89,9 +79,9 @@ fn chosen(
 
 /// The regions that run once each time round a loop: a branch outside one
 /// runs too seldom for a misprediction to cost what both arms do.
-fn looped(program: &Program, roots: impl Iterator<Item = RegionId>) -> Vec<RegionId> {
+fn looped(program: &Program) -> Vec<RegionId> {
     let mut looped = Vec::new();
-    let mut pending: Vec<(RegionId, bool)> = roots.map(|body| (body, false)).collect();
+    let mut pending: Vec<(RegionId, bool)> = program.bodies().map(|body| (body, false)).collect();
     while let Some((region, in_loop)) = pending.pop() {
         if in_loop {
             looped.push(region);
