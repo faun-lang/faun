@@ -3,7 +3,7 @@
 
 import types {Chunk}
 
-export {Reader, Line, Unread, line_of!}
+export {Reader, Line, Unread, line_of!, part_line}
 
 # What reading a line returns: the line, without its ending, or that the
 # stream has ended and every line was returned.
@@ -71,12 +71,17 @@ line_of!(input, unread) -> line_after!(input, unread, 0)
 # The next line, where the first `searched` unread bytes hold no line's end.
 line_after! : (r, Unread, Nat) => (Unread, Result(Line, e)) where
   r.read_some! : (r, Nat) => Result(Chunk, e)
-line_after!(input, {bytes, ended}, searched) -> bytes.drop(searched).find_index(|byte| byte == '\n') is (
-  Ok(at) then (
-    end = searched + at
-    ({bytes: bytes.drop(end + 1), ended}, Ok(Line(without_return(bytes.take(end)))))
-  )
+line_after!(input, {bytes, ended}, searched) -> part_line(bytes, searched) is (
+  Ok((line, rest)) then ({bytes: rest, ended}, Ok(Line(line)))
   Err(_) then refilled!(input, {bytes, ended})
+)
+
+# The first line of `bytes`, without its ending, and what follows it, where
+# the first `searched` bytes contain no line's end.
+part_line : (List(U8), Nat) -> Result((List(U8), List(U8)), [NotFound])
+part_line(bytes, searched) -> (
+  end = searched + bytes.drop(searched).find_index(|byte| byte == '\n')?
+  Ok((without_return(bytes.take(end)), bytes.drop(end + 1)))
 )
 
 # The next line, where the unread bytes hold no line's end, after reading

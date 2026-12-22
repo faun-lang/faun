@@ -2,7 +2,7 @@
 # which are ready, and hearing the program asked to stop, each field's and
 # method's type spelled out.
 
-import std.host {Host, Listen, Signals, TcpListener, TcpStream, Watcher, Stops, Change.*, Address, Chunk, BindError, AcceptError, ReceiveError, SendError, WatchError, CloseError}
+import std.host {Host, Stdout, Reader, Line, LinesError, WriteError, Listen, Signals, TcpListener, TcpStream, Watcher, Stops, Change.*, Address, Chunk, BindError, AcceptError, ReceiveError, SendError, WatchError, CloseError}
 
 host_listen : Host -> Listen
 host_listen(host) -> host.listen
@@ -30,6 +30,24 @@ stream_write_some!(stream, bytes) -> stream.write_some!(bytes)
 
 stream_write! : (TcpStream, List(U8)) => Result({}, SendError)
 stream_write!(stream, bytes) -> stream.write!(bytes)
+
+stream_fold_lines! : (TcpStream, Nat) => Result(Nat, [Reset, TimedOut, WouldWait, Other(Nat), InvalidUtf8])
+stream_fold_lines!(stream, count) -> stream.fold_lines!(count, |n, line| n + line.len())
+
+stream_each_line! : (TcpStream, Stdout) => Result({}, [Reset, TimedOut, WouldWait, Other(Nat), InvalidUtf8])
+stream_each_line!(stream, output) -> stream.each_line!(|line| (
+  _ = output.write!(line.to_utf8())
+  {}
+))
+
+stream_map_lines! : (TcpStream, Stdout) => Result({}, LinesError(ReceiveError, WriteError))
+stream_map_lines!(stream, output) -> stream.map_lines!(output, |line| line)
+
+stream_flat_map_lines! : (TcpStream, Stdout) => Result({}, LinesError(ReceiveError, WriteError))
+stream_flat_map_lines!(stream, output) -> stream.flat_map_lines!(output, |line| [line])
+
+stream_next_line! : Reader(TcpStream) => (Reader(TcpStream), Result(Line, ReceiveError))
+stream_next_line!(reader) -> reader.next_line!()
 
 stream_close! : TcpStream => Result({}, CloseError)
 stream_close!(stream) -> stream.close!()

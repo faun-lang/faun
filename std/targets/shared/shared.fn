@@ -6,6 +6,7 @@ package {}
 import types
 import arguments
 import streams
+import lines
 import reader
 
-export {types, arguments, streams, reader}
+export {types, arguments, streams, lines, reader}

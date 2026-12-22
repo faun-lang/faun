@@ -45,6 +45,12 @@ The NES has a picture and a controller, and the board has pins and a delay.
 - `read_all!`, `read_text!`, `read_lines!`, `write!` and `write_pieces!` do the
   whole job. `read_some!`, `write_some!` and `write_some_pieces!` may move
   fewer bytes than asked, and return what they moved.
+- `map_lines!` and `flat_map_lines!` take a pure step from a line to the lines
+  to write, so a program has no buffer to flush. They write lines together,
+  and always before a read that may wait, so a person or another program can
+  answer each line. `fold_lines!` writes nothing, and `each_line!` runs any
+  effect.
+- `Reader` is for input that is not all lines, such as a header and a body.
 - Join a read to a list with `concat`. The compiler reads into the list's
   own storage where nothing else holds it, and `faun emit storage` says where
   each read lands.
