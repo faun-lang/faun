@@ -4,7 +4,6 @@
 
 mod carry;
 mod countdown;
-mod forests;
 mod private;
 
 use super::together::projection;
@@ -13,7 +12,6 @@ use crate::{ConstId, CtorId, InlineLimits, Range, TreeRole, inline, normalize, t
 
 pub(crate) fn fuse(p: &mut Program) {
     rewrite(p, InlineLimits::for_program(p).max_callee);
-    forests::fuse(p);
     private::fuse(p);
 }
 
@@ -164,7 +162,6 @@ enum Binding {
     Other,
     Constant(ConstId),
     Tree(usize),
-    Group(usize),
 }
 
 struct Scan {

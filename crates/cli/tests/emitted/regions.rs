@@ -7,7 +7,6 @@
 //! A case is one test. Each measures what 100 more steps of a small
 //! program cost, through `StepCost`.
 
-use crate::support;
 use crate::support::step_cost::{STEPS, StepCost};
 
 /// A tree of 15 nodes built from a seed, and `total`, which reads one.
@@ -453,97 +452,4 @@ fn parsed_tree_read_by_a_reader_of_counted_cells_is_built_in_cells() {
     ));
     assert_parsed_into_cells(&cost);
     assert_eq!(cost.printed(), "21400");
-}
-
-/// The list being built is fresh, and the parser returns a separate slice
-/// of the input. Nested forms own lists of their own.
-const FOREST: &str = "
-    Form : [Number(Nat), Nested(List(Form))]
-    Parsed = Result((Form, List(U8)), [Stopped])
-
-    form : List(U8) -> Parsed
-    form([]) -> Err(Stopped)
-    form(['(', *rest]) -> inside(rest, [])
-    form([byte, *rest]) -> Ok((Number(byte.to_nat()), rest))
-
-    inside : (List(U8), List(Form)) -> Parsed
-    inside([], _) -> Err(Stopped)
-    inside([')', *rest], found) -> Ok((Nested(found), rest))
-    inside(text, found) -> (
-      (next, rest) = form(text)?
-      inside(rest, found.append(next))
-    )
-
-    forest : (List(U8), List(Form)) -> Result(List(Form), [Stopped])
-    forest([], found) -> Ok(found)
-    forest(text, found) -> (
-      (next, rest) = form(text)?
-      forest(rest, found.append(next))
-    )
-
-    weight : Form -> Nat
-    weight(Number(n)) -> n
-    weight(Nested(children)) -> children.map(weight).sum() + 1
-";
-
-fn two_folds() -> String {
-    format!(
-        r"{FOREST}
-        size : Form -> Nat
-        size(Number(_)) -> 1
-        size(Nested(xs)) -> 1 + xs.map(size).sum()
-
-        main!(host) -> (
-          read = host.stdin.read_to_end!()
-          text = read.ok_or([])
-          forest(text, []) is Ok(forms) else return host.exit!(1)
-          host.println!(forms.map(size).sum().inspect())
-          host.println!(forms.len().inspect())
-          host.println!(forms.map(weight).sum().inspect())
-          host.exit!(0)
-        )
-        "
-    )
-}
-
-#[test]
-fn private_forest_computes_both_sums_and_the_top_level_length() {
-    let program = support::Package::new("forest-sums", &two_folds());
-    let compiled = program.compile();
-    for (text, expected) in [
-        ("", "0\n0\n0\n"),
-        ("()", "1\n1\n1\n"),
-        ("(a(b))c", "5\n2\n296\n"),
-        ("a()b", "3\n3\n196\n"),
-    ] {
-        let called = compiled.count_calls(text.as_bytes());
-        assert_eq!(called.status, 0);
-        assert_eq!(called.written, expected);
-        assert_eq!(called.calls_to("cell.take"), 0, "{called:?}");
-    }
-    let failed = compiled.count_calls(b"a(b");
-    assert_eq!(failed.status, 1);
-    assert_eq!(failed.written, "");
-}
-
-#[test]
-fn extra_forest_observations_still_see_the_original_items() {
-    let source = two_folds();
-    let first = source.replace(
-        "host.exit!(0)",
-        r"
-          first = forms.first() is (
-            Ok(Number(n)) then n
-            _ then 0
-          )
-          host.println!(first.inspect())
-          host.exit!(0)",
-    );
-    let lengths = source.replace("1 + xs.map(size).sum()", "xs.len() + xs.map(size).sum()");
-    for (program, expected) in [(first, "5\n2\n296\n97\n"), (lengths, "6\n2\n296\n")] {
-        let package = support::Package::new("observed-forest", &program);
-        let called = support::run_counting_calls(&package.entry(), b"a(b(c))");
-        assert_eq!(called.status, 0);
-        assert_eq!(called.written, expected);
-    }
 }
