@@ -1,9 +1,6 @@
-use std::collections::BTreeSet;
 use std::fmt::{self, Display as _, Formatter};
 
-use barb::{DestinationCall, ExprId, FnId, Program, Reset, TypeId};
-
-use crate::ir::{Program as Machine, region::Forest};
+use barb::{DestinationCall, ExprId, FnId, Program, Reset};
 
 use super::{Report, describe_path};
 
@@ -14,9 +11,6 @@ pub(super) struct Call {
     place: String,
     fields: Vec<String>,
     reset: Placement,
-    result_types: BTreeSet<TypeId>,
-    releases: Vec<usize>,
-    scratch: usize,
 }
 
 #[derive(Debug)]
@@ -37,59 +31,6 @@ impl Report {
             .collect();
     }
 
-    pub(in crate::ir) fn allocated_destination(&mut self, p: &Machine, forest: &Forest) {
-        let owner = p.function(p.entry());
-        let name = p.name(owner.name);
-        let root_types: BTreeSet<_> = self
-            .values
-            .iter()
-            .filter(|value| value.object == Some(forest.buffer))
-            .map(|value| value.source)
-            .collect();
-        let mut calls = self.destination_calls.iter_mut().filter(|call| {
-            call.caller == name
-                && matches!(call.reset, Placement::Local { .. })
-                && !call.result_types.is_disjoint(&root_types)
-        });
-        if let Some(call) = calls.next()
-            && calls.next().is_none()
-            && let Some(body) = owner.body()
-        {
-            call.releases = forest.releases(p, body);
-            call.scratch = forest.scratch.starts.len();
-        }
-        self.show_regional_cells(forest.cell);
-        if forest.regional_buffers {
-            self.show_regional_buffers(forest.buffer);
-        }
-    }
-
-    fn show_regional_buffers(&mut self, buffer: crate::ir::TypeId) {
-        if let Some(layout) = self.objects.iter_mut().find(|object| object.id == buffer) {
-            for shape in &mut layout.shapes {
-                if shape.label == "heap element" {
-                    "destination buffer element".clone_into(&mut shape.label);
-                    shape.header = 24;
-                    shape.header_fields = "immortal marker, capacity, initialized end";
-                    shape.reason = "all buffers are append-only within the forest";
-                }
-            }
-        }
-    }
-
-    fn show_regional_cells(&mut self, cell: crate::ir::TypeId) {
-        if let Some(layout) = self.objects.iter_mut().find(|object| object.id == cell) {
-            for shape in &mut layout.shapes {
-                if let Some(constructor) = shape.label.strip_prefix("cell run ") {
-                    shape.label = format!("destination cell {constructor}");
-                    shape.header_fields = "extent and address tag for boundary cleanup";
-                    shape.reason =
-                        "all calls build in one owner and every member reference ends before reset";
-                }
-            }
-        }
-    }
-
     pub(super) fn write_destination_calls(&self, out: &mut Formatter<'_>) -> fmt::Result {
         if !self.destination_calls.is_empty() {
             writeln!(out, "\nDestination calls")?;
@@ -108,27 +49,6 @@ impl Call {
             .any(|function| function == name || function.strip_prefix("start ") == Some(name))
     }
 
-    fn write_reset(&self, out: &mut Formatter<'_>) -> fmt::Result {
-        if let Placement::Local {
-            place,
-            on_exit: false,
-        } = &self.reset
-            && place.starts_with("line ")
-        {
-            return writeln!(out, " built in a region owned here, reset at {place}");
-        }
-        let regions = self
-            .releases
-            .iter()
-            .map(|id| format!("r{id}"))
-            .collect::<Vec<_>>();
-        writeln!(
-            out,
-            " built in a region owned here, reset at the last forest releases in {}",
-            regions.join(" and "),
-        )
-    }
-
     fn describe(program: &Program, call: &DestinationCall) -> Self {
         let name = |id| program.name(program.function(id).name).to_owned();
         let reset = match call.reset {
@@ -144,9 +64,6 @@ impl Call {
             place: location(program, call.caller, call.expression),
             fields: describe_path(program, &call.fields),
             reset,
-            result_types: result_types(program, call),
-            releases: Vec::new(),
-            scratch: 0,
         }
     }
 }
@@ -160,17 +77,6 @@ impl fmt::Display for Call {
         )?;
         for field in &self.fields {
             write!(out, " / {field}")?;
-        }
-        if !self.releases.is_empty() {
-            self.write_reset(out)?;
-            if self.scratch > 0 {
-                writeln!(
-                    out,
-                    "  {} byte scan site(s) reuse 32 bytes of local payload",
-                    self.scratch
-                )?;
-            }
-            return Ok(());
         }
         match &self.reset {
             Placement::Local {
@@ -194,25 +100,6 @@ impl fmt::Display for Call {
             Placement::Rejected(reason) => writeln!(out, " {reason}"),
         }
     }
-}
-
-fn result_types(program: &Program, call: &DestinationCall) -> BTreeSet<TypeId> {
-    if let Some(field) = call.fields.last() {
-        return [program.fields(field.constructor)[field.index]].into();
-    }
-    // A returned variant can contain the destination even when the report
-    // shows the whole result. Match it by type and require a unique call.
-    let result = program.function(call.callee).result;
-    let mut types = BTreeSet::new();
-    let mut work = vec![result];
-    while let Some(ty) = work.pop() {
-        if types.insert(ty) {
-            for ctor in program.ctors(ty) {
-                work.extend(program.types_of(ctor.fields));
-            }
-        }
-    }
-    types
 }
 
 fn location(program: &Program, caller: FnId, expr: ExprId) -> String {

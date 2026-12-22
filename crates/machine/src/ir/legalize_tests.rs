@@ -2456,7 +2456,7 @@ fn consecutive_appends_reserve_only_an_unobserved_run() {
             let sum = b.binary(Binary::Add, last, kept);
             b.ret(&[sum]);
         });
-        let found = reserved::reserved(&p, |_| true, true);
+        let found = reserved::reserved(&p, |_| true);
         let count = if interrupted { 2 } else { 3 };
         assert_eq!(found.batches.values().copied().collect::<Vec<_>>(), [count]);
         for bits in [16, 32, 64] {
@@ -2553,7 +2553,7 @@ fn nested_reservation_requires_a_stable_inner_count() {
     for rows in [Rows::Fixed, Rows::Varying] {
         let varying = matches!(rows, Rows::Varying);
         let (p, main) = nested_builder(rows);
-        let plans = reserved::reserved(&p, |_| true, true);
+        let plans = reserved::reserved(&p, |_| true);
         assert_eq!(plans.loops.len(), 1);
         assert_eq!(
             plans.loops.values().next().unwrap().width.is_some(),
@@ -2585,7 +2585,7 @@ fn nested_reservation_requires_a_stable_inner_count() {
 #[test]
 fn nested_reservation_rejects_a_branch_reading_the_output() {
     let (p, _) = nested_builder(Rows::ReadsOutput);
-    let plans = reserved::reserved(&p, |_| true, true);
+    let plans = reserved::reserved(&p, |_| true);
     assert!(plans.loops.is_empty());
     assert!(plans.written.is_empty());
 }

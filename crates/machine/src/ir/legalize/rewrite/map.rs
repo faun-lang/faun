@@ -40,13 +40,9 @@ impl<'a> Walk<'a> {
 }
 
 impl Pass<'_> {
-    pub(super) fn reusable_map(&self, id: FunctionId, body: RegionId) -> Option<&Map> {
+    pub(super) fn reusable_map(&self, id: FunctionId) -> Option<&Map> {
         let map = self.reuse.maps.get(&id)?;
-        let input = self.source.values(self.source.region(body).params)[0];
-        let regional = self.forest.as_ref().is_some_and(|forest| {
-            forest.plan.builders.contains(&id) || forest.plan.holds(self.source.class(input))
-        });
-        (self.owned[id.index()][0] && !regional).then_some(map)
+        self.owned[id.index()][0].then_some(map)
     }
 
     pub(super) fn map(&self, b: &mut Builder, body: RegionId, params: &[ValueId], map: &Map) {

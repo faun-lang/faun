@@ -54,21 +54,14 @@ pub(super) struct Reserved {
     pub(super) prefixed: std::cell::RefCell<HashSet<RegionId>>,
 }
 
-pub(super) fn reserved(
-    source: &Program,
-    plain: impl Fn(ShapeId) -> bool,
-    batches: bool,
-) -> Reserved {
+pub(super) fn reserved(source: &Program, plain: impl Fn(ShapeId) -> bool) -> Reserved {
     let mut found = Reserved::default();
-    // Forest scratch buffers and arena cells have their own growth rules.
     let uses = std::cell::OnceCell::new();
     for region in source.regions.ids() {
-        found.builders(source, region, &plain, batches.then_some(&uses));
+        found.builders(source, region, &plain, &uses);
     }
-    if batches {
-        found.batches(source, plain, &uses);
-        found.loops.retain(|id, _| !found.covered.contains(id));
-    }
+    found.batches(source, plain, &uses);
+    found.loops.retain(|id, _| !found.covered.contains(id));
     found
 }
 
@@ -78,7 +71,7 @@ impl Reserved {
         source: &Program,
         region: RegionId,
         plain: impl Fn(ShapeId) -> bool,
-        batches: Option<&std::cell::OnceCell<Vec<usize>>>,
+        uses: &std::cell::OnceCell<Vec<usize>>,
     ) {
         // A push consumes one slot only if it takes the exact buffer and start
         // returned by a fresh builder. Stay in one region, so no nested loop
@@ -88,21 +81,18 @@ impl Reserved {
         while let Some((&op, results)) = walk.next() {
             if let Op::Loop { body, .. } = op
                 && let Some(c) = countdown(source, body)
-                && let Some((plan, written)) = self.builder(source, body, &c, batches)
+                && let Some((plan, written)) = self.builder(source, body, &c, uses)
                 && plain(plan.shape)
             {
                 self.loops.insert(body, plan);
                 self.written.insert(written);
-                if batches.is_some()
-                    && plan.end == End::Back
+                if plan.end == End::Back
                     && results.len() == 2
                     && returns_builder(source, body, c.done, plan.sequence, 2)
                 {
                     room.insert(results[0], (results[1], body));
                 }
-            } else if let Some(uses) = batches
-                && !room.is_empty()
-            {
+            } else if !room.is_empty() {
                 let uses = uses.get_or_init(|| source.use_counts());
                 if let Op::BufferPush { operands, shape } = op
                     && let [buffer, from, ..] = source.values(operands)
@@ -128,12 +118,12 @@ impl Reserved {
         p: &Program,
         body: RegionId,
         c: &Countdown,
-        uses: Option<&std::cell::OnceCell<Vec<usize>>>,
+        uses: &std::cell::OnceCell<Vec<usize>>,
     ) -> Option<(Counted, ValueId)> {
         if let Some(single) = counted(p, body, c) {
             return Some(single);
         }
-        let (plan, written, inner) = nested(p, body, c, uses?)?;
+        let (plan, written, inner) = nested(p, body, c, uses)?;
         // Visit order is arbitrary. Remove the inner reservation only
         // after every region has been scanned.
         self.covered.insert(inner);

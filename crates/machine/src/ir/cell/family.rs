@@ -38,11 +38,7 @@ pub(in crate::ir) struct Built {
     pub shape: ShapeId,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Leaf {
-    Any(ShapeId, u32),
-    Field(Built, u32),
-}
+type Leaf = (ShapeId, u32);
 
 /// The family of every cell and buffer value of a program.
 pub(in crate::ir) struct Families {
@@ -102,17 +98,7 @@ impl Families {
         shape: ShapeId,
         index: u32,
     ) -> Option<Family> {
-        self.children[family.0]
-            .get(&Leaf::Any(shape, index))
-            .copied()
-    }
-
-    /// A destination can hold a counted buffer and a regional buffer at
-    /// the same offset in different constructors of the same shape.
-    pub(super) fn field(&self, family: Family, built: Built, index: u32) -> Option<Family> {
-        self.children[family.0]
-            .get(&Leaf::Field(built, index))
-            .copied()
+        self.children[family.0].get(&(shape, index)).copied()
     }
 
     pub(in crate::ir) fn list_form(&self, family: Family) -> Option<super::super::ListForm> {
@@ -166,10 +152,6 @@ impl Families {
             .map(|(family, built)| self.variant(family, built))
             .max()
             .unwrap_or(0)
-    }
-
-    pub(in crate::ir) fn contains(&self, family: Family, ty: TypeId) -> bool {
-        self.members[family.index()].contains(&ty)
     }
 
     /// The families an object of `family` may also be a value of: those
@@ -227,7 +209,7 @@ impl<'a> Types<'a> {
                         self.held[ty.index()].built.insert(Built { tag, shape });
                     }
                 }
-                self.leaves(class, shape, Some(tag), p.values(fields));
+                self.leaves(class, shape, p.values(fields));
             }
             Op::CellField { cell, index, shape }
             | Op::BufferField {
@@ -235,7 +217,7 @@ impl<'a> Types<'a> {
                 index,
                 shape,
                 ..
-            } => self.child(p.class(cell), Leaf::Any(shape, index), p.class(results[0])),
+            } => self.child(p.class(cell), (shape, index), p.class(results[0])),
             Op::BufferPush { operands, shape } | Op::BufferAppend { operands, shape } => {
                 self.write(p.values(operands), 3, shape);
             }
@@ -275,17 +257,14 @@ impl<'a> Types<'a> {
     fn write(&mut self, operands: &[ValueId], skip: usize, shape: ShapeId) {
         let class = self.p.class(operands[0]);
         self.store(class, shape);
-        self.leaves(class, shape, None, &operands[skip..]);
+        self.leaves(class, shape, &operands[skip..]);
     }
 
     /// That objects of `parent` and `shape` hold `values` at their leaves.
-    fn leaves(&mut self, parent: Class, shape: ShapeId, tag: Option<u32>, values: &[ValueId]) {
+    fn leaves(&mut self, parent: Class, shape: ShapeId, values: &[ValueId]) {
         for (index, &value) in (0..).zip(values) {
             let class = self.p.class(value);
-            self.child(parent, Leaf::Any(shape, index), class);
-            if let Some(tag) = tag {
-                self.child(parent, Leaf::Field(Built { tag, shape }, index), class);
-            }
+            self.child(parent, (shape, index), class);
         }
     }
 
