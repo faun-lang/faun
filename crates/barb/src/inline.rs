@@ -122,12 +122,10 @@ impl Inlining {
     /// round. Priced as it now stands, a helper costs what a copy adds.
     ///
     /// Only a definition lowered as a loop takes a copy, and only one that
-    /// enters no other on some way round. A recursion that uses its own
-    /// result makes a call each step whatever is copied into it, and a loop
-    /// around another spends its rounds in the inner one, so a copy beside
-    /// that saves one call a round for the whole size of the copy. One that
-    /// enters another only as it ends, or for a rare value, is around
-    /// neither.
+    /// enters no other. A recursion that uses its own result makes a call
+    /// each step whatever is copied into it, and a loop around another
+    /// spends its rounds in the inner one, so a copy beside that saves one
+    /// call a round for the whole size of the copy.
     ///
     /// A helper that calls itself, or is recognized as an operation, is
     /// never copied, and neither is one that enters a loop. Such a helper
@@ -146,13 +144,6 @@ impl Inlining {
             matches!(self.moved[called.index()], Move::IntoLoop)
                 && self.costs[called.index()] <= self.limits.per_function
         };
-        let around = |id: FnId| {
-            let enters =
-                |called: FnId| self.breakers[called.index()] && !recognised.is_recognised(called);
-            let body = program.function(id).body();
-            self.enter_loops[id.index()]
-                && body.is_some_and(|body| always_enters(program, body, id, true, &enters))
-        };
         super::calls::graph(program)
             .iter()
             .enumerate()
@@ -162,7 +153,7 @@ impl Inlining {
                     || (called.iter().any(copied)
                         && !recognised.is_recognised(id)
                         && super::flow::tail_recursive(program, id)
-                        && !around(id))
+                        && !self.enter_loops[id.index()])
             })
             .map(|(id, _)| id)
             .collect()
@@ -202,27 +193,6 @@ impl Inlining {
         self.total_left -= cost;
         Some(body)
     }
-}
-
-/// Whether every way through `body` first makes a call that `enters` another
-/// loop, but for those that `end` the loop `id` rather than go round it.
-fn always_enters(
-    program: &Program,
-    body: Body,
-    id: FnId,
-    end: bool,
-    enters: &impl Fn(FnId) -> bool,
-) -> bool {
-    let entered = |expr: ExprId, end: bool| match program.expr(expr) {
-        Expr::Call(called, _) => called != id && (end || enters(called)),
-        Expr::Match(_, arms) => {
-            let mut arms = program.arms(arms).iter();
-            arms.all(|arm| always_enters(program, arm.body, id, end, enters))
-        }
-        _ => end,
-    };
-    let mut before = program.bindings(body.bindings).iter();
-    before.any(|&expr| entered(expr, false)) || entered(body.tail, end)
 }
 
 enum Move {

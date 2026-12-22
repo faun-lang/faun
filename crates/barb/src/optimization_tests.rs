@@ -1642,9 +1642,7 @@ fn moves_a_single_use_helper_into_a_loop_within_budget() {
 /// Callers of `helper`, two effects that a copy may cost: `walk` and
 /// `long`, loops that enter no other, where `long` also calls `wide`, far
 /// past what a copy may cost; `around`, a loop that enters the loop `deep`;
-/// `onward`, a loop that goes on to `deep` as it ends; `seldom`, one that
-/// enters `deep` on one way round of two; `through`, a loop that calls
-/// `entering`, a helper that enters `deep`;
+/// `through`, a loop that calls `entering`, a helper that enters `deep`;
 /// `tree`, a recursion that waits for its own answer; and `plain`, which
 /// calls nothing else. `entry` calls each, and `wide` and `entering`, so
 /// that neither is a helper with one caller.
@@ -1676,32 +1674,6 @@ fn helper_callers() -> Program {
     });
     let entering = p.declare("entering", &[ty], ty);
     p.define(entering, |b, args| b.call(deep, args));
-    let onward = p.declare("onward", &[ty], ty);
-    p.define(onward, |b, args| {
-        b.match_(args[0], ty, |b, _, fields| match fields {
-            [] => b.call(deep, args),
-            fields => {
-                b.call(helper, fields);
-                b.call(onward, fields)
-            }
-        })
-    });
-    let seldom = p.declare("seldom", &[ty], ty);
-    p.define(seldom, |b, args| {
-        b.match_(args[0], ty, |b, _, fields| match fields {
-            [] => args[0],
-            fields => {
-                b.call(helper, fields);
-                b.match_(fields[0], ty, |b, _, inner| match inner {
-                    [] => b.call(seldom, fields),
-                    inner => {
-                        b.call(deep, inner);
-                        b.call(seldom, fields)
-                    }
-                })
-            }
-        })
-    });
     let stepping = |p: &mut Program, name: &str, tail: bool, others: &[FnId]| {
         let id = p.declare(name, &[ty], ty);
         p.define(id, |b, args| {
@@ -1735,10 +1707,8 @@ fn helper_callers() -> Program {
         b.call(helper, args)
     });
     let entry = p.declare("entry", &[ty], ty);
-    let callers = [
-        "walk", "tree", "long", "around", "onward", "seldom", "through", "plain",
-    ]
-    .map(|name| named(&p, name));
+    let callers =
+        ["walk", "tree", "long", "around", "through", "plain"].map(|name| named(&p, name));
     p.define(entry, |b, args| {
         for caller in callers {
             b.call(caller, args);
@@ -1750,10 +1720,9 @@ fn helper_callers() -> Program {
     p
 }
 
-/// Once the program is simplified, a loop that enters no other on some way
-/// round takes a copy of each small helper it calls, at every call; what
-/// costs more than a copy may, and what enters a loop itself, stay calls
-/// there.
+/// Once the program is simplified, a loop that enters no other takes a
+/// copy of each small helper it calls, at every call; what costs more than
+/// a copy may, and what enters a loop itself, stay calls there.
 #[test]
 fn copies_small_helpers_into_a_loop_that_calls_them() {
     let original = helper_callers();
@@ -1765,9 +1734,6 @@ fn copies_small_helpers_into_a_loop_that_calls_them() {
     let [walk, long, through] = ["walk", "long", "through"].map(|name| named(&p, name));
     assert_eq!(calls_to(&p, walk, helper), 0, "{}", p.render());
     assert_eq!(calls_to(&p, long, helper), 0, "{}", p.render());
-    for caller in ["onward", "seldom"] {
-        assert_eq!(calls_to(&p, named(&p, caller), helper), 0, "{caller}");
-    }
     assert_eq!(calls_to(&p, long, wide), 1);
     assert_eq!(calls_to(&p, through, helper), 0, "{}", p.render());
     assert_eq!(calls_to(&p, through, entering), 1);
@@ -1784,8 +1750,8 @@ fn copies_small_helpers_into_a_loop_that_calls_them() {
 
 /// A recursion that waits for its own answer makes a call each step
 /// whatever is copied into it, a definition that calls nothing but helpers
-/// runs them once, and a loop always around another spends its rounds in
-/// that one: none is a loop a helper's call is most of, and each keeps its
+/// runs them once, and a loop around another spends its rounds in that
+/// one: none is a loop a helper's call is most of, and each keeps its
 /// calls.
 #[test]
 fn leaves_helpers_called_outside_an_innermost_loop() {
