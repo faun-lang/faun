@@ -180,6 +180,27 @@ mod tests {
         assert!(lowered.warnings.is_empty());
     }
 
+    /// A search that split every column would not end.
+    #[test]
+    fn covers_many_columns_whose_rows_each_test_one() {
+        const COLUMNS: usize = 40;
+        let row = |tested: Option<usize>| {
+            let patterns: Vec<_> = (0..COLUMNS)
+                .map(|column| match tested {
+                    Some(tested) if tested == column => "True",
+                    Some(_) => "_",
+                    None => "False",
+                })
+                .collect();
+            format!("any({}) -> 1\n", patterns.join(", "))
+        };
+        let rows: String = (0..COLUMNS).map(Some).chain([None]).map(row).collect();
+        let types = ["Bool"; COLUMNS].join(", ");
+        let files = Scratch::new("columns");
+        let entry = files.write("lib.fn", &format!("any : ({types}) -> Nat\n{rows}"));
+        analyze_package(&entry, &crate::test_platform(), Packages::default()).unwrap();
+    }
+
     #[test]
     fn inference_recovers_for_independent_definitions() {
         let files = Scratch::new("recover");

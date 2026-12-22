@@ -95,7 +95,9 @@ fn covered(
             return Err(checker.uncovered_function(function, clauses, &missing, &ends, text));
         }
         let heads: Vec<_> = clauses.iter().map(Head::of_clause).collect();
-        if let Some(found) = checker.unreachable(&heads, &columns) {
+        // The compiler writes a derived member's clauses, so none is a mistake.
+        let is_written = first.pattern_spans.len() == first.patterns.len();
+        if is_written && let Some(found) = checker.unreachable(&heads, &columns) {
             return Err(unreachable_head(function.module, "clause", &found));
         }
         let mut found = Vec::new();
@@ -213,6 +215,11 @@ impl Alone<'_> {
             }
         }
     }
+}
+
+/// Finding such a row first keeps the search from splitting every other column.
+fn matches_everything(row: &[Pattern]) -> bool {
+    row.iter().all(|pattern| *pattern == Pattern::Wild)
 }
 
 struct Unreachable {
@@ -460,15 +467,11 @@ impl<'a> Coverage<'a> {
         columns: &[Column],
         budget: usize,
     ) -> Vec<Vec<Pattern>> {
-        if budget == 0 {
+        if budget == 0 || rows.iter().any(|row| matches_everything(row)) {
             return Vec::new();
         }
         if columns.is_empty() {
-            return if rows.is_empty() {
-                vec![Vec::new()]
-            } else {
-                Vec::new()
-            };
+            return vec![Vec::new()];
         }
         if is_empty_row(&columns[0]) {
             return Vec::new();
@@ -812,8 +815,11 @@ impl Coverage<'_> {
     /// Whether `row` matches a value that no row of `earlier` does. A range is
     /// read as matching anything, so it is never wrongly called unreachable.
     fn is_useful(&self, earlier: &[Vec<Pattern>], row: &[Pattern], columns: &[Column]) -> bool {
+        if earlier.iter().any(|row| matches_everything(row)) {
+            return false;
+        }
         let Some(head) = row.first() else {
-            return earlier.is_empty();
+            return true;
         };
         if *head == Pattern::Range {
             let mut widened = row.to_vec();
