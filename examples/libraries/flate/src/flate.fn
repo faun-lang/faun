@@ -77,8 +77,8 @@ zlib_decompress(input) -> (
   if (flags & 32) != 0 return Err(BadHeader)
   (out, end) = inflate_at(input, 16)?
   at = (end + 7) / 8
-  if at + 4 > input.len() return Err(Truncated)
-  if big_endian(input, at) != adler32(out).to_nat() return Err(ChecksumMismatch)
+  input.drop(at) is [a, b, c, d, *] else return Err(Truncated)
+  if U32.of_be_bytes(a, b, c, d) != adler32(out) return Err(ChecksumMismatch)
   Ok(out)
 )
 
@@ -92,9 +92,9 @@ gzip_members(input, at, out) -> (
   start = gzip_header(input, at)?
   (member, end) = inflate_at(input, start * 8)?
   trailer = (end + 7) / 8
-  if trailer + 8 > input.len() return Err(Truncated)
-  if little_endian(input, trailer) != crc32(member).to_nat() return Err(ChecksumMismatch)
-  if little_endian(input, trailer + 4) != member.len() % 4294967296 return Err(LengthMismatch)
+  input.drop(trailer) is [a, b, c, d, e, f, g, h, *] else return Err(Truncated)
+  if U32.of_le_bytes(a, b, c, d) != crc32(member) return Err(ChecksumMismatch)
+  if U32.of_le_bytes(e, f, g, h) != U32.wrap(member.len()) return Err(LengthMismatch)
   next = trailer + 8
   joined = out.concat(member)
   if next >= input.len() return Ok(joined)
@@ -128,14 +128,6 @@ past_zero(input, at) -> input.get(at) is (
 byte : (List(U8), Nat) -> Nat
 byte(input, at) -> input.get(at).ok_or(0).to_nat()
 
-big_endian : (List(U8), Nat) -> Nat
-big_endian(input, at) ->
-  (byte(input, at) << 24) | (byte(input, at + 1) << 16) | (byte(input, at + 2) << 8) | byte(input, at + 3)
-
-little_endian : (List(U8), Nat) -> Nat
-little_endian(input, at) ->
-  byte(input, at) | (byte(input, at + 1) << 8) | (byte(input, at + 2) << 16) | (byte(input, at + 3) << 24)
-
 # `input` as a zlib stream, its Adler-32 after it. The header's level is
 # zlib's word for how hard it looked, which nothing reading it needs.
 zlib_compress : (List(U8), Level) -> List(U8)
@@ -148,8 +140,8 @@ zlib_compress(input, level) -> (
   )
   flags = hint * 64
   check = 31 - (0x78 * 256 + flags) % 31
-  (a, b, c, d) = adler32(input).to_le_bytes()
-  [0x78, U8.wrap(flags + check)].concat(deflate(input, level)).concat([d, c, b, a])
+  (a, b, c, d) = adler32(input).to_be_bytes()
+  [0x78, U8.wrap(flags + check)].concat(deflate(input, level)).concat([a, b, c, d])
 )
 
 # `input` as a gzip file of one member, with no name and no time, its

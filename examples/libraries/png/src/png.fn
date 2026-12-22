@@ -235,8 +235,8 @@ read_header(file) -> (
   chunk = read_chunk(file, 8)?
   if chunk.kind != "IHDR" | chunk.length != 13 return Err(BadHeader)
   at = chunk.start
-  width = big_endian(file, at)
-  height = big_endian(file, at + 4)
+  width = read_word(file, at)?.to_nat()
+  height = read_word(file, at + 4)?.to_nat()
   depth = byte(file, at + 8)
   color_type = color_type_of(byte(file, at + 9))?
   interlace = byte(file, at + 12)
@@ -275,13 +275,13 @@ Chunk = {kind: Str, start: Nat, length: Nat, next: Nat}
 read_chunk : (List(U8), Nat) -> Result(Chunk, PngError)
 read_chunk(file, at) -> (
   if at + 12 > file.len() return Err(Truncated)
-  length = big_endian(file, at)
+  length = read_word(file, at)?.to_nat()
   start = at + 8
   next = start + length + 4
   if next > file.len() return Err(Truncated)
   kind = Str.from_ascii(file.drop(at + 4).take(4)).ok_or("")
   checked = Crc32.empty.update(file.drop(at + 4).take(length + 4)).value()
-  if checked.to_nat() != big_endian(file, start + length) return Err(ChecksumMismatch)
+  if checked != read_word(file, start + length)? return Err(ChecksumMismatch)
   Ok({kind, start, length, next})
 )
 
@@ -317,8 +317,8 @@ format_of(info, palette, transparency) -> (
   if palette.len() % 3 != 0 | entries > 256 return Err(BadPalette)
   if info.color_type == Indexed & entries == 0 return Err(BadPalette)
   key = info.color_type is (
-    Grey if transparency.len() >= 2 then [big_endian2(transparency, 0)] else []
-    Rgb if transparency.len() >= 6 then [big_endian2(transparency, 0), big_endian2(transparency, 2), big_endian2(transparency, 4)] else []
+    Grey if transparency.len() >= 2 then [sample16(transparency, 0)] else []
+    Rgb if transparency.len() >= 6 then [sample16(transparency, 0), sample16(transparency, 2), sample16(transparency, 4)] else []
     _ then []
   )
   if info.color_type == Indexed & transparency.len() > entries return Err(BadTransparency)
@@ -552,7 +552,7 @@ color_at(raw, row, column, format) -> format.color_type is (
 # `depth`, the first sample in a byte its most significant bits.
 sample : (List(U8), Nat, Nat, Nat) -> Nat
 sample(raw, row, index, 8) -> byte(raw, row + index)
-sample(raw, row, index, 16) -> big_endian2(raw, row + index * 2)
+sample(raw, row, index, 16) -> sample16(raw, row + index * 2)
 sample(raw, row, index, depth) -> (
   bit = index * depth
   (byte(raw, row + bit / 8) >> (8 - depth - bit % 8)) & ((1 << depth) - 1)
@@ -572,11 +572,14 @@ expect scaled(1, 1) == 255 & scaled(2, 2) == 170 & scaled(0xabcd, 16) == 0xab
 byte : (List(U8), Nat) -> Nat
 byte(file, at) -> file.get(at).ok_or(0).to_nat()
 
-big_endian2 : (List(U8), Nat) -> Nat
-big_endian2(file, at) -> (byte(file, at) << 8) | byte(file, at + 1)
+sample16 : (List(U8), Nat) -> Nat
+sample16(file, at) -> U16.of_be_bytes(file.get(at).ok_or(0), file.get(at + 1).ok_or(0)).to_nat()
 
-big_endian : (List(U8), Nat) -> Nat
-big_endian(file, at) -> (big_endian2(file, at) << 16) | big_endian2(file, at + 2)
+read_word : (List(U8), Nat) -> Result(U32, [Truncated])
+read_word(file, at) -> (
+  file.drop(at) is [a, b, c, d, *] else return Err(Truncated)
+  Ok(U32.of_be_bytes(a, b, c, d))
+)
 
 # A PNG file built for the expectations below: its chunks with their
 # CRC-32s, and its image data, `rows` with their filter bytes, as one
@@ -769,7 +772,10 @@ chunk(kind, body) -> (
 
 # `n`'s low 32 bits, most significant first.
 word : Nat -> List(U8)
-word(n) -> [U8.wrap(n >> 24), U8.wrap(n >> 16), U8.wrap(n >> 8), U8.wrap(n)]
+word(n) -> (
+  (a, b, c, d) = U32.wrap(n).to_be_bytes()
+  [a, b, c, d]
+)
 expect word(0x112345678) == [0x12, 0x34, 0x56, 0x78]
 
 # Every colour round-trips through its own colour type, at every level

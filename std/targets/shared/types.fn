@@ -154,18 +154,23 @@ Address = {ip: Ip, port: U16}
 # family, the port most significant byte first, then the address as it is
 # written, and zeros where the kernel wants them.
 sockaddr : Address -> List(U8)
-sockaddr({ip: V4(word), port}) -> [2, 0].concat(be16(port)).concat(be32(word)).concat(List.repeat(0, 8))
-sockaddr({ip: V6(high, low), port}) -> [10, 0].concat(be16(port)).concat([0, 0, 0, 0]).concat(be64(high)).concat(be64(low)).concat([0, 0, 0, 0])
+sockaddr({ip: V4(word), port}) -> (
+  (hi, lo) = port.to_be_bytes()
+  (a, b, c, d) = word.to_be_bytes()
+  [2, 0, hi, lo, a, b, c, d, *List.repeat(0, 8)]
+)
+sockaddr({ip: V6(high, low), port}) -> (
+  (hi, lo) = port.to_be_bytes()
+  [10, 0, hi, lo, 0, 0, 0, 0, *ipv6_half(high), *ipv6_half(low), 0, 0, 0, 0]
+)
 expect sockaddr({ip: Ip.loopback, port: 8080}) == [2, 0, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+expect sockaddr({ip: V6(0x20010db800000000, 1), port: 443}) == [10, 0, 1, 187, 0, 0, 0, 0, 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]
 
-be16 : U16 -> List(U8)
-be16(value) -> [U8.wrap(value >> 8), U8.wrap(value)]
-
-be32 : U32 -> List(U8)
-be32(value) -> [24, 16, 8, 0].map(|at| U8.wrap(value >> at))
-
-be64 : U64 -> List(U8)
-be64(value) -> [56, 48, 40, 32, 24, 16, 8, 0].map(|at| U8.wrap(value >> at))
+ipv6_half : U64 -> List(U8)
+ipv6_half(word) -> (
+  (a, b, c, d, e, f, g, h) = word.to_be_bytes()
+  [a, b, c, d, e, f, g, h]
+)
 
 # A failure to bind a listener to an address.
 BindError = [AddressInUse, AddressUnavailable, Denied, Other(Nat)]
