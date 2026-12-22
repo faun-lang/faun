@@ -49,7 +49,16 @@ pub struct TypeBinding {
     pub constructors: HashMap<Symbol, Symbol>,
     #[serde(serialize_with = "crate::sorted::map")]
     pub methods: HashMap<Symbol, Symbol>,
-    pub alias: bool,
+    /// The type parameters, as declared.
+    pub parameters: Vec<Symbol>,
+    pub kind: TypeKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TypeKind {
+    Data,
+    Alias,
+    Constraints,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +74,14 @@ pub struct Interface {
     /// values' namespace, so neither can shadow the other.
     #[serde(serialize_with = "crate::sorted::map")]
     pub modules: HashMap<Symbol, ModuleId>,
+}
+
+impl TypeBinding {
+    /// An alias of either kind has no constructors or methods of its own.
+    #[must_use]
+    pub fn is_alias(&self) -> bool {
+        self.kind != TypeKind::Data
+    }
 }
 
 impl Interface {
@@ -814,8 +831,14 @@ fn declarations(
             }
             // A constraint alias shares the types' namespace, so that it is
             // exported and imported as one is, and owns as little as an alias.
-            Item::Alias(AliasDecl { name, .. })
-            | Item::Constraints(ConstraintAliasDecl { name, .. }) => {
+            Item::Alias(AliasDecl {
+                name,
+                params: parameters,
+                ..
+            })
+            | Item::Constraints(ConstraintAliasDecl {
+                name, parameters, ..
+            }) => {
                 let local = symbols.intern(name.text(source));
                 if own.types.contains_key(&local) {
                     return Err(repeated_type(module, *name, file));
@@ -827,7 +850,12 @@ fn declarations(
                         canonical,
                         constructors: HashMap::default(),
                         methods: HashMap::default(),
-                        alias: true,
+                        parameters: parameter_names(&module.tree[*parameters], source, symbols),
+                        kind: if matches!(item, Item::Alias(_)) {
+                            TypeKind::Alias
+                        } else {
+                            TypeKind::Constraints
+                        },
                     },
                 );
             }
@@ -843,6 +871,13 @@ fn declarations(
         }
     }
     Ok(own)
+}
+
+fn parameter_names(parameters: &[Name], source: &str, symbols: &mut Symbols) -> Vec<Symbol> {
+    parameters
+        .iter()
+        .map(|parameter| symbols.intern(parameter.text(source)))
+        .collect()
 }
 
 fn declare_data(
@@ -864,7 +899,8 @@ fn declare_data(
         canonical,
         constructors: HashMap::default(),
         methods: HashMap::default(),
-        alias: false,
+        parameters: parameter_names(&tree[data.params], source, symbols),
+        kind: TypeKind::Data,
     };
     match &data.representation {
         DataRepresentation::Sum(constructors) => {
@@ -1021,13 +1057,13 @@ fn exports(
             public.values.insert(local, canonical);
         }
         if let Some(binding) = scope.types.get(&local) {
-            if binding.alias && export.constructors {
+            if binding.is_alias() && export.constructors {
                 return Err(LoadError::ExportedAliasConstructors {
                     name: export.name.text(source).to_owned(),
                 }
                 .at(file, export.name.0));
             }
-            if export.constructors && !binding.alias && binding.constructors.is_empty() {
+            if export.constructors && !binding.is_alias() && binding.constructors.is_empty() {
                 return Err(LoadError::SealedConstructors {
                     name: export.name.text(source).to_owned(),
                     module: None,
@@ -1308,7 +1344,7 @@ fn expose_import(
             {
                 return Err(imported_twice(Namespace::Type));
             }
-            if exposure.constructors && !imported.alias && imported.constructors.is_empty() {
+            if exposure.constructors && !imported.is_alias() && imported.constructors.is_empty() {
                 return Err(LoadError::SealedConstructors {
                     name: exposure.exported.text(source).to_owned(),
                     module: Some(module_path()),

@@ -1,0 +1,4 @@
+size : [Small, Large(Nat), Small] -> Nat
+size(_) -> 0
+
+export {size}

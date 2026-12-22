@@ -1,0 +1,7 @@
+sizes : List -> Nat
+sizes(_) -> 0
+
+first : Map(Nat) -> Nat
+first(_) -> 0
+
+export {sizes, first}

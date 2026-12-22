@@ -442,7 +442,7 @@ impl ClauseResolver<'_> {
         // An alias names a structural type, whose row may hold a tag of the
         // alias's own name.
         if let Some(binding) = self.scope.use_type(spelling)
-            && !binding.alias
+            && !binding.is_alias()
         {
             let mut constructors: Vec<_> = binding
                 .constructors

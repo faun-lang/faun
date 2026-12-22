@@ -1,0 +1,7 @@
+error: type `Box` has no parameter `b`
+ --> a_type_declares_every_variable_it_uses.fn:1:15
+  |
+1 | Box(a) : [Box(b)]
+  |               ^
+  |
+  = help: add `b` to the type's parameters, or write a type in its place
