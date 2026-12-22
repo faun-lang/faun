@@ -18,7 +18,7 @@ concurrency:
   group: check-${{ github.ref }}
   cancel-in-progress: true
 
-# Check and test compile separately, clippy's build being no use to the
+# Check, test and cli compile separately, clippy's build being no use to the
 # tests', so they run side by side, each with its own cache.
 jobs:
   check:
@@ -31,6 +31,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: nix develop --command just check
 
+  # Every crate's tests but the CLI's.
   test:
     runs-on: ubuntu-latest
     steps:
@@ -39,9 +40,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: nix develop .#test --command just test
+      - run: nix develop .#test --command just test --workspace --exclude faun
       # The tree-sitter parser is committed, and the tests generate it again.
       - run: git diff --exit-code
+
+  # The CLI's tests, which compile and run programs. They take the most time
+  # to run, and need none of the other crates' tests, which take the most to
+  # build.
+  cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: nix develop .#test --command cargo nextest run --locked -p faun
 
   # The cartridges the tests build, played in an emulator, which is a
   # gigabyte the other jobs need not fetch.
