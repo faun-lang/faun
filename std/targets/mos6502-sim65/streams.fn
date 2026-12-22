@@ -1,8 +1,9 @@
 # The standard streams and files, over what the system provides.
 
 import std {Succ}
-import shared.types {Chunk, Mode, OpenError, ReadError, WriteError, CloseError}
+import shared.types {Chunk, Mode, OpenError, ReadError, LinesError, WriteError, CloseError}
 import shared.streams {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!}
+import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
 import system {open!}
 import calls {Handle, input, output, errors, longest_read, longest_append, outcome, opened, read_error, write_error, path, flags, rights, is_passing, open_error, close_error}
 
@@ -29,6 +30,27 @@ Stdin : [Stdin].(
   # Every line to the end, without its ending.
   read_lines! : Stdin => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
   read_lines!(input) -> read_every_line!(input)
+
+  # Returns `state` after `step` of it and each line to the end, in order.
+  # Lines are parted as `Str.lines` parts text.
+  fold_lines! : (Stdin, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), InvalidUtf8])
+  fold_lines!(input, state, step) -> without_writing(fold_every_line!(input, state, step))
+
+  # Runs `step!` on each line to the end, in order, as each arrives.
+  each_line! : (Stdin, Str => {}) => Result({}, [IsADirectory, Other(Nat), InvalidUtf8])
+  each_line!(input, step!) -> without_writing(run_every_line!(input, step!))
+
+  # Writes `step` of each line, and a line's end, to `output`. Lines are
+  # written together, and always before a read that may wait for more.
+  map_lines! : (Stdin, w, Str -> Str) => Result({}, LinesError(ReadError, f)) where
+    w.write! : (w, List(U8)) => Result({}, f)
+  map_lines!(input, output, step) -> map_every_line!(input, output, step)
+
+  # Writes each line that `step` returns, as `map_lines!` does: none, one or
+  # several for each line read.
+  flat_map_lines! : (Stdin, w, Str -> List(Str)) => Result({}, LinesError(ReadError, f)) where
+    w.write! : (w, List(U8)) => Result({}, f)
+  flat_map_lines!(input, output, step) -> flat_map_every_line!(input, output, step)
 )
 
 Stdout : [Stdout].(
@@ -152,6 +174,27 @@ File : [File(Handle)].(
   read_lines! : File => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
   read_lines!(file) -> read_every_line!(file)
 
+  # Returns `state` after `step` of it and each line to the end, in order.
+  # Lines are parted as `Str.lines` parts text.
+  fold_lines! : (File, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), InvalidUtf8])
+  fold_lines!(file, state, step) -> without_writing(fold_every_line!(file, state, step))
+
+  # Runs `step!` on each line to the end, in order, as each arrives.
+  each_line! : (File, Str => {}) => Result({}, [IsADirectory, Other(Nat), InvalidUtf8])
+  each_line!(file, step!) -> without_writing(run_every_line!(file, step!))
+
+  # Writes `step` of each line, and a line's end, to `output`. Lines are
+  # written together, and always before a read that may wait for more.
+  map_lines! : (File, w, Str -> Str) => Result({}, LinesError(ReadError, f)) where
+    w.write! : (w, List(U8)) => Result({}, f)
+  map_lines!(file, output, step) -> map_every_line!(file, output, step)
+
+  # Writes each line that `step` returns, as `map_lines!` does: none, one or
+  # several for each line read.
+  flat_map_lines! : (File, w, Str -> List(Str)) => Result({}, LinesError(ReadError, f)) where
+    w.write! : (w, List(U8)) => Result({}, f)
+  flat_map_lines!(file, output, step) -> flat_map_every_line!(file, output, step)
+
   # Writes all of `bytes`.
   write! : (File, List(U8)) => Result({}, WriteError)
   write!(file, bytes) -> write_everything!(file, bytes)
@@ -168,6 +211,14 @@ room(size) -> outcome(size) is (
   Err(_) | Ok(0) then longest_read
   Ok(held) then longest_append - (longest_append - (held + 1))
 )
+
+# A read of lines that writes nothing fails only where reading does, or where
+# a line is not UTF-8.
+without_writing : Result(s, LinesError(ReadError, [])) -> Result(s, [IsADirectory, Other(Nat), InvalidUtf8])
+without_writing(Ok(state)) -> Ok(state)
+without_writing(Err(InvalidUtf8)) -> Err(InvalidUtf8)
+without_writing(Err(Reading(error))) -> Err(error)?
+without_writing(Err(Writing(never))) -> never
 
 # How many bytes the system says a read returned.
 read_count : Nat -> Result(Nat, ReadError)
