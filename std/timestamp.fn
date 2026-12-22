@@ -11,31 +11,10 @@ import duration {Duration}
 export {Timestamp}
 
 Timestamp : [Timestamp(Int)].(
-  # Compares two moments, the earlier first.
-  compare : (Timestamp, Timestamp) -> Order
-
-  # Feeds the moment's nanoseconds from the epoch to the hasher, and returns the
-  # hasher.
-  hash_into : (Timestamp, h) -> h where Hasher(h)
-
   # The Unix epoch, 1970-01-01 00:00:00 UTC.
   unix_epoch : Timestamp
   unix_epoch = Timestamp(Int.zero)
   expect Timestamp.unix_epoch.to_unix_nanoseconds() == 0
-
-  # Returns the moment a number of nanoseconds after the Unix epoch.
-  #
-  # A negative number gives a moment before the epoch.
-  of_unix_nanoseconds : Int -> Timestamp
-  of_unix_nanoseconds(count) -> Timestamp(count)
-  expect Timestamp.of_unix_nanoseconds(-1) < Timestamp.unix_epoch
-
-  # Returns the moment a number of milliseconds after the Unix epoch.
-  #
-  # A negative number gives a moment before the epoch.
-  of_unix_milliseconds : Int -> Timestamp
-  of_unix_milliseconds(count) -> Timestamp(count * 1000000)
-  expect Timestamp.of_unix_milliseconds(1) == Timestamp.of_unix_nanoseconds(1000000)
 
   # Returns the moment a number of seconds after the Unix epoch.
   #
@@ -44,21 +23,19 @@ Timestamp : [Timestamp(Int)].(
   of_unix_seconds(count) -> Timestamp(count * 1000000000)
   expect Timestamp.of_unix_seconds(2) == Timestamp.of_unix_milliseconds(2000)
 
-  # Returns how many nanoseconds the moment is after the epoch, exactly.
+  # Returns the moment a number of milliseconds after the Unix epoch.
   #
-  # It is negative for a moment before the epoch.
-  to_unix_nanoseconds : Timestamp -> Int
-  to_unix_nanoseconds(Timestamp(count)) -> count
-  expect Timestamp.of_unix_milliseconds(-2).to_unix_nanoseconds() == -2000000
+  # A negative number gives a moment before the epoch.
+  of_unix_milliseconds : Int -> Timestamp
+  of_unix_milliseconds(count) -> Timestamp(count * 1000000)
+  expect Timestamp.of_unix_milliseconds(1) == Timestamp.of_unix_nanoseconds(1000000)
 
-  # Returns the nanoseconds past the moment's whole second, from 0 to
-  # 999999999.
+  # Returns the moment a number of nanoseconds after the Unix epoch.
   #
-  # It is never negative, even before the epoch.
-  subsecond_nanoseconds : Timestamp -> Nat
-  subsecond_nanoseconds(Timestamp(count)) -> (count % 1000000000).abs()
-  expect Timestamp.of_unix_milliseconds(-500).subsecond_nanoseconds() == 500000000
-  expect Timestamp.of_unix_milliseconds(1500).subsecond_nanoseconds() == 500000000
+  # A negative number gives a moment before the epoch.
+  of_unix_nanoseconds : Int -> Timestamp
+  of_unix_nanoseconds(count) -> Timestamp(count)
+  expect Timestamp.of_unix_nanoseconds(-1) < Timestamp.unix_epoch
 
   # Returns the signed duration from the second moment to the first.
   since : (Timestamp, Timestamp) -> Duration
@@ -83,6 +60,22 @@ Timestamp : [Timestamp(Int)].(
   expect Timestamp.unix_epoch.minus(Duration.of_seconds(1)) == Timestamp.of_unix_seconds(-1)
   expect Timestamp.unix_epoch.minus(Duration.of_seconds(-1)) == Timestamp.of_unix_seconds(1)
 
+  # Returns how many nanoseconds the moment is after the epoch, exactly.
+  #
+  # It is negative for a moment before the epoch.
+  to_unix_nanoseconds : Timestamp -> Int
+  to_unix_nanoseconds(Timestamp(count)) -> count
+  expect Timestamp.of_unix_milliseconds(-2).to_unix_nanoseconds() == -2000000
+
+  # Returns the nanoseconds past the moment's whole second, from 0 to
+  # 999999999.
+  #
+  # It is never negative, even before the epoch.
+  subsecond_nanoseconds : Timestamp -> Nat
+  subsecond_nanoseconds(Timestamp(count)) -> (count % 1000000000).abs()
+  expect Timestamp.of_unix_milliseconds(-500).subsecond_nanoseconds() == 500000000
+  expect Timestamp.of_unix_milliseconds(1500).subsecond_nanoseconds() == 500000000
+
   # Formats the moment in UTC with only the fractional digits needed.
   #
   # Years 0000 through 9999 follow RFC 3339. Earlier years have a minus
@@ -101,6 +94,13 @@ Timestamp : [Timestamp(Int)].(
   expect Timestamp.of_unix_seconds(1764687845).to_rfc3339() == "2025-12-02T15:04:05Z"
   expect Timestamp.of_unix_milliseconds(-500).to_rfc3339() == "1969-12-31T23:59:59.5Z"
   expect Timestamp.of_unix_seconds(951782400).to_rfc3339() == "2000-02-29T00:00:00Z"
+
+  # Compares two moments, the earlier first.
+  compare : (Timestamp, Timestamp) -> Order
+
+  # Feeds the moment's nanoseconds from the epoch to the hasher, and returns the
+  # hasher.
+  hash_into : (Timestamp, h) -> h where Hasher(h)
 )
 
 # The year, month and day of the proleptic Gregorian calendar `days` after

@@ -9,6 +9,17 @@ import bounds {Equatable, Printable}
 export {Result.*}
 
 Result(a, e) : [Ok(a), Error(e)].(
+  # Returns whether the result is an `Ok`.
+  is_ok : Result(a, e) -> Bool
+  is_ok(Ok(_)) -> True
+  is_ok(Error(_)) -> False
+  expect Nat.from_str("1").is_ok() & !Nat.from_str("x").is_ok()
+
+  # Returns whether the result is an `Error`.
+  is_error : Result(a, e) -> Bool
+  is_error(value) -> is_ok(value).not()
+  expect Nat.from_str("x").is_error() & !Nat.from_str("1").is_error()
+
   # Transforms the value inside `Ok` and leaves `Error` unchanged.
   #
   # Wraps the function's return value in `Ok`. If the function returns a
@@ -19,6 +30,30 @@ Result(a, e) : [Ok(a), Error(e)].(
   expect Nat.from_str("3").map(|n| n + 1) == Ok(4)
   expect Nat.from_str("4").map(|n| n.checked_sub(5)) == Ok(Error(Negative))
   expect Error(Missing).map(|n| Nat.add(n, 1)) == Error(Missing)
+
+  # Applies a function that may fail to the value of an `Ok`, leaving an `Error`
+  # unchanged.
+  #
+  # Returns the function's `Result` directly. The first `Error` ends the
+  # chain. Use `map` for a function that returns a plain value.
+  try_map : (Result(a, e), a -> Result(b, e)) -> Result(b, e)
+  try_map(Ok(value), f) -> f(value)
+  try_map(Error(error), _) -> Error(error)
+  expect Ok("4").try_map(Nat.from_str) == Ok(4)
+  expect Ok("x").try_map(Nat.from_str) == Error(Malformed)
+  expect Nat.from_str("4").try_map(|n| n.checked_sub(5)) == Error(Negative)
+  expect Nat.from_str("x").try_map(|n| n.checked_sub(5)) == Error(Malformed)
+
+  # Applies a function to the values of two `Ok`s, or returns the first error.
+  #
+  # When both fail, the error is the first one's.
+  map2 : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
+  map2(Ok(x), Ok(y), f) -> Ok(f(x, y))
+  map2(Error(error), _, _) -> Error(error)
+  map2(_, Error(error), _) -> Error(error)
+  expect Nat.from_str("2").map2(Nat.from_str("3"), |a, b| a * b) == Ok(6)
+  expect Nat.from_str("2").map2(Nat.from_str("x"), |a, b| a * b) == Error(Malformed)
+  expect Nat.from_str("x").map2(Error(Second), |a, b| a * b) == Error(Malformed)
 
   # Transforms the reason inside `Error` and leaves `Ok` unchanged.
   #
@@ -39,30 +74,6 @@ Result(a, e) : [Ok(a), Error(e)].(
   expect Ok(1).error_as(Missing) == Ok(1)
   expect Nat.from_str("x").error_as(Missing) == Error(Missing)
 
-  # Applies a function that may fail to the value of an `Ok`, leaving an `Error`
-  # unchanged.
-  #
-  # Returns the function's `Result` directly. The first `Error` ends the
-  # chain. Use `map` for a function that returns a plain value.
-  try_map : (Result(a, e), a -> Result(b, e)) -> Result(b, e)
-  try_map(Ok(value), f) -> f(value)
-  try_map(Error(error), _) -> Error(error)
-  expect Ok("4").try_map(Nat.from_str) == Ok(4)
-  expect Ok("x").try_map(Nat.from_str) == Error(Malformed)
-  expect Nat.from_str("4").try_map(|n| n.checked_sub(5)) == Error(Negative)
-  expect Nat.from_str("x").try_map(|n| n.checked_sub(5)) == Error(Malformed)
-
-  # Returns an `Ok` unchanged, or what a function returns for the error.
-  #
-  # Calls the function only for an `Error`. See also `or`, which takes an
-  # alternative result directly.
-  or_else : (Result(a, e), e -> Result(a, f)) -> Result(a, f)
-  or_else(Ok(value), _) -> Ok(value)
-  or_else(Error(error), alternative) -> alternative(error)
-  expect Nat.from_str("4").or_else(|_| Nat.from_str("7")) == Ok(4)
-  expect Nat.from_str("x").or_else(|_| Nat.from_str("7")) == Ok(7)
-  expect Nat.from_str("x").or_else(|Malformed| Error(Gone)) == Error(Gone)
-
   # Returns the first result when it is `Ok`, and the second otherwise.
   #
   # Written `|`, so a chain of them gives the first `Ok`, or the last error.
@@ -75,27 +86,16 @@ Result(a, e) : [Ok(a), Error(e)].(
   expect (Nat.from_str("x") | Nat.from_str("7")) == Ok(7)
   expect (Nat.from_str("x") | Nat.from_str("y")) == Error(Malformed)
 
-  # Applies a function to the values of two `Ok`s, or returns the first error.
+  # Returns an `Ok` unchanged, or what a function returns for the error.
   #
-  # When both fail, the error is the first one's.
-  map2 : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
-  map2(Ok(x), Ok(y), f) -> Ok(f(x, y))
-  map2(Error(error), _, _) -> Error(error)
-  map2(_, Error(error), _) -> Error(error)
-  expect Nat.from_str("2").map2(Nat.from_str("3"), |a, b| a * b) == Ok(6)
-  expect Nat.from_str("2").map2(Nat.from_str("x"), |a, b| a * b) == Error(Malformed)
-  expect Nat.from_str("x").map2(Error(Second), |a, b| a * b) == Error(Malformed)
-
-  # Returns whether the result is an `Ok`.
-  is_ok : Result(a, e) -> Bool
-  is_ok(Ok(_)) -> True
-  is_ok(Error(_)) -> False
-  expect Nat.from_str("1").is_ok() & !Nat.from_str("x").is_ok()
-
-  # Returns whether the result is an `Error`.
-  is_error : Result(a, e) -> Bool
-  is_error(value) -> is_ok(value).not()
-  expect Nat.from_str("x").is_error() & !Nat.from_str("1").is_error()
+  # Calls the function only for an `Error`. See also `or`, which takes an
+  # alternative result directly.
+  or_else : (Result(a, e), e -> Result(a, f)) -> Result(a, f)
+  or_else(Ok(value), _) -> Ok(value)
+  or_else(Error(error), alternative) -> alternative(error)
+  expect Nat.from_str("4").or_else(|_| Nat.from_str("7")) == Ok(4)
+  expect Nat.from_str("x").or_else(|_| Nat.from_str("7")) == Ok(7)
+  expect Nat.from_str("x").or_else(|Malformed| Error(Gone)) == Error(Gone)
 
   # Returns the value of an `Ok`, or the fallback for an `Error`.
   #
@@ -114,13 +114,6 @@ Result(a, e) : [Ok(a), Error(e)].(
   expect Nat.from_str("x").error_or(Gone) == Malformed
   expect Nat.from_str("7").error_or(Gone) == Gone
 
-  # Returns the result as text, written as the tag: `Ok(…)` or `Error(…)`.
-  #
-  # The value or error inside is written by its own type's `inspect`.
-  inspect : Result(a, e) -> Str where
-    Printable(a) &
-    Printable(e)
-
   # Returns whether both results have the same tag and equal contents.
   # An `Ok` and an `Error` are always unequal.
   #
@@ -129,6 +122,13 @@ Result(a, e) : [Ok(a), Error(e)].(
   equals : (Result(a, e), Result(a, e)) -> Bool where
     Equatable(a) &
     Equatable(e)
+
+  # Returns the result as text, written as the tag: `Ok(…)` or `Error(…)`.
+  #
+  # The value or error inside is written by its own type's `inspect`.
+  inspect : Result(a, e) -> Str where
+    Printable(a) &
+    Printable(e)
 )
 
 expect Ok(1).error_as(Missing) != Ok(2) & Ok(3).error_as(Missing) != Error(Missing)
