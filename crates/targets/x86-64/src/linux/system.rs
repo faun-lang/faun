@@ -118,8 +118,6 @@ pub(crate) const ROUTINES: Routines = &[
     ("write!", system_call::<SYS_WRITE>),
     ("read!", system_call::<0>),
     ("close!", system_call::<3>),
-    ("read_at!", read_at),
-    ("write_at!", system_call::<18>),
     ("open!", open),
     ("open_in!", open_in),
     ("status!", status),
@@ -154,8 +152,17 @@ pub(crate) const ROUTINES: Routines = &[
     ("poller!", system_call::<291>),
     ("signal_mask!", signal_mask),
     ("events!", events),
+    ("events_by_milliseconds!", events_by_milliseconds),
     ("write_words_at!", system_call::<18>),
     ("connect!", system_call::<42>),
+    ("shut!", system_call::<48>),
+    ("wait_ready!", wait_ready),
+    ("connection_error!", connection_error),
+    ("address!", address),
+    ("send_to!", send_to),
+    ("receive_from!", receive_from),
+    ("read_at!", read_at),
+    ("write_at!", system_call::<18>),
     ("resize!", system_call::<77>),
     ("send_handle!", send_handle),
     ("memory_file!", memory_file),
@@ -374,18 +381,24 @@ fn clock(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.add(seconds, nanos)
 }
 
+/// The address of a `timespec` of the nanoseconds, in the frame.
+fn time_of(builder: &mut Builder, nanos: VReg) -> VReg {
+    let billion = builder.word(NANOS_PER_SECOND);
+    let seconds = builder.divide(nanos, billion);
+    let whole = builder.multiply_by(seconds, NANOS_PER_SECOND);
+    let nanos = builder.subtract(nanos, whole);
+    let time = builder.local(16);
+    builder.store(Width::Word, time, 0, seconds);
+    builder.store(Width::Word, time, 8, nanos);
+    time
+}
+
 /// With `TIMER_ABSTIME` the clock sleeps until it reads the deadline, so a
 /// deadline already past wakes at once, and a sleep a signal interrupts is
 /// requested again unchanged.
 fn sleep(builder: &mut Builder, args: &[VReg]) -> VReg {
-    let (clock, deadline) = (args[0], args[1]);
-    let billion = builder.word(NANOS_PER_SECOND);
-    let seconds = builder.divide(deadline, billion);
-    let whole = builder.multiply_by(seconds, NANOS_PER_SECOND);
-    let nanos = builder.subtract(deadline, whole);
-    let time = builder.local(16);
-    builder.store(Width::Word, time, 0, seconds);
-    builder.store(Width::Word, time, 8, nanos);
+    let clock = args[0];
+    let time = time_of(builder, args[1]);
     let absolute = builder.word(TIMER_ABSTIME);
     let unused = builder.word(0);
     builder.system_call(SYS_CLOCK_NANOSLEEP, &[clock, absolute, time, unused])
@@ -395,6 +408,7 @@ fn sleep(builder: &mut Builder, args: &[VReg]) -> VReg {
 
 const SYS_RT_SIGPROCMASK: u16 = 14;
 const SYS_EPOLL_WAIT: u16 = 232;
+const SYS_EPOLL_PWAIT2: u16 = 441;
 /// The system module's buffer holds `EPOLL_EVENTS` events.
 const EPOLL_EVENTS: u64 = 64;
 const EPOLL_EVENT_BYTES: u64 = 12;
@@ -407,17 +421,107 @@ fn signal_mask(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.system_call(SYS_RT_SIGPROCMASK, &[args[0], args[1], no_old, args[2]])
 }
 
-/// Waits on the poller at most the milliseconds it is passed. The buffer
+/// Waits on the poller at most the nanoseconds it is passed. The buffer
 /// always holds `EPOLL_EVENTS` packed events of twelve bytes. The result is
 /// the bytes filled, so a read of them is as long as they are. A `-errno`
-/// result stays.
+/// result stays, such as from a kernel before 5.11, which has no such call.
 fn events(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (poller, timeout, buffer) = (args[0], args[1], args[2]);
+    let time = time_of(builder, timeout);
+    let most = builder.word(EPOLL_EVENTS);
+    let no_mask = builder.word(0);
+    let mask_bytes = builder.word(0);
+    let count = builder.system_call(
+        SYS_EPOLL_PWAIT2,
+        &[poller, buffer, most, time, no_mask, mask_bytes],
+    );
+    bytes_of_events(builder, count)
+}
+
+/// What [`events`] does, counting milliseconds.
+fn events_by_milliseconds(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (poller, timeout, buffer) = (args[0], args[1], args[2]);
     let most = builder.word(EPOLL_EVENTS);
     let count = builder.system_call(SYS_EPOLL_WAIT, &[poller, buffer, most, timeout]);
+    bytes_of_events(builder, count)
+}
+
+fn bytes_of_events(builder: &mut Builder, count: VReg) -> VReg {
     let filled = builder.multiply_by(count, EPOLL_EVENT_BYTES);
     let failed = builder.shift_down(count, 63);
     builder.select(failed, count, filled)
+}
+
+const SYS_POLL: u16 = 7;
+const SYS_SENDTO: u16 = 44;
+const SYS_RECVFROM: u16 = 45;
+const SYS_GETSOCKNAME: u16 = 51;
+const SYS_GETSOCKOPT: u16 = 55;
+const SO_ERROR: u64 = 4;
+/// The bytes of the longest address, a `struct sockaddr_in6`.
+const ADDRESS_BYTES: u64 = 28;
+
+/// Waits until the descriptor is ready the ways the second operand says, for
+/// at most the milliseconds of the third. A `struct pollfd` is the descriptor,
+/// then the ways in the half word after it.
+fn wait_ready(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let polled = builder.local(8);
+    let ways = builder.multiply_by(args[1], 1 << 32);
+    let word = builder.add(args[0], ways);
+    builder.store(Width::Word, polled, 0, word);
+    let one = builder.word(1);
+    builder.system_call(SYS_POLL, &[polled, one, args[2]])
+}
+
+/// The number of the error a connection met, or zero, which reading clears.
+fn connection_error(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let length_at = 8;
+    let room = builder.local(16);
+    let value = builder.word(0);
+    builder.store(Width::Word, room, 0, value);
+    let four = builder.word(4);
+    builder.store(Width::Word, room, length_at, four);
+    let length = builder.local_at(16, length_at.cast_unsigned());
+    let level = builder.word(SOL_SOCKET);
+    let name = builder.word(SO_ERROR);
+    let answer = builder.system_call(SYS_GETSOCKOPT, &[args[0], level, name, room, length]);
+    let error = builder.load(Width::Word, room, 0);
+    builder.select(answer, answer, error)
+}
+
+/// Fills the room with the socket's own address, and returns the room's size
+/// or `-errno`.
+fn address(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (socket, room, size) = (args[0], args[1], args[2]);
+    let length = builder.local(8);
+    builder.store(Width::Word, length, 0, size);
+    let answer = builder.system_call(SYS_GETSOCKNAME, &[socket, room, length]);
+    builder.select(answer, answer, size)
+}
+
+/// Sends the bytes to an address, both passed as an address and a length.
+fn send_to(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let flags = builder.word(MSG_NOSIGNAL);
+    builder.system_call(
+        SYS_SENDTO,
+        &[args[0], args[1], args[2], flags, args[3], args[4]],
+    )
+}
+
+/// Fills the room with the sender's address, `ADDRESS_BYTES` long, then what it
+/// sent, and returns the bytes of both or `-errno`.
+fn receive_from(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (socket, room, size) = (args[0], args[1], args[2]);
+    let address_bytes = builder.word(ADDRESS_BYTES);
+    let bytes = builder.add(room, address_bytes);
+    let count = builder.subtract(size, address_bytes);
+    let length = builder.local(8);
+    builder.store(Width::Word, length, 0, address_bytes);
+    let flags = builder.word(0);
+    let answer = builder.system_call(SYS_RECVFROM, &[socket, bytes, count, flags, room, length]);
+    let filled = builder.add(answer, address_bytes);
+    let failed = builder.shift_down(answer, 63);
+    builder.select(failed, answer, filled)
 }
 
 // What a window on Wayland asks of Linux beyond its numbered calls: shared

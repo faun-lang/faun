@@ -11,8 +11,8 @@ package {
   },
 }
 
-import std.host {Host, Address, TcpListener, TcpStream, BindError, WatchError}
-import poller {Poller, Source.*, Event.*, Next.*}
+import std.host {Host, Address, TcpListener, WatchedTcpStream, BindError, WatchError}
+import poller {Poller, Accept, Receive, Send, Stop, Event.*, Next.*}
 
 export {Request, Response, Method.*, Parsed.*, parse, encode, keeps_alive, header, param, form, request_to, serve!, bytes, text, html, json, not_found, redirect, with_header}
 
@@ -278,16 +278,18 @@ connection(_, Ok("close")) -> False
 connection(_, Ok("keep-alive")) -> True
 connection(version, _) -> version == "HTTP/1.1"
 
-# `response` as the bytes sent: the status line, its headers, how long its
-# body is, whether the connection stays open, a blank line and the body.
-# Each piece continues the end of the bytes before it, which nothing else
-# holds, so they are written where they lie rather than joined afresh.
+# `response` as the bytes sent: its head and its body.
 encode : (Response, Bool) -> List(U8)
-encode(response, alive) -> (
+encode(response, alive) -> encoded_head(response, alive).concat(response.body)
+
+# The status line, the headers, how long the body is, whether the connection
+# stays open, and a blank line.
+encoded_head : (Response, Bool) -> List(U8)
+encoded_head(response, alive) -> (
   head = status_line(response.status)
   headed = response.headers.fold(head, |bytes, (name, value)| bytes.concat(name.to_utf8()).concat(separator).concat(value.to_utf8()).concat(line_end))
   sized = headed.concat(length_name).concat(response.body.size().inspect().to_utf8())
-  sized.concat(alive.select(keep_alive_end, close_end)).concat(response.body)
+  sized.concat(alive.select(keep_alive_end, close_end))
 )
 
 separator : List(U8)
@@ -345,24 +347,27 @@ expect (
 )
 expect encode({status: 200, headers: [("Content-Type", "text/plain")], body: "hi".to_utf8()}, True) == "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi".to_utf8()
 
-# How many bytes one read asks for: a request's head is rarely more, and
-# a larger one comes in more reads.
-read_size : Nat
-read_size = 4096
+# How many bytes the first read of a request asks for, which few heads are
+# longer than, and how many each read after it does.
+first_read : Nat
+first_read = 4096
+
+next_read : Nat
+next_read = 65536
 
 # How long a connection may say nothing, or take nothing, before it is
 # closed.
 idle : Duration
 idle = Duration.of_seconds(10)
 
-# What each operation the runner asks of its poller is for: taking
-# connections; reading a request, with what has come so far; or writing a
-# response, with whether the connection stays open after it and what came
-# after the request it returns; or stopping, once the program is asked to.
-Step : [Listening, Reading(List(U8)), Writing(List(U8), Bool, List(U8)), Stopping]
+# What each source the server waits for is for: taking connections; reading a
+# request; writing a response, with whether the connection stays open after it
+# and what came after the request it answers; or stopping, once the program is
+# asked to.
+Step : [Listening, Reading, Writing(Bool, List(U8)), Stopping]
 
 # Serve HTTP on `address` until the program is asked to stop: each request
-# is returned by `route!`, passed the state the previous one left. `route!`
+# is answered by `route!`, passed the state the previous one left. `route!`
 # may be pure, or an effect that reads a file or writes a log line for each
 # request, with what it needs to do so held in the state, as a `Files` is;
 # every connection waits while it runs, so anything slow belongs elsewhere.
@@ -374,28 +379,31 @@ Step : [Listening, Reading(List(U8)), Writing(List(U8), Bool, List(U8)), Stoppin
 # and then. A failure to listen returns the state it was passed and 1.
 serve! : (Host, Address, s, (s, Request) => (s, Response)) => (s, U8)
 serve!(host, address, app, route!) -> (
-  bound = host.listen.bind!(address)
-  started!(host, (bound, Poller.open!(host)), app, route!)
+  bound = host.listeners.open!(address)
+  started!(host, bound, Poller.open!(host.watchers, host.monotonic), app, route!)
 )
 
-started! : (Host, (Result(TcpListener, BindError), Result(Poller(Step), WatchError)), s, (s, Request) => (s, Response)) => (s, U8)
-started!(host, (Ok(listener), Ok(poller)), app, route!) -> (
-  watching = poller.add!(Accept(listener, Listening))
-  guarded = watching.add!(Interrupt(host.signals, Stopping))
-  loop!(Running(guarded, app), route!)
+started! : (Host, Result(TcpListener, BindError), Result(Poller(Step), WatchError), s, (s, Request) => (s, Response)) => (s, U8)
+started!(host, Ok(bound), Ok(poller), app, route!) -> poller.watch!(bound) is (
+  (watching, Ok(listener)) then loop!(Running(watching.add!(Accept(listener, Listening)).add!(Stop(host.stops, Stopping)), app), route!)
+  (watching, Error(error)) then (
+    _ = watching.close!()
+    failed!(host, app, "cannot wait on connections: ${error}")
+  )
 )
-started!(host, (Ok(listener), Error(error)), app, _) -> (
+started!(host, Ok(listener), Error(error), app, _) -> (
   _ = listener.close!()
-  _ = host.stderr.write!("cannot wait on connections: ${error}\n".to_utf8())
-  (app, 1)
+  failed!(host, app, "cannot wait on connections: ${error}")
 )
-started!(host, (Error(error), Ok(poller)), app, _) -> (
+started!(host, Error(error), Ok(poller), app, _) -> (
   _ = poller.close!()
-  _ = host.stderr.write!("cannot listen: ${error}\n".to_utf8())
-  (app, 1)
+  failed!(host, app, "cannot listen: ${error}")
 )
-started!(host, (Error(error), Error(_)), app, _) -> (
-  _ = host.stderr.write!("cannot listen: ${error}\n".to_utf8())
+started!(host, Error(error), Error(_), app, _) -> failed!(host, app, "cannot listen: ${error}")
+
+failed! : (Host, s, Str) => (s, U8)
+failed!(host, app, message) -> (
+  _ = host.stderr.write!("${message}\n".to_utf8())
   (app, 1)
 )
 
@@ -406,71 +414,47 @@ started!(host, (Error(error), Error(_)), app, _) -> (
 Turn(app) : [Running(Poller(Step), app), Stopped(app, U8)]
 
 loop! : (Turn(s), (s, Request) => (s, Response)) => (s, U8)
-loop!(Stopped(app, status), _) -> (app, status)
+loop!(Turn.Stopped(app, status), _) -> (app, status)
 loop!(Running(poller, app), route!) -> (
   next = handled!(poller.wait!(), app, route!)
   loop!(next, route!)
 )
 
 handled! : (Next(Step), s, (s, Request) => (s, Response)) => Turn(s)
-handled!(Empty(poller), app, _) -> (
+handled!(Fired(poller, Event.Stopped(_, _)) | Empty(poller), app, _) -> (
   _ = poller.close!()
-  Stopped(app, 0)
+  Turn.Stopped(app, 0)
 )
-handled!(Fired(poller, Interrupted(_, _)), app, _) -> (
-  _ = poller.close!()
-  Stopped(app, 0)
+handled!(Fired(poller, Accepted(listener, accepted, _)), app, _) -> (
+  accepting = poller.add!(Accept(listener, Listening))
+  accepted is (
+    Ok(stream) then Running(accepting.add!(Receive(stream, [], first_read, idle, Reading)), app)
+    Error(_) then Running(accepting, app)
+  )
 )
-handled!(Fired(poller, Accepted(listener, Ok(stream), _)), app, route!) -> (
-  again = poller.add!(Accept(listener, Listening))
-  Running(again.add!(Receive(stream, read_size, idle, Reading([]))), app)
-)
-handled!(Fired(poller, Accepted(listener, Error(_), _)), app, route!) -> (
-  Running(poller.add!(Accept(listener, Listening)), app)
-)
-handled!(Fired(poller, Received(stream, Ok(Data(bytes)), Reading(before))), app, route!) ->
-  answer!(poller, stream, before.concat(bytes), app, route!)
-handled!(Fired(poller, Sent(stream, Ok(went), Writing(bytes, alive, after))), app, route!) ->
-  wrote!(poller, stream, (bytes.drop(went), alive, after), app, route!)
-handled!(Fired(poller, Received(stream, _, _)), app, route!) -> dropped!(poller, stream, app, route!)
-handled!(Fired(poller, Sent(stream, _, _)), app, route!) -> dropped!(poller, stream, app, route!)
-handled!(Fired(poller, Timer(_)), app, route!) -> Running(poller, app)
-handled!(Fired(poller, WindowChanged(_)), app, route!) -> Running(poller, app)
-
-# Done with a connection: it closed, failed, or said nothing in time.
-dropped! : (Poller(Step), TcpStream, s, (s, Request) => (s, Response)) => Turn(s)
-dropped!(poller, stream, app, route!) -> (
-  _ = stream.close!()
+handled!(Fired(poller, Received(stream, bytes, Ok(_), _)), app, route!) -> respond!(poller, stream, bytes, app, route!)
+handled!(Fired(poller, Sent(stream, Ok(_), Writing(True, after))), app, route!) -> respond!(poller, stream, after, app, route!)
+handled!(Fired(poller, over), app, _) -> (
+  over.close!()
   Running(poller, app)
 )
 
-# Answer the request `bytes` begin with, once all of it has come.
-answer! : (Poller(Step), TcpStream, List(U8), s, (s, Request) => (s, Response)) => Turn(s)
-answer!(poller, stream, bytes, app, route!) -> responded!(poller, stream, parse(bytes), (bytes, app), route!)
-
-responded! : (Poller(Step), TcpStream, Parsed, (List(U8), s), (s, Request) => (s, Response)) => Turn(s)
-responded!(poller, stream, Incomplete, (bytes, app), route!) -> (
-  Running(poller.add!(Receive(stream, read_size, idle, Reading(bytes))), app)
-)
-responded!(poller, stream, Malformed, (_, app), route!) -> (
-  refused = encode({status: 400, headers: [], body: "bad request\n".to_utf8()}, False)
-  Running(poller.add!(Send(stream, refused, idle, Writing(refused, False, []))), app)
-)
-responded!(poller, stream, Complete(request, after), (_, app), route!) -> (
-  (next, response) = route!(app, request)
-  alive = keeps_alive(request)
-  bytes = encode(response, alive)
-  writing = poller.add!(Send(stream, bytes, idle, Writing(bytes, alive, kept(after))))
-  Running(writing, next)
+# Responds to the request `bytes` begin with, once all of it has come.
+respond! : (Poller(Step), WatchedTcpStream, List(U8), s, (s, Request) => (s, Response)) => Turn(s)
+respond!(poller, stream, [], app, _) -> Running(poller.add!(Receive(stream, [], first_read, idle, Reading)), app)
+respond!(poller, stream, bytes, app, route!) -> parse(bytes) is (
+  Incomplete then Running(poller.add!(Receive(stream, bytes, next_read, idle, Reading)), app)
+  Malformed then Running(sending!(poller, stream, text(400, "bad request\n"), Writing(False, [])), app)
+  Complete(request, after) then (
+    (next, response) = route!(app, request)
+    Running(sending!(poller, stream, response, Writing(keeps_alive(request), kept(after))), next)
+  )
 )
 
-# What is left to write after a send: more of it, or the next request on
-# a connection kept open, or nothing and the connection closed.
-wrote! : (Poller(Step), TcpStream, (List(U8), Bool, List(U8)), s, (s, Request) => (s, Response)) => Turn(s)
-wrote!(poller, stream, ([], True, after), app, route!) -> answer!(poller, stream, after, app, route!)
-wrote!(poller, stream, ([], False, _), app, route!) -> dropped!(poller, stream, app, route!)
-wrote!(poller, stream, (rest, alive, after), app, route!) -> (
-  Running(poller.add!(Send(stream, rest, idle, Writing(rest, alive, after))), app)
+sending! : (Poller(Step), WatchedTcpStream, Response, Step) => Poller(Step)
+sending!(poller, stream, response, step) -> (
+  head = encoded_head(response, step is Writing(True, _))
+  poller.add!(Send(stream, [head, response.body], idle, step))
 )
 
 # What came after a request, held while its response is written: none is

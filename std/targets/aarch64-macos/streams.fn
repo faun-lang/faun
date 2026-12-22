@@ -1,11 +1,12 @@
 # The standard streams and files, over what the system provides.
 
-import shared.types {Chunk, ReadError, LinesError, WriteError}
+import shared.types {Chunk, ReadError, LinesError, WriteError, WatchError}
 import shared.streams {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!}
 import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
-import calls {input, output, errors, longest_read, longest_append, outcome, read_error, write_error}
+import calls {input, output, errors, longest_read, longest_append, outcome, read_error, write_error, register_input!}
+import network {Watcher.*}
 
-export {Stdin.*, Stdout.*, Stderr.*, dbg_shown, room, without_writing, read_count}
+export {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, dbg_shown, room, without_writing, read_count}
 
 # The standard input stream.
 Stdin : [Stdin].(
@@ -61,7 +62,59 @@ Stdin : [Stdin].(
   flat_map_lines! : (Stdin, w, Str -> List(Str)) => Result({}, LinesError(ReadError, f)) where
     w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(input, output, step) -> flat_map_every_line!(input, output, step)
+
+  # Returns the stream's number, which no open socket has.
+  id : Stdin -> Nat
+  id(_) -> 0
+
+  # Has the watcher report under the key when there may be something to read,
+  # and returns the stream that never waits.
+  watched! : (Stdin, Watcher, U64) => Result(WatchedStdin, WatchError)
+  watched!(_, Watcher(queue), key) -> register_input!(queue, key).map(|_| WatchedStdin).map_error(|code| Other(code))
 )
+
+# Standard input that a watcher watches, which never waits. Call `close!` when
+# finished.
+WatchedStdin : [WatchedStdin].(
+  # Returns up to the requested number of bytes, `Ok(End)` at the end of the
+  # stream, or `Error(WouldWait)` where none have come. A request for zero
+  # returns `Ok(Data([]))`.
+  read_some! : (WatchedStdin, Nat) => Result(Chunk, [WouldWait, IsADirectory, Other(Nat)])
+  read_some!(_, 0) -> Ok(Data([]))
+  read_some!(input, count) -> (
+    (bytes, read) = input.read_onto!([], count)
+    filled(bytes, read)
+  )
+
+  # Reads up to the requested number of bytes onto the end of the list, and
+  # returns it and how many there were. None is the end of the stream, where
+  # more than zero were requested.
+  #
+  # It asks first whether there is something to read. Having the stream itself
+  # never wait would outlast the program, for whatever shares its terminal.
+  read_onto! : (WatchedStdin, List(U8), Nat) => (List(U8), Result(Nat, [WouldWait, IsADirectory, Other(Nat)]))
+  read_onto!(_, bytes, 0) -> (bytes, Ok(0))
+  read_onto!(_, bytes, count) -> outcome(input.wait_ready!(1, 0)) is (
+    Ok(0) then (bytes, Error(WouldWait))
+    _ then (
+      (read, answer) = input.read!(bytes, count.min(longest_read))
+      (read, ready(outcome(answer)))
+    )
+  )
+
+  # Returns the stream's number, which no open socket has.
+  id : WatchedStdin -> Nat
+  id(_) -> 0
+
+  # Finishes with the stream, which stays open.
+  close! : WatchedStdin => {}
+  close!(_) -> {}
+)
+
+# What a read of something ready returned.
+ready : Result(Nat, Nat) -> Result(Nat, [WouldWait, IsADirectory, Other(Nat)])
+ready(Ok(count)) -> Ok(count)
+ready(Error(code)) -> Error(read_error(code))?
 
 # The standard output stream.
 Stdout : [Stdout].(

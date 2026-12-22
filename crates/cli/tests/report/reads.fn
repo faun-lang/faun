@@ -27,7 +27,7 @@ count!(input, total) -> input.read_some!(64) is (
 main!(host) -> (
   bytes = gather!(host.stdin, [])
   total = count!(host.stdin, 0)
-  host.listen.bind!({ip: Ip.loopback, port: 0}) is Ok(listener) else return host.exit!(1)
+  host.listeners.open!({ip: Ip.loopback, port: 0}) is Ok(listener) else return host.exit!(1)
   accepted = listener.accept!()
   _ = listener.close!()
   accepted is Ok(stream) else return host.exit!(1)
