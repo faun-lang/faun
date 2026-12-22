@@ -418,6 +418,8 @@ struct Rewrite<'a> {
     /// The matches of the definition being rewritten that are the only
     /// reader of what they take apart, in the passes that read through.
     sole_readers: Vec<ExprId>,
+    /// Whether what is being written is an arm read through to.
+    reading_through: bool,
     shapes: HashMap<Vec<usize>, (Atom, ExprId)>,
     /// A constructor refined by an arm still has its original binding identity.
     shadowed: Vec<(usize, ExprId)>,
@@ -524,6 +526,7 @@ impl<'a> Rewrite<'a> {
             shapes: HashMap::default(),
             shadowed: Vec::new(),
             sole_readers: Vec::new(),
+            reading_through: false,
         };
         (rewrite, order)
     }

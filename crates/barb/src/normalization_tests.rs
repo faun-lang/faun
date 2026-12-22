@@ -488,6 +488,119 @@ fn keeps_constructor_built_after_a_call() {
     assert!(option_read(&program, main), "{}", program.render());
 }
 
+/// `Ok(Data(n))`, `Ok(End)` or `Err`, as a read returns, taken apart by an
+/// arm for `Ok` that calls a definition: for `Data` alone, or for either.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one definition per type and function, as a frontend writes them"
+)]
+fn read_taken_apart(called_for_either: bool) -> (Program, usize) {
+    let library = super::fixture::Library::new();
+    let (nat, bool_, true_, succ) = (library.nat, library.bool_, library.true_, library.succ);
+    let mut program = library.program;
+    let chunk = program.declare_type("Chunk");
+    program.define_type(
+        chunk,
+        &[constructor("End", &[]), constructor("Data", &[nat])],
+    );
+    let [end, data] = [0, 1].map(|at| program.ctor_at(chunk, at));
+    let read = program.declare_type("Read");
+    program.define_type(
+        read,
+        &[constructor("Err", &[]), constructor("Ok", &[chunk])],
+    );
+    let [err, ok] = [0, 1].map(|at| program.ctor_at(read, at));
+    let next = program.declare("next", &[nat], nat);
+    program.define(next, |b, args| {
+        b.match_(args[0], nat, |b, ctor, fields| {
+            if ctor == succ {
+                b.call(next, &[fields[0]])
+            } else {
+                args[0]
+            }
+        })
+    });
+    let main = program.declare("main", &[bool_, bool_, nat], nat);
+    program.define(main, |b, args| {
+        let built = b.match_(args[0], bool_, |b, ctor, _| {
+            if ctor != true_ {
+                return b.con(err, &[]);
+            }
+            b.match_(args[1], bool_, |b, ctor, _| {
+                let chunk = if ctor == true_ {
+                    b.con(data, &[args[2]])
+                } else {
+                    b.con(end, &[])
+                };
+                b.con(ok, &[chunk])
+            })
+        });
+        b.match_(built, read, |b, ctor, fields| {
+            if ctor == err {
+                return args[2];
+            }
+            let either = called_for_either.then(|| b.call(next, &[args[2]]));
+            b.match_(fields[0], chunk, |b, ctor, fields| {
+                if ctor == end {
+                    either.unwrap_or(args[2])
+                } else {
+                    b.call(next, &[fields[0]])
+                }
+            })
+        })
+    });
+    program.set_entry(main);
+    validate(&program).unwrap();
+    super::normalize::reread(&mut program);
+    validate(&program).unwrap();
+    let body = program.function(main).body().unwrap();
+    let calls = super::walk::within(&program, body)
+        .filter(|&expr| matches!(program.expr(expr), Expr::Call(callee, _) if callee == next))
+        .count();
+    (program, calls)
+}
+
+/// The arm for `Ok` is reached from two places, but only `Data` reaches the
+/// call in it, so the call is written once.
+#[test]
+fn reads_through_an_arm_whose_call_one_constructor_reaches() {
+    let (program, calls) = read_taken_apart(false);
+    let text = program.render();
+    assert!(!text.contains("Ok(v"), "{text}");
+    assert_eq!(calls, 1, "{text}");
+}
+
+/// A call both constructors reach would be written twice.
+#[test]
+fn keeps_a_constructor_whose_copied_arm_would_repeat_a_call() {
+    let (program, calls) = read_taken_apart(true);
+    let text = program.render();
+    assert!(text.contains("Ok(v"), "{text}");
+    assert_eq!(calls, 2, "{text}");
+}
+
+/// A known value the program takes apart itself is passed whole where it
+/// was, so a loop started from one keeps its shape.
+#[test]
+fn rereading_leaves_a_known_value_it_did_not_build() {
+    let (mut program, nat, _, _) = super::tests::types();
+    let pair = program.declare_type("Pair");
+    program.define_type(pair, &[constructor("Pair", &[nat, nat])]);
+    let start = program.declare("start", &[nat], nat);
+    let [one, two] = [1, 2].map(|n| super::tests::nat(&program, nat, n));
+    let known = super::Value(program.ctor_at(pair, 0), vec![one, two]);
+    program.define(start, |b, _| {
+        let known = b.value(pair, &known).unwrap();
+        let known = b.known(known);
+        b.match_(known, pair, |_, _, fields| fields[1])
+    });
+    program.set_entry(start);
+    validate(&program).unwrap();
+    let before = program.render();
+    super::normalize::reread(&mut program);
+    assert_eq!(program.render(), before);
+}
+
 /// A word in the only wrapper its type has, chosen by a match and then
 /// taken out, is chosen once: reading through would write what follows in
 /// both arms for a wrapper that costs nothing to build.
