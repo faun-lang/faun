@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use crate::Bounds;
-use crate::domain::{Constraint, Domain, Sign, node};
+use crate::domain::{Constraint, Domain};
 use crate::numeric::Payload;
 use crate::packs::{Layout, PackPosition};
 
@@ -116,12 +116,7 @@ impl<D: Domain> State<D> {
     }
 
     pub(super) fn keep_shift(&mut self, constraint: Constraint) {
-        let (x, y) = constraint.variables();
-        if constraint.bound < -1
-            && constraint.from == node(x, Sign::Positive)
-            && constraint.to == node(y, Sign::Positive)
-            && !self.shifts.contains(&constraint)
-        {
+        if constraint.bound < -1 && !self.shifts.contains(&constraint) {
             self.shifts.push(constraint);
         }
     }
@@ -129,10 +124,8 @@ impl<D: Domain> State<D> {
     pub(super) fn truncate(&mut self, level: usize) {
         self.values.truncate(level);
         self.fresh.truncate(level);
-        self.shifts.retain(|shift| {
-            let (x, y) = shift.variables();
-            x < level && y < level
-        });
+        self.shifts
+            .retain(|shift| shift.x < level && shift.y < level);
     }
 
     /// What either of two states holds, of the values both have.

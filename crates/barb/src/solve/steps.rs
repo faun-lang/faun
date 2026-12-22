@@ -23,7 +23,7 @@
 //! - A length built one larger is capped as building caps it.
 
 use crate::Bounds;
-use crate::domain::{Bound, INFINITE, Sign};
+use crate::domain::{Bound, INFINITE};
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
     ArithmeticRecognition, Block, Built, Call, CallRecognition, Evaluation, Field, Kind, Numeric,
@@ -229,27 +229,16 @@ impl Loop {
         Bounds { low, high }
     }
 
-    /// What bounds a relation `from - to <= bound` between two parameters
+    /// What bounds a relation `x - y <= bound` between two parameters
     /// once the definition has called itself at most `calls` times.
-    pub(super) fn relation(
-        &self,
-        from: usize,
-        to: usize,
-        bound: Bound,
-        calls: Option<Bound>,
-    ) -> Bound {
-        let (x, y) = (from / 2, to / 2);
+    pub(super) fn relation(&self, x: usize, y: usize, bound: Bound, calls: Option<Bound>) -> Bound {
         if !self.is_stepped(x) || !self.is_stepped(y) || bound >= INFINITE {
             return bound;
         }
-        let signed = |node: usize, by: Bound| match Sign::of_node(node) {
-            Sign::Positive => by,
-            Sign::Negative => -by,
-        };
         let most = self
             .calls
             .iter()
-            .map(|call| signed(from, call[x]) - signed(to, call[y]))
+            .map(|call| call[x] - call[y])
             .max()
             .unwrap_or(0);
         if most <= 0 {
@@ -313,9 +302,9 @@ impl<'a> Passed<'a> {
         }
     }
 
-    pub(super) fn relation(&self, from: usize, to: usize, bound: Bound) -> Bound {
+    pub(super) fn relation(&self, x: usize, y: usize, bound: Bound) -> Bound {
         match *self {
-            Self::FromOutside { stepping, calls } => stepping.relation(from, to, bound, calls),
+            Self::FromOutside { stepping, calls } => stepping.relation(x, y, bound, calls),
             _ => bound,
         }
     }
@@ -597,7 +586,7 @@ impl Scan<'_> {
 mod tests {
     use super::{Cap, Caps, Loop, Moved, OffsetLimit};
     use crate::Bounds;
-    use crate::domain::{Bound, INFINITE, Sign, node};
+    use crate::domain::{Bound, INFINITE};
 
     fn moves(calls: &[&[Option<Bound>]], cap: Option<Cap>) -> Vec<Vec<Option<Moved>>> {
         calls
@@ -696,21 +685,16 @@ mod tests {
         }
     }
 
-    /// A count up beside a countdown keeps their sum and moves their
-    /// difference by two at each call.
+    /// A count up beside a countdown moves their difference by two at each
+    /// call.
     #[test]
     fn bounds_relations_of_stepped_parameters() {
         let stepping = Loop::new(&moves(&[&[Some(-1), Some(1)]], None), 2, Caps::default())
             .expect("something is stepped");
         let count = stepping.calls(&[bounds(0, 10), bounds(0, 5)]);
-        let sum = (node(0, Sign::Positive), node(1, Sign::Negative));
-        let difference = (node(1, Sign::Positive), node(0, Sign::Positive));
-        assert_eq!(stepping.relation(sum.0, sum.1, 15, count), 15);
-        assert_eq!(stepping.relation(difference.0, difference.1, 5, count), 25);
-        assert_eq!(
-            stepping.relation(difference.0, difference.1, 5, None),
-            INFINITE
-        );
+        assert_eq!(stepping.relation(0, 1, 5, count), 5);
+        assert_eq!(stepping.relation(1, 0, 5, count), 25);
+        assert_eq!(stepping.relation(1, 0, 5, None), INFINITE);
     }
 
     #[test]

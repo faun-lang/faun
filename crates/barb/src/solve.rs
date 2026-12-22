@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
-use super::domain::{Bound, Constraint, Domain, INFINITE, node};
+use super::domain::{Bound, Constraint, Domain, INFINITE};
 use super::numeric::{
     Block, Call, CallRecognition, Evaluation, Field, FieldBinding, Function, Kind, Numeric,
     ParameterTest, SlotBounds, Term, Test,
@@ -1196,7 +1196,7 @@ impl Thresholds {
 struct Entry {
     values: Vec<Option<Bounds>>,
     records: Vec<Shape>,
-    /// The signs the domain needs for each ordered pair of parameters.
+    /// The most each parameter can exceed each other one by.
     /// Empty when no two parameters share a pack.
     relations: Vec<Bound>,
     induction: Vec<Option<steps::PairBounds>>,
@@ -1281,9 +1281,9 @@ impl Entry {
         grew
     }
 
-    fn new<D: Domain>(params: usize, layout: &Layout) -> Self {
+    fn new(params: usize, layout: &Layout) -> Self {
         let size = if layout.relates_parameters {
-            params * params * D::PARAMETER_SIGNS.len()
+            params * params
         } else {
             0
         };
@@ -1311,7 +1311,7 @@ impl Entry {
         for (stored, found) in self.records.iter_mut().zip(&other.records) {
             grew |= stored.join(found);
         }
-        // A larger bound on a difference or sum relates less; an unsaid one
+        // A larger bound on a difference relates less; an unsaid one
         // is the least.
         for (stored, &found) in self.relations.iter_mut().zip(&other.relations) {
             if found > *stored {
@@ -1331,8 +1331,8 @@ impl Entry {
     }
 
     /// What a definition is passed before any call, where it is the entry.
-    fn start<D: Domain>(function: &Function, stepping: Option<&Loop>, layout: &Layout) -> Self {
-        let mut stored = Self::new::<D>(function.counts.len(), layout);
+    fn start(function: &Function, stepping: Option<&Loop>, layout: &Layout) -> Self {
+        let mut stored = Self::new(function.counts.len(), layout);
         if let Some(inputs) = &function.entry_inputs {
             let passed = Passed::new(stepping, false, inputs);
             stored.merge_induction::<crate::domain::Intervals>(inputs, None, &[], stepping, None);
@@ -1343,10 +1343,8 @@ impl Entry {
         stored
     }
 
-    const fn pair<D: Domain>(&self, x: usize, y: usize) -> std::ops::Range<usize> {
-        let width = D::PARAMETER_SIGNS.len();
-        let start = (x * self.values.len() + y) * width;
-        start..start + width
+    const fn pair(&self, x: usize, y: usize) -> usize {
+        x * self.values.len() + y
     }
 
     fn merge_inputs<D: Domain>(
@@ -1432,17 +1430,15 @@ impl Entry {
                 if x == y || inputs.unknown[y] || passed.skips(x) && passed.skips(y) {
                     continue;
                 }
-                let pair = self.pair::<D>(x, y);
-                for (&(a, b), stored) in D::PARAMETER_SIGNS.iter().zip(&mut self.relations[pair]) {
-                    let (from, to) = (node(x, a), node(y, b));
-                    let found = passed.relation(from, to, relations.get(from, to));
-                    if *stored == UNSAID {
-                        grew |= found != UNSAID;
-                        *stored = found;
-                    } else if found > *stored {
-                        *stored = widen.map_or(found, |thresholds| thresholds.relation(found));
-                        grew = true;
-                    }
+                let found = passed.relation(x, y, relations.get(x, y));
+                let pair = self.pair(x, y);
+                let stored = &mut self.relations[pair];
+                if *stored == UNSAID {
+                    grew |= found != UNSAID;
+                    *stored = found;
+                } else if found > *stored {
+                    *stored = widen.map_or(found, |thresholds| thresholds.relation(found));
+                    grew = true;
                 }
             }
         }
@@ -1666,7 +1662,7 @@ const fn count(grown: &mut Grown, sweep: usize, round: Option<Round>) {
 
 impl<D: Domain> Propagation<D> {
     fn entry(numeric: &Numeric, plan: &Plan<D>, at: usize) -> Entry {
-        let mut entry = Entry::start::<D>(
+        let mut entry = Entry::start(
             &numeric.functions[at],
             plan.loops[at].as_ref(),
             &plan.layouts[at],
@@ -2000,29 +1996,18 @@ fn started<D: Domain>(layout: &Layout, entry: &Entry) -> Option<InitialState<D>>
     let mut empty = false;
     for (pack, &size) in layout.sizes.iter().enumerate() {
         let mut domain = D::top(size);
+        let known = |level: usize| !values[level].is_nothing();
         for (at, &level) in scope.members(pack).iter().enumerate() {
-            if values[level].is_nothing() {
-                continue;
+            if known(level) {
+                domain.introduce(at, values[level]);
             }
-            domain.assume(Constraint::least(at, Bound::from(values[level].low)));
-            if let Some(high) = values[level].high {
-                domain.assume(Constraint::most(at, Bound::from(high)));
-            }
-            if entry.relations.is_empty() {
-                continue;
-            }
-            for (other, &with) in scope.members(pack).iter().enumerate() {
-                if with == level || values[with].is_nothing() {
-                    continue;
-                }
-                let pair = entry.pair::<D>(level, with);
-                for (&(from, to), &bound) in D::PARAMETER_SIGNS.iter().zip(&entry.relations[pair]) {
-                    if bound != UNSAID && bound < INFINITE {
-                        domain.assume(Constraint {
-                            from: node(at, from),
-                            to: node(other, to),
-                            bound,
-                        });
+        }
+        if !entry.relations.is_empty() {
+            for (at, &x) in scope.members(pack).iter().enumerate() {
+                for (other, &y) in scope.members(pack).iter().enumerate() {
+                    let bound = entry.relations[entry.pair(x, y)];
+                    if x != y && known(x) && known(y) && bound != UNSAID {
+                        domain.assume(Constraint::difference(at, other, bound));
                     }
                 }
             }

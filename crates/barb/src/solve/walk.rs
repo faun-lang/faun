@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::Bounds;
-use crate::domain::{Bound, Constraint, Domain, INFINITE, SIGNS, Sign, node};
+use crate::domain::{Bound, Constraint, Domain, INFINITE};
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
     ArithmeticRecognition, Arm, Block, Built, Call, CallExit, CallRecognition, ComparisonTags,
@@ -126,9 +126,7 @@ fn join_said(first: &[Said], second: &[Said]) -> Vec<Said> {
         .iter()
         .filter_map(|&said| match said {
             Said::Holds(constraint) => second.iter().find_map(|other| match *other {
-                Said::Holds(other)
-                    if other.from == constraint.from && other.to == constraint.to =>
-                {
+                Said::Holds(other) if other.x == constraint.x && other.y == constraint.y => {
                     Some(Said::Holds(Constraint {
                         bound: constraint.bound.max(other.bound),
                         ..constraint
@@ -464,10 +462,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn constrain(&mut self, constraint: Constraint) -> bool {
-        if constraint.from == constraint.to {
-            return constraint.bound >= 0;
+        let Constraint { x, y, bound } = constraint;
+        if x == y {
+            return bound >= 0;
         }
-        let (x, y) = constraint.variables();
         self.state.fresh[x] = false;
         self.state.fresh[y] = false;
         let (first, second) = (self.state.values[x], self.state.values[y]);
@@ -488,8 +486,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
             }
             return self.state.sync(pack, &self.scope);
         }
-        let (first, second) = by_bounds(constraint, first, second);
-        self.narrow(x, first) && self.narrow(y, second)
+        let most = second.high.map(|high| bound + Bound::from(high));
+        let least = Bound::from(first.low) - bound;
+        self.narrow(x, first.and(bounds_of(None, most)))
+            && self.narrow(y, second.and(bounds_of(Some(least), None)))
     }
 
     fn between(&mut self, x: usize, y: usize, least: Option<Bound>, most: Option<Bound>) {
@@ -668,8 +668,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
         for &said in said {
             let holds = match said {
                 Said::Holds(constraint) => {
-                    let (x, y) = constraint.variables();
-                    if let Some(pair) = self.constraint_pack(constraint, x, y) {
+                    let Constraint { x, y, .. } = constraint;
+                    if let Some(pair) = self.constraint_pack(x, y) {
                         self.state.fresh[x] = false;
                         self.state.fresh[y] = false;
                         packed[pair.pack].push(constraint.renamed(pair.first, pair.second));
@@ -715,8 +715,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
         })
     }
 
-    fn constraint_pack(&self, constraint: Constraint, first: Var, second: Var) -> Option<PackPair> {
-        if constraint.from == constraint.to
+    fn constraint_pack(&self, first: Var, second: Var) -> Option<PackPair> {
+        if first == second
             || self.state.values[first].is_nothing()
             || self.state.values[second].is_nothing()
         {
@@ -731,8 +731,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
             .map(|at| Said::Within(at, self.state.values[at]))
             .collect();
         said.extend(self.state.shifts.iter().filter_map(|&shift| {
-            let (x, y) = shift.variables();
-            (x < level && y < level && !outer.shifts.contains(&shift)).then_some(Said::Shift(shift))
+            (shift.x < level && shift.y < level && !outer.shifts.contains(&shift))
+                .then_some(Said::Shift(shift))
         }));
         for pack in 0..outer.packs.len() {
             let (now, before) = (&self.state.packs[pack], &outer.packs[pack]);
@@ -741,16 +741,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
             }
             let members = self.scope.members(pack);
             let live = &members[..members.partition_point(|&member| member < level)];
-            for (at, &first) in live.iter().enumerate() {
-                for (other, &second) in live.iter().enumerate().skip(at + 1) {
-                    for (from, to) in SIGNS {
-                        let bound = now.get(node(at, from), node(other, to));
-                        if bound < before.get(node(at, from), node(other, to)) {
-                            said.push(Said::Holds(Constraint {
-                                from: node(first, from),
-                                to: node(second, to),
-                                bound,
-                            }));
+            for at in 0..live.len() {
+                for other in at + 1..live.len() {
+                    for (x, y) in [(at, other), (other, at)] {
+                        let bound = now.get(x, y);
+                        if bound < before.get(x, y) {
+                            said.push(Said::Holds(Constraint::difference(live[x], live[y], bound)));
                         }
                     }
                 }
@@ -1220,7 +1216,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         stored: &[Bounds],
     ) -> Option<(Bounds, Option<Rc<Record>>)> {
         let inputs = self.unmodified_inputs(callee, args, stored.to_vec());
-        let mut entry = Entry::new::<D>(args.len(), &self.layouts[callee]);
+        let mut entry = Entry::new(args.len(), &self.layouts[callee]);
         entry.merge_inputs(&inputs, None, None);
         entry.merge_induction(
             &inputs.values,
@@ -1362,12 +1358,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn no_more(&self, first: usize, second: usize) -> bool {
-        self.common_pack(first, second).is_some_and(|pair| {
-            self.state.packs[pair.pack].get(
-                node(pair.first, Sign::Positive),
-                node(pair.second, Sign::Positive),
-            ) <= 0
-        })
+        self.common_pack(first, second)
+            .is_some_and(|pair| self.state.packs[pair.pack].get(pair.first, pair.second) <= 0)
     }
 
     fn difference(&self, first: Var, second: Var) -> Bound {
@@ -1384,10 +1376,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             .map_or(INFINITE, |high| Bound::from(high) - Bound::from(b.low))
             .min(self.added_difference(first, second));
         self.common_pack(first, second).map_or(scalar, |pair| {
-            scalar.min(self.state.packs[pair.pack].get(
-                node(pair.first, Sign::Positive),
-                node(pair.second, Sign::Positive),
-            ))
+            scalar.min(self.state.packs[pair.pack].get(pair.first, pair.second))
         })
     }
 
@@ -1546,7 +1535,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     let Said::Holds(constraint) = said[at] else {
                         continue;
                     };
-                    let (left, right) = constraint.variables();
+                    let Constraint {
+                        x: left, y: right, ..
+                    } = constraint;
                     let (a, more) = self.added_offset(left);
                     let (b, less) = self.added_offset(right);
                     let bound = constraint.bound - Bound::from(more) + Bound::from(less);
@@ -1647,48 +1638,18 @@ impl<D: Domain> FunctionWalk<'_, D> {
         stored.and(bounds)
     }
 
-    /// What the pack and the definitions of two values say of them, signed
-    /// as an octagon's nodes are.
-    fn relation(&self, first: Var, from: Sign, second: Var, to: Sign) -> Bound {
-        let packed = self.common_pack(first, second).map_or(INFINITE, |pair| {
-            self.state.packs[pair.pack].get(node(pair.first, from), node(pair.second, to))
-        });
-        packed.min(match (from, to) {
-            (Sign::Positive, Sign::Positive) => self.added_difference(first, second),
-            (Sign::Negative, Sign::Negative) => self.added_difference(second, first),
-            _ => INFINITE,
-        })
-    }
-
     fn related(&self, atoms: &[usize], values: &[Bounds]) -> D {
-        let most = |stored: Bounds, sign: Sign| -> Bound {
-            if sign == Sign::Negative {
-                -Bound::from(stored.low)
-            } else {
-                stored.high.map_or(INFINITE, Bound::from)
-            }
-        };
         let mut domain = D::top(atoms.len());
-        for (at, &first) in atoms.iter().enumerate() {
-            for (other, &second) in atoms.iter().enumerate().skip(at + 1) {
-                if first == second {
-                    domain.assume(Constraint::difference(at, other, 0));
-                    domain.assume(Constraint::difference(other, at, 0));
+        for (x, &first) in atoms.iter().enumerate() {
+            for (y, &second) in atoms.iter().enumerate() {
+                if x == y {
+                    continue;
                 }
-                for (from, to) in SIGNS {
-                    let (u, v) = (most(values[at], from), most(values[other], to.opposite()));
-                    let mut bound = if u >= INFINITE || v >= INFINITE {
-                        INFINITE
-                    } else {
-                        u + v
-                    };
-                    bound = bound.min(self.relation(first, from, second, to));
-                    domain.assume(Constraint {
-                        from: node(at, from),
-                        to: node(other, to),
-                        bound,
-                    });
-                }
+                let passed = values[x].high.map_or(INFINITE, |high| {
+                    Bound::from(high) - Bound::from(values[y].low)
+                });
+                let bound = passed.min(self.difference(first, second));
+                domain.assume(Constraint::difference(x, y, bound));
             }
         }
         domain
@@ -1857,8 +1818,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             return;
         };
         let before = |said: &Said| match *said {
-            Said::Holds(constraint) | Said::Shift(constraint) => {
-                let (x, y) = constraint.variables();
+            Said::Holds(Constraint { x, y, .. }) | Said::Shift(Constraint { x, y, .. }) => {
                 x < level && y < level
             }
             Said::Within(at, _) => at < level,
@@ -2033,10 +1993,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let Some(arms) = self.implied[value].clone() else {
             return true;
         };
-        if !arms
-            .iter()
-            .any(|(_, said)| said.iter().any(|said| matches!(said, Said::Holds(c) if c.variables().0 == value || c.variables().1 == value)))
-        {
+        if !arms.iter().any(|(_, said)| {
+            said.iter()
+                .any(|said| matches!(said, Said::Holds(c) if c.x == value || c.y == value))
+        }) {
             return true;
         }
         let saved = self.state.clone();
@@ -2116,43 +2076,6 @@ fn compared(
         )
     };
     vec![(Bounds::at(yes), holds), (Bounds::at(no), fails)]
-}
-
-fn by_bounds(constraint: Constraint, first: Bounds, second: Bounds) -> (Bounds, Bounds) {
-    let span = |stored: Bounds, sign: Sign| -> (Option<Bound>, Option<Bound>) {
-        let (low, high) = (Bound::from(stored.low), stored.high.map(Bound::from));
-        if sign == Sign::Negative {
-            (high.map(|high| -high), Some(-low))
-        } else {
-            (Some(low), high)
-        }
-    };
-    let at_most = |most: Option<Bound>, sign: Sign| -> Bounds {
-        match (most, sign) {
-            (None, _) => Bounds::ANY,
-            (Some(most), Sign::Positive) => bounds_of(None, Some(most)),
-            (Some(most), Sign::Negative) => bounds_of(Some(-most), None),
-        }
-    };
-    let from_sign = Sign::of_node(constraint.from);
-    let to_sign = Sign::of_node(constraint.to);
-    if constraint.own() {
-        let half = constraint.bound.div_euclid(2);
-        return if from_sign == Sign::Negative {
-            let least = bounds_of(Some(-half), None);
-            (first.and(least), second.and(least))
-        } else {
-            let most = bounds_of(None, Some(half));
-            (first.and(most), second.and(most))
-        };
-    }
-    let (from, to) = (span(first, from_sign), span(second, to_sign));
-    let u_most = to.1.map(|most| constraint.bound + most);
-    let minus_v_most = from.0.map(|least| constraint.bound - least);
-    (
-        first.and(at_most(u_most, from_sign)),
-        second.and(at_most(minus_v_most, to_sign.opposite())),
-    )
 }
 
 pub(super) fn bounds_of(least: Option<Bound>, most: Option<Bound>) -> Bounds {

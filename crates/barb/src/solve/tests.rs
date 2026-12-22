@@ -1179,7 +1179,7 @@ fn remainder_check(divisor: Bounds) -> Numeric {
 /// share a pack, and an order passed in either direction must reach it.
 #[test]
 fn carries_parameter_order_through_copies() {
-    use crate::domain::{Constraint, Domain, INFINITE, Sign, node};
+    use crate::domain::{Constraint, Domain, INFINITE};
 
     let mut program = remainder_check(Bounds::ANY);
     let mut terms = Terms(0);
@@ -1197,7 +1197,7 @@ fn carries_parameter_order_through_copies() {
     let primitive = super::Propagation::entry(&program, &plan, LESS);
     assert!(primitive.relations.is_empty());
     for (x, y) in [(0, 1), (1, 0)] {
-        let mut entry = super::Entry::new::<Orders>(2, layout);
+        let mut entry = super::Entry::new(2, layout);
         let mut orders = Orders::top(2);
         orders.assume(Constraint::difference(x, y, -1));
         let inputs = super::CallInputs {
@@ -1214,10 +1214,10 @@ fn carries_parameter_order_through_copies() {
         else {
             panic!("either order is possible");
         };
-        let positive = |param| node(layout.place(param).unwrap().slot, Sign::Positive);
+        let slot = |param| layout.place(param).unwrap().slot;
         let pack = &state.packs[layout.place(x).unwrap().pack];
-        assert_eq!(pack.get(positive(x), positive(y)), -1);
-        assert_eq!(pack.get(positive(y), positive(x)), INFINITE);
+        assert_eq!(pack.get(slot(x), slot(y)), -1);
+        assert_eq!(pack.get(slot(y), slot(x)), INFINITE);
     }
 }
 
@@ -1557,7 +1557,7 @@ fn an_omitted_record_still_widens_a_known_constructor() {
     use crate::packs::Layout;
     use std::rc::Rc;
 
-    let mut entry = Entry::new::<Intervals>(3, &Layout::default());
+    let mut entry = Entry::new(3, &Layout::default());
     let known = Rc::new(Record::of(0, vec![Bounds::at(2)]));
     let mut inputs = CallInputs::<Intervals> {
         products: Vec::new(),

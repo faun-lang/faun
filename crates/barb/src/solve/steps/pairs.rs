@@ -1,7 +1,7 @@
 //! Linear equalities and upper bounds preserved on recursive edges.
 
 use crate::Bounds;
-use crate::domain::{Bound, Domain, INFINITE, Sign, node};
+use crate::domain::{Bound, Domain, INFINITE};
 
 use super::{CONSTANT, Moved, OffsetLimit};
 use crate::solve::{ProductLimit, Thresholds};
@@ -200,13 +200,11 @@ impl Pair {
             && self.left == -self.right
             && self.left.abs() == 1
         {
-            let (first, second) = if self.left > 0 {
+            let (left, right) = if self.left > 0 {
                 (self.first, self.second)
             } else {
                 (self.second, self.first)
             };
-            let left = node(first, Sign::Positive);
-            let right = node(second, Sign::Positive);
             if !self.upper_only {
                 span.low = span.low.max(-relations.get(right, left));
             }
@@ -228,9 +226,7 @@ impl Pair {
         let largest = |param: usize| values[param].high.map_or(INFINITE, Bound::from);
         let difference = |param: usize| {
             let scalar = largest(param) - Bound::from(values[anchor].low);
-            relations.map_or(scalar, |relations| {
-                scalar.min(relations.get(node(param, Sign::Positive), node(anchor, Sign::Positive)))
-            })
+            relations.map_or(scalar, |relations| scalar.min(relations.get(param, anchor)))
         };
         let add = |a: Bound, b: Bound| {
             if a >= INFINITE / 2 || b >= INFINITE / 2 {

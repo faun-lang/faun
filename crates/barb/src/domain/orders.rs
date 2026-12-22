@@ -1,7 +1,7 @@
 //! An interval for each value, and for each two which is the smaller,
 //! held as differences with a variable that is always zero.
 
-use super::{Bound, Constraint, Domain, INFINITE, Sign};
+use super::{Bound, Constraint, Domain, INFINITE};
 use crate::Bounds;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,19 +25,6 @@ impl Orders {
             -1 => -1,
             0 => 0,
             _ => INFINITE,
-        }
-    }
-
-    const fn edge(constraint: Constraint) -> Option<(usize, usize, Bound)> {
-        let x = constraint.from / 2 + 1;
-        let y = constraint.to / 2 + 1;
-        let bound = constraint.bound;
-        match (Sign::of_node(constraint.from), Sign::of_node(constraint.to)) {
-            (Sign::Positive, Sign::Positive) => Some((x, y, bound)),
-            (Sign::Negative, Sign::Negative) => Some((y, x, bound)),
-            (Sign::Positive, Sign::Negative) if x == y => Some((x, 0, bound.div_euclid(2))),
-            (Sign::Negative, Sign::Positive) if x == y => Some((0, x, bound.div_euclid(2))),
-            _ => None,
         }
     }
 
@@ -128,9 +115,6 @@ impl Orders {
 }
 
 impl Domain for Orders {
-    // The reverse pair already records -x + y. Sums are not represented.
-    const PARAMETER_SIGNS: &'static [(Sign, Sign)] = &[(Sign::Positive, Sign::Positive)];
-
     fn top(variables: usize) -> Self {
         let side = variables + 1;
         let mut entries = vec![INFINITE; side * side];
@@ -144,18 +128,8 @@ impl Domain for Orders {
         }
     }
 
-    fn get(&self, from: usize, to: usize) -> Bound {
-        let constraint = Constraint { from, to, bound: 0 };
-        if let Some((x, y, _)) = Self::edge(constraint) {
-            let bound = self.between(x, y);
-            if x == 0 || y == 0 {
-                (2 * bound).min(INFINITE)
-            } else {
-                bound
-            }
-        } else {
-            INFINITE
-        }
+    fn get(&self, x: usize, y: usize) -> Bound {
+        self.between(x + 1, y + 1)
     }
 
     fn bounds(&self, variable: usize) -> Bounds {
@@ -206,19 +180,22 @@ impl Domain for Orders {
             && least.is_none_or(|least| self.add(Constraint::difference(from, fresh, -least)))
     }
 
-    fn add(&mut self, constraint: Constraint) -> bool {
-        let Some((from, to, bound)) = Self::edge(constraint) else {
-            return true;
-        };
-        self.sharpen(from, to, Self::accepted(from, to, bound))
+    fn add(&mut self, Constraint { x, y, bound }: Constraint) -> bool {
+        self.sharpen(x + 1, y + 1, Self::order(bound))
     }
 
-    fn assume(&mut self, constraint: Constraint) {
-        if let Some((from, to, bound)) = Self::edge(constraint) {
-            let bound = Self::accepted(from, to, bound);
-            if bound < self.between(from, to) {
-                self.put(from, to, bound);
-            }
+    fn narrow(&mut self, variable: usize, bounds: Bounds) -> bool {
+        let at = variable + 1;
+        self.sharpen(0, at, -Bound::from(bounds.low))
+            && bounds
+                .high
+                .is_none_or(|high| self.sharpen(at, 0, Bound::from(high)))
+    }
+
+    fn assume(&mut self, Constraint { x, y, bound }: Constraint) {
+        let bound = Self::order(bound);
+        if bound < self.get(x, y) {
+            self.put(x + 1, y + 1, bound);
         }
     }
 

@@ -408,7 +408,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     .state
                     .shifts
                     .iter()
-                    .any(|shift| shift.variables() == (value, limit) && shift.bound < negative)
+                    .any(|shift| (shift.x, shift.y) == (value, limit) && shift.bound < negative)
         }) {
             return true;
         }
