@@ -126,7 +126,7 @@ impl Unit {
             let bits = classes[member.index].width().filter(|&bits| bits < 64)?;
             mask |= ((1u64 << bits) - 1) << member.shift;
         }
-        let keep = b.constant(Class::Word, !mask);
+        let keep = b.constant(Class::Word, !mask & (u64::MAX >> (64 - b.word().bits())));
         let mut whole = b.binary(Binary::And, old, keep);
         for Member { index, shift } in written {
             let mut value = values(index);
