@@ -73,7 +73,7 @@ fn minimal_hello_prints_hello() {
 }
 
 #[test]
-fn streams_return_count_or_error() {
+fn streams_return_success_or_error() {
     let package = support::Package::new(
         "streams",
         "import std.host {Host, IoError}
@@ -82,11 +82,11 @@ fn streams_return_count_or_error() {
            read = host.stdin.read_text!()
            text = read.ok_or(\"unreadable\")
            wrote = host.stdout.write!(text.to_utf8())
-           host.exit!(U8.wrap(status(wrote)))
+           host.exit!(status(wrote))
          )
 
-         status : Result(Nat, IoError) -> Nat
-         status(Ok(n)) -> n % 100
+         status : Result({}, IoError) -> U8
+         status(Ok({})) -> 0
          status(Err(BrokenPipe)) -> 101
          status(Err(NoSpace)) -> 102
          status(Err(_)) -> 103",
@@ -96,7 +96,7 @@ fn streams_return_count_or_error() {
     assert_eq!(
         program.run(long.as_bytes()),
         Exited {
-            status: 1400 % 100,
+            status: 0,
             written: long.clone()
         }
     );
@@ -104,7 +104,7 @@ fn streams_return_count_or_error() {
     assert_eq!(
         program.run(&[0x66, 0xC0, 0x80]),
         Exited {
-            status: 10,
+            status: 0,
             written: "unreadable".to_owned()
         }
     );
@@ -119,19 +119,19 @@ fn helper_takes_stream_or_fake() {
     let package = support::Package::new(
         "fake-stream",
         "Marked : [Marked(Host, Nat)].(
-           write! : (Marked, List(U8)) => Result(Nat, [Full])
+           write! : (Marked, List(U8)) => Result({}, [Full])
            write!(Marked(_, room), bytes) if bytes.len() > room then Err(Full)
            write!(Marked(host, _), bytes) -> (
              text = Str.from_utf8(bytes).ok_or(\"\")
              host.print!(\"<${text}>\")
-             Ok(bytes.len())
+             Ok({})
            )
          )
 
          say!(out, text) -> out.write!(text.to_utf8())
 
-         shout! : (o, Str) => Result(Nat, e) where
-           o.write! : (o, List(U8)) => Result(Nat, e)
+         shout! : (o, Str) => Result({}, e) where
+           o.write! : (o, List(U8)) => Result({}, e)
          shout!(out, text) -> out.write!(\"${text}!\".to_utf8())
 
          main!(host) -> (
@@ -140,7 +140,7 @@ fn helper_takes_stream_or_fake() {
            c = shout!(host.stdout, \"c\")
            d = shout!(Marked(host, 9), \"d\")
            full = say!(Marked(host, 1), \"too long\")
-           host.exit!(if full == Err(Full) & a == Ok(1) & d == Ok(2) then 0 else 1)
+           host.exit!(if full == Err(Full) & a == Ok({}) & d == Ok({}) then 0 else 1)
          )",
     );
     assert_eq!(

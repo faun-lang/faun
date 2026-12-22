@@ -231,10 +231,10 @@ fn lends_fake_to_generic() {
         "import std.host {Host, File, Mode.*}
 
          Logged : [Logged(File)].(
-           write! : (Logged, List(U8)) => Result(Nat, [Lost])
+           write! : (Logged, List(U8)) => Result({}, [Lost])
            write!(Logged(file), bytes) -> (
              wrote = file.write!(bytes)
-             if wrote is Ok(n) then Ok(n) else Err(Lost)
+             wrote.map_err(|_| Lost)
            )
 
            close! : Logged => Nat
@@ -242,9 +242,8 @@ fn lends_fake_to_generic() {
          )
 
          say!(out, text) -> (
-           wrote = out.write!(text.to_utf8())
-           n = wrote?
-           Ok(n)
+           out.write!(text.to_utf8())?
+           Ok({})
          )
 
          main!(host) -> (

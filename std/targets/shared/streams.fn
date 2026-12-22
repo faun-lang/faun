@@ -65,12 +65,9 @@ lines_after!(input, unread, texts) -> (
   lines_after!(input, rest, texts.append(text))
 )
 
-# All of `bytes`: how many that is.
-write_everything! : (w, List(U8)) => Result(Nat, WriteError) where
+write_everything! : (w, List(U8)) => Result({}, WriteError) where
   w.write_some! : (w, List(U8)) => Result(Nat, WriteError)
-write_everything!(output, bytes) -> (
-  write_rest!(output, bytes, bytes.len()).map_ok(|_| bytes.len())
-)
+write_everything!(output, bytes) -> write_rest!(output, bytes, bytes.len())
 
 # Write the last `left` of `bytes` until none are left. Nothing is counted,
 # since a total would be a number the host's returns add up to, wider than
@@ -94,24 +91,16 @@ write_on! : (w, List(U8), Nat, Nat) => Result({}, WriteError) where
 write_on!(_, _, _, 0) -> Err(Other(5))
 write_on!(output, bytes, left, went) -> write_rest!(output, bytes, left - went)
 
-# All of the bytes of `pieces`, in order: how many that is.
-write_every_piece! : (w, List(List(U8))) => Result(Nat, WriteError) where
-  w.write_some_pieces! : (w, List(List(U8))) => Result(Nat, WriteError)
-write_every_piece!(output, pieces) -> (
-  wrote = write_pieces_left!(output, pieces)
-  wrote.map_ok(|_| pieces.fold(0, |total, piece| total + piece.len()))
-)
-
 # Write `pieces` until none are left. An empty piece is skipped, so the first
 # a write is passed has a byte, and a write that took none of it is an I/O
 # error, as for `write_on!`.
-write_pieces_left! : (w, List(List(U8))) => Result({}, WriteError) where
+write_every_piece! : (w, List(List(U8))) => Result({}, WriteError) where
   w.write_some_pieces! : (w, List(List(U8))) => Result(Nat, WriteError)
-write_pieces_left!(_, []) -> Ok({})
-write_pieces_left!(output, [[], *rest]) -> write_pieces_left!(output, rest)
-write_pieces_left!(output, pieces) -> (
+write_every_piece!(_, []) -> Ok({})
+write_every_piece!(output, [[], *rest]) -> write_every_piece!(output, rest)
+write_every_piece!(output, pieces) -> (
   went = output.write_some_pieces!(pieces)?
-  if went == 0 then Err(Other(5)) else write_pieces_left!(output, unwritten(pieces, went))
+  if went == 0 then Err(Other(5)) else write_every_piece!(output, unwritten(pieces, went))
 )
 
 # What is left of `pieces` once `went` of their bytes are written.
@@ -140,7 +129,7 @@ send_on!(stream, bytes, from, Ok(went)) -> send_everything!(stream, bytes, from 
 # Print what an app returned and a line's end on `output`: the status to finish
 # with, zero where it was written.
 finish! : (o, a) => U8 where
-  o.write! : (o, List(U8)) => Result(Nat, WriteError) &
+  o.write! : (o, List(U8)) => Result({}, WriteError) &
   Printable(a)
 finish!(output, value) -> (
   if output.write!("${value}\n".to_utf8()).is_ok() then 0 else 1
@@ -150,8 +139,8 @@ finish!(output, value) -> (
 # Input that could not be read is reported on `errors`, and the app is not run:
 # one, or two where even that could not be written.
 serve_stdin! : (o, w, Result(List(U8), ReadError), List(List(U8)), {args: List(List(U8)), stdin: List(U8)} -> a) => U8 where
-  o.write! : (o, List(U8)) => Result(Nat, WriteError) &
-  w.write! : (w, List(U8)) => Result(Nat, WriteError) &
+  o.write! : (o, List(U8)) => Result({}, WriteError) &
+  w.write! : (w, List(U8)) => Result({}, WriteError) &
   Printable(a)
 serve_stdin!(output, _, Ok(input), args, app) -> finish!(output, app({args: args, stdin: input}))
 serve_stdin!(_, errors, Err(error), _, _) -> (

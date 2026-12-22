@@ -123,7 +123,7 @@ fn streams_carry_every_byte() {
         .collect();
     let output = support::pipe(run_within(&package).stderr(Stdio::piped()), &input);
     assert_eq!(output.stdout, input);
-    assert_eq!(output.stderr, b"Ok(1000003)");
+    assert_eq!(output.stderr, b"Ok({})");
 }
 
 #[test]
