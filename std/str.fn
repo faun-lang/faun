@@ -235,10 +235,8 @@ Str : List(U8).(
   # leaves the text whole. Separators are matched from the start, without
   # overlapping.
   split : (Str, Str) -> List(Str)
-  split(text, separator) -> split_once(text, separator) is (
-    Ok({before, after}) then [before, *split(after, separator)]
-    Err(_) then [text]
-  )
+  split(text, Str([])) -> [text]
+  split(Str(bytes), Str([first, *more])) -> split_into(bytes, first, more, [], [])
   expect "a,b,c".split(",") == ["a", "b", "c"]
   expect "a,,b".split(",") == ["a", "", "b"]
   expect "abc".split("") == ["abc"]
@@ -301,6 +299,18 @@ strip_prefix(_, _) -> Err(Mismatch)
 trim_end : List(U8) -> List(U8)
 trim_end([*rest, byte]) if space(byte) then trim_end(rest)
 trim_end(bytes) -> bytes
+
+# The current piece and completed pieces are both reversed. A match consumes
+# at least its first byte, which is a parameter of its own so that a run of
+# other bytes is a search for it.
+split_into : (List(U8), U8, List(U8), List(U8), List(Str)) -> List(Str)
+split_into([byte, *rest], first, more, piece, pieces) if byte == first then (
+  if strip_prefix(rest, more) is Ok(after)
+    then split_into(after, first, more, [], [Str(piece.reverse()), *pieces])
+    else split_into(rest, first, more, [byte, *piece], pieces)
+)
+split_into([byte, *rest], first, more, piece, pieces) -> split_into(rest, first, more, [byte, *piece], pieces)
+split_into([], _, _, piece, pieces) -> [Str(piece.reverse()), *pieces].reverse()
 
 separator_index : (List(U8), U8, List(U8), Nat) -> Result(Nat, [NotFound])
 separator_index([], _, _, _) -> Err(NotFound)
