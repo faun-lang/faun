@@ -1057,25 +1057,6 @@ fn repeated_updates_need_both_progress_and_a_limit() {
     assert!(repeated_update("i", "x + 18446744073709551615", "i + 1") > 0);
 }
 
-#[test]
-fn a_bounded_quotient_has_a_word_path_and_a_wide_product_fallback() {
-    let emitted = Emitted::of(
-        Stage::Target,
-        "
-        main!(host) -> (
-          args = host.args!()
-          a = U64.wrap(Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)).to_nat()
-          args = host.args!()
-          d = U64.wrap(Nat.from_utf8(args.get(2).ok_or([])).ok_or(0)).to_nat()
-          host.exit!(U8.wrap((a % d) * a / d))
-        )
-        ",
-    );
-    let main = emitted.function("main!");
-    assert!(main.count(Pattern::Uses(1 << 32)) > 0, "{main:?}");
-    assert_eq!(main.count(Pattern::CallPrefix("nat.mul")), 1, "{main:?}");
-}
-
 /// Enough sums that inlining keeps the adder out of line, so its
 /// caller-independent proof is exercised.
 const SUMS: usize = 16;

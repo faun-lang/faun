@@ -113,9 +113,9 @@ struct Simplify<'a> {
     /// Whether each value is read only by asking whether it is a constant
     /// and by differences taking a constant off it, each read so in turn.
     spare: Vec<bool>,
-    /// An enclosing branch can prove a subtraction never saturates. See
+    /// The answer of each comparison an enclosing branch settles. See
     /// [`guarded`].
-    implied: guarded::Guarded,
+    implied: Vec<Option<u64>>,
     /// The bounded number each natural is written as a conversion of, where
     /// this pass narrowed it.
     small: Vec<Option<ValueId>>,
@@ -189,9 +189,6 @@ impl rewrite::Pass for Simplify<'_> {
             rebuild.stands_for(results[0], rebuild.value(chosen));
             return true;
         }
-        if self.exact_difference(rebuild, b, op, results) {
-            return true;
-        }
         if self.immediate_bits.is_some_and(|bits| bits >= 32)
             && let Op::Compare {
                 relation,
@@ -202,15 +199,6 @@ impl rewrite::Pass for Simplify<'_> {
         {
             self.ordered = true;
             rebuild.stands_for(results[0], replacement);
-            return true;
-        }
-        if self.immediate_bits.is_some_and(|bits| bits >= 32)
-            && let &[order] = results
-            && matches!(op, Op::If { .. })
-            && let Some(replacement) = self.wrote.float_choice(rebuild, b, order)
-        {
-            self.ordered = true;
-            rebuild.stands_for(order, replacement);
             return true;
         }
         if let Op::Compare {
@@ -225,7 +213,7 @@ impl rewrite::Pass for Simplify<'_> {
             return true;
         }
         if let Op::Compare { .. } = op
-            && let Some(result) = self.implied.branch_returns[results[0].index()]
+            && let Some(result) = self.implied[results[0].index()]
         {
             self.folded[results[0].index()] = Some(result);
             rebuild.stands_for(results[0], b.constant(Class::Word, result));
@@ -343,7 +331,6 @@ impl rewrite::Pass for Simplify<'_> {
                 }
                 let class = rebuild.source().class(results[0]);
                 self.converted(rebuild, b, class, value, results[0])
-                    || self.scaled(rebuild, b, class, value, results[0])
                     || self.cleared(rebuild, class, value, results[0])
                     || self.wrapping(rebuild, b, class, value, results[0])
                     || self.widened(rebuild, b, class, value, results[0])
@@ -363,25 +350,10 @@ impl rewrite::Pass for Simplify<'_> {
                 right,
             } => {
                 (left == right && shifting(rebuild, b, Direction::Up, left, 1, results[0]))
-                    || self.folded_past(rebuild, b, left, right, results[0])
-                    || self.folded_past(rebuild, b, right, left, results[0])
                     || self.stepping(rebuild, b, left, right, results[0])
                     || self.regrouped(rebuild, b, left, right, results[0])
                     || self.regrouped(rebuild, b, right, left, results[0])
             }
-            Op::Binary {
-                op: Binary::Monus,
-                left,
-                right,
-            } => {
-                self.complemented(rebuild, b, left, right, results[0])
-                    || self.offset_difference(rebuild, b, Binary::Monus, left, right, results[0])
-            }
-            Op::Binary {
-                op: Binary::Sub,
-                left,
-                right,
-            } => self.offset_difference(rebuild, b, Binary::Sub, left, right, results[0]),
             Op::Binary {
                 op: Binary::Mul,
                 left,
@@ -504,8 +476,6 @@ impl rewrite::Pass for Simplify<'_> {
                 right,
             } => {
                 self.divisible(rebuild, b, left, right, results[0])
-                    || self.natural_at_most(rebuild, b, left, right, results[0])
-                    || self.at_most(rebuild, b, left, right, results[0])
                     || self.equal_before_difference(rebuild, b, left, right, results[0])
             }
             _ => false,

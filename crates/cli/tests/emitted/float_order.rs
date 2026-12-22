@@ -97,18 +97,8 @@ fn float_order_below_positive_zero_holds_for_negative_zero_alone_of_the_zeros_an
 }
 
 #[test]
-fn positive_threshold_compares_a_float_result_directly() {
-    use barb::float::Format::Binary32;
-    use faun_machine::ir::Relation::FloatNotAbove;
-
+fn positive_threshold_follows_the_total_order() {
     let source = BELOW_ZERO.replace("x.cmp(0.0) == Lt", "(x * x).cmp(0.0) == Gt");
-    let emitted = Emitted::of(Stage::Target, &source);
-    let main = emitted.function("main!");
-    assert_eq!(
-        main.count(Pattern::Compare(FloatNotAbove(Binary32))),
-        1,
-        "{main:?}"
-    );
     let package = Package::new("positive-threshold", &source);
     for (bits, expected) in [
         (0_u32, 17),

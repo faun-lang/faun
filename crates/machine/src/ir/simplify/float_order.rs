@@ -124,42 +124,6 @@ impl Wrote<'_> {
         Some(self.compared(rebuild, b, comparison))
     }
 
-    /// A choice among constants by the order of two floats, as a branch on
-    /// the order's tag taken where the tag is worked out leaves it: the
-    /// choice of one constant or the other by one comparison.
-    pub(super) fn float_choice(
-        &self,
-        rebuild: &rewrite::Rebuild<'_>,
-        b: &mut Builder,
-        order: ValueId,
-    ) -> Option<ValueId> {
-        let source = rebuild.source();
-        let class = source.class(order);
-        let (leaves, operands) = self.order_leaves(source, order)?;
-        let [first, ..] = leaves;
-        let other = leaves.into_iter().find(|&leaf| leaf != first)?;
-        if leaves.iter().any(|&leaf| leaf != first && leaf != other) {
-            return None;
-        }
-        let test = Predicate::from_results(leaves.map(|leaf| leaf == first))?;
-        let comparison = self.ranked(source, test, operands, None)?;
-        let holds = self.compared(rebuild, b, comparison);
-        Some(
-            b.if_(
-                holds,
-                &[class],
-                |b| {
-                    let chosen = b.constant(class, first);
-                    b.yield_(&[chosen]);
-                },
-                |b| {
-                    let chosen = b.constant(class, other);
-                    b.yield_(&[chosen]);
-                },
-            )[0],
-        )
-    }
-
     /// Whether a comparison of two floats' ranks holds, written in place of
     /// the ranks.
     fn compared(
