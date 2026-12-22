@@ -113,7 +113,7 @@ DisplaySocket : [DisplaySocket(Handle)].(
   read_some! : (DisplaySocket, Nat) => Result(Chunk, ReceiveError)
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(DisplaySocket(socket), count) -> (
-    (bytes, answer) = socket.read!([], longest_read - (longest_read - count))
+    (bytes, answer) = socket.read!([], count.min(longest_read))
     filled(bytes, outcome(answer).map_error(receive_error))
   )
 
