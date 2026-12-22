@@ -506,69 +506,6 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
     }
 }
 
-impl<X: Copy + Eq, R: Register> Draft<X, R> {
-    /// Moving a comparison next to the branch that alone reads it lets the
-    /// branch read its flags rather than test a number written from them.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "counting every read, then one move per branch"
-    )]
-    pub fn sink_conditions(&mut self) {
-        let mut reads = vec![0_u32; self.widths.len()];
-        for inst in &self.instructions {
-            for &operand in &self.operands[inst.operands.range()] {
-                reads[operand.index()] += 1;
-            }
-        }
-        for block in &self.blocks {
-            match block.terminator {
-                Some(Terminator::Jump { args, .. }) => {
-                    for &arg in &self.operands[args.range()] {
-                        reads[arg.index()] += 1;
-                    }
-                }
-                Some(Terminator::Branch {
-                    condition,
-                    then_args,
-                    else_args,
-                    ..
-                }) => {
-                    reads[condition.index()] += 1;
-                    for &arg in self.operands[then_args.range()]
-                        .iter()
-                        .chain(&self.operands[else_args.range()])
-                    {
-                        reads[arg.index()] += 1;
-                    }
-                }
-                Some(Terminator::Return { values, .. }) => {
-                    for &value in &self.operands[values.range()] {
-                        reads[value.index()] += 1;
-                    }
-                }
-                Some(Terminator::Halt) | None => {}
-            }
-        }
-        for block in &mut self.blocks {
-            let Some(Terminator::Branch { condition, .. }) = block.terminator else {
-                continue;
-            };
-            if reads[condition.index()] != 1 {
-                continue;
-            }
-            let Some(at) = block.instructions.iter().position(|&inst| {
-                let inst = self.instructions[inst];
-                inst.result == Some(condition)
-                    && matches!(inst.opcode, Opcode::Equal | Opcode::Below)
-            }) else {
-                continue;
-            };
-            let inst = block.instructions.remove(at);
-            block.instructions.push(inst);
-        }
-    }
-}
-
 fn constant_branch<R>(
     terminator: &Terminator<R>,
     numbers: &HashMap<VReg, u64>,

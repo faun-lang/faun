@@ -46,6 +46,7 @@ fn rebuilt_node_reuses_its_block() {
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
+/// The tree of the round before is still to be read.
 #[test]
 fn shared_node_is_copied() {
     let cost = StepCost::of(
@@ -64,18 +65,18 @@ fn shared_node_is_copied() {
         bump(Leaf) -> Leaf
         bump(Node(left, key, right)) -> Node(bump(left), key + 1, bump(right))
 
-        rounds : (Tree, Nat, U32) -> U32
-        rounds(tree, 0, sum) -> sum + total(tree)
-        rounds(tree, left, sum) -> (
-          next = bump(tree)
-          rounds(next, left - 1, sum + total(tree))
-        )
+        rounds : (Tree, Tree, Nat, U32) -> U32
+        rounds(tree, _, 0, sum) -> sum + total(tree)
+        rounds(tree, older, left, sum) -> rounds(bump(tree), tree, left - 1, sum + total(older))
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> rounds(build(4, 1), input.stdin.size(), 0).inspect()
+        app(input) -> (
+          tree = build(4, 1)
+          rounds(tree, tree, input.stdin.size(), 0).inspect()
+        )
         ",
     );
-    assert_eq!(cost.printed(), "325620");
+    assert_eq!(cost.printed(), "322635");
     assert_eq!(cost.allocations(), NODES * STEPS, "{cost:?}");
 }
 

@@ -31,10 +31,9 @@
 //! parameter nothing reads is handed is pure work nothing needs, which a pass
 //! may leave out even where it would not have come back.
 
-use super::program::FunctionBody;
-use rustc_hash::FxHashMap as HashMap;
-
+use super::cleanup::Inert;
 use super::copy::{self, Scope};
+use super::program::FunctionBody;
 use super::{Atom, Body, Expr, ExprId, FnId, Local, Program};
 
 /// Hand each parameter nothing reads its caller's own in place of the value
@@ -123,7 +122,7 @@ fn read(program: &mut Program) -> Vec<Vec<bool>> {
     let entry = program.entry();
     let mut reader = Reader {
         program,
-        pure: super::calls::pure(program, &known),
+        inert: Inert::of(program, &known),
         read: program
             .functions()
             .iter()
@@ -134,7 +133,6 @@ fn read(program: &mut Program) -> Vec<Vec<bool>> {
                 vec![given; program.params(id).len()]
             })
             .collect(),
-        inert: HashMap::default(),
     };
     loop {
         let mut changed = false;
@@ -162,12 +160,9 @@ fn read(program: &mut Program) -> Vec<Vec<bool>> {
 
 struct Reader<'a> {
     program: &'a Program,
-    /// Indexed by definition: see [`super::calls::pure`].
-    pure: Vec<bool>,
+    inert: Inert,
     /// Indexed by definition, then parameter: whether it is read so far.
     read: Vec<Vec<bool>>,
-    /// Which matches may go unevaluated where nothing reads them.
-    inert: HashMap<ExprId, bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -211,7 +206,7 @@ impl Reader<'_> {
                 }
             }
             Expr::Call(callee, args) => {
-                if use_result == ResultUse::Required || !self.pure[callee.index()] {
+                if use_result == ResultUse::Required || !self.inert.pure[callee.index()] {
                     for (atom, &read) in program.atoms(args).iter().zip(&self.read[callee.index()])
                     {
                         if read {
@@ -221,7 +216,7 @@ impl Reader<'_> {
                 }
             }
             Expr::Match(on, arms) => {
-                if use_result == ResultUse::Required || !self.inert(id) {
+                if use_result == ResultUse::Required || !self.inert.is(program, id) {
                     locals[on.0.index()] = true;
                     for arm in program.arms(arms) {
                         let fields = program.fields(arm.ctor).len();
@@ -233,27 +228,5 @@ impl Reader<'_> {
                 }
             }
         }
-    }
-
-    /// Whether `id` may go unevaluated where nothing reads it, as cleanup
-    /// decides.
-    fn inert(&mut self, id: ExprId) -> bool {
-        if let Some(&known) = self.inert.get(&id) {
-            return known;
-        }
-        let program = self.program;
-        let inert = match program.expr(id) {
-            Expr::Call(called, _) => self.pure[called.index()],
-            Expr::Match(_, arms) => program.arms(arms).iter().all(|arm| {
-                program
-                    .bindings(arm.body.bindings)
-                    .iter()
-                    .chain([&arm.body.tail])
-                    .all(|&inner| self.inert(inner))
-            }),
-            Expr::Atom(..) | Expr::Static(..) | Expr::Con(..) => true,
-        };
-        self.inert.insert(id, inert);
-        inert
     }
 }

@@ -203,11 +203,11 @@ const SIZES: &[(&str, [usize; 3])] = &[
     // guarded rungs and the count down are larger than when the count came
     // straight from the host.
     ("a constant", [127, 17, 36]),
-    ("the count", [0, 8, 16]),
-    ("the count and a constant", [8, 11, 19]),
-    ("the low bits of a sum", [8, 9, 19]),
+    ("the count", [8, 8, 16]),
+    ("the count and a constant", [16, 11, 19]),
+    ("the low bits of a sum", [16, 9, 19]),
     ("the count under a guard", [24, 27, 26]),
-    ("the count and more", [24, 29, 29]),
+    ("the count and more", [32, 29, 29]),
     ("a shared intermediate", [32, 37, 41]),
     ("a count down", [56, 67, 97]),
     ("a greeting", [178, 51, 137]),

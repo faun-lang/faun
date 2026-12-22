@@ -155,7 +155,7 @@ pub(super) fn inline_loops(program: &mut Program) {
 
 /// Copy into each loop the small helpers it still calls: see
 /// [`Inlining::helper_loops`]. A copy meets the loop's own values, so each
-/// such loop is simplified again and what that leaves unread is removed.
+/// such loop is simplified again.
 pub(super) fn inline_helpers(program: &mut Program) {
     let limits = InlineLimits::for_program(program);
     let recognised = program.recognised().clone();
@@ -174,7 +174,6 @@ pub(super) fn inline_helpers(program: &mut Program) {
         Some(&loops),
     );
     resimplify(program, &loops);
-    super::cleanup::unused(program, &loops);
 }
 
 pub(super) fn reinline(program: &mut Program, changed: &[FnId]) {
@@ -232,10 +231,6 @@ pub(super) fn reread(program: &mut Program) {
             FoldLimits::default(),
             Some(&reading),
         );
-        // What was built only to be read through is no longer read, and a
-        // value left built would still count as read by what built it. The
-        // rest stays where cleanup placed it.
-        super::cleanup::unused(program, &reading);
     }
 }
 
