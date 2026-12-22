@@ -1060,6 +1060,13 @@ fn reads_contract_off_signature() {
 /// A program passing a routine a list of one `name`, a type around a number,
 /// made of a number nothing bounds.
 fn logs_list_of_unbounded(name: &str) -> barb::Program {
+    logs_list_of(name, None)
+}
+
+/// A program passing a routine a list of one `name`, a type around a number,
+/// made of `known` where it is given, and otherwise of a number nothing
+/// bounds.
+fn logs_list_of(name: &str, known: Option<u64>) -> barb::Program {
     let mut source = barb::Program::default();
     let host = source.declare_type("Host");
     source.define_type(host, &[constructor("Host", &[])]);
@@ -1085,8 +1092,12 @@ fn logs_list_of_unbounded(name: &str) -> barb::Program {
         source.ctor_at(list, 0),
         source.ctor_at(list, 1),
     );
+    let known = known.map(|value| source.intern_number(nat, value).unwrap());
     source.define(main, |b, args| {
-        let counted = b.call(count, &[args[0]]);
+        let counted = match known {
+            Some(value) => b.known(value),
+            None => b.call(count, &[args[0]]),
+        };
         let wrapped = b.con(wrap, &[counted]);
         let rest = b.con(nil, &[]);
         let listed = b.con(cons, &[wrapped, rest]);
@@ -1116,6 +1127,28 @@ fn holds_list_of_standard_bytes_a_byte_to_an_element() {
     );
     let error = lower_built(&logs_list_of_unbounded("Byte"), &routines).unwrap_err();
     assert!(error.contains("`log!` reads a byte string"), "{error}");
+}
+
+/// A list of `U32` that a routine reads is held four bytes to an element,
+/// even where its elements are known to be small, since the routine reads
+/// that width. The same list that no routine reads is held as narrow as its
+/// elements.
+#[test]
+fn holds_list_a_routine_reads_at_its_elements_width() {
+    let routines = Routines::builtin().with_word(64);
+    let word = Class::Bounded(barb::Bounds {
+        low: 0,
+        high: Some(u64::from(u32::MAX)),
+    });
+    let holds = |machine: &Program, class| {
+        machine
+            .shape_ids()
+            .any(|shape| machine.shaped(shape) == [class])
+    };
+    for known in [None, Some(5)] {
+        let machine = lower_built(&logs_list_of("U32", known), &routines).unwrap();
+        assert!(holds(&machine, word), "{known:?}");
+    }
 }
 
 /// A known value of a type whose step holds two fields beside its rest is

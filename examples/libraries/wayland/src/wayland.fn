@@ -1,0 +1,441 @@
+# A window on a Wayland compositor that shows pixels a program computed. It is
+# ordinary Faun over the host's `Display`: the protocol is bytes on a socket, and
+# the pixels are written to memory the compositor reads.
+
+package {}
+
+import std.host {Display, DisplaySocket, SharedMemory, DisplayError, Watcher, Event.*}
+import wire {Message, request, uint, int, string, split, word, fixed, text}
+import keys {usage, button}
+
+export {WaylandWindow, WindowError}
+
+# What opening a window can meet: no compositor, one the program may not reach
+# or that is not listening, one without a desktop's windows, or one that closed
+# the connection.
+WindowError = [NotFound, Denied, Refused, Unsupported, Disconnected, Other(Nat)]
+
+# A window. It never waits: a program has a watcher say when it may have events, as
+# the `poller` library does, reads them, and shows a picture each time one is `Draw`.
+WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
+  # A window with a title, which asks to be a size in pixels. It shows
+  # nothing until the first picture is presented.
+  open! : (Display, Str, Nat, Nat) => Result(WaylandWindow, WindowError)
+  open!(display, title, width, height) -> display.connect!() is (
+    Ok(socket) then introduced!(display, socket, title, width, height)
+    Error(error) then Error(window_error(error))
+  )
+
+  # Has `watcher` report `WindowChanged` whenever the window may have events. A
+  # window is watched once, before its events are read.
+  watched! : (WaylandWindow, Watcher) => (WaylandWindow, Watcher)
+  watched!(WaylandWindow(socket, memory, state), watcher) -> (
+    (watched, watching) = socket.watched!(watcher)
+    (WaylandWindow(watched, memory, state), watching)
+  )
+
+  # What has happened since it was last asked, without waiting. A compositor
+  # that is gone is a request to close, reported once.
+  events! : WaylandWindow => (WaylandWindow, List(Event))
+  events!(WaylandWindow(socket, memory, state)) -> (
+    heard = flushed!(socket, offered(received!(socket, state)))
+    (WaylandWindow(socket, memory, {events: [], *heard}), heard.events)
+  )
+
+  # Shows a picture of the size that the latest `Draw` asked for: a number to a
+  # pixel, its bytes from the least significant blue, green, red and one ignored,
+  # in rows from the top. A picture of another length, or one passed before the
+  # next `Draw`, is not shown.
+  present! : (WaylandWindow, List(U32)) => WaylandWindow
+  present!(WaylandWindow(socket, memory, state), pixels) if !is_drawable(state) | pixels.size() != state.width * state.height then WaylandWindow(socket, memory, state)
+  present!(WaylandWindow(socket, memory, state), pixels) -> (
+    fitted = fitted(state)
+    grown!(memory, fitted.pool, state.pool)
+    fitted.buffers.find(|buffer| buffer.is_busy.not()) is Ok(buffer) else return WaylandWindow(socket, memory, fitted)
+    _ = memory.write!(buffer.offset, pixels)
+    WaylandWindow(socket, memory, flushed!(socket, attached(fitted, buffer)))
+  )
+
+  # Closes the window and the connection.
+  close! : WaylandWindow => {}
+  close!(WaylandWindow(socket, memory, state)) -> (
+    flushed!(socket, torn_down(state))
+    _ = socket.close!()
+    _ = memory.close!()
+    {}
+  )
+)
+
+grown! : (SharedMemory, Nat, Nat) => {}
+grown!(memory, size, earlier) if size > earlier then (
+  _ = memory.resize!(size)
+  {}
+)
+grown!(_, _, _) -> {}
+
+window_error : DisplayError -> WindowError
+window_error(NotFound) -> NotFound
+window_error(Denied) -> Denied
+window_error(Refused) -> Refused
+window_error(Other(code)) -> Other(code)
+
+# Whether the compositor has said when to draw next.
+Callback : [Done, Pending(Nat)]
+
+# Whether a size the compositor proposed waits to be acknowledged with the
+# picture drawn at it.
+Configure : [Acknowledged, Unacknowledged(Nat)]
+
+# A picture's place in the shared memory, and whether the compositor still
+# reads it.
+Buffer = {id: Nat, width: Nat, height: Nat, offset: Nat, is_busy: Bool}
+
+# What the registry offers: its number for a global, its interface and version.
+Global = {name: Nat, interface: Str, version: Nat}
+
+# The objects a window asks for, by their ids, and zero for one not asked
+# for.
+Ids = {compositor: Nat, shm: Nat, wm_base: Nat, seat: Nat, surface: Nat, xdg_surface: Nat, toplevel: Nat, pool: Nat, pointer: Nat, keyboard: Nat}
+
+# Everything a window knows, as a value: the step from each message is pure, and
+# the effects only move bytes.
+State = {
+  ids: Ids,
+  globals: List(Global),
+  next_id: Nat,
+  free_ids: List(Nat),
+  incoming: List(U8),
+  outgoing: List(U8),
+  width: Nat,
+  height: Nat,
+  is_configured: Bool,
+  configure: Configure,
+  callback: Callback,
+  buffers: List(Buffer),
+  pool: Nat,
+  events: List(Event),
+  is_offered: Bool,
+  is_lost: Bool,
+}
+
+display : Nat
+display = 1
+
+registry : Nat
+registry = 2
+
+introduced! : (Display, DisplaySocket, Str, Nat, Nat) => Result(WaylandWindow, WindowError)
+introduced!(display, socket, title, width, height) -> (
+  greeted = answered!(socket, greeting(width, height))
+  if greeted.is_lost return (
+    _ = socket.close!()
+    Error(Disconnected)
+  )
+  bound(greeted, title) is Ok(state) else return (
+    _ = socket.close!()
+    Error(Unsupported)
+  )
+  pool = width * height * 8
+  display.share!(pool) is (
+    Ok(memory) then pooled!(socket, memory, state, pool)
+    Error(error) then (
+      _ = socket.close!()
+      Error(window_error(error))
+    )
+  )
+)
+
+# A window asking for the registry, and for a callback once the compositor has
+# sent each global in it.
+greeting : (Nat, Nat) -> State
+greeting(width, height) -> {
+  ids: {compositor: 0, shm: 0, wm_base: 0, seat: 0, surface: 0, xdg_surface: 0, toplevel: 0, pool: 0, pointer: 0, keyboard: 0},
+  globals: [],
+  next_id: 4,
+  free_ids: [],
+  incoming: [],
+  outgoing: request(display, 1, [uint(registry)]).concat(request(display, 0, [uint(3)])),
+  width,
+  height,
+  is_configured: False,
+  configure: Acknowledged,
+  callback: Pending(3),
+  buffers: [],
+  pool: 0,
+  events: [],
+  is_offered: False,
+  is_lost: False,
+}
+
+# The window's surface asked for, with the globals it needs bound, or
+# `Unsupported` where the compositor lacks one.
+bound : (State, Str) -> Result(State, [Unsupported])
+bound(state, title) -> (
+  compositor = global(state, "wl_compositor")?
+  shm = global(state, "wl_shm")?
+  wm_base = global(state, "xdg_wm_base")?
+  (first, compositor_id) = allocated(state)
+  (second, shm_id) = allocated(first)
+  (third, wm_base_id) = allocated(second)
+  (fourth, surface) = allocated(third)
+  (fifth, xdg_surface) = allocated(fourth)
+  (sixth, toplevel) = allocated(fifth)
+  binds = [binding(compositor, compositor_id), binding(shm, shm_id), binding(wm_base, wm_base_id)]
+  window = [
+    request(compositor_id, 0, [uint(surface)]),
+    request(wm_base_id, 2, [uint(xdg_surface), uint(surface)]),
+    request(xdg_surface, 1, [uint(toplevel)]),
+    request(toplevel, 2, [string(title)]),
+    request(surface, 6, []),
+  ]
+  ids = {compositor: compositor_id, shm: shm_id, wm_base: wm_base_id, surface, xdg_surface, toplevel, *sixth.ids}
+  with_window = sent({ids, *sixth}, binds.concat(window).flatten())
+  Ok(seated(with_window))
+)
+
+# The seat bound, where the compositor has one, to hear the pointer and keys.
+seated : State -> State
+seated(state) -> global(state, "wl_seat") is (
+  Ok(seat) then (
+    (next, id) = allocated(state)
+    sent({ids: {seat: id, *next.ids}, *next}, binding(seat, id))
+  )
+  Error(_) then state
+)
+
+global : (State, Str) -> Result(Global, [Unsupported])
+global(state, interface) -> state.globals.find(|offered| offered.interface == interface).map_error(|_| Unsupported)
+
+# A global bound at version one, which has every request and event a window
+# uses.
+binding : (Global, Nat) -> List(U8)
+binding(offered, id) -> request(registry, 0, [uint(offered.name), string(offered.interface), uint(1), uint(id)])
+
+# The pool of shared memory both buffers lie in, created by passing the memory
+# beside the request.
+pooled! : (DisplaySocket, SharedMemory, State, Nat) => Result(WaylandWindow, WindowError)
+pooled!(socket, memory, state, size) -> (
+  (pooling, pool) = allocated(flushed!(socket, state))
+  create = request(pooling.ids.shm, 0, [uint(pool), int(Int.of_nat(size))])
+  socket.write_some_sharing!(create, memory) is (
+    Ok(_) then Ok(WaylandWindow(socket, memory, {ids: {pool, *pooling.ids}, pool: size, *pooling}))
+    Error(_) then (
+      _ = socket.close!()
+      _ = memory.close!()
+      Error(Disconnected)
+    )
+  )
+)
+
+# A new object's id: the lowest the compositor has deleted, or the next.
+allocated : State -> (State, Nat)
+allocated(state) -> state.free_ids is (
+  [id, *rest] then ({free_ids: rest, *state}, id)
+  [] then ({next_id: state.next_id + 1, *state}, state.next_id)
+)
+
+sent : (State, List(U8)) -> State
+sent(state, bytes) -> {outgoing: state.outgoing.concat(bytes), *state}
+
+# Whether a picture can be shown: the compositor has said to draw, and has let go
+# of a buffer to draw in.
+is_drawable : State -> Bool
+is_drawable(state) -> state.is_configured & state.callback is Done & !state.is_lost & (!is_fitted(state) | state.buffers.any(|buffer| !buffer.is_busy))
+
+# The state asking for a picture, where one can be shown and none is asked for.
+offered : State -> State
+offered(state) if is_drawable(state) & !state.is_offered then {is_offered: True, *reported(state, Draw(state.width, state.height))}
+offered(state) -> state
+
+# Waits for the compositor until it has done what the state's callback is for, or is
+# gone. The connection is not watched yet.
+answered! : (DisplaySocket, State) => State
+answered!(socket, state) -> (
+  flushed = flushed!(socket, state)
+  if flushed.is_lost | flushed.callback is Done return flushed
+  answered!(socket, read!(socket, flushed).ok_or(flushed))
+)
+
+# Sends what the state has to send, or as much as the compositor has room for.
+flushed! : (DisplaySocket, State) => State
+flushed!(_, state) if state.outgoing.is_empty() then state
+flushed!(socket, state) -> socket.write_some!(state.outgoing) is (
+  Ok(count) then flushed!(socket, {outgoing: state.outgoing.drop(count), *state})
+  Error(WouldWait) then state
+  Error(_) then lost(state)
+)
+
+# Handles all that the compositor has sent.
+received! : (DisplaySocket, State) => State
+received!(_, state) if state.is_lost then state
+received!(socket, state) -> read!(socket, state) is (
+  Ok(next) then received!(socket, next)
+  Error(_) then state
+)
+
+# Handles some of what the compositor has sent, or fails where there is nothing yet.
+read! : (DisplaySocket, State) => Result(State, [Empty])
+read!(socket, state) -> socket.read_some!(4096) is (
+  Ok(Data(bytes)) then (
+    (messages, rest) = split(state.incoming.concat(bytes))
+    Ok(messages.fold({incoming: rest, *state}, handled))
+  )
+  Error(WouldWait) then Error(Empty)
+  _ then Ok(lost(state))
+)
+
+lost : State -> State
+lost(state) if state.is_lost then state
+lost(state) -> {is_lost: True, outgoing: [], *reported(state, CloseRequested)}
+
+# The state after a message from the compositor.
+handled : (State, Message) -> State
+handled(state, {object, opcode, arguments})
+  if object == display then from_display(state, opcode, arguments)
+  if object == registry then from_registry(state, opcode, arguments)
+  if state.callback is Pending(id) & object == id & opcode == 0 then {callback: Done, *state}
+  if object == state.ids.wm_base & opcode == 0 then sent(state, request(object, 3, [uint(word(arguments, 0))]))
+  if object == state.ids.xdg_surface & opcode == 0 then {is_configured: True, configure: Unacknowledged(word(arguments, 0)), is_offered: False, *state}
+  if object == state.ids.toplevel then from_toplevel(state, opcode, arguments)
+  if object == state.ids.seat & opcode == 0 then with_devices(state, word(arguments, 0))
+  if object == state.ids.pointer then from_pointer(state, opcode, arguments)
+  if object == state.ids.keyboard & opcode == 3 then with_key(state, word(arguments, 8), word(arguments, 12))
+  if opcode == 0 then released(state, object)
+  else state
+
+# An error ends the connection, and a deleted id may be used again.
+from_display : (State, Nat, List(U8)) -> State
+from_display(state, 0, _) -> lost(state)
+from_display(state, 1, arguments) -> {free_ids: state.free_ids.append(word(arguments, 0)), *state}
+from_display(state, _, _) -> state
+
+from_registry : (State, Nat, List(U8)) -> State
+from_registry(state, 0, arguments) -> (
+  (interface, after) = text(arguments, 4)
+  offered = {name: word(arguments, 0), interface, version: word(arguments, after)}
+  {globals: state.globals.append(offered), *state}
+)
+from_registry(state, _, _) -> state
+
+# A size of zero leaves the choice to the window.
+from_toplevel : (State, Nat, List(U8)) -> State
+from_toplevel(state, 0, arguments) -> (
+  (width, height) = (word(arguments, 0), word(arguments, 4))
+  if width == 0 | height == 0 then state else {width, height, *state}
+)
+from_toplevel(state, 1, _) -> reported(state, CloseRequested)
+from_toplevel(state, _, _) -> state
+
+# The pointer and the keyboard, asked for once the seat says it has them.
+with_devices : (State, Nat) -> State
+with_devices(state, capabilities) -> (
+  pointed = if (capabilities & 1) != 0 & state.ids.pointer == 0 then device(state, 0, |ids, id| {pointer: id, *ids}) else state
+  if (capabilities & 2) != 0 & pointed.ids.keyboard == 0 then device(pointed, 1, |ids, id| {keyboard: id, *ids}) else pointed
+)
+
+device : (State, Nat, (Ids, Nat) -> Ids) -> State
+device(state, opcode, named) -> (
+  (next, id) = allocated(state)
+  sent({ids: named(next.ids, id), *next}, request(state.ids.seat, opcode, [uint(id)]))
+)
+
+from_pointer : (State, Nat, List(U8)) -> State
+from_pointer(state, 0, arguments) -> reported(state, Pointer(fixed(arguments, 8), fixed(arguments, 12)))
+from_pointer(state, 2, arguments) -> reported(state, Pointer(fixed(arguments, 4), fixed(arguments, 8)))
+from_pointer(state, 3, arguments)
+  if word(arguments, 12) == 1 then reported(state, ButtonDown(button(word(arguments, 8))))
+  else reported(state, ButtonUp(button(word(arguments, 8))))
+from_pointer(state, _, _) -> state
+
+with_key : (State, Nat, Nat) -> State
+with_key(state, code, 1) -> reported(state, KeyDown(usage(code)))
+with_key(state, code, _) -> reported(state, KeyUp(usage(code)))
+
+reported : (State, Event) -> State
+reported(state, event) -> {events: state.events.append(event), *state}
+
+# A buffer the compositor no longer reads. Any other object's first event is
+# one the window does not need.
+released : (State, Nat) -> State
+released(state, object) -> {buffers: state.buffers.map(|buffer| if buffer.id == object then {is_busy: False, *buffer} else buffer), *state}
+
+is_fitted : State -> Bool
+is_fitted(state) -> state.buffers.size() == 2 & state.buffers.all(|buffer| buffer.width == state.width & buffer.height == state.height)
+
+# Two buffers at the size to draw, replacing any at another size, in a pool
+# grown to hold them. The memory under the pool must grow first.
+fitted : State -> State
+fitted(state) if is_fitted(state) then state
+fitted(state) -> (
+  picture = state.width * state.height * 4
+  destroyed = sent({buffers: [], *state}, state.buffers.flat_map(|buffer| request(buffer.id, 0, [])))
+  grown = if picture * 2 > state.pool then sent({pool: picture * 2, *destroyed}, request(state.ids.pool, 2, [int(Int.of_nat(picture * 2))])) else destroyed
+  (once, first) = allocated(grown)
+  (twice, second) = allocated(once)
+  buffers = [first, second].with_index().map(|(at, id)| {id, width: state.width, height: state.height, offset: at * picture, is_busy: False})
+  sent({buffers, *twice}, buffers.flat_map(|buffer| created(buffer, state.ids.pool)))
+)
+
+# XRGB8888, which is blue, green, red and one ignored byte in memory.
+created : (Buffer, Nat) -> List(U8)
+created(buffer, pool) -> request(pool, 0, [uint(buffer.id), int(Int.of_nat(buffer.offset)), int(Int.of_nat(buffer.width)), int(Int.of_nat(buffer.height)), int(Int.of_nat(buffer.width * 4)), uint(1)])
+
+# The buffer shown, with any size the compositor proposed acknowledged, and a
+# callback asked for when to draw next.
+attached : (State, Buffer) -> State
+attached(state, buffer) -> (
+  (next, callback) = allocated(state)
+  surface = state.ids.surface
+  acknowledged = state.configure is (
+    Unacknowledged(serial) then request(state.ids.xdg_surface, 4, [uint(serial)])
+    Acknowledged then []
+  )
+  requests = acknowledged.concat(request(surface, 1, [uint(buffer.id), int(0), int(0)])).concat(request(surface, 2, [int(0), int(0), int(Int.of_nat(buffer.width)), int(Int.of_nat(buffer.height))])).concat(request(surface, 3, [uint(callback)])).concat(request(surface, 6, []))
+  busy = next.buffers.map(|each| if each.id == buffer.id then {is_busy: True, *each} else each)
+  sent({buffers: busy, callback: Pending(callback), configure: Acknowledged, is_offered: False, *next}, requests)
+)
+
+# Every object the window asked for destroyed, the newest first.
+torn_down : State -> State
+torn_down(state) -> (
+  ids = state.ids
+  buffers = state.buffers.flat_map(|buffer| request(buffer.id, 0, []))
+  sent(state, buffers.concat(request(ids.pool, 1, [])).concat(request(ids.toplevel, 0, [])).concat(request(ids.xdg_surface, 0, [])).concat(request(ids.surface, 0, [])))
+)
+
+# A window whose seat, pointer and keyboard are bound, for the examples.
+listening : State
+listening = {ids: {seat: 9, pointer: 14, keyboard: 15, xdg_surface: 7, toplevel: 8, wm_base: 5, *greeting(320, 240).ids}, *greeting(320, 240)}
+
+# The events and requests one message makes.
+answered : Message -> (List(Event), List(U8))
+answered(message) -> (
+  state = handled({outgoing: [], *listening}, message)
+  (state.events, state.outgoing)
+)
+expect answered({object: 15, opcode: 3, arguments: [1, 2, 30, 1].flat_map(uint)}) == ([KeyDown(4)], [])
+expect answered({object: 15, opcode: 3, arguments: [1, 2, 103, 0].flat_map(uint)}) == ([KeyUp(82)], [])
+expect answered({object: 14, opcode: 2, arguments: uint(1).concat(int(2688)).concat(int(-256))}) == ([Pointer(10, -1)], [])
+expect answered({object: 14, opcode: 3, arguments: [1, 2, 0x110, 1].flat_map(uint)}) == ([ButtonDown(0)], [])
+expect answered({object: 14, opcode: 3, arguments: [1, 2, 0x111, 0].flat_map(uint)}) == ([ButtonUp(1)], [])
+expect answered({object: 8, opcode: 1, arguments: []}) == ([CloseRequested], [])
+expect answered({object: 5, opcode: 0, arguments: uint(77)}) == ([], request(5, 3, [uint(77)]))
+expect answered({object: 9, opcode: 0, arguments: uint(3)}) == ([], [])
+expect handled({ids: {seat: 9, *greeting(1, 1).ids}, outgoing: [], *greeting(1, 1)}, {object: 9, opcode: 0, arguments: uint(3)}).outgoing == request(9, 0, [uint(4)]).concat(request(9, 1, [uint(5)]))
+
+expect handled(listening, {object: 8, opcode: 0, arguments: [800, 600, 0].flat_map(uint)}).width == 800
+expect handled(listening, {object: 8, opcode: 0, arguments: [0, 0, 0].flat_map(uint)}).width == 320
+expect handled(listening, {object: 7, opcode: 0, arguments: uint(6)}).configure is Unacknowledged(6)
+expect handled(listening, {object: 1, opcode: 0, arguments: []}).is_lost
+expect handled(listening, {object: 3, opcode: 0, arguments: uint(0)}).callback is Done
+expect handled(listening, {object: 2, opcode: 0, arguments: uint(1).concat(string("wl_seat")).concat(uint(7))}).globals == [{name: 1, interface: "wl_seat", version: 7}]
+
+# A window that can be drawn in, and what it reports once each message is handled.
+ready : State
+ready = {callback: Done, is_configured: True, *listening}
+expect offered(listening).events == []
+expect offered(ready).events == [Draw(320, 240)]
+expect offered(offered(ready)).events == [Draw(320, 240)]
+expect offered(attached(fitted(ready), {id: 4, width: 320, height: 240, offset: 0, is_busy: False})).events == []
+expect offered(handled(offered(ready), {object: 7, opcode: 0, arguments: uint(6)})).events == [Draw(320, 240), Draw(320, 240)]
+expect lost(lost(ready)).events == [CloseRequested]

@@ -106,45 +106,6 @@ impl Simplify<'_> {
             .then_some((base, by))
     }
 
-    pub(super) fn exact_difference(
-        &self,
-        rebuild: &rewrite::Rebuild<'_>,
-        b: &mut Builder,
-        op: Op,
-        results: &[ValueId],
-    ) -> bool {
-        let Op::Binary {
-            op: Binary::Monus,
-            left,
-            right,
-        } = op
-        else {
-            return false;
-        };
-        let result = results[0];
-        let class = rebuild.source().class(result);
-        if !self.implied.never_stops[result.index()] {
-            return false;
-        }
-        let (left, right) = (rebuild.value(left), rebuild.value(right));
-        let difference =
-            if b.class(left).fits(class, self.word) && b.class(right).fits(class, self.word) {
-                b.binary_at(class, Binary::Sub, left, right)
-            } else {
-                // The difference is below the left operand, but may be below
-                // what either operand can be: `3109 - e` for `e` in
-                // `2151..4196` is under `958`.
-                let wide = self
-                    .word
-                    .widest(b.class(left), b.class(right))
-                    .down_to_zero();
-                let difference = b.binary_at(wide, Binary::Sub, left, right);
-                b.convert(class, difference)
-            };
-        rebuild.stands_for(result, difference);
-        true
-    }
-
     /// A number known before the program runs, converted: the number the
     /// conversion keeps, known for whatever reads it, and written as a
     /// constant where it is read as a word.
@@ -401,151 +362,6 @@ impl Simplify<'_> {
         true
     }
 
-    /// Every bit of a sixty-four-bit word less `x`, where `x` is held in the
-    /// word, is `x` with every bit flipped: an exclusive or, which takes no
-    /// borrow from one digit to the next where a target holds the word in
-    /// several, as a 16-bit or 32-bit one does. The ones go first, so a
-    /// machine flipping in place flips them rather than `x`, which may
-    /// still be read.
-    pub(super) fn complemented(
-        &self,
-        rebuild: &rewrite::Rebuild<'_>,
-        b: &mut Builder,
-        left: ValueId,
-        right: ValueId,
-        result: ValueId,
-    ) -> bool {
-        let source = rebuild.source();
-        let class = source.class(result);
-        let in_word = class.facts().and_then(|facts| facts.high) == Some(u64::MAX);
-        if !in_word || self.number(left) != Some(u64::MAX) || !self.no_less(source, left, right) {
-            return false;
-        }
-        let flipped = b.binary_at(
-            class,
-            Binary::Xor,
-            rebuild.value(left),
-            rebuild.value(right),
-        );
-        rebuild.stands_for(result, flipped);
-        true
-    }
-
-    /// A number added to a difference from a number, in a sixty-four-bit
-    /// word, is the difference from their sum: `(c - x) + k` is
-    /// `(c + k) - x`, the sum taken in the word. The difference is one that
-    /// never borrows: a word's, a monus whose left is at least the most its
-    /// right can be, or every bit flipped, which is every bit less it. So `!x +
-    /// 1`, every bit less `x` and one more, is
-    /// `0 - x`, the negation the word holds, with nothing written for it.
-    pub(super) fn folded_past(
-        &self,
-        rebuild: &rewrite::Rebuild<'_>,
-        b: &mut Builder,
-        difference: ValueId,
-        added: ValueId,
-        result: ValueId,
-    ) -> bool {
-        let source = rebuild.source();
-        let class = source.class(result);
-        let in_word = |class: Class| class.facts().and_then(|facts| facts.high) == Some(u64::MAX);
-        let Some(k) = self.number(added) else {
-            return false;
-        };
-        let Some((Op::Binary { op, left, right }, bounded)) = self.wrote.typed(difference) else {
-            return false;
-        };
-        let (left, right) = match op {
-            Binary::Xor if self.number(right) == Some(u64::MAX) => (right, left),
-            _ => (left, right),
-        };
-        let never_borrows = match op {
-            Binary::Sub => in_word(bounded),
-            Binary::Monus => self.no_less(source, left, right),
-            Binary::Xor => in_word(bounded) && self.number(left) == Some(u64::MAX),
-            _ => false,
-        };
-        let Some(c) = self.number(left) else {
-            return false;
-        };
-        if !in_word(class) || !never_borrows {
-            return false;
-        }
-        let from = b.constant(class, c.wrapping_add(k));
-        let folded = b.binary_at(class, Binary::Sub, from, rebuild.value(right));
-        rebuild.stands_for(result, folded);
-        true
-    }
-
-    /// `(x + c) - k`, where the sum and the difference are exact, is `x`
-    /// moved by the constants' difference, and so is a monus, which keeps
-    /// its floor where `k` is the larger: `x` less what `k` exceeds `c` by
-    /// reaches zero exactly where the original does. A window `d` rows down
-    /// from `y - 3` reads `y + d - 3`, which is `y` itself at its centre.
-    pub(super) fn offset_difference(
-        &self,
-        rebuild: &rewrite::Rebuild<'_>,
-        b: &mut Builder,
-        op: Binary,
-        sum: ValueId,
-        taken: ValueId,
-        result: ValueId,
-    ) -> bool {
-        let source = rebuild.source();
-        let class = source.class(result);
-        let Some(k) = self.number(taken) else {
-            return false;
-        };
-        let Some((x, c)) = self.exact_sum(sum) else {
-            return false;
-        };
-        if !exact(class) {
-            return false;
-        }
-        // A sum or difference reads its operands at its own class, which a
-        // monus need not.
-        let high = |class: Class| class.facts().and_then(|facts| facts.high);
-        let read = high(source.class(x))
-            .zip(high(class))
-            .is_some_and(|(x, most)| x <= most);
-        let x = rebuild.value(x);
-        let moved = match c.cmp(&k) {
-            std::cmp::Ordering::Equal => b.convert(class, x),
-            std::cmp::Ordering::Greater if read => {
-                let by = constant(b, c - k);
-                b.binary_at(class, Binary::Add, x, by)
-            }
-            std::cmp::Ordering::Less if read || op == Binary::Monus => {
-                let by = constant(b, k - c);
-                b.binary_at(class, op, x, by)
-            }
-            _ => return false,
-        };
-        rebuild.stands_for(result, moved);
-        true
-    }
-
-    /// `sum` as `x + c`, a value and a constant, where the sum is exact.
-    fn exact_sum(&self, sum: ValueId) -> Option<(ValueId, u64)> {
-        let (
-            Op::Binary {
-                op: Binary::Add,
-                left,
-                right,
-            },
-            added,
-        ) = self.wrote.typed(sum)?
-        else {
-            return None;
-        };
-        let (x, c) = match (self.number(left), self.number(right)) {
-            (None, Some(c)) => (left, c),
-            (Some(c), None) => (right, c),
-            _ => return None,
-        };
-        exact(added).then_some((x, c))
-    }
-
     /// `x - c == k` is `x == c + k`. Lowering writes a difference only where
     /// it does not wrap, so taking `c` off is undone by adding it back, and
     /// a run of differences, each taking a constant off the last, is undone
@@ -613,45 +429,6 @@ impl Simplify<'_> {
         }
     }
 
-    /// A constant-bound comparison requires room for the next value in the
-    /// operand's width. For dynamic bounds, see [`Self::not_below`].
-    pub(super) fn at_most(
-        &self,
-        rebuild: &rewrite::Rebuild<'_>,
-        b: &mut Builder,
-        left: ValueId,
-        right: ValueId,
-        result: ValueId,
-    ) -> bool {
-        if self.number(right) != Some(0) {
-            return false;
-        }
-        let Some(Op::Binary {
-            op: Binary::Monus,
-            left: value,
-            right: bound,
-        }) = self.wrote.op(left)
-        else {
-            return false;
-        };
-        let Some(next) = self.number(bound).and_then(|bound| bound.checked_add(1)) else {
-            return self.not_below(rebuild, b, BoundTest { value, bound }, left, result);
-        };
-        if !Self::holds(rebuild.source().class(value), next, self.word_bits) {
-            return false;
-        }
-        let next = b.constant(
-            Class::Bounded(Bounds {
-                low: next,
-                high: Some(next),
-            }),
-            next,
-        );
-        let less = b.compare(Relation::Less, rebuild.value(value), next);
-        rebuild.stands_for(result, less);
-        true
-    }
-
     /// The value and bound of `value ∸ bound == 0`, where that is
     /// `condition`, nothing else reads it or the difference, and both are
     /// words.
@@ -684,30 +461,6 @@ impl Simplify<'_> {
         .then_some(BoundTest { value, bound })
     }
 
-    /// With no other users of the difference, one comparison replaces both
-    /// the subtraction and the zero test.
-    fn not_below(
-        &self,
-        rebuild: &rewrite::Rebuild<'_>,
-        b: &mut Builder,
-        BoundTest { value, bound }: BoundTest,
-        difference: ValueId,
-        result: ValueId,
-    ) -> bool {
-        let in_a_word = |at: ValueId| match rebuild.source().class(at) {
-            Class::Word => true,
-            class => class.facts().is_some_and(|facts| facts.high.is_some()),
-        };
-        if self.uses[difference.index()] != 1 || !in_a_word(value) || !in_a_word(bound) {
-            return false;
-        }
-        let below = b.compare(Relation::Less, rebuild.value(bound), rebuild.value(value));
-        let zero = b.constant(Class::Bounded(Bounds::at(0)), 0);
-        let no_more = b.compare(Relation::Equal, below, zero);
-        rebuild.stands_for(result, no_more);
-        true
-    }
-
     pub(super) fn places(&self, value: ValueId) -> Option<u32> {
         let number = self.number(value)?;
         number.is_power_of_two().then(|| number.trailing_zeros())
@@ -734,47 +487,6 @@ impl Simplify<'_> {
                 };
                 fits.then_some(number)
             })
-    }
-
-    /// A natural difference reaches zero exactly when the value is at most
-    /// the bound. A nested `Succ(Succ(_))` pattern can produce this shape.
-    pub(super) fn natural_at_most(
-        &self,
-        rebuild: &rewrite::Rebuild<'_>,
-        b: &mut Builder,
-        left: ValueId,
-        right: ValueId,
-        result: ValueId,
-    ) -> bool {
-        let Some((
-            Op::Binary {
-                op: Binary::Sub,
-                left: value,
-                right: bound,
-            },
-            Class::Natural,
-        )) = self.wrote.typed(left)
-        else {
-            return false;
-        };
-        let next = self
-            .natural_number(bound)
-            .and_then(|bound| bound.checked_add(1));
-        let (Some(next), Some(0)) = (next, self.natural_number(right)) else {
-            return false;
-        };
-        let next = b.constant(Class::Natural, next);
-        let less = b.compare(Relation::Less, rebuild.value(value), next);
-        rebuild.stands_for(result, less);
-        true
-    }
-
-    fn natural_number(&self, value: ValueId) -> Option<u64> {
-        match self.wrote.typed(value)? {
-            (Op::Constant { value }, Class::Natural) => Some(value),
-            (Op::Convert { value: from }, Class::Natural) => self.number(from),
-            _ => None,
-        }
     }
 
     /// The address and offset that reach what `offset` from `address` does
@@ -1590,20 +1302,4 @@ fn narrow(b: &mut Builder, op: Binary, p: ValueId, q: ValueId) -> Option<ValueId
         }
     });
     Some(b.binary_at(bounded, op, p, q))
-}
-
-/// Whether `class` is a bounded number that does not wrap.
-fn exact(class: Class) -> bool {
-    matches!(class, Class::Bounded(_)) && !class.wraps()
-}
-
-/// `n` as a constant whose class holds only `n`.
-fn constant(b: &mut Builder, n: u64) -> ValueId {
-    b.constant(
-        Class::Bounded(Bounds {
-            low: n,
-            high: Some(n),
-        }),
-        n,
-    )
 }

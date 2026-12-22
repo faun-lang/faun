@@ -567,60 +567,6 @@ fn division_carries_a_lone_or_branched_quotient() {
     }
 }
 
-#[test]
-fn local_passes_defer_quotient_carry_to_global_pruning() {
-    let passes = super::FinalPasses {
-        choices: false,
-        remainders: false,
-        word: 64,
-    };
-    assert!(passes.run(&divided(3, 1)).is_none());
-    let source = divided(3, 2);
-    let result = passes.run(&source).unwrap();
-    validate(&result).unwrap();
-    assert_eq!(
-        returned(&result, result.entry()),
-        returned(&source, source.entry())
-    );
-}
-
-#[test]
-fn local_passes_reuse_storage_across_different_bodies() {
-    let (mut source, main) = Program::new("main");
-    let helpers =
-        ["one", "two", "three"].map(|name| source.declare(name, &[Class::Word], &[Class::Word]));
-    for (id, step) in helpers.into_iter().zip(1..=3) {
-        source.define(id, |b, args| {
-            let zero = b.constant(Class::Word, 0);
-            let one = b.constant(Class::Word, 1);
-            let increment = b.constant(Class::Word, step);
-            let result = b.loop_(&[args[0], zero, increment], &[Class::Word], |b, state| {
-                let done = b.compare(Relation::Equal, state[0], zero);
-                b.exit_if(done, |b| b.break_(&[state[1]]));
-                let next = b.binary(Binary::Sub, state[0], one);
-                let sum = b.binary(Binary::Add, state[1], state[2]);
-                b.continue_(&[next, sum, state[2]]);
-            });
-            b.ret(&result);
-        });
-    }
-    source.define(main, |b, _| {
-        let mut n = b.constant(Class::Word, 4);
-        for helper in helpers {
-            n = b.call(helper, &[n])[0];
-        }
-        b.ret(&[n]);
-    });
-    let passes = super::FinalPasses {
-        choices: true,
-        remainders: true,
-        word: 64,
-    };
-    let result = passes.run(&source).unwrap();
-    validate(&result).unwrap();
-    assert_eq!(returned(&result, main), returned(&source, main));
-}
-
 fn minimum(x: &mut Builder, first: ValueId, second: ValueId) -> ValueId {
     let below = x.compare(Relation::Less, first, second);
     x.if_(

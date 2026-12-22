@@ -4,9 +4,9 @@
 import shared.types {Chunk, Address, Change, CloseError, BindError, AcceptError, ReceiveError, SendError, LinesError, WatchError}
 import shared.streams {filled, send_everything!}
 import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
-import calls {Handle, Stops, number, open_socket!, outcome, bind_error, reuse!, sockaddr, close_error, accept!, accepts_again, accept_error, send_error, longest_read, receive_error, open_watcher!, register!, changes!, catch_stops!}
+import calls {Handle, Queue, Stops, number, open_socket!, outcome, bind_error, reuse!, sockaddr, close_error, accept!, accepts_again, accept_error, send_error, longest_read, receive_error, open_watcher!, register!, changes!, catch_stops!}
 
-export {Listen.*, TcpListener, TcpStream, Signals.*, Watcher, Stops, start_watcher!}
+export {Listen.*, TcpListener, TcpStream, Signals.*, Watcher.*, Stops, start_watcher!}
 
 # The capability to listen for TCP connections.
 Listen : [Listen].(
@@ -160,10 +160,10 @@ received!(socket, count) -> (
 # watcher.
 Signals : [Signals]
 
-# A source of socket readiness events and stop requests. Watched sockets
+# A source of socket, window and stop events. Watched sockets
 # never wait. Each transition to readiness produces one notification.
 # Read, write or accept until `Error(WouldWait)` before waiting again.
-Watcher : [Watcher(Handle)].(
+Watcher : [Watcher(Queue)].(
   # Registers the listener and returns its watched value. The watcher reports
   # readiness by socket identifier.
   watch_listener! : (Watcher, TcpListener) => TcpListener
@@ -189,13 +189,13 @@ Watcher : [Watcher(Handle)].(
 
   # Waits for changes and returns the events. A nonpositive timeout checks
   # immediately. Positive timeouts round up to milliseconds and are capped at
-  # one day.
+  # one day. Register a window with its `watched!` method.
   wait! : (Watcher, Duration) => List(Change)
   wait!(Watcher(watcher), timeout) -> changes!(watcher, milliseconds(timeout))
 
   # Closes the watcher and leaves its sockets open.
   close! : Watcher => Result({}, CloseError)
-  close!(Watcher(watcher)) -> closing!(watcher)
+  close!(Watcher(watcher)) -> outcome(watcher.close!()).map(|_| {}).map_error(close_error)
 )
 
 start_watcher! : {} => Result(Watcher, WatchError)
@@ -203,7 +203,7 @@ start_watcher!(_) -> (
   opened_watcher(open_watcher!({}))
 )
 
-opened_watcher : Result(Handle, Nat) -> Result(Watcher, WatchError)
+opened_watcher : Result(Queue, Nat) -> Result(Watcher, WatchError)
 opened_watcher(Ok(watcher)) -> Ok(Watcher(watcher))
 opened_watcher(Error(code)) -> Error(Other(code))
 

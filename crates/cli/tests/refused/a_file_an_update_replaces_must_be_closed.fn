@@ -1,0 +1,19 @@
+import std.host {Files, File, Mode.*, OpenError}
+
+Log = {file: File, lines: Nat}
+
+rotated! : (Files, Log) => Result(Log, OpenError)
+rotated!(files, log) -> files.open!("next", Overwrite) is (
+  Ok(next) then Ok({file: next, *log})
+  Error(error) then (
+    _ = log.file.close!()
+    Error(error)
+  )
+)
+
+main!(host) -> (
+  host.files.open!("first", Overwrite) is Ok(file) else return host.exit!(1)
+  rotated!(host.files, {file, lines: 0}) is Ok(log) else return host.exit!(1)
+  _ = log.file.close!()
+  host.exit!(0)
+)

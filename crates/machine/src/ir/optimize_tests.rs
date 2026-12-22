@@ -1047,38 +1047,6 @@ fn preserves_mask_with_gap() {
     );
 }
 
-#[test]
-fn compares_operands_for_zero_difference() {
-    for value in [100u64, 200, 201, 300] {
-        let (mut p, main) = test_support::program("main");
-        p.define(main, |b, _| {
-            let class = Class::fixed(9);
-            let held = unknown(b, class, value);
-            let bound = b.constant(class, 200);
-            let rest = b.binary_at(class, Binary::Monus, held, bound);
-            let zero = b.constant(class, 0);
-            let at_most = b.compare(Relation::Equal, rest, zero);
-            b.ret(&[at_most]);
-        });
-        let held = settled(&p);
-        let monus = |op: &Op| {
-            matches!(
-                *op,
-                Op::Binary {
-                    op: Binary::Monus,
-                    ..
-                }
-            )
-        };
-        assert_eq!(count(&held, monus), 0, "{value}");
-        assert_eq!(
-            returns(&held),
-            BigUint::from(u8::from(value <= 200)),
-            "{value}"
-        );
-    }
-}
-
 /// `held - 1 - 1 == asked`, for `held` of `class`.
 fn twice_less(class: Class, number: u64, asked: u64) -> Program {
     let (mut p, main) = test_support::program("main");
@@ -1204,99 +1172,6 @@ fn answers_the_last_number_a_count_can_be() {
     // A count of at most two that is not zero and not one is two; a count
     // of at most three is asked whether it is two.
     assert_eq!(branches_counted_to(2) + 1, branches_counted_to(3));
-}
-
-/// `3109 ∸ e`, for `e` known only to be in `2151..4196`, with the monus
-/// under `e < 3109` or not.
-fn exponent_difference(e: u64, guarded: bool) -> Program {
-    let (mut p, main) = test_support::program("main");
-    p.define(main, |b, _| {
-        let exponent = Class::Bounded(Bounds {
-            low: 2151,
-            high: Some(4196),
-        });
-        let difference = Class::Bounded(Bounds {
-            low: 0,
-            high: Some(958),
-        });
-        let e = unknown(b, exponent, e);
-        let top = b.constant(
-            Class::Bounded(Bounds {
-                low: 3109,
-                high: Some(3109),
-            }),
-            3109,
-        );
-        let answer = if guarded {
-            let below = b.compare(Relation::Less, e, top);
-            b.if_(
-                below,
-                &[Class::Word],
-                |b| {
-                    let held = b.binary_at(difference, Binary::Monus, top, e);
-                    let held = b.convert(Class::Word, held);
-                    b.yield_(&[held]);
-                },
-                |b| {
-                    let none = b.constant(Class::Word, 0);
-                    b.yield_(&[none]);
-                },
-            )[0]
-        } else {
-            let held = b.binary_at(difference, Binary::Monus, top, e);
-            b.convert(Class::Word, held)
-        };
-        b.ret(&[answer]);
-    });
-    p
-}
-
-/// A guarded monus becomes a subtraction. Its operands do not fit the
-/// difference's class, so it is computed wider and converted, in a class
-/// that holds the difference: `0..4196`, not the operands' `2151..4196`.
-#[test]
-fn subtracts_guarded_difference_below_its_operands() {
-    for e in [2151, 2152, 3000, 3108, 3109, 4196] {
-        let held = settled(&exponent_difference(e, true));
-        let monus = |op: &Op| {
-            matches!(
-                *op,
-                Op::Binary {
-                    op: Binary::Monus,
-                    ..
-                }
-            )
-        };
-        assert_eq!(count(&held, monus), 0, "{e}");
-        assert_eq!(
-            returns(&held),
-            BigUint::from(3109u64.saturating_sub(e)),
-            "{e}"
-        );
-    }
-}
-
-/// Without the guard the monus may stop at zero, so it stays one.
-#[test]
-fn keeps_unguarded_difference_a_monus() {
-    for e in [2151, 3108, 3109, 4196] {
-        let held = settled(&exponent_difference(e, false));
-        let monus = |op: &Op| {
-            matches!(
-                *op,
-                Op::Binary {
-                    op: Binary::Monus,
-                    ..
-                }
-            )
-        };
-        assert_eq!(count(&held, monus), 1, "{e}");
-        assert_eq!(
-            returns(&held),
-            BigUint::from(3109u64.saturating_sub(e)),
-            "{e}"
-        );
-    }
 }
 
 #[test]
@@ -1851,39 +1726,6 @@ fn shifts_word_for_proven_power_of_two_divisor() {
 }
 
 #[test]
-fn folds_twos_complement_negation() {
-    let word = Class::Bounded(Bounds {
-        low: 0,
-        high: Some(u64::MAX),
-    });
-    let (mut p, main) = test_support::program_with_params("main", &[("x", word)]);
-    p.bind_layout(super::Layout { word_bits: 64 })
-        .expect("a layout the program allows");
-    p.define(main, |b, args| {
-        let ones = b.constant(word, u64::MAX);
-        let flipped = b.binary_at(word, Binary::Monus, ones, args[0]);
-        let one = b.constant(Class::Bounded(Bounds::at(1)), 1);
-        let negated = b.binary_at(word, Binary::Add, flipped, one);
-        let kept = b.binary_at(word, Binary::And, args[0], negated);
-        b.ret(&[kept]);
-    });
-    validate(&p).unwrap();
-    let held = optimize(&p);
-    validate(&held).unwrap();
-    let binaries = |expected: Binary| {
-        count(
-            &held,
-            |op| matches!(*op, Op::Binary { op, .. } if op == expected),
-        )
-    };
-    assert_eq!(
-        [Binary::Monus, Binary::Sub, Binary::Add].map(binaries),
-        [0, 1, 0],
-        "{held:?}"
-    );
-}
-
-#[test]
 fn reuses_comparison_from_enclosing_branch() {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
@@ -1917,42 +1759,6 @@ fn reuses_comparison_from_enclosing_branch() {
     let held = settled(&p);
     assert_eq!(count(&held, is_if), 1, "only the outer branch is asked");
     assert_eq!(returns(&held), BigUint::from(30u8), "10 then 20");
-}
-
-#[test]
-fn uses_subtraction_when_branch_proves_no_saturation() {
-    let (mut p, main) = test_support::program("main");
-    p.define(main, |b, _| {
-        let n = opaque(b, 9);
-        let two = b.constant(Class::Word, 2);
-        let eight = b.constant(Class::Word, 8);
-        let below = b.compare(Relation::Less, n, eight);
-        let guarded = b.if_(
-            below,
-            &[Class::Word],
-            |b| {
-                let held = b.constant(Class::Word, 0);
-                b.yield_(&[held]);
-            },
-            |b| {
-                let held = b.binary(Binary::Monus, n, two);
-                b.yield_(&[held]);
-            },
-        )[0];
-        b.ret(&[guarded]);
-    });
-    let held = settled(&p);
-    let monus = |op: &Op| {
-        matches!(
-            *op,
-            Op::Binary {
-                op: Binary::Monus,
-                ..
-            }
-        )
-    };
-    assert_eq!(count(&held, monus), 0, "the difference is plain");
-    assert_eq!(returns(&held), BigUint::from(7u8));
 }
 
 #[test]
@@ -3030,44 +2836,6 @@ fn releases_after_a_sum_of_what_was_read() {
 #[test]
 fn releases_before_a_product() {
     assert!(super::late_releases(&read_then_released(Binary::Mul)).is_none());
-}
-
-/// `(x + c) - k` moves `x` once by the constants' difference, or not at all
-/// where they are equal; a monus keeps its floor. The difference may need
-/// more bits than the result. A sum that may wrap keeps both steps, and so
-/// does one whose addend its result cannot read.
-#[test]
-fn moves_an_offset_sum_once() {
-    let program = |op, x, c, k, sum: Class, result: Class| {
-        let (mut p, main) = test_support::program("main");
-        p.define(main, |b, _| {
-            let x = unknown(b, Class::fixed(8), x);
-            let c = b.constant(Class::fixed(8), c);
-            let added = b.binary_at(sum, Binary::Add, x, c);
-            let k = b.constant(Class::fixed(8), k);
-            let moved = b.binary_at(result, op, added, k);
-            let answer = b.convert(Class::Word, moved);
-            b.ret(&[answer]);
-        });
-        p
-    };
-    let binaries = |p: &Program| count(p, |op| matches!(*op, Op::Binary { .. }));
-    for (op, x, c, k, result, left) in [
-        (Binary::Sub, 7, 3, 3, WIDE, 0),
-        (Binary::Sub, 7, 4, 3, WIDE, 1),
-        (Binary::Sub, 7, 2, 3, WIDE, 1),
-        (Binary::Monus, 7, 3, 3, WIDE, 0),
-        (Binary::Monus, 7, 5, 3, WIDE, 1),
-        (Binary::Monus, 1, 1, 3, WIDE, 1),
-        (Binary::Monus, 7, 1, 3, WIDE, 1),
-        (Binary::Monus, 20, 9, 26, Class::fixed(3), 1),
-        (Binary::Monus, 30, 30, 2, Class::fixed(6), 2),
-    ] {
-        let held = settled(&program(op, x, c, k, WIDE, result));
-        assert_eq!(binaries(&held), left, "{op:?} of {x} + {c} and {k}");
-    }
-    let wraps = settled(&program(Binary::Monus, 7, 3, 3, Class::fixed(64), WIDE));
-    assert_eq!(binaries(&wraps), 2);
 }
 
 /// A release waits past a difference that cannot fall below zero, and over

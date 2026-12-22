@@ -25,6 +25,8 @@ pub(super) use externals::byte_stored;
 use externals::contract;
 use externals::declared_bounds;
 use externals::leaf_names;
+use externals::number;
+use externals::numbers_element;
 use externals::pieces_shaped;
 use externals::provided;
 mod ascii;
@@ -664,7 +666,12 @@ fn below(b: &super::Builder, index: ValueId, len: ValueId) -> bool {
 impl Storage {
     fn carried(self) -> bool {
         match self {
-            Self::Scalar | Self::Cell(_) | Self::Flat(_) | Self::Seq(_) | Self::Tagged(_) => true,
+            Self::Scalar
+            | Self::Exact
+            | Self::Cell(_)
+            | Self::Flat(_)
+            | Self::Seq(_)
+            | Self::Tagged(_) => true,
             Self::Erased => false,
             Self::Undemanded => panic!("a lowered type must have been demanded"),
         }
@@ -672,7 +679,7 @@ impl Storage {
 
     fn representation(self, bounds: barb::Bounds) -> Option<Carried> {
         match self {
-            Self::Scalar => Some(Carried::One(width(bounds))),
+            Self::Scalar | Self::Exact => Some(Carried::One(width(bounds))),
             Self::Cell(ty) => Some(Carried::One(Class::Cell(ty))),
             Self::Flat(leaves) | Self::Tagged(leaves) | Self::Seq(leaves) => {
                 Some(Carried::Flat(leaves))

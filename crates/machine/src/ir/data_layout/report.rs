@@ -511,12 +511,16 @@ fn value_details(
     let words = u64::from(word_bits / 8);
     let details = match storage {
         Storage::Undemanded | Storage::Erased => return None,
-        Storage::Scalar => (
+        Storage::Scalar | Storage::Exact => (
             "scalar",
             None,
             None,
             "see numeric class",
-            "scalar width follows the value's bounds",
+            if storage == Storage::Exact {
+                "a routine reads lists of it at its type's width"
+            } else {
+                "scalar width follows the value's bounds"
+            },
         ),
         Storage::Cell(_) => (
             "cell",

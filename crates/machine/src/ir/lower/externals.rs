@@ -166,7 +166,7 @@ pub(super) fn declared_bounds(program: &barb::Program, ty: barb::TypeId) -> barb
     clippy::option_option,
     reason = "a type may be no number, or a number of any size"
 )]
-fn number(program: &barb::Program, mut ty: barb::TypeId) -> Option<Option<u16>> {
+pub(super) fn number(program: &barb::Program, mut ty: barb::TypeId) -> Option<Option<u16>> {
     for _ in 0..=program.types().len() {
         match program.name(program.type_(ty).name) {
             "U8" => return Some(Some(8)),
@@ -334,18 +334,24 @@ pub(super) fn pieces_shaped(program: &barb::Program, id: barb::TypeId) -> bool {
 }
 
 pub(super) fn byte_shaped(program: &barb::Program, id: barb::TypeId) -> bool {
-    let Some(id) = peeled(program, id) else {
-        return false;
+    numbers_element(program, id).is_some()
+}
+
+/// The type of the elements of a sequence of numbers: what a routine reads
+/// one element at a time.
+pub(super) fn numbers_element(program: &barb::Program, id: barb::TypeId) -> Option<barb::TypeId> {
+    let barb::TypeShape::Sequence { element, .. } = barb::type_shape(program, peeled(program, id)?)
+    else {
+        return None;
     };
-    let barb::TypeShape::Sequence { element, .. } = barb::type_shape(program, id) else {
-        return false;
-    };
-    peeled(program, element).is_some_and(|element| {
-        matches!(
-            barb::type_shape(program, element),
-            barb::TypeShape::Natural { .. }
-        )
-    })
+    peeled(program, element)
+        .is_some_and(|held| {
+            matches!(
+                barb::type_shape(program, held),
+                barb::TypeShape::Natural { .. }
+            )
+        })
+        .then_some(element)
 }
 
 pub(in crate::ir) fn byte_stored(

@@ -1,6 +1,6 @@
 # The types every target shares, and what they mean.
 
-export {Bytes, Chunk, Mode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, sockaddr, dbg_hidden}
+export {Bytes, Chunk, Mode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, Event.*, sockaddr, dbg_hidden}
 
 
 # A sequence of bytes.
@@ -189,12 +189,22 @@ SendError = [Reset, BrokenPipe, TimedOut, WouldWait, Other(Nat)]
 # A failure to open a watcher or register for stop requests.
 WatchError = [Other(Nat)]
 
-# A socket readiness event identified by socket ID, or a request to stop
-# the program. A socket failure signals both readability and writability.
-Change : [Readable(Nat), Writable(Nat), Stopping].(
+# A socket readiness event, a stop request or a notice that a window may
+# have events. A socket failure signals both readability and writability.
+Change : [Readable(Nat), Writable(Nat), Stopping, WindowChanged].(
   # Returns whether the events have the same tag and, for socket events, the
   # same identifier.
   equals : (Change, Change) -> Bool
+)
+
+# What a window reports. A key is its USB HID usage number,
+# which names the place on the keyboard, not the letter printed there, so
+# typing is `Text`. The pointer is in pixels from the top left. Button 0 is
+# the primary one. A request to close closes nothing. `Draw` is that the window can
+# show a picture of a width and height in pixels: once it opens, again once it has
+# shown one, and again where its size changes.
+Event : [KeyDown(Nat), KeyUp(Nat), Text(Str), Pointer(Int, Int), ButtonDown(Nat), ButtonUp(Nat), CloseRequested, Draw(Nat, Nat)].(
+  equals : (Event, Event) -> Bool
 )
 
 # What `dbg(value)` is in a build without `--debug`: `value`, which must be one

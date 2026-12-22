@@ -65,6 +65,9 @@ serve!(Fired(poller, Sent(stream, Error(_), _))) -> (
 serve!(Fired(poller, Timer(_))) -> (
   serve!(poller.wait!())
 )
+serve!(Fired(poller, WindowChanged(_))) -> (
+  serve!(poller.wait!())
+)
 serve!(Fired(poller, Interrupted(_, _))) -> (
   _ = poller.close!()
   0

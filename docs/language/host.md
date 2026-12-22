@@ -32,6 +32,7 @@ And in every contract:
 | clocks, entropy                     | yes   | yes   | yes     | yes  |       |
 | TCP serving, the watcher, signals   | yes   | yes   |         |      |       |
 | directories                         | yes   |       |         |      |       |
+| windows of pixels, keys, pointer    | yes   | yes   |         |      |       |
 
 The NES has a picture and a controller, and the board has pins and a delay.
 
@@ -84,6 +85,37 @@ The NES has a picture and a controller, and the board has pins and a delay.
 - `Signals` is a capability, since keeping a program from stopping is
   authority over it.
 
+**Windows**
+
+- Each target opens a window its own way. macOS's host calls AppKit. Linux's
+  has only a connection to the Wayland compositor and memory to share with it,
+  and the [wayland](../../examples/libraries/wayland/README.md) library speaks
+  the protocol.
+- What they share is four methods, and none waits. `events!` returns what has
+  happened, `present!` shows a picture, `close!` closes the window, and
+  `watched!` has a watcher say when there may be events. So one loop waits for
+  windows, sockets, timers and signals.
+- `Draw` is an event, sent once the window can show another picture. A game
+  presents one each time. An editor presents when something changed, and sleeps
+  between.
+- The [pixels](../../examples/libraries/pixels/README.md) library runs a pure
+  program in anything with those methods.
+- A picture is a `List(U32)`, one `0xAARRGGBB` to a pixel, which the system
+  reads as it lies. A program never holds the address of shared memory.
+- AppKit reads its events from a run loop, so with a window open the watcher
+  waits in that loop, and its kqueue wakes the loop. A program without a window
+  waits on the kqueue alone and never loads AppKit.
+- AppKit's callbacks stop in the target. The close button adds itself to an
+  array that `events!` reads.
+- A window is a resource on both. On Linux it contains a connection, and on
+  macOS the AppKit objects it owns, so a program closes it exactly once.
+
+**A program for several targets**
+
+- It has an entry for each: a file that defines `main!`, opens what that target
+  has, and calls the modules every entry shares. There is no conditional
+  compilation, so a module means the same on every target.
+
 **A console**
 
 - Effects write memory, and an interrupt routine below Faun copies it to the
@@ -103,9 +135,9 @@ The NES has a picture and a controller, and the board has pins and a delay.
   reading two pipes in turn deadlocks.
 - **Audio:** the program pushes frames when the poller asks. A render
   callback would need Faun to run on a real-time thread.
-- **Graphics:** layers that a target may offer separately: windows and input,
-  a buffer of pixels, a GPU contract shaped like WebGPU, and what is native.
-  Drawing and widgets are libraries.
+- **Graphics:** more layers that a target may offer separately: a GPU
+  contract shaped like WebGPU, and what is native. Drawing and widgets are
+  libraries.
 - **C libraries:** wrapped inside a target, copying at the edge. No
   pointers, layouts or callbacks reach a program.
 

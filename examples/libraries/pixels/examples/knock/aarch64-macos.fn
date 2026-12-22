@@ -1,0 +1,18 @@
+# Watch a port and a window at once on macOS.
+#
+#     faun run --target aarch64-macos aarch64-macos.fn
+
+package {
+  uses: {
+    knock: "knock",
+  },
+}
+
+import knock {run!}
+
+main!(host) -> (
+  host.windows.open!("Knock", 320, 240) is (
+    Ok(window) then host.exit!(run!(host, window))
+    Error(_) then host.exit!(1)
+  )
+)

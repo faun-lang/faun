@@ -412,7 +412,6 @@ fn byte_map(
         stored,
         offset: store.offset,
         format: None,
-        cursor: None,
     };
     let map = Map::scan(p, batch, walk, ops, store.prefix, &indices)?;
     Some((

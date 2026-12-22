@@ -4,7 +4,7 @@
 import shared.types {Mode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, sockaddr}
 import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_mask!, signal_fd!, sleep!}
 
-export {Handle, Stops, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, flags, rights, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
+export {Handle, Queue, Stops, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, flags, rights, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, register_display!, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
 
 input : Stream
 input = Stream(0)
@@ -155,24 +155,35 @@ send_error(104) -> Reset
 send_error(110) -> TimedOut
 send_error(code) -> Other(code)
 
-# Linux's `epoll`, closed in any program this one starts.
-open_watcher! : {} => Result(Handle, Nat)
+# Linux's `epoll`.
+Queue = Handle
+
+# One closed in any program this one starts.
+open_watcher! : {} => Result(Queue, Nat)
 open_watcher!(_) -> (
   opened(poller!(524288))
 )
 
 # Tell `watcher` of each change to a socket, by its number, and make its operations
-# never wait: `EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
-register! : (Handle, Handle) => {}
-register!(watcher, socket) -> (
+# never wait.
+register! : (Queue, Handle) => {}
+register!(watcher, socket) -> register_marked!(watcher, socket, 0)
+
+# The same of the connection to the compositor, whose changes are a window's.
+register_display! : (Queue, Handle) => {}
+register_display!(watcher, socket) -> register_marked!(watcher, socket, showing)
+
+# `EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
+register_marked! : (Queue, Handle, Nat) => {}
+register_marked!(watcher, socket, mark) -> (
   control!(socket, 4, 2048)
-  watch!(watcher, 1, socket, epoll_event(2147491845, number(socket), 0))
+  watch!(watcher, 1, socket, epoll_event(2147491845, number(socket), mark))
   {}
 )
 
 # What changed, waiting `timeout` milliseconds at most for something: as many
 # as 64 events at once, twelve bytes each, which the target counts on.
-changes! : (Handle, Nat) => List(Change)
+changes! : (Queue, Nat) => List(Change)
 changes!(watcher, timeout) -> (
   (events, _) = events!(watcher, timeout, 768)
   changes_from(events, 0, [])
@@ -183,9 +194,11 @@ changes_from : (List(U8), Nat, List(Change)) -> List(Change)
 changes_from(events, at, found)
   if at + 12 > events.size() then found
   if word_at(events, at + 8) == stopping then changes_from(events, at + 12, found.append(Stopping))
+  if word_at(events, at + 8) == showing then changes_from(events, at + 12, found.append(WindowChanged))
   else changes_from(events, at + 12, changed(found, word_at(events, at), word_at(events, at + 4)))
 expect changes_from(epoll_event(1, 5, 0).concat(epoll_event(4, 6, 0)), 0, []) == [Readable(5), Writable(6)]
 expect changes_from(epoll_event(1, 7, stopping).concat(epoll_event(8, 5, 0)), 0, []) == [Stopping, Readable(5), Writable(5)]
+expect changes_from(epoll_event(5, 7, showing), 0, []) == [WindowChanged]
 
 # Something to read, or the peer closed, or an error; and room, or an error.
 changed : (List(Change), Nat, Nat) -> List(Change)
@@ -210,9 +223,13 @@ le32(word) -> [0, 8, 16, 24].map(|at| U8.wrap(word >> at))
 stopping : Nat
 stopping = 1
 
+# What marks the events of a connection to the compositor.
+showing : Nat
+showing = 2
+
 # Tell `watcher` of `SIGINT` and `SIGTERM`, which no longer stop the program, by a
 # descriptor they are read from.
-catch_stops! : Handle => Result(Stops, Nat)
+catch_stops! : Queue => Result(Stops, Nat)
 catch_stops!(watcher) -> (
   signal_mask!(0, stop_signals)
   caught!(watcher, opened(signal_fd!(18446744073709551615, stop_signals, 526336)))

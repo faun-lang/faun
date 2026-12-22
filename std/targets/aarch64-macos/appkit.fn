@@ -1,0 +1,75 @@
+# Messages to AppKit, and a wait that both its events and a watcher's kqueue end.
+#
+# AppKit reads its events from the program's run loop, so the run loop has to do the
+# waiting where there is a window, and the kqueue, itself a descriptor, wakes it.
+
+import system {Handle, Object.*, class!, selector!, send!, send_rect!, send_bytes!, pool!, drain!, waker!, arm!, invalidate!}
+
+export {Waker, name, message!, message_with!, created!, text!, address, next_event!}
+
+Waker : [Waker(Object, Object)].(
+  # What wakes the run loop when `watcher` has something to report.
+  open! : Handle => Waker
+  open!(watcher) -> (
+    mode = text!("kCFRunLoopDefaultMode")
+    Waker(waker!(watcher, address(mode)), mode)
+  )
+
+  # Waits for AppKit or the watcher to have something, or for some milliseconds at
+  # most, and returns whether AppKit has.
+  wait! : (Waker, Nat) => Bool
+  wait!(Waker(waker, mode), timeout) -> (
+    pool = pool!({})
+    arm!(waker)
+    seconds = F64.round_of_nat(timeout) / 1000.0
+    until = send_rect!(class!(name("NSDate")), selector!(name("dateWithTimeIntervalSinceNow:")), seconds.to_bits(), 0, 0, 0, 0, 0, 0)
+    send!(message!(class!(name("NSRunLoop")), "currentRunLoop"), selector!(name("runMode:beforeDate:")), address(mode), until, 0, 0)
+    event = next_event!(address(mode), False)
+    drain!(pool)
+    event != U64.zero
+  )
+
+  close! : Waker => {}
+  close!(Waker(waker, mode)) -> (
+    invalidate!(waker)
+    waker.release!()
+    mode.release!()
+  )
+)
+
+# The application's next event, or zero where none has come, taken from its queue
+# or left there.
+next_event! : (U64, Bool) => U64
+next_event!(mode, is_taken) -> (
+  application = message!(class!(name("NSApplication")), "sharedApplication")
+  now = message!(class!(name("NSDate")), "distantPast")
+  send!(application, selector!(name("nextEventMatchingMask:untilDate:inMode:dequeue:")), any_event, now, mode, is_taken.select(1, 0))
+)
+
+any_event : U64
+any_event = 18446744073709551615
+
+address : Object -> U64
+address(Object(address)) -> address
+
+message! : (U64, Str) => U64
+message!(receiver, selector) -> send!(receiver, selector!(name(selector)), 0, 0, 0, 0)
+
+message_with! : (U64, Str, U64) => U64
+message_with!(receiver, selector, argument) -> send!(receiver, selector!(name(selector)), argument, 0, 0, 0)
+
+created! : Str => Object
+created!(class) -> Object(message!(message!(class!(name(class)), "alloc"), "init"))
+
+text! : Str => Object
+text!(content) -> (
+  allocated = message!(class!(name("NSString")), "alloc")
+  Object(send_bytes!(allocated, selector!(name("initWithBytes:length:encoding:")), content.to_utf8(), utf8_encoding))
+)
+
+utf8_encoding : U64
+utf8_encoding = 4
+
+# A name as the runtime reads it, ended by a zero byte.
+name : Str -> List(U8)
+name(text) -> text.to_utf8().append(0)

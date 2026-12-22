@@ -1,0 +1,90 @@
+# A square to steer with the arrow keys, over colours that glow where the
+# pointer is. A click changes the square's colour, and Escape or closing
+# the window ends the game.
+
+package {
+  uses: {
+    pixels: "../src/pixels",
+  },
+}
+
+import std.host {Event.*}
+import pixels {Color, Frame, Step.*}
+
+export {Square, start, step, color}
+
+Square = {x: Int, y: Int, pointer_x: Int, pointer_y: Int, held: List(Nat), hue: Nat}
+
+start : Square
+start = {x: 40, y: 40, pointer_x: 0, pointer_y: 0, held: [], hue: 0}
+
+side : Int
+side = 32
+
+speed : Int
+speed = 3
+
+# The USB HID usages of the keys the game reads.
+escape : Nat
+escape = 41
+
+right : Nat
+right = 79
+
+left : Nat
+left = 80
+
+down : Nat
+down = 81
+
+up : Nat
+up = 82
+
+step : (Square, Frame) -> Step(Square)
+step(_, frame) if frame.events.any(is_stop) then Stop
+step(square, frame) -> Continue(moved(frame.events.fold(square, heard), frame.width, frame.height))
+expect step(start, {width: 100, height: 100, events: [CloseRequested]}) is Stop
+expect step(start, {width: 100, height: 100, events: [KeyDown(right)]}) is Continue({x: 43, *_})
+
+is_stop : Event -> Bool
+is_stop(CloseRequested) -> True
+is_stop(KeyDown(key)) -> key == escape
+is_stop(_) -> False
+
+heard : (Square, Event) -> Square
+heard(square, KeyDown(key)) -> {held: square.held.append(key), *square}
+heard(square, KeyUp(key)) -> {held: square.held.drop_if(|other| other == key), *square}
+heard(square, Pointer(x, y)) -> {pointer_x: x, pointer_y: y, *square}
+heard(square, ButtonDown(_)) -> {hue: (square.hue + 1) % 3, *square}
+heard(square, _) -> square
+
+# The square moved by the arrows held, kept inside the window.
+moved : (Square, Nat, Nat) -> Square
+moved(square, width, height) -> (
+  x = square.x + speed * (holding(square, right) - holding(square, left))
+  y = square.y + speed * (holding(square, down) - holding(square, up))
+  {x: within(x, Int.of_nat(width) - side), y: within(y, Int.of_nat(height) - side), *square}
+)
+
+holding : (Square, Nat) -> Int
+holding(square, key) -> if square.held.contains(key) then 1 else 0
+
+within : (Int, Int) -> Int
+within(value, most) -> value.min(most).max(0)
+expect within(-3, 10) == 0
+expect within(12, 10) == 10
+
+color : (Square, Nat, Nat) -> Color
+color(square, x, y) if is_inside(square, Int.of_nat(x), Int.of_nat(y)) then paint_of(square.hue)
+color(square, x, y) -> (
+  distance = (Int.of_nat(x) - square.pointer_x).abs() + (Int.of_nat(y) - square.pointer_y).abs()
+  {red: U8.wrap(x / 2), green: U8.wrap(y / 2), blue: U8.wrap(255 - distance.min(255))}
+)
+
+is_inside : (Square, Int, Int) -> Bool
+is_inside(square, x, y) -> x >= square.x & x < square.x + side & y >= square.y & y < square.y + side
+
+paint_of : Nat -> Color
+paint_of(0) -> {red: 255, green: 255, blue: 255}
+paint_of(1) -> {red: 255, green: 200, blue: 0}
+paint_of(_) -> {red: 20, green: 20, blue: 20}

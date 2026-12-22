@@ -1,0 +1,70 @@
+# Open a window and draw a moving gradient until it is asked to close, or for
+# as many frames as the first argument says.
+#
+#     faun run gradient.fn -- 120
+
+package {
+  uses: {
+    wayland: "../src/wayland",
+  },
+}
+
+import std.host {Host, Watcher, Event.*}
+import wayland {WaylandWindow}
+
+main!(host) -> (
+  frames = Nat.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)
+  WaylandWindow.open!(host.display, "Gradient", 320, 240) is Ok(window) else return (
+    host.println!("could not open a window")
+    host.exit!(1)
+  )
+  host.open_watcher!() is (
+    Ok(watcher) then (
+      (watched, watching) = window.watched!(watcher)
+      drawn = drawn!(host, watching, watched, 0, frames)
+      _ = watching.close!()
+      host.println!("drew ${drawn} frames")
+      host.exit!(0)
+    )
+    Error(_) then (
+      window.close!()
+      host.exit!(1)
+    )
+  )
+)
+
+# Draws a picture each time the window can show one, until it is asked to close or
+# `last` are drawn, where `last` is not zero, and returns how many it drew.
+drawn! : (Host, Watcher, WaylandWindow, Nat, Nat) => Nat
+drawn!(host, watcher, window, count, last) -> (
+  watcher.wait!(Duration.of_seconds(3600))
+  (heard, events) = window.events!()
+  events.each!(|event| host.println!(described(event)))
+  if events.contains(CloseRequested) | (last != 0 & count >= last) return (
+    heard.close!()
+    count
+  )
+  events.find(|event| event is Draw(_, _)) is (
+    Ok(Draw(width, height)) then drawn!(host, watcher, heard.present!(picture(width, height, count)), count + 1, last)
+    _ then drawn!(host, watcher, heard, count, last)
+  )
+)
+
+# Blue across, green down, and red moving with time.
+picture : (Nat, Nat, Nat) -> List(U32)
+picture(width, height, time) -> List.range(width * height).map(|at| (
+  blue = at % width * 255 / width
+  green = at / width * 255 / height
+  red = time * 4 % 256
+  U32.wrap(4278190080 + red * 65536 + green * 256 + blue)
+))
+
+described : Event -> Str
+described(KeyDown(key)) -> "key ${key} down"
+described(KeyUp(key)) -> "key ${key} up"
+described(Text(text)) -> "text ${text}"
+described(Pointer(x, y)) -> "pointer ${x},${y}"
+described(ButtonDown(button)) -> "button ${button} down"
+described(ButtonUp(button)) -> "button ${button} up"
+described(CloseRequested) -> "close requested"
+described(Draw(width, height)) -> "draw ${width}x${height}"

@@ -79,6 +79,7 @@ The compiler reads how to call a routine off its signature:
 | `Nat`, `U8`, or a type of one | a word                                           |
 | `U64`, where a word is less   | 64 bits, as words from the least significant     |
 | `List(U8)`                    | an address and a length                          |
+| `List(U16)`, `U32` or `U64`   | an address and how many bytes they span          |
 | `List(List(U8))`              | at most 64 address and length pairs, and a count |
 | `{}`                          | nothing                                          |
 | a result of `[]`              | it does not return                               |
@@ -90,11 +91,15 @@ The compiler reads how to call a routine off its signature:
   If the parameter before the size is a `List(U8)`, the room is what follows
   those bytes: `read! : (Handle, List(U8), Nat) => (List(U8), Nat)` reads
   onto a list, and `[]` reads a fresh one.
+- **A list of `U16`, `U32` or `U64` that a routine reads** holds each number
+  at its type's width, least significant byte first. A list no routine reads
+  may hold small numbers narrower.
 - **Whatever reads from outside the program ends in `!`,** the arguments and
   the clock included. The compiler may move, repeat or drop a call without
   one.
-- **`close!` consumes what it is passed,** which makes that type a
-  [resource](language/effects.md#resources).
+- **`close!` and `release!` consume what they are passed,** which makes that
+  type a [resource](language/effects.md#resources). Use `release!` for an
+  object of a system library that the program owns.
 - **Nothing checks a signature against the target's code.** Read both
   together.
 
@@ -110,6 +115,9 @@ Implement `faun_machine::targets::Target`: a name, a word size, `provides`,
   from a routine's name: the start keeps the arguments, or Windows imports a
   function, because something selected needs it.
 - **A target requests memory or owns it** ([memory](memory.md#the-heap)).
+- **A function of a system library is an import.** On macOS and Windows a
+  routine calls it by its address in a table the loader fills, with the
+  platform's C convention.
 - **`regalloc` is a library.** A target with ordinary registers builds its
   routines during selection from the same instructions as everything else.
   WebAssembly and the 6502 do not use it.

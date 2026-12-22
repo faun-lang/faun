@@ -23,11 +23,6 @@ Option<Tree>: tag and shared fields, 9 bytes. Tag comes first
   Barb: Some field 1 (Tree): tag 0..1
   Why: acyclic sum fits the slot limit
   Value fields: 0..1, Tree
-Result<Nat, [BrokenPipe NoSpace Other(Nat)]>: tag and shared fields, 11 bytes. Tag comes first
-  Barb: Ok field 1 (Nat): 0..18446744073709547520
-  Barb: Error field 1 ([BrokenPipe NoSpace Other(Nat)]): tag 0..2
-  Why: acyclic sum fits the slot limit
-  Value fields: 0..1, 0..18446744073709547520, 1..4095
 Stream: scalar
   Barb: Stream field 1 (U32): 1
   Why: scalar width follows the value's bounds
@@ -44,10 +39,6 @@ Tree: cell, 8 bytes
 U8: scalar
   Barb: U8 field 1 (Nat): 0..2
   Why: scalar width follows the value's bounds
-[BrokenPipe NoSpace Other(Nat)]: tag and shared fields, 3 bytes. Tag comes first
-  Barb: Other field 1 (Nat): 1..4095
-  Why: acyclic sum fits the slot limit
-  Value fields: 0..2, 1..4095
 
 Functions
 main!

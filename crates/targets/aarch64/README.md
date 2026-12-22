@@ -2,7 +2,9 @@
 
 Builds a self-signed Mach-O program for Apple Silicon macOS. The program
 makes its system calls itself, with `svc #0x80`. libSystem is loaded, as
-every macOS program must load it, and never called.
+every macOS program must load it. A program that opens a window also calls
+AppKit, Core Graphics and the Objective-C runtime, whose functions dyld
+binds into a table in `__DATA` as it loads them.
 
 ```sh
 nix develop -c cargo build --locked --release -p faun
@@ -29,6 +31,11 @@ target/release/faun build --target aarch64-macos examples/hello.fn -o target/hel
   operation on its own.
 - A choice or branch on one bit, such as a sign, tests that bit where it
   is, with `tst` and `csel` or with `tbz` and `tbnz`.
+- A call of a library's function, listed in [src/import.rs](src/import.rs),
+  loads its address from the table and `blr`s to it, with integers in x0
+  up and floats in d0 up. Only the libraries of the functions called are
+  loaded, so a program that opens no window is the image it was. A window
+  is AppKit's, driven in Faun in `std/targets/aarch64-macos/windows.fn`.
 - Files open beneath the working directory by `O_RESOLVE_BENEATH`.
 - Sockets are opened and then closed on `exec` by `fcntl`, since Darwin's
   `socket` and `accept` have no flag for it. Their addresses start with a

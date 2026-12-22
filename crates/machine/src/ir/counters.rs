@@ -57,22 +57,16 @@ fn carry(paired: Program) -> Program {
 }
 
 fn paired_counters(source: &Program) -> Option<Program> {
-    plan(source, source.bodies()).map(|mut pass| rewrite::rebuild(source, &mut pass))
-}
-
-pub(super) fn plan(
-    source: &Program,
-    roots: impl Iterator<Item = RegionId>,
-) -> Option<impl Pass + '_> {
-    let paired = Paired::of(source, roots);
+    let paired = Paired::of(source);
     if paired.loops.is_empty() {
         return None;
     }
-    Some(Counters {
+    let mut pass = Counters {
         paired,
         loops: Vec::new(),
         ending: HashMap::default(),
-    })
+    };
+    Some(rewrite::rebuild(source, &mut pass))
 }
 
 /// A count of rounds left, and the parameter counting rounds done that
@@ -102,7 +96,7 @@ struct Paired {
 }
 
 impl Paired {
-    fn of(source: &Program, roots: impl Iterator<Item = RegionId>) -> Self {
+    fn of(source: &Program) -> Self {
         let definitions = source.definitions();
         let uses = source.use_counts();
         let mut paired = Self {
@@ -114,13 +108,13 @@ impl Paired {
             unread: vec![false; source.values_count()],
             below: vec![false; source.values_count()],
         };
-        let bodies =
-            roots
-                .flat_map(|body| source.walk_within(body))
-                .filter_map(|(op, _)| match *op {
-                    Op::Loop { initial, body } => Some((initial, body)),
-                    _ => None,
-                });
+        let bodies = source
+            .bodies()
+            .flat_map(|body| source.walk_within(body))
+            .filter_map(|(op, _)| match *op {
+                Op::Loop { initial, body } => Some((initial, body)),
+                _ => None,
+            });
         for (initial, body) in bodies {
             let reading = Reading {
                 source,

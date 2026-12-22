@@ -1,0 +1,123 @@
+# A window that lights up for a second whenever something connects to a port, and
+# prints what it hears: a window, a socket, a timer and Ctrl-C, all waited for at once.
+# It sleeps until one of them has something, and draws only what changed.
+#
+#     curl localhost:8080
+
+package {
+  uses: {
+    pixels: "../../src/pixels",
+    poller: "../../../poller/src/poller",
+  },
+}
+
+import std.host {Host, Ip, CloseRequested, Draw, KeyDown}
+import pixels {Window, paint}
+import poller {Poller, Source.*, Event.*, Next.*}
+
+export {run!}
+
+# Watches the window until it is closed, and returns the program's status.
+run! : (Host, w) => U8 where Window(w)
+run!(host, window) -> Poller.open!(host) is (
+  Ok(poller) then (
+    (watching, watched) = poller.watch_window!(window, {})
+    listened!(host, watching.add!(Interrupt(host.signals, {})), watched)
+  )
+  Error(_) then (
+    window.close!()
+    1
+  )
+)
+
+listened! : (Host, Poller({}), w) => U8 where Window(w)
+listened!(host, poller, window) -> host.listen.bind!({ip: Ip.loopback, port: 8080}) is (
+  Ok(listener) then looped!(host, poller.add!(Accept(listener, {})), window, {lit: 0, asked: Unasked, shown: Unasked})
+  Error(_) then (
+    host.println!("port 8080 is in use")
+    ended!(poller, window)
+    1
+  )
+)
+
+# How many connections light the window, the picture it has asked for, and the last
+# one shown.
+Room = {lit: Nat, asked: Picture, shown: Picture}
+
+Picture : [Unasked, Picture(Nat, Nat, Bool)].(
+  equals : (Picture, Picture) -> Bool
+)
+
+looped! : (Host, Poller({}), w, Room) => U8 where Window(w)
+looped!(host, poller, window, room) -> poller.wait!() is (
+  Fired(next, WindowChanged(_)) then (
+    (heard, events) = window.events!()
+    if events.contains(KeyDown(41)) | events.contains(CloseRequested) return (
+      host.println!("closed")
+      ended!(next, heard)
+      0
+    )
+    events.each!(|event| if event is KeyDown(key) then host.println!("key ${key}") else {})
+    refreshed!(host, next, heard, events.fold(room, |known, event| if event is Draw(width, height) then {asked: Picture(width, height, False), *known} else known))
+  )
+  Fired(next, Accepted(listener, accepted, _)) then (
+    accepted is (
+      Ok(stream) then (
+        _ = stream.close!()
+        {}
+      )
+      Error(_) then {}
+    )
+    host.println!("knock")
+    waiting = next.add!(Accept(listener, {})).add!(After(Duration.of_seconds(1), {}))
+    refreshed!(host, waiting, window, {lit: room.lit + 1, *room})
+  )
+  Fired(next, Timer(_)) then (
+    host.println!("quiet")
+    refreshed!(host, next, window, {lit: room.lit - 1, *room})
+  )
+  Fired(next, Interrupted(_, _)) then (
+    host.println!("stopped")
+    ended!(next, window)
+    0
+  )
+  Fired(next, Received(stream, _, _)) then (
+    _ = stream.close!()
+    looped!(host, next, window, room)
+  )
+  Fired(next, Sent(stream, _, _)) then (
+    _ = stream.close!()
+    looped!(host, next, window, room)
+  )
+  Empty(next) then (
+    ended!(next, window)
+    0
+  )
+)
+
+# Shows the picture the window has asked for, where it differs from the last one.
+refreshed! : (Host, Poller({}), w, Room) => U8 where Window(w)
+refreshed!(host, poller, window, room) -> next_picture(room) is (
+  Picture(width, height, is_lit) then (
+    shown = window.present!(paint(width, height, |_, _| if is_lit then {red: 255, green: 200, blue: 0} else {red: 20, green: 20, blue: 60}))
+    looped!(host, poller, shown, {asked: Unasked, shown: Picture(width, height, is_lit), *room})
+  )
+  Unasked then looped!(host, poller, window, room)
+)
+
+next_picture : Room -> Picture
+next_picture({asked: Unasked, *}) -> Unasked
+next_picture({asked: Picture(width, height, _), shown, lit}) -> (
+  next = Picture(width, height, lit > 0)
+  if next == shown then Unasked else next
+)
+expect next_picture({lit: 1, asked: Unasked, shown: Unasked}) == Unasked
+expect next_picture({lit: 1, asked: Picture(2, 2, False), shown: Picture(2, 2, False)}) == Picture(2, 2, True)
+expect next_picture({lit: 1, asked: Picture(2, 2, False), shown: Picture(2, 2, True)}) == Unasked
+
+ended! : (Poller({}), w) => {} where Window(w)
+ended!(poller, window) -> (
+  window.close!()
+  _ = poller.close!()
+  {}
+)

@@ -1,0 +1,25 @@
+# Steer a square in a Wayland window on Linux.
+#
+#     faun run x86_64-linux.fn
+
+package {
+  uses: {
+    pixels: "../src/pixels",
+    square: "square",
+    wayland: "../../wayland/src/wayland",
+  },
+}
+
+import square {start, step, color}
+import pixels {run!}
+import wayland {WaylandWindow}
+
+main!(host) -> (
+  WaylandWindow.open!(host.display, "Square", 320, 240) is (
+    Ok(window) then run!(host, window, start, step, color) is (
+      Ok(_) then host.exit!(0)
+      Error(_) then host.exit!(1)
+    )
+    Error(_) then host.exit!(1)
+  )
+)

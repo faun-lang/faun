@@ -1983,7 +1983,7 @@ fn mapped_heap() -> Config {
 /// A block too large for the heap is a mapping of its own: grown, it keeps
 /// what it holds wherever it moves, and its last release unmaps it.
 #[test]
-fn large_block_is_mapped_grown_and_unmapped() {
+fn large_block_is_mapped_grown_and_kept() {
     let (mut p, lib, allocate) = allocating(mapped_heap());
     let extend = lib.define_extend(&mut p).unwrap();
     let check = p.declare("check", &[], &[WORD]);
@@ -2001,7 +2001,8 @@ fn large_block_is_mapped_grown_and_unmapped() {
     });
     let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
     assert_eq!(evaluation.returned().unwrap(), [BigUint::from(7u8)]);
-    assert!(evaluation.mappings.is_empty());
+    assert_eq!(evaluation.mappings.len(), 1, "only the kept one");
+    assert_eq!(natural::live_objects(&p, &evaluation), Some(0));
 }
 
 /// The evaluator leaves a guard page after each mapping. A run of 32
@@ -2031,7 +2032,8 @@ fn mapped_prefix_must_fit_in_page_rounding() {
         });
         let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
         assert_eq!(evaluation.returned().unwrap(), [BigUint::from(usable)]);
-        assert!(evaluation.mappings.is_empty());
+        assert_eq!(evaluation.mappings.len(), 1, "only the kept one");
+        assert_eq!(natural::live_objects(&p, &evaluation), Some(0));
     }
 }
 
@@ -2074,8 +2076,137 @@ fn growth_reclaims_the_prefix_only_when_needed() {
             [BigUint::from(7u8), BigUint::from(usable)]
         );
         assert_eq!(evaluation.counts.copies, u64::from(prefix == 0));
-        assert!(evaluation.mappings.is_empty());
+        assert_eq!(evaluation.mappings.len(), 1, "only the kept one");
+        assert_eq!(natural::live_objects(&p, &evaluation), Some(0));
     }
+}
+
+/// Release blocks of `released` bytes, in order, then allocate one of
+/// `bytes`. Returns where each lies and how much the last holds, how many
+/// mappings are left, and how many blocks are live.
+fn after_releases(released: [u64; 2], bytes: u64) -> (Vec<BigUint>, usize, Option<usize>) {
+    let (mut p, lib, allocate) = allocating(mapped_heap());
+    let check = p.declare("check", &[], &[WORD, WORD, WORD, WORD]);
+    p.define(check, |b, _| {
+        let blocks = released.map(|bytes| block_of(b, allocate, bytes / 8, 8));
+        for block in blocks {
+            // What the block held must not be read as a header.
+            for word in 3..12 {
+                let seven = b.constant(WORD, 7);
+                b.store(super::Width::Word, block, super::Offset::Words(word), seven);
+            }
+            b.call(lib.release, &[block]);
+        }
+        let last = block_of(b, allocate, bytes / 8, 8);
+        let size = word_0(b, last);
+        let [first, second] = blocks.map(|block| b.convert(WORD, block));
+        let last = b.convert(WORD, last);
+        b.ret(&[first, second, last, size]);
+    });
+    let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
+    (
+        evaluation.returned().unwrap().to_vec(),
+        evaluation.mappings.len(),
+        natural::live_objects(&p, &evaluation),
+    )
+}
+
+#[test]
+fn the_mapping_released_last_is_taken_again() {
+    let large = 2 * natural::LARGE_BYTES;
+    let (at, mapped, live) = after_releases([large, large], large);
+    assert_ne!(at[0], at[1]);
+    assert_eq!(at[2], at[1]);
+    assert_eq!((mapped, live), (1, Some(1)));
+}
+
+#[test]
+fn a_block_holds_no_more_of_the_kept_pages_than_it_needs() {
+    let large = 2 * natural::LARGE_BYTES;
+    for bytes in [large / 2, 4 * large, large + natural::PAGE] {
+        let (at, mapped, live) = after_releases([large, 8 * large], bytes);
+        assert_eq!(at[2], at[1]);
+        assert!(at[3] >= BigUint::from(bytes));
+        assert!(at[3] <= BigUint::from(bytes + natural::PAGE));
+        assert_eq!((mapped, live), (1, Some(1)), "{bytes} bytes");
+    }
+}
+
+#[test]
+fn a_request_for_more_than_the_kept_pages_replaces_them() {
+    let large = 2 * natural::LARGE_BYTES;
+    let (at, mapped, live) = after_releases([large, large], 4 * large);
+    assert_ne!(at[2], at[1]);
+    assert_eq!((mapped, live), (1, Some(1)));
+}
+
+/// Release a block of four times `LARGE_BYTES`, allocate one of
+/// `LARGE_BYTES` in its place and grow that to `bytes`: whether it stayed
+/// where it was, and kept what it held.
+fn grown_over_kept_pages(bytes: u64) -> (bool, Option<usize>) {
+    let (mut p, lib, allocate) = allocating(mapped_heap());
+    let extend = lib.define_extend(&mut p).unwrap();
+    let check = p.declare("check", &[], &[WORD, WORD, WORD]);
+    p.define(check, |b, _| {
+        let large = block_of(b, allocate, 4 * natural::LARGE_BYTES / 8, 8);
+        b.call(lib.release, &[large]);
+        let block = block_of(b, allocate, natural::LARGE_BYTES / 8, 8);
+        let seven = b.constant(WORD, 7);
+        b.store(super::Width::Word, block, super::Offset::Words(3), seven);
+        let more = b.constant(WORD, bytes - 24);
+        let grown = b.call_one(extend, &[block, more]);
+        let moved = b.convert(ADDRESS, grown);
+        let kept = b.load(super::Width::Word, moved, super::Offset::Words(3));
+        let block = b.convert(WORD, block);
+        b.ret(&[block, grown, kept]);
+    });
+    let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
+    let at = evaluation.returned().unwrap();
+    assert_eq!(at[2], BigUint::from(7u8));
+    (at[0] == at[1], natural::live_objects(&p, &evaluation))
+}
+
+#[test]
+fn a_block_grows_over_the_kept_pages_after_it() {
+    let large = natural::LARGE_BYTES;
+    assert_eq!(grown_over_kept_pages(2 * large), (true, Some(1)));
+    assert_eq!(grown_over_kept_pages(4 * large), (true, Some(1)));
+    assert_eq!(grown_over_kept_pages(8 * large), (false, Some(1)));
+}
+
+#[test]
+fn a_released_block_joins_the_kept_pages_after_it() {
+    let (mut p, lib, allocate) = allocating(mapped_heap());
+    let check = p.declare("check", &[], &[WORD, WORD]);
+    p.define(check, |b, _| {
+        let whole = block_of(b, allocate, 4 * natural::LARGE_BYTES / 8, 8);
+        b.call(lib.release, &[whole]);
+        let front = block_of(b, allocate, natural::LARGE_BYTES / 8, 8);
+        b.call(lib.release, &[front]);
+        let again = block_of(b, allocate, 4 * natural::LARGE_BYTES / 8, 8);
+        let at = [whole, again].map(|block| b.convert(WORD, block));
+        b.ret(&at);
+    });
+    let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
+    let at = evaluation.returned().unwrap();
+    assert_eq!(at[0], at[1]);
+    assert_eq!(evaluation.mappings.len(), 1);
+}
+
+#[test]
+fn the_heap_unmaps_the_kept_mapping_before_it_grows() {
+    let (mut p, lib, allocate) = allocating(mapped_heap());
+    let check = p.declare("check", &[], &[WORD]);
+    p.define(check, |b, _| {
+        let large = block_of(b, allocate, natural::LARGE_BYTES / 8, 8);
+        b.call(lib.release, &[large]);
+        let small = block_of(b, allocate, natural::LARGE_BYTES / 16, 8);
+        let size = word_0(b, small);
+        b.ret(&[size]);
+    });
+    let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
+    assert!(evaluation.returned().is_some());
+    assert!(evaluation.mappings.is_empty());
 }
 
 /// A block a page short of a mapping's least size lies in the heap.

@@ -144,8 +144,19 @@ impl Lowering<'_> {
             .as_ref()
             .expect("a string passed to a routine must have a representation");
         let BufferSlice { buffer, start, len } = b.list_slice(lowered.values());
-        let bytes = b.shape(&[element]);
-        let address = b.buffer_at(BufferPosition::new(buffer, start), bytes);
+        let shape = b.shape(&[element]);
+        let address = b.buffer_at(BufferPosition::new(buffer, start), shape);
+        // Numbers wider than a byte are passed with how many bytes they
+        // span: the distance to where the run ends, whatever the stride.
+        let len = if element.width().is_some_and(|bits| bits > 8) {
+            let end = b.binary(Binary::Add, start, len);
+            let end = b.buffer_at(BufferPosition::new(buffer, end), shape);
+            let end = b.convert(Class::Word, end);
+            let at = b.convert(Class::Word, address);
+            b.binary(Binary::Sub, end, at)
+        } else {
+            len
+        };
         ByteRun {
             address,
             len,
