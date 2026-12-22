@@ -19,9 +19,9 @@ export {run!}
 
 # Watches the window until it is closed, and returns the program's status.
 run! : (Host, w) => U8 where Window(w)
-run!(host, window) -> Poller.open!(host.watchers, host.monotonic) is (
+run!(host, window) -> Poller.open!(host.watchers, host.monotonic_clock) is (
   Ok(poller) then poller.watch_window!(window, {}) is (
-    (watching, Ok((watched, _))) then listened!(host, watching.add!(Stop(host.stops, {})), watched)
+    (watching, Ok((watched, _))) then listened!(host, watching.add!(StopRequest(host.stop_requests, {})), watched)
     (watching, Error(_)) then (
       _ = watching.close!()
       1
@@ -76,11 +76,11 @@ looped!(host, poller, window, room) -> poller.wait!() is (
     refreshed!(host, waiting, window, {lit: room.lit + 1, *room})
   )
   Fired(next, Accepted(listener, Error(_), _)) then looped!(host, next.add!(Accept(listener, {})), window, room)
-  Fired(next, Timer(_, _)) then (
+  Fired(next, Elapsed(_, _)) then (
     host.println!("quiet")
     refreshed!(host, next, window, {lit: room.lit - 1, *room})
   )
-  Fired(next, Stopped(_, _)) then (
+  Fired(next, StopRequested(_, _)) then (
     host.println!("stopped")
     ended!(next, window)
     0

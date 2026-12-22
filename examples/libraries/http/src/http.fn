@@ -12,7 +12,7 @@ package {
 }
 
 import std.host {Host, Address, TcpListener, WatchedTcpStream, BindError, WatchError}
-import poller {Poller, Accept, Receive, Send, Stop, Event.*, Next.*}
+import poller {Poller, Accept, Receive, Send, StopRequest, Event.*, Next.*}
 
 export {Request, Response, Method.*, Parsed.*, parse, encode, keeps_alive, header, param, form, request_to, serve!, bytes, text, html, json, not_found, redirect, with_header}
 
@@ -380,12 +380,12 @@ Step : [Listening, Reading, Writing(Bool, List(U8)), Stopping]
 serve! : (Host, Address, s, (s, Request) => (s, Response)) => (s, U8)
 serve!(host, address, app, route!) -> (
   bound = host.listeners.open!(address)
-  started!(host, bound, Poller.open!(host.watchers, host.monotonic), app, route!)
+  started!(host, bound, Poller.open!(host.watchers, host.monotonic_clock), app, route!)
 )
 
 started! : (Host, Result(TcpListener, BindError), Result(Poller(Step), WatchError), s, (s, Request) => (s, Response)) => (s, U8)
 started!(host, Ok(bound), Ok(poller), app, route!) -> poller.watch!(bound) is (
-  (watching, Ok(listener)) then loop!(Running(watching.add!(Accept(listener, Listening)).add!(Stop(host.stops, Stopping)), app), route!)
+  (watching, Ok(listener)) then loop!(Running(watching.add!(Accept(listener, Listening)).add!(StopRequest(host.stop_requests, Stopping)), app), route!)
   (watching, Error(error)) then (
     _ = watching.close!()
     failed!(host, app, "cannot wait on connections: ${error}")
@@ -414,16 +414,16 @@ failed!(host, app, message) -> (
 Turn(app) : [Running(Poller(Step), app), Stopped(app, U8)]
 
 loop! : (Turn(s), (s, Request) => (s, Response)) => (s, U8)
-loop!(Turn.Stopped(app, status), _) -> (app, status)
+loop!(Stopped(app, status), _) -> (app, status)
 loop!(Running(poller, app), route!) -> (
   next = handled!(poller.wait!(), app, route!)
   loop!(next, route!)
 )
 
 handled! : (Next(Step), s, (s, Request) => (s, Response)) => Turn(s)
-handled!(Fired(poller, Event.Stopped(_, _)) | Empty(poller), app, _) -> (
+handled!(Fired(poller, StopRequested(_, _)) | Empty(poller), app, _) -> (
   _ = poller.close!()
-  Turn.Stopped(app, 0)
+  Stopped(app, 0)
 )
 handled!(Fired(poller, Accepted(listener, accepted, _)), app, _) -> (
   accepting = poller.add!(Accept(listener, Listening))

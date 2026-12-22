@@ -1,6 +1,6 @@
 # The types every target shares, and what they mean.
 
-export {Bytes, Chunk, OutputMode.*, EditMode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Change, Event.*, PresentError, sockaddr, address_at, dbg_hidden}
+export {Bytes, Chunk, OutputMode.*, EditMode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Change, WindowEvent.*, PresentError, sockaddr, address_at, dbg_hidden}
 
 
 # A sequence of bytes.
@@ -218,9 +218,9 @@ Change = {key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool}
 # and button zero is the primary button. `CloseRequested` leaves the
 # window open. `Draw` gives the width and height in pixels when the window
 # opens, after it shows a picture and when it changes size.
-Event : [KeyDown(Nat), KeyUp(Nat), Text(Str), Pointer(Int, Int), ButtonDown(Nat), ButtonUp(Nat), CloseRequested, Draw(Nat, Nat)].(
+WindowEvent : [KeyDown(Nat), KeyUp(Nat), Text(Str), Pointer(Int, Int), ButtonDown(Nat), ButtonUp(Nat), CloseRequested, Draw(Nat, Nat)].(
   # Returns whether both events have the same tag and equal fields.
-  equals : (Event, Event) -> Bool
+  equals : (WindowEvent, WindowEvent) -> Bool
 )
 
 # Why a window did not show a picture: it has not asked for one since the last

@@ -2,7 +2,7 @@
 # that says which are ready, and requests to stop the program, each field's and
 # method's type spelled out.
 
-import std.host {Host, Stdin, WatchedStdin, Stdout, Reader, Line, LinesError, WriteError, Instant, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, UnwatchedTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, Stops, WatchedStops, Change, Address, Datagram, Chunk, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, CloseError}
+import std.host {Host, Stdin, WatchedStdin, Stdout, Reader, Line, LinesError, WriteError, Instant, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Address, Datagram, Chunk, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, CloseError}
 
 host_listeners : Host -> Listeners
 host_listeners(host) -> host.listeners
@@ -16,8 +16,8 @@ host_datagrams(host) -> host.datagrams
 host_watchers : Host -> Watchers
 host_watchers(host) -> host.watchers
 
-host_stops : Host -> Stops
-host_stops(host) -> host.stops
+host_stops : Host -> StopRequests
+host_stops(host) -> host.stop_requests
 
 listeners_open! : (Listeners, Address) => Result(TcpListener, BindError)
 listeners_open!(listeners, address) -> listeners.open!(address)
@@ -31,8 +31,8 @@ listener_address!(listener) -> listener.address!()
 listener_id : TcpListener -> Nat
 listener_id(listener) -> listener.id()
 
-listener_watched! : (TcpListener, Watcher, U64) => Result(WatchedTcpListener, WatchError)
-listener_watched!(listener, watcher, key) -> listener.watched!(watcher, key)
+listener_watch_with! : (TcpListener, Watcher, U64) => Result(WatchedTcpListener, WatchError)
+listener_watch_with!(listener, watcher, key) -> listener.watch_with!(watcher, key)
 
 listener_close! : TcpListener => Result({}, CloseError)
 listener_close!(listener) -> listener.close!()
@@ -52,7 +52,7 @@ watched_listener_close!(listener) -> listener.close!()
 connections_open! : (Connections, Address, Duration) => Result(TcpStream, ConnectError)
 connections_open!(connections, address, within) -> connections.open!(address, within)
 
-connections_start! : (Connections, Address) => Result(UnwatchedTcpStream, ConnectError)
+connections_start! : (Connections, Address) => Result(NonblockingTcpStream, ConnectError)
 connections_start!(connections, address) -> connections.start!(address)
 
 stream_read_some! : (TcpStream, Nat) => Result(Chunk, ReceiveError)
@@ -94,23 +94,23 @@ stream_finish_writing!(stream) -> stream.finish_writing!()
 stream_id : TcpStream -> Nat
 stream_id(stream) -> stream.id()
 
-stream_watched! : (TcpStream, Watcher, U64) => Result(WatchedTcpStream, WatchError)
-stream_watched!(stream, watcher, key) -> stream.watched!(watcher, key)
+stream_watch_with! : (TcpStream, Watcher, U64) => Result(WatchedTcpStream, WatchError)
+stream_watch_with!(stream, watcher, key) -> stream.watch_with!(watcher, key)
 
 stream_close! : TcpStream => Result({}, CloseError)
 stream_close!(stream) -> stream.close!()
 
-unwatched_stream_id : UnwatchedTcpStream -> Nat
+unwatched_stream_id : NonblockingTcpStream -> Nat
 unwatched_stream_id(stream) -> stream.id()
 
-unwatched_stream_watched! : (UnwatchedTcpStream, Watcher, U64) => Result(WatchedTcpStream, WatchError)
-unwatched_stream_watched!(stream, watcher, key) -> stream.watched!(watcher, key)
+unwatched_stream_watch_with! : (NonblockingTcpStream, Watcher, U64) => Result(WatchedTcpStream, WatchError)
+unwatched_stream_watch_with!(stream, watcher, key) -> stream.watch_with!(watcher, key)
 
-unwatched_stream_close! : UnwatchedTcpStream => Result({}, CloseError)
+unwatched_stream_close! : NonblockingTcpStream => Result({}, CloseError)
 unwatched_stream_close!(stream) -> stream.close!()
 
-watched_stream_connected! : WatchedTcpStream => Result({}, [WouldWait, Refused, Unreachable, TimedOut, Denied, TooManyOpen, Other(Nat)])
-watched_stream_connected!(stream) -> stream.connected!()
+watched_stream_finish_connecting! : WatchedTcpStream => Result({}, [WouldWait, Refused, Unreachable, TimedOut, Denied, TooManyOpen, Other(Nat)])
+watched_stream_finish_connecting!(stream) -> stream.finish_connecting!()
 
 watched_stream_read_some! : (WatchedTcpStream, Nat) => Result(Chunk, [WouldWait, Reset, TimedOut, Other(Nat)])
 watched_stream_read_some!(stream, count) -> stream.read_some!(count)
@@ -127,7 +127,7 @@ watched_stream_write_some_pieces!(stream, pieces) -> stream.write_some_pieces!(p
 watched_stream_finish_writing! : WatchedTcpStream => Result({}, SendError)
 watched_stream_finish_writing!(stream) -> stream.finish_writing!()
 
-watched_stream_duplicate! : WatchedTcpStream => Result(UnwatchedTcpStream, [Other(Nat)])
+watched_stream_duplicate! : WatchedTcpStream => Result(NonblockingTcpStream, [Other(Nat)])
 watched_stream_duplicate!(stream) -> stream.duplicate!()
 
 watched_stream_id : WatchedTcpStream -> Nat
@@ -151,8 +151,8 @@ socket_address!(socket) -> socket.address!()
 socket_id : UdpSocket -> Nat
 socket_id(socket) -> socket.id()
 
-socket_watched! : (UdpSocket, Watcher, U64) => Result(WatchedUdpSocket, WatchError)
-socket_watched!(socket, watcher, key) -> socket.watched!(watcher, key)
+socket_watch_with! : (UdpSocket, Watcher, U64) => Result(WatchedUdpSocket, WatchError)
+socket_watch_with!(socket, watcher, key) -> socket.watch_with!(watcher, key)
 
 socket_close! : UdpSocket => Result({}, CloseError)
 socket_close!(socket) -> socket.close!()
@@ -175,8 +175,8 @@ watched_socket_close!(socket) -> socket.close!()
 stdin_id : Stdin -> Nat
 stdin_id(input) -> input.id()
 
-stdin_watched! : (Stdin, Watcher, U64) => Result(WatchedStdin, WatchError)
-stdin_watched!(input, watcher, key) -> input.watched!(watcher, key)
+stdin_watch_with! : (Stdin, Watcher, U64) => Result(WatchedStdin, WatchError)
+stdin_watch_with!(input, watcher, key) -> input.watch_with!(watcher, key)
 
 watched_stdin_read_some! : (WatchedStdin, Nat) => Result(Chunk, [WouldWait, IsADirectory, Other(Nat)])
 watched_stdin_read_some!(input, count) -> input.read_some!(count)
@@ -202,10 +202,10 @@ watcher_wait_until!(watcher, deadline) -> watcher.wait_until!(deadline)
 watcher_close! : Watcher => Result({}, CloseError)
 watcher_close!(watcher) -> watcher.close!()
 
-stops_watched! : (Stops, Watcher, U64) => Result(WatchedStops, WatchError)
-stops_watched!(stops, watcher, key) -> stops.watched!(watcher, key)
+stops_watch_with! : (StopRequests, Watcher, U64) => Result(WatchedStopRequests, WatchError)
+stops_watch_with!(stops, watcher, key) -> stops.watch_with!(watcher, key)
 
-watched_stops_close! : WatchedStops => {}
+watched_stops_close! : WatchedStopRequests => {}
 watched_stops_close!(stops) -> stops.close!()
 
 change : Change -> {key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool}

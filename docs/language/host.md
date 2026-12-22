@@ -81,7 +81,7 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - Listening, connecting and datagrams are three capabilities, so a program that
   only serves cannot call out.
 - Whether an operation waits is in the socket's type. A `TcpStream` waits.
-  `watched!` consumes it and returns a `WatchedTcpStream`, whose operations return
+  `watch_with!` consumes it and returns a `WatchedTcpStream`, whose operations return
   `Error(WouldWait)` instead. So blocking code has no `WouldWait` to handle, and
   code with many sockets cannot block on one.
 - `duplicate!` returns another stream of the same connection, so that one part of a
@@ -92,7 +92,7 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 **Many at once**
 
-- The host has only a watcher. Each thing is registered by its own `watched!`, under
+- The host has only a watcher. Each thing is registered by its own `watch_with!`, under
   a key the program picks, and the watcher returns the keys of what changed.
 - It reports each change once, which costs one registration for a socket's life. In
   return a program must use what changed until it returns `Error(WouldWait)`.
@@ -104,7 +104,7 @@ The NES has a picture and a controller, and the board has pins and a timer.
   generates and Faun writes down. Protocol libraries are pure steps, and
   runners such as [http](../../examples/libraries/http/README.md) hide the
   events.
-- `Stops` is a capability, since keeping a program from stopping is authority
+- `StopRequests` is a capability, since keeping a program from stopping is authority
   over it. Once what it returns is closed, the next Ctrl-C ends the program.
 
 **Windows**
@@ -115,7 +115,7 @@ The NES has a picture and a controller, and the board has pins and a timer.
   the protocol.
 - What they share is four methods, and none waits. `events!` returns what has
   happened, `present!` shows a picture, `close!` closes the window, and
-  `watched!` has a watcher say when there may be events. So one loop waits for
+  `watch_with!` has a watcher say when there may be events. So one loop waits for
   windows, sockets, timers and Ctrl-C.
 - `Draw` is an event, sent once the window can show another picture. A game
   presents one each time. An editor presents when something changed, and sleeps

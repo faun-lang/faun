@@ -1121,12 +1121,12 @@ fn entropy_seeds_differ() {
 fn monotonic_clock_never_decreases() {
     let package = support::Package::new(
         "monotonic",
-        "import std.host {Host, Monotonic}
+        "import std.host {Host, MonotonicClock}
 
          main!(host) -> (
-           first = host.monotonic.now!()
-           second = host.monotonic.now!()
-           third = host.monotonic.now!()
+           first = host.monotonic_clock.now!()
+           second = host.monotonic_clock.now!()
+           third = host.monotonic_clock.now!()
            ordered = first <= second & second <= third
            measured = second.since(first) >= Duration.zero & first.since(third) <= Duration.zero
            host.println!(third.since(first).to_text())
@@ -1151,7 +1151,7 @@ fn monotonic_clock_never_decreases() {
     let error = built.stderr;
     assert_ne!(built.status, Some(0));
     assert!(
-        error.contains("`std.host` does not export `Monotonic`"),
+        error.contains("`std.host` does not export `MonotonicClock`"),
         "{error}"
     );
 }
@@ -1206,10 +1206,10 @@ fn wall_clock_returns_time() {
 fn sleep_never_wakes_early() {
     let package = support::Package::new(
         "sleep",
-        "import std.host {Host, Monotonic}
+        "import std.host {Host, MonotonicClock}
 
          main!(host) -> (
-           clock = host.monotonic
+           clock = host.monotonic_clock
            start = clock.now!()
            slept = clock.sleep!(Duration.of_milliseconds(20))
            after = clock.now!()

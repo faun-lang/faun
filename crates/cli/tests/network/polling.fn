@@ -45,7 +45,7 @@ unused!(_, poller) -> (poller, "nothing")
 
 # What a scene came to, which must leave its poller with nothing to wait for.
 with_poller! : (Host, (Host, Scene) => (Scene, Str)) => Str
-with_poller!(host, scene!) -> Poller.open!(host.watchers, host.monotonic) is (
+with_poller!(host, scene!) -> Poller.open!(host.watchers, host.monotonic_clock) is (
   Ok(opened) then (
     (poller, said) = scene!(host, opened)
     poller.wait!() is (
@@ -66,11 +66,11 @@ with_poller!(host, scene!) -> Poller.open!(host.watchers, host.monotonic) is (
 # Timers fire in order, but for one that is cancelled, which is over at once.
 timers! : (Host, Scene) => (Scene, Str)
 timers!(host, poller) -> (
-  start = host.monotonic.now!()
+  start = host.monotonic_clock.now!()
   (first, never) = poller.add!(After(Duration.of_milliseconds(30), "late")).start!(After(Duration.of_seconds(9), "never"))
   waiting = first.add!(After(Duration.of_milliseconds(10), "soon")).cancel(never).cancel(never)
   (last, said) = next!(next!(next!((waiting, ""))))
-  took = host.monotonic.now!().since(start)
+  took = host.monotonic_clock.now!().since(start)
   on_time = took >= Duration.of_milliseconds(30) & took < Duration.of_milliseconds(500)
   (last, "${said} ${on_time}")
 )
@@ -87,9 +87,9 @@ next!((poller, said)) -> poller.wait!() is (
 
 described! : Event(Name) => Str
 described!(event) -> event is (
-  Timer(result, name) then "${name} ${result}"
+  Elapsed(result, name) then "${name} ${result}"
   WindowChanged(result, name) then "${name} ${result}"
-  Stopped(result, name) then "${name} ${result}"
+  StopRequested(result, name) then "${name} ${result}"
   Received(stream, bytes, result, name) then (
     _ = stream.close!()
     "${name} ${bytes} ${result}"
@@ -300,7 +300,7 @@ input!(host, poller) -> poller.watch!(host.stdin) is (
 read! : (Scene, Str) => (Scene, Str)
 read!(poller, said) -> poller.wait!() is (
   Fired(next, InputRead(input, bytes, Ok(_), name)) then read!(next.add!(ReadInput(input, bytes, 100, name)), said)
-  Fired(next, Timer(_, _)) then read!(next, said)
+  Fired(next, Elapsed(_, _)) then read!(next, said)
   Fired(next, event) then (
     described = described!(event)
     read!(next, "${said}${described}")

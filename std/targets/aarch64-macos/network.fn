@@ -1,7 +1,7 @@
 # Connections, datagrams, and a watcher that says which of many are ready, over
 # what the system provides. The `poller` library waits on many at once with it.
 #
-# A socket's type says whether its operations wait. `watched!` consumes one
+# A socket's type says whether its operations wait. `watch_with!` consumes one
 # whose operations do and returns one whose operations return
 # `Error(WouldWait)` instead.
 
@@ -9,9 +9,9 @@ import shared.types {Chunk, Address, Datagram, Change, Instant.*, CloseError, Bi
 import shared.streams {filled, write_everything!, write_every_piece!}
 import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
 import system {clock!}
-import calls {Handle, Queue, WatchedStops, number, outcome, is_passing, Transport.*, open_socket!, connect!, connect_error, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!: another!, bind_error, sockaddr, address_in, close_error, accept!, is_waiting, accepts_again, accept_error, send_error, longest_read, receive_error, open_watcher!, register!, watch_stops!, changes!}
+import calls {Handle, Queue, WatchedStopRequests, number, outcome, is_passing, Transport.*, open_socket!, connect!, connect_error, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!: another!, bind_error, sockaddr, address_in, close_error, accept!, is_waiting, accepts_again, accept_error, send_error, longest_read, receive_error, open_watcher!, register!, watch_stops!, changes!}
 
-export {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream, UnwatchedTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket, Watchers.*, Watcher.*, Stops.*, WatchedStops, received, sent}
+export {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket, Watchers.*, Watcher.*, StopRequests.*, WatchedStopRequests, received, sent}
 
 # The capability to listen for TCP connections.
 Listeners : [Listeners].(
@@ -81,8 +81,8 @@ TcpListener : [TcpListener(Handle)].(
 
   # Has the watcher report under the key when a connection comes, and returns
   # the listener that never waits. Closes the listener on failure.
-  watched! : (TcpListener, Watcher, U64) => Result(WatchedTcpListener, WatchError)
-  watched!(TcpListener(socket), watcher, key) -> watching!(socket, watcher, key).map(WatchedTcpListener)
+  watch_with! : (TcpListener, Watcher, U64) => Result(WatchedTcpListener, WatchError)
+  watch_with!(TcpListener(socket), watcher, key) -> watching!(socket, watcher, key).map(WatchedTcpListener)
 
   # Closes the listener so it accepts no more connections.
   close! : TcpListener => Result({}, CloseError)
@@ -142,9 +142,9 @@ Connections : [Connections].(
   )
 
   # Starts connecting to the address. Watch the returned stream, and once it is
-  # writable, `connected!` returns whether it connected.
-  start! : (Connections, Address) => Result(UnwatchedTcpStream, ConnectError)
-  start!(_, address) -> connecting!(address).map(UnwatchedTcpStream)
+  # writable, `finish_connecting!` returns whether it connected.
+  start! : (Connections, Address) => Result(NonblockingTcpStream, ConnectError)
+  start!(_, address) -> connecting!(address).map(NonblockingTcpStream)
 )
 
 # A socket that never waits and has started to connect.
@@ -275,8 +275,8 @@ TcpStream : [TcpStream(Handle)].(
 
   # Has the watcher report the stream's changes under the key, and returns the
   # stream that never waits. Closes the stream on failure.
-  watched! : (TcpStream, Watcher, U64) => Result(WatchedTcpStream, WatchError)
-  watched!(TcpStream(socket), watcher, key) -> watching!(socket, watcher, key).map(WatchedTcpStream)
+  watch_with! : (TcpStream, Watcher, U64) => Result(WatchedTcpStream, WatchError)
+  watch_with!(TcpStream(socket), watcher, key) -> watching!(socket, watcher, key).map(WatchedTcpStream)
 
   # Closes the connection.
   close! : TcpStream => Result({}, CloseError)
@@ -295,27 +295,27 @@ without_writing(Error(Reading(error))) -> Error(error)?
 without_writing(Error(Writing(never))) -> never
 
 # A stream that never waits, before a watcher watches it.
-UnwatchedTcpStream : [UnwatchedTcpStream(Handle)].(
+NonblockingTcpStream : [NonblockingTcpStream(Handle)].(
   # Returns the socket's number, unique among open sockets.
-  id : UnwatchedTcpStream -> Nat
-  id(UnwatchedTcpStream(socket)) -> number(socket)
+  id : NonblockingTcpStream -> Nat
+  id(NonblockingTcpStream(socket)) -> number(socket)
 
   # Has the watcher report the stream's changes under the key. Closes the
   # stream on failure.
-  watched! : (UnwatchedTcpStream, Watcher, U64) => Result(WatchedTcpStream, WatchError)
-  watched!(UnwatchedTcpStream(socket), Watcher(queue), key) -> registering!(socket, queue, key).map(WatchedTcpStream)
+  watch_with! : (NonblockingTcpStream, Watcher, U64) => Result(WatchedTcpStream, WatchError)
+  watch_with!(NonblockingTcpStream(socket), Watcher(queue), key) -> registering!(socket, queue, key).map(WatchedTcpStream)
 
   # Closes the stream.
-  close! : UnwatchedTcpStream => Result({}, CloseError)
-  close!(UnwatchedTcpStream(socket)) -> closing!(socket)
+  close! : NonblockingTcpStream => Result({}, CloseError)
+  close!(NonblockingTcpStream(socket)) -> closing!(socket)
 )
 
 # A stream that a watcher watches, which never waits.
 WatchedTcpStream : [WatchedTcpStream(Handle)].(
   # Returns whether a stream that `Connections.start!` returned has connected,
   # or `Error(WouldWait)` where that is not known yet.
-  connected! : WatchedTcpStream => Result({}, [WouldWait, Refused, Unreachable, TimedOut, Denied, TooManyOpen, Other(Nat)])
-  connected!(WatchedTcpStream(socket)) -> connection!(socket, 0) is (
+  finish_connecting! : WatchedTcpStream => Result({}, [WouldWait, Refused, Unreachable, TimedOut, Denied, TooManyOpen, Other(Nat)])
+  finish_connecting!(WatchedTcpStream(socket)) -> connection!(socket, 0) is (
     Ok(Ok(_)) then Ok({})
     Ok(Error(error)) then Error(error)?
     Error(_) then Error(WouldWait)
@@ -359,8 +359,8 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
 
   # Returns another stream of the same connection, so that one can send while
   # the other receives. The connection closes once both are closed.
-  duplicate! : WatchedTcpStream => Result(UnwatchedTcpStream, [Other(Nat)])
-  duplicate!(WatchedTcpStream(socket)) -> another!(socket).map(UnwatchedTcpStream).map_error(|code| Other(code))
+  duplicate! : WatchedTcpStream => Result(NonblockingTcpStream, [Other(Nat)])
+  duplicate!(WatchedTcpStream(socket)) -> another!(socket).map(NonblockingTcpStream).map_error(|code| Other(code))
 
   # Returns the socket's number, unique among open sockets.
   id : WatchedTcpStream -> Nat
@@ -411,8 +411,8 @@ UdpSocket : [UdpSocket(Handle)].(
 
   # Has the watcher report the socket's changes under the key, and returns the
   # socket that never waits. Closes the socket on failure.
-  watched! : (UdpSocket, Watcher, U64) => Result(WatchedUdpSocket, WatchError)
-  watched!(UdpSocket(socket), watcher, key) -> watching!(socket, watcher, key).map(WatchedUdpSocket)
+  watch_with! : (UdpSocket, Watcher, U64) => Result(WatchedUdpSocket, WatchError)
+  watch_with!(UdpSocket(socket), watcher, key) -> watching!(socket, watcher, key).map(WatchedUdpSocket)
 
   # Closes the socket.
   close! : UdpSocket => Result({}, CloseError)
@@ -462,7 +462,7 @@ Watchers : [Watchers].(
 )
 
 # Reports changes to many things at once: sockets, standard input, requests to
-# stop and windows, each registered by its own `watched!`.
+# stop and windows, each registered by its own `watch_with!`.
 #
 # Each change is reported once. Use what changed until it returns
 # `Error(WouldWait)` before waiting for it again.
@@ -483,9 +483,9 @@ Watcher : [Watcher(Queue)].(
 )
 
 # The capability to hear requests to stop the program, such as Ctrl-C.
-Stops : [Stops].(
+StopRequests : [StopRequests].(
   # Has the watcher report each request under the key, in place of stopping the
   # program, until the returned value is closed.
-  watched! : (Stops, Watcher, U64) => Result(WatchedStops, WatchError)
-  watched!(_, Watcher(queue), key) -> watch_stops!(queue, key).map_error(|code| Other(code))
+  watch_with! : (StopRequests, Watcher, U64) => Result(WatchedStopRequests, WatchError)
+  watch_with!(_, Watcher(queue), key) -> watch_stops!(queue, key).map_error(|code| Other(code))
 )

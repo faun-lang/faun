@@ -7,7 +7,7 @@ to its next state, and a colour for each pixel of a state. The library
 passes them a window's frames and presents what they draw, so the program
 never names a target and its steps are tested without a window.
 
-The library takes any value with a window's `watched!`, `events!`, `present!`
+The library takes any value with a window's `watch_with!`, `events!`, `present!`
 and `close!`. Each target that opens windows makes one in its own way: macOS's
 host opens one over AppKit, and Linux's over Wayland. So a program has an
 entry for each target, named for it, a few lines that open the window and

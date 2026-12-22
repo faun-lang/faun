@@ -22,7 +22,7 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip}
          main!(host) -> (
            port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)
            host.listeners.open!({ip: Ip.loopback, port}) is Ok(listener) else return host.exit!(1)
-           Poller.open!(host.watchers, host.monotonic) is (
+           Poller.open!(host.watchers, host.monotonic_clock) is (
              Ok(poller) then (
                served = serve!(listener, poller, 100)
                _ = served.close!()

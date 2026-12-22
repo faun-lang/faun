@@ -9,7 +9,7 @@ package {
   },
 }
 
-import std.host {Host, Watcher, Event.*}
+import std.host {Host, Watcher, WindowEvent.*}
 import wayland {WaylandWindow}
 
 main!(host) -> (
@@ -19,7 +19,7 @@ main!(host) -> (
     host.exit!(1)
   )
   host.watchers.open!() is (
-    Ok(watcher) then window.watched!(watcher, 0) is (
+    Ok(watcher) then window.watch_with!(watcher, 0) is (
       (Ok(watched), watching) then (
         drawn = drawn!(host, watching, watched, 0, frames)
         _ = watching.close!()
@@ -67,7 +67,7 @@ picture(width, height, time) -> List.range(width * height).map(|at| (
   U32.wrap(4278190080 + red * 65536 + green * 256 + blue)
 ))
 
-described : Event -> Str
+described : WindowEvent -> Str
 described(KeyDown(key)) -> "key ${key} down"
 described(KeyUp(key)) -> "key ${key} up"
 described(Text(text)) -> "text ${text}"
