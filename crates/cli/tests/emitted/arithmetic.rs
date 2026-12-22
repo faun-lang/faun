@@ -1451,3 +1451,28 @@ fn a_shared_stride_and_height_keep_both_coordinate_guards() {
         assert_eq!(program.count(Pattern::Yield(246)), checks, "{offset}");
     }
 }
+
+/// A walk of the inside of a grid divides by the width less its margins,
+/// which its count was made of, so a row is below that and its index fits a
+/// word. Divided by another width, a row can be as large as the count.
+#[test]
+fn a_position_inside_a_grid_fits_a_word() {
+    let source = "
+        main!(host) -> (
+          size = host.stdin.read_all!().ok_or([]).size()
+          cells = List.range(size * size).map(|k| U8.wrap(k))
+          total = List.range((size - 2) * (size - 2)).fold(0, |hash, k| (
+            i = (k / (size - 2) + 1) * size + k % (size - 2) + 1
+            (hash * 31 + cells.get(i).ok_or(0).to_nat()) % 65521
+          ))
+          host.exit!(U8.wrap(total))
+        )
+    ";
+    for (stride, wide) in [("size - 2)", false), ("size - 3)", true)] {
+        let source = source
+            .replace("k / (size - 2)", &format!("k / ({stride}"))
+            .replace("k % (size - 2)", &format!("k % ({stride}"));
+        let program = Emitted::of(Stage::Target, &source);
+        assert_eq!(program.calls("nat.add") > 0, wide, "{stride}");
+    }
+}

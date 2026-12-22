@@ -3,6 +3,7 @@
 use crate::domain::Bound;
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{Evaluation, Kind, Numeric, Var};
+use crate::solve::Divisor;
 
 use super::{Defined, FunctionWalk};
 
@@ -114,7 +115,7 @@ impl FunctionWalk<'_> {
             if let Some(high) = self.state.values[factored.other].high {
                 limits.push(crate::solve::ProductLimit {
                     product: factored.product,
-                    divisor: factored.factor,
+                    divisor: Divisor::whole(factored.factor),
                     high,
                 });
             }
@@ -129,21 +130,45 @@ impl FunctionWalk<'_> {
                 let Some(high) = self.state.values[other].high else {
                     continue;
                 };
-                for (divisor, &arg) in args.iter().enumerate() {
-                    if arg == factor {
-                        limits.push(crate::solve::ProductLimit {
-                            product,
-                            divisor,
-                            high,
-                        });
-                    }
-                }
+                let divisors = self.divisors(args, factor);
+                limits.extend(divisors.map(|divisor| crate::solve::ProductLimit {
+                    product,
+                    divisor,
+                    high,
+                }));
             }
         }
         limits
     }
 
+    /// The arguments `factor` is, or is a known number less than.
+    fn divisors(&self, args: &[Var], factor: Var) -> impl Iterator<Item = Divisor> {
+        let (base, less) = self.less_constant(factor);
+        args.iter().enumerate().filter_map(move |(param, &arg)| {
+            if arg == factor {
+                Some(Divisor::whole(param))
+            } else {
+                (self.grid_source(arg) == base).then_some(Divisor { param, less })
+            }
+        })
+    }
+
+    /// What `value` is a known number less than, and that number: `value`
+    /// itself and nought where it is not such a difference.
+    fn less_constant(&self, value: Var) -> (Var, u64) {
+        let source = self.grid_source(value);
+        if let Some(Defined::Operation(Operation::Monus, base, taken)) = self.defined[source]
+            && let Some(less) = self.exact[taken].and_then(|n| u64::try_from(n).ok())
+        {
+            (self.grid_source(base), less)
+        } else {
+            (value, 0)
+        }
+    }
+
     pub(super) fn counter_quotient(&self, index: Var, divisor: Var) -> Option<u64> {
+        let (param, less) = self.less_constant(divisor);
+        let divisor = Divisor { param, less };
         self.plan.loops[self.id]
             .as_ref()?
             .pairs

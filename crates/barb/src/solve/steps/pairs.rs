@@ -4,7 +4,7 @@ use crate::Bounds;
 use crate::domain::{Bound, INFINITE, Orders};
 
 use super::{CONSTANT, Moved, OffsetLimit};
-use crate::solve::{ProductLimit, Thresholds};
+use crate::solve::{Divisor, ProductLimit, Thresholds};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Pair {
@@ -18,10 +18,11 @@ pub(crate) struct Pair {
     anchors: Vec<usize>,
 }
 
-/// One of a pair starts as an anchor times at most `factor`, the other at
-/// most `offset`.
+/// One of a pair starts as an anchor less `less` times at most `factor`,
+/// the other at most `offset`.
 #[derive(Clone, Copy)]
 struct Multiple {
+    less: u64,
     factor: Bound,
     offset: Bound,
 }
@@ -41,8 +42,11 @@ pub(crate) struct PairBounds {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Ceiling {
     difference: Bound,
+    /// What is taken off the anchor for the two bounds after this.
+    less: u64,
+    /// The most either of the pair can be divided by that.
     quotient: Bound,
-    /// The most the pair's sum can be where the anchor is zero.
+    /// The most the pair's sum can be where that is zero.
     at_zero: Bound,
 }
 
@@ -170,6 +174,7 @@ impl Pair {
                 let multiple = self.multiple(anchor, values, products);
                 Ceiling {
                     difference: self.ceiling(anchor, values, relations),
+                    less: multiple.map_or(0, |m| m.less),
                     quotient: multiple.map_or(INFINITE, |m| m.factor + m.offset),
                     at_zero: multiple.map_or(INFINITE, |m| m.offset),
                 }
@@ -264,7 +269,7 @@ impl Pair {
         }
         products
             .iter()
-            .filter(|p| p.divisor == divisor)
+            .filter(|p| p.divisor.param == divisor)
             .filter_map(|p| {
                 let offset = if p.product == self.first {
                     self.second
@@ -274,6 +279,7 @@ impl Pair {
                     return None;
                 };
                 Some(Multiple {
+                    less: p.divisor.less,
                     factor: Bound::from(p.high),
                     offset: Bound::from(values[offset].high?),
                 })
@@ -285,25 +291,34 @@ impl Pair {
         &self,
         starting: &PairBounds,
         index: usize,
-        divisor: usize,
+        divisor: Divisor,
     ) -> Option<u64> {
         if index != self.first && index != self.second {
             return None;
         }
-        let at = self.anchors.iter().position(|&a| a == divisor)?;
-        u64::try_from(starting.ceilings[at].quotient).ok()
+        let at = self.anchors.iter().position(|&a| a == divisor.param)?;
+        let ceiling = &starting.ceilings[at];
+        if ceiling.less != divisor.less {
+            return None;
+        }
+        u64::try_from(ceiling.quotient).ok()
     }
 
-    /// Each anchor with the most the pair's sum can be where it is zero.
-    pub(crate) fn sums_at_zero<'a>(
+    /// Each anchor with the least it can be where the pair's sum is
+    /// `least` or more, where that is past nought: one more than what is
+    /// taken off it to divide by, since the sum is past what it can be
+    /// where that comes to nought.
+    pub(crate) fn anchors_past<'a>(
         &'a self,
         starting: &'a PairBounds,
-    ) -> impl Iterator<Item = (usize, Bound)> + 'a {
+        least: Bound,
+    ) -> impl Iterator<Item = (usize, u64)> + 'a {
         self.anchors
             .iter()
             .copied()
-            .zip(starting.ceilings.iter().map(|ceiling| ceiling.at_zero))
-            .filter(|&(_, limit)| limit < INFINITE)
+            .zip(&starting.ceilings)
+            .filter(move |(_, ceiling)| ceiling.at_zero < least)
+            .filter_map(|(anchor, ceiling)| Some((anchor, ceiling.less.checked_add(1)?)))
     }
 
     pub(crate) fn ceilings<'a>(
@@ -527,10 +542,17 @@ impl PairBounds {
         let mut grew = Span { low, high } != old.span;
         old.span = Span { low, high };
         for (old, found) in old.ceilings.iter_mut().zip(self.ceilings) {
+            // Two calls bounding quotients by different divisors bound neither.
+            let (quotient, at_zero) = if old.less == found.less {
+                (found.quotient, found.at_zero)
+            } else {
+                (INFINITE, INFINITE)
+            };
             let next = Ceiling {
                 difference: widen_bound(old.difference, found.difference),
-                quotient: widen_bound(old.quotient, found.quotient),
-                at_zero: widen_bound(old.at_zero, found.at_zero),
+                less: old.less,
+                quotient: widen_bound(old.quotient, quotient),
+                at_zero: widen_bound(old.at_zero, at_zero),
             };
             grew |= next != *old;
             *old = next;

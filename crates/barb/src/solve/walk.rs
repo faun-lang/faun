@@ -273,8 +273,8 @@ impl FunctionWalk<'_> {
             }
             let least =
                 Bound::from(self.state.values[a].low) + Bound::from(self.state.values[b].low);
-            for (anchor, most) in pair.sums_at_zero(starting) {
-                if least > most && !self.narrow(anchor, Bounds { low: 1, high: None }) {
+            for (anchor, low) in pair.anchors_past(starting, least) {
+                if !self.narrow(anchor, Bounds { low, high: None }) {
                     return false;
                 }
             }
