@@ -17,10 +17,10 @@ check:
     cargo clippy --locked --workspace --all-targets -- -D warnings
     RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
 
-# Run every test, and regenerate the tree-sitter parser
-test:
+# Run every test, or those of the packages given, and regenerate the tree-sitter parser
+test *packages="--workspace":
     python3 -B eval/test_compare.py
-    cargo nextest run --locked --workspace
+    cargo nextest run --locked {{ packages }}
     cargo test --locked --workspace --doc
     cd editors/tree-sitter-faun && tree-sitter generate && tree-sitter test
     fd -e fn -E refused_syntax -0 | xargs -0 tree-sitter parse --quiet --stat -p editors/tree-sitter-faun
