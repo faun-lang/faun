@@ -1,8 +1,8 @@
-error: `program!` does not consume or return the `File` from `Files.open!` on every path
+error: `program!` does not consume or return the `InputFile` from `Files.open!` on every path
  --> a_file_held_where_an_if_returns_early.fn:7:10
   |
-7 |   file = files.open!("a.txt", Read)?
-  |          ^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is created here
+7 |   file = files.open!("a.txt")?
+  |          ^^^^^^^^^^^^^^^^^^^^ this `InputFile` is created here
 8 |   if skip return Ok(0)
   |           ------------ not consumed before `program!` returns
   |

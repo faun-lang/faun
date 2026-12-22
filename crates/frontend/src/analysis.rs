@@ -249,9 +249,9 @@ second(x) -> x
         let files = Scratch::new("resources");
         let entry = files.write(
             "lib.fn",
-            "import std.host {File}
+            "import std.host {InputFile}
 
-close_twice! : File => Nat
+close_twice! : InputFile => Nat
 close_twice!(file) -> (
   x = file.close!()
   y = file.close!()

@@ -1,8 +1,8 @@
-error: `program!` does not consume or return the `File` from `swapped` on every path
+error: `program!` does not consume or return the `OutputFile` from `swapped` on every path
   --> a_file_in_a_field_read_off_a_call_dropped_with_the_rest.fn:12:12
    |
 12 |   closed = swapped(pair).a.close!()
-   |            ^^^^^^^^^^^^^ this `File` is created here
+   |            ^^^^^^^^^^^^^ this `OutputFile` is created here
 13 |   0
    |   - not consumed before `program!` returns
    |

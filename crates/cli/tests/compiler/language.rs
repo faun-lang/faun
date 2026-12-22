@@ -314,10 +314,10 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a record holding itself through another record is held whole there",
-        source: "import std.host {Host, File}
+        source: "import std.host {Host, InputFile}
          
          Wrap(a) : {x: a}
-         Node : {file: File, next: Wrap(Node)}
+         Node : {file: InputFile, next: Wrap(Node)}
          
          count : Node -> Nat
          count(_) -> 0

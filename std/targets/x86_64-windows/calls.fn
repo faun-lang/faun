@@ -1,11 +1,11 @@
 # What Windows's answers mean, and what is made of the routines `system`
 # declares: everything here is Faun.
 
-import shared.types {Mode.*, OpenError, ReadError, WriteError, CloseError}
+import shared.types {OutputMode.*, EditMode.*, OpenError, ReadError, WriteError, CloseError}
 import system {Opened.*, Stream.*, sleep!}
 import text {located, utf8_lossy}
 
-export {Handle, input, output, errors, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, flags, rights, open_error, read_error, write_error, close_error}
+export {Handle, input, output, errors, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, open_error, read_error, write_error, close_error}
 
 # Something open, until it is closed: what the system opened, with what is
 # made of its routines, as streams and files use it.
@@ -15,6 +15,12 @@ Handle : [Handle(Opened)].(
 
   write! : (Handle, List(U8)) => Nat
   write!(Handle(held), bytes) -> held.write!(bytes)
+
+  read_at! : (Handle, U64, List(U8), Nat) => (List(U8), Nat)
+  read_at!(Handle(held), place, bytes, count) -> held.read_at!(place, bytes, count)
+
+  write_at! : (Handle, List(U8), U64) => Nat
+  write_at!(Handle(held), bytes, place) -> held.write_at!(bytes, place)
 
   size! : Handle => Nat
   size!(Handle(held)) -> held.size!()
@@ -126,23 +132,26 @@ path(name) -> (
   Ok(path)
 )
 
+# What a file is opened for.
+Access : [Reading, Writing(OutputMode), Editing(EditMode)]
+
 # What opening does with a file that is there, or is not: open it, make it,
 # either, or empty or make it.
-flags : Mode -> Nat
-flags(Read) -> 1
-flags(Edit) -> 1
-flags(CreateNew) -> 2
-flags(Append) -> 3
-flags(Load) -> 3
-flags(Overwrite) -> 5
+flags : Access -> Nat
+flags(Reading) -> 1
+flags(Editing(Existing)) -> 1
+flags(Writing(CreateNew)) -> 2
+flags(Writing(Append)) -> 3
+flags(Editing(ExistingOrNew)) -> 3
+flags(Writing(Overwrite)) -> 5
 
 # What may be done with what a mode opens: to read it, to write it, to write
 # only past its end, or to read and write it, as Windows's generic rights.
-rights : Mode -> Nat
-rights(Read) -> 0x120089
-rights(Overwrite) -> 0x120116
-rights(Append) -> 0x120114
-rights(CreateNew) -> 0x120116
+rights : Access -> Nat
+rights(Reading) -> 0x120089
+rights(Writing(Overwrite)) -> 0x120116
+rights(Writing(Append)) -> 0x120114
+rights(Writing(CreateNew)) -> 0x120116
 rights(_) -> 0x12019f
 
 # An error opening a file is the low half of an `NTSTATUS`, as the lower layer

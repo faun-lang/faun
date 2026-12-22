@@ -1,6 +1,6 @@
 import std.host {Host}
 
-import std.host {Files, File, IoError, Mode.*}
+import std.host {Files, InputFile, IoError}
 
     main! : Host => []
     main!(host) -> (
@@ -10,12 +10,12 @@ import std.host {Files, File, IoError, Mode.*}
 
     program! : Files => Result(Nat, IoError)
 program!(files) -> (
-  file = files.open!("a.txt", Read)?
+  file = files.open!("a.txt")?
   closed = both!(file, file)
   Ok(0)
 )
 
-both! : (File, File) => Nat
+both! : (InputFile, InputFile) => Nat
 both!(a, b) -> (
   x = a.close!()
   y = b.close!()

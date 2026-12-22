@@ -12,6 +12,9 @@ export {Handle.*, Stream.*, Object.*, open!, random!, clock!, wait!, exit!, argu
 Handle : [Handle(U32)].(
   read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   write! : (Handle, List(U8)) => Nat
+  # The same at a place in a file, counted in bytes from its start.
+  read_at! : (Handle, U64, List(U8), Nat) => (List(U8), Nat)
+  write_at! : (Handle, List(U8), U64) => Nat
   write_pieces! : (Handle, List(List(U8))) => Nat
   size! : Handle => Nat
   close! : Handle => Nat

@@ -1,8 +1,8 @@
-import std.host {Mode.*}
+import std.host {OutputMode.*}
 
 # Without a signature, only the calls below say what each line returns.
 save!(files, name) -> (
-  file = files.open!(name, Overwrite)?
+  file = files.open_output!(name, Overwrite)?
   file.write!("saved".to_utf8())
   _ = file.write!("again".to_utf8())
   file.close!()

@@ -1,8 +1,29 @@
-# What an operating-system host provides beyond streams: the
+# What an operating-system host provides beyond streams: places in files, the
 # generator, the monotonic clock and the wall clock, each field's and
 # method's type spelled out.
 
-import std.host {Host, Entropy, Monotonic, Instant, WallClock, EntropyError}
+import std.host {Host, Files, InputFile, EditFile, EditMode.*, Chunk, OpenError, ReadError, WriteError, CloseError, Entropy, Monotonic, Instant, WallClock, EntropyError}
+
+files_open_edit! : (Files, Str, EditMode) => Result(EditFile, OpenError)
+files_open_edit!(files, name, mode) -> files.open_edit!(name, mode)
+
+edit_modes : List(EditMode)
+edit_modes = [Existing, ExistingOrNew]
+
+input_read_at! : (InputFile, Nat, Nat) => Result(Chunk, ReadError)
+input_read_at!(file, place, count) -> file.read_at!(place, count)
+
+edit_read_at! : (EditFile, Nat, Nat) => Result(Chunk, ReadError)
+edit_read_at!(file, place, count) -> file.read_at!(place, count)
+
+edit_write_at! : (EditFile, Nat, List(U8)) => Result({}, WriteError)
+edit_write_at!(file, place, bytes) -> file.write_at!(place, bytes)
+
+edit_size! : EditFile => Result(Nat, [Other(Nat)])
+edit_size!(file) -> file.size!()
+
+edit_close! : EditFile => Result({}, CloseError)
+edit_close!(file) -> file.close!()
 
 host_entropy : Host -> Entropy
 host_entropy(host) -> host.entropy

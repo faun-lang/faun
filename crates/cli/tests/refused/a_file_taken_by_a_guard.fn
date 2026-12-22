@@ -1,6 +1,6 @@
 import std.host {Host}
 
-import std.host {Files, File, IoError, Mode.*}
+import std.host {Files, InputFile, IoError}
 
     main! : Host => []
     main!(host) -> (
@@ -10,15 +10,15 @@ import std.host {Files, File, IoError, Mode.*}
 
     program! : Files => Result(Nat, IoError)
 program!(files) -> (
-  file = files.open!("a.txt", Read)?
+  file = files.open!("a.txt")?
   n = asked!(file)
   Ok(n)
 )
 
-held : File -> List(File)
+held : InputFile -> List(InputFile)
 held(file) -> [file]
 
-asked! : File => Nat
+asked! : InputFile => Nat
 asked!(file) if held(file).is_empty() then 0
 asked!(file) -> (
   closed = file.close!()

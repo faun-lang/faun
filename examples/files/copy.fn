@@ -5,18 +5,18 @@
 # before `?` is asked of what reading or writing it returned, so no way out
 # leaves one open.
 
-import std.host {Files, Stdout, Chunk, IoError, Mode.*}
+import std.host {Files, Stdout, Chunk, IoError, OutputMode.*}
 
 copy! : (Files, Stdout) => Result(Nat, IoError)
 copy!(files, output) -> (
-  source = files.open!("input.txt", Read)?
+  source = files.open!("input.txt")?
   reading = source.read_some!(4096)
   closing_source = source.close!()
   chunk = reading?
   _ = closing_source?
   contents = bytes(chunk)
 
-  target = files.open!("output.txt", Overwrite)?
+  target = files.open_output!("output.txt", Overwrite)?
   writing = target.write!(contents)
   closing_target = target.close!()
   _ = writing?

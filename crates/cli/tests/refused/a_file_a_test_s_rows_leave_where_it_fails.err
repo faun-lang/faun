@@ -1,4 +1,4 @@
-error: `program!` consumes the `File` in its first parameter on only some paths
+error: `program!` consumes the `OutputFile` in its first parameter on only some paths
   --> a_file_a_test_s_rows_leave_where_it_fails.fn:13:11
    |
 13 |   pair = (opened, quiet)

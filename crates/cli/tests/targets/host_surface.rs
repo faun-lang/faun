@@ -78,8 +78,16 @@ fn hosts_in_tier_agree() {
 /// records of capabilities, and plain data that grants nothing.
 #[test]
 fn no_capability_is_exported_open() {
-    const OPEN: [&str; 8] = [
-        "Host", "Pins", "Mode", "Change", "Ip", "Pull", "Source", "Event",
+    const OPEN: [&str; 9] = [
+        "Host",
+        "Pins",
+        "OutputMode",
+        "EditMode",
+        "Change",
+        "Ip",
+        "Pull",
+        "Source",
+        "Event",
     ];
     for target in &targets() {
         let host = std::fs::read_to_string(standard().join("targets").join(target).join("host.fn"))
@@ -129,9 +137,18 @@ fn target_expectations_hold() {
 fn copied_target_modules_agree() {
     let packages = standard().join("targets");
     let targets = targets();
-    for module in ["streams.fn", "clocks.fn", "entropy.fn", "network.fn"] {
+    // sim65 has nothing that reads or writes at a place in a file.
+    let agrees = |module: &str, target: &str| module != "files.fn" || target != "mos6502-sim65";
+    for module in [
+        "streams.fn",
+        "files.fn",
+        "clocks.fn",
+        "entropy.fn",
+        "network.fn",
+    ] {
         let copies: Vec<_> = targets
             .iter()
+            .filter(|target| agrees(module, target))
             .map(|target| packages.join(target).join(module))
             .filter(|path| path.exists())
             .map(|path| (std::fs::read_to_string(&path).unwrap(), path))

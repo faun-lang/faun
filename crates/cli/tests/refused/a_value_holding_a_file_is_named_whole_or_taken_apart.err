@@ -1,4 +1,4 @@
-error: this pattern names and destructures a value that contains a `File`
+error: this pattern names and destructures a value that contains a `InputFile`
   --> a_value_holding_a_file_is_named_whole_or_taken_apart.fn:16:10
    |
 16 | closing!(pair is (file, _)) -> file.close!()

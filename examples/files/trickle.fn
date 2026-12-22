@@ -4,13 +4,13 @@
 # while they hold them; the one that opened them closes both, on every way
 # it continues, before it asks `?` of anything.
 
-import std.host {Files, File, Stdout, IoError, Mode.*}
+import std.host {Files, InputFile, OutputFile, Stdout, IoError, OutputMode.*}
 
-trickle! : (File, File) => Result(Nat, IoError)
+trickle! : (InputFile, OutputFile) => Result(Nat, IoError)
 trickle!(source, target) -> trickled!(source, target, 0)
 
 # The rest of `source` copied to `target`, `copied` bytes copied before.
-trickled! : (File, File, Nat) => Result(Nat, IoError)
+trickled! : (InputFile, OutputFile, Nat) => Result(Nat, IoError)
 trickled!(source, target, copied) -> (
   source.read_some!(2)? is Data(bytes) else return Ok(copied)
   target.write!(bytes)?
@@ -19,12 +19,12 @@ trickled!(source, target, copied) -> (
 
 copy! : (Files, Stdout) => Result(Nat, IoError)
 copy!(files, output) -> (
-  source = files.open!("input.txt", Read)?
-  making = files.open!("output.txt", Overwrite)
+  source = files.open!("input.txt")?
+  making = files.open_output!("output.txt", Overwrite)
   made!(making, source, output)
 )
 
-made! : (Result(File, IoError), File, Stdout) => Result(Nat, IoError)
+made! : (Result(OutputFile, IoError), InputFile, Stdout) => Result(Nat, IoError)
 made!(Error(error), source, _) -> (
   _ = source.close!()
   Error(error)

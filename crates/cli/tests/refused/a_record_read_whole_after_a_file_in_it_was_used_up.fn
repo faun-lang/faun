@@ -1,14 +1,14 @@
-import std.host {File, Files, Mode.*}
+import std.host {OutputFile, Files, OutputMode.*}
 
 main!(host) -> host.exit!(0)
 
-program! : {a: File, b: File} => Nat
+program! : {a: OutputFile, b: OutputFile} => Nat
 program!(pair) -> (
   closed = pair.a.close!()
   close_both!(pair)
 )
 
-close_both! : {a: File, b: File} => Nat
+close_both! : {a: OutputFile, b: OutputFile} => Nat
 close_both!({a, b}) -> (
   first = a.close!()
   second = b.close!()

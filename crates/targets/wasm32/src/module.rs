@@ -74,6 +74,8 @@ fn types(out: &mut Bytes, code: &Code) {
                 // fd_write and fd_read: (fd, iovs, iovs_len, transferred)
                 // poll_oneoff: (subscriptions, events, count, count happened)
                 "fd_write" | "fd_read" | "poll_oneoff" => (&[I32; 4], &[I32]),
+                // The same, with the place before the last.
+                "fd_pwrite" | "fd_pread" => (&[I32, I32, I32, I64, I32], &[I32]),
                 "proc_exit" => (&[I32], &[]), // (status)
                 // args_sizes_get: (argc_out, argv_size_out)
                 // args_get: (argv, argv_buf)

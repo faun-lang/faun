@@ -268,6 +268,8 @@ pub(crate) const ROUTINES: Routines = &[
     ("write!", write),
     ("read!", read),
     ("close!", close),
+    ("read_at!", read_at),
+    ("write_at!", write_at),
     ("open!", open),
     ("size!", size),
     ("read_console!", read_console),
@@ -333,6 +335,8 @@ const STD_INPUT_HANDLE: u64 = (-10i64).cast_unsigned();
 /// bits.
 const MOST_BYTES: u64 = 0x7FFF_FFFF;
 const ERROR_HANDLE_EOF: u64 = 38;
+const FILE_BEGIN: u64 = 0;
+const FILE_CURRENT: u64 = 1;
 const ERROR_BROKEN_PIPE: u64 = 109;
 
 /// The handle that `stream` is or stands for. A handle is never below four,
@@ -409,9 +413,14 @@ fn write(builder: &mut Builder, args: &[VReg]) -> VReg {
     answered(builder, wrote, counted, negated)
 }
 
-/// A pipe whose writers are gone has ended, as a file can, and reads none.
 fn read(builder: &mut Builder, args: &[VReg]) -> VReg {
     let read = moved(builder, Import::ReadFile, args);
+    read_count(builder, read)
+}
+
+/// How many bytes a read moved. A pipe whose writers are gone has ended, as a
+/// file can, and reads none.
+fn read_count(builder: &mut Builder, read: VReg) -> VReg {
     answered(builder, read, counted, |builder, error| {
         let broken = builder.word(ERROR_BROKEN_PIPE);
         let broken = builder.equal(error, broken);
@@ -422,6 +431,59 @@ fn read(builder: &mut Builder, args: &[VReg]) -> VReg {
         let none = builder.word(0);
         builder.select(ended, none, negated)
     })
+}
+
+/// Moves at most `MOST_BYTES` of the bytes asked for at `place` in the file.
+/// A handle that Windows reads and writes in order is moved to the end of what
+/// it transfers, wherever that was.
+fn moved_at(builder: &mut Builder, import: Import, args: [VReg; 3], place: VReg) -> VReg {
+    let [handle, bytes, size] = args;
+    let overlapped = builder.local_at(TRANSFER_BYTES, OVERLAPPED);
+    for offset in [0, 8, 24] {
+        let none = builder.word(0);
+        builder.store(Width::Word, overlapped, offset, none);
+    }
+    builder.store(Width::Word, overlapped, 16, place);
+    let size = builder.at_most(size, MOST_BYTES);
+    let count = builder.local_at(TRANSFER_BYTES, 0);
+    call(builder, import, &[handle, bytes, size, count, overlapped])
+}
+
+/// The frame of a transfer at a place: the count, where [`counted`] reads
+/// it, then the `OVERLAPPED` that names the place.
+const TRANSFER_BYTES: u32 = 48;
+const OVERLAPPED: u32 = 16;
+
+/// Reads at a place, and moves the file back to where its reads in order go
+/// on.
+fn read_at(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (file, place, room, size) = (args[0], args[1], args[2], args[3]);
+    let position = builder.local(8);
+    let nowhere = builder.word(0);
+    let current = builder.word(FILE_CURRENT);
+    call(
+        builder,
+        Import::SetFilePointerEx,
+        &[file, nowhere, position, current],
+    );
+    let position = builder.local(8);
+    let position = builder.load(Width::Word, position, 0);
+    let read = moved_at(builder, Import::ReadFile, [file, room, size], place);
+    let count = read_count(builder, read);
+    let unused = builder.word(0);
+    let start = builder.word(FILE_BEGIN);
+    call(
+        builder,
+        Import::SetFilePointerEx,
+        &[file, position, unused, start],
+    );
+    count
+}
+
+fn write_at(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (file, bytes, size, place) = (args[0], args[1], args[2], args[3]);
+    let wrote = moved_at(builder, Import::WriteFile, [file, bytes, size], place);
+    answered(builder, wrote, counted, negated)
 }
 
 fn close(builder: &mut Builder, args: &[VReg]) -> VReg {

@@ -1,8 +1,8 @@
-error: `program!` does not consume or return the `File` from `Files.open!` on every path
+error: `program!` does not consume or return the `InputFile` from `Files.open!` on every path
   --> a_file_opened_on_a_line_of_its_own.fn:13:3
    |
-13 |   files.open!("a.txt", Read)
-   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is created here
+13 |   files.open!("a.txt")
+   |   ^^^^^^^^^^^^^^^^^^^^ this `InputFile` is created here
 14 |   Ok(0)
    |   ----- not consumed before `program!` returns
    |
