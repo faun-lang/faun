@@ -571,7 +571,7 @@ fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>,
         if !scheme.bounds.is_empty() && !scheme.variables.is_empty() {
             continue;
         }
-        let signature = root_signature(function, &cx.symbols)?;
+        let signature = root_signature(function, cx)?;
         if signature.parameters.iter().copied().any(has_function) {
             continue;
         }
@@ -584,20 +584,26 @@ fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>,
     Ok(roots)
 }
 
-fn root_signature(function: &t::Function, symbols: &Symbols) -> Result<Signature, PassError> {
+fn root_signature(function: &t::Function, cx: &Context) -> Result<Signature, PassError> {
     let scheme = &function.scheme;
     // An unconstrained generic forwards its values, so one specialization
     // at the empty type suffices. An unconstrained row tail closes to its
-    // empty row.
+    // empty row. A value is not generic, so a variable that no use of it
+    // decides is `Nat`, as in `Specializer::site_type`.
     let mut ordinary = Vec::new();
     ordinary_variables(&scheme.ty, &mut ordinary);
-    let placeholder = scheme
-        .variables
-        .iter()
-        .filter(|variable| ordinary.contains(variable))
-        .map(|variable| (*variable, Type::empty()))
+    let placeholder = ordinary
+        .into_iter()
+        .map(|variable| {
+            let ty = if scheme.variables.contains(&variable) {
+                Type::empty()
+            } else {
+                Type::named(cx.prelude.nat, Vec::new())
+            };
+            (variable, ty)
+        })
         .collect();
-    substitute_type(&scheme.ty, &placeholder, symbols)
+    substitute_type(&scheme.ty, &placeholder, &cx.symbols)
         .and_then(Type::into_signature)
         .or_defect_at(function.site())
 }

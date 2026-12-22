@@ -52,6 +52,8 @@ paths join, a path of type `[]` takes the type of the others, so `if ok then
   an exponent is an `F64`.
 - **A type only shown or compared** is `[]`, as the element of a printed
   `[]`. No value has that type, so the choice changes nothing.
+- **A type that no value has,** as the element of the `[]` in `[].size()`, is
+  never asked for, since it cannot be seen.
 - **Anything else** is an error that asks for a type.
 
 ## Why?
