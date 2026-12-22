@@ -16,7 +16,7 @@ use super::budget::{Budget, FoldLimits, outgrows};
 use super::constant::OwnedConstant;
 use super::evaluate::{CannotFold, Evaluation, Evaluator};
 use super::facts::Recognised;
-use super::inline::{Fusion, InlineLimits, Inlining};
+use super::inline::{InlineLimits, Inlining};
 use super::rules::{self, Step::Again, Step::Done};
 use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, Range, SequenceOperation,
@@ -135,7 +135,7 @@ pub(super) fn inline_loops(program: &mut Program) {
     const ROUNDS: usize = 3;
     for _ in 0..ROUNDS {
         let limits = InlineLimits::for_program(program);
-        let Some(inlining) = Inlining::at(program, limits, Fusion::Done) else {
+        let Some(inlining) = Inlining::new(program, limits) else {
             return;
         };
         let changed = inlining.loop_callers();

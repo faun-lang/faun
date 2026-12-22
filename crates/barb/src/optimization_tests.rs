@@ -1471,35 +1471,30 @@ fn keeps_a_pair_a_recursion_only_passes_on() {
     assert_eq!(p.params(named(&p, "pass")).len(), 2, "{}", p.render());
 }
 
-/// A loop building a list keeps its helper apart while fusion may still
-/// read the loop's body, and takes it in once fusion is done.
+/// A loop takes in a helper only it calls, whatever the helper costs.
 #[test]
-fn moves_a_helper_into_a_list_builder_after_fusion() {
-    use super::inline::{Fusion, Inlining};
-    for fusion in [Fusion::Pending, Fusion::Done] {
-        let (mut p, ty, _, list) = super::tests::types();
-        let effect = p.declare("effect!", &[], ty);
-        let helper = p.declare("helper", &[ty], ty);
-        let caller = p.declare("caller", &[ty], list);
-        p.define(helper, |b, _| {
-            b.call(effect, &[]);
-            b.call(effect, &[])
-        });
-        p.define(caller, |b, args| {
-            b.call(helper, &[args[0]]);
-            b.call(caller, &[args[0]])
-        });
-        let limits = InlineLimits {
-            max_callee: 1,
-            small_callee: 0,
-            ..InlineLimits::default()
-        };
-        let mut policy = Inlining::at(&p, limits, fusion).unwrap();
-        let moves = fusion == Fusion::Done;
-        assert_eq!(policy.loop_callers() == [caller], moves);
-        policy.begin_function();
-        assert_eq!(policy.callee(&p, helper, 0).is_some(), moves);
-    }
+fn moves_a_lone_helper_into_its_loop() {
+    let (mut p, ty, _, list) = super::tests::types();
+    let effect = p.declare("effect!", &[], ty);
+    let helper = p.declare("helper", &[ty], ty);
+    let caller = p.declare("caller", &[ty], list);
+    p.define(helper, |b, _| {
+        b.call(effect, &[]);
+        b.call(effect, &[])
+    });
+    p.define(caller, |b, args| {
+        b.call(helper, &[args[0]]);
+        b.call(caller, &[args[0]])
+    });
+    let limits = InlineLimits {
+        max_callee: 1,
+        small_callee: 0,
+        ..InlineLimits::default()
+    };
+    let mut policy = super::inline::Inlining::new(&p, limits).unwrap();
+    assert_eq!(policy.loop_callers(), [caller]);
+    policy.begin_function();
+    assert!(policy.callee(&p, helper, 0).is_some());
 }
 
 #[test]
