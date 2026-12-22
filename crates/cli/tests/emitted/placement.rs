@@ -370,7 +370,7 @@ fn recursion_returning_a_record_uses_no_memory() {
         ",
     );
     assert_eq!(cost.printed(), "2902608024");
-    assert_eq!(cost.calls_to("span"), 15 * STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("span"), 7 * STEPS, "{cost:?}");
     assert_eq!(cost.allocations(), 0, "{cost:?}");
     assert!(cost.stored_bytes() < STEPS, "{cost:?}");
 }
@@ -410,7 +410,7 @@ fn recursion_returning_a_tagged_value_uses_no_memory() {
         "
     ));
     assert_eq!(cost.printed(), "3516158227");
-    assert_eq!(cost.calls_to("find"), 15 * STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("find"), 7 * STEPS, "{cost:?}");
     assert_eq!(cost.allocations(), 0, "{cost:?}");
     assert_eq!(cost.stored_bytes(), 0, "{cost:?}");
 }

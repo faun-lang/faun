@@ -41,6 +41,8 @@ use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 const WORTH: usize = DIVISION;
 const DIVISION: usize = 8;
 const READ: usize = 2;
+/// A quotient or a remainder by a constant.
+const QUOTIENT: usize = 3;
 
 /// `source` with what each loop's rounds work out alike worked out before
 /// the loop, for a target whose word is `word_bits` wide, or `None` where
@@ -434,11 +436,22 @@ const fn holds_claims(op: &Op) -> bool {
     matches!(op, Op::Claim { .. } | Op::Release { .. } | Op::Keep { .. })
 }
 
-/// What hoisting `op` saves a round. A product or a quotient by a constant
-/// is a shift and a sum or two.
+/// What hoisting `op` saves a round. A quotient by a constant is a wide
+/// product and a shift, and a product by one, or a quotient by a power of
+/// two, is a shift and a sum or two.
 fn worth(written: &Written<'_>, op: &Op) -> usize {
     use barb::float::Operation;
     match *op {
+        Op::Binary {
+            op: Binary::Div | Binary::Mod,
+            right,
+            ..
+        } if written
+            .constant(right)
+            .is_some_and(|by| !by.is_power_of_two()) =>
+        {
+            QUOTIENT
+        }
         Op::Binary {
             op: Binary::Div | Binary::Mod | Binary::Mul | Binary::MulHigh,
             left,

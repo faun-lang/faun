@@ -83,29 +83,6 @@ struct Dividend {
 }
 
 impl Simplify<'_> {
-    // Adding the same offset preserves order if neither sum can wrap.
-    pub(super) fn offset_sum(&self, value: ValueId) -> Option<(ValueId, u64)> {
-        let (
-            Op::Binary {
-                op: Binary::Add,
-                left,
-                right,
-            },
-            class,
-        ) = self.wrote.typed(value)?
-        else {
-            return None;
-        };
-        let (base, by) = if let Some(by) = self.number(right) {
-            (left, by)
-        } else {
-            (right, self.number(left)?)
-        };
-        let bits = class.width()?;
-        (self.wrote.source.class(base).width()? < bits && by <= 1 << (bits - 1))
-            .then_some((base, by))
-    }
-
     /// A number known before the program runs, converted: the number the
     /// conversion keeps, known for whatever reads it, and written as a
     /// constant where it is read as a word.
@@ -608,7 +585,8 @@ impl Simplify<'_> {
 
     /// The address of the element at `index` from `base`.
     fn element(b: &mut Builder, base: ValueId, index: ValueId, scale: Scale) -> ValueId {
-        let index = if b.class(index) == Class::Word {
+        // A sum reads a narrower index as it is.
+        let index = if b.class(index) == Class::Word || matches!(scale, Scale::Bytes) {
             index
         } else {
             b.convert(Class::Word, index)
@@ -780,7 +758,7 @@ impl Simplify<'_> {
     fn calculated(&self, op: Binary, x: u64, y: u64, class: Class) -> Option<u64> {
         let result = match class {
             Class::Word => {
-                let bits = self.word_bits?;
+                let bits = self.immediate_bits?;
                 let result = match op {
                     Binary::Add => x.wrapping_add(y),
                     Binary::Sub => x.wrapping_sub(y),

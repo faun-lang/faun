@@ -336,12 +336,12 @@ fn sizes_tagged_union_slots_for_constructed_values() {
         .iter()
         .find(|function| machine.name(function.name) == "first")
         .unwrap();
-    // The tag, then a slot for each number a machine holds: the byte read,
-    // and the zero beside it.
+    // The tag, always that of the one constructor built, then a slot for
+    // each number a machine holds: the byte read, and the zero beside it.
     assert_eq!(
         machine.signature(first.params),
         [
-            Class::fixed(1),
+            Class::Bounded(barb::Bounds::at(1)),
             Class::Bounded(barb::Bounds {
                 low: 0,
                 high: Some(511)

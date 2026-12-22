@@ -963,6 +963,10 @@ impl Fusion<'_> {
         self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::ReverseOnto))
     }
 
+    fn concatenates(&self, id: FnId) -> bool {
+        self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Prepend))
+    }
+
     fn reversed_twice(&self, call: &Deferred, body: Body, base: usize, level: usize) -> bool {
         let Some(onto) = walk::bound(self.program, body, base, call.written[1].0.index()) else {
             return false;

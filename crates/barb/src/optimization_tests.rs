@@ -2,6 +2,7 @@ mod branches;
 mod chains;
 mod cleanup;
 mod invariants;
+mod leaves;
 mod sequences;
 
 use super::budget::{Budget, LimitExceeded};

@@ -60,6 +60,7 @@
 //! layout is not part of the public API.
 
 mod accumulate;
+mod append_arms;
 mod arithmetic;
 pub mod block;
 mod bounds;
@@ -186,6 +187,8 @@ pub(crate) use validate::validate_between_passes;
 /// Receives the name of each pass and the program it produced.
 pub type Watch<'a> = &'a mut dyn FnMut(&'static str, &Program);
 
+#[cfg(test)]
+mod append_arms_tests;
 #[cfg(test)]
 mod arithmetic_tests;
 #[cfg(test)]

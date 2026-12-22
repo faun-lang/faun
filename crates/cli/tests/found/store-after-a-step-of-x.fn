@@ -1,0 +1,15 @@
+# A loop on the 6502 that keeps its count in `X` steps it, then writes through
+# a pointer, after which the assembler no longer knew what `X` held. Seed 5096.
+package {}
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
+  v40 = (n is (
+    4294967294 then List.range(1).map(|x44| List.range(1)).first().ok_or(List.repeat(0, 0)).drop(0).append(List.range(n).fold(0, |a47, x48| 0))
+    m41 then List.range(n)
+  )).fold(U8.wrap(0), |a56, x57| U8.wrap(0))
+  p1 = v40
+  host.println!("${p1}")
+  host.exit!(0)
+)

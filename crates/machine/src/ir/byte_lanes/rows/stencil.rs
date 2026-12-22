@@ -147,21 +147,14 @@ fn active(
         {
             return Some(region);
         }
-        let Some((_, outs)) = p
-            .walk(region)
-            .take(len)
-            .find(|(op, _)| matches!(op, Op::If { .. }))
-        else {
+        let mut others = p.walk(region).take(len).filter(|(op, _)| !pure(op));
+        let Some((&branch, outs)) = others.next() else {
             return Some(region);
         };
-        if !p
-            .walk(region)
-            .take(len)
-            .all(|(op, results)| pure(op) || results == outs)
-        {
+        if others.next().is_some() {
             return None;
         }
-        let (arm, base, bound) = border(p, defs, *outs.first()?, index, local)?;
+        let (arm, base, bound) = border(p, defs, branch, index, local)?;
         grid.check(p, defs, base, bound)?;
         let values = p.yielded(arm)?;
         for change in changes.iter_mut() {

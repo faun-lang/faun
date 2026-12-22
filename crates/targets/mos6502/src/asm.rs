@@ -956,6 +956,16 @@ impl Assembler {
         }
     }
 
+    /// What `X` holds after a write to `operand`: nothing writes the byte it
+    /// holds in its place's stead, even through a pointer.
+    fn x_after_write(&self, x: Register, operand: Operand) -> Register {
+        if self.owned_x.is_some() {
+            x
+        } else {
+            overwritten(x, operand)
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one exhaustive arm per machine instruction family"
@@ -968,7 +978,7 @@ impl Assembler {
             M::Ldx => self.after_load_x(operand),
             M::Sta => {
                 let acc = stored(before.acc, operand);
-                let x = overwritten(before.x, operand);
+                let x = self.x_after_write(before.x, operand);
                 MachineState { acc, x, ..before }
             }
             M::Stx => {
@@ -978,7 +988,7 @@ impl Assembler {
             }
             M::Sty => MachineState {
                 acc: overwritten(before.acc, operand),
-                x: overwritten(before.x, operand),
+                x: self.x_after_write(before.x, operand),
                 ..before
             },
             M::Ldy => MachineState {
@@ -1047,7 +1057,7 @@ impl Assembler {
             // These alter a memory byte and N/Z, but not A, X, C or V.
             M::Inc | M::Dec => MachineState {
                 acc: overwritten(before.acc, operand),
-                x: overwritten(before.x, operand),
+                x: self.x_after_write(before.x, operand),
                 flags: before.flags.with_nz(None),
                 y: before.y,
             },
@@ -1201,7 +1211,7 @@ impl Assembler {
         };
         MachineState {
             acc,
-            x: overwritten(before.x, operand),
+            x: self.x_after_write(before.x, operand),
             flags: Flags {
                 carry: result.map(|(_, carry)| carry),
                 ..before.flags.with_nz(number)
@@ -2490,6 +2500,20 @@ mod tests {
         let mut asm = Assembler::new(0x200);
         asm.own_x_from(0x20, ByteOperand::Imm(6));
         asm.ldx_imm(1);
+    }
+
+    #[test]
+    fn a_byte_x_holds_is_known_after_a_store_through_a_pointer() {
+        let mut asm = Assembler::new(0x200);
+        asm.own_x(0x20);
+        let head = asm.label();
+        asm.bind_reentered(head);
+        asm.step_x(true);
+        asm.sta_ind_y(0x30);
+        assert!(asm.is_in_x(ByteOperand::Zero(0x20)));
+        asm.drop_x();
+        asm.sta_ind_y(0x30);
+        assert!(!asm.is_in_x(ByteOperand::Zero(0x20)));
     }
 
     #[test]

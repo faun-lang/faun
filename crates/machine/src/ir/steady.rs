@@ -17,13 +17,16 @@
 //!
 //! A parameter goes where every `Continue` of its loop hands it either
 //! itself or what started it. A tag or an unused field of a sum may be the
-//! same constant written afresh on each edge. Removing one parameter can
+//! same constant written afresh on each edge. A branch or a loop within may
+//! choose between them, as an append does that grows its buffer or not and
+//! starts at nought in both. Removing one parameter can
 //! expose another, so repeat until nothing changes. A parameter with no readers
 //! can also go, even if its value changes, and so can one read only by the
 //! arithmetic making its next value, as a count left behind once a loop
 //! tests an index instead. One that starts and steps as an earlier one does
-//! is read from that one, as where a walk numbers items and counts them too. Its incoming computations stay in place until
-//! pruning decides which ones are safe to remove.
+//! is read from that one, as where a walk numbers items and counts them too.
+//! Its incoming computations stay in place until pruning decides which ones
+//! are safe to remove.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -42,6 +45,7 @@ pub(crate) fn steady_if_needed(source: &Program) -> Option<Program> {
         return None;
     }
     let mut pass = Steady {
+        constants: found.constant_results(source),
         dropped: found.dropped,
         loops: Vec::new(),
     };
@@ -69,43 +73,39 @@ enum Read {
 struct Found {
     dropped: HashMap<RegionId, Vec<Read>>,
     same: Vec<Option<ValueId>>,
+    /// The values each result of a branch or a loop is chosen from.
+    choices: HashMap<ValueId, Vec<ValueId>>,
+    /// The values each parameter of a loop is chosen from, over the rounds.
+    rounds: HashMap<ValueId, Vec<ValueId>>,
 }
+
+/// The most values followed to where one came from.
+const MOST_FOLLOWED: usize = 32;
 
 impl Found {
     fn of(source: &Program, roots: impl Iterator<Item = RegionId>) -> Self {
         let mut found = Self {
             dropped: HashMap::default(),
             same: vec![None; source.values_count()],
+            choices: HashMap::default(),
+            rounds: HashMap::default(),
         };
         let loops: Vec<LoopEntry> = roots
             .flat_map(|body| source.walk_within(body))
-            .filter_map(|(op, results)| match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    // Both arms can forward the same buffer even when one
-                    // writes to it. The store stays inside its arm.
-                    let (a, b) = (source.yielded(then_region)?, source.yielded(else_region)?);
-                    for ((&x, &y), &result) in a.iter().zip(b).zip(results) {
-                        if x == y && source.class(x) == source.class(result) {
-                            found.same[result.index()] = Some(x);
-                        }
-                    }
-                    None
-                }
-                Op::Loop { initial, body } => Some(LoopEntry {
-                    initial: source.values(initial).to_vec(),
-                    body,
-                }),
-                _ => None,
-            })
+            .filter_map(|(op, results)| found.record(source, *op, results))
             .collect();
         let rounds: Vec<Vec<Vec<ValueId>>> = loops
             .iter()
             .map(|entry| continues(source, entry.body))
             .collect();
+        for (entry, rounds) in loops.iter().zip(&rounds) {
+            let params = source.values(source.region(entry.body).params);
+            for (at, &param) in params.iter().enumerate() {
+                let passed = rounds.iter().map(|values| values[at]);
+                let chosen = passed.chain([entry.initial[at]]).collect();
+                found.rounds.insert(param, chosen);
+            }
+        }
         let reads = Reads::of(source);
         while loops
             .iter()
@@ -117,12 +117,101 @@ impl Found {
         found
     }
 
+    /// Note what the results of a branch or a loop are chosen from, and return
+    /// how the loop is entered.
+    fn record(&mut self, source: &Program, op: Op, results: &[ValueId]) -> Option<LoopEntry> {
+        match op {
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => {
+                // Both arms can forward the same buffer even when one
+                // writes to it. The store stays inside its arm.
+                let (a, b) = (source.yielded(then_region)?, source.yielded(else_region)?);
+                for ((&x, &y), &result) in a.iter().zip(b).zip(results) {
+                    if x == y && source.class(x) == source.class(result) {
+                        self.same[result.index()] = Some(x);
+                    } else {
+                        self.choices.insert(result, vec![x, y]);
+                    }
+                }
+                None
+            }
+            Op::Loop { initial, body } => {
+                let breaks = leaves(source, body, Exit::Break);
+                for (at, &result) in results.iter().enumerate() {
+                    let chosen = breaks.iter().map(|values| values[at]).collect();
+                    self.choices.insert(result, chosen);
+                }
+                Some(LoopEntry {
+                    initial: source.values(initial).to_vec(),
+                    body,
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// What `value` is, following what each parameter that goes is.
     fn canonical(&self, mut value: ValueId) -> ValueId {
         while let Some(same) = self.same[value.index()] {
             value = same;
         }
         value
+    }
+
+    /// Whether every value `value` can be is one `accepts` does, following
+    /// the branches and loops it was chosen by. A parameter of a loop can be
+    /// what an instruction computed in an earlier round, so it is followed
+    /// only where `constant` says that every value accepted is a constant.
+    fn always(
+        &self,
+        value: ValueId,
+        constant: bool,
+        mut accepts: impl FnMut(ValueId) -> bool,
+    ) -> bool {
+        let mut followed = vec![self.canonical(value)];
+        let mut at = 0;
+        while let Some(&value) = followed.get(at) {
+            at += 1;
+            if accepts(value) {
+                continue;
+            }
+            let over_rounds = || self.rounds.get(&value).filter(|_| constant);
+            let Some(choices) = self.choices.get(&value).or_else(over_rounds) else {
+                return false;
+            };
+            for &choice in choices {
+                let choice = self.canonical(choice);
+                if !followed.contains(&choice) {
+                    followed.push(choice);
+                }
+            }
+            if followed.len() > MOST_FOLLOWED {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The results of branches and loops that are one constant whichever
+    /// way they are left, now that parameters read what started them.
+    fn constant_results(&self, source: &Program) -> HashMap<ValueId, u64> {
+        let results = source.results.iter().flat_map(|&run| source.values(run));
+        results
+            .filter(|result| self.choices.contains_key(result))
+            .filter(|&&result| !source.class(result).is_object())
+            .filter_map(|&result| {
+                let mut only = None;
+                let constant = self.always(result, true, |value| {
+                    source
+                        .constant_value(value)
+                        .is_some_and(|number| *only.get_or_insert(number) == number)
+                });
+                Some((result, only.filter(|_| constant)?))
+            })
+            .collect()
     }
 
     /// Drop every parameter of the loop of `body`, started with `initial`
@@ -144,12 +233,11 @@ impl Found {
             let start = self.canonical(start);
             let constant = source.constant_value(start);
             let steady = rounds.iter().all(|values| {
-                let passed = self.canonical(values[at]);
-                passed == param
-                    || passed == start
-                    || (constant.is_some()
-                        && source.class(start) == source.class(passed)
-                        && constant == source.constant_value(passed))
+                self.always(values[at], constant.is_some(), |passed| {
+                    passed == param
+                        || passed == start
+                        || (constant.is_some() && constant == source.constant_value(passed))
+                })
             });
             let read = if steady || reads.only_by_itself(param, at, rounds) {
                 self.same[param.index()] = Some(start);
@@ -284,6 +372,11 @@ fn steps(source: &Program, wanted: impl Fn(Binary) -> bool) -> Vec<Option<[Value
 /// What each `Continue` of the loop of `body` hands it: those in its arms,
 /// and not those of a loop within it, which iterate that loop.
 pub(super) fn continues(source: &Program, body: RegionId) -> Vec<Vec<ValueId>> {
+    leaves(source, body, Exit::Continue)
+}
+
+/// What each `exit` of the loop of `body` carries.
+fn leaves(source: &Program, body: RegionId, exit: Exit) -> Vec<Vec<ValueId>> {
     let mut found = Vec::new();
     let mut regions = vec![body];
     while let Some(region) = regions.pop() {
@@ -297,10 +390,10 @@ pub(super) fn continues(source: &Program, body: RegionId) -> Vec<Vec<ValueId>> {
                 regions.extend([then_region, else_region]);
             }
         }
-        if let Some(exit) = source.region(region).terminator
-            && exit.exit == Exit::Continue
+        if let Some(terminator) = source.region(region).terminator
+            && terminator.exit == exit
         {
-            found.push(source.values(exit.values).to_vec());
+            found.push(source.values(terminator.values).to_vec());
         }
     }
     found
@@ -310,19 +403,38 @@ pub(super) fn continues(source: &Program, body: RegionId) -> Vec<Vec<ValueId>> {
 /// its body reads from before it.
 struct Steady {
     dropped: HashMap<RegionId, Vec<Read>>,
+    /// The results that are one constant.
+    constants: HashMap<ValueId, u64>,
     /// What each loop being written keeps, innermost last.
     loops: Vec<Option<Vec<bool>>>,
+}
+
+impl Steady {
+    fn read_constants(&self, rebuild: &Rebuild<'_>, b: &mut Builder, results: &[ValueId]) {
+        for result in results {
+            if let Some(&number) = self.constants.get(result) {
+                let constant = b.constant(rebuild.source().class(*result), number);
+                rebuild.stands_for(*result, constant);
+            }
+        }
+    }
 }
 
 impl Pass for Steady {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         let Op::Loop { initial, body } = op else {
-            return false;
+            if !matches!(op, Op::If { .. }) {
+                return false;
+            }
+            rebuild.copy(b, op, results, self);
+            self.read_constants(rebuild, b, results);
+            return true;
         };
         let Some(reads) = self.dropped.get(&body).cloned() else {
             self.loops.push(None);
             rebuild.copy(b, op, results, self);
             self.loops.pop();
+            self.read_constants(rebuild, b, results);
             return true;
         };
         let before = started(rebuild, b, initial, body);
@@ -342,6 +454,7 @@ impl Pass for Steady {
         for (&was, now) in results.iter().zip(fresh) {
             rebuild.stands_for(was, now);
         }
+        self.read_constants(rebuild, b, results);
         true
     }
 

@@ -202,6 +202,8 @@ pub struct Facts {
     pure: Vec<bool>,
     prefixes: Vec<super::prefix::Prefix>,
     repeats: Vec<Option<super::Repeated>>,
+    pub(super) built: Vec<bool>,
+    pub(super) signed: Vec<Option<super::SignedSum>>,
 }
 
 impl Facts {
@@ -431,6 +433,8 @@ pub(super) fn analyze(
     let trees = super::tree::analyze(program, &recognised);
     let prefixes = super::prefix::analyze(program, &recognised.operations);
     let repeats = super::repeat::analyze(program);
+    let built = super::constructed::analyze(program);
+    let signed = super::signed::analyze(program, &recognised);
     Facts {
         recognised,
         ranges,
@@ -440,5 +444,7 @@ pub(super) fn analyze(
         pure,
         prefixes,
         repeats,
+        built,
+        signed,
     }
 }

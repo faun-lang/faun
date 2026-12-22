@@ -59,6 +59,11 @@ no longer computes those.
   enumeration's `index` and `at` recognized as its stored number. With
   both, 64 cases beat a number: a case is known to be below 64 wherever it
   is read.
+- **Asking for a leaf where a walk calls itself** saves a call for each
+  leaf of a tree. It pays only where one path makes two of the calls, or a
+  loop makes them: a walk down a list calls itself in many arms and reaches
+  one end. A walk that returns the type it takes apart must keep its calls,
+  or a sorted map copies each node it updates.
 - **A recursion adding to its own result compiled as a loop** is neutral
   on speed and worth having for the stack. Not down a tree: a step passing
   on a cell it read out of another stays a call, since the call borrows it

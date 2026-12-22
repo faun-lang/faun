@@ -101,6 +101,48 @@ fn keeps_a_loop_of_many_rounds() {
     assert!(unroll(&summing(9, Sum::Counted)).is_none());
 }
 
+/// Five rounds, each adding its index fifty times to itself, or to the sum
+/// so far where `summed`.
+fn adding(summed: bool) -> Program {
+    let (mut p, main) = Program::new("main");
+    let asked = p.declare("asked", &[], &[Class::Word]);
+    p.define(asked, |b, _| {
+        let start = b.constant(Class::Word, 7);
+        b.ret(&[start]);
+    });
+    p.define(main, |b, _| {
+        let [zero, rounds] = [0, 5].map(|value| b.constant(Class::Word, value));
+        let start = b.call_one(asked, &[]);
+        let answer = b.loop_(&[zero, start], &[Class::Word], |b, state| {
+            let [index, sum] = [state[0], state[1]];
+            let done = b.compare(Relation::Equal, index, rounds);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let first = if summed { sum } else { index };
+            let added = (0..50).fold(first, |last, _| b.binary(Binary::Add, last, index));
+            let sum = b.binary(Binary::Add, sum, added);
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, index, one);
+            b.continue_(&[next, sum]);
+        });
+        b.ret(&answer);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+#[test]
+fn counts_only_the_instructions_left_to_run() {
+    let folded = adding(false);
+    let written = unroll(&folded).expect("every sum but one a round is of constants");
+    validate(&written).unwrap();
+    assert_eq!(count(&written, is_loop), 0);
+    assert_eq!(
+        returned(&written, written.entry()),
+        returned(&folded, folded.entry())
+    );
+    assert!(unroll(&adding(true)).is_none());
+}
+
 #[test]
 fn keeps_a_loop_holding_another() {
     let written = unroll(&summing(5, Sum::Nested)).expect("the inner loop, of one round");

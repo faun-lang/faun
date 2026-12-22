@@ -1,7 +1,7 @@
 use super::{
     Binary, BufferPosition, Callee, Carried, Class, Fact, Locals, LoweredValue, Lowering, Relation,
-    ReturnValue, Storage, TagArm, ValueId, reachable, tag_plan, uninhabited, widest, width,
-    yielded,
+    ReturnValue, Storage, TagArm, ValueId, reachable, reached, tag_plan, uninhabited, widest,
+    width, yielded,
 };
 use crate::ir::Builder;
 
@@ -37,7 +37,7 @@ impl Lowering<'_> {
         bounds: barb::Bounds,
     ) -> ReturnValue<LoweredValue> {
         let all_arms = arms;
-        let mut arms = reachable(self.barb, arms, bounds);
+        let mut arms = reachable(self.barb, self.facts, arms, bounds);
         let Some(first) = arms.next() else {
             return ReturnValue::Never;
         };
@@ -683,7 +683,7 @@ impl Lowering<'_> {
             }
     }
 
-    fn expression_result(
+    pub(super) fn expression_result(
         &self,
         expr: barb::ExprId,
         carried: &mut Vec<Option<Carried>>,
@@ -713,7 +713,7 @@ impl Lowering<'_> {
             barb::Expr::Match(_, arms) => {
                 let base = carried.len();
                 let mut result = ReturnValue::Never;
-                for arm in reachable(self.barb, arms, self.facts.scrutinee_bounds(expr)) {
+                for arm in reached(self.barb, self.facts, expr, arms) {
                     carried.extend(self.fields_carried(arm.ctor));
                     result = self.widest(result, self.body_result(arm.body, carried));
                     carried.truncate(base);

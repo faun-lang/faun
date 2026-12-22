@@ -79,6 +79,9 @@ What a program gains:
 - **A function that adds to its own result,** `x + summed(xs)`, carries a
   running total, where all the operations are sums, products, or one bitwise
   operation.
+- **A walk down a tree returns its leaves without a call.** Where one round
+  calls the walk twice, each call first asks whether what it is passed is a
+  leaf, and returns what a leaf returns.
 
 ## Why
 
@@ -97,6 +100,9 @@ What a program gains:
 - **Why copy a recursive definition for a known argument?** Inlining stops
   at recursion, and most readers of lists recurse. A copy is kept only where
   it decides a match and stays small.
+- **Why does a walk that returns the type it takes apart keep its calls?**
+  Asking about a subtree at the call reads it there and again in the walk,
+  so an insert into a tree could no longer update a node in place.
 - **Why does Barb choose the list a read fills?** Machine IR sees a read,
   then a copy onto a list with later uses. Barb sees the join, makes those
   uses slices of the result, and so makes the read the list's last use.

@@ -564,6 +564,9 @@ impl Lowering<'_> {
             let result = self.float_comparison(b, comparison, locals);
             return ReturnValue::Value(LoweredValue::One(b.convert(self.width(expr), result)));
         }
+        if let Some(sum) = self.signed_sum(b, expr, locals) {
+            return ReturnValue::Value(sum);
+        }
         match self.barb.expr(expr) {
             barb::Expr::Atom(atom) => {
                 let lowered = locals[atom.0.index()].clone();
@@ -591,16 +594,33 @@ impl Lowering<'_> {
             }
             barb::Expr::Con(ctor, args) => self.construct(b, expr, ctor, args, locals).into(),
             barb::Expr::Call(function, args) => self.call(b, expr, function, args, locals, statics),
-            // The single inhabitant needs no machine value.
-            barb::Expr::Match(scrutinee, arms) => self.branch(
+            barb::Expr::Match(scrutinee, arms) => {
+                self.lower_match(b, expr, (scrutinee, arms), locals, statics)
+            }
+        }
+    }
+
+    fn lower_match(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        (scrutinee, arms): (barb::Atom, barb::Range),
+        locals: &Locals,
+        statics: &[Option<Fact>],
+    ) -> ReturnValue<LoweredValue> {
+        let branch = |b: &mut Builder| {
+            self.branch(
                 b,
+                // The single inhabitant needs no machine value.
                 locals[scrutinee.0.index()].as_ref(),
                 arms,
                 locals,
                 statics,
                 self.facts.scrutinee_bounds(expr),
-            ),
-        }
+            )
+        };
+        let sum = self.small_signed_sum(b, expr, locals, branch);
+        sum.map_or_else(|| branch(b), ReturnValue::Value)
     }
 
     pub(super) fn lower_static_value(

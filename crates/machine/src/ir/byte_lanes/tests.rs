@@ -514,6 +514,7 @@ fn checks_the_entire_source_range_before_batching() {
 enum Stencil {
     Plain,
     Guarded,
+    GuardedStore,
     Clamped(u64),
     Narrow(u64),
     Column,
@@ -713,6 +714,9 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                             b.yield_(&[one]);
                         },
                     );
+                } else if matches!(kind, Stencil::GuardedStore) {
+                    let first = b.compare(Relation::Less, column, one);
+                    b.unless(first, store);
                 } else {
                     store(b);
                 }
@@ -758,6 +762,7 @@ fn floating_rows_keep_borders_tails_and_forward_dependencies() {
         for kind in [
             Stencil::Plain,
             Stencil::Guarded,
+            Stencil::GuardedStore,
             Stencil::Clamped(10),
             Stencil::Clamped(6),
             Stencil::Pretested,

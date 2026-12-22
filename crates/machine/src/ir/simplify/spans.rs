@@ -9,10 +9,16 @@
 //! A number compared with itself is decided whatever it is, and so is one
 //! compared with a sum of the same terms written another way, such as
 //! `(a + 1) + (b - 1)` with `a + (c - (c - b))`.
+//!
+//! What two sums share is dropped from their comparison and their
+//! difference: `a + 1 < 2` is `a < 1`, and `(a + 3 * b) - 2 * b` is `a + b`.
+//! The rounds of a loop written out hold many of these.
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{Binary, Choice, Class, Direction, Op, Program, Relation, Simplify, ValueId};
+use super::{
+    Binary, Builder, Choice, Class, Direction, Op, Program, Relation, Simplify, ValueId, rewrite,
+};
 
 /// The least and greatest a value can be.
 #[derive(Clone, Copy)]
@@ -66,7 +72,215 @@ struct LinearSum {
     terms: HashMap<ValueId, u64>,
 }
 
+/// A sum of values each taken some number of times, equal to what it was read
+/// from modulo two to a width.
+#[derive(Default)]
+struct WrappingSum {
+    constant: i128,
+    terms: Vec<(ValueId, i128)>,
+}
+
+impl WrappingSum {
+    fn add(&mut self, value: ValueId, times: i128) {
+        match self.terms.iter_mut().find(|(term, _)| *term == value) {
+            Some((_, taken)) => *taken += times,
+            None => self.terms.push((value, times)),
+        }
+    }
+}
+
 impl Simplify<'_> {
+    /// `left` less `right` at the class of `result`, without the terms they
+    /// share, where one of them at most is left with another number.
+    pub(super) fn without_shared_terms(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        [left, right]: [ValueId; 2],
+        result: ValueId,
+    ) -> bool {
+        let source = rebuild.source();
+        let class = source.class(result);
+        let Some(bits) = class.width().filter(|_| self.number(right).is_none()) else {
+            return false;
+        };
+        let mut sum = WrappingSum::default();
+        self.add_wrapping(source, (left, 1), bits, DEPTH, &mut sum);
+        self.add_wrapping(source, (right, -1), bits, DEPTH, &mut sum);
+        sum.terms.retain(|&(_, times)| times != 0);
+        let times_two = |times: i128| times > 0 && times.count_ones() == 1;
+        if sum.constant != 0
+            || !matches!(sum.terms.len(), 1 | 2)
+            || !sum.terms.iter().all(|&(_, times)| times_two(times))
+            || !sum.terms.iter().any(|&(_, times)| times == 1)
+            || sum.terms.iter().any(|&(term, _)| term == left)
+            || (sum.terms.iter().any(|&(_, times)| times > 1) && self.uses[left.index()] > 1)
+        {
+            return false;
+        }
+        let work = class.down_to_zero();
+        let mut terms = sum.terms.into_iter().map(|(term, times)| {
+            let term = b.fit_word(work, rebuild.value(term));
+            match u16::try_from(times.trailing_zeros()) {
+                Ok(by @ 1..) => b.shift(work, Direction::Up, term, by),
+                _ => term,
+            }
+        });
+        let first = terms.next().expect("a term");
+        let second = terms.next();
+        drop(terms);
+        let difference = second.map_or(first, |second| {
+            b.binary_at(work, Binary::Add, first, second)
+        });
+        rebuild.stands_for(result, b.fit_word(class, difference));
+        true
+    }
+
+    /// Two sums less the constant part they share, for a comparison that
+    /// then has a sum fewer to compute.
+    pub(super) fn without_shared_constant(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        relation: Relation,
+        [left, right]: [ValueId; 2],
+        result: ValueId,
+    ) -> bool {
+        if !matches!(relation, Relation::Less | Relation::Equal) {
+            return false;
+        }
+        let source = rebuild.source();
+        let sides = [left, right].map(|side| self.past_constant(source, side));
+        let [(x, by_x), (y, by_y)] = sides;
+        let shared = by_x.min(by_y);
+        if shared == 0 {
+            return false;
+        }
+        // Where both sides lose their sum, neither is computed for this. One
+        // alone is only dropped where nothing else reads it.
+        let read_here =
+            |side: ValueId, value: Option<_>| value.is_none() || self.uses[side.index()] == 1;
+        let one_alone = x.is_none() || y.is_none();
+        if one_alone && !(read_here(left, x) && read_here(right, y)) {
+            return false;
+        }
+        let rest = |b: &mut Builder, side: ValueId, value: Option<ValueId>, by: u64| match value {
+            None => Some(b.constant(source.class(side).down_to_zero(), by - shared)),
+            Some(value) if by == shared => Some(rebuild.value(value)),
+            Some(_) => None,
+        };
+        let Some((left, right)) = rest(b, left, x, by_x).zip(rest(b, right, y, by_y)) else {
+            return false;
+        };
+        rebuild.stands_for(result, b.compare(relation, left, right));
+        true
+    }
+
+    /// `value` as a value and a constant added to it without wrapping, or as
+    /// only a constant.
+    fn past_constant(&self, source: &Program, value: ValueId) -> (Option<ValueId>, u64) {
+        if let Some(number) = self.number(value) {
+            return (None, number);
+        }
+        if let Some(Op::Binary {
+            op: Binary::Add,
+            left,
+            right,
+        }) = self.wrote.op(value)
+            && self.sum_span(source, value, [left, right], DEPTH).is_some()
+        {
+            for (rest, by) in [(left, right), (right, left)] {
+                if let Some(by) = self.number(by) {
+                    return (Some(rest), by);
+                }
+            }
+        }
+        (Some(value), 0)
+    }
+
+    /// The span of `value`, the sum of `sides`, where no sum of theirs wraps
+    /// at its class.
+    fn sum_span(
+        &self,
+        source: &Program,
+        value: ValueId,
+        sides: [ValueId; 2],
+        depth: u8,
+    ) -> Option<Span> {
+        let bits = source.class(value).width()?;
+        let [left, right] = sides.map(|side| self.span(source, side, depth));
+        let (left, right) = left.zip(right)?;
+        let high = left.high.checked_add(right.high)?;
+        let most = u64::MAX.checked_shr(u32::from(64 - bits)).unwrap_or(0);
+        (high <= most).then_some(Span {
+            low: left.low + right.low,
+            high,
+        })
+    }
+
+    /// Add `value` taken `times` times to `sum`, modulo two to the `bits`.
+    /// Sums, differences and products by a constant are read `depth` deep,
+    /// where they wrap no sooner than that.
+    fn add_wrapping(
+        &self,
+        source: &Program,
+        (value, times): (ValueId, i128),
+        bits: u16,
+        depth: u8,
+        sum: &mut WrappingSum,
+    ) {
+        if let Some(number) = self.number(value) {
+            sum.constant += times * i128::from(number);
+            return;
+        }
+        let read = depth
+            .checked_sub(1)
+            .filter(|_| {
+                source.class(value).width().is_some_and(|own| own >= bits)
+                    && times.unsigned_abs() < 1 << 32
+            })
+            .zip(self.wrote.op(value));
+        let Some((depth, op)) = read else {
+            sum.add(value, times);
+            return;
+        };
+        if let Op::Binary {
+            op: op @ (Binary::Add | Binary::Sub),
+            left,
+            right,
+        } = op
+        {
+            let right_times = if op == Binary::Add { times } else { -times };
+            self.add_wrapping(source, (left, times), bits, depth, sum);
+            self.add_wrapping(source, (right, right_times), bits, depth, sum);
+        } else if let Some((of, by)) = self.multiplied(op) {
+            self.add_wrapping(source, (of, times * by), bits, depth, sum);
+        } else {
+            sum.add(value, times);
+        }
+    }
+
+    /// What `op` multiplies, and the number under 2^16 it does so by.
+    fn multiplied(&self, op: Op) -> Option<(ValueId, i128)> {
+        let (of, by) = match op {
+            Op::Binary {
+                op: Binary::Mul,
+                left,
+                right,
+            } => match self.number(left) {
+                Some(by) => (right, by),
+                None => (left, self.number(right)?),
+            },
+            Op::Shift {
+                direction: Direction::Up,
+                value,
+                by: by @ ..16,
+            } => (value, 1 << by),
+            _ => return None,
+        };
+        (by < 1 << 16).then_some((of, i128::from(by)))
+    }
+
     /// What a comparison answers for every value its operands can be.
     pub(super) fn decided(
         &self,
@@ -194,6 +408,11 @@ impl Simplify<'_> {
                     high: high.min(kept),
                 })
             }
+            Op::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            } => self.sum_span(source, value, [left, right], depth),
             Op::If { .. } => {
                 let Choice { test, yes, no } = self.wrote.scalar_choice(source, value)?;
                 let yes = self.span_under(source, yes, test, true, depth)?;

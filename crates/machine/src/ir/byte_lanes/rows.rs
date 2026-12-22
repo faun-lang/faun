@@ -264,7 +264,7 @@ fn interior(
 ) -> Option<(RegionId, Option<ValueId>)> {
     let mut upper = None;
     loop {
-        let (arm, base, bound) = border(p, defs, value, index, local)?;
+        let (arm, base, bound) = border(p, defs, defs.op(value)?, index, local)?;
         if let Some(g) = grid {
             g.check(p, defs, base, bound)?;
         } else {
@@ -290,7 +290,7 @@ fn interior(
 fn border(
     p: &Program,
     defs: &Definitions<'_>,
-    value: ValueId,
+    branch: Op,
     index: ValueId,
     local: &FxHashSet<ValueId>,
 ) -> Option<(RegionId, ValueId, Option<ValueId>)> {
@@ -298,7 +298,7 @@ fn border(
         condition,
         then_region,
         else_region,
-    } = defs.op(value)?
+    } = branch
     else {
         return None;
     };

@@ -159,8 +159,8 @@ fn larger_of_two() {
 
 /// Rung 5: a counted loop over ten bytes, `List.range(10).fold` with `get`.
 ///
-/// By hand: 114 cycles and 14 bytes. Faun: 399 and 129, 4 times the cycles
-/// and 9 times the bytes. The main cost: each element is checked against
+/// By hand: 114 cycles and 14 bytes. Faun: 381 and 116, 3 times the cycles
+/// and 8 times the bytes. The main cost: each element is checked against
 /// the length read with `cpy`, the index kept in `Y`, and loaded through a
 /// pointer, `(pointer),y`; the loaded byte is also stored where nothing
 /// reads it, and the sum lives in memory, where the hand version adds
@@ -176,8 +176,8 @@ fn counted_loop() {
 ",
         &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         55,
-        399,
-        129,
+        381,
+        116,
     );
 }
 

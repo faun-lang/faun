@@ -9,15 +9,21 @@
 //! A number the arm computes may have been narrowed by the test it would now
 //! run without, so each is computed at the class its operands imply, and
 //! the select holds the one it chooses at the narrower class.
+//!
+//! A branch between a bit and its opposite needs no choice: see [`bits`].
 
 use barb::Bounds;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+
+use bits::Bit;
 
 use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{
     Binary, Builder, Class, Direction, Exit, Op, Program, RegionId, Relation, ValueId, WordWidth,
 };
+
+mod bits;
 
 /// The most operations an arm may compute, besides constants, and still be
 /// run on a path that would not have run it.
@@ -32,13 +38,18 @@ pub fn choose(program: &Program) -> Program {
 
 pub(crate) fn choose_if_needed(program: &Program) -> Option<Program> {
     let defined = program.definitions();
-    let chosen = chosen(program, &defined);
-    if chosen.is_empty() {
+    let tested = tested(program, &defined);
+    let looped = looped(program);
+    let bits = bits::bits(program, &defined, &looped, &tested);
+    let chosen = chosen(program, &defined, &looped, &tested);
+    if chosen.is_empty() && bits.is_empty() {
         return None;
     }
+    let kept: HashSet<ValueId> = bits.values().flat_map(|bit| bit.reads()).collect();
     let reads = program.use_counts();
     let moved = chosen
         .iter()
+        .filter(|condition| !kept.contains(condition))
         .filter_map(|&condition| {
             let op @ Op::Compare { .. } = defined.op(condition)? else {
                 return None;
@@ -50,15 +61,26 @@ pub(crate) fn choose_if_needed(program: &Program) -> Option<Program> {
         defined,
         moved,
         chosen,
+        bits,
     };
-    Some(rewrite::rebuild(program, &mut pass))
+    let chosen = rewrite::rebuild(program, &mut pass);
+    // The matches a bit was read through may have no other reader.
+    Some(if pass.bits.is_empty() {
+        chosen
+    } else {
+        super::prune(&chosen)
+    })
 }
 
 /// The conditions of the `If`s to choose: in a loop, testing what was
 /// loaded, and yielding nothing a later branch tests.
-fn chosen(program: &Program, defined: &Definitions<'_>) -> HashSet<ValueId> {
-    let tested = tested(program, defined);
-    looped(program)
+fn chosen(
+    program: &Program,
+    defined: &Definitions<'_>,
+    looped: &[RegionId],
+    tested: &HashSet<ValueId>,
+) -> HashSet<ValueId> {
+    looped
         .iter()
         .flat_map(|&region| program.walk(region))
         .filter_map(|(op, results)| match *op {
@@ -248,6 +270,8 @@ struct Choices<'a> {
     moved: HashMap<ValueId, Op>,
     /// The conditions of the `If`s to choose.
     chosen: HashSet<ValueId>,
+    /// The results of the `If`s that are bits.
+    bits: HashMap<ValueId, Bit>,
 }
 
 impl Pass for Choices<'_> {
@@ -266,13 +290,35 @@ impl Pass for Choices<'_> {
             return false;
         };
         let source = rebuild.source();
+        if let &[result] = results
+            && let Some(&bit) = self.bits.get(&result)
+        {
+            let written = bit.write(rebuild, b, source.class(result));
+            rebuild.stands_for(result, written);
+            return true;
+        }
         if !self.chosen.contains(&condition) {
             return false;
         }
-        let Some(leaving) = Leaving::of(source, [then_region, else_region], results) else {
+        self.choose(rebuild, b, condition, [then_region, else_region], results)
+    }
+}
+
+impl Choices<'_> {
+    /// The arms' operations, and a choice of what they leave with.
+    fn choose(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        condition: ValueId,
+        arms: [RegionId; 2],
+        results: &[ValueId],
+    ) -> bool {
+        let source = rebuild.source();
+        let Some(leaving) = Leaving::of(source, arms, results) else {
             return false;
         };
-        for arm in [then_region, else_region] {
+        for arm in arms {
             for (&op, results) in source.walk(arm) {
                 speculate(rebuild, b, (op, results), &leaving.widened, self);
             }
@@ -291,9 +337,7 @@ impl Pass for Choices<'_> {
         }
         true
     }
-}
 
-impl Choices<'_> {
     /// A choice of each pair of values the arms leave with.
     fn choices(
         &self,

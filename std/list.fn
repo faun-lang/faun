@@ -639,15 +639,13 @@ range_from : (Nat, Nat) -> List(Nat)
 range_from(_, 0) -> []
 range_from(next, Succ(left)) -> [next, *range_from(next + 1, left)]
 
-# A reversed accumulator lets the list builders below append whole lists in a loop.
-
 flat_map_into : (List(a), a -> List(b), List(b)) -> List(b)
-flat_map_into([], _, built) -> reverse_into(built, [])
-flat_map_into([head, *tail], f, built) -> flat_map_into(tail, f, reverse_into(f(head), built))
+flat_map_into([], _, built) -> built
+flat_map_into([head, *tail], f, built) -> flat_map_into(tail, f, built.concat(f(head)))
 
 flatten_into : (List(List(a)), List(a)) -> List(a)
-flatten_into([], built) -> reverse_into(built, [])
-flatten_into([head, *tail], built) -> flatten_into(tail, reverse_into(head, built))
+flatten_into([], built) -> built
+flatten_into([head, *tail], built) -> flatten_into(tail, built.concat(head))
 
 count_from : (List(a), a -> Bool, Nat) -> Nat
 count_from([], _, counted) -> counted

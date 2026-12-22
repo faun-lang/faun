@@ -85,7 +85,7 @@ fn branch(p: &Program, round: RegionId, state: &[ValueId]) -> Option<RegionId> {
     .then_some(step)
 }
 
-// The recursive call starts with an empty buffer. Its loop either returns
+// A recursive call starts with an empty buffer. Its loop either returns
 // the trailing slice or appends to it and continues with one more element.
 fn builds(p: &Program, id: FunctionId, step: RegionId, state: &[ValueId]) -> bool {
     let Some(next) = p.region(step).terminator else {
@@ -114,12 +114,47 @@ fn builds(p: &Program, id: FunctionId, step: RegionId, state: &[ValueId]) -> boo
     let Some(children) = args.get(3..6) else {
         return false;
     };
-    p.walk(step).any(|(op, result)| {
-        let Op::Call { function, args, .. } = *op else {
-            return false;
-        };
-        function == id && result.ends_with(children) && empty(p, step, p.values(args), shape)
-    })
+    whole(p, id, &[step], children, shape)
+}
+
+/// Whether `slice` is a whole buffer: empty, what a call of `id` passed an
+/// empty buffer returns, or either by way of a branch. Its parts are defined
+/// in the innermost of `scopes` or, where they are only passed on, outside it.
+fn whole(
+    p: &Program,
+    id: FunctionId,
+    scopes: &[RegionId],
+    slice: &[ValueId],
+    shape: ShapeId,
+) -> bool {
+    empty(p, scopes, slice, shape)
+        || defined(p, scopes).any(|(op, result)| match *op {
+            Op::Call { function, args, .. } => {
+                function == id && result.ends_with(slice) && empty(p, scopes, p.values(args), shape)
+            }
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => {
+                result.ends_with(slice)
+                    && [then_region, else_region].into_iter().all(|arm| {
+                        let mut inner = scopes.to_vec();
+                        inner.push(arm);
+                        p.yielded(arm).is_some_and(|values| {
+                            whole(p, id, &inner, &values[values.len() - slice.len()..], shape)
+                        })
+                    })
+            }
+            _ => false,
+        })
+}
+
+fn defined<'a>(
+    p: &'a Program,
+    scopes: &'a [RegionId],
+) -> impl Iterator<Item = (&'a Op, &'a [ValueId])> {
+    scopes.iter().flat_map(|&scope| p.walk(scope))
 }
 
 fn straight(p: &Program, step: RegionId) -> bool {
@@ -136,19 +171,18 @@ fn straight(p: &Program, step: RegionId) -> bool {
     })
 }
 
-fn empty(p: &Program, r: RegionId, args: &[ValueId], shape: ShapeId) -> bool {
+fn empty(p: &Program, scopes: &[RegionId], args: &[ValueId], shape: ShapeId) -> bool {
     let [.., buffer, start, len] = *args else {
         return false;
     };
     let zero = |v| {
-        p.walk(r)
-            .any(|(op, result)| result == [v] && *op == Op::Constant { value: 0 })
+        defined(p, scopes).any(|(op, result)| result == [v] && *op == Op::Constant { value: 0 })
     };
-    zero(start) && zero(len) && fresh(p, r, buffer, shape)
+    zero(start) && zero(len) && fresh(p, scopes, buffer, shape)
 }
 
-fn fresh(p: &Program, r: RegionId, buffer: ValueId, shape: ShapeId) -> bool {
-    p.walk(r).any(|(op, result)| {
+fn fresh(p: &Program, scopes: &[RegionId], buffer: ValueId, shape: ShapeId) -> bool {
+    defined(p, scopes).any(|(op, result)| {
         if result != [buffer] {
             return false;
         }
@@ -158,9 +192,9 @@ fn fresh(p: &Program, r: RegionId, buffer: ValueId, shape: ShapeId) -> bool {
                 then_region,
                 else_region,
                 ..
-            } => [then_region, else_region]
-                .into_iter()
-                .all(|arm| matches!(p.yielded(arm), Some(&[value]) if fresh(p, arm, value, shape))),
+            } => [then_region, else_region].into_iter().all(
+                |arm| matches!(p.yielded(arm), Some(&[value]) if fresh(p, &[arm], value, shape)),
+            ),
             _ => false,
         }
     })
