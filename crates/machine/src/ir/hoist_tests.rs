@@ -19,6 +19,8 @@ enum Round {
     /// It answers a second test, of whether the count is past a cap, in
     /// the arm of the first.
     TestedTwice,
+    /// It adds a steady number divided three times by this constant.
+    ByAConstant(u64),
     /// The quotient is by the count.
     ByTheCount,
     /// A call comes before the quotient.
@@ -46,6 +48,12 @@ fn work(b: &mut Builder, state: &[ValueId], outside: Outside, round: Round) {
     }
     let added = match round {
         Round::Summing => b.binary(Binary::Add, outside.number, by),
+        Round::ByAConstant(divisor) => {
+            let divisor = b.constant(Class::Word, divisor);
+            (0..3).fold(outside.number, |number, _| {
+                b.binary(Binary::Div, number, divisor)
+            })
+        }
         Round::ByTheCount => b.binary(Binary::Div, outside.number, next),
         _ => b.binary(Binary::Div, outside.number, by),
     };
@@ -249,6 +257,17 @@ fn hoists_under_each_test_a_round_makes_before_its_work() {
 fn leaves_what_a_round_changes_or_may_not_reach() {
     assert!(hoist(&adding(3, Round::ByTheCount), 64).is_none());
     assert!(hoist(&adding(3, Round::AfterACall), 64).is_none());
+}
+
+/// A quotient by a power of two is a shift.
+#[test]
+fn hoists_quotients_by_a_constant_that_each_take_a_product() {
+    let p = adding(3, Round::ByAConstant(7));
+    let hoisted = hoist(&p, 64).expect("quotients every round takes alike");
+    validate(&hoisted).unwrap();
+    assert_eq!(divided_each_round(&hoisted), 0);
+    assert_eq!(returned(&hoisted, hoisted.entry()), returned(&p, p.entry()));
+    assert!(hoist(&adding(3, Round::ByAConstant(8)), 64).is_none());
 }
 
 /// A sum held across the loop would take a register for an instruction.
