@@ -18,6 +18,7 @@ pub(crate) enum Import {
     ReadConsoleW,
     ReadFile,
     SetConsoleOutputCP,
+    SetFilePointerEx,
     SetThreadStackGuarantee,
     Sleep,
     TerminateProcess,
@@ -26,7 +27,7 @@ pub(crate) enum Import {
 }
 
 impl Import {
-    pub(crate) const ALL: [Self; 22] = [
+    pub(crate) const ALL: [Self; 23] = [
         Self::AddVectoredExceptionHandler,
         Self::CloseHandle,
         Self::CreateFileW,
@@ -44,6 +45,7 @@ impl Import {
         Self::ReadConsoleW,
         Self::ReadFile,
         Self::SetConsoleOutputCP,
+        Self::SetFilePointerEx,
         Self::SetThreadStackGuarantee,
         Self::Sleep,
         Self::TerminateProcess,

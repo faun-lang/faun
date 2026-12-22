@@ -20,7 +20,7 @@ package {
 }
 
 import bundle {tzdb_source}
-import std.host {Host, Files, File, Mode.*}
+import std.host {Host, Files, InputFile, OutputFile, OutputMode.*}
 
 main!(host) -> (
   index = text!(host.files, "tools/input/jiff-tzdb/tzname.rs")
@@ -153,10 +153,10 @@ text!(files, name) -> (
 
 read! : (Files, Str) => Result(List(U8), [Unread(Str)])
 read!(files, name) -> (
-  whole!(files.open!(name, Read), name)
+  whole!(files.open!(name), name)
 )
 
-whole! : (Result(File, _), Str) => Result(List(U8), [Unread(Str)])
+whole! : (Result(InputFile, _), Str) => Result(List(U8), [Unread(Str)])
 whole!(Ok(file), name) -> (
   read = file.read_all!()
   _ = file.close!()
@@ -166,10 +166,10 @@ whole!(Error(_), name) -> Error(Unread(name))
 
 overwritten! : (Files, Str, Str) => Result({}, [Unwritten])
 overwritten!(files, name, text) -> (
-  filled!(files.open!(name, Overwrite), text)
+  filled!(files.open_output!(name, Overwrite), text)
 )
 
-filled! : (Result(File, _), Str) => Result({}, [Unwritten])
+filled! : (Result(OutputFile, _), Str) => Result({}, [Unwritten])
 filled!(Ok(file), text) -> (
   went = file.write!(text.to_utf8())
   _ = file.close!()

@@ -1,10 +1,10 @@
 # What Linux's answers mean, and what is made of the calls `system` declares:
 # everything here is Faun.
 
-import shared.types {Mode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, sockaddr}
+import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, sockaddr}
 import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_mask!, signal_fd!, sleep!}
 
-export {Handle, Queue, Stops, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, flags, rights, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, register_display!, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
+export {Handle, Queue, Stops, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, register_display!, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
 
 input : Stream
 input = Stream(0)
@@ -50,21 +50,24 @@ path(name) -> if name.to_utf8().contains(0) then Error(Other(22)) else Ok(name.t
 is_passing : Nat -> Bool
 is_passing(code) -> code == 4 | code == 11
 
+# What a file is opened for.
+Access : [Reading, Writing(OutputMode), Editing(EditMode)]
+
 # The flags to open a file with, each with `O_CLOEXEC`, so that no program
 # this one starts is handed it.
-flags : Mode -> Nat
-flags(Read) -> 524288
-flags(Overwrite) -> 524865
-flags(Append) -> 525377
-flags(CreateNew) -> 524481
-flags(Edit) -> 524290
-flags(Load) -> 524354
+flags : Access -> Nat
+flags(Reading) -> 524288
+flags(Writing(Overwrite)) -> 524865
+flags(Writing(Append)) -> 525377
+flags(Writing(CreateNew)) -> 524481
+flags(Editing(Existing)) -> 524290
+flags(Editing(ExistingOrNew)) -> 524354
 
 # Who may read and write a file a mode makes, before the umask: anyone, and
 # zero for a mode that makes none, which is what Linux asks of one.
-rights : Mode -> Nat
-rights(Read) -> 0
-rights(Edit) -> 0
+rights : Access -> Nat
+rights(Reading) -> 0
+rights(Editing(Existing)) -> 0
 rights(_) -> 438
 
 open_error : Nat -> OpenError

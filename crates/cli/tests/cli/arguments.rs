@@ -84,7 +84,7 @@ fn arguments_stay_as_they_were() {
         r#"main!(host) -> (
           args = host.args!()
           host.println!("${args.size()}")
-          opened = host.files.open!("there is no such file", Read)
+          opened = host.files.open!("there is no such file")
           none = opened is (
             Error(_) then "none"
             Ok(file) then held!(file)
@@ -95,9 +95,9 @@ fn arguments_stay_as_they_were() {
           host.exit!(0)
         )
 
-        import std.host {File, Mode.*}
+        import std.host {InputFile}
 
-        held! : File => Str
+        held! : InputFile => Str
         held!(file) -> (
           _ = file.close!()
           "some"

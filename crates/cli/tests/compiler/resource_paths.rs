@@ -451,7 +451,7 @@ fn break_at(
 
 fn spell_step(step: &Step, at: usize) -> String {
     match step {
-        Step::Read(file) => format!("seen{at} = {file}.read_some!(1)"),
+        Step::Read(file) => format!("seen{at} = {file}.write_some!([])"),
         Step::Peek(file) => format!("seen{at} = peek!({file})"),
         Step::Close(file) => format!("closed{at} = {file}.close!()"),
         Step::CloseVia(file) => format!("closed{at} = close_it!({file})"),
@@ -499,8 +499,8 @@ fn spell_block(block: &Block, indent: usize, next: &mut usize) -> String {
     written
 }
 
-const HELPERS: &str = "Chain : [Link(File, Chain), End]
-Bundle : [Bound(Wrapper, File)]
+const HELPERS: &str = "Chain : [Link(OutputFile, Chain), End]
+Bundle : [Bound(Wrapper, OutputFile)]
 Wrapper : [Wrap(Bundle), Empty]
 
 close_bundle! : Bundle => Nat
@@ -517,26 +517,26 @@ close_wrapper!(Wrap(bundle)) -> (
   count
 )
 
-peek! : File => Nat
+peek! : OutputFile => Nat
 peek!(file) -> (
-  seen = file.read_some!(1)
+  seen = file.write_some!([])
   0
 )
 
-close_it! : File => Nat
+close_it! : OutputFile => Nat
 close_it!(file) -> (
   closed = file.close!()
   0
 )
 
-close_both! : ((File, File)) => Nat
+close_both! : ((OutputFile, OutputFile)) => Nat
 close_both!((first, second)) -> (
   a = first.close!()
   b = second.close!()
   0
 )
 
-close_all! : List(File) => Nat
+close_all! : List(OutputFile) => Nat
 close_all!([]) -> 0
 close_all!([file, *rest]) -> (
   closed = file.close!()
@@ -552,7 +552,7 @@ close_chain!(Link(file, rest)) -> (
   count + 1
 )
 
-release! : Result(File, IoError) => Nat
+release! : Result(OutputFile, IoError) => Nat
 release!(Ok(file)) -> (
   closed = file.close!()
   0
@@ -571,8 +571,8 @@ fn write_program(files: usize, conditions: [bool; 2], body: &Block) -> String {
     let names =
         |prefix: &str| -> Vec<String> { (0..files).map(|at| format!("{prefix}{at}")).collect() };
     let mut written = format!(
-        "import std.host {{File, IoError, Mode.*}}\n\n{HELPERS}\nrun! : ({}, Bool, Bool) => Nat\n",
-        vec!["File"; files].join(", ")
+        "import std.host {{OutputFile, IoError, OutputMode.*}}\n\n{HELPERS}\nrun! : ({}, Bool, Bool) => Nat\n",
+        vec!["OutputFile"; files].join(", ")
     );
     let mut next = 0;
     let body = spell_block(body, 2, &mut next);
@@ -587,7 +587,7 @@ fn write_start(files: usize, conditions: [bool; 2]) -> String {
         |prefix: &str| -> Vec<String> { (0..files).map(|at| format!("{prefix}{at}")).collect() };
     let mut written = String::new();
     // A tuple of results is one parameter: `((A, B)) -> U8`.
-    let results = vec!["Result(File, IoError)".to_owned(); files];
+    let results = vec!["Result(OutputFile, IoError)".to_owned(); files];
     let results = if files == 1 {
         results[0].clone()
     } else {
@@ -620,7 +620,7 @@ fn write_main(files: usize) -> String {
     for at in 0..files {
         writeln!(
             written,
-            "  o{at} = host.files.open!(\"f{at}.tmp\", Overwrite)"
+            "  o{at} = host.files.open_output!(\"f{at}.tmp\", Overwrite)"
         )
         .expect("writing");
     }

@@ -5,7 +5,7 @@
 # Each file opened is the program's to close, and is closed. Nothing to read
 # is status two.
 
-import std.host {Files, File, Chunk, IoError, Mode.*}
+import std.host {Files, InputFile, OutputFile, Chunk, CloseError, IoError, OutputMode.*}
 
 main!(host) -> (
   copied = copy!(host.files)
@@ -14,21 +14,21 @@ main!(host) -> (
 
 copy! : Files => Result(Nat, IoError)
 copy!(files) -> (
-  source = files.open!("input.txt", Read)?
+  source = files.open!("input.txt")?
   reading = source.read_some!(64)
   closing = source.close!()
   chunk = reading?
   _ = closing?
   bytes = held(chunk)
-  target = files.open!("output.txt", Overwrite)?
+  target = files.open_output!("output.txt", Overwrite)?
   write_and_close!(target, bytes)?
-  after = files.open!("output.txt", Append)?
+  after = files.open_output!("output.txt", Append)?
   write_and_close!(after, "+tail".to_utf8())?
-  made = files.open!("created.txt", CreateNew)?
+  made = files.open_output!("created.txt", CreateNew)?
   made.close!()?
-  again = files.open!("created.txt", CreateNew)
-  above = files.open!("../outside.txt", Read)
-  long = files.open!(twice(twice(twice(twice("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))), Read)
+  again = files.open_output!("created.txt", CreateNew)
+  above = files.open!("../outside.txt")
+  long = files.open!(twice(twice(twice(twice("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))))
   refused!(again, above, long)
 )
 
@@ -41,7 +41,7 @@ held(End) -> []
 twice : Str -> Str
 twice(text) -> text.concat(text)
 
-write_and_close! : (File, List(U8)) => Result(Nat, IoError)
+write_and_close! : (OutputFile, List(U8)) => Result(Nat, IoError)
 write_and_close!(file, bytes) -> (
   writing = file.write!(bytes)
   closing = file.close!()
@@ -50,7 +50,7 @@ write_and_close!(file, bytes) -> (
   Ok(bytes.size())
 )
 
-refused! : (Result(File, IoError), Result(File, IoError), Result(File, IoError)) => Result(Nat, IoError)
+refused! : (Result(OutputFile, IoError), Result(InputFile, IoError), Result(InputFile, IoError)) => Result(Nat, IoError)
 refused!(Error(_), Error(_), Error(_)) -> Ok(0)
 refused!(again, above, long) -> (
   shut!(again)
@@ -60,7 +60,7 @@ refused!(again, above, long) -> (
 )
 
 # Close a file opened where none should have been.
-shut! : Result(File, IoError) => Nat
+shut! : Result(f, IoError) => Nat where f.close! : f => Result({}, CloseError)
 shut!(Ok(file)) -> (
   _ = file.close!()
   1

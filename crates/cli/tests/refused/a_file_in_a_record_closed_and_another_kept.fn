@@ -1,10 +1,10 @@
-import std.host {File, Files, Mode.*}
+import std.host {OutputFile, Files, OutputMode.*}
 
 main!(host) -> host.exit!(0)
 
 # Reading `pair.a` takes only that file: `pair.b` is still held where
 # `program!` returns, so its caller would get back a pair with one closed.
-program! : {a: File, b: File} => Nat
+program! : {a: OutputFile, b: OutputFile} => Nat
 program!(pair) -> (
   closed = pair.a.close!()
   0

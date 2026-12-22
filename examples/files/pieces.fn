@@ -2,22 +2,22 @@
 # first bytes, so no join may change what another holds. The file's size and
 # the three are then written as pieces.
 
-import std.host {Files, File, IoError, Mode.*}
+import std.host {Files, InputFile, IoError, OutputMode.*}
 
 copy! : Files => Result({}, IoError)
 copy!(files) -> (
-  source = files.open!("input.txt", Read)?
+  source = files.open!("input.txt")?
   read = read_pieces!(source)
   _ = source.close!()
   pieces = read?
-  target = files.open!("output.txt", Overwrite)?
+  target = files.open_output!("output.txt", Overwrite)?
   wrote = target.write_pieces!(pieces)
   target.close!()?
   _ = wrote?
   Ok({})
 )
 
-read_pieces! : File => Result(List(List(U8)), IoError)
+read_pieces! : InputFile => Result(List(List(U8)), IoError)
 read_pieces!(file) -> (
   size = file.size!()?
   file.read_some!(2)? is Data(first) else return Ok([])

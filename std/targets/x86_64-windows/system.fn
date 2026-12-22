@@ -12,6 +12,9 @@ export {Opened.*, Stream.*, open!, random!, clock!, sleep!, exit!, command_unit!
 Opened : [Opened(U32)].(
   read! : (Opened, List(U8), Nat) => (List(U8), Nat)
   write! : (Opened, List(U8)) => Nat
+  # The same at a place in a file, counted in bytes from its start.
+  read_at! : (Opened, U64, List(U8), Nat) => (List(U8), Nat)
+  write_at! : (Opened, List(U8), U64) => Nat
   size! : Opened => Nat
   close! : Opened => Nat
 )

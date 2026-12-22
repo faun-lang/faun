@@ -71,7 +71,9 @@ impl Lowering<'_> {
         for (&RoutineArgument { atom, ty }, takes) in carried.iter().zip(&routine.parameters) {
             let run = match takes {
                 Parameter::Scalar(class) => {
-                    passed.args.push(number(b, Self::scalar(locals, atom), *class));
+                    passed
+                        .args
+                        .push(number(b, Self::scalar(locals, atom), *class));
                     continue;
                 }
                 Parameter::Onto => {

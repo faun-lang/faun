@@ -1,4 +1,4 @@
-error: this lambda cannot consume the `File` it captures
+error: this lambda cannot consume the `OutputFile` it captures
  --> a_lambda_closes_no_file_it_captures.fn:7:28
   |
 7 |       ["a", "b"].each!(|_| file.close!())

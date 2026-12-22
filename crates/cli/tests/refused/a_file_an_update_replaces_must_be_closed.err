@@ -1,8 +1,8 @@
-error: only some arms of this `is` consume the `File`
+error: only some arms of this `is` consume the `OutputFile`
  --> a_file_an_update_replaces_must_be_closed.fn:9:9
   |
-6 | rotated!(files, log) -> files.open!("next", Overwrite) is (
-  |                         ----------------------------------- another arm does not consume it
+6 | rotated!(files, log) -> files.open_output!("next", Overwrite) is (
+  |                         ------------------------------------------ another arm does not consume it
 ...
 9 |     _ = log.file.close!()
   |         ^^^^^^^^ consumed here

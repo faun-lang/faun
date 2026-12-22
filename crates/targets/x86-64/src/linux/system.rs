@@ -118,6 +118,8 @@ pub(crate) const ROUTINES: Routines = &[
     ("write!", system_call::<SYS_WRITE>),
     ("read!", system_call::<0>),
     ("close!", system_call::<3>),
+    ("read_at!", read_at),
+    ("write_at!", system_call::<18>),
     ("open!", open),
     ("open_in!", open_in),
     ("status!", status),
@@ -311,6 +313,14 @@ fn size(builder: &mut Builder, args: &[VReg]) -> VReg {
     let answer = builder.system_call(SYS_FSTAT, &[args[0], stat]);
     let size = builder.load(Width::Word, stat, STAT_SIZE);
     builder.select(answer, answer, size)
+}
+
+const SYS_PREAD64: u16 = 17;
+
+/// Fills the room with the file's bytes from the place of the second operand.
+fn read_at(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (file, place, room, size) = (args[0], args[1], args[2], args[3]);
+    builder.system_call(SYS_PREAD64, &[file, room, size, place])
 }
 
 /// `newfstatat` fills the room with a `struct stat` of the path in the

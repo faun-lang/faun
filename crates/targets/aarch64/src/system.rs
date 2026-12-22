@@ -54,6 +54,8 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("write!", checked::<SYS_WRITE>),
     ("read!", checked::<3>),
     ("close!", checked::<6>),
+    ("read_at!", read_at),
+    ("write_at!", checked::<154>),
     ("open!", open),
     ("size!", size),
     ("write_pieces!", checked::<SYS_WRITEV>),
@@ -560,6 +562,14 @@ fn open(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (path, flags, mode) = (args[0], args[2], args[3]);
     let directory = builder.word(AT_FDCWD);
     builder.checked_call(SYS_OPENAT, &[directory, path, flags, mode])
+}
+
+const SYS_PREAD: u64 = 153;
+
+/// Fills the room with the file's bytes from the place of the second operand.
+fn read_at(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (file, place, room, size) = (args[0], args[1], args[2], args[3]);
+    builder.checked_call(SYS_PREAD, &[file, room, size, place])
 }
 
 /// `fstat64` fills a `struct stat64` in the frame, and the routine returns

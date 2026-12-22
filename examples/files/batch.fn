@@ -4,7 +4,7 @@
 # returned, and arms say what reading met. Every file opened is closed
 # once, which is checked, not trusted.
 
-import std.host {Host, File, Files, Mode.*}
+import std.host {Host, Files, OutputFile, OutputMode.*}
 
 main!(host) -> (
   names = ["a.txt", "../outside.txt", "b.txt"]
@@ -20,10 +20,10 @@ batch!(files, names) -> (
 )
 
 # Each of `names` that opens for writing, with its file.
-opening! : (Files, List(Str)) => List((Str, File))
+opening! : (Files, List(Str)) => List((Str, OutputFile))
 opening!(_, []) -> []
 opening!(files, [name, *names]) -> (
-  opened = files.open!(name, Overwrite)
+  opened = files.open_output!(name, Overwrite)
   rest = opening!(files, names)
   opened is (
     Ok(file) then [(name, file), *rest]
@@ -33,7 +33,7 @@ opening!(files, [name, *names]) -> (
 
 # How many of `opened` were written their name and closed well. Each is
 # closed, whatever writing it met.
-writing! : List((Str, File)) => Nat
+writing! : List((Str, OutputFile)) => Nat
 writing!([]) -> 0
 writing!([(name, file), *opened]) -> (
   wrote = file.write!("${name}\n".to_utf8())
@@ -52,7 +52,7 @@ echoed!(host, [name, *names]) -> (
 
 # What `name` holds, or nothing where it cannot be opened or read.
 read_back! : (Files, Str) => List(U8)
-read_back!(files, name) -> files.open!(name, Read) is (
+read_back!(files, name) -> files.open!(name) is (
   Ok(file) then (
     read = file.read_all!()
     _ = file.close!()

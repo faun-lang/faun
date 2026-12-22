@@ -5,30 +5,30 @@
 # `close_all!` closes every one. Nothing says which: each is found from
 # what the function does.
 
-import std.host {File, Files, IoError, Mode.*}
+import std.host {OutputFile, Files, IoError, OutputMode.*}
 
-inspect_all! : List(File) => Nat
+inspect_all! : List(OutputFile) => Nat
 inspect_all!([]) -> 0
 inspect_all!([file, *rest]) -> (
-  _ = file.read_some!(0)
+  _ = file.write_some!([])
   inspect_all!(rest)
 )
 
-_split : List(File) -> (List(File), List(File))
+_split : List(OutputFile) -> (List(OutputFile), List(OutputFile))
 _split([]) -> ([], [])
 _split([file, *rest]) -> halves(_split(rest), file)
 
-halves : ((List(File), List(File)), File) -> (List(File), List(File))
+halves : ((List(OutputFile), List(OutputFile)), OutputFile) -> (List(OutputFile), List(OutputFile))
 halves((left, right), file) -> (right, left.prepend(file))
 
-close_head! : List(File) => List(File)
+close_head! : List(OutputFile) => List(OutputFile)
 close_head!([]) -> []
 close_head!([file, *rest]) -> (
   _ = file.close!()
   rest
 )
 
-close_all! : List(File) => Nat
+close_all! : List(OutputFile) => Nat
 close_all!([]) -> 0
 close_all!([file, *rest]) -> (
   _ = file.close!()
@@ -36,17 +36,17 @@ close_all!([file, *rest]) -> (
 )
 
 main!(host) -> (
-  status = first!(host.files.open!("a.tmp", Overwrite), host.files)
+  status = first!(host.files.open_output!("a.tmp", Overwrite), host.files)
   host.exit!(status)
 )
 
-first! : (Result(File, IoError), Files) => U8
+first! : (Result(OutputFile, IoError), Files) => U8
 first!(Error(_), _) -> 1
 first!(Ok(a), files) -> (
-  second!(files.open!("b.tmp", Overwrite), a)
+  second!(files.open_output!("b.tmp", Overwrite), a)
 )
 
-second! : (Result(File, IoError), File) => U8
+second! : (Result(OutputFile, IoError), OutputFile) => U8
 second!(Error(_), a) -> (
   _ = a.close!()
   1

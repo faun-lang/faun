@@ -6,14 +6,15 @@ package {
   },
 }
 
-import shared.types {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, dbg_hidden}
+import shared.types {Bytes, Chunk, OutputMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, dbg_hidden}
 import shared.streams {finish!, serve_stdin!}
 import shared.reader {Reader, Line}
-import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
+import streams {Stdin.*, Stdout.*, Stderr.*, dbg_shown}
+import files {Files.*, InputFile, OutputFile}
 import shared.arguments {arguments!}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
-export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, File, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError}
+export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, InputFile, OutputFile, Bytes, Chunk, OutputMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []

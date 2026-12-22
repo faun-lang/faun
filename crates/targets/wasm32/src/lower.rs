@@ -287,6 +287,8 @@ pub(crate) fn lower(program: &Program) -> Code {
     for import in [
         "fd_write",
         "fd_read",
+        "fd_pread",
+        "fd_pwrite",
         "path_open",
         "fd_close",
         "random_get",
@@ -1532,19 +1534,23 @@ impl Lowering<'_> {
 
     /// The result is how many bytes moved, or `-errno`, as a kernel would
     /// return.
-    fn stream(&mut self, import: &str, args: &[ValueId], result: ValueId) {
+    fn stream(&mut self, import: &str, transfer: &Transfer, result: ValueId) {
         let index = self.next_iovec;
         self.next_iovec += 1;
         let iovec = IOVECS + IOVEC_LEN * len32(index);
-        if let (Some(base), Some(length)) = (self.known(args[1]), self.known(args[2])) {
+        let known = (self.known(transfer.base), self.known(transfer.length));
+        if let (Some(base), Some(length)) = known {
             self.iovecs[index] = Some(Iovec { base, length });
         } else {
-            self.store(iovec, args[1]);
-            self.store(iovec + 4, args[2]);
+            self.store(iovec, transfer.base);
+            self.store(iovec + 4, transfer.length);
         }
-        self.push(args[0]);
+        self.push(transfer.descriptor);
         self.constant_i32(iovec.cast_signed());
         self.constant_i32(1);
+        if let Some(place) = transfer.place {
+            self.push_as(place, ValueType::I64);
+        }
         self.constant_i32(NWRITTEN);
         let call = self.import(import).expect("a transfer imports its call");
         self.call(call);
@@ -2084,6 +2090,15 @@ impl Lowering<'_> {
     }
 }
 
+/// The bytes a routine moves through one vector, where the descriptor's
+/// position is or at a place in the file.
+struct Transfer {
+    descriptor: ValueId,
+    base: ValueId,
+    length: ValueId,
+    place: Option<ValueId>,
+}
+
 /// A call of a system routine, which its body in [`system`] performs with
 /// the operations here, each on the call's operands and results.
 pub(crate) struct Site<'s, 'a> {
@@ -2101,8 +2116,42 @@ impl Site<'_, '_> {
     /// Moves bytes through one vector of the routine's own, by `import`:
     /// `fd_write` or `fd_read`.
     pub(crate) fn stream(&mut self, import: &str) {
+        let &[descriptor, base, length] = self.operands else {
+            panic!("a transfer is passed a descriptor, an address and a length");
+        };
+        self.transfer(import, None, [descriptor, base, length]);
+    }
+
+    /// Reads at the place of the second operand.
+    pub(crate) fn read_at(&mut self) {
+        let &[descriptor, place, base, length] = self.operands else {
+            panic!("a read at a place is passed the place, then the room");
+        };
+        self.transfer("fd_pread", Some(place), [descriptor, base, length]);
+    }
+
+    /// Writes at the place of the last operand.
+    pub(crate) fn write_at(&mut self) {
+        let &[descriptor, base, length, place] = self.operands else {
+            panic!("a write at a place is passed the bytes, then the place");
+        };
+        self.transfer("fd_pwrite", Some(place), [descriptor, base, length]);
+    }
+
+    fn transfer(
+        &mut self,
+        import: &str,
+        place: Option<ValueId>,
+        [descriptor, base, length]: [ValueId; 3],
+    ) {
+        let transfer = Transfer {
+            descriptor,
+            base,
+            length,
+            place,
+        };
         let result = self.result();
-        self.lowering.stream(import, self.operands, result);
+        self.lowering.stream(import, &transfer, result);
     }
 
     /// Writes pieces that are already the vectors `fd_write` reads.

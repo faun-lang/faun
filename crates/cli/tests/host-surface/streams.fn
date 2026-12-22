@@ -2,7 +2,7 @@
 # out. Every target checks this, so a host whose method drifts from the
 # others' fails here, rather than in a program that ran on the others.
 
-import std.host {Host, Stdin, Stdout, Stderr, Files, File, Reader, Line, Chunk, Mode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError}
+import std.host {Host, Stdin, Stdout, Stderr, Files, InputFile, OutputFile, Reader, Line, Chunk, OutputMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError}
 
 host_exit! : (Host, U8) => []
 host_exit!(host, status) -> host.exit!(status)
@@ -46,13 +46,13 @@ reader_new(input) -> Reader.new(input)
 reader_next_line! : Reader(Stdin) => (Reader(Stdin), Result(Line, ReadError))
 reader_next_line!(reader) -> reader.next_line!()
 
-reader_next_chunk! : (Reader(File), Nat) => (Reader(File), Result(Chunk, ReadError))
+reader_next_chunk! : (Reader(InputFile), Nat) => (Reader(InputFile), Result(Chunk, ReadError))
 reader_next_chunk!(reader, count) -> reader.next_chunk!(count)
 
 reader_fold_lines! : (Reader(Stdin), Nat) => (Reader(Stdin), Result(Nat, ReadError))
 reader_fold_lines!(reader, count) -> reader.fold_lines!(count, |n, _| n + 1)
 
-reader_to_parts : Reader(File) -> (File, List(U8))
+reader_to_parts : Reader(InputFile) -> (InputFile, List(U8))
 reader_to_parts(reader) -> reader.to_parts()
 
 stdin_read_all! : Stdin => Result(List(U8), ReadError)
@@ -103,56 +103,62 @@ stderr_write_some_pieces!(output, pieces) -> output.write_some_pieces!(pieces)
 stderr_write_pieces! : (Stderr, List(List(U8))) => Result({}, WriteError)
 stderr_write_pieces!(output, pieces) -> output.write_pieces!(pieces)
 
-files_open! : (Files, Str, Mode) => Result(File, OpenError)
-files_open!(files, name, mode) -> files.open!(name, mode)
+files_open! : (Files, Str) => Result(InputFile, OpenError)
+files_open!(files, name) -> files.open!(name)
 
-file_read_some! : (File, Nat) => Result(Chunk, ReadError)
-file_read_some!(file, count) -> file.read_some!(count)
+files_open_output! : (Files, Str, OutputMode) => Result(OutputFile, OpenError)
+files_open_output!(files, name, mode) -> files.open_output!(name, mode)
 
-file_size! : File => Result(Nat, [Other(Nat)])
-file_size!(file) -> file.size!()
+input_read_some! : (InputFile, Nat) => Result(Chunk, ReadError)
+input_read_some!(file, count) -> file.read_some!(count)
 
-file_write_some! : (File, List(U8)) => Result(Nat, WriteError)
-file_write_some!(file, bytes) -> file.write_some!(bytes)
+input_size! : InputFile => Result(Nat, [Other(Nat)])
+input_size!(file) -> file.size!()
 
-file_write_some_pieces! : (File, List(List(U8))) => Result(Nat, WriteError)
-file_write_some_pieces!(file, pieces) -> file.write_some_pieces!(pieces)
+output_write_some! : (OutputFile, List(U8)) => Result(Nat, WriteError)
+output_write_some!(file, bytes) -> file.write_some!(bytes)
 
-file_write_pieces! : (File, List(List(U8))) => Result({}, WriteError)
-file_write_pieces!(file, pieces) -> file.write_pieces!(pieces)
+output_write_some_pieces! : (OutputFile, List(List(U8))) => Result(Nat, WriteError)
+output_write_some_pieces!(file, pieces) -> file.write_some_pieces!(pieces)
 
-file_close! : File => Result({}, CloseError)
-file_close!(file) -> file.close!()
+output_write_pieces! : (OutputFile, List(List(U8))) => Result({}, WriteError)
+output_write_pieces!(file, pieces) -> file.write_pieces!(pieces)
 
-file_read_all! : File => Result(List(U8), ReadError)
-file_read_all!(file) -> file.read_all!()
+input_close! : InputFile => Result({}, CloseError)
+input_close!(file) -> file.close!()
 
-file_read_text! : File => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
-file_read_text!(file) -> file.read_text!()
+output_close! : OutputFile => Result({}, CloseError)
+output_close!(file) -> file.close!()
 
-file_read_lines! : File => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
-file_read_lines!(file) -> file.read_lines!()
+input_read_all! : InputFile => Result(List(U8), ReadError)
+input_read_all!(file) -> file.read_all!()
 
-file_fold_lines! : (File, Nat) => Result(Nat, [IsADirectory, Other(Nat), InvalidUtf8])
-file_fold_lines!(file, count) -> file.fold_lines!(count, |n, line| n + line.size())
+input_read_text! : InputFile => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+input_read_text!(file) -> file.read_text!()
 
-file_each_line! : (File, Stdout) => Result({}, [IsADirectory, Other(Nat), InvalidUtf8])
-file_each_line!(file, output) -> file.each_line!(|line| (
+input_read_lines! : InputFile => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+input_read_lines!(file) -> file.read_lines!()
+
+input_fold_lines! : (InputFile, Nat) => Result(Nat, [IsADirectory, Other(Nat), InvalidUtf8])
+input_fold_lines!(file, count) -> file.fold_lines!(count, |n, line| n + line.size())
+
+input_each_line! : (InputFile, Stdout) => Result({}, [IsADirectory, Other(Nat), InvalidUtf8])
+input_each_line!(file, output) -> file.each_line!(|line| (
   _ = output.write!(line.to_utf8())
   {}
 ))
 
-file_map_lines! : (File, Stdout) => Result({}, LinesError(ReadError, WriteError))
-file_map_lines!(file, output) -> file.map_lines!(output, |line| line)
+input_map_lines! : (InputFile, Stdout) => Result({}, LinesError(ReadError, WriteError))
+input_map_lines!(file, output) -> file.map_lines!(output, |line| line)
 
-file_flat_map_lines! : (File, Stdout) => Result({}, LinesError(ReadError, WriteError))
-file_flat_map_lines!(file, output) -> file.flat_map_lines!(output, |line| [line])
+input_flat_map_lines! : (InputFile, Stdout) => Result({}, LinesError(ReadError, WriteError))
+input_flat_map_lines!(file, output) -> file.flat_map_lines!(output, |line| [line])
 
-file_write! : (File, List(U8)) => Result({}, WriteError)
-file_write!(file, bytes) -> file.write!(bytes)
+output_write! : (OutputFile, List(U8)) => Result({}, WriteError)
+output_write!(file, bytes) -> file.write!(bytes)
 
-modes : List(Mode)
-modes = [Read, Overwrite, Append, CreateNew, Edit, Load]
+output_modes : List(OutputMode)
+output_modes = [Overwrite, Append, CreateNew]
 
 io_error : IoError -> Str
 io_error(_) -> "an error"

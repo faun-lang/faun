@@ -38,7 +38,7 @@ const FOUND: &str = r#"
 /// one, a list that holds none, an empty list, a known list, a view, and what
 /// a read filled.
 const EVERY_LIST: &str = r#"
-    import std.host {File, Mode.*}
+    import std.host {InputFile}
 
     main!(host) -> (
       args = host.args!()
@@ -53,7 +53,7 @@ const EVERY_LIST: &str = r#"
         Error(_) then []
       )
       name = Str.from_utf8(built.append(turned)).ok_or("none")
-      opened = host.files.open!(name, Read) is (
+      opened = host.files.open!(name) is (
         Ok(file) then closed!(file)
         Error(_) then "absent"
       )
@@ -68,7 +68,7 @@ const EVERY_LIST: &str = r#"
       host.exit!(0)
     )
 
-    closed! : File => Str
+    closed! : InputFile => Str
     closed!(file) -> (
       _ = file.close!()
       "opened"

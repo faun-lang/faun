@@ -1,8 +1,8 @@
-error: `program!` does not consume or return the `File` from `Files.open!` on every path
+error: `program!` does not consume or return the `OutputFile` from `Files.open_output!` on every path
   --> a_file_a_test_took_apart_and_kept.fn:10:12
    |
-10 |   opened = files.open!("a.tmp", Overwrite)
-   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is created here
+10 |   opened = files.open_output!("a.tmp", Overwrite)
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this `OutputFile` is created here
 11 |   if opened is Ok(file) then 1 else 0
    |   ----------------------------------- not consumed before `program!` returns
    |

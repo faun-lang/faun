@@ -1,8 +1,8 @@
-error: `opened!` does not consume or return the `File` from `Files.open!` on every path
+error: `opened!` does not consume or return the `OutputFile` from `Files.open_output!` on every path
   --> a_file_kept_past_a_leaving_line_is_still_held_where_its_lines_answer.fn:7:14
    |
-7  |   answered = files.open!("a.txt", Overwrite)
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is created here
+7  |   answered = files.open_output!("a.txt", Overwrite)
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this `OutputFile` is created here
 ...
 10 |   0
    |   - not consumed before `opened!` returns
