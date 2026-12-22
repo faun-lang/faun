@@ -1,0 +1,10 @@
+hidden(x) -> x​ + 1
+fixed(x) -> x + 1
+feed(x) -> x + 1
+coloured(x) -> x [31m
+quoted = “hello”
+letter = ‘h’
+less(x) -> x – 1
+wide(x) -> x ＋ 1
+naïve(x) -> x
+party = 🎉

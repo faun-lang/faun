@@ -6,7 +6,7 @@
 use super::ast::Span;
 use super::error::{Advised, SyntaxError};
 use super::grammar::{can_begin_expr, is_name};
-use super::lex::{Kind, Token};
+use super::lex::{BYTE_ORDER_MARK, Kind, Token};
 
 pub(crate) struct Unexpected<'a> {
     pub(crate) tokens: &'a [Token],
@@ -122,6 +122,7 @@ impl Unexpected<'_> {
 
     pub(crate) fn column(&self, token: usize) -> usize {
         self.source[..index(self.tokens[token].start)]
+            .trim_start_matches(BYTE_ORDER_MARK)
             .bytes()
             .rev()
             .take_while(|&byte| byte != b'\n')
@@ -226,6 +227,9 @@ impl Unexpected<'_> {
             }
             Some('`') => SyntaxError::new(token.span(), "unknown character `` ` ``")
                 .help("write a string in double quotes: `\"text\"`"),
+            Some(character) if !character.is_ascii_graphic() => {
+                unknown_character(token.span(), character)
+            }
             Some(character) => {
                 let message = format!("unknown character `{character}`");
                 let error = SyntaxError::new(token.span(), message);
@@ -438,6 +442,55 @@ pub(crate) fn unclosed(open: Token, source: &str) -> SyntaxError {
     SyntaxError::new(
         open.span(),
         format!("this `{}` needs a closing `{close}`", open.text(source)),
+    )
+}
+
+/// A character with no ASCII meaning, which may look like one that has it or
+/// not be seen at all.
+fn unknown_character(span: Span, character: char) -> SyntaxError {
+    let code = format!("U+{:04X}", u32::from(character));
+    if character.is_whitespace() {
+        return SyntaxError::new(span, format!("unknown character {code}"))
+            .help("write a space instead");
+    }
+    if character.is_control() || is_invisible(character) {
+        return SyntaxError::new(span, format!("unknown character {code}")).help("remove it");
+    }
+    let error = SyntaxError::new(span, format!("unknown character `{character}` ({code})"));
+    match character {
+        '“' | '”' | '„' | '«' | '»' => error.help("write a straight quote: `\"`"),
+        '‘' | '’' => error.help("write a straight quote: `'`"),
+        '‐'..='―' | '−' => error.help("write a hyphen: `-`"),
+        '！'..='～' => match char::from_u32(u32::from(character) - FULL_WIDTH) {
+            Some(narrow) => error.help(format!("write `{narrow}`")),
+            None => error,
+        },
+        _ if character.is_alphanumeric() => {
+            error.note("a name contains only ASCII letters, digits and `_`")
+        }
+        _ => error,
+    }
+}
+
+/// The distance from an ASCII character to its full-width form.
+const FULL_WIDTH: u32 = 0xFEE0;
+
+const fn is_invisible(character: char) -> bool {
+    matches!(
+        character,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{180b}'..='\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e0fff}'
     )
 }
 

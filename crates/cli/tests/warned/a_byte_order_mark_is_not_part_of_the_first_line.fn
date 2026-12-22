@@ -1,0 +1,3 @@
+﻿unused(x) -> x
+
+main!(host) -> host.exit!(0)

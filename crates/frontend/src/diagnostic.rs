@@ -12,6 +12,7 @@ pub use render::Colored;
 pub(crate) use rewrite::{Piece, Rewrite};
 
 use crate::ast::Span;
+use crate::lex::BYTE_ORDER_MARK;
 use crate::source::Source;
 
 /// The width matches the default terminal width used by rustc and Elm.
@@ -355,13 +356,14 @@ impl Location {
         let end = usize::try_from(span.end).map_or(start, |at| at.clamp(start, text.len()));
         let line_start = text[..start].rfind('\n').map_or(0, |at| at + 1);
         let line_end = text[start..].find('\n').map_or(text.len(), |at| start + at);
-        let before = &text[line_start..start];
+        let shown = |line: &str| line.trim_start_matches(BYTE_ORDER_MARK).to_owned();
+        let before = shown(&text[line_start..start]);
         let covered = &text[start..end.min(line_end)];
         Self {
             path: source.name().to_path_buf(),
             line: text[..start].matches('\n').count() + 1,
             column: before.chars().count() + 1,
-            text: text[line_start..line_end].to_owned(),
+            text: shown(&text[line_start..line_end]),
             width: covered.chars().count().max(1),
         }
     }
