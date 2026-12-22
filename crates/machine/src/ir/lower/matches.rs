@@ -70,22 +70,16 @@ impl Lowering<'_> {
                     .map(|value| value.as_ref().map(|value| value.carried(b)))
                     .collect();
                 let base = carried.len();
-                let mut planned: Vec<_> = [first, second]
-                    .into_iter()
-                    .chain(arms)
-                    .map(|arm| {
+                tag_plan(
+                    self.arithmetic(),
+                    [first, second].into_iter().chain(arms),
+                    |arm| {
                         carried.extend(self.fields_carried(arm.ctor));
-                        let suffix = self.body_result(arm.body, &mut carried);
+                        let result = self.body_result(arm.body, &mut carried);
                         carried.truncate(base);
-                        TagArm { arm, suffix }
-                    })
-                    .collect();
-                let mut suffix = ReturnValue::Never;
-                for arm in planned.iter_mut().rev() {
-                    suffix = self.widest(arm.suffix, suffix);
-                    arm.suffix = suffix;
-                }
-                planned
+                        result
+                    },
+                )
             };
             // A cell says which it is where it lies; a tagged union says it
             // in its first leaf.
@@ -117,8 +111,8 @@ impl Lowering<'_> {
                 .map(|value| value.as_ref().map(|value| value.carried(b)))
                 .collect();
             let arms = self.with_default([first, second].into_iter().chain(arms).collect());
-            tag_plan(self.arithmetic(), arms.into_iter(), |body| {
-                self.body_result(body, &mut carried)
+            tag_plan(self.arithmetic(), arms.into_iter(), |arm| {
+                self.body_result(arm.body, &mut carried)
             })
         };
         let class = b.class(scrutinee);
@@ -433,6 +427,7 @@ impl Lowering<'_> {
             TagArm {
                 arm,
                 suffix: result,
+                ..
             },
             rest,
         ) = arms.split_first().expect("an arm to match");
@@ -507,8 +502,11 @@ impl Lowering<'_> {
             return lower(b, &only.arm);
         }
         let (below, rest) = arms.split_at(arms.len() / 2);
-        // The join of a suffix is wide enough for any arms within it.
-        let result = below[0].suffix;
+        // Not a suffix, which joins arms after these: where none of these
+        // returns, neither does the search of them.
+        let result = arms.iter().fold(ReturnValue::Never, |joint, arm| {
+            self.widest(joint, arm.result)
+        });
         let first_of_rest = u64::from(self.barb.tag(rest[0].arm.ctor));
         let pivot = b.constant(b.class(tag), first_of_rest);
         let is_below = b.compare(Relation::Less, tag, pivot);
@@ -614,6 +612,7 @@ impl Lowering<'_> {
             TagArm {
                 arm,
                 suffix: result,
+                ..
             },
             rest,
         ) = arms.split_first().expect("an arm to match");

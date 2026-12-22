@@ -40,9 +40,9 @@ fn plans_tag_suffix_joins_in_one_visit() {
         });
         let mut visits = 0;
         let word = crate::ir::WordWidth::new(64);
-        let plan = tag_plan(word, arms, |body| {
+        let plan = tag_plan(word, arms, |arm| {
             visits += 1;
-            expected[body.tail.index()]
+            expected[arm.body.tail.index()]
         });
         assert_eq!(visits, expected.len());
         assert_eq!(plan.len(), expected.len());
