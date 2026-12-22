@@ -1883,7 +1883,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            integer = negative([1, 2]) == -2
-           double = decimal([1, 2]) == F64.of_decimal(30, 1) & both([1, 2]) == -3.0
+           double = decimal([1, 2]) == F64.round_of_decimal(30, 1) & both([1, 2]) == -3.0
            host.exit!(if integer & double & single([1, 2]) == 3.0 then 1 else 0)
          )",
         expected: 1,

@@ -132,16 +132,16 @@ F64 : U64.(
   # Returns the nearest value to a natural divided by a power of ten, rounding
   # ties to even.
   #
-  # It is what a numeral with a point calls: `1.5` at an `F64` is
-  # `F64.of_decimal(15, 1)`. It is the one `of_` conversion that rounds, as the
-  # numeral does. A value too large for the format becomes `infinity`, and one
-  # too small becomes `0.0`.
-  of_decimal : (Nat, Nat) -> F64
-  of_decimal(digits, scale) -> wrap64(from_decimal(binary64, False, digits, scale, False, 0))
-  expect F64.of_decimal(15, 1) == 1.5
-  expect F64.of_decimal(1, 1) == 0.1
-  expect F64.of_decimal(25, 4) == 2.5e-3
-  expect F64.of_decimal(1, 400) == 0.0
+  # For example, `1.5` at an `F64` means `F64.round_of_decimal(15, 1)`.
+  # A value too large for the format becomes `infinity`, and one too small
+  # becomes `0.0`.
+  round_of_decimal : (Nat, Nat) -> F64
+  round_of_decimal(digits, scale) -> wrap64(from_decimal(binary64, False, digits, scale, False, 0))
+  expect F64.round_of_decimal(15, 1) == 1.5
+  expect F64.round_of_decimal(1, 1) == 0.1
+  expect F64.round_of_decimal(25, 4) == 2.5e-3
+  expect F64.round_of_decimal(9007199254740993, 0) == 9007199254740992.0
+  expect F64.round_of_decimal(1, 400) == 0.0
 
   # Converts the natural exactly, or returns `Error(Inexact)` when no `F64` equals
   # it.

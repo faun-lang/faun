@@ -114,8 +114,6 @@ The name says what happens to the value. `X` and `T` are types:
 | `t.inspect()`       | the value as Faun source writes it                    | a `Str` in quotes                 |
 | `t.to_rfc3339()`, … | text in a format, named for the format                | `Str.hex`, `message` for an error |
 
-- **`of_decimal` is the one `of_` that rounds.** It is what a numeral with
-  a point calls.
 - **`T.from_utf8(bytes)` is the `T` that UTF-8 text spells:** for `Str` the
   text, for a number its value. Program input is bytes, so this is the
   direct path from input to a value.
