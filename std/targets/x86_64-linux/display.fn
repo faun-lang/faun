@@ -94,8 +94,8 @@ display_error(code) -> Other(code)
 DisplaySocket : [DisplaySocket(Handle)].(
   # Has the watcher report under the key when the compositor sends something or
   # has room for more. Closes the connection on failure.
-  watched! : (DisplaySocket, Watcher, U64) => Result(DisplaySocket, WatchError)
-  watched!(DisplaySocket(socket), Watcher(queue), key) -> register!(queue, socket, key) is (
+  watch_with! : (DisplaySocket, Watcher, U64) => Result(DisplaySocket, WatchError)
+  watch_with!(DisplaySocket(socket), Watcher(queue), key) -> register!(queue, socket, key) is (
     Ok(_) then Ok(DisplaySocket(socket))
     Error(code) then (
       socket.close!()

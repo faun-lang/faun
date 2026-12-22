@@ -5,7 +5,7 @@
 
 package {}
 
-import std.host {Address, CloseError, ConnectError, Connections, Datagram, Instant, Monotonic, Stops, WatchError, WatchedStdin, WatchedStops, WatchedTcpListener, WatchedTcpStream, WatchedUdpSocket, Watcher, Watchers}
+import std.host {Address, CloseError, ConnectError, Connections, Datagram, Instant, MonotonicClock, StopRequests, WatchError, WatchedStdin, WatchedStopRequests, WatchedTcpListener, WatchedTcpStream, WatchedUdpSocket, Watcher, Watchers}
 import polling {Operation.*, Limit, unlimited, Waiting, Notice.*, Started.*, Polling, Cause, Step.*, polling, enrolled, wait_on, wait_again, read_dry, paused, notified, wait_for_time, wait_for_stop, wait_for_window, cancelled, is_hearing_stops, stops_key, reported, next_step, readable, writable}
 import held {Held, take, put!, close_all!}
 
@@ -33,7 +33,7 @@ Source(c) : [
   After(Duration, c),
   # The next request to stop the program, which does not stop it. Once no
   # source waits for one, the next stops the program as usual.
-  Stop(Stops, c),
+  StopRequest(StopRequests, c),
 ]
 
 # What became of a source, with the socket it owned and the program's own value.
@@ -46,8 +46,8 @@ Event(c) : [
   Sent(WatchedTcpStream, Result({}, [Reset, BrokenPipe, TimedOut, Stalled, Cancelled, Other(Nat)]), c),
   DatagramReceived(WatchedUdpSocket, Result(Datagram, [Reset, TimedOut, Cancelled, Other(Nat)]), c),
   InputRead(WatchedStdin, List(U8), Result({}, [End, IsADirectory, Cancelled, Other(Nat)]), c),
-  Timer(Result({}, [Cancelled]), c),
-  Stopped(Result({}, [Cancelled, Other(Nat)]), c),
+  Elapsed(Result({}, [Cancelled]), c),
+  StopRequested(Result({}, [Cancelled, Other(Nat)]), c),
   WindowChanged(Result({}, [Cancelled]), c),
 ].(
   # Closes the sockets the event returns.
@@ -65,8 +65,8 @@ Event(c) : [
   close!(DatagramReceived(socket, _, _)) -> Udp(socket).close!()
   close!(InputRead(input, _, _, _)) -> Input(input).close!()
   close!(Connected(Error(_), _)) -> {}
-  close!(Timer(_, _)) -> {}
-  close!(Stopped(_, _)) -> {}
+  close!(Elapsed(_, _)) -> {}
+  close!(StopRequested(_, _)) -> {}
   close!(WindowChanged(_, _)) -> {}
 )
 
@@ -82,7 +82,7 @@ Next(c) : [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 # that registered it, even while the program has it.
 Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
   # Opens a poller that waits for nothing.
-  open! : (Watchers, Monotonic) => Result(Poller(c), WatchError)
+  open! : (Watchers, MonotonicClock) => Result(Poller(c), WatchError)
   open!(watchers, monotonic) -> (
     opened = monotonic.now!()
     watchers.open!().map(|watcher| Poller({watcher, monotonic, opened, hearing: Deaf}, [], polling))
@@ -93,10 +93,10 @@ Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
   # on failure.
   watch! : (Poller(c), s) => (Poller(c), Result(w, WatchError)) where
     s.id : s -> Nat &
-    s.watched! : (s, Watcher, U64) => Result(w, WatchError)
+    s.watch_with! : (s, Watcher, U64) => Result(w, WatchError)
   watch!(Poller(tools, owned, state), socket) -> (
     id = socket.id()
-    socket.watched!(tools.watcher, U64.wrap(id)) is (
+    socket.watch_with!(tools.watcher, U64.wrap(id)) is (
       Ok(watched) then (Poller(tools, owned, enrolled(state, id)), Ok(watched))
       Error(error) then (Poller(tools, owned, state), Error(error))
     )
@@ -147,7 +147,7 @@ Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
     (waiting, started) = wait_for_time(state, elapsed!(tools, within), payload)
     (Poller(tools, owned, waiting), started)
   )
-  start!(Poller({watcher, monotonic, opened, hearing}, owned, state), Stop(stops, payload)) -> (
+  start!(Poller({watcher, monotonic, opened, hearing}, owned, state), StopRequest(stops, payload)) -> (
     (heard, result) = hearing.heard!(watcher, stops)
     tools = {watcher, monotonic, opened, hearing: heard}
     result is (
@@ -163,10 +163,10 @@ Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
   # which `events!` then returns, until it is cancelled. Cancel it when the
   # window closes.
   watch_window! : (Poller(c), w, c) => (Poller(c), Result((w, Started), WatchError)) where
-    w.watched! : (w, Watcher, U64) => (Result(w, WatchError), Watcher)
+    w.watch_with! : (w, Watcher, U64) => (Result(w, WatchError), Watcher)
   watch_window!(Poller({watcher, monotonic, opened, hearing}, owned, state), window, payload) -> (
     key = stops_key + 1 + state.counter
-    (result, watching) = window.watched!(watcher, U64.wrap(key))
+    (result, watching) = window.watch_with!(watcher, U64.wrap(key))
     tools = {watcher: watching, monotonic, opened, hearing}
     counted = {counter: state.counter + 1, *state}
     result is (
@@ -233,7 +233,7 @@ unconnected : (Poller(c), ConnectError, c) -> Poller(c)
 unconnected(Poller(tools, owned, state), error, payload) -> Poller(tools, owned, notified(state, Unconnected(error, payload)))
 
 # What a poller asks the system with, and when it opened.
-Tools = {watcher: Watcher, monotonic: Monotonic, opened: Instant, hearing: Hearing}
+Tools = {watcher: Watcher, monotonic: MonotonicClock, opened: Instant, hearing: Hearing}
 
 # The nanoseconds from when the poller opened until a duration from now.
 elapsed! : (Tools, Duration) => U64
@@ -243,10 +243,10 @@ elapsed!(tools, more) -> (
 )
 
 # Whether the poller has requests to stop reported to it.
-Hearing : [Deaf, Hearing(WatchedStops)].(
-  heard! : (Hearing, Watcher, Stops) => (Hearing, Result({}, WatchError))
+Hearing : [Deaf, Hearing(WatchedStopRequests)].(
+  heard! : (Hearing, Watcher, StopRequests) => (Hearing, Result({}, WatchError))
   heard!(Hearing(stops), _, _) -> (Hearing(stops), Ok({}))
-  heard!(Deaf, watcher, stops) -> stops.watched!(watcher, U64.wrap(stops_key)) is (
+  heard!(Deaf, watcher, stops) -> stops.watch_with!(watcher, U64.wrap(stops_key)) is (
     Ok(watched) then (Hearing(watched), Ok({}))
     Error(error) then (Deaf, Error(error))
   )
@@ -290,7 +290,7 @@ performed!(poller, id, Listener(listener), waiting is {operation: Accepting(payl
   Error(TooManyOpen) then Fired(pausing!(poller, id), Accepted(listener, Error(TooManyOpen), payload))
   Error(Other(code)) then Fired(pausing!(poller, id), Accepted(listener, Error(Other(code)), payload))
 )
-performed!(poller, id, Stream(stream), waiting is {operation: Connecting(payload), *}) -> stream.connected!() is (
+performed!(poller, id, Stream(stream), waiting is {operation: Connecting(payload), *}) -> stream.finish_connecting!() is (
   Ok(_) then Fired(poller, Connected(Ok(stream), payload))
   Error(WouldWait) then waited!(poller, id, Stream(stream), waiting, writable)
   Error(Refused) then unreached!(poller, stream, Refused, payload)
@@ -430,10 +430,10 @@ given_up!(poller, socket, _, _) -> (
 # is over, the next request stops the program.
 told! : (Poller(c), Notice(c)) => Next(c)
 told!(poller, Unconnected(error, payload)) -> Fired(poller, Connected(connect_failure(error), payload))
-told!(poller, TimerDone(result, payload)) -> Fired(poller, Timer(result, payload))
+told!(poller, TimerDone(result, payload)) -> Fired(poller, Elapsed(result, payload))
 told!(poller, WindowDone(result, payload)) -> Fired(poller, WindowChanged(result, payload))
-told!(Poller(tools, owned, state), StopDone(result, payload)) if is_hearing_stops(state) then Fired(Poller(tools, owned, state), Stopped(result, payload))
+told!(Poller(tools, owned, state), StopDone(result, payload)) if is_hearing_stops(state) then Fired(Poller(tools, owned, state), StopRequested(result, payload))
 told!(Poller({watcher, monotonic, opened, hearing}, owned, state), StopDone(result, payload)) -> (
   hearing.close!()
-  Fired(Poller({watcher, monotonic, opened, hearing: Deaf}, owned, state), Stopped(result, payload))
+  Fired(Poller({watcher, monotonic, opened, hearing: Deaf}, owned, state), StopRequested(result, payload))
 )

@@ -6,19 +6,19 @@ package {
   },
 }
 
-import shared.types {Event.*, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, PresentError, dbg_hidden}
+import shared.types {WindowEvent.*, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, PresentError, dbg_hidden}
 import shared.streams {finish!, serve_stdin!}
 import shared.reader {Reader, Line}
 import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, dbg_shown}
 import files {Files.*, InputFile, OutputFile, EditFile}
 import shared.arguments {arguments!}
 import entropy {Entropy.*}
-import clocks {WallClock.*, Monotonic.*}
-import network {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream, UnwatchedTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket, Watchers.*, Watcher, Stops.*, WatchedStops}
+import clocks {WallClock.*, MonotonicClock.*}
+import network {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket, Watchers.*, Watcher, StopRequests.*, WatchedStopRequests}
 import windows {Windows.*, Window, WindowError}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
-export {Host.*, Windows, Window, WindowError, Event.*, PresentError, Reader, Line, Stdin, WatchedStdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Entropy, Monotonic, Instant, WallClock, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, UnwatchedTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, Stops, WatchedStops, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError}
+export {Host.*, Windows, Window, WindowError, WindowEvent.*, PresentError, Reader, Line, Stdin, WatchedStdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Entropy, MonotonicClock, Instant, WallClock, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
@@ -32,8 +32,8 @@ start!(main!) -> main!(Host({
   connections: Connections,
   datagrams: Datagrams,
   watchers: Watchers,
-  stops: Stops,
-  monotonic: Monotonic,
+  stop_requests: StopRequests,
+  monotonic_clock: MonotonicClock,
   wall_clock: WallClock,
   windows: Windows,
 }))
@@ -56,9 +56,9 @@ Host : {
   # The capability to wait for many things at once.
   watchers: Watchers,
   # Requests to stop the program, for a watcher.
-  stops: Stops,
+  stop_requests: StopRequests,
   # The monotonic clock: moments to measure between, never the time of day.
-  monotonic: Monotonic,
+  monotonic_clock: MonotonicClock,
   # The clock for reading the date and time of day.
   wall_clock: WallClock,
   # Where the program opens windows on the screen.

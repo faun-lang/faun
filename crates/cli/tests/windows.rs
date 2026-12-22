@@ -141,9 +141,9 @@ fn clock_sleeps_and_entropy_draws() {
     let package = Package::new(
         "windows-clock",
         r"main!(host) -> (
-          before = host.monotonic.now!()
-          host.monotonic.sleep!(Duration.of_milliseconds(60))
-          after = host.monotonic.now!()
+          before = host.monotonic_clock.now!()
+          host.monotonic_clock.sleep!(Duration.of_milliseconds(60))
+          after = host.monotonic_clock.now!()
           time = host.wall_clock.now!()
           drawn = host.entropy.bytes!(70000)
           bytes = drawn.ok_or([])

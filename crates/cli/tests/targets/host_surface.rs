@@ -86,7 +86,7 @@ fn no_capability_is_exported_open() {
         "Ip",
         "Pull",
         "Source",
-        "Event",
+        "WindowEvent",
     ];
     for target in &targets() {
         let host = std::fs::read_to_string(standard().join("targets").join(target).join("host.fn"))

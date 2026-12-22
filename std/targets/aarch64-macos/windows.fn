@@ -2,7 +2,7 @@
 # holds. The program asks for the application's events itself, so nothing calls into
 # it.
 
-import shared.types {Event.*, PresentError, WatchError}
+import shared.types {WindowEvent.*, PresentError, WatchError}
 import system {class!, selector!, send_rect!, measure!, copy_text!, pool!, drain!, bitmap!, draw!, clock!, Handle, Object.*}
 import calls {watch_window!, tick!}
 import network {Watcher.*}
@@ -31,8 +31,8 @@ Windows : [Windows].(
 Window : [Window(Parts)].(
   # Has the watcher report under the key when the window may have events. Watch
   # a window once, before reading its events. It is closed on failure.
-  watched! : (Window, Watcher, U64) => (Result(Window, WatchError), Watcher)
-  watched!(Window(parts), Watcher(queue), key) -> (
+  watch_with! : (Window, Watcher, U64) => (Result(Window, WatchError), Watcher)
+  watch_with!(Window(parts), Watcher(queue), key) -> (
     (watching, copy) = watch_window!(queue, key)
     parts.timer.close!()
     copy is (
@@ -50,7 +50,7 @@ Window : [Window(Parts)].(
 
   # Returns the window and the events since the last call without waiting.
   # Reports `Draw` at most sixty times per second.
-  events! : Window => (Window, List(Event))
+  events! : Window => (Window, List(WindowEvent))
   events!(Window(parts)) -> (
     pool = pool!({})
     heard = pumped!(parts, [])
@@ -100,7 +100,7 @@ Window : [Window(Parts)].(
 
 # The window and its events, with `Draw` where it is due and not asked for, or its timer
 # started where it is not due yet.
-offered! : (Parts, List(Event), Nat) => (Window, List(Event))
+offered! : (Parts, List(WindowEvent), Nat) => (Window, List(WindowEvent))
 offered!(parts, events, _) if parts.is_offered then (Window(parts), events)
 offered!(parts, events, now) if now >= parts.due then (Window({is_offered: True, *parts}), events.append(Draw(parts.width, parts.height)))
 offered!(parts, events, now) -> (
@@ -193,7 +193,7 @@ expect next_frame(16666667) == 33333334
 
 # Each event of the window's that has come, up to one of another window's, reported,
 # and passed on to AppKit so that the window can be moved, resized and closed.
-pumped! : (Parts, List(Event)) => List(Event)
+pumped! : (Parts, List(WindowEvent)) => List(WindowEvent)
 pumped!(parts, events) -> (
   next = next_event!(address(parts.mode))
   if next == U64.zero return events
@@ -213,7 +213,7 @@ forwarded!(parts, event, _) -> (
   {}
 )
 
-translated! : (Parts, U64, Nat) => List(Event)
+translated! : (Parts, U64, Nat) => List(WindowEvent)
 translated!(_, event, 10) -> (
   repeated = message!(event, "isARepeat").and(255) != U64.zero
   pressed = if repeated then [] else key(message!(event, "keyCode").and(65535).to_nat()).map(KeyDown)
@@ -231,7 +231,7 @@ translated!(parts, event, kind) if [5, 6, 7, 27].contains(kind) then [pointer!(p
 
 # Where the pointer is, from the top left of the picture. AppKit measures
 # from the bottom left.
-pointer! : (Parts, U64) => Event
+pointer! : (Parts, U64) => WindowEvent
 pointer!(parts, event) -> (
   (location, _) = measure!(event, selector!(name("locationInWindow")), [], 32)
   x = integer(float_at(location, 0))
@@ -241,7 +241,7 @@ pointer!(parts, event) -> (
 
 # The text a key typed. The keys that move and edit type characters of
 # the private use area, and control characters, which are not text.
-typed! : U64 => List(Event)
+typed! : U64 => List(WindowEvent)
 typed!(characters) if characters == U64.zero then []
 typed!(characters) -> (
   (bytes, _) = copy_text!(message!(characters, "UTF8String"), [], 64)
@@ -262,7 +262,7 @@ is_private_use(_) -> False
 
 # A modifier pressed or released: AppKit says which key changed, and
 # which modifiers are now held.
-modifier : (Nat, U64) -> List(Event)
+modifier : (Nat, U64) -> List(WindowEvent)
 modifier(code, flags) -> key(code).map(|usage| if is_held(code, flags) then KeyDown(usage) else KeyUp(usage))
 
 is_held : (Nat, U64) -> Bool

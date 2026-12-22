@@ -5,7 +5,7 @@ import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError,
 import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, clock!, wait!}
 import appkit {Waker}
 
-export {Handle, Queue, WatchedStops, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept!, open_watcher!, register!, register_input!, changes!, watch_stops!, watch_window!, tick!, is_waiting, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error}
+export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept!, open_watcher!, register!, register_input!, changes!, watch_stops!, watch_window!, tick!, is_waiting, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error}
 
 input : Stream
 input = Stream(0)
@@ -363,14 +363,14 @@ expect timer_kevent(1, 5).size() == 32
 
 # Have `watcher` report `SIGINT` and `SIGTERM`, which no longer stop the program. A
 # kqueue hears of a signal that is ignored, and by no descriptor.
-watch_stops! : (Queue, U64) => Result(WatchedStops, Nat)
+watch_stops! : (Queue, U64) => Result(WatchedStopRequests, Nat)
 watch_stops!(watcher, key) -> (
   signal_action!(2, ignored)
   signal_action!(15, ignored)
   add!(watcher, kevent(2, signal, key).concat(kevent(15, signal, key))) is (
-    Ok(_) then Ok(WatchedStops)
+    Ok(_) then Ok(WatchedStopRequests)
     Error(code) then (
-      stops = WatchedStops
+      stops = WatchedStopRequests
       stops.close!()
       Error(code)
     )
@@ -379,9 +379,9 @@ watch_stops!(watcher, key) -> (
 
 # Requests to stop that a watcher reports, in place of stopping the program,
 # until this is closed.
-WatchedStops : [WatchedStops].(
+WatchedStopRequests : [WatchedStopRequests].(
   # Lets the next request stop the program.
-  close! : WatchedStops => {}
+  close! : WatchedStopRequests => {}
   close!(_) -> (
     signal_action!(2, defaulted)
     signal_action!(15, defaulted)

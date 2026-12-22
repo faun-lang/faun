@@ -2,7 +2,7 @@ import shared.types {Instant.*}
 import system {clock!}
 import calls {sleep!, outcome, is_passing}
 
-export {WallClock.*, Monotonic.*}
+export {WallClock.*, MonotonicClock.*}
 
 # The clocks every system here numbers alike, each in nanoseconds.
 wall : Nat
@@ -12,7 +12,7 @@ monotonic : Nat
 monotonic = 1
 
 # A clock for reading the date and time of day. System and network
-# adjustments can move it backwards. Use `Monotonic` to measure elapsed
+# adjustments can move it backwards. Use `MonotonicClock` to measure elapsed
 # time.
 WallClock : [WallClock].(
   # Reads the current time of day. The clock can move backwards.
@@ -23,21 +23,21 @@ WallClock : [WallClock].(
 )
 
 # A clock for measuring elapsed time within a run.
-Monotonic : [Monotonic].(
+MonotonicClock : [MonotonicClock].(
   # Returns the current instant, never earlier than a previous reading.
-  now! : Monotonic => Instant
+  now! : MonotonicClock => Instant
   now!(_) -> (
     Instant(clock!(monotonic))
   )
 
   # Waits until the deadline. Returns immediately if it has passed and may
   # wake later than requested.
-  sleep_until! : (Monotonic, Instant) => {}
+  sleep_until! : (MonotonicClock, Instant) => {}
   sleep_until!(_, Instant(deadline)) -> sleeping!(deadline)
 
   # Waits at least the given duration. Returns immediately for zero or a
   # negative duration.
-  sleep! : (Monotonic, Duration) => {}
+  sleep! : (MonotonicClock, Duration) => {}
   sleep!(_, duration) if duration <= Duration.zero then {}
   sleep!(clock, duration) -> (
     clock.sleep_until!(clock.now!().shift(duration))
