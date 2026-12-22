@@ -51,11 +51,11 @@ generated : (Str, Str, (Str, List(U8)), (List(Str), Str)) -> Result((Str, Str), 
 generated(release, version, _, _) if release != version then Err("Jiff's bundle is release ${release}, the IANA files ${version}")
 generated(release, _, (index, data), (links, root)) -> (
   entries = entries(index)
-  aliased = links.map(|line| line.split("\t").keep_if(|part| !part.is_empty()).last().ok_or(""))
+  aliased = links.map(|line| line.split("\t").drop_if(.is_empty()).last().ok_or(""))
   starts = distinct(entries.map(|it| it.start))
   zones = starts.map(|start| canonical(start, entries, aliased))
   kept = zones.map(|it| (it.name, data.drop(it.start).keep(it.end - it.start)))
-  aliases = entries.keep_if(|it| !zones.any(|zone| zone.name == it.name)).map(|it| (it.name, canonical(it.start, entries, aliased).name))
+  aliases = entries.drop_if(|it| zones.any(|zone| zone.name == it.name)).map(|it| (it.name, canonical(it.start, entries, aliased).name))
   (module, block) = tzdb_source(release, kept, aliases).map_err(|_| "a zone's bytes are not TZif")?
   spliced(root, block).map_ok(|root| (module, root))
 )

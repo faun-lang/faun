@@ -194,13 +194,13 @@ located : Str -> (Str, List(Str), List((Str, Str)))
 located(target) -> (
   parts = target.split_once("?").ok_or({before: target, after: ""})
   path = parts.before
-  segments = path.split("/").keep_if(|part| !part.is_empty()).map(|part| decoded(part, False))
+  segments = path.split("/").drop_if(.is_empty()).map(|part| decoded(part, False))
   (decoded(path, False), segments, pairs(parts.after))
 )
 
 # A query's `name=value` pairs, with `+` decoded as a space in each.
 pairs : Str -> List((Str, Str))
-pairs(query) -> query.split("&").keep_if(|part| !part.is_empty()).map(query_pair)
+pairs(query) -> query.split("&").drop_if(.is_empty()).map(query_pair)
 
 query_pair : Str -> (Str, Str)
 query_pair(part) -> (

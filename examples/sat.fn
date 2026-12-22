@@ -33,7 +33,7 @@ Model(v) = List(Literal(v))
 # its opposite is struck from the rest.
 assume : (Formula(v), Literal(v)) -> Formula(v) where Equatable(v)
 assume(formula, literal) -> formula
-  .keep_if(|clause| !clause.contains(literal))
+  .drop_if(.contains(literal))
   .map(.keep_if(|other| other != -literal))
 
 # The literal of a clause standing alone, or `first` where none does.

@@ -76,7 +76,7 @@ Position : {
   # not to move in check.
   from_fen : Str -> Result(Position, FenError)
   from_fen(text) -> (
-    fields = text.trim().split(" ").keep_if(|field| !field.is_empty())
+    fields = text.trim().split(" ").drop_if(.is_empty())
     (placement, side, rights, passing, clocks) = fields is (
       [a, b, c, d] then (a, b, c, d, ["0", "1"])
       [a, b, c, d, e, f] then (a, b, c, d, [e, f])

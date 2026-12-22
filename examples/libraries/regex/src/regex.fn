@@ -583,7 +583,7 @@ or(nodes) -> (
   spread = nodes.flat_map(|node| if node is Or(inner) then inner else [node]).keep_if(|node| node != Bottom)
   if spread.contains(top) return top
   set = spread.fold(nothing, |set, node| if node is Class(bytes) then union(set, bytes) else set)
-  others = spread.keep_if(|node| !(node is Class(_)))
+  others = spread.drop_if(|node| node is Class(_))
   members = deduped((if set == nothing then others else others.append(Class(set))).sort())
   members is (
     [] then Bottom
@@ -599,7 +599,7 @@ and(nodes) -> (
   spread = nodes.flat_map(|node| if node is And(inner) then inner else [node]).keep_if(|node| node != top)
   if spread.contains(Bottom) return Bottom
   classes = spread.keep_if(|node| node is Class(_))
-  others = spread.keep_if(|node| !(node is Class(_)))
+  others = spread.drop_if(|node| node is Class(_))
   set = classes.fold(every, |set, node| if node is Class(bytes) then intersect(set, bytes) else set)
   if !classes.is_empty() & set == nothing return Bottom
   members = deduped((if classes.is_empty() then others else others.append(Class(set))).sort())
@@ -880,8 +880,8 @@ joined : (Spec, Spec) -> Spec
 joined(a, b) -> {ascii: union(a.ascii, b.ascii), others: a.others | b.others, listed: (a, b) is (
   ({others: False, *}, {others: False, *}) then a.listed.concat(b.listed)
   ({others: True, *}, {others: True, *}) then a.listed.keep_if(|scalar| b.listed.contains(scalar))
-  ({others: True, *}, _) then a.listed.keep_if(|scalar| !b.listed.contains(scalar))
-  _ then b.listed.keep_if(|scalar| !a.listed.contains(scalar))
+  ({others: True, *}, _) then a.listed.drop_if(|scalar| b.listed.contains(scalar))
+  _ then b.listed.drop_if(|scalar| a.listed.contains(scalar))
 )}
 
 # The node of a class: one byte for its ASCII, and a UTF-8 sequence for
