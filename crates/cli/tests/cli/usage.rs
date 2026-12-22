@@ -278,3 +278,19 @@ fn source_without_its_suffix_names_the_file() {
     let Ran { stderr, .. } = faun_in(package.root(), &["check", "other"]);
     assert!(!stderr.contains("help"), "{stderr}");
 }
+
+#[test]
+fn output_takes_a_targets_suffix_once() {
+    let package = Package::new("target-suffix", "main!(host) -> host.exit!(0)");
+    for (output, written) in [
+        ("whole.wasm", "whole.wasm"),
+        ("bare", "bare.wasm"),
+        ("v1.2", "v1.2.wasm"),
+    ] {
+        let args = ["build", "--target", "wasm32-wasi", "-o", output, "main.fn"];
+        let Ran { status, stderr, .. } = faun_in(package.root(), &args);
+        assert_eq!(status, Some(0), "{stderr}");
+        assert!(package.root().join(written).is_file(), "{written}");
+    }
+    assert!(!package.root().join("whole.wasm.wasm").exists());
+}

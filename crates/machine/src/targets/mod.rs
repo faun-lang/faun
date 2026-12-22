@@ -105,12 +105,12 @@ pub struct Tuning {
     pub joined_reads: u16,
 }
 
-/// How to name and mark an image on disk.
+/// How to name and mark an image on disk. The suffix is added to an output
+/// name that lacks it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageFile {
-    /// Append the suffix to the output name, including any existing extension.
     Data(&'static str),
-    /// Mark the file executable and add the suffix only if missing.
+    /// Mark the file executable.
     Executable(&'static str),
 }
 
@@ -235,15 +235,15 @@ pub trait Target: fmt::Debug {
     /// # Errors
     /// Reports what the filesystem refused.
     fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
-        match self.image_file() {
-            ImageFile::Data(suffix) => write_image(output, suffix, image, false),
-            ImageFile::Executable(suffix) => {
-                let present = output
-                    .extension()
-                    .is_some_and(|ext| ext == suffix.trim_start_matches('.'));
-                write_image(output, if present { "" } else { suffix }, image, true)
-            }
-        }
+        let (suffix, executable) = match self.image_file() {
+            ImageFile::Data(suffix) => (suffix, false),
+            ImageFile::Executable(suffix) => (suffix, true),
+        };
+        let present = output
+            .extension()
+            .is_some_and(|extension| extension == suffix.trim_start_matches('.'));
+        let suffix = if present { "" } else { suffix };
+        write_image(output, suffix, image, executable)
     }
 
     /// Prepare once, then accept and emit that same scalar program.
