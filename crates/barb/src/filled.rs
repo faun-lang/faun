@@ -53,6 +53,117 @@ pub(crate) fn filled(program: &mut Program) {
     }
 }
 
+/// A call of a routine that fills a list, and where what it reads lands.
+#[derive(Clone, Copy, Debug)]
+pub struct HostRead {
+    pub caller: FnId,
+    pub routine: FnId,
+    pub expression: ExprId,
+    pub place: ReadPlace,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadPlace {
+    /// After a list the routine is passed.
+    AfterList,
+    /// In storage of its own.
+    Apart(ReadApart),
+}
+
+/// Why a read onto nothing keeps storage of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadApart {
+    /// The body does not end by destructuring the result.
+    Whole,
+    /// No join puts what was read after a list.
+    Unjoined,
+    /// The list it is joined to is built after the read.
+    LaterList,
+    /// Something is evaluated between the read and the match that joins it.
+    Interrupted,
+}
+
+/// Every call in `program` of a routine that fills a list.
+pub(super) fn host_reads(program: &Program, recognised: &Recognised) -> Vec<HostRead> {
+    let mut reads = Vec::new();
+    for caller in program.function_ids() {
+        if let Some(body) = program.function(caller).body() {
+            let arity = program.params(caller).len();
+            let mut written = vec![None; arity];
+            Search {
+                program,
+                recognised,
+                caller,
+                reads: &mut reads,
+            }
+            .body(body, &mut written);
+        }
+    }
+    reads
+}
+
+struct Search<'a> {
+    program: &'a Program,
+    recognised: &'a Recognised,
+    caller: FnId,
+    reads: &'a mut Vec<HostRead>,
+}
+
+impl Search<'_> {
+    /// `written` has the expression each local in scope was bound to.
+    fn body(&mut self, body: Body, written: &mut Vec<Option<ExprId>>) {
+        let outer = written.len();
+        let bindings = self.program.bindings(body.bindings);
+        for &expr in bindings.iter().chain([&body.tail]) {
+            match self.program.expr(expr) {
+                Expr::Call(routine, args) => {
+                    if let Some(list) = filled_parameter(self.program, routine) {
+                        let list = Argument::of(self.program, routine, args, list);
+                        self.reads.push(HostRead {
+                            caller: self.caller,
+                            routine,
+                            expression: expr,
+                            place: if list.is_empty(self.program, written) {
+                                ReadPlace::Apart(self.apart(body, written.len(), outer))
+                            } else {
+                                ReadPlace::AfterList
+                            },
+                        });
+                    }
+                }
+                Expr::Match(_, arms) => {
+                    for arm in self.program.arms(arms) {
+                        let inner = written.len();
+                        written.resize(inner + self.program.fields(arm.ctor).len(), None);
+                        self.body(arm.body, written);
+                        written.truncate(inner);
+                    }
+                }
+                Expr::Atom(_) | Expr::Con(..) | Expr::Static(_) => {}
+            }
+            written.push(Some(expr));
+        }
+        written.truncate(outer);
+    }
+
+    /// Why a read onto nothing, bound to `result`, was left in `body`, whose
+    /// first binding is at `level`.
+    fn apart(&self, body: Body, result: usize, level: usize) -> ReadApart {
+        let Some(arm) = destructured(self.program, body.tail, result) else {
+            return ReadApart::Whole;
+        };
+        let chunk = level + body.bindings.len();
+        let mut joined = joins(self.program, self.recognised, arm.body, chunk).peekable();
+        if joined.peek().is_none() {
+            ReadApart::Unjoined
+        } else if joined.any(|before| before.0.index() < result) {
+            ReadApart::Interrupted
+        } else {
+            ReadApart::LaterList
+        }
+    }
+}
+
 fn calls_routine(program: &Program, body: Body) -> bool {
     super::walk::within(program, body).any(|expr| {
         matches!(program.expr(expr), Expr::Call(callee, _)

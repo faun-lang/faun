@@ -6,7 +6,8 @@ use super::target::ChainRelease;
 use std::cell::OnceCell;
 
 use super::{
-    DestinationCall, DestinationResult, Facts, FnId, InlineLimits, Program, ReturnedPiece, Target,
+    DestinationCall, DestinationResult, Facts, FnId, HostRead, InlineLimits, Program,
+    ReturnedPiece, Target,
 };
 
 /// A program optimized for a target, with what is known of it there.
@@ -59,6 +60,12 @@ impl Optimized {
     #[must_use]
     pub fn destination_calls(&self) -> &[DestinationCall] {
         &self.result_storage().destinations.calls
+    }
+
+    /// Each call that has the host fill a list, and where it lands.
+    #[must_use]
+    pub fn host_reads(&self) -> Vec<HostRead> {
+        super::filled::host_reads(&self.program, self.facts.recognised())
     }
 
     fn result_storage(&self) -> &super::pieces::ResultStorage {

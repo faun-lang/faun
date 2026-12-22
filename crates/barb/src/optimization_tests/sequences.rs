@@ -2658,6 +2658,11 @@ fn host_reading(reading: Reading) -> (Program, Walks, FnId, FnId) {
     (p, w, entry, read)
 }
 
+fn read_places(p: &Program) -> Vec<crate::ReadPlace> {
+    let reads = crate::filled::host_reads(p, &p.recognition());
+    reads.iter().map(|read| read.place).collect()
+}
+
 /// Gives the routine `read` a body that fills as a host does: it returns the
 /// list it is passed with the count pushed after it.
 fn play_host(p: &mut Program, w: &Walks, read: FnId) {
@@ -2680,7 +2685,12 @@ fn fills_after_a_list_what_was_read_is_joined_to() {
     let mut original = p.clone();
     crate::filled::filled(&mut p);
     validate(&p).unwrap();
-    assert!(p.render().contains("read!(v0, v1)"), "{}", p.render());
+    assert_eq!(
+        read_places(&p),
+        [crate::ReadPlace::AfterList],
+        "{}",
+        p.render()
+    );
     play_host(&mut original, &w, read);
     play_host(&mut p, &w, read);
     for values in [&[][..], &[4], &[1, 2, 3]] {
@@ -2692,15 +2702,17 @@ fn fills_after_a_list_what_was_read_is_joined_to() {
 
 #[test]
 fn leaves_a_read_no_earlier_list_is_joined_to() {
-    for reading in [
-        Reading::Interrupted,
-        Reading::JoinedLater,
-        Reading::Unjoined,
-        Reading::Whole,
+    use crate::ReadApart;
+    for (reading, why) in [
+        (Reading::Interrupted, ReadApart::Interrupted),
+        (Reading::JoinedLater, ReadApart::LaterList),
+        (Reading::Unjoined, ReadApart::Unjoined),
+        (Reading::Whole, ReadApart::Whole),
     ] {
         let (mut p, ..) = host_reading(reading);
         let before = p.render();
         crate::filled::filled(&mut p);
         assert_eq!(p.render(), before, "{reading:?}");
+        assert_eq!(read_places(&p), [crate::ReadPlace::Apart(why)]);
     }
 }

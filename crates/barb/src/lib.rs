@@ -116,6 +116,7 @@ pub use counting::{BitCount, Count, Counts};
 pub use destinations::{Containment, DestinationCall, DestinationResult, Reset};
 pub use external_bounds::ExternalValueBounds;
 pub use facts::{Facts, Operation, SequenceOperation};
+pub use filled::{HostRead, ReadApart, ReadPlace};
 pub use float_compare::FloatComparison;
 pub use float_ranges::{ExactSplit, FloatRanges};
 pub use prefix::SequenceEquality;

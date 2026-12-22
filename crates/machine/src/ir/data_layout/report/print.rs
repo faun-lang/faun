@@ -18,6 +18,7 @@ impl Display for Report {
             self.write_functions(out)?;
         }
         self.write_destination_calls(out)?;
+        self.write_host_reads(out)?;
         self.write_variants(out)?;
         self.write_lists(out)
     }
