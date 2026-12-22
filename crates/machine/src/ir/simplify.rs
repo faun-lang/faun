@@ -1,7 +1,6 @@
 //! Simplifications for shapes introduced by lowering.
 
 mod division;
-mod equality;
 mod float_order;
 mod float_sign;
 mod guarded;
