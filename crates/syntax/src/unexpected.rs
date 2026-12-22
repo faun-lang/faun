@@ -28,6 +28,7 @@ impl Unexpected<'_> {
     pub(crate) fn known_mistake(&self) -> Option<SyntaxError> {
         self.unfinished_line()
             .or_else(|| self.braced_block())
+            .or_else(|| self.continued_arm())
             .or_else(|| self.foreign())
             .or_else(|| self.misplaced_dot())
             .or_else(|| self.decimal_in_another_base())
@@ -62,6 +63,36 @@ impl Unexpected<'_> {
                 last.span(),
                 format!("this `{}` has nothing after it", last.text(self.source)),
             )
+        })
+    }
+
+    /// An arm whose pattern begins `-1` or `==name`, which the result above
+    /// takes as an operator and its operand.
+    fn continued_arm(&self) -> Option<SyntaxError> {
+        if self.kind(0) != Some(Kind::KwThen) || !self.expects("a new line") {
+            return None;
+        }
+        let first = (self.line..self.at)
+            .rev()
+            .find(|&at| self.is_first_on_line(self.tokens[at]))?;
+        let operator = self.tokens[first];
+        if first == self.line || !matches!(operator.kind, Kind::Minus | Kind::EqEq) {
+            return None;
+        }
+        let first = isize::try_from(first).ok()? - isize::try_from(self.at).ok()?;
+        let error = SyntaxError::new(self.span(first, -1), "this pattern cannot begin a line")
+            .note(format!(
+                "a line that begins with `{}` continues the one above",
+                self.text(first)
+            ));
+        Some(if operator.kind == Kind::Minus {
+            error.help(format!(
+                "group it: `({}) then …`",
+                self.span(first, -1).text(self.source)
+            ))
+        } else {
+            let compared = self.span(first + 1, -1).text(self.source);
+            error.help(format!("compare in a guard: `x if x == {compared} then …`"))
         })
     }
 

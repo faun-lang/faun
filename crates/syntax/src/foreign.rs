@@ -221,13 +221,19 @@ impl Unexpected<'_> {
 
     fn double_colon(&self, at: isize) -> Option<String> {
         let (before, after) = (self.text(at - 1), self.text(at + 2));
-        if self.tokens[self.line].kind != Kind::KwImport && self.begins_line(at - 1) {
+        let begins_item = self.at.checked_add_signed(at - 1) == Some(self.line);
+        if self.tokens[self.line].kind != Kind::KwImport && begins_item {
             return Some(format!("write one `:`: `{before} : …`"));
         }
         let joins_names = [at - 1, at + 2]
             .into_iter()
             .all(|side| self.kind(side).is_some_and(is_name));
-        joins_names.then(|| format!("write `.`: `{before}.{after}`"))
+        if joins_names && self.touches(at - 1) && self.touches(at + 1) {
+            return Some(format!("write `.`: `{before}.{after}`"));
+        }
+        self.kind(at - 1)
+            .is_some_and(Kind::ends_operand)
+            .then(|| "write a list with its first elements: `[x, *rest]`".to_owned())
     }
 
     fn fat_arrow(&self) -> Option<SyntaxError> {

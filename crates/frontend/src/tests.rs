@@ -1068,7 +1068,7 @@ fn validates_lambdas_and_list_rests() {
 #[test]
 fn continues_a_line_beginning_with_equality() {
     let error = parse("f(n) -> n is (\n  0 then 1\n  ==limit then 2\n  _ then 3\n)").unwrap_err();
-    assert!(error.message.contains("found `then`"), "{error}");
+    assert!(error.message.contains("cannot begin a line"), "{error}");
     assert!(parse("f(n) -> n is (\n  0 then 1\n  (==limit) then 2\n  _ then 3\n)").is_ok());
     assert!(parse("f(n) -> n is (\n  0 then 1 ==\n    2\n  _ then 3\n)").is_ok());
     assert!(parse("f(n) -> n is (\n  0 then 1\n    == 2\n  _ then 3\n)").is_ok());
