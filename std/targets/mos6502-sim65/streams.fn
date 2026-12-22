@@ -75,7 +75,7 @@ Stdout : [Stdout].(
 
   # Writes all of `bytes`.
   write! : (Stdout, List(U8)) => Result({}, WriteError)
-  write!(output, bytes) -> write_everything!(output, bytes)
+  write!(output, bytes) -> write_everything!(output, bytes, Stalled)
 
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
@@ -86,7 +86,7 @@ Stdout : [Stdout].(
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (Stdout, List(List(U8))) => Result({}, WriteError)
-  write_pieces!(output, pieces) -> write_every_piece!(output, pieces)
+  write_pieces!(output, pieces) -> write_every_piece!(output, pieces, Stalled)
 )
 
 # The standard error stream.
@@ -99,7 +99,7 @@ Stderr : [Stderr].(
 
   # Writes all of `bytes`.
   write! : (Stderr, List(U8)) => Result({}, WriteError)
-  write!(output, bytes) -> write_everything!(output, bytes)
+  write!(output, bytes) -> write_everything!(output, bytes, Stalled)
 
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
@@ -110,7 +110,7 @@ Stderr : [Stderr].(
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (Stderr, List(List(U8))) => Result({}, WriteError)
-  write_pieces!(output, pieces) -> write_every_piece!(output, pieces)
+  write_pieces!(output, pieces) -> write_every_piece!(output, pieces, Stalled)
 )
 
 # The capability to open files under the working directory.
@@ -221,11 +221,11 @@ File : [File(Handle)].(
 
   # Writes all of `bytes`.
   write! : (File, List(U8)) => Result({}, WriteError)
-  write!(file, bytes) -> write_everything!(file, bytes)
+  write!(file, bytes) -> write_everything!(file, bytes, Stalled)
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (File, List(List(U8))) => Result({}, WriteError)
-  write_pieces!(file, pieces) -> write_every_piece!(file, pieces)
+  write_pieces!(file, pieces) -> write_every_piece!(file, pieces, Stalled)
 )
 
 # How much the first read to a stream's end asks for: the size the system

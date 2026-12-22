@@ -44,8 +44,9 @@ ReadError = [IsADirectory, Other(Nat)]
 # A failure to decode a line, read from the input or write to the output.
 LinesError(e, f) = [InvalidUtf8, Reading(e), Writing(f)]
 
-# A failure to write to a stream.
-WriteError = [BrokenPipe, NoSpace, Other(Nat)]
+# A failure to write to a stream. `Stalled` is a stream that takes none of the
+# bytes it is offered.
+WriteError = [BrokenPipe, NoSpace, Stalled, Other(Nat)]
 
 # A failure reported on close, possibly from an earlier write.
 CloseError = [NoSpace, Other(Nat)]
@@ -55,7 +56,7 @@ EntropyError = [EntropyUnavailable]
 
 # A common error type for file and stream operations. Use `?` to propagate
 # errors whose tags occur here.
-IoError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, BrokenPipe, NoSpace, Unsupported, Other(Nat)]
+IoError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, BrokenPipe, NoSpace, Stalled, Unsupported, Other(Nat)]
 
 # A reading of the monotonic clock. Two readings in the same run give an
 # elapsed duration. The clock’s origin and whether it advances during
@@ -179,8 +180,9 @@ AcceptError = [TooManyOpen, WouldWait, Other(Nat)]
 
 # A failure to receive bytes from a connection.
 ReceiveError = [Reset, TimedOut, WouldWait, Other(Nat)]
+
 # A failure to send bytes over a connection.
-SendError = [Reset, BrokenPipe, TimedOut, WouldWait, Other(Nat)]
+SendError = [Reset, BrokenPipe, TimedOut, WouldWait, Stalled, Other(Nat)]
 
 # A failure to open a watcher or register for stop requests.
 WatchError = [Other(Nat)]
