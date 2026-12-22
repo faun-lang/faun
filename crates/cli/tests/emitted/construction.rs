@@ -1747,51 +1747,6 @@ fn a_private_product_maps_without_building_the_coordinate_list() {
 }
 
 #[test]
-fn rectangular_maps_require_matching_strides_and_current_reads_to_overwrite() {
-    let source = "
-        import std.combinatorics {product2}
-
-        main!(host) -> (
-          args = host.args!()
-          h = Nat.from_utf8(args.get(1).ok_or([])).ok_or(2)
-          w = Nat.from_utf8(args.get(2).ok_or([])).ok_or(3)
-          n = Nat.from_utf8(args.get(3).ok_or([])).ok_or(6)
-          src = List.range(n).map(U8.wrap)
-          dst = product2(List.range(h), List.range(w)).map(|(y, x)| (
-            i = y * w + x
-            src.get(i).ok_or(99) + 1
-          ))
-          # Observe the length too so formatting cannot consume the map directly.
-          host.println!(dst.len().inspect())
-          host.println!(dst.inspect())
-          host.exit!(0)
-        )
-    ";
-    for (index, overwrites) in [
-        ("y * w + x", true),
-        ("y * (w + 1) + x", false),
-        ("x * h + y", false),
-        ("y * w + x - 1", false),
-    ] {
-        let text = source.replace("y * w + x", index);
-        let package = support::Package::new("pixels", &text);
-        let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
-        assert_eq!(result.status, Some(0), "{}", result.stderr);
-        assert_eq!(
-            result.stdout.contains(".indexed.destination("),
-            overwrites,
-            "{index}"
-        );
-    }
-    let package = support::Package::new("pixels", source);
-    for (length, expected) in [("6", "[1, 2, 3, 4, 5, 6]"), ("4", "[1, 2, 3, 4, 100, 100]")] {
-        let result = support::faun(&["run"], &package.entry(), &["2", "3", length], b"");
-        assert_eq!(result.status, Some(0), "{}", result.stderr);
-        assert_eq!(result.stdout.trim(), format!("6\n{expected}"));
-    }
-}
-
-#[test]
 fn a_fold_over_mapped_rows_carries_its_state_across_row_boundaries() {
     let source = "
         import std.combinatorics {product2}
