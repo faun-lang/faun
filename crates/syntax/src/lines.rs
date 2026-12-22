@@ -15,6 +15,7 @@ use super::ast::{
     MethodItem, Name, NumeralKind, Pattern, PatternField, PatternId, Results, Run, SignatureDecl,
     Span, Statement, StringPart, Tree, Type, TypeId, UnaryOp, WrittenArrow,
 };
+use super::discarded::discarded;
 use super::error::{Advised, LateCheck, SyntaxError};
 
 #[derive(Debug)]
@@ -675,23 +676,7 @@ fn reject_discarded_values(
             continue;
         };
         if !tree.is_unit_valued(value) && !tree.is_effect_call(value, source) {
-            let error = SyntaxError::late(
-                LateCheck::DiscardedValue,
-                tree[value].span,
-                "this expression's result is discarded",
-            )
-            .label("unused");
-            return Err(match tree[value].kind {
-                ExprKind::Binary {
-                    op: BinaryOp::Equal,
-                    left,
-                    ..
-                } if matches!(tree[left].kind, ExprKind::Name(_)) => error.help(format!(
-                    "bind the name with one `=`: `{} = …`",
-                    tree[left].span.text(source)
-                )),
-                _ => error.help("remove the line, or bind the value to a name"),
-            });
+            return Err(discarded(tree, value, source));
         }
     }
     Ok(())
