@@ -410,6 +410,9 @@ impl Parser<'_> {
                 .and_then(|line| self.line_end(enclosing).map(|()| line))
             {
                 Ok(line) => {
+                    if !follows_failure {
+                        failed_column = None;
+                    }
                     let span = self.written_since(start);
                     each(self, Some(line), span);
                 }
