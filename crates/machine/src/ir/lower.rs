@@ -79,7 +79,7 @@ pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program
 pub(crate) fn lower_reporting(
     optimized: &barb::Optimized,
     routines: &Routines,
-    mut report: Option<&mut super::Report>,
+    report: Option<&mut super::Report>,
 ) -> Result<Program, String> {
     let program = optimized.program();
     let facts = optimized.facts();
@@ -91,7 +91,6 @@ pub(crate) fn lower_reporting(
         &demand.carries,
         routines.word(),
         routines.length().high,
-        report.as_deref_mut(),
     );
     let demand = demand.with_bounded_fields(&stored)?;
     let (mut machine, main) = entry_program(program, &demand, routines)?;
@@ -104,7 +103,6 @@ pub(crate) fn lower_reporting(
     if let Some(report) = report {
         super::data_layout::describe_values(report, &demand, &machine, routines.word());
         describe_functions(optimized, &callees, &machine, report);
-        report.note_destination_calls(program, optimized.destination_calls());
         report.note_host_reads(program, &optimized.host_reads());
         report.stored_lists = stored.describe(program);
     }
@@ -180,10 +178,7 @@ fn describe_functions(
                 fallback: machine_id,
                 ..
             } => machine.name(machine.functions[machine_id].name),
-            Callee::Inline { .. }
-                if !optimized.returned_pieces(id).is_empty()
-                    || !optimized.destination_results(id).is_empty() =>
-            {
+            Callee::Inline { .. } if !optimized.returned_pieces(id).is_empty() => {
                 program.name(function.name)
             }
             _ => continue,

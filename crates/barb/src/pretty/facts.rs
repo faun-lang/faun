@@ -5,8 +5,7 @@ use std::fmt::Write;
 
 use crate::float_ranges::Magnitude;
 use crate::{
-    Bounds, Containment, Facts, FnId, Optimized, Program, ResultField, TreeRole, TypeId, TypeShape,
-    type_shape,
+    Bounds, Facts, FnId, Optimized, Program, ResultField, TreeRole, TypeId, TypeShape, type_shape,
 };
 
 pub(super) fn interval(bounds: Bounds) -> Option<String> {
@@ -124,18 +123,6 @@ impl Optimized {
                 "  # {path}: {what} of parameter {}",
                 piece.parameter + 1
             );
-        }
-        for result in self.destination_results(id) {
-            let path = result_path(self.program(), &result.fields);
-            let storage = match result.storage {
-                Containment::Fresh => "eligible for a caller-owned region".to_owned(),
-                Containment::InParameter(at) => {
-                    format!("can use parameter {}'s region if exclusive", at + 1)
-                }
-                Containment::Borrows(at) => format!("borrows parameter {}", at + 1),
-                Containment::Unknown => "no destination proved".to_owned(),
-            };
-            let _ = writeln!(out, "  # {path}: {storage}");
         }
     }
 }

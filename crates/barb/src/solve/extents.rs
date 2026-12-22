@@ -8,11 +8,11 @@ use std::collections::VecDeque;
 
 use rustc_hash::FxHashMap;
 
+use crate::domain::Bound;
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
     Arm, Block, Built, Call, CallExit, Evaluation, Field, Kind, Numeric, Term, Test, Var,
 };
-use crate::octagon::Bound;
 
 use super::counted_result::Length;
 use rows::{Position, Rows};

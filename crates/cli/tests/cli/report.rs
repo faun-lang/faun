@@ -1,9 +1,6 @@
 use std::path::Path;
 use std::process::Command;
 
-#[path = "../report/robustness.rs"]
-mod robustness;
-
 fn report(target: &str, name: &str) -> String {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/report")
@@ -42,22 +39,6 @@ fn reports_current_value_and_object_forms() {
 }
 
 #[test]
-fn reports_joined_fields_and_unbounded_stored_lists() {
-    for (name, expected) in [
-        ("family", include_str!("../report/family.txt")),
-        (
-            "family-dynamic",
-            include_str!("../report/family-dynamic.txt"),
-        ),
-    ] {
-        let output = report("x86_64-linux", name);
-        let (_, families) = output.split_once("\nStored list families\n").unwrap();
-        let (_, expected) = expected.split_once('\n').unwrap();
-        assert_eq!(families, expected, "{name}");
-    }
-}
-
-#[test]
 fn reports_a_tree_that_cannot_use_a_region() {
     assert_eq!(
         report("mos6502-sim65", "tree"),
@@ -77,24 +58,6 @@ fn reports_constants_that_distinguish_barb_copies() {
     assert!(
         variants.contains(r#"parameter 2 = ">TWO IUB ambiguity codes\n""#),
         "{variants}"
-    );
-}
-
-#[test]
-fn keeps_constant_strings_in_their_compiled_instance() {
-    let source = crate::support::game_program("k-nucleotide");
-    let text = report_file("x86_64-linux", &source, &[]);
-    let family = text
-        .split("\nFamily ")
-        .find(|family| {
-            family
-                .lines()
-                .any(|line| line == "  Places: List<Str> elements")
-        })
-        .expect("the string elements have a family of their own");
-    assert!(
-        family.lines().any(|line| line == "  Interned: eligible"),
-        "{family}"
     );
 }
 
@@ -186,7 +149,7 @@ fn distinguishes_local_storage_from_callee_and_host_effects() {
 }
 
 #[test]
-fn selects_one_layout_or_contract_and_its_call_sites() {
+fn selects_one_layout_or_contract() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
     let query = |flags: &[&str]| report_file("x86_64-linux", &source, flags);
     assert_eq!(
@@ -209,7 +172,6 @@ fn selects_one_layout_or_contract_and_its_call_sites() {
         function.contains("Storage: allocate node in region"),
         "{function}"
     );
-    assert!(function.contains("calling tree at"), "{function}");
     assert!(
         !function.contains("Types") && !function.contains("tree reader"),
         "{function}"

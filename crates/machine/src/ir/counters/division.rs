@@ -2,8 +2,6 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-mod runs;
-
 use super::Reading;
 use crate::ir::rewrite::{self, Pass, Rebuild};
 use crate::ir::steady::{continues, started};
@@ -58,7 +56,6 @@ pub(in crate::ir) fn plan(source: &Program) -> Option<impl Pass> {
 }
 
 struct Plan {
-    run: Option<runs::Run>,
     start: Option<usize>,
     outputs: [ValueId; 2],
     /// Further remainders (0) and quotients (1) of the counter by the
@@ -106,10 +103,7 @@ fn find(reading: &Reading<'_>) -> Option<Plan> {
                 }
                 plan.start = Some(at);
             }
-            if plan.also.is_empty() {
-                plan.run = runs::find(&invariant, &plan, region, counter);
-            }
-            if plan.start.is_none() && plan.run.is_none() {
+            if plan.start.is_none() {
                 plan.inner = inner(&invariant, region, &plan);
             }
             return Some(plan);
@@ -168,7 +162,6 @@ fn candidate(read: &ReadInvariant<'_, '_>, region: RegionId, counter: ValueId) -
     for (&op, values) in source.walk(region) {
         if let Some((outputs, divisor)) = guarded(read, op, values, counter) {
             return Some(Plan {
-                run: None,
                 start: None,
                 outputs,
                 also: Vec::new(),
@@ -187,7 +180,6 @@ fn candidate(read: &ReadInvariant<'_, '_>, region: RegionId, counter: ValueId) -
             && let Some(divisor) = read.value(divisor, 6)
         {
             return Some(Plan {
-                run: None,
                 start: None,
                 outputs: [remainder, quotient],
                 also: Vec::new(),
@@ -231,7 +223,6 @@ fn scattered(
             .map(|(value, part)| (*value, usize::from(part.quotient)))
             .collect();
         Some(Plan {
-            run: None,
             start: None,
             outputs: [counter; 2],
             also,
@@ -587,7 +578,6 @@ struct Carry {
 
 #[derive(Clone, Copy)]
 struct Round {
-    run: Option<runs::Run>,
     outputs: [ValueId; 2],
     state: [ValueId; 2],
     divisor: ValueId,
@@ -603,11 +593,6 @@ impl Pass for Carry {
         let Some(round) = self.active else {
             return false;
         };
-        if let Some(run) = round.run
-            && run.apply(round, rebuild, b, op, results)
-        {
-            return true;
-        }
         let slot = |value: &ValueId| {
             self.also
                 .get(value)
@@ -678,7 +663,6 @@ impl Carry {
         }
         let fresh = b.loop_(&start, &rebuild.classes(results), |b, values| {
             self.active = Some(Round {
-                run: plan.run,
                 outputs: plan.outputs,
                 state: [values[count], values[count + 1]],
                 divisor,

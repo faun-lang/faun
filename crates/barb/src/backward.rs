@@ -3,10 +3,10 @@
 //! A guard narrows what it compares: `n >= 2.pow(high)` holding says the
 //! power is at most `n`. The power is evaluated from `high`, so a bound on
 //! it is a bound on `high` too, `high <= log2(n)`; and a quotient below `k`
-//! says its dividend is below `k` times the divisor. An octagon relates
-//! sums and differences, but a product, a quotient, a remainder or a power
-//! is opaque to it, so this narrows their operands by intervals alone,
-//! wherever a result is narrowed (`docs/ranges.md`).
+//! says its dividend is below `k` times the divisor. The solver relates
+//! two values only by which is smaller, so this narrows the operands of a
+//! product, a quotient, a remainder or a power by intervals alone, wherever
+//! a result is narrowed (`docs/ranges.md`).
 //!
 //! Each rule answers, given the result `r = a op b` lies within `result_bounds` and
 //! its operands within `a` and `b`, intervals each operand must lie within

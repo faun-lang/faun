@@ -279,7 +279,7 @@ pub trait Target: fmt::Debug {
         // Counting in place, a release gives up a cell's last field after
         // its block, in no stack; see `prepare::runtime_config`.
         let walks_borrow = self.code_space() == CodeSpace::Ample;
-        crate::ir::insert_claims(program, self.word(), self.heap(), walks_borrow, None, watch)
+        crate::ir::insert_claims(program, self.word(), self.heap(), walks_borrow, watch)
     }
 
     /// Fit boundaries to [`Self::budget`] before legalizing target

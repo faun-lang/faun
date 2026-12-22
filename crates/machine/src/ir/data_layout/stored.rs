@@ -4,7 +4,7 @@ use barb::{CtorId, Facts, Program, TypeId, TypeShape};
 
 use super::{Storage, StoredList, switches};
 use crate::ir::lower::byte_stored;
-use barb::list_flow::{self, SiteLabel, StoredBounds};
+use barb::list_flow::{self, Site, StoredBounds};
 
 #[derive(Default)]
 pub(in crate::ir) struct StoredLists {
@@ -15,12 +15,12 @@ pub(in crate::ir) struct StoredLists {
 struct Choice {
     max: u64,
     exact: Option<u64>,
-    site: SiteLabel,
+    site: Site,
 }
 
 struct Refused {
     reason: &'static str,
-    at: SiteLabel,
+    at: Site,
     max: Option<u64>,
 }
 
@@ -37,20 +37,13 @@ impl StoredLists {
         carries: &[Storage],
         word_bits: u16,
         length_limit: Option<u64>,
-        report: Option<&mut super::Report>,
     ) -> Self {
         let elements = short_elements(program, facts, carries, word_bits);
         let enabled = word_bits == 64 && (switches::BOUNDED_TEXT || !elements.is_empty());
-        if !enabled && report.is_none() {
-            return Self::default();
-        }
-        let stores = list_flow::evidence(program, facts, length_limit);
-        if let Some(report) = report {
-            report.trace_families(program, stores.families);
-        }
         if !enabled {
             return Self::default();
         }
+        let stores = list_flow::stores(program, facts);
         let constants = constant_slots(program, carries, stores.constants);
         let flat = stored_flat_types(program, carries);
         let mut choices = BTreeMap::new();
@@ -172,7 +165,7 @@ fn short_elements(
 fn decide(
     found: StoredBounds,
     length_limit: Option<u64>,
-    constant: Option<&SiteLabel>,
+    constant: Option<&Site>,
     slot: bool,
 ) -> Result<Choice, Refused> {
     let exact = found.bounds.high == Some(found.bounds.low);
@@ -262,8 +255,8 @@ fn fields(program: &Program, ty: TypeId) -> impl Iterator<Item = TypeId> + '_ {
 fn constant_slots(
     program: &Program,
     carries: &[Storage],
-    mut constants: BTreeMap<(CtorId, usize), SiteLabel>,
-) -> BTreeMap<(CtorId, usize), SiteLabel> {
+    mut constants: BTreeMap<(CtorId, usize), Site>,
+) -> BTreeMap<(CtorId, usize), Site> {
     let holders: Vec<_> = constants
         .iter()
         .filter_map(|(&(ctor, at), site)| {
@@ -283,9 +276,9 @@ fn constant_flat_fields(
     program: &Program,
     carries: &[Storage],
     ty: TypeId,
-    site: &SiteLabel,
+    site: &Site,
     visited: &mut BTreeSet<TypeId>,
-    constants: &mut BTreeMap<(CtorId, usize), SiteLabel>,
+    constants: &mut BTreeMap<(CtorId, usize), Site>,
 ) {
     let Some(ty) = super::peeled(program, ty) else {
         return;

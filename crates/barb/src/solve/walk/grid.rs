@@ -1,8 +1,8 @@
 //! Relate flat positions to the coordinates that the program computes.
 
+use crate::domain::{Bound, Domain};
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{Evaluation, Kind, Numeric, Var};
-use crate::octagon::{Bound, Domain};
 
 use super::{Defined, FunctionWalk};
 
@@ -104,10 +104,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
         args: &[Var],
     ) -> Vec<crate::solve::ProductLimit> {
         let mut limits = Vec::new();
-        if !D::DIRECT_FACTS
-            || self.plan.loops[called]
-                .as_ref()
-                .is_none_or(|s| s.pairs.is_empty())
+        if self.plan.loops[called]
+            .as_ref()
+            .is_none_or(|s| s.pairs.is_empty())
         {
             return limits;
         }

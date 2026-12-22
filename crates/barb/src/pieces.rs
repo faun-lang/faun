@@ -8,7 +8,7 @@ use std::rc::Rc;
 use super::{
     Atom, Body, Constant, ConstantView, CtorId, Expr, FnId, Program, Range, SequenceOperation,
 };
-use super::{Facts, TypeId, TypeShape, type_shape};
+use super::{TypeId, TypeShape, type_shape};
 
 #[cfg(test)]
 mod tests;
@@ -33,40 +33,17 @@ pub struct ReturnedPiece {
     pub whole: bool,
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct ResultStorage {
-    pub(super) pieces: Vec<Vec<ReturnedPiece>>,
-    pub(super) destinations: super::destinations::Destinations,
-}
-
 pub(super) fn analyze(
     program: &Program,
     sequence_operation: &dyn Fn(FnId) -> Option<SequenceOperation>,
 ) -> Vec<Vec<ReturnedPiece>> {
-    let calls = super::calls::graph(program);
-    pieces(program, sequence_operation, &super::calls::rounds(&calls))
-}
-
-pub(super) fn result_storage(program: &Program, facts: &Facts) -> ResultStorage {
-    let calls = super::calls::graph(program);
-    let rounds = super::calls::rounds(&calls);
-    ResultStorage {
-        pieces: pieces(program, &|id| facts.sequence_operation(id), &rounds),
-        destinations: super::destinations::analyze(program, facts, &calls, &rounds),
-    }
-}
-
-fn pieces(
-    program: &Program,
-    sequence_operation: &dyn Fn(FnId) -> Option<SequenceOperation>,
-    rounds: &[Vec<FnId>],
-) -> Vec<Vec<ReturnedPiece>> {
+    let rounds = super::calls::rounds(&super::calls::graph(program));
     let mut analysis = Analysis {
         program,
         sequence_operation,
         results: vec![Origin::Never; program.functions().len()],
     };
-    for round in rounds {
+    for round in &rounds {
         analysis.solve(round);
     }
     analysis.results.iter().map(Origin::pieces).collect()

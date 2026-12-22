@@ -638,7 +638,7 @@ fn composed_recursive_maps_reuse_the_child_slots() {
     ));
     assert_eq!(cost.printed(), "6720");
     // Only the seven internal nodes have children to visit.
-    assert_eq!(cost.calls_to("transform_children"), 7 * STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("List.map.forward"), 2 * 7 * STEPS, "{cost:?}");
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
@@ -660,38 +660,6 @@ fn recursive_map_and_fold_reuse_only_private_slots() {
         ));
         assert_eq!(cost.printed(), expected);
         assert_eq!(cost.allocations() > 0, copy, "{cost:?}");
-    }
-}
-
-#[test]
-fn a_private_recursive_map_needs_no_reference_count_test() {
-    let tree = LIST_TREE.replace(
-        "[build(depth - 1, key * 2), build(depth - 1, key * 2 + 1)]",
-        "List.range(2).map(|i| build(depth - 1, key * 2 + U32.wrap(i)))",
-    );
-    for (extra, expected, shared) in [("", "945\n", false), (" + weigh(tree)", "1855\n", true)] {
-        let text = format!(
-            "{tree}
-            rounds : (Branch, Nat, U32) -> U32
-            rounds(tree, 0, sum) -> sum
-            rounds(tree, left, sum) -> (
-              next = bump(tree)
-              weight = weigh(next)
-              rounds(next, left - 1, sum + weight{extra})
-            )
-            main!(host) -> (
-              args = host.args!()
-              host.println!(rounds(build(args.len() + 1, 1), 5, 0).inspect())
-              host.exit!(0)
-            )"
-        );
-        let emitted = Emitted::of(Stage::Target, &text);
-        let walk = emitted.function("transform_fold_children.forward");
-        assert_eq!(walk.count(COUNT) > 0, shared, "{walk:?}");
-        let package = crate::support::Package::new("ownership", &text);
-        let run = crate::support::run_file(&package.entry(), &[]);
-        assert_eq!(run.status, 0);
-        assert_eq!(run.written, expected);
     }
 }
 
@@ -754,25 +722,6 @@ fn update_writes_only_the_changed_packed_field() {
         assert_eq!(called.status, 0);
         assert_eq!(called.written.trim(), expected);
     }
-}
-
-#[test]
-fn overlapping_reads_load_one_byte_per_step_even_with_a_gap() {
-    let emitted = Emitted::of(
-        Stage::Target,
-        "
-        app(input) -> (
-          xs = input.stdin
-          List.range(xs.len() + 2).fold(0, |s, i|
-            s + xs.get(i + 2).ok_or(7).to_nat() * 3 + xs.get(i).ok_or(7).to_nat()
-          ).inspect()
-        )
-        main!(host) -> host.run_stdin!(app)
-        ",
-    );
-    let walk = emitted.function("range_from.forward+List.fold");
-    let byte = Pattern::Load(faun_machine::ir::Width::Byte);
-    assert_eq!(walk.count_in_loops(byte), 1, "{walk:?}");
 }
 
 /// Records holding three counted fields, `Task`, and `tick`, which counts

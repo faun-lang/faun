@@ -1240,25 +1240,6 @@ fn canonicalizes_before_recognizing_reversal() {
     );
 }
 
-/// Over real programs, octagons prove at least what differences alone and
-/// intervals alone do: the domains are chosen by type, and each test of
-/// one is a test of what the others lose.
-#[test]
-fn octagons_preserve_weaker_domain_bounds() {
-    use super::octagon::{Intervals, Octagon, Zone};
-    use super::solve::{solve, tests::proves_at_least};
-    let mut programs = vec![counted_walk(1).0, counted_walk(2).0, boxed_reversal()];
-    for step in [Step::Succ, Step::OnePlus, Step::PlusElement, Step::FromOne] {
-        programs.push(counted(step, SequenceOrder::ElementFirst).0);
-    }
-    for program in &programs {
-        let numeric = numeric::extract(program, &program.recognition(), &Assumed::default());
-        let octagons = solve::<Octagon>(&numeric);
-        assert!(proves_at_least(&octagons, &solve::<Zone>(&numeric)));
-        assert!(proves_at_least(&octagons, &solve::<Intervals>(&numeric)));
-    }
-}
-
 /// A list built a push at a time, however many, is no longer than any list
 /// can be; so a count taken up a step for each element of it, walking it,
 /// is no more than that and where it started. Only where a word holds that

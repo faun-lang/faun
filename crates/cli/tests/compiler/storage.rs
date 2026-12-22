@@ -58,11 +58,11 @@ fn only_an_unshared_loop_can_skip_the_replacement_check() {
 #[test]
 fn a_mapping_step_may_call_a_scalar_helper_in_a_branch() {
     let scalar = report("grown");
-    let mapped = scalar.function("transform_children.forward").unwrap();
+    let mapped = scalar.function("List.map.forward").unwrap();
     assert_eq!(mapped.site_count(StorageSite::Map), 1);
 
     let text = report("grown-text");
-    let rebuilt = text.function("transform_children.forward").unwrap();
+    let rebuilt = text.function("List.map.forward").unwrap();
     assert_eq!(rebuilt.site_count(StorageSite::Map), 0);
 }
 

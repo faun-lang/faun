@@ -91,10 +91,9 @@ Use one `--target` throughout, since it decides ranges and what survives.
 
 - **`emit storage`** answers "does this function allocate?" Its summary
   covers every branch and callee, and `via` names one callee to look at
-  next. A borrowed parameter is copied by address alone. `may build` means
-  a caller's region is possible, and `built` that one was used.
-  `Host reads` says where each read puts its bytes: after a list it is
-  passed, or in a new buffer and why.
+  next. A borrowed parameter is copied by address alone. `Host reads` says
+  where each read puts its bytes: after a list it is passed, or in a new
+  buffer and why.
 - **`census`** runs on x86-64 Linux. A block is one grant from the heap, so
   a run of cells or a region's chunk counts once. `peak_live` and
   `peak_extent` are snapshots by request site. Measure time and memory in an

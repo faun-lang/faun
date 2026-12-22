@@ -5,13 +5,11 @@ use crate::ir::natural::{ReferenceCounts, WordAccess};
 use crate::ir::{Layout, Program, RegisterShifts, Watch};
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 25] = [
+pub const PREPARATION_PASSES: [&str; 22] = [
     "shifts",
     "split",
     "fit",
-    "merge-ifs",
     "fit-prune",
-    "comparisons",
     "legalize",
     "high-products",
     "digit-shifts",
@@ -21,7 +19,6 @@ pub const PREPARATION_PASSES: [&str; 25] = [
     "steady",
     "final-common",
     "final-merge-ifs",
-    "unpack-late",
     "joined-loads",
     "late-releases",
     "together",
@@ -93,14 +90,10 @@ fn fit<T: Target + ?Sized>(
         .map_err(|error| format!("after splitting: {error}"))?;
     let program = crate::ir::fit_if_needed(&program, target.budget()).unwrap_or(program);
     watch("fit", &program);
-    let program = crate::ir::merge_ifs(&program, target.budget().transfers(), target.word());
-    watch("merge-ifs", &program);
     // Splitting and fitting leave work on naturals that nothing reads, which
     // legalizing would write as calls that stay.
     let program = crate::ir::prune(&program);
     watch("fit-prune", &program);
-    let program = crate::ir::lower_word_comparisons(&program, target.word()).unwrap_or(program);
-    watch("comparisons", &program);
     Ok(program)
 }
 
