@@ -76,29 +76,13 @@ impl Found {
 }
 
 /// Whether every `Continue` of the loop of `body` passes it the parameter
-/// at `at` as it came: those in its arms, not those of a loop within it.
+/// at `at` as it came.
 fn is_steady(source: &Program, body: RegionId, at: usize) -> bool {
     let param = source.values(source.region(body).params)[at];
-    let mut regions = vec![body];
-    while let Some(region) = regions.pop() {
-        for (op, _) in source.walk(region) {
-            if let Op::If {
-                then_region,
-                else_region,
-                ..
-            } = *op
-            {
-                regions.extend([then_region, else_region]);
-            }
-        }
-        if let Some(exit) = source.region(region).terminator
-            && exit.exit == Exit::Continue
-            && source.values(exit.values)[at] != param
-        {
-            return false;
-        }
-    }
-    true
+    source
+        .exits(body, Exit::Continue)
+        .iter()
+        .all(|round| round[at] == param)
 }
 
 struct SteadyWords {

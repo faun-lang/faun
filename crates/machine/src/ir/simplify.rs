@@ -1,9 +1,7 @@
 //! Simplifications for shapes introduced by lowering.
 
 mod division;
-mod equality;
 mod float_order;
-mod float_sign;
 mod guarded;
 mod interval;
 mod lookup;
@@ -38,36 +36,31 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
     simplified(source, optimization).0
 }
 
-/// Simplify, and again where that wrote a float's order as thresholds on
-/// its pattern: a clamp between two of them bounds what later tests read,
-/// which only a pass reading the thresholds can decide.
+/// The program simplified, if it still compares two floats by rank, and
+/// again where that wrote an order as thresholds on its pattern: a clamp
+/// between two of them bounds what later tests read, which only a pass
+/// reading the thresholds can decide.
 #[must_use]
-pub(super) fn simplify_orders(source: &Program, optimization: Optimization) -> Program {
-    let (program, ordered) = simplified(source, optimization);
-    if ordered {
-        simplified(&super::prune(&program), optimization).0
-    } else {
-        program
-    }
-}
-
-/// [`simplify_orders`], if `source` still compares two floats by rank.
-#[must_use]
-pub(super) fn simplify_left_orders(
-    source: &Program,
-    optimization: Optimization,
-) -> Option<Program> {
+pub(super) fn simplify_orders(source: &Program, optimization: Optimization) -> Option<Program> {
     let wrote = Wrote::of(source);
     let mut ops = source.regions.ids().flat_map(|region| source.walk(region));
-    ops.any(|(op, _)| match *op {
+    let ordered = ops.any(|(op, _)| match *op {
         Op::Compare {
             relation,
             left,
             right,
         } => wrote.orders(source, relation, [left, right]),
         _ => false,
+    });
+    if !ordered {
+        return None;
+    }
+    let (program, rewritten) = simplified(source, optimization);
+    Some(if rewritten {
+        simplify(&super::prune(&program), optimization)
+    } else {
+        program
     })
-    .then(|| simplify_orders(source, optimization))
 }
 
 /// The program simplified, and whether a float's order was rewritten.
@@ -491,29 +484,6 @@ impl rewrite::Pass for Simplify<'_> {
                 });
                 self.folded[results[0].index()] = Some(result);
                 rebuild.stands_for(results[0], b.constant(Class::Word, result));
-                true
-            }
-            Op::Compare {
-                relation: Relation::Less,
-                left,
-                right,
-            } => {
-                let Some(float_sign::Difference {
-                    format,
-                    left: a,
-                    right: c,
-                }) = self
-                    .wrote
-                    .nonnegative_difference(rebuild.source(), left, right)
-                else {
-                    return false;
-                };
-                let bounded = b.compare(
-                    Relation::FloatNotAbove(format),
-                    rebuild.value(c),
-                    rebuild.value(a),
-                );
-                rebuild.stands_for(results[0], bounded);
                 true
             }
             Op::Compare {

@@ -365,13 +365,13 @@ impl<'a> Count<'a> {
         let program = self.program;
         let params = program.values(program.region(body).params);
         let mut passed_back = vec![0; params.len()];
-        let mut continues = 0;
-        self.continues(body, &mut |values: &[ValueId]| {
-            continues += 1;
+        let rounds = program.exits(body, Exit::Continue);
+        for values in &rounds {
             for (at, param) in params.iter().enumerate() {
                 passed_back[at] += usize::from(values[at] == *param);
             }
-        });
+        }
+        let continues = rounds.len();
         for (param, passed_back) in params.iter().zip(passed_back) {
             if continues == 0 || passed_back != continues {
                 continue;
@@ -379,26 +379,6 @@ impl<'a> Count<'a> {
             self.residue.carried_parameters += 1;
             if self.uses[param.index()] == continues {
                 self.residue.unread_carried_parameters += 1;
-            }
-        }
-    }
-
-    fn continues(&self, region: RegionId, visit: &mut impl FnMut(&[ValueId])) {
-        let program = self.program;
-        if let Some(terminator) = program.region(region).terminator
-            && terminator.exit == Exit::Continue
-        {
-            visit(program.values(terminator.values));
-        }
-        for op in program.ops(region) {
-            if let Op::If {
-                then_region,
-                else_region,
-                ..
-            } = *op
-            {
-                self.continues(then_region, visit);
-                self.continues(else_region, visit);
             }
         }
     }

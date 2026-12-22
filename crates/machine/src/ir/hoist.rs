@@ -33,7 +33,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::model::{Exit, Terminator};
 use super::rewrite::{self, Pass, Rebuild};
-use super::steady::{continues, started};
+use super::steady::started;
 use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
 /// What the instructions hoisted from one loop must come to: a division,
@@ -102,13 +102,6 @@ impl Written<'_> {
         }
     }
 
-    fn constant(&self, value: ValueId) -> Option<u64> {
-        match self.wrote[value.index()] {
-            Some(Op::Constant { value }) => Some(value),
-            _ => None,
-        }
-    }
-
     /// Whether `next` is one more than `count`, in a sum that cannot wrap.
     fn is_one_past(&self, next: ValueId, count: ValueId) -> bool {
         let class = self.source.class(next);
@@ -122,8 +115,8 @@ impl Written<'_> {
         };
         matches!(class, Class::Bounded(_))
             && !class.wraps()
-            && ((left == count && self.constant(right) == Some(1))
-                || (right == count && self.constant(left) == Some(1)))
+            && ((left == count && self.source.constant_value(right) == Some(1))
+                || (right == count && self.source.constant_value(left) == Some(1)))
     }
 
     /// The sums and differences that make `value` from one of `counts` and
@@ -197,7 +190,7 @@ struct Plan {
 impl Plan {
     fn find(written: &Written<'_>, body: RegionId) -> Option<Self> {
         let source = written.source;
-        let rounds = continues(source, body);
+        let rounds = source.exits(body, Exit::Continue);
         if rounds.is_empty() || source.every(body).any(holds_claims) {
             return None;
         }
@@ -231,31 +224,9 @@ impl Plan {
             tests,
             hoisted,
             carried,
-            comes_back: breaks(source, body),
+            comes_back: !source.exits(body, Exit::Break).is_empty(),
         })
     }
-}
-
-/// Whether a round of the loop of `body` may break: one of its arms does,
-/// outside any loop within it.
-fn breaks(source: &Program, body: RegionId) -> bool {
-    let mut regions = vec![body];
-    while let Some(region) = regions.pop() {
-        if source.region(region).terminator.map(|end| end.exit) == Some(Exit::Break) {
-            return true;
-        }
-        for (op, _) in source.walk(region) {
-            if let Op::If {
-                then_region,
-                else_region,
-                ..
-            } = *op
-            {
-                regions.extend([then_region, else_region]);
-            }
-        }
-    }
-    false
 }
 
 /// A quotient, which the pass that carries a count's quotient and
@@ -372,7 +343,7 @@ impl<'a> Alike<'a> {
             };
             let numbers = [left, right, results[0]];
             if !self.holds(right)
-                || written.constant(right).is_some()
+                || written.source.constant_value(right).is_some()
                 || !numbers.into_iter().all(|value| written.fits_a_word(value))
             {
                 continue;
@@ -447,7 +418,8 @@ fn worth(written: &Written<'_>, op: &Op) -> usize {
             right,
             ..
         } if written
-            .constant(right)
+            .source
+            .constant_value(right)
             .is_some_and(|by| !by.is_power_of_two()) =>
         {
             QUOTIENT
@@ -456,7 +428,11 @@ fn worth(written: &Written<'_>, op: &Op) -> usize {
             op: Binary::Div | Binary::Mod | Binary::Mul | Binary::MulHigh,
             left,
             right,
-        } if written.constant(left).is_some() || written.constant(right).is_some() => 1,
+        } if written.source.constant_value(left).is_some()
+            || written.source.constant_value(right).is_some() =>
+        {
+            1
+        }
         Op::Binary {
             op: Binary::Div | Binary::Mod,
             ..
@@ -513,7 +489,7 @@ fn test(source: &Program, region: RegionId, outermost: bool) -> Option<Test> {
         _ => false,
     };
     let leaves = |arm| leaves_at_once(source, arm, handed_on);
-    let goes_round = |arm| !continues(source, arm).is_empty();
+    let goes_round = |arm| !source.exits(arm, Exit::Continue).is_empty();
     let (leaving, staying) = if leaves(then_region) && goes_round(else_region) {
         (then_region, else_region)
     } else if leaves(else_region) && goes_round(then_region) {

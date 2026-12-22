@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
 use super::Reading;
 use crate::ir::rewrite::{self, Pass, Rebuild};
-use crate::ir::steady::{continues, started};
+use crate::ir::steady::started;
 use crate::ir::{
     Binary, Builder, Class, Direction, Exit, Offset, Op, Program, Range, RegionId, Relation,
     Terminator, ValueId,
@@ -34,7 +34,7 @@ pub(in crate::ir) fn plan(source: &Program, indexed: bool) -> Option<impl Pass> 
             uses: &uses,
             body,
             initial: source.values(initial),
-            rounds: continues(source, body),
+            rounds: source.exits(body, Exit::Continue),
         };
         let found = LoopRead::of(&reading, indexed).cursors();
         if !found.is_empty() {
@@ -339,7 +339,7 @@ impl<'a> LoopRead<'a> {
         if !(fits(index) && fits(next) && fits(by)) {
             return None;
         }
-        if let Some(number) = self.reading.constant(by) {
+        if let Some(number) = self.reading.source.constant_value(by) {
             return Some(Step::Fixed(number));
         }
         (!self.local.contains(&by)).then_some(Step::By(by))
@@ -417,7 +417,7 @@ impl<'a> LoopRead<'a> {
             out.base.stride = out.base.stride.wrapping_add(times);
             return true;
         }
-        if let Some(number) = self.reading.constant(value) {
+        if let Some(number) = self.reading.source.constant_value(value) {
             out.offset = out.offset.wrapping_add(number.wrapping_mul(times));
             return true;
         }
@@ -470,7 +470,10 @@ impl<'a> LoopRead<'a> {
                 .into_iter()
                 .zip([right, left])
                 .find_map(|(value, factor)| {
-                    self.reading.constant(factor).map(|factor| (value, factor))
+                    self.reading
+                        .source
+                        .constant_value(factor)
+                        .map(|factor| (value, factor))
                 })
                 .is_some_and(|(value, factor)| add(value, times.wrapping_mul(factor))),
             Op::Shift {

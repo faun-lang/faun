@@ -96,7 +96,7 @@ impl Found {
             .collect();
         let rounds: Vec<Vec<Vec<ValueId>>> = loops
             .iter()
-            .map(|entry| continues(source, entry.body))
+            .map(|entry| source.exits(entry.body, Exit::Continue))
             .collect();
         for (entry, rounds) in loops.iter().zip(&rounds) {
             let params = source.values(source.region(entry.body).params);
@@ -139,7 +139,7 @@ impl Found {
                 None
             }
             Op::Loop { initial, body } => {
-                let breaks = leaves(source, body, Exit::Break);
+                let breaks = source.exits(body, Exit::Break);
                 for (at, &result) in results.iter().enumerate() {
                     let chosen = breaks.iter().map(|values| values[at]).collect();
                     self.choices.insert(result, chosen);
@@ -367,36 +367,6 @@ fn steps(source: &Program, wanted: impl Fn(Binary) -> bool) -> Vec<Option<[Value
         }
     }
     steps
-}
-
-/// What each `Continue` of the loop of `body` hands it: those in its arms,
-/// and not those of a loop within it, which iterate that loop.
-pub(super) fn continues(source: &Program, body: RegionId) -> Vec<Vec<ValueId>> {
-    leaves(source, body, Exit::Continue)
-}
-
-/// What each `exit` of the loop of `body` carries.
-fn leaves(source: &Program, body: RegionId, exit: Exit) -> Vec<Vec<ValueId>> {
-    let mut found = Vec::new();
-    let mut regions = vec![body];
-    while let Some(region) = regions.pop() {
-        for (op, _) in source.walk(region) {
-            if let Op::If {
-                then_region,
-                else_region,
-                ..
-            } = *op
-            {
-                regions.extend([then_region, else_region]);
-            }
-        }
-        if let Some(terminator) = source.region(region).terminator
-            && terminator.exit == exit
-        {
-            found.push(source.values(terminator.values).to_vec());
-        }
-    }
-    found
 }
 
 /// The rewrite: each loop started and forwarded without what goes, which

@@ -128,7 +128,6 @@ fn zero_arguments(source: &Program, budget: Budget) -> Vec<Vec<usize>> {
     if omitted.iter().all(Vec::is_empty) {
         return omitted;
     }
-    let defs = source.definitions();
     for region in &source.regions {
         if let Some(Terminator {
             exit: Exit::TailCall(id),
@@ -143,8 +142,7 @@ fn zero_arguments(source: &Program, budget: Budget) -> Vec<Vec<usize>> {
         if let Op::Call { function, args, .. } = *op {
             called[function.index()] = true;
             let values = source.values(args);
-            omitted[function.index()]
-                .retain(|&i| matches!(defs.op(values[i]), Some(Op::Constant { value: 0 })));
+            omitted[function.index()].retain(|&i| source.constant_value(values[i]) == Some(0));
         }
     }
     for (id, f) in source.functions.iter_enumerated() {

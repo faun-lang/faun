@@ -29,12 +29,8 @@ use super::{Binary, Builder, Class, Op, Program, RegionId, ValueId};
 /// where that is not known, as narrow as any target's word.
 #[must_use]
 pub(super) fn narrow_branches(source: &Program, word_bits: Option<u16>) -> Option<Program> {
-    let definitions = source.definitions();
     let mut constants: Vec<Option<u64>> = (0..source.values_count())
-        .map(|at| match definitions.op(ValueId::at(at)) {
-            Some(Op::Constant { value }) => Some(value),
-            _ => None,
-        })
+        .map(|at| source.constant_value(ValueId::at(at)))
         .collect();
     let mut answered = vec![None; source.values_count()];
     for function in source.functions() {

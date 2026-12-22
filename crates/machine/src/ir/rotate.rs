@@ -464,7 +464,7 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     let leaves = source.yielded(arms.step).is_some();
     // A step that neither iterates nor returns ends the program, and the
     // loop written again would have nowhere to leave from.
-    if !leaves && !continues(source, arms.step) {
+    if !leaves && source.exits(arms.step, Exit::Continue).is_empty() {
         return None;
     }
     Some(Shape {
@@ -531,29 +531,6 @@ fn constants(
         }
     }
     Some(constants)
-}
-
-/// Whether `step` iterates its loop: it or a branch of it, but not a loop
-/// it holds, which iterates itself.
-fn continues(source: &Program, step: RegionId) -> bool {
-    let mut regions = vec![step];
-    while let Some(region) = regions.pop() {
-        let exit = source.region(region).terminator;
-        if exit.is_some_and(|exit| exit.exit == Exit::Continue) {
-            return true;
-        }
-        for (op, _) in source.walk(region) {
-            if let Op::If {
-                then_region,
-                else_region,
-                ..
-            } = *op
-            {
-                regions.extend([then_region, else_region]);
-            }
-        }
-    }
-    false
 }
 
 /// `header` without the constants only the step reads: the step begins
