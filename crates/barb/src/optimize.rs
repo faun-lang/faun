@@ -210,10 +210,11 @@ const CLEANUP: &[Pass] = &[
     ("cleanup", super::cleanup::cleanup),
     ("inline-helpers", super::normalize::inline_helpers),
     ("reread", super::normalize::reread),
-    ("vacate", super::vacate::vacate),
     ("filled", super::filled::filled),
     ("leaves", super::leaves::leaves),
     ("reclean", super::cleanup::cleanup),
+    // Cleanup would move what this writes past the change it is for.
+    ("vacate", super::vacate::vacate),
 ];
 
 // Count callers only after sweeping unreachable definitions. Replacing a
