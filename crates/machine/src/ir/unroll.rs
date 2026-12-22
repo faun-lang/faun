@@ -78,7 +78,7 @@ struct Rest<'a> {
     from: usize,
     /// What the branch answers.
     results: &'a [ValueId],
-    outer: Option<&'a Rest<'a>>,
+    outer: Option<&'a Self>,
 }
 
 /// Whether `region` holds a way out of the loop round it is in.
@@ -95,6 +95,31 @@ fn leaves(source: &Program, region: RegionId) -> bool {
             } => leaves(source, then_region) || leaves(source, else_region),
             _ => false,
         })
+}
+
+/// A branch with an arm that leaves the round.
+struct Deciding {
+    condition: ValueId,
+    then_region: RegionId,
+    else_region: RegionId,
+}
+
+impl Deciding {
+    fn of(source: &Program, op: Op) -> Option<Self> {
+        let Op::If {
+            condition,
+            then_region,
+            else_region,
+        } = op
+        else {
+            return None;
+        };
+        (leaves(source, then_region) || leaves(source, else_region)).then_some(Self {
+            condition,
+            then_region,
+            else_region,
+        })
+    }
 }
 
 /// Whether `op` adds to a buffer. Room for what a loop adds is found once
@@ -225,42 +250,46 @@ impl<'a> Counted<'a> {
     fn walk(&mut self, region: RegionId, from: usize, rest: Option<&Rest<'_>>) -> Option<()> {
         let source = self.source;
         for (at, (op, results)) in source.walk(region).enumerate().skip(from) {
-            if let Op::If {
-                condition,
-                then_region,
-                else_region,
-            } = *op
-                && (leaves(source, then_region) || leaves(source, else_region))
-            {
+            if let Some(branch) = Deciding::of(source, *op) {
                 let rest = Rest {
                     region,
                     from: at + 1,
                     results,
                     outer: rest,
                 };
-                let Some(held) = self.known(condition) else {
-                    self.taken.push(Taken::Either);
-                    self.early = true;
-                    self.written += 1;
-                    let before = self.round.clone();
-                    self.walk(then_region, 0, Some(&rest))?;
-                    self.round = before;
-                    return self.walk(else_region, 0, Some(&rest));
-                };
-                let (taken, arm) = if held == 0 {
-                    (Taken::Else, else_region)
-                } else {
-                    (Taken::Then, then_region)
-                };
-                self.taken.push(taken);
-                return self.walk(arm, 0, Some(&rest));
+                return self.decide(&branch, &rest);
             }
             self.count(*op, results);
             if self.written > MOST_WRITTEN {
                 return None;
             }
         }
-        let terminator = source.region(region).terminator?;
+        self.finish(source.region(region).terminator?, rest)
+    }
+
+    /// Walk the arms `branch` may take, and `rest` after each.
+    fn decide(&mut self, branch: &Deciding, rest: &Rest<'_>) -> Option<()> {
+        let Some(held) = self.known(branch.condition) else {
+            self.taken.push(Taken::Either);
+            self.early = true;
+            self.written += 1;
+            let before = self.round.clone();
+            self.walk(branch.then_region, 0, Some(rest))?;
+            self.round = before;
+            return self.walk(branch.else_region, 0, Some(rest));
+        };
+        let (taken, arm) = if held == 0 {
+            (Taken::Else, branch.else_region)
+        } else {
+            (Taken::Then, branch.then_region)
+        };
+        self.taken.push(taken);
+        self.walk(arm, 0, Some(rest))
+    }
+
+    /// Go where `terminator` does: to `rest`, out of the loop or to the
+    /// next round.
+    fn finish(&mut self, terminator: Terminator, rest: Option<&Rest<'_>>) -> Option<()> {
         match terminator.exit {
             Exit::Yield => {
                 let rest = rest?;
@@ -367,44 +396,60 @@ impl Written<'_> {
     ) -> Vec<ValueId> {
         let source = self.rebuild.source();
         for (at, (op, results)) in source.walk(region).enumerate().skip(from) {
-            if let Op::If {
-                condition,
-                then_region,
-                else_region,
-            } = *op
-                && (leaves(source, then_region) || leaves(source, else_region))
-            {
+            if let Some(branch) = Deciding::of(source, *op) {
                 let rest = Rest {
                     region,
                     from: at + 1,
                     results,
                     outer: rest,
                 };
-                let taken = round.taken.next();
-                let arm = match taken.expect("a decision for each deciding branch") {
-                    Taken::Then => then_region,
-                    Taken::Else => else_region,
-                    Taken::Either => {
-                        let round = std::cell::RefCell::new(round);
-                        let arm = |b: &mut Builder, arm| {
-                            let answers =
-                                self.walk(b, arm, 0, Some(&rest), &mut round.borrow_mut());
-                            b.yield_(&answers);
-                        };
-                        return b.if_(
-                            self.rebuild.value(condition),
-                            &self.rebuild.classes(self.results),
-                            |b| arm(b, then_region),
-                            |b| arm(b, else_region),
-                        );
-                    }
-                };
-                return self.walk(b, arm, 0, Some(&rest), round);
+                return self.decide(b, &branch, &rest, round);
             }
             self.rebuild.copy(b, *op, results, round.pass);
         }
         let terminator = source.region(region).terminator;
         let terminator = terminator.expect("a walk the rounds were counted along");
+        self.finish(b, terminator, rest, round)
+    }
+
+    /// Write the arms `branch` may take, and `rest` after each.
+    fn decide(
+        &self,
+        b: &mut Builder,
+        branch: &Deciding,
+        rest: &Rest<'_>,
+        round: &mut Round<'_>,
+    ) -> Vec<ValueId> {
+        let taken = round.taken.next();
+        let arm = match taken.expect("a decision for each deciding branch") {
+            Taken::Then => branch.then_region,
+            Taken::Else => branch.else_region,
+            Taken::Either => {
+                let round = std::cell::RefCell::new(round);
+                let arm = |b: &mut Builder, arm| {
+                    let answers = self.walk(b, arm, 0, Some(rest), &mut round.borrow_mut());
+                    b.yield_(&answers);
+                };
+                return b.if_(
+                    self.rebuild.value(branch.condition),
+                    &self.rebuild.classes(self.results),
+                    |b| arm(b, branch.then_region),
+                    |b| arm(b, branch.else_region),
+                );
+            }
+        };
+        self.walk(b, arm, 0, Some(rest), round)
+    }
+
+    /// Write what `terminator` goes on to: `rest`, the next round or what
+    /// the loop answers.
+    fn finish(
+        &self,
+        b: &mut Builder,
+        terminator: Terminator,
+        rest: Option<&Rest<'_>>,
+        round: &mut Round<'_>,
+    ) -> Vec<ValueId> {
         match terminator.exit {
             Exit::Yield => {
                 let rest = rest.expect("a branch that is yielded to");
@@ -413,6 +458,7 @@ impl Written<'_> {
                 self.walk(b, rest.region, rest.from, rest.outer, round)
             }
             Exit::Continue => {
+                let source = self.rebuild.source();
                 let params = source.values(source.region(self.body).params);
                 let passed = fitted(self.rebuild, b, terminator, params);
                 // An arm of this round may be written after the next round.
