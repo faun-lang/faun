@@ -513,7 +513,6 @@ pub(super) struct Operations {
     pub zero: CtorId,
     pub succ: CtorId,
     pub length: FnId,
-    pub monus: FnId,
     pub drop: FnId,
     pub replace: FnId,
 }
@@ -550,15 +549,11 @@ impl Operations {
         let replace = recognised
             .sequence_over(program, SequenceOperation::Replace, &[list, count, element])
             .unwrap_or_else(|| super::sequence::write_replace(program, list, count));
-        let monus = recognised
-            .operation_over(program, super::Operation::Monus, &[count, count], count)
-            .unwrap_or_else(|| super::arithmetic::write_monus(program, count));
         Some(Self {
             count,
             zero,
             succ,
             length,
-            monus,
             drop,
             replace,
         })
@@ -576,9 +571,8 @@ impl Operations {
     }
 }
 
-/// Full walks count down so a nested walk can share the remaining count.
-/// A zip uses its index directly. Reading a nonempty suffix establishes
-/// the bound for the replacement.
+/// The walk counting up through the list it writes over. Reading a
+/// nonempty suffix establishes the bound for the replacement.
 fn placed(
     program: &mut Program,
     id: FnId,
@@ -588,11 +582,7 @@ fn placed(
 ) -> FnId {
     let arity = program.params(id).len();
     let placed = program.declare_variant(id, "place", |params| {
-        let name = match walk.output {
-            Output::Full(_) => "left",
-            Output::Prefix(_) => "index",
-        };
-        params[walk.acc] = parameter(name.to_owned(), ops.count);
+        params[walk.acc] = parameter("index".to_owned(), ops.count);
     });
     let param = |at: usize| Atom(Local::at(at));
     let mut locals: Vec<_> = (0..arity).map(param).collect();
@@ -604,26 +594,7 @@ fn placed(
         locals,
         inner,
     };
-    if matches!(walk.output, Output::Prefix(_)) {
-        let body = rewriting.step(program, arity);
-        program.replace_body(placed, body);
-        return placed;
-    }
-    let arms = [
-        Arm {
-            ctor: ops.zero,
-            body: rewriting.base(program, arity),
-        },
-        Arm {
-            ctor: ops.succ,
-            body: rewriting.step(program, arity),
-        },
-    ];
-    let arms = program.terms.store_arms(&arms);
-    let mut scope = Scope::at(arity);
-    let left = param(walk.acc);
-    let result = copy::push(program, &mut scope, Expr::Match(left, arms));
-    let body = copy::close(program, scope, result);
+    let body = rewriting.step(program, arity);
     program.replace_body(placed, body);
     placed
 }
@@ -696,29 +667,16 @@ impl Rewriting<'_> {
     fn step(&self, program: &mut Program, arity: usize) -> Body {
         let param = |at: usize| Atom(Local::at(at));
         let whole = param(self.walk.walked);
-        let count = param(self.walk.acc);
+        let index = param(self.walk.acc);
         let mut scope = Scope::at(arity);
-        let (replaced, next) = match self.walk.output {
-            Output::Prefix(_) => {
-                let args = program.terms.store_atoms(std::iter::once(count));
-                let next = copy::push(program, &mut scope, Expr::Con(self.ops.succ, args));
-                (count, next)
-            }
-            Output::Full(_) => {
-                scope.level += 1;
-                let args = program.terms.store_atoms(std::iter::once(whole));
-                let size = copy::push(program, &mut scope, Expr::Call(self.ops.length, args));
-                let args = program.terms.store_atoms([size, count].into_iter());
-                let at = copy::push(program, &mut scope, Expr::Call(self.ops.monus, args));
-                (at, param(arity))
-            }
-        };
+        let args = program.terms.store_atoms(std::iter::once(index));
+        let next = copy::push(program, &mut scope, Expr::Con(self.ops.succ, args));
         self.replace(
             program,
             scope,
             RewrittenOperands {
                 whole,
-                replaced,
+                replaced: index,
                 next,
             },
         )
@@ -843,13 +801,11 @@ impl Walk {
         };
         program.define(entry, |b, args| {
             let mut going = args.to_vec();
-            going[self.acc] = if let Some(clip) = clip {
+            if let Some(clip) = clip {
                 let n = b.call(clip.length, &[args[clip.other]]);
                 going[self.walked] = b.call(clip.take, &[args[self.walked], n]);
-                b.con(ops.zero, &[])
-            } else {
-                b.call(ops.length, &[args[self.walked]])
-            };
+            }
+            going[self.acc] = b.con(ops.zero, &[]);
             b.call(placed, &going)
         });
         entry

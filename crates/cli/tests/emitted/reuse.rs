@@ -7,9 +7,9 @@
 //! A test named `gap_` checks a behaviour the compiler lacks, through
 //! `assert_gap`.
 
-use crate::support::assert_gap;
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::step_cost::{STEPS, StepCost};
+use crate::support::{self, assert_gap};
 use faun_machine::ir::Offset;
 
 /// A tree of 15 nodes, and `rounds`, which maps it with `bump` once a step.
@@ -692,7 +692,7 @@ fn counted_tree_builders_allocate_once_per_nonempty_list() {
 /// element holds, and the rest read back as they were.
 #[test]
 fn update_writes_only_the_changed_packed_field() {
-    let package = crate::support::Package::new(
+    let package = support::Package::new(
         "packed-update",
         "
         Rec = {a: U8, b: U8, c: U8}
@@ -718,7 +718,7 @@ fn update_writes_only_the_changed_packed_field() {
         (b"abcd", "899 869\n749"),
         (b"abcdefgh", "1379 1309\n789"),
     ] {
-        let called = crate::support::run_counting_calls(&package.entry(), input);
+        let called = support::run_counting_calls(&package.entry(), input);
         assert_eq!(called.status, 0);
         assert_eq!(called.written.trim(), expected);
     }
@@ -843,4 +843,31 @@ fn large_naturals_are_given_up_where_pushed_over() {
     let large = "Disk(n + 36893488147419103232, Disk(n + 1, Bottom))";
     let cost = piles_cost(&format!("[{large}, Disk(n + 2, Bottom)]"));
     assert_eq!(cost.printed(), "36893488147443103235");
+}
+
+/// Mapping a list in place writes each item once, so the items stay as
+/// small as one step leaves them. Mapped `n` times, they can grow past that.
+#[test]
+fn a_list_mapped_in_place_keeps_its_items_small() {
+    let once = "
+        app(input) -> (
+          xs = List.range(input.stdin.len() + 3).map(|i| (i * 7919 + 13) % 1009)
+          xs.zip(xs.map(|x| x + 2)).map(|(a, b)| a * b % 7).sum().inspect()
+        )
+
+        main!(host) -> host.run_stdin!(app)
+    ";
+    let often = once.replace(
+        "xs.map(|x| x + 2)",
+        "input.stdin.len().times(xs, |ys| ys.map(|x| x + 2))",
+    );
+    for (source, small, expected) in [(once, true, "14"), (&often, false, "18")] {
+        let package = support::Package::new("mapped", source);
+        let result = support::faun(&["emit", "machine"], &package.entry(), &[], b"");
+        assert!(result.stdout.contains(".forward.enter("));
+        assert_eq!(result.stdout.contains("= (0..1014)"), small);
+        assert_eq!(result.stdout.contains("= (natural)"), !small);
+        let run = support::run_file(&package.entry(), b"ab");
+        assert_eq!(run.written.trim(), expected);
+    }
 }
