@@ -37,7 +37,7 @@ fn local(i: usize) -> Atom {
 impl Fusion<'_> {
     pub(super) fn close(&mut self, scope: Scope, result: Atom) -> Body {
         let base = scope.level - scope.bindings.len();
-        let mut body = copy::close(self.program, scope, result);
+        let body = copy::close(self.program, scope, result);
         if self.runs.is_some() {
             return body;
         }
@@ -55,13 +55,6 @@ impl Fusion<'_> {
                 continue;
             };
             let reads = counts.get_or_insert_with(|| walk::live_reads(self.program, body, base));
-            if reads[at] == 1
-                && let Some(new) = self.replay(body, base, at, producer)
-            {
-                body = new;
-                counts = None;
-                continue;
-            }
             if reads[at] < 2 || at + 1 == binding_count {
                 continue;
             }

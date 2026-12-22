@@ -1692,14 +1692,6 @@ fn a_stopped_reader_must_not_resume_at_the_next_segment() {
     assert_eq!(run.written.trim(), "[0]");
 }
 
-fn has_indexed_reader(barb: &str, reader: &str) -> bool {
-    barb.lines().any(|line| {
-        // Formatting may fuse another map before the indexed walk.
-        let name = line.split('(').next().unwrap_or_default();
-        name.contains(reader) && name.ends_with(".indexed")
-    })
-}
-
 #[test]
 fn a_private_product_maps_without_building_the_coordinate_list() {
     let source = "
@@ -1714,32 +1706,12 @@ fn a_private_product_maps_without_building_the_coordinate_list() {
         main!(host) -> host.run_stdin!(app)
     ";
     let shared = source.replace("pairs.map", "pairs.concat(pairs).map");
-    let repeated = source.replace(", List.range(n))", ", List.repeat(7, n))");
-    let mapped = source.replace(", List.range(n))", ", List.range(n).map(|x| x * x))");
-    let shared_columns = source
-        .replace(
-            "pairs = product2",
-            "cols = List.range(n)\n          pairs = product2",
-        )
-        .replace(", List.range(n))", ", cols)")
-        .replace("x).inspect()", "x).concat(cols).inspect()");
-    for (text, private, indexed) in [
-        (source, true, true),
-        (&repeated, true, true),
-        (&mapped, true, false),
-        (&shared_columns, true, false),
-        (&shared, false, false),
-    ] {
+    for (text, private) in [(source, true), (shared.as_str(), false)] {
         let package = support::Package::new("product", text);
         let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
         assert_eq!(result.status, Some(0), "{}", result.stderr);
         let reader = "flat_map_into+List.map.forward";
         assert_eq!(result.stdout.contains(reader), private, "{text}");
-        assert_eq!(
-            has_indexed_reader(&result.stdout, reader),
-            indexed,
-            "{text}"
-        );
     }
     let package = support::Package::new("rectangle", source);
     let run = support::run_file(&package.entry(), b"ab");
@@ -1766,7 +1738,7 @@ fn a_fold_over_mapped_rows_carries_its_state_across_row_boundaries() {
     assert!(
         result
             .stdout
-            .contains("flat_map_into+List.map.forward+List.fold.indexed(")
+            .contains("flat_map_into+List.map.forward+List.fold(")
     );
     for (input, expected) in [("", "7"), ("ab", "649")] {
         let run = support::run_file(&package.entry(), input.as_bytes());
@@ -1775,7 +1747,7 @@ fn a_fold_over_mapped_rows_carries_its_state_across_row_boundaries() {
 }
 
 #[test]
-fn nested_products_replay_the_inner_ranges_and_respect_a_shared_result() {
+fn nested_products_map_without_a_list_and_respect_a_shared_result() {
     let source = "
         import std.combinatorics {product3}
 
@@ -1792,7 +1764,6 @@ fn nested_products_replay_the_inner_ranges_and_respect_a_shared_result() {
         let package = support::Package::new("volume", text);
         let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
         assert_eq!(result.status, Some(0), "{}", result.stderr);
-        assert!(result.stdout.contains(".indexed.indexed("));
         assert_eq!(
             result.stdout.contains("flat_map_into+List.map.forward"),
             private
