@@ -114,13 +114,20 @@ struct Reading {
     opened: Vec<Opened>,
 }
 
+/// A body being read, and the expression reached in it.
+struct Reached {
+    exprs: Vec<ExprId>,
+    at: usize,
+    /// The level it had come to there: locals from there on are others.
+    level: usize,
+}
+
 struct Finder<'a> {
     program: &'a Program,
     recognised: &'a Recognised,
     origins: Vec<Origin>,
-    /// What runs after the expression being read, in each body around it,
-    /// and the level its body had come to: locals from there on are others.
-    later: Vec<(ExprId, usize)>,
+    /// The bodies around the expression being read, outermost first.
+    around: Vec<Reached>,
     /// The reads whose elements are out where the expression being read is.
     taken: Vec<ExprId>,
     found: Vec<(ExprId, Take)>,
@@ -139,7 +146,7 @@ impl<'a> Finder<'a> {
             program,
             recognised,
             origins: vec![Origin::Parameter; arity],
-            later: Vec::new(),
+            around: Vec::new(),
             taken: Vec::new(),
             found: Vec::new(),
         };
@@ -151,20 +158,24 @@ impl<'a> Finder<'a> {
     /// change and leaves for a body around it to write over.
     fn body(&mut self, body: Body) -> Vec<Reading> {
         let program = self.program;
-        let (outer, later, taken) = (self.origins.len(), self.later.len(), self.taken.len());
-        let exprs = exprs(program, body);
+        let (outer, taken) = (self.origins.len(), self.taken.len());
+        let mut exprs = exprs(program, body);
         let mut left = Vec::new();
-        for (at, &expr) in exprs.iter().enumerate() {
-            let level = self.origins.len();
-            self.later
-                .extend(exprs[at + 1..].iter().map(|&expr| (expr, level)));
+        for at in 0..exprs.len() {
+            let expr = exprs[at];
+            self.around.push(Reached {
+                exprs,
+                at,
+                level: self.origins.len(),
+            });
             let changed = match program.expr(expr) {
                 Expr::Call(callee, args) => self.given(callee, program.atoms(args)),
                 Expr::Con(ctor, args) => self.pushed_onto(ctor, program.atoms(args)),
                 Expr::Match(_, arms) => self.arms(expr, arms),
                 Expr::Atom(_) | Expr::Static(_) => Vec::new(),
             };
-            self.later.truncate(later);
+            let reached = self.around.pop();
+            exprs = reached.expect("the body being read").exprs;
             for reading in changed {
                 // Past the arm that read it, an element is out of scope.
                 if reading.rest[1].0.index() >= outer || self.taken.contains(&reading.matched) {
@@ -295,9 +306,9 @@ impl<'a> Finder<'a> {
             return None;
         }
         let read = |atom: Atom| {
-            let later = self.later.iter();
-            let later = later.filter(|&&(_, scope)| atom.0.index() < scope);
-            let later = later.map(|&(expr, _)| expr);
+            let around = self.around.iter();
+            let around = around.filter(|body| atom.0.index() < body.level);
+            let later = around.flat_map(|body| body.exprs[body.at + 1..].iter().copied());
             let from = nested(program, exprs.iter().copied().chain(later));
             reads(program, from, atom.0.index())
         };
