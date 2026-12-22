@@ -70,8 +70,8 @@ impl Lowering<'_> {
         let carried = self.call_parameter_atoms(call);
         for (&RoutineArgument { atom, ty }, takes) in carried.iter().zip(&routine.parameters) {
             let run = match takes {
-                Parameter::Scalar(_) => {
-                    passed.args.push(Self::scalar(locals, atom));
+                Parameter::Scalar(class) => {
+                    passed.args.push(number(b, Self::scalar(locals, atom), *class));
                     continue;
                 }
                 Parameter::Onto => {
@@ -357,6 +357,16 @@ impl Lowering<'_> {
         string
             .to_bytes()
             .expect("a byte string's elements are byte-wide naturals")
+    }
+}
+
+/// A number a routine takes as `class`. The checks before lowering proved that
+/// it fits, but a natural that a branch bounded is still held as a natural.
+fn number(b: &mut Builder, value: ValueId, class: Class) -> ValueId {
+    if b.class(value) == Class::Natural {
+        b.convert(class, value)
+    } else {
+        value
     }
 }
 
