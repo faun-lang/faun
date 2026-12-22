@@ -159,12 +159,14 @@ pub(crate) fn optimize_runtime(
         constant_division_bits,
         software_division,
     };
+    // Expose unchanged loop inputs before folding what reads a constant one
+    // and sharing expressions such as a row offset.
+    let steadied = super::steady_if_needed(program);
+    let steadied = steadied.as_ref().unwrap_or(program);
+    watch("steady", steadied);
     // Legalization has already lowered the buffer operations fronts matches.
-    let simplified = simplify::simplify_orders(program, optimization);
+    let simplified = simplify::simplify_orders(steadied, optimization);
     watch("final-simplify", &simplified);
-    // Expose unchanged loop inputs before sharing expressions such as a row offset.
-    let simplified = super::steady_if_needed(&simplified).unwrap_or(simplified);
-    watch("steady", &simplified);
     let shared = common::common(simplified);
     watch("final-common", &shared);
     // Legalization can test the same natural's tag to compute a sum and
