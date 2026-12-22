@@ -68,17 +68,16 @@ fn lent_file_outlives_call() {
     assert_eq!(left["output.txt"], text);
 }
 
-/// A read onto bytes another value still holds copies them first, and one
-/// onto bytes nothing else holds lands in place.
+/// Three reads joined to one list each leave it as it was for the others.
 #[test]
-fn reads_onto_bytes_and_writes_pieces() {
+fn joins_reads_and_writes_pieces() {
     let files = [("input.txt".to_owned(), b"abcdefghijklmnop".to_vec())].into();
     let ExitedAmongFiles {
         status,
         written,
         files: left,
-    } = support::run_with_files(&example("appended.fn"), files);
-    assert_eq!((status, written.as_str()), (0, "Ok(22)\n"));
+    } = support::run_with_files(&example("pieces.fn"), files);
+    assert_eq!((status, written.as_str()), (0, "Ok({})\n"));
     assert_eq!(left["output.txt"], b"16abcdeabfghabijklmnop");
 }
 

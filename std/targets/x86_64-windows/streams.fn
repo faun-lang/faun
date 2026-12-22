@@ -1,8 +1,8 @@
 # The standard streams and files, over what the system provides.
 
 import std {Succ}
-import shared.types {Chunk, Appended, Mode, OpenError, ReadError, WriteError, CloseError}
-import shared.streams {filled, appended, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!}
+import shared.types {Chunk, Mode, OpenError, ReadError, WriteError, CloseError}
+import shared.streams {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!}
 import system {open!}
 import calls {Handle, input, output, errors, longest_read, longest_append, outcome, opened, read_error, write_error, path, flags, rights, is_passing, open_error, close_error}
 
@@ -18,22 +18,9 @@ Stdin : [Stdin].(
     filled(bytes, outcome(answer).map_err(read_error))
   )
 
-  # `bytes`, followed by up to `count` bytes read now, fewer where fewer are
-  # ready, in the room after `bytes` where nothing else holds them; and how
-  # many came, or `End` where none are left. On an error `bytes` come back
-  # as they were. Asked for none, it asks the system nothing.
-  read_onto! : (Stdin, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
-  read_onto!(_, bytes, 0) -> (bytes, Ok(More(0)))
-  read_onto!(_, bytes, count) -> (
-    (read, answer) = input.read!(bytes, longest_append - (longest_append - count))
-    (read, appended(outcome(answer).map_err(read_error)))
-  )
-
   # Every byte to the end.
   read_all! : Stdin => Result(List(U8), ReadError)
-  read_all!(stdin) -> (
-    read_everything!(stdin, hint(input.size!()), longest_read)
-  )
+  read_all!(_) -> read_everything!(input, room(input.size!()), longest_read, read_count)
 
   # Every byte to the end, as text.
   read_text! : Stdin => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
@@ -126,25 +113,12 @@ File : [File(Handle)].(
     filled(bytes, outcome(answer).map_err(read_error))
   )
 
-  # `bytes`, followed by up to `count` bytes read now, fewer where fewer are
-  # ready, in the room after `bytes` where nothing else holds them; and how
-  # many came, or `End` where none are left. On an error `bytes` come back
-  # as they were. Asked for none, it asks the system nothing.
-  read_onto! : (File, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
-  read_onto!(_, bytes, 0) -> (bytes, Ok(More(0)))
-  read_onto!(File(handle), bytes, count) -> (
-    (read, answer) = handle.read!(bytes, longest_append - (longest_append - count))
-    (read, appended(outcome(answer).map_err(read_error)))
-  )
-
   # How many bytes the file holds now. Another program may change that
   # while this one reads it, and a file the system makes as it is read, such
   # as one under `/proc`, may say zero, so it says how much room to make, not
   # where the end is.
   size! : File => Result(Nat, [Other(Nat)])
-  size!(file) -> (
-    outcome(size_of!(file)).map_err(Other)
-  )
+  size!(File(handle)) -> outcome(handle.size!()).map_err(Other)
 
   # Some of `bytes`, from the first: how many went.
   write_some! : (File, List(U8)) => Result(Nat, WriteError)
@@ -168,9 +142,7 @@ File : [File(Handle)].(
 
   # Every byte to the end.
   read_all! : File => Result(List(U8), ReadError)
-  read_all!(file) -> (
-    read_everything!(file, hint(size_of!(file)), longest_read)
-  )
+  read_all!(File(handle)) -> read_everything!(handle, room(handle.size!()), longest_read, read_count)
 
   # Every byte to the end, as text.
   read_text! : File => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
@@ -189,15 +161,17 @@ File : [File(Handle)].(
   write_pieces!(file, pieces) -> write_every_piece!(file, pieces)
 )
 
-# What the system says of the size of `file`: how many bytes, or an error.
-size_of! : File => Nat
-size_of!(File(handle)) -> handle.size!()
+# How much the first read to a stream's end asks for: the size the system
+# gave and a byte more, which finds the end, or a chunk where it gave none.
+room : Nat -> Nat
+room(size) -> outcome(size) is (
+  Err(_) | Ok(0) then longest_read
+  Ok(held) then longest_append - (longest_append - (held + 1))
+)
 
-# How much room to make for a stream the system said `size` of: what it
-# said, where that was a size, but no more than one read onto a list asks
-# for, and none where it was an error.
-hint : Nat -> Nat
-hint(size) -> longest_append - (longest_append - outcome(size).ok_or(0))
+# How many bytes the system says a read returned.
+read_count : Nat -> Result(Nat, ReadError)
+read_count(answer) -> outcome(answer).map_err(read_error)
 
 # What `dbg(value)` is in a build asked for with `--debug`: `value`, after
 # writing it on standard error, behind `at`, which says where the `dbg` is

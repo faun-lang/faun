@@ -1,10 +1,10 @@
 # Reading a stream to its end and writing all of what it is given, over any type
 # that reads or writes some.
 
-import types {Chunk, Appended, ReadError, WriteError, SendError}
+import types {Chunk, ReadError, WriteError, SendError}
 import reader {Unread, line_of!}
 
-export {filled, appended, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!, send_everything!, finish!, serve_stdin!}
+export {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!, send_everything!, finish!, serve_stdin!}
 
 # What a read returns, from the bytes the target filled and what it said:
 # none is the end, since a read asked for none never reaches the target.
@@ -13,31 +13,22 @@ filled(_, Err(error)) -> Err(error)
 filled([], Ok(_)) -> Ok(End)
 filled(bytes, Ok(_)) -> Ok(Data(bytes))
 
-# What a read onto bytes returns beside them, from what the target said:
-# none is the end, since a read asked for none never reaches the target.
-appended : Result(Nat, e) -> Result(Appended, e)
-appended(Err(error)) -> Err(error)
-appended(Ok(0)) -> Ok(End)
-appended(Ok(count)) -> Ok(More(count))
+# Reads every byte to the end of what a target opened, asking for `room`
+# bytes and then for `chunk` at a time past them. `meant` says what the
+# target's answer to a read means.
+read_everything! : (r, Nat, Nat, Nat -> Result(Nat, ReadError)) => Result(List(U8), ReadError) where
+  r.read! : (r, List(U8), Nat) => (List(U8), Nat)
+read_everything!(input, room, chunk, meant) -> read_into!(input, [], room, chunk, meant)
 
-# Every byte to the end of a stream that says it holds `size` bytes, which
-# may be wrong, or nothing, reading `chunk` at a time past that. Each read
-# lands after what came before, so each byte is copied out of the system
-# once, and again only where the room runs out. The first read asks for all
-# of `size` and a byte more, which finds the end without making room for
-# more. A stream that never ends is read for as long as it continues.
-read_everything! : (r, Nat, Nat) => Result(List(U8), ReadError) where
-  r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
-read_everything!(input, size, chunk) -> read_into!(input, [], if size > 0 then size + 1 else chunk, chunk)
-
-# What is left to read after `read`, where `room` bytes of room are after
-# it: nothing more is made until those fill, and then room for `chunk`.
-read_into! : (r, List(U8), Nat, Nat) => Result(List(U8), ReadError) where
-  r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
-read_into!(input, read, room, chunk) -> (
-  (more, got) = input.read_onto!(read, room)
-  got? is More(count) else return Ok(more)
-  read_into!(input, more, if count < room then room - count else chunk, chunk)
+# Reads what is left after `read`. No more room is made until `room` bytes
+# fill, and then room for `chunk`.
+read_into! : (r, List(U8), Nat, Nat, Nat -> Result(Nat, ReadError)) => Result(List(U8), ReadError) where
+  r.read! : (r, List(U8), Nat) => (List(U8), Nat)
+read_into!(input, read, room, chunk, meant) -> (
+  (more, answer) = input.read!(read, room)
+  count = meant(answer)?
+  if count == 0 then Ok(more)
+  else read_into!(input, more, if count < room then room - count else chunk, chunk, meant)
 )
 
 # Every byte to the end of what `input` reads, as text.
@@ -53,11 +44,11 @@ read_everything_as_text!(input) -> (
 # parts text. Each is read a chunk at a time and checked as text, so a line
 # is a view of the chunk it was read in.
 read_every_line! : r => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8]) where
-  r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
+  r.read_some! : (r, Nat) => Result(Chunk, ReadError)
 read_every_line!(input) -> lines_after!(input, {bytes: [], ended: False}, [])
 
 lines_after! : (r, Unread, List(Str)) => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8]) where
-  r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
+  r.read_some! : (r, Nat) => Result(Chunk, ReadError)
 lines_after!(input, unread, texts) -> (
   (rest, read) = line_of!(input, unread)
   read? is Line(line) else return Ok(texts)

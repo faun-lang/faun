@@ -1,7 +1,7 @@
 # Reading a stream a line or a chunk at a time, through a value the program
 # passes from each read to the next.
 
-import types {Chunk, Appended, ReadError}
+import types {Chunk, ReadError}
 
 export {Reader, Line, Unread, line_of!}
 
@@ -27,7 +27,7 @@ Reader(r) : {input: r, unread: Unread}.(
   # `Str.lines` parts text, so the last need not end with one. The stream is
   # read a chunk at a time, and each byte is searched once.
   next_line! : Reader(r) => (Reader(r), Result(Line, ReadError)) where
-    r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
+    r.read_some! : (r, Nat) => Result(Chunk, ReadError)
   next_line!(Reader({input, unread})) -> (
     (rest, line) = line_of!(input, unread)
     (Reader({input, unread: rest}), line)
@@ -37,21 +37,17 @@ Reader(r) : {input: r, unread: Unread}.(
   # With no buffered bytes, `count` limits the next read. For `Stdin` and
   # `File`, zero returns `Data([])` without reading unless already at `End`.
   next_chunk! : (Reader(r), Nat) => (Reader(r), Result(Chunk, ReadError)) where
-    r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
+    r.read_some! : (r, Nat) => Result(Chunk, ReadError)
   next_chunk!(Reader({input, unread: {bytes: [], ended: True}}), _) -> (Reader({input, unread: {bytes: [], ended: True}}), Ok(End))
   next_chunk!(Reader({input, unread: {bytes: [], ended: False}}), count) -> (
-    (read, got) = input.read_onto!([], count)
-    got is (
-      Ok(More(_)) then (Reader({input, unread: {bytes: [], ended: False}}), Ok(Data(read)))
-      Ok(End) then (Reader({input, unread: {bytes: [], ended: True}}), Ok(End))
-      Err(error) then (Reader({input, unread: {bytes: [], ended: False}}), Err(error))
-    )
+    read = input.read_some!(count)
+    (Reader({input, unread: {bytes: [], ended: read is Ok(End)}}), read)
   )
   next_chunk!(Reader({input, unread: {bytes, ended}}), _) -> (Reader({input, unread: {bytes: [], ended}}), Ok(Data(bytes)))
 
   # `state` after `step` of it and each line to the end, in order.
   fold_lines! : (Reader(r), s, (s, List(U8)) -> s) => (Reader(r), Result(s, ReadError)) where
-    r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
+    r.read_some! : (r, Nat) => Result(Chunk, ReadError)
   fold_lines!(reader, state, step) -> (
     (rest, line) = reader.next_line!()
     line is (
@@ -69,12 +65,12 @@ Unread = {bytes: List(U8), ended: Bool}
 # The next line of `input` after `unread`, and what is unread after it. This
 # only lends `input`, for a reader of a stream it does not hold.
 line_of! : (r, Unread) => (Unread, Result(Line, ReadError)) where
-  r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
+  r.read_some! : (r, Nat) => Result(Chunk, ReadError)
 line_of!(input, unread) -> line_after!(input, unread, 0)
 
 # The next line, where the first `searched` unread bytes hold no line's end.
 line_after! : (r, Unread, Nat) => (Unread, Result(Line, ReadError)) where
-  r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
+  r.read_some! : (r, Nat) => Result(Chunk, ReadError)
 line_after!(input, {bytes, ended}, searched) -> bytes.drop(searched).find_index(|byte| byte == '\n') is (
   Ok(at) then (
     end = searched + at
@@ -86,15 +82,14 @@ line_after!(input, {bytes, ended}, searched) -> bytes.drop(searched).find_index(
 # The next line, where the unread bytes hold no line's end, after reading
 # more onto them.
 refilled! : (r, Unread) => (Unread, Result(Line, ReadError)) where
-  r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
+  r.read_some! : (r, Nat) => Result(Chunk, ReadError)
 refilled!(_, {bytes, ended: True}) -> last(bytes)
 refilled!(input, {bytes, ended: False}) -> (
   searched = bytes.len()
-  (read, got) = input.read_onto!(bytes, 65536)
-  got is (
-    Ok(More(_)) then line_after!(input, {bytes: read, ended: False}, searched)
-    Ok(End) then last(read)
-    Err(error) then ({bytes: read, ended: False}, Err(error))
+  input.read_some!(65536) is (
+    Ok(Data(read)) then line_after!(input, {bytes: bytes.concat(read), ended: False}, searched)
+    Ok(End) then last(bytes)
+    Err(error) then ({bytes, ended: False}, Err(error))
   )
 )
 
