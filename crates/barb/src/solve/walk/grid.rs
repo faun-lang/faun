@@ -154,14 +154,6 @@ impl FunctionWalk<'_> {
     }
 
     pub(super) fn below_product(&self, index: Var, product: Var) -> bool {
-        if let Some(r) = self.plan.extents.row(self.id, self.site)
-            && r.guard.is_none_or(|g| self.state.values[g].low > 0)
-            && self.flat(index, r.width, r.column, |row| {
-                self.within_padding(row, r.anchor, r.pad)
-            })
-        {
-            return true;
-        }
         let factors = self.plan.extents.at(self.id, self.site).or_else(|| {
             let Defined::Operation(Operation::Mul, first, second) =
                 self.defined[self.grid_source(product)]?
@@ -176,7 +168,7 @@ impl FunctionWalk<'_> {
         [(first, second), (second, first)]
             .into_iter()
             .any(|(width, height)| {
-                self.flat(index, width, None, |row| self.difference(row, height) < 0)
+                self.flat(index, width, height)
                     || self
                         .grids()
                         .filter(|grid| self.grid_source(grid.width) == self.grid_source(width))
@@ -186,19 +178,13 @@ impl FunctionWalk<'_> {
 
     // A position row * width + column is below height * width when
     // both coordinates are in range. The column test also excludes zero width.
-    fn flat(
-        &self,
-        index: Var,
-        width: Var,
-        known_column: Option<Var>,
-        below: impl Fn(Var) -> bool,
-    ) -> bool {
+    fn flat(&self, index: Var, width: Var, height: Var) -> bool {
         let index = self.grid_source(index);
         self.coordinates.explicit.iter().any(|grid| {
             grid.index == index
                 && self.grid_source(grid.width) == self.grid_source(width)
-                && below(grid.row)
-                && (known_column == Some(grid.column) || self.column_below(grid.column, width))
+                && self.difference(grid.row, height) < 0
+                && self.column_below(grid.column, width)
         })
     }
 
@@ -221,32 +207,6 @@ impl FunctionWalk<'_> {
                         column,
                     });
                 }
-            }
-        }
-    }
-
-    // Packed order relations can lose constant shifts. Natural subtraction
-    // never increases a row, even when it saturates at zero.
-    fn within_padding(&self, mut row: Var, anchor: Var, mut pad: u64) -> bool {
-        loop {
-            row = self.grid_source(row);
-            if self.difference(row, anchor) <= Bound::from(pad) {
-                return true;
-            }
-            match self.defined[row] {
-                Some(Defined::Operation(Operation::Monus, a, _)) => row = a,
-                Some(Defined::Operation(Operation::Add, a, b)) => {
-                    let Some((base, remaining)) =
-                        [(a, b), (b, a)].into_iter().find_map(|(base, n)| {
-                            Some((base, pad.checked_sub(self.state.values[n].high?)?))
-                        })
-                    else {
-                        return false;
-                    };
-                    row = base;
-                    pad = remaining;
-                }
-                _ => return false,
             }
         }
     }

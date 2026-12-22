@@ -1,6 +1,4 @@
-//! Products and row bounds across calls, record fields and uniform sequence elements.
-
-mod rows;
+//! Products across calls, record fields and uniform sequence elements.
 
 use std::collections::VecDeque;
 
@@ -13,7 +11,6 @@ use crate::numeric::{
 };
 
 use super::counted_result::Length;
-use rows::{Position, Rows};
 
 const FIELD_DEPTH: usize = 4;
 
@@ -83,10 +80,6 @@ struct Value {
     product: Option<Product>,
     // All elements of this sequence have the same product as their length.
     elements: Option<Box<Product>>,
-    // Relative to this function's parameters. Remap only at call entry.
-    rows: Option<Box<Rows>>,
-    // A selected grid and an optional path that must be nonempty.
-    selected: Option<Box<(Rows, Option<Path>)>>,
     fields: Vec<(usize, Self)>,
 }
 
@@ -110,14 +103,6 @@ impl Value {
         }
         if self.product != other.product {
             self.product = None;
-        }
-        if self.zero {
-            self.rows.clone_from(&other.rows);
-        } else if !other.zero && self.rows != other.rows {
-            self.rows = None;
-        }
-        if self.selected != other.selected {
-            self.selected = None;
         }
         self.elements = self.combined(other);
         self.zero &= other.zero;
@@ -155,7 +140,6 @@ impl Value {
     fn subsequence(&self) -> Self {
         Self {
             zero: self.zero,
-            rows: self.rows.clone(),
             elements: self.elements.clone(),
             ..Self::default()
         }
@@ -167,7 +151,6 @@ impl Value {
             (Field::Rest, _) => self.subsequence(),
             (Field::Slot { .. }, Test::Step(_)) => Self {
                 product: self.elements.as_deref().cloned(),
-                selected: self.rows.as_deref().map(|r| Box::new((*r, None))),
                 ..Self::default()
             },
             (Field::Slot { slot, .. }, Test::Tag(_)) => self.field(slot),
@@ -227,7 +210,7 @@ impl Value {
 
 #[derive(Default)]
 pub(super) struct Extents {
-    observed: FxHashMap<(usize, usize), Observation>,
+    observed: FxHashMap<(usize, usize), Option<[Var; 2]>>,
     factored: FxHashMap<(usize, usize), Vec<Factored>>,
     coordinates: Vec<bool>,
 }
@@ -241,43 +224,13 @@ pub(super) struct Factored {
     pub(super) other: Var,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Observation {
-    factors: Option<[Var; 2]>,
-    row: Option<Row>,
-}
-
-impl Observation {
-    fn join(&mut self, other: Self) {
-        if self.row != other.row {
-            self.row = None;
-        }
-        if self.factors != other.factors {
-            self.factors = None;
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct Row {
-    pub(super) width: Var,
-    pub(super) anchor: Var,
-    pub(super) column: Option<Var>,
-    pub(super) pad: u64,
-    pub(super) guard: Option<Var>,
-}
-
 impl Extents {
     pub(super) fn coordinates(&self, id: usize) -> bool {
         self.coordinates.get(id) == Some(&true)
     }
 
     pub(super) fn at(&self, function: usize, expr: usize) -> Option<[Var; 2]> {
-        self.observed.get(&(function, expr))?.factors
-    }
-
-    pub(super) fn row(&self, function: usize, expr: usize) -> Option<Row> {
-        self.observed.get(&(function, expr))?.row
+        *self.observed.get(&(function, expr))?
     }
 
     pub(super) fn factored(&self, function: usize, expr: usize) -> &[Factored] {
@@ -441,7 +394,6 @@ impl Flow<'_> {
             flow: self,
             scan: Scan::default(),
             recording,
-            locals: rows::Locals::default(),
             scope,
         };
         let result = read.block(body, None);
@@ -475,7 +427,7 @@ fn join(stored: &mut Option<Value>, found: Value) -> bool {
 #[derive(Default)]
 struct Scan {
     calls: Vec<(usize, Vec<Value>)>,
-    observed: FxHashMap<(usize, usize), Observation>,
+    observed: FxHashMap<(usize, usize), Option<[Var; 2]>>,
     factored: FxHashMap<(usize, usize), Vec<Factored>>,
     result: Option<Value>,
 }
@@ -485,7 +437,6 @@ struct Read<'a, 'flow> {
     flow: &'a Flow<'flow>,
     scan: Scan,
     recording: bool,
-    locals: rows::Locals,
     scope: Vec<Value>,
 }
 
@@ -493,7 +444,6 @@ impl Read<'_, '_> {
     fn block(&mut self, block: &Block, result: Option<&Path>) -> Option<Value> {
         let level = self.scope.len();
         let computed = self.statements(block, result);
-        self.locals.truncate(level);
         self.scope.truncate(level);
         computed
     }
@@ -502,7 +452,6 @@ impl Read<'_, '_> {
         for statement in &block.statements {
             let path = Path::local(statement.site);
             let value = self.term(&statement.term, Some(&path))?;
-            self.locals.define(self.scope.len(), &statement.term.kind);
             self.scope.push(value);
         }
         self.term(&block.tail, result)
@@ -559,14 +508,7 @@ impl Read<'_, '_> {
                     ..field
                 });
             }
-            let step = matches!(arm.test, Test::Step(_));
-            if step {
-                self.locals.active.push(on);
-            }
             let result = self.block(&arm.body, path);
-            if step {
-                self.locals.active.pop();
-            }
             if let Some(value) = result {
                 if value.zero && matches!(arm.test, Test::Empty) && empty.is_none() {
                     empty = Some(value);
@@ -598,17 +540,7 @@ impl Read<'_, '_> {
         {
             value.product = Some(product.clone());
         }
-        // The fallback may be an empty grid. Keep the row bound only
-        // under a nonempty guard that the numeric walk must discharge.
-        let guarded = found
-            .as_ref()
-            .and_then(|v| v.selected.as_deref())
-            .filter(|(_, guard)| guard.is_none())
-            .and_then(|(rows, _)| Some(Box::new((*rows, Some(source.origin.clone()?)))));
         join(&mut found, value);
-        if guarded.is_some() {
-            found.as_mut()?.selected = guarded;
-        }
         found
     }
 
@@ -639,7 +571,6 @@ impl Read<'_, '_> {
                 origin: list.origin.clone(),
                 zero: list.zero,
                 product: list.product.clone(),
-                selected: list.selected.clone(),
                 elements: if op == Replace && !list.zero {
                     list.pushed(&self.scope[args[2]]).elements
                 } else {
@@ -691,8 +622,7 @@ impl Read<'_, '_> {
                 .or_insert(factored);
         }
         if !self.recording {
-            let mut entry = call_entry(&args, self.flow.loops[call.callee].as_ref());
-            self.enter_rows(call, &args, &mut entry);
+            let entry = call_entry(&args, self.flow.loops[call.callee].as_ref());
             self.scan.calls.push((call.callee, entry));
         }
         self.call_result(call, &args)
@@ -704,11 +634,10 @@ impl Read<'_, '_> {
         if let Some(length) = &self.flow.lengths[call.callee]
             && let Some(same) =
                 length.equal_argument(|param| args[param].zero.then_some(Bound::from(0)))
-            && (args[same].product.is_some() || args[same].selected.is_some())
+            && args[same].product.is_some()
         {
             return Some(Value {
                 product: args[same].product.clone(),
-                selected: args[same].selected.clone(),
                 ..Value::default()
             });
         }
@@ -782,7 +711,7 @@ impl Read<'_, '_> {
     }
 
     // Use distinct names when a square grid passes one dimension
-    // both as the stride and as the height in a row guard.
+    // both as the stride and as the height.
     fn factors(&self, product: &Product) -> Option<[Var; 2]> {
         let [x, y] = &product.factors;
         let first = self
@@ -809,41 +738,19 @@ impl Read<'_, '_> {
         if !self.recording {
             return;
         }
-        let find = |path: &Path| {
-            self.scope
-                .iter()
-                .position(|v| v.origin.as_ref() == Some(path))
-        };
-        let value = &self.scope[value];
-        let factors = value.product.as_ref().and_then(|p| self.factors(p));
-        let row = value.selected.as_deref().and_then(|(r, guard)| {
-            let (anchor, column) = match r.position {
-                Position::At { row, column } => (row, column),
-                Position::Columns {
-                    row,
-                    index,
-                    remaining,
-                } if self.locals.active.contains(&remaining) => (row, Some(index)),
-                _ => return None,
-            };
-            let guard = match guard {
-                None => None,
-                Some(path) => Some(find(path)?),
-            };
-            Some(Row {
-                width: r.width,
-                anchor,
-                column,
-                pad: r.pad,
-                guard,
-            })
-        });
-        let observation = Observation { factors, row };
+        let factors = self.scope[value]
+            .product
+            .as_ref()
+            .and_then(|product| self.factors(product));
         self.scan
             .observed
             .entry((self.at, expr))
-            .and_modify(|stored| stored.join(observation))
-            .or_insert(observation);
+            .and_modify(|stored| {
+                if *stored != factors {
+                    *stored = None;
+                }
+            })
+            .or_insert(factors);
     }
 }
 

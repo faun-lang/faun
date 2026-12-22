@@ -1445,65 +1445,6 @@ fn nested_grids_need_a_common_extent_on_every_path() {
 }
 
 #[test]
-fn padded_rows_require_a_live_iteration_and_a_present_grid() {
-    let source = "
-        main!(host) -> (
-          args = host.args!()
-          w = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
-          h = Nat.from_utf8(args.get(2).ok_or([])).ok_or(5)
-          n = Nat.from_utf8(args.get(3).ok_or([])).ok_or(2)
-          a = List.repeat(U8.wrap(n), (h + 3) * w)
-          grids = [a, a]
-          total = List.range(w * h).fold(0, |s, i| (
-            (x, y) = (i % w, i / w)
-            List.range(n).fold(s, |u, k| (
-              grid = grids.get(k % 2).ok_or([])
-              u + grid.get((y + 3 - k) * w + (x + k).min(w - 1)).ok_or(246).to_nat()
-            ))
-          ))
-          host.exit!(U8.wrap(total))
-        )
-    ";
-    for (from, to, checks) in [
-        ("y + 3", "y + 3", 0),
-        ("(x + k).min(w - 1)", "x", 0),
-        ("y + 3", "y + 4", 1),
-        ("min(w - 1)", "min(w)", 1),
-        ("i / w", "i / (w + 1)", 1),
-        ("w * h", "w * (h + 1)", 1),
-        ("k % 2", "k", 1),
-        ("[a, a]", "[a, List.repeat(U8.wrap(n), h * w)]", 1),
-    ] {
-        let program = Emitted::of(Stage::Target, &source.replace(from, to));
-        assert_eq!(program.count(Pattern::Yield(246)), checks, "{from} -> {to}");
-    }
-}
-
-#[test]
-fn rectangular_planes_keep_the_height_through_column_and_element_folds() {
-    let program = Emitted::of(
-        Stage::Target,
-        "
-        main!(host) -> (
-          args = host.args!()
-          w = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
-          h = Nat.from_utf8(args.get(2).ok_or([])).ok_or(5)
-          n = Nat.from_utf8(args.get(3).ok_or([])).ok_or(2)
-          skip = Nat.from_utf8(args.get(4).ok_or([])).ok_or(0)
-          grids = List.range(n).map(|k| List.repeat(U8.wrap(k), h * w)).drop(skip)
-          total = List.range(h).fold(0, |s, i|
-            List.range(w).fold(s, |t, j|
-              grids.fold(t, |u, grid| u + grid.get(i * w + j).ok_or(246).to_nat())
-            )
-          )
-          host.exit!(U8.wrap(total))
-        )
-    ",
-    );
-    assert_eq!(program.count(Pattern::Yield(246)), 0);
-}
-
-#[test]
 fn a_shared_stride_and_height_keep_both_coordinate_guards() {
     let source = "
         import std.combinatorics {product2}
