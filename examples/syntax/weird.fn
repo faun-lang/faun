@@ -1,4 +1,4 @@
-# Strange, but valid: corners of the grammar, each asked to hold, after
+# Strange, but valid: corners of the grammar, each with an expectation, after
 # rustc's `tests/ui/expr/weird-exprs.rs`. Nothing here is how a program
 # should read; everything here is how one may.
 
@@ -23,10 +23,49 @@ spaced([], r) -> r
 
 expect spaced([1, 2, 3], Ok(4)) == Ok(7) & spaced([1], Error("no")) == Error("no")
 
-# A line ends where the next begins, whatever row that is on.
-row : (Nat, Nat) -> Nat row(a, b) -> (c = a + b (d, e) = (c, c) d * e)
+# A line ends where the next begins, whatever row that is on. The spaces left
+# keep `b` from calling `(d,e)`, and `9` from beginning an exponent.
+row:(Nat,Nat)->Nat row(a,b)->(c=a+b (d,e)=(c,c)d*e)expect row(1,2)==9 expect row(0,1)==1
 
-expect row(1, 2) == 9 expect row(0, 1) == 1
+# A row for each token, but a call's `(`.
+column
+:
+Nat
+->
+Nat
+column(
+n
+)
+->
+[
+n
+,
+*
+[
+n
+]
+]
+.
+size(
+)
++
+n
+
+expect column(3) == 5
+
+# A comment ends any row, whatever it seems to close.
+hushed : (Nat, Nat) -> Nat # ) not the end
+hushed( # (
+  a, # , "
+  b # -> 0
+) -> ( # expect
+  # )
+  a # +
+  - # -
+  b # }
+)
+
+expect hushed(5, 3) == 2
 
 # An `if` is no operand, condition or result without parentheses.
 which : (Bool, Bool, Bool) -> Nat
@@ -39,6 +78,36 @@ onion : Nat -> Nat
 onion(n) -> ((((((n))))))
 
 expect onion(7) == 7
+
+# Nothing, at length.
+naught : ({}, ({}, {})) -> {}
+naught({}, ({}, {})) -> ({})
+
+expect naught({}, ({}, naught({}, ({}, {})))) == {}
+
+# A type, its constructor, its method, a field and a name, all one word.
+Bees : [Bees, Buzz({bees: Bees})].(
+  bees : Bees -> Nat
+  bees(Buzz({bees})) -> 1 + bees.bees()
+  bees(Bees) -> 0
+)
+
+expect Buzz({bees: Buzz({bees: Bees})}).bees() == 2
+
+# Keywords for constructors, and arms on one row, some leaving.
+once : [If(Nat), Then, Else([Is, Return])] -> Nat
+once(it) -> it is (If(0) return 1 If(if_) then if_ Then return (if True then 2 else 3) Else(Is | Return) then 4)
+
+expect [If(0), If(9), Then, Else(Is)].map(once) == [1, 9, 2, 4]
+
+# Guards on a clause's row, then on an arm's, falling to the next of each.
+sieve : (Nat, Nat) -> Nat
+sieve(m, n) if m > n then m - n if m == n then 0
+sieve(0, n) -> n is (1 then 10 2 if False then 20 k if k > 90 then 30 if k > 80 then 40 else 50)
+sieve(m, _) -> m
+
+expect sieve(3, 1) == 2 & sieve(2, 2) == 0 & sieve(1, 2) == 1
+expect sieve(0, 1) == 10 & sieve(0, 2) == 50 & sieve(0, 95) == 30 & sieve(0, 85) == 40
 
 # Arms whose values are arms, a test of a tuple of lists, and a range.
 sorted_out : (List(Nat), Nat) -> Str
@@ -67,7 +136,7 @@ at_once(n) -> (
 
 expect at_once(3) == 300 & at_once(20) == 7
 
-# `return` takes any expression, a ternary or a block holding arms among
+# `return` takes any expression, a ternary or a block containing arms among
 # them.
 returned : (Nat, Bool) -> Str
 returned(n, loud) -> (
@@ -96,8 +165,8 @@ shuffled(a, b) -> (
 
 expect shuffled(1, 2) == ("2", 1)
 
-# A string spliced into a string spliced into a string: a splice holds no
-# string, so each is bound first.
+# A string spliced into a string spliced into a string: a splice contains
+# no string, so each is bound first.
 nested : Nat -> Str
 nested(n) -> (
   inner = "<${n}>"
@@ -107,8 +176,8 @@ nested(n) -> (
 
 expect nested(1) == "<<<1>>>"
 
-# A pattern naming the whole and its parts, asking two of its parts equal,
-# a part equal to a parameter, and one equal to a name from outside.
+# A pattern naming the whole and its parts, matching two equal parts, a part
+# equal to a parameter, and one equal to a name from outside.
 answer : Nat
 answer = 42
 
@@ -126,6 +195,12 @@ deep : Result(Result(Result(Nat, [A]), [A]), [A]) -> Result(Nat, [A])
 deep(r) -> Ok(r???)
 
 expect deep(Ok(Ok(Ok(1)))) == Ok(1) & deep(Ok(Error(A))) == Error(A)
+
+# Every way out of a block, on one row.
+exits : List(Result(Nat, [No])) -> Result(Nat, [No, Empty])
+exits(rs) -> (a = rs.first()?? (b, _) = (a, a) if b > 9 return Ok(9) b != 0 else return Error(No) r = if b > 5 then 5 else b Ok(r))
+
+expect [[], [Ok(20)], [Ok(0)], [Ok(7)], [Ok(2)]].map(exits) == [Error(Empty), Ok(9), Error(No), Ok(5), Ok(2)]
 
 # Names flowing along a chain of tests, each reading what the last bound.
 fibby : List(Nat) -> Bool
@@ -160,6 +235,31 @@ odd_up(xs) -> xs.map(|x| x | 1)
 expect three_bars([Ok(1), Ok(5), Ok(2), Error(0)]) == [True, True, False, True]
 expect either_way(False, False) == [False, True] & odd_up([2, 3]) == [3, 3]
 
+# A lambda bound in a lambda, whose parameter names a whole and its parts,
+# and whose body binds its own parameter again.
+twisted : List((Nat, Nat)) -> List(Nat)
+twisted(ps) -> ps.map(|p is (a, c)| (q = |b| (b = b + a b * c) q(q(a)) + (if p == (c, a) then 1 else 0)))
+
+expect twisted([(1, 5), (2, 2)]) == [55, 21]
+
+# Sections in sections, a chain on each.
+weighed : List(List(Str)) -> List(Nat)
+weighed(rows) -> rows.map(.map(.trim().size()).keep_if(.compare(1).ge()).fold(0, Nat.add)).keep_if(.equals(0).not())
+
+expect weighed([[" a ", "bc"], [" "]]) == [3]
+
+# A splice with every kind of bar and bracket it may contain.
+spliced : List(Nat) -> Str
+spliced(xs) -> "|${xs.map(|x| x | 1)}|${(if xs is [_, *] then xs else [9]).size()}|"
+
+expect spliced([2, 3]) == "|[3, 3]|2|" & spliced([]) == "|[]|1|"
+
+# A `!` on nearly everything, and an `is` against ranges, negated.
+denied : (Int, Bool) -> Bool
+denied(x, b) -> !(!b | !(-x is (-3..-1 | 1..3))) == !!(x - -x != 0 & x*-1 <= 3 & -x-1 < 3) & b
+
+expect denied(2, True) & !denied(2, False)
+
 # After a value a minus subtracts, touching or spaced alike; anywhere else
 # it negates what it touches. A prefix with a postfix takes the postfix
 # first.
@@ -181,7 +281,7 @@ around(x) -> x is (
 
 expect around(-2) == 1 & around(7) == 2 & around(-9) == 3
 
-# `*` taking a record apart, of a record built with `*`.
+# `*` in a pattern that destructures a record built with `*`.
 moved : {a: Nat, b: Nat} -> Nat
 moved(r) -> (
   {a: shifted, *} = {a: r.a + 10, *r}
@@ -189,6 +289,38 @@ moved(r) -> (
 )
 
 expect moved({a: 1, b: 2}) == 11
+
+# A field of a field of a field, replaced by its path, all one name.
+x : {x: {x: {x: Nat}}} -> {x: {x: {x: Nat}}}
+x(x) -> {x.x.x: x.x.x.x + 1, *x}
+
+expect x(x({x: {x: {x: 1}}})).x.x.x == 3
+
+# A builder in a builder, out of order, combining fields it leaves out.
+built : (Str, Str) -> Result({in: {a: Nat, b: Nat}, out: Nat}, [Malformed, TooBig])
+built(s, t) -> Result.map2.{
+  in: Result.map2.{b: Nat.from_str(t), _: Nat.from_str(s), a: Nat.from_str(s)},
+  _: Ok({}),
+  out: Ok(Nat.from_str(s)? - 1),
+}
+
+expect built("3", "4") == Ok({in: {a: 3, b: 4}, out: 2}) & built("3", "x") == Error(Malformed)
+
+# Lists copied into lists copied into a list, and a rest between two ends.
+echoed : List(Nat) -> List(Nat)
+echoed(xs) -> [*xs, *[*[], 0, *[*xs]], *[]]
+
+middle : List(a) -> List(a)
+middle([_, *xs, _]) -> [*xs]
+middle(_) -> []
+
+expect echoed([1, 2]) == [1, 2, 0, 1, 2] & middle(middle(echoed([1, 2]))) == [0]
+
+# Constraints on one row, and a body of leaving lines on another.
+topped : (List(a), a) -> a where a.add : (a, a) -> a & a.zero : a & Ordered(a)
+topped(xs, x) -> (xs is [y, *ys] else return x if y > x return topped(ys, y) topped(ys, x + a.zero))
+
+expect topped([1, 9, 4], 3) == 9 & topped([], 3) == 3
 
 # A ternary as the condition of a leaving line, in parentheses.
 agreed : (Bool, Bool) -> Nat
