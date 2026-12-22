@@ -23,12 +23,12 @@
 //! - A length built one larger is capped as building caps it.
 
 use crate::Bounds;
+use crate::domain::{Bound, INFINITE, Sign};
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
     ArithmeticRecognition, Block, Built, Call, CallRecognition, Evaluation, Field, Kind, Numeric,
     Term, Test,
 };
-use crate::octagon::{Bound, INFINITE, Sign};
 
 mod pairs;
 pub(super) use pairs::{Pair, PairBounds};
@@ -88,11 +88,11 @@ pub(super) fn stepped(
     at: usize,
     params: usize,
     caps: Caps,
-    direct: Option<&Numeric>,
+    numeric: &Numeric,
 ) -> Option<Loop> {
     let mut scan = Scan {
         at,
-        direct,
+        numeric,
         moved: (0..params)
             .map(|param| {
                 Some(Moved {
@@ -104,22 +104,20 @@ pub(super) fn stepped(
             })
             .collect(),
         exact: vec![None; params],
-        fields: direct.map(|_| vec![Vec::new(); params]),
+        fields: vec![Vec::new(); params],
         calls: Vec::new(),
     };
     scan.block(body);
-    let mut info = Loop::new(&scan.calls, params, caps, direct.is_some())?;
-    if let Some(numeric) = direct {
-        let limit = |param| {
-            numeric.sequence_params.binary_search(&(at, param)).ok()?;
-            caps.length
-        };
-        for counter in &mut info.counters {
-            counter.limit = limit(counter.param).and_then(|b| b.high);
-        }
-        for pair in &mut info.pairs {
-            pair.limits = [pair.first, pair.second].map(|i| limit(i).unwrap_or(Bounds::ANY));
-        }
+    let mut info = Loop::new(&scan.calls, params, caps)?;
+    let limit = |param| {
+        numeric.sequence_params.binary_search(&(at, param)).ok()?;
+        caps.length
+    };
+    for counter in &mut info.counters {
+        counter.limit = limit(counter.param).and_then(|b| b.high);
+    }
+    for pair in &mut info.pairs {
+        pair.limits = [pair.first, pair.second].map(|i| limit(i).unwrap_or(Bounds::ANY));
     }
     Some(info)
 }
@@ -129,7 +127,7 @@ impl Loop {
         self.stepped[at].is_some_and(|s| s.least == 0 && s.most == 0)
     }
 
-    fn new(calls: &[Vec<Option<Moved>>], params: usize, caps: Caps, direct: bool) -> Option<Self> {
+    fn new(calls: &[Vec<Option<Moved>>], params: usize, caps: Caps) -> Option<Self> {
         let moves = |param: usize| -> Option<Vec<Moved>> {
             calls
                 .iter()
@@ -145,18 +143,8 @@ impl Loop {
                 step.filter(|step| step.most <= 0 || !counters.is_empty() || step.cap.is_some())
             })
             .collect();
-        let pairs = if direct {
-            pairs::find(calls, params)
-        } else {
-            Vec::new()
-        };
-        if pairs.is_empty()
-            && !(direct && stepped.iter().any(Option::is_some))
-            && stepped
-                .iter()
-                .flatten()
-                .all(|step| step.least == 0 && step.most == 0)
-        {
+        let pairs = pairs::find(calls, params);
+        if pairs.is_empty() && stepped.iter().all(Option::is_none) {
             return None;
         }
         let calls = calls.iter().map(|call| offsets(call)).collect();
@@ -396,10 +384,10 @@ struct FieldMove {
 
 struct Scan<'a> {
     at: usize,
-    direct: Option<&'a Numeric>,
+    numeric: &'a Numeric,
     moved: Vec<Option<Moved>>,
     exact: Vec<Option<u128>>,
-    fields: Option<Vec<Vec<FieldMove>>>,
+    fields: Vec<Vec<FieldMove>>,
     calls: Vec<Vec<Option<Moved>>>,
 }
 
@@ -413,22 +401,14 @@ impl Scan<'_> {
                 Kind::Copy(from) => self.exact[from],
                 _ => None,
             };
-            let returned = self
-                .fields
-                .as_ref()
-                .map(|_| self.result_fields(&statement.term));
-            if let (Some(returned), Some(fields)) = (returned, &mut self.fields) {
-                fields.push(returned);
-            }
+            self.fields.push(self.result_fields(&statement.term));
             self.moved.push(moved);
             self.exact.push(exact);
         }
         self.term(&block.tail);
         self.moved.truncate(level);
         self.exact.truncate(level);
-        if let Some(fields) = &mut self.fields {
-            fields.truncate(level);
-        }
+        self.fields.truncate(level);
     }
 
     /// A value moved down keeps its cap; one moved up has the cap of what
@@ -449,8 +429,8 @@ impl Scan<'_> {
                 Built::Wrap => args.first().and_then(|&arg| self.moved[arg]),
                 Built::Step(rest) => self.shifted(args[rest], 1, None),
                 Built::Push(rest) => self.shifted(args[rest], 1, Some(Cap::Pushed)),
-                Built::Empty if self.direct.is_some() => Some(Moved::constant(0)),
-                Built::Empty | Built::Tag(_) => None,
+                Built::Empty => Some(Moved::constant(0)),
+                Built::Tag(_) => None,
             },
             Kind::Call(call) => self.call(call),
             Kind::Match { on, arms, .. } => {
@@ -459,7 +439,7 @@ impl Scan<'_> {
                 }
                 None
             }
-            Kind::Const { value, .. } if self.direct.is_some() && value.high == Some(value.low) => {
+            Kind::Const { value, .. } if value.high == Some(value.low) => {
                 Some(Moved::constant(value.low))
             }
             Kind::Const { .. } => None,
@@ -472,28 +452,21 @@ impl Scan<'_> {
             let moved = match (arm.test, binding.field) {
                 (Test::Step(_), Field::Rest) => self.shifted(on, -1, None),
                 (_, Field::Whole) => self.moved[on],
-                _ => self.fields.as_ref().and_then(|fields| {
-                    fields[on]
-                        .iter()
-                        .find(|field| {
-                            field.field.constructor.index() == arm.ctor
-                                && field.field.index == index
-                        })
-                        .map(|field| field.moved)
-                }),
+                _ => self.fields[on]
+                    .iter()
+                    .find(|field| {
+                        field.field.constructor.index() == arm.ctor && field.field.index == index
+                    })
+                    .map(|field| field.moved),
             };
-            if let Some(fields) = &mut self.fields {
-                fields.push(Vec::new());
-            }
+            self.fields.push(Vec::new());
             self.moved.push(moved);
             self.exact.push(None);
         }
         self.block(&arm.body);
         self.moved.truncate(level);
         self.exact.truncate(level);
-        if let Some(fields) = &mut self.fields {
-            fields.truncate(level);
-        }
+        self.fields.truncate(level);
     }
 
     fn constant(&self, var: usize) -> Option<Bound> {
@@ -543,19 +516,17 @@ impl Scan<'_> {
             CallRecognition {
                 arithmetic: None,
                 sequence: Some(SequenceOperation::Prepend | SequenceOperation::ReverseOnto),
-            } if self.direct.is_some() => self
+            } => self
                 .growing_concat(args[0], args[1])
                 .or_else(|| self.growing_concat(args[1], args[0])),
             CallRecognition {
                 arithmetic: None,
                 sequence: Some(SequenceOperation::Length | SequenceOperation::Replace),
-            } if self.direct.is_some() => self.moved[args[0]],
-            _ if self.direct.is_some_and(|functions| {
-                matches!(
-                    functions.functions[callee].evaluation,
-                    Evaluation::Capped(_)
-                )
-            }) =>
+            } => self.moved[args[0]],
+            _ if matches!(
+                self.numeric.functions[callee].evaluation,
+                Evaluation::Capped(_)
+            ) =>
             {
                 self.moved[args[0]]
             }
@@ -587,8 +558,9 @@ impl Scan<'_> {
         callee: usize,
         args: &[usize],
     ) -> impl Iterator<Item = (&[super::super::ResultField], Moved)> {
-        self.direct
-            .and_then(|numeric| numeric.slices.get(callee))
+        self.numeric
+            .slices
+            .get(callee)
             .into_iter()
             .flatten()
             .filter_map(|piece| {
@@ -608,7 +580,7 @@ impl Scan<'_> {
 
     fn result_fields(&self, term: &Term) -> Vec<FieldMove> {
         match &term.kind {
-            Kind::Copy(from) => self.fields.as_ref().expect("track returned fields")[*from].clone(),
+            Kind::Copy(from) => self.fields[*from].clone(),
             Kind::Call(call) => self
                 .slice_moves(call.callee, &call.args)
                 .filter_map(|(path, moved)| {
@@ -625,7 +597,7 @@ impl Scan<'_> {
 mod tests {
     use super::{Cap, Caps, Loop, Moved, OffsetLimit};
     use crate::Bounds;
-    use crate::octagon::{Bound, INFINITE, Sign, node};
+    use crate::domain::{Bound, INFINITE, Sign, node};
 
     fn moves(calls: &[&[Option<Bound>]], cap: Option<Cap>) -> Vec<Vec<Option<Moved>>> {
         calls
@@ -714,8 +686,8 @@ mod tests {
             expected,
         } in cases
         {
-            let stepping = Loop::new(&moves(calls, cap), first.len(), caps, false)
-                .expect("something is stepped");
+            let stepping =
+                Loop::new(&moves(calls, cap), first.len(), caps).expect("something is stepped");
             let count = stepping.calls(first);
             let found: Vec<Bounds> = (0..first.len())
                 .map(|param| stepping.value(param, first[param], count))
@@ -728,13 +700,8 @@ mod tests {
     /// difference by two at each call.
     #[test]
     fn bounds_relations_of_stepped_parameters() {
-        let stepping = Loop::new(
-            &moves(&[&[Some(-1), Some(1)]], None),
-            2,
-            Caps::default(),
-            false,
-        )
-        .expect("something is stepped");
+        let stepping = Loop::new(&moves(&[&[Some(-1), Some(1)]], None), 2, Caps::default())
+            .expect("something is stepped");
         let count = stepping.calls(&[bounds(0, 10), bounds(0, 5)]);
         let sum = (node(0, Sign::Positive), node(1, Sign::Negative));
         let difference = (node(1, Sign::Positive), node(0, Sign::Positive));
@@ -750,10 +717,10 @@ mod tests {
     fn paired_steps_require_every_back_edge() {
         let variable = Bounds { low: 0, high: None };
         let stepped = moves(&[&[Some(-2), Some(3)], &[Some(-4), Some(6)]], None);
-        let plan = Loop::new(&stepped, 2, Caps::default(), true).unwrap();
+        let plan = Loop::new(&stepped, 2, Caps::default()).unwrap();
         let pair = &plan.pairs[0];
         let entry = pair
-            .entry::<super::super::super::octagon::Intervals>(
+            .entry::<super::super::super::domain::Intervals>(
                 &[Bounds::at(10), Bounds::at(0)],
                 None,
                 &[],
@@ -766,7 +733,7 @@ mod tests {
 
         let other = moves(&[&[Some(-2), Some(3)], &[Some(-4), Some(7)]], None);
         assert!(
-            Loop::new(&other, 2, Caps::default(), true)
+            Loop::new(&other, 2, Caps::default())
                 .unwrap()
                 .pairs
                 .is_empty()
@@ -775,7 +742,7 @@ mod tests {
 
     #[test]
     fn the_quotient_bound_requires_an_invariant_factor_on_every_entry() {
-        use crate::octagon::Intervals;
+        use crate::domain::Intervals;
         use crate::solve::ProductLimit;
 
         let product = ProductLimit {
@@ -786,7 +753,7 @@ mod tests {
         let values = [Bounds::ANY, Bounds::at(2), Bounds::ANY];
         for step in [0, -1] {
             let edges = moves(&[&[Some(-1), Some(1), Some(step)]], None);
-            let plan = Loop::new(&edges, 3, Caps::default(), true).unwrap();
+            let plan = Loop::new(&edges, 3, Caps::default()).unwrap();
             let pair = &plan.pairs[0];
             let entry = pair
                 .entry::<Intervals>(&values, None, std::slice::from_ref(&product))
@@ -806,10 +773,10 @@ mod tests {
         let mut edges = moves(&options, None);
         edges[1][0].as_mut().unwrap().limit = OffsetLimit::AtMost;
         edges[1][1] = Some(Moved::constant(0));
-        let stepping = Loop::new(&edges, 2, Caps::default(), true).unwrap();
+        let stepping = Loop::new(&edges, 2, Caps::default()).unwrap();
         let pair = &stepping.pairs[0];
         let entry = pair
-            .entry::<crate::octagon::Intervals>(&[Bounds::at(100), Bounds::at(0)], None, &[])
+            .entry::<crate::domain::Intervals>(&[Bounds::at(100), Bounds::at(0)], None, &[])
             .unwrap();
         assert_eq!(
             pair.bounds(&entry, Bounds::at(2), Bounds::ANY).1,
@@ -819,8 +786,7 @@ mod tests {
         // Restarting at four after consuming three can grow the potential.
         edges[1][1] = Some(Moved::constant(4));
         assert!(
-            Loop::new(&edges, 2, Caps::default(), true)
-                .is_none_or(|stepping| stepping.pairs.is_empty())
+            Loop::new(&edges, 2, Caps::default()).is_none_or(|stepping| stepping.pairs.is_empty())
         );
     }
 
@@ -828,12 +794,12 @@ mod tests {
     fn a_resetting_count_is_bounded_by_a_list_but_not_an_unbounded_natural() {
         let mut edges = moves(&[&[Some(-1), Some(1)], &[Some(-1), None]], None);
         edges[1][1] = Some(Moved::constant(0));
-        let mut stepping = Loop::new(&edges, 2, Caps::default(), true).unwrap();
+        let mut stepping = Loop::new(&edges, 2, Caps::default()).unwrap();
         let pair = &mut stepping.pairs[0];
         for limit in [Bounds::ANY, bounds(0, 255)] {
             pair.limits[0] = limit;
             let entry = pair
-                .entry::<crate::octagon::Intervals>(&[Bounds::ANY, Bounds::at(0)], None, &[])
+                .entry::<crate::domain::Intervals>(&[Bounds::ANY, Bounds::at(0)], None, &[])
                 .unwrap();
             assert_eq!(pair.bounds(&entry, Bounds::ANY, Bounds::ANY).1, limit);
         }
@@ -843,10 +809,10 @@ mod tests {
     fn growing_buffer_bounds_a_counter_only_if_it_keeps_up() {
         let mut edges = moves(&[&[Some(1), Some(1)]], None);
         edges[0][1].as_mut().unwrap().limit = OffsetLimit::AtLeast;
-        let stepping = Loop::new(&edges, 2, Caps::default(), true).unwrap();
+        let stepping = Loop::new(&edges, 2, Caps::default()).unwrap();
         let pair = &stepping.pairs[0];
         let entry = pair
-            .entry::<crate::octagon::Intervals>(&[Bounds::at(1), Bounds::at(1)], None, &[])
+            .entry::<crate::domain::Intervals>(&[Bounds::at(1), Bounds::at(1)], None, &[])
             .unwrap();
         let mut parameters = [Bounds::ANY, bounds(1, 16)];
         pair.bound_ordered_parameters(&entry, &mut parameters);
@@ -854,8 +820,7 @@ mod tests {
 
         edges[0][1].as_mut().unwrap().by = 0;
         assert!(
-            Loop::new(&edges, 2, Caps::default(), true)
-                .is_none_or(|stepping| stepping.pairs.is_empty())
+            Loop::new(&edges, 2, Caps::default()).is_none_or(|stepping| stepping.pairs.is_empty())
         );
     }
 
@@ -864,11 +829,7 @@ mod tests {
     #[test]
     fn leaves_unbounded_count_up_to_climbing() {
         assert_eq!(
-            Loop::new(&moves(&[&[Some(1)]], None), 1, Caps::default(), false),
-            None
-        );
-        assert_eq!(
-            Loop::new(&moves(&[&[Some(0)]], None), 1, Caps::default(), false),
+            Loop::new(&moves(&[&[Some(1)]], None), 1, Caps::default()),
             None
         );
     }

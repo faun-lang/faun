@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use crate::Bounds;
+use crate::domain::{Constraint, Domain, Sign, node};
 use crate::numeric::Payload;
-use crate::octagon::{Constraint, Domain, Sign, node};
 use crate::packs::{Layout, PackPosition};
 
 use super::{Thresholds, settle};

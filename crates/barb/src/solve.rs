@@ -8,11 +8,11 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
+use super::domain::{Bound, Constraint, Domain, INFINITE, node};
 use super::numeric::{
     Block, Call, CallRecognition, Evaluation, Field, FieldBinding, Function, Kind, Numeric,
     ParameterTest, SlotBounds, Term, Test,
 };
-use super::octagon::{Bound, Constraint, Domain, INFINITE, node};
 use super::packs::{Layout, LayoutContext, Recursion};
 use crate::Bounds;
 
@@ -539,9 +539,7 @@ struct Plan<D> {
 
 impl<D: Domain> Plan<D> {
     fn bound_ordered_parameters(&self, at: usize, entry: &Entry, values: &mut [Bounds]) {
-        if D::DIRECT_FACTS
-            && let Some(stepping) = &self.loops[at]
-        {
+        if let Some(stepping) = &self.loops[at] {
             for (pair, starting) in stepping.pairs.iter().zip(&entry.induction) {
                 if let Some(starting) = starting {
                     pair.bound_ordered_parameters(starting, values);
@@ -561,7 +559,7 @@ impl<D: Domain> Plan<D> {
     fn build(numeric: &Numeric, purpose: Purpose) -> Self {
         let relates = D::RELATES;
         let count = numeric.functions.len();
-        let joins = if D::DIRECT_FACTS && numeric.text_lengths {
+        let joins = if numeric.text_lengths {
             join::Join::learn(numeric)
         } else {
             Vec::new()
@@ -589,11 +587,11 @@ impl<D: Domain> Plan<D> {
                 }
             }
         }
-        // Widening never specializes a call. With a direct queue, field
-        // layout needs neither inherited edges nor cache keys.
+        // Widening never specializes a call, so field layout needs neither
+        // inherited edges nor cache keys.
         let bounds = purpose == Purpose::Bounds;
-        let direct = (bounds && D::DIRECT_QUEUE).then(|| (callers.clone(), readers.clone()));
-        if bounds || !D::DIRECT_QUEUE {
+        let direct = bounds.then(|| (callers.clone(), readers.clone()));
+        if bounds {
             inherit(&calls, &counts_down, &mut callers, &mut readers);
         }
         for each in &mut readers {
@@ -638,28 +636,20 @@ impl<D: Domain> Plan<D> {
             .iter()
             .enumerate()
             .map(|(at, function)| match &function.evaluation {
-                Evaluation::Body(body) if relates || D::DIRECT_FACTS => steps::stepped(
-                    body,
-                    at,
-                    function.counts.len(),
-                    caps,
-                    D::DIRECT_FACTS.then_some(numeric),
-                ),
+                Evaluation::Body(body) => {
+                    steps::stepped(body, at, function.counts.len(), caps, numeric)
+                }
                 _ => None,
             })
             .collect();
-        let counted_results = if D::DIRECT_FACTS {
-            counted_result::summaries(
-                numeric,
-                &rounds,
-                &recursive,
-                &loops,
-                counted_result::Counts::Ranges,
-            )
-        } else {
-            Vec::new()
-        };
-        let extent_lengths = if D::DIRECT_FACTS && walk::has_coordinates(numeric) {
+        let counted_results = counted_result::summaries(
+            numeric,
+            &rounds,
+            &recursive,
+            &loops,
+            counted_result::Counts::Ranges,
+        );
+        let extent_lengths = if walk::has_coordinates(numeric) {
             counted_result::summaries(
                 numeric,
                 &rounds,
@@ -699,7 +689,6 @@ impl<D: Domain> Plan<D> {
                     body,
                     LayoutContext {
                         id: at,
-                        direct_facts: D::DIRECT_FACTS,
                         result_parameters: &result_parameters,
                         rounds: &rank,
                         recursion: if recursive[at] {
@@ -731,7 +720,7 @@ impl<D: Domain> Plan<D> {
             reads,
             loops,
             counted_results,
-            digit_builds: if D::DIRECT_FACTS && numeric.text_lengths {
+            digit_builds: if numeric.text_lengths {
                 radix::Radix::learn(numeric)
             } else {
                 Vec::new()
@@ -1346,7 +1335,7 @@ impl Entry {
         let mut stored = Self::new::<D>(function.counts.len(), layout);
         if let Some(inputs) = &function.entry_inputs {
             let passed = Passed::new(stepping, false, inputs);
-            stored.merge_induction::<crate::octagon::Intervals>(inputs, None, &[], stepping, None);
+            stored.merge_induction::<crate::domain::Intervals>(inputs, None, &[], stepping, None);
             for (at, &bounds) in inputs.iter().enumerate() {
                 stored.values[at] = Some(passed.value(at, bounds));
             }
@@ -1392,7 +1381,7 @@ impl Entry {
                 grew |= self.records[at].take(record, widen);
             }
         }
-        if D::DIRECT_FACTS && !inputs.from_itself {
+        if !inputs.from_itself {
             grew |= self.merge_induction(
                 &inputs.values,
                 inputs.relations.as_ref(),
@@ -1682,8 +1671,7 @@ impl<D: Domain> Propagation<D> {
             plan.loops[at].as_ref(),
             &plan.layouts[at],
         );
-        if D::DIRECT_FACTS
-            && let Some(sums) = numeric.reductions.get(at)
+        if let Some(sums) = numeric.reductions.get(at)
             && plan.counted_results[at].is_none()
         {
             entry.sums = sums.iter().map(SumState::start).collect();
@@ -1972,7 +1960,7 @@ fn walk_narrowing<D: Domain>(
 /// call can pass a value past an entry's bound that the entry's relations
 /// rule out, which leaves the walk where it was.
 fn starts_alike<D: Domain>(layout: &Layout, first: &Entry, second: &Entry) -> bool {
-    if D::DIRECT_FACTS && (first.induction != second.induction || first.sums != second.sums) {
+    if first.induction != second.induction || first.sums != second.sums {
         return false;
     }
     match (started::<D>(layout, first), started::<D>(layout, second)) {

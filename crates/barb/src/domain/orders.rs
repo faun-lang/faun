@@ -1,16 +1,17 @@
-//! Difference bounds with a distinguished zero variable for scalar ranges.
+//! An interval for each value, and for each two which is the smaller,
+//! held as differences with a variable that is always zero.
 
 use super::{Bound, Constraint, Domain, INFINITE, Sign};
 use crate::Bounds;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Differences<const ORDER_ONLY: bool, const QUEUE: bool = false> {
+pub(crate) struct Orders {
     side: usize,
     entries: Vec<Bound>,
     empty: bool,
 }
 
-impl<const ORDER_ONLY: bool, const QUEUE: bool> Differences<ORDER_ONLY, QUEUE> {
+impl Orders {
     fn between(&self, from: usize, to: usize) -> Bound {
         self.entries[from * self.side + to]
     }
@@ -41,7 +42,7 @@ impl<const ORDER_ONLY: bool, const QUEUE: bool> Differences<ORDER_ONLY, QUEUE> {
     }
 
     const fn accepted(from: usize, to: usize, bound: Bound) -> Bound {
-        if ORDER_ONLY && from != 0 && to != 0 && from != to {
+        if from != 0 && to != 0 && from != to {
             Self::order(bound)
         } else {
             bound
@@ -49,12 +50,10 @@ impl<const ORDER_ONLY: bool, const QUEUE: bool> Differences<ORDER_ONLY, QUEUE> {
     }
 
     fn project(&mut self) {
-        if ORDER_ONLY {
-            for from in 1..self.side {
-                for to in 1..self.side {
-                    if from != to {
-                        self.put(from, to, Self::order(self.between(from, to)));
-                    }
+        for from in 1..self.side {
+            for to in 1..self.side {
+                if from != to {
+                    self.put(from, to, Self::order(self.between(from, to)));
                 }
             }
         }
@@ -128,11 +127,9 @@ impl<const ORDER_ONLY: bool, const QUEUE: bool> Differences<ORDER_ONLY, QUEUE> {
     }
 }
 
-impl<const ORDER_ONLY: bool, const QUEUE: bool> Domain for Differences<ORDER_ONLY, QUEUE> {
+impl Domain for Orders {
     // The reverse pair already records -x + y. Sums are not represented.
     const PARAMETER_SIGNS: &'static [(Sign, Sign)] = &[(Sign::Positive, Sign::Positive)];
-    const DIRECT_FACTS: bool = true;
-    const DIRECT_QUEUE: bool = QUEUE;
 
     fn top(variables: usize) -> Self {
         let side = variables + 1;
@@ -196,8 +193,7 @@ impl<const ORDER_ONLY: bool, const QUEUE: bool> Domain for Differences<ORDER_ONL
         least: Option<Bound>,
         most: Option<Bound>,
     ) -> bool {
-        if ORDER_ONLY
-            && let (Some(least), Some(most)) = (least, most)
+        if let (Some(least), Some(most)) = (least, most)
             && least == most
             && most.abs() == 1
         {

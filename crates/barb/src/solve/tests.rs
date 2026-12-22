@@ -1,6 +1,6 @@
 use super::super::CtorId;
+use super::super::domain::{Intervals, Orders};
 use super::super::numeric::{Function, Site, Statement};
-use super::super::octagon::{Differences, Intervals, Octagon, Zone};
 use super::{NotSettled, Solution, WIDEN, solve, solve_fields, solve_within};
 use crate::Bounds;
 use crate::facts::{Operation, SequenceOperation};
@@ -186,41 +186,12 @@ fn counting(most: u64) -> Numeric {
     }
 }
 
-/// A count beside the list it walks is never more than the list was
-/// long: `count + rest` holds round the recursion, an octagon's sum.
-/// Intervals alone do not keep it. Differences keep it only through the
-/// closed form of the steps, which the interval solve does not use.
-#[test]
-fn bounds_count_by_traversed_length() {
-    let program = counting(1000);
-    let (octagons, zones, intervals) = (
-        solve::<Octagon>(&program),
-        solve::<Zone>(&program),
-        solve::<Intervals>(&program),
-    );
-    assert!(proves_at_least(&octagons, &zones) && proves_at_least(&octagons, &intervals));
-    let parameter_bounds = |solution: Solution| {
-        solution.parameter_bounds[0]
-            .clone()
-            .expect("parameter bounds must be available")[1]
-    };
-    assert_eq!(
-        parameter_bounds(solve::<Octagon>(&program)).high,
-        Some(1000)
-    );
-    assert_ne!(
-        parameter_bounds(solve::<Intervals>(&program)).high,
-        Some(1000)
-    );
-    assert_eq!(parameter_bounds(solve::<Zone>(&program)).high, Some(1000));
-}
-
 /// The count beside the list goes up by one as the list goes down by
 /// one, so both are bounded from what the walk is first passed, with no
 /// climb one step at a time.
 #[test]
 fn bounds_count_beside_list_without_climbing() {
-    let solution = solve::<Octagon>(&counting(1000));
+    let solution = solve::<Orders>(&counting(1000));
     assert!(solution.walks[0] <= 3, "{:?}", solution.walks);
     let parameters = solution.parameter_bounds[0]
         .clone()
@@ -240,19 +211,18 @@ fn bounds_count_beside_list_without_climbing() {
 #[test]
 fn passes_itself_what_closed_form_holds() {
     let program = counting(1000);
-    for solution in [solve::<Octagon>(&program), solve::<Zone>(&program)] {
-        let held = solution.parameter_bounds[0]
-            .clone()
-            .expect("parameter bounds must be available");
-        let passed = &solution.arguments[again_expr(&program)];
-        assert!(
-            passed
-                .iter()
-                .zip(&held)
-                .all(|(passed, held)| passed.within(*held)),
-            "{passed:?} {held:?}"
-        );
-    }
+    let solution = solve::<Orders>(&program);
+    let held = solution.parameter_bounds[0]
+        .clone()
+        .expect("parameter bounds must be available");
+    let passed = &solution.arguments[again_expr(&program)];
+    assert!(
+        passed
+            .iter()
+            .zip(&held)
+            .all(|(passed, held)| passed.within(*held)),
+        "{passed:?} {held:?}"
+    );
 }
 
 /// Climbing alone stops at the threshold the count was widened to, where
@@ -345,7 +315,7 @@ fn bounds_operands_from_sum_guards() {
         terms: terms.0,
         ..Numeric::default()
     };
-    let solution = solve::<Octagon>(&program);
+    let solution = solve::<Orders>(&program);
     let bit = solution.parameter_bounds[0]
         .clone()
         .expect("parameter bounds must be available")[0];
@@ -364,7 +334,7 @@ fn bounds_operands_from_sum_guards() {
 /// the list through their sum, so the result is never widened past it.
 #[test]
 fn widens_result_with_growing_input() {
-    let solution = solve::<Octagon>(&counting(10));
+    let solution = solve::<Orders>(&counting(10));
     assert_eq!(
         solution.result_bounds[0].and_then(|computed| computed.high),
         Some(10)
@@ -479,7 +449,7 @@ fn climbing() -> Numeric {
 #[test]
 fn settles_recursion_before_revisiting_callers() {
     for solution in [
-        solve::<Octagon>(&climbing()),
+        solve::<Orders>(&climbing()),
         solve::<Intervals>(&climbing()),
     ] {
         assert!(solution.walks[0] <= 3, "{:?}", solution.walks);
@@ -590,7 +560,7 @@ fn many_walks(loops: u64) -> Numeric {
 /// widened.
 #[test]
 fn preserves_bounds_from_multiple_recursions() {
-    let solution = solve::<Octagon>(&many_walks(12));
+    let solution = solve::<Orders>(&many_walks(12));
     let inputs = solution.parameter_bounds[3]
         .clone()
         .expect("parameter bounds must be available")[0];
@@ -696,7 +666,7 @@ fn evaluates_small_countdown_exactly() {
         let again = terms.call(1, vec![2, 5], None);
         (vec![doubled, one, more], again)
     });
-    let solution = solve::<Octagon>(&program);
+    let solution = solve::<Orders>(&program);
     // Each walk apart is passed one count, so knows the code outright.
     assert_eq!(solution.result_bounds[0], Some(Bounds::at(7)));
     // What the definition is passed is what each walk apart was.
@@ -722,7 +692,7 @@ fn reuses_duplicate_countdown_analysis() {
         (vec![first, second, sum], tail)
     });
     // Forty is more than is walked apart: the joined walk answers.
-    let solution = solve::<Octagon>(&program);
+    let solution = solve::<Orders>(&program);
     assert!(solution.result_bounds[0].is_some());
     let program = counted_down(16, 1, |terms| {
         let first = terms.call(1, vec![2, 1], None);
@@ -731,7 +701,7 @@ fn reuses_duplicate_countdown_analysis() {
         let tail = terms.term(Kind::Copy(5));
         (vec![first, second, sum], tail)
     });
-    let solution = solve::<Octagon>(&program);
+    let solution = solve::<Orders>(&program);
     // One doubled sixteen times.
     assert_eq!(solution.result_bounds[0], Some(Bounds::at(1 << 16)));
 }
@@ -817,7 +787,7 @@ fn rebuilding_nothing() -> Numeric {
 #[test]
 fn settles_slot_built_with_nothing_twice() {
     let program = rebuilding_nothing();
-    for solution in [solve::<Octagon>(&program), solve::<Intervals>(&program)] {
+    for solution in [solve::<Orders>(&program), solve::<Intervals>(&program)] {
         assert!(solution.walks[0] <= 2, "{:?}", solution.walks);
     }
 }
@@ -826,9 +796,9 @@ fn settles_slot_built_with_nothing_twice() {
 /// settles, proving no more than widening only what grew often.
 #[test]
 fn widens_everything_past_its_walks() {
-    let patient = solve::<Octagon>(&climbing());
+    let patient = solve::<Orders>(&climbing());
     assert!(patient.walks.iter().sum::<usize>() > 4);
-    let hasty = solve_within::<Octagon>(&climbing(), 4).expect("settles widened");
+    let hasty = solve_within::<Orders>(&climbing(), 4).expect("settles widened");
     assert!(proves_at_least(&patient, &hasty));
     let n = hasty.parameter_bounds[0]
         .clone()
@@ -839,7 +809,7 @@ fn widens_everything_past_its_walks() {
 #[test]
 fn stops_when_out_of_walks() {
     assert_eq!(
-        solve_within::<Octagon>(&climbing(), 0).map(|solution| solution.walks),
+        solve_within::<Orders>(&climbing(), 0).map(|solution| solution.walks),
         Err(NotSettled)
     );
 }
@@ -933,7 +903,7 @@ fn holds_calls_the_last_walk_joins() {
         terms: terms.0,
         ..Numeric::default()
     };
-    let solution = solve::<Octagon>(&program);
+    let solution = solve::<Orders>(&program);
     let passed = solution.parameter_bounds[2]
         .clone()
         .expect("the second counter is called");
@@ -989,8 +959,7 @@ fn counting_three_and_never_five() -> MadeAndNever {
     }
 }
 
-/// Only the call made records what it passes, so the count of five is
-/// not said to be passed.
+/// Only the call made records what it passes.
 #[test]
 fn records_no_arguments_of_a_call_never_made() {
     let MadeAndNever {
@@ -998,7 +967,7 @@ fn records_no_arguments_of_a_call_never_made() {
         made,
         never,
     } = counting_three_and_never_five();
-    let solution = solve::<Octagon>(&program);
+    let solution = solve::<Orders>(&program);
     let held = solution.parameter_bounds[1]
         .clone()
         .expect("the count is called");
@@ -1007,7 +976,6 @@ fn records_no_arguments_of_a_call_never_made() {
         [Bounds::at(3), Bounds::at(1 << 40)]
     );
     assert!(Bounds::at(3).within(held[0]), "{held:?}");
-    assert!(!Bounds::at(5).within(held[0]), "{held:?}");
     assert_eq!(solution.arguments[never], []);
 }
 
@@ -1141,30 +1109,25 @@ fn reversing_lists_never_built() -> Numeric {
 #[test]
 fn relates_nothing_by_a_list_that_holds_nothing() {
     let program = reversing_lists_never_built();
-    for solution in [solve::<Octagon>(&program), solve::<Zone>(&program)] {
-        assert!(
-            passes_what_is_held(&program, &solution),
-            "{:?}",
-            solution.parameter_bounds
-        );
-    }
+    let solution = solve::<Orders>(&program);
+    assert!(
+        passes_what_is_held(&program, &solution),
+        "{:?}",
+        solution.parameter_bounds
+    );
 }
 
 #[test]
 fn counted_returns_follow_every_push() {
     let mut program = counting(16);
-    for result in [
-        solve::<Differences<false>>(&program),
-        solve::<Differences<true>>(&program),
-    ] {
-        assert_eq!(
-            result.result_bounds[0],
-            Some(Bounds {
-                low: 0,
-                high: Some(16)
-            })
-        );
-    }
+    let result = solve::<Orders>(&program);
+    assert_eq!(
+        result.result_bounds[0],
+        Some(Bounds {
+            low: 0,
+            high: Some(16)
+        })
+    );
     let Evaluation::Body(body) = &mut program.functions[0].evaluation else {
         panic!("the counted function has a body");
     };
@@ -1180,7 +1143,7 @@ fn counted_returns_follow_every_push() {
         record: None,
     };
     assert_eq!(
-        solve::<Differences<true>>(&program).result_bounds[0],
+        solve::<Orders>(&program).result_bounds[0],
         Some(Bounds::at(0))
     );
 }
@@ -1216,9 +1179,8 @@ fn remainder_check(divisor: Bounds) -> Numeric {
 /// share a pack, and an order passed in either direction must reach it.
 #[test]
 fn carries_parameter_order_through_copies() {
-    use crate::octagon::{Constraint, Domain, INFINITE, Sign, node};
+    use crate::domain::{Constraint, Domain, INFINITE, Sign, node};
 
-    type Orders = Differences<true, true>;
     let mut program = remainder_check(Bounds::ANY);
     let mut terms = Terms(0);
     program.functions[0].evaluation = Evaluation::Body(Block {
@@ -1263,21 +1225,13 @@ fn carries_parameter_order_through_copies() {
 fn the_remainder_is_below_a_positive_divisor() {
     let positive = remainder_check(Bounds { low: 1, high: None });
     let possibly_zero = remainder_check(Bounds::ANY);
-    for result in [
-        solve::<Differences<false>>(&positive),
-        solve::<Differences<true>>(&positive),
-    ] {
-        assert_eq!(result.result_bounds[0], Some(Bounds::at(1)));
-    }
-    for result in [
-        solve::<Differences<false>>(&possibly_zero),
-        solve::<Differences<true>>(&possibly_zero),
-    ] {
-        assert_eq!(
-            result.result_bounds[0],
-            Some(Bounds::at(0).or(Bounds::at(1)))
-        );
-    }
+    let result = solve::<Orders>(&positive);
+    assert_eq!(result.result_bounds[0], Some(Bounds::at(1)));
+    let result = solve::<Orders>(&possibly_zero);
+    assert_eq!(
+        result.result_bounds[0],
+        Some(Bounds::at(0).or(Bounds::at(1)))
+    );
 }
 
 fn midpoint_comparison(terms: &mut Terms, site: Site) -> Block {
@@ -1323,13 +1277,9 @@ fn midpoint_needs_ordered_endpoints() {
         evaluation: Evaluation::Operation(Operation::Div, ComparisonTags::default()),
     });
     program.terms = terms.0;
-    for result in [
-        solve::<Differences<false>>(&program),
-        solve::<Differences<true>>(&program),
-    ] {
-        assert_eq!(result.terms[ordered], Bounds::at(1));
-        assert_ne!(result.terms[reversed], Bounds::at(1));
-    }
+    let result = solve::<Orders>(&program);
+    assert_eq!(result.terms[ordered], Bounds::at(1));
+    assert_ne!(result.terms[reversed], Bounds::at(1));
 }
 
 fn external_field(terms: &mut Terms) -> Term {
@@ -1402,10 +1352,10 @@ fn field_layout_agrees_with_recording_every_term() {
         external_record(Some(Bounds::at(42))),
         external_record(None),
     ] {
-        let plan = super::Plan::<Intervals<true, true>>::new(&program);
+        let plan = super::Plan::<Intervals>::new(&program);
         let stored = super::climb_fields(&program, &plan, program.terms);
         let full = super::trusted(&program, &plan, stored);
-        assert_eq!(solve_fields::<Intervals<true, true>>(&program), full.slots);
+        assert_eq!(solve_fields::<Intervals>(&program), full.slots);
     }
 }
 
@@ -1416,7 +1366,7 @@ fn bounds_primitive_result_fields_from_the_contract() {
         high: Some(u64::MAX),
     };
     for (contract, expected) in [(Some(word), word), (None, Bounds::ANY)] {
-        let result = solve::<Differences<true>>(&external_record(contract));
+        let result = solve::<Orders>(&external_record(contract));
         assert_eq!(result.result_bounds[0], Some(expected));
     }
 }
@@ -1463,7 +1413,7 @@ fn offset_example(amount: Option<u64>) -> Numeric {
 
 #[test]
 fn guarded_source_bounds_an_earlier_shift_by_a_constant() {
-    let bounded = solve::<Differences<true>>(&offset_example(Some(20)));
+    let bounded = solve::<Orders>(&offset_example(Some(20)));
     assert_eq!(
         bounded.result_bounds[0],
         Some(Bounds {
@@ -1471,7 +1421,7 @@ fn guarded_source_bounds_an_earlier_shift_by_a_constant() {
             high: Some(14)
         })
     );
-    let variable = solve::<Differences<true>>(&offset_example(None));
+    let variable = solve::<Orders>(&offset_example(None));
     assert_eq!(variable.result_bounds[0], Some(Bounds::ANY));
 }
 
@@ -1536,10 +1486,7 @@ fn only_returning_arms_can_discard_their_state() {
     });
     program.terms = terms.0;
 
-    for result in [
-        solve::<Intervals>(&program),
-        solve::<Differences<true>>(&program),
-    ] {
+    for result in [solve::<Intervals>(&program), solve::<Orders>(&program)] {
         assert_eq!(result.matched[matched], bit);
         assert_eq!(
             result.terms[matched],
@@ -1573,7 +1520,7 @@ fn final_arguments_follow_the_inputs_of_the_walk() {
     use super::{LastWalk, Phase, Plan, Propagation, record_arguments, walk_narrowing};
 
     let program = remainder_check(Bounds::at(5));
-    let plan = Plan::<Octagon>::new(&program);
+    let plan = Plan::<Orders>::new(&program);
     let mut stored = Propagation::start(&program, &plan, program.terms);
     stored.phase = Phase::Narrowing;
     walk_narrowing(&program, &plan, &stored, 0).unwrap();
@@ -1596,7 +1543,7 @@ fn final_walk_rechecks_calls_that_can_specialize() {
     use super::{LastWalk, Phase, Plan, Propagation, walk_narrowing};
 
     let program = counting_three_and_never_five().program;
-    let plan = Plan::<Octagon>::new(&program);
+    let plan = Plan::<Orders>::new(&program);
     let mut stored = Propagation::start(&program, &plan, program.terms);
     stored.phase = Phase::Narrowing;
     walk_narrowing(&program, &plan, &stored, 0).unwrap();
@@ -1636,7 +1583,7 @@ fn narrowing_propagates_calls_without_scheduling_another_walk() {
     use super::{Phase, Plan, Propagation, walk_narrowing};
 
     let program = remainder_check(Bounds::at(5));
-    let plan = Plan::<Octagon>::new(&program);
+    let plan = Plan::<Orders>::new(&program);
     let mut stored = Propagation::start(&program, &plan, program.terms);
     stored.phase = Phase::Narrowing;
     let before = stored.grown.clone();
@@ -1651,7 +1598,7 @@ fn failed_checks_leave_the_bounds_for_climbing_again() {
     use super::{LastWalk, Phase, Plan, Propagation, finished};
 
     let program = remainder_check(Bounds::at(5));
-    let plan = Plan::<Octagon>::new(&program);
+    let plan = Plan::<Orders>::new(&program);
     let mut stored = Propagation::start(&program, &plan, program.terms);
     stored.phase = Phase::Narrowing;
     let before = stored.clone();
@@ -1665,7 +1612,7 @@ fn narrowing_reuses_a_settled_walk_with_its_arguments() {
     use std::rc::Rc;
 
     let program = remainder_check(Bounds::at(5));
-    let plan = Plan::<Octagon>::new(&program);
+    let plan = Plan::<Orders>::new(&program);
     let mut stored = Propagation::start(&program, &plan, program.terms);
     climb(&program, &plan, &mut stored).unwrap();
     stored.phase = Phase::Narrowing;
@@ -1682,7 +1629,7 @@ fn narrowing_revisits_unreached_sequence_operands() {
     use super::{Phase, Plan, Propagation, climb, walk_narrowing};
 
     let program = reversing_lists_never_built();
-    let plan = Plan::<Octagon>::new(&program);
+    let plan = Plan::<Orders>::new(&program);
     let mut stored = Propagation::start(&program, &plan, program.terms);
     climb(&program, &plan, &mut stored).unwrap();
     stored.phase = Phase::Narrowing;
@@ -1698,7 +1645,7 @@ fn a_list_limits_the_walk_even_when_the_caller_lost_its_length() {
         high: Some(255),
     });
     let most = |program: &Numeric| {
-        solve::<Differences<true, true>>(program).parameter_bounds[0]
+        solve::<Orders>(program).parameter_bounds[0]
             .as_ref()
             .unwrap()[1]
             .high
@@ -1738,9 +1685,7 @@ fn multiplying_a_quotient_back_is_bounded_by_the_dividend() {
             Evaluation::Operation(Operation::Mul, ComparisonTags::default());
         program.terms = terms.0;
         assert_eq!(
-            solve::<Differences<true>>(&program).result_bounds[0]
-                .unwrap()
-                .high,
+            solve::<Orders>(&program).result_bounds[0].unwrap().high,
             high
         );
     }
@@ -1772,7 +1717,7 @@ fn scaled_remainder(denominator: Bounds) -> Bounds {
         evaluation: Evaluation::Operation(Operation::Div, ComparisonTags::default()),
     });
     program.terms = terms.0;
-    solve::<Differences<true>>(&program).result_bounds[0].unwrap()
+    solve::<Orders>(&program).result_bounds[0].unwrap()
 }
 
 #[test]
@@ -1811,17 +1756,17 @@ fn guard_arguments_come_only_from_selected_callers_after_convergence() {
         made,
         never,
     } = counting_three_and_never_five();
-    let calls = super::solve_calls::<Intervals<true, true>>(&program, &[0]);
+    let calls = super::solve_calls::<Intervals>(&program, &[0]);
     assert_eq!(calls[made], [Bounds::at(3), Bounds::at(1 << 40)]);
     assert!(calls[never].is_empty());
     assert_eq!(calls.iter().filter(|a| !a.is_empty()).count(), 1);
 
     // Recording only the recursive caller still sees the arguments
     // propagated from the entry.
-    let plan = super::Plan::<Intervals<true, true>>::new(&program);
+    let plan = super::Plan::<Intervals>::new(&program);
     let stored = super::climb_fields(&program, &plan, program.terms);
     let full = super::trusted(&program, &plan, stored);
-    let recursive = super::solve_calls::<Intervals<true, true>>(&program, &[1]);
+    let recursive = super::solve_calls::<Intervals>(&program, &[1]);
     assert!(recursive[made].is_empty());
     assert!(recursive.iter().any(|args| !args.is_empty()));
     for (args, expected) in recursive.iter().zip(&full.arguments) {

@@ -4,13 +4,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::Bounds;
+use crate::domain::{Bound, Constraint, Domain, INFINITE, SIGNS, Sign, node};
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
     ArithmeticRecognition, Arm, Block, Built, Call, CallExit, CallRecognition, ComparisonTags,
     Evaluation, Field, FieldBinding, FloatBounds, Kind, MatchImplications, Numeric, SlotBounds,
     Statement, Term, Test, Var,
 };
-use crate::octagon::{Bound, Constraint, Domain, INFINITE, SIGNS, Sign, node};
 use crate::packs::{Layout, PackPosition};
 
 use super::state::{Joined, Record, Scope, Shape, State};
@@ -237,7 +237,7 @@ struct FunctionWalk<'a, D> {
 
 impl<D: Domain> FunctionWalk<'_, D> {
     fn finish(mut self, body: &Block) -> WalkResult<D> {
-        let computed = if !D::DIRECT_FACTS || self.induction(true) {
+        let computed = if self.induction(true) {
             self.block(body, Continuation::Return)
         } else {
             Bounds::NOTHING
@@ -346,8 +346,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let Kind::Call(call) = &term.kind else {
             return true;
         };
-        if D::DIRECT_FACTS
-            && let Some([a, b, _]) = self.plan.extents.rectangle(call)
+        if let Some([a, b, _]) = self.plan.extents.rectangle(call)
             && let Some(&Some(limit)) = self.numeric.result_length_limits.get(call.callee)
         {
             // Even a nonempty seed only reduces space for the product.
@@ -402,11 +401,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
 
     fn define(&mut self, level: Var, term: &Term) {
         let definition = defined_by(term);
-        if D::DIRECT_FACTS {
-            self.record_index(level, definition);
-            if let Some(source) = self.forwarded(term) {
-                self.coordinates.forward(level, source);
-            }
+        self.record_index(level, definition);
+        if let Some(source) = self.forwarded(term) {
+            self.coordinates.forward(level, source);
         }
         self.defined.push(definition);
     }
@@ -631,10 +628,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
                         self.between(level, args[0], None, Some(0));
                         self.between(level, args[1], None, Some(0));
                     }
-                    (Some(Operation::Mod), _) if D::DIRECT_FACTS && stored(1).low > 0 => {
+                    (Some(Operation::Mod), _) if stored(1).low > 0 => {
                         self.between(level, args[1], None, Some(-1));
                     }
-                    (Some(op @ (Operation::Mul | Operation::Div)), _) if D::DIRECT_FACTS => {
+                    (Some(op @ (Operation::Mul | Operation::Div)), _) => {
                         if let Some(limit) = self.scale_limit(op, args) {
                             self.between(level, limit, None, Some(0));
                         }
@@ -645,7 +642,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                             self.between(level, high, None, Some(-1));
                         }
                     }
-                    (None, None) if D::DIRECT_FACTS => {
+                    (None, None) => {
                         if let Some((param, offset)) = self.plan.counted_results[*callee]
                             .as_ref()
                             .and_then(super::counted_result::Length::related_to)
@@ -661,8 +658,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     _ => {}
                 }
             }
-            Kind::Match { on, arms, .. } if D::DIRECT_FACTS => self.selection(level, *on, arms),
-            Kind::Const { .. } | Kind::Match { .. } => {}
+            Kind::Match { on, arms, .. } => self.selection(level, *on, arms),
+            Kind::Const { .. } => {}
         }
     }
 
@@ -712,9 +709,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
     /// Numbers that differ, one of them no greater than the other, are
     /// strictly ordered.
     fn order_strictly(&mut self, a: Var, b: Var) -> bool {
-        if !D::DIRECT_FACTS {
-            return true;
-        }
         [(a, b), (b, a)].into_iter().all(|(less, more)| {
             self.difference(less, more) > 0
                 || self.constrain(Constraint::difference(less, more, -1))
@@ -798,8 +792,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     fn term(&mut self, term: &Term, after: Continuation) -> Bounds {
         self.result_implications = None;
         self.result_record = None;
-        if D::DIRECT_FACTS
-            && let Kind::Call(call) = &term.kind
+        if let Kind::Call(call) = &term.kind
             && call
                 .recognition
                 .arithmetic
@@ -943,10 +936,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             (None, None) if let Some(Some(join)) = self.plan.joins.get(callee) => join
                 .length(&stored, self.fields, self.elements(args[0]))
                 .and(self.length.unwrap_or(Bounds::ANY)),
-            (None, None)
-                if D::DIRECT_FACTS
-                    && let Some(length) = &self.plan.counted_results[callee] =>
-            {
+            (None, None) if let Some(length) = &self.plan.counted_results[callee] => {
                 self.result_record =
                     if self.tracks_list_result(callee) && self.covered(callee, args, &stored) {
                         self.called_record(callee)
@@ -978,7 +968,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 self.results[callee].unwrap_or(Bounds::NOTHING)
             }
         };
-        if D::DIRECT_FACTS && !computed.is_nothing() {
+        if !computed.is_nothing() {
             computed = self.direct_result(arithmetic, call.recognition.sequence, args, computed);
             computed = self.grid_result(arithmetic, call.recognition.sequence, args, computed);
             if let Some(ArithmeticRecognition {
@@ -1065,7 +1055,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let Some(facts) = self.numeric.returned_lengths.get(callee) else {
             return result;
         };
-        if !D::DIRECT_FACTS || result.is_nothing() {
+        if result.is_nothing() {
             return result;
         }
         for piece in &facts.pieces {
@@ -1083,9 +1073,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn called_record(&self, callee: usize) -> Option<Rc<Record>> {
-        if D::DIRECT_FACTS
-            && let Some(Some(record)) = self.numeric.external_records.get(callee)
-        {
+        if let Some(Some(record)) = self.numeric.external_records.get(callee) {
             return Some(Rc::new(Record::of(record.ctor, record.fields.clone())));
         }
         match &self.result_bounds[callee] {
@@ -1234,15 +1222,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let inputs = self.unmodified_inputs(callee, args, stored.to_vec());
         let mut entry = Entry::new::<D>(args.len(), &self.layouts[callee]);
         entry.merge_inputs(&inputs, None, None);
-        if D::DIRECT_FACTS {
-            entry.merge_induction(
-                &inputs.values,
-                inputs.relations.as_ref(),
-                &inputs.products,
-                self.plan.loops[callee].as_ref(),
-                None,
-            );
-        }
+        entry.merge_induction(
+            &inputs.values,
+            inputs.relations.as_ref(),
+            &inputs.products,
+            self.plan.loops[callee].as_ref(),
+            None,
+        );
         let read = self.plan.read(
             callee,
             Known {
@@ -1552,7 +1538,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
 
     fn comparison(&self, op: Operation, tags: ComparisonTags, args: &[Var]) -> Implications {
         let mut implications = compared(op, tags, args);
-        if D::DIRECT_FACTS && self.plan.extents.coordinates(self.id) {
+        if self.plan.extents.coordinates(self.id) {
             // Keep the comparison of the underlying values even when the sums
             // themselves are local to a short-circuiting arm.
             for (_, said) in &mut implications {
@@ -1924,10 +1910,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
 
     fn enter(&mut self, on: Var, arm: &Arm) -> bool {
         self.state.narrowed.clear();
-        self.entered(on, arm)
-            && (!D::DIRECT_FACTS || self.induction(false))
-            && self.backward()
-            && (!D::DIRECT_FACTS || self.induction(false))
+        self.entered(on, arm) && self.induction(false) && self.backward() && self.induction(false)
     }
 
     // For a <= b, a² <= a*b <= b². Use the two ends separately:
