@@ -79,7 +79,7 @@ pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program
 pub(crate) fn lower_reporting(
     optimized: &barb::Optimized,
     routines: &Routines,
-    mut report: Option<&mut super::Report>,
+    report: Option<&mut super::Report>,
 ) -> Result<Program, String> {
     let program = optimized.program();
     let facts = optimized.facts();
@@ -91,7 +91,6 @@ pub(crate) fn lower_reporting(
         &demand.carries,
         routines.word(),
         routines.length().high,
-        report.as_deref_mut(),
     );
     let demand = demand.with_bounded_fields(&stored)?;
     let (mut machine, main) = entry_program(program, &demand, routines)?;

@@ -32,13 +32,6 @@ impl Report {
     }
 
     fn write_lists(&self, out: &mut Formatter<'_>) -> fmt::Result {
-        if !self.families.shown.is_empty() {
-            writeln!(out, "\nStored list families")?;
-            for (at, family) in self.families.shown.iter().enumerate() {
-                writeln!(out, "Family {}", at + 1)?;
-                family.fmt(out)?;
-            }
-        }
         if !self.stored_lists.is_empty() {
             writeln!(out, "\nStored text layouts")?;
             for layout in &self.stored_lists {

@@ -65,19 +65,6 @@ main!
   Host effects: unknown via write!
   Storage: append to unique buffer, may grow (1 site)
 
-Stored list families
-Family 1
-  Places: List<Str> elements
-  First join: strings.fn:2, definition of texts
-  Stored length: at most 2
-  Distinct constants: 2
-  Read or written by index: strings.fn:11, definition of start main!
-  Unique: skipped — ownership could not be proved for every stored value (strings.fn:8, source expression in texts)
-  Slices of one source: skipped — the slices do not have one outer list to hold their source (strings.fn:2, definition of texts)
-  Bounded: eligible
-  Fixed: skipped — stored lengths are not always equal (strings.fn:8, source expression in texts)
-  Interned: eligible
-
 Stored text layouts
 List<Str>.Cons field 1: bounded, 3 bytes, length at most 2 (strings.fn:8)
 

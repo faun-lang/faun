@@ -18,7 +18,7 @@ use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, 
 mod lent;
 use lent::Lent;
 
-/// Record buffer uses before removing claims that need no runtime work.
+/// Insert claims, then remove those that need no runtime work.
 /// `walks_borrow` says whether the target gives up a chain of cells in no
 /// stack, which a loop walking down cells it borrows relies on.
 pub(crate) fn insert(
@@ -26,7 +26,6 @@ pub(crate) fn insert(
     word_bits: u16,
     heap: super::natural::Heap,
     walks_borrow: bool,
-    report: Option<&mut super::Report>,
     watch: super::Watch<'_>,
 ) -> Program {
     let mut source = source.clone();
@@ -34,9 +33,6 @@ pub(crate) fn insert(
     let source = &source;
     let placed = place(source, word_bits, heap);
     watch("place", &placed);
-    if let Some(report) = report {
-        report.observe_buffer_uses(&placed);
-    }
     let elided = elide(&placed, word_bits);
     watch("elide", &elided);
     elided

@@ -1,8 +1,8 @@
 //! Record layout choices and function contracts where the pipeline makes them.
 
 use std::collections::{BTreeMap, BTreeSet};
+mod accesses;
 mod effects;
-mod families;
 mod memory;
 pub use effects::Effect as MemoryEffect;
 pub use memory::StorageSite;
@@ -21,7 +21,6 @@ use crate::targets::CallAbi;
 pub struct Report {
     abi: CallAbi,
     source_functions: BTreeMap<String, ResultStorage>,
-    families: families::ReportFamilies,
     pub(in crate::ir) stored_lists: Vec<String>,
     stored_accesses: Vec<(String, String)>,
     values: Vec<ValueLayout>,
@@ -33,7 +32,6 @@ pub struct Report {
 #[derive(Debug)]
 struct ValueLayout {
     bounds: Vec<String>,
-    source: barb::TypeId,
     object: Option<TypeId>,
     name: String,
     form: &'static str,
@@ -229,7 +227,6 @@ impl Report {
         {
             return None;
         }
-        self.families.shown.clear();
         self.stored_lists.clear();
         self.stored_accesses
             .retain(|(function, _)| function == name);
@@ -329,8 +326,6 @@ impl Report {
             })
             .collect();
         self.objects.sort_by(|a, b| a.name.cmp(&b.name));
-        self.families
-            .finish(&self.values, &self.objects, config.word_bits);
     }
 
     /// Include variants that survived Barb's sweep.
@@ -458,7 +453,6 @@ fn describe_value(
         .or_else(|| range.map(|_| leaves.iter().map(|&class| bytes_of(class, word_bits)).sum()));
     Some(ValueLayout {
         bounds: demand.facts.field_summary(demand.program, ty),
-        source: ty,
         object: object_type(storage, leaves),
         name: source_name(demand.program, ty).to_owned(),
         form,

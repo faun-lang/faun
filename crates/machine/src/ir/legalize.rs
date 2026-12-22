@@ -67,7 +67,6 @@ pub(crate) fn legalize_reporting(
         config.word_bits,
         config.heap,
         config.reference_counts == natural::ReferenceCounts::Inline,
-        report.as_deref_mut(),
         &mut |_, _| {},
     );
     validate_between_passes(&placed).map_err(|error| format!("after placing claims: {error}"))?;
