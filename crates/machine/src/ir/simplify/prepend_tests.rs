@@ -48,7 +48,8 @@ enum Join {
 #[test]
 fn appends_fresh_elements_in_source_order() {
     for (size, skip, len, ownership, expected, fused) in [
-        (2, 0, 2, Ownership::Unique, 912u64, true),
+        (1, 0, 1, Ownership::Unique, 91u64, true),
+        (2, 0, 2, Ownership::Unique, 912, true),
         (4, 0, 4, Ownership::Unique, 91_234, true),
         (5, 0, 5, Ownership::Unique, 912_345, false),
         (3, 1, 2, Ownership::Unique, 923, false),

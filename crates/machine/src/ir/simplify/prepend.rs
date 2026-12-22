@@ -372,7 +372,9 @@ impl Simplify<'_> {
         let source = rebuild.source();
         let (mut from, mut first, count) = (piece.buffer, piece.start, piece.len);
         let count = self.number(count)?;
-        if !(1..=4).contains(&count) || (append && count == 1) {
+        // A byte copied after the list can join the copies beside it.
+        let lone_byte = append && count == 1 && super::super::fronts::byte_shape(source, shape);
+        if !(1..=4).contains(&count) || lone_byte {
             return None;
         }
         // Bound the number of inlined pushes. Verify the exact view at
