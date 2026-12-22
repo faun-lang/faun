@@ -23,6 +23,16 @@ as a question. Use `is_`, `has_` or `can_` for a property, as in `is_empty`.
 A verb or quantifier can stand alone, as in `xs.contains(x)` and
 `xs.all(test)`.
 
+**Name the target when the verb alone leaves it unclear.** On a `Result`,
+`map` transforms the value in `Ok` and `map_error` transforms the reason in
+`Error`. On a map, `map_values` leaves the keys alone.
+
+**Use `set` for a supplied value and `map` for a transformation.**
+`set_error(reason)` gives any error a fixed reason. `map_error(f)` computes
+one from the original reason. Both leave `Ok` unchanged. Use `update` for a
+function applied at one key or index. Reserve `replace` for an operation
+that also returns the displaced value and `swap` for exchanging two values.
+
 **A name is long enough that no comment is needed, and no longer.**
 `slots_per_frame`, not `n`.
 
@@ -46,7 +56,9 @@ choice and the same ending for the same rule.
 its index. `map_with_state` carries state between calls. Use `append` to
 add an element at the end of a list.
 
-**Use `with_` when a constructor lets the caller override a default.**
+**Name constructors for what they produce.** `Map.empty`, `Map.grouped`
+and `Map.counted` describe the resulting map. Use `with_` when the caller
+overrides a default.
 `Map.with_seed(seed)` creates an empty map with the given hash seed.
 
 **Use standard words in names and prose.** Choose the simplest word that
@@ -172,6 +184,9 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
   `keep_if`, `drop_if`.
 - **Use the same relative order on related types.** For example, both
   `Map` and `SortedMap` have `insert`, `update`, `update_or`, then `remove`.
+- **On numbers, put numeric conversions after parsing, before arithmetic.**
+  Keep conversions from the same type together, as in `from_nat` and
+  `round_of_nat`. Put bit patterns, byte encodings and text formats later.
 - **Finish with general methods** such as `equals`, `hash_into` and
   `inspect`.
 
