@@ -212,6 +212,7 @@ const CLEANUP: &[Pass] = &[
     ("inline-helpers", super::normalize::inline_helpers),
     ("reread", super::normalize::reread),
     ("filled", super::filled::filled),
+    ("leaves", super::leaves::leaves),
 ];
 
 // Count callers only after sweeping unreachable definitions. Replacing a

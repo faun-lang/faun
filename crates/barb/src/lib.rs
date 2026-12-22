@@ -53,6 +53,7 @@ mod inline;
 mod inplace;
 mod instances;
 mod interchange;
+mod leaves;
 mod lift;
 mod list_elements;
 pub mod list_flow;
@@ -76,8 +77,8 @@ mod rules;
 mod scoped;
 mod seed;
 mod sequence;
-mod slice;
 mod signed;
+mod slice;
 mod solve;
 mod specialize;
 mod split;
@@ -99,8 +100,8 @@ pub use affine::{Affine, AffineTerm};
 pub use bounds::{BitwiseMerge, Bounds};
 pub(crate) use budget::FoldLimits;
 pub use const_eval::{ConstEvalError, ConstEvaluator, EvaluatedConstant};
-
 pub use signed::{SignedSum, SignedTerm};
+
 pub use budget::LimitExceeded;
 pub use builder::Builder;
 pub use constant::{
