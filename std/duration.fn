@@ -70,14 +70,14 @@ Duration : [Duration(Int)].(
   sub(Duration(a), Duration(b)) -> Duration(a - b)
   expect Duration.of_seconds(1) - Duration.of_milliseconds(1500) == Duration.of_milliseconds(-500)
 
-  # Multiplies the duration by an integer.
+  # Scales the duration by an integer factor.
   #
-  # Write the duration on the left of `*`. A negative factor reverses its sign.
-  mul : (Duration, Int) -> Duration
-  mul(Duration(count), factor) -> Duration(count * factor)
-  expect Duration.of_milliseconds(250) * 4 == Duration.of_seconds(1)
-  expect Duration.of_seconds(1) * -2 == Duration.of_seconds(-2)
-  expect Duration.of_seconds(-1) * 0 == Duration.zero
+  # A negative factor reverses the sign. The result never overflows.
+  scale : (Duration, Int) -> Duration
+  scale(Duration(count), factor) -> Duration(count * factor)
+  expect Duration.of_milliseconds(250).scale(4) == Duration.of_seconds(1)
+  expect Duration.of_seconds(1).scale(-2) == Duration.of_seconds(-2)
+  expect Duration.of_seconds(-1).scale(0) == Duration.zero
 
   # Returns the length as a whole number of nanoseconds, exactly.
   to_nanoseconds : Duration -> Int

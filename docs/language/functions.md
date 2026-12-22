@@ -115,9 +115,9 @@ a [test](patterns.md#tests). `|` is also "the first that succeeded" on
 **Give an operator one obvious meaning.** Follow the laws its symbol
 suggests. The compiler does not check them.
 
-Arithmetic usually takes two values of the same type and returns that
-type. To scale a duration by an integer, write `duration * 4`. Reversing
-the operands would call the number's `mul`, which takes another number.
+In the standard library, `+`, `-`, `*`, `/` and `%` take two values of the
+same type and return that type. Prefer a named method when the types
+differ, as in `duration.scale(4)`.
 
 Each type has only one `sub`. For a timestamp, subtraction could mean
 measuring elapsed time or moving back by a duration. Use
