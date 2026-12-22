@@ -68,7 +68,7 @@ fn button_lights_led_and_sleeps_between() {
     );
 }
 
-/// The program is asleep in `sleep_milliseconds!` when pin 1 changes, and waits for it
+/// The program is asleep in `sleep!` when pin 1 changes, and waits for it
 /// only after. Both pins' changes return, each once, then the time does.
 #[test]
 fn waits_keep_changes_and_return_each_once() {
@@ -77,14 +77,14 @@ fn waits_keep_changes_and_return_each_once() {
         "import std.host {Pull.*, Source.*}
 
         waits!(host, first, second, left, seen) -> (
-          one = host.wait!([Changed(first, 1), Changed(second, 2), After(50, 3)])
+          one = host.wait!([Changed(first, 1), Changed(second, 2), After(Duration.of_milliseconds(50), 3)])
           if left == 0 then seen * 4 + one else waits!(host, first, second, left - 1, seen * 4 + one)
         )
 
         main!(host) -> (
           first = host.pins.a2.input!(Down)
           second = host.pins.d1.input!(Up)
-          host.timer.sleep_milliseconds!(20)
+          host.timer.sleep!(Duration.of_milliseconds(20))
           seen = waits!(host, first, second, 2, 0)
           host.exit!(U8.wrap(seen))
         )",
@@ -116,7 +116,7 @@ const PULL: &str = "import std.host {Pull.*, Source.*}
       level = pin.input!(Up)
       before = level.is_high!()
       drive.low!()
-      woken = host.wait!([Changed(level, True), After(100, False)])
+      woken = host.wait!([Changed(level, True), After(Duration.of_milliseconds(100), False)])
       after = level.is_high!()
       if before & woken & !after then 1 else 0
     )
@@ -144,7 +144,7 @@ fn exits_with_computed_status() {
         collatz! : (Timer, U32, U32) => U32
         collatz!(_, 1, steps) -> steps
         collatz!(timer, n, steps) -> (
-          timer.sleep_milliseconds!(1)
+          timer.sleep!(Duration.of_milliseconds(1))
           collatz!(timer, if n % 2 == 0 then n / 2 else n * 3 + 1, steps + 1)
         )
 
@@ -166,7 +166,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
         "lists",
         100,
         "build!(timer, n, kept) -> (
-          timer.sleep_milliseconds!(1)
+          timer.sleep!(Duration.of_milliseconds(1))
           if n == 0 then kept else build!(timer, n - 1, [n * n, *kept])
         )
 
@@ -184,7 +184,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
         start = List.range(40).map(|n| U8.wrap(n * 7))
 
         shift!(timer, n, bytes) -> (
-          timer.sleep_milliseconds!(1)
+          timer.sleep!(Duration.of_milliseconds(1))
           if n == 0 then bytes else shift!(timer, n - 1, bytes.drop(1).concat(bytes.keep(9)).keep(40))
         )
 
@@ -198,7 +198,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
         "text",
         216,
         "say!(timer, n, text) -> (
-          timer.sleep_milliseconds!(1)
+          timer.sleep!(Duration.of_milliseconds(1))
           if n == 0 then text else say!(timer, n - 1, \"${text}${n},\")
         )
 
@@ -212,7 +212,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
         "factorial",
         32,
         "fact!(timer, n, acc) -> (
-          timer.sleep_milliseconds!(1)
+          timer.sleep!(Duration.of_milliseconds(1))
           if n == 0 then acc else fact!(timer, n - 1, acc * n)
         )
 
@@ -226,7 +226,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
         "churn",
         135,
         "turn!(timer, n, kept) -> (
-          timer.sleep_milliseconds!(1)
+          timer.sleep!(Duration.of_milliseconds(1))
           next = List.range(n % 37).map(|k| k * n)
           if n == 0 then kept else turn!(timer, n - 1, [next, *kept].keep(20))
         )
@@ -241,7 +241,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
         "a full heap",
         2,
         "more!(timer, n, kept) -> (
-          timer.sleep_milliseconds!(1)
+          timer.sleep!(Duration.of_milliseconds(1))
           if n == 0 then kept else more!(timer, n - 1, [n, *kept])
         )
 
