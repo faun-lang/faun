@@ -101,7 +101,7 @@ compile_template : (Str, Str) -> Result(Str, TemplateError)
 compile_template(name, source) -> compile_template_checked(template_valid_name(name), name, source)
 
 compile_template_checked : (Bool, Str, Str) -> Result(Str, TemplateError)
-compile_template_checked(False, _, _) -> Err(InvalidTemplateName)
+compile_template_checked(False, _, _) -> Error(InvalidTemplateName)
 compile_template_checked(True, name, source) -> (
   _ = template_validate_context(source.to_utf8(), TemplateTextContext)?
   Ok(template_module(name, template_parse(source.to_utf8())?))
@@ -117,16 +117,16 @@ compile_template_checked(True, name, source) -> (
 # skip an interpolation are computed, so `template_validate_read` takes them.
 template_validate_context : (List(U8), TemplateHtmlContext) -> Result(Bool, TemplateError)
 template_validate_context([], TemplateTextContext) -> Ok(True)
-template_validate_context([], _) -> Err(UnclosedHtmlTag)
+template_validate_context([], _) -> Error(UnclosedHtmlTag)
 template_validate_context(['{', '{', '{', *rest], TemplateTextContext) ->
   template_validate_read(template_read_until(rest, ['}', '}', '}'], []), TemplateTextContext, UnclosedRawInterpolation)
-template_validate_context(['{', '{', '{', *], _) -> Err(UnsafeInterpolationContext)
-template_validate_context(['{', '{', *], TemplateTagContext) -> Err(UnsafeInterpolationContext)
+template_validate_context(['{', '{', '{', *], _) -> Error(UnsafeInterpolationContext)
+template_validate_context(['{', '{', *], TemplateTagContext) -> Error(UnsafeInterpolationContext)
 template_validate_context(['{', '{', *rest], context) ->
   template_validate_read(template_read_until(rest, ['}', '}'], []), context, UnclosedInterpolation)
 template_validate_context(['{', '%', *rest], TemplateTextContext) ->
   template_validate_read(template_read_until(rest, ['%', '}'], []), TemplateTextContext, UnexpectedBlockTag)
-template_validate_context(['{', '%', *], _) -> Err(UnsafeBlockContext)
+template_validate_context(['{', '%', *], _) -> Error(UnsafeBlockContext)
 template_validate_context(['<', *rest], TemplateTextContext) -> template_validate_context(rest, TemplateTagContext)
 template_validate_context(['<', *rest], context) -> template_validate_context(rest, context)
 template_validate_context(['>', *rest], TemplateTagContext) -> template_validate_context(rest, TemplateTextContext)
@@ -141,7 +141,7 @@ template_validate_context([_, *rest], context) -> template_validate_context(rest
 
 # A skipped interpolation either fails to close or resumes after its end.
 template_validate_read : (TemplateRead, TemplateHtmlContext, TemplateError) -> Result(Bool, TemplateError)
-template_validate_read(TemplateNotFound, _, error) -> Err(error)
+template_validate_read(TemplateNotFound, _, error) -> Error(error)
 template_validate_read(TemplateFound(_, after), context, _) -> template_validate_context(after, context)
 
 # Blocks are deliberately one level deep in this version. Their bodies still
@@ -163,20 +163,20 @@ template_parse(['{', '%', ' ', 'i', 'f', ' ', *rest]) ->
   template_if_open(template_read_until(rest, "%}".to_utf8(), []))
 template_parse(['{', '%', ' ', 'f', 'o', 'r', ' ', *rest]) ->
   template_for_open(template_read_until(rest, "%}".to_utf8(), []))
-template_parse(['{', '%', *]) -> Err(UnexpectedBlockTag)
+template_parse(['{', '%', *]) -> Error(UnexpectedBlockTag)
 template_parse([byte, *rest]) -> Ok(template_prepend_text(byte, template_parse(rest)?))
 
 # Each block helper matches the read result in its head — the remainder rode
 # out of `read_until` below the opening delimiter, so recursing on it descends.
 template_block_raw : TemplateRead -> Result(List(TemplateNode), TemplateError)
-template_block_raw(TemplateNotFound) -> Err(UnclosedRawInterpolation)
+template_block_raw(TemplateNotFound) -> Error(UnclosedRawInterpolation)
 template_block_raw(TemplateFound(expression, after)) -> (
   trimmed = template_nonempty_trimmed(expression.to_utf8())?
   Ok(template_parse(after)?.prepend(TemplateRawInterpolation(trimmed)))
 )
 
 template_block_interp : TemplateRead -> Result(List(TemplateNode), TemplateError)
-template_block_interp(TemplateNotFound) -> Err(UnclosedInterpolation)
+template_block_interp(TemplateNotFound) -> Error(UnclosedInterpolation)
 template_block_interp(TemplateFound(expression, after)) -> (
   trimmed = template_nonempty_trimmed(expression.to_utf8())?
   Ok(template_parse(after)?.prepend(TemplateInterpolation(trimmed)))
@@ -185,12 +185,12 @@ template_block_interp(TemplateFound(expression, after)) -> (
 # `{% if … %}`: read the condition, require it non-empty, read to `{% endif %}`,
 # then parse both arms and continue past the block.
 template_if_open : TemplateRead -> Result(List(TemplateNode), TemplateError)
-template_if_open(TemplateNotFound) -> Err(UnclosedConditional)
+template_if_open(TemplateNotFound) -> Error(UnclosedConditional)
 template_if_open(TemplateFound(condition, after_open)) ->
   template_if_expr(template_trim(condition.to_utf8()), after_open)
 
 template_if_expr : (List(U8), List(U8)) -> Result(List(TemplateNode), TemplateError)
-template_if_expr([], after_open) -> Err(EmptyBlockExpression)
+template_if_expr([], after_open) -> Error(EmptyBlockExpression)
 template_if_expr([first, *condition_rest], after_open) ->
   template_if_end(
     template_read_until(after_open, "{% endif %}".to_utf8(), []),
@@ -198,7 +198,7 @@ template_if_expr([first, *condition_rest], after_open) ->
   )
 
 template_if_end : (TemplateRead, List(U8)) -> Result(List(TemplateNode), TemplateError)
-template_if_end(TemplateNotFound, condition) -> Err(UnclosedConditional)
+template_if_end(TemplateNotFound, condition) -> Error(UnclosedConditional)
 template_if_end(TemplateFound(body, after), condition) -> (
   TemplateIfBody(true_bytes, false_bytes) = template_if_body(body.to_utf8())
   true_nodes = template_parse_inline(true_bytes)?
@@ -209,17 +209,17 @@ template_if_end(TemplateFound(body, after), condition) -> (
 # `{% for … %}`: read the header, split it into item and expression, read to
 # `{% endfor %}`, then parse the body and continue.
 template_for_open : TemplateRead -> Result(List(TemplateNode), TemplateError)
-template_for_open(TemplateNotFound) -> Err(UnclosedList)
+template_for_open(TemplateNotFound) -> Error(UnclosedList)
 template_for_open(TemplateFound(header, after_open)) ->
   template_for_header(template_list_header(header.to_utf8()), after_open)
 
 template_for_header : (TemplateListHeader, List(U8)) -> Result(List(TemplateNode), TemplateError)
-template_for_header(TemplateListHeaderInvalid, after_open) -> Err(MalformedListHeader)
+template_for_header(TemplateListHeaderInvalid, after_open) -> Error(MalformedListHeader)
 template_for_header(TemplateListHeaderFound(item, expression), after_open) ->
   template_for_end(template_read_until(after_open, "{% endfor %}".to_utf8(), []), item, expression)
 
 template_for_end : (TemplateRead, List(U8), List(U8)) -> Result(List(TemplateNode), TemplateError)
-template_for_end(TemplateNotFound, item, expression) -> Err(UnclosedList)
+template_for_end(TemplateNotFound, item, expression) -> Error(UnclosedList)
 template_for_end(TemplateFound(body, after), item, expression) -> (
   body_nodes = template_parse_inline(body.to_utf8())?
   Ok(template_parse(after)?.prepend(TemplateList(item, expression, body_nodes)))
@@ -231,21 +231,21 @@ template_parse_inline(['{', '{', '{', *rest]) ->
   template_inline_raw(template_read_until(rest, ['}', '}', '}'], []))
 template_parse_inline(['{', '{', *rest]) ->
   template_inline_interp(template_read_until(rest, ['}', '}'], []))
-template_parse_inline(['{', '%', *]) -> Err(UnexpectedBlockTag)
+template_parse_inline(['{', '%', *]) -> Error(UnexpectedBlockTag)
 template_parse_inline([byte, *rest]) -> Ok(template_prepend_text(byte, template_parse_inline(rest)?))
 
 # The read result carries the remainder; matching it in a head lets the parse
 # continue past the interpolation. The remainder rode out of `read_until` two
 # constructors below `{{{`, so the recursion descends across the helper.
 template_inline_raw : TemplateRead -> Result(List(TemplateNode), TemplateError)
-template_inline_raw(TemplateNotFound) -> Err(UnclosedRawInterpolation)
+template_inline_raw(TemplateNotFound) -> Error(UnclosedRawInterpolation)
 template_inline_raw(TemplateFound(expression, after)) -> (
   trimmed = template_nonempty_trimmed(expression.to_utf8())?
   Ok(template_parse_inline(after)?.prepend(TemplateRawInterpolation(trimmed)))
 )
 
 template_inline_interp : TemplateRead -> Result(List(TemplateNode), TemplateError)
-template_inline_interp(TemplateNotFound) -> Err(UnclosedInterpolation)
+template_inline_interp(TemplateNotFound) -> Error(UnclosedInterpolation)
 template_inline_interp(TemplateFound(expression, after)) -> (
   trimmed = template_nonempty_trimmed(expression.to_utf8())?
   Ok(template_parse_inline(after)?.prepend(TemplateInterpolation(trimmed)))
@@ -279,7 +279,7 @@ template_list_header_parts([item_first, *item_rest], [expression_first, *express
 template_read_until : (List(U8), List(U8), List(U8)) -> TemplateRead
 template_read_until(bytes, delimiter, reversed)
   if template_starts_with(bytes, delimiter) then
-  TemplateFound(template_text(reversed.reverse()), bytes.drop(delimiter.len()))
+  TemplateFound(template_text(reversed.reverse()), bytes.drop(delimiter.size()))
 template_read_until([], _, _) -> TemplateNotFound
 template_read_until([byte, *rest], delimiter, reversed) ->
   template_read_until(rest, delimiter, reversed.prepend(byte))
@@ -301,7 +301,7 @@ template_nonempty_trimmed : List(U8) -> Result(List(U8), TemplateError)
 template_nonempty_trimmed(bytes) -> template_nonempty(template_trim(bytes))
 
 template_nonempty : List(U8) -> Result(List(U8), TemplateError)
-template_nonempty([]) -> Err(EmptyInterpolation)
+template_nonempty([]) -> Error(EmptyInterpolation)
 template_nonempty([first, *rest]) -> Ok(rest.prepend(first))
 
 template_trim : List(U8) -> List(U8)
@@ -457,13 +457,13 @@ expect template_render_node(
 ).equals("(model.ok.select(Html.fragment([Html.dangerously_raw(\"yes\")]) Html.fragment([Html.dangerously_raw(\"no\")])))")
 expect compile_template("page", "<p>{{ name }}</p>").is_ok()
 expect compile_template("page", "<a href=\"{{ url }}\">link</a>").is_ok()
-expect compile_template("page", "<a href={{ url }}>link</a>").is_err()
-expect compile_template("page", "<{{ tag }}>content</{{ tag }}>").is_err()
-expect compile_template("page", "<div class=\"{{{ classes }}}\"></div>").is_err()
-expect compile_template("page", "<div {% if active %}class=\"active\"{% endif %}></div>").is_err()
-expect compile_template("page", "<div class=\"unfinished").is_err()
-expect compile_template("page", "{% if ok %}{% if nested %}no{% endif %}{% endif %}").is_err()
-expect compile_template("9page", "hello").is_err()
+expect compile_template("page", "<a href={{ url }}>link</a>").is_error()
+expect compile_template("page", "<{{ tag }}>content</{{ tag }}>").is_error()
+expect compile_template("page", "<div class=\"{{{ classes }}}\"></div>").is_error()
+expect compile_template("page", "<div {% if active %}class=\"active\"{% endif %}></div>").is_error()
+expect compile_template("page", "<div class=\"unfinished").is_error()
+expect compile_template("page", "{% if ok %}{% if nested %}no{% endif %}{% endif %}").is_error()
+expect compile_template("9page", "hello").is_error()
 expect compile_template("when", "hello").is_ok()
-expect compile_template("page", "{{ }}").is_err()
-expect compile_template("page", "{{ name").is_err()
+expect compile_template("page", "{{ }}").is_error()
+expect compile_template("page", "{{ name").is_error()

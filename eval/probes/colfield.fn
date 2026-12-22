@@ -24,6 +24,6 @@ main!(host) -> (
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
   bodies = built(n)
   total = List.range(8).fold(0, |sum, _| bodies.fold(sum, |sum, body| (sum * 31 + body.mass) % 65521))
-  host.println!("${bodies.len()} ${mixed(bodies, total)}")
+  host.println!("${bodies.size()} ${mixed(bodies, total)}")
   host.exit!(0)
 )

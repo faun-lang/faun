@@ -13,6 +13,6 @@ import knock {run!}
 main!(host) -> (
   host.windows.open!("Knock", 320, 240) is (
     Ok(window) then host.exit!(run!(host, window))
-    Err(_) then host.exit!(1)
+    Error(_) then host.exit!(1)
   )
 )

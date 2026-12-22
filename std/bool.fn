@@ -1,4 +1,4 @@
-# Concrete Boolean utilities. Equality is `cmp`'s, derived with it.
+# A truth value, `False` or `True`. In comparisons, `False` comes first.
 
 import hasher {Hasher}
 
@@ -70,7 +70,7 @@ Bool : [False, True].(
   expect True.to_int() == 1
 
   # Compares two values, with `False` before `True`.
-  cmp : (Bool, Bool) -> Order
+  compare : (Bool, Bool) -> Order
 
   # Returns `"True"` or `"False"`, the value as it is written.
   inspect : Bool -> Str

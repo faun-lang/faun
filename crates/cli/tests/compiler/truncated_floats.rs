@@ -81,10 +81,10 @@ fn program() -> (Package, String) {
         "
         show : Result(Int, [NotFinite]) -> Str
         show(Ok(n)) -> n.inspect()
-        show(Err(NotFinite)) -> \"NotFinite\"
+        show(Error(NotFinite)) -> \"NotFinite\"
 
         main!(host) -> (
-          zero = host.args!().len() - 1
+          zero = host.args!().size() - 1
         ",
     );
     let mut expected = String::new();

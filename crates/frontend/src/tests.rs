@@ -1093,7 +1093,7 @@ fn rejects_misplaced_returns() {
 /// `{}`.
 #[test]
 fn parses_arm_values_and_returns() {
-    let bound = "f(r) -> (\n  y = r is (\n    Ok(v) then v\n    Err(e) return 0\n  )\n  y\n)\n";
+    let bound = "f(r) -> (\n  y = r is (\n    Ok(v) then v\n    Error(e) return 0\n  )\n  y\n)\n";
     assert!(parse(bound).is_ok());
     let alone = "f(x) -> (\n  x is (\n    0 return 1\n    _ then {}\n  )\n  0\n)\n";
     let (tree, written) = body(alone);
@@ -1101,7 +1101,7 @@ fn parses_arm_values_and_returns() {
         matches!(lines(&tree, written)[0], Statement::Value(arms) if tree.is_unit_valued(arms)),
         "arms on a line of their own go on with nothing"
     );
-    let error = parse("f(r) -> g(r is (\n  Ok(v) then v\n  Err(_) return 0\n))\n").unwrap_err();
+    let error = parse("f(r) -> g(r is (\n  Ok(v) then v\n  Error(_) return 0\n))\n").unwrap_err();
     assert!(
         error.message.contains("this arm cannot return early"),
         "{error}"

@@ -140,7 +140,7 @@ const SQUARES: &str = r#"
 
 const WORDS: &str = r#"
     longest : List(List(U8)) -> Nat
-    longest(words) -> words.fold(0, |most, word| if word.len() > most then word.len() else most)
+    longest(words) -> words.fold(0, |most, word| if word.size() > most then word.size() else most)
 
     main!(host) -> (
       args = host.args!()

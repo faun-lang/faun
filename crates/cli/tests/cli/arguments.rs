@@ -30,7 +30,7 @@ fn argument_preserves_non_utf8_bytes() {
             target,
             r#"main!(host) -> (
               args = host.args!()
-              turned = U8.wrap(65).rotate_left(args.len() * 8)
+              turned = U8.wrap(65).rotate_left(args.size() * 8)
               _ = host.stdout.write_some!([turned])
               args = host.args!()
               argument = args.get(1).ok_or([])
@@ -55,7 +55,7 @@ fn stdin_runner_passes_non_utf8_arguments() {
             app({args, stdin: _}) -> Str.from_utf8(args.get(1).ok_or([]))",
         );
         assert_eq!(ran.status.code(), Some(0), "{target}");
-        assert_eq!(ran.stdout, b"Err(InvalidUtf8)\n", "{target}");
+        assert_eq!(ran.stdout, b"Error(InvalidUtf8)\n", "{target}");
         assert!(ran.stderr.is_empty(), "{target}: {ran:?}");
     }
 }
@@ -83,10 +83,10 @@ fn arguments_stay_as_they_were() {
         "late-arguments",
         r#"main!(host) -> (
           args = host.args!()
-          host.println!("${args.len()}")
+          host.println!("${args.size()}")
           opened = host.files.open!("there is no such file", Read)
           none = opened is (
-            Err(_) then "none"
+            Error(_) then "none"
             Ok(file) then held!(file)
           )
           args = host.args!()

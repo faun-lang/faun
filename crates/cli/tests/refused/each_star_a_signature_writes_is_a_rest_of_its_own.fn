@@ -1,4 +1,4 @@
 # Each `*` is a rest its caller chooses, so the two would show alike were
 # their rests not numbered.
 longer : (List({x: Nat, *}), List({x: Nat, *}), Bool) -> Nat
-longer(a, b, first) -> (if first then a else b).len()
+longer(a, b, first) -> (if first then a else b).size()

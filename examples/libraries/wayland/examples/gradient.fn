@@ -26,7 +26,7 @@ main!(host) -> (
       host.println!("drew ${drawn} frames")
       host.exit!(0)
     )
-    Err(_) then (
+    Error(_) then (
       window.close!()
       host.exit!(1)
     )
@@ -37,7 +37,7 @@ main!(host) -> (
 # `last` are drawn, where `last` is not zero, and returns how many it drew.
 drawn! : (Host, Watcher, WaylandWindow, Nat, Nat) => Nat
 drawn!(host, watcher, window, count, last) -> (
-  watcher.wait!(Duration.of_secs(3600))
+  watcher.wait!(Duration.of_seconds(3600))
   (heard, events) = window.events!()
   events.each!(|event| host.println!(described(event)))
   if events.contains(CloseRequested) | (last != 0 & count >= last) return (

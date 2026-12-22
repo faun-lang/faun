@@ -7,5 +7,5 @@ Lamp : [On, Off].(
 flipped : Nat -> Nat
 flipped(n) -> (
   toggled = |lamp| lamp.toggle()
-  [].map(toggled).len() + n
+  [].map(toggled).size() + n
 )

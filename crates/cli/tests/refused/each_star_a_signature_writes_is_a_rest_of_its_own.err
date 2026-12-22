@@ -1,7 +1,7 @@
 error: these `if` branches have incompatible types
  --> each_star_a_signature_writes_is_a_rest_of_its_own.fn:4:46
   |
-4 | longer(a, b, first) -> (if first then a else b).len()
+4 | longer(a, b, first) -> (if first then a else b).size()
   |                                       -      ^ expected one type, found another
   |                                       |
   |                                       expected because of this

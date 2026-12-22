@@ -48,9 +48,9 @@ Input : List(U8).(
   # Consumes the expected byte, or returns `ParserExpectedByte`
   # if it is missing or differs.
   byte : (Input, U8) -> Result(Read(U8), ParserError)
-  byte(Input([]), expected) -> Err(ParserExpectedByte(expected))
+  byte(Input([]), expected) -> Error(ParserExpectedByte(expected))
   byte(Input([found, *rest]), expected) if found.equals(expected) then Ok(Read(found, Input(rest)))
-  byte(Input([found, *]), expected) -> Err(ParserExpectedByte(expected))
+  byte(Input([found, *]), expected) -> Error(ParserExpectedByte(expected))
 
   # Reads a nonempty run of ASCII digits, leaving the next byte unread.
   # Returns `ParserExpectedNat` if no digit starts the input.
@@ -117,7 +117,7 @@ parse_all(text, parser) -> (
 
 parse_all_rest : (a, List(U8)) -> Result(a, ParserError)
 parse_all_rest(value, []) -> Ok(value)
-parse_all_rest(value, [_, *]) -> Err(ParserTrailingInput)
+parse_all_rest(value, [_, *]) -> Error(ParserTrailingInput)
 
 # `seen` records whether any digit has been consumed, so the end-of-input and
 # non-digit shapes dispatch on it; a digit extends the value and marks it seen.
@@ -125,7 +125,7 @@ parser_read_nat : (List(U8), Nat, Bool) -> Result(Read(Nat), ParserError)
 parser_read_nat([byte, *rest], value, _) if byte.is_digit() then
   parser_read_nat(rest, value.mul(10).add(byte.to_nat().sub('0')), True)
 parser_read_nat(input, value, True) -> Ok(Read(value, Input(input)))
-parser_read_nat(_, _, False) -> Err(ParserExpectedNat)
+parser_read_nat(_, _, False) -> Error(ParserExpectedNat)
 
 parser_line_inputs : List(List(U8)) -> List(Input)
 parser_line_inputs([]) -> []
@@ -161,7 +161,7 @@ parser_map_reads([(value, input), *rest], convert) ->
 parser_finish_reads : List((a, Input)) -> Result(List(a), ParserError)
 parser_finish_reads([]) -> Ok([])
 parser_finish_reads([(value, Input([])), *rest]) -> Ok(parser_finish_reads(rest)?.prepend(value))
-parser_finish_reads(_) -> Err(ParserTrailingInput)
+parser_finish_reads(_) -> Error(ParserTrailingInput)
 
 # Plain conversion and splitting remain useful when a format is already
 # naturally chunk-oriented.
@@ -182,10 +182,10 @@ to_nat(digits) -> to_nat_go(digits, 0, False)
 
 to_nat_go : (List(U8), Nat, Bool) -> Result(Nat, [NotADigit])
 to_nat_go([], value, True) -> Ok(value)
-to_nat_go([], value, False) -> Err(NotADigit)
+to_nat_go([], value, False) -> Error(NotADigit)
 to_nat_go([h, *t], value, seen)
   if h.is_digit() then to_nat_go(t, value.mul(10).add(h.to_nat().sub('0')), True)
-  else Err(NotADigit)
+  else Error(NotADigit)
 
 parser_example_pair : Input -> Result(Read({left: Nat, right: Nat}), ParserError)
 parser_example_pair(input) -> (
@@ -213,8 +213,8 @@ expect parser_example_rows("2x3x4\n1x1x10\n") == Ok([
   {left: 2, middle: 3, right: 4},
   {left: 1, middle: 1, right: 10}
 ])
-expect parser_example_rows("2x3x").is_err()
-expect parser_example_rows("2x3x4oops").is_err()
-expect parse_all("3x", parser_example_pair).is_err()
+expect parser_example_rows("2x3x").is_error()
+expect parser_example_rows("2x3x4oops").is_error()
+expect parse_all("3x", parser_example_pair).is_error()
 expect split(['a', ',', ',', 'b'], ',') == [['a'], [], ['b']]
 expect to_nat(['4', '2']).is_ok()

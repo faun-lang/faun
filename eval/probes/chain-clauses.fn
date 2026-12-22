@@ -9,11 +9,11 @@ Fault = [Unreadable, TooLarge]
 
 # The last digit of `i`, unreadable at every multiple of 11.
 digit : Nat -> Result(Nat, Fault)
-digit(i) -> if i % 11 == 0 then Err(Unreadable) else Ok(i % 10)
+digit(i) -> if i % 11 == 0 then Error(Unreadable) else Ok(i % 10)
 
 # A digit scaled, too large where it is 7.
 scaled : Nat -> Result(Nat, Fault)
-scaled(7) -> Err(TooLarge)
+scaled(7) -> Error(TooLarge)
 scaled(d) -> Ok(d * 3 + 1)
 
 reading : Nat -> Result(Nat, Fault)
@@ -22,11 +22,11 @@ reading(i) -> added(digit(i))
 # A digit's reading: it scaled, and added to that, where both are read.
 added : Result(Nat, Fault) -> Result(Nat, Fault)
 added(Ok(d)) -> plus(d, scaled(d))
-added(Err(fault)) -> Err(fault)
+added(Error(fault)) -> Error(fault)
 
 plus : (Nat, Result(Nat, Fault)) -> Result(Nat, Fault)
 plus(d, Ok(s)) -> Ok(d + s)
-plus(_, Err(fault)) -> Err(fault)
+plus(_, Error(fault)) -> Error(fault)
 
 main!(host) -> (
   args = host.args!()

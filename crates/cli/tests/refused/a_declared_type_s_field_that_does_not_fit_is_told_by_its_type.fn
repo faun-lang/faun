@@ -1,5 +1,5 @@
 count : List(Nat) -> Nat
-count(xs) -> xs.len()
+count(xs) -> xs.size()
 
 main!(host) -> (
   args = host.args!()

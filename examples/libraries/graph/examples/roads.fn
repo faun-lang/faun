@@ -19,7 +19,7 @@ towns = ["Ashby", "Bexley", "Crewe", "Dover", "Exeter", "Fenwick"]
 roads : UnGraph(Nat)
 roads = (
   lengths = [(0, 1, 7), (0, 2, 9), (0, 3, 14), (1, 2, 10), (2, 3, 2), (3, 4, 9)]
-  UnGraph.from_weighted_edges(towns.len(), lengths)
+  UnGraph.from_weighted_edges(towns.size(), lengths)
 )
 
 # The town at `node`, or its number where the caller has no name for it.
@@ -38,7 +38,7 @@ route(from, to) -> (
 
 expect route(0, 4) == Ok("Ashby -> Crewe -> Dover -> Exeter (20)")
 expect route(4, 0) == Ok("Exeter -> Dover -> Crewe -> Ashby (20)")
-expect route(0, 5) == Err(Unreachable)
+expect route(0, 5) == Error(Unreachable)
 expect components(roads) == [[0, 1, 2, 3, 4], [5]]
 expect bfs(roads, 4).map(name) == ["Exeter", "Dover", "Ashby", "Crewe", "Bexley"]
 expect dfs(roads, 0).map(name) == ["Ashby", "Bexley", "Crewe", "Dover", "Exeter"]

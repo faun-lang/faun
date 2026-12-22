@@ -16,8 +16,8 @@ main!(host) -> (
   host.windows.open!("Square", 320, 240) is (
     Ok(window) then run!(host, window, start, step, color) is (
       Ok(_) then host.exit!(0)
-      Err(_) then host.exit!(1)
+      Error(_) then host.exit!(1)
     )
-    Err(_) then host.exit!(1)
+    Error(_) then host.exit!(1)
   )
 )

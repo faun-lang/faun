@@ -13,7 +13,7 @@ sorted : List(Item) -> List(Item)
 sorted([]) -> []
 sorted(one is [_]) -> one
 sorted(items) -> (
-  (front, back) = items.split_at(items.len() / 2)
+  (front, back) = items.split_at(items.size() / 2)
   merged(sorted(front), sorted(back), [])
 )
 

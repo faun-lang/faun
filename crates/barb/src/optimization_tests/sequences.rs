@@ -1199,7 +1199,7 @@ struct Step {
 }
 
 /// `name(list, bound, built)`: `built` with what `step` appends for each
-/// element of `list`, in order: a fold written front to back, as `filter`
+/// element of `list`, in order: a fold written front to back, as `keep_if`
 /// and `map` become.
 fn fold_walk(
     p: &mut Program,

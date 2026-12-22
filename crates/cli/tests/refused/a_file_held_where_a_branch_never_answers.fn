@@ -7,10 +7,10 @@ main!(host) -> (
   opened is (
     Ok(file) then (
       args = host.args!()
-      n = if args.len() > 1 then 3 else host.exit!(2)
+      n = if args.size() > 1 then 3 else host.exit!(2)
       closed = file.close!()
       host.exit!(U8.wrap(n))
     )
-    Err(_) then host.exit!(4)
+    Error(_) then host.exit!(4)
   )
 )

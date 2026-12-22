@@ -1,8 +1,0 @@
-error: `Size` declares both `equals` and `cmp`
- --> an_ordered_type_s_equals_is_its_cmp_s.fn:4:3
-  |
-4 |   equals : (Size, Size) -> Bool
-  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  |
-  = note: two values are equal when `cmp` returns `Eq`
-  = help: remove `equals`

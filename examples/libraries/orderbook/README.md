@@ -8,7 +8,7 @@ The book takes any order type with an identifier, a quantity, a price and a
 side, and changes nothing of an order but its quantity. Each operation
 returns its result beside the book, as `Lru.get` does, so a caller who keeps
 only the returned book never makes the book be copied. A failed cancel or
-reduction returns the book unchanged rather than an `Err` in its place, for
+reduction returns the book unchanged rather than an `Error` in its place, for
 the same reason.
 
 Prices are kept in a sorted list per side, best last, so the book suits

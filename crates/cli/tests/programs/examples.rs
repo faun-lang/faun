@@ -87,9 +87,9 @@ fn streams_return_success_or_error() {
 
          status : Result({}, IoError) -> U8
          status(Ok({})) -> 0
-         status(Err(BrokenPipe)) -> 101
-         status(Err(NoSpace)) -> 102
-         status(Err(_)) -> 103",
+         status(Error(BrokenPipe)) -> 101
+         status(Error(NoSpace)) -> 102
+         status(Error(_)) -> 103",
     );
     let program = package.compile();
     let long = "ab".repeat(700);
@@ -120,7 +120,7 @@ fn helper_takes_stream_or_fake() {
         "fake-stream",
         "Marked : [Marked(Host, Nat)].(
            write! : (Marked, List(U8)) => Result({}, [Full])
-           write!(Marked(_, room), bytes) if bytes.len() > room then Err(Full)
+           write!(Marked(_, room), bytes) if bytes.size() > room then Error(Full)
            write!(Marked(host, _), bytes) -> (
              text = Str.from_utf8(bytes).ok_or(\"\")
              host.print!(\"<${text}>\")
@@ -140,7 +140,7 @@ fn helper_takes_stream_or_fake() {
            c = shout!(host.stdout, \"c\")
            d = shout!(Marked(host, 9), \"d\")
            full = say!(Marked(host, 1), \"too long\")
-           host.exit!(if full == Err(Full) & a == Ok({}) & d == Ok({}) then 0 else 1)
+           host.exit!(if full == Error(Full) & a == Ok({}) & d == Ok({}) then 0 else 1)
          )",
     );
     assert_eq!(
@@ -173,8 +173,8 @@ fn runners_print_result() {
     let checking = support::Package::new(
         "run-stdin",
         "check : {stdin: List(U8), *} -> Result(Nat, Str)
-         check({stdin, *}) if stdin.len() > 3 then Err(\"too long\")
-         check({stdin, *}) -> Ok(stdin.len())
+         check({stdin, *}) if stdin.size() > 3 then Error(\"too long\")
+         check({stdin, *}) -> Ok(stdin.size())
 
          main!(host) -> host.run_stdin!(check)",
     );
@@ -190,7 +190,7 @@ fn runners_print_result() {
         program.run(b"abcd"),
         Exited {
             status: 0,
-            written: "Err(\"too long\")\n".to_owned()
+            written: "Error(\"too long\")\n".to_owned()
         }
     );
 }
@@ -288,7 +288,7 @@ fn runners_pass_arguments() {
     let counting = support::Package::new(
         "run-args",
         "count : {args: List(List(U8))} -> Nat
-         count({args}) -> args.len()
+         count({args}) -> args.size()
 
          main!(host) -> host.run!(count)",
     );
@@ -318,7 +318,7 @@ fn runners_pass_arguments() {
         run(&second, &[]),
         Answered {
             status: Some(0),
-            written: "Err(OutOfBounds)\n".to_owned()
+            written: "Error(OutOfBounds)\n".to_owned()
         }
     );
 }
@@ -386,7 +386,7 @@ fn diverging_five_argument_call() {
          count!(host, a, b, c, d, e) -> (
            read = host.stdin.read_some!(4)
            read is Ok(chunk) else return host.exit!(1)
-           if chunk is Data(bytes) then count!(host, b, c, d, e, a + U16.wrap(bytes.len()))
+           if chunk is Data(bytes) then count!(host, b, c, d, e, a + U16.wrap(bytes.size()))
            else (
              host.println!((a.to_nat() + b.to_nat() + c.to_nat() + d.to_nat() + e.to_nat()).inspect())
              host.exit!(0)
@@ -417,7 +417,7 @@ fn arm_byte_prints_unchanged() {
         "arm-byte",
         "main!(host) -> (
            args = host.args!()
-           n = args.len() * 4030 + 1
+           n = args.size() * 4030 + 1
            bits = U64.wrap(n % 512).shift_left(n % 32)
            kept = if n % 32 < 23 then bits else bits.shift_right(32)
            host.println!(kept.to_nat().inspect())
@@ -485,7 +485,7 @@ fn write_shift_program(name: &str, width: u32) -> String {
 
          main!(host) -> (
            args = host.args!()
-           x = args.len() * 0x8421842184218421
+           x = args.size() * 0x8421842184218421
            w = {one}
            top = w << {last}
            host.println!([
@@ -499,7 +499,7 @@ fn write_shift_program(name: &str, width: u32) -> String {
            host.exit!(0)
          )",
         x = of("x"),
-        one = of("args.len()"),
+        one = of("args.size()"),
         last = width - 1,
         nat = if name == "Nat" { "w" } else { "w.to_nat()" },
     )
@@ -507,12 +507,12 @@ fn write_shift_program(name: &str, width: u32) -> String {
 
 /// Both sorts leave ties in the order given, so they agree.
 #[test]
-fn records_sort_by_key_or_cmp() {
+fn records_sort_by_key_or_compare() {
     let package = support::Package::new(
         "record-sort",
         "Item : {id: Nat, score: Nat}.(
-           cmp : (Item, Item) -> Order
-           cmp(Item(a), Item(b)) -> a.score.cmp(b.score).or(a.id.cmp(b.id))
+           compare : (Item, Item) -> Order
+           compare(Item(a), Item(b)) -> a.score.compare(b.score).or(a.id.compare(b.id))
          )
 
          items : Nat -> List({id: Nat, score: Nat})
@@ -520,7 +520,7 @@ fn records_sort_by_key_or_cmp() {
 
          main!(host) -> (
            args = host.args!()
-           n = 8 + args.len()
+           n = 8 + args.size()
            keyed = items(n).sort_on(|r| r.score).map(|r| r.id)
            written = items(n).map(|r| Item(r)).sort().map(|Item(r)| r.id)
            host.println!(\"${keyed} ${written == keyed}\")
@@ -560,7 +560,7 @@ fn reports_stack_overflow() {
 
          main!(host) -> (
            args = host.args!()
-           host.println!(again(10000000 + args.len()).inspect())
+           host.println!(again(10000000 + args.size()).inspect())
            host.exit!(0)
          )",
     );
@@ -581,7 +581,7 @@ fn reports_stack_overflow() {
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const WAITS: &str = "waits : {args: List(List(U8)), stdin: List(U8)} -> Nat
-    waits(input) -> input.stdin.len()
+    waits(input) -> input.stdin.size()
 
     main!(host) -> host.run_stdin!(waits)";
 
@@ -690,7 +690,7 @@ fn stdin_runner_passes_input() {
         "both : {args: List(List(U8)), stdin: List(U8)} -> Str
          both({args, stdin}) -> (
            text = Str.from_utf8(stdin).ok_or(\"\")
-           \"${args.len()} ${text}\"
+           \"${args.size()} ${text}\"
          )
 
          main!(host) -> host.run_stdin!(both)",
@@ -724,7 +724,7 @@ fn stdin_runner_passes_input() {
         run(&named, &[], "y"),
         Answered {
             status: Some(0),
-            written: "Err(OutOfBounds)\n".to_owned()
+            written: "Error(OutOfBounds)\n".to_owned()
         }
     );
 }
@@ -1007,7 +1007,7 @@ fn open_returns_error_kind() {
          )
 
          said! : (Result(File, IoError), Result(File, IoError), Result(File, IoError), Result(File, IoError)) => Nat
-         said!(Err(NotFound), Err(AlreadyExists), Err(Escapes), Ok(file)) -> (
+         said!(Error(NotFound), Error(AlreadyExists), Error(Escapes), Ok(file)) -> (
            wrote = file.write!(\"!\".to_utf8())
            closed = file.close!()
            0
@@ -1025,7 +1025,7 @@ fn open_returns_error_kind() {
            closed = file.close!()
            0
          )
-         close_any!(Err(_)) -> 0",
+         close_any!(Error(_)) -> 0",
     );
     let files = [("here.txt".to_owned(), b"there".to_vec())].into();
     let ran = support::run_with_files(&package.entry(), files);
@@ -1052,7 +1052,7 @@ fn entropy_draws_exact_count() {
          )
 
          checked : (Result(List(U8), EntropyError), Result(List(U8), EntropyError), Result(List(U8), EntropyError), Result(List(U8), EntropyError)) -> U8
-         checked(Ok([]), Ok(a), Ok(b), Ok(big)) if a.len() == 32 & b.len() == 32 & big.len() == 100000 & a != b then 0
+         checked(Ok([]), Ok(a), Ok(b), Ok(big)) if a.size() == 32 & b.size() == 32 & big.size() == 100000 & a != b then 0
          checked(_, _, _, _) -> 1",
     );
     for target in ["x86_64-linux", "wasm32-wasi"] {
@@ -1165,7 +1165,7 @@ fn wall_clock_returns_time() {
 
          main!(host) -> (
            now = host.wall_clock.now!()
-           host.println!(\"${now.to_unix_nanos() / 1000000000} ${now.to_rfc3339()}\")
+           host.println!(\"${now.to_unix_nanoseconds() / 1000000000} ${now.to_rfc3339()}\")
            host.exit!(0)
          )",
     );
@@ -1211,14 +1211,14 @@ fn sleep_never_wakes_early() {
          main!(host) -> (
            clock = host.monotonic
            start = clock.now!()
-           slept = clock.sleep!(Duration.of_millis(20))
+           slept = clock.sleep!(Duration.of_milliseconds(20))
            after = clock.now!()
-           deadline = after.plus(Duration.of_millis(10))
+           deadline = after.plus(Duration.of_milliseconds(10))
            until = clock.sleep_until!(deadline)
            done = clock.now!()
            past = clock.sleep_until!(start)
-           negative = clock.sleep!(Duration.of_secs(-1))
-           long_enough = after.since(start) >= Duration.of_millis(20)
+           negative = clock.sleep!(Duration.of_seconds(-1))
+           long_enough = after.since(start) >= Duration.of_milliseconds(20)
            on_time = done >= deadline
            host.exit!((long_enough & on_time).select(0, 1))
          )",
@@ -1279,6 +1279,35 @@ fn effect_calls_callback_in_order() {
     }
 }
 
+#[test]
+fn try_each_stops_at_the_first_error() {
+    let package = support::Package::new(
+        "try-each",
+        r#"
+        main!(host) -> (
+          bytes = host.stdin.read_all!().ok_or([])
+          result = bytes.try_each!(|byte| (
+            host.print!("${byte}")
+            if byte == 2 then Error(Stopped(byte)) else Ok({})
+          ))
+          host.println!(" ${result}")
+          host.exit!(0)
+        )
+        "#,
+    );
+    let program = package.compile();
+    for (input, expected) in [
+        (&[][..], " Ok({})\n"),
+        (&[1, 3], "13 Ok({})\n"),
+        (&[2, 3], "2 Error(Stopped(2))\n"),
+        (&[1, 2, 3], "12 Error(Stopped(2))\n"),
+    ] {
+        let Exited { status, written } = program.run(input);
+        assert_eq!(status, 0);
+        assert_eq!(written, expected);
+    }
+}
+
 /// An empty list left by dropping too many must start inside its buffer, as
 /// a push writes before where it starts.
 #[test]
@@ -1287,7 +1316,7 @@ fn push_after_dropping_past_end() {
         "drop-past-end",
         "main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            left = [n].drop(300).drop(100)
            pushed = [n + 4, n + 5, *left]
            host.println!(\"${pushed.fold(0, |total, x| total * 100 + x) - n * 101}\")
@@ -1322,13 +1351,13 @@ fn constant_division_and_equality() {
 
          main!(host) -> (
            args = host.args!()
-           count = args.len() * 300
+           count = args.size() * 300
            small = List.range(count).all(|n| whole(n % 300))
            large = List.range(count).all(|n| whole(n * 1000003))
            same = List.range(count).count(|n| bytes.get(n % 5) == Ok('b'))
            different = List.range(count).count(|n| bytes.get(n % 5) != Ok('b'))
            args = host.args!()
-           host.println!(\"${small} ${large} ${same / args.len()} ${different / args.len()}\")
+           host.println!(\"${small} ${large} ${same / args.size()} ${different / args.size()}\")
            host.exit!(0)
          )",
     );
@@ -1396,7 +1425,7 @@ fn effect_lambda_writes_to_captured_file() {
                _ = file.close!()
                host.exit!(0)
              )
-             Err(_) then host.exit!(1)
+             Error(_) then host.exit!(1)
            )
          )",
     );
@@ -1431,7 +1460,7 @@ fn failed_read_returns_error() {
          )
 
          tried! : Result(File, OpenError) => U8
-         tried!(Err(_)) -> 1
+         tried!(Error(_)) -> 1
          tried!(Ok(file)) -> (
            got = file.read_some!(100)
            closed = file.close!()
@@ -1439,7 +1468,7 @@ fn failed_read_returns_error() {
          )
 
          said : Result(Chunk, ReadError) -> U8
-         said(Err(_)) -> 0
+         said(Error(_)) -> 0
          said(Ok(End)) -> 2
          said(Ok(Data(_))) -> 3",
     );
@@ -1465,7 +1494,7 @@ fn appends_are_linear() {
 
          main!(host) -> (
            values = built(20000, [])
-           host.exit!(U8.wrap(values.len() % 256 + values.get(19999).ok_or(9)))
+           host.exit!(U8.wrap(values.size() % 256 + values.get(19999).ok_or(9)))
          )",
     );
     assert_eq!(package.run(), 20000 % 256);
@@ -1505,18 +1534,18 @@ fn first_answer_stops_walk() {
 
          main!(host) -> (
            deep = [
-             leaves(60, 1).filter(|n| n % 2 == 1).first() == Ok(1152921504606846977),
+             leaves(60, 1).keep_if(|n| n % 2 == 1).first() == Ok(1152921504606846977),
              leaves(60, 2).map(|n| n % 1000).first() == Ok(952),
              !leaves(60, 3).is_empty(),
              leaves(60, 4).find(|n| n % 3 == 0) == Ok(4611686018427387906),
              leaves(60, 5).any(|n| n % 5 == 0),
            ]
            small = [
-             leaves(4, 1).filter(|n| n % 2 == 1).first() == Ok(17),
+             leaves(4, 1).keep_if(|n| n % 2 == 1).first() == Ok(17),
              leaves(4, 2).map(|n| n % 1000).first() == Ok(32),
              leaves(4, 4).find(|n| n % 3 == 0) == Ok(66),
-             leaves(4, 6).filter(|n| n > 200).first() == Err(Empty),
-             leaves(4, 7).find(|n| n > 200) == Err(NotFound),
+             leaves(4, 6).keep_if(|n| n > 200).first() == Error(Empty),
+             leaves(4, 7).find(|n| n > 200) == Error(NotFound),
              !leaves(4, 8).any(|n| n > 200),
            ]
            host.exit!(U8.wrap(deep.count(|held| held) * 10 + small.count(|held| held)))
@@ -1539,7 +1568,7 @@ fn joins_before_list_are_linear() {
 
          main!(host) -> (
            values = built(200000, [])
-           host.exit!(U8.wrap(values.len() % 256 + values.get(0).ok_or(9)))
+           host.exit!(U8.wrap(values.size() % 256 + values.get(0).ok_or(9)))
          )",
     );
     assert_eq!(package.run(), 400_000 % 256);

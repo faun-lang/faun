@@ -10,6 +10,9 @@
   arguments and the clock included.
 - **An effect may take an effectful callback,** `each!(words, |word|
   host.println!(word))`. Its parameter's type has `=>` and its name a `!`.
+  `each!` discards the callback's result. Use
+  `chunks.try_each!(|chunk| file.write!(chunk))` to stop at the first write
+  error and return it. The caller still closes the file.
 
 **Steps run left to right, inner first.** A step is a call with `!` or a `?`,
 and may stand anywhere in an expression except where it might be skipped: to
@@ -24,7 +27,7 @@ in `exit!` or in a runner such as `run!`:
 
 ```ruby ignore
 main!(host) -> (
-  host.println!("${host.args!().len()} arguments")
+  host.println!("${host.args!().size()} arguments")
   host.exit!(0)
 )
 ```
@@ -69,11 +72,13 @@ file, a use after closing, and a `?` that would leave one open.
 
 ## `dbg`
 
-`dbg(value)` returns `value`, and pure code may call it anywhere. Under
-`--debug` it also writes its position, the expression and the value to
-standard error. It promises nothing: the compiler may skip or merge pure
-work, and the writing with it. One left in is a warning. `--debug` changes
-nothing else, and there is no debug build.
+`dbg(value)` returns `value`. With `--debug` it also writes the source
+location, expression and value to standard error. Without the flag the
+compiler warns about the call.
+
+Pure code can call `dbg`. The compiler may skip or combine pure
+expressions, so the number of lines printed can vary. Use an effect
+when the output is part of the program's behaviour.
 
 ## Why?
 

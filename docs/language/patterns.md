@@ -54,8 +54,8 @@ describe(found) -> found is (
   Ok(0) then "nothing"
   Ok(n) if n < 10 then "few"
   Ok(_) then "many"
-  Err(Missing) then "missing"
-  Err(Invalid(code)) then "invalid ${code}"
+  Error(Missing) then "missing"
+  Error(Invalid(code)) then "invalid ${code}"
 )
 
 expect describe(Ok(3)) == "few"
@@ -73,20 +73,20 @@ binding, an [effect](effects.md) or an early return.
 half : Str -> Result(Nat, [Malformed, Odd])
 half(text) -> (
   n = Nat.from_str(text)?
-  n % 2 == 0 else return Err(Odd)
+  n % 2 == 0 else return Error(Odd)
   if n == 0 return Ok(0)
   Ok(n / 2)
 )
 
 expect half("8") == Ok(4)
-expect half("7") == Err(Odd)
-expect half("x") == Err(Malformed)
+expect half("7") == Error(Odd)
+expect half("x") == Error(Malformed)
 ```
 
 - **`condition else return value`** continues where the condition is true,
   with its names: `r is Ok(v) else return 0`.
 - **`if condition return value`** leaves on a case.
-- **`expr?`** leaves with an `Err`, or is what the `Ok` contains.
+- **`expr?`** leaves with an `Error`, or is what the `Ok` contains.
 
 They return from the clause or the lambda, not from the block. A `return`
 cannot hide inside an expression.

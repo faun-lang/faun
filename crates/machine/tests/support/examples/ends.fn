@@ -7,7 +7,7 @@ ends : List(Nat) -> Nat
 ends([*, 0]) -> 9
 ends([]) -> 0
 ends([only]) -> only
-ends([first, *middle, last]) -> first + middle.len() + last
+ends([first, *middle, last]) -> first + middle.size() + last
 
 last_byte : List(U8) -> U8
 last_byte([]) -> 0

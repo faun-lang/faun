@@ -42,9 +42,9 @@ fn records_of_numbers_are_not_counted() {
 
         main!(host) -> (
           args = host.args!()
-          n = U32.wrap(args.len())
+          n = U32.wrap(args.size())
           args = host.args!()
-          body = merged(args.len() + 3, {x: n, y: n * 3, vx: n + 1, vy: n + 2})
+          body = merged(args.size() + 3, {x: n, y: n * 3, vx: n + 1, vy: n + 2})
           host.exit!(U8.wrap(body.x + body.y + body.vx + body.vy))
         )
         ",
@@ -65,7 +65,7 @@ fn nat_fitting_a_word_is_not_counted() {
 
         main!(host) -> (
           args = host.args!()
-          host.exit!(U8.wrap(mixed(args.len() + 3, 5)))
+          host.exit!(U8.wrap(mixed(args.size() + 3, 5)))
         )
         ",
     );
@@ -86,7 +86,7 @@ fn unbounded_nat_is_counted() {
 
         main!(host) -> (
           args = host.args!()
-          host.exit!(U8.wrap(grown(args.len() + 3, 5)))
+          host.exit!(U8.wrap(grown(args.size() + 3, 5)))
         )
         ",
     );
@@ -107,7 +107,7 @@ fn read_only_cell_parameter_is_borrowed() {
 
             main!(host) -> (
               args = host.args!()
-              host.exit!(U8.wrap(repeated(build(args.len() + 3, 1), 3)))
+              host.exit!(U8.wrap(repeated(build(args.size() + 3, 1), 3)))
             )
             "
         ),
@@ -130,11 +130,11 @@ fn read_only_list_parameter_is_borrowed() {
 
         repeated : (List(U32), Nat) -> U32
         repeated(_, 0) -> 1
-        repeated(values, depth) -> repeated(values, depth - 1) * 3 + between(values, 0, values.len()) + repeated(values, depth - 1)
+        repeated(values, depth) -> repeated(values, depth - 1) * 3 + between(values, 0, values.size()) + repeated(values, depth - 1)
 
         main!(host) -> (
           args = host.args!()
-          values = List.range(args.len() + 9).map(|at| U32.wrap(at * at))
+          values = List.range(args.size() + 9).map(|at| U32.wrap(at * at))
           host.exit!(U8.wrap(repeated(values, 3)))
         )
         ",
@@ -159,7 +159,7 @@ fn row_read_from_borrowed_list_is_borrowed() {
 
         main!(host) -> (
           args = host.args!()
-          rows = List.range(8).map(|y| List.range(8).map(|x| U8.wrap(x * y + args.len())))
+          rows = List.range(8).map(|y| List.range(8).map(|x| U8.wrap(x * y + args.size())))
           host.exit!(sum(rows, 0, 64))
         )
         ",
@@ -187,7 +187,7 @@ fn nat_read_from_borrowed_cell_is_borrowed() {
 
         main!(host) -> (
           args = host.args!()
-          tree = build(args.len() + 3, 3)
+          tree = build(args.size() + 3, 3)
           root = tree is (
             Leaf then 0
             Node(_, key, _) then key
@@ -217,7 +217,7 @@ fn walk_down_borrowed_tree_is_borrowed() {
             "{TREE}
             found : (Tree, U32) -> Bool
             found(Leaf, _) -> False
-            found(Node(left, key, right), wanted) -> wanted.cmp(key) is (
+            found(Node(left, key, right), wanted) -> wanted.compare(key) is (
               Lt then found(left, wanted)
               Gt then found(right, wanted)
               Eq then True
@@ -225,7 +225,7 @@ fn walk_down_borrowed_tree_is_borrowed() {
 
             below : (Tree, U32) -> Tree
             below(Leaf, _) -> Leaf
-            below(Node(left, key, right), wanted) -> wanted.cmp(key) is (
+            below(Node(left, key, right), wanted) -> wanted.compare(key) is (
               Lt then below(left, wanted)
               Gt then below(right, wanted)
               Eq then Node(left, key, right)
@@ -233,7 +233,7 @@ fn walk_down_borrowed_tree_is_borrowed() {
 
             main!(host) -> (
               args = host.args!()
-              tree = build(args.len() + 3, 1)
+              tree = build(args.size() + 3, 1)
               host.exit!(if found(tree, 5) & found(tree, 6) & total(below(tree, 3)) > total(below(tree, 6)) then 1 else 0)
             )
             "
@@ -266,7 +266,7 @@ fn value_is_released_after_its_last_use() {
 
             main!(host) -> (
               args = host.args!()
-              host.exit!(U8.wrap(measured(args.len() + 3)))
+              host.exit!(U8.wrap(measured(args.size() + 3)))
             )
             "
         ),
@@ -300,7 +300,7 @@ fn replaced_piles(filler: &str, kept: &str) -> String {
 
     main!(host) -> (
       read = host.stdin.read_all!()
-      n = read.ok_or([]).len()
+      n = read.ok_or([]).size()
       piles = moved([Disk(1, Bottom), Bottom, Bottom], n, 0)
       host.println!(piles.map(size).sum().inspect())
       host.exit!(0)
@@ -351,9 +351,9 @@ fn stepped_tasks(fresh: &str) -> String {
 
     main!(host) -> (
       read = host.stdin.read_all!()
-      n = read.ok_or([]).len()
+      n = read.ok_or([]).size()
       tasks = stepped([{{count: 0, queue: []}}, {{count: 1, queue: []}}, {{count: 2, queue: []}}], n, 0)
-      host.println!(tasks.map(|task| task.count + task.queue.len()).sum().inspect())
+      host.println!(tasks.map(|task| task.count + task.queue.size()).sum().inspect())
       host.exit!(0)
     )
     "

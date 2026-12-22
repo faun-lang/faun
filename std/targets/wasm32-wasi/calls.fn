@@ -17,7 +17,7 @@ errors = Stream(2)
 
 # No error is more than 4095, so an answer that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)
-outcome(answer) -> if answer < 4294963201 then Ok(answer) else Err(4294967295 - (answer - 1))
+outcome(answer) -> if answer < 4294963201 then Ok(answer) else Error(4294967295 - (answer - 1))
 
 # What an answer opened, where the system answered one by opening something.
 opened : Nat -> Result(Handle, Nat)
@@ -25,7 +25,7 @@ opened(answer) -> handled(outcome(answer))
 
 handled : Result(Nat, Nat) -> Result(Handle, Nat)
 handled(Ok(number)) -> Ok(Handle(U32.wrap(number)))
-handled(Err(code)) -> Err(code)
+handled(Error(code)) -> Error(code)
 
 # The most bytes one read asks for.
 longest_read : Nat
@@ -38,7 +38,7 @@ longest_append = 2147479552
 # A name as WASI reads it, to its length. The runner may read a zero byte as
 # ending it, so none may be in it.
 path : Str -> Result(List(U8), OpenError)
-path(name) -> if name.to_utf8().contains(0) then Err(Other(28)) else Ok(name.to_utf8())
+path(name) -> if name.to_utf8().contains(0) then Error(Other(28)) else Ok(name.to_utf8())
 
 # Whether an error says only to ask again: a signal came first, or the name was
 # moving.

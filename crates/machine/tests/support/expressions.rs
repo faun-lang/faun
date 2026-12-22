@@ -103,7 +103,7 @@ fn program(expression: &str) -> String {
 
              main!(host) -> (
                args = host.args!()
-               count = args.len()
+               count = args.size()
                finish!(host, below(count, 32), count)
              )"
     )

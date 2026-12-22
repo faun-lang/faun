@@ -1,7 +1,7 @@
 error: this expression's result is discarded
  --> only_an_effect_stands_on_a_line_of_its_own.fn:2:3
   |
-2 |   [1, 2].len()
-  |   ^^^^^^^^^^^^ unused
+2 |   [1, 2].size()
+  |   ^^^^^^^^^^^^^ unused
   |
   = help: remove the line, or bind the value to a name

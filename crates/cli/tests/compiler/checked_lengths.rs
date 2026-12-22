@@ -15,7 +15,7 @@ fn checks_fused_range_length_once() {
 
         main!(host) -> (
           args = host.args!()
-          host.println!("${ways(args.len() + 2, 3)}")
+          host.println!("${ways(args.size() + 2, 3)}")
           host.exit!(0)
         )
         "#,
@@ -52,7 +52,7 @@ fn checked_index_reaches_the_replacement_inside_update() {
           n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
           j = Nat.from_utf8(args.get(2).ok_or([])).ok_or(1)
           xs = List.repeat(2, n)
-          ys = if j < xs.len() then xs.update(j, |x| x + 7) else xs
+          ys = if j < xs.size() then xs.update(j, |x| x + 7) else xs
           host.exit!(U8.wrap(ys.sum()))
         )
         ",

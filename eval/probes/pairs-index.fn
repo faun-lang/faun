@@ -6,7 +6,7 @@
 package {}
 
 dot : (List(Nat), List(Nat)) -> Nat
-dot(xs, ys) -> List.range(xs.len()).fold(0, |sum, i| sum + xs.get(i).ok_or(0) * ys.get(i).ok_or(0))
+dot(xs, ys) -> List.range(xs.size()).fold(0, |sum, i| sum + xs.get(i).ok_or(0) * ys.get(i).ok_or(0))
 
 main!(host) -> (
   args = host.args!()

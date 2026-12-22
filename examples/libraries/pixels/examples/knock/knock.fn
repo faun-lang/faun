@@ -24,7 +24,7 @@ run!(host, window) -> Poller.open!(host) is (
     (watching, watched) = poller.watch_window!(window, {})
     listened!(host, watching.add!(Interrupt(host.signals, {})), watched)
   )
-  Err(_) then (
+  Error(_) then (
     window.close!()
     1
   )
@@ -33,7 +33,7 @@ run!(host, window) -> Poller.open!(host) is (
 listened! : (Host, Poller({}), w) => U8 where Window(w)
 listened!(host, poller, window) -> host.listen.bind!({ip: Ip.loopback, port: 8080}) is (
   Ok(listener) then looped!(host, poller.add!(Accept(listener, {})), window, {lit: 0, asked: Unasked, shown: Unasked})
-  Err(_) then (
+  Error(_) then (
     host.println!("port 8080 is in use")
     ended!(poller, window)
     1
@@ -66,10 +66,10 @@ looped!(host, poller, window, room) -> poller.wait!() is (
         _ = stream.close!()
         {}
       )
-      Err(_) then {}
+      Error(_) then {}
     )
     host.println!("knock")
-    waiting = next.add!(Accept(listener, {})).add!(After(Duration.of_secs(1), {}))
+    waiting = next.add!(Accept(listener, {})).add!(After(Duration.of_seconds(1), {}))
     refreshed!(host, waiting, window, {lit: room.lit + 1, *room})
   )
   Fired(next, Timer(_)) then (

@@ -269,7 +269,7 @@ const PARSER: &str = "
     more : (Expr, List(U8)) -> Parsed
     more(left, ['+', *rest]) -> factor(rest) is (
       Ok((right, rest)) then more(Add(left, right), rest)
-      Err(_) then Err(Stopped)
+      Error(_) then Error(Stopped)
     )
     more(left, rest) -> Ok((left, rest))
 
@@ -280,10 +280,10 @@ const PARSER: &str = "
     )
     factor(['(', *rest]) -> sum(rest)? is (
       (inner, [')', *rest]) then Ok((Group(inner), rest))
-      _ then Err(Stopped)
+      _ then Error(Stopped)
     )
     factor([digit, *rest]) if digit.is_digit() then Ok((Number(U32.of_u8(digit - '0')), rest))
-    factor(_) -> Err(Stopped)
+    factor(_) -> Error(Stopped)
 
     value : Expr -> U32
     value(Number(n)) -> n
@@ -360,7 +360,7 @@ fn failed_parse_frees_its_partial_tree() {
         step : U8 -> U32
         step(byte) -> sum([byte + '1', '+', '-', '(', '2', '+', '3']) is (
           Ok((expr, _)) then weighted(expr, 1)
-          Err(_) then 1
+          Error(_) then 1
         )
         ",
     );
@@ -381,14 +381,17 @@ fn assert_parsed_into_cells(cost: &StepCost) {
 fn parsed_tree_returned_beside_an_error_is_built_in_cells() {
     let parser = PARSER
         .replace("Problem = [Stopped]", "Problem = [Stopped, Kept(Expr)]")
-        .replace("Err(_) then Err(Stopped)", "Err(_) then Err(Kept(left))");
+        .replace(
+            "Error(_) then Error(Stopped)",
+            "Error(_) then Error(Kept(left))",
+        );
     let cost = StepCost::of(&format!(
         "{parser}
         step : U8 -> U32
         step(byte) -> sum([byte + '1', '+', '-', '(', '2', '+', '3']) is (
           Ok((expr, _)) then value(expr)
-          Err(Kept(partial)) then value(partial)
-          Err(Stopped) then 0
+          Error(Kept(partial)) then value(partial)
+          Error(Stopped) then 0
         )
         "
     ));
@@ -406,9 +409,9 @@ fn parsed_tree_updated_while_it_is_read_is_built_in_cells() {
         step(byte) -> sum({WHOLE}) is (
           Ok((expr, _)) then more(expr, ['+', byte + '5']) is (
             Ok((longer, _)) then value(expr) + value(longer)
-            Err(_) then 0
+            Error(_) then 0
           )
-          Err(_) then 0
+          Error(_) then 0
         )
         "
     ));
@@ -429,7 +432,7 @@ fn parsed_tree_whose_subtree_is_kept_is_built_in_cells() {
         step : U8 -> U32
         step(byte) -> sum({WHOLE}) is (
           Ok((expr, _)) then value(inside(expr))
-          Err(_) then 0
+          Error(_) then 0
         )
         "
     ));
@@ -446,7 +449,7 @@ fn parsed_tree_read_by_a_reader_of_counted_cells_is_built_in_cells() {
         step : U8 -> U32
         step(byte) -> sum({WHOLE}) is (
           Ok((expr, _)) then value(expr) + [Number(U32.of_u8(byte)), Number(7)].map(value).sum()
-          Err(_) then 0
+          Error(_) then 0
         )
         "
     ));

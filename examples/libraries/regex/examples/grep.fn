@@ -13,8 +13,8 @@ import regex {Regex}
 
 # Each matching line, numbered from one, its matches in brackets.
 marked : (Regex, Str) -> List(Str)
-marked(regex, text) -> text.lines().enumerate()
-  .filter(|(_, line)| regex.is_match(line))
+marked(regex, text) -> text.lines().with_index()
+  .keep_if(|(_, line)| regex.is_match(line))
   .map(|(at, line)| "${at + 1}: ${bracketed(regex, line)}")
 
 # `line` with each match between brackets, copying what lies between matches.
@@ -22,7 +22,7 @@ bracketed : (Regex, Str) -> Str
 bracketed(regex, line) -> (
   bytes = line.to_utf8()
   (out, from) = regex.find_all(line).fold(([], 0), |(out, from), {start, end, *}| (
-    (out.concat(bytes.drop(from).take(start - from)).append('[').concat(bytes.drop(start).take(end - start)).append(']'), end)
+    (out.concat(bytes.drop(from).keep(start - from)).append('[').concat(bytes.drop(start).keep(end - start)).append(']'), end)
   ))
   Str.from_utf8(out.concat(bytes.drop(from))).ok_or(line)
 )
@@ -32,8 +32,8 @@ app(input) -> (
   input.args is [_, pattern_bytes] else return "usage: grep PATTERN < TEXT"
   Str.from_utf8(pattern_bytes) is Ok(pattern) else return "error: pattern is not UTF-8"
   Regex.compile(pattern) is (
-    Ok(regex) then Str.from_utf8(input.stdin).map_ok(|text| marked(regex, text).join("\n")).ok_or("error: standard input is not UTF-8")
-    Err(BadPattern({at, problem})) then "error: ${problem} at byte ${at} of `${pattern}`"
+    Ok(regex) then Str.from_utf8(input.stdin).map(|text| marked(regex, text).join("\n")).ok_or("error: standard input is not UTF-8")
+    Error(BadPattern({at, problem})) then "error: ${problem} at byte ${at} of `${pattern}`"
   )
 )
 

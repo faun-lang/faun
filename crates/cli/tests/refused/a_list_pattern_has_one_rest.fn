@@ -3,5 +3,5 @@ middle([_, *inner, _]) -> inner
 middle(_) -> []
 
 split : List(Nat) -> Nat
-split([*front, 0, *back]) -> front.len()
+split([*front, 0, *back]) -> front.size()
 split(_) -> 0

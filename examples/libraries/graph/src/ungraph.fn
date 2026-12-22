@@ -24,10 +24,10 @@ UnGraph(e) : {adjacency: List(List(Edge(e))), given: List((Nat, Nat, e))}.(
   )
 
   node_count : UnGraph(e) -> Nat
-  node_count(UnGraph({adjacency, *})) -> adjacency.len()
+  node_count(UnGraph({adjacency, *})) -> adjacency.size()
 
   edge_count : UnGraph(e) -> Nat
-  edge_count(UnGraph({given, *})) -> given.len()
+  edge_count(UnGraph({given, *})) -> given.size()
 
   # Every edge once, as it was given: `(one end, other end, weight)`.
   edges : UnGraph(e) -> List((Nat, Nat, e))

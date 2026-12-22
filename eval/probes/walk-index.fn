@@ -7,7 +7,7 @@ package {}
 
 summed : (List(Nat), Nat, Nat) -> Nat
 summed(xs, i, total) -> (
-  if i >= xs.len() return total
+  if i >= xs.size() return total
   summed(xs, i + 1, total + xs.get(i).ok_or(0))
 )
 

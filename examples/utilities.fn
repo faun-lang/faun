@@ -5,7 +5,7 @@ mapped : List(Nat)
 mapped = [1, 2, 3].map(|n| increment(n))
 
 combined : Result(Nat, Str)
-combined = Ok(20).map_ok(|n| n + 22)
+combined = Ok(20).map(|n| n + 22)
 
 signed_sum : Int
 signed_sum = -2 + 3

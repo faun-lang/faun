@@ -1,4 +1,4 @@
 Card : {rank : Nat}.(
-  cmp : (Card, Card) -> Nat
-  cmp(a, b) -> a.rank.cmp(b.rank)
+  compare : (Card, Card) -> Nat
+  compare(a, b) -> a.rank.compare(b.rank)
 )

@@ -1,5 +1,5 @@
 import std.host {Host}
 
 first : List(a) -> Result(a, [Empty])
-first([]) -> Err(Nope)
+first([]) -> Error(Nope)
 first([h, *_]) -> Ok(h)

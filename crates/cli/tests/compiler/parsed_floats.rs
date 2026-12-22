@@ -15,13 +15,13 @@ fn program() -> Package {
         show64 : Str -> Str
         show64(line) -> F64.from_str(line) is (
           Ok(x) then x.to_bits().to_nat().inspect()
-          Err(Malformed) then "Malformed"
+          Error(Malformed) then "Malformed"
         )
 
         show32 : Str -> Str
         show32(line) -> F32.from_str(line) is (
           Ok(x) then x.to_bits().to_nat().inspect()
-          Err(Malformed) then "Malformed"
+          Error(Malformed) then "Malformed"
         )
 
         main!(host) -> (

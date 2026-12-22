@@ -11,7 +11,7 @@ Role : [Pawn, Knight, Bishop, Rook, Queen, King].(
 # What a pawn may become on the last rank, the strongest first.
 promotions : List(Role)
 promotions = [Queen, Rook, Bishop, Knight]
-expect promotions.len() == 4
+expect promotions.size() == 4
 
 # The role's small letter, as UCI writes a promotion and FEN a black
 # piece: `p`, `n`, `b`, `r`, `q` or `k`.
@@ -33,7 +33,7 @@ role_of_letter(letter) -> letter.to_ascii_lower() is (
   'r' then Ok(Rook)
   'q' then Ok(Queen)
   'k' then Ok(King)
-  _ then Err(Malformed)
+  _ then Error(Malformed)
 )
 expect role_of_letter('Q') == Ok(Queen)
-expect role_of_letter('x') == Err(Malformed)
+expect role_of_letter('x') == Error(Malformed)

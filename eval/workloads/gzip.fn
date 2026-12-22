@@ -19,9 +19,9 @@ report : List(U8) -> Str
 report(input) -> decompress(compress(input, Level.default)) is (
   Ok(back) then (
     trip = if back == input then "matched" else "differed"
-    "length ${back.len()}\ncrc32 ${crc32(back)}\nround trip ${trip}"
+    "length ${back.size()}\ncrc32 ${crc32(back)}\nround trip ${trip}"
   )
-  Err(_) then "round trip failed"
+  Error(_) then "round trip failed"
 )
 
 expect report([]) == "length 0\ncrc32 0\nround trip matched"

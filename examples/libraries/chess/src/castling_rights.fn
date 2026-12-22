@@ -51,22 +51,22 @@ CastlingRights : {white_king: Bool, white_queen: Bool, black_king: Bool, black_q
   from_str(text) -> (
     rights = text.to_utf8().try_fold(none, |rights, letter| (
       (color, side) = granted(letter)?
-      if rights.has(color, side) then Err(Malformed) else Ok(rights.with(color, side))
+      if rights.has(color, side) then Error(Malformed) else Ok(rights.with(color, side))
     ))?
-    if rights.to_fen() == text then Ok(rights) else Err(Malformed)
+    if rights.to_fen() == text then Ok(rights) else Error(Malformed)
   )
   expect CastlingRights.from_str("Kq") == Ok(CastlingRights.none.with(White, KingSide).with(Black, QueenSide))
   expect CastlingRights.from_str("-") == Ok(CastlingRights.none)
-  expect CastlingRights.from_str("qK") == Err(Malformed)
-  expect CastlingRights.from_str("KK") == Err(Malformed)
-  expect CastlingRights.from_str("") == Err(Malformed)
+  expect CastlingRights.from_str("qK") == Error(Malformed)
+  expect CastlingRights.from_str("KK") == Error(Malformed)
+  expect CastlingRights.from_str("") == Error(Malformed)
 
   # The rights as FEN's castling field writes them: `-`, or some of
   # `KQkq`, in that order.
   to_fen : CastlingRights -> Str
   to_fen(rights) -> (
     letters = [(White, KingSide, 'K'), (White, QueenSide, 'Q'), (Black, KingSide, 'k'), (Black, QueenSide, 'q')]
-      .filter(|(color, side, _)| rights.has(color, side))
+      .keep_if(|(color, side, _)| rights.has(color, side))
       .map(|(_, _, letter)| letter)
     if letters.is_empty() then "-" else Str.from_ascii(letters).ok_or("-")
   )
@@ -81,7 +81,7 @@ granted('K') -> Ok((White, KingSide))
 granted('Q') -> Ok((White, QueenSide))
 granted('k') -> Ok((Black, KingSide))
 granted('q') -> Ok((Black, QueenSide))
-granted(_) -> Err(Malformed)
+granted(_) -> Error(Malformed)
 
 # `rights` without the right whose rook starts on `square`: one moved from
 # there or taken there loses it.

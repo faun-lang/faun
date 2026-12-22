@@ -24,7 +24,7 @@ built : Nat -> List(Sale)
 built(n) -> List.range(n).fold([], |sales, i| sales.append(sale(i)))
 
 weight : Sale -> Nat
-weight({id, name, quantity, price}) -> id + name.len() + name.to_utf8().first().ok_or(0).to_nat() + quantity * price
+weight({id, name, quantity, price}) -> id + name.size() + name.to_utf8().first().ok_or(0).to_nat() + quantity * price
 
 mixed : (List(Sale), Nat) -> Nat
 mixed(sales, sum) -> sales.fold(sum, |sum, sale| (sum * 31 + weight(sale)) % 65521)
@@ -33,7 +33,7 @@ main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
   sales = built(n)
-  total = List.range(n).fold(0, |sum, i| (sum * 31 + sales.get(i * 7919 % n).map_ok(weight).ok_or(0)) % 65521)
-  host.println!("${sales.len()} ${mixed(sales, total)}")
+  total = List.range(n).fold(0, |sum, i| (sum * 31 + sales.get(i * 7919 % n).map(weight).ok_or(0)) % 65521)
+  host.println!("${sales.size()} ${mixed(sales, total)}")
   host.exit!(0)
 )

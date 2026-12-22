@@ -329,7 +329,7 @@ mod tests {
     use crate::oracle::Observation;
 
     /// Every interpreter reads a value only within its class, and packing
-    /// reads the field a known `Err(Bad)` lacks beside an `Ok(True)`.
+    /// reads the field a known `Error(Bad)` lacks beside an `Ok(True)`.
     #[test]
     fn reads_a_field_a_known_constructor_lacks() {
         prepare();
@@ -342,7 +342,7 @@ mod tests {
 
              main!(host) -> (
                args = host.args!()
-               all = [Ok(True), *List.repeat(Err(Bad), args.len())]
+               all = [Ok(True), *List.repeat(Error(Bad), args.size())]
                host.exit!(U8.wrap(all.fold(0, |count, x| count + 1)))
              )",
         )

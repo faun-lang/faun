@@ -6,11 +6,11 @@ use crate::support::{MACHINES, Package, Ran, faun};
 /// A list as long as `n` under a condition that makes `n` too long for a
 /// 16-bit word, and what each prints for an `n` of five.
 const GUARDED: [(&str, &str); 5] = [
-    ("if n == 65535 then List.range(n).len() else 0", "0"),
-    ("if n >= 65536 then List.range(n).len() else 0", "0"),
+    ("if n == 65535 then List.range(n).size() else 0", "0"),
+    ("if n >= 65536 then List.range(n).size() else 0", "0"),
     ("if n == 98304 then List.range(n).sum() else n", "5"),
     (
-        "if n == 70000 then (if args.len() == 1 then List.range(n * 3).map(|x| 7) else \
+        "if n == 70000 then (if args.size() == 1 then List.range(n * 3).map(|x| 7) else \
          List.range(n + 1).map(|x| 9)).get(n).ok_or(3) else 0",
         "0",
     ),

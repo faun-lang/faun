@@ -10,16 +10,16 @@ package {}
 parse_light : U8 -> Result(U8, [MalformedLight])
 parse_light('#') -> Ok(1)
 parse_light('.') -> Ok(0)
-parse_light(_) -> Err(MalformedLight)
+parse_light(_) -> Error(MalformedLight)
 
 parse_grid : Str -> Result(List(List(U8)), _)
 parse_grid(input) -> rectangular(input.lines())
 
 rectangular : List(Str) -> Result(List(List(U8)), [EmptyGrid, UnequalRows, MalformedLight])
-rectangular([]) -> Err(EmptyGrid)
+rectangular([]) -> Error(EmptyGrid)
 rectangular([first, *rest])
-  if first.is_empty() then Err(EmptyGrid)
-  if !rest.all(|row| row.len() == first.len()) then Err(UnequalRows)
+  if first.is_empty() then Error(EmptyGrid)
+  if !rest.all(|row| row.size() == first.size()) then Error(UnequalRows)
 rectangular(rows) -> rows.try_map(.to_utf8().try_map(parse_light))
 
 # Sum three adjacent cells, padding each end with darkness. The vertical
@@ -39,7 +39,7 @@ next_light(_, _) -> 0
 
 step : List(List(U8)) -> List(List(U8))
 step(rows) -> (
-  dark = List.repeat(0, rows.first().ok_or([]).len())
+  dark = List.repeat(0, rows.first().ok_or([]).size())
   sums = rows.map(row_sums)
   counts = sums.map2(sums.prepend(dark), add_rows)
     .map2(sums.drop(1).append(dark), add_rows)
@@ -51,15 +51,15 @@ step(rows) -> (
 corners : (List(List(U8)), Bool) -> List(List(U8))
 corners(rows, False) -> rows
 corners(rows, True) -> (
-  last = rows.len() - 1
-  rows.enumerate().map(|(at, row)| corner_row(row, at == 0 | at == last))
+  last = rows.size() - 1
+  rows.with_index().map(|(at, row)| corner_row(row, at == 0 | at == last))
 )
 
 corner_row : (List(U8), Bool) -> List(U8)
 corner_row(row, False) -> row
 corner_row(row, True) -> (
-  last = row.len() - 1
-  row.enumerate().map(|(at, current)| (at == 0 | at == last).select(1, current))
+  last = row.size() - 1
+  row.with_index().map(|(at, current)| (at == 0 | at == last).select(1, current))
 )
 
 
@@ -110,11 +110,11 @@ expect part1("###", 1) == Ok(1) & part1("#\n#\n#", 1) == Ok(1)
 expect part1("##\n##", 100) == Ok(4)
 expect part2("...\n...", 0) == Ok(4)
 expect part1(".#.\r\n###\r\n", 0) == Ok(4)
-expect part1("", 1).is_err()
-expect part1("\n", 1).is_err()
-expect part1("..\n.\n", 1).is_err()
-expect part1("..\n\n..", 1).is_err()
-expect part1(".x", 1).is_err()
-expect part1(" #", 1).is_err()
+expect part1("", 1).is_error()
+expect part1("\n", 1).is_error()
+expect part1("..\n.\n", 1).is_error()
+expect part1("..\n\n..", 1).is_error()
+expect part1(".x", 1).is_error()
+expect part1(" #", 1).is_error()
 
 main!(host) -> host.run_stdin!(app)

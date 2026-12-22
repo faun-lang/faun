@@ -1,7 +1,7 @@
 error: `Host` has no field `args`
  --> an_effect_read_as_a_field_suggests_its_call.fn:2:11
   |
-2 |   count = host.args.len()
+2 |   count = host.args.size()
   |           ^^^^^^^^^
   |
   = help: did you mean `args!()`?

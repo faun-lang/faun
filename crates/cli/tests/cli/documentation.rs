@@ -133,7 +133,7 @@ fn shows_the_inferred_type_of_a_definition_without_a_signature() {
         "inferred.fn",
         "export {twice, largest, one}\n\n# Applies a function twice.\n\
          twice(f, x) -> f(f(x))\n\n# Returns the larger.\n\
-         largest(a, b) -> if a.cmp(b).gt() then a else b\n\n# One.\none = Nat.add(0, 1)\n",
+         largest(a, b) -> if a.compare(b).gt() then a else b\n\n# One.\none = Nat.add(0, 1)\n",
     );
     let site = scratch.root().join("site");
     document(&entry, &site, &[]);
@@ -144,7 +144,7 @@ fn shows_the_inferred_type_of_a_definition_without_a_signature() {
     );
     assert!(
         index.contains(
-            r#"largest : (a, a) -&gt; a <span class="keyword">where</span> a.cmp : (a, a) -&gt; <span class="type">Order</span>"#
+            r#"largest : (a, a) -&gt; a <span class="keyword">where</span> a.compare : (a, a) -&gt; <span class="type">Order</span>"#
         ),
         "{index}"
     );

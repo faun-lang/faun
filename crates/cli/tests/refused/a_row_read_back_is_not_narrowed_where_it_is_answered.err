@@ -3,5 +3,5 @@ error: `[Gone]` has no tag `Other`
   |
 3 | first : List(Result(Nat, [Gone, Other])) -> Result(Nat, [Gone])
   |                                             ------------------- expected because of this return type
-4 | first(results) -> results.get(0).ok_or(Err(Gone))
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+4 | first(results) -> results.get(0).ok_or(Error(Gone))
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

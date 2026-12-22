@@ -424,7 +424,7 @@ impl From<ResolveError> for Unplaced {
             E::EqualityInAlternative { written } => {
                 Self::from(format!("this alternative cannot contain `{written}`"))
                     .note("the comparison guards the whole pattern, not one alternative")
-                    .help("test each alternative on its own: `r is Ok(==n) | r is Err(_)`")
+                    .help("test each alternative on its own: `r is Ok(==n) | r is Error(_)`")
             }
             E::EqualityInBinding { written } => {
                 Self::from(format!("this pattern cannot contain `{written}`"))

@@ -9,31 +9,31 @@ package {}
 export {select, median, smallest, radix_sort, merge, dedup, inversions, is_sorted}
 
 # Returns the element at zero-based rank `k` in sorted order.
-# Returns `Err(OutOfBounds)` if `k` is outside the list.
+# Returns `Error(OutOfBounds)` if `k` is outside the list.
 # Quickselect partitions the input without sorting the whole list.
 select : (List(a), Nat) -> Result(a, [OutOfBounds]) where Ordered(a) & Equatable(a)
 select(values, k) -> (
-  pivot = values.get(values.len() / 2)?
+  pivot = values.get(values.size() / 2)?
   (below, rest) = values.partition(|value| value < pivot)
   (equal, above) = rest.partition(|value| value == pivot)
-  if k < below.len() return select(below, k)
-  if k < below.len() + equal.len() return Ok(pivot)
-  select(above, k - below.len() - equal.len())
+  if k < below.size() return select(below, k)
+  if k < below.size() + equal.size() return Ok(pivot)
+  select(above, k - below.size() - equal.size())
 )
 
 # Returns the middle element, or the lower middle for an even length.
-# Returns `Err(Empty)` if the list has no elements.
+# Returns `Error(Empty)` if the list has no elements.
 median : List(a) -> Result(a, [Empty]) where Ordered(a) & Equatable(a)
-median(values) -> select(values, (values.len() - 1) / 2).err_as(Empty)
+median(values) -> select(values, (values.size() - 1) / 2).error_as(Empty)
 
 # The `k` smallest elements in order, all of them where there are fewer:
 # selection parts off the front, and only the front is sorted.
 smallest : (List(a), Nat) -> List(a) where Ordered(a) & Equatable(a)
 smallest(values, k) -> (
-  if k >= values.len() return values.sort()
+  if k >= values.size() return values.sort()
   select(values, k) is Ok(bound) else return []
-  below = values.filter(|value| value < bound)
-  below.sort().concat(List.repeat(bound, k - below.len()))
+  below = values.keep_if(|value| value < bound)
+  below.sort().concat(List.repeat(bound, k - below.size()))
 )
 
 # Naturals in order, a byte a pass from the least significant, each pass
@@ -77,10 +77,10 @@ counted : List(a) -> (List(a), Nat) where Ordered(a)
 counted([]) -> ([], 0)
 counted(one is [_]) -> (one, 0)
 counted(values) -> (
-  (front, back) = values.split_at(values.len() / 2)
+  (front, back) = values.split_at(values.size() / 2)
   (left, within_left) = counted(front)
   (right, within_right) = counted(back)
-  (merged, across) = merged_counting(left, left.len(), right, [], 0)
+  (merged, across) = merged_counting(left, left.size(), right, [], 0)
   (merged, within_left + within_right + across)
 )
 
@@ -100,8 +100,8 @@ is_sorted(_) -> True
 scattered : List(Nat)
 scattered = [9, 4, 7, 1, 8, 2, 6, 3, 5, 0, 4, 7]
 
-expect List.range(12).all(|k| select(scattered, k) == scattered.sort().get(k)) & select(scattered, 12) == Err(OutOfBounds)
-expect median([5, 1, 4]) == Ok(4) & median([5, 1, 4, 2]) == Ok(2) & median([0].drop(1)) == Err(Empty)
+expect List.range(12).all(|k| select(scattered, k) == scattered.sort().get(k)) & select(scattered, 12) == Error(OutOfBounds)
+expect median([5, 1, 4]) == Ok(4) & median([5, 1, 4, 2]) == Ok(2) & median([0].drop(1)) == Error(Empty)
 expect median(["pear", "fig", "apple"]) == Ok("fig")
 expect smallest(scattered, 4) == [0, 1, 2, 3] & smallest(scattered, 0) == [] & smallest([3, 1], 9) == [1, 3]
 expect smallest([2, 2, 2, 1, 2], 3) == [1, 2, 2]

@@ -1,0 +1,8 @@
+error: the compiler cannot derive `compare` for `Shape`
+ --> a_sum_holding_a_record_derives_no_compare.fn:2:3
+  |
+2 |   compare : (Shape, Shape) -> Order
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `Shape` contains `{height: Nat, width: Nat}`, and a record has no order
+  = help: write a `compare` clause in the block of `Shape`

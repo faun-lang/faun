@@ -23,7 +23,7 @@ WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
   open! : (Display, Str, Nat, Nat) => Result(WaylandWindow, WindowError)
   open!(display, title, width, height) -> display.connect!() is (
     Ok(socket) then introduced!(display, socket, title, width, height)
-    Err(error) then Err(window_error(error))
+    Error(error) then Error(window_error(error))
   )
 
   # Has `watcher` report `WindowChanged` whenever the window may have events. A
@@ -47,7 +47,7 @@ WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
   # in rows from the top. A picture of another length, or one passed before the
   # next `Draw`, is not shown.
   present! : (WaylandWindow, List(U32)) => WaylandWindow
-  present!(WaylandWindow(socket, memory, state), pixels) if !is_drawable(state) | pixels.len() != state.width * state.height then WaylandWindow(socket, memory, state)
+  present!(WaylandWindow(socket, memory, state), pixels) if !is_drawable(state) | pixels.size() != state.width * state.height then WaylandWindow(socket, memory, state)
   present!(WaylandWindow(socket, memory, state), pixels) -> (
     fitted = fitted(state)
     grown!(memory, fitted.pool, state.pool)
@@ -129,18 +129,18 @@ introduced!(display, socket, title, width, height) -> (
   greeted = answered!(socket, greeting(width, height))
   if greeted.is_lost return (
     _ = socket.close!()
-    Err(Disconnected)
+    Error(Disconnected)
   )
   bound(greeted, title) is Ok(state) else return (
     _ = socket.close!()
-    Err(Unsupported)
+    Error(Unsupported)
   )
   pool = width * height * 8
   display.share!(pool) is (
     Ok(memory) then pooled!(socket, memory, state, pool)
-    Err(error) then (
+    Error(error) then (
       _ = socket.close!()
-      Err(window_error(error))
+      Error(window_error(error))
     )
   )
 )
@@ -200,11 +200,11 @@ seated(state) -> global(state, "wl_seat") is (
     (next, id) = allocated(state)
     sent({ids: {seat: id, *next.ids}, *next}, binding(seat, id))
   )
-  Err(_) then state
+  Error(_) then state
 )
 
 global : (State, Str) -> Result(Global, [Unsupported])
-global(state, interface) -> state.globals.find(|offered| offered.interface == interface).map_err(|_| Unsupported)
+global(state, interface) -> state.globals.find(|offered| offered.interface == interface).map_error(|_| Unsupported)
 
 # A global bound at version one, which has every request and event a window
 # uses.
@@ -219,10 +219,10 @@ pooled!(socket, memory, state, size) -> (
   create = request(pooling.ids.shm, 0, [uint(pool), int(Int.of_nat(size))])
   socket.write_some_sharing!(create, memory) is (
     Ok(_) then Ok(WaylandWindow(socket, memory, {ids: {pool, *pooling.ids}, pool: size, *pooling}))
-    Err(_) then (
+    Error(_) then (
       _ = socket.close!()
       _ = memory.close!()
-      Err(Disconnected)
+      Error(Disconnected)
     )
   )
 )
@@ -261,8 +261,8 @@ flushed! : (DisplaySocket, State) => State
 flushed!(_, state) if state.outgoing.is_empty() then state
 flushed!(socket, state) -> socket.write_some!(state.outgoing) is (
   Ok(count) then flushed!(socket, {outgoing: state.outgoing.drop(count), *state})
-  Err(WouldWait) then state
-  Err(_) then lost(state)
+  Error(WouldWait) then state
+  Error(_) then lost(state)
 )
 
 # Handles all that the compositor has sent.
@@ -270,7 +270,7 @@ received! : (DisplaySocket, State) => State
 received!(_, state) if state.is_lost then state
 received!(socket, state) -> read!(socket, state) is (
   Ok(next) then received!(socket, next)
-  Err(_) then state
+  Error(_) then state
 )
 
 # Handles some of what the compositor has sent, or fails where there is nothing yet.
@@ -280,7 +280,7 @@ read!(socket, state) -> socket.read_some!(4096) is (
     (messages, rest) = split(state.incoming.concat(bytes))
     Ok(messages.fold({incoming: rest, *state}, handled))
   )
-  Err(WouldWait) then Err(Empty)
+  Error(WouldWait) then Error(Empty)
   _ then Ok(lost(state))
 )
 
@@ -360,7 +360,7 @@ released : (State, Nat) -> State
 released(state, object) -> {buffers: state.buffers.map(|buffer| if buffer.id == object then {is_busy: False, *buffer} else buffer), *state}
 
 is_fitted : State -> Bool
-is_fitted(state) -> state.buffers.len() == 2 & state.buffers.all(|buffer| buffer.width == state.width & buffer.height == state.height)
+is_fitted(state) -> state.buffers.size() == 2 & state.buffers.all(|buffer| buffer.width == state.width & buffer.height == state.height)
 
 # Two buffers at the size to draw, replacing any at another size, in a pool
 # grown to hold them. The memory under the pool must grow first.
@@ -372,7 +372,7 @@ fitted(state) -> (
   grown = if picture * 2 > state.pool then sent({pool: picture * 2, *destroyed}, request(state.ids.pool, 2, [int(Int.of_nat(picture * 2))])) else destroyed
   (once, first) = allocated(grown)
   (twice, second) = allocated(once)
-  buffers = [first, second].enumerate().map(|(at, id)| {id, width: state.width, height: state.height, offset: at * picture, is_busy: False})
+  buffers = [first, second].with_index().map(|(at, id)| {id, width: state.width, height: state.height, offset: at * picture, is_busy: False})
   sent({buffers, *twice}, buffers.flat_map(|buffer| created(buffer, state.ids.pool)))
 )
 

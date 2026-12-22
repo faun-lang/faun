@@ -29,7 +29,7 @@ RomanNumeral : Nat.(
 
   # The numeral for `n`, where one writes it: 1 to 3,999.
   from_nat : Nat -> Result(RomanNumeral, [OutOfRange])
-  from_nat(n) -> if fits(n) then Ok(RomanNumeral(n)) else Err(OutOfRange)
+  from_nat(n) -> if fits(n) then Ok(RomanNumeral(n)) else Error(OutOfRange)
 
   # The numeral `text` writes, in capitals or small letters.
   from_str : Str -> Result(RomanNumeral, [Malformed])
@@ -38,7 +38,7 @@ RomanNumeral : Nat.(
     capitals = written(n, numerals)
     if fits(n) & (text == capitals | text == ascii(capitals, U8.to_ascii_lower))
       then Ok(RomanNumeral(n))
-      else Err(Malformed)
+      else Error(Malformed)
   )
 
   # The number it writes.
@@ -81,18 +81,18 @@ read(text, [(value, letters), *rest], total) if text.starts_with(letters) then
   read(text.drop_prefix(letters), [(value, letters), *rest], total + value)
 read(text, [_, *rest], total) -> read(text, rest, total)
 
-expect RomanNumeral.from_nat(16).map_ok(.to_upper()) == Ok("XVI")
-expect RomanNumeral.from_nat(16).map_ok(.to_lower()) == Ok("xvi")
+expect RomanNumeral.from_nat(16).map(.to_upper()) == Ok("XVI")
+expect RomanNumeral.from_nat(16).map(.to_lower()) == Ok("xvi")
 expect RomanNumeral.max.to_upper() == "MMMCMXCIX" & RomanNumeral.min.to_upper() == "I"
-expect RomanNumeral.from_nat(0) == Err(OutOfRange)
-expect RomanNumeral.from_nat(4000) == Err(OutOfRange)
-expect RomanNumeral.from_str("XLII").map_ok(.to_nat()) == Ok(42)
-expect RomanNumeral.from_str("xlii").map_ok(.to_nat()) == Ok(42)
-expect RomanNumeral.from_str("MMMCMXCIX").map_ok(.to_nat()) == Ok(3999)
-expect RomanNumeral.from_str("XvI") == Err(Malformed)
-expect RomanNumeral.from_str("IIII") == Err(Malformed)
-expect RomanNumeral.from_str("IC") == Err(Malformed)
-expect RomanNumeral.from_str("MMMM") == Err(Malformed)
-expect RomanNumeral.from_str("") == Err(Malformed)
-expect RomanNumeral.from_str("Spam!") == Err(Malformed)
-expect RomanNumeral.from_str("XVI") == RomanNumeral.from_nat(16).err_as(Malformed)
+expect RomanNumeral.from_nat(0) == Error(OutOfRange)
+expect RomanNumeral.from_nat(4000) == Error(OutOfRange)
+expect RomanNumeral.from_str("XLII").map(.to_nat()) == Ok(42)
+expect RomanNumeral.from_str("xlii").map(.to_nat()) == Ok(42)
+expect RomanNumeral.from_str("MMMCMXCIX").map(.to_nat()) == Ok(3999)
+expect RomanNumeral.from_str("XvI") == Error(Malformed)
+expect RomanNumeral.from_str("IIII") == Error(Malformed)
+expect RomanNumeral.from_str("IC") == Error(Malformed)
+expect RomanNumeral.from_str("MMMM") == Error(Malformed)
+expect RomanNumeral.from_str("") == Error(Malformed)
+expect RomanNumeral.from_str("Spam!") == Error(Malformed)
+expect RomanNumeral.from_str("XVI") == RomanNumeral.from_nat(16).error_as(Malformed)

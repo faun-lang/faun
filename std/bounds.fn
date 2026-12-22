@@ -1,6 +1,6 @@
-# The bounds a type's own `equals`, `cmp`, `inspect` and `hash_into` meet,
+# The bounds a type's own `equals`, `compare`, `inspect` and `hash_into` meet,
 # each named once, so a signature asks for one by name: `where Ordered(k)`
-# rather than `where k.cmp : (k, k) -> Order`. Each is an alias, so a type
+# rather than `where k.compare : (k, k) -> Order`. Each is an alias, so a type
 # meets one by having the member, and nothing declares that it does.
 
 import order {Order}
@@ -11,8 +11,8 @@ export {Equatable, Ordered, Printable, Hashable}
 # A type with an `equals` method, as `==` and `!=` need.
 Equatable(a) = where a.equals : (a, a) -> Bool
 
-# A type with a `cmp` method, as `<` and sorting need.
-Ordered(a) = where a.cmp : (a, a) -> Order
+# A type with a `compare` method, as `<` and sorting need.
+Ordered(a) = where a.compare : (a, a) -> Order
 
 # A type with an `inspect` method, as string interpolation needs.
 Printable(a) = where a.inspect : a -> Str

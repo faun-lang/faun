@@ -1,5 +1,5 @@
 Fields = {id: Nat, score: Nat}
 
 Item : Fields.(
-  cmp : (Item, Item) -> Order
+  compare : (Item, Item) -> Order
 )

@@ -6,7 +6,7 @@
 package {}
 
 total : Nat -> Nat
-total(n) -> List.range(n).filter(|i| i % 3 == 0 | i % 5 == 0).sum()
+total(n) -> List.range(n).keep_if(|i| i % 3 == 0 | i % 5 == 0).sum()
 
 main!(host) -> (
   args = host.args!()

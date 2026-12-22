@@ -170,7 +170,7 @@ pub(super) const PRODUCTS: &str = "Pair : [P(Bool, Bool)]
 
                         main!(host) -> (
                           args = host.args!()
-                          count = args.len()
+                          count = args.size()
                           flag = is_one(count)
                           start = T(swap(P(False, flag)), True)
                           kept = unwrap(Just(start))
@@ -414,7 +414,7 @@ const LIST: &str = "import std {Succ}
 
                     main!(host) -> (
                       args = host.args!()
-                      c = args.len()
+                      c = args.size()
                       n = small(c)
                       counted = count(4 + n, [])
                       host.exit!(U8.wrap(head(turn(counted, []))))
@@ -448,7 +448,7 @@ const LENGTH: &str = "import std {Succ}
 
                       main!(host) -> (
                         args = host.args!()
-                        host.exit!(U8.wrap(count(4 + small(args.len()), []).len()))
+                        host.exit!(U8.wrap(count(4 + small(args.size()), []).size()))
                       )";
 
 #[test]
@@ -458,7 +458,7 @@ fn reads_list_length_without_traversal() {
         .prepare(&program)
         .expect("every target must support this test program");
     assert!(
-        !prepared.render().contains("List.len"),
+        !prepared.render().contains("List.size"),
         "{}",
         prepared.render()
     );
@@ -526,7 +526,7 @@ const RETURNS_ZERO: &str =
 #[test]
 fn prints_zero_width_values() {
     let cases = [
-        ("", "  host.println!(\"${[n].drop(1).len()}\")", "0\n"),
+        ("", "  host.println!(\"${[n].drop(1).size()}\")", "0\n"),
         (
             "",
             "  host.println!(\"${[].find_index(|x| n == 3).ok_or(0)}\")",

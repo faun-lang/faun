@@ -94,7 +94,7 @@ fn diverging_branch_closes_file() {
            opened is (
              Ok(file) then (
                args = host.args!()
-               n = if args.len() > 1 then 3 else (
+               n = if args.size() > 1 then 3 else (
                  closed = file.close!()
                  host.exit!(2)
                )
@@ -102,7 +102,7 @@ fn diverging_branch_closes_file() {
                closed = file.close!()
                host.exit!(U8.wrap(n))
              )
-             Err(_) then host.exit!(4)
+             Error(_) then host.exit!(4)
            )
          )",
     );
@@ -123,7 +123,7 @@ fn if_closes_file_once() {
 
          main!(host) -> (
            args = host.args!()
-           ran = program!(host.files, args.len())
+           ran = program!(host.files, args.size())
            host.exit!(if ran == Ok(1) then 0 else 1)
          )
 
@@ -158,7 +158,7 @@ fn fileless_value_needs_no_close() {
            none = close_all!([])
            some = close_all!([other])
            args = host.args!()
-           shut = shut!(opened, args.len() == 0)
+           shut = shut!(opened, args.size() == 0)
            host.exit!(U8.wrap(none + some + shut))
          )
 
@@ -174,7 +174,7 @@ fn fileless_value_needs_no_close() {
          shut! : (Result(File, IoError), Bool) => Nat
          shut!(opened, quiet) -> (
            pair = (opened, quiet)
-           pair is ((Err(_), _) | (_, True) | (_, False)) else return 9
+           pair is ((Error(_), _) | (_, True) | (_, False)) else return 9
            (result, _) = pair
            result is Ok(file) else return 7
            closed = file.close!()
@@ -211,7 +211,7 @@ fn consumes_record_fields() {
            closed = file.close!()
            1
          )
-         done!(Err(_)) -> 0",
+         done!(Error(_)) -> 0",
     );
     let ExitedAmongFiles {
         status,
@@ -239,7 +239,7 @@ fn update_replaces_a_closed_file() {
              _ = logs.current.close!()
              {current: next, count: logs.count + 1, *logs}
            )
-           Err(_) then logs
+           Error(_) then logs
          )
 
          main!(host) -> (
@@ -286,7 +286,7 @@ fn a_macos_window_is_closed_once() {
                 "main!(host) -> (
                    host.windows.open!(\"\", 1, 1) is (
                      Ok(window) then {body}
-                     Err(_) then {{}}
+                     Error(_) then {{}}
                    )
                    host.exit!(0)
                  )"
@@ -308,7 +308,7 @@ fn lends_fake_to_generic() {
            write! : (Logged, List(U8)) => Result({}, [Lost])
            write!(Logged(file), bytes) -> (
              wrote = file.write!(bytes)
-             wrote.map_err(|_| Lost)
+             wrote.map_error(|_| Lost)
            )
 
            close! : Logged => Nat
@@ -363,8 +363,8 @@ fn rejects_zero_byte_name() {
            closed = file.close!()
            0
          )
-         shut!(Err(Other(_))) -> 6
-         shut!(Err(_)) -> 7",
+         shut!(Error(Other(_))) -> 6
+         shut!(Error(_)) -> 7",
     );
     let ExitedAmongFiles {
         status,
@@ -383,7 +383,7 @@ fn pieces_into_closed_pipe_return_broken_pipe() {
         "pieces-closed-pipe",
         "main!(host) -> (
            wrote = host.stdout.write_pieces!([\"one\".to_utf8(), \"two\".to_utf8()])
-           host.exit!(if wrote == Err(BrokenPipe) then 0 else 1)
+           host.exit!(if wrote == Error(BrokenPipe) then 0 else 1)
          )",
     );
     let image = package.entry().with_file_name("image");

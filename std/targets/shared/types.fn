@@ -3,140 +3,140 @@
 export {Bytes, Chunk, Mode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, Event.*, sockaddr, dbg_hidden}
 
 
-# What a stream or a file moves.
+# A sequence of bytes.
 Bytes = List(U8)
 
-# What one read returns: some bytes, or that the stream has ended and no
-# more will come.
+# A block of bytes or the end of a stream.
 Chunk = [Data(List(U8)), End]
 
-# How a file is opened: to read it as it is; to write it from nothing, made
-# if it is not there; to write after what it holds, made if it is not there;
-# to write it made new, rejected as `AlreadyExists` if it is there; to read
-# and write it as it is; and to read and write it, made if it is not there.
+# A file access mode. `Read` and `Edit` require an existing file. `Read`
+# permits only reading. `Edit` also permits writing. `Load` works like
+# `Edit` but creates a missing file.
+#
+# `Overwrite` truncates the file and `Append` writes at the end. Both
+# create a missing file. `CreateNew` fails with `Error(AlreadyExists)` if
+# the file exists.
 Mode : [Read, Overwrite, Append, CreateNew, Edit, Load]
 
-# What a directory lists: an entry's name, and what kind of thing it is.
+# A directory entry with its name and kind.
 Entry = {name: Str, kind: Kind}
 
-# What a name in a directory is: a regular file, a directory, a symbolic
-# link, or anything else, such as a device, a pipe or a socket.
+# The kind of a directory entry. Devices, pipes and sockets count as
+# `Special`.
 Kind = [Regular, Folder, Link, Special]
 
-# What inspecting a name in a directory returns: its kind, and how many
-# bytes it holds. A link holds the bytes of the name it leads to.
+# The kind and size of a directory entry. For a symbolic link, the size is
+# the length of the target path in bytes.
 Info = {kind: Kind, size: Nat}
 
-# What opening a name can meet. A name a directory opens is one part,
-# with no `/`, and is not `.` or `..`, or it is `Malformed`.
+# A failure to open a file or directory.
 OpenError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, Escapes, Malformed, NoSpace, Unsupported, Other(Nat)]
 
-# What listing a directory can meet: the directory or an entry removed or
-# not the program's to read, or a name that is not UTF-8.
+# A failure to list a directory, including a name with invalid UTF-8.
 ListError = [NotFound, Denied, InvalidUtf8, Other(Nat)]
 
-# What inspecting a name in a directory can meet. The name is one part, as
-# for opening one, and `..` `Escapes`.
+# A failure to inspect a directory entry.
 InspectError = [NotFound, Denied, Escapes, Malformed, Other(Nat)]
 
-# What reading a stream can meet.
+# A failure to read from a stream.
 ReadError = [IsADirectory, Other(Nat)]
 
-# What writing the lines of one stream to another can meet: a line that is
-# not UTF-8, or an error reading or writing.
+# A failure to decode a line, read from the input or write to the output.
 LinesError(e, f) = [InvalidUtf8, Reading(e), Writing(f)]
 
-# What writing a stream can meet.
+# A failure to write to a stream.
 WriteError = [BrokenPipe, NoSpace, Other(Nat)]
 
-# What closing a file can meet: an error writing it met and did not say.
+# A failure reported on close, possibly from an earlier write.
 CloseError = [NoSpace, Other(Nat)]
 
-# What asking the target's generator for random bytes can meet: that it has
-# none to give, which no program can mend by asking again or by waiting.
+# A failure to obtain random bytes from the system.
 EntropyError = [EntropyUnavailable]
 
-# Everything any of them can meet, for a program's own signatures, which
-# `?` joins each into.
+# A common error type for file and stream operations. Use `?` to propagate
+# errors whose tags occur here.
 IoError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, BrokenPipe, NoSpace, Unsupported, Other(Nat)]
 
-# A moment on the monotonic clock: comparable with another of the same run,
-# and one less another is how long passed between them. It says nothing
-# about the time of day, and holds no number a program can read, since
-# where the clock starts is the target's to choose: Linux's starts at boot.
-# A moment is never earlier than one read before it in the same run.
-# Whether the clock continues while the machine sleeps is the target's to
-# say; on Linux it does not.
-#
-# Only the host module makes one, so its nanoseconds stay hidden, and how a
-# moment is held can change without a program noticing.
+# A reading of the monotonic clock. Two readings in the same run give an
+# elapsed duration. The clock’s origin and whether it advances during
+# system sleep depend on the target. On Linux it starts at boot and pauses
+# during system sleep.
 Instant : [Instant(U64)].(
-  cmp : (Instant, Instant) -> Order
+  # Compares two instants, earlier first.
+  compare : (Instant, Instant) -> Order
 
-  # How long passed from `earlier` to `later`: negative where `earlier`
-  # is the later of the two.
+  # Returns the signed duration from the second instant to the first.
   since : (Instant, Instant) -> Duration
-  since(Instant(later), Instant(earlier)) -> Duration.of_nanos(Int.of_nat(later.to_nat()) - Int.of_nat(earlier.to_nat()))
-  expect Instant(U64.wrap(5000)).since(Instant(U64.wrap(2000))) == Duration.of_micros(3)
-  expect Instant(U64.wrap(2000)).since(Instant(U64.wrap(5000))) == Duration.of_micros(-3)
+  since(Instant(later), Instant(earlier)) -> Duration.of_nanoseconds(Int.of_nat(later.to_nat()) - Int.of_nat(earlier.to_nat()))
 
-  # `duration` later, or earlier where it is negative. A moment past the
-  # latest an `Instant` holds, some 584 years after the clock starts, is
-  # that latest, and one before the clock starts is its start: as a
-  # deadline, each means what was asked, forever or already past.
+  expect Instant(U64.wrap(5000)).since(Instant(U64.wrap(2000))) == Duration.of_microseconds(3)
+  expect Instant(U64.wrap(2000)).since(Instant(U64.wrap(5000))) == Duration.of_microseconds(-3)
+
+  # Returns the instant shifted forward by the duration. Negative durations
+  # move backwards. The result stays within the clock’s range, from its start
+  # to about 584 years later.
   plus : (Instant, Duration) -> Instant
-  plus(Instant(at), duration) -> Instant(clamped(Int.of_nat(at.to_nat()) + duration.to_nanos()))
-  expect Instant(U64.wrap(5)).plus(Duration.of_nanos(3)) == Instant(U64.wrap(8))
-  expect Instant(U64.wrap(5)).plus(Duration.of_nanos(-9)) == Instant(U64.zero)
-  expect Instant(U64.wrap(5)).plus(Duration.of_secs(Int.of_nat(10.pow(12)))) == Instant(U64.wrap(18446744073709551615))
+  plus(Instant(at), duration) -> Instant(clamped(Int.of_nat(at.to_nat()) + duration.to_nanoseconds()))
 
-  # `duration` earlier, or later where it is negative, as `plus` keeps it.
+  expect Instant(U64.wrap(5)).plus(Duration.of_nanoseconds(3)) == Instant(U64.wrap(8))
+  expect Instant(U64.wrap(5)).plus(Duration.of_nanoseconds(-9)) == Instant(U64.zero)
+  expect Instant(U64.wrap(5)).plus(Duration.of_seconds(Int.of_nat(10.pow(12)))) == Instant(U64.wrap(18446744073709551615))
+
+  # Returns the instant shifted back by the duration, with the same limits as
+  # `plus`.
   minus : (Instant, Duration) -> Instant
   minus(at, duration) -> at.plus(duration.neg())
-  expect Instant(U64.wrap(5)).minus(Duration.of_nanos(3)) == Instant(U64.wrap(2))
+
+  expect Instant(U64.wrap(5)).minus(Duration.of_nanoseconds(3)) == Instant(U64.wrap(2))
 )
 
-# `nanos` as an `Instant` holds it, kept to the moments one can hold.
+# `nanoseconds` as an `Instant` holds it, kept to the moments one can hold.
 clamped : Int -> U64
-clamped(nanos)
-  if nanos.is_negative() then U64.zero
-  else U64.from_nat(nanos.abs()).ok_or(U64.wrap(18446744073709551615))
+clamped(nanoseconds)
+  if nanoseconds.is_negative() then U64.zero
+  else U64.from_nat(nanoseconds.abs()).ok_or(U64.wrap(18446744073709551615))
 
-# An internet address: an IPv4 one's four bytes as a word, or an IPv6
-# one's sixteen as two, the most significant first, as they are written.
+# An IPv4 or IPv6 address in network byte order, most significant byte
+# first.
 Ip : [V4(U32), V6(U64, U64)].(
+  # Returns whether the addresses have the same version and bits.
   equals : (Ip, Ip) -> Bool
 
+  # Formats an IPv4 address in dotted decimal or an IPv6 address as eight
+  # hexadecimal groups separated by colons.
   to_text : Ip -> Str
   to_text(V4(word)) -> [24, 16, 8, 0].map(|at| ((word >> at) & 255).inspect()).join(".")
   to_text(V6(high, low)) -> [high, low].flat_map(|word| [48, 32, 16, 0].map(|at| hex16(U64.wrap(word >> at) & 65535))).join(":")
   expect V4(0x7f000001).to_text() == "127.0.0.1"
 
-  # Every interface, `0.0.0.0`, and this machine alone, `127.0.0.1`.
+  # The IPv4 address for all interfaces, `0.0.0.0`.
   any : Ip
   any = V4(U32.zero)
 
+  # The IPv4 loopback address, `127.0.0.1`.
   loopback : Ip
   loopback = V4(0x7f000001)
 
-  # Parses an IPv4 address written as four numbers below 256 between dots,
-  # or returns `Err(Malformed)` when the text is not one.
+  # Parses four dot-separated decimal numbers from 0 through 255. Returns
+  # `Error(Malformed)` for other input, including IPv6 addresses.
+  #
+  # Each part accepts leading zeros and an optional `+` as `Nat.from_str` does.
   from_str : Str -> Result(Ip, [Malformed])
   from_str(text) -> v4(text.split("."), U32.zero, 0)
   expect Ip.from_str("127.0.0.1") == Ok(V4(0x7f000001))
-  expect Ip.from_str("256.0.0.1") == Err(Malformed)
-  expect Ip.from_str("1.2.3") == Err(Malformed)
+  expect Ip.from_str("256.0.0.1") == Error(Malformed)
+  expect Ip.from_str("1.2.3") == Error(Malformed)
 )
 
 # The four parts `parts` write, after `word` holds `count` of them.
 v4 : (List(Str), U32, Nat) -> Result(Ip, [Malformed])
 v4([], word, 4) -> Ok(V4(word))
 v4([part, *rest], word, count) if count < 4 then v4_part(rest, word, count, Nat.from_str(part))
-v4(_, _, _) -> Err(Malformed)
+v4(_, _, _) -> Error(Malformed)
 
 v4_part : (List(Str), U32, Nat, Result(Nat, [Malformed])) -> Result(Ip, [Malformed])
 v4_part(rest, word, count, Ok(byte)) if byte < 256 then v4(rest, (word << 8) | U32.wrap(byte), count + 1)
-v4_part(_, _, _, _) -> Err(Malformed)
+v4_part(_, _, _, _) -> Error(Malformed)
 
 # Sixteen bits in hexadecimal, without leading zeros.
 hex16 : U64 -> Str
@@ -150,57 +150,61 @@ hex_digits(value, digits)
 hex_digit : Nat -> U8
 hex_digit(n) -> if n < 10 then U8.wrap(48 + n) else U8.wrap(87 + n)
 
-# Where a socket is: an address and a port.
+# An IP address and port.
 Address = {ip: Ip, port: U16}
 
 # The address as Linux's `sockaddr_in` or `sockaddr_in6` lays it out: its
 # family, the port most significant byte first, then the address as it is
 # written, and zeros where the kernel wants them.
 sockaddr : Address -> List(U8)
-sockaddr({ip: V4(word), port}) -> [2, 0].concat(be16(port)).concat(be32(word)).concat(List.repeat(0, 8))
-sockaddr({ip: V6(high, low), port}) -> [10, 0].concat(be16(port)).concat([0, 0, 0, 0]).concat(be64(high)).concat(be64(low)).concat([0, 0, 0, 0])
+sockaddr({ip: V4(word), port}) -> (
+  (hi, lo) = port.to_be_bytes()
+  (a, b, c, d) = word.to_be_bytes()
+  [2, 0, hi, lo, a, b, c, d, *List.repeat(0, 8)]
+)
+sockaddr({ip: V6(high, low), port}) -> (
+  (hi, lo) = port.to_be_bytes()
+  [10, 0, hi, lo, 0, 0, 0, 0, *ipv6_half(high), *ipv6_half(low), 0, 0, 0, 0]
+)
 expect sockaddr({ip: Ip.loopback, port: 8080}) == [2, 0, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+expect sockaddr({ip: V6(0x20010db800000000, 1), port: 443}) == [10, 0, 1, 187, 0, 0, 0, 0, 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]
 
-be16 : U16 -> List(U8)
-be16(value) -> [U8.wrap(value >> 8), U8.wrap(value)]
+ipv6_half : U64 -> List(U8)
+ipv6_half(word) -> (
+  (a, b, c, d, e, f, g, h) = word.to_be_bytes()
+  [a, b, c, d, e, f, g, h]
+)
 
-be32 : U32 -> List(U8)
-be32(value) -> [24, 16, 8, 0].map(|at| U8.wrap(value >> at))
-
-be64 : U64 -> List(U8)
-be64(value) -> [56, 48, 40, 32, 24, 16, 8, 0].map(|at| U8.wrap(value >> at))
-
-# What binding a listener can meet: the address taken by another, not this
-# machine's, or not this program's to take, as a port below 1024 is not.
+# A failure to bind a listener to an address.
 BindError = [AddressInUse, AddressUnavailable, Denied, Other(Nat)]
 
-# What accepting a connection can meet: as many open as the program may
-# have.
+# A failure to accept a connection.
 AcceptError = [TooManyOpen, WouldWait, Other(Nat)]
 
-# What receiving or sending on a connection can meet: the peer having
-# reset it, its having closed its side, or nothing arriving in time.
+# A failure to receive bytes from a connection.
 ReceiveError = [Reset, TimedOut, WouldWait, Other(Nat)]
+# A failure to send bytes over a connection.
 SendError = [Reset, BrokenPipe, TimedOut, WouldWait, Other(Nat)]
 
-# What opening a watcher can meet.
+# A failure to open a watcher or register for stop requests.
 WatchError = [Other(Nat)]
 
-# What a watcher reports: that there is something to read from a socket, by its
-# `id`, or room to write to it, that the program was asked to stop, or that a
-# window may have events. Reading and writing both answer for a socket that failed, so
-# it is reported as both.
+# A socket readiness event, a stop request or a notice that a window may
+# have events. A socket failure signals both readability and writability.
 Change : [Readable(Nat), Writable(Nat), Stopping, WindowChanged].(
+  # Returns whether the events have the same tag and, for socket events, the
+  # same identifier.
   equals : (Change, Change) -> Bool
 )
 
-# What a window reports. A key is its USB HID usage number,
-# which names the place on the keyboard, not the letter printed there, so
-# typing is `Text`. The pointer is in pixels from the top left. Button 0 is
-# the primary one. A request to close closes nothing. `Draw` is that the window can
-# show a picture of a width and height in pixels: once it opens, again once it has
-# shown one, and again where its size changes.
+# An input, close request or drawing event from a window.
+# Key numbers are USB HID usage codes for physical keys. `Text` carries
+# typed characters. Pointer coordinates are pixels from the top left,
+# and button zero is the primary button. `CloseRequested` leaves the
+# window open. `Draw` gives the width and height in pixels when the window
+# opens, after it shows a picture and when it changes size.
 Event : [KeyDown(Nat), KeyUp(Nat), Text(Str), Pointer(Int, Int), ButtonDown(Nat), ButtonUp(Nat), CloseRequested, Draw(Nat, Nat)].(
+  # Returns whether both events have the same tag and equal fields.
   equals : (Event, Event) -> Bool
 )
 

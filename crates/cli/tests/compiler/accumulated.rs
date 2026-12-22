@@ -46,7 +46,7 @@ split(n) -> split(n - 1) + split(n - 2)
 
 main!(host) -> (
   args = host.args!()
-  n = 300 + args.len()
+  n = 300 + args.size()
   numbers = List.range(n)
   words = numbers.map(U64.wrap)
   checks = [
@@ -56,10 +56,10 @@ main!(host) -> (
     multiplied(numbers.map(|x| U32.wrap(x * 2 + 1))) == numbers.fold(1, |product, x| product * U32.wrap(x * 2 + 1)),
     joined(words) == words.fold(1, |bits, x| bits | x.shift_left(7)),
     masked(numbers.map(U16.wrap)) == numbers.fold(0xfff, |bits, x| bits & (U16.wrap(x) | 0xf0)),
-    mixed(words) == words.filter(|x| x % 3 != 0).fold(0, |bits, x| bits ^ (x * 40503)),
+    mixed(words) == words.keep_if(|x| x % 3 != 0).fold(0, |bits, x| bits ^ (x * 40503)),
     mixed([4, 6, 1000, 5]) == (12345 ^ (4 * 40503)),
     polynomial(words) == words.reverse().fold(1, |value, x| value * 31 + x),
-    split(15 + args.len()) == 987,
+    split(15 + args.size()) == 987,
   ]
   host.println!("${checks}")
   host.exit!(0)
@@ -89,7 +89,7 @@ fn takes_no_stack_for_each_step() {
 
         main!(host) -> (
           args = host.args!()
-          host.println!("${triangle(50000000 * args.len())}")
+          host.println!("${triangle(50000000 * args.size())}")
           host.exit!(0)
         )
         "#,

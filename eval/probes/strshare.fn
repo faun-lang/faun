@@ -13,7 +13,7 @@ spelled : (Nat, Nat) -> Str
 spelled(length, seed) -> Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or("")
 
 weight : Str -> Nat
-weight(word) -> word.len() + word.to_utf8().first().ok_or(0).to_nat()
+weight(word) -> word.size() + word.to_utf8().first().ok_or(0).to_nat()
 
 mixed : (List(Str), Nat) -> Nat
 mixed(words, sum) -> words.fold(sum, |sum, word| (sum * 31 + weight(word)) % 65521)
@@ -23,6 +23,6 @@ main!(host) -> (
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
   line = spelled(64, 7)
   lines = List.range(n).fold([], |lines, _| lines.append(line))
-  host.println!("${lines.len()} ${mixed(lines, 0)}")
+  host.println!("${lines.size()} ${mixed(lines, 0)}")
   host.exit!(0)
 )

@@ -35,7 +35,7 @@ struct Narrowing {
 #[derive(Clone, Debug)]
 pub(crate) enum Narrowed {
     Value(LiteralExpr),
-    /// Render the conversion's `Err` in source notation.
+    /// Render the conversion's `Error` in source notation.
     Rejected(String),
 }
 

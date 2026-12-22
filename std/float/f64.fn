@@ -1,8 +1,9 @@
-# IEEE 754 binary64: a nominal `U64` holding the pattern, over the core in
-# `format.fn`, which takes this format as a record. The contract, the one
-# NaN, and the rounding are the core's; this file is the word, its seams to
-# the core. The contract is demonstrated at this width in
-# `examples/floats/f64.fn`.
+# An IEEE 754 binary64 floating-point number.
+#
+# Arithmetic rounds to the nearest value, breaking ties to even. The total
+# order distinguishes `-0.0` from `0.0` and places the single NaN above
+# positive infinity. See `partial_compare` and `numeric_equals` for IEEE 754
+# arithmetic comparisons.
 
 import int {Pos, NegSucc}
 import float.format {
@@ -192,7 +193,7 @@ F64 : U64.(
   expect F64.round_of_int(-3) == -3.0
   expect F64.round_of_int(-9007199254740993) == -9007199254740992.0
 
-  # Converts the natural exactly, or returns `Err(Inexact)` when no `F64` equals
+  # Converts the natural exactly, or returns `Error(Inexact)` when no `F64` equals
   # it.
   #
   # Every natural up to `2^53` converts, and a larger one where the format holds
@@ -201,10 +202,10 @@ F64 : U64.(
   from_nat : Nat -> Result(F64, [Inexact])
   from_nat(n) -> exact_int64(round_of_nat(n), Int.of_nat(n))
   expect F64.from_nat(3) == Ok(3.0)
-  expect F64.from_nat(9007199254740993) == Err(Inexact)
+  expect F64.from_nat(9007199254740993) == Error(Inexact)
   expect F64.from_nat(9007199254740994) == Ok(9007199254740994.0)
 
-  # Converts the integer exactly, or returns `Err(Inexact)` when no `F64` equals
+  # Converts the integer exactly, or returns `Error(Inexact)` when no `F64` equals
   # it.
   #
   # Every integer within `2^53` of zero converts. See also `round_of_int`.
@@ -234,7 +235,7 @@ F64 : U64.(
   from_f32(x) -> Ok(of_f32(x))
   expect F64.from_f32(1.5) == Ok(1.5)
 
-  # Returns the integer part, rounded toward zero, or `Err(NotFinite)` when the
+  # Returns the integer part, rounded toward zero, or `Error(NotFinite)` when the
   # number is the NaN or an infinity.
   #
   # The integer is exact. See also `trunc`, which rounds the same way and
@@ -245,7 +246,7 @@ F64 : U64.(
   # computed from.
   integer_part(F64(word)) -> integer(binary64, U64.to_nat(word), truncated64(F64(word)))
   expect (-2.5).integer_part() == Ok(-2)
-  expect F64.nan.integer_part() == Err(NotFinite)
+  expect F64.nan.integer_part() == Error(NotFinite)
 
   # Rounds the number toward zero, to an integer value.
   #
@@ -300,14 +301,15 @@ F64 : U64.(
   expect F64.of_decimal(25, 4) == 2.5e-3
   expect F64.of_decimal(1, 400) == 0.0
 
-  # Returns the shortest decimal text that reads back as the number.
+  # Returns decimal text that `from_str` reads back as the same number.
   #
-  # Of the texts with the fewest digits whose nearest `F64` is the number, it
-  # writes the one closest to the number. The text is a float numeral, with a
-  # point, or `NaN`, `Infinity` or `-Infinity`. A number from `0.0001` up to
-  # `1.0e16` is written plainly, and any other in the exponent form, such as
-  # `1.5e21` and `1.0e-7`. `from_str` undoes it. See also `to_fixed`,
-  # `to_exponent` and `to_precision`.
+  # For a finite number, chooses the closest decimal with the fewest
+  # significant digits that round back to the number. The text always includes
+  # a point. Nonzero magnitudes below `0.0001` or at least `1.0e16` use
+  # scientific notation.
+  #
+  # The other values read as `NaN`, `Infinity` or `-Infinity`. See also
+  # `to_fixed`, `to_exponent` and `to_precision`.
   inspect : F64 -> Str
   inspect(x) -> Str.from_ascii(text(binary64, unpack64(x))).ok_or("")
   expect 1.5.inspect() == "1.5"
@@ -318,12 +320,11 @@ F64 : U64.(
   expect F64.nan.inspect() == "NaN"
   expect F64.infinity.neg().inspect() == "-Infinity"
 
-  # Writes the number with the given number of digits after the point.
+  # Formats the number with the given number of digits after the point.
   #
-  # The exact value is rounded once at the last digit, ties to even. A negative
-  # number that rounds to zero keeps its sign, a large number is written in
-  # full, and no point is written for zero digits. The NaN and the infinities
-  # are written as `inspect` writes them.
+  # Rounds once, breaking ties to even. A negative number that rounds to zero
+  # keeps its sign. Zero places omit the point. NaN and infinities have the
+  # same spelling as in `inspect`.
   to_fixed : (F64, Nat) -> Str
   to_fixed(x, places) -> Str.from_ascii(fixed(binary64, unpack64(x), places)).ok_or("")
   expect 1.5.to_fixed(2) == "1.50"
@@ -331,49 +332,49 @@ F64 : U64.(
   expect F64.to_fixed(2.5, 0) == "2"
   expect F64.to_fixed(-0.001, 2) == "-0.00"
 
-  # Writes the number in scientific notation, with the given number of digits
+  # Formats the number in scientific notation with the given number of digits
   # after the point.
   #
-  # The exact value is rounded once at the last digit, ties to even. The
-  # exponent is written as `inspect` writes it, after an `e`.
+  # Rounds once, breaking ties to even. An `e` introduces the exponent.
   to_exponent : (F64, Nat) -> Str
   to_exponent(x, places) -> Str.from_ascii(exponent(binary64, unpack64(x), places)).ok_or("")
   expect 1234.5.to_exponent(2) == "1.23e3"
   expect F64.to_exponent(1234.5, 0) == "1e3"
   expect F64.to_exponent(0.00012, 1) == "1.2e-4"
 
-  # Writes the number with the given number of significant digits.
+  # Formats the number with the given number of significant digits.
   #
-  # The exact value is rounded once at the last digit, ties to even. At least
-  # one digit is written, and trailing zeros are kept. The text is plain from
-  # `0.0001` up to ten to the power of the number of digits, and in scientific
-  # notation outside that.
+  # Rounds once, breaking ties to even. Keeps trailing zeros and always
+  # includes at least one digit. For `n` digits, nonzero rounded magnitudes
+  # below `0.0001` or at least `10^n` use scientific notation.
   to_precision : (F64, Nat) -> Str
   to_precision(x, count) -> Str.from_ascii(precision(binary64, unpack64(x), count)).ok_or("")
   expect 0.5.to_precision(3) == "0.500"
   expect F64.to_precision(123.456, 4) == "123.5"
   expect F64.to_precision(123456.0, 3) == "1.23e5"
 
-  # Parses decimal text, rounding to the nearest `F64` with ties to even, or
-  # returns `Err(Malformed)` when the text is not a number.
+  # Parses decimal text, rounding to the nearest `F64` with ties to even.
+  # Returns `Error(Malformed)` for invalid text.
   #
-  # It undoes `inspect`, and also accepts a `+` before the number or in the
-  # exponent, `E`, no point, and digits on one side of the point only. A number
-  # too large for the format reads as an infinity. No space is read. See also
-  # `from_utf8`.
+  # Accepts an optional sign, ASCII digits with an optional decimal point, and
+  # an optional exponent (`e` or `E`, optional sign and digits). Digits on
+  # just one side of the point suffice. Spaces are invalid.
+  #
+  # Also accepts `NaN` and `Infinity`, with an optional sign on `Infinity`
+  # only. Overflow gives an infinity. See also `from_utf8`.
   from_str : Str -> Result(F64, [Malformed])
   from_str(text) -> from_utf8(text.to_utf8())
   expect F64.from_str("1.5") == Ok(1.5)
-  expect F64.from_str("x") == Err(Malformed)
+  expect F64.from_str("x") == Error(Malformed)
   expect F64.from_str("2.5E+2") == Ok(250.0)
   expect F64.from_str(".5") == Ok(0.5)
   expect F64.from_str("1e3") == Ok(1000.0)
   expect F64.from_str("-Infinity") == Ok(F64.infinity.neg())
-  expect F64.from_str(" 1.0") == Err(Malformed)
+  expect F64.from_str(" 1.0") == Error(Malformed)
   expect F64.from_str("+1.5") == Ok(1.5)
   expect F64.from_str("+Infinity") == Ok(F64.infinity)
-  expect F64.from_str("+-1.5") == Err(Malformed)
-  expect F64.from_str("+") == Err(Malformed)
+  expect F64.from_str("+-1.5") == Error(Malformed)
+  expect F64.from_str("+") == Error(Malformed)
   expect F64.from_str("23.75") == Ok(23.75)
   expect F64.from_str("9007199254740991e22") == Ok(9007199254740991.0e22)
   expect F64.from_str("9007199254740991e-22") == Ok(9007199254740991.0e-22)
@@ -382,30 +383,30 @@ F64 : U64.(
   expect F64.from_str("1000000000000000000") == Ok(1.0e18)
   expect F64.from_str("18446744073709551616.5") == Ok(18446744073709551616.0)
   expect F64.from_str("0.1000000000000000055511151231257827") == Ok(0.1)
-  expect F64.from_str(F64.inspect(-0.0)).map_ok(.to_bits()) == Ok(F64.to_bits(-0.0))
-  expect F64.from_str(F64.inspect(0.1)).map_ok(.to_bits()) == Ok(F64.to_bits(0.1))
-  expect F64.from_str(F64.inspect(F64.epsilon)).map_ok(.to_bits()) == Ok(F64.to_bits(F64.epsilon))
-  expect F64.from_str(F64.inspect(F64.smallest_subnormal)).map_ok(.to_bits()) == Ok(F64.to_bits(F64.smallest_subnormal))
-  expect F64.from_str(F64.inspect(F64.largest)).map_ok(.to_bits()) == Ok(F64.to_bits(F64.largest))
-  expect F64.from_str(F64.nan.inspect()).map_ok(.is_nan()) == Ok(True)
+  expect F64.from_str(F64.inspect(-0.0)).map(.to_bits()) == Ok(F64.to_bits(-0.0))
+  expect F64.from_str(F64.inspect(0.1)).map(.to_bits()) == Ok(F64.to_bits(0.1))
+  expect F64.from_str(F64.inspect(F64.epsilon)).map(.to_bits()) == Ok(F64.to_bits(F64.epsilon))
+  expect F64.from_str(F64.inspect(F64.smallest_subnormal)).map(.to_bits()) == Ok(F64.to_bits(F64.smallest_subnormal))
+  expect F64.from_str(F64.inspect(F64.largest)).map(.to_bits()) == Ok(F64.to_bits(F64.largest))
+  expect F64.from_str(F64.nan.inspect()).map(.is_nan()) == Ok(True)
 
-  # Parses decimal text given as bytes, rounding to the nearest `F64` with ties
-  # to even, or returns `Err(Malformed)` when the bytes are not a number.
+  # Parses the same numbers as `from_str` from bytes, rounding to the nearest
+  # `F64` with ties to even. Returns `Error(Malformed)` for invalid input.
   #
-  # It reads as `from_str` does, without first making a text. It undoes
-  # `inspect` followed by `to_utf8`.
+  # Accepts decimal numbers, `NaN` and optionally signed `Infinity`. Overflow
+  # gives an infinity.
   from_utf8 : List(U8) -> Result(F64, [Malformed])
-  from_utf8(bytes) -> parse(bytes).map_ok(nearest64)
+  from_utf8(bytes) -> parse(bytes).map(nearest64)
   expect F64.from_utf8("1.5".to_utf8()) == Ok(1.5)
   expect F64.from_utf8("+1.5".to_utf8()) == Ok(1.5)
-  expect F64.from_utf8([]) == Err(Malformed)
-  expect F64.from_utf8([49, 255]) == Err(Malformed)
-  expect F64.from_utf8(F64.inspect(-0.0).to_utf8()).map_ok(.to_bits()) == Ok(F64.to_bits(-0.0))
-  expect F64.from_utf8(F64.inspect(0.1).to_utf8()).map_ok(.to_bits()) == Ok(F64.to_bits(0.1))
-  expect F64.from_utf8(F64.inspect(F64.largest).to_utf8()).map_ok(.to_bits()) == Ok(F64.to_bits(F64.largest))
+  expect F64.from_utf8([]) == Error(Malformed)
+  expect F64.from_utf8([49, 255]) == Error(Malformed)
+  expect F64.from_utf8(F64.inspect(-0.0).to_utf8()).map(.to_bits()) == Ok(F64.to_bits(-0.0))
+  expect F64.from_utf8(F64.inspect(0.1).to_utf8()).map(.to_bits()) == Ok(F64.to_bits(0.1))
+  expect F64.from_utf8(F64.inspect(F64.largest).to_utf8()).map(.to_bits()) == Ok(F64.to_bits(F64.largest))
   expect F64.from_utf8(F64.infinity.inspect().to_utf8()) == Ok(F64.infinity)
   expect F64.from_utf8(F64.infinity.neg().inspect().to_utf8()) == Ok(F64.infinity.neg())
-  expect F64.from_utf8(F64.nan.inspect().to_utf8()).map_ok(.is_nan()) == Ok(True)
+  expect F64.from_utf8(F64.nan.inspect().to_utf8()).map(.is_nan()) == Ok(True)
 
   # Adds the two numbers, rounding to nearest, ties to even.
   #
@@ -443,12 +444,12 @@ F64 : U64.(
     else fused64(x, y, z)
   expect 1.5.fma(2.0, 0.5) == 3.5
 
-  # Returns the rounding error of multiplying the two numbers: the product
-  # and this error sum to the exact product.
+  # Returns the exact product minus the rounded product, rounded to the
+  # nearest representable value with ties to even.
   #
-  # It is `x.fma(y, -(x * y))` for every pair, so an infinity or the NaN
-  # returns the NaN, a product that overflows returns the opposite infinity,
-  # and an error below the subnormals is rounded.
+  # The result is `x.fma(y, -(x * y))`. An infinite or NaN input gives NaN. If
+  # the product of finite inputs overflows, the result is the opposite
+  # infinity.
   product_error : (F64, F64) -> F64
   # Where neither the product nor its parts overflow or underflow, the
   # clauses compute Dekker's product, which needs no `fma`.
@@ -517,44 +518,43 @@ F64 : U64.(
   expect F64.infinity.cos() == F64.nan
   expect F64.infinity.neg().cos() == F64.nan
 
-  # Compares two numbers in the total order, where every value, the NaN
-  # included, has one place.
+  # Compares two numbers in the total order used by `==` and `<`.
   #
-  # The order is IEEE 754's total order over values with one NaN: negative
-  # infinity, the negative numbers, `-0.0`, `0.0`, the positive numbers,
-  # infinity, then the NaN. `equals` and `<` read it, so `-0.0 < 0.0` and the
-  # NaN equals itself. See also `partial_cmp` and `numeric_equals`, which
-  # compare as IEEE 754's arithmetic comparisons do.
-  cmp : (F64, F64) -> Order
-  cmp(F64(a), F64(b)) -> place64(a).cmp(place64(b))
-  expect (-0.0).cmp(0.0) == Lt
-  expect F64.infinity.cmp(F64.nan) == Lt
+  # Negative zero comes before positive zero. NaN equals itself and comes
+  # after positive infinity. See also `partial_compare` and `numeric_equals` for
+  # IEEE 754 arithmetic comparisons.
+  compare : (F64, F64) -> Order
+  compare(F64(a), F64(b)) -> place64(a).compare(place64(b))
+  expect (-0.0).compare(0.0) == Lt
+  expect F64.infinity.compare(F64.nan) == Lt
 
-  # Feeds the number's bit pattern to the hasher, and returns the hasher.
+  # Returns the hasher after writing the number's bit pattern.
   #
-  # Values that are `equals` under the total order hash alike, which is the
-  # only agreement a hash owes.
+  # All NaNs hash alike. The two zeros have different bit patterns. See also
+  # `to_bits`.
   hash_into : (F64, h) -> h where Hasher(h)
   hash_into(x, hasher) -> hasher.write_u64(to_bits(x))
 
-  # Compares two numbers as IEEE 754 does, or returns `Err(Unordered)` where
-  # either is NaN.
+  # Compares two numbers using IEEE 754 arithmetic comparison, or returns
+  # `Error(Unordered)` if either is NaN.
   #
-  # The two zeros compare `Ok(Eq)`. Every other pair agrees with `cmp`.
-  partial_cmp : (F64, F64) -> Result(Order, [Unordered])
-  partial_cmp(x, y)
-    if is_nan(x) | is_nan(y) then Err(Unordered)
+  # The two zeros compare as `Ok(Eq)`. All other ordered pairs agree with
+  # `compare`.
+  partial_compare : (F64, F64) -> Result(Order, [Unordered])
+  partial_compare(x, y)
+    if is_nan(x) | is_nan(y) then Error(Unordered)
     if is_zero(x) & is_zero(y) then Ok(Eq)
-    else Ok(cmp(x, y))
-  expect (-0.0).partial_cmp(0.0) == Ok(Eq)
-  expect 1.0.partial_cmp(F64.nan) == Err(Unordered)
+    else Ok(compare(x, y))
+  expect (-0.0).partial_compare(0.0) == Ok(Eq)
+  expect 1.0.partial_compare(F64.nan) == Error(Unordered)
 
-  # Returns whether two numbers are equal as IEEE 754 compares them.
+  # Returns whether two numbers are equal under IEEE 754 arithmetic
+  # comparison.
   #
-  # The two zeros are equal, and a NaN equals nothing, itself included. See
-  # also `equals`, which follows the total order.
+  # The two zeros compare equal. NaN compares unequal to every value,
+  # including itself. See also `compare` for the total order used by `==`.
   numeric_equals : (F64, F64) -> Bool
-  numeric_equals(x, y) -> is_eq(partial_cmp(x, y))
+  numeric_equals(x, y) -> is_eq(partial_compare(x, y))
   expect (-0.0).numeric_equals(0.0)
   expect !F64.nan.numeric_equals(F64.nan)
 
@@ -604,10 +604,8 @@ F64 : U64.(
   is_zero(x) -> magnitude64(x) == 0
   expect (-0.0).is_zero() & !F64.smallest_subnormal.is_zero()
 
-  # Returns whether the number is finite, nonzero, and below the smallest
-  # normal value.
-  #
-  # See also `smallest_normal`.
+  # Returns whether the number's magnitude is greater than zero and less than
+  # `smallest_normal`.
   is_subnormal : F64 -> Bool
   is_subnormal(x) -> magnitude64(x) > 0 & magnitude64(x) < 0x10000000000000
   expect F64.smallest_subnormal.is_subnormal() & !F64.smallest_normal.is_subnormal()
@@ -731,7 +729,7 @@ settled : (F64, F64, Bool, F64) -> Result(F64, [Unsettled])
 settled(high, low, negative, bound) -> (
   F64(below) = high + (low - bound)
   F64(above) = high + (low + bound)
-  if below != above then Err(Unsettled)
+  if below != above then Error(Unsettled)
   else Ok(if negative then -F64(below) else F64(below))
 )
 
@@ -769,7 +767,7 @@ sine_large(x) -> (
 
 or_accurate : (Result(F64, [Unsettled]), F64, F64 -> F64) -> F64
 or_accurate(Ok(y), _, _) -> y
-or_accurate(Err(Unsettled), x, accurate_path) -> accurate_path(x)
+or_accurate(Error(Unsettled), x, accurate_path) -> accurate_path(x)
 
 sine_accurate : F64 -> F64
 sine_accurate(x)
@@ -893,7 +891,7 @@ rounded64(Finite(sign, mantissa, field), rule, _) if field < 1075 then
 rounded64(_, _, x) -> x
 
 exact_int64 : (F64, Int) -> Result(F64, [Inexact])
-exact_int64(x, i) -> if F64.integer_part(x) == Ok(i) then Ok(x) else Err(Inexact)
+exact_int64(x, i) -> if F64.integer_part(x) == Ok(i) then Ok(x) else Error(Inexact)
 
 # The magnitude of the integer part, and zero for an infinity or the NaN.
 # Barb knows this definition by its code, so a target with the instruction

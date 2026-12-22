@@ -84,7 +84,7 @@ fn arguments_arrive_whole() {
           ))
           host.print_lines!(lines)
           args = host.args!()
-          host.exit!(U8.wrap(199 + args.len()))
+          host.exit!(U8.wrap(199 + args.size()))
         )"#,
     );
     let args = [
@@ -163,14 +163,14 @@ fn clock_sleeps_and_entropy_draws() {
         "macos-clock",
         r"main!(host) -> (
           before = host.monotonic.now!()
-          host.monotonic.sleep!(Duration.of_millis(60))
+          host.monotonic.sleep!(Duration.of_milliseconds(60))
           after = host.monotonic.now!()
           time = host.wall_clock.now!()
           drawn = host.entropy.bytes!(70000)
           bytes = drawn.ok_or([])
-          slept = after.since(before) >= Duration.of_millis(60)
-          late = time > Timestamp.of_unix_nanos(Int.of_nat(1700000000000000000))
-          fresh = bytes.len() == 70000 & bytes.take(32) != bytes.drop(32).take(32)
+          slept = after.since(before) >= Duration.of_milliseconds(60)
+          late = time > Timestamp.of_unix_nanoseconds(Int.of_nat(1700000000000000000))
+          fresh = bytes.size() == 70000 & bytes.keep(32) != bytes.drop(32).keep(32)
           host.exit!(if slept & late & fresh then 0 else 1)
         )",
     );
@@ -186,7 +186,7 @@ open!(files, name, mode) -> (
 )
 
 closed! : Result(File, OpenError) => Str
-closed!(Err(error)) -> "${error}"
+closed!(Error(error)) -> "${error}"
 closed!(Ok(file)) -> (
   closed = file.close!()
   "${closed}"
@@ -199,7 +199,7 @@ put!(files, name, mode) -> (
 )
 
 written! : Result(File, OpenError) => Str
-written!(Err(error)) -> "${error}"
+written!(Error(error)) -> "${error}"
 written!(Ok(file)) -> (
   _ = file.write!("ab".to_utf8())
   closed = file.close!()
@@ -213,7 +213,7 @@ get!(files, name) -> (
 )
 
 read! : Result(File, OpenError) => Str
-read!(Err(error)) -> "${error}"
+read!(Error(error)) -> "${error}"
 read!(Ok(file)) -> (
   text = file.read_text!()
   _ = file.close!()

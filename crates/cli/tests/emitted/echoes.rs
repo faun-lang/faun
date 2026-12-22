@@ -16,9 +16,9 @@ const WALK: &str = "
 
   main!(host) -> (
     args = host.args!()
-    start = {a: [1], b: List.range(args.len() + 2), c: [], x: args.len(), y: 0, z: 7}
-    big = walk(start, 30 + args.len())
-    host.println!(\"${big.x} ${big.y} ${big.a.len()} ${big.b.len()} ${big.c.len()} ${big.z}\")
+    start = {a: [1], b: List.range(args.size() + 2), c: [], x: args.size(), y: 0, z: 7}
+    big = walk(start, 30 + args.size())
+    host.println!(\"${big.x} ${big.y} ${big.a.size()} ${big.b.size()} ${big.c.size()} ${big.z}\")
     host.exit!(0)
   )
 ";

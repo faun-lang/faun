@@ -106,7 +106,7 @@ impl Specializer<'_> {
         PatternTests { next, tests }: PatternTests<'_>,
     ) -> Result<Pattern, PassError> {
         let ModuleSite { module, span } = site;
-        // Use the type's `cmp` to test each written endpoint.
+        // Use the type's `compare` to test each written endpoint.
         if let t::Pattern::Range(start, end) = pattern {
             let local = h::LocalId(*next);
             *next = next.checked_add(1).expect("fewer than 2^32 locals");
@@ -277,8 +277,8 @@ impl Specializer<'_> {
                     self.method_key(name, ty, arguments, result)
                         .or_defect_at(site)
                 };
-                let len = method(self.prelude.list_len, &[], nat)?;
-                let take = method(self.prelude.list_take, &[nat], ty)?;
+                let len = method(self.prelude.list_size, &[], nat)?;
+                let take = method(self.prelude.list_keep, &[nat], ty)?;
                 let drop = method(self.prelude.list_drop, &[nat], ty)?;
                 for key in [&len, &take, &drop] {
                     self.work.add(key.clone());
@@ -667,7 +667,7 @@ impl Specializer<'_> {
 
 /// A word numeral as the pattern of its value, so the match compiler tests
 /// it in its column's turn, as a `Nat` numeral. Each word's `equals` is
-/// derived from its `cmp`, and that from the natural it wraps.
+/// derived from its `compare`, and that from the natural it wraps.
 fn shape_of(value: &LiteralExpr) -> Option<Pattern> {
     match value {
         LiteralExpr::Natural(magnitude) => Some(Pattern::Number {

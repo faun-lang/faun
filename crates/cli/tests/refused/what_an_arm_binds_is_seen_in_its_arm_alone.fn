@@ -2,7 +2,7 @@ f : Result(Nat, [Gone]) -> Nat
 f(r) -> (
   base = r is (
     Ok(v) then v
-    Err(_) then 0
+    Error(_) then 0
   )
   base + v
 )

@@ -4,5 +4,5 @@ error: this binding does not handle every constructor of `Result`
 2 |   Ok(item) = [4, 5, 6].get(2)
   |   ^^^^^^^^ only this pattern matches
   |
-  = note: the missing case is `Err(_)`
+  = note: the missing case is `Error(_)`
   = help: test the value: `value is … else return …`

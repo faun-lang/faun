@@ -23,13 +23,13 @@ Field : {side: Nat}.(
     if field.wall(cell) return []
     (x, y) = (cell % side, cell / side)
     beside = [(x > 0, cell - 1), (x + 1 < side, cell + 1), (y > 0, cell - side), (y + 1 < side, cell + side)]
-    beside.filter(|(within, next)| within & !field.wall(next)).map(|(_, next)| {target: next, weight: 1})
+    beside.keep_if(|(within, next)| within & !field.wall(next)).map(|(_, next)| {target: next, weight: 1})
   )
 
   # Every step once, from the earlier cell of the two.
   edges : Field -> List((Nat, Nat, Nat))
   edges(field) -> List.range(field.node_count()).flat_map(|cell|
-    field.edges_from(cell).filter(|step| step.target > cell).map(|step| (cell, step.target, step.weight)))
+    field.edges_from(cell).keep_if(|step| step.target > cell).map(|step| (cell, step.target, step.weight)))
 
   wall : (Field, Nat) -> Bool
   wall(Field({side}), cell) -> (
@@ -55,7 +55,7 @@ app({args}) -> (
   goal = side * side - 1
   cheapest = dijkstra(field, 0).cost(goal)?
   guided = astar(field, 0, goal, |cell| apart(side, cell, goal))?
-  Ok({dijkstra: cheapest, astar: guided.cost, components: components(field).len()})
+  Ok({dijkstra: cheapest, astar: guided.cost, components: components(field).size()})
 )
 
 main!(host) -> host.run!(app)

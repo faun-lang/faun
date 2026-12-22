@@ -57,12 +57,12 @@ fn self_join_grows_in_place() {
         grow : (List(U8), Nat, Nat) -> List(U8)
         grow(out, _, 0) -> out
         grow(out, back, Succ(left)) ->
-          grow(out.concat(out.drop(out.len() - back).take(3)), back % 7 + 3, left)
+          grow(out.concat(out.drop(out.size() - back).keep(3)), back % 7 + 3, left)
 
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
-          out = grow(List.range(2000).map(|n| U8.wrap(n % 251)), 3, input.stdin.len())
-          "${out.len()} ${out.fold(0, |sum, byte| sum + byte.to_nat())} ${out.drop(out.len() - 6)}"
+          out = grow(List.range(2000).map(|n| U8.wrap(n % 251)), 3, input.stdin.size())
+          "${out.size()} ${out.fold(0, |sum, byte| sum + byte.to_nat())} ${out.drop(out.size() - 6)}"
         )
 
         main!(host) -> host.run_stdin!(app)
@@ -97,14 +97,14 @@ fn word_run_join_keeps_claims() {
 
         grow : (List(Str), Nat) -> List(Str)
         grow(out, 0) -> out
-        grow(out, Succ(left)) -> grow(out.concat(out.drop(left % out.len()).take(2)), left)
+        grow(out, Succ(left)) -> grow(out.concat(out.drop(left % out.size()).keep(2)), left)
 
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
           words = ["a", "bb", "ccc"].map(|word| word.concat("!"))
           doubled = words.concat(words)
-          front = words.drop(1).concat(words.take(2))
-          grown = grow(words, input.stdin.len())
+          front = words.drop(1).concat(words.keep(2))
+          grown = grow(words, input.stdin.size())
           joined = [doubled, front, grown].map(|run| run.join(","))
           joined.join(" ")
         )
@@ -140,7 +140,7 @@ fn reads_before_write() {
 
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
-          {head, prev} = walk({head: List.repeat(0, 1024), prev: List.repeat(0, 256)}, 0, input.stdin.len())
+          {head, prev} = walk({head: List.repeat(0, 1024), prev: List.repeat(0, 256)}, 0, input.stdin.size())
           "${head.sum()} ${prev.sum()}"
         )
 
@@ -191,8 +191,8 @@ fn element_write_back_in_place() {
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
           start = List.repeat(List.range(8000), 4)
-          dealt = deal(start, input.stdin.len())
-          "${start.map(|b| b.len())} ${dealt.map(|b| b.len())} ${dealt.map(|b| b.sum())}"
+          dealt = deal(start, input.stdin.size())
+          "${start.map(|b| b.size())} ${dealt.map(|b| b.size())} ${dealt.map(|b| b.sum())}"
         )
 
         main!(host) -> host.run_stdin!(app)
@@ -229,7 +229,7 @@ fn write_back_keeps_old_lists() {
           grown = rows.set(1, rows.get(1).ok_or([]).append(9))
           missed = grown.set(7, grown.get(7).ok_or([]).append(9))
           grid = List.repeat(List.repeat([], 2), 2)
-          cells = List.range(input.stdin.len()).fold(grid, |grid, n| (
+          cells = List.range(input.stdin.size()).fold(grid, |grid, n| (
             r = n % 3
             c = n / 3 % 2
             row = grid.get(r).ok_or([])
@@ -261,13 +261,13 @@ fn rebuilt_front_in_place() {
         import std {Succ}
 
         turned : (List(Nat), Nat) -> List(Nat)
-        turned(list, k) -> list.take(k) is (
+        turned(list, k) -> list.keep(k) is (
           [first, *rest] then rest.append(first).concat(list.drop(k))
           [] then list
         )
 
         replaced : (List(Nat), Nat, Nat) -> List(Nat)
-        replaced(list, k, x) -> list.take(k) is (
+        replaced(list, k, x) -> list.keep(k) is (
           [_, *rest] then [x, *rest].concat(list.drop(k))
           [] then list
         )
@@ -278,8 +278,8 @@ fn rebuilt_front_in_place() {
 
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
-          out = steps(List.range(4000), input.stdin.len())
-          "${out.len()} ${out.fold(0, |sum, n| sum + n)} ${out.take(6)}"
+          out = steps(List.range(4000), input.stdin.size())
+          "${out.size()} ${out.fold(0, |sum, n| sum + n)} ${out.keep(6)}"
         )
 
         main!(host) -> host.run_stdin!(app)
@@ -310,7 +310,7 @@ fn zip_reads_overlapping_slices_before_replacing_elements() {
 
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
-          xs = List.range(input.stdin.len())
+          xs = List.range(input.stdin.size())
           a = combine(xs.drop(1), xs)
           b = combine(xs, xs.drop(2))
           "${a} ${b} ${xs}"

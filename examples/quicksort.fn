@@ -4,8 +4,8 @@
 sort : List(a) -> List(a) where Ordered(a)
 sort([]) -> []
 sort([pivot, *rest]) -> (
-  smaller = rest.filter(|x| x < pivot)
-  larger = rest.filter(|x| x >= pivot)
+  smaller = rest.keep_if(|x| x < pivot)
+  larger = rest.keep_if(|x| x >= pivot)
   sort(smaller).concat([pivot]).concat(sort(larger))
 )
 

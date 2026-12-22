@@ -51,7 +51,7 @@ expect negated(3) == -6
 evens_doubled : List(Nat) -> List(Nat)
 evens_doubled(values) ->
   values
-    .filter(|n| n % 2 == 0)
+    .keep_if(|n| n % 2 == 0)
     .map(|n| n * 2)
 
 expect evens_doubled([1, 2, 3, 4]) == [4, 8]
@@ -101,7 +101,7 @@ expect large(11) & !large(3)
 # An expectation of several lines is a block, as a body is.
 expect (
   doubled = [1, 2, 3].map(|n| n * 2)
-  doubled.len() == 3 &
+  doubled.size() == 3 &
     doubled.last().ok_or(0) == 6
 )
 

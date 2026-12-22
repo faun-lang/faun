@@ -23,13 +23,13 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           s = bumped(bumped(Scheduler({queued: args.len(), held: 40})))
+           s = bumped(bumped(Scheduler({queued: args.size(), held: 40})))
            Scheduler(record) = s
            plain = {held: 2, *record}
            boxed = Boxed({value: \"ab\", count: 1})
            Boxed(inner) = boxed
            again = Boxed({count: boxed.count + 1, *inner})
-           host.exit!(U8.wrap(s.queued + s.held + plain.held * 40 + again.count * 10 + again.value.len()))
+           host.exit!(U8.wrap(s.queued + s.held + plain.held * 40 + again.count * 10 + again.value.size()))
          )",
         expected: 145,
     },
@@ -50,11 +50,11 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           s = bumped(bumped(Scheduler({queued: args.len(), held: 40})))
+           s = bumped(bumped(Scheduler({queued: args.size(), held: 40})))
            held = [1, 2, 3].fold(s, |state, x| Scheduler({held: state.held + x, *state}))
            boxed = counted(Boxed({value: \"abc\", count: 1}), [4, 5])
            cursor = stepped(stepped(Cursor({at: 0, line: {number: 7, column: 1}})))
-           host.exit!(U8.wrap(s.queued + held.held + boxed.count * 10 + boxed.value.len() + cursor.at + cursor.line.column + cursor.line.number))
+           host.exit!(U8.wrap(s.queued + held.held + boxed.count * 10 + boxed.value.size() + cursor.at + cursor.line.column + cursor.line.number))
          )",
         expected: 166,
     },
@@ -66,7 +66,7 @@ const RUNNING: &[Program] = &[
          main!(host) -> (
            open = |(b is Box(k), p is Pair(c is Box(j), n)), m| k + [b].map(|Box(z)| z).sum() + j * 10 + n + m + [p].map(|Pair(_, x)| x).sum() + [c].map(|Box(y)| y).sum()
            args = host.args!()
-           host.exit!(U8.wrap(open((Box(1), Pair(Box(2), 3)), args.len() + 4)))
+           host.exit!(U8.wrap(open((Box(1), Pair(Box(2), 3)), args.size() + 4)))
          )",
         expected: 35,
     },
@@ -77,16 +77,16 @@ const RUNNING: &[Program] = &[
          Pair : [Pair(Box, Point)]
          Finder : [Finder(Str)].(
            width : Finder -> Nat
-           width(Finder(text)) -> text.len() * 10
+           width(Finder(text)) -> text.size() * 10
          )
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            boxes = [Box(n), Box(2)].map(|Box(m)| m + 1).sum()
            points = [Point({x: n, y: 3})].map(|Point({x, y})| x + y).sum()
            nested = [(Pair(Box(4), Point({x: 5, y: 0})), n)].map(|(Pair(Box(a), Point({x, *})), b)| a + x + b).sum()
-           named = [Finder(\"ab\")].fold(0, |total, finder is Finder(text)| total + text.len() + finder.width())
+           named = [Finder(\"ab\")].fold(0, |total, finder is Finder(text)| total + text.size() + finder.width())
            host.exit!(U8.wrap(boxes + points * 10 + nested + named))
          )",
         expected: 77,
@@ -95,7 +95,7 @@ const RUNNING: &[Program] = &[
         name: "a lambda bound to a name is called and passed where it is used",
         source: "main!(host) -> (
            args = host.args!()
-           k = args.len() + 9
+           k = args.size() + 9
            scaled = |v| v * 2 + k
            k = 0
            pair = |(a, b), c| a * b + c
@@ -108,7 +108,7 @@ const RUNNING: &[Program] = &[
         name: "a list built with elements and lists after its rest joins them in order",
         source: "main!(host) -> (
            args = host.args!()
-           xs = List.range(args.len() + 2)
+           xs = List.range(args.size() + 2)
            one = [*xs, 7]
            several = [5, *xs, 8, 9]
            empty = [*[], 4]
@@ -130,31 +130,31 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           box = bump(Box({n: args.len(), label: \"ab\"}), [2, 3])
+           box = bump(Box({n: args.size(), label: \"ab\"}), [2, 3])
            boxed = counted(Boxed({value: \"abc\", count: 1}), [4, 5])
            plain = [1, 2].fold({n: 0, m: 7}, |record, x| {n: record.n + x, *record})
-           host.exit!(U8.wrap(box.n * 10 + box.label.len() + boxed.count + boxed.value.len() + plain.n + plain.m))
+           host.exit!(U8.wrap(box.n * 10 + box.label.size() + boxed.count + boxed.value.size() + plain.n + plain.m))
          )",
         expected: 85,
     },
     Program {
         name: "an unsigned definition needs a method through a bound that uses the definition",
         source: "Tree : [Leaf(Nat), Node(List(Tree))].(
-           cmp(a, b) -> value(a).cmp(value(b))
+           compare(a, b) -> value(a).compare(value(b))
          )
 
          value(Leaf(n)) -> n
          value(Node(trees)) -> trees.max() is (
            Ok(tree) then value(tree)
-           Err(_) then 0
+           Error(_) then 0
          )
 
          Size : [Size(Nat)].(
-           cmp(Size(a), Size(b)) -> a.cmp(b)
+           compare(Size(a), Size(b)) -> a.compare(b)
          )
 
          Row : [Row(List(Size))].(
-           cmp(a, b) -> widest(a).cmp(widest(b))
+           compare(a, b) -> widest(a).compare(widest(b))
          )
 
          widest(Row(sizes)) -> sizes.max().ok_or(Size(0))
@@ -162,14 +162,14 @@ const RUNNING: &[Program] = &[
          main!(host) -> (
            tree = [Node([Leaf(1), Leaf(5)]), Node([Leaf(2), Node([])])].max()
            rows = Row([Size(1), Size(9)]) > Row([Size(8), Size(2)])
-           host.exit!(U8.wrap(tree.map_ok(value).ok_or(0) + (if rows then 10 else 0)))
+           host.exit!(U8.wrap(tree.map(value).ok_or(0) + (if rows then 10 else 0)))
          )",
         expected: 15,
     },
     Program {
         name: "an unsigned definition needs an unsigned method only through a bound",
         source: "Size : [Size(Nat)].(
-           cmp(Size(a), Size(b)) -> a.cmp(b)
+           compare(Size(a), Size(b)) -> a.compare(b)
          )
 
          Key : [Key(Nat)].(
@@ -247,7 +247,7 @@ const RUNNING: &[Program] = &[
          
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            host.exit!(U8.wrap(bucket(n + 69) * 10 + bucket(n + 199) + bucket(n)))
          )",
         expected: 12,
@@ -264,7 +264,7 @@ const RUNNING: &[Program] = &[
          
          main!(host) -> (
            args = host.args!()
-           k = args.len()
+           k = args.size()
            host.exit!(U8.wrap(f(k - 1) + f(k + 1999) * 10 + f(k + 69) * 20 + f(k + 9) + f(k + 300)))
          )",
         expected: 129,
@@ -284,7 +284,7 @@ const RUNNING: &[Program] = &[
         source: "Level : Nat.(
            from_nat : Nat -> Result(Level, [TooHigh])
            from_nat(n) if n <= 9 then Ok(Level(n))
-           from_nat(_) -> Err(TooHigh)
+           from_nat(_) -> Error(TooHigh)
          
            rung : Level -> Nat
            rung(Level(n)) -> n
@@ -340,7 +340,7 @@ const RUNNING: &[Program] = &[
          
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            host.exit!(U8.wrap(f([n, 2, 3]) + f([n]) + f([]) + f([n, 1, 1, 1, 1, 1, 1, 1, 1, 1])))
          )",
         expected: 123,
@@ -372,7 +372,7 @@ const RUNNING: &[Program] = &[
          
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            host.exit!(U8.wrap(g(Some(n + 4)) + g(Some(n + 40)) + g(None)))
          )",
         expected: 105,
@@ -385,7 +385,7 @@ const RUNNING: &[Program] = &[
          
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            host.exit!(U8.wrap(h(n == 1, False) * 10 + h(False, n == 2)))
          )",
         expected: 73,
@@ -423,7 +423,7 @@ const RUNNING: &[Program] = &[
          
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            host.exit!(U8.wrap(pick(Some(n + 6)) + pick(Some(n + 60)) + pick(None)))
          )",
         expected: 107,
@@ -434,7 +434,7 @@ const RUNNING: &[Program] = &[
          work(xs, n) -> worked(xs, 0, 0, n)
 
          worked : (List(U8), Nat, Nat, Nat) -> Nat
-         worked(xs, i, count, n) if i >= n then xs.len() + count
+         worked(xs, i, count, n) if i >= n then xs.size() + count
          worked(xs, i, count, n) -> (
            xs = xs.set(i % 3, U8.wrap(i % 200))
            (xs, count) = if i % 2 == 0 then (xs, count + 1) else (xs, count)
@@ -470,7 +470,7 @@ const RUNNING: &[Program] = &[
          
          main!(host) -> (
            args = host.args!()
-           host.exit!(U8.wrap(work([1, 2, 3], args.len())))
+           host.exit!(U8.wrap(work([1, 2, 3], args.size())))
          )",
         expected: 31,
     },
@@ -478,13 +478,13 @@ const RUNNING: &[Program] = &[
         name: "a walk building a list whose base case answers something else of it compiles",
         source: "w : (List(Nat), List(Nat)) -> Nat
          w(xs, built) -> xs is (
-           [] then built.len()
+           [] then built.size()
            [x, *rest] then w(rest, built.append(x + 1))
          )
 
          main!(host) -> (
            args = host.args!()
-           host.exit!(U8.wrap(w([1, 2, 3].take(args.len() + 1), [])))
+           host.exit!(U8.wrap(w([1, 2, 3].keep(args.size() + 1), [])))
          )",
         expected: 2,
     },
@@ -503,7 +503,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           k = args.len()
+           k = args.size()
            host.exit!(U8.wrap(w(k, k) / 65536))
          )",
         expected: 64,
@@ -533,8 +533,8 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
-           order = n.cmp(n + 1) | forever(n).cmp(0)
+           n = args.size()
+           order = n.compare(n + 1) | forever(n).compare(0)
            host.exit!(if order.lt() then 7 else 0)
          )",
         expected: 7,
@@ -543,10 +543,10 @@ const RUNNING: &[Program] = &[
         name: "a list of words mapped, written without asking, is read after as it was",
         source: "main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            xs = [U32.wrap(n), U32.wrap(n + 1), U32.wrap(n + 2)]
            ys = xs.map(|x| x + 10)
-           host.exit!(U8.wrap(xs.fold(0, |s, x| s + x.to_nat()) * 10 + ys.fold(0, |s, y| s + y.to_nat()) + ys.len() - 3))
+           host.exit!(U8.wrap(xs.fold(0, |s, x| s + x.to_nat()) * 10 + ys.fold(0, |s, y| s + y.to_nat()) + ys.size() - 3))
          )",
         expected: 96,
     },
@@ -554,17 +554,17 @@ const RUNNING: &[Program] = &[
         name: "a list a walk rewrites through another walk is read after as it was",
         source: "pass : List(Nat) -> List(Nat)
          pass([x, *rest]) -> (
-           (total, others) = rest.map_accum(x, |s, y| (s + y, y + 1))
+           (total, others) = rest.map_with_state(x, |s, y| (s + y, y + 1))
            [total, *pass(others)]
          )
          pass([]) -> []
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            xs = [n, n + 1, n + 2]
            ys = pass(xs)
-           host.exit!(U8.wrap(xs.fold(0, |s, x| s * 10 + x) - 100 + ys.fold(0, |s, y| s + y) + ys.len() - 3))
+           host.exit!(U8.wrap(xs.fold(0, |s, x| s * 10 + x) - 100 + ys.fold(0, |s, y| s + y) + ys.size() - 3))
          )",
         expected: 41,
     },
@@ -572,16 +572,16 @@ const RUNNING: &[Program] = &[
         name: "a walk going on with what it worked out is fused with the map after it",
         source: "pass : List(Nat) -> List(Nat)
          pass([x, *rest]) -> (
-           (total, others) = rest.map_accum(x, |s, y| (s + y, y + 1))
+           (total, others) = rest.map_with_state(x, |s, y| (s + y, y + 1))
            [total, *pass(others)]
          )
          pass([]) -> []
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            ys = pass([n, n + 1, n + 2]).map(|y| y * 2)
-           host.exit!(U8.wrap(ys.fold(0, |s, y| s + y) + ys.len() - 3))
+           host.exit!(U8.wrap(ys.fold(0, |s, y| s + y) + ys.size() - 3))
          )",
         expected: 36,
     },
@@ -589,10 +589,10 @@ const RUNNING: &[Program] = &[
         name: "a list mapped is read after as it was",
         source: "main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            xs = [n, n + 1, n + 2]
            ys = xs.map(|x| x + 10)
-           host.exit!(U8.wrap(xs.fold(0, |s, x| s + x) * 10 + ys.fold(0, |s, y| s + y) + ys.len() - 3))
+           host.exit!(U8.wrap(xs.fold(0, |s, x| s + x) * 10 + ys.fold(0, |s, y| s + y) + ys.size() - 3))
          )",
         expected: 96,
     },
@@ -600,9 +600,9 @@ const RUNNING: &[Program] = &[
         name: "a list nothing else holds is mapped where it lies",
         source: "main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            ys = [n, n + 1, n + 2].map(|x| x * 2)
-           host.exit!(U8.wrap(ys.fold(0, |s, y| s * 10 + y) + ys.len() - 3))
+           host.exit!(U8.wrap(ys.fold(0, |s, y| s * 10 + y) + ys.size() - 3))
          )",
         expected: 246,
     },
@@ -610,8 +610,8 @@ const RUNNING: &[Program] = &[
         name: "a list mapped with a running state keeps the state and the order",
         source: "main!(host) -> (
            args = host.args!()
-           n = args.len()
-           (total, ys) = [n, n + 1, n + 2].map_accum(0, |s, x| (s + x, s))
+           n = args.size()
+           (total, ys) = [n, n + 1, n + 2].map_with_state(0, |s, x| (s + x, s))
            host.exit!(U8.wrap(total * 10 + ys.fold(0, |s, y| s * 10 + y)))
          )",
         expected: 73,
@@ -653,7 +653,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a type nothing pins is Nat",
-        source: "main!(host) -> host.exit!(U8.wrap([].len() + [[], []].len()))",
+        source: "main!(host) -> host.exit!(U8.wrap([].size() + [[], []].size()))",
         expected: 2,
     },
     Program {
@@ -675,8 +675,8 @@ const RUNNING: &[Program] = &[
          Numbers = List(Nat)
 
          cat : Nat -> Result(Nat, MyError)
-         cat(0) -> Err(NotFound)
-         cat(1) -> Err(SomethingElse)
+         cat(0) -> Error(NotFound)
+         cat(1) -> Error(SomethingElse)
          cat(n) -> Ok(n)
 
          sum : Point -> Nat
@@ -707,18 +707,18 @@ const RUNNING: &[Program] = &[
            edges = [{target: 4, weight: 30}, {target: 2, weight: 7}]
            (named, _) = swap((1, \"a\"))
            labelled = [{target: 3, weight: \"x\"}]
-           host.exit!(U8.wrap(heaviest(edges) + targets(labelled).sum() + named.len()))
+           host.exit!(U8.wrap(heaviest(edges) + targets(labelled).sum() + named.size()))
          )",
         expected: 34,
     },
     Program {
-        name: "the ordering operators are views of one cmp",
+        name: "the ordering operators are views of one compare",
         source: "bit : Bool -> Nat
          bit(b) -> b.to_nat()
 
          main!(host) -> (
            args = host.args!()
-           n = args.len() + 2
+           n = args.size() + 2
            a = bit(n < 5) + bit(n <= 3) * 2 + bit(n > 3) * 4 + bit(n >= 3) * 8
            b = bit(-2 < 1) * 16 + bit(-3 < -2) * 32 + bit(False < True) * 64 + bit(2 > 7) * 128
            host.exit!(U8.wrap(a + b))
@@ -726,27 +726,27 @@ const RUNNING: &[Program] = &[
         expected: 123,
     },
     Program {
-        name: "a type is ordered by defining cmp",
+        name: "a type is ordered by defining compare",
         source: "Size : [Small, Large].(
-           cmp : (Size, Size) -> Order
-           cmp(Small, Large) -> Lt
-           cmp(Large, Small) -> Gt
-           cmp(_, _) -> Eq
+           compare : (Size, Size) -> Order
+           compare(Small, Large) -> Lt
+           compare(Large, Small) -> Gt
+           compare(_, _) -> Eq
          )
 
          main!(host) -> host.exit!(U8.wrap((Small < Large).to_nat() + (Large <= Small).to_nat() * 2))",
         expected: 1,
     },
     Program {
-        name: "? answers an Err early and joins its producers' rows",
+        name: "? answers an Error early and joins its producers' rows",
         source: "cat : Nat -> Result(Nat, [NotFound, SomethingElse])
-         cat(0) -> Err(NotFound)
-         cat(1) -> Err(SomethingElse)
+         cat(0) -> Error(NotFound)
+         cat(1) -> Error(SomethingElse)
          cat(n) -> Ok(n)
 
          dog : Nat -> Result(Nat, [Blah, NotFound])
-         dog(0) -> Err(NotFound)
-         dog(1) -> Err(Blah)
+         dog(0) -> Error(NotFound)
+         dog(1) -> Error(Blah)
          dog(n) -> Ok(n)
 
          foo : Nat -> Result(Nat, [Blah, NotFound, SomethingElse])
@@ -760,9 +760,9 @@ const RUNNING: &[Program] = &[
 
          code : Result(Nat, [Blah, NotFound, SomethingElse]) -> Nat
          code(Ok(n)) -> n
-         code(Err(NotFound)) -> 100
-         code(Err(SomethingElse)) -> 101
-         code(Err(Blah)) -> 102
+         code(Error(NotFound)) -> 100
+         code(Error(SomethingElse)) -> 101
+         code(Error(Blah)) -> 102
 
          main!(host) -> host.exit!(U8.wrap(code(foo(5)) + code(foo(1)) + code(foo(0)) + code(inline(3)) - 190))",
         expected: 31,
@@ -771,7 +771,7 @@ const RUNNING: &[Program] = &[
         name: "? in a lambda answers from the lambda",
         source: "half : Nat -> Result(Nat, [Odd])
          half(n) if n % 2 == 0 then Ok(n / 2)
-         half(_) -> Err(Odd)
+         half(_) -> Error(Odd)
 
          main!(host) -> (
            halves = [2, 4].map(|n| Ok(half(n)? + 1))
@@ -826,7 +826,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            two = doubled([n, n]).select(1, 0) + doubled([n, n + 1]).select(10, 0)
            host.exit!(U8.wrap((two + same(n, n) + same(n, 2) + paired([(\"a\", n), (\"a\", 2)])) % 64))
          )",
@@ -854,7 +854,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            host.exit!(U8.wrap((upto(n, 5) + countdown(n + 2, 0) + bisect(n + 15, 0, n + 16)) % 64))
          )",
         expected: 5 + 3 + 4,
@@ -877,7 +877,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           heap = sift([args.len(), 9, 4, 7, 8], 0, 5)
+           heap = sift([args.size(), 9, 4, 7, 8], 0, 5)
            host.exit!(U8.wrap((at(heap, 0) * 10 + at(heap, 1)) % 128))
          )",
         expected: 98,
@@ -904,18 +904,18 @@ const RUNNING: &[Program] = &[
 
          carried : List(Nat) -> Nat
          carried([x, *rest]) -> (
-           (_, moved) = rest.map_accum(x, |s, y| (s + y, s))
+           (_, moved) = rest.map_with_state(x, |s, y| (s + y, s))
            x + carried(moved)
          )
          carried([]) -> 0
 
          kept : List(Nat) -> Nat
-         kept([x, *rest]) -> x + kept(rest.filter(|y| y > x).reverse())
+         kept([x, *rest]) -> x + kept(rest.keep_if(|y| y > x).reverse())
          kept([]) -> 0
 
          main!(host) -> (
            args = host.args!()
-           xs = [args.len(), 2, 3]
+           xs = [args.size(), 2, 3]
            walked = walk(xs).fold(0, |sum, x| sum + x)
            host.exit!(U8.wrap(walked + shifted(xs) + carried(xs) + kept(xs)))
          )",
@@ -933,7 +933,7 @@ const RUNNING: &[Program] = &[
          sort([]) -> []
          sort([x]) -> [x]
          sort(values) -> (
-           (front, back) = values.split_at(values.len() / 2)
+           (front, back) = values.split_at(values.size() / 2)
            merge(sort(front), sort(back))
          )
 
@@ -943,7 +943,7 @@ const RUNNING: &[Program] = &[
 
          fronts : List(Nat) -> Nat
          fronts([]) -> 0
-         fronts(values) -> 1 + fronts(values.take(values.len() - 1))
+         fronts(values) -> 1 + fronts(values.keep(values.size() - 1))
 
          halvings : Nat -> Nat
          halvings(0) -> 0
@@ -951,9 +951,9 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           xs = [5, args.len(), 4, 2, 3]
+           xs = [5, args.size(), 4, 2, 3]
            sorted = sort(xs)
-           host.exit!(U8.wrap(sorted.get(0).ok_or(9) * 10 + tails(xs) + fronts(xs) + halvings(sorted.len())))
+           host.exit!(U8.wrap(sorted.get(0).ok_or(9) * 10 + tails(xs) + fronts(xs) + halvings(sorted.size())))
          )",
         expected: 10 + 5 + 5 + 3,
     },
@@ -984,7 +984,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            host.exit!(U8.wrap(digits(12345 * n, 0) + below(n, 1000, 1) + hundreds(n, 1000, 1) + narrow(50 * n, 0, 64)))
          )",
         expected: 5 + 3 + 2 + 8,
@@ -999,12 +999,12 @@ const RUNNING: &[Program] = &[
          until([_, *rest], stop, seen) -> until(rest, stop, seen + 1)
 
          value : List(Nat) -> Result((Nat, List(Nat)), [Bad])
-         value([]) -> Err(Bad)
+         value([]) -> Error(Bad)
          value([0, *rest]) -> list(rest, 0)
          value([x, *rest]) -> Ok((x, rest))
 
          list : (List(Nat), Nat) -> Result((Nat, List(Nat)), [Bad])
-         list([], _) -> Err(Bad)
+         list([], _) -> Error(Bad)
          list([1, *rest], total) -> Ok((total, rest))
          list(bytes, total) -> (
            (x, after) = value(bytes)?
@@ -1022,7 +1022,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            (total, _) = value([0, 2, n, 3, 1]).ok_or((0, []))
            host.exit!(U8.wrap((total + skipped([n, 5, 7, 7, 6, n])) % 64))
          )",
@@ -1048,7 +1048,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           host.exit!(U8.wrap(value(scanned(args.len() + 2)) % 64))
+           host.exit!(U8.wrap(value(scanned(args.size() + 2)) % 64))
          )",
         expected: 3,
     },
@@ -1059,7 +1059,7 @@ const RUNNING: &[Program] = &[
            rest(Args(n)) -> n
          )
 
-         count(config) -> config.rest.len() + config.size
+         count(config) -> config.rest.size() + config.size
 
          main!(host) -> host.exit!(U8.wrap((count({rest: [1, 2], size: 4}) + Args(3).rest()) % 64))",
         expected: 9,
@@ -1076,7 +1076,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           host.exit!(U8.wrap(twice(bump, args.len()) % 64))
+           host.exit!(U8.wrap(twice(bump, args.size()) % 64))
          )",
         expected: 7,
     },
@@ -1087,7 +1087,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           Ok((low, high)) = pair(args.len())
+           Ok((low, high)) = pair(args.size())
            (Ok(i), _) = (Int.from_nat(4), 0)
            Ok(_) = pair(0)
            whole = pair(2) is (Ok((a, b)) then a + b)
@@ -1106,11 +1106,11 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           (value, Memo(entries)) = step(args.len())
+           (value, Memo(entries)) = step(args.size())
            Pair(left, right) = Pair(value, 10)
            Box({size, *}) = Box({size: right, name: \"b\"})
            Box(whole) = Box({size: left, name: \"bb\"})
-           host.exit!(U8.wrap((value + entries.len() + size + whole.size + whole.name.len()) % 64))
+           host.exit!(U8.wrap((value + entries.size() + size + whole.size + whole.name.size()) % 64))
          )",
         expected: 2 + 2 + 10 + 2 + 2,
     },
@@ -1131,9 +1131,9 @@ const RUNNING: &[Program] = &[
          n = -3
          half = 0.5
 
-         said = (t + t).inspect().len()
+         said = (t + t).inspect().size()
 
-         main!(host) -> host.exit!(U8.wrap(said + (n + n).inspect().len() * 10 + (half + half).inspect().len() * 40))",
+         main!(host) -> host.exit!(U8.wrap(said + (n + n).inspect().size() * 10 + (half + half).inspect().size() * 40))",
         expected: 3 + 20 + 120,
     },
     Program {
@@ -1170,7 +1170,7 @@ const RUNNING: &[Program] = &[
          main!(host) -> (
            x = make(3)
            y = keep(4)
-           host.exit!(U8.wrap(x.n + y.call + x.low.inspect().len() * 10 + x.half.inspect().len() * 40))
+           host.exit!(U8.wrap(x.n + y.call + x.low.inspect().size() * 10 + x.half.inspect().size() * 40))
          )",
         expected: 3 + 4 + 20 + 120,
     },
@@ -1190,7 +1190,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           if args.len() == 1 then fail!(host, \"x\") else fail!(Quiet(host), \"q\")
+           if args.size() == 1 then fail!(host, \"x\") else fail!(Quiet(host), \"q\")
          )",
         expected: 1,
     },
@@ -1212,7 +1212,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           if args.len() == 1 then fail!(host, \"x\") else fail!(Quiet(host), \"q\")
+           if args.size() == 1 then fail!(host, \"x\") else fail!(Quiet(host), \"q\")
          )",
         expected: 5,
     },
@@ -1244,15 +1244,15 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "values say themselves as text",
-        source: "main!(host) -> host.exit!(U8.wrap(1234.inspect().len() + (-56).inspect().len() * 10 + True.inspect().concat(\"x\").len() * 100))",
+        source: "main!(host) -> host.exit!(U8.wrap(1234.inspect().size() + (-56).inspect().size() * 10 + True.inspect().concat(\"x\").size() * 100))",
         expected: 22,
     },
     Program {
         name: "a splice is its value's text",
         source: "main!(host) -> (
            args = host.args!()
-           n = args.len() + 41
-           host.exit!(U8.wrap(\"n is ${n}, big ${n > 3}, neg ${-7}!\".len() + \"${n}${n}\".len() * 10))
+           n = args.size() + 41
+           host.exit!(U8.wrap(\"n is ${n}, big ${n > 3}, neg ${-7}!\".size() + \"${n}${n}\".size() * 10))
          )",
         expected: 66,
     },
@@ -1296,10 +1296,10 @@ const RUNNING: &[Program] = &[
 
          nested : Result(U8, Str) -> Nat
          nested(Ok(7)) -> 1
-         nested(Err(\"x\")) -> 2
+         nested(Error(\"x\")) -> 2
          nested(_) -> 3
 
-         main!(host) -> host.exit!(U8.wrap(verb(\"put\") + verb(\"post\") * 10 + bytes(255) + bytes(150) + bytes(3) + nested(Ok(7)) + nested(Err(\"x\")) * 10))",
+         main!(host) -> host.exit!(U8.wrap(verb(\"put\") + verb(\"post\") * 10 + bytes(255) + bytes(150) + bytes(3) + nested(Ok(7)) + nested(Error(\"x\")) * 10))",
         expected: 113,
     },
     Program {
@@ -1317,14 +1317,14 @@ const RUNNING: &[Program] = &[
         expected: 63,
     },
     Program {
-        name: "a declared type asks for equals, cmp, inspect and hash_into by its signature alone",
+        name: "a declared type asks for equals, compare, inspect and hash_into by its signature alone",
         source: "Point : {x: Nat, y: Nat}.(
            equals : (Point, Point) -> Bool
            inspect : Point -> Str
          )
 
          Slot(k) : [Filled(k, Nat), Removed].(
-           cmp : (Slot(k), Slot(k)) -> Order where k.cmp : (k, k) -> Order
+           compare : (Slot(k), Slot(k)) -> Order where k.compare : (k, k) -> Order
            inspect : Slot(k) -> Str where k.inspect : k -> Str
            hash_into : (Slot(k), h) -> h where
              Hasher(h) &
@@ -1348,7 +1348,7 @@ const RUNNING: &[Program] = &[
            both = [filled(\"a\", 1), removed]
            printed = bit(\"${both}\" == \"[Filled(\\\"a\\\", 1), Removed]\") * 128
            keyed = Map.empty.insert(filled(\"a\", 1), 1).insert(removed, 2).insert(filled(\"a\", 1), 4)
-           host.exit!(U8.wrap(points + slots + ordered + printed - keyed.len() - keyed.get(removed).ok_or(0) + keyed.get(filled(\"a\", 1)).ok_or(0)))
+           host.exit!(U8.wrap(points + slots + ordered + printed - keyed.size() - keyed.get(removed).ok_or(0) + keyed.get(filled(\"a\", 1)).ok_or(0)))
          )",
         expected: 255 - 2 - 2 + 4,
     },
@@ -1436,7 +1436,7 @@ const RUNNING: &[Program] = &[
          row : r -> Nat where
            r.fold : (r, Nat, (Nat, x) -> Nat) -> Nat &
            x.name : x -> Str
-         row(items) -> items.fold(0, |total, item| total + item.name().len())
+         row(items) -> items.fold(0, |total, item| total + item.name().size())
 
          main!(host) -> host.exit!(U8.wrap(row([Person(\"ab\"), Person(\"cde\")])))",
         expected: 5,
@@ -1504,7 +1504,7 @@ const RUNNING: &[Program] = &[
          main!(host) -> (
            tags = bit(kind(3) == Small) + bit(kind(30) == Big(30)) * 2 + bit(kind(30) != Big(31)) * 4
            printed = bit(\"${kind(30)} ${kind(1)}\" == \"Big(30) Small\") * 8
-           results = bit(parse(\"48\") == Ok(48)) * 16 + bit(parse(\"x\") == Err(Malformed)) * 32
+           results = bit(parse(\"48\") == Ok(48)) * 16 + bit(parse(\"x\") == Error(Malformed)) * 32
            host.exit!(U8.wrap(tags + printed + results + opens([1, 2, 9]) * 64))
          )",
         expected: 63 + 3 * 64,
@@ -1536,11 +1536,11 @@ const RUNNING: &[Program] = &[
         source: "ends : List(Nat) -> Nat
          ends([]) -> 0
          ends([only]) -> only
-         ends([*front, a, b]) -> front.len() * 50 + a * 10 + b
+         ends([*front, a, b]) -> front.size() * 50 + a * 10 + b
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            host.exit!(U8.wrap(ends([n, 2, 3, n + 3]) + ends([n + 6]) + ends([])))
          )",
         expected: 141,
@@ -1555,7 +1555,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            host.exit!(U8.wrap(kind([n, 0]) + kind([n + 4, n, n]) + kind([n, n]) + kind([])))
          )",
         expected: 155,
@@ -1563,12 +1563,12 @@ const RUNNING: &[Program] = &[
     Program {
         name: "a list's front and end are matched together, the middle bound whole",
         source: "shape : List(Nat) -> Nat
-         shape([first, second, *middle, y, z]) -> first + second + middle.len() * 20 + y * 10 + z
+         shape([first, second, *middle, y, z]) -> first + second + middle.size() * 20 + y * 10 + z
          shape(_) -> 0
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            host.exit!(U8.wrap(shape([n, 2, 3, 4, 5, n + 6]) + shape([n, 2, 3]) + shape([n, 2, 3, 4])))
          )",
         expected: 137,
@@ -1581,7 +1581,7 @@ const RUNNING: &[Program] = &[
 
          last_two : List(a) -> Result((a, a), [Short])
          last_two([*, x, y]) -> Ok((x, y))
-         last_two(_) -> Err(Short)
+         last_two(_) -> Error(Short)
 
          beside : ((List(Nat), Nat)) -> Nat
          beside(([*, x], y)) -> x * y
@@ -1589,12 +1589,12 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            digit = if ends_in_digit(['a', 'b', '7']) then 1 else 0
            letter = if ends_in_digit(['7', 'b']) then 1 else 0
            (a, b) = last_two([n, n + 1, n + 2]).ok_or((0, 0))
            (w, v) = last_two([\"x\", \"yz\"]).ok_or((\"\", \"\"))
-           host.exit!(U8.wrap(digit * 100 + letter * 50 + a * 10 + b + w.len() + v.len() + beside(([n, 4], 5)) + beside(([], 9))))
+           host.exit!(U8.wrap(digit * 100 + letter * 50 + a * 10 + b + w.size() + v.size() + beside(([n, 4], 5)) + beside(([], 9))))
          )",
         expected: 146,
     },
@@ -1605,7 +1605,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            yes = n < 100
            no = !yes
            a = if yes | spin(0) then 1 else 0
@@ -1625,7 +1625,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            yes = n < 100
            a = if either(yes, |_| spin(0)) then 1 else 0
            b = if both(!yes, |_| spin(0)) then 0 else 2
@@ -1667,7 +1667,7 @@ const RUNNING: &[Program] = &[
         name: "a branch that never answers takes the type of the other, which answers here",
         source: "main!(host) -> (
            args = host.args!()
-           n = if args.len() > 0 then 3 else host.exit!(2)
+           n = if args.size() > 0 then 3 else host.exit!(2)
            host.exit!(U8.wrap(n))
          )",
         expected: 3,
@@ -1676,7 +1676,7 @@ const RUNNING: &[Program] = &[
         name: "a branch that never answers takes the type of the other, and ends the program",
         source: "main!(host) -> (
            args = host.args!()
-           n = if args.len() > 1 then 3 else host.exit!(2)
+           n = if args.size() > 1 then 3 else host.exit!(2)
            host.exit!(U8.wrap(n))
          )",
         expected: 2,
@@ -1685,10 +1685,10 @@ const RUNNING: &[Program] = &[
         name: "an arm whose block never answers takes the type of the arm that does",
         source: "main!(host) -> (
            args = host.args!()
-           text = if args.len() > 1 then \"forty\" else \"42\"
+           text = if args.size() > 1 then \"forty\" else \"42\"
            v = Nat.from_str(text) is (
              Ok(v) then v
-             Err(_) then (
+             Error(_) then (
                status = 1
                host.exit!(U8.wrap(status))
              )
@@ -1701,10 +1701,10 @@ const RUNNING: &[Program] = &[
         name: "an arm that never answers ends the program with the status it is given",
         source: "main!(host) -> (
            args = host.args!()
-           text = if args.len() > 0 then \"forty\" else \"42\"
+           text = if args.size() > 0 then \"forty\" else \"42\"
            v = Nat.from_str(text) is (
              Ok(v) then v
-             Err(_) then host.exit!(1)
+             Error(_) then host.exit!(1)
            )
            host.exit!(U8.wrap(v))
          )",
@@ -1740,7 +1740,7 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
+           n = args.size()
            a = pick!(host, n + 3)
            b = unsigned!(host, n)
            c = pick!(host, n + 1)
@@ -1921,10 +1921,10 @@ const RUNNING: &[Program] = &[
     Program {
         name: "word numerals in patterns are tested where their column is, binding what they hold",
         source: "kind : List(U8) -> Nat
-         kind(['n', 'u', 'l', 'l', *rest]) -> 10 + rest.len()
-         kind(whole is ['t', *rest]) -> 20 + whole.len() * 2 + rest.len()
+         kind(['n', 'u', 'l', 'l', *rest]) -> 10 + rest.size()
+         kind(whole is ['t', *rest]) -> 20 + whole.size() * 2 + rest.size()
          kind([0, x, *_]) -> 40 + x.to_nat()
-         kind([_, 'u', *rest]) -> 60 + rest.len()
+         kind([_, 'u', *rest]) -> 60 + rest.size()
          kind(_) -> 0
 
          pair : ((U8, U64)) -> Nat
@@ -1935,12 +1935,12 @@ const RUNNING: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = U8.wrap(args.len())
+           n = U8.wrap(args.size())
            words = [['n', 'u', 'l', 'l', 'x'], ['n', 'u', 'l'], ['t', 'r'], [0, n + 5], [0], ['q', 'u', 'a'], ['n', 'u'], []]
            kinds = words.map(kind)
-           big = U64.wrap(0xffffffffffffffff + args.len())
+           big = U64.wrap(0xffffffffffffffff + args.size())
            pairs = pair(('a', big)) + pair(('a', U64.wrap(7))) * 2 + pair(('b', U64.wrap(7))) * 3 + pair(('b', big)) * 4
-           checked = if [0, n + 1, 'z'] is [0, _, 'z', *rest] then rest.len() + 5 else 9
+           checked = if [0, n + 1, 'z'] is [0, _, 'z', *rest] then rest.size() + 5 else 9
            host.exit!(U8.wrap(kinds.fold(0, |total, k| total * 3 + k) % 251 + pairs + checked))
          )",
         expected: 22,
@@ -1953,7 +1953,7 @@ const BELOW_THE_LEAST: &[Program] = &[
         name: "each term of a sum may be below the least of the sum",
         source: r"main!(host) -> (
            args = host.args!()
-           steps = List.range(args.len() + 2)
+           steps = List.range(args.size() + 2)
            host.exit!(U8.wrap(steps.fold(0, |sum, x| (sum * 3 + x % 5 + 4) % 1009)))
          )",
         expected: 57,
@@ -1962,7 +1962,7 @@ const BELOW_THE_LEAST: &[Program] = &[
         name: "a remainder from the quotient beside it is below the dividend's least",
         source: r"main!(host) -> (
            args = host.args!()
-           second = (args.len() - 1) % 1000 + 1
+           second = (args.size() - 1) % 1000 + 1
            cycle = second + 9
            host.exit!(U8.wrap(second / cycle * 7 + second % cycle))
          )",
@@ -1974,7 +1974,7 @@ const BELOW_THE_LEAST: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           four = (args.len() - 1) % 5 + 4
+           four = (args.size() - 1) % 5 + 4
            less = four is (
              Succ(three) then three
              0 then 9
@@ -1989,12 +1989,12 @@ const BELOW_THE_LEAST: &[Program] = &[
 
          main!(host) -> (
            args = host.args!()
-           n = args.len()
-           done = List.repeat(0, 0).fold(Err(Bad), |_, _| Ok({a: n, b: False, c: U16.wrap(0)}))
-           last = [Ok({a: 0, b: True, c: U16.wrap(0)}), done].last().ok_or(Err(Bad))
+           n = args.size()
+           done = List.repeat(0, 0).fold(Error(Bad), |_, _| Ok({a: n, b: False, c: U16.wrap(0)}))
+           last = [Ok({a: 0, b: True, c: U16.wrap(0)}), done].last().ok_or(Error(Bad))
            host.exit!(last is (
              Ok(record) then U8.wrap(record.a)
-             Err(_) then 9
+             Error(_) then 9
            ))
          )",
         expected: 9,
@@ -2032,10 +2032,10 @@ fn drop_past_end_is_empty() {
         r"
         main!(host) -> (
           args = host.args!()
-          big = List.range(100 + args.len()).map(|n| n % 7)
+          big = List.range(100 + args.size()).map(|n| n % 7)
           ys = big.drop(110).append(9).append(3)
           zs = [1, 2, 3].drop(4).concat([5, 6])
-          host.exit!(U8.wrap(ys.len() * 10 + ys.get(1).ok_or(0) + zs.get(1).ok_or(0) * 100))
+          host.exit!(U8.wrap(ys.size() * 10 + ys.get(1).ok_or(0) + zs.get(1).ok_or(0) * 100))
         )
         ",
     );
@@ -2054,7 +2054,7 @@ fn wrapping_uses_projection() {
 
         main!(host) -> (
           args = host.args!()
-          host.exit!(U8.wrap(Count(299 + args.len())))
+          host.exit!(U8.wrap(Count(299 + args.size())))
         )
         ",
     );

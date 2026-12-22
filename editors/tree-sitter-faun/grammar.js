@@ -377,7 +377,7 @@ module.exports = grammar({
       $._primary,
     ),
 
-    // `.cost` beginning an argument, `.trim().len()`: a section, a lambda
+    // `.cost` beginning an argument, `.trim().size()`: a section, a lambda
     // of one parameter it does not write, a chain of members read from
     // that parameter. The compiler refuses one anywhere else, an operator
     // after one, and a tuple's position, `.0`, all read here so each

@@ -50,7 +50,7 @@ block(n, col, seed, draw, bytes) -> (
 random! : (Host, Nat, Nat, Str, List(Nat)) => Result(Nat, WriteError)
 random!(host, n, seed, bases, weights) -> (
   total = weights.sum()
-  limits = weights.trail(0, |sum, w| sum + w).map(|sum| (sum * 139968 + total - 1) / total)
+  limits = weights.running_fold(0, |sum, w| sum + w).map(|sum| (sum * 139968 + total - 1) / total)
   table = bases.to_utf8().zip(limits)
   emit!(host, n, seed, |s| (
     s = next(s)
@@ -64,9 +64,9 @@ expect next(42) == 52439
 main! : Host => []
 main!(host) -> (
   args = host.args!()
-  args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
+  args.get(1).try_map(Nat.from_utf8) is Ok(n) else return host.exit!(2)
   host.print!(">ONE Homo sapiens alu\n")
-  _ = emit!(host, 2 * n, 0, |i| ((i + 1) % alu.len(), alu.get(i).ok_or(0)))
+  _ = emit!(host, 2 * n, 0, |i| ((i + 1) % alu.size(), alu.get(i).ok_or(0)))
   host.print!(">TWO IUB ambiguity codes\n")
   drawn = random!(host, 3 * n, 42, "acgtBDHKMNRSVWY", [27, 12, 12, 27, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2])
   seed = drawn.ok_or(42)

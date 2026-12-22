@@ -78,10 +78,10 @@ expect F64.inspect(F64.from_str("3.4028235e38").ok_or(0.0)) == "3.4028235e38"   
 
 # A conversion rounds; a reading rejects to.
 expect F64.from_nat(2.pow(53)) == Ok(9007199254740992.0)
-expect F64.from_nat(2.pow(53) + 1) == Err(Inexact)
+expect F64.from_nat(2.pow(53) + 1) == Error(Inexact)
 expect F64.from_int(-3) == Ok(-3.0)
-expect F32.from_nat(16777217) == Err(Inexact)
-expect F32.from_nat(10.pow(40)) == Err(Inexact)
+expect F32.from_nat(16777217) == Error(Inexact)
+expect F32.from_nat(10.pow(40)) == Error(Inexact)
 
 # Words convert exactly while they fit the precision, and round past it.
 expect F64.of_u8(255) == 255.0
@@ -101,7 +101,7 @@ expect F64.of_f32(0.1).to_bits() == 0x3fb99999a0000000
 expect F32.round_of_f64(0.1).to_bits() == 0x3dcccccd
 expect F32.round_of_f64(1.0e39) == F32.infinity
 expect F32.round_of_f64(1.0e-46) == 0.0
-expect F32.from_f64(0.1) == Err(Inexact)
+expect F32.from_f64(0.1) == Error(Inexact)
 expect F32.from_f64(F64.of_f32(0.1)) == Ok(0.1)
 
 # π is correctly rounded in each width and reads back as its digits.

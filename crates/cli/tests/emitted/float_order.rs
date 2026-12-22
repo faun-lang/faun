@@ -10,7 +10,7 @@ const BELOW_ZERO: &str = "
       args = host.args!()
       n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
       x = F32.of_bits(U32.wrap(n))
-      host.exit!(if x.cmp(0.0) == Lt then 13 else 17)
+      host.exit!(if x.compare(0.0) == Lt then 13 else 17)
     )
 ";
 
@@ -19,7 +19,7 @@ const PATTERNS_ONLY: &str = "
     main!(host) -> (
       x = F32.of_bits(host.bus.read32!(0))
       y = F32.of_bits(host.bus.read32!(4))
-      host.exit!(if x.cmp(0.0) == Lt then 13 if x.cmp(y) == Lt then 15 else 17)
+      host.exit!(if x.compare(0.0) == Lt then 13 if x.compare(y) == Lt then 15 else 17)
     )
 ";
 
@@ -98,7 +98,7 @@ fn float_order_below_positive_zero_holds_for_negative_zero_alone_of_the_zeros_an
 
 #[test]
 fn positive_threshold_follows_the_total_order() {
-    let source = BELOW_ZERO.replace("x.cmp(0.0) == Lt", "(x * x).cmp(0.0) == Gt");
+    let source = BELOW_ZERO.replace("x.compare(0.0) == Lt", "(x * x).compare(0.0) == Gt");
     let package = Package::new("positive-threshold", &source);
     for (bits, expected) in [
         (0_u32, 17),
@@ -117,7 +117,7 @@ fn positive_threshold_follows_the_total_order() {
 
 #[test]
 fn unordered_float_comparison_does_not_use_the_total_order_interval() {
-    let source = BELOW_ZERO.replace("x.cmp(0.0) == Lt", "x.partial_cmp(0.0) == Ok(Lt)");
+    let source = BELOW_ZERO.replace("x.compare(0.0) == Lt", "x.partial_compare(0.0) == Ok(Lt)");
     let emitted = Emitted::of(Stage::Target, &source);
     let main = emitted.function("main!");
     assert_eq!(main.count(Pattern::Uses(2_139_095_041)), 0, "{main:?}");
@@ -128,10 +128,10 @@ fn unordered_float_comparison_does_not_use_the_total_order_interval() {
 
 fn variable_less() -> String {
     BELOW_ZERO.replace(
-        "host.exit!(if x.cmp(0.0)",
+        "host.exit!(if x.compare(0.0)",
         "m = Nat.from_utf8(args.get(2).ok_or([])).ok_or(0)
       y = F32.of_bits(U32.wrap(m))
-      host.exit!(if x.cmp(y)",
+      host.exit!(if x.compare(y)",
     )
 }
 
@@ -220,9 +220,9 @@ fn comparisons(left: &str, right: &str) -> String {
         format!("({left} != {right}).to_nat()"),
         format!("({left} > {right}).to_nat()"),
         format!("({left} >= {right}).to_nat()"),
-        format!("({left}.cmp({right}) == Lt).to_nat()"),
-        format!("({left}.cmp({right}) == Eq).to_nat()"),
-        format!("({left}.cmp({right}) == Gt).to_nat()"),
+        format!("({left}.compare({right}) == Lt).to_nat()"),
+        format!("({left}.compare({right}) == Eq).to_nat()"),
+        format!("({left}.compare({right}) == Gt).to_nat()"),
     ]
     .join(", ")
 }
@@ -335,13 +335,13 @@ fn compares_bounded_float_elements_directly_unless_the_divisor_can_be_zero() {
             "
             main!(host) -> (
               args = host.args!()
-              xs = List.range(args.len() + 3).map(|i| (
+              xs = List.range(args.size() + 3).map(|i| (
                 x = F32.round_of_nat(i % 32)
                 x / {divisor}
               ))
               a = xs.get(0).ok_or(0.0)
               b = xs.get(1).ok_or(0.0)
-              host.exit!(if a.cmp(b) == Lt then 13 else 17)
+              host.exit!(if a.compare(b) == Lt then 13 else 17)
             )
             "
         );

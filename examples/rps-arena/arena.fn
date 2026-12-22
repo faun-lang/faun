@@ -91,7 +91,7 @@ Score = {name: Str, wins: Nat, draws: Nat, losses: Nat}
 # a name, and the standings come back in lineup order.
 tournament : (List(p), Nat) -> List(Score) where Player(p)
 tournament(bots, rounds) -> (
-  seats = bots.enumerate()
+  seats = bots.with_index()
   lines = seats.map(|(place, bot)| (place, blank(bot.name())))
   fresh = Map.of_list(lines)
   standings = pairs(seats).fold(fresh, |standings, ((left, a), (right, b))|

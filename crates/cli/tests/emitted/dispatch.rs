@@ -37,7 +37,7 @@ fn score(ways: &str, arms: &str) -> Emitted {
 
         main!(host) -> (
           args = host.args!()
-          ways = List.range(args.len() + 20).map(|i| way(i * 5))
+          ways = List.range(args.size() + 20).map(|i| way(i * 5))
           host.exit!(U8.wrap(score(ways, 1) + score(ways, 2)))
         )
         "
@@ -143,7 +143,7 @@ fn disjoint_ranges_share_sorted_bounds() {
 
         main!(host) -> (
           args = host.args!()
-          bytes = List.range(args.len() + 120).map(|i| U8.wrap(i % 90))
+          bytes = List.range(args.size() + 120).map(|i| U8.wrap(i % 90))
           host.exit!(U8.wrap(score(bytes, 1) + score(bytes, 2)))
         )
         ",
@@ -178,7 +178,7 @@ fn overlapping_ranges_keep_guard_order() {
 
         main!(host) -> (
           args = host.args!()
-          byte = U8.wrap(args.len() + 40)
+          byte = U8.wrap(args.size() + 40)
           host.exit!(U8.wrap(pick(byte, 1) + pick(byte, 0) * 10))
         )
         ",
@@ -259,8 +259,8 @@ fn four_arms_with_a_common_payload_split_in_half() {
         main!(host) -> (
           args = host.args!()
           marks = args.map(|text| (
-            n = U64.wrap(text.len())
-            text.len() % 4 is (
+            n = U64.wrap(text.size())
+            text.size() % 4 is (
               0 then Red(n)
               1 then Blue(n)
               2 then Green(n)

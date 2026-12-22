@@ -10,16 +10,16 @@ import dijkstra {Weight}
 export {bellman_ford}
 
 # The least cost of a path from `source` to each node, with
-# `Err(Unreachable)` for nodes that have no path from the source.
-# Returns `Err(InvalidSource)` if the source does not exist, or
-# `Err(NegativeCycle)` if a cycle the source reaches costs less than zero.
+# `Error(Unreachable)` for nodes that have no path from the source.
+# Returns `Error(InvalidSource)` if the source does not exist, or
+# `Error(NegativeCycle)` if a cycle the source reaches costs less than zero.
 bellman_ford : (g, Nat) -> Result(List(Result(e, [Unreachable])), [InvalidSource, NegativeCycle]) where Walkable(g, e) & Weight(e)
 bellman_ford(graph, source) -> (
   n = graph.node_count()
-  if source >= n return Err(InvalidSource)
-  start = List.repeat(Err(Unreachable), n).set(source, Ok(e.zero))
+  if source >= n return Error(InvalidSource)
+  start = List.repeat(Error(Unreachable), n).set(source, Ok(e.zero))
   costs = List.range(n).fold(start, |costs, _| relaxed(graph, costs).costs)
-  if relaxed(graph, costs).changed then Err(NegativeCycle) else Ok(costs)
+  if relaxed(graph, costs).changed then Error(NegativeCycle) else Ok(costs)
 )
 
 # Every edge relaxed once, in order, and whether any cost fell.
@@ -29,7 +29,7 @@ relaxed(graph, costs) -> List.range(graph.node_count()).fold({costs, changed: Fa
   graph.edges_from(node).fold(state, |{costs, changed}, edge| (
     through = here + edge.weight
     if costs.get(edge.target) is Ok(Ok(known)) & known <= through return {costs, changed}
-    if edge.target >= costs.len() return {costs, changed}
+    if edge.target >= costs.size() return {costs, changed}
     {costs: costs.set(edge.target, Ok(through)), changed: True}
   ))
 ))

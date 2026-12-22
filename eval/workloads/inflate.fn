@@ -13,13 +13,13 @@ import std {Succ}
 text : Nat -> List(U8)
 text(size) -> (
   words = ["the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog", "and", "runs", "far", "away", "from", "a", "big", "cat"].map(|word| word.to_utf8())
-  words_until(words, size, 42, []).take(size)
+  words_until(words, size, 42, []).keep(size)
 )
 
 words_until : (List(List(U8)), Nat, Nat, List(U8)) -> List(U8)
-words_until(_, size, _, out) if out.len() >= size then out
+words_until(_, size, _, out) if out.size() >= size then out
 words_until(words, size, seed, out) -> (
-  word = words.get(seed / 256 % words.len()).ok_or([])
+  word = words.get(seed / 256 % words.size()).ok_or([])
   words_until(words, size, (seed * 25173 + 13849) % 65536, out.concat(word).append(' '))
 )
 
@@ -107,7 +107,7 @@ Chains = {head: List(Nat), prev: List(Nat)}
 
 # `at` put at the head of its chain.
 insert : (List(U8), Chains, Nat) -> Chains
-insert(input, {head, prev}, at) if at + 3 <= input.len() then (
+insert(input, {head, prev}, at) if at + 3 <= input.size() then (
   key = hash(input, at)
   {head: head.set(key, at + 1), prev: prev.set(at, head.get(key).ok_or(0))}
 )
@@ -133,7 +133,7 @@ longest(_, _, _, _, 0, best) -> best
 longest(input, prev, at, candidate, limit, (length, distance)) -> (
   from = candidate - 1
   if at - from > 32768 return (length, distance)
-  found = matching(input, from, at, 0, (input.len() - at).min(258))
+  found = matching(input, from, at, 0, (input.size() - at).min(258))
   best = if found > length then (found, at - from) else (length, distance)
   longest(input, prev, at, prev.get(from).ok_or(0), limit - 1, best)
 )
@@ -141,9 +141,9 @@ longest(input, prev, at, candidate, limit, (length, distance)) -> (
 # The symbols from `at` on: a match of three bytes or more where the
 # chain finds one, and a literal where it does not.
 compress_from : (List(U8), Chains, Nat, Writer) -> Writer
-compress_from(input, _, at, writer) if at >= input.len() then put_symbol(writer, 256)
+compress_from(input, _, at, writer) if at >= input.size() then put_symbol(writer, 256)
 compress_from(input, chains, at, writer) -> (
-  candidate = if at + 3 <= input.len() then chains.head.get(hash(input, at)).ok_or(0) else 0
+  candidate = if at + 3 <= input.size() then chains.head.get(hash(input, at)).ok_or(0) else 0
   (length, distance) = longest(input, chains.prev, at, candidate, chain_limit, (0, 0))
   inserted = insert(input, chains, at)
   if length < 3 return compress_from(input, inserted, at + 1, put_symbol(writer, byte(input, at)))
@@ -153,7 +153,7 @@ compress_from(input, chains, at, writer) -> (
 # One final block under the fixed code, its last byte filled with zeros.
 compress : List(U8) -> List(U8)
 compress(input) -> (
-  chains = {head: List.repeat(0, hashes), prev: List.repeat(0, input.len())}
+  chains = {head: List.repeat(0, hashes), prev: List.repeat(0, input.size())}
   header = put({out: [], bits: 0, count: 0}, 3, 3)
   {out, bits, count} = compress_from(input, chains, 0, header)
   if count > 0 then out.append(U8.wrap(bits)) else out
@@ -196,20 +196,20 @@ InflateError = [BadBlock, BadSymbol, BadDistance]
 # bit reads zero, so no well formed stream gets there.
 symbols : (List(U8), Nat, List(U8)) -> Result(List(U8), InflateError)
 symbols(input, at, out) -> (
-  if at > input.len() * 8 + 64 return Err(BadBlock)
+  if at > input.size() * 8 + 64 return Error(BadBlock)
   (symbol, after) = literal_symbol(input, at)
   if symbol < 256 return symbols(input, after, out.append(U8.wrap(symbol)))
   if symbol == 256 return Ok(out)
-  if symbol > 285 return Err(BadSymbol)
+  if symbol > 285 return Error(BadSymbol)
   l = symbol - 257
   extra = length_extras.get(l).ok_or(0)
   length = length_bases.get(l).ok_or(0) + bits(input, after, extra)
   d = code_bits(input, after + extra, 5, 0)
-  if d >= 30 return Err(BadSymbol)
+  if d >= 30 return Error(BadSymbol)
   d_extra = distance_extras.get(d).ok_or(0)
   distance = distance_bases.get(d).ok_or(0) + bits(input, after + extra + 5, d_extra)
-  if distance > out.len() return Err(BadDistance)
-  symbols(input, after + extra + 5 + d_extra, copy(out, out.len() - distance, length))
+  if distance > out.size() return Error(BadDistance)
+  symbols(input, after + extra + 5 + d_extra, copy(out, out.size() - distance, length))
 )
 
 # `length` bytes from `from` on appended. A match that ends before what it
@@ -217,7 +217,7 @@ symbols(input, at, out) -> (
 # repeats it, a byte at a time.
 copy : (List(U8), Nat, Nat) -> List(U8)
 copy(out, from, length)
-  if from + length <= out.len() then out.concat(out.drop(from).take(length))
+  if from + length <= out.size() then out.concat(out.drop(from).keep(length))
   else repeat(out, from, length)
 
 # `left` bytes from `from` on appended, one at a time.
@@ -231,9 +231,9 @@ inflate(input) -> blocks(input, 0, [])
 
 blocks : (List(U8), Nat, List(U8)) -> Result(List(U8), InflateError)
 blocks(input, at, out) -> (
-  if bits(input, at + 1, 2) != 1 return Err(BadBlock)
+  if bits(input, at + 1, 2) != 1 return Error(BadBlock)
   read = symbols(input, at + 3, out)?
-  if bit(input, at) == 1 then Ok(read) else Err(BadBlock)
+  if bit(input, at) == 1 then Ok(read) else Error(BadBlock)
 )
 
 # --- Checking ---
@@ -255,8 +255,8 @@ report : Nat -> Str
 report(size) -> (
   compressed = compress(text(size))
   inflate(compressed) is (
-    Ok(out) then "${compressed.len()} ${out.len()} ${crc32(out)}"
-    Err(_) then "corrupt"
+    Ok(out) then "${compressed.size()} ${out.size()} ${crc32(out)}"
+    Error(_) then "corrupt"
   )
 )
 

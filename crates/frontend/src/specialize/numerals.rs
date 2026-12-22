@@ -99,7 +99,7 @@ impl Specializer<'_> {
         PassError::at(module, span, message)
     }
 
-    /// `low <= high` at `ty`: the `le` view of what `ty`'s `cmp` answers.
+    /// `low <= high` at `ty`: the `le` view of what `ty`'s `compare` answers.
     pub(super) fn at_most(
         &mut self,
         site: ModuleSite,
@@ -108,16 +108,16 @@ impl Specializer<'_> {
         ty: Type,
     ) -> Result<Expr, PassError> {
         let ModuleSite { module, span } = site;
-        let cmp = self
+        let compare = self
             .prelude
-            .cmp
-            .ok_or_else(|| defect("nothing declares `cmp`, which tests a range"))
+            .compare
+            .ok_or_else(|| defect("nothing declares `compare`, which tests a range"))
             .or_defect_at(site)?;
         let order = Type::named(self.prelude.order, Vec::new());
         let bool_ty = Type::named(self.prelude.bool_, Vec::new());
         let target = self
-            .implementation(ty, cmp)
-            .map_err(|_| defect("a range's type has no `cmp`").at(site))?;
+            .implementation(ty, compare)
+            .map_err(|_| defect("a range's type has no `compare`").at(site))?;
         let compare = self
             .method_key(target, ty, std::slice::from_ref(&ty), order)
             .or_defect_at(site)?;
@@ -255,7 +255,7 @@ impl Specializer<'_> {
     }
 
     /// The literal building what `from_nat` answers `Ok` with for the
-    /// number `written` at `expected`, rejected where it answers `Err`.
+    /// number `written` at `expected`, rejected where it answers `Error`.
     pub(super) fn narrowed(
         &self,
         module: ModuleId,

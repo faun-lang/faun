@@ -18,7 +18,7 @@
 //! itself is then in tail position, which is a loop.
 //!
 //! The list may be a field of what the walk answers, the rest of a pair it
-//! took apart and put back together around one more element: `map_accum`
+//! took apart and put back together around one more element: `map_with_state`
 //! answers its state beside its list. A call answering the walk's answer
 //! outright is a call of `walk'` handing on what was built, as a filter
 //! skipping an element does; a clause calling nothing answers what was

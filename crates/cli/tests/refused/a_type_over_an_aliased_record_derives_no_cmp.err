@@ -1,8 +1,0 @@
-error: the compiler cannot derive `cmp` for `Item`
- --> a_type_over_an_aliased_record_derives_no_cmp.fn:4:3
-  |
-4 |   cmp : (Item, Item) -> Order
-  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  |
-  = note: `Item` contains `{id: Nat, score: Nat}`, and a record has no order
-  = help: write a `cmp` clause in the block of `Item`: `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`

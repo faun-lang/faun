@@ -90,8 +90,8 @@ known_slot(_) -> True
 # `slots` with `fd`'s slot `entry`, as long as it must be to hold it.
 placed : (List(Slot(c)), Nat, Slot(c)) -> List(Slot(c))
 placed(slots, fd, entry)
-  if fd < slots.len() then slots.set(fd, entry)
-  else slots.concat(List.repeat(Vacant, fd - slots.len())).append(entry)
+  if fd < slots.size() then slots.set(fd, entry)
+  else slots.concat(List.repeat(Vacant, fd - slots.size())).append(entry)
 
 # `state` with `fd`'s slot `entry`. The state is destructured where it is
 # passed in, so its slots are held once and `fd`'s is written where it
@@ -105,7 +105,7 @@ readiness_in(Vacant) -> 0
 
 pending_in : Slot(c) -> Result(Pending(c), [Missing])
 pending_in(Known(_, Busy(pending))) -> Ok(pending)
-pending_in(_) -> Err(Missing)
+pending_in(_) -> Error(Missing)
 
 # Which way an operation waits to be ready.
 wanted : Pending(c) -> Nat
@@ -128,7 +128,7 @@ pend({slots, busy, timers, ready, expired, counter, soonest, watches}, fd, pendi
   readiness = readiness_in(was)
   {
     slots: placed(slots, fd, Known(readiness, Busy(pending))),
-    busy: busy + pending_in(was).is_err().select(1, 0),
+    busy: busy + pending_in(was).is_error().select(1, 0),
     timers,
     ready: ((readiness & wanted(pending)) != 0).select(ready.prepend(fd), ready),
     expired,
@@ -250,7 +250,7 @@ poller_step(state)
 
 ready_step : (Polling(c), Nat, Result(Pending(c), [Missing])) -> Step(c)
 ready_step(state, fd, Ok(pending)) -> Perform(state, fd, pending)
-ready_step(state, _, Err(_)) -> poller_step(state)
+ready_step(state, _, Error(_)) -> poller_step(state)
 
 expired_step : (Polling(c), (Nat, U64), Result(Pending(c), [Missing])) -> Step(c)
 expired_step(state, (fd, deadline), Ok(pending)) if deadline_of(Known(0, Busy(pending))) == deadline then Expire(state, fd, pending)
@@ -276,7 +276,7 @@ known(step, _) -> step
 
 earliest : (U64, Result(((U64, Nat), c), [Empty])) -> U64
 earliest(soonest, Ok(((deadline, _), _))) -> soonest.min(deadline)
-earliest(soonest, Err(_)) -> soonest
+earliest(soonest, Error(_)) -> soonest
 
 # A step by its kind and what it carries, for the expectations below.
 step_said : Step(Str) -> Str

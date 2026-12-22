@@ -1,9 +1,9 @@
-error: `{x: Nat}` has no method `cmp`
+error: `{x: Nat}` has no method `compare`
  --> a_record_has_no_order_of_its_fields.fn:4:15
   |
 4 | less(a, b) -> a < b
   |               ^^^^^
   |
-  = note: this operator calls `cmp`
+  = note: this operator calls `compare`
   = note: a record has no order
   = help: compare a key of each record, such as `r.x`

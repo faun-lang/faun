@@ -5,14 +5,14 @@
 # Strike every `step`th number from `at` on.
 strike : (List(Bool), Nat, Nat) -> List(Bool)
 strike(prime, at, step)
-  if at >= prime.len() then prime
+  if at >= prime.size() then prime
   else strike(prime.set(at, False), at + step, step)
 
 # Strike each prime's multiples from its square on, which is where the
 # first one no smaller prime has struck lies.
 sieve : (List(Bool), Nat) -> List(Bool)
 sieve(prime, n)
-  if n * n >= prime.len() then prime
+  if n * n >= prime.size() then prime
   if prime.get(n).ok_or(False) then sieve(strike(prime, n * n, n), n + 1)
   else sieve(prime, n + 1)
 

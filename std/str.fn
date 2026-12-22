@@ -1,6 +1,7 @@
-# Strings are UTF-8 bytes in a nominal wrapper. String syntax alone may build
-# the private Str and U8 wrappers directly; everything else reaches a string
-# through these methods, and cannot take one apart by shape.
+# A sequence of Unicode scalar values encoded as UTF-8.
+#
+# `size` counts bytes. `pad_start` and `pad_end` count Unicode scalar values.
+# `trim` removes only ASCII whitespace.
 
 import nat {Succ}
 import hasher {Hasher}
@@ -8,16 +9,16 @@ import hasher {Hasher}
 export {Str}
 
 Str : List(U8).(
-  # Returns the number of bytes in the text's UTF-8.
+  # Returns the number of bytes in the UTF-8 encoding.
   #
   # For text beyond ASCII that is more than the number of characters: `é` is two
   # bytes, and `🦌` is four.
-  len : Str -> Nat
-  len(Str(bytes)) -> bytes.len()
-  expect "deer".len() == 4
-  expect "café".len() == 5
+  size : Str -> Nat
+  size(Str(bytes)) -> bytes.size()
+  expect "deer".size() == 4
+  expect "café".size() == 5
 
-  # The text holding nothing, `""`.
+  # The empty string, `""`.
   empty : Str
   empty = Str([])
   expect Str.empty == "" & Str.empty.is_empty()
@@ -58,10 +59,10 @@ Str : List(U8).(
   # The first differing byte decides, and a prefix comes before every text it
   # begins. It is not a collation: every capital ASCII letter comes before every
   # lowercase one, so `"Zebra" < "apple"`.
-  cmp : (Str, Str) -> Order
-  cmp(Str(left), Str(right)) -> bytes_cmp(left, right)
-  expect "apple".cmp("banana") == Lt
-  expect "app".cmp("apple") == Lt
+  compare : (Str, Str) -> Order
+  compare(Str(left), Str(right)) -> compare_bytes(left, right)
+  expect "apple".compare("banana") == Lt
+  expect "app".compare("apple") == Lt
   expect "Zebra" < "apple"
 
   # Returns whether every byte is ASCII, below 0x80.
@@ -88,17 +89,16 @@ Str : List(U8).(
   hash_into : (Str, h) -> h where Hasher(h)
   hash_into(Str(bytes), hasher) -> hasher.write_bytes(bytes)
 
-  # Converts bytes to a text, or returns `Err(NotAscii)` when a byte is 0x80 or
+  # Converts bytes to a text, or returns `Error(NotAscii)` when a byte is 0x80 or
   # above.
   #
-  # ASCII is always valid UTF-8, so this makes the one check. See also
-  # `from_utf8`, which takes any well-formed UTF-8.
+  # All ASCII text is valid UTF-8. See also `from_utf8`.
   from_ascii : List(U8) -> Result(Str, [NotAscii])
   from_ascii(bytes)
     if bytes.all(|byte| byte.to_nat() < 128) then Ok(Str(bytes))
-    else Err(NotAscii)
+    else Error(NotAscii)
   expect Str.from_ascii(['o', 'k']) == Ok("ok")
-  expect Str.from_ascii([0xc3, 0xa9]) == Err(NotAscii)
+  expect Str.from_ascii([0xc3, 0xa9]) == Error(NotAscii)
 
   # Returns the bytes as hexadecimal text, two lowercase digits to a byte.
   #
@@ -108,21 +108,21 @@ Str : List(U8).(
   expect Str.hex([0x0f, 0xa0]) == "0fa0"
   expect Str.hex([]) == ""
 
-  # Converts bytes to a text, or returns `Err(InvalidUtf8)` when they are not
+  # Converts bytes to a text, or returns `Error(InvalidUtf8)` when they are not
   # well-formed UTF-8.
   #
   # No bytes give `""`. See `is_utf8` for what fails, and `to_utf8` for the
   # conversion back.
   from_utf8 : List(U8) -> Result(Str, [InvalidUtf8])
   from_utf8(bytes) if Str.is_ascii(bytes) then Ok(Str(bytes))
-  from_utf8(bytes) -> if utf8(bytes, 0, 128, 191) then Ok(Str(bytes)) else Err(InvalidUtf8)
+  from_utf8(bytes) -> if utf8(bytes, 0, 128, 191) then Ok(Str(bytes)) else Error(InvalidUtf8)
   expect Str.from_utf8([0xc3, 0xa9]) == Ok("é")
-  expect Str.from_utf8([0xff]) == Err(InvalidUtf8)
+  expect Str.from_utf8([0xff]) == Error(InvalidUtf8)
   expect Str.from_utf8([]) == Ok("")
 
   # Returns whether the text is `""`.
   #
-  # White space is not empty; `trim` first where it should count as empty.
+  # Use `trim` first to ignore surrounding ASCII whitespace.
   is_empty : Str -> Bool
   is_empty(Str(bytes)) -> bytes.is_empty()
   expect "".is_empty() & !" ".is_empty()
@@ -177,7 +177,7 @@ Str : List(U8).(
   # Every text ends with `""`. A suffix never matches part of a character. See
   # also `drop_suffix`.
   ends_with : (Str, Str) -> Bool
-  ends_with(Str(bytes), Str(suffix)) -> bytes.drop(bytes.len() - suffix.len()) == suffix
+  ends_with(Str(bytes), Str(suffix)) -> bytes.drop(bytes.size() - suffix.size()) == suffix
   expect "file.txt".ends_with(".txt")
   expect "file".ends_with("") & "".ends_with("")
   expect !"".ends_with("é") & !"é".ends_with("bé")
@@ -200,7 +200,7 @@ Str : List(U8).(
   # One suffix is removed, not every repeat of it.
   drop_suffix : (Str, Str) -> Str
   drop_suffix(Str(bytes), suffix)
-    if Str(bytes).ends_with(suffix) then Str(bytes.take(bytes.len() - suffix.len()))
+    if Str(bytes).ends_with(suffix) then Str(bytes.keep(bytes.size() - suffix.size()))
   drop_suffix(text, _) -> text
   expect "file.txt".drop_suffix(".txt") == "file"
   expect "file".drop_suffix(".txt") == "file"
@@ -210,6 +210,23 @@ Str : List(U8).(
   expect "é🦌".drop_suffix("é🦌") == ""
   expect "café".drop_suffix("è") == "café"
   expect "a..".drop_suffix(".") == "a."
+
+  # Splits the text at the first occurrence of the separator.
+  # Returns `Error(NotFound)` when the separator is absent or empty.
+  split_once : (Str, Str) -> Result({before: Str, after: Str}, [NotFound])
+  split_once(_, Str([])) -> Error(NotFound)
+  split_once(Str(bytes), Str([first, *more])) -> (
+    at = separator_index(bytes, first, more, 0)?
+    Ok({before: Str(bytes.keep(at)), after: Str(bytes.drop(at + 1 + more.size()))})
+  )
+  expect "a=b=c".split_once("=") == Ok({before: "a", after: "b=c"})
+  expect "a=".split_once("=") == Ok({before: "a", after: ""})
+  expect "a".split_once("=") == Error(NotFound)
+  expect "a".split_once("") == Error(NotFound)
+  expect "é🦌x🦌".split_once("🦌") == Ok({before: "é", after: "x🦌"})
+  expect "===".split_once("==") == Ok({before: "", after: "="})
+  expect "".split_once("=") == Error(NotFound)
+  expect "aaab".split_once("aab") == Ok({before: "a", after: ""})
 
   # Splits the text at each separator, keeping empty pieces.
   #
@@ -277,13 +294,13 @@ utf8(_, _, _, _) -> False
 strip_prefix : (List(U8), List(U8)) -> Result(List(U8), [Mismatch])
 strip_prefix(bytes, []) -> Ok(bytes)
 strip_prefix([byte, *rest], [==byte, *prefix]) -> strip_prefix(rest, prefix)
-strip_prefix(_, _) -> Err(Mismatch)
+strip_prefix(_, _) -> Error(Mismatch)
 
 trim_end : List(U8) -> List(U8)
 trim_end([*rest, byte]) if space(byte) then trim_end(rest)
 trim_end(bytes) -> bytes
 
-# Both accumulators are reversed. A separator match always consumes
+# The current piece and completed pieces are both reversed. A match consumes
 # at least its first byte, which is a parameter of its own so that a run of
 # other bytes is a search for it.
 split_into : (List(U8), U8, List(U8), List(U8), List(Str)) -> List(Str)
@@ -295,11 +312,19 @@ split_into([byte, *rest], first, more, piece, pieces) if byte == first then (
 split_into([byte, *rest], first, more, piece, pieces) -> split_into(rest, first, more, [byte, *piece], pieces)
 split_into([], _, _, piece, pieces) -> [Str(piece.reverse()), *pieces].reverse()
 
+separator_index : (List(U8), U8, List(U8), Nat) -> Result(Nat, [NotFound])
+separator_index([], _, _, _) -> Error(NotFound)
+separator_index([byte, *rest], first, more, at) if byte == first then (
+  if strip_prefix(rest, more).is_ok() then Ok(at)
+  else separator_index(rest, first, more, at + 1)
+)
+separator_index([_, *rest], first, more, at) -> separator_index(rest, first, more, at + 1)
+
 lines_of : List(U8) -> List(Str)
 lines_of([]) -> []
 lines_of(bytes) -> bytes.find_index(|byte| byte == '\n') is (
-  Ok(at) then [Str(without_return(bytes.take(at))), *lines_of(bytes.drop(at + 1))]
-  Err(_) then [Str(bytes)]
+  Ok(at) then [Str(without_return(bytes.keep(at))), *lines_of(bytes.drop(at + 1))]
+  Error(_) then [Str(bytes)]
 )
 
 without_return : List(U8) -> List(U8)
@@ -333,15 +358,15 @@ scalars(Str(bytes)) -> bytes.fold(0, |count, byte| between(byte, 128, 191).selec
 between : (U8, Nat, Nat) -> Bool
 between(byte, low, high) -> byte.to_nat() >= low & byte.to_nat() <= high
 
-bytes_cmp : (List(U8), List(U8)) -> Order
-bytes_cmp([], []) -> Eq
-bytes_cmp([], [_, *]) -> Lt
-bytes_cmp([_, *], []) -> Gt
-bytes_cmp([a, *left], [b, *right]) -> then_cmp(a.cmp(b), left, right)
+compare_bytes : (List(U8), List(U8)) -> Order
+compare_bytes([], []) -> Eq
+compare_bytes([], [_, *]) -> Lt
+compare_bytes([_, *], []) -> Gt
+compare_bytes([a, *left], [b, *right]) -> then_compare(a.compare(b), left, right)
 
-then_cmp : (Order, List(U8), List(U8)) -> Order
-then_cmp(Eq, left, right) -> bytes_cmp(left, right)
-then_cmp(decided, _, _) -> decided
+then_compare : (Order, List(U8), List(U8)) -> Order
+then_compare(Eq, left, right) -> compare_bytes(left, right)
+then_compare(decided, _, _) -> decided
 
 expect (
   plain = "plain"

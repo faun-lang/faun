@@ -24,8 +24,8 @@ expect size(["a", "b"]) == 2
 - **A lambda,** `|x| x + 1`, is an argument of a call, or is bound to a name
   in a body, `scaled = |v| v * k`. A bound one is called or passed, and
   nothing else: each use is the lambda written there. It cannot call itself.
-- **A section,** `.name` or `.trim().len()`, is a lambda that reads its
-  argument: `xs.map(.len())`. It stops before an operator, so `|x| x.cost >=
+- **A section,** `.name` or `.trim().size()`, is a lambda that reads its
+  argument: `xs.map(.size())`. It stops before an operator, so `|x| x.cost >=
   5` is a lambda.
 - **A function may be passed to a call, and nothing else.** It cannot be
   stored or returned.
@@ -79,17 +79,17 @@ A signature with no clauses asks the compiler for a member:
 
 ```ruby
 Suit : [Clubs, Hearts, Spades].(
-  cmp : (Suit, Suit) -> Order
+  compare : (Suit, Suit) -> Order
   inspect : Suit -> Str
 )
 
 expect Clubs < Spades & "${Hearts}" == "Hearts"
 ```
 
-Only `equals`, `cmp`, `inspect` and `hash_into` can be derived. A sum is
+Only `equals`, `compare`, `inspect` and `hash_into` can be derived. A sum is
 ordered by its constructors as declared, then by their fields.
 
-- **A type with `cmp` has `equals` from it,** and may not declare both, so
+- **A type with `compare` has `equals` from it,** and may not declare both, so
   the two cannot disagree.
 - **A declared type has none until it asks.** Its name says that its meaning
   may differ from its shape: 2/4 equals 1/2.
@@ -98,14 +98,14 @@ ordered by its constructors as declared, then by their fields.
 
 An operator is a method of its left operand:
 
-| Operator            | Method                                |
-| ------------------- | ------------------------------------- |
-| `+` `-` `*` `/` `%` | `add` `sub` `mul` `div` `mod`         |
-| `-x` `!x`           | `neg` `not`                           |
-| `==` `!=`           | `equals`                              |
-| `<` `<=` `>` `>=`   | `cmp`, which returns `Lt`, `Eq`, `Gt` |
-| `&` `\|` `^`        | `and` `or` `xor`                      |
-| `<<` `>>`           | `shift_left` `shift_right`            |
+| Operator            | Method                                    |
+| ------------------- | ----------------------------------------- |
+| `+` `-` `*` `/` `%` | `add` `sub` `mul` `div` `mod`             |
+| `-x` `!x`           | `neg` `not`                               |
+| `==` `!=`           | `equals`                                  |
+| `<` `<=` `>` `>=`   | `compare`, which returns `Lt`, `Eq`, `Gt` |
+| `&` `\|` `^`        | `and` `or` `xor`                          |
+| `<<` `>>`           | `shift_left` `shift_right`                |
 
 Two operators do a little more. `&` and `|` on `Bool`
 [skip their right side](computation.md#skipping-the-right-side), and pass names bound by

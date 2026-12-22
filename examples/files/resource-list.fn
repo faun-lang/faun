@@ -41,20 +41,20 @@ main!(host) -> (
 )
 
 first! : (Result(File, IoError), Files) => U8
-first!(Err(_), _) -> 1
+first!(Error(_), _) -> 1
 first!(Ok(a), files) -> (
   second!(files.open!("b.tmp", Overwrite), a)
 )
 
 second! : (Result(File, IoError), File) => U8
-second!(Err(_), a) -> (
+second!(Error(_), a) -> (
   _ = a.close!()
   1
 )
 second!(Ok(b), a) -> (
   files = [a].concat([b]).reverse()
   remaining = close_head!(files.concat([]))
-  length = remaining.len()
+  length = remaining.size()
   inspect_all!(remaining)
   U8.wrap(close_all!(remaining) - length)
 )

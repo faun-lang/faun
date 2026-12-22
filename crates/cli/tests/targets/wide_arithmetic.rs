@@ -8,20 +8,20 @@ struct Step {
     rust: fn(u128, u128) -> u128,
 }
 
-/// What a fold over a list of `len` elements does with its `sum` each time:
+/// What a fold over a list of `size` elements does with its `sum` each time:
 /// a product, a sum with a word or a remainder that crosses one, two or
 /// three 16-bit words, by divisors below and above half a word and a word.
 const STEPS: [Step; 11] = [
     Step {
-        faun: "(sum * 31 + list.len() + 102) % 65521",
+        faun: "(sum * 31 + list.size() + 102) % 65521",
         rust: |sum, len| (sum * 31 + len + 102) % 65521,
     },
     Step {
-        faun: "(sum * 31 + list.len() + 102) % 251 + sum / 2",
+        faun: "(sum * 31 + list.size() + 102) % 251 + sum / 2",
         rust: |sum, len| (sum * 31 + len + 102) % 251 + sum / 2,
     },
     Step {
-        faun: "(sum * 31 + list.len() + 102) % 100003",
+        faun: "(sum * 31 + list.size() + 102) % 100003",
         rust: |sum, len| (sum * 31 + len + 102) % 100_003,
     },
     Step {
@@ -29,31 +29,31 @@ const STEPS: [Step; 11] = [
         rust: |sum, _| sum * 31 % 65521 + 1,
     },
     Step {
-        faun: "(sum * 100003 + list.len()) % 65521",
+        faun: "(sum * 100003 + list.size()) % 65521",
         rust: |sum, len| (sum * 100_003 + len) % 65521,
     },
     Step {
-        faun: "(sum * 4000000007 + list.len() + 102) % 4294967291",
+        faun: "(sum * 4000000007 + list.size() + 102) % 4294967291",
         rust: |sum, len| (sum * 4_000_000_007 + len + 102) % 4_294_967_291,
     },
     Step {
-        faun: "((sum * 31) | list.len()) % 65521",
+        faun: "((sum * 31) | list.size()) % 65521",
         rust: |sum, len| ((sum * 31) | len) % 65521,
     },
     Step {
-        faun: "(sum * 31 + list.len()) / 3 % 65521 + list.len()",
+        faun: "(sum * 31 + list.size()) / 3 % 65521 + list.size()",
         rust: |sum, len| (sum * 31 + len) / 3 % 65521 + len,
     },
     Step {
-        faun: "(sum * 70001 + 99) / (list.len() + 1) % 65521 + 3",
+        faun: "(sum * 70001 + 99) / (list.size() + 1) % 65521 + 3",
         rust: |sum, len| (sum * 70001 + 99) / (len + 1) % 65521 + 3,
     },
     Step {
-        faun: "(sum * 31 + 99) % (list.len() + 60000)",
+        faun: "(sum * 31 + 99) % (list.size() + 60000)",
         rust: |sum, len| (sum * 31 + 99) % (len + 60000),
     },
     Step {
-        faun: "(sum * 100003 + list.len()) / 40000 % 65521 + list.len()",
+        faun: "(sum * 100003 + list.size()) / 40000 % 65521 + list.size()",
         rust: |sum, len| (sum * 100_003 + len) / 40000 % 65521 + len,
     },
 ];

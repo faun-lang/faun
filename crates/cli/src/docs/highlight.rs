@@ -103,8 +103,8 @@ mod tests {
     fn colours_tokens_and_links_documented_types() {
         let links = Links::from([("List".to_owned(), "List.html".to_owned())]);
         assert_eq!(
-            highlight("len : List(a) -> Nat # count", &links, "../"),
-            "len : <a class=\"type\" href=\"../List.html\">List</a>(a) -&gt; \
+            highlight("size : List(a) -> Nat # count", &links, "../"),
+            "size : <a class=\"type\" href=\"../List.html\">List</a>(a) -&gt; \
              <span class=\"type\">Nat</span> <span class=\"comment\"># count</span>"
         );
     }

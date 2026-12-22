@@ -11,10 +11,10 @@ first((a, _)) -> a
 expect first((4, 5)) == 4
 
 check : Nat -> Result(Nat, Errors)
-check(0) -> Err(Missing)
+check(0) -> Error(Missing)
 check(n) -> Ok(n)
 
-expect check(0) == Err(Missing) & check(3) == Ok(3)
+expect check(0) == Error(Missing) & check(3) == Ok(3)
 
 total : Numbers -> Nat
 total(values) -> values.sum()
@@ -85,7 +85,7 @@ expect jumped(start, 8) == {cpu: {pc: 8, flags: {zero: False, carry: True}}, tic
 
 # Constraints: what a type variable's type must answer, parted by commas, on
 # one line or a line apiece.
-largest : (List(a), a) -> a where a.cmp : (a, a) -> Order
+largest : (List(a), a) -> a where a.compare : (a, a) -> Order
 largest(values, fallback) -> values.max().ok_or(fallback)
 
 expect largest([3, 9, 4], 0) == 9

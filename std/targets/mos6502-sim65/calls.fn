@@ -57,7 +57,7 @@ errors = Output(Stream(2))
 
 # No error is more than 4095, so an answer that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)
-outcome(answer) -> if answer < 61441 then Ok(answer) else Err(65535 - (answer - 1))
+outcome(answer) -> if answer < 61441 then Ok(answer) else Error(65535 - (answer - 1))
 
 # What an answer opened, where the system answered one by opening something.
 opened : Nat -> Result(Handle, Nat)
@@ -65,7 +65,7 @@ opened(answer) -> handled(outcome(answer))
 
 handled : Result(Nat, Nat) -> Result(Handle, Nat)
 handled(Ok(number)) -> Ok(Handle(Opened(U16.wrap(number))))
-handled(Err(code)) -> Err(code)
+handled(Error(code)) -> Error(code)
 
 # How many bytes writing `pieces` in turn moves after `went` did: until one
 # does not go whole, or `longest_read` went, which keeps the count below an
@@ -75,14 +75,14 @@ pieces_written! : (w, List(List(U8)), Nat) => Nat where
 pieces_written!(_, [], went) -> went
 pieces_written!(_, _, went) if went >= longest_read then went
 pieces_written!(output, [piece, *rest], went) -> (
-  piece_written!(output, rest, went, piece.len(), output.write!(piece))
+  piece_written!(output, rest, went, piece.size(), output.write!(piece))
 )
 
 piece_written! : (w, List(List(U8)), Nat, Nat, Nat) => Nat where
   w.write! : (w, List(U8)) => Nat
 piece_written!(output, rest, went, len, answer) -> outcome(answer) is (
-  Err(_) if went == 0 then answer
-  Err(_) then went
+  Error(_) if went == 0 then answer
+  Error(_) then went
   Ok(moved) if moved < len then went + moved
   Ok(moved) then pieces_written!(output, rest, went + moved)
 )
@@ -107,9 +107,9 @@ path(name) -> checked(name.to_utf8())
 
 checked : List(U8) -> Result(List(U8), OpenError)
 checked(name)
-  if name.contains(0) then Err(Other(22))
-  if name.len() > 1023 then Err(Other(36))
-  if escapes(name) then Err(Escapes)
+  if name.contains(0) then Error(Other(22))
+  if name.size() > 1023 then Error(Other(36))
+  if escapes(name) then Error(Escapes)
   else Ok(name.append(0))
 
 # Whether a name reaches above where the program runs: from the root, or by

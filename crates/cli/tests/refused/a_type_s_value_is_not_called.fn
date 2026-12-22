@@ -1,1 +1,1 @@
-main!(host) -> host.exit!(U8.wrap(Map.empty().len()))
+main!(host) -> host.exit!(U8.wrap(Map.empty().size()))

@@ -361,9 +361,10 @@ impl Generator {
             Ty::Result(value) if self.rng.chance(70) => {
                 Kind::Construct("Ok".to_owned(), vec![self.expr(value, scope, inner)])
             }
-            Ty::Result(_) => {
-                Kind::Construct("Err".to_owned(), vec![self.expr(&Ty::Fault, scope, inner)])
-            }
+            Ty::Result(_) => Kind::Construct(
+                "Error".to_owned(),
+                vec![self.expr(&Ty::Fault, scope, inner)],
+            ),
             Ty::Fault if self.rng.chance(50) => Kind::Construct("Bad".to_owned(), Vec::new()),
             Ty::Fault => {
                 Kind::Construct("Worse".to_owned(), vec![self.expr(&Ty::Nat, scope, inner)])
@@ -669,15 +670,15 @@ impl Generator {
         if !typed || self.rng.chance(50) {
             return vec![
                 (ok, false),
-                (construct("Err", vec![Pattern::Wildcard]), false),
+                (construct("Error", vec![Pattern::Wildcard]), false),
             ];
         }
         let worse = construct("Worse", vec![Pattern::Bind(self.name("w"))]);
         let bad = construct("Bad", Vec::new());
         vec![
             (ok, false),
-            (construct("Err", vec![bad]), false),
-            (construct("Err", vec![worse]), false),
+            (construct("Error", vec![bad]), false),
+            (construct("Error", vec![worse]), false),
         ]
     }
 
@@ -717,7 +718,7 @@ fn bound_by(pattern: &Pattern, taken: &Ty, types: &[Declared], scope: &Scope) ->
         (Pattern::Construct(name, fields), Ty::Result(value)) if name == "Ok" => {
             bound_by_all(fields, std::slice::from_ref(value), types, scope)
         }
-        (Pattern::Construct(name, fields), Ty::Result(_)) if name == "Err" => {
+        (Pattern::Construct(name, fields), Ty::Result(_)) if name == "Error" => {
             bound_by_all(fields, &[Ty::Fault], types, scope)
         }
         (Pattern::Construct(name, fields), Ty::Fault) if name == "Worse" => {

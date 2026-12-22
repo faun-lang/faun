@@ -26,18 +26,18 @@ Tree : [Leaf, Node(Tree, Tree)].(
     expect Tree.new(1) == Node(Leaf, Leaf)  # doctest
 
     # Count all nodes, including leaves.
-    len(Leaf) -> 1
-    len(Node(left, right)) -> 1 + len(left) + len(right)
-    expect Tree.new(3).len() == 15
+    size(Leaf) -> 1
+    size(Node(left, right)) -> 1 + size(left) + size(right)
+    expect Tree.new(3).size() == 15
 )
 
 main!(host) -> (  # host exposes effects of target
     depth = host.args!().get(1)
-        .and_then(Nat.from_utf8)
+        .try_map(Nat.from_utf8)
         .ok_or(10)
 
     tree = Tree.new(depth)
-    host.println!("Depth ${depth}: ${tree.len()} nodes")
+    host.println!("Depth ${depth}: ${tree.size()} nodes")
     host.exit!(0)
 )
 ```

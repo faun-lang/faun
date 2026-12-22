@@ -5,15 +5,15 @@ use crate::support::{Package, Ran, faun};
 use std::process::Command;
 
 const BYTE_RESULT: &str = r"pick : (Nat, List(U8)) -> Result(List(U8), U8)
-        pick(0, _) -> Err(11)
+        pick(0, _) -> Error(11)
         pick(_, bytes) -> Ok(bytes)
         answer : Result(List(U8), U8) -> U8
         answer(Ok(bytes)) -> bytes.get(0).ok_or(9)
-        answer(Err(code)) -> code
+        answer(Error(code)) -> code
         expect answer(pick(0, [7])) == 11
         main!(host) -> (
           args = host.args!()
-          count = args.len()
+          count = args.size()
           host.exit!(answer(pick(count - 1, [U8.wrap(count)])))
         )";
 
@@ -108,7 +108,7 @@ fn shared_facts_lower() {
         compare(value, n) -> compare(value, n - 1)
         main!(host) -> (
           args = host.args!()
-          count = args.len()
+          count = args.size()
           value = F32.of_bits(U32.wrap(0x40800000 + count))
           rotated = U8.wrap(count).rotate_left(count)
           host.exit!(compare(value, count).select(rotated, 99))
@@ -135,7 +135,7 @@ const LEVELED: &str = r"sum : (Nat, F64, U64) -> (F64, U64)
         )
         main!(host) -> (
           args = host.args!()
-          (total, ones) = sum(1000 + args.len(), 0.0, 0)
+          (total, ones) = sum(1000 + args.size(), 0.0, 0)
           host.println!(total.inspect())
           host.println!(ones.inspect())
           host.exit!(0)

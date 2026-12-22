@@ -20,7 +20,7 @@ receive!(stream, bytes) -> stream.read_some!(64) is (
 # Nothing is joined to what each read returns.
 count! : (Stdin, Nat) => Nat
 count!(input, total) -> input.read_some!(64) is (
-  Ok(Data(chunk)) then count!(input, total + chunk.len())
+  Ok(Data(chunk)) then count!(input, total + chunk.size())
   _ then total
 )
 
@@ -32,6 +32,6 @@ main!(host) -> (
   _ = listener.close!()
   accepted is Ok(stream) else return host.exit!(1)
   received = receive!(stream, [])
-  host.println!("${bytes.len()} ${total} ${received.len()}")
+  host.println!("${bytes.size()} ${total} ${received.size()}")
   host.exit!(0)
 )
