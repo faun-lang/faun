@@ -90,7 +90,7 @@ grows by moving pages. In the heap, a doubling buffer leaves holes too small to
 reuse: reading 100 MiB held 298 MiB, and holds 103 MiB.
 
 The last mapping released is kept. The next large block takes the pages it
-needs from its front, and grows over the rest. So a loop that builds a picture
+needs from its front, grows over the rest and joins it again when released. So a loop that builds a picture
 each round and drops the one before makes no system call for memory. The heap
 unmaps what is kept before it grows. Only one is kept, so two large values
 dropped in each round reuse one.

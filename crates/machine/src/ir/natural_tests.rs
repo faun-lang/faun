@@ -2175,6 +2175,25 @@ fn a_block_grows_over_the_kept_pages_after_it() {
 }
 
 #[test]
+fn a_released_block_joins_the_kept_pages_after_it() {
+    let (mut p, lib, allocate) = allocating(mapped_heap());
+    let check = p.declare("check", &[], &[WORD, WORD]);
+    p.define(check, |b, _| {
+        let whole = block_of(b, allocate, 4 * natural::LARGE_BYTES / 8, 8);
+        b.call(lib.release, &[whole]);
+        let front = block_of(b, allocate, natural::LARGE_BYTES / 8, 8);
+        b.call(lib.release, &[front]);
+        let again = block_of(b, allocate, 4 * natural::LARGE_BYTES / 8, 8);
+        let at = [whole, again].map(|block| b.convert(WORD, block));
+        b.ret(&at);
+    });
+    let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
+    let at = evaluation.returned().unwrap();
+    assert_eq!(at[0], at[1]);
+    assert_eq!(evaluation.mappings.len(), 1);
+}
+
+#[test]
 fn the_heap_unmaps_the_kept_mapping_before_it_grows() {
     let (mut p, lib, allocate) = allocating(mapped_heap());
     let check = p.declare("check", &[], &[WORD]);

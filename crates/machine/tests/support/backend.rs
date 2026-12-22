@@ -194,7 +194,7 @@ const EXAMPLES: [&str; 10] = [
 const SIZES: &[(&str, [usize; 3])] = &[
     // Targets with ample code space build the argument list with an empty
     // growth check, managed queue compaction and inline append.
-    ("reading the count", [5296, 3765, 4713]),
+    ("reading the count", [5328, 3765, 4713]),
     ("an empty write", [185, 64, 203]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
@@ -208,7 +208,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("the low bits of a sum", [24, 9, 19]),
     ("the count under a guard", [24, 27, 26]),
     ("the count and more", [24, 29, 29]),
-    ("a shared intermediate", [32, 37, 41]),
+    ("a shared intermediate", [24, 37, 41]),
     ("a count down", [48, 67, 97]),
     ("a greeting", [178, 51, 137]),
     // Built at the tier a target reads, as the rest are.

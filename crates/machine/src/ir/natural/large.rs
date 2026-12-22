@@ -10,7 +10,7 @@
 //! it needs from its front, and a block that grows takes the kept pages after
 //! it. A loop that builds a large value each round and drops the one before
 //! then asks the system for nothing, even where the value doubles as it is
-//! built. The heap unmaps what is kept before it grows, so that it does not
+//! built. A block released before the kept pages joins them again. The heap unmaps what is kept before it grows, so that it does not
 //! lie unused beside a growing heap.
 
 use super::heap::{SMALLEST_BLOCK, SizeWord};
@@ -96,17 +96,31 @@ impl Mapped {
     }
 
     /// Keep the mapping of `block`, of `size` bytes, whose last claim is
-    /// going, in place of the one kept before, and return, where it is
-    /// mapped.
+    /// going, and return, where it is mapped. It joins the pages kept before
+    /// where they follow it, and otherwise takes their place.
     pub(super) fn give(self, b: &mut Builder<'_>, block: ValueId, size: ValueId) {
         let mapped = is_mapped(b, size);
         b.exit_if(mapped, |b| {
             let mapping = mapping(b, block, size);
             let none = number(b, 0);
             b.store(Width::Word, block, Offset::Words(1), none);
-            self.unmap_kept(b);
             let base = b.convert(W, mapping.base);
-            self.kept.put(b, base, mapping.bytes);
+            let end = add(b, base, mapping.bytes);
+            let released = self.kept.load(b);
+            let follows = b.compare(Relation::Equal, end, released.base);
+            let bytes = b.if_(
+                follows,
+                &[W],
+                |b| {
+                    let joined = add(b, mapping.bytes, released.bytes);
+                    b.yield_(&[joined]);
+                },
+                |b| {
+                    self.unmap_kept(b);
+                    b.yield_(&[mapping.bytes]);
+                },
+            )[0];
+            self.kept.put(b, base, bytes);
             b.ret(&[]);
         });
     }
