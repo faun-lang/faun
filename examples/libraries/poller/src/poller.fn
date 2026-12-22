@@ -102,7 +102,7 @@ Clock : {monotonic: Monotonic, opened: Instant}.(
   # When `within` from now runs out.
   after! : (Clock, Duration) => U64
   after!(clock, within) -> (
-    nanoseconds(clock.monotonic.now!().plus(within).since(clock.opened))
+    nanoseconds(clock.monotonic.now!().shift(within).since(clock.opened))
   )
 )
 

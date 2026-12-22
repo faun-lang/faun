@@ -748,10 +748,7 @@ impl Checker<'_> {
             }
             h::ExprKind::Method(receiver, method, member, arguments) => self.method(
                 module,
-                ExpressionSite {
-                    site: expression.site,
-                    span: expression.span,
-                },
+                expression,
                 MethodName {
                     receiver,
                     name: *method,
@@ -807,10 +804,7 @@ impl Checker<'_> {
                 }
                 self.method(
                     module,
-                    ExpressionSite {
-                        site: expression.site,
-                        span: expression.span,
-                    },
+                    expression,
                     MethodName {
                         receiver: value,
                         name: method,
@@ -825,10 +819,7 @@ impl Checker<'_> {
                 let method = self.method_symbol(module, expression.span, name)?;
                 let result = self.method(
                     module,
-                    ExpressionSite {
-                        site: expression.site,
-                        span: expression.span,
-                    },
+                    expression,
                     MethodName {
                         receiver: left,
                         name: method,

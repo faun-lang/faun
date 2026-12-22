@@ -9,6 +9,11 @@ import hasher {Hasher}
 export {Str}
 
 Str : List(U8).(
+  # The empty string, `""`.
+  empty : Str
+  empty = Str([])
+  expect Str.empty == "" & Str.empty.is_empty()
+
   # Returns the number of bytes in the UTF-8 encoding.
   #
   # For text beyond ASCII that is more than the number of characters: `é` is two
@@ -18,10 +23,12 @@ Str : List(U8).(
   expect "deer".size() == 4
   expect "café".size() == 5
 
-  # The empty string, `""`.
-  empty : Str
-  empty = Str([])
-  expect Str.empty == "" & Str.empty.is_empty()
+  # Returns whether the text is `""`.
+  #
+  # Use `trim` first to ignore surrounding ASCII whitespace.
+  is_empty : Str -> Bool
+  is_empty(Str(bytes)) -> bytes.is_empty()
+  expect "".is_empty() & !" ".is_empty()
 
   # Concatenates two texts, this one first.
   #
@@ -32,102 +39,6 @@ Str : List(U8).(
   expect "foot".concat("ball") == "football"
   expect "".concat("ball") == "ball"
 
-  # Returns the text as a literal writes it, in double quotes.
-  #
-  # It escapes `"`, `\`, a `$` opening `${`, and control characters, so a text
-  # among a list's elements or a record's fields reads as one. A splice of a
-  # `Str` writes its text, not this.
-  inspect : Str -> Str
-  inspect(Str(bytes)) -> (
-    after = bytes.drop(1).append(0)
-    Str(['"'].concat(bytes.zip(after).flat_map(|(byte, next)| literal_byte(byte, next))).append('"'))
-  )
-  expect "hi".inspect() == "\"hi\""
-  expect "a\tb".inspect() == "\"a\\tb\""
-
-  # Returns the text's UTF-8 bytes.
-  #
-  # See also `from_utf8`, which converts back and checks the bytes.
-  to_utf8 : Str -> List(U8)
-  to_utf8(Str(bytes)) -> bytes
-  expect "hi".to_utf8() == ['h', 'i']
-  expect "é".to_utf8() == [0xc3, 0xa9]
-
-  # Compares two texts byte by byte, which for UTF-8 is the order of the Unicode
-  # scalars.
-  #
-  # The first differing byte decides, and a prefix comes before every text it
-  # begins. It is not a collation: every capital ASCII letter comes before every
-  # lowercase one, so `"Zebra" < "apple"`.
-  compare : (Str, Str) -> Order
-  compare(Str(left), Str(right)) -> compare_bytes(left, right)
-  expect "apple".compare("banana") == Lt
-  expect "app".compare("apple") == Lt
-  expect "Zebra" < "apple"
-
-  # Returns whether every byte is ASCII, below 0x80.
-  #
-  # It returns `True` for no bytes. See also `from_ascii`.
-  is_ascii : List(U8) -> Bool
-  is_ascii(bytes) -> bytes.all(|byte| byte.to_nat() < 128)
-  expect Str.is_ascii("deer".to_utf8())
-  expect !Str.is_ascii("café".to_utf8())
-  expect Str.is_ascii([])
-
-  # Returns whether the bytes are well-formed UTF-8.
-  #
-  # It is the test `from_utf8` makes, without making a text. Overlong encodings,
-  # surrogates, scalars above U+10FFFF and cut-off sequences all fail it.
-  is_utf8 : List(U8) -> Bool
-  is_utf8(bytes) -> utf8(bytes, 0, 128, 191)
-  expect Str.is_utf8([0xc3, 0xa9])
-  expect !Str.is_utf8([0xc3])
-  expect !Str.is_utf8([0xc0, 0x80]) & !Str.is_utf8([0xed, 0xa0, 0x80])
-
-  # Feeds the text's bytes to the hasher with `write_bytes`, and returns the
-  # hasher.
-  hash_into : (Str, h) -> h where Hasher(h)
-  hash_into(Str(bytes), hasher) -> hasher.write_bytes(bytes)
-
-  # Converts bytes to a text, or returns `Error(NotAscii)` when a byte is 0x80 or
-  # above.
-  #
-  # All ASCII text is valid UTF-8. See also `from_utf8`.
-  from_ascii : List(U8) -> Result(Str, [NotAscii])
-  from_ascii(bytes)
-    if bytes.all(|byte| byte.to_nat() < 128) then Ok(Str(bytes))
-    else Error(NotAscii)
-  expect Str.from_ascii(['o', 'k']) == Ok("ok")
-  expect Str.from_ascii([0xc3, 0xa9]) == Error(NotAscii)
-
-  # Returns the bytes as hexadecimal text, two lowercase digits to a byte.
-  #
-  # It is how a digest is shown. No bytes give `""`.
-  hex : List(U8) -> Str
-  hex(bytes) -> Str(bytes.flat_map(|byte| [hex_digit(byte / 16), hex_digit(byte % 16)]))
-  expect Str.hex([0x0f, 0xa0]) == "0fa0"
-  expect Str.hex([]) == ""
-
-  # Converts bytes to a text, or returns `Error(InvalidUtf8)` when they are not
-  # well-formed UTF-8.
-  #
-  # No bytes give `""`. See `is_utf8` for what fails, and `to_utf8` for the
-  # conversion back.
-  from_utf8 : List(U8) -> Result(Str, [InvalidUtf8])
-  from_utf8(bytes) if Str.is_ascii(bytes) then Ok(Str(bytes))
-  from_utf8(bytes) -> if utf8(bytes, 0, 128, 191) then Ok(Str(bytes)) else Error(InvalidUtf8)
-  expect Str.from_utf8([0xc3, 0xa9]) == Ok("é")
-  expect Str.from_utf8([0xff]) == Error(InvalidUtf8)
-  expect Str.from_utf8([]) == Ok("")
-
-  # Returns whether the text is `""`.
-  #
-  # Use `trim` first to ignore surrounding ASCII whitespace.
-  is_empty : Str -> Bool
-  is_empty(Str(bytes)) -> bytes.is_empty()
-  expect "".is_empty() & !" ".is_empty()
-
-
   # Repeats the text a number of times.
   #
   # A count of zero gives `""`.
@@ -135,6 +46,16 @@ Str : List(U8).(
   repeat(text, count) -> List.repeat(text, count).join("")
   expect "ab".repeat(3) == "ababab"
   expect "ab".repeat(0) == ""
+
+  # Pads the text with spaces before it to a width in characters.
+  #
+  # It counts characters as `pad_end` does. Text already that wide is
+  # returned unchanged, never cut.
+  pad_start : (Str, Nat) -> Str
+  pad_start(text, width) -> " ".repeat(width - scalars(text)).concat(text)
+  expect "7".pad_start(3) == "  7"
+  expect "abcde".pad_start(3) == "abcde"
+  expect "é".pad_start(3) == "  é"
 
   # Pads the text with spaces after it to a width in characters.
   #
@@ -148,16 +69,6 @@ Str : List(U8).(
   expect "é".pad_end(3) == "é  "
   expect "🦌".pad_end(2) == "🦌 "
   expect "abc".pad_end(2) == "abc"
-
-  # Pads the text with spaces before it to a width in characters.
-  #
-  # It counts characters as `pad_end` does. Text already that wide is
-  # returned unchanged, never cut.
-  pad_start : (Str, Nat) -> Str
-  pad_start(text, width) -> " ".repeat(width - scalars(text)).concat(text)
-  expect "7".pad_start(3) == "  7"
-  expect "abcde".pad_start(3) == "abcde"
-  expect "é".pad_start(3) == "  é"
 
   # Cutting and matching below go byte by byte, and are sound for text
   # anyway: no byte continuing a character equals a byte beginning one, so
@@ -211,22 +122,19 @@ Str : List(U8).(
   expect "café".drop_suffix("è") == "café"
   expect "a..".drop_suffix(".") == "a."
 
-  # Splits the text at the first occurrence of the separator.
-  # Returns `Error(NotFound)` when the separator is absent or empty.
-  split_once : (Str, Str) -> Result({before: Str, after: Str}, [NotFound])
-  split_once(_, Str([])) -> Error(NotFound)
-  split_once(Str(bytes), Str([first, *more])) -> (
-    at = separator_index(bytes, first, more, 0)?
-    Ok({before: Str(bytes.keep(at)), after: Str(bytes.drop(at + 1 + more.size()))})
-  )
-  expect "a=b=c".split_once("=") == Ok({before: "a", after: "b=c"})
-  expect "a=".split_once("=") == Ok({before: "a", after: ""})
-  expect "a".split_once("=") == Error(NotFound)
-  expect "a".split_once("") == Error(NotFound)
-  expect "é🦌x🦌".split_once("🦌") == Ok({before: "é", after: "x🦌"})
-  expect "===".split_once("==") == Ok({before: "", after: "="})
-  expect "".split_once("=") == Error(NotFound)
-  expect "aaab".split_once("aab") == Ok({before: "a", after: ""})
+  # Returns the text without the white space at either end.
+  #
+  # Only ASCII white space is removed: space, tab, line feed, carriage return,
+  # vertical tab and form feed. Other spaces, such as a no-break space, are
+  # kept, as is white space between words.
+  trim : Str -> Str
+  trim(Str(bytes)) -> Str(trim_end(bytes.drop_while(space)))
+  expect "  hi \n".trim() == "hi"
+  expect "\u{a0}hi".trim() == "\u{a0}hi"
+  expect "   ".trim() == ""
+  expect "".trim() == ""
+  expect " \t\n\r\u{b}\u{c}é \t🦌\u{c}\u{b}\r\n\t ".trim() == "é \t🦌"
+  expect " \u{a0}é\u{a0} ".trim() == "\u{a0}é\u{a0}"
 
   # Splits the text at each separator, keeping empty pieces.
   #
@@ -247,6 +155,23 @@ Str : List(U8).(
   expect "aaa".split("aa") == ["", "a"]
   expect "a:b::c:".split("::") == ["a:b", "c:"]
 
+  # Splits the text at the first occurrence of the separator.
+  # Returns `Error(NotFound)` when the separator is absent or empty.
+  split_once : (Str, Str) -> Result({before: Str, after: Str}, [NotFound])
+  split_once(_, Str([])) -> Error(NotFound)
+  split_once(Str(bytes), Str([first, *more])) -> (
+    at = separator_index(bytes, first, more, 0)?
+    Ok({before: Str(bytes.keep(at)), after: Str(bytes.drop(at + 1 + more.size()))})
+  )
+  expect "a=b=c".split_once("=") == Ok({before: "a", after: "b=c"})
+  expect "a=".split_once("=") == Ok({before: "a", after: ""})
+  expect "a".split_once("=") == Error(NotFound)
+  expect "a".split_once("") == Error(NotFound)
+  expect "é🦌x🦌".split_once("🦌") == Ok({before: "é", after: "x🦌"})
+  expect "===".split_once("==") == Ok({before: "", after: "="})
+  expect "".split_once("=") == Error(NotFound)
+  expect "aaab".split_once("aab") == Ok({before: "a", after: ""})
+
   # Splits the text into lines, each without its line end, `\n` or `\r\n`.
   #
   # A final line end ends the last line rather than beginning an empty one, so
@@ -260,19 +185,93 @@ Str : List(U8).(
   expect "a\r".lines() == ["a\r"] & "a\r\r\n".lines() == ["a\r"]
   expect "\n".lines() == [""] & "no end".lines() == ["no end"]
 
-  # Returns the text without the white space at either end.
+  # Returns whether every byte is ASCII, below 0x80.
   #
-  # Only ASCII white space is removed: space, tab, line feed, carriage return,
-  # vertical tab and form feed. Other spaces, such as a no-break space, are
-  # kept, as is white space between words.
-  trim : Str -> Str
-  trim(Str(bytes)) -> Str(trim_end(bytes.drop_while(space)))
-  expect "  hi \n".trim() == "hi"
-  expect "\u{a0}hi".trim() == "\u{a0}hi"
-  expect "   ".trim() == ""
-  expect "".trim() == ""
-  expect " \t\n\r\u{b}\u{c}é \t🦌\u{c}\u{b}\r\n\t ".trim() == "é \t🦌"
-  expect " \u{a0}é\u{a0} ".trim() == "\u{a0}é\u{a0}"
+  # It returns `True` for no bytes. See also `from_ascii`.
+  is_ascii : List(U8) -> Bool
+  is_ascii(bytes) -> bytes.all(|byte| byte.to_nat() < 128)
+  expect Str.is_ascii("deer".to_utf8())
+  expect !Str.is_ascii("café".to_utf8())
+  expect Str.is_ascii([])
+
+  # Converts bytes to a text, or returns `Error(NotAscii)` when a byte is 0x80 or
+  # above.
+  #
+  # All ASCII text is valid UTF-8. See also `from_utf8`.
+  from_ascii : List(U8) -> Result(Str, [NotAscii])
+  from_ascii(bytes)
+    if bytes.all(|byte| byte.to_nat() < 128) then Ok(Str(bytes))
+    else Error(NotAscii)
+  expect Str.from_ascii(['o', 'k']) == Ok("ok")
+  expect Str.from_ascii([0xc3, 0xa9]) == Error(NotAscii)
+
+  # Returns whether the bytes are well-formed UTF-8.
+  #
+  # It is the test `from_utf8` makes, without making a text. Overlong encodings,
+  # surrogates, scalars above U+10FFFF and cut-off sequences all fail it.
+  is_utf8 : List(U8) -> Bool
+  is_utf8(bytes) -> utf8(bytes, 0, 128, 191)
+  expect Str.is_utf8([0xc3, 0xa9])
+  expect !Str.is_utf8([0xc3])
+  expect !Str.is_utf8([0xc0, 0x80]) & !Str.is_utf8([0xed, 0xa0, 0x80])
+
+  # Converts bytes to a text, or returns `Error(InvalidUtf8)` when they are not
+  # well-formed UTF-8.
+  #
+  # No bytes give `""`. See `is_utf8` for what fails, and `to_utf8` for the
+  # conversion back.
+  from_utf8 : List(U8) -> Result(Str, [InvalidUtf8])
+  from_utf8(bytes) if Str.is_ascii(bytes) then Ok(Str(bytes))
+  from_utf8(bytes) -> if utf8(bytes, 0, 128, 191) then Ok(Str(bytes)) else Error(InvalidUtf8)
+  expect Str.from_utf8([0xc3, 0xa9]) == Ok("é")
+  expect Str.from_utf8([0xff]) == Error(InvalidUtf8)
+  expect Str.from_utf8([]) == Ok("")
+
+  # Returns the text's UTF-8 bytes.
+  #
+  # See also `from_utf8`, which converts back and checks the bytes.
+  to_utf8 : Str -> List(U8)
+  to_utf8(Str(bytes)) -> bytes
+  expect "hi".to_utf8() == ['h', 'i']
+  expect "é".to_utf8() == [0xc3, 0xa9]
+
+  # Returns the bytes as hexadecimal text, two lowercase digits to a byte.
+  #
+  # It is how a digest is shown. No bytes give `""`.
+  hex : List(U8) -> Str
+  hex(bytes) -> Str(bytes.flat_map(|byte| [hex_digit(byte / 16), hex_digit(byte % 16)]))
+  expect Str.hex([0x0f, 0xa0]) == "0fa0"
+  expect Str.hex([]) == ""
+
+  # Compares two texts byte by byte, which for UTF-8 is the order of the Unicode
+  # scalars.
+  #
+  # The first differing byte decides, and a prefix comes before every text it
+  # begins. It is not a collation: every capital ASCII letter comes before every
+  # lowercase one, so `"Zebra" < "apple"`.
+  compare : (Str, Str) -> Order
+  compare(Str(left), Str(right)) -> compare_bytes(left, right)
+  expect "apple".compare("banana") == Lt
+  expect "app".compare("apple") == Lt
+  expect "Zebra" < "apple"
+
+  # Feeds the text's bytes to the hasher with `write_bytes`, and returns the
+  # hasher.
+  hash_into : (Str, h) -> h where Hasher(h)
+  hash_into(Str(bytes), hasher) -> hasher.write_bytes(bytes)
+
+  # Returns the text as a literal writes it, in double quotes.
+  #
+  # It escapes `"`, `\`, a `$` opening `${`, and control characters, so a text
+  # among a list's elements or a record's fields reads as one. A splice of a
+  # `Str` writes its text, not this.
+  inspect : Str -> Str
+  inspect(Str(bytes)) -> (
+    after = bytes.drop(1).append(0)
+    Str(['"'].concat(bytes.zip(after).flat_map(|(byte, next)| literal_byte(byte, next))).append('"'))
+  )
+  expect "hi".inspect() == "\"hi\""
+  expect "a\tb".inspect() == "\"a\\tb\""
 )
 
 # The first continuation byte rules out overlong encodings, surrogates,

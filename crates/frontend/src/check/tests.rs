@@ -546,6 +546,46 @@ fn checked_message(source: &str) -> Result<(), String> {
         .map_err(|failure| failure.message)
 }
 
+#[test]
+fn binary_operators_require_matching_operands_except_for_shifts() {
+    for (op, name, result) in [
+        ("+", "add", "a"),
+        ("-", "sub", "a"),
+        ("*", "mul", "a"),
+        ("/", "div", "a"),
+        ("%", "mod", "a"),
+        ("==", "equals", "Bool"),
+        ("!=", "equals", "Bool"),
+        ("<", "compare", "Order"),
+        ("<=", "compare", "Order"),
+        (">", "compare", "Order"),
+        (">=", "compare", "Order"),
+        ("&", "and", "a"),
+        ("|", "or", "a"),
+        ("^", "xor", "a"),
+        ("<<", "shift_left", "a"),
+        (">>", "shift_right", "a"),
+    ] {
+        let bound = format!("where a.{name} : (a, Nat) -> {result}");
+        let named = format!("apply : (a, Nat) -> {result} {bound}\napply(x, n) -> x.{name}(n)");
+        assert_eq!(checked_message(&named), Ok(()), "{name}");
+
+        let output = if name == "compare" { "Bool" } else { result };
+        let infix = format!("apply : (a, Nat) -> {output} {bound}\napply(x, n) -> x {op} n");
+        let expected = match op {
+            "<<" | ">>" => Ok(()),
+            _ => Err("mismatched types".to_owned()),
+        };
+        assert_eq!(checked_message(&infix), expected, "{op}");
+    }
+}
+
+#[test]
+fn arithmetic_leaves_the_result_type_to_the_method() {
+    let source = "product : (a, a) -> b where a.mul : (a, a) -> b\nproduct(x, y) -> x * y\n";
+    assert_eq!(checked_message(source), Ok(()));
+}
+
 const PAYLOAD: &str = "T1 : [A1(Nat), C1([Bad, Worse])]\n";
 
 /// A payload is the closed row its constructor declares, even where the

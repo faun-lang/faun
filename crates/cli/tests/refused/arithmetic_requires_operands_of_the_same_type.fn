@@ -1,0 +1,10 @@
+Price : [Price(Nat)].(
+  mul : (Price, Nat) -> Price
+  mul(Price(n), count) -> Price(n * count)
+)
+
+total : (Price, Nat) -> Price
+total(price, count) -> price * count
+
+double : Price -> Price
+double(price) -> price * 2

@@ -19,8 +19,10 @@ definition and not how it runs, since the compiler recognizes arithmetic
 
 - **Context decides an integer's type,** and otherwise it is a `Nat`, or an
   `Int` if negated. It must fit: `300` at a `U8` is an error.
-- **A numeral with a point or an exponent is a float,** `1.5`, `1e-4`, an
-  `F64` unless context says `F32`. An integer numeral never is: write `3.0`.
+- **A numeral with a point or an exponent is a float.** It rounds to the
+  nearest `F64` or, where context requires it, `F32`, with ties to even.
+  For example, `1e-4` at an `F64` means `F64.round_of_decimal(1, 4)`.
+  An integer numeral never gives a float. Write `3.0` for three as a float.
 - **`0x` and `0b`** write base 16 and base 2.
 - **A character, `'a'`, is a numeral,** its scalar value. At a `U8` it must
   be ASCII, since any other is several bytes of UTF-8.

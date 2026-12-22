@@ -10,8 +10,9 @@
 # `|(a, b)|`. The list pattern `|[a, b]|` would miss lists of other lengths.
 
 export {
-  permutations, product, combinations, combinations_with_replacement,
-  permutations2, combinations2, combinations3, product2, product3
+  permutations, permutations2,
+  combinations, combinations2, combinations3, combinations_with_replacement,
+  product, product2, product3
 }
 
 # Returns all ordered selections of length `k` from the list, using each
@@ -27,18 +28,16 @@ expect permutations(["a", "b", "c"], 3).size() == 6
 expect permutations([1, 2], 3) == []
 expect permutations([1, 2], 0) == [[]]
 
-# Returns every list of the given length made of the list's elements, each
-# element usable any number of times.
+# Returns every ordered pair of elements at two different positions of the
+# list.
 #
-# From n elements, there are `n^k` lists of length k, and one empty list when
-# the length is 0. See also `product2` and `product3`, which take elements from
-# different lists.
-product : (List(a), Nat) -> List(List(a))
-product(xs, k) -> generate(xs, k, Reused, AnyOrder)
-expect product([0, 1], 2) == [[0, 0], [0, 1], [1, 0], [1, 1]]
-expect product([0, 1], 3).size() == 8
-expect product(['L', 'R'], 1) == [['L'], ['R']]
-expect product([0, 1], 0) == [[]]
+# It gives what `permutations` gives for a length of 2, as tuples. A list of
+# fewer than two elements gives none.
+permutations2 : List(a) -> List((a, a))
+permutations2(xs) -> selections(xs).flat_map(|(x, others)| others.map(|y| (x, y)))
+expect permutations2([1, 2, 3]) == [(1, 2), (1, 3), (2, 1), (2, 3), (3, 1), (3, 2)]
+expect permutations2(["home", "work"]).map(|(from, to)| "${from}->${to}") == ["home->work", "work->home"]
+expect permutations2([1]) == []
 
 # Returns all selections of length `k` in the list's order, using each
 # position at most once.
@@ -52,28 +51,6 @@ expect combinations([1, 2, 3, 4], 2) == [[1, 2], [1, 3], [1, 4], [2, 3], [2, 4],
 expect combinations([1, 2, 3, 4], 3).size() == 4
 expect combinations([1, 2], 3) == []
 expect combinations([1, 2], 0) == [[]]
-
-# Returns all selections of length `k` in the list's order, allowing each
-# position to occur any number of times.
-#
-# A length of zero gives `[[]]`, even for an empty list. For a positive
-# length, an empty list gives `[]`. See also `combinations`.
-combinations_with_replacement : (List(a), Nat) -> List(List(a))
-combinations_with_replacement(xs, k) -> generate(xs, k, Reused, InOrder)
-expect combinations_with_replacement([1, 2, 3], 2) == [[1, 1], [1, 2], [1, 3], [2, 2], [2, 3], [3, 3]]
-expect combinations_with_replacement(["vanilla", "mint"], 3).size() == 4
-expect combinations_with_replacement([1], 3) == [[1, 1, 1]]
-
-# Returns every ordered pair of elements at two different positions of the
-# list.
-#
-# It gives what `permutations` gives for a length of 2, as tuples. A list of
-# fewer than two elements gives none.
-permutations2 : List(a) -> List((a, a))
-permutations2(xs) -> selections(xs).flat_map(|(x, others)| others.map(|y| (x, y)))
-expect permutations2([1, 2, 3]) == [(1, 2), (1, 3), (2, 1), (2, 3), (3, 1), (3, 2)]
-expect permutations2(["home", "work"]).map(|(from, to)| "${from}->${to}") == ["home->work", "work->home"]
-expect permutations2([1]) == []
 
 # Returns every unordered pair of elements at two different positions of the
 # list, in the list's order.
@@ -97,6 +74,30 @@ combinations3(xs) -> triples_onto(xs, [])
 expect combinations3([1, 2, 3, 4]) == [(1, 2, 3), (1, 2, 4), (1, 3, 4), (2, 3, 4)]
 expect combinations3([1721, 979, 366, 299, 675, 1456]).keep_if(|(a, b, c)| a + b + c == 2020) == [(979, 366, 675)]
 expect combinations3([1, 2]) == []
+
+# Returns all selections of length `k` in the list's order, allowing each
+# position to occur any number of times.
+#
+# A length of zero gives `[[]]`, even for an empty list. For a positive
+# length, an empty list gives `[]`. See also `combinations`.
+combinations_with_replacement : (List(a), Nat) -> List(List(a))
+combinations_with_replacement(xs, k) -> generate(xs, k, Reused, InOrder)
+expect combinations_with_replacement([1, 2, 3], 2) == [[1, 1], [1, 2], [1, 3], [2, 2], [2, 3], [3, 3]]
+expect combinations_with_replacement(["vanilla", "mint"], 3).size() == 4
+expect combinations_with_replacement([1], 3) == [[1, 1, 1]]
+
+# Returns every list of the given length made of the list's elements, each
+# element usable any number of times.
+#
+# From n elements, there are `n^k` lists of length k, and one empty list when
+# the length is 0. See also `product2` and `product3`, which take elements from
+# different lists.
+product : (List(a), Nat) -> List(List(a))
+product(xs, k) -> generate(xs, k, Reused, AnyOrder)
+expect product([0, 1], 2) == [[0, 0], [0, 1], [1, 0], [1, 1]]
+expect product([0, 1], 3).size() == 8
+expect product(['L', 'R'], 1) == [['L'], ['R']]
+expect product([0, 1], 0) == [[]]
 
 # Pairs each element of the first list with each element of the second.
 #

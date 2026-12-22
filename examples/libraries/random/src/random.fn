@@ -48,7 +48,7 @@ Pcg32 : U64.(
   choice : (Pcg32, List(a)) -> Result((a, Pcg32), [Empty])
   choice(state, xs) -> (
     (value, after) = next(state)
-    picked = xs.get(value.to_nat() % xs.size()).error_as(Empty)?
+    picked = xs.get(value.to_nat() % xs.size()).set_error(Empty)?
     Ok((picked, after))
   )
 

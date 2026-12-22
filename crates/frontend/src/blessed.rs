@@ -74,7 +74,7 @@ pub struct PreludeIds {
 pub struct Float {
     pub ty: Symbol,
     pub name: String,
-    pub of_decimal: Symbol,
+    pub round_of_decimal: Symbol,
     pub neg: Symbol,
 }
 
@@ -126,7 +126,7 @@ impl PreludeIds {
                 Some(Float {
                     ty: binding.canonical,
                     name: name.to_owned(),
-                    of_decimal: method(program, &binding, name, "of_decimal").ok()?,
+                    round_of_decimal: method(program, &binding, name, "round_of_decimal").ok()?,
                     neg: method(program, &binding, name, "neg").ok()?,
                 })
             })
@@ -206,7 +206,7 @@ pub enum LiteralExpr {
 #[must_use]
 pub fn decimal(digits: BigUint, scale: u32, sign: Sign, float: &Float) -> LiteralExpr {
     let value = LiteralExpr::Call(
-        float.of_decimal,
+        float.round_of_decimal,
         vec![
             LiteralExpr::Natural(digits),
             LiteralExpr::Natural(BigUint::from(scale)),

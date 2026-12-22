@@ -47,7 +47,7 @@ format_of(_) -> Error(Usage)
 
 main!(host) -> (
   args = host.args!()
-  args = args.drop(1).try_map(Str.from_utf8).error_as(Usage)
+  args = args.drop(1).try_map(Str.from_utf8).set_error(Usage)
   command = args.try_map(command_of)
   command is Ok((mode, format)) else return (
     _ = host.stderr.write!("${usage}\n".to_utf8())

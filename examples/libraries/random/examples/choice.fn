@@ -20,7 +20,7 @@ app : {args: List(List(U8))} -> Result(Str, [Empty, Malformed, OutOfBounds, TooB
 app(input) -> (
   seed = U64.from_utf8(input.args.get(0)?)?
   (winner, _) = Pcg32.seed(seed).choice(input.args.drop(1))?
-  Str.from_utf8(winner).error_as(Malformed)
+  Str.from_utf8(winner).set_error(Malformed)
 )
 
 # The first word `next` yields from seed 42 reduces to index 2 of three.

@@ -17,13 +17,16 @@ error: mismatched types
   = note: expected `Account`
              found `Nat`
 
-error: `Str` has no method `add`
- --> type_errors_in_a_type_s_methods_are_all_reported.fn:8:21
+error: mismatched types
+ --> type_errors_in_a_type_s_methods_are_all_reported.fn:8:37
   |
 8 |   label(account) -> account.owner + account.balance
-  |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |                     -------------   ^^^^^^^^^^^^^^^ expected one type, found another
+  |                     |
+  |                     expected because this is `Str`
   |
-  = note: this operator calls `add`
+  = note: expected `Str`
+             found `Nat`
 
 error: mismatched types
   --> type_errors_in_a_type_s_methods_are_all_reported.fn:17:19

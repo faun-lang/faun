@@ -13,6 +13,35 @@ Nat : [Zero, Succ(Nat)].(
   zero = 0
   expect Nat.zero == 0
 
+  # Parses a decimal natural from text. Returns `Error(Malformed)` unless the
+  # input contains only an optional `+` followed by one or more ASCII digits.
+  #
+  # Accepts leading zeros. See also `from_utf8`.
+  from_str : Str -> Result(Nat, [Malformed])
+  from_str(text) -> from_utf8(text.to_utf8())
+  expect [0, 1, 18446744073709551616, 2.pow(200)].all(|n| Nat.from_str(n.inspect()) == Ok(n))
+  expect Nat.from_str("007") == Ok(7)
+  expect Nat.from_str("+7") == Ok(7)
+  expect Nat.from_str("+") == Error(Malformed)
+  expect Nat.from_str("++7") == Error(Malformed)
+  expect Nat.from_str("-1") == Error(Malformed)
+  expect Nat.from_str(" 1") == Error(Malformed)
+
+  # Parses a decimal natural from bytes. Returns `Error(Malformed)` unless the
+  # input contains only an optional `+` followed by one or more ASCII digits.
+  #
+  # Accepts leading zeros. See also `from_str`.
+  from_utf8 : List(U8) -> Result(Nat, [Malformed])
+  from_utf8(['+', *digits]) -> nat_unsigned(digits)
+  from_utf8(digits) -> nat_unsigned(digits)
+  expect [0, 1, 18446744073709551616, 2.pow(200)].all(|n| Nat.from_utf8(n.inspect().to_utf8()) == Ok(n))
+  expect Nat.from_utf8([48, 55]) == Ok(7)
+  expect Nat.from_utf8([43, 55]) == Ok(7)
+  expect Nat.from_utf8([43]) == Error(Malformed)
+  expect Nat.from_utf8([]) == Error(Malformed)
+  expect Nat.from_utf8([49, 255]) == Error(Malformed)
+  expect Nat.from_utf8("１２".to_utf8()) == Error(Malformed)
+
   # Returns the natural in `Ok`. This conversion always succeeds.
   #
   # Generic code can require `from_nat` even for types that represent only
@@ -20,6 +49,17 @@ Nat : [Zero, Succ(Nat)].(
   from_nat : Nat -> Result(Nat, [])
   from_nat(n) -> Ok(n)
   expect Nat.from_nat(3) == Ok(3)
+
+  # Converts an integer to a natural, or returns `Error(Negative)` when it is
+  # below zero.
+  #
+  # It undoes `Int.of_nat`. See also `Int.abs`, which drops the sign instead of
+  # failing.
+  from_int : Int -> Result(Nat, [Negative])
+  from_int(n) -> if n.is_negative() then Error(Negative) else Ok(n.abs())
+  expect Nat.from_int(4) == Ok(4)
+  expect Nat.from_int(-2) == Error(Negative)
+  expect Nat.from_int(Int.zero) == Ok(0)
 
   # Returns the natural itself.
   #
@@ -115,14 +155,16 @@ Nat : [Zero, Succ(Nat)].(
   expect 2.pow(10) == 1024
   expect 0.pow(0) == 1
 
-  # Applies a function to a value as many times as the natural counts.
+  # Returns the greatest common divisor of two naturals.
   #
-  # A count of zero gives the value unchanged.
-  times : (Nat, a, a -> a) -> a
-  times(0, value, _) -> value
-  times(Succ(count), value, f) -> times(count, f(value), f)
-  expect 3.times(1, |n| n * 2) == 8
-  expect 0.times("a", |t| t.concat("b")) == "a"
+  # If either natural is zero, the result is the other. Two zeros give zero.
+  gcd : (Nat, Nat) -> Nat
+  # Euclid's algorithm, each step one remainder, which is one instruction
+  # where both fit a word and a digit at a time past one.
+  gcd(a, 0) -> a
+  gcd(a, b) -> gcd(b, a % b)
+  expect Nat.gcd(12, 18) == 6
+  expect Nat.gcd(0, 0) == 0
 
   # Compares two naturals.
   compare : (Nat, Nat) -> Order
@@ -145,6 +187,15 @@ Nat : [Zero, Succ(Nat)].(
   max : (Nat, Nat) -> Nat
   max(a, b) -> (a <= b).select(b, a)
   expect 3.max(5) == 5
+
+  # Applies a function to a value as many times as the natural counts.
+  #
+  # A count of zero gives the value unchanged.
+  times : (Nat, a, a -> a) -> a
+  times(0, value, _) -> value
+  times(Succ(count), value, f) -> times(count, f(value), f)
+  expect 3.times(1, |n| n * 2) == 8
+  expect 0.times("a", |t| t.concat("b")) == "a"
 
   # Computes the bitwise and of two naturals, setting each bit that both have.
   #
@@ -186,6 +237,12 @@ Nat : [Zero, Succ(Nat)].(
   shift_right(n, amount) -> n / 2.pow(amount)
   expect 40.shift_right(3) == 5
 
+  # Feeds the natural to the hasher as a `U64`, and returns the hasher.
+  #
+  # A natural past 64 bits feeds its low 64 bits, as `U64.wrap` keeps them.
+  hash_into : (Nat, h) -> h where Hasher(h)
+  hash_into(n, hasher) -> hasher.write_u64(U64.wrap(n))
+
   # Returns the natural as decimal text.
   #
   # The text has no leading zeros, and zero is `"0"`.
@@ -193,64 +250,6 @@ Nat : [Zero, Succ(Nat)].(
   inspect(n) -> Str.from_ascii(nat_decimal(n)).ok_or("")
   expect 42.inspect() == "42"
   expect 0.inspect() == "0"
-
-  # Parses a decimal natural from text. Returns `Error(Malformed)` unless the
-  # input contains only an optional `+` followed by one or more ASCII digits.
-  #
-  # Accepts leading zeros. See also `from_utf8`.
-  from_str : Str -> Result(Nat, [Malformed])
-  from_str(text) -> from_utf8(text.to_utf8())
-  expect [0, 1, 18446744073709551616, 2.pow(200)].all(|n| Nat.from_str(n.inspect()) == Ok(n))
-  expect Nat.from_str("007") == Ok(7)
-  expect Nat.from_str("+7") == Ok(7)
-  expect Nat.from_str("+") == Error(Malformed)
-  expect Nat.from_str("++7") == Error(Malformed)
-  expect Nat.from_str("-1") == Error(Malformed)
-  expect Nat.from_str(" 1") == Error(Malformed)
-
-  # Parses a decimal natural from bytes. Returns `Error(Malformed)` unless the
-  # input contains only an optional `+` followed by one or more ASCII digits.
-  #
-  # Accepts leading zeros. See also `from_str`.
-  from_utf8 : List(U8) -> Result(Nat, [Malformed])
-  from_utf8(['+', *digits]) -> nat_unsigned(digits)
-  from_utf8(digits) -> nat_unsigned(digits)
-  expect [0, 1, 18446744073709551616, 2.pow(200)].all(|n| Nat.from_utf8(n.inspect().to_utf8()) == Ok(n))
-  expect Nat.from_utf8([48, 55]) == Ok(7)
-  expect Nat.from_utf8([43, 55]) == Ok(7)
-  expect Nat.from_utf8([43]) == Error(Malformed)
-  expect Nat.from_utf8([]) == Error(Malformed)
-  expect Nat.from_utf8([49, 255]) == Error(Malformed)
-  expect Nat.from_utf8("１２".to_utf8()) == Error(Malformed)
-
-  # Converts an integer to a natural, or returns `Error(Negative)` when it is
-  # below zero.
-  #
-  # It undoes `Int.of_nat`. See also `Int.abs`, which drops the sign instead of
-  # failing.
-  from_int : Int -> Result(Nat, [Negative])
-  from_int(n) -> if n.is_negative() then Error(Negative) else Ok(n.abs())
-  expect Nat.from_int(4) == Ok(4)
-  expect Nat.from_int(-2) == Error(Negative)
-  expect Nat.from_int(Int.zero) == Ok(0)
-
-  # Returns the greatest common divisor of two naturals.
-  #
-  # If either natural is zero, the result is the other. Two zeros give zero.
-  gcd : (Nat, Nat) -> Nat
-  # Euclid's algorithm, each step one remainder, which is one instruction
-  # where both fit a word and a digit at a time past one.
-  gcd(a, 0) -> a
-  gcd(a, b) -> gcd(b, a % b)
-  expect Nat.gcd(12, 18) == 6
-  expect Nat.gcd(0, 0) == 0
-
-  # Feeds the natural to the hasher as a `U64`, and returns the hasher.
-  #
-  # A natural past 64 bits feeds its low 64 bits, as `U64.wrap` keeps them.
-  hash_into : (Nat, h) -> h where Hasher(h)
-  hash_into(n, hasher) -> hasher.write_u64(U64.wrap(n))
-
 )
 
 nat_decimal : Nat -> List(U8)

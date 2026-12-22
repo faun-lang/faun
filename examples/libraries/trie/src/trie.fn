@@ -62,7 +62,7 @@ Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
   # Returns the longest stored key that begins `text`, with its value.
   # Returns `Error(Missing)` if no stored key matches, including the empty key.
   longest_prefix : (Trie(v), Str) -> Result((Str, v), [Missing])
-  longest_prefix(trie, text) -> trie.prefixes(text).last().error_as(Missing)
+  longest_prefix(trie, text) -> trie.prefixes(text).last().set_error(Missing)
 
   keys : Trie(v) -> List(Str)
   keys(trie) -> trie.to_list().map(|(key, _)| key)

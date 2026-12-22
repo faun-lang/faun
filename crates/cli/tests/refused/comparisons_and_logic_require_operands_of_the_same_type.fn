@@ -1,0 +1,15 @@
+Score : [Score(Nat)].(
+  compare : (Score, Nat) -> Order
+  compare(Score(n), limit) -> n.compare(limit)
+)
+
+Flags : [Flags(Nat)].(
+  or : (Flags, Nat) -> Nat
+  or(Flags(n), mask) -> n | mask
+)
+
+above : (Score, Nat) -> Bool
+above(score, limit) -> score > limit
+
+expect Score(10) == 10
+expect (Flags(1) | 2) == 3

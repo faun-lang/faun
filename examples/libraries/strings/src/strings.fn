@@ -43,7 +43,7 @@ find_all(text, pattern) -> (
 
 # The first place `pattern` begins in `text`.
 find_first : (List(a), List(a)) -> Result(Nat, [NotFound]) where Equatable(a)
-find_first(text, pattern) -> find_all(text, pattern).first().error_as(NotFound)
+find_first(text, pattern) -> find_all(text, pattern).first().set_error(NotFound)
 
 # Every byte offset where `pattern` begins in `text`.
 occurrences : (Str, Str) -> List(Nat)

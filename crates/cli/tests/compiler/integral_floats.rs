@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use crate::support::{self, Package};
 
-const RULES: [&str; 4] = ["round_even", "floor", "ceil", "trunc"];
+const RULES: [&str; 4] = ["round_even", "floor", "ceil", "truncate"];
 
 /// The pattern `rule` returns for a pattern of `bits` bits, as the host's
 /// floats round it. Every NaN reads as the one pattern `to_bits` gives it.

@@ -112,10 +112,36 @@ Two operators do a little more. `&` and `|` on `Bool`
 a [test](patterns.md#tests). `|` is also "the first that succeeded" on
 `Result`, `parse(a) | parse(b)`, and "then by" on `Order`.
 
-**What an operator should mean:** the one thing nobody would mistake it for,
-on two values of a type and returning that type, with the laws its symbol
-suggests. A quantity may be scaled, `Money * Nat`, and a moment moved. Name
-anything less certain, such as `later.since(earlier)`. Nothing checks this.
+**Give an operator one obvious meaning.** Follow the laws its symbol
+suggests. The compiler does not check them.
+
+**Both operands must have the same type, except in bit shifts.**
+In `word << count` and `word >> count`, `count` can be a `Nat` even
+when `word` is a `U32`.
+
+Comparisons return a `Bool`. For other operators, the method decides
+the result type. Multiplying two lengths can give an area.
+
+```ruby
+Area : [Area(Nat)].(
+  equals : (Area, Area) -> Bool
+)
+
+Length : [Length(Nat)].(
+  mul : (Length, Length) -> Area
+  mul(Length(x), Length(y)) -> Area(x * y)
+)
+
+expect Length(3) * Length(4) == Area(12)
+```
+
+A named call such as `x.mul(y)` takes the types in the method's signature.
+Prefer a descriptive name for different types, as in `duration.scale(4)`.
+
+Each type has only one `sub`. For a timestamp, subtraction could mean
+measuring elapsed time or moving back by a duration. Use
+`later.since(earlier)` to measure the difference and `later.shift(-delay)`
+to move back.
 
 ### Precedence
 

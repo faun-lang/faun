@@ -329,7 +329,7 @@ block(bytes, c, width) -> (
   transitions = times.zip(indices).try_map(|(at, index)| kinds.get(index).map(|kind| {at, kind}))
   initial = kinds.first()
   tzif = transitions.map2(initial, |all, first| {initial: first, transitions: all, rule: NoRule})
-  Ok((tzif.error_as(Malformed)?, bytes.drop(block_size(c, width))))
+  Ok((tzif.set_error(Malformed)?, bytes.drop(block_size(c, width))))
 )
 
 # A local time record: four bytes of offset, a byte saying whether it is
