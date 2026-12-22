@@ -505,7 +505,6 @@ struct Plan {
     loops: Vec<Option<Loop>>,
     counted_results: Vec<Option<counted_result::Length>>,
     digit_builds: Vec<Option<radix::Radix>>,
-    extent_lengths: Vec<Option<counted_result::Length>>,
     extents: extents::Extents,
     /// Cached narrowing results require unchanged dependencies.
     walked: RefCell<Vec<Option<Rc<CachedWalk>>>>,
@@ -619,28 +618,11 @@ impl Plan {
                 _ => None,
             })
             .collect();
-        let counted_results = counted_result::summaries(
-            numeric,
-            &rounds,
-            &recursive,
-            &loops,
-            counted_result::Counts::Ranges,
-        );
-        let extent_lengths = if walk::has_coordinates(numeric) {
-            counted_result::summaries(
-                numeric,
-                &rounds,
-                &recursive,
-                &loops,
-                counted_result::Counts::Extents,
-            )
+        let counted_results = counted_result::summaries(numeric, &rounds, &recursive, &loops);
+        let extents = if walk::has_coordinates(numeric) {
+            extents::solve(numeric, &counted_results, &callers, &loops)
         } else {
-            Vec::new()
-        };
-        let extents = if extent_lengths.is_empty() {
             extents::Extents::default()
-        } else {
-            extents::solve(numeric, &extent_lengths, &callers, &loops)
         };
         let result_parameters: Vec<_> = counted_results
             .iter()
@@ -702,7 +684,6 @@ impl Plan {
             } else {
                 Vec::new()
             },
-            extent_lengths,
             extents,
             walked: RefCell::new(vec![None; count]),
             specialized_sites: RefCell::new(vec![false; numeric.terms]),

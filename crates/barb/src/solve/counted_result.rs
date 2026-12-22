@@ -136,18 +136,11 @@ impl Length {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Counts {
-    Ranges,
-    Extents,
-}
-
 pub(super) fn summaries(
     numeric: &Numeric,
     groups: &[Vec<FnId>],
     recursive: &[bool],
     loops: &[Option<Loop>],
-    counts: Counts,
 ) -> Vec<Option<Length>> {
     let mut summaries = vec![None; numeric.functions.len()];
     for group in groups {
@@ -162,7 +155,6 @@ pub(super) fn summaries(
         let mut proof = Proof {
             summaries: &summaries,
             numeric,
-            knows_never_returns: numeric.text_lengths || matches!(counts, Counts::Extents),
             id: at,
             hypothesis: None,
             values: function
@@ -177,11 +169,7 @@ pub(super) fn summaries(
             loops[at]
                 .as_ref()
                 .and_then(|stepping| proof.counted(body, stepping))
-                .or_else(|| {
-                    matches!(counts, Counts::Extents)
-                        .then(|| proof.preserves(body))
-                        .flatten()
-                })
+                .or_else(|| proof.preserves(body))
         } else {
             proof.block(body, Proof::value)
         };
@@ -193,7 +181,6 @@ pub(super) fn summaries(
 struct Proof<'a> {
     summaries: &'a [Option<Length>],
     numeric: &'a Numeric,
-    knows_never_returns: bool,
     id: usize,
     hypothesis: Option<Length>,
     values: Vec<Option<Length>>,
@@ -218,8 +205,7 @@ impl Proof<'_> {
             return false;
         };
         call.exit == CallExit::Diverges
-            || self.knows_never_returns
-                && matches!(self.numeric.functions[call.callee].evaluation,
+            || matches!(self.numeric.functions[call.callee].evaluation,
                     Evaluation::Known(bounds) if bounds.is_nothing())
     }
 

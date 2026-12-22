@@ -404,7 +404,7 @@ impl FunctionWalk<'_> {
         ) {
             return call.args.first().copied();
         }
-        let summary = self.plan.extent_lengths.get(call.callee)?.as_ref()?;
+        let summary = self.plan.counted_results[call.callee].as_ref()?;
         let same = summary.equal_argument(|param| {
             let value = self.state.values[*call.args.get(param)?];
             (value.high == Some(value.low)).then_some(Bound::from(value.low))
@@ -1547,9 +1547,7 @@ impl FunctionWalk<'_> {
     fn difference_bounds(&mut self, left: Var, right: Var, monus: bool) -> Bounds {
         let mut least = -self.difference(right, left);
         if monus {
-            if !self.plan.extent_lengths.is_empty()
-                && let Some(grid) = self.neighbour_difference(left, right)
-            {
+            if let Some(grid) = self.neighbour_difference(left, right) {
                 least = least.max(grid);
             }
             self.found.written.push(RecordedBounds::Check {

@@ -72,7 +72,6 @@ pub(super) fn find(calls: &[Vec<Option<Moved>>], params: usize) -> Vec<Pair> {
 }
 
 impl Pair {
-
     fn of(
         calls: &[Vec<Option<Moved>>],
         first: usize,
