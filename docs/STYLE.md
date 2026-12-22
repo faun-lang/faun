@@ -18,7 +18,7 @@ first.
 ## Names
 
 **Types are nouns, functions are verb phrases.** `Allocation`, `allocate`.
-A property is named for itself, `size`, without `get_`. A predicate reads
+A property is named for itself, `size`, without `get_`. A test reads
 as a question. Use `is_`, `has_` or `can_` for a property, as in `is_empty`.
 A verb or quantifier can stand alone, as in `xs.contains(x)` and
 `xs.all(test)`.
@@ -26,14 +26,30 @@ A verb or quantifier can stand alone, as in `xs.contains(x)` and
 **A name is long enough that no comment is needed, and no longer.**
 `slots_per_frame`, not `n`.
 
-**Write whole words.** `count`, not `cnt`. Keep familiar short names such as
-`Str`, `Int`, `cmp` and `dbg`, operator names such as `sub`, and units such
-as `millis`.
+**Write whole words.** Prefer `count` to `cnt`. Keep widely understood
+type names such as `Str` and `Int`. Spell out new terms by default.
 
-**Use standard words**, in names and in prose:
+**Name related operations together.** Keep the same verb for the same
+choice and the same ending for the same rule.
+
+| Rule                        | Keep               | Drop               |
+| --------------------------- | ------------------ | ------------------ |
+| First `n` elements          | `keep(n)`          | `drop(n)`          |
+| Every match                 | `keep_if(test)`    | `drop_if(test)`    |
+| Until the first failed test | `keep_while(test)` | `drop_while(test)` |
+
+**Use `with` for extra information.** `with_index` pairs each element with
+its index. `map_with_state` carries state between calls. Use `append` for
+adding an element at the end of a list.
+
+**Use standard words in names and prose.** Choose the simplest word that
+keeps the meaning.
 
 | Write                    | Not             |
 | ------------------------ | --------------- |
+| test                     | predicate       |
+| state                    | accumulator     |
+| call                     | invoke          |
 | return, result           | answer          |
 | pass, forward            | hand, hand on   |
 | evaluate, compute, infer | work out        |

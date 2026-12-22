@@ -41,6 +41,40 @@ A list is written `[1, 2, 3]`, and `*` copies another into it, `[0, *xs, 8,
   Past the end it returns `x` and the unchanged list. Either way, each
   resource, such as an open file, appears exactly once in the result.
 
+### Keeping and dropping elements
+
+`keep` and `drop` work from the start of the list. Add `_if` to test every
+element, or `_while` to stop at the first failed test. The last `1` here
+shows the difference.
+
+```ruby
+xs = [1, 2, 5, 1]
+expect xs.keep(2) == [1, 2]
+expect xs.drop(2) == [5, 1]
+expect xs.keep_if(|n| n < 3) == [1, 2, 1]
+expect xs.drop_if(|n| n < 3) == [5]
+expect xs.keep_while(|n| n < 3) == [1, 2]
+expect xs.drop_while(|n| n < 3) == [5, 1]
+expect xs.size() == 4
+expect xs.count(|n| n < 3) == 3
+expect xs.keep_while(|n| n < 3).size() == 2
+```
+
+### Binary search
+
+`partition_point` finds the boundary between elements that pass a test and
+those that fail. Use it only when all the matches come first. On an
+ascending list, choose which side of equal values to insert on by changing
+the comparison. On a descending list, reverse the comparison.
+
+```ruby
+prices = [1, 3, 3, 7]
+expect prices.partition_point(|n| n < 3) == 1
+expect prices.partition_point(|n| n <= 3) == 3
+expect prices.partition_point(|n| n < 4) == 3
+expect [7, 3, 3, 1].partition_point(|n| n > 3) == 1
+```
+
 ## `Map` and `Set`
 
 **A `Map` is hashed, and read in insertion order.** So no output depends on

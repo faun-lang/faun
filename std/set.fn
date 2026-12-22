@@ -66,8 +66,8 @@ Set(k) : Map(k, Bool).(
 
   # Combines the members in insertion order, starting from an initial value.
   #
-  # The function takes the accumulator and a member and returns the next
-  # accumulator. An empty set gives the initial value.
+  # The function takes the current state and a member and returns the next
+  # state. An empty set gives the initial value.
   fold : (Set(k), a, (a, k) -> a) -> a
   fold(set, initial, combine) -> to_list(set).fold(initial, combine)
   expect Set.of_list(["b", "a"]).fold("", |text, key| text.concat(key)) == "ba"

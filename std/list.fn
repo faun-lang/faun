@@ -25,7 +25,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Returns the number of elements in the list.
   #
-  # See also `is_empty`.
+  # See also `is_empty` and `count`, which counts only matches.
   size : List(a) -> Nat
   size([]) -> 0
   size([_, *tail]) -> 1 + size(tail)
@@ -191,10 +191,10 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Combines the elements from left to right, starting from an initial value.
   #
-  # The function takes the accumulator and an element and returns the next
-  # accumulator. An empty list gives the initial value. See also `fold_right`,
-  # `try_fold` for a function that may fail, and `running_fold` for each intermediate
-  # result.
+  # The function takes the current state and an element and returns the
+  # next state. An empty list gives the initial value. See also `fold_right`,
+  # `try_fold` for a function that may fail, and `running_fold` for the
+  # state after each step.
   fold : (List(a), b, (b, a) -> b) -> b
   fold([], state, _) -> state
   fold([head, *tail], state, f) -> fold(tail, f(state, head), f)
@@ -202,10 +202,10 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect ["a", "b", "c"].fold("", |text, piece| text.concat(piece)) == "abc"
   expect [].fold(7, |total, n| total + n) == 7
 
-  # Combines the elements from left to right and returns the final accumulator
+  # Combines the elements from left to right and returns the final state
   # in `Ok`, or the first `Err` in list order.
   #
-  # The function takes the accumulator and an element. An empty list gives
+  # The function takes the current state and an element. An empty list gives
   # `Ok` of the initial value. See also `fold` and `try_map`.
   try_fold : (List(a), b, (b, a) -> Result(b, e)) -> Result(b, e)
   try_fold([], state, _) -> Ok(state)
@@ -219,7 +219,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Combines the elements from right to left, starting from an initial value.
   #
-  # The function takes an element and the accumulator, in that order. An
+  # The function takes an element and the current state, in that order. An
   # empty list gives the initial value. See also `fold`.
   fold_right : (List(a), b, (a, b) -> b) -> b
   # The compiler walks a list reversed onto nothing and read once from its
@@ -229,7 +229,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 2, 3].fold_right([], |n, built| built.append(n)) == [3, 2, 1]
   expect [0].drop(1).fold_right(7, |n, total| n + total) == 7
 
-  # Returns the accumulator after each step of a left `fold` (a scan).
+  # Returns the state after each step of `fold`, from left to right.
   #
   # The result has one element per input element and excludes the initial
   # value. An empty list gives `[]`.
@@ -406,21 +406,23 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect ["a", "b"].find_index(|s| s == "b") == Ok(1)
   expect ["a"].find_index(|s| s == "b") == Err(NotFound)
 
-  # Returns the number of leading elements that pass the test in a
-  # partitioned list.
+  # Uses binary search to find the first index where the test fails.
   #
-  # All passing elements must precede all failing elements. Otherwise the
-  # result is unspecified. On a list sorted in ascending order, the test
-  # `|x| x < value` finds the first position where `value` can be inserted
-  # without changing the order.
+  # All passing elements must come before all failing elements. Otherwise
+  # the result is unspecified. If every element passes, returns `size()`.
+  # On an ascending list, `<` finds the position before equal values and
+  # `<=` finds the position after them. For an arbitrary list, use
+  # `keep_while(test).size()` to count leading matches.
   partition_point : (List(a), a -> Bool) -> Nat
   partition_point(values, test) -> partition_between(values, test, 0, values.size())
-  expect [1, 3, 5, 7].partition_point(|n| n < 5) == 2
+  expect [1, 3, 3, 7].partition_point(|n| n < 3) == 1
+  expect [1, 3, 3, 7].partition_point(|n| n <= 3) == 3
+  expect [2, 1, 9, 7].partition_point(|n| n < 5) == 2
   expect [1, 3].partition_point(|n| n < 9) == 2
   expect [0].drop(1).partition_point(|n| n < 5) == 0
   expect ["a", "c", "e"].partition_point(|word| word < "d") == 2
 
-  # Returns the first elements, up to a count.
+  # Keeps the first `count` elements.
   #
   # A list shorter than the count is returned whole. See also `drop`, `split_at`
   # and `keep_while`.
@@ -430,7 +432,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1].keep(5) == [1]
   expect [1, 2].keep(0) == []
 
-  # Returns the list without its first elements, up to a count.
+  # Drops the first `count` elements.
   #
   # A list shorter than the count gives `[]`. See also `keep` and `split_at`.
   drop : (List(a), Nat) -> List(a)
@@ -453,7 +455,8 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Returns the list without the longest prefix whose elements pass the test.
   #
-  # See also `keep_while`, which returns that prefix.
+  # See also `keep_while` for that prefix and `drop_if` to drop matches
+  # anywhere in the list.
   drop_while : (List(a), a -> Bool) -> List(a)
   drop_while([head, *tail], test) if test(head) then drop_while(tail, test)
   drop_while(values, _) -> values
@@ -514,12 +517,11 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 2, 3].blocks(1) == {complete: [[1], [2], [3]], remainder: []}
   expect [0].drop(1).blocks(2) == {complete: [], remainder: []}
 
-  # Applies a function to each element while carrying a value from the left, and
-  # returns the final value with the results.
+  # Maps the list from left to right and returns the final state first,
+  # followed by the list of results.
   #
-  # The function takes the value so far and an element, and returns the next
-  # value and that element's result, so it can both rewrite a list and
-  # compute something from it. See also `fold` and `running_fold`.
+  # The function takes the current state and an element and returns the
+  # next state and one result. See also `fold` and `running_fold`.
   map_with_state : (List(a), s, (s, a) -> (s, b)) -> (s, List(b))
   map_with_state([], state, _) -> (state, [])
   map_with_state([value, *rest], state, f) -> (
@@ -558,7 +560,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [(1, "a"), (2, "b")].unzip() == ([1, 2], ["a", "b"])
   expect [].unzip() == ([], [])
 
-  # Pairs each element with its index, counting from zero.
+  # Returns pairs of index and element, counting from zero.
   with_index : List(a) -> List((Nat, a))
   with_index(values) -> with_index_from(values, 0)
   expect ["a", "b"].with_index() == [(0, "a"), (1, "b")]

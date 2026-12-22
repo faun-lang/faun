@@ -122,8 +122,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # Combines the entries in ascending key order, starting from an initial
   # value.
   #
-  # The function takes the accumulator, a key and its value, and returns the
-  # next accumulator. An empty map gives the initial value.
+  # The function takes the current state, a key and its value, and returns the
+  # next state. An empty map gives the initial value.
   fold : (SortedMap(k, v), a, (a, k, v) -> a) -> a
   fold(Tip, initial, _) -> initial
   fold(Bin(left, key, value, right, _), initial, combine) ->

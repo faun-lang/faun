@@ -186,8 +186,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
 
   # Combines the entries in insertion order, starting from an initial value.
   #
-  # The function takes the accumulator, a key and its value, and returns the
-  # next accumulator. An empty map gives the initial value.
+  # The function takes the current state, a key and its value, and returns the
+  # next state. An empty map gives the initial value.
   fold : (Map(k, v), a, (a, k, v) -> a) -> a
   fold(Map({slots, *}), initial, combine) -> fold_slots(slots, initial, combine)
   expect Map.of_list([("b", 2), ("a", 1)]).fold("", |text, key, _| text.concat(key)) == "ba"
