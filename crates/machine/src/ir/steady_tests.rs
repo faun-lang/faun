@@ -192,3 +192,39 @@ fn keeps_a_count_the_loop_tests() {
     assert_eq!(carried(&rewritten), [2]);
     assert_eq!(returned(&rewritten, rewritten.entry()), [4u8.into()]);
 }
+
+/// A loop counting twice, the second count started at `start` and stepped
+/// by `step`, that sums the products of the two.
+fn counted_twice(start: u64, step: u64) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let start = b.constant(Class::Word, start);
+        let result = b.loop_(&[zero, start, zero], &[Class::Word], |b, now| {
+            let [first, second, sum] = [now[0], now[1], now[2]];
+            let four = b.constant(Class::Word, 4);
+            let done = b.compare(Relation::Equal, first, four);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let product = b.binary(Binary::Mul, first, second);
+            let sum = b.binary(Binary::Add, sum, product);
+            let one = b.constant(Class::Word, 1);
+            let first = b.binary(Binary::Add, first, one);
+            let step = b.constant(Class::Word, step);
+            let second = b.binary(Binary::Add, second, step);
+            b.continue_(&[first, second, sum]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn keeps_one_of_two_counts_that_start_and_step_alike() {
+    for (start, step, kept, sum) in [(0, 1, 2, 14u8), (1, 1, 3, 20), (0, 2, 3, 28)] {
+        let source = counted_twice(start, step);
+        let value = steady(&source);
+        validate(&value).unwrap();
+        assert_eq!(carried(&value), [kept]);
+        assert_eq!(returned(&value, value.entry()), [sum.into()]);
+    }
+}
