@@ -17,24 +17,11 @@ use super::{
 };
 
 pub(super) fn cleanup(program: &mut Program) {
-    clean(program, None);
-}
-
-/// Only remove unused inert bindings in `only`, leaving every other binding
-/// where it is, for a pass that leaves some unread after the rest are placed.
-pub(super) fn unused(program: &mut Program, only: &[FnId]) {
-    clean(program, Some(only));
-}
-
-/// Clean every definition, or only remove what `only` leaves unused.
-fn clean(program: &mut Program, only: Option<&[FnId]>) {
-    let moves = only.is_none();
     let recognised = program.recognised().clone();
     let mut inert = Inert {
         pure: super::calls::pure(program, &recognised),
         sequences: recognised.sequences.clone(),
         known: HashMap::default(),
-        moves,
     };
     let mut rewrite = Rewrite {
         source: program,
@@ -48,7 +35,7 @@ fn clean(program: &mut Program, only: Option<&[FnId]>) {
         let Some(body) = program.function(id).body() else {
             continue;
         };
-        let body = if recognised.is_recognised(id) || only.is_some_and(|only| !only.contains(&id)) {
+        let body = if recognised.is_recognised(id) {
             // Protected equations need fresh pool references with their
             // structure preserved.
             rewrite.copy_body(body)
@@ -113,9 +100,6 @@ struct Inert {
     pure: Vec<bool>,
     sequences: Vec<Option<SequenceOperation>>,
     known: HashMap<ExprId, bool>,
-    /// Whether bindings are sunk into arms, reordered and emptied, or only
-    /// removed where unused.
-    moves: bool,
 }
 
 impl Inert {
@@ -173,7 +157,7 @@ fn plan_body(
         let read = reads.pop().expect("one local per binding");
         match (read, inert.is(program, id)) {
             (Read::Unread, true) => {}
-            (Read::InArm { site, arm }, true) if inert.moves => {
+            (Read::InArm { site, arm }, true) => {
                 sites[index] = Some(site);
                 let planned = plan_expr(program, inert, id, &mut reads, index, Some((site, arm)));
                 let target = if site == bindings.len() {
@@ -192,7 +176,7 @@ fn plan_body(
         }
     }
     let captures = reads.iter().map(|&read| read != Read::Unread).collect();
-    let (order, emptying) = placed(program, inert, body, base, sites);
+    let (order, emptying) = Order::new(program, body, base, sites).planned(program, inert);
     let planned = PlannedBody {
         sunk: vec![],
         bindings: retained,
@@ -201,22 +185,6 @@ fn plan_body(
         tail,
     };
     (planned.emptying(emptying), captures)
-}
-
-/// The kept bindings in the order they are written, and the slots emptied
-/// among them: as they stood, where cleanup only removes.
-fn placed(
-    program: &Program,
-    inert: &mut Inert,
-    body: Body,
-    base: usize,
-    sites: Vec<Option<usize>>,
-) -> (Vec<usize>, Emptying) {
-    if inert.moves {
-        return Order::new(program, body, base, sites).planned(program, inert);
-    }
-    let kept = (0..sites.len()).filter(|&index| sites[index] == Some(index));
-    (kept.collect(), vec![])
 }
 
 impl PlannedBody {
