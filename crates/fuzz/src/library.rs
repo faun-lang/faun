@@ -578,6 +578,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     growing("{0}.flat_map({1})", flat_mapped),
     growing("{0}.flatten()", flattened),
     entry("{0}.keep_if({1})", kept),
+    entry("{0}.drop_if({1})", kept),
     entry("{0}.keep_while({1})", kept),
     entry("{0}.drop_while({1})", kept),
     entry("{0}.append({1})", with_element),

@@ -82,6 +82,11 @@ const CASES: &[Case] = &[
         expected: 4,
     },
     Case {
+        name: "drop_if",
+        expression: "xs.drop_if(|x| x % 2 == 1).fold(0, |s, x| s * 10 + x)",
+        expected: 24,
+    },
+    Case {
         name: "count",
         expression: "xs.count(|x| x % 2 == 0)",
         expected: 3,
