@@ -747,6 +747,7 @@ fn ported_programs_pass() {
                 pending.push(path);
             } else if path.extension().is_some_and(|extension| extension == "fn")
                 && !is_inner_module(&path)
+                && !is_for_another_target(&path)
             {
                 files.push(path);
             }
@@ -768,6 +769,49 @@ fn ported_programs_pass() {
             assert_eq!(failed, Vec::<String>::new(), "{}", file.display());
         }
     });
+}
+
+/// The macOS entries run only on a Mac, and are built everywhere. A program
+/// loads `AppKit` only where it opens a window, though every poller can wait
+/// for one.
+#[test]
+fn macos_programs_load_appkit_only_for_a_window() {
+    let directory = support::Package::new("macos-images", "main!(host) -> host.exit!(0)");
+    let image = directory.entry().with_file_name("image");
+    let build = [
+        "build",
+        "--target",
+        "aarch64-macos",
+        "-o",
+        image.to_str().unwrap(),
+    ];
+    for (entry, has_window) in [
+        ("pixels/examples/aarch64-macos.fn", true),
+        ("pixels/examples/knock/aarch64-macos.fn", true),
+        ("poller/examples/echo.fn", false),
+    ] {
+        let ran = support::faun(&build, &example("libraries").join(entry), &[], b"");
+        assert_eq!(ran.status, Some(0), "{entry}: {}", ran.stderr);
+        let bytes = std::fs::read(&image).unwrap();
+        let loads = bytes.windows(6).any(|name| name == b"AppKit");
+        assert_eq!(loads, has_window, "{entry}");
+    }
+}
+
+/// An entry named for a target, such as `aarch64-macos.fn`, opens what
+/// only that target's host has, so it is tested only on that target.
+fn is_for_another_target(path: &Path) -> bool {
+    let own = if cfg!(target_os = "macos") {
+        "aarch64-macos"
+    } else if cfg!(target_os = "windows") {
+        "x86_64-windows"
+    } else {
+        "x86_64-linux"
+    };
+    let targets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../std/targets");
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem != own && targets.join(stem).is_dir())
 }
 
 /// An inner module resolves its imports from its library's root,

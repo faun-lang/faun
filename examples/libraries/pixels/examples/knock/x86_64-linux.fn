@@ -1,0 +1,20 @@
+# Watch a port and a Wayland window at once on Linux.
+#
+#     faun run x86_64-linux.fn
+
+package {
+  uses: {
+    knock: "knock",
+    wayland: "../../../wayland/src/wayland",
+  },
+}
+
+import knock {run!}
+import wayland {WaylandWindow}
+
+main!(host) -> (
+  WaylandWindow.open!(host.display, "Knock", 320, 240) is (
+    Ok(window) then host.exit!(run!(host, window))
+    Err(_) then host.exit!(1)
+  )
+)

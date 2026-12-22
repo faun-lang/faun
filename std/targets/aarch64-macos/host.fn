@@ -6,7 +6,7 @@ package {
   },
 }
 
-import shared.types {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, dbg_hidden}
+import shared.types {Event.*, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, dbg_hidden}
 import shared.streams {finish!, serve_stdin!}
 import shared.reader {Reader, Line}
 import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
@@ -14,9 +14,10 @@ import shared.arguments {arguments!}
 import entropy {Entropy.*}
 import clocks {WallClock.*, Monotonic.*}
 import network {Listen.*, TcpListener, TcpStream, Signals.*, Watcher, Stops, start_watcher!}
+import windows {Windows.*, Window, WindowError}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
-export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, Signals, TcpListener, TcpStream, Watcher, Stops, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError}
+export {Host.*, Windows, Window, WindowError, Event.*, Reader, Line, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, Signals, TcpListener, TcpStream, Watcher, Stops, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
@@ -30,6 +31,7 @@ start!(main!) -> main!(Host({
   signals: Signals,
   monotonic: Monotonic,
   wall_clock: WallClock,
+  windows: Windows,
 }))
 
 Host : {
@@ -49,6 +51,8 @@ Host : {
   # The wall clock: the moment it is now, as anyone anywhere would agree
   # on it, to read the date and time of day from.
   wall_clock: WallClock,
+  # Where the program opens windows on the screen.
+  windows: Windows,
 }.(
   # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.

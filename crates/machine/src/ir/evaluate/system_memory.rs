@@ -104,24 +104,34 @@ impl SystemMemory {
         at
     }
 
-    /// The mapping at `at`, which `bytes` must name whole.
-    fn whole(&self, at: u64, bytes: u64) -> Result<(), Error> {
-        match self.mappings.get(&at) {
-            Some(mapping) if bytes != 0 && size(mapping.len()) == bytes.div_ceil(PAGE) * PAGE => {
-                Ok(())
-            }
-            _ => Err(Error::InvalidMemory),
+    /// Make the pages holding `bytes` from `at` a mapping of their own.
+    fn separate(&mut self, at: u64, bytes: u64) -> Result<(), Error> {
+        let pages = bytes.div_ceil(PAGE) * PAGE;
+        if pages == 0 || !at.is_multiple_of(PAGE) {
+            return Err(Error::InvalidMemory);
         }
+        let len = usize::try_from(pages).map_err(|_| Error::InvalidMemory)?;
+        let (start, range) = self.find(at, len)?;
+        let mapping = self.mappings.get_mut(&start).expect("a found mapping");
+        let after = mapping.split_off(range.end);
+        if range.start != 0 {
+            let separate = mapping.split_off(range.start);
+            self.mappings.insert(at, separate);
+        }
+        if !after.is_empty() {
+            self.mappings.insert(at + pages, after);
+        }
+        Ok(())
     }
 
     fn unmap(&mut self, at: u64, bytes: u64) -> Result<(), Error> {
-        self.whole(at, bytes)?;
+        self.separate(at, bytes)?;
         self.mappings.remove(&at);
         Ok(())
     }
 
     fn remap(&mut self, at: u64, bytes: u64, new_bytes: u64) -> Result<u64, Error> {
-        self.whole(at, bytes)?;
+        self.separate(at, bytes)?;
         let pages = new_bytes.div_ceil(PAGE) * PAGE;
         if pages == 0 {
             return Err(Error::InvalidMemory);

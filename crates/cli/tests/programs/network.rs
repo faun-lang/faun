@@ -124,6 +124,7 @@ const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError
            Running(poller)
          )
          step!(Fired(poller, Timer(_))) -> Running(poller)
+         step!(Fired(poller, WindowChanged(_))) -> Running(poller)
          step!(Fired(poller, Interrupted(_, _))) -> Running(poller)";
 
 const TIMER: &str = "import std.host {Monotonic, Instant, WatchError, TcpStream, TcpListener}
@@ -191,6 +192,7 @@ const TIMER: &str = "import std.host {Monotonic, Instant, WatchError, TcpStream,
            {}
          )
          dropped!(Timer(_)) -> {}
+         dropped!(WindowChanged(_)) -> {}
          dropped!(Interrupted(_, _)) -> {}";
 
 /// Accepts each connection without the poller, and then waits on it with the one
@@ -263,6 +265,7 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptErro
            poller
          )
          echoed!(Fired(poller, Timer(_))) -> poller
+         echoed!(Fired(poller, WindowChanged(_))) -> poller
          echoed!(Fired(poller, Interrupted(_, _))) -> poller
          echoed!(Empty(poller)) -> poller";
 

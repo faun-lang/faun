@@ -1,0 +1,81 @@
+# Run a program in a window: its state steps on each frame's events and
+# draws each pixel. The program is pure, so it is the same on every
+# target that opens a window, and its steps are tested without one.
+
+package {}
+
+import std.host {Host, Watcher, WatchError, Event.*}
+
+export {Color, Step.*, Frame, Window, paint, run!}
+
+# A colour as a window shows it: red, green and blue, each 0 to 255.
+Color = {red: U8, green: U8, blue: U8}
+
+# What a program's step returns: the state to draw next, or that the
+# program is done.
+Step(s) : [Continue(s), Stop]
+
+# What a program's step is passed: the size of the picture to draw, in pixels, and
+# what has happened since its last step.
+Frame = {width: Nat, height: Nat, events: List(Event)}
+
+# A window that a program can be run in, which each target that has windows
+# opens in its own way. The methods never wait: a watcher says when to call them.
+Window(w) = where
+  w.watched! : (w, Watcher) => (w, Watcher) &
+  w.events! : w => (w, List(Event)) &
+  w.present! : (w, List(U32)) => w &
+  w.close! : w => {}
+
+# Returns the picture of the width and height whose pixel at each column
+# and row from the top left is the function's colour, as a window presents
+# it: a number to a pixel, row by row, its bytes from the least significant
+# blue, green, red and an opaque one.
+paint : (Nat, Nat, (Nat, Nat) -> Color) -> List(U32)
+paint(width, height, color) -> List.range(width * height).map(|at| pixel(color(at % width, at / width)))
+expect paint(2, 1, |x, _| {red: U8.wrap(x), green: 2, blue: 3}) == [4278190595, 4278256131]
+expect paint(0, 4, |_, _| {red: 0, green: 0, blue: 0}) == []
+
+pixel : Color -> U32
+pixel(color) -> U32.wrap(4278190080 + color.red.to_nat() * 65536 + color.green.to_nat() * 256 + color.blue.to_nat())
+
+# Runs a program in the window until its step returns `Stop`, then closes the
+# window. The program steps each time the window can show a picture, and when the
+# window is asked to close, and the state its step returns is drawn by the colour
+# function.
+run! : (Host, w, s, (s, Frame) -> Step(s), (s, Nat, Nat) -> Color) => Result({}, WatchError) where Window(w)
+run!(host, window, state, step, color) -> host.open_watcher!() is (
+  Ok(watcher) then (
+    (watched, watching) = window.watched!(watcher)
+    looped!(watching, watched, state, {width: 0, height: 0, events: []}, step, color)
+    _ = watching.close!()
+    Ok({})
+  )
+  Err(error) then (
+    window.close!()
+    Err(error)
+  )
+)
+
+looped! : (Watcher, w, s, Frame, (s, Frame) -> Step(s), (s, Nat, Nat) -> Color) => {} where Window(w)
+looped!(watcher, window, state, earlier, step, color) -> (
+  watcher.wait!(Duration.of_secs(3600))
+  (heard, events) = window.events!()
+  frame = events.fold(earlier, noted)
+  if !events.any(is_due) return looped!(watcher, heard, state, frame, step, color)
+  step(state, frame) is (
+    Stop then heard.close!()
+    Continue(next) then (
+      shown = heard.present!(paint(frame.width, frame.height, |x, y| color(next, x, y)))
+      looped!(watcher, shown, next, {events: [], *frame}, step, color)
+    )
+  )
+)
+
+is_due : Event -> Bool
+is_due(event) -> event is Draw(_, _) | event == CloseRequested
+
+noted : (Frame, Event) -> Frame
+noted(frame, Draw(width, height)) -> {width, height, *frame}
+noted(frame, event) -> {events: frame.events.append(event), *frame}
+expect [KeyDown(4), Draw(3, 2), KeyUp(4)].fold({width: 0, height: 0, events: []}, noted) == {width: 3, height: 2, events: [KeyDown(4), KeyUp(4)]}

@@ -54,9 +54,6 @@ impl Rewrite<'_> {
 /// The most answers a question of tags is composed through.
 const TAG_TREE_LEAVES: usize = 16;
 
-/// The most expressions reading through a built value works out again.
-const REWORKED: usize = 8;
-
 /// The most expressions more that reading through a built value writes.
 const COPIED: usize = 24;
 
@@ -64,8 +61,8 @@ const COPIED: usize = 24;
 #[derive(Default)]
 struct Builds {
     reached: Vec<Build>,
-    /// How many expressions the arms evaluate before they build.
-    reworked: usize,
+    /// Whether the arms evaluate anything before they build.
+    evaluates: bool,
 }
 
 /// An arm of the later match reached by one constructor built, and the
@@ -383,11 +380,10 @@ impl Rewrite<'_> {
     /// cell; and a `Result` a call answers is asked about once, where the
     /// call decided it, rather than built and taken apart again.
     ///
-    /// What the other match's arms work out before they build is pure, and
-    /// is worked out again here, where this match is the only reader of
-    /// what the other built, so nothing is worked out twice; at most
-    /// [`REWORKED`] expressions of it. An
-    /// arm of this match reached from more than one place is written at
+    /// What the other match's arms evaluate before they build is pure. It is
+    /// written again here only where this match is the only reader of what
+    /// the other built, which is then left unread, so it is moved and not
+    /// repeated, however much it is. An arm of this match reached from more than one place is written at
     /// each, without the arms inside it that what was built there rules out:
     /// at most [`COPIED`] expressions more in all, and no call of a
     /// definition with a body more than once. A second call of a definition
@@ -411,19 +407,17 @@ impl Rewrite<'_> {
             return None;
         }
         let outer = self.program.arms(site.arms).to_vec();
-        // Work worked out again is not worked out twice where nothing else
-        // reads what the other match built, which is then left unread.
         let sole = self.sole_readers.binary_search(&site.id).is_ok();
         let mut builds = Builds::default();
         for arm in self.program.arms(inner).to_vec() {
             let known = vec![None; self.program.fields(arm.ctor).len()];
             self.builds_into(arm.body, level, known, &outer, &mut builds)?;
         }
-        if builds.reworked > 0 && !sole {
+        if builds.evaluates && !sole {
             return None;
         }
         let repeated = self.repeated(&builds.reached, site.locals.len());
-        if builds.reworked > REWORKED || repeated.len() > COPIED {
+        if repeated.len() > COPIED {
             return None;
         }
         if !repeated.is_empty() && self.free_to_build(&outer) {
@@ -514,8 +508,11 @@ impl Rewrite<'_> {
     ) -> Option<()> {
         for at in body.bindings.range() {
             let binding = self.program.terms.binding(at);
-            if !self.nothing_built(binding) && !self.quiet(binding, &mut builds.reworked) {
-                return None;
+            if !self.nothing_built(binding) {
+                if !self.quiet(binding) {
+                    return None;
+                }
+                builds.evaluates = true;
             }
             known.push(match self.program.expr(binding) {
                 Expr::Con(ctor, _) => Some(ctor),
@@ -551,10 +548,8 @@ impl Rewrite<'_> {
         Some(())
     }
 
-    /// Whether `expr` evaluates nothing that does anything but answer,
-    /// adding how many expressions it holds to `size`.
-    fn quiet(&self, expr: ExprId, size: &mut usize) -> bool {
-        *size += 1;
+    /// Whether `expr` has no effect but its result.
+    fn quiet(&self, expr: ExprId) -> bool {
         match self.program.expr(expr) {
             Expr::Atom(_) | Expr::Static(_) | Expr::Con(..) => true,
             Expr::Call(callee, _) => self.pure.get(callee.index()).copied().unwrap_or(false),
@@ -563,7 +558,7 @@ impl Rewrite<'_> {
                     .bindings(arm.body.bindings)
                     .iter()
                     .chain(std::iter::once(&arm.body.tail))
-                    .all(|&inner| self.quiet(inner, size))
+                    .all(|&inner| self.quiet(inner))
             }),
         }
     }

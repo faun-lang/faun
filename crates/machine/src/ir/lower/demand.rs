@@ -6,8 +6,8 @@ use super::typing::{Declared, Typing};
 use super::{
     COUNTED, Carried, Class, HostArgument, NamedParameter, Parameter, Routine, Routines, Storage,
     append_range, byte_element, byte_shaped, classes, counted, declared_bounds,
-    describe_host_arguments, describe_parameters, is_intrinsic, leaf_names, peeled, pieces_shaped,
-    tagged, uninhabited, width,
+    describe_host_arguments, describe_parameters, is_intrinsic, leaf_names, number,
+    numbers_element, peeled, pieces_shaped, tagged, uninhabited, width,
 };
 
 pub(super) struct Signature {
@@ -33,6 +33,9 @@ pub(in crate::ir) struct Demand<'a> {
     pub(super) sequences: std::collections::BTreeMap<crate::ir::TypeId, barb::Range>,
     /// The types of cells and buffers, once every type is demanded.
     pub(super) types: Vec<Declared>,
+    /// Which types a routine reads as the elements of a sequence, at their
+    /// full width.
+    exact: Vec<bool>,
     pub(in crate::ir) rejected: Option<Vec<Option<(Aggregate, Cause)>>>,
 }
 
@@ -124,6 +127,7 @@ impl<'a> Demand<'a> {
             typing: Typing::new(program),
             sequences: std::collections::BTreeMap::new(),
             types: Vec::new(),
+            exact: read_by_routines(program),
             rejected: reporting.then(|| vec![None; program.types().len()]),
         };
         while let Some(id) = demand.waiting.pop() {
@@ -292,11 +296,17 @@ impl<'a> Demand<'a> {
                 type_name()
             )),
             Parameter::Bytes | Parameter::Onto => {
-                // The provider reads a contiguous run of bytes.
-                let one_byte = byte_element(self.program, self.facts, &self.carries, ty)
-                    .width()
-                    .is_some_and(|bits| (1..=8).contains(&bits));
-                if byte_shaped(self.program, ty) && one_byte {
+                // The provider reads a contiguous run of numbers, each as
+                // wide as its type, or a byte where it is a natural.
+                let stored = byte_element(self.program, self.facts, &self.carries, ty).width();
+                let wide = numbers_element(self.program, ty)
+                    .and_then(|element| number(self.program, element).flatten())
+                    .filter(|&bits| bits > 8);
+                let read = wide.map_or_else(
+                    || stored.is_some_and(|bits| (1..=8).contains(&bits)),
+                    |bits| takes == Parameter::Bytes && stored == Some(bits),
+                );
+                if byte_shaped(self.program, ty) && read {
                     Ok(HostArgument::Bytes)
                 } else {
                     Err(format!(
@@ -352,7 +362,10 @@ impl<'a> Demand<'a> {
         if self.carries[ty.index()] != Storage::Undemanded {
             return Ok(());
         }
-        let storage = represent(self.program, ty)?;
+        let storage = match represent(self.program, ty)? {
+            Storage::Scalar if self.exact[ty.index()] => Storage::Exact,
+            storage => storage,
+        };
         // A representation is assumed boxed until flat storage has been
         // established. Only a type that refers to itself reads that, and
         // such a type is never flat, so its type of cells is named later.
@@ -681,14 +694,47 @@ pub(super) fn field_carried(
         .and(declared_bounds(program, ty));
     match carries[ty.index()] {
         Storage::Cell(ty) => Some(Carried::One(Class::Cell(ty))),
-        Storage::Scalar if bounds.width().is_none() && tagged(program, ty) => {
+        Storage::Exact if pushes(program, ctor) => {
+            Some(Carried::One(width(declared_bounds(program, ty))))
+        }
+        Storage::Scalar | Storage::Exact if bounds.width().is_none() && tagged(program, ty) => {
             Some(Carried::One(Class::Word))
         }
-        Storage::Scalar => Some(Carried::One(width(bounds))),
+        Storage::Scalar | Storage::Exact => Some(Carried::One(width(bounds))),
         Storage::Flat(run) | Storage::Tagged(run) | Storage::Seq(run) => Some(Carried::Flat(run)),
         Storage::Erased => None,
         Storage::Undemanded => panic!("a bound field type must have been demanded"),
     }
+}
+
+/// Whether `ctor` adds an element to a sequence.
+fn pushes(program: &barb::Program, ctor: barb::CtorId) -> bool {
+    matches!(
+        barb::type_shape(program, program.ctor(ctor).owner),
+        barb::TypeShape::Sequence { push, .. } if push == ctor
+    )
+}
+
+/// Which types are numbers that a routine reads as the elements of a
+/// sequence, wider than a byte: a list of them is held at their full
+/// width, as the routine reads it.
+fn read_by_routines(program: &barb::Program) -> Vec<bool> {
+    let mut exact = vec![false; program.types().len()];
+    let routines = program
+        .function_ids()
+        .filter(|&id| program.function(id).provider().is_some());
+    for id in routines {
+        for &ty in program.params(id) {
+            if let Some(element) = numbers_element(program, ty)
+                && number(program, element)
+                    .flatten()
+                    .is_some_and(|bits| bits > 8)
+            {
+                exact[element.index()] = true;
+            }
+        }
+    }
+    exact
 }
 
 /// External signatures must be established before walking internal bodies.

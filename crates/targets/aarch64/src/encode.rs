@@ -197,7 +197,7 @@ fn literal_data(value: u64) -> [u32; 2] {
 fn inline_literal(dst: Reg, value: u64, here: usize) -> [u32; INLINE_LITERAL_WORDS] {
     // Mach-O's code offset is eight-byte aligned (as is the pool).
     // The label after this fragment is its first executable word.
-    const _: () = assert!(crate::macho::CODE_OFFSET.is_multiple_of(8));
+    const _: () = assert!(crate::macho::CODE_ALIGNMENT.is_multiple_of(8));
     let data_at = 2 + here % 2;
     let mut words = [0; INLINE_LITERAL_WORDS];
     words[0] = literal_word(dst, i64::try_from(data_at).expect("nearby literal"));

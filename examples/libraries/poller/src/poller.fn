@@ -1,11 +1,11 @@
-# Wait on many connections and timers at once. A poller owns each socket it waits on,
+# Wait on many connections, timers and windows at once. A poller owns each socket it waits on,
 # and its event gives the socket back, so nothing else can use one meanwhile. It is
 # written over the host's `Watcher`, as any program could.
 
 package {}
 
 import std.host {Host, Monotonic, Instant, TcpListener, TcpStream, Signals, Watcher, Stops, Chunk, AcceptError, ReceiveError, SendError, CloseError, WatchError}
-import polling {Pending.*, Polling, Step.*, polling, watching, registered, enrolled, pend, unpend, spent, reported, timed, poller_step, poller_due, readable, writable}
+import polling {Pending.*, Polling, Step.*, polling, watching, watching_window, registered, enrolled, pend, unpend, spent, reported, timed, poller_step, poller_due, readable, writable}
 import held {Held, take, put!, close_all!}
 
 export {Poller, Source.*, Event.*, Next.*}
@@ -20,8 +20,9 @@ Source(c) : [Accept(TcpListener, c), Receive(TcpStream, Nat, Duration, c), Send(
 # What a poller hands back once a source is done: the listener or
 # connection it held, what the operation returned, and the source's `c`. A second
 # asking to stop, once one is handed back, stops the program, unless the poller is
-# asked to wait for it.
-Event(c) : [Accepted(TcpListener, Result(TcpStream, AcceptError), c), Received(TcpStream, Result(Chunk, ReceiveError), c), Sent(TcpStream, Result(Nat, SendError), c), Timer(c), Interrupted(Signals, c)]
+# asked to wait for it. A window the poller watches is not held by it, so what it
+# hands back is only that a window may have events.
+Event(c) : [Accepted(TcpListener, Result(TcpStream, AcceptError), c), Received(TcpStream, Result(Chunk, ReceiveError), c), Sent(TcpStream, Result(Nat, SendError), c), Timer(c), Interrupted(Signals, c), WindowChanged(c)]
 
 # A source done, or that nothing is left to wait on.
 Next(c) : [Fired(Poller(c), Event(c)), Empty(Poller(c))]
@@ -57,6 +58,14 @@ Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
   add!(Poller({watcher, stops, clock}, sockets, state), Interrupt(signals, payload)) -> (
     hearing = stops.hear!(watcher, signals)
     Poller({watcher, stops: hearing, clock}, sockets, watching(state, payload))
+  )
+
+  # Watch a window until it is closed, and hand back `payload` each time a window it
+  # watches may have events: read them all with the window's `events!`.
+  watch_window! : (Poller(c), w, c) => (Poller(c), w) where w.watched! : (w, Watcher) => (w, Watcher)
+  watch_window!(Poller({watcher, stops, clock}, sockets, state), window, payload) -> (
+    (watched, watching) = window.watched!(watcher)
+    (Poller({watcher: watching, stops, clock}, sockets, watching_window(state, payload)), watched)
   )
 
   # The next source done, with what it returned, or `Empty` where nothing
@@ -187,6 +196,7 @@ stepped!({watcher, stops: Hearing(stops, signals), clock}, sockets, Signal(state
   stops.close!()
   Fired(Poller({watcher, stops: Deaf, clock}, sockets, state), Interrupted(signals, payload))
 )
+stepped!(tools, sockets, Look(state, payload)) -> Fired(Poller(tools, sockets, state), WindowChanged(payload))
 stepped!(tools, sockets, Signal(state, _)) -> stepped!(tools, sockets, poller_step(state))
 
 # An operation past its deadline, passed back as timed out.

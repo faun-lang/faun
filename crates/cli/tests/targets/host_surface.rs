@@ -78,7 +78,9 @@ fn hosts_in_tier_agree() {
 /// records of capabilities, and plain data that grants nothing.
 #[test]
 fn no_capability_is_exported_open() {
-    const OPEN: [&str; 7] = ["Host", "Pins", "Mode", "Change", "Ip", "Pull", "Source"];
+    const OPEN: [&str; 8] = [
+        "Host", "Pins", "Mode", "Change", "Ip", "Pull", "Source", "Event",
+    ];
     for target in &targets() {
         let host = std::fs::read_to_string(standard().join("targets").join(target).join("host.fn"))
             .unwrap();

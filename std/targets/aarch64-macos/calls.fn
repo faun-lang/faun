@@ -3,8 +3,9 @@
 
 import shared.types {Mode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, sockaddr: linux_sockaddr}
 import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, clock!, wait!}
+import appkit {Waker}
 
-export {Handle, Stops, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, flags, rights, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
+export {Handle, Queue, Stops, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, flags, rights, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, beside_windows!, tick!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
 
 input : Stream
 input = Stream(0)
@@ -171,26 +172,63 @@ send_error(54) -> Reset
 send_error(60) -> TimedOut
 send_error(code) -> Other(code)
 
-# Darwin's `kqueue`, which takes no flags.
-open_watcher! : {} => Result(Handle, Nat)
-open_watcher!(_) -> (
-  opened(poller!(0))
+# Darwin's `kqueue`, waited for alone, or with AppKit once a window is watched.
+Queue : [Alone(Handle), BesideWindows(Handle, Waker)].(
+  close! : Queue => Nat
+  close!(Alone(kqueue)) -> kqueue.close!()
+  close!(BesideWindows(kqueue, waker)) -> (
+    waker.close!()
+    kqueue.close!()
+  )
+)
+
+# A `kqueue` takes no flags.
+open_watcher! : {} => Result(Queue, Nat)
+open_watcher!(_) -> opened(poller!(0)).map_ok(Alone)
+
+add! : (Queue, List(U8)) => {}
+add!(Alone(kqueue), changes) -> (
+  watch!(kqueue, 0, 0, changes)
+  {}
+)
+add!(BesideWindows(kqueue, _), changes) -> (
+  watch!(kqueue, 0, 0, changes)
+  {}
+)
+
+# The queue, waited for with AppKit, and another descriptor of its `kqueue`, closed in
+# any program this one starts, for a window to time its pictures by.
+beside_windows! : Queue => (Queue, Result(Handle, Nat))
+beside_windows!(Alone(kqueue)) -> (
+  waker = Waker.open!(kqueue)
+  beside_windows!(BesideWindows(kqueue, waker))
+)
+beside_windows!(BesideWindows(kqueue, waker)) -> (
+  copy = opened(control!(kqueue, 67, 0))
+  (BesideWindows(kqueue, waker), copy)
 )
 
 # Tell `watcher` of each change to a socket, by its number, and make its operations
 # never wait.
-register! : (Handle, Handle) => {}
+register! : (Queue, Handle) => {}
 register!(watcher, socket) -> (
   control!(socket, 4, 4)
-  watch!(watcher, 0, 0, kevent(number(socket), reading).concat(kevent(number(socket), writing)))
-  {}
+  add!(watcher, kevent(number(socket), reading).concat(kevent(number(socket), writing)))
 )
 
 # What changed, waiting `timeout` milliseconds at most for something: as many
 # as 64 events at once, 32 bytes each, which the target counts on.
-changes! : (Handle, Nat) => List(Change)
-changes!(watcher, timeout) -> (
-  (events, _) = events!(watcher, timeout, 2048)
+changes! : (Queue, Nat) => List(Change)
+changes!(Alone(kqueue), timeout) -> kqueue_changes!(kqueue, timeout)
+changes!(BesideWindows(kqueue, waker), timeout) -> (
+  has_events = waker.wait!(timeout)
+  changes = kqueue_changes!(kqueue, 0)
+  if has_events then changes.append(WindowChanged) else changes
+)
+
+kqueue_changes! : (Handle, Nat) => List(Change)
+kqueue_changes!(kqueue, timeout) -> (
+  (events, _) = events!(kqueue, timeout, 2048)
   changes_from(events, 0, [])
 )
 
@@ -201,11 +239,13 @@ changes_from(events, at, found)
   else changes_from(events, at + 32, changed(found, number_at(events, at, 4), number_at(events, at + 8, 2), number_at(events, at + 10, 2)))
 expect changes_from(kevent(5, reading).concat(kevent(6, writing)), 0, []) == [Readable(5), Writable(6)]
 expect changes_from(kevent(2, signal), 0, []) == [Stopping]
+expect changes_from(timer_kevent(1, 5), 0, []) == [WindowChanged]
 
 # An event's filter says what it is of. Either way will answer an error.
 changed : (List(Change), Nat, Nat, Nat) -> List(Change)
 changed(found, id, filter, flags)
   if filter == signal then found.append(Stopping)
+  if filter == timer then found.append(WindowChanged)
   if (flags & 16384) != 0 then found.append(Readable(id)).append(Writable(id))
   if filter == reading then found.append(Readable(id))
   else found.append(Writable(id))
@@ -223,7 +263,7 @@ little_endian : (Nat, Nat) -> List(U8)
 little_endian(number, count) -> List.range(count).map(|k| U8.wrap(number >> (8 * k)))
 
 # The filters of something to read, of room to write and of a signal, by its
-# number: -1, -2 and -6.
+# number, and of a timer: -1, -2, -6 and -7.
 reading : Nat
 reading = 65535
 
@@ -233,13 +273,29 @@ writing = 65534
 signal : Nat
 signal = 65530
 
+timer : Nat
+timer = 65529
+
+# Have the kqueue report `WindowChanged` once, after some nanoseconds, in place of
+# what it was last asked for the same number.
+tick! : (Handle, Nat, Nat) => {}
+tick!(kqueue, number, nanoseconds) -> (
+  watch!(kqueue, 0, 0, timer_kevent(number, nanoseconds))
+  {}
+)
+
+# `EV_ADD | EV_ONESHOT`, and `NOTE_NSECONDS`.
+timer_kevent : (Nat, Nat) -> List(U8)
+timer_kevent(number, nanoseconds) -> little_endian(number, 8).concat(little_endian(timer, 2)).concat([17, 0, 4, 0, 0, 0]).concat(little_endian(nanoseconds, 8)).concat(List.repeat(0, 8))
+expect timer_kevent(1, 5).len() == 32
+
 # Tell `watcher` of `SIGINT` and `SIGTERM`, which no longer stop the program. A
 # kqueue hears of a signal that is ignored, and by no descriptor.
-catch_stops! : Handle => Result(Stops, Nat)
+catch_stops! : Queue => Result(Stops, Nat)
 catch_stops!(watcher) -> (
   signal_action!(2, ignored)
   signal_action!(15, ignored)
-  watch!(watcher, 0, 0, kevent(2, signal).concat(kevent(15, signal)))
+  add!(watcher, kevent(2, signal).concat(kevent(15, signal)))
   Ok(Stops)
 )
 

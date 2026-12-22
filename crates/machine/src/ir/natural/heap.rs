@@ -235,7 +235,10 @@ pub(super) fn growing(
         freed: classes.and_then(|classes| classes.freed),
         mapped,
     };
-    p.kept_heap = Some(KeptHeap::new(Place::Arenas { first: heap }, arena, classes));
+    p.kept_heap = Some(KeptHeap {
+        kept_pages: mapped.map(Mapped::kept_pages),
+        ..KeptHeap::new(Place::Arenas { first: heap }, arena, classes)
+    });
     let grow = p.external("grow", &[W], crate::ir::Returns::Values(&[A]));
     let coalesce = coalescing(p);
     let claim = claiming(p, word);
@@ -324,6 +327,9 @@ pub(super) fn growing(
         let one = number(b, 1);
         let met = eq(b, met, one);
         b.exit_if(met, |b| b.ret(&[block]));
+        if let Some(mapped) = mapped {
+            mapped.unmap_kept(b);
+        }
         // Nothing had room: a new arena, at least as large as the heap.
         let total = b.load(Width::Word, kept, Offset::Words(i32::from(TOTAL)));
         let header_bytes = number(b, size64(start));
@@ -1377,6 +1383,9 @@ pub(in crate::ir) struct KeptHeap {
     listed: Option<u64>,
     /// Where the program keeps cells in runs, the slots of their sizes.
     pub(in crate::ir) runs: Option<KeptRuns>,
+    /// The two words that say where the pages kept for the next large block
+    /// are and how many bytes they hold.
+    kept_pages: Option<DataId>,
 }
 
 /// The slots of the sizes of cells kept in runs: where they lie, how many
@@ -1441,25 +1450,39 @@ impl KeptHeap {
             immortal: arena.max,
             listed: classes.map(|classes| classes.listed),
             runs: None,
+            kept_pages: None,
         }
     }
 
+    /// How many blocks in the mapping `bytes` at `base` hold a claim, where
+    /// the pages in `kept` hold none.
     #[cfg(any(test, feature = "test-support"))]
-    fn claimed_mapping(self, mapping: &[u8]) -> bool {
+    fn claimed_in_mapping(
+        self,
+        base: u64,
+        bytes: &[u8],
+        kept: &std::ops::Range<u64>,
+    ) -> Option<usize> {
         let memory = Memory {
-            globals: mapping,
-            base: 0,
+            globals: bytes,
+            base,
             word: self.word,
         };
-        // A skipped line still holds the zeros supplied by map.
-        let start = if memory.word(0) == Some(0) {
-            super::large::LINE
-        } else {
-            0
-        };
-        memory
-            .word(start + size64(self.word))
-            .is_some_and(|count| self.is_claimed(count))
+        let mut claimed = 0;
+        let mut at = 0;
+        while at < size64(bytes.len()) {
+            if !kept.is_empty() && base + at == kept.start {
+                at += kept.end - kept.start;
+                continue;
+            }
+            // A skipped line starts with zero.
+            if memory.word(at)? == 0 {
+                at += super::large::LINE;
+            }
+            claimed += usize::from(self.is_claimed(memory.word(at + size64(self.word))?));
+            at += memory.word(at)?;
+        }
+        Some(claimed)
     }
 
     /// Whether a block whose count is `count` holds a claim a release may
@@ -1513,11 +1536,19 @@ pub fn live_objects(
         Place::Arenas { first } => memory.arenas(u64::from(program.datum(first).start))?,
         Place::Target => return None,
     };
+    let kept_pages = match kept.kept_pages {
+        Some(pages) => {
+            let slot = u64::from(program.datum(pages).start);
+            let base = memory.word(slot)?;
+            base..base + memory.word(slot + size64(kept.word))?
+        }
+        None => 0..0,
+    };
     let mapped = evaluation
         .mappings
-        .values()
-        .filter(|mapping| kept.claimed_mapping(mapping))
-        .count();
+        .iter()
+        .map(|(&base, bytes)| kept.claimed_in_mapping(base, bytes, &kept_pages))
+        .sum::<Option<usize>>()?;
     runs.into_iter()
         .map(|(start, end)| memory.claimed_blocks(start, end, kept))
         .sum::<Option<usize>>()

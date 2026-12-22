@@ -223,6 +223,81 @@ fn consumes_record_fields() {
     assert_eq!(left["b.txt"], b"hi");
 }
 
+/// An update takes only the fields it does not replace, so the file it
+/// replaces is closed first and the file beside it is moved.
+#[test]
+fn update_replaces_a_closed_file() {
+    let package = Package::new(
+        "replaced-file",
+        "import std.host {Files, File, Mode.*}
+
+         Logs = {current: File, errors: File, count: Nat}
+
+         rotated! : (Files, Logs) => Logs
+         rotated!(files, logs) -> files.open!(\"b.txt\", Overwrite) is (
+           Ok(next) then (
+             _ = logs.current.close!()
+             {current: next, count: logs.count + 1, *logs}
+           )
+           Err(_) then logs
+         )
+
+         main!(host) -> (
+           host.files.open!(\"a.txt\", Overwrite) is Ok(current) else return host.exit!(1)
+           host.files.open!(\"errors.txt\", Overwrite) is Ok(errors) else return (
+             _ = current.close!()
+             host.exit!(1)
+           )
+           logs = rotated!(host.files, {current, errors, count: 0})
+           _ = logs.current.write!([104, 105])
+           _ = logs.current.close!()
+           _ = logs.errors.close!()
+           host.exit!(U8.wrap(logs.count + 4))
+         )",
+    );
+    let ExitedAmongFiles {
+        status,
+        files: left,
+        ..
+    } = support::run_with_files(&package.entry(), Directory::new());
+    assert_eq!(status, 5);
+    assert_eq!(left["a.txt"], b"");
+    assert_eq!(left["b.txt"], b"hi");
+}
+
+/// A macOS window opens only on a Mac, and is checked everywhere.
+#[test]
+fn a_macos_window_is_closed_once() {
+    let checked = |entry: &std::path::Path| {
+        let ran = support::faun(&["check", "--target", "aarch64-macos"], entry, &[], b"");
+        (ran.status, ran.stderr)
+    };
+    for (body, error) in [
+        ("window.close!()", None),
+        ("{}", Some("does not consume")),
+        (
+            "(\n window.close!()\n window.close!()\n)",
+            Some("already consumed"),
+        ),
+    ] {
+        let package = Package::new(
+            "window",
+            &format!(
+                "main!(host) -> (
+                   host.windows.open!(\"\", 1, 1) is (
+                     Ok(window) then {body}
+                     Err(_) then {{}}
+                   )
+                   host.exit!(0)
+                 )"
+            ),
+        );
+        let (status, stderr) = checked(&package.entry());
+        assert_eq!(status == Some(0), error.is_none(), "{body}: {stderr}");
+        assert!(error.is_none_or(|error| stderr.contains(error)), "{stderr}");
+    }
+}
+
 #[test]
 fn lends_fake_to_generic() {
     let package = Package::new(

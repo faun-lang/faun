@@ -70,6 +70,7 @@ fn a_mapping_step_may_call_a_scalar_helper_in_a_branch() {
 fn a_read_fills_after_the_list_its_bytes_are_joined_to() {
     let reads = report("reads");
     assert_eq!(reads.read_places("gather!"), [ReadPlace::AfterList]);
+    assert_eq!(reads.read_places("receive!"), [ReadPlace::AfterList]);
     assert_eq!(
         reads.read_places("count!"),
         [ReadPlace::Apart(ReadApart::Unjoined)]

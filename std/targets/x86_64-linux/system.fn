@@ -6,7 +6,7 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {Handle.*, Stream.*, open!, random!, clock!, sleep!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_mask!, signal_fd!}
+export {Handle.*, Stream.*, open!, random!, clock!, sleep!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_mask!, signal_fd!, environment_byte!, memory_file!}
 
 # Something open, by Linux's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -29,6 +29,17 @@ Handle : [Handle(U32)].(
   # A name opened beneath the directory with the flags, as `open!` opens
   # one beneath where the program runs.
   open_in! : (Handle, List(U8), Nat) => Nat
+  # The numbers written at a place in the file, four bytes each, least
+  # significant first, where the file stays as long as it was or grows:
+  # `pwrite`, which answers how many bytes went.
+  write_words_at! : (Handle, List(U32), Nat) => Nat
+  # The file cut or grown, with zeros, to a length.
+  resize! : (Handle, Nat) => Nat
+  # A socket connected to the address.
+  connect! : (Handle, List(U8)) => Nat
+  # The bytes sent on a Unix socket, with the second handle passed beside
+  # them, so that the peer opens it too.
+  send_handle! : (Handle, List(U8), Handle) => Nat
 )
 
 # One of the streams a program starts with, which it never closes.
@@ -51,8 +62,13 @@ exit! : U8 => []
 argument_count! : {} => Nat
 argument_byte! : (Nat, Nat) => U8
 
+# The byte at a place in one of the environment's entries, `NAME=value`, which
+# ends with a zero byte. The entry after the last reads as empty, and nothing
+# checks the place.
+environment_byte! : (U32, U32) => U8
+
 # What these take is an address, or is read past its end where it is short, so
-# only `calls` calls them.
+# only `calls` and `display` call them.
 socket! : (Nat, Nat, Nat) => Nat
 option! : (Handle, Nat, Nat, List(U8)) => Nat
 accept_from! : (Handle, Nat, Nat, Nat) => Nat
@@ -62,3 +78,5 @@ watch! : (Handle, Nat, Handle, List(U8)) => Nat
 events! : (Handle, Nat, Nat) => (List(U8), Nat)
 signal_mask! : (Nat, List(U8)) => Nat
 signal_fd! : (Nat, List(U8), Nat) => Nat
+# A file in memory, named by bytes that end with a zero.
+memory_file! : List(U8) => Nat

@@ -6,7 +6,7 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {Handle.*, Stream.*, open!, random!, clock!, wait!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!}
+export {Handle.*, Stream.*, Object.*, open!, random!, clock!, wait!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, class!, selector!, send!, send_rect!, send_bytes!, measure!, copy_text!, pool!, drain!, bitmap!, draw!, waker!, arm!, invalidate!}
 
 # Something open, by Darwin's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -54,3 +54,34 @@ watch! : (Handle, Nat, Nat, List(U8)) => Nat
 events! : (Handle, Nat, Nat) => (List(U8), Nat)
 signal_action! : (Nat, List(U8)) => Nat
 
+# An object of AppKit or Core Graphics that the program owns, by its address
+# or zero, until it is released.
+Object : [Object(U64)].(
+  release! : Object => {}
+)
+
+# Calls of AppKit, Core Graphics and the Objective-C runtime, which take and
+# return objects by their addresses, so only `appkit` and
+# `windows` call them. A name
+# passed to `class!` or `selector!` ends in a zero byte. A message is
+# passed four words, a rectangle's four floats as their patterns and three
+# words, or bytes and a word; `measure!` writes the rectangle a message
+# returns as 32 bytes.
+class! : List(U8) => U64
+selector! : List(U8) => U64
+send! : (U64, U64, U64, U64, U64, U64) => U64
+send_rect! : (U64, U64, U64, U64, U64, U64, U64, U64, U64) => U64
+send_bytes! : (U64, U64, List(U8), U64) => U64
+measure! : (U64, U64, List(U8), Nat) => (List(U8), Nat)
+copy_text! : (U64, List(U8), Nat) => (List(U8), Nat)
+pool! : {} => U64
+drain! : U64 => {}
+bitmap! : (U64, U64) => Object
+draw! : (Object, List(U32)) => Object
+
+# What ends a wait of the program's run loop, in the mode it is passed, once a
+# descriptor has something to read, each time it is armed. It is invalidated
+# before it is released.
+waker! : (Handle, U64) => Object
+arm! : Object => {}
+invalidate! : Object => {}

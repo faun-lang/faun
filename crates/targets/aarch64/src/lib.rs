@@ -1,10 +1,12 @@
 //! `AArch64` machine code in a self-signed Mach-O image for macOS.
 //!
-//! dyld starts the image and loads libSystem, but the program calls nothing
-//! in it. The program makes system calls itself with `svc #0x80`. The
-//! crate's README says what differs from x86-64 and how the crate is tested.
+//! dyld starts the image and loads libSystem. The program makes system calls
+//! itself with `svc #0x80`, and calls a library's function, such as
+//! `AppKit`'s, only for what the system offers no call for. The crate's README
+//! says what differs from x86-64 and how the crate is tested.
 
 mod encode;
+mod import;
 mod jumps;
 mod machine;
 mod macho;
@@ -85,11 +87,20 @@ impl Target for Aarch64Macos {
             select::select(program).expect("accepted machine IR has an aarch64 selection");
         // dyld passes the arguments' count and address in registers, so the
         // start keeps them in two words of globals for the program to read.
+        // dyld writes the address of each imported function to a word of
+        // globals, which the program calls through.
+        let imports = selected.imports();
         let extended;
-        let program = if selected.reads_arguments() {
-            let mut with_slot = program.clone();
-            selected.arguments = Some(with_slot.global(&[0; 16]));
-            extended = with_slot;
+        let program = if selected.reads_arguments() || !imports.is_empty() {
+            let mut with_slots = program.clone();
+            if selected.reads_arguments() {
+                selected.arguments = Some(with_slots.global(&[0; 16]));
+            }
+            if !imports.is_empty() {
+                let table = vec![0; imports.functions.len() * 8];
+                selected.import_table = Some(with_slots.global(&table));
+            }
+            extended = with_slots;
             &extended
         } else {
             program
@@ -97,7 +108,11 @@ impl Target for Aarch64Macos {
         let allocated =
             select::allocate(&selected).expect("accepted machine IR has an aarch64 allocation");
         let code = encode::encode(&allocated);
-        macho::image(&code, program, symbols)
+        let bound = selected.import_table.map(|table| macho::Bound {
+            imports: &imports,
+            table,
+        });
+        macho::image(&code, program, symbols, bound)
     }
 
     fn image_file(&self) -> ImageFile {

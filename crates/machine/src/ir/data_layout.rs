@@ -51,6 +51,10 @@ pub(super) enum Storage {
     Undemanded,
     Erased,
     Scalar,
+    /// A number that a sequence holds as wide as its type says, whatever
+    /// its bounds, since a routine reads the sequence's elements at that
+    /// width. Anywhere else it is a scalar.
+    Exact,
     Cell(TypeId),
     /// A product held as its leaves: a run in the leaf pool, never empty.
     Flat(barb::Range),
