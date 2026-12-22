@@ -4,15 +4,11 @@
 
 use super::{
     Arm, Atom, Body, Comparison, ConstantView, Expr, ExprId, FnId, Indexed, Local, Operation,
-    Program, Scope, SequenceOperation, TypeShape, copy, scoped, type_shape, walk, window,
+    Program, Scope, SequenceOperation, TypeShape, copy, countdown, scoped, type_shape, walk,
 };
 use crate::inplace::Operations;
 
-mod rows;
-
 struct Map {
-    rows: Option<rows::Rows>,
-    position: Option<ExprId>,
     index: usize,
     count: usize,
     acc: usize,
@@ -26,7 +22,7 @@ impl Indexed<'_> {
     pub(super) fn overwrite(&mut self, count: usize) {
         let mut plans = super::HashMap::default();
         for id in (0..count).map(FnId::at) {
-            if let Some(plan) = self.overwrite_plan(id, false).or_else(|| self.rows(id)) {
+            if let Some(plan) = self.overwrite_plan(id) {
                 plans.insert(id, plan);
             }
         }
@@ -65,38 +61,22 @@ impl Indexed<'_> {
             })
     }
 
-    // A nested map can compute the position in the step. Require the
-    // same binding at every read, including inside conditional arms.
-    fn position_read(
-        &self,
-        id: FnId,
-        step: Body,
-        list: usize,
-        index: usize,
-        nested: bool,
-    ) -> Option<(usize, Option<ExprId>)> {
-        let p = &*self.program;
-        let reads = self.list_reads(id, p.function(id).body()?, list)?;
-        let position = reads.drops.first()?.position.0.index();
-        let definition = if nested {
-            Some(walk::bound(p, step, p.params(id).len() + 1, position)?)
-        } else if position == index {
-            None
-        } else {
-            return None;
-        };
-        reads
-            .drops
-            .iter()
-            .all(|read| read.position.0.index() == position && read.definition == definition)
-            .then_some((list, definition))
+    /// Whether every read of `list` is at `index`.
+    fn reads_at(&self, id: FnId, body: Body, list: usize, index: usize) -> bool {
+        self.list_reads(id, body, list).is_some_and(|reads| {
+            !reads.drops.is_empty()
+                && reads
+                    .drops
+                    .iter()
+                    .all(|read| read.position.0.index() == index)
+        })
     }
 
-    fn overwrite_plan(&self, id: FnId, nested: bool) -> Option<Map> {
+    fn overwrite_plan(&self, id: FnId) -> Option<Map> {
         let shape = self.find_producer(id)?;
         let p = &*self.program;
         let body = p.function(id).body()?;
-        let step = window::countdown(p, id, body)?;
+        let step = countdown(p, id, body)?;
         let params = p.params(id);
         let acc = shape.acc;
         let count = shape.count;
@@ -112,11 +92,11 @@ impl Indexed<'_> {
         }
 
         let index = shape.up.iter().position(|&up| up)?;
-        let (list, position) = (0..params.len()).find_map(|i| {
-            if i == acc || params[i] != params[acc] || args[i].0.index() != i {
-                return None;
-            }
-            self.position_read(id, step.step, i, index, nested)
+        let list = (0..params.len()).find(|&i| {
+            i != acc
+                && params[i] == params[acc]
+                && args[i].0.index() == i
+                && self.reads_at(id, body, i, index)
         })?;
         let ty = params[index];
         if ty != params[count] {
@@ -124,15 +104,13 @@ impl Indexed<'_> {
         }
         let equal = self.equality(ty)?;
         Some(Map {
-            rows: None,
-            position,
             index,
             count,
             acc,
             list,
             append: shape.append,
             // Only the append may use the preceding item binding.
-            move_item: !nested && !args.iter().any(|a| a.0.index() + 1 == output),
+            move_item: !args.iter().any(|a| a.0.index() + 1 == output),
             equal,
         })
     }
@@ -175,7 +153,7 @@ fn entries(
                 Some(Expr::Con(c, _)) => c == empty,
                 _ => false,
             };
-            if nil && plan.rows.as_ref().is_none_or(|r| r.fits(p, args, bound)) {
+            if nil {
                 sites.push((e, f));
             }
         });
@@ -194,11 +172,7 @@ impl Map {
         let mut s = Scope::at(n);
         let input = p.terms.store_atoms(std::iter::once(args[self.list]));
         let len = copy::push(p, &mut s, Expr::Call(ops.length, input));
-        let count = self
-            .rows
-            .as_ref()
-            .map_or(args[self.count], |r| r.size(p, &mut s, args[self.count]));
-        let pair = p.terms.store_atoms([len, count].into_iter());
+        let pair = p.terms.store_atoms([len, args[self.count]].into_iter());
         let fits = copy::push(p, &mut s, Expr::Call(self.equal.callee, pair));
         let mut arms = [self.equal.yes, self.equal.no].map(|ctor| {
             let mut xs = args.clone();
@@ -231,21 +205,13 @@ impl Map {
         let n = p.params(id).len();
         let mut locals: Vec<_> = (0..n).map(param).collect();
         locals[self.acc] = param(self.list);
-        let mut position = param(self.index);
-        let worker = self.rows.as_ref().map(|r| (r, r.worker(p, ops)));
         let mut edit = |p: &mut Program, s: &mut Scope, e, expr| {
-            if self.position == Some(e) {
-                position = Atom(Local::at(s.level));
-            }
             let Expr::Call(f, args) = expr else {
                 return expr;
             };
             if e == self.append {
-                if let Some((r, f)) = worker {
-                    return r.call(p, f, args);
-                }
                 let item = p.atoms(args)[1];
-                let xs = [param(self.list), position, item];
+                let xs = [param(self.list), param(self.index), item];
                 if self.move_item
                     && let Some(choice) = conditional(p, s, xs, drop, replace)
                 {
@@ -289,8 +255,7 @@ fn conditional(
         let base = level + p.fields(arm.ctor).len();
         let mut bindings = vec![None; base];
         bindings.extend(p.bindings(arm.body.bindings).iter().copied().map(Some));
-        let Some((read, _)) = super::columns::lookup(p, &bindings, bindings.len(), arm.body.tail)
-        else {
+        let Some(read) = lookup(p, &bindings, bindings.len(), arm.body.tail) else {
             return false;
         };
         matches!(p.expr(read),Expr::Call(f,args) if f==drop && p.atoms(args)==[list,index])
@@ -312,4 +277,51 @@ fn conditional(
     scope.bindings.pop();
     scope.level -= 1;
     Some(Expr::Match(test, p.terms.store_arms(&arms)))
+}
+
+// Recognise the two projections in get(i).ok_or(k) by their constructors.
+// Any other work in either projection must stay in place.
+fn lookup(p: &Program, spine: &[Option<ExprId>], level: usize, e: ExprId) -> Option<ExprId> {
+    let Expr::Match(result, arms) = p.expr(e) else {
+        return None;
+    };
+    let at = result.0.index();
+    let Expr::Match(suffix, branches) = p.expr(spine[at]?) else {
+        return None;
+    };
+    let get = spine[suffix.0.index()]?;
+    let Expr::Call(drop, _) = p.expr(get) else {
+        return None;
+    };
+    let crate::sequence::SequenceConstructors {
+        empty,
+        push,
+        recursive,
+    } = crate::sequence::sequence(p, p.function(drop).result)?;
+    let [nil, cons] = walk::split_arms(p, branches, empty, push)?;
+    let Expr::Static(miss) = p.expr(nil.body.tail) else {
+        return None;
+    };
+    let Expr::Con(hit, args) = p.expr(cons.body.tail) else {
+        return None;
+    };
+    if p.atoms(args) != [Atom(Local::at(at + 1 - recursive))] || !cons.body.bindings.is_empty() {
+        return None;
+    }
+    let [bad, good] = walk::split_arms(p, arms, p.constant(miss).constructor(), hit)?;
+    if !matches!(p.expr(bad.body.tail), Expr::Static(_))
+        || !matches!(p.expr(good.body.tail), Expr::Atom(a) if a.0.index() == level)
+    {
+        return None;
+    }
+    [nil, bad, good]
+        .iter()
+        .all(|arm| static_bindings(p, arm.body))
+        .then_some(get)
+}
+
+fn static_bindings(p: &Program, body: Body) -> bool {
+    p.bindings(body.bindings)
+        .iter()
+        .all(|&id| matches!(p.expr(id), Expr::Static(_)))
 }

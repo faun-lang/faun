@@ -221,47 +221,6 @@ fn table_symbol() {
 }
 
 #[test]
-fn compare_lookups_unbuilt() {
-    // `input.get(a) == input.get(b)` compares two `Result`s. Evaluated where
-    // each is destructured, it builds nothing and costs what comparing the
-    // two bytes found costs.
-    assert_as_cheap(
-        "lookups-compared",
-        3,
-        r"
-        agree : (List(U8), Nat, Nat, Nat) -> Nat
-        agree(input, a, count, most) if count < most & input.get(a + count) == input.get(count) then
-          agree(input, a, count + 1, most)
-        agree(_, _, count, _) -> count
-
-        step : (List(U8), Nat, Nat) -> Nat
-        step(input, at, total) -> (
-          if at >= input.len() return total
-          step(input, at + 1, total + agree(input, at, 0, (input.len() - at).min(8)))
-        )
-
-        walk : List(U8) -> Nat
-        walk(input) -> step(input, 0, 0)
-        ",
-        r"
-        agree : (List(U8), Nat, Nat, Nat) -> Nat
-        agree(input, a, count, most) if count < most & input.get(a + count).ok_or(0) == input.get(count).ok_or(0) then
-          agree(input, a, count + 1, most)
-        agree(_, _, count, _) -> count
-
-        step : (List(U8), Nat, Nat) -> Nat
-        step(input, at, total) -> (
-          if at >= input.len() return total
-          step(input, at + 1, total + agree(input, at, 0, (input.len() - at).min(8)))
-        )
-
-        walk : List(U8) -> Nat
-        walk(input) -> step(input, 0, 0)
-        ",
-    );
-}
-
-#[test]
 fn record_keeps_guard_bound() {
     // `flush(writer) -> writer` is reached only where `count >= 8` failed,
     // so the writer it returns has a count below 8, as one rebuilt from its

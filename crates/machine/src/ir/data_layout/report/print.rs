@@ -17,7 +17,6 @@ impl Display for Report {
             }
             self.write_functions(out)?;
         }
-        self.write_destination_calls(out)?;
         self.write_variants(out)?;
         self.write_lists(out)
     }
@@ -33,13 +32,6 @@ impl Report {
     }
 
     fn write_lists(&self, out: &mut Formatter<'_>) -> fmt::Result {
-        if !self.families.shown.is_empty() {
-            writeln!(out, "\nStored list families")?;
-            for (at, family) in self.families.shown.iter().enumerate() {
-                writeln!(out, "Family {}", at + 1)?;
-                family.fmt(out)?;
-            }
-        }
         if !self.stored_lists.is_empty() {
             writeln!(out, "\nStored text layouts")?;
             for layout in &self.stored_lists {
@@ -78,9 +70,7 @@ impl Report {
             .map(|function| function.name.as_str())
             .collect();
         for (name, storage) in &self.source_functions {
-            if (!storage.pieces.is_empty() || !storage.destinations.is_empty())
-                && !names.contains(name.as_str())
-            {
+            if !storage.pieces.is_empty() && !names.contains(name.as_str()) {
                 writeln!(out, "{name}")?;
                 storage.fmt(out)?;
             }
@@ -234,9 +224,6 @@ impl Display for super::ResultStorage {
         for piece in &self.pieces {
             Display::fmt(piece, out)?;
         }
-        for destination in &self.destinations {
-            Display::fmt(destination, out)?;
-        }
         Ok(())
     }
 }
@@ -248,23 +235,6 @@ impl Display for super::Piece {
             write!(out, " / {field}")?;
         }
         writeln!(out, " is a piece of parameter {}", self.parameter + 1)
-    }
-}
-
-impl Display for super::Destination {
-    fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
-        write!(out, "  result")?;
-        for field in &self.fields {
-            write!(out, " / {field}")?;
-        }
-        match self.storage {
-            barb::Containment::Fresh => writeln!(out, " can be built in the caller's region"),
-            barb::Containment::InParameter(at) => {
-                writeln!(out, " can be built in the region of parameter {}", at + 1)
-            }
-            barb::Containment::Borrows(at) => writeln!(out, " borrows parameter {}", at + 1),
-            barb::Containment::Unknown => writeln!(out, " has no proved destination"),
-        }
     }
 }
 

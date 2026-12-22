@@ -4,9 +4,7 @@
 
 use super::periodic::Window;
 use super::{Analysis, Level};
-use crate::fuse::Saved;
 use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, calls, inline, walk};
-use rustc_hash::FxHashMap;
 
 pub(crate) fn lift(program: &mut Program) {
     let recognised = program.recognised().clone();
@@ -17,7 +15,6 @@ pub(crate) fn lift(program: &mut Program) {
     for id in program.function_ids() {
         walks[id.index()] &= !recognised.is_recognised(id);
     }
-    let mut readers = FxHashMap::default();
     let limit = inline::InlineLimits::for_program(program).max_callee;
     for id in program.function_ids() {
         if walks[id.index()]
@@ -25,20 +22,12 @@ pub(crate) fn lift(program: &mut Program) {
             && let Some(plan) = Plan::find(program, id, body, &pure, &walks)
             && inline::cost(program, body) <= limit
         {
-            let worker = plan.window.apply(program, id, body, plan.result);
-            if let Some(reader) = plan.reader(program, id, worker) {
-                readers.insert(id, reader);
-            }
+            plan.window.apply(program, id, body, plan.result);
         }
-    }
-    if !readers.is_empty() {
-        crate::fuse::saved(program, &readers);
     }
 }
 
 struct Plan {
-    input: walk::TopMatch,
-    step: usize,
     binding: usize,
     result: TypeId,
     window: Window,
@@ -64,7 +53,7 @@ impl Plan {
             return None;
         }
         let mut analysis = Analysis::new(pure, args.len(), |at| args[at] == local(at));
-        let plan = Self::candidate(program, &mut analysis, &path, walks, input, step, back)?;
+        let plan = Self::candidate(program, &mut analysis, &path, walks, back)?;
         plan.window.is_unique(program, body).then_some(plan)
     }
 
@@ -73,8 +62,6 @@ impl Plan {
         analysis: &mut Analysis<'_>,
         path: &[Arm],
         walks: &[bool],
-        input: walk::TopMatch,
-        step: usize,
         back: ExprId,
     ) -> Option<Self> {
         let mut plan = None;
@@ -105,8 +92,6 @@ impl Plan {
                     continue;
                 }
                 plan = Some(Self {
-                    input,
-                    step,
                     binding,
                     result,
                     window: Window {
@@ -137,45 +122,6 @@ impl Plan {
             self.binding = on.0.index();
             self.result = program.ctor(only.ctor).owner;
         }
-    }
-
-    fn reader(&self, p: &Program, entry: FnId, worker: FnId) -> Option<Saved> {
-        let step = p.arms(self.input.arms)[self.step];
-        let base = p.params(entry).len() + p.fields(step.ctor).len();
-        let binding = walk::bound(p, step.body, base, self.binding)?;
-        let Expr::Call(fold, args) = p.expr(binding) else {
-            return None;
-        };
-        let (&list, rest) = p.atoms(args).split_first()?;
-        let at = list.0.index();
-        let ty = *p.params(entry).get(at)?;
-        let empty = crate::sequence::sequence(p, ty)?.empty;
-        let (_, path) = tail_path(p, self.window.back, p.arms(self.input.arms))?;
-        let next = arguments(p, path.last()?.body);
-        // The worker only hands this list back to itself. Its first call
-        // can take an empty list once the caller supplies the answer.
-        if next[at] != list || walk::reads(p, walk::within(p, p.function(worker).body()?), at) != 1
-        {
-            return None;
-        }
-        let seeds = rest
-            .iter()
-            .map(|x| {
-                let Expr::Static(k) = p.expr(walk::bound(p, step.body, base, x.0.index())?) else {
-                    return None;
-                };
-                Some(k)
-            })
-            .collect::<Option<_>>()?;
-        Some(Saved {
-            worker,
-            list: at,
-            empty,
-            fold,
-            seeds,
-            subject: self.input.subject,
-            step: step.ctor,
-        })
     }
 }
 

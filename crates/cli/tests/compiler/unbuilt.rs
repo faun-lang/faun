@@ -333,66 +333,9 @@ fn mapped_range_indexed() {
 }
 
 #[test]
-fn adjacent_positions_carry_the_previous_element() {
-    let cost = crate::support::step_cost::StepCost::of(
-        r"
-        app(input) -> List.range(input.stdin.len()).fold(0, |sum, n| (
-          xs = List.range(n + 1).map(|i| i * i + n)
-          List.range(n).fold(sum, |s, i|
-            s + (xs.get(i + 1).ok_or(0) - xs.get(i).ok_or(0))
-          )
-        )).inspect()
-        ",
-    );
-    assert_eq!(cost.printed(), "2646700");
-    assert_eq!(cost.allocations(), 0, "{cost:?}");
-}
-
-#[test]
-fn adjacent_positions_keep_the_last_fallback() {
+fn neighbouring_rows_can_each_be_returned() {
     let package = Package::new(
-        "short-window",
-        r"
-        app(input) -> (
-          n = input.stdin.len()
-          xs = List.range(n).map(|i| i * 2)
-          List.range(n).fold(0, |s, i|
-            s + xs.get(i).ok_or(0) + xs.get(i + 1).ok_or(13)
-          ).inspect()
-        )
-        main!(host) -> host.run_stdin!(app)
-        ",
-    );
-    let program = package.compile();
-    for (n, expected) in [(0, "0"), (1, "13"), (4, "37")] {
-        let called = program.count_calls(&vec![0; n]);
-        assert_eq!(called.status, 0);
-        assert_eq!(called.written.trim(), expected);
-    }
-}
-
-#[test]
-fn three_positions_shift_in_index_order() {
-    let cost = crate::support::step_cost::StepCost::of(
-        r"
-        app(input) -> List.range(input.stdin.len()).fold(0, |sum, n| (
-          xs = List.range(n + 2).map(|i| i + 1)
-          List.range(n).fold(sum, |s, i|
-            s + xs.get(i + 2).ok_or(0) * 3 +
-              xs.get(i).ok_or(0) + xs.get(i + 1).ok_or(0) * 2
-          )
-        )).inspect()
-        ",
-    );
-    let expected: usize = (0..200).map(|n| n * (3 * n + 11)).sum();
-    assert_eq!(cost.printed(), expected.to_string());
-    assert_eq!(cost.allocations(), 0, "{cost:?}");
-}
-
-#[test]
-fn a_window_can_return_rows_it_still_needs() {
-    let package = Package::new(
-        "retained-rows",
+        "neighbouring-rows",
         r"
         app(input) -> (
           n = input.stdin.len()
@@ -416,26 +359,6 @@ fn a_window_can_return_rows_it_still_needs() {
         assert_eq!(result.status, 0);
         assert_eq!(result.written.trim(), format!("{expected:?}"));
     }
-}
-
-#[test]
-fn a_gap_in_three_positions_keeps_the_fallback() {
-    let package = Package::new(
-        "gapped-positions",
-        r"
-        app(input) -> (
-          n = input.stdin.len()
-          xs = List.range(n + 2).map(|i| i * 2)
-          List.range(n).fold(0, |s, i|
-            s + xs.get(i).ok_or(0) + xs.get(i + 1).ok_or(0) + xs.get(i + 3).ok_or(99)
-          ).inspect()
-        )
-        main!(host) -> host.run_stdin!(app)
-        ",
-    );
-    let result = package.compile().count_calls(&[0, 0]);
-    assert_eq!(result.status, 0);
-    assert_eq!(result.written.trim(), "113");
 }
 
 #[test]

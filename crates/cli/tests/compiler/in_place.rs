@@ -4,10 +4,6 @@
 //! A step then costs what it writes, not the whole list.
 
 use crate::support::{Counted, Package, run_counting_fuel};
-use faun_machine::targets::Target;
-use faun_mos6502::Mos6502Sim65;
-use faun_wasm32::Wasm32Wasi;
-use faun_x86_64::X86_64_LINUX;
 
 struct Measured {
     printed: String,
@@ -302,87 +298,6 @@ fn rebuilt_front_in_place() {
     let Stepped { few, many } = measure_step_cost(&package, 4000);
     assert_eq!(few, expected(100));
     assert_eq!(many, expected(200));
-}
-
-/// Mirrors the `reset` that the program below defines.
-fn reset(mut out: Vec<u64>, steps: u64) -> Vec<u64> {
-    for left in (0..steps).rev() {
-        let k = left % 5;
-        let rest = out
-            .get(usize::try_from(k).unwrap()..)
-            .unwrap_or_default()
-            .to_vec();
-        out = (0..k).map(|i| i + left).chain(rest).collect();
-    }
-    out
-}
-
-fn format_list(list: &[u64]) -> String {
-    let shown: Vec<String> = list.iter().map(u64::to_string).collect();
-    format!("[{}]", shown.join(", "))
-}
-
-fn assert_written_over(package: &Package) {
-    let written = |target: &dyn Target| {
-        let platform = faun_driver::platform(target);
-        let barb = faun_frontend::lower_to_barb(&package.entry(), &platform).unwrap();
-        let routines = target.routines();
-        faun_machine::lower_to_machine_ir(&faun_machine::optimize(barb, &routines), &routines)
-            .unwrap()
-            .render()
-    };
-    let placing: [&dyn Target; 2] = [&X86_64_LINUX, &Wasm32Wasi];
-    for target in placing {
-        assert!(written(target).contains(".place"));
-    }
-    assert!(!written(&Mos6502Sim65).contains(".place"));
-}
-
-/// A 16-bit target builds the front instead, as it is short of room.
-#[test]
-fn counted_front_in_place() {
-    let package = Package::new(
-        "in-place-counted-front",
-        r#"
-        import std {Succ}
-
-        reset : (List(Nat), Nat) -> List(Nat)
-        reset(list, 0) -> list
-        reset(list, Succ(left)) -> (
-          k = left % 5
-          reset(List.range(k).map(|i| i + left).concat(list.drop(k)), left)
-        )
-
-        app : {stdin: List(U8), *} -> Str
-        app(input) -> (
-          steps = input.stdin.len()
-          out = reset(List.repeat(7, 4000), steps)
-          kept = List.range(6)
-          "${out.len()} ${out.take(6)} ${reset([1, 2], steps)} ${kept} ${reset(kept, steps)}"
-        )
-
-        main!(host) -> host.run_stdin!(app)
-    "#,
-    );
-    for steps in [100, 200] {
-        let out = reset(vec![7; 4000], steps);
-        let kept: Vec<u64> = (0..6).collect();
-        let short = reset(vec![1, 2], steps);
-        let over = reset(kept.clone(), steps);
-        let expected = format!(
-            "{} {} {} {} {}",
-            out.len(),
-            format_list(&out[..6]),
-            format_list(&short),
-            format_list(&kept),
-            format_list(&over)
-        );
-        assert_eq!(
-            measure_fuel(&package, usize::try_from(steps).unwrap()).printed,
-            expected
-        );
-    }
-    assert_written_over(&package);
 }
 
 #[test]

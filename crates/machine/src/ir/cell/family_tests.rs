@@ -38,7 +38,7 @@ fn keeps_types_apart_where_nothing_joins_them() {
 }
 
 /// Two constructors laid out alike hold trees of two types at one leaf:
-/// what the leaf holds is of a family of both, and each type keeps its own.
+/// what the leaf holds is of a family of both.
 #[test]
 fn leaf_holding_two_types_has_a_family_of_both() {
     let (mut source, [expr, named, held]) = two_trees(|b, trees| {
@@ -55,8 +55,6 @@ fn leaf_holding_two_types_has_a_family_of_both() {
         .expect("the leaf is built");
     assert_ne!(expr, named);
     assert!(leaf != expr && leaf != named);
-    let at = |tag| families.field(families.of_value(held), Built { tag, shape: holder }, 0);
-    assert_eq!([at(0), at(1)], [Some(expr), Some(named)]);
     let built = |family| families.built(family).collect::<Vec<_>>();
     assert_eq!(built(leaf), built(expr));
     let overlapping: Vec<_> = families.overlapping(expr).collect();

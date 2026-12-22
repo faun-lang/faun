@@ -7,13 +7,10 @@
 
 pub(super) mod branches;
 mod replay;
-mod saved;
 mod segments;
-mod spine;
 mod stream;
 mod together;
 mod total;
-pub(super) use saved::Saved;
 
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
@@ -27,24 +24,15 @@ use super::{
 
 /// Fusion requires the producer's result to have exactly one reader.
 pub(crate) fn fuse(program: &mut Program) {
-    spine::fuse(program);
-    apply(program, None, Fusion::rewrite_function);
+    apply(program, None);
 }
 
 /// Revisit only the producers exposed by slice recognition.
 pub(crate) fn runs(program: &mut Program, runs: &[FnId]) {
-    apply(program, Some(runs), Fusion::rewrite_function);
+    apply(program, Some(runs));
 }
 
-pub(super) fn saved(program: &mut Program, readers: &HashMap<FnId, Saved>) {
-    apply(program, None, |fusion, id| fusion.saved(id, readers));
-}
-
-fn apply<'a>(
-    program: &'a mut Program,
-    runs: Option<&'a [FnId]>,
-    rewrite: impl Fn(&mut Fusion<'a>, FnId) -> Option<Body>,
-) {
+fn apply(program: &mut Program, runs: Option<&[FnId]>) {
     let recognised = program.recognised().clone();
     let mut fusion = Fusion {
         runs,
@@ -67,7 +55,7 @@ fn apply<'a>(
     for at in 0..count {
         let id = FnId::at(at);
         if !fusion.recognised.is_recognised(id)
-            && let Some(rewritten) = rewrite(&mut fusion, id)
+            && let Some(rewritten) = fusion.rewrite_function(id)
         {
             bodies.push(FunctionBody::new(id, rewritten));
         }

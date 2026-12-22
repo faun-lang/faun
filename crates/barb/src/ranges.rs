@@ -4,8 +4,8 @@
 //! choose storage. See docs/ranges.md.
 
 use super::ExternalValueBounds;
+use super::domain::{Intervals, Orders};
 use super::model::{CtorId, FnId, TypeId};
-use super::octagon::{Differences, Intervals, Octagon};
 use super::program::Program;
 use super::solve::{Solution, solve, solve_fields};
 use super::{Shape, shape};
@@ -13,17 +13,6 @@ use crate::Bounds;
 
 pub(super) mod growth;
 pub(super) mod sums;
-
-#[expect(
-    dead_code,
-    reason = "the alternative domains are selected at compile time"
-)]
-enum RelationalDomain {
-    Octagons,
-    Pentagons,
-}
-
-const RELATIONAL_DOMAIN: RelationalDomain = RelationalDomain::Pentagons;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Ranges {
@@ -50,20 +39,13 @@ pub(super) fn analyze(
         numeric.growth = growth::infer(program, &numeric);
         numeric.reductions = sums::recognize(program, &numeric);
     }
-    let mut ranges = mapped(program, numeric_ranges(&numeric));
+    let mut ranges = mapped(program, solve::<Orders>(&numeric));
     ranges.builders = numeric
         .returned_lengths
         .iter()
         .map(super::returned_lengths::Lengths::builder)
         .collect();
     ranges
-}
-
-fn numeric_ranges(numeric: &super::numeric::Numeric) -> Solution {
-    match RELATIONAL_DOMAIN {
-        RelationalDomain::Octagons => solve::<Octagon>(numeric),
-        RelationalDomain::Pentagons => solve::<Differences<true, true>>(numeric),
-    }
 }
 
 /// Decide guards using intervals alone. Only the final program needs
@@ -75,7 +57,7 @@ pub(super) fn for_inlining(
     callers: &[usize],
 ) -> Vec<Vec<Bounds>> {
     let numeric = super::numeric::extract(program, recognised, assumed);
-    super::solve::solve_calls::<Intervals<true, true>>(&numeric, callers)
+    super::solve::solve_calls::<Intervals>(&numeric, callers)
 }
 
 pub(super) fn fields(
@@ -86,11 +68,7 @@ pub(super) fn fields(
     // Layout splitting can separate a list from the accumulator in its
     // append routine. Use numeric element bounds only after that choice.
     let numeric = numeric(program, recognised, assumed, false);
-    let solved = match RELATIONAL_DOMAIN {
-        RelationalDomain::Octagons => solve_fields::<Intervals>(&numeric),
-        RelationalDomain::Pentagons => solve_fields::<Intervals<true, true>>(&numeric),
-    };
-    field_bounds(program, solved)
+    field_bounds(program, solve_fields::<Intervals>(&numeric))
 }
 
 fn numeric(
@@ -100,19 +78,17 @@ fn numeric(
     numbers: bool,
 ) -> super::numeric::Numeric {
     let mut numeric = super::numeric::extract(program, recognised, assumed);
-    if !matches!(RELATIONAL_DOMAIN, RelationalDomain::Octagons) {
-        numeric.limit_sequences(program);
-        numeric.read_external_records(program, assumed);
-        numeric.slices = super::pieces::analyze(program, &|id| recognised.sequences[id.index()]);
-        // The 16-bit emitter spent more cycles on the additional conversions.
-        numeric.text_lengths = assumed.word.is_none_or(|word| word >= 32);
-        if numeric.text_lengths {
-            numeric.returned_lengths =
-                super::returned_lengths::infer(program, &numeric.slices, recognised);
-            numeric.list_elements = super::list_elements::ListElements::new(program, numbers);
-            if numbers {
-                numeric.all_below = super::ascii::all_below(program, &recognised.operations);
-            }
+    numeric.limit_sequences(program);
+    numeric.read_external_records(program, assumed);
+    numeric.slices = super::pieces::analyze(program, &|id| recognised.sequences[id.index()]);
+    // The 16-bit emitter spent more cycles on the additional conversions.
+    numeric.text_lengths = assumed.word.is_none_or(|word| word >= 32);
+    if numeric.text_lengths {
+        numeric.returned_lengths =
+            super::returned_lengths::infer(program, &numeric.slices, recognised);
+        numeric.list_elements = super::list_elements::ListElements::new(program, numbers);
+        if numbers {
+            numeric.all_below = super::ascii::all_below(program, &recognised.operations);
         }
     }
     numeric

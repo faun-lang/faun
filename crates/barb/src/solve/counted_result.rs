@@ -1,11 +1,11 @@
 //! Verify affine result counts over every return of a counted recursion.
 
 use crate::Bounds;
+use crate::domain::Bound;
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
     Arm, Block, Built, Call, CallExit, Evaluation, Field, Kind, Numeric, Term, Test, Var,
 };
-use crate::octagon::Bound;
 
 use super::steps::{Loop, PairBounds};
 use super::walk::bounds_of;

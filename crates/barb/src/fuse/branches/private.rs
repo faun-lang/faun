@@ -3,8 +3,6 @@
 //! calls. Each constructor computes the corresponding arm, and the final
 //! fold becomes the identity. No producer is skipped or reordered.
 
-pub(super) mod summary;
-
 use super::{Atom, Body, CtorId, Expr, FnId, HashMap, Local, Program, UseOfChildren, copy, walk};
 use crate::{Arm, TypeId, program::FunctionBody};
 
@@ -114,7 +112,7 @@ impl Rewrite {
     fn apply(p: &mut Program, reader: FnId, arms: &[Arm], carriers: &[TypeId]) {
         let original: Vec<_> = p.function_ids().filter(|&id| id != reader).collect();
         let result = p.function(reader).result;
-        let mut this = Self::new(p, reader, carriers, 1, result);
+        let mut this = Self::new(p, reader, carriers, result);
         for &arm in arms {
             let step = this.step(p, arm, result);
             this.steps.insert(arm.ctor, step);
@@ -122,22 +120,17 @@ impl Rewrite {
         this.install(p, original);
     }
 
-    // The roots become the fold result. Rebuild their enclosing
+    // The tree becomes the fold result. Rebuild its enclosing
     // records and variants in dependency order.
-    fn new(
-        p: &mut Program,
-        reader: FnId,
-        carriers: &[TypeId],
-        roots: usize,
-        result: TypeId,
-    ) -> Self {
+    fn new(p: &mut Program, reader: FnId, carriers: &[TypeId], result: TypeId) -> Self {
+        let (&tree, enclosing) = carriers.split_first().expect("the tree is first");
         let mut this = Self {
             reader,
-            types: carriers[..roots].iter().map(|&ty| (ty, result)).collect(),
+            types: HashMap::from_iter([(tree, result)]),
             steps: HashMap::default(),
             workers: HashMap::default(),
         };
-        for &ty in &carriers[roots..] {
+        for &ty in enclosing {
             let new = p.copy_type(ty, ".fold", &mut |_, _, field, _| this.ty(field));
             this.types.insert(ty, new);
         }

@@ -1243,15 +1243,6 @@ fn alternating_grids_need_the_same_extent_on_every_round() {
         );
         let grid = Emitted::of(Stage::Target, &flat);
         assert_eq!(grid.count(Pattern::Yield(246)), checks);
-
-        let pairs = program(
-            "product2(List.range(n), List.range(n)).map(|(i, j)| (\n              k = i * n + j",
-        );
-        let pairs = format!("import std.combinatorics {{product2}}\n{pairs}");
-        let package = support::Package::new("alternating", &pairs);
-        let result = support::faun(&["emit", "barb", "--facts"], &package.entry(), &[], b"");
-        assert_eq!(result.status, Some(0), "{}", result.stderr);
-        assert_eq!(result.stdout.contains("# index in bounds"), width == "n");
     }
 }
 

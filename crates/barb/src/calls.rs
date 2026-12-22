@@ -17,11 +17,7 @@ use super::program::Program;
 /// the others can then be copied into its caller, which is how two
 /// definitions calling each other become one that calls itself, and a call
 /// of itself in tail position becomes a loop below.
-pub(super) fn breakers(program: &Program) -> Vec<bool> {
-    breakers_in(&graph(program))
-}
-
-pub(super) fn breakers_in(calls: &[Vec<FnId>]) -> Vec<bool> {
+pub(super) fn breakers(calls: &[Vec<FnId>]) -> Vec<bool> {
     let mut breaker = vec![false; calls.len()];
     for round in rounds(calls) {
         for &id in &round {

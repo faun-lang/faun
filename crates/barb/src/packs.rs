@@ -1,6 +1,6 @@
-//! Group related numeric values into octagons.
+//! Group related numeric values into packs.
 //!
-//! Closing one octagon over an entire body would take cubic time, so unrelated
+//! Closing one matrix over an entire body would take cubic time, so unrelated
 //! values use independent intervals.
 
 use super::facts::{Operation, SequenceOperation};
@@ -42,7 +42,6 @@ pub(super) struct LayoutContext<'a> {
     pub id: usize,
     pub rounds: &'a [usize],
     pub recursion: Recursion,
-    pub direct_facts: bool,
     pub result_parameters: &'a [Option<Var>],
 }
 
@@ -180,8 +179,7 @@ impl Relating<'_> {
 
     fn branches(&mut self, on: Var, arms: &[Arm], site: Option<Site>) {
         // Keep a selected minimum or maximum with both operands.
-        if self.context.direct_facts
-            && let Some(site) = site
+        if let Some(site) = site
             && let [first, second] = arms
             && let (Kind::Copy(a), Kind::Copy(b)) = (&first.body.tail.kind, &second.body.tail.kind)
             && (*a).max(*b) < self.scope.len()
@@ -230,14 +228,14 @@ impl Relating<'_> {
             operation,
             Some(Operation::Equals { .. } | Operation::LessThan { .. })
         );
-        if compared || (self.context.direct_facts && indexed) {
+        if compared || indexed {
             self.group(args.iter().take(2).copied());
         }
         let Some(site) = site else {
             return self.goes_round(callee, args);
         };
         let both = matches!(operation, Some(Operation::Add))
-            || (self.context.direct_facts && matches!(operation, Some(Operation::Mul)))
+            || matches!(operation, Some(Operation::Mul))
             || matches!(
                 sequence,
                 Some(
@@ -255,9 +253,7 @@ impl Relating<'_> {
         for &arg in args.iter().take(if both { 2 } else { usize::from(first) }) {
             self.edge(site, arg);
         }
-        if self.context.direct_facts {
-            self.direct_call(callee, args, operation, site);
-        }
+        self.direct_call(callee, args, operation, site);
         self.goes_round(callee, args);
     }
 

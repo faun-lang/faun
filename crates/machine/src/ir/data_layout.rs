@@ -2,7 +2,6 @@
 //! Physical layouts use the surviving instructions, including statics.
 
 mod borrows;
-mod families;
 mod list;
 mod report;
 mod stored;

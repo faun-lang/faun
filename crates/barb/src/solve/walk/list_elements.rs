@@ -1,10 +1,10 @@
 use std::rc::Rc;
 
 use crate::Bounds;
+use crate::domain::Domain;
 use crate::facts::SequenceOperation;
 use crate::list_elements::Elements;
 use crate::numeric::{Arm, Built, ConstructorBounds, Field, Test, Var};
-use crate::octagon::Domain;
 
 use super::{Defined, FunctionWalk, Record};
 

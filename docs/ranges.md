@@ -43,8 +43,8 @@ Three rewrites exist for ranges:
 
 - **Why pentagons,** intervals and `x < y`? A walk's bound relates two
   values, `i < len`, which intervals lose. Octagons, which also keep sums,
-  were replaced: the few sums that mattered come from recursion itself, and
-  the solver needs about 41% fewer instructions.
+  were tried first: the few sums that mattered come from recursion itself,
+  and without them the solver needs about 41% fewer instructions.
 - **Why widen to thresholds?** A bound that keeps growing moves to the next
   number that means something: a machine width, a length limit, a tested
   constant. So the analysis ends with no limit on rounds.

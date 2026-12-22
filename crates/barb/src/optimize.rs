@@ -5,9 +5,7 @@ use super::split::CountedSequences;
 use super::target::ChainRelease;
 use std::cell::OnceCell;
 
-use super::{
-    DestinationCall, DestinationResult, Facts, FnId, InlineLimits, Program, ReturnedPiece, Target,
-};
+use super::{Facts, FnId, InlineLimits, Program, ReturnedPiece, Target};
 
 /// A program optimized for a target, with what is known of it there.
 ///
@@ -17,7 +15,7 @@ use super::{
 pub struct Optimized {
     program: Program,
     facts: Facts,
-    storage: OnceCell<super::pieces::ResultStorage>,
+    pieces: OnceCell<Vec<Vec<ReturnedPiece>>>,
     floats: OnceCell<super::float_ranges::FloatRanges>,
 }
 
@@ -26,7 +24,7 @@ impl Optimized {
         Self {
             program,
             facts,
-            storage: OnceCell::new(),
+            pieces: OnceCell::new(),
             floats: OnceCell::new(),
         }
     }
@@ -46,24 +44,10 @@ impl Optimized {
     /// Which result lists keep an argument’s buffer, including constructor fields.
     #[must_use]
     pub fn returned_pieces(&self, id: FnId) -> &[ReturnedPiece] {
-        &self.result_storage().pieces[id.index()]
-    }
-
-    /// Fresh storage reachable through each result path, with its dependencies.
-    #[must_use]
-    pub fn destination_results(&self, id: FnId) -> &[DestinationResult] {
-        &self.result_storage().destinations.results[id.index()]
-    }
-
-    /// Destination candidates and escape witnesses in their callers.
-    #[must_use]
-    pub fn destination_calls(&self) -> &[DestinationCall] {
-        &self.result_storage().destinations.calls
-    }
-
-    fn result_storage(&self) -> &super::pieces::ResultStorage {
-        self.storage
-            .get_or_init(|| super::pieces::result_storage(&self.program, &self.facts))
+        let pieces = self.pieces.get_or_init(|| {
+            super::pieces::analyze(&self.program, &|id| self.facts.sequence_operation(id))
+        });
+        &pieces[id.index()]
     }
 
     /// The magnitudes of floats, and which products' errors split
@@ -179,7 +163,6 @@ const RECOGNITION: &[Pass] = &[
     ("swap", super::swap::swaps),
     ("vacate", super::vacate::vacated),
     ("interchange", super::interchange::interchange),
-    ("transforms", super::fuse::branches::transforms::fuse),
     ("forward", super::forward::forward),
     ("descent", super::descent::descend),
 ];
@@ -192,11 +175,9 @@ const SIMPLIFICATION: &[Pass] = &[
     }),
     ("downward", super::downward::downward),
     ("from-end", super::from_end::from_end),
-    ("prefixes", super::seed::prefixes),
     ("fuse", super::fuse::fuse),
     ("heads", super::head::heads),
     ("in-place", super::inplace::in_place),
-    ("sink", super::sink::sink),
     ("entered", super::entered::entered),
     ("simplify", super::normalize::simplify),
 ];
@@ -223,8 +204,6 @@ const CLEANUP: &[Pass] = &[
     ("products", super::unpack::products),
     ("cleanup", super::cleanup::cleanup),
     ("inline-helpers", super::normalize::inline_helpers),
-    ("inline-matched", super::normalize::inline_matched),
-    ("observed", super::observed::project),
     ("reread", super::normalize::reread),
 ];
 

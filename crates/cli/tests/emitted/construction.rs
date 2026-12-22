@@ -1446,61 +1446,8 @@ fn barb_fuses_a_private_split_before_machine_lowering() {
     }
 }
 
-fn has_seeded_join(package: &support::Package) -> bool {
-    let result = support::faun(
-        &["emit", "barb", "--after=prefixes"],
-        &package.entry(),
-        &[],
-        b"",
-    );
-    assert_eq!(result.status, Some(0));
-    result.stdout.contains("join_into.seeded(")
-}
-
 #[test]
-fn barb_seeds_private_joins_across_literal_bindings() {
-    let source = r#"
-    main!(host) -> (
-      read = host.stdin.read_to_end!()
-      x = Str.from_ascii(read.ok_or([])).ok_or("")
-      parts = x.split("a").map(|s| s.len().inspect())
-      RENDER
-      host.exit!(0)
-    )
-    "#;
-    for (render, private) in [
-        (
-            r#"host.println!("[".concat(parts.join(", ")).concat("]"))"#,
-            true,
-        ),
-        (
-            r#"inside = parts.join(", ")
-            host.println!("[".concat(inside).concat("]"))"#,
-            true,
-        ),
-        (
-            r#"inside = parts.join(", ")
-            host.println!("[${inside}]")"#,
-            true,
-        ),
-        (
-            r#"inside = parts.join(", ")
-            host.println!("[${inside}]")
-            host.println!(inside)"#,
-            false,
-        ),
-    ] {
-        let package = support::Package::new("prefix", &source.replace("RENDER", render));
-        assert_eq!(has_seeded_join(&package), private, "{render}");
-        let run = support::run_file(&package.entry(), b"abcaada");
-        assert_eq!(run.status, 0);
-        let extra = if private { "" } else { "0, 2, 0, 1, 0\n" };
-        assert_eq!(run.written, format!("[0, 2, 0, 1, 0]\n{extra}"));
-    }
-}
-
-#[test]
-fn a_prefixed_join_keeps_the_prefix_when_there_are_no_pieces() {
+fn an_inspected_list_keeps_its_brackets_at_every_length() {
     let source = r"
     main!(host) -> (
       read = host.stdin.read_to_end!()
@@ -1509,30 +1456,11 @@ fn a_prefixed_join_keeps_the_prefix_when_there_are_no_pieces() {
     )
     ";
     let package = support::Package::new("range", source);
-    assert!(has_seeded_join(&package));
     for (input, expected) in [("", "[]\n"), ("a", "[0]\n"), ("abc", "[0, 1, 2]\n")] {
         let run = support::run_file(&package.entry(), input.as_bytes());
         assert_eq!(run.status, 0);
         assert_eq!(run.written, expected);
     }
-}
-
-#[test]
-fn a_split_piece_can_still_pass_through_a_join_unchanged() {
-    let source = r#"
-    main!(host) -> (
-      read = host.stdin.read_to_end!()
-      x = Str.from_ascii(read.ok_or([])).ok_or("")
-      inside = x.split("a").join(", ")
-      host.println!("[${inside}]")
-      host.exit!(0)
-    )
-    "#;
-    let package = support::Package::new("pieces", source);
-    assert!(!has_seeded_join(&package));
-    let run = support::run_file(&package.entry(), b"xyz");
-    assert_eq!(run.status, 0);
-    assert_eq!(run.written, "[xyz]\n");
 }
 
 #[test]
@@ -1599,44 +1527,6 @@ fn an_unshared_string_can_still_grow_in_place() {
 }
 
 #[test]
-fn a_private_string_builder_starts_with_its_callers_prefix() {
-    let source = r#"
-    write : (Nat, Str, Str) -> Str
-    write(0, out, _) -> out
-    write(n, out, piece) -> write(n - 1, out.concat(piece).concat("!"), piece)
-
-    main!(host) -> (
-      read = host.stdin.read_to_end!()
-      body = write(read.ok_or([]).len(), "", "ab")
-      host.print!("[".concat(body).concat("]"))
-      host.exit!(0)
-    )
-    "#;
-    let shared = source.replace("host.exit!", "host.print!(body)\n      host.exit!");
-    assert_eq!(
-        Emitted::of(Stage::Claims, source).count(Pattern::BufferExtend),
-        3
-    );
-    assert_eq!(
-        Emitted::of(Stage::Claims, &shared).count(Pattern::BufferExtend),
-        4
-    );
-    let doubled = source.replace("out.concat(piece)", "out.concat(out)");
-    let seeded = source.replace(r#"len(), """#, r#"len(), "x""#);
-    for (text, expected) in [
-        (source, "[ab!ab!]"),
-        (&shared, "[ab!ab!]ab!ab!"),
-        (&doubled, "[!!!]"),
-        (&seeded, "[xab!ab!]"),
-    ] {
-        let package = support::Package::new("builder", text);
-        let run = support::run_file(&package.entry(), b"ab");
-        assert_eq!(run.status, 0);
-        assert_eq!(run.written, expected);
-    }
-}
-
-#[test]
 fn seed_only_the_branch_that_builds_a_fresh_list() {
     let source = r#"
         main!(host) -> (
@@ -1685,88 +1575,6 @@ fn ascii_check_includes_the_initial_bytes_of_a_constant_tuple() {
     };
     assert_eq!(checks(source), 0);
     assert!(checks(&source.replace("[65]", "[255]")) > 0);
-}
-
-const PROJECTED_FIELDS: &str = r"
-        Counter : {key: Nat, count: Nat}
-        tick : Counter -> Counter
-        tick(Counter({key, count})) -> Counter({key, count: count + (key % 7)})
-        main!(host) -> (
-          args = host.args!()
-          n = args.len()
-          xs = List.range(n).map(|k| Counter({key: k + 8, count: 0}))
-          ys = List.range(n).fold(xs, |xs, _| xs.map(tick))
-          host.println!(ys.map(|c| c.count + (c.key % 7)).sum().inspect())
-          host.exit!(0)
-        )
-    ";
-
-#[test]
-fn projects_carried_fields_only_for_agreeing_readers() {
-    for (text, op, calls, answer) in [
-        (PROJECTED_FIELDS.to_owned(), "Nat.mod(", 3, "2\n"),
-        (PROJECTED_FIELDS.replace("% 7", "& 3"), "Nat.and(", 3, "0\n"),
-        (
-            PROJECTED_FIELDS.replace("c.key % 7", "c.key % 5"),
-            "Nat.mod(",
-            2,
-            "4\n",
-        ),
-        (
-            PROJECTED_FIELDS.replace("c.key % 7", "c.key"),
-            "Nat.mod(",
-            1,
-            "9\n",
-        ),
-    ] {
-        let package = support::Package::new("project-field", &text);
-        let result = support::faun(
-            &["emit", "barb", "--after=observed"],
-            &package.entry(),
-            &[],
-            b"",
-        );
-        assert_eq!(result.status, Some(0));
-        let sites = result
-            .stdout
-            .lines()
-            .filter(|line| {
-                line.contains(op)
-                    && (line.ends_with(", 7)") || line.ends_with(", 5)") || line.ends_with(", 3)"))
-            })
-            .count();
-        assert_eq!(sites, calls, "{text}");
-        let run = support::run_file(&package.entry(), &[]);
-        assert_eq!(run.status, 0);
-        assert_eq!(run.written, answer);
-    }
-}
-
-#[test]
-fn only_skips_the_scan_whose_input_survives() {
-    let package = support::Package::new(
-        "check-forward",
-        r#"
-        clean : Str -> Str
-        clean(s) -> s.split("x").join("y")
-        main!(host) -> (
-          args = host.args!()
-          n = args.len()
-          digits = List.range(6).map(|k| '0' + U8.wrap((k + n) % 10))
-          code = Str.from_ascii(digits).ok_or("")
-          host.println!(clean(code))
-          args = host.args!()
-          host.println!(clean(args.get(1).and_then(Str.from_utf8).ok_or("axb")))
-          host.exit!(0)
-        )
-    "#,
-    );
-    let result = support::faun(&["emit", "machine"], &package.entry(), &[], b"");
-    assert_eq!(result.status, Some(0));
-    assert_eq!(result.stdout.matches("call split_into.").count(), 1);
-    let run = support::run_file(&package.entry(), &[]);
-    assert_eq!(run.status, 0);
-    assert_eq!(run.written, "123456\nayb\n");
 }
 
 #[test]
@@ -1936,51 +1744,6 @@ fn a_private_product_maps_without_building_the_coordinate_list() {
     let package = support::Package::new("rectangle", source);
     let run = support::run_file(&package.entry(), b"ab");
     assert_eq!(run.written.trim(), "[0, 1, 10, 11, 20, 21]");
-}
-
-#[test]
-fn rectangular_maps_require_matching_strides_and_current_reads_to_overwrite() {
-    let source = "
-        import std.combinatorics {product2}
-
-        main!(host) -> (
-          args = host.args!()
-          h = Nat.from_utf8(args.get(1).ok_or([])).ok_or(2)
-          w = Nat.from_utf8(args.get(2).ok_or([])).ok_or(3)
-          n = Nat.from_utf8(args.get(3).ok_or([])).ok_or(6)
-          src = List.range(n).map(U8.wrap)
-          dst = product2(List.range(h), List.range(w)).map(|(y, x)| (
-            i = y * w + x
-            src.get(i).ok_or(99) + 1
-          ))
-          # Observe the length too so formatting cannot consume the map directly.
-          host.println!(dst.len().inspect())
-          host.println!(dst.inspect())
-          host.exit!(0)
-        )
-    ";
-    for (index, overwrites) in [
-        ("y * w + x", true),
-        ("y * (w + 1) + x", false),
-        ("x * h + y", false),
-        ("y * w + x - 1", false),
-    ] {
-        let text = source.replace("y * w + x", index);
-        let package = support::Package::new("pixels", &text);
-        let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
-        assert_eq!(result.status, Some(0), "{}", result.stderr);
-        assert_eq!(
-            result.stdout.contains(".indexed.destination("),
-            overwrites,
-            "{index}"
-        );
-    }
-    let package = support::Package::new("pixels", source);
-    for (length, expected) in [("6", "[1, 2, 3, 4, 5, 6]"), ("4", "[1, 2, 3, 4, 100, 100]")] {
-        let result = support::faun(&["run"], &package.entry(), &["2", "3", length], b"");
-        assert_eq!(result.status, Some(0), "{}", result.stderr);
-        assert_eq!(result.stdout.trim(), format!("6\n{expected}"));
-    }
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Linear equalities and upper bounds preserved on recursive edges.
 
 use crate::Bounds;
-use crate::octagon::{Bound, Domain, INFINITE, Sign, node};
+use crate::domain::{Bound, Domain, INFINITE, Sign, node};
 
 use super::{CONSTANT, Moved, OffsetLimit};
 use crate::solve::{ProductLimit, Thresholds};

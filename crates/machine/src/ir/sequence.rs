@@ -99,7 +99,6 @@ impl Held {
         Last {
             routine: self.buffer,
             code: None,
-            internal: false,
         }
     }
 }
@@ -253,10 +252,7 @@ impl<'a> Element<'a> {
     }
 
     fn claims(self) -> impl Iterator<Item = ((u64, u64), Last)> + 'a {
-        self.packed
-            .managed()
-            .zip(self.held.leaves.iter().copied())
-            .filter(|(_, last)| !last.internal)
+        self.packed.managed().zip(self.held.leaves.iter().copied())
     }
 
     /// The same, each with its index among the element's leaves.
@@ -265,12 +261,7 @@ impl<'a> Element<'a> {
         leaves
             .filter(|(_, leaf)| leaf.kind != super::packing::SCALAR)
             .map(|(at, _)| at)
-            .zip(self.claims_all())
-            .filter(|(_, (_, last))| !last.internal)
-    }
-
-    fn claims_all(self) -> impl Iterator<Item = ((u64, u64), Last)> + 'a {
-        self.packed.managed().zip(self.held.leaves.iter().copied())
+            .zip(self.claims())
     }
 
     /// What taking a claim to what an element holds depends on: how it is
@@ -1816,7 +1807,7 @@ impl Objects<'_> {
     }
 
     fn holds_claims(self, family: Family, shape: ShapeId) -> bool {
-        self.claims(family, shape).any(|last| !last.internal)
+        self.claims(family, shape).next().is_some()
     }
 
     fn held(self, family: Family, shape: ShapeId) -> Held {

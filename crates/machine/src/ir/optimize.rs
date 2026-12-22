@@ -76,11 +76,6 @@ pub(crate) fn optimize_lowering(
     let simplified = steady_words(simplified, word, &mut *watch);
     let shared = common::common(simplified);
     watch("common", &shared);
-    // A remainder a step past another is stepped from it.
-    let shared = word
-        .and_then(|word_bits| super::stepped::stepped(&shared, word_bits))
-        .unwrap_or(shared);
-    watch("stepped", &shared);
     // What a loop's rounds work out alike is worked out before it.
     let shared = word
         .filter(|&word_bits| word_bits >= UNROLLING_WORD)
@@ -177,9 +172,6 @@ pub(crate) fn optimize_runtime(
     let mut merged = super::merge_ifs(&shared, transfers, word_bits);
     watch("final-merge-ifs", &merged);
     super::sink::sink(&mut merged);
-    // A record's fields packed in one word cross a branch as the word.
-    let merged = super::unpack::unpack_late(&merged).unwrap_or(merged);
-    watch("unpack-late", &merged);
     merged
 }
 

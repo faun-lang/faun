@@ -1,9 +1,8 @@
 //! Record layout choices and function contracts where the pipeline makes them.
 
 use std::collections::{BTreeMap, BTreeSet};
-mod destinations;
+mod accesses;
 mod effects;
-mod families;
 mod memory;
 pub use effects::Effect as MemoryEffect;
 pub use memory::StorageSite;
@@ -22,8 +21,6 @@ use crate::targets::CallAbi;
 pub struct Report {
     abi: CallAbi,
     source_functions: BTreeMap<String, ResultStorage>,
-    destination_calls: Vec<destinations::Call>,
-    families: families::ReportFamilies,
     pub(in crate::ir) stored_lists: Vec<String>,
     stored_accesses: Vec<(String, String)>,
     values: Vec<ValueLayout>,
@@ -35,7 +32,6 @@ pub struct Report {
 #[derive(Debug)]
 struct ValueLayout {
     bounds: Vec<String>,
-    source: barb::TypeId,
     object: Option<TypeId>,
     name: String,
     form: &'static str,
@@ -89,13 +85,6 @@ pub struct FunctionReport {
 struct ResultStorage {
     facts: Vec<String>,
     pieces: Vec<Piece>,
-    destinations: Vec<Destination>,
-}
-
-#[derive(Clone, Debug)]
-struct Destination {
-    fields: Vec<String>,
-    storage: barb::Containment,
 }
 
 #[derive(Clone, Debug)]
@@ -208,7 +197,7 @@ impl Report {
         self.functions.iter().find(|function| function.name == name)
     }
 
-    /// Select a single named layout or function, including its destination calls.
+    /// Select a single named layout or function.
     /// A host routine or compiler helper shows only when named so.
     /// Returns `None` when the requested definition is absent from this report.
     #[must_use]
@@ -226,22 +215,18 @@ impl Report {
         for function in &mut self.functions {
             function.runtime = false;
         }
-        self.source_functions.retain(|key, storage| {
-            key == name && (!storage.pieces.is_empty() || !storage.destinations.is_empty())
-        });
+        self.source_functions
+            .retain(|key, storage| key == name && !storage.pieces.is_empty());
         self.variants
             .retain(|variant| variant.name == name || variant.original == name);
-        self.destination_calls.retain(|call| call.involves(name));
         if self.values.is_empty()
             && self.objects.is_empty()
             && self.functions.is_empty()
             && self.source_functions.is_empty()
             && self.variants.is_empty()
-            && self.destination_calls.is_empty()
         {
             return None;
         }
-        self.families.shown.clear();
         self.stored_lists.clear();
         self.stored_accesses
             .retain(|(function, _)| function == name);
@@ -260,20 +245,11 @@ impl Report {
             .iter()
             .map(|piece| describe_piece(source, piece))
             .collect();
-        let destinations = optimized
-            .destination_results(id)
-            .iter()
-            .map(|result| Destination {
-                fields: describe_path(source, &result.fields),
-                storage: result.storage,
-            })
-            .collect();
         self.source_functions.insert(
             name.to_owned(),
             ResultStorage {
                 facts: optimized.function_summary(id),
                 pieces,
-                destinations,
             },
         );
     }
@@ -350,8 +326,6 @@ impl Report {
             })
             .collect();
         self.objects.sort_by(|a, b| a.name.cmp(&b.name));
-        self.families
-            .finish(&self.values, &self.objects, config.word_bits);
     }
 
     /// Include variants that survived Barb's sweep.
@@ -479,7 +453,6 @@ fn describe_value(
         .or_else(|| range.map(|_| leaves.iter().map(|&class| bytes_of(class, word_bits)).sum()));
     Some(ValueLayout {
         bounds: demand.facts.field_summary(demand.program, ty),
-        source: ty,
         object: object_type(storage, leaves),
         name: source_name(demand.program, ty).to_owned(),
         form,

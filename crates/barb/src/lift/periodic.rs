@@ -139,7 +139,7 @@ impl Window {
     }
 
     // Each step saves one more result until the worker can rotate them.
-    pub(super) fn apply(&self, p: &mut Program, id: FnId, body: Body, result: TypeId) -> FnId {
+    pub(super) fn apply(&self, p: &mut Program, id: FnId, body: Body, result: TypeId) {
         let n = p.params(id).len();
         let mut current = id;
         for count in 1..=self.period {
@@ -159,7 +159,6 @@ impl Window {
         }
         let remaining = self.copy(p, body, current, self.period, n);
         p.replace_body(current, remaining);
-        current
     }
 
     fn copy(&self, p: &mut Program, body: Body, next: FnId, saved: usize, n: usize) -> Body {
