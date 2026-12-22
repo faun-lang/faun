@@ -2093,6 +2093,8 @@ impl Assembler {
         redundant
     }
 
+    /// The instruction before `end` that wrote `reg`, where nothing since has
+    /// changed the flags.
     fn flags_writer(&self, reg: Reg, end: usize) -> Option<usize> {
         let insts = self.code.insts();
         let mut at = end;
@@ -2110,6 +2112,16 @@ impl Assembler {
                 | Inst::Load { dst, .. }
                 | Inst::LoadIndexed { dst, .. }
                 | Inst::LoadFrame { dst, .. }
+                | Inst::Scale { dst, .. }
+                | Inst::Add3 { dst, .. }
+                | Inst::ScaledAdd { dst, .. }
+                | Inst::MoveIf { dst, .. }
+                | Inst::LoadConstant { dst, .. }
+                | Inst::Float { dst, .. }
+                | Inst::FloatLoad { dst, .. }
+                | Inst::FloatWithConstant { dst, .. }
+                | Inst::FloatBits { dst, .. }
+                | Inst::Truncate { dst, .. }
                     if dst != reg => {}
                 Inst::SetIf { dst, .. }
                 | Inst::Narrow { dst, .. }
@@ -2501,6 +2513,33 @@ mod tests {
         assert_eq!(program.instructions().len(), 6);
         assert_eq!(program.instructions()[3], test(Reg::Rdx, 32));
         assert_eq!(program.instructions()[5], test(Reg::Rsi, 64));
+    }
+
+    /// A count taken down before a float is added is still known to be zero
+    /// or not after it. An address written over the count is not the count.
+    #[test]
+    fn drops_test_past_what_leaves_the_flags() {
+        for (address, dropped) in [(Reg::Rcx, true), (Reg::Rax, false)] {
+            let mut builder = Assembler::default();
+            builder.alu_immediate(Alu::Subtract, Reg::Rax, 1, 32);
+            builder.push(Inst::Float {
+                float: barb::float::Float {
+                    format: barb::float::Format::Binary64,
+                    operation: barb::float::Operation::Add,
+                },
+                dst: Reg::Xmm1,
+                left: Reg::Xmm1,
+                right: Some(Reg::Xmm0),
+            });
+            builder.push(Inst::Add3 {
+                dst: address,
+                base: Reg::Rdx,
+                index: None,
+                plus: 8,
+            });
+            builder.alu(Alu::Test, Reg::Rax, Reg::Rax, 32);
+            assert_eq!(builder.drop_zero_test(Reg::Rax, 32), dropped);
+        }
     }
 
     /// A shift by a constant has set the flags a test would, as long as the
