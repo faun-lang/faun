@@ -393,6 +393,9 @@ impl Unexpected<'_> {
                     self.text(-1)
                 ))
             }
+            Kind::Plus if !self.follows_operand() && self.begins_operand(1) => {
+                Some("remove the `+`".to_owned())
+            }
             Kind::Number | Kind::Decimal if self.kind(-1) == Some(Kind::Dot) => {
                 Some("destructure a tuple with a pattern: `(first, _) = …`".to_owned())
             }

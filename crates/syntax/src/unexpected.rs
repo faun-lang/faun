@@ -7,6 +7,7 @@ use super::ast::Span;
 use super::error::{Advised, SyntaxError};
 use super::grammar::{can_begin_expr, is_name};
 use super::lex::{BYTE_ORDER_MARK, Kind, Token};
+use super::literal::decode_text;
 
 pub(crate) struct Unexpected<'a> {
     pub(crate) tokens: &'a [Token],
@@ -29,6 +30,7 @@ impl Unexpected<'_> {
             .or_else(|| self.braced_block())
             .or_else(|| self.foreign())
             .or_else(|| self.misplaced_dot())
+            .or_else(|| self.decimal_in_another_base())
             .or_else(|| self.unfinished_decimal())
     }
 
@@ -227,6 +229,8 @@ impl Unexpected<'_> {
             }
             Some('`') => SyntaxError::new(token.span(), "unknown character `` ` ``")
                 .help("write a string in double quotes: `\"text\"`"),
+            Some('~') => SyntaxError::new(token.span(), "unknown character `~`")
+                .help("write `!` before the value: `!x`"),
             Some(character) if !character.is_ascii_graphic() => {
                 unknown_character(token.span(), character)
             }
@@ -277,6 +281,17 @@ impl Unexpected<'_> {
         };
         let text = &line[1..=length];
         let span = Span::new(index(start), index(start) + length + 2);
+        if text == "\\" {
+            return SyntaxError::new(token.span(), "this character needs a closing `'`")
+                .note(r"`\'` is a quote, not a backslash")
+                .help(r"write a backslash as `'\\'`");
+        }
+        if let Err(mut error) = decode_text(text) {
+            error.span.start += start + 1;
+            error.span.end += start + 1;
+            error.late = None;
+            return error;
+        }
         if text.is_empty() {
             return SyntaxError::new(span, "this character is empty")
                 .help("write an empty string in double quotes: `\"\"`");
@@ -322,6 +337,9 @@ impl Unexpected<'_> {
             return None;
         }
         let digits = self.text(-2);
+        if has_radix(digits) {
+            return Some(based_decimal(self.span(-2, -1)));
+        }
         Some(
             SyntaxError::new(
                 self.span(-2, -1),
@@ -329,6 +347,17 @@ impl Unexpected<'_> {
             )
             .help(format!("write `{digits}.0`")),
         )
+    }
+
+    /// `0x1.8p3`, whose digits after the point are no member.
+    fn decimal_in_another_base(&self) -> Option<SyntaxError> {
+        let is_decimal = self.kind(-2) == Some(Kind::Number)
+            && self.kind(-1) == Some(Kind::Dot)
+            && self.touches(-2)
+            && self.touches(-1)
+            && self.text(0).starts_with(|c: char| c.is_ascii_digit())
+            && has_radix(self.text(-2));
+        is_decimal.then(|| based_decimal(self.span(-2, 0)))
     }
 
     fn misplaced_section(&self) -> SyntaxError {
@@ -492,6 +521,15 @@ const fn is_invisible(character: char) -> bool {
             | '\u{ffa0}'
             | '\u{e0000}'..='\u{e0fff}'
     )
+}
+
+fn has_radix(numeral: &str) -> bool {
+    numeral.starts_with("0x") || numeral.starts_with("0b")
+}
+
+fn based_decimal(span: Span) -> SyntaxError {
+    SyntaxError::new(span, "this numeral cannot contain `.`")
+        .help("write a decimal in base 10: `1.5`")
 }
 
 fn unreadable_numeral(span: Span, text: &str) -> SyntaxError {

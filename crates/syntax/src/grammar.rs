@@ -1639,6 +1639,7 @@ impl Parser<'_> {
             _ => {}
         }
         let member = self.any_name()?;
+        self.not_an_exponent(before, value, member)?;
         let start = self.tree[value].span;
         if self.peek() != Kind::CallParen {
             return Ok(self.add(
@@ -1658,6 +1659,29 @@ impl Parser<'_> {
                 arguments,
             },
         ))
+    }
+
+    /// `1.e5` reads the member `e5` of `1`, which no numeral has.
+    fn not_an_exponent(&self, before: Kind, value: ExprId, member: Token) -> Parsed<()> {
+        let digits = member.text(self.source).strip_prefix(['e', 'E']);
+        let is_exponent = digits
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+        let Expr { span, kind } = self.tree[value];
+        if !is_exponent
+            || before != Kind::Number
+            || !matches!(kind, ExprKind::Number(_))
+            || span.end + 1 != member.start
+        {
+            return Ok(());
+        }
+        let whole = span.text(self.source);
+        let exponent = member.text(self.source);
+        Err(SyntaxError::late(
+            LateCheck::Literal,
+            span.through(member.span()),
+            "this decimal needs a digit after its `.`",
+        )
+        .help(format!("write `{whole}.0{exponent}`")))
     }
 
     /// The record after `.` is checked to be one without a base once the

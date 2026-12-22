@@ -1,0 +1,4 @@
+letter = '\x41'
+backslash = '\'
+braces = '\u41'
+lines = '\n\n'

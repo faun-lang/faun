@@ -1,0 +1,6 @@
+binary = 0b2
+hexadecimal = 0xG
+fraction = 0b1.1
+hexadecimal_fraction = 0x1.8p3
+positive = +5
+unfinished = 0x1.

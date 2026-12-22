@@ -470,6 +470,7 @@ impl Lexer<'_> {
                 self.at += 1;
             }
             if self.at == digits {
+                self.eat_word_chars();
                 return Kind::Error;
             }
         } else {
@@ -785,6 +786,7 @@ mod tests {
         assert_eq!(kinds("0x1e5")[..2], [Kind::Number, Kind::Eof]);
         assert_eq!(kinds("0xffTrue")[0], Kind::Error);
         assert_eq!(kinds("0x")[0], Kind::Error);
+        assert_eq!(kinds("0b2")[..2], [Kind::Error, Kind::Eof]);
     }
 
     #[test]
