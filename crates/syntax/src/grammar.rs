@@ -416,6 +416,9 @@ impl Parser<'_> {
                     failures += 1;
                     if !follows_failure {
                         failed_column = Some(self.unexpected().column(start));
+                        // The lines of an unclosed block are read again as
+                        // the file's own.
+                        self.errors.retain(|earlier| earlier.span != error.span);
                         self.errors.push(error);
                     }
                     self.recover(start, marks, failures, enclosing);
