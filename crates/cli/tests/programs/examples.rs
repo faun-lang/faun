@@ -1213,7 +1213,7 @@ fn sleep_never_wakes_early() {
            start = clock.now!()
            slept = clock.sleep!(Duration.of_milliseconds(20))
            after = clock.now!()
-           deadline = after.plus(Duration.of_milliseconds(10))
+           deadline = after.shift(Duration.of_milliseconds(10))
            until = clock.sleep_until!(deadline)
            done = clock.now!()
            past = clock.sleep_until!(start)

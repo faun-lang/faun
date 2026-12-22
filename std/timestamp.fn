@@ -43,22 +43,15 @@ Timestamp : [Timestamp(Int)].(
   expect Timestamp.of_unix_seconds(5).since(Timestamp.of_unix_seconds(2)) == Duration.of_seconds(3)
   expect Timestamp.of_unix_seconds(2).since(Timestamp.of_unix_seconds(5)) == Duration.of_seconds(-3)
 
-  # Returns the moment shifted forward by the duration.
+  # Returns the moment shifted by the given duration.
   #
-  # A negative length gives an earlier moment. It never overflows. See also
-  # `minus`.
-  plus : (Timestamp, Duration) -> Timestamp
-  plus(Timestamp(at), duration) -> Timestamp(at + duration.to_nanoseconds())
-  expect Timestamp.unix_epoch.plus(Duration.of_milliseconds(1500)) == Timestamp.of_unix_milliseconds(1500)
-  expect Timestamp.unix_epoch.plus(Duration.of_seconds(-1)) == Timestamp.of_unix_seconds(-1)
-
-  # Returns the moment shifted back by the duration.
-  #
-  # A negative length gives a later moment. See also `plus`.
-  minus : (Timestamp, Duration) -> Timestamp
-  minus(at, duration) -> at.plus(duration.neg())
-  expect Timestamp.unix_epoch.minus(Duration.of_seconds(1)) == Timestamp.of_unix_seconds(-1)
-  expect Timestamp.unix_epoch.minus(Duration.of_seconds(-1)) == Timestamp.of_unix_seconds(1)
+  # A negative duration moves the moment back. The result never overflows.
+  shift : (Timestamp, Duration) -> Timestamp
+  shift(Timestamp(at), duration) -> Timestamp(at + duration.to_nanoseconds())
+  expect Timestamp.unix_epoch.shift(Duration.of_milliseconds(1500)) == Timestamp.of_unix_milliseconds(1500)
+  expect Timestamp.unix_epoch.shift(-Duration.of_seconds(1)) == Timestamp.of_unix_seconds(-1)
+  expect Timestamp.unix_epoch.shift(Duration.zero) == Timestamp.unix_epoch
+  expect Timestamp.unix_epoch.shift(Duration.of_seconds(-3)).since(Timestamp.unix_epoch) == Duration.of_seconds(-3)
 
   # Returns how many nanoseconds the moment is after the epoch, exactly.
   #

@@ -792,12 +792,12 @@ Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, o
   # hour.
   plus : (Zoned, Span) -> Result(Zoned, [OutOfRange])
   plus(Zoned(z), span) if !span.has_calendar_units() then
-    zoned_at(z.timestamp.plus(Duration.of_nanoseconds(span.time_nanoseconds())), z.time_zone)
+    zoned_at(z.timestamp.shift(Duration.of_nanoseconds(span.time_nanoseconds())), z.time_zone)
   plus(Zoned(z), span) -> (
     DateTime(date, time) = z.datetime
     moved = shifted(date, span.calendar_months(), span.calendar_days())?
     Zoned(landed) = DateTime(moved, time).to_zoned(z.time_zone)?
-    zoned_at(landed.timestamp.plus(Duration.of_nanoseconds(span.time_nanoseconds())), z.time_zone)
+    zoned_at(landed.timestamp.shift(Duration.of_nanoseconds(span.time_nanoseconds())), z.time_zone)
   )
 
   minus : (Zoned, Span) -> Result(Zoned, [OutOfRange])
