@@ -30,6 +30,7 @@ macro_rules! listed {
 }
 
 pub mod ast;
+mod block_line;
 mod error;
 mod foreign;
 mod grammar;

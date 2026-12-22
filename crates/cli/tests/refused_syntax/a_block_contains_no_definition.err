@@ -1,0 +1,74 @@
+error: this block cannot contain a definition
+ --> a_block_contains_no_definition.fn:3:3
+  |
+3 |   double(x) -> x * 2
+  |   ^^^^^^^^^
+  |
+  = help: bind a lambda: `double = |x| …`
+  = help: define the function outside the block
+
+error: this block cannot contain a definition
+ --> a_block_contains_no_definition.fn:7:3
+  |
+7 |   add(a, _) -> a + n
+  |   ^^^^^^^^^
+  |
+  = help: bind a lambda: `add = |a, _| …`
+  = help: define the function outside the block
+
+error: this block cannot contain a definition
+  --> a_block_contains_no_definition.fn:12:3
+   |
+12 |   sum(k) ->
+   |   ^^^^^^
+   |
+   = help: define the function outside the block
+
+error: this block cannot contain a definition
+  --> a_block_contains_no_definition.fn:19:3
+   |
+19 |   is_zero(0) -> True
+   |   ^^^^^^^^^^
+   |
+   = help: define the function outside the block
+
+error: this block cannot contain a definition
+  --> a_block_contains_no_definition.fn:24:3
+   |
+24 |   greet!(out) -> out.println!(name)
+   |   ^^^^^^^^^^^
+   |
+   = help: define the function outside the block
+
+error: this block cannot contain a definition
+  --> a_block_contains_no_definition.fn:29:3
+   |
+29 |   half(x) if x > 1 then x / 2
+   |   ^^^^^^^
+   |
+   = help: bind a lambda: `half = |x| …`
+   = help: define the function outside the block
+
+error: this lambda needs its parameters between bars
+  --> a_block_contains_no_definition.fn:33:9
+   |
+33 |   add = (a, b) -> a + b
+   |         ^^^^^^
+   |
+   = help: write `add = |a, b| …`
+
+error: this lambda needs its parameters between bars
+  --> a_block_contains_no_definition.fn:38:12
+   |
+38 |   double = x -> x * 2
+   |            ^
+   |
+   = help: write `double = |x| …`
+
+error: function `add` needs its parameters beside its name
+  --> a_block_contains_no_definition.fn:41:7
+   |
+41 | add = (a, b) -> a + b
+   |       ^^^^^^
+   |
+   = help: write `add(a, b) -> …`

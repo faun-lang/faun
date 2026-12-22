@@ -16,10 +16,11 @@ use super::ast::{
     HeaderValue, ImportDecl, Imported, Name, Numeral, NumeralKind, Pooled, Results, Run, Span,
     StringPart, Tree, Type, TypeField, TypeId, UnaryOp, WrittenArrow,
 };
+use super::block_line::{BlockLine, arrow_parameters};
 use super::error::{Advised, LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
 use super::lines::{self, Grouped, Grouping, Line, MethodBlock, Read, Typed, WhereList, Written};
-use super::unexpected::{Unexpected, unclosed};
+use super::unexpected::Unexpected;
 
 type Parsed<T> = Result<T, SyntaxError>;
 
@@ -526,13 +527,16 @@ impl Parser<'_> {
         match self.peek() {
             Kind::Colon => {
                 self.bump();
-                Ok(Line::Typed(head, self.typed()?))
+                let typed = self.typed()?;
+                self.no_value_after(head)?;
+                Ok(Line::Typed(head, typed))
             }
             Kind::KwIf | Kind::Arrow => self.clause(head),
             Kind::Eq => {
                 self.bump();
                 let value = self.expr()?;
                 self.no_binding_after()?;
+                self.no_arrow_after(head, value)?;
                 Ok(Line::Value { head, value })
             }
             // `a.add : …` on its own line is a constraint after a line that
@@ -751,6 +755,36 @@ impl Parser<'_> {
             }));
         }
         Ok(())
+    }
+
+    /// A value written `(a, b) -> …`, as another language's lambda.
+    fn no_arrow_after(&self, head: ExprId, value: ExprId) -> Parsed<()> {
+        if self.peek() != Kind::Arrow || !matches!(self.tree[head].kind, ExprKind::Name(_)) {
+            return Ok(());
+        }
+        let Some(parameters) = arrow_parameters(&self.tree, value, self.source) else {
+            return Ok(());
+        };
+        let name = self.tree[head].span.text(self.source);
+        Err(SyntaxError::new(
+            self.tree[value].span,
+            format!("function `{name}` needs its parameters beside its name"),
+        )
+        .help(format!("write `{name}({parameters}) -> …`")))
+    }
+
+    fn no_value_after(&self, head: ExprId) -> Parsed<()> {
+        if self.peek() != Kind::Eq || !matches!(self.tree[head].kind, ExprKind::Name(_)) {
+            return Ok(());
+        }
+        let name = self.tree[head].span.text(self.source);
+        Err(SyntaxError::new(
+            self.current.span(),
+            format!("signature `{name}` cannot have a value"),
+        )
+        .help(format!(
+            "write the value on its own line, below the signature: `{name} = …`"
+        )))
     }
 
     /// After a leading `if` and its condition, `return` makes the line an
@@ -1861,7 +1895,11 @@ impl Parser<'_> {
     fn parenthesized(&mut self) -> Parsed<ExprId> {
         let is_match = self.at > 0 && self.tokens[self.at - 1].kind == Kind::KwIs;
         let open = self.bump();
+        let begins_block = !is_match && self.breaks_line();
         let first = self.statement()?;
+        if begins_block {
+            self.not_a_definition(open, first)?;
+        }
         match self.peek() {
             Kind::Comma => {
                 let first = value_of(&self.tree, first, "this tuple")
@@ -1871,15 +1909,7 @@ impl Parser<'_> {
             // `->` is here so that the arm can say it needs `then`. Only
             // `is` takes arms with guards: elsewhere an `if` begins a line.
             Kind::KwThen | Kind::KwReturn | Kind::Arrow => {
-                // A line beginning `return` goes on with the one before.
-                if self.peek() == Kind::KwReturn && self.breaks_line() {
-                    return Err(SyntaxError::late(
-                        LateCheck::LineAsMember,
-                        self.current.span(),
-                        "this `return` needs a condition",
-                    )
-                    .help("remove `return`: a body returns its last value"));
-                }
+                self.not_a_bare_return()?;
                 let first = value_of(&self.tree, first, "this arm's pattern")?;
                 self.arms(open, first)
             }
@@ -1899,6 +1929,19 @@ impl Parser<'_> {
                 Ok(self.add(open.span().through(close.span()), ExprKind::Paren(first)))
             }
         }
+    }
+
+    /// A line beginning `return` goes on with the one before.
+    fn not_a_bare_return(&self) -> Parsed<()> {
+        if self.peek() != Kind::KwReturn || !self.breaks_line() {
+            return Ok(());
+        }
+        Err(SyntaxError::late(
+            LateCheck::LineAsMember,
+            self.current.span(),
+            "this `return` needs a condition",
+        )
+        .help("remove `return`: a body returns its last value"))
     }
 
     /// A condition begins its pattern's line.
@@ -1992,17 +2035,27 @@ impl Parser<'_> {
             let statement = self.statement()?;
             self.stacks.statements.push(statement);
         }
-        // A clause's `->` and a signature's `:` never appear inside a block,
-        // so this block was never closed and ran into the next item.
-        if matches!(self.peek(), Kind::Arrow | Kind::Colon) {
-            return Err(unclosed(open, self.source));
-        }
+        let last = *self.stacks.statements.last().expect("a block has a line");
+        self.not_a_definition(open, last)?;
         self.note("a new line");
         let close = self.expect(Kind::RParen, "`)`")?;
         let lines =
             lines::statements(&mut self.tree, &self.stacks.statements[mark..], self.source)?;
         self.stacks.statements.truncate(mark);
         Ok(self.add(open.span().through(close.span()), ExprKind::Block(lines)))
+    }
+
+    /// Only a file or a type contains definitions, so one read as a block's
+    /// line is reported as itself.
+    fn not_a_definition(&self, open: Token, read: Written) -> Parsed<()> {
+        let line = BlockLine {
+            tree: &self.tree,
+            source: self.source,
+            open,
+            read,
+            rest: &self.tokens[self.at..],
+        };
+        line.definition().map_or(Ok(()), Err)
     }
 
     fn string(&mut self) -> Parsed<ExprId> {
@@ -2338,16 +2391,14 @@ enum Operand {
 
 /// A binding and an early-return line may appear only as a block's lines.
 fn value_of(tree: &Tree, line: Written, what: &str) -> Parsed<ExprId> {
-    let (span, found) = match line {
+    let found = match line {
         Written::Value(value) => return Ok(value),
-        Written::Binding { pattern, value } => {
-            (tree[pattern].span.through(tree[value].span), "a binding")
-        }
-        Written::Else { span, .. } | Written::If { span, .. } => (span, "an early return"),
+        Written::Binding { .. } => "a binding",
+        Written::Else { .. } | Written::If { .. } => "an early return",
     };
     Err(SyntaxError::late(
         LateCheck::LineAsMember,
-        span,
+        line.span(tree),
         format!("{what} cannot contain {found}"),
     ))
 }

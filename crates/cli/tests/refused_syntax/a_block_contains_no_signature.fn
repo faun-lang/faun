@@ -1,0 +1,16 @@
+signed(n) -> (
+  m : Nat
+  m = n + 1
+  m
+)
+typed(n) -> (
+  m = n + 1
+  k : Nat = m * 2
+  k
+)
+declared(n) -> (
+  m = n + 1
+  Color : [Red, Green]
+  m
+)
+limit : Nat = 5

@@ -99,6 +99,16 @@ pub(crate) enum Written {
     },
 }
 
+impl Written {
+    pub(crate) fn span(self, tree: &Tree) -> Span {
+        match self {
+            Self::Value(value) => tree[value].span,
+            Self::Binding { pattern, value } => tree[pattern].span.through(tree[value].span),
+            Self::Else { span, .. } | Self::If { span, .. } => span,
+        }
+    }
+}
+
 pub(crate) fn is_type_name(name: Name, source: &str) -> bool {
     name.is_capitalised(source)
 }

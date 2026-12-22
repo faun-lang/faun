@@ -787,6 +787,15 @@ impl Tree {
         }
     }
 
+    /// Whether a line may be this value alone. A `?` may return early, so its
+    /// line does something.
+    #[must_use]
+    pub fn may_stand_alone(&self, value: ExprId, source: &str) -> bool {
+        self.is_unit_valued(value)
+            || self.is_effect_call(value, source)
+            || matches!(self[self.bare(value)].kind, ExprKind::Try(_))
+    }
+
     /// Whether a value on a line of its own continues with `{}` rather than
     /// being evaluated for its effect.
     #[must_use]
