@@ -36,6 +36,7 @@ const ALIGNED: u32 = 16;
 /// loader supplies.
 fn pack(program: &mut Program) {
     let named = named(program);
+    let within_table = within_table(program);
     let zeroed = zeroed(program);
     let (mut data, mut globals) = (Vec::new(), Vec::new());
     let mut spans: Vec<Span> = program.spans.iter().copied().collect();
@@ -56,8 +57,10 @@ fn pack(program: &mut Program) {
                 Origin::Data => (&program.data, &mut data),
                 Origin::Globals => (&program.globals, &mut globals),
             };
-            let alignment = 1 << span.start.trailing_zeros().min(ALIGNED.trailing_zeros());
-            to.resize(to.len().next_multiple_of(alignment), 0);
+            if !within_table.contains(&at) {
+                let alignment = 1 << span.start.trailing_zeros().min(ALIGNED.trailing_zeros());
+                to.resize(to.len().next_multiple_of(alignment), 0);
+            }
             let (start, len) = range(span);
             span.start = u32::try_from(to.len()).expect("no longer than it was");
             to.extend_from_slice(&from[start..start + len]);
@@ -70,6 +73,18 @@ fn pack(program: &mut Program) {
     program.globals = globals;
 }
 
+/// The slots of the table of cell sizes after its first. `cell.sweep` walks the
+/// table by stride, so each must follow the last without padding.
+fn within_table(program: &Program) -> std::ops::Range<usize> {
+    program
+        .kept_heap
+        .and_then(|heap| heap.runs)
+        .map_or(0..0, |runs| {
+            let first = runs.slots.index();
+            first + 1..first + runs.count
+        })
+}
+
 /// Which data an instruction addresses.
 fn named(program: &Program) -> Vec<bool> {
     let mut named = vec![false; program.spans.len()];
@@ -79,13 +94,10 @@ fn named(program: &Program) -> Vec<bool> {
             named[data.index()] = true;
         }
     }
-    // cell.sweep walks the whole table by stride from its first slot.
-    // A slot without a direct cell.take can still be read and written.
-    if let Some(runs) = program.kept_heap.and_then(|heap| heap.runs) {
-        let first = runs.slots.index();
-        if named[first] {
-            named[first..first + runs.count].fill(true);
-        }
+    // The sweep reads and writes a slot without a direct cell.take too.
+    let rest = within_table(program);
+    if !rest.is_empty() && named[rest.start - 1] {
+        named[rest].fill(true);
     }
     named
 }
