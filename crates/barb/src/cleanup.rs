@@ -7,6 +7,7 @@
 //! Clearing a slot before updating its element can also let the element reuse
 //! its buffer. The rewrite requires that no remaining view retain the slot.
 
+use super::facts::Recognised;
 use super::program::FunctionBody;
 use super::terms::TermArena;
 use rustc_hash::FxHashMap as HashMap;
@@ -18,11 +19,7 @@ use super::{
 
 pub(super) fn cleanup(program: &mut Program) {
     let recognised = program.recognised().clone();
-    let mut inert = Inert {
-        pure: super::calls::pure(program, &recognised),
-        sequences: recognised.sequences.clone(),
-        known: HashMap::default(),
-    };
+    let mut inert = Inert::of(program, &recognised);
     let mut rewrite = Rewrite {
         source: program,
         terms: TermArena::default(),
@@ -96,13 +93,23 @@ impl Read {
     }
 }
 
-struct Inert {
-    pure: Vec<bool>,
+/// Which expressions may go unevaluated where nothing reads them.
+pub(super) struct Inert {
+    /// Indexed by definition: see [`super::calls::pure`].
+    pub(super) pure: Vec<bool>,
     sequences: Vec<Option<SequenceOperation>>,
     known: HashMap<ExprId, bool>,
 }
 
 impl Inert {
+    pub(super) fn of(program: &Program, recognised: &Recognised) -> Self {
+        Self {
+            pure: super::calls::pure(program, recognised),
+            sequences: recognised.sequences.clone(),
+            known: HashMap::default(),
+        }
+    }
+
     fn writes(&self, called: FnId) -> bool {
         matches!(
             self.sequences[called.index()],
@@ -122,7 +129,7 @@ impl Inert {
         )
     }
 
-    fn is(&mut self, program: &Program, id: ExprId) -> bool {
+    pub(super) fn is(&mut self, program: &Program, id: ExprId) -> bool {
         if let Some(&known) = self.known.get(&id) {
             return known;
         }
