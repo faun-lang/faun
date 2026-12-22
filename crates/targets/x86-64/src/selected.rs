@@ -683,6 +683,44 @@ mod tests {
     }
 
     #[test]
+    fn a_step_back_that_cannot_wrap_is_a_displacement() {
+        use crate::machine::Inst;
+        for (least, displacement) in [(1, -1), (0, 0)] {
+            let (mut program, main) = Program::new("main");
+            let bits = Class::fixed(32);
+            let index = Class::Bounded(barb::Bounds {
+                low: least,
+                high: Some(1000),
+            });
+            let before = program.declare("before", &[Class::Address, index], &[Class::fixed(8)]);
+            program.define(before, |b, params| {
+                let one = b.constant(Class::Word, 1);
+                let back = b.binary_at(bits, Binary::Sub, params[1], one);
+                let back = b.convert(Class::Word, back);
+                let base = b.convert(Class::Word, params[0]);
+                let at = b.binary(Binary::Add, base, back);
+                let at = b.convert(Class::Address, at);
+                let byte = b.load(Width::Byte, at, Offset::Bytes(0));
+                b.ret(&[byte]);
+            });
+            program.define(main, |b, _| {
+                let zero = b.constant(Class::Word, 0);
+                b.ret(&[zero]);
+            });
+            let code = select_and_allocate(&program).unwrap();
+            let displacements: Vec<i32> = code
+                .instructions()
+                .iter()
+                .filter_map(|inst| match *inst {
+                    Inst::LoadIndexed { displacement, .. } => Some(displacement),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(displacements, [displacement], "from {least}");
+        }
+    }
+
+    #[test]
     fn keeps_slot_base_add_when_displacement_would_widen() {
         use crate::machine::Inst;
         let code = indexed_slot(96);

@@ -507,7 +507,7 @@ fn test(source: &Program, region: RegionId, outermost: bool) -> Option<Test> {
     })
 }
 
-/// Whether `arm` writes nothing and then breaks or returns, or answers a
+/// Whether `arm` makes no more than an empty list and then breaks or returns, or answers a
 /// branch whose answer is `handed_on` out of the loop.
 fn leaves_at_once(source: &Program, arm: RegionId, handed_on: bool) -> bool {
     let leaves = match source.region(arm).terminator.map(|end| end.exit) {
@@ -516,9 +516,9 @@ fn leaves_at_once(source: &Program, arm: RegionId, handed_on: bool) -> bool {
         _ => false,
     };
     leaves
-        && source
-            .walk(arm)
-            .all(|(op, results)| writes_nothing(source, op, results))
+        && source.walk(arm).all(|(op, results)| {
+            matches!(op, Op::BufferEmpty { .. }) || writes_nothing(source, op, results)
+        })
 }
 
 /// Whether `op` is a number of one word worked out from others, writing

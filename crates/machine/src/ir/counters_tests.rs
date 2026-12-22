@@ -335,8 +335,9 @@ fn strided_sum(word_bits: u16, limit: u64, step: u8, class: Class) -> Program {
 fn advances_independent_reads_without_losing_the_sum() {
     for bits in [32, 64] {
         for (limit, step) in [(0, 2), (3, 0), (3, 2)] {
-            for (class, products) in [(Class::fixed(16), 0), (Class::Word, 1)] {
-                // A full word times 24 can alias the end address before the limit.
+            // A full word times 24 can alias the end address before the limit,
+            // but only past more reads than there are addresses.
+            for class in [Class::fixed(16), Class::Word] {
                 let source = strided_sum(bits, limit, step, class);
                 let value = counters(&source);
                 validate(&value).unwrap();
@@ -352,7 +353,7 @@ fn advances_independent_reads_without_losing_the_sum() {
                             }
                         ))
                         .count(),
-                    products
+                    0
                 );
                 for p in [&source, &value] {
                     let result = super::evaluate::evaluate(
@@ -1089,5 +1090,212 @@ fn keeps_a_counter_a_word_holds_over_a_wider_one() {
     if let Some(together) = counters::together::together(&program) {
         validate(&together).unwrap();
         assert_eq!(carried(&together), [3]);
+    }
+}
+
+/// How a loop of [`elements`] reads its table.
+#[derive(Clone, Copy, PartialEq)]
+enum Addressed {
+    /// At `table + (start + at) * 2`.
+    FromAStart,
+    /// The same, summing `start + at` too.
+    AndSumsTheIndex,
+    /// At `table + at * 2`.
+    FromItsTable,
+}
+
+/// The sum of the elements a loop reads at 0, 1, 3 and 6 past the first:
+/// steps that change, so that no address is stepped in the index's place.
+fn elements(reads: Addressed) -> Program {
+    let (mut p, main) = Program::new("main");
+    let table: Vec<u8> = (1..=10_u16).flat_map(u16::to_le_bytes).collect();
+    let table = p.intern(&table);
+    p.define(main, |b, _| {
+        let table = b.address_of(table);
+        let table = b.convert(Class::Word, table);
+        let two = b.constant(Class::Word, 2);
+        let second = b.binary(Binary::Add, table, two);
+        let start = byte_at(b, second);
+        let zero = b.constant(Class::Word, 0);
+        let one = b.constant(Class::Word, 1);
+        let result = b.loop_(&[zero, one, zero], &[Class::Word], |b, now| {
+            let (at, step, mut sum) = (now[0], now[1], now[2]);
+            let ten = b.constant(Class::Word, 10);
+            let done = b.compare(Relation::Equal, at, ten);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let index = match reads {
+                Addressed::FromItsTable => at,
+                Addressed::FromAStart | Addressed::AndSumsTheIndex => {
+                    b.binary(Binary::Add, start, at)
+                }
+            };
+            let offset = b.shift(Class::Word, super::Direction::Up, index, 1);
+            let address = b.binary(Binary::Add, table, offset);
+            let address = b.convert(Class::Address, address);
+            let read = b.load_as(Width::Bits16, address, Offset::Bytes(0), Class::fixed(16));
+            let read = b.convert(Class::Word, read);
+            sum = b.binary(Binary::Add, sum, read);
+            if reads == Addressed::AndSumsTheIndex {
+                sum = b.binary(Binary::Add, sum, index);
+            }
+            let next = b.binary(Binary::Add, at, step);
+            let one = b.constant(Class::Word, 1);
+            let step = b.binary(Binary::Add, step, one);
+            b.continue_(&[next, step, sum]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+/// How many sums each round of the entry's loops works out.
+fn sums_a_round(p: &Program) -> usize {
+    let entry = p.function(p.entry()).body().unwrap();
+    p.every(entry)
+        .filter_map(|op| match *op {
+            Op::Loop { body, .. } => Some(body),
+            _ => None,
+        })
+        .flat_map(|body| p.every(body))
+        .filter(|op| {
+            matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Add,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+#[test]
+fn an_element_is_read_from_a_base_outside_the_loop() {
+    let source = elements(Addressed::FromAStart);
+    validate(&source).unwrap();
+    let based = super::hoist_bases(&source).expect("a table and a start to sum");
+    let based = super::prune(&based);
+    validate(&based).unwrap();
+    assert_eq!(returned(&source, source.entry()), [22_u8.into()]);
+    assert_eq!(returned(&based, based.entry()), [22_u8.into()]);
+    assert_eq!(sums_a_round(&based) + 1, sums_a_round(&source));
+}
+
+/// An index read besides is summed all the same, and a table alone is
+/// already one register.
+#[test]
+fn an_address_with_no_sum_to_save_stays() {
+    for (reads, sum) in [
+        (Addressed::AndSumsTheIndex, 22 + 18_u8),
+        (Addressed::FromItsTable, 14),
+    ] {
+        let source = elements(reads);
+        assert_eq!(returned(&source, source.entry()), [sum.into()]);
+        assert!(super::hoist_bases(&source).is_none());
+    }
+}
+
+/// The sum of the bytes at `table + (start + (row + at))`, for rows of four
+/// an outer loop steps through.
+#[test]
+fn a_row_joins_the_base_before_the_loop_along_it() {
+    let (mut p, main) = Program::new("main");
+    let table = p.intern(&[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    p.define(main, |b, _| {
+        let table = b.address_of(table);
+        let table = b.convert(Class::Word, table);
+        let start = byte_at(b, table);
+        let zero = b.constant(Class::Word, 0);
+        let result = b.loop_(&[zero, zero], &[Class::Word], |b, now| {
+            let (row, sum) = (now[0], now[1]);
+            let end = b.constant(Class::Word, 8);
+            let done = b.compare(Relation::Equal, row, end);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let zero = b.constant(Class::Word, 0);
+            let along = b.loop_(&[zero, sum], &[Class::Word], |b, now| {
+                let (at, sum) = (now[0], now[1]);
+                let four = b.constant(Class::Word, 4);
+                let done = b.compare(Relation::Equal, at, four);
+                b.exit_if(done, |b| b.break_(&[sum]));
+                let index = b.binary(Binary::Add, row, at);
+                let index = b.binary(Binary::Add, start, index);
+                let address = b.binary(Binary::Add, table, index);
+                let byte = byte_at(b, address);
+                let sum = b.binary(Binary::Add, sum, byte);
+                let one = b.constant(Class::Word, 1);
+                let next = b.binary(Binary::Add, at, one);
+                b.continue_(&[next, sum]);
+            })[0];
+            let four = b.constant(Class::Word, 4);
+            let next = b.binary(Binary::Add, row, four);
+            b.continue_(&[next, along]);
+        });
+        b.ret(&result);
+    });
+    validate(&p).unwrap();
+    let based = super::prune(&super::hoist_bases(&p).expect("terms to sum outside"));
+    validate(&based).unwrap();
+    assert_eq!(returned(&p, p.entry()), [44_u8.into()]);
+    assert_eq!(returned(&based, based.entry()), [44_u8.into()]);
+    // A round along a row adds the index, the byte and the step. Before
+    // each row its number joins the base. Each is counted once more as part
+    // of the loop around it.
+    assert_eq!((sums_a_round(&p), sums_a_round(&based)), (11, 8));
+}
+
+/// The sum of the first byte of the second to fourth of some records of 16
+/// bytes, from a start and to an end the program reads. With `skips`, a
+/// round where the sum is two goes on without reading.
+fn some_records(skips: bool) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let table: Vec<u8> = (1..=6)
+        .flat_map(|first| [&[first][..], &[0; 15]].concat())
+        .collect();
+    let table = p.intern(&table);
+    p.define(main, |b, _| {
+        let table = b.address_of(table);
+        let table = b.convert(Class::Word, table);
+        let start = byte_at(b, table);
+        let three = b.constant(Class::Word, 3);
+        let end = b.binary(Binary::Add, start, three);
+        let zero = b.constant(Class::Word, 0);
+        let result = b.loop_(&[start, zero], &[Class::Word], |b, now| {
+            let (at, sum) = (now[0], now[1]);
+            let done = b.compare(Relation::Equal, at, end);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, at, one);
+            if skips {
+                let two = b.constant(Class::Word, 2);
+                let skipped = b.compare(Relation::Equal, sum, two);
+                b.exit_if(skipped, |b| b.continue_(&[next, sum]));
+            }
+            let offset = b.shift(Class::Word, super::Direction::Up, at, 4);
+            let address = b.binary(Binary::Add, table, offset);
+            let byte = byte_at(b, address);
+            let sum = b.binary(Binary::Add, sum, byte);
+            b.continue_(&[next, sum]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+/// No load scales an index by 16, so the walk carries the address. The
+/// index is any word, but a round that reads cannot go all the way around.
+#[test]
+fn a_walk_reading_each_round_ends_at_an_address() {
+    for (skips, sum) in [(false, 2 + 3 + 4_u8), (true, 2)] {
+        let source = some_records(skips);
+        validate(&source).unwrap();
+        assert_eq!(returned(&source, source.entry()), [sum.into()]);
+        let held = counters(&source);
+        validate(&held).unwrap();
+        assert_eq!(returned(&held, held.entry()), [sum.into()]);
+        let scales = held
+            .every(first_loop(&held))
+            .any(|op| matches!(op, Op::Shift { .. }));
+        assert_eq!(scales, skips);
     }
 }

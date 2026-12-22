@@ -164,7 +164,8 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
             return;
         };
         if let Some((index, bytes)) = self.index_step(add, definitions)
-            && linear_step(source, index, bytes, bits)
+            && (bits == 64 || index.index() < source.values_count())
+            && linear_step(source, ValueId::at(index.index()), bytes, bits)
             && let Some(displacement) = displacement.checked_add(bytes)
             && i8::try_from(displacement).is_ok()
         {
@@ -249,15 +250,13 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
     }
 }
 
-fn linear_step(source: &Program, index: VReg, bytes: i32, bits: u16) -> bool {
+/// Whether `bytes` past `index` is the same number at `bits` as at a word.
+pub(super) fn linear_step(source: &Program, index: ValueId, bytes: i32, bits: u16) -> bool {
     if bits == 64 {
         return true;
     }
-    if index.index() >= source.values_count() {
-        return false;
-    }
     let bytes = i64::from(bytes);
-    let Some(facts) = source.class(ValueId::at(index.index())).facts() else {
+    let Some(facts) = source.class(index).facts() else {
         return false;
     };
     facts.low.checked_add_signed(bytes).is_some()

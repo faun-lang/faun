@@ -1551,8 +1551,8 @@ fn define_stale(program: &mut Program, walkers: Walkers) {
 
 /// `seq.begin.n(object, total)`: what [`define_grow`]'s routine answers for
 /// a sequence of no elements, whose buffer, often the empty list in the
-/// image, is given up first: nothing is copied from it, and the new one may
-/// be the block it was.
+/// image, is given up. That is only once the new one is allocated: a caller
+/// takes the same address for the sequence having stayed where it was.
 fn define_begin(
     program: &mut Program,
     name: &str,
@@ -1563,14 +1563,14 @@ fn define_begin(
     let id = program.declare(name, &[A, W], &[A]);
     program.define(id, |b, args| {
         let (object, total) = (args[0], args[1]);
-        let last = layout.element.held.last();
-        runtime.claims.release_replaced(b, BUFFER, object, last);
         let room = Room {
             total,
             capacity: room_for(b, total, layout.element.packed),
         };
         let none = number(b, 0);
         let [fresh, _] = runtime.placed(b, room, none, layout, placed);
+        let last = layout.element.held.last();
+        runtime.claims.release_replaced(b, BUFFER, object, last);
         b.ret(&[fresh]);
     });
     id

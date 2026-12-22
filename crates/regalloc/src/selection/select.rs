@@ -11,6 +11,7 @@ use faun_machine::ir::{
     RegionId, Relation, Slot, Terminator as SourceTerminator, ValueId, word_rotates as rotates,
 };
 
+use super::addresses::linear_step;
 use super::{BlockDraft, Callee, Draft, Function, Immediate, Inst, Lends, Opcode, append, rounds};
 use crate::FunctionId as Owner;
 use crate::registers::{
@@ -223,6 +224,15 @@ struct SummedAddress {
     displacement: i32,
 }
 
+/// A sum whose second part is a small step from `index`.
+struct Displaced {
+    base: ValueId,
+    index: ValueId,
+    displacement: i32,
+    /// The step, and its conversion to a word.
+    absorbed: [ValueId; 2],
+}
+
 struct Reads<'a> {
     candidates: rotates::Candidates<'a>,
     sums: Vec<(ValueId, ValueId, ValueId)>,
@@ -356,11 +366,12 @@ impl Indexed {
             }
             let mut displacement = 0;
             if M::INDEX_DISPLACEMENT
-                && let Some((base, extra, index, bytes)) =
+                && let Some(displaced) =
                     read.displaced(source, [left, right], offsets, uses, M::WORD_BITS)
             {
-                self.absorbed.insert(extra);
-                (left, right, displacement) = (base, index, bytes);
+                self.absorbed.extend(displaced.absorbed);
+                (left, right, displacement) =
+                    (displaced.base, displaced.index, displaced.displacement);
             }
             sums.push(SummedAddress {
                 address,
@@ -555,8 +566,30 @@ impl<'a> Reads<'a> {
         })
     }
 
-    /// Absorb a whole-word add that only feeds this address. Each memory
-    /// operand can grow by at most one byte, and the removed add saves at
+    /// Each way `id` is a small number of bytes past or before another value.
+    fn steps(&self, id: ValueId) -> [Option<(ValueId, i32)>; 2] {
+        let past = |index, constant| Some((index, self.constant(constant)?));
+        match self.candidates.definition(id) {
+            Some(&SourceOp::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            }) => [past(left, right), past(right, left)],
+            Some(&SourceOp::Binary {
+                op: Binary::Sub,
+                left,
+                right,
+            }) => [
+                past(left, right).map(|(index, bytes)| (index, -bytes)),
+                None,
+            ],
+            _ => [None, None],
+        }
+    }
+
+    /// Absorb a step that only feeds this address, whether taken in a word or
+    /// in a number that holds every value it can come to. Each memory
+    /// operand can grow by at most one byte, and the removed step saves at
     /// least three even if the constant is already in a register.
     fn displaced(
         &self,
@@ -565,31 +598,46 @@ impl<'a> Reads<'a> {
         offsets: &[Offset],
         uses: &[usize],
         word: u16,
-    ) -> Option<(ValueId, ValueId, ValueId, i32)> {
+    ) -> Option<Displaced> {
         if offsets.len() > 3 {
             return None;
         }
-        for (base, extra) in [(left, right), (right, left)] {
-            if uses[extra.index()] != 1 || source.class(extra) != Class::Word {
-                continue;
-            }
-            let Some((a, b)) = self.sum(extra) else {
-                continue;
-            };
-            for (index, constant) in [(a, b), (b, a)] {
-                let Some(bytes) = self.constant(constant) else {
-                    continue;
-                };
-                if offsets.iter().all(|&offset| {
-                    let displaced = displaced_offset(offset, bytes, word);
-                    matches!(displaced, Some(Offset::Bytes(offset)) if i8::try_from(offset).is_ok())
-                }) {
-                    return Some((base, extra, index, bytes));
+        [(left, right), (right, left)]
+            .into_iter()
+            .filter(|&(_, extra)| source.class(extra) == Class::Word)
+            .find_map(|(base, extra)| {
+                let step = self
+                    .converted(extra)
+                    .filter(|&step| is_number(source.class(step)))
+                    .unwrap_or(extra);
+                if [extra, step].iter().any(|value| uses[value.index()] != 1) {
+                    return None;
                 }
-            }
-        }
-        None
+                let (index, displacement) =
+                    self.steps(step)
+                        .into_iter()
+                        .flatten()
+                        .find(|&(index, bytes)| {
+                            let exact = source.class(step) == Class::Word
+                                || linear_step(source, index, bytes, source.class(step).bits(word));
+                            exact
+                                && offsets.iter().all(|&offset| {
+                                    let displaced = displaced_offset(offset, bytes, word);
+                                    matches!(displaced, Some(Offset::Bytes(offset)) if i8::try_from(offset).is_ok())
+                                })
+                        })?;
+                Some(Displaced {
+                    base,
+                    index,
+                    displacement,
+                    absorbed: [extra, step],
+                })
+            })
     }
+}
+
+const fn is_number(class: Class) -> bool {
+    matches!(class, Class::Bounded(_) | Class::Word)
 }
 
 fn displaced_offset(offset: Offset, displacement: i32, word: u16) -> Option<Offset> {
