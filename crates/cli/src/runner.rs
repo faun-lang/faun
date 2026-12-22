@@ -9,6 +9,7 @@ use std::process::{Command, ExitCode, Output};
 use faun_frontend::Diagnostic;
 use faun_machine::targets::Target;
 
+use crate::output::report_line;
 use crate::targets::NATIVE;
 
 pub(crate) struct Runner<'a> {
@@ -32,7 +33,7 @@ impl<'a> Runner<'a> {
     ) -> Result<ExitCode, Diagnostic> {
         let status = self.execute(source, image, |program| program.args(args).status())?;
         if let Some(signal) = stopping_signal(status) {
-            eprintln!("signal {signal} stopped the program");
+            report_line(format_args!("signal {signal} stopped the program"));
             let shell = 128 + signal;
             let byte = u8::try_from(shell).unwrap_or(u8::MAX);
             return Ok(ExitCode::from(byte));

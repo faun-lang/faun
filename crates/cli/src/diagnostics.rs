@@ -7,6 +7,7 @@ use std::process::Output;
 use faun_frontend::{Comparison, Diagnostic, Failure, Side, Tests, WithWarnings};
 
 use crate::args::{Color, OnWarnings, Reports};
+use crate::output::{print_line, report_line};
 
 pub(crate) fn report_diagnostic(diagnostic: Diagnostic, color: Color) {
     let here = std::env::current_dir().and_then(fs::canonicalize);
@@ -21,9 +22,9 @@ pub(crate) fn report_diagnostic(diagnostic: Diagnostic, color: Color) {
         Stderr::Elsewhere
     };
     if is_colored(color, variable, stderr) {
-        eprintln!("{}", diagnostic.colored());
+        report_line(diagnostic.colored());
     } else {
-        eprintln!("{diagnostic}");
+        report_line(diagnostic);
     }
 }
 
@@ -62,7 +63,7 @@ pub(crate) fn report_warnings<T>(
     let denied = reports.on_warnings == OnWarnings::Fail && !warnings.is_empty();
     for warning in warnings {
         report_diagnostic(warning, reports.color);
-        eprintln!();
+        report_line("");
     }
     if denied {
         return Err(Diagnostic::new("the package has warnings")
@@ -126,7 +127,7 @@ fn report_failures(failed: &[Failure<'_>], color: Color) {
             None => {}
         }
         report_diagnostic(diagnostic, color);
-        eprintln!();
+        report_line("");
     }
 }
 
@@ -140,8 +141,7 @@ fn report_summary(failed: &[Failure<'_>], count: usize, color: Color) -> Result<
     let failures = failed.len();
     if failures == 0 {
         let verb = if count == 1 { "passes" } else { "pass" };
-        println!("{counted} {verb}");
-        return Ok(());
+        return print_line(format_args!("{counted} {verb}"));
     }
     let verb = if failures == 1 { "fails" } else { "fail" };
     let message = format!("{failures} of {counted} {verb}");

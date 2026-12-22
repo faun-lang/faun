@@ -11,6 +11,7 @@ use faun_machine::ir::{Detail, Program, Rendering, Report};
 use faun_machine::targets::Target;
 
 use crate::args::{EmitCommand, Stage};
+use crate::output::{print, print_line};
 use crate::resolve_packages;
 
 impl Stage {
@@ -38,10 +39,14 @@ impl Stage {
 
 const STAGES: [Stage; 4] = [Stage::Barb, Stage::Machine, Stage::Claims, Stage::Target];
 
-pub(crate) fn list_passes() {
-    for stage in STAGES {
-        println!("{}: {}", stage.name(), stage.passes().join(" "));
-    }
+pub(crate) fn list_passes() -> Result<(), Diagnostic> {
+    STAGES.into_iter().try_for_each(|stage| {
+        print_line(format_args!(
+            "{}: {}",
+            stage.name(),
+            stage.passes().join(" ")
+        ))
+    })
 }
 
 /// A borrowed result. Only the requested snapshots need rendering.
@@ -140,8 +145,7 @@ pub(crate) fn emit(command: &EmitCommand) -> Result<(), Diagnostic> {
     })?;
     let text =
         output.ok_or_else(|| Diagnostic::compiler_bug(format!("missing pass `{pass}`")))??;
-    print!("{text}");
-    Ok(())
+    print(text)
 }
 
 fn emit_storage(command: &EmitCommand) -> Result<(), Diagnostic> {
@@ -161,9 +165,7 @@ fn emit_storage(command: &EmitCommand) -> Result<(), Diagnostic> {
                 .help("run faun emit storage without --only to list all names")
         })?;
     }
-    println!("Target {}", command.target.name());
-    print!("{report}");
-    Ok(())
+    print(format_args!("Target {}\n{report}", command.target.name()))
 }
 
 fn rendered(program: &Program, only: Option<&str>) -> Result<String, Diagnostic> {

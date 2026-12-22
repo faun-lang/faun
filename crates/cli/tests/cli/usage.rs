@@ -226,3 +226,41 @@ fn output_keeps_a_source_behind_a_link() {
         "{stderr}"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn closed_output_ends_quietly() {
+    use std::process::Stdio;
+    let command = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_faun"));
+        command.args(args).stderr(Stdio::piped());
+        command
+    };
+    for args in [&["--help"][..], &["emit", "--list-passes"]] {
+        let mut child = command(args).stdout(closed_pipe()).spawn().unwrap();
+        assert!(child.wait().unwrap().success(), "{args:?}");
+        let said = std::io::read_to_string(child.stderr.unwrap()).unwrap();
+        assert!(said.is_empty(), "{said}");
+
+        let full = std::fs::File::options().write(true).open("/dev/full");
+        let output = command(args).stdout(full.unwrap()).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            said.starts_with("error: cannot write standard output: No space left"),
+            "{said}"
+        );
+    }
+    let status = command(&["check", "missing.fn"])
+        .stderr(closed_pipe())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1), "an error with nowhere to go");
+}
+
+/// A pipe that nothing reads.
+#[cfg(target_os = "linux")]
+fn closed_pipe() -> std::process::Stdio {
+    let (_, writer) = std::io::pipe().unwrap();
+    writer.into()
+}

@@ -9,6 +9,8 @@ use bpaf::{
 use faun_frontend::platform::DebugMode;
 use faun_machine::targets::{SymbolTable, Target};
 
+use crate::diagnostics::report_diagnostic;
+use crate::output::{print_line, report_line};
 use crate::targets;
 
 #[derive(Clone, Debug)]
@@ -114,11 +116,14 @@ pub(crate) fn parse() -> Invocation {
     match parse_arguments(&given) {
         ParseOutcome::Command(invocation) => invocation,
         ParseOutcome::Out(text) => {
-            println!("{text}");
-            std::process::exit(0)
+            let Err(error) = print_line(text) else {
+                std::process::exit(0)
+            };
+            report_diagnostic(error, Color::Auto);
+            std::process::exit(1)
         }
         ParseOutcome::Misused(text) => {
-            eprintln!("{text}");
+            report_line(text);
             std::process::exit(MISUSED)
         }
     }
