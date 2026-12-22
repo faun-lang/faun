@@ -15,11 +15,11 @@ pub enum MemoryRoutine {
     /// `map(bytes)`: a mapping of its own of at least `bytes`, anywhere,
     /// whole pages of zeros.
     Map,
-    /// `unmap(at, bytes)`: give back the whole mapping `map` or `remap`
-    /// returned at `at` for `bytes`.
+    /// `unmap(at, bytes)`: give back the pages holding `bytes` from `at`, all
+    /// or part of what `map` or `remap` returned.
     Unmap,
-    /// `remap(at, bytes, new_bytes)`: the mapping at `at` holding `new_bytes`,
-    /// its first bytes kept and the rest zero. It may move, by moving pages
+    /// `remap(at, bytes, new_bytes)`: the pages at `at`, all or part of a
+    /// mapping, holding `new_bytes`, their first bytes kept and the rest zero. It may move, by moving pages
     /// rather than bytes; the old address is then no longer mapped.
     Remap,
     /// `set_heap_end(at)`: move the end of the heap, which grows from where

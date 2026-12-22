@@ -85,10 +85,15 @@ bytes are zero, and a routine that fails returns an address too near the top
 of memory to use. A target without a routine omits it, and the runtime does
 without.
 
-On x86-64 Linux a block of 128 KiB or more is a mapping of its own. It
-grows by moving pages, and is unmapped by its last release. In the heap, a
-doubling buffer leaves holes too small to reuse: reading 100 MiB held 298 MiB,
-and holds 103 MiB.
+On x86-64 Linux a block of 128 KiB or more is a mapping of its own, which
+grows by moving pages. In the heap, a doubling buffer leaves holes too small to
+reuse: reading 100 MiB held 298 MiB, and holds 103 MiB.
+
+The last mapping released is kept. The next large block takes the pages it
+needs from its front, and grows over the rest. So a loop that builds a picture
+each round and drops the one before makes no system call for memory. The heap
+unmaps what is kept before it grows. Only one is kept, so two large values
+dropped in each round reuse one.
 
 A program that runs out of memory exits with status 2, and one that runs out
 of stack with status 3.
