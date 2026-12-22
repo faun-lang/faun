@@ -355,7 +355,8 @@ impl<'a> LoopRead<'a> {
                         || self.stores.is_empty()
                             && (!self.indexed
                                 || base.terms.len() > 1
-                                || !base.stride.is_power_of_two()))
+                                || !base.stride.is_power_of_two()
+                                || base.stride > 8))
             })
             .max_by(|(base, slots), (other, more)| {
                 (slots.len(), base.stride, &base.terms).cmp(&(
@@ -547,7 +548,7 @@ impl<'a> LoopRead<'a> {
         let step = match self.reading.uses[index.index()].checked_sub(used)? {
             0 => self.stride(at, index)?,
             1 if self.reading.stepped(at, Binary::Add) == Some(1) => {
-                Step::Counted(self.end(index, base)?)
+                Step::Counted(self.end(index, base, slots)?)
             }
             _ => return None,
         };
@@ -572,6 +573,47 @@ impl<'a> LoopRead<'a> {
         }
     }
 
+    /// Whether each round that goes on has read or written one of `slots`.
+    fn reads_each_round(&self, slots: &Slots) -> bool {
+        let source = self.reading.source;
+        let accesses = |op: &Op| match *op {
+            Op::Load {
+                address, offset, ..
+            } => slots.loads.contains_key(&Access { address, offset }),
+            Op::Store {
+                address, offset, ..
+            } => slots.stores.contains_key(&Access { address, offset }),
+            _ => false,
+        };
+        let mut open = vec![self.reading.body];
+        while let Some(region) = open.pop() {
+            let mut read = false;
+            for (op, _) in source.walk(region) {
+                // Every arm after one has read it.
+                read = accesses(op);
+                if read {
+                    break;
+                }
+                if let Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } = *op
+                {
+                    open.extend([then_region, else_region]);
+                }
+            }
+            let goes_on = source
+                .region(region)
+                .terminator
+                .is_some_and(|end| end.exit == Exit::Continue);
+            if goes_on && !read {
+                return false;
+            }
+        }
+        true
+    }
+
     fn forget(&self, value: ValueId, reads: &mut Map<ValueId, usize>, dead: &mut Set<ValueId>) {
         let count = reads.entry(value).or_default();
         *count += 1;
@@ -593,7 +635,11 @@ impl<'a> LoopRead<'a> {
         }
     }
 
-    fn end(&self, index: ValueId, base: &Base) -> Option<End> {
+    /// The test that ends the walk, asked of addresses instead: they are
+    /// equal only where the indices are. An address that came around to the
+    /// last one early would have stepped through every address there is, so
+    /// a walk that reads one each round never does.
+    fn end(&self, index: ValueId, base: &Base, slots: &Slots) -> Option<End> {
         let p = self.reading.source;
         // Multiplication by the stride is injective modulo the word on this width.
         let bits = p.word().bits() - u16::try_from(base.stride.trailing_zeros()).ok()?;
@@ -609,8 +655,10 @@ impl<'a> LoopRead<'a> {
             }
         })?;
         // An end address replaces the old limit's register.
-        (fits(index)
-            && fits(limit)
+        ((fits(index) && fits(limit) || self.reads_each_round(slots))
+            && [index, limit]
+                .iter()
+                .all(|&value| p.class(value).fits(Class::Word, p.word()))
             && !self.local.contains(&limit)
             && self.reading.uses[limit.index()] == 1)
             .then_some(End { test, limit })

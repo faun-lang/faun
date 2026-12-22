@@ -335,8 +335,9 @@ fn strided_sum(word_bits: u16, limit: u64, step: u8, class: Class) -> Program {
 fn advances_independent_reads_without_losing_the_sum() {
     for bits in [32, 64] {
         for (limit, step) in [(0, 2), (3, 0), (3, 2)] {
-            for (class, products) in [(Class::fixed(16), 0), (Class::Word, 1)] {
-                // A full word times 24 can alias the end address before the limit.
+            // A full word times 24 can alias the end address before the limit,
+            // but only past more reads than there are addresses.
+            for class in [Class::fixed(16), Class::Word] {
                 let source = strided_sum(bits, limit, step, class);
                 let value = counters(&source);
                 validate(&value).unwrap();
@@ -352,7 +353,7 @@ fn advances_independent_reads_without_losing_the_sum() {
                             }
                         ))
                         .count(),
-                    products
+                    0
                 );
                 for p in [&source, &value] {
                     let result = super::evaluate::evaluate(
@@ -1240,4 +1241,61 @@ fn a_row_joins_the_base_before_the_loop_along_it() {
     // each row its number joins the base. Each is counted once more as part
     // of the loop around it.
     assert_eq!((sums_a_round(&p), sums_a_round(&based)), (11, 8));
+}
+
+/// The sum of the first byte of the second to fourth of some records of 16
+/// bytes, from a start and to an end the program reads. With `skips`, a
+/// round where the sum is two goes on without reading.
+fn some_records(skips: bool) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let table: Vec<u8> = (1..=6)
+        .flat_map(|first| [&[first][..], &[0; 15]].concat())
+        .collect();
+    let table = p.intern(&table);
+    p.define(main, |b, _| {
+        let table = b.address_of(table);
+        let table = b.convert(Class::Word, table);
+        let start = byte_at(b, table);
+        let three = b.constant(Class::Word, 3);
+        let end = b.binary(Binary::Add, start, three);
+        let zero = b.constant(Class::Word, 0);
+        let result = b.loop_(&[start, zero], &[Class::Word], |b, now| {
+            let (at, sum) = (now[0], now[1]);
+            let done = b.compare(Relation::Equal, at, end);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, at, one);
+            if skips {
+                let two = b.constant(Class::Word, 2);
+                let skipped = b.compare(Relation::Equal, sum, two);
+                b.exit_if(skipped, |b| b.continue_(&[next, sum]));
+            }
+            let offset = b.shift(Class::Word, super::Direction::Up, at, 4);
+            let address = b.binary(Binary::Add, table, offset);
+            let byte = byte_at(b, address);
+            let sum = b.binary(Binary::Add, sum, byte);
+            b.continue_(&[next, sum]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+/// No load scales an index by 16, so the walk carries the address. The
+/// index is any word, but a round that reads cannot go all the way around.
+#[test]
+fn a_walk_reading_each_round_ends_at_an_address() {
+    for (skips, sum) in [(false, 2 + 3 + 4_u8), (true, 2)] {
+        let source = some_records(skips);
+        validate(&source).unwrap();
+        assert_eq!(returned(&source, source.entry()), [sum.into()]);
+        let held = counters(&source);
+        validate(&held).unwrap();
+        assert_eq!(returned(&held, held.entry()), [sum.into()]);
+        let scales = held
+            .every(first_loop(&held))
+            .any(|op| matches!(op, Op::Shift { .. }));
+        assert_eq!(scales, skips);
+    }
 }
