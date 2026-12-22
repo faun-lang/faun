@@ -96,8 +96,8 @@ pub(crate) fn optimize_lowering(
     watch("append-arms", &pruned);
     // Simplifying first lays bare a float's order for this to read, and
     // the thresholds it becomes bound what a branch answers.
-    let pruned = simplify::simplify_left_orders(&pruned, optimization)
-        .map_or(pruned, |ordered| prune(&ordered));
+    let pruned =
+        simplify::simplify_orders(&pruned, optimization).map_or(pruned, |ordered| prune(&ordered));
     watch("orders", &pruned);
     let pruned = branches(pruned, word, &mut *watch);
     report_unused(&pruned);
@@ -173,7 +173,7 @@ pub(crate) fn optimize_runtime(
     let steadied = steadied.as_ref().unwrap_or(program);
     watch("steady", steadied);
     // Legalization has already lowered the buffer operations fronts matches.
-    let simplified = simplify::simplify_orders(steadied, optimization);
+    let simplified = simplify::simplify(steadied, optimization);
     watch("final-simplify", &simplified);
     let shared = common::common(simplified);
     watch("final-common", &shared);
