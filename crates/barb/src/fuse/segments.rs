@@ -1,12 +1,12 @@
-//! A walk can append a whole segment at a time. Reversing each segment
-//! onto the accumulator and reversing once at the end concatenates them
-//! in order. Feed each segment to the same fold, carrying its answer
-//! across boundaries. This requires the empty arm to return the state
+//! A walk can append a whole segment at a time: concatenating it to the
+//! output, or reversing each onto an accumulator and that once at the end.
+//! Feed each segment to the same fold, carrying its answer across
+//! boundaries. This requires the empty arm to return the state
 //! unchanged and each step to preserve every other fold argument.
 
 use super::{
-    Arm, Atom, Body, Deferred, Expr, FnId, Fusion, Local, OriginalCall, Pair, Producer, Scope, but,
-    copy, walk, walked,
+    Arm, Atom, Body, Deferred, Expr, ExprId, FnId, Fusion, Local, OriginalCall, Pair, Producer,
+    Scope, but, copy, walk, walked,
 };
 use crate::Range;
 
@@ -19,7 +19,17 @@ pub(super) struct Segments {
     args: Range,
     producer: Producer,
     prefix: usize,
+    /// Whether the walk keeps what its accumulator starts with, in order.
     forward: bool,
+}
+
+/// How a walk's next segment, evaluated on its own, joins the output.
+#[derive(Clone, Copy)]
+enum Join {
+    /// Put before the accumulator, last first, by this definition.
+    Reversed(FnId),
+    /// Put after the accumulator.
+    Concatenated,
 }
 
 fn local(i: usize) -> Atom {
@@ -54,25 +64,27 @@ impl Fusion<'_> {
         if acc == list {
             return None;
         }
-        let outer = Producer {
-            list,
-            acc,
-            exact: false,
-        };
         let size = p.bindings(step.body.bindings).len();
-        let (inner, args, producer) = match reverse {
-            Some(f) => self.segment(id, f, acc, step)?,
-            None => self.forward_segment(id, acc, step)?,
+        let onto_output = match reverse {
+            Some(_) => None,
+            None => self.forward_segment(id, acc, step),
         };
+        let join = reverse.map_or(Join::Concatenated, Join::Reversed);
+        let joined = usize::from(onto_output.is_none());
+        let (inner, args, producer) = onto_output.or_else(|| self.segment(id, join, acc, step))?;
         Some(Segments {
-            outer,
+            outer: Producer {
+                list,
+                acc,
+                exact: false,
+            },
             arms,
             step,
             inner,
             args,
             producer,
             forward: reverse.is_none(),
-            prefix: size - 1 - usize::from(reverse.is_some()),
+            prefix: size - 1 - joined,
         })
     }
 
@@ -164,7 +176,7 @@ impl Fusion<'_> {
     fn segment(
         &mut self,
         id: FnId,
-        reverse: FnId,
+        join: Join,
         acc: usize,
         step: Arm,
     ) -> Option<(FnId, Range, Producer)> {
@@ -172,19 +184,15 @@ impl Fusion<'_> {
         let arity = p.params(id).len();
         let base = arity + p.fields(step.ctor).len();
         let body = step.body;
-        let [prefix @ .., inner_call, join] = p.bindings(body.bindings) else {
+        let [prefix @ .., inner_call, joining] = p.bindings(body.bindings) else {
             return None;
         };
         let Expr::Call(f, again) = p.expr(body.tail) else {
             return None;
         };
-        let Expr::Call(r, joined) = p.expr(*join) else {
-            return None;
-        };
         let segment = base + prefix.len();
         if f != id
-            || r != reverse
-            || p.atoms(joined) != [local(segment), local(acc)]
+            || !self.joins(*joining, join, acc, segment)
             || p.atoms(again)[acc] != local(segment + 1)
             || self.reads(body, acc) != 1
             || self.reads_after(body, base, segment) != 1
@@ -208,6 +216,18 @@ impl Fusion<'_> {
             self.program.atoms(args)[producer.acc],
         )?;
         Some((inner, args, producer))
+    }
+
+    /// Whether `expr` joins the segment at one level to the accumulator.
+    fn joins(&self, expr: ExprId, join: Join, acc: usize, segment: usize) -> bool {
+        let Expr::Call(joins, operands) = self.program.expr(expr) else {
+            return false;
+        };
+        let (joins, expected) = match join {
+            Join::Reversed(reverse) => (joins == reverse, [segment, acc]),
+            Join::Concatenated => (self.concatenates(joins), [acc, segment]),
+        };
+        joins && self.program.atoms(operands) == expected.map(local)
     }
 
     pub(super) fn reads_segments(
