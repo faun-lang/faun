@@ -819,7 +819,7 @@ impl Open {
     }
 }
 
-fn scale(b: &mut Builder, value: ValueId, times: u64) -> ValueId {
+pub(super) fn scale(b: &mut Builder, value: ValueId, times: u64) -> ValueId {
     let value = b.convert(Class::Word, value);
     let times = times & word_mask(b);
     if let Some(value) = b.known_number(value) {

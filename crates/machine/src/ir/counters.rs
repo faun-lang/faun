@@ -27,6 +27,7 @@ use super::{
 };
 
 pub(super) mod address;
+pub(super) mod bases;
 pub(super) mod division;
 pub(super) mod prefix;
 pub(super) mod together;

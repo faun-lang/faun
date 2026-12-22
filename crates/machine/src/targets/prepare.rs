@@ -5,7 +5,7 @@ use crate::ir::natural::{ReferenceCounts, WordAccess};
 use crate::ir::{Layout, Program, RegisterShifts, Watch};
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 22] = [
+pub const PREPARATION_PASSES: [&str; 23] = [
     "shifts",
     "split",
     "fit",
@@ -26,6 +26,7 @@ pub const PREPARATION_PASSES: [&str; 22] = [
     "choices",
     "remainders",
     "counters",
+    "bases",
     "rotate",
     "byte-lanes",
 ];
@@ -207,6 +208,13 @@ fn finalize(target: &(impl Target + ?Sized), prepared: Program, watch: Watch<'_>
         crate::ir::carry_addresses(prepared)
     };
     watch("counters", &prepared);
+    // What is left of an address in a loop is as little as its terms allow.
+    let prepared = if target.word() >= 32 {
+        crate::ir::hoist_bases(&prepared).map_or(prepared, |hoisted| crate::ir::prune(&hoisted))
+    } else {
+        prepared
+    };
+    watch("bases", &prepared);
     let prepared = crate::ir::rotate(&prepared);
     watch("rotate", &prepared);
     prepared

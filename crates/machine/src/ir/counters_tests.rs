@@ -1091,3 +1091,153 @@ fn keeps_a_counter_a_word_holds_over_a_wider_one() {
         assert_eq!(carried(&together), [3]);
     }
 }
+
+/// How a loop of [`elements`] reads its table.
+#[derive(Clone, Copy, PartialEq)]
+enum Addressed {
+    /// At `table + (start + at) * 2`.
+    FromAStart,
+    /// The same, summing `start + at` too.
+    AndSumsTheIndex,
+    /// At `table + at * 2`.
+    FromItsTable,
+}
+
+/// The sum of the elements a loop reads at 0, 1, 3 and 6 past the first:
+/// steps that change, so that no address is stepped in the index's place.
+fn elements(reads: Addressed) -> Program {
+    let (mut p, main) = Program::new("main");
+    let table: Vec<u8> = (1..=10_u16).flat_map(u16::to_le_bytes).collect();
+    let table = p.intern(&table);
+    p.define(main, |b, _| {
+        let table = b.address_of(table);
+        let table = b.convert(Class::Word, table);
+        let two = b.constant(Class::Word, 2);
+        let second = b.binary(Binary::Add, table, two);
+        let start = byte_at(b, second);
+        let zero = b.constant(Class::Word, 0);
+        let one = b.constant(Class::Word, 1);
+        let result = b.loop_(&[zero, one, zero], &[Class::Word], |b, now| {
+            let (at, step, mut sum) = (now[0], now[1], now[2]);
+            let ten = b.constant(Class::Word, 10);
+            let done = b.compare(Relation::Equal, at, ten);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let index = match reads {
+                Addressed::FromItsTable => at,
+                Addressed::FromAStart | Addressed::AndSumsTheIndex => {
+                    b.binary(Binary::Add, start, at)
+                }
+            };
+            let offset = b.shift(Class::Word, super::Direction::Up, index, 1);
+            let address = b.binary(Binary::Add, table, offset);
+            let address = b.convert(Class::Address, address);
+            let read = b.load_as(Width::Bits16, address, Offset::Bytes(0), Class::fixed(16));
+            let read = b.convert(Class::Word, read);
+            sum = b.binary(Binary::Add, sum, read);
+            if reads == Addressed::AndSumsTheIndex {
+                sum = b.binary(Binary::Add, sum, index);
+            }
+            let next = b.binary(Binary::Add, at, step);
+            let one = b.constant(Class::Word, 1);
+            let step = b.binary(Binary::Add, step, one);
+            b.continue_(&[next, step, sum]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+/// How many sums each round of the entry's loops works out.
+fn sums_a_round(p: &Program) -> usize {
+    let entry = p.function(p.entry()).body().unwrap();
+    p.every(entry)
+        .filter_map(|op| match *op {
+            Op::Loop { body, .. } => Some(body),
+            _ => None,
+        })
+        .flat_map(|body| p.every(body))
+        .filter(|op| {
+            matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Add,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+#[test]
+fn an_element_is_read_from_a_base_outside_the_loop() {
+    let source = elements(Addressed::FromAStart);
+    validate(&source).unwrap();
+    let based = super::hoist_bases(&source).expect("a table and a start to sum");
+    let based = super::prune(&based);
+    validate(&based).unwrap();
+    assert_eq!(returned(&source, source.entry()), [22_u8.into()]);
+    assert_eq!(returned(&based, based.entry()), [22_u8.into()]);
+    assert_eq!(sums_a_round(&based) + 1, sums_a_round(&source));
+}
+
+/// An index read besides is summed all the same, and a table alone is
+/// already one register.
+#[test]
+fn an_address_with_no_sum_to_save_stays() {
+    for (reads, sum) in [
+        (Addressed::AndSumsTheIndex, 22 + 18_u8),
+        (Addressed::FromItsTable, 14),
+    ] {
+        let source = elements(reads);
+        assert_eq!(returned(&source, source.entry()), [sum.into()]);
+        assert!(super::hoist_bases(&source).is_none());
+    }
+}
+
+/// The sum of the bytes at `table + (start + (row + at))`, for rows of four
+/// an outer loop steps through.
+#[test]
+fn a_row_joins_the_base_before_the_loop_along_it() {
+    let (mut p, main) = Program::new("main");
+    let table = p.intern(&[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    p.define(main, |b, _| {
+        let table = b.address_of(table);
+        let table = b.convert(Class::Word, table);
+        let start = byte_at(b, table);
+        let zero = b.constant(Class::Word, 0);
+        let result = b.loop_(&[zero, zero], &[Class::Word], |b, now| {
+            let (row, sum) = (now[0], now[1]);
+            let end = b.constant(Class::Word, 8);
+            let done = b.compare(Relation::Equal, row, end);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let zero = b.constant(Class::Word, 0);
+            let along = b.loop_(&[zero, sum], &[Class::Word], |b, now| {
+                let (at, sum) = (now[0], now[1]);
+                let four = b.constant(Class::Word, 4);
+                let done = b.compare(Relation::Equal, at, four);
+                b.exit_if(done, |b| b.break_(&[sum]));
+                let index = b.binary(Binary::Add, row, at);
+                let index = b.binary(Binary::Add, start, index);
+                let address = b.binary(Binary::Add, table, index);
+                let byte = byte_at(b, address);
+                let sum = b.binary(Binary::Add, sum, byte);
+                let one = b.constant(Class::Word, 1);
+                let next = b.binary(Binary::Add, at, one);
+                b.continue_(&[next, sum]);
+            })[0];
+            let four = b.constant(Class::Word, 4);
+            let next = b.binary(Binary::Add, row, four);
+            b.continue_(&[next, along]);
+        });
+        b.ret(&result);
+    });
+    validate(&p).unwrap();
+    let based = super::prune(&super::hoist_bases(&p).expect("terms to sum outside"));
+    validate(&based).unwrap();
+    assert_eq!(returned(&p, p.entry()), [44_u8.into()]);
+    assert_eq!(returned(&based, based.entry()), [44_u8.into()]);
+    // A round along a row adds the index, the byte and the step. Before
+    // each row its number joins the base. Each is counted once more as part
+    // of the loop around it.
+    assert_eq!((sums_a_round(&p), sums_a_round(&based)), (11, 8));
+}
