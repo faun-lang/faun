@@ -1279,21 +1279,46 @@ impl Assembler {
     /// Doubles what `dst` was just copied from into `dst`, in place of the
     /// copy, as one `lea`. Whether it did.
     fn double_copied(&mut self, dst: Reg) -> bool {
-        let len = self.code.insts().len();
+        let Some(src) = self.copied_before(dst, self.code.insts().len()) else {
+            return false;
+        };
+        self.code.remove(self.code.insts().len() - 1);
+        self.add3(dst, src, Some(src), 0);
+        true
+    }
+
+    /// The register the instruction before `end` copied the word in `dst`
+    /// from.
+    fn copied_before(&self, dst: Reg, end: usize) -> Option<Reg> {
         let Some(&Inst::Move {
             dst: copy,
             src,
             width: RegisterWidth::Word,
-        }) = self.code.insts().last()
+        }) = self.code.insts()[..end].last()
         else {
-            return false;
+            return None;
         };
-        if copy != dst || src.is_xmm() || self.code.labelled_from(len) {
-            return false;
+        (copy == dst && !src.is_xmm() && !self.code.labelled_from(end)).then_some(src)
+    }
+
+    /// Makes a copy into `dst` and the constant just subtracted from it one
+    /// `lea`, which sets no flags.
+    pub(crate) fn subtract_from_copied(&mut self, dst: Reg) {
+        let len = self.code.insts().len();
+        if let Some(&Inst::AluImmediate {
+            op: Alu::Subtract,
+            dst: from,
+            immediate,
+            bits: 33..,
+        }) = self.code.insts().last()
+            && from == dst
+            && let Some(plus) = immediate.checked_neg()
+            && let Some(base) = self.copied_before(dst, len - 1)
+        {
+            self.code.remove(len - 1);
+            self.code.remove(len - 2);
+            self.add3(dst, base, None, plus);
         }
-        self.code.remove(len - 1);
-        self.add3(dst, src, Some(src), 0);
-        true
     }
 
     pub(crate) fn rotate_left(&mut self, dst: Reg, src: Reg, bits: u16, by: Option<u8>) {
@@ -2955,6 +2980,31 @@ mod tests {
             builder.load_slot(Reg::Rdi, FrameSlot::at(3));
             assert_eq!(builder.fold_add3(Reg::Rax, Reg::Rdi, Reg::Rax), !labelled);
         }
+    }
+
+    /// A copy less a constant is one `lea`; a constant subtracted from
+    /// another register, in fewer bits, or after a label stays a `sub`.
+    #[test]
+    fn subtracts_from_a_copy_as_one_address_sum() {
+        let subtractions = |from, bits, labelled| {
+            let mut builder = Assembler::default();
+            builder.mov_reg(Reg::Rdi, Reg::R13, RegisterWidth::Word);
+            if labelled {
+                let after = builder.label();
+                builder.bind(after);
+            }
+            builder.alu_immediate(Alu::Subtract, from, 1, bits);
+            builder.subtract_from_copied(from);
+            let code = builder.finish().unwrap();
+            let insts = code.instructions().iter();
+            insts
+                .filter(|inst| matches!(inst, Inst::AluImmediate { .. }))
+                .count()
+        };
+        assert_eq!(subtractions(Reg::Rdi, 64, false), 0);
+        assert_eq!(subtractions(Reg::Rsi, 64, false), 1);
+        assert_eq!(subtractions(Reg::Rdi, 32, false), 1);
+        assert_eq!(subtractions(Reg::Rdi, 64, true), 1);
     }
 
     /// After `add` the carry says whether the sum is below what was added;

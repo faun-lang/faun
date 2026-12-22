@@ -817,6 +817,9 @@ impl<'a> Lowering<'a> {
                         .fold_alu_immediate(op, result()?, source_reg, bits)
                 {
                     self.out.forget(source_reg);
+                    if op == Alu::Subtract {
+                        self.out.asm.subtract_from_copied(result()?);
+                    }
                 } else {
                     self.out.asm.alu(op, result()?, source_reg, bits);
                 }
