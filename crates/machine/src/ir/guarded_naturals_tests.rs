@@ -12,11 +12,11 @@ fn opaque(b: &mut Builder, value: u64) -> ValueId {
 }
 
 /// `at + 1` and `at` as a word where `at < bound`, and 0 where not.
-fn guarded(bound: u64) -> Program {
+fn guarded(bound: impl FnOnce(&mut Builder) -> ValueId) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let at = opaque(b, 5);
-        let bound = b.constant(Class::Natural, bound);
+        let bound = bound(b);
         let below = b.compare(Relation::Less, at, bound);
         let answer = b.if_(
             below,
@@ -43,19 +43,26 @@ fn guarded(bound: u64) -> Program {
 /// Under `at < 100`, `at` is a number below 100, held fitted.
 #[test]
 fn reads_a_natural_below_a_small_bound_as_a_number() {
-    let p = guarded(100);
-    let narrowed = guarded_naturals(&p, 64).expect("the arm reads `at`");
-    validate(&narrowed).unwrap();
-    assert!(!narrowed.fitted.is_empty(), "{narrowed:?}");
-    assert_eq!(returned(&narrowed, narrowed.entry()), [11u8.into()]);
+    let constant = guarded(|b| b.constant(Class::Natural, 100));
+    let natural = guarded(|b| b.natural(&100u8.into()));
+    for p in [constant, natural] {
+        let narrowed = guarded_naturals(&p, 64).expect("the arm reads `at`");
+        validate(&narrowed).unwrap();
+        assert!(!narrowed.fitted.is_empty(), "{narrowed:?}");
+        assert_eq!(returned(&narrowed, narrowed.entry()), [11u8.into()]);
+    }
 }
 
 /// A bound past half a word does not make `at` a number: a natural that
 /// large is an object.
 #[test]
 fn leaves_a_natural_below_a_large_bound() {
-    let p = guarded((1 << 63) + 1);
-    assert!(guarded_naturals(&p, 64).is_none());
+    let most = (1 << 63) + 1;
+    let constant = guarded(|b| b.constant(Class::Natural, most));
+    let natural = guarded(|b| b.natural(&most.into()));
+    for p in [constant, natural] {
+        assert!(guarded_naturals(&p, 64).is_none());
+    }
 }
 
 use super::{Direction, Op};

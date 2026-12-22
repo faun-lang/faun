@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU32;
 
-use super::{Op, Program, Range, RegionId, ValueId};
+use super::{Class, Op, Program, Range, RegionId, ValueId};
 
 /// One-based so a missing definition (a parameter) also fits in four bytes.
 #[derive(Clone, Copy)]
@@ -63,6 +63,20 @@ impl<'a> Definitions<'a> {
         Some(self.source.ops[id.index()])
     }
 
+    /// The number `value` is, where it is written as one or as a natural
+    /// converted from one.
+    pub(super) fn number(&self, value: ValueId) -> Option<u64> {
+        self.source
+            .constant_value(value)
+            .or_else(|| match self.op(value)? {
+                Op::NaturalConstant(data) => natural_word(self.source.datum_bytes(data)),
+                Op::Convert { value: from } if self.source.class(value) == Class::Natural => {
+                    self.number(from)
+                }
+                _ => None,
+            })
+    }
+
     /// Which result of its defining instruction this value is. The builder
     /// mints all results of an instruction consecutively.
     pub(super) fn result(&self, value: ValueId) -> Option<(Op, usize)> {
@@ -71,4 +85,10 @@ impl<'a> Definitions<'a> {
         let first = self.source.values(results)[0];
         Some((self.source.ops[id.index()], value.index() - first.index()))
     }
+}
+
+fn natural_word(bytes: &[u8]) -> Option<u64> {
+    let mut word = [0; 8];
+    word.get_mut(..bytes.len())?.copy_from_slice(bytes);
+    Some(u64::from_le_bytes(word))
 }

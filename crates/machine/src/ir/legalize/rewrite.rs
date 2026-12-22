@@ -77,7 +77,9 @@ pub(super) struct Pass<'a> {
     // Collect the selected operations for one function only when reporting.
     pub(super) sites: Option<RefCell<Vec<Storage>>>,
     pub(super) byte_borrows: crate::ir::data_layout::ByteBorrows,
-    pub(super) checked_words: crate::ir::bounds::CheckedWords,
+    /// Each natural known to be immediate in a region, claimed there for
+    /// nothing.
+    pub(super) small_within: BTreeSet<(RegionId, ValueId)>,
     pub(super) read_room: Option<InputStorage>,
     pub(super) plan: Plan,
     pub(super) chunks: Option<Chunks>,
@@ -205,22 +207,15 @@ impl Pass<'_> {
         u16::try_from(self.word_bytes * 8).expect("a word's bits fit u16")
     }
 
-    /// A comparison of two naturals, which writes `result`.
-    fn natural_comparison(
-        &self,
-        b: &mut Builder,
-        compared: Comparison,
-        result: ValueId,
-    ) -> ValueId {
+    /// A comparison of two naturals.
+    fn natural_comparison(&self, b: &mut Builder, compared: Comparison) -> ValueId {
         let Comparison {
             relation,
             left,
             right,
         } = compared;
         let (x, y) = (self.value(left), self.value(right));
-        if let Some(&limit) = self.checked_words.limits.get(&result) {
-            natural::below_power_of_two(b, x, limit, self.word_bits())
-        } else if let Some(immediate) = self.immediate(left, right) {
+        if let Some(immediate) = self.immediate(left, right) {
             self.library
                 .compare_with_immediate(b, relation, x, y, immediate)
         } else {
@@ -900,7 +895,8 @@ impl Pass<'_> {
     /// counting: to a natural known there to be immediate, or one a
     /// replacement keeps.
     fn claim_uncounted(&self, place: (RegionId, usize), op: Op) -> bool {
-        self.checked_words.is_immediate_claim(place.0, op)
+        matches!(op, Op::Claim { value } | Op::Release { value }
+            if self.small_within.contains(&(place.0, value)))
             || (matches!(op, Op::Claim { .. }) && self.claim_kept(place))
     }
 
@@ -2042,10 +2038,6 @@ impl Pass<'_> {
                 let from = self.library.require(Helper::FromWord);
                 self.library.promoted(b, from, number)
             }
-            (Class::Natural, _) if self.checked_words.unbox.contains(&result) => {
-                let number = natural::unwrapped(b, self.value(value));
-                b.convert(class, number)
-            }
             (Class::Natural, _) => {
                 let helper = self.library.require(Helper::ToWord);
                 let word = self.library.narrowed(b, helper, self.value(value));
@@ -2481,7 +2473,6 @@ impl Pass<'_> {
                     left,
                     right,
                 },
-                results[0],
             ),
             Op::Compare {
                 relation,

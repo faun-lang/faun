@@ -25,6 +25,8 @@
 
 mod caps;
 mod truncate;
+use std::collections::BTreeSet;
+
 use rustc_hash::FxHashMap as HashMap;
 
 use super::definitions::Definitions;
@@ -102,11 +104,12 @@ fn guard(
     if source.class(left) != Class::Natural {
         return None;
     }
-    let bound = match definitions.op(right)? {
-        Op::Constant { value } => value,
-        Op::Convert { value } => source.class(value).facts()?.high?,
-        _ => return None,
-    };
+    let bound = definitions
+        .number(right)
+        .or_else(|| match definitions.op(right)? {
+            Op::Convert { value } => source.class(value).facts()?.high,
+            _ => None,
+        })?;
     let most = bound.checked_sub(1)?;
     (most < super::natural::half(word_bits)).then_some(Guard {
         value: left,
@@ -133,6 +136,43 @@ fn reads(source: &Program, region: RegionId, value: ValueId) -> bool {
                     _ => false,
                 }
         })
+}
+
+/// Each natural an arm finds small, with the arm and each region inside it:
+/// there it is never an object, so a claim of it is nothing.
+pub(super) fn small_within(source: &Program, word_bits: u16) -> BTreeSet<(RegionId, ValueId)> {
+    let definitions = source.definitions();
+    source
+        .ops
+        .iter()
+        .filter_map(|op| match *op {
+            Op::If {
+                condition,
+                then_region,
+                ..
+            } => Some((
+                then_region,
+                guard(source, &definitions, condition, word_bits)?,
+            )),
+            _ => None,
+        })
+        .flat_map(|(arm, guard)| {
+            regions_within(source, arm).map(move |region| (region, guard.value))
+        })
+        .collect()
+}
+
+/// `region` and every region inside it.
+fn regions_within(p: &Program, region: RegionId) -> impl Iterator<Item = RegionId> + '_ {
+    std::iter::once(region).chain(p.walk_within(region).flat_map(|(op, _)| match *op {
+        Op::If {
+            then_region,
+            else_region,
+            ..
+        } => vec![then_region, else_region],
+        Op::Loop { body, .. } => vec![body],
+        _ => Vec::new(),
+    }))
 }
 
 struct Narrow {
