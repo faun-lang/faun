@@ -1,0 +1,7 @@
+error: `Host` has no method `equals`
+ --> a_type_of_a_dependency_derives_nothing_more.fn:4:12
+  |
+4 | f(a, b) -> a == b
+  |            ^^^^^^
+  |
+  = note: this operator calls `equals`

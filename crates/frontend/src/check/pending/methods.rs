@@ -446,6 +446,9 @@ impl Checker<'_> {
             return None;
         };
         let data = self.declaration(owner)?;
+        if !self.package.contains(&data.module) {
+            return None;
+        }
         let name = self.symbols.spelling(owner);
         let variables: Vec<_> = data
             .parameters

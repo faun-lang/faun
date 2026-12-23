@@ -340,6 +340,7 @@ pub(crate) fn type_check_after(
         &cx.symbols,
         &cx.prelude,
         &cx.sites,
+        &cx.package,
     ))?;
     let inferred = checker.infer().map_err(|errors| {
         errors.map(|error| {
@@ -771,6 +772,8 @@ struct Checker<'a> {
     symbols: &'a Symbols,
     prelude: &'a PreludeIds,
     sites: &'a h::Sites,
+    /// The modules of the package that is being checked.
+    package: &'a [ModuleId],
     env: Environment,
     untyped: Untyped,
     names: TypeNames<'a>,

@@ -1,0 +1,4 @@
+import std.host {Host}
+
+f : (Host, Host) -> Bool
+f(a, b) -> a == b
