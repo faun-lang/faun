@@ -335,3 +335,36 @@ fn computes_closed_argument_once() {
         both - first
     );
 }
+
+/// A closed call that would not come back for longer than anyone waits,
+/// written in a branch, and in a helper given a closed argument.
+#[test]
+fn leaves_endless_closed_call_in_its_branch() {
+    let package = Package::new(
+        "closed-endless",
+        r#"
+        chosen : U16 -> Nat
+        chosen(n) -> if n < 100 then 7 else rounds(340282366920938463463374607431768211456)
+
+        helped : U16 -> Nat
+        helped(n) -> if n < 100 then 8 else less(340282366920938463463374607431768211456, 3)
+
+        less : (Nat, Nat) -> Nat
+        less(count, by) -> rounds(count) - by
+
+        rounds : Nat -> Nat
+        rounds(count) -> 66.times(count, |total| total * total % 1000003)
+
+        main!(host) -> (
+          n = U16.wrap(host.args!().size())
+          host.println!("${chosen(n)} ${chosen(n + 1)}")
+          host.println!("${helped(n)} ${helped(n + 1)}")
+          host.exit!(0)
+        )
+    "#,
+    );
+    let Counted {
+        status, written, ..
+    } = run_counting_fuel(&package.entry(), b"");
+    assert_eq!((status, written.as_str()), (0, "7 7\n8 8\n"));
+}

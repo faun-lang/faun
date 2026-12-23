@@ -127,6 +127,7 @@ mod steady_words;
 mod tail;
 mod thread;
 mod types;
+mod unbuilt_joins;
 mod uniqueness;
 mod unread_params;
 mod unroll;
@@ -272,6 +273,8 @@ mod test_support;
 mod tests;
 #[cfg(test)]
 mod types_tests;
+#[cfg(test)]
+mod unbuilt_joins_tests;
 #[cfg(test)]
 mod unread_params_tests;
 #[cfg(test)]

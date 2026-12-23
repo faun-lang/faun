@@ -136,6 +136,13 @@ struct Row {
     locals: HashMap<LocalId, Value>,
 }
 
+/// What is left to test once a constructor no clause names has matched.
+struct UnnamedRows {
+    named: HashSet<Symbol>,
+    rows: Vec<Row>,
+    subjects: Vec<Subject>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Decision {
     Body {
@@ -201,6 +208,10 @@ const PEELED_NUMERALS: u8 = 8;
 
 /// In a mixed column the successor pattern already requires peeling.
 const PEELED_SUCCESSORS: u8 = 64;
+
+/// The most arms the constructors no clause names may repeat the remaining
+/// tests in. Later passes specialize and merge a few copies.
+const COPIED_ARMS: usize = 1_024;
 
 #[derive(Clone)]
 struct Compiler<'a> {
@@ -822,9 +833,21 @@ impl Compiler<'_> {
     ) -> Result<Decision, StepError> {
         let subject = &subjects[column];
         let constructors = subject.ty.constructors(self.data, self.symbols)?;
+        let unnamed =
+            self.unnamed_rows(&PatternMatrix { rows, subjects }, column, &constructors)?;
         let mut arms = Vec::with_capacity(constructors.len());
         for (constructor, field_types) in constructors {
             let fields = fresh_values(next, field_types.len());
+            if let Some(unnamed) = &unnamed
+                && !unnamed.named.contains(&constructor)
+            {
+                arms.push(DecisionArm {
+                    constructor,
+                    fields,
+                    decision: Box::new(self.plan(&unnamed.rows, &unnamed.subjects, next)?),
+                });
+                continue;
+            }
             let head = Head::Constructor(constructor);
             let specialized = self.specialized(
                 &PatternMatrix { rows, subjects },
@@ -844,6 +867,51 @@ impl Compiler<'_> {
             owner: subject.ty,
             arms,
         })
+    }
+
+    /// The rows a constructor no clause names leaves, as a call to one join
+    /// where copying them into every such arm would repeat many tests.
+    fn unnamed_rows(
+        &self,
+        matrix: &PatternMatrix,
+        column: usize,
+        constructors: &[(Symbol, Vec<Type>)],
+    ) -> Result<Option<UnnamedRows>, StepError> {
+        let subject = &matrix.subjects[column];
+        let mut named = HashSet::default();
+        let mut rows = Vec::new();
+        for row in matrix.rows {
+            let bound = match self.normalize_pattern(row.patterns[column].clone(), subject.ty)? {
+                Pattern::Constructor(constructor, _) => {
+                    named.insert(constructor);
+                    continue;
+                }
+                Pattern::Bind(local) => Some(local),
+                _ => None,
+            };
+            let mut row = row.clone();
+            row.locals.extend(bound.map(|local| (local, subject.value)));
+            row.patterns.remove(column);
+            rows.push(row);
+        }
+        let tests = rows
+            .iter()
+            .flat_map(|row| &row.patterns)
+            .filter(|pattern| !irrefutable(pattern))
+            .count();
+        let tests = u32::try_from(tests).expect("fewer than 2^32 patterns");
+        let arms = constructors.len() - named.len();
+        if arms < 2 || arms.saturating_pow(tests) <= COPIED_ARMS {
+            return Ok(None);
+        }
+        let mut subjects = matrix.subjects.to_vec();
+        subjects.remove(column);
+        let rows = self.rest(&rows, &subjects)?;
+        Ok(Some(UnnamedRows {
+            named,
+            rows,
+            subjects,
+        }))
     }
 
     /// The rows whose pattern in `column` can match `head`, with that

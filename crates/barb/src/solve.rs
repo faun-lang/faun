@@ -232,6 +232,8 @@ fn finished(
     stored: &mut Propagation,
     last: LastWalk,
 ) -> Option<Solution> {
+    // The walks kept so far recorded no arguments. One kept from here on has.
+    plan.kept.borrow_mut().fill_with(Vec::new);
     let mut arguments = vec![Vec::new(); numeric.terms];
     let (mut apart, mut fresh) = (Vec::new(), Vec::new());
     let mut proofs = vec![Proof::default(); numeric.terms];

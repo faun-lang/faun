@@ -29,7 +29,8 @@ terminates, so an endless recursion is a hang, never a miscompile.
 A definition with no parameters is a value, evaluated at most once in a run
 wherever it is named. A table may be named inside the walk that reads it. A
 constant only some paths read may still be evaluated on the others. Give the
-definition a parameter where that matters.
+definition a parameter where that matters. An expression inside a function is
+no constant: on a path that does not reach it, it never hangs.
 
 A value that needs itself, directly or through other values, is an error.
 Where a function is passed the value, or a branch reads it, there may still be

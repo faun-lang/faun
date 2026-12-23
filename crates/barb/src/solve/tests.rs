@@ -678,6 +678,8 @@ fn evaluates_small_countdown_exactly() {
 /// that reaches it.
 #[test]
 fn reuses_duplicate_countdown_analysis() {
+    use super::{Phase, Plan, Propagation, climb, walk};
+
     let program = counted_down(40, 1, |terms| {
         // 3 and 4 the rest's answer twice, 5 their sum.
         let first = terms.call(1, vec![2, 1], None);
@@ -699,6 +701,15 @@ fn reuses_duplicate_countdown_analysis() {
     let solution = solve(&program);
     // One doubled sixteen times.
     assert_eq!(solution.result_bounds[0], Some(Bounds::at(1 << 16)));
+
+    let plan = Plan::new(&program);
+    let mut stored = Propagation::start(&program, &plan, program.terms);
+    climb(&program, &plan, &mut stored).unwrap();
+    stored.phase = Phase::Specializing;
+    let mut passed = Vec::new();
+    walk(&program, &plan, &stored, 0, Some(&mut passed)).unwrap();
+    // Three calls of two arguments for each step, and the first call's two.
+    assert_eq!(passed.len(), 16 * 6 + 2);
 }
 
 /// A constant holding `value`, which may be no number at all.
@@ -809,13 +820,14 @@ fn stops_when_out_of_walks() {
 }
 
 /// `count(n, code)`, definition `at`: the code when `n` is zero, and else
-/// the count of the rest with one more code. The sum is definition 3.
+/// the count of the rest with twice the code, which has no closed form. The
+/// product is definition 3.
 fn counter(terms: &mut Terms, at: usize) -> Function {
     // Values: 0 the count, 1 the code; the step arm binds 2 the rest,
-    // then 3 one, 4 the code and one.
+    // then 3 two, 4 twice the code.
     let empty = terms.term(Kind::Copy(1));
-    let one = terms.constant(1);
-    let more = terms.call(3, vec![1, 3], Some(Operation::Add));
+    let two = terms.constant(2);
+    let more = terms.call(3, vec![1, 3], Some(Operation::Mul));
     let again = terms.call(at, vec![2, 4], None);
     let body = Block {
         statements: Vec::new(),
@@ -839,7 +851,7 @@ fn counter(terms: &mut Terms, at: usize) -> Function {
                         field: Field::Rest,
                     }],
                     body: Block {
-                        statements: statements(vec![one, more], 3),
+                        statements: statements(vec![two, more], 3),
                         tail: again,
                     },
                 },
@@ -854,22 +866,22 @@ fn counter(terms: &mut Terms, at: usize) -> Function {
     }
 }
 
-/// Four counts from sixteen use up the walks apart of the last walk, which
-/// reads none from a cache, where each pass walked them once. The count
-/// from three then answers the general count's code, not three, and the
-/// second counter, walked apart from three in every pass, is passed that.
+/// Four counts from sixteen, each with its own code, use up the walks apart,
+/// in the last walk too. The count from three then answers the general count's
+/// code, not eight, and the second counter is passed that.
 #[test]
 fn holds_calls_the_last_walk_joins() {
     let mut terms = Terms(0);
-    // Values: 0 up to 2^40, 1 sixteen, 2 zero, 3 to 6 its counts,
-    // 7 the count of 0, 8 three, 9 its count, 10 the second count of that.
-    let mut main = vec![terms.constant(16), terms.constant(0)];
-    main.extend((0..4).map(|_| terms.call(1, vec![1, 2], None)));
+    // Values: 0 up to 2^40, 1 sixteen, 2 to 5 the codes from one, 6 to 9
+    // their counts, 10 the count of 0, 11 three, 12 its count, 13 the
+    // second count of that.
+    let mut main = Vec::from([16, 1, 2, 3, 4].map(|number| terms.constant(number)));
+    main.extend((2..6).map(|code| terms.call(1, vec![1, code], None)));
     main.push(terms.call(1, vec![0, 2], None));
     main.push(terms.constant(3));
-    main.push(terms.call(1, vec![8, 2], None));
-    let passed = terms.call(2, vec![9, 2], None);
-    let tail = terms.term(Kind::Copy(10));
+    main.push(terms.call(1, vec![11, 2], None));
+    let passed = terms.call(2, vec![12, 2], None);
+    let tail = terms.term(Kind::Copy(13));
     let main = Block {
         statements: statements(main.into_iter().chain([passed]).collect(), 1),
         tail,
@@ -891,7 +903,7 @@ fn holds_calls_the_last_walk_joins() {
             Function {
                 counts: vec![true, true],
                 entry_inputs: None,
-                evaluation: Evaluation::Operation(Operation::Add, ComparisonTags { yes: 1, no: 0 }),
+                evaluation: Evaluation::Operation(Operation::Mul, ComparisonTags { yes: 1, no: 0 }),
             },
         ],
         terms: terms.0,
@@ -901,7 +913,7 @@ fn holds_calls_the_last_walk_joins() {
     let passed = solution.parameter_bounds[2]
         .clone()
         .expect("the second counter is called");
-    assert!(Bounds::at(3).within(passed[0]), "{passed:?}");
+    assert!(Bounds::at(8).within(passed[0]), "{passed:?}");
 }
 
 /// A program with two like terms, one reached and one never reached.

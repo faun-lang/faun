@@ -3,6 +3,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use rustc_hash::FxHashMap as HashMap;
+
 use crate::Bounds;
 use crate::domain::{Bound, Constraint, INFINITE, Orders};
 use crate::facts::{Operation, SequenceOperation};
@@ -109,7 +111,7 @@ enum Defined {
 /// Cap backward propagation at four passes.
 const BACKWARD: usize = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Said {
     Holds(Constraint),
     Shift(Constraint),
@@ -117,7 +119,51 @@ enum Said {
     Differ(usize, usize),
 }
 
+impl Said {
+    /// Equal for two that [`Said::and`] makes one.
+    const fn subject(self) -> Self {
+        match self {
+            Self::Holds(Constraint { x, y, .. }) => Self::Holds(Constraint::difference(x, y, 0)),
+            Self::Within(level, _) => Self::Within(level, Bounds::ANY),
+            Self::Shift(_) | Self::Differ(..) => self,
+        }
+    }
+
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Holds(first), Self::Holds(second)) => Self::Holds(Constraint {
+                bound: first.bound.min(second.bound),
+                ..first
+            }),
+            (Self::Within(level, first), Self::Within(_, second)) => {
+                Self::Within(level, first.and(second))
+            }
+            _ => self,
+        }
+    }
+}
+
 type Implications = Vec<(Bounds, Vec<Said>)>;
+
+/// Everything `first` and `second` say, once of each subject. A chain of
+/// selections would otherwise repeat every earlier one's.
+fn both_said(first: &[Said], second: impl Iterator<Item = Said>) -> Vec<Said> {
+    let mut both = first.to_vec();
+    let mut places: HashMap<Said, usize> = first
+        .iter()
+        .enumerate()
+        .map(|(at, said)| (said.subject(), at))
+        .collect();
+    for said in second {
+        let place = *places.entry(said.subject()).or_insert(both.len());
+        if let Some(known) = both.get_mut(place) {
+            *known = known.and(said);
+        } else {
+            both.push(said);
+        }
+    }
+    both
+}
 
 fn join_said(first: &[Said], second: &[Said]) -> Vec<Said> {
     first
@@ -1206,11 +1252,7 @@ impl FunctionWalk<'_> {
                 entries: self.entries,
             },
         );
-        // The last walk needs fresh call arguments even if the result is
-        // cached.
-        if self.arguments.is_none()
-            && let Some(kept) = self.plan.kept(callee, &entry, &read)
-        {
+        if let Some(kept) = self.plan.kept(callee, &entry, &read) {
             return Some(self.record_specialization(&kept));
         }
         // Only a cache miss consumes budget.
@@ -1785,9 +1827,8 @@ impl FunctionWalk<'_> {
             if tags.is_nothing() {
                 continue;
             }
-            let mut both = said.clone();
-            both.extend(inner.iter().filter(|said| before(said)));
-            implications.push((tags, both));
+            let inner = inner.iter().copied().filter(before);
+            implications.push((tags, both_said(&said, inner)));
         }
     }
 
@@ -2118,4 +2159,40 @@ fn exclude(stored: Bounds, other: Bounds) -> Bounds {
         });
     }
     stored
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bounds, Constraint, Said, both_said};
+
+    #[test]
+    fn says_both_once_of_each_subject() {
+        let within = |level, low, high| {
+            Said::Within(
+                level,
+                Bounds {
+                    low,
+                    high: Some(high),
+                },
+            )
+        };
+        let holds = |x, y, bound| Said::Holds(Constraint::difference(x, y, bound));
+        let first = [within(0, 2, 9), holds(0, 1, 0), Said::Differ(0, 1)];
+        let second = [
+            Said::Differ(0, 1),
+            within(1, 0, 4),
+            holds(0, 1, -1),
+            within(0, 0, 5),
+            holds(1, 0, 0),
+        ];
+        let both = [
+            within(0, 2, 5),
+            holds(0, 1, -1),
+            Said::Differ(0, 1),
+            within(1, 0, 4),
+            holds(1, 0, 0),
+        ];
+        assert_eq!(both_said(&first, second.into_iter()), both);
+        assert_eq!(both_said(&both, first.into_iter()), both);
+    }
 }

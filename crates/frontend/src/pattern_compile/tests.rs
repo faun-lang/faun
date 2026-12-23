@@ -176,11 +176,8 @@ answer = pick(3)
     );
 }
 
-/// The decision for `name`, compiled from `source` with `answer` as the
-/// entry.
-fn decision_of(source: &str, name: &str) -> Decision {
-    use crate::specialize::Instance;
-
+/// Compile `source` with `answer` as the entry.
+fn compiled(source: &str) -> (Program, crate::Checked) {
     let files = crate::scratch::Scratch::new("decisions");
     let entry = files.write("main.fn", source);
     let checked = crate::checked_for_test(&entry);
@@ -193,9 +190,17 @@ fn decision_of(source: &str, name: &str) -> Decision {
     let specialized =
         crate::specialize::monomorphize_from_entry(&checked.program, &checked.cx, answer).unwrap();
     let first_order = crate::callbacks::lower(specialized).unwrap();
-    let compiled = compile(first_order, &checked.cx).unwrap();
+    (compile(first_order, &checked.cx).unwrap(), checked)
+}
+
+/// The decision for `name`, compiled from `source` with `answer` as the
+/// entry.
+fn decision_of(source: &str, name: &str) -> Decision {
+    use crate::specialize::Instance;
+
+    let (program, checked) = compiled(source);
     let suffix = format!("$${name}");
-    let function = compiled
+    let function = program
         .functions
         .into_iter()
         .find(|f| {
@@ -207,6 +212,73 @@ fn decision_of(source: &str, name: &str) -> Decision {
         panic!("expected a body")
     };
     *decision
+}
+
+/// How many arms `decision` has at every depth.
+fn arms_in(decision: &Decision) -> usize {
+    match decision {
+        Decision::Match { arms, .. } => arms.iter().map(|arm| 1 + arms_in(&arm.decision)).sum(),
+        Decision::Body { .. } | Decision::Unreachable { .. } => 0,
+        _ => panic!("tags alone need only matches"),
+    }
+}
+
+/// How many arms compare four values of a type with `tags` tags, and how many
+/// joins they share.
+fn arms_of_neighbors(tags: usize) -> (usize, usize) {
+    use crate::specialize::Instance;
+
+    let names: Vec<String> = (0..tags).map(|tag| format!("K{tag}")).collect();
+    let source = format!(
+        "Tag : [{}]
+
+pick : (Tag, Tag, Tag, Tag) -> Nat
+pick(K0, K1, _, _) -> 1
+pick(_, K0, K1, _) -> 2
+pick(_, _, K0, K1) -> 3
+pick(_, _, _, _) -> 0
+
+answer : Nat
+answer = pick(K1, K0, K1, K0)
+",
+        names.join(", ")
+    );
+    let (program, checked) = compiled(&source);
+    let picks: Vec<&Function> = program
+        .functions
+        .iter()
+        .filter(|function| {
+            checked
+                .cx
+                .symbols
+                .text(function.key.name)
+                .ends_with("$$pick")
+        })
+        .collect();
+    let arms = picks
+        .iter()
+        .map(|function| match &function.definition {
+            Definition::Body(decision) => arms_in(decision),
+            Definition::External(_) => 0,
+        })
+        .sum();
+    let joins = picks
+        .iter()
+        .filter(|function| matches!(function.key.instance, Instance::Join(_)))
+        .count();
+    (arms, joins)
+}
+
+#[test]
+fn unnamed_constructors_share_the_remaining_clauses() {
+    let (arms, joins) = arms_of_neighbors(4);
+    assert_eq!(joins, 0, "a few arms are copied");
+    assert!(arms <= 4 * 4 * 4 * 4);
+    for tags in [40, 80] {
+        let (arms, joins) = arms_of_neighbors(tags);
+        assert!(joins > 0);
+        assert!(arms <= 16 * tags, "{arms} arms for {tags} tags");
+    }
 }
 
 /// The decision taken where `decision` matches a `Cons`, and the head and

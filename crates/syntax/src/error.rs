@@ -79,6 +79,9 @@ listed! {
         /// An escape, a character or an exponent that the lexer reads and
         /// decoding rejects.
         Literal,
+        /// A character in a string or a comment that reorders the text shown
+        /// around it.
+        ReorderedText,
     }
 }
 
