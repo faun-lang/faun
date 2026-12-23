@@ -455,6 +455,21 @@ impl rewrite::Pass for Simplify<'_> {
                 true
             }
             Op::Compare {
+                relation: Relation::Less,
+                left,
+                right,
+            } => {
+                if let Some((a, k)) = self.offset_sum(left)
+                    && let Some((c, j)) = self.offset_sum(right)
+                    && k == j
+                {
+                    let less = b.compare(Relation::Less, rebuild.value(a), rebuild.value(c));
+                    rebuild.stands_for(results[0], less);
+                    return true;
+                }
+                false
+            }
+            Op::Compare {
                 relation: Relation::Equal,
                 left,
                 right,
