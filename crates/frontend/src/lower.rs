@@ -82,6 +82,7 @@ fn compile_patterns(
         &cx.symbols,
         &cx.prelude,
         &cx.host().opaque,
+        &cx.package,
     )?;
     drop(typed);
     pattern_compile::compile(first_order, cx)

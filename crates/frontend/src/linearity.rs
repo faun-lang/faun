@@ -19,13 +19,14 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 
 use crate::blessed::PreludeIds;
 use crate::diagnostic::{ModuleSite as Place, PassError};
 use crate::first_order::{self as d, ExprKind};
 use crate::hir::LocalId;
 use crate::specialize::{Connective, FunctionKey, Pattern, Type, TypeKind};
-use crate::{Symbol, Symbols};
+use crate::{ModuleId, Symbol, Symbols};
 
 /// Whether the target routine called `name` consumes its first argument:
 /// one that closes a handle, or gives up a claim on an object of a library.
@@ -49,6 +50,7 @@ pub(crate) fn check(
     symbols: &Symbols,
     prelude: &PreludeIds,
     opaque: &HashSet<Symbol>,
+    package: &[ModuleId],
 ) -> Result<(), PassError> {
     let facts = Facts::of(program, declared, symbols, prelude, opaque);
     if facts.resources.is_empty() {
@@ -62,7 +64,7 @@ pub(crate) fn check(
         let mut found = Vec::new();
         facts.walk(at, &settled, Some(&mut found));
         if let Some(first) = found.into_iter().next() {
-            return Err(first);
+            return Err(facts.traced_to_package(first, at, package));
         }
     }
     Ok(())
@@ -197,6 +199,30 @@ impl<'a> Facts<'a> {
             list_nil: prelude.list_nil,
             list_cons: prelude.list_cons,
         }
+    }
+
+    /// Mark the package's nearest call that reaches the function `at`, where
+    /// the error is in the code of a dependency.
+    fn traced_to_package(&self, error: PassError, at: usize, package: &[ModuleId]) -> PassError {
+        if package.contains(&error.at.module) {
+            return error;
+        }
+        let mut reached = HashSet::from_iter([at]);
+        let mut waiting = VecDeque::from([at]);
+        while let Some(callee) = waiting.pop_front() {
+            for (caller, function) in self.program.functions.iter().enumerate() {
+                let Some(call) = call_of(function, &self.program.functions[callee].key) else {
+                    continue;
+                };
+                if package.contains(&call.module) {
+                    return error.also(call.module, call.span, "this call leads there");
+                }
+                if reached.insert(caller) {
+                    waiting.push_back(caller);
+                }
+            }
+        }
+        error
     }
 
     fn given(&self) -> Vec<Vec<Contract>> {
@@ -694,6 +720,23 @@ struct Walk<'f, 'a> {
 mod bindings;
 mod branches;
 mod consumption;
+
+fn call_of(function: &d::Function, sought: &FunctionKey) -> Option<Place> {
+    let d::Definition::Body(clauses) = &function.definition else {
+        return None;
+    };
+    let mut call = None;
+    for expression in clauses.iter().flat_map(d::Clause::exprs) {
+        expression.for_each_within(&mut |inner| {
+            if call.is_none()
+                && matches!(&inner.kind, ExprKind::DirectCall(key, _) if key == sought)
+            {
+                call = Some(place(inner));
+            }
+        });
+    }
+    call
+}
 
 fn is_local(expr: &d::Expr) -> bool {
     match &expr.kind {
