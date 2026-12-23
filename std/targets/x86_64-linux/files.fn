@@ -95,12 +95,12 @@ InputFile : [InputFile(Handle)].(
     w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(file, output, step) -> flat_map_every_line!(file, output, step)
 
-  # Reads up to `count` bytes at byte offset `offset` from the start of the file.
+  # Reads up to `count` bytes, beginning `offset` bytes into the file.
+  # Leaves the sequential read position unchanged.
   #
   # A zero count returns `Ok(Data([]))` without reading. For a positive count,
   # a valid offset at or beyond the end returns `Ok(End)`. An offset outside
   # the system's range can fail.
-  # Leaves the sequential read position unchanged.
   read_at! : (InputFile, Nat, Nat) => Result(Chunk, ReadError)
   read_at!(_, _, 0) -> Ok(Data([]))
   read_at!(InputFile(handle), offset, count) -> read_from!(handle, offset, count)
@@ -148,7 +148,7 @@ OutputFile : [OutputFile(Handle)].(
 # A file open for reading and writing at specified byte offsets. Call
 # `close!` when finished.
 EditFile : [EditFile(Handle)].(
-  # Reads up to `count` bytes at byte offset `offset` from the start of the file.
+  # Reads up to `count` bytes, beginning `offset` bytes into the file.
   #
   # A zero count returns `Ok(Data([]))` without reading. For a positive count,
   # a valid offset at or beyond the end returns `Ok(End)`. An offset outside
@@ -157,7 +157,7 @@ EditFile : [EditFile(Handle)].(
   read_at!(_, _, 0) -> Ok(Data([]))
   read_at!(EditFile(handle), offset, count) -> read_from!(handle, offset, count)
 
-  # Writes all the bytes at byte offset `offset` from the start of the file.
+  # Writes all the bytes, beginning `offset` bytes into the file.
   # Fills any gap between the end of the file and the first byte with zeros.
   write_at! : (EditFile, Nat, List(U8)) => Result({}, WriteError)
   write_at!(EditFile(handle), offset, bytes) -> write_from!(handle, offset, bytes)

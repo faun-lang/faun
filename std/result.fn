@@ -46,7 +46,8 @@ Result(a, e) : [Ok(a), Error(e)].(
 
   # Applies a function to the values of two `Ok`s, or returns the first error.
   #
-  # When both fail, the error is the first one's.
+  # Passes the values to the function in the order the results were given.
+  # If both fail, keeps the first error. See also `or`, which keeps the last.
   map2 : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
   map2(Ok(x), Ok(y), f) -> Ok(f(x, y))
   map2(Error(error), _, _) -> Error(error)
@@ -66,8 +67,8 @@ Result(a, e) : [Ok(a), Error(e)].(
 
   # Sets the reason for any error to the supplied value.
   #
-  # An `Ok` passes through unchanged. Use `map_error` when the replacement
-  # depends on the original error.
+  # Leaves `Ok` unchanged. Use `map_error` to compute a replacement only
+  # on failure or to keep information from the original error.
   set_error : (Result(a, e), f) -> Result(a, f)
   set_error(Ok(value), _) -> Ok(value)
   set_error(Error(_), error) -> Error(error)

@@ -3,8 +3,7 @@
 export {close_after!}
 
 # Calls `use!` with the resource, then closes it even if `use!` fails.
-# Returns the first error if either step fails. If both fail, the error
-# from `use!` wins. If both succeed, returns the result of `use!`.
+# Returns the first error or, if both steps succeed, the result of `use!`.
 #
 # The callback can return early with `?`. It cannot close or return the
 # resource itself.
