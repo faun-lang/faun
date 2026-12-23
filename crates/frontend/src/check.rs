@@ -782,6 +782,12 @@ struct InferenceWork<'a> {
     pending_methods: Vec<PendingMethod>,
     resolving_requirement: Option<usize>,
     pending_numerals: Vec<PendingNumeral>,
+    /// Where the methods and the numerals of the component being checked
+    /// begin.
+    component_methods: usize,
+    component_numerals: usize,
+    /// Numerals of earlier components that a top-level value's uses decide.
+    held_numerals: Vec<usize>,
     pending_updates: Vec<PendingUpdate>,
     /// Updates written as a constructor's sole argument, by their sites,
     /// with the constructor.

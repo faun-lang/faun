@@ -162,6 +162,7 @@ impl<'a> Checker<'a> {
         functions: &[&'a n::Function],
         methods: &Methods,
     ) -> Result<(), PassError> {
+        self.begin_component();
         let marks = self.marks();
         let monotypes = self.provisional_types(functions, methods)?;
         self.check_bodies(functions, &monotypes)?;
@@ -367,6 +368,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_signed(&mut self, function: &'a n::Function) -> Result<(), PassError> {
+        self.begin_component();
         let name = &function.name;
         let scheme = self.env.values[name].clone();
         let module = function.module;

@@ -1083,16 +1083,24 @@ impl Checker<'_> {
     }
 
     fn numeral_types_within(&self, ty: Ty, depth: usize) -> Vec<Symbol> {
-        let written = self
-            .work
-            .pending_numerals
+        let work = &self.work;
+        let written = work
+            .held_numerals
             .iter()
+            .copied()
+            .chain(work.component_numerals..work.pending_numerals.len())
+            .map(|index| &work.pending_numerals[index])
             .find(|numeral| !numeral.resolved && self.env.infer.resolve(numeral.ty) == ty)
             .map(|numeral| numeral.scale.is_some());
-        let required = || {
-            self.work
-                .pending_methods
+        let methods = || {
+            work.held_methods
                 .iter()
+                .copied()
+                .chain(work.component_methods..work.pending_methods.len())
+                .map(|index| &work.pending_methods[index])
+        };
+        let required = || {
+            methods()
                 .filter(|pending| {
                     !pending.resolved && self.env.infer.resolve(pending.receiver) == ty
                 })
@@ -1115,7 +1123,7 @@ impl Checker<'_> {
         let Some(depth) = depth.checked_sub(1) else {
             return Vec::new();
         };
-        let Some(call) = self.work.pending_methods.iter().find(|pending| {
+        let Some(call) = methods().find(|pending| {
             !pending.resolved
                 && pending.reach == Reach::Called
                 && self.env.infer.resolve(pending.result) == ty
