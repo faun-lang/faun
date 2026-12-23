@@ -2,14 +2,27 @@
 
 use std::fmt::Write;
 
-use super::definitions::Definition;
+use super::definitions::{Definition, Origin};
 use super::highlight::{escape, highlight};
 use super::{Links, Page, PageKind};
 
-pub(crate) const STYLE: &str = include_str!("style.css");
-pub(crate) const SEARCH: &str = include_str!("search.js");
-pub(crate) const MENU: &str = include_str!("menu.js");
-pub(crate) const ICON: &str = include_str!("favicon.svg");
+/// The files every page shares, each by its path from the site's root.
+pub(crate) const SHARED: [(&str, &[u8]); 8] = [
+    ("style.css", include_bytes!("style.css")),
+    ("theme.js", include_bytes!("theme.js")),
+    ("search.js", include_bytes!("search.js")),
+    ("menu.js", include_bytes!("menu.js")),
+    ("favicon.svg", include_bytes!("favicon.svg")),
+    (
+        "fonts/iAWriterMonoS-Regular.woff2",
+        include_bytes!("fonts/iAWriterMonoS-Regular.woff2"),
+    ),
+    (
+        "fonts/iAWriterMonoS-Bold.woff2",
+        include_bytes!("fonts/iAWriterMonoS-Bold.woff2"),
+    ),
+    ("fonts/LICENSE.md", include_bytes!("fonts/LICENSE.md")),
+];
 
 /// What every page shares: the package's name, the pages, what links to
 /// each name, and the site the header leads back to, if any.
@@ -123,11 +136,11 @@ impl<'a> Site<'a> {
 
     fn main(&self, page: &Page, root: &str) -> String {
         let kind = match page.kind {
-            PageKind::Module => "Module",
-            PageKind::Type => "Type",
+            PageKind::Module => "module",
+            PageKind::Type => "type",
         };
         let mut html = format!(
-            r#"<p class="kind">{kind}</p><h1>{}</h1>"#,
+            "<h1>{} <small>{kind}</small></h1>",
             escape(&self.title_of(page))
         );
         if let Some(declaration) = &page.declaration {
@@ -172,9 +185,9 @@ impl<'a> Site<'a> {
         }
     }
 
-    /// A definition: the comment's first paragraph, the signature with the
-    /// whole source folded beneath, the rest of the comment, then the
-    /// examples, as the source orders them.
+    /// A definition: the comment's first paragraph, the signature with the way
+    /// to its source, the rest of the comment, then the examples, as the
+    /// source orders them.
     fn definition(&self, definition: &Definition, root: &str, prefix: &str) -> String {
         let name = escape(&definition.name);
         let (summary, detail) = definition
@@ -183,18 +196,14 @@ impl<'a> Site<'a> {
             .unwrap_or((&definition.comment, ""));
         let mut html = format!(r#"<section class="definition" id="{name}">"#);
         html.push_str(&self.prose(summary, root, prefix, &definition.parameters));
-        html.push_str(&self.code(definition, root));
         let _ = write!(
             html,
-            r#"<details><summary>Source</summary><pre class="source"><code>{}</code></pre></details>"#,
-            highlight(&definition.source, &self.links, root)
+            r#"<div class="head">{}{}</div>"#,
+            self.signature(definition, root),
+            self.source(definition, root)
         );
         if !detail.trim().is_empty() {
-            let _ = write!(
-                html,
-                r#"<div class="detail">{}</div>"#,
-                self.prose(detail, root, prefix, &definition.parameters)
-            );
+            html.push_str(&self.prose(detail, root, prefix, &definition.parameters));
         }
         if !definition.examples.is_empty() {
             let _ = write!(
@@ -207,26 +216,38 @@ impl<'a> Site<'a> {
         html
     }
 
-    /// The signature, with links to this definition and to its source online.
-    fn code(&self, definition: &Definition, root: &str) -> String {
-        let name = escape(&definition.name);
-        let heading = definition.signature.as_deref().map_or_else(
-            || name.clone(),
-            |signature| highlight(signature, &self.links, root),
-        );
-        let mut html = format!(
-            r##"<div class="code"><a class="anchor" href="#{name}" aria-label="Link to {name}">#</a><pre class="signature"><code>{heading}</code></pre>"##
-        );
-        if let Some(link) = &definition.link {
-            let _ = write!(
-                html,
-                r#"<a class="source-link" href="{}">{}</a>"#,
-                escape(link),
-                escape(&link_text(link, definition.lines.first))
-            );
-        }
-        html.push_str("</div>");
-        html
+    /// The signature, its name a link to this definition.
+    fn signature(&self, definition: &Definition, root: &str) -> String {
+        let signature = definition.signature.as_deref().unwrap_or(&definition.name);
+        let end = signature.find([' ', ':']).unwrap_or(signature.len());
+        let (name, ty) = signature.split_at(end);
+        format!(
+            r##"<pre class="signature"><code><a class="name" href="#{}">{}</a>{}</code></pre>"##,
+            escape(&definition.name),
+            highlight(name, &self.links, root),
+            highlight(ty, &self.links, root)
+        )
+    }
+
+    /// The way to the source: a link to its lines online or, where they have
+    /// no address, the source itself, folded under the same `file.fn:12`.
+    fn source(&self, definition: &Definition, root: &str) -> String {
+        let Origin { file, link } = &definition.origin;
+        let place = escape(&format!("{file}:{}", definition.lines.first));
+        link.as_ref().map_or_else(
+            || {
+                format!(
+                    r#"<details class="source"><summary title="Source">{place}</summary><pre tabindex="0"><code>{}</code></pre></details>"#,
+                    highlight(&definition.source, &self.links, root)
+                )
+            },
+            |link| {
+                format!(
+                    r#"<a class="source" href="{}" title="Source">{place}</a>"#,
+                    escape(link)
+                )
+            },
+        )
     }
 
     /// A comment as paragraphs and lists, with its code spans linked. On a
@@ -307,13 +328,6 @@ fn signature_type(definition: &Definition) -> String {
     let signature = definition.signature.as_deref().unwrap_or("");
     let written = signature.split_once(" : ").map_or(signature, |(_, ty)| ty);
     search_text(written)
-}
-
-/// `file.fn:12`, from a link to the file's lines.
-fn link_text(url: &str, line: usize) -> String {
-    let file = url.split('#').next().unwrap_or(url);
-    let name = file.rsplit('/').next().unwrap_or(file);
-    format!("{name}:{line}")
 }
 
 fn search_text(text: &str) -> String {
