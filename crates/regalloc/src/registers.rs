@@ -767,6 +767,8 @@ struct Allocator<'a, R: 'static> {
     /// use can still request another bank.
     homes: &'a [RegSet],
     uses: &'a [RegSet],
+    /// Those that every read within the loop being entered takes.
+    loop_uses: Vec<RegSet>,
     passed_to: Vec<Vec<PassedAs>>,
     loop_heads: Vec<bool>,
     placed: Placed<R>,
@@ -875,6 +877,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             preferred: preferences.registers,
             homes: &banks.homes,
             uses: &banks.uses,
+            loop_uses: vec![RegSet::EMPTY; code.values],
             passed_to: preferences.passed,
             loop_heads: distance::loop_heads(code, &flow.traversal),
             placed: Placed::new(code),
@@ -1227,19 +1230,18 @@ impl<'a, R: Register> Allocator<'a, R> {
             disturbed,
             fixed_reads,
         } = self.disturbed_in_loop(layout, last);
-        let params = self.code.blocks[layout.block].params;
-        let params = &self.code.block_params[params.range()];
+        let crossing = self.crossing_in_loop(layout);
+        if !crossing.is_empty() {
+            self.find_loop_uses(layout, last, &crossing);
+        }
         for value in self.liveness.live(layout.entry).iter() {
             let Some(Location::Register(current)) = self.placement.get(value) else {
                 continue;
             };
-            // Read where it is not kept, it would cross over on every round.
-            // A parameter crosses over on the edges instead.
-            if !params.contains(&value)
-                && !self.uses[value.index()].contains(current)
-                && !self.is_unread_in_loop(layout, value)
-                && let Some(free) =
-                    self.free_register(RegSet(!self.uses[value.index()].0 | disturbed.0))
+            if crossing.contains(&value)
+                && let uses = self.loop_uses[value.index()]
+                && !uses.contains(current)
+                && let Some(free) = self.free_register(RegSet(!uses.0 | disturbed.0))
             {
                 self.placement.set(value, Location::Register(free));
                 continue;
@@ -1263,6 +1265,22 @@ impl<'a, R: Register> Allocator<'a, R> {
         Ok(())
     }
 
+    /// The values that the loop `layout` heads reads, if at all in a
+    /// register, where they are not kept: they may cross over every round.
+    /// A parameter crosses over on the edges instead.
+    fn crossing_in_loop(&self, layout: &BlockPoints) -> Vec<VReg> {
+        let params = self.code.blocks[layout.block].params;
+        let params = &self.code.block_params[params.range()];
+        (self.liveness.live(layout.entry).iter())
+            .filter(|value| !params.contains(value))
+            .filter(|&value| match self.placement.get(value) {
+                Some(Location::Register(reg)) => !self.uses[value.index()].contains(reg),
+                _ => false,
+            })
+            .filter(|&value| !self.is_unread_in_loop(layout, value))
+            .collect()
+    }
+
     /// A predecessor that is not yet allocated branches back to the head, or
     /// is an arm laid out after a join that is allocated first.
     fn loop_end(&self, predecessors: &[Predecessor]) -> Option<usize> {
@@ -1277,16 +1295,10 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn disturbed_in_loop(&self, layout: &BlockPoints, last: usize) -> LoopClobbers<R> {
-        // number_points emits blocks in BlockId order.
-        let start = layout.block.index();
-        debug_assert_eq!(self.liveness.blocks[start].block, layout.block);
         let mut disturbed = RegSet::EMPTY;
         let mut fixed_reads = Vec::new();
-        let inner = self.liveness.blocks[start..]
-            .iter()
-            .take_while(|inner| inner.block.index() <= last);
-        for points in inner.flat_map(|inner| &inner.instructions) {
-            let inst = self.code.instructions[points.instruction];
+        for id in self.instructions_in_loop(layout, last) {
+            let inst = self.code.instructions[id];
             disturbed = disturbed.union(inst.clobbers).union(inst.scratch);
             let offset = usize::from(inst.result.is_some());
             if inst.result.is_some()
@@ -1312,6 +1324,51 @@ impl<'a, R: Register> Allocator<'a, R> {
             disturbed,
             fixed_reads,
         }
+    }
+
+    fn instructions_in_loop(
+        &self,
+        layout: &BlockPoints,
+        last: usize,
+    ) -> impl Iterator<Item = InstId> {
+        // number_points emits blocks in BlockId order.
+        let start = layout.block.index();
+        debug_assert_eq!(self.liveness.blocks[start].block, layout.block);
+        self.liveness.blocks[start..]
+            .iter()
+            .take_while(move |inner| inner.block.index() <= last)
+            .flat_map(|inner| &inner.instructions)
+            .map(|points| points.instruction)
+    }
+
+    /// Find the registers that every read of each of `values` in a loop takes.
+    /// The entries of other values are left holding nothing of use.
+    fn find_loop_uses(&mut self, layout: &BlockPoints, last: usize, values: &[VReg]) {
+        let mut uses = std::mem::take(&mut self.loop_uses);
+        for value in values {
+            uses[value.index()] = self.uses[value.index()];
+        }
+        // Where reads disagree, those in the loop may not. An inner loop
+        // settles its own, so each instruction is looked at once.
+        let disagreed: Vec<_> = (values.iter().map(|value| value.index()))
+            .filter(|&value| uses[value].0 == 0)
+            .collect();
+        let innermost = !self.loop_heads[layout.block.index() + 1..=last].contains(&true);
+        if innermost && !disagreed.is_empty() {
+            for value in disagreed {
+                uses[value] = RegSet(!0);
+            }
+            for id in self.instructions_in_loop(layout, last) {
+                let inst = &self.code.instructions[id];
+                let specs = &self.code.specs[inst.specs.range()];
+                let specs = &specs[usize::from(inst.result.is_some())..];
+                let operands = &self.code.operands[inst.operands.range()];
+                for (operand, spec) in operands.iter().zip(specs) {
+                    uses[operand.index()].0 &= spec.allowed.0;
+                }
+            }
+        }
+        self.loop_uses = uses;
     }
 
     fn is_unread_in_loop(&self, layout: &BlockPoints, value: VReg) -> bool {
