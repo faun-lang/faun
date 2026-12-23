@@ -57,7 +57,17 @@ expect find(nums, 7).is_ok() & nums.size() > 5
 
 Being pure, a false `expect` is evaluated a second time to find these, so
 one that passes costs nothing more. A value whose type has no `inspect` is
-left out. Two long sides of an `==` are repeated below from where they differ.
+left out. Below two long sides of an `==` are the parts that differ, matching
+the elements of lists, the keys of maps and the members of sets:
+
+```text
+left → right
+[0]:     {age: 30, name: "Ann"} (only on the left)
+[2].age: 52 → 53
+```
+
+The parts are those that `inspect` writes. Where it writes none, both sides
+are shown from where they differ.
 
 **An `expect` directly beneath a definition is its example.** Further
 `expect` lines belong to the same definition until a blank line or a new

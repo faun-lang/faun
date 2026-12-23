@@ -226,6 +226,48 @@ fn building_and_turning(steps: u64) -> Program {
     p
 }
 
+/// `there` and `back` call each other, `there` in tail position, each
+/// passing a new cell that the other only reads. The calls make a cycle of
+/// tail calls only where `back` adds nothing to its result.
+#[test]
+fn only_a_cycle_of_tail_calls_passes_on_claims_to_what_is_read() {
+    for adds in [false, true] {
+        let (mut p, main) = program("main");
+        let there = p.declare("there", &[CELL, WORD], &[WORD]);
+        let back = p.declare("back", &[CELL, WORD], &[WORD]);
+        for (function, callee, adds) in [(there, back, false), (back, there, adds)] {
+            p.define(function, |b, args| {
+                let tag = b.cell_tag(args[0]);
+                let zero = word(b, 0);
+                let done = b.compare(Relation::Equal, args[1], zero);
+                b.exit_if(done, |b| b.ret(&[tag]));
+                let one = word(b, 1);
+                let less = b.binary(Binary::Sub, args[1], one);
+                let nothing = b.shape(&[]);
+                let new = b.cell(CELLS, 1, nothing, &[]);
+                let mut result = b.call_one(callee, &[new, less]);
+                if adds {
+                    result = b.binary(Binary::Add, result, one);
+                }
+                b.ret(&[result]);
+            });
+        }
+        p.define(main, |b, _| {
+            let nothing = b.shape(&[]);
+            let cell = b.cell(CELLS, 0, nothing, &[]);
+            let steps = word(b, 10);
+            let result = b.call(there, &[cell, steps]);
+            b.ret(&result);
+        });
+        let owned = super::ownership::owned_parameters(&p);
+        for function in [there, back] {
+            assert_eq!(owned[function.index()], [!adds, false], "adds: {adds}");
+        }
+        let (result, _) = jumped(&p);
+        assert_eq!(result, [BigUint::from(if adds { 6u8 } else { 1 })]);
+    }
+}
+
 #[test]
 fn passes_a_built_cell_on_with_its_claim() {
     let (last, calls) = jumped(&building_and_turning(10_000));

@@ -11,10 +11,12 @@
 //! the caller then hands over a claim, moving its own where the call is the
 //! argument's last use. A parameter nothing consumes is borrowed, so reading
 //! one costs its caller nothing, except where the function never returns.
-//! Owning is decided to a fixed point, since passing a parameter on to an
-//! owned one consumes it. A call in a cycle of tail calls consumes what it
-//! passes unless the caller's caller holds the claim: nothing runs after
-//! the call to give up the caller's own, so the call can become a jump.
+//! Passing a parameter on to an owned one consumes it, so each function is
+//! inferred after those it calls, and functions that call each other are
+//! inferred together, to a fixed point. A call in a cycle of tail calls
+//! consumes what it passes unless the caller's caller holds the claim:
+//! nothing runs after the call to give up the caller's own, so the call can
+//! become a jump.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -167,39 +169,123 @@ pub(super) fn owned_parameters(source: &Program) -> Vec<Vec<bool>> {
 }
 
 pub(super) fn owned_with_maps(source: &Program, maps: &super::reuse::Maps) -> Vec<Vec<bool>> {
-    let mut owned = initial_passing(source, maps);
-    let wanted = super::reuse::wanted(source);
-    let cycles = super::tail::cycles(source);
-    loop {
-        let borrows = Borrows::of(source, &owned);
-        let mut changed = handed_over(source, &cycles, &borrows, &mut owned);
-        for (id, function) in source.functions.iter_enumerated() {
-            let Some(body) = function.body() else {
-                continue;
-            };
-            let mut consumed = Vec::new();
-            consumed_in(
-                source,
-                body,
-                Ownership {
-                    owned: &owned,
-                    borrows: &borrows,
-                },
-                &mut consumed,
-            );
-            for (at, &param) in source.values(source.region(body).params).iter().enumerate() {
-                if managed(source.class(param))
-                    && !owned[id.index()][at]
-                    && (wanted[param.index()] || consumed.contains(&param))
-                {
-                    owned[id.index()][at] = true;
+    let mut inference = Inference {
+        source,
+        wanted: super::reuse::wanted(source),
+        cycles: super::tail::cycles(source),
+        owned: initial_passing(source, maps),
+        borrows: Borrows::none(source),
+        lent: Lent::none(source),
+    };
+    let calls: Vec<_> = source
+        .functions()
+        .iter()
+        .map(|function| callees(source, function))
+        .collect();
+    for round in barb::rounds(&calls) {
+        let recursive = round.len() > 1 || calls[round[0].index()].contains(&round[0]);
+        inference.round(&round, recursive);
+    }
+    inference.owned
+}
+
+/// The functions `function` calls, in tail position or not, as often as it
+/// calls them.
+fn callees(source: &Program, function: &Function) -> Vec<FunctionId> {
+    let Some(body) = function.body() else {
+        return Vec::new();
+    };
+    source
+        .every(body)
+        .filter_map(|op| match *op {
+            Op::Call { function, .. } => Some(function),
+            _ => None,
+        })
+        .chain(source.tail_calls_within(body))
+        .collect()
+}
+
+/// Which parameters are owned, as far as the functions inferred so far show.
+///
+/// A parameter only ever becomes owned, and one owned makes no other
+/// borrowed, so the order functions are inferred in changes the work and
+/// never the result.
+struct Inference<'a> {
+    source: &'a Program,
+    /// The values worth owning to build a cell in their block.
+    wanted: Vec<bool>,
+    /// The calls in cycles of tail calls, by caller.
+    cycles: HashMap<FunctionId, Vec<Site>>,
+    owned: Vec<Vec<bool>>,
+    borrows: Borrows,
+    lent: Lent,
+}
+
+impl Inference<'_> {
+    /// Infer functions that call each other, given all else they call. One
+    /// that is not `recursive` reads nothing it changes, so once is enough.
+    fn round(&mut self, round: &[FunctionId], recursive: bool) {
+        loop {
+            let mut changed = false;
+            for &id in round {
+                changed |= self.function(id);
+            }
+            if !(recursive && changed) {
+                return;
+            }
+        }
+    }
+
+    /// Whether any parameter became owned: of this function, or of one it
+    /// calls in a cycle of tail calls.
+    fn function(&mut self, id: FunctionId) -> bool {
+        let source = self.source;
+        let Some(body) = source.function(id).body() else {
+            return false;
+        };
+        self.borrows.visit(source, body, &self.owned);
+        let mut changed = self.pass_claims_on(id, body);
+        let mut consumed = Vec::new();
+        let ownership = Ownership {
+            owned: &self.owned,
+            borrows: &self.borrows,
+        };
+        consumed_in(source, body, ownership, &mut consumed);
+        let params = source.values(source.region(body).params);
+        for (&param, owns) in params.iter().zip(&mut self.owned[id.index()]) {
+            if managed(source.class(param))
+                && !*owns
+                && (self.wanted[param.index()] || consumed.contains(&param))
+            {
+                *owns = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Give each parameter that a call in a cycle of tail calls passes a
+    /// value its caller holds a claim to, a claim of its own: the caller has
+    /// nothing left to do after the call to give its claim up, so it passes
+    /// it on. Whether any parameter became owned.
+    fn pass_claims_on(&mut self, caller: FunctionId, body: RegionId) -> bool {
+        let source = self.source;
+        let Some(sites) = self.cycles.get(&caller) else {
+            return false;
+        };
+        self.lent
+            .infer(source, body, &self.owned[caller.index()], &self.borrows);
+        let mut changed = false;
+        for site in sites {
+            let args = source.values(site.args);
+            for (&arg, owns) in args.iter().zip(&mut self.owned[site.function.index()]) {
+                if !*owns && managed(source.class(arg)) && !self.lent.is(arg) {
+                    *owns = true;
                     changed = true;
                 }
             }
         }
-        if !changed {
-            return owned;
-        }
+        changed
     }
 }
 
@@ -213,30 +299,6 @@ fn initial_passing(source: &Program, maps: &super::reuse::Maps) -> Vec<Vec<bool>
         owned[id.index()][0] = true;
     }
     owned
-}
-
-/// Give each parameter that a call in a cycle of tail calls passes a value
-/// its caller holds a claim to, a claim of its own: the caller has nothing
-/// left to do after the call to give its claim up, so it passes it on.
-/// Whether any parameter became owned.
-fn handed_over(
-    source: &Program,
-    cycles: &[Site],
-    borrows: &Borrows,
-    owned: &mut [Vec<bool>],
-) -> bool {
-    let lent = Lent::of(source, owned, borrows);
-    let mut changed = false;
-    for site in cycles {
-        for (at, &arg) in source.values(site.args).iter().enumerate() {
-            let param = &mut owned[site.function.index()][at];
-            if !*param && managed(source.class(arg)) && !lent.is(arg) {
-                *param = true;
-                changed = true;
-            }
-        }
-    }
-    changed
 }
 
 /// A function that never returns owns every managed parameter: its
@@ -703,7 +765,7 @@ pub(super) struct Borrows(Vec<Option<Loan>>);
 
 impl Borrows {
     pub(super) fn of(source: &Program, owned: &[Vec<bool>]) -> Self {
-        let mut borrows = Self(vec![None; source.regions.len()]);
+        let mut borrows = Self::none(source);
         for function in source.functions() {
             if let Some(body) = function.body() {
                 borrows.visit(source, body, owned);
@@ -712,6 +774,12 @@ impl Borrows {
         borrows
     }
 
+    /// No loop of `source` inferred yet.
+    fn none(source: &Program) -> Self {
+        Self(vec![None; source.regions.len()])
+    }
+
+    /// Infer the loops within `region`.
     fn visit(&mut self, source: &Program, region: RegionId, owned: &[Vec<bool>]) {
         for (op, _) in source.walk(region) {
             match *op {
