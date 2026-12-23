@@ -14,6 +14,19 @@
 //! that sum. Each is a word, or a number a word holds, so the sum is taken
 //! in a word and the comparison made there: both wrap alike, if either does.
 //! What is left is carried only where something besides that test reads it.
+//!
+//! A walk over two lists at once steps a position in each, and there the
+//! difference never changes:
+//!
+//! ```text
+//! loop(i = a, j = b):                     d = b - a
+//!   read base + j * 4                     loop(i = a):
+//!   continue(i + 1, j + 1)                  read base + (i + d) * 4
+//!                                           continue(i + 1)
+//! ```
+//!
+//! `d` then joins the base before the loop, as any other part of an address
+//! the loop does not change.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -23,27 +36,27 @@ use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
 use super::steady::{kept, started, within};
 use super::{
-    Binary, Builder, Class, Exit, Op, Program, Range, RegionId, Relation, Terminator, ValueId,
-    prune,
+    Binary, Builder, Class, Direction, Exit, Op, Program, Range, RegionId, Relation, Terminator,
+    ValueId, prune,
 };
 
 pub(super) mod address;
 pub(super) mod bases;
 pub(super) mod division;
 pub(super) mod prefix;
-pub(super) mod together;
 
-/// `source` with each loop's count of rounds left read from the count of
-/// rounds done, where nothing else reads it.
+/// `source` with each loop stepping two counters together carrying one, and
+/// with quotients and addresses carried in place of the rest.
 #[must_use]
 pub fn counters(source: &Program) -> Program {
-    let paired = paired_counters(source).unwrap_or_else(|| source.clone());
-    carry(paired)
+    counters_owned(source.clone())
 }
 
 pub(crate) fn counters_owned(source: Program) -> Program {
     let paired = paired_counters(&source).unwrap_or(source);
-    carry(paired)
+    let divided = division::carry(&paired).unwrap_or(paired);
+    // An address no slot is reached from is read by nothing.
+    address::carry(&divided, true).map_or(divided, |carried| prune(&carried))
 }
 
 /// `source` with each loop carrying addresses in place of counters used
@@ -53,120 +66,67 @@ pub(crate) fn carry_addresses(source: Program) -> Program {
     address::carry(&source, false).unwrap_or(source)
 }
 
-fn carry(paired: Program) -> Program {
-    let divided = division::carry(&paired).unwrap_or(paired);
-    // An address no slot is reached from is read by nothing.
-    address::carry(&divided, true).map_or(divided, |carried| prune(&carried))
-}
-
 fn paired_counters(source: &Program) -> Option<Program> {
-    let paired = Paired::of(source);
-    if paired.loops.is_empty() {
+    let definitions = source.definitions();
+    let uses = source.use_counts();
+    let mut gone = HashMap::default();
+    for op in &source.ops {
+        let Op::Loop { initial, body } = *op else {
+            continue;
+        };
+        let reading = Reading {
+            source,
+            definitions: &definitions,
+            uses: &uses,
+            body,
+            initial: source.values(initial),
+            rounds: source.exits(body, Exit::Continue),
+        };
+        let found = reading.gone();
+        if !found.is_empty() {
+            gone.insert(body, found);
+        }
+    }
+    if gone.is_empty() {
         return None;
     }
     let mut pass = Counters {
-        paired,
+        gone,
         loops: Vec::new(),
         ending: HashMap::default(),
     };
-    Some(rewrite::rebuild(source, &mut pass))
+    Some(prune(&rewrite::rebuild(source, &mut pass)))
 }
 
-/// A count of rounds left, and the parameter counting rounds done that
-/// stands for it.
+/// A counter that goes, and the one the loop keeps that stands for it.
 #[derive(Clone, Copy)]
-struct Pair {
-    left: usize,
-    remaining: ValueId,
-    done: usize,
-    base: Option<(ValueId, Class)>,
+struct Gone {
+    at: usize,
+    kept: usize,
+    role: Role,
 }
 
-/// The pairs of each loop, by its body.
-struct Paired {
-    loops: HashMap<RegionId, Vec<Pair>>,
-    /// The parameter each test of a count left reads, by the test.
-    tests: HashMap<ValueId, ValueId>,
-    /// Each step of a count left, which goes.
-    steps: Vec<bool>,
-    indices: HashMap<ValueId, ValueId>,
-    strides: HashMap<ValueId, ValueId>,
-    /// Each constant read only by steps and tests that go, which goes too.
-    unread: Vec<bool>,
-    /// Each comparison of a count done with where it ends, made where the
-    /// count left is not zero, which holds.
-    below: Vec<bool>,
-}
-
-impl Paired {
-    fn of(source: &Program) -> Self {
-        let definitions = source.definitions();
-        let uses = source.use_counts();
-        let mut paired = Self {
-            loops: HashMap::default(),
-            tests: HashMap::default(),
-            steps: vec![false; source.values_count()],
-            indices: HashMap::default(),
-            strides: HashMap::default(),
-            unread: vec![false; source.values_count()],
-            below: vec![false; source.values_count()],
-        };
-        let bodies = source
-            .bodies()
-            .flat_map(|body| source.walk_within(body))
-            .filter_map(|(op, _)| match *op {
-                Op::Loop { initial, body } => Some((initial, body)),
-                _ => None,
-            });
-        for (initial, body) in bodies {
-            let reading = Reading {
-                source,
-                definitions: &definitions,
-                uses: &uses,
-                body,
-                initial: source.values(initial),
-                rounds: source.exits(body, Exit::Continue),
-            };
-            let mut pairs = reading.pairs(&mut paired);
-            if let [pair] = pairs.as_mut_slice() {
-                pair.base = reading.stride(*pair, &mut paired);
-            }
-            if !pairs.is_empty() {
-                paired.loops.insert(body, pairs);
-            }
+impl Gone {
+    /// What never changes between the two: where the kept one ends, or how
+    /// far ahead of it the other is, from what the loop starts them with.
+    fn fixed(self, b: &mut Builder, before: &[ValueId]) -> ValueId {
+        let (gone, kept) = (before[self.at], before[self.kept]);
+        match self.role {
+            Role::Left => ending(b, kept, gone),
+            Role::Ahead => b.binary_at(Class::Word, Binary::Sub, gone, kept),
         }
-        paired.unread = paired.unread_constants(&definitions, &uses);
-        paired
-    }
-
-    /// Constants that nothing but the steps and tests that go reads.
-    fn unread_constants(&self, definitions: &Definitions<'_>, uses: &[usize]) -> Vec<bool> {
-        let mut reads = vec![0; uses.len()];
-        let steps = (0..self.steps.len())
-            .filter(|&at| self.steps[at])
-            .map(ValueId::at);
-        for gone in self.tests.keys().copied().chain(steps) {
-            let operands = match definitions.op(gone) {
-                Some(Op::Compare { left, right, .. } | Op::Binary { left, right, .. }) => {
-                    [left, right]
-                }
-                _ => continue,
-            };
-            for operand in operands {
-                if matches!(definitions.op(operand), Some(Op::Constant { .. })) {
-                    reads[operand.index()] += 1;
-                }
-            }
-        }
-        reads
-            .iter()
-            .zip(uses)
-            .map(|(&read, &used)| read > 0 && read == used)
-            .collect()
     }
 }
 
-/// One loop being read for pairs.
+#[derive(Clone, Copy)]
+enum Role {
+    /// Counts down as the kept one counts up, and is only tested for zero.
+    Left,
+    /// Counts up with the kept one, always as far ahead of it.
+    Ahead,
+}
+
+/// One loop being read for counters.
 struct Reading<'a> {
     source: &'a Program,
     definitions: &'a Definitions<'a>,
@@ -177,151 +137,71 @@ struct Reading<'a> {
 }
 
 impl Reading<'_> {
-    fn pairs(&self, paired: &mut Paired) -> Vec<Pair> {
-        if self.rounds.is_empty() {
-            return Vec::new();
-        }
-        let params = self.source.values(self.source.region(self.body).params);
-        let mut pairs = Vec::new();
-        for left in 0..params.len() {
-            let Some(step) = self.stepped(left, Binary::Sub) else {
+    fn gone(&self) -> Vec<Gone> {
+        let params = self.params();
+        let up: Vec<_> = (0..params.len())
+            .map(|at| self.stepped(at, Binary::Add))
+            .collect();
+        let mut gone: Vec<Gone> = Vec::new();
+        for at in 0..params.len() {
+            if gone.iter().any(|other| other.kept == at) {
                 continue;
-            };
-            let Some(tests) = self.only_tested(left) else {
-                continue;
-            };
-            let Some(done) = (0..params.len())
-                .find(|&done| done != left && self.stepped(done, Binary::Add) == Some(step))
-            else {
-                continue;
-            };
-            let pair = Pair {
-                left,
-                remaining: params[left],
-                done,
-                base: None,
-            };
-            self.answer_below(pair, &tests, paired);
-            for test in tests {
-                paired.tests.insert(test, params[left]);
             }
-            for round in &self.rounds {
-                paired.steps[round[left].index()] = true;
-            }
-            pairs.push(pair);
-        }
-        pairs
-    }
-
-    /// Reuse the discarded countdown for base + counter * stride.
-    /// The counter starts at zero and advances exactly once per round.
-    /// A dynamic stride saves a multiply, while a constant may already fit
-    /// the addressing mode. Keep both operands outside the loop.
-    fn stride(&self, pair: Pair, paired: &mut Paired) -> Option<(ValueId, Class)> {
-        let at = pair.done;
-        if self.rounds.len() != 1
-            || !self.is_zero(self.initial[at])
-            || !self.is_exact(at)
-            || self.stepped(at, Binary::Add) != Some(1)
-        {
-            return None;
-        }
-        let source = self.source;
-        let body = division::backedge(source, self.body)?;
-        for (op, results) in source.walk(body) {
-            let Op::Binary {
-                op: Binary::Add,
-                left,
-                right,
-            } = *op
-            else {
-                continue;
-            };
-            let index = results[0];
-            for (product, base) in [(left, right), (right, left)] {
-                let Some(step) = self.factor(at, product, base, index) else {
-                    continue;
-                };
-                paired.steps[product.index()] = true;
-                paired.indices.insert(index, pair.remaining);
-                paired.strides.insert(self.rounds[0][pair.left], step);
-                // Only the low bits are needed. The last advance can go
-                // past the index bound, but its value is never read.
-                let class = source
-                    .class(index)
-                    .width()
-                    .map_or(Class::Word, Class::fixed);
-                return Some((base, class));
-            }
-        }
-        None
-    }
-
-    fn factor(
-        &self,
-        at: usize,
-        product: ValueId,
-        base: ValueId,
-        index: ValueId,
-    ) -> Option<ValueId> {
-        let source = self.source;
-        let params = source.values(source.region(self.body).params);
-        let Op::Binary {
-            op: Binary::Mul,
-            left,
-            right,
-        } = self.definitions.op(product)?
-        else {
-            return None;
-        };
-        let step = if left == params[at] {
-            right
-        } else if right == params[at] {
-            left
-        } else {
-            return None;
-        };
-        let fits = |v| source.class(v).fits(Class::Word, source.word());
-        let outside =
-            |v| !params.contains(&v) && !source.walk_within(self.body).any(|(_, r)| r.contains(&v));
-        (self.uses[product.index()] == 1
-            && self.source.constant_value(step).is_none()
-            && [base, step, product, index].into_iter().all(fits)
-            && matches!(source.class(product), Class::Bounded(_))
-            && !source.class(product).wraps()
-            && outside(step)
-            && outside(base))
-        .then_some(step)
-    }
-
-    /// Answer each comparison of the count done of `pair` with where it
-    /// ends, made where one of `tests` has failed: the count done is below.
-    fn answer_below(&self, pair: Pair, tests: &[ValueId], paired: &mut Paired) {
-        if !self.is_exact(pair.left) || !self.is_exact(pair.done) {
-            return;
-        }
-        let Some(end) = self.end(pair.left, pair.done) else {
-            return;
-        };
-        let done = self.source.values(self.source.region(self.body).params)[pair.done];
-        self.within_untested(self.body, tests, false, &mut |op, results| {
-            if let Op::Compare {
-                relation: Relation::Less,
-                left,
-                right,
-            } = *op
-                && left == done
-                && self.is_at_most(end, right)
+            let (role, step) = if let Some(step) = self.stepped(at, Binary::Sub)
+                && self.only_tested(at).is_some()
             {
-                paired.below[results[0].index()] = true;
+                (Role::Left, step)
+            } else if let Some(step) = up[at]
+                && self.only_summed(at)
+            {
+                (Role::Ahead, step)
+            } else {
+                continue;
+            };
+            // A narrower counter keeps what is known of its bounds.
+            let kept = (0..params.len())
+                .filter(|&k| k != at && up[k] == Some(step))
+                .filter(|&k| gone.iter().all(|other| other.at != k))
+                .min_by_key(|&k| self.source.class(params[k]) == Class::Word);
+            if let Some(kept) = kept {
+                gone.push(Gone { at, kept, role });
             }
-        });
+        }
+        gone
+    }
+
+    fn params(&self) -> &[ValueId] {
+        self.source.values(self.source.region(self.body).params)
+    }
+
+    /// Whether parameter `at` is a word read only by sums and scaled, as an
+    /// index is: its distance from another counter joins the sum.
+    fn only_summed(&self, at: usize) -> bool {
+        let param = self.params()[at];
+        let reads: usize = self
+            .source
+            .walk_within(self.body)
+            .map(|(op, _)| match *op {
+                Op::Binary {
+                    op: Binary::Add,
+                    left,
+                    right,
+                } => usize::from(left == param) + usize::from(right == param),
+                Op::Shift {
+                    direction: Direction::Up,
+                    value,
+                    ..
+                } => usize::from(value == param),
+                _ => 0,
+            })
+            .sum();
+        self.source.class(param) == Class::Word && self.uses[param.index()] == reads
     }
 
     /// The constant every round steps parameter `at` by with `operation`,
     /// each step read by nothing but that round and every value a word holds.
     fn stepped(&self, at: usize, operation: Binary) -> Option<u64> {
-        let param = self.source.values(self.source.region(self.body).params)[at];
+        let param = self.params()[at];
         let word = self.source.word();
         let fits = |value: ValueId| self.source.class(value).fits(Class::Word, word);
         if !fits(param) {
@@ -350,7 +230,7 @@ impl Reading<'_> {
     /// Every test of parameter `at` against zero, where those and the steps
     /// each round hands it are all that read it.
     fn only_tested(&self, at: usize) -> Option<Vec<ValueId>> {
-        let param = self.source.values(self.source.region(self.body).params)[at];
+        let param = self.params()[at];
         let mut tests = Vec::new();
         let mut steps = 0;
         for (op, results) in self.source.walk_within(self.body) {
@@ -380,7 +260,7 @@ impl Reading<'_> {
     /// Whether parameter `at` and each step of it are numbers held exactly:
     /// bounded, and not wrapping at the word.
     fn is_exact(&self, at: usize) -> bool {
-        let param = self.source.values(self.source.region(self.body).params)[at];
+        let param = self.params()[at];
         let exact = |value: ValueId| {
             let class = self.source.class(value);
             matches!(class, Class::Bounded(_)) && !class.wraps()
@@ -388,97 +268,14 @@ impl Reading<'_> {
         exact(param) && self.rounds.iter().all(|round| exact(round[at]))
     }
 
-    /// Where the count done ends, as the loop is started: what is left,
-    /// where the count done starts at zero.
-    fn end(&self, left: usize, done: usize) -> Option<ValueId> {
-        (self.source.constant_value(self.initial[done]) == Some(0)).then_some(self.initial[left])
-    }
-
-    /// Whether `end` is no more than `value`: it is `value`, or conversions
-    /// of it, each of which keeps at most its low bits.
-    fn is_at_most(&self, end: ValueId, value: ValueId) -> bool {
-        self.source_of(end, value).is_some()
-    }
-
-    /// `value` as `end` was made from it: `end`, or what conversions of it
-    /// read, where that is the same number as `value`.
-    fn source_of(&self, mut end: ValueId, value: ValueId) -> Option<ValueId> {
-        loop {
-            if self.is_same(end, value) {
-                return Some(end);
-            }
-            match self.definitions.op(end) {
-                Some(Op::Convert { value: from }) => end = from,
-                _ => return None,
-            }
-        }
-    }
-
-    /// Whether two values are one number: one value, or one value converted
-    /// to one class twice, as a length is before a loop and again inside it.
-    fn is_same(&self, mut first: ValueId, mut second: ValueId) -> bool {
-        loop {
-            if first == second {
-                return true;
-            }
-            match (self.definitions.op(first), self.definitions.op(second)) {
-                (Some(Op::Convert { value: from }), Some(Op::Convert { value: other }))
-                    if self.source.class(first) == self.source.class(second) =>
-                {
-                    first = from;
-                    second = other;
-                }
-                _ => return false,
-            }
-        }
-    }
-
-    /// Pass `found` each instruction of `region` where one of `tests` has
-    /// failed: in the arm of a branch on it that it failed, or after a
-    /// branch on it whose other arm does not come back, within loops and
-    /// branches.
-    fn within_untested(
-        &self,
-        region: RegionId,
-        tests: &[ValueId],
-        mut untested: bool,
-        found: &mut dyn FnMut(&Op, &[ValueId]),
-    ) {
-        for (op, results) in self.source.walk(region) {
-            if untested {
-                found(op, results);
-            }
-            match *op {
-                Op::If {
-                    condition,
-                    then_region,
-                    else_region,
-                } => {
-                    self.within_untested(then_region, tests, untested, found);
-                    let tested = tests.contains(&condition);
-                    self.within_untested(else_region, tests, untested || tested, found);
-                    let comes_back = self
-                        .source
-                        .region(then_region)
-                        .terminator
-                        .is_some_and(|terminator| terminator.exit == Exit::Yield);
-                    untested = untested || (tested && !comes_back);
-                }
-                Op::Loop { body, .. } => self.within_untested(body, tests, untested, found),
-                _ => {}
-            }
-        }
-    }
-
     fn is_zero(&self, value: ValueId) -> bool {
         self.source.constant_value(value) == Some(0)
     }
 }
 
-/// The rewrite: each paired loop started with the sum of its pair and
-/// carried without what is left.
+/// The rewrite: each loop carried without the counters that go.
 struct Counters {
-    paired: Paired,
+    gone: HashMap<RegionId, Vec<Gone>>,
     /// What each loop being written drops, innermost last.
     loops: Vec<Option<Vec<bool>>>,
     /// For each count left that goes, by its old parameter: the count done
@@ -496,27 +293,13 @@ impl Pass for Counters {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         match op {
             Op::Loop { initial, body } => self.loop_(rebuild, b, initial, body, results),
-            Op::Compare { .. } if self.paired.below[results[0].index()] => {
-                rebuild.stands_for(results[0], b.constant(Class::Word, 1));
-                true
-            }
-            Op::If {
-                condition,
-                then_region,
-                ..
-            } if self.paired.below[condition.index()] => {
-                self.taken(rebuild, b, then_region, results)
-            }
-            Op::Compare { .. } => self.test(rebuild, b, results[0]),
-            Op::Binary {
-                op: Binary::Mul, ..
-            } if rebuild.standing(results[0]).is_some() => true,
-            Op::Constant { .. } if self.paired.unread[results[0].index()] => true,
-            Op::Binary {
-                op: Binary::Add, ..
-            } => self.strided(rebuild, b, results[0]),
-            Op::Binary { left, .. } if self.paired.steps[results[0].index()] => {
-                rebuild.stands_for(results[0], rebuild.value(left));
+            Op::Compare { left, right, .. } => {
+                let ending = self.ending.get(&left).or_else(|| self.ending.get(&right));
+                let Some(&Ending { done, end }) = ending else {
+                    return false;
+                };
+                let test = b.compare(Relation::Equal, done, end);
+                rebuild.stands_for(results[0], test);
                 true
             }
             _ => false,
@@ -530,95 +313,14 @@ impl Pass for Counters {
         let Some(Some(dropped)) = self.loops.last() else {
             return false;
         };
-        let mut next = rebuild.args(terminator.values);
-        // Advance after the last use of the old index so the register is free.
-        for (value, step) in next
-            .iter_mut()
-            .zip(rebuild.source().values(terminator.values))
-        {
-            if let Some(&stride) = self.paired.strides.get(step) {
-                *value = b.binary(Binary::Add, *value, rebuild.value(stride));
-            }
-        }
-        b.continue_(&kept(&next, dropped));
+        b.continue_(&kept(&rebuild.args(terminator.values), dropped));
         true
     }
 }
 
 impl Counters {
-    fn test(&self, rebuild: &Rebuild<'_>, b: &mut Builder, result: ValueId) -> bool {
-        let Some(left) = self.paired.tests.get(&result) else {
-            return false;
-        };
-        let Ending { done, end } = self.ending[left];
-        let test = b.compare(Relation::Equal, done, end);
-        rebuild.stands_for(result, test);
-        true
-    }
-
-    fn strided(&self, rebuild: &Rebuild<'_>, b: &mut Builder, result: ValueId) -> bool {
-        let Some(&slot) = self.paired.indices.get(&result) else {
-            return false;
-        };
-        let index = b.convert(rebuild.source().class(result), rebuild.value(slot));
-        rebuild.stands_for(result, index);
-        true
-    }
-
-    /// The arm a branch known to take it takes, written in its place: what
-    /// it yields is what the branch returns.
-    fn taken(
-        &mut self,
-        rebuild: &Rebuild<'_>,
-        b: &mut Builder,
-        arm: RegionId,
-        results: &[ValueId],
-    ) -> bool {
-        let source = rebuild.source();
-        let region = source.region(arm);
-        let Some(terminator) = region.terminator else {
-            return false;
-        };
-        if terminator.exit != Exit::Yield || !source.values(region.params).is_empty() {
-            return false;
-        }
-        for (op, written) in source.walk(arm) {
-            if !Pass::op(self, rebuild, b, *op, written) {
-                rebuild.copy(b, *op, written, self);
-            }
-        }
-        for (&result, &value) in results.iter().zip(source.values(terminator.values)) {
-            rebuild.stands_for(result, rebuild.value(value));
-        }
-        true
-    }
-
-    // Products of two enclosing values are fixed for the entire walk.
-    // Only move total, word-sized arithmetic on the recurring path.
-    fn products(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, body: RegionId) {
-        let source = rebuild.source();
-        let Some(step) = division::backedge(source, body) else {
-            return;
-        };
-        for (&op, results) in source.walk(step) {
-            if let Op::Binary {
-                op: Binary::Mul,
-                left,
-                right,
-            } = op
-                && rebuild.standing(left).is_some()
-                && rebuild.standing(right).is_some()
-                && [left, right, results[0]]
-                    .iter()
-                    .all(|&v| source.class(v).fits(Class::Word, source.word()))
-            {
-                rebuild.copy(b, op, results, self);
-            }
-        }
-    }
-
-    /// Write the loop of `body` without the counts left its pairs replace,
-    /// or copy it where it has none.
+    /// Write the loop of `body` without the counters that go, or copy it
+    /// where none do.
     fn loop_(
         &mut self,
         rebuild: &Rebuild<'_>,
@@ -627,7 +329,7 @@ impl Counters {
         body: RegionId,
         results: &[ValueId],
     ) -> bool {
-        let Some(pairs) = self.paired.loops.get(&body).cloned() else {
+        let Some(gone) = self.gone.remove(&body) else {
             self.loops.push(None);
             rebuild.copy(b, Op::Loop { initial, body }, results, self);
             self.loops.pop();
@@ -635,22 +337,27 @@ impl Counters {
         };
         let source = rebuild.source();
         let params = source.values(source.region(body).params);
-        self.products(rebuild, b, body);
-        let mut before = started(rebuild, b, initial, body);
-        let mut dropped = vec![false; params.len()];
-        let ends: Vec<(Pair, ValueId)> = pairs
-            .iter()
-            .map(|&pair| start_counter(rebuild, b, pair, &mut before, &mut dropped))
+        let before = started(rebuild, b, initial, body);
+        let dropped: Vec<bool> = (0..params.len())
+            .map(|at| gone.iter().any(|gone| gone.at == at))
             .collect();
+        let fixed: Vec<ValueId> = gone.iter().map(|gone| gone.fixed(b, &before)).collect();
         self.loops.push(Some(dropped.clone()));
         let fresh = b.loop_(
             &kept(&before, &dropped),
             &rebuild.classes(results),
             |b, now| {
-                let own = within(&before, &dropped, now);
-                for &(pair, end) in &ends {
-                    let done = own[pair.done];
-                    self.ending.insert(params[pair.left], Ending { done, end });
+                let mut own = within(&before, &dropped, now);
+                for (&Gone { at, kept, role }, &fixed) in gone.iter().zip(&fixed) {
+                    let done = own[kept];
+                    match role {
+                        Role::Left => {
+                            self.ending.insert(params[at], Ending { done, end: fixed });
+                        }
+                        Role::Ahead => {
+                            own[at] = b.binary_at(Class::Word, Binary::Add, done, fixed);
+                        }
+                    }
                 }
                 rebuild.region(b, body, &own, self);
             },
@@ -661,23 +368,6 @@ impl Counters {
         }
         true
     }
-}
-
-/// Start `pair` and give where its count done ends.
-fn start_counter(
-    rebuild: &Rebuild<'_>,
-    b: &mut Builder,
-    pair: Pair,
-    before: &mut [ValueId],
-    dropped: &mut [bool],
-) -> (Pair, ValueId) {
-    let left = before[pair.left];
-    if let Some((base, class)) = pair.base {
-        before[pair.left] = b.convert(class, rebuild.value(base));
-    } else {
-        dropped[pair.left] = true;
-    }
-    (pair, ending(b, before[pair.done], left))
 }
 
 /// The sum of a pair's starts: a constant where both are, and what is left

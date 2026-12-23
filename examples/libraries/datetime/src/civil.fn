@@ -631,7 +631,7 @@ DateTime : [DateTime(Date, Time)].(
   # The moment this civil time is in `tz`, a gap or a fold settled as
   # `Compatible` settles it: Jiff's `to_zoned`.
   to_zoned : (DateTime, TimeZone) -> Result(Zoned, [OutOfRange])
-  to_zoned(datetime, tz) -> zoned_from(datetime, tz, Compatible).map_error(|_| OutOfRange)
+  to_zoned(datetime, tz) -> zoned_from(datetime, tz, Compatible).set_error(OutOfRange)
 
   # The moment this civil time is in `tz`, a gap or a fold settled as
   # `disambiguation` says: `Reject` rejects either as `Ambiguous`.
@@ -841,7 +841,7 @@ Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, o
     civil = z.datetime.round(unit, increment)?
     civil.to_zoned(z.time_zone)
   )
-  expect noon_before.plus(Span.zero.minutes(31)).try_map(|z| z.round(Hour, 1).map_error(|_| OutOfRange)).map(Zoned.to_rfc9557) ==
+  expect noon_before.plus(Span.zero.minutes(31)).try_map(|z| z.round(Hour, 1).set_error(OutOfRange)).map(Zoned.to_rfc9557) ==
     Ok("2024-03-09T13:00:00-05:00[Test/Toronto]")
 
   # As RFC 9557 writes it, Jiff's and Temporal's form: the civil time,
@@ -975,7 +975,7 @@ expect parse_timestamp("2024-06-19T15:22:45") == Error(Malformed)
 # A moment written by a strftime `pattern` in UTC.
 format_timestamp : (Timestamp, Str) -> Result(Str, FormatError)
 format_timestamp(timestamp, pattern) -> (
-  zoned = zoned_at(timestamp, TimeZone.utc).map_error(|_| MissingField("%Y"))?
+  zoned = zoned_at(timestamp, TimeZone.utc).set_error(MissingField("%Y"))?
   zoned.format(pattern)
 )
 expect format_timestamp(Timestamp.of_unix_seconds(0), "%a, %d %b %Y %T GMT") == Ok("Thu, 01 Jan 1970 00:00:00 GMT")
@@ -1114,7 +1114,7 @@ clock_digits(bytes, True) -> digits(bytes, 2)
 clock_digits(bytes, False) -> if starts_with_digit(bytes) then digits(bytes, 2) else Ok((0, bytes))
 
 starts_with_digit : List(U8) -> Bool
-starts_with_digit([b, *_]) -> b.is_digit()
+starts_with_digit([b, *_]) -> b.is_ascii_digit()
 starts_with_digit([]) -> False
 
 offset_part : List(U8) -> Result(([NoOffset, Zulu, WithOffset(Offset)], List(U8)), [Malformed, OutOfRange])
@@ -1189,7 +1189,7 @@ expect Zoned.from_str("2024-07-01T12:00:00-05:00[-05:00]").map(Zoned.to_rfc9557)
 expect Zoned.from_str("2024-07-01T12:00:00+00:00[UTC]").map(Zoned.timestamp) == Ok(Timestamp.of_unix_seconds(1719835200))
 
 # 2024-03-10 was 23 hours long in Toronto, so its half was at 12:30.
-expect Zoned.from_str_in("2024-03-10T12:29:00[Test/Toronto]", [toronto]).try_map(|z| z.round(Day, 1).map_error(|_| OutOfRange))
+expect Zoned.from_str_in("2024-03-10T12:29:00[Test/Toronto]", [toronto]).try_map(|z| z.round(Day, 1).set_error(OutOfRange))
   .map(Zoned.to_rfc9557) == Ok("2024-03-10T00:00:00-05:00[Test/Toronto]")
-expect Zoned.from_str_in("2024-03-10T12:30:00[Test/Toronto]", [toronto]).try_map(|z| z.round(Day, 1).map_error(|_| OutOfRange))
+expect Zoned.from_str_in("2024-03-10T12:30:00[Test/Toronto]", [toronto]).try_map(|z| z.round(Day, 1).set_error(OutOfRange))
   .map(Zoned.to_rfc9557) == Ok("2024-03-11T00:00:00-04:00[Test/Toronto]")

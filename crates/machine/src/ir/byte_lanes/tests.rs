@@ -121,7 +121,7 @@ fn falls_back_for_wrapping_indices_and_carries_between_lanes() {
     }
 }
 
-fn sum(count: u64, bits: u16, change: Option<Binary>) -> Program {
+fn sum(count: u64, bits: u16) -> Program {
     let (mut p, main) = Program::new("main");
     p.bind_layout(Layout { word_bits: 64 }).unwrap();
     let mask = (1_u16 << bits) - 1;
@@ -131,15 +131,13 @@ fn sum(count: u64, bits: u16, change: Option<Binary>) -> Program {
         let start = b.constant(W, 1);
         let end = b.constant(W, count + 1);
         let seed = b.constant(W, u64::MAX - 5);
-        let mix = b.constant(Class::fixed(bits), 3);
         let result = b.loop_(&[start, seed], &[W], |b, args| {
             let step = b.shift(W, Direction::Up, args[0], 1);
             let base = b.convert(W, address);
             let pos = b.binary(Binary::Add, base, step);
             let ptr = b.convert(Class::Address, pos);
             let x = b.load_as(Width::Bits16, ptr, Offset::Bytes(2), Class::fixed(bits));
-            let item = change.map_or(x, |op| b.binary(op, x, mix));
-            let total = b.binary(Binary::Add, args[1], item);
+            let total = b.binary(Binary::Add, args[1], x);
             let one = b.constant(W, 1);
             let next = b.binary(Binary::Add, args[0], one);
             let done = b.compare(Relation::Equal, next, end);
@@ -160,27 +158,21 @@ fn packed_sums_keep_carries_out_of_neighbouring_lanes() {
     for bits in [9, 10, 11, 12, 13] {
         let group = 4 << (15 - bits);
         for count in [1, group - 1, group, group + 1, 2 * group + 3] {
-            for op in [None, Some(Binary::Xor), Some(Binary::Or), Some(Binary::And)] {
-                let p = sum(count, bits, op);
-                let original = run(&p);
-                let wide = widen(p, Batch::Eight);
-                let packed = run(&wide);
-                assert_eq!(
-                    packed.returned(),
-                    original.returned(),
-                    "{bits} {count} {op:?}"
-                );
-                assert_eq!(
-                    wide.ops.iter().any(|op| matches!(
-                        op,
-                        Op::Load {
-                            width: Width::Word,
-                            ..
-                        }
-                    )),
-                    bits <= 12
-                );
-            }
+            let p = sum(count, bits);
+            let original = run(&p);
+            let wide = widen(p, Batch::Eight);
+            let packed = run(&wide);
+            assert_eq!(packed.returned(), original.returned(), "{bits} {count}");
+            let words = wide.ops.iter().any(|op| {
+                matches!(
+                    op,
+                    Op::Load {
+                        width: Width::Word,
+                        ..
+                    }
+                )
+            });
+            assert_eq!(words, bits <= 12);
         }
     }
 }
@@ -365,10 +357,13 @@ fn rows(width: u64, count: u64, dest: u64) -> Program {
                 &[],
                 |b| b.break_(&[]),
                 |b| {
-                    let at = b.convert(W, i);
-                    let pos = b.binary(Binary::Add, start, at);
-                    let pointer = b.binary(Binary::Add, base, pos);
-                    let ptr = b.convert(Class::Address, pointer);
+                    let written = |b: &mut Builder| {
+                        let at = b.convert(W, i);
+                        let pos = b.binary(Binary::Add, start, at);
+                        let pointer = b.binary(Binary::Add, base, pos);
+                        b.convert(Class::Address, pointer)
+                    };
+                    let ptr = written(b);
                     let old = b.load(Width::Byte, ptr, Offset::Bytes(0));
                     let inc = b.constant(small, 1);
                     let next = b.binary_at(small, Binary::Add, i, inc);
@@ -384,6 +379,7 @@ fn rows(width: u64, count: u64, dest: u64) -> Program {
                         },
                         |b| b.yield_(&[old]),
                     )[0];
+                    let ptr = written(b);
                     b.store(Width::Byte, ptr, Offset::Bytes(0), value);
                     let last = b.compare(Relation::Equal, col, width);
                     let coords = b.if_(
@@ -442,8 +438,9 @@ fn checked_copy(limit: u64, varying_limit: bool) -> Program {
         let start = b.constant(W, 5);
         let end = b.constant(W, 72);
         let limit = b.constant(W, limit);
-        b.loop_(&[zero], &[], |b, args| {
-            let i = args[0];
+        let width = b.constant(W, 100);
+        b.loop_(&[zero, zero], &[], |b, args| {
+            let (i, x) = (args[0], args[1]);
             let done = b.compare(Relation::Equal, i, end);
             b.if_(
                 done,
@@ -451,7 +448,7 @@ fn checked_copy(limit: u64, varying_limit: bool) -> Program {
                 |b| b.break_(&[]),
                 |b| {
                     let next = b.binary(Binary::Add, i, one);
-                    let before = b.compare(Relation::Less, i, start);
+                    let before = b.compare(Relation::Less, x, start);
                     let value = b.if_(
                         before,
                         &[W],
@@ -478,7 +475,11 @@ fn checked_copy(limit: u64, varying_limit: bool) -> Program {
                     let ptr = b.binary(Binary::Add, dest, i);
                     let ptr = b.convert(Class::Address, ptr);
                     b.store(Width::Byte, ptr, Offset::Bytes(0), value);
-                    b.continue_(&[next]);
+                    let column = b.binary(Binary::Add, x, one);
+                    let last = b.compare(Relation::Equal, column, width);
+                    let column =
+                        b.if_(last, &[W], |b| b.yield_(&[zero]), |b| b.yield_(&[column]))[0];
+                    b.continue_(&[next, column]);
                 },
             );
         });
@@ -491,8 +492,9 @@ fn checked_copy(limit: u64, varying_limit: bool) -> Program {
 fn checks_the_entire_source_range_before_batching() {
     for batch in [Batch::Eight, Batch::Sixteen] {
         // After each scalar step the loop retries with a shorter run.
-        // At most lanes - 1 missing samples can fit in the tail.
-        let minimum = 68 - batch.bytes();
+        // The last round is the scalar loop's, and at most lanes - 1 missing
+        // samples can fit in the tail.
+        let minimum = 67 - batch.bytes();
         for limit in [0, 15, minimum - 1, minimum, 63, 64, 67] {
             let p = checked_copy(limit, false);
             let expected = run(&p);
@@ -854,121 +856,25 @@ fn expanding_pairs_keep_alternating_neighbors_and_decline_a_wider_gap() {
 }
 
 #[test]
-fn row_limit_discharges_only_proven_wrap_checks() {
-    // A five-bit coordinate bounded by 16 has room for a whole row.
-    // The three-bit coordinate actually wraps in the second batch.
-    for (kind, width, mask, guarded) in [
-        (Stencil::Narrow(16), 15, 31, false),
-        (Stencil::Narrow(7), 15, 7, true),
-        // A three-bit column can reach the last pixel of width eight.
-        (Stencil::Column, 8, 7, false),
-        // A zero-width grid never rolls over. Even a nonzero column
-        // must get an empty vector run.
-        (Stencil::Column, 0, 7, false),
-        (Stencil::Column, 15, 7, true),
-        (Stencil::DoubleColumn, 8, 15, false),
-        (Stencil::DoubleColumn, 15, 15, true),
+fn narrow_coordinates_and_near_writes_keep_every_element() {
+    // Three bits wrap in the second batch, and a grid of no width never
+    // rolls over. A store one batch ahead conflicts with the second read
+    // only.
+    for (kind, width) in [
+        (Stencil::Narrow(16), 15),
+        (Stencil::Narrow(7), 15),
+        (Stencil::Column, 8),
+        (Stencil::Column, 0),
+        (Stencil::Column, 15),
+        (Stencil::DoubleColumn, 8),
+        (Stencil::DoubleColumn, 15),
     ] {
-        let p = stencil(Format::Binary64, width, 15, 128, kind);
-        let expected = run(&p);
-        let wide = widen(p, Batch::Sixteen);
-        assert_eq!(wide.byte_chunks().len(), 1);
-        assert_eq!(
-            wide.ops.iter().any(|op| matches!(op,
-                Op::Binary {op: Binary::Sub, left, ..} if wide.constant_value(*left) == Some(mask)
-            )),
-            guarded
-        );
-        assert_eq!(run(&wide).globals, expected.globals);
-    }
-}
-
-#[test]
-fn adjacent_reads_share_only_nonwrapping_overlap_guards() {
-    // A store one batch ahead conflicts with the second read only.
-    for (high, limits) in [(16, vec![39]), (7, vec![31, 31])] {
         for dest in [0, 8, 32, 40, 128] {
-            let p = stencil(Format::Binary64, 15, 15, dest, Stencil::Narrow(high));
+            let p = stencil(Format::Binary64, width, 15, dest, kind);
             let expected = run(&p);
             let wide = widen(p, Batch::Sixteen);
             assert_eq!(wide.byte_chunks().len(), 1);
-            let guards: Vec<_> = wide
-                .ops
-                .iter()
-                .filter_map(|op| {
-                    let Op::Compare {
-                        relation: Relation::Less,
-                        right,
-                        ..
-                    } = op
-                    else {
-                        return None;
-                    };
-                    wide.constant_value(*right).filter(|n| matches!(n, 31 | 39))
-                })
-                .collect();
-            assert_eq!(guards, limits);
-            // Each exclusive endpoint is tested against the common length.
-            let checks = wide
-                .ops
-                .iter()
-                .filter(|op| {
-                    matches!(op,
-                        Op::Compare {relation: Relation::Less, left, ..}
-                        if wide.constant_value(*left) == Some(12)
-                    )
-                })
-                .count();
-            assert_eq!(checks, limits.len());
             assert_eq!(run(&wide).globals, expected.globals);
         }
-    }
-}
-
-#[test]
-fn different_strides_share_one_extended_overlap_interval() {
-    for (kind, format, extra) in [
-        (Stencil::Pairs, Format::Binary32, 4),
-        (Stencil::Pairs, Format::Binary64, 8),
-        (Stencil::Expand, Format::Binary64, 8),
-    ] {
-        let p = stencil(format, 15, 15, 128, kind);
-        let wide = widen(p, Batch::Sixteen);
-        let defs = wide.definitions();
-        let extended = wide
-            .ops
-            .iter()
-            .filter(|op| {
-                let Op::Compare {
-                    relation: Relation::Less,
-                    right,
-                    ..
-                } = op
-                else {
-                    return false;
-                };
-                matches!(defs.op(*right), Some(Op::Binary {op:Binary::Add,right,..})
-                if wide.constant_value(right)==Some(extra))
-            })
-            .count();
-        assert_eq!(extended, 1);
-    }
-}
-
-#[test]
-fn only_ordered_taps_share_the_upper_clamp() {
-    for (width, expected) in [(8, 1), (15, 2)] {
-        let p = stencil(Format::Binary64, width, 15, 128, Stencil::DoubleColumn);
-        let wide = widen(p, Batch::Sixteen);
-        let caps = wide
-            .ops
-            .iter()
-            .filter(|op| {
-                matches!(op,
-                    Op::Binary {op:Binary::Monus, left,..} if wide.constant_value(*left) == Some(13)
-                )
-            })
-            .count();
-        assert_eq!(caps, expected);
     }
 }

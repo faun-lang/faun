@@ -20,7 +20,7 @@ expect step(Move(8)) == 1 & step(Stop) == 0
 token : List(U8) -> Str
 token(['.', *_]) -> "any"
 token([byte, *_])
-  if byte.is_digit() then "digit"
+  if byte.is_ascii_digit() then "digit"
   if byte != '*' then "letter"
 token(_) -> "nothing"
 

@@ -156,6 +156,9 @@ pub struct Selected<X, R: 'static> {
     pub blocks: Pool<BlockId, Block<R>>,
     /// This list is indexed by block.
     pub rounds: Vec<Rounds>,
+    /// The block before the innermost loop each block is in, by block. A
+    /// block past its end is in none.
+    pub loop_preheaders: Vec<Option<BlockId>>,
     pub functions: Vec<Function>,
 }
 
@@ -199,12 +202,45 @@ struct Indexed {
     absorbed: rustc_hash::FxHashSet<ValueId>,
 }
 
-/// An address that is `base` plus `index` shifted up by `scale`.
+/// A sum of `base`, `index` shifted up by `scale`, and `plus`.
 #[derive(Clone, Copy, Debug)]
 struct ScaledSum {
     base: ValueId,
     index: ValueId,
     scale: u8,
+    plus: i32,
+}
+
+impl ScaledSum {
+    /// The sum of `base` and `scaled`, a shift or a constant and a shift,
+    /// and the values it computes itself, which nothing else reads.
+    fn of(
+        read: &Reads<'_>,
+        uses: &[usize],
+        base: ValueId,
+        scaled: ValueId,
+    ) -> Option<(Self, [ValueId; 2])> {
+        let (shift, plus) = read
+            .steps(scaled)
+            .into_iter()
+            .flatten()
+            .find(|&(shift, _)| read.shifted(shift).is_some())
+            .unwrap_or((scaled, 0));
+        let (index, scale @ 1..=3) = read.shifted(shift)? else {
+            return None;
+        };
+        let absorbed = [scaled, shift];
+        (absorbed.iter().all(|value| uses[value.index()] == 1) && read.constant(base).is_none())
+            .then_some((
+                Self {
+                    base,
+                    index,
+                    scale,
+                    plus,
+                },
+                absorbed,
+            ))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -250,7 +286,7 @@ impl Indexed {
         let sums = found.sums::<M>(source, read, uses);
         found.fold_addresses(read, uses, sums);
         if M::SCALED_ADD.is_some() {
-            found.find_scaled_adds(source, read, uses);
+            found.find_scaled_adds(read, uses);
         }
         found
     }
@@ -293,29 +329,17 @@ impl Indexed {
         }
     }
 
-    fn find_scaled_adds(&mut self, source: &Program, read: &Reads<'_>, uses: &[usize]) {
-        let small = |value| {
-            matches!(source.class(value), Class::Bounded(_))
-                && source.class(value).width().is_some_and(|bits| bits <= 32)
-        };
+    fn find_scaled_adds(&mut self, read: &Reads<'_>, uses: &[usize]) {
         for &(sum, left, right) in &read.sums {
-            if !small(sum) || self.absorbed.contains(&sum) {
+            if self.absorbed.contains(&sum) {
                 continue;
             }
-            for (base, shift) in [(left, right), (right, left)] {
-                let Some((index, scale @ 1..=3)) = read.shifted(shift) else {
-                    continue;
-                };
-                if uses[shift.index()] == 1
-                    && small(base)
-                    && small(index)
-                    && read.constant(base).is_none()
-                {
-                    self.absorbed.insert(shift);
-                    self.scaled_adds
-                        .insert(sum, ScaledSum { base, index, scale });
-                    break;
-                }
+            let found = [(left, right), (right, left)]
+                .into_iter()
+                .find_map(|(base, scaled)| ScaledSum::of(read, uses, base, scaled));
+            if let Some((scaled, absorbed)) = found {
+                self.absorbed.extend(absorbed);
+                self.scaled_adds.insert(sum, scaled);
             }
         }
     }
@@ -789,6 +813,7 @@ impl<M: Machine> Selector<'_, M> {
             block_param_specs,
             blocks,
             rounds,
+            loop_preheaders: self.loop_preheaders,
             functions: self.draft.functions,
         };
         Ok(Selection {
@@ -959,10 +984,10 @@ impl<M: Machine> Selector<'_, M> {
             Opcode::Target(operation),
             Some(result),
             &[sum.base, sum.index],
-            Immediate::Shift {
-                direction: Direction::Up,
-                by: sum.scale,
-                bits: 32,
+            Immediate::Sum {
+                scale: sum.scale,
+                plus: sum.plus,
+                bits: self.source.class(result).bits(M::WORD_BITS),
             },
         );
         true

@@ -22,6 +22,11 @@ pub enum MemoryRoutine {
     /// mapping, holding `new_bytes`, their first bytes kept and the rest zero. It may move, by moving pages
     /// rather than bytes; the old address is then no longer mapped.
     Remap,
+    /// `huge_pages(at, held, bytes)`: the program is about to fill the pages
+    /// at `at`, which hold `bytes`, all fresh past the first `held`. The
+    /// system may give it larger pages for them, and may write zeros to the
+    /// fresh ones.
+    HugePages,
     /// `set_heap_end(at)`: move the end of the heap, which grows from where
     /// the image ends, to `at`, and return where it ends now, which is where
     /// it ended where the system could not. Zero only asks where it ends.
@@ -30,7 +35,13 @@ pub enum MemoryRoutine {
 }
 
 impl MemoryRoutine {
-    pub const ALL: [Self; 4] = [Self::Map, Self::Unmap, Self::Remap, Self::SetHeapEnd];
+    pub const ALL: [Self; 5] = [
+        Self::Map,
+        Self::Unmap,
+        Self::Remap,
+        Self::HugePages,
+        Self::SetHeapEnd,
+    ];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -38,6 +49,7 @@ impl MemoryRoutine {
             Self::Map => "map",
             Self::Unmap => "unmap",
             Self::Remap => "remap",
+            Self::HugePages => "huge_pages",
             Self::SetHeapEnd => "set_heap_end",
         }
     }
@@ -55,6 +67,7 @@ impl MemoryRoutine {
             Self::Map => Routine::new(self.name(), &[word], an_address),
             Self::Unmap => Routine::new(self.name(), &[address, word], Returns::Unit),
             Self::Remap => Routine::new(self.name(), &[address, word, word], an_address),
+            Self::HugePages => Routine::new(self.name(), &[address, word, word], Returns::Unit),
             Self::SetHeapEnd => Routine::new(self.name(), &[address], an_address),
         }
     }

@@ -97,12 +97,13 @@ fn a_record_passed_in_a_block_prints_alike_on_every_target() {
 }
 
 /// Eight words turned over by a fold, as a hash's rounds turn its state,
-/// in a function called twice that takes them in a block.
+/// in a function called twice that takes them in a block, too long to be
+/// written out where it is called.
 const ROUNDS: &str = r#"
 Words = {a: U32, b: U32, c: U32, d: U32, e: U32, f: U32, g: U32, h: U32}
 
 step : (Words, U32, U32) -> Words
-step({a, b, c, d, e, f, g, h}, k, w) -> {a: h + (e ^ k) + w, b: a, c: b, d: c, e: d + k, f: e, g: f, h: g}
+step({a, b, c, d, e, f, g, h}, k, w) -> {a: h + ((e & f) ^ g ^ k) + ((a >> 2) ^ (a >> 13)) + w, b: a, c: b, d: c, e: d + ((e >> 6) ^ (e >> 11)) + k, f: e, g: f, h: g}
 
 stir : (Words, List(U32), List(U32)) -> Words
 stir(words, keys, values) -> keys.zip(values).fold(words, |words, (k, w)| step(words, k, w))
@@ -171,7 +172,7 @@ fn turned_words_print_alike_on_every_target() {
             (status, stdout.trim()),
             (
                 Some(0),
-                "8401271 7599758 6945585 5999238 5593385 4917828 4371827 4059923"
+                "26972860 12643949 11409775 6509383 6936756 9559915 12250436 7047458"
             ),
             "{target}: {stderr}"
         );

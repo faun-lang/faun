@@ -113,6 +113,13 @@ pub enum Immediate {
         by: u8,
         bits: u16,
     },
+    /// The sum of a base, an index shifted left by `scale` and `plus`, in
+    /// `bits`.
+    Sum {
+        scale: u8,
+        plus: i32,
+        bits: u16,
+    },
     Rotate {
         bits: u16,
         by: Option<u8>,

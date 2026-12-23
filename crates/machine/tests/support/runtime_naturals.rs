@@ -4,6 +4,7 @@ use faun_driver::test_support::lower;
 use faun_machine::ir::{Binary, Class, Offset, Program, Width};
 use faun_machine::targets::Target as _;
 
+use super::shared::unless_busy;
 use super::{RUNNER, TARGET};
 
 #[expect(
@@ -82,28 +83,10 @@ fn execute(p: &Program, label: &str, verify: impl Fn(u128, std::process::Output)
         for _ in 0..extra {
             command.arg("dynamic-input");
         }
-        verify(extra, output(&mut command));
+        let output = unless_busy(|| command.output()).expect("target runner");
+        verify(extra, output);
     }
     fs::remove_dir_all(dir).unwrap();
-}
-
-/// Run it, retrying while the kernel still counts the file as open for
-/// writing.
-///
-/// Tests run beside each other, and a process forked by one of them holds
-/// every file the others had open at that moment. The exec of a file so
-/// held is rejected until that process is on its way, which is a race
-/// between tests rather than anything a program did.
-fn output(command: &mut std::process::Command) -> std::process::Output {
-    for _ in 0..64 {
-        match command.output() {
-            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            result => return result.expect("target runner"),
-        }
-    }
-    panic!("the target runner stayed busy")
 }
 
 #[test]

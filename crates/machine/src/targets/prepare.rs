@@ -21,7 +21,6 @@ pub const PREPARATION_PASSES: [&str; 23] = [
     "final-merge-ifs",
     "joined-loads",
     "late-releases",
-    "together",
     "final-prune",
     "choices",
     "remainders",
@@ -29,6 +28,7 @@ pub const PREPARATION_PASSES: [&str; 23] = [
     "bases",
     "rotate",
     "byte-lanes",
+    "late-steps",
 ];
 
 pub(crate) fn prepare_watching<T: Target + ?Sized>(
@@ -62,6 +62,13 @@ pub(crate) fn prepare_watching<T: Target + ?Sized>(
         prepared
     };
     watch("byte-lanes", &prepared);
+    // The 6502 has no registers to hold a word's step and what it steps.
+    let prepared = if target.word() >= 32 {
+        crate::ir::late_steps(prepared)
+    } else {
+        prepared
+    };
+    watch("late-steps", &prepared);
     crate::ir::validate(&prepared).map_err(|error| format!("after preparing loops: {error}"))?;
     target.accepts(&prepared)?;
     Ok(prepared)
@@ -172,14 +179,6 @@ fn optimize(target: &(impl Target + ?Sized), program: &Program, watch: Watch<'_>
     watch("joined-loads", &merged);
     let merged = crate::ir::late_releases(&merged).unwrap_or(merged);
     watch("late-releases", &merged);
-    // A loop stepping two counters up together carries one. The 6502's
-    // loads take no index, so it carries addresses instead.
-    let merged = if target.word() >= 32 {
-        crate::ir::counters_together(&merged).unwrap_or(merged)
-    } else {
-        merged
-    };
-    watch("together", &merged);
     finalize(target, crate::ir::prune_runtime(&merged, watch), watch)
 }
 

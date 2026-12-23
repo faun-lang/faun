@@ -1,5 +1,5 @@
 use super::test_support::returned;
-use super::{Binary, Class, Offset, Op, Program, Width, common::common, validate};
+use super::{Binary, Builder, Class, Offset, Op, Program, Width, common::common, validate};
 
 fn checked(source: &Program) -> Program {
     let result = common(source.clone());
@@ -284,6 +284,38 @@ fn shares_a_sum_with_the_region_around_that_reads_it() {
 fn shares_a_product_with_the_region_around() {
     let optimized = checked(&repeated_around_a_branch(Binary::Mul));
     assert_eq!(count_binary(&optimized, Binary::Mul), 1);
+}
+
+/// The address of an element is a product of a sum: the sum is not held for
+/// the arm, but what it is multiplied by is still the same number.
+#[test]
+fn shares_a_product_of_a_sum_computed_again() {
+    let products = |offset| {
+        let (mut p, main) = Program::new("main");
+        p.define(main, |b, _| {
+            let value = b.constant(Class::Word, 9);
+            let stride = b.constant(Class::Word, 56);
+            let element = |b: &mut Builder<'_>, offset| {
+                let offset = b.constant(Class::Word, offset);
+                let at = b.binary(Binary::Add, value, offset);
+                b.binary(Binary::Mul, at, stride)
+            };
+            let first = element(b, 1);
+            let chosen = b.if_(
+                first,
+                &[Class::Word],
+                |b| {
+                    let inside = element(b, offset);
+                    b.yield_(&[inside]);
+                },
+                |b| b.yield_(&[value]),
+            )[0];
+            b.ret(&[chosen]);
+        });
+        count_binary(&checked(&p), Binary::Mul)
+    };
+    assert_eq!(products(1), 1);
+    assert_eq!(products(2), 2);
 }
 
 #[test]

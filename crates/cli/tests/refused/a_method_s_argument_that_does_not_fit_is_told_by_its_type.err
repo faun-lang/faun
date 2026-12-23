@@ -5,9 +5,9 @@ error: mismatched types
    |              --- ^ expected `Nat`, found `Str`
    |              |
    |              this method needs another type
-  ::: std/nat.fn:82:3
+  ::: std/nat.fn:85:3
    |
-82 |   add : (Nat, Nat) -> Nat
+85 |   add : (Nat, Nat) -> Nat
    |   ----------------------- method defined here
    |
    = help: parse it, which returns a `Result`: `Nat.from_str(s)`

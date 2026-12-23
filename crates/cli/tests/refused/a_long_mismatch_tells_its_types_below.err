@@ -1,14 +1,14 @@
 error: mismatched types
-  --> a_long_mismatch_tells_its_types_below.fn:7:31
-   |
-7  | parse(bytes) -> bytes.try_map(parse_cmd)
-   |                       ------- ^^^^^^^^^ expected one type, found another
-   |                       |
-   |                       this method needs another type
-  ::: std/list.fn:97:3
-   |
-97 |   try_map : (List(a), a -> Result(b, e)) -> Result(List(b), e)
-   |   ------------------------------------------------------------ method defined here
-   |
-   = note: expected `U8 -> …`
-              found `Str -> …`
+   --> a_long_mismatch_tells_its_types_below.fn:7:31
+    |
+7   | parse(bytes) -> bytes.try_map(parse_cmd)
+    |                       ------- ^^^^^^^^^ expected one type, found another
+    |                       |
+    |                       this method needs another type
+   ::: std/list.fn:101:3
+    |
+101 |   try_map : (List(a), a -> Result(b, e)) -> Result(List(b), e)
+    |   ------------------------------------------------------------ method defined here
+    |
+    = note: expected `U8 -> …`
+               found `Str -> …`

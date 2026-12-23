@@ -29,9 +29,12 @@ A verb or quantifier can stand alone, as in `xs.contains(x)` and
 
 **Use `set` for a supplied value and `map` for a transformation.**
 `set_error(reason)` gives any error a fixed reason. `map_error(f)` computes
-one from the original reason. Both leave `Ok` unchanged. Use `update` for a
-function applied at one key or index. Reserve `replace` for an operation
-that also returns the displaced value and `swap` for exchanging two values.
+one from the original reason. Both leave `Ok` unchanged. Use `map_error`
+also when the replacement should be computed only on failure.
+
+Use `update` for a function applied at one key or index. Reserve `replace`
+for an operation that also returns the displaced value and `swap` for
+exchanging two values.
 
 **A name is long enough that no comment is needed, and no longer.**
 `slots_per_frame`, not `n`.
@@ -45,7 +48,9 @@ debugging call `dbg` stays short so it is easy to add and remove.
 unit clear at the call site. Use standard symbols in output, as in `250ms`.
 
 **Name related operations together.** Keep the same verb for the same
-choice and the same ending for the same rule.
+choice and the same ending for the same rule. Keep the shared part of a
+name visible, as in `range` and `range_from`, or `is_ascii_letter` and
+`is_ascii_digit`.
 
 | Rule                        | Keep               | Drop               |
 | --------------------------- | ------------------ | ------------------ |
@@ -193,14 +198,28 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
 
 `faun docs` shows the comment directly above a public definition. Its first
 paragraph is the summary. For a type without its own comment in an imported
-module, the module comment serves as the description. Put examples in
-`expect` lines directly after the definition. `faun test` runs them. Prefer
-one more `expect` to a sentence.
+module, the module comment serves as the description.
+
+**Examples teach. Tests verify.** Put examples in `expect` lines directly
+after the last clause of a function or method. Use only names a caller
+can import. A blank line ends the examples. Keep as many tests as needed
+after that line, grouped by behaviour. `faun test` runs both.
+
+**Usually give one to three examples.** Use up to five when a caller needs
+to see several distinct behaviours. Each example should teach something
+new. Omit examples that would only repeat the signature.
+
+**Lead with an ordinary use.** Then show a boundary or failure a caller
+might guess wrong. Change one input at a time and use the same inputs
+across related methods. Use distinct errors to show which failure wins
+and a callback such as `Str.concat` to show argument order.
 
 - **Start with an active verb in the third-person singular, present tense.**
   The function is the implied subject. Omit its name. For example,
   "Returns the number of elements in the list." or "Splits the text at each
   separator." Save commands for instructions to the reader.
+- **Reserve “Returns whether” for functions that return `Bool`.** For a
+  `Result`, say what success returns and when the operation can fail.
 - **Use a noun phrase for a type or value.** "The empty list, `[]`."
   A constructor that takes arguments is a function.
 - **Describe the result of a pure operation.** "Returns the map with the
@@ -211,13 +230,18 @@ one more `expect` to a sentence.
 - **Name the error and when it occurs.** "Returns the first element, or
   `Error(Empty)` when the list is empty." Where possible, show both outcomes
   in adjacent `expect` lines.
-- **Name parameters by role,** since a signature shows only types.
+- **Name parameters by role,** since a signature shows only types. If a
+  parameter shares a name with a method, qualify the method in prose.
+  In the docs for `List.keep`, `count` is the parameter and `List.count`
+  links to the method.
 - **Say what is returned, not how.** No running time, algorithm or copying:
   the compiler chooses, so such a claim is often untrue. Keep what a program
   can observe, such as a stable sort.
-- **State the choices a caller cannot infer.** Give units, bounds,
-  tie-breaking and rounding rules. For callbacks, say in which order they
-  run, when they stop and what happens to errors.
+- **State the choices a caller cannot infer.** Give units in the summary
+  when related operations count different things, as `Str.size` and
+  `Str.pad_end` do. State bounds, tie-breaking and rounding rules. For
+  callbacks, say in which order they run, when they stop and what happens
+  to errors.
 - **A note for maintainers goes below the signature.**
 - **Stand alone.** Describe Faun as it is, not its history, nor by another
   language's name for a thing.

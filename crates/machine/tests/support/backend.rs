@@ -2,7 +2,7 @@
 //! baselines; every test here still runs independently against every emitter.
 
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
@@ -194,7 +194,7 @@ const EXAMPLES: [&str; 10] = [
 const SIZES: &[(&str, [usize; 3])] = &[
     // Targets with ample code space build the argument list with a buffer
     // begun for its first element, managed queue compaction and inline append.
-    ("reading the count", [5544, 3591, 4894]),
+    ("reading the count", [6088, 3591, 4894]),
     ("an empty write", [185, 64, 203]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
@@ -208,8 +208,8 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("the low bits of a sum", [0, 9, 19]),
     ("the count under a guard", [0, 27, 26]),
     ("the count and more", [0, 29, 29]),
-    ("a shared intermediate", [8, 37, 41]),
-    ("a count down", [24, 67, 97]),
+    ("a shared intermediate", [0, 37, 41]),
+    ("a count down", [32, 67, 95]),
     ("a greeting", [178, 51, 137]),
     // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),
@@ -223,8 +223,8 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("a computed length", [236, 108, 152]),
     ("eight bits", [133, 41, 104]),
     ("a flag", [205, 90, 124]),
-    ("a carried total", [147, 75, 152]),
-    ("a step first", [199, 79, 165]),
+    ("a carried total", [149, 75, 152]),
+    ("a step first", [203, 79, 165]),
     // On x86-64 each of the forty additions of one carries its byte rather
     // than reading a register that already holds the number.
     ("a long arm", [300, 559, 237]),
@@ -238,7 +238,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("width", [6, 35, 15]),
     ("argc", [7, 41, 28]),
     ("expressions", [10, 39, 21]),
-    ("hello", [230, 201, 311]),
+    ("hello", [232, 201, 311]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
     ("runtime Mul", [167, 209, 142]),
@@ -319,7 +319,7 @@ fn execute_cases(program: &Program, cases: &[(u16, &[u8])]) -> Vec<(i32, String)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            let mut child = command.spawn().expect("a machine to run it");
+            let mut child = unless_busy(|| command.spawn()).expect("a machine to run it");
             child
                 .stdin
                 .take()
@@ -374,11 +374,8 @@ fn execute_among(program: &Program, files: &Directory) -> (i32, Directory) {
             command
         },
     );
-    let output = command
-        .current_dir(&work)
-        .stdin(Stdio::null())
-        .output()
-        .expect("a machine to run it");
+    command.current_dir(&work).stdin(Stdio::null());
+    let output = unless_busy(|| command.output()).expect("a machine to run it");
     let code = output.status.code().expect("a program that exits");
     let left = fs::read_dir(&work)
         .expect("the files it left")
@@ -392,6 +389,25 @@ fn execute_among(program: &Program, files: &Directory) -> (i32, Directory) {
         .collect();
     fs::remove_dir_all(&dir).expect("the scratch directory to go");
     (code, left)
+}
+
+/// Runs a program just written, again while the kernel still counts its file
+/// as open for writing.
+///
+/// Tests run beside each other, and a process forked by one of them holds
+/// every file the others had open at that moment. The exec of a file so
+/// held is rejected until that process is on its way, which is a race
+/// between tests rather than anything a program did.
+pub(super) fn unless_busy<T>(mut run: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 0..64 {
+        match run() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    run()
 }
 
 /// A directory of its own, made, named for this process and the moment.

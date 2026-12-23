@@ -68,7 +68,7 @@ const RUNNING: &[Program] = &[
     Program {
         name: "the words of numbers' constructors are ordinary tags",
         source: "eval(0, _) -> Error(Zero)
-         eval(v, env) -> env.get(v).map_error(|_| Unbound)
+         eval(v, env) -> env.get(v).set_error(Unbound)
 
          code(Ok(n)) -> n
          code(Error(Zero)) -> 10

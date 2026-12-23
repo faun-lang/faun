@@ -40,20 +40,23 @@ Result(a, e) : [Ok(a), Error(e)].(
   try_map(Ok(value), f) -> f(value)
   try_map(Error(error), _) -> Error(error)
   expect Ok("4").try_map(Nat.from_str) == Ok(4)
-  expect Ok("x").try_map(Nat.from_str) == Error(Malformed)
+  expect Nat.from_str("7").try_map(|n| n.checked_sub(5)) == Ok(2)
   expect Nat.from_str("4").try_map(|n| n.checked_sub(5)) == Error(Negative)
   expect Nat.from_str("x").try_map(|n| n.checked_sub(5)) == Error(Malformed)
 
+  expect Ok("x").try_map(Nat.from_str) == Error(Malformed)
+
   # Applies a function to the values of two `Ok`s, or returns the first error.
   #
-  # When both fail, the error is the first one's.
+  # Passes the values to the function in the order the results were given.
+  # If both fail, keeps the first error. See also `or`, which keeps the last.
   map2 : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
   map2(Ok(x), Ok(y), f) -> Ok(f(x, y))
   map2(Error(error), _, _) -> Error(error)
   map2(_, Error(error), _) -> Error(error)
-  expect Nat.from_str("2").map2(Nat.from_str("3"), |a, b| a * b) == Ok(6)
-  expect Nat.from_str("2").map2(Nat.from_str("x"), |a, b| a * b) == Error(Malformed)
-  expect Nat.from_str("x").map2(Error(Second), |a, b| a * b) == Error(Malformed)
+  expect Ok("a").map2(Ok("1"), Str.concat) == Ok("a1")
+  expect Nat.from_str("2").map2(Nat.from_str("x"), Nat.add) == Error(Malformed)
+  expect Nat.from_str("x").map2(Error(Second), Nat.add) == Error(Malformed)
 
   # Transforms the reason inside `Error` and leaves `Ok` unchanged.
   #
@@ -61,18 +64,18 @@ Result(a, e) : [Ok(a), Error(e)].(
   map_error : (Result(a, e), e -> g) -> Result(a, g)
   map_error(Ok(value), _) -> Ok(value)
   map_error(Error(error), f) -> Error(f(error))
-  expect Nat.from_str("x").map_error(|_| Gone) == Error(Gone)
-  expect Nat.from_str("5").map_error(|_| Gone) == Ok(5)
+  expect U8.from_str("256").map_error(|reason| InvalidByte(reason)) == Error(InvalidByte(TooBig))
+  expect U8.from_str("5").map_error(|reason| InvalidByte(reason)) == Ok(5)
 
   # Sets the reason for any error to the supplied value.
   #
-  # An `Ok` passes through unchanged. Use `map_error` when the replacement
-  # depends on the original error.
+  # Leaves `Ok` unchanged. Use `map_error` to compute a replacement only
+  # on failure or to keep information from the original error.
   set_error : (Result(a, e), f) -> Result(a, f)
   set_error(Ok(value), _) -> Ok(value)
   set_error(Error(_), error) -> Error(error)
   expect Ok(1).set_error(Missing) == Ok(1)
-  expect Nat.from_str("x").set_error(Missing) == Error(Missing)
+  expect U8.from_str("256").set_error(BadInput) == Error(BadInput)
 
   # Returns the first result when it is `Ok`, and the second otherwise.
   #
@@ -84,7 +87,7 @@ Result(a, e) : [Ok(a), Error(e)].(
   or(Error(_), other) -> other
   expect (Nat.from_str("4") | Nat.from_str("7")) == Ok(4)
   expect (Nat.from_str("x") | Nat.from_str("7")) == Ok(7)
-  expect (Nat.from_str("x") | Nat.from_str("y")) == Error(Malformed)
+  expect (Nat.from_str("x") | Error(Second)) == Error(Second)
 
   # Returns an `Ok` unchanged, or what a function returns for the error.
   #

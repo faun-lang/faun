@@ -91,16 +91,16 @@ SortedSet(k) : SortedMap(k, Bool).(
   # Returns the members that are at least the given value, in ascending order.
   #
   # See also `range`.
-  from : (SortedSet(k), k) -> List(k) where Ordered(k)
-  from(SortedSet(members), low) -> SortedMap.from(members, low).map(|(key, _)| key)
-  expect SortedSet.of_list([5, 1, 9, 3, 7]).from(4) == [5, 7, 9]
-  expect SortedSet.of_list([1, 2]).from(3) == []
+  range_from : (SortedSet(k), k) -> List(k) where Ordered(k)
+  range_from(SortedSet(members), low) -> SortedMap.range_from(members, low).map(|(key, _)| key)
+  expect SortedSet.of_list([5, 1, 9, 3, 7]).range_from(4) == [5, 7, 9]
+  expect SortedSet.of_list([1, 2]).range_from(3) == []
 
   # Returns members in ascending order, including the lower bound and
   # excluding the upper bound.
   #
   # An upper bound at or below the lower bound gives an empty list. See
-  # also `from`.
+  # also `range_from`.
   range : (SortedSet(k), k, k) -> List(k) where Ordered(k)
   range(SortedSet(members), low, high) -> SortedMap.range(members, low, high).map(|(key, _)| key)
   expect SortedSet.of_list([5, 1, 9, 3, 7]).range(3, 8) == [3, 5, 7]

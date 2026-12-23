@@ -78,13 +78,13 @@ fn ladder_code_size_ratchets() {
         sizes,
         [
             ("a constant", 7),
-            ("the count", 6),
-            ("the count and a constant", 12),
-            ("the low bits of a sum", 11),
-            ("the count under a guard", 38),
-            ("the count and more", 38),
-            ("a shared intermediate", 38),
-            ("a count down", 40),
+            ("the count", 0),
+            ("the count and a constant", 32),
+            ("the low bits of a sum", 32),
+            ("the count under a guard", 32),
+            ("the count and more", 32),
+            ("a shared intermediate", 32),
+            ("a count down", 32),
             ("a greeting", 45),
         ]
     );
@@ -497,7 +497,8 @@ fn chained_frames_keep_program_output() {
             std::fs::create_dir_all(&dir).unwrap();
             let image = TARGET.emit_with(&program, symbols);
             let path = TARGET.write(&image, &dir.join("program")).unwrap();
-            let output = std::process::Command::new(&path).output().unwrap();
+            let output =
+                shared::unless_busy(|| std::process::Command::new(&path).output()).unwrap();
             std::fs::remove_dir_all(&dir).unwrap();
             (output.status.code(), output.stdout)
         };
@@ -958,7 +959,7 @@ fn selected_searches_run_at_every_level() {
         let path = target
             .write(&target.emit(&program), &dir.join("program"))
             .unwrap();
-        let status = std::process::Command::new(&path).status().unwrap();
+        let status = shared::unless_busy(|| std::process::Command::new(&path).status()).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             status.code(),

@@ -308,7 +308,7 @@ fn lends_fake_to_generic() {
            write! : (Logged, List(U8)) => Result({}, [Lost])
            write!(Logged(file), bytes) -> (
              wrote = file.write!(bytes)
-             wrote.map_error(|_| Lost)
+             wrote.set_error(Lost)
            )
 
            close! : Logged => Nat

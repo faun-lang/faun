@@ -22,7 +22,7 @@ options_of : (List(Str), Options) -> Result(Options, [Usage])
 options_of([], options) -> Ok(options)
 options_of(["--unfiltered", *rest], options) -> options_of(rest, {filter: Unfiltered, *options})
 options_of([flag, *rest], options) -> flag.to_utf8() is (
-  ['-', digit] if digit.is_digit() then options_of(rest, {level: Level.of_nat((digit - '0').to_nat()), *options})
+  ['-', digit] if digit.is_ascii_digit() then options_of(rest, {level: Level.of_nat((digit - '0').to_nat()), *options})
   _ then Error(Usage)
 )
 
@@ -36,7 +36,7 @@ image_of(input) -> (
   (fields, at) = header(input, 3, {width: 0, height: 0, depth: 0, maxval: 0})?
   {width, height, depth, maxval} = fields
   if maxval != 255 | (depth != 3 & depth != 4) return Error(NotPam)
-  Image.from_pixels(width, height, if depth == 4 then Rgba else Rgb, input.drop(at)).map_error(|_| NotPam)
+  Image.from_pixels(width, height, if depth == 4 then Rgba else Rgb, input.drop(at)).set_error(NotPam)
 )
 
 header : (List(U8), Nat, Fields) -> Result((Fields, Nat), [NotPam])
@@ -57,7 +57,7 @@ header(input, at, fields) -> (
 )
 
 number : Str -> Result(Nat, [NotPam])
-number(text) -> Nat.from_str(text).map_error(|_| NotPam)
+number(text) -> Nat.from_str(text).set_error(NotPam)
 
 main!(host) -> (
   args = host.args!()

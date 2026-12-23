@@ -6,7 +6,6 @@
 
 mod clamps;
 mod floats;
-mod neighbors;
 mod rows;
 mod sums;
 #[cfg(test)]
@@ -151,20 +150,12 @@ struct Map {
     walk: Walk,
     lanes: Vec<(Lane, ValueId)>,
     addresses: Vec<(Op, ValueId)>,
-    // First address and additional bytes covered by the overlap check.
-    reads: Vec<(ValueId, u64)>,
+    reads: Vec<ValueId>,
     bounds: Vec<(ValueId, ValueId)>,
     clamps: Vec<clamps::Limit>,
-    row_limit: Option<u64>,
     narrow: Vec<(ValueId, bool)>,
     paired: bool,
     expands: bool,
-}
-
-fn high(p: &Program, value: ValueId) -> u64 {
-    p.constant_value(value)
-        .or_else(|| p.class(value).facts()?.high)
-        .unwrap_or(u64::MAX)
 }
 
 fn word_limit(c: Class) -> u64 {
@@ -348,7 +339,7 @@ impl Map {
             return None;
         }
         let ops = p.walk(body).take(p.ops(body).len() - 3);
-        Self::scan(p, batch, walk, ops, vec![], &[])
+        Self::scan(p, batch, walk, ops, &[])
     }
 
     fn scan<'a>(
@@ -356,7 +347,6 @@ impl Map {
         batch: Batch,
         walk: Walk,
         ops: impl IntoIterator<Item = (&'a Op, &'a [ValueId])>,
-        addresses: Vec<(Op, ValueId)>,
         indices: &[ValueId],
     ) -> Option<Self> {
         let mut kind = walk.kinds(indices);
@@ -364,22 +354,21 @@ impl Map {
             batch,
             walk,
             lanes: vec![],
-            addresses,
+            addresses: vec![],
             reads: vec![],
             bounds: vec![],
             clamps: vec![],
-            row_limit: None,
             narrow: vec![],
             paired: false,
             expands: false,
         };
-        let stencil = !indices.is_empty() && map.walk.format.is_some();
+        let row = !indices.is_empty();
         for (&op, outs) in ops {
             let [out] = *outs else { return None };
-            if stencil {
+            if row {
                 map.stencil_op(p, &mut kind, op, out)?;
             } else {
-                map.record(p, &mut kind, op, out, !indices.is_empty())?;
+                map.record(p, &mut kind, op, out)?;
             }
         }
         let arithmetic = |(op, _): &(Lane, ValueId)| {
@@ -392,9 +381,7 @@ impl Map {
         {
             return None;
         }
-        if stencil {
-            map.check_strides(p, &kind)?;
-        }
+        map.check_strides(p, &kind)?;
         Some(map)
     }
 
@@ -408,7 +395,7 @@ impl Map {
             && self
                 .reads
                 .iter()
-                .any(|(v, _)| !matches!(kind.get(v), Some(Kind::ScaledPair)))
+                .any(|v| !matches!(kind.get(v), Some(Kind::ScaledPair)))
         {
             return None;
         }
@@ -436,29 +423,14 @@ impl Map {
         kind: &mut HashMap<ValueId, Kind>,
         op: Op,
         out: ValueId,
-        guarded: bool,
     ) -> Option<()> {
         let get = |v| kind.get(&v).copied().unwrap_or(Kind::Scalar);
-        // Guarded maps splice in the successful read, retaining the
-        // comparison as a precondition on the entire run.
-        if let Op::Compare {
-            relation: Relation::Less,
-            left,
-            right,
-        } = op
-        {
-            if !guarded || !matches!((get(left), get(right)), (Kind::Index, Kind::Scalar)) {
-                return None;
-            }
-            self.bounds.push((left, right));
-            return Some(());
-        }
         let k = match self.walk.format {
             None => Kind::of(op, self.walk.offset, get)?,
             Some(f) => floats::classify(p, op, out, f, self.walk.offset, get)?,
         };
         if let Op::Load { address, .. } = op {
-            self.reads.push((address, 0));
+            self.reads.push(address);
             if let Kind::ScaledHalf(pairing) = get(address) {
                 self.lanes.push((Lane::Expand(address, pairing), out));
                 kind.insert(out, k);
@@ -545,15 +517,9 @@ impl Map {
         &self,
         r: &Rebuild<'_>,
         b: &mut Builder,
-        mut bad: ValueId,
+        bad: ValueId,
         last: ValueId,
     ) -> (ValueId, ValueId) {
-        let check = |b: &mut Builder, bad, out, last| {
-            let max = b.constant(W, word_limit(r.source().class(out)));
-            let space = b.binary(Binary::Sub, max, r.value(out));
-            let wrap = b.compare(Relation::Less, space, last);
-            b.binary(Binary::Or, bad, wrap)
-        };
         for &(op, out) in &self.addresses {
             if let Op::Select {
                 condition,
@@ -570,19 +536,14 @@ impl Map {
                 continue;
             }
             r.plain(b, op, &[out]);
-            // Keep checks beside their definitions when the run length
-            // is known up front, so their inputs die immediately.
-            if self.row_limit.is_none()
-                && word_limit(r.source().class(out)) < u64::MAX
-                && !matches!(op, Op::Constant { .. })
-            {
-                bad = check(b, bad, out, last);
-            }
         }
         let (mut bad, last) = self.limit_run(r, b, bad, last);
         let inputs = self.inputs(b, last);
         for &(out, paired) in &self.narrow {
-            bad = check(b, bad, out, if paired { inputs } else { last });
+            let max = b.constant(W, word_limit(r.source().class(out)));
+            let space = b.binary(Binary::Sub, max, r.value(out));
+            let wrap = b.compare(Relation::Less, space, if paired { inputs } else { last });
+            bad = b.binary(Binary::Or, bad, wrap);
         }
         (bad, last)
     }
@@ -601,16 +562,6 @@ impl Map {
         let (mut bad, last) = self.replay(r, b, bad, last);
         let inputs = self.inputs(b, last);
         for &(at, end) in &self.bounds {
-            // With room for the exclusive endpoint one comparison
-            // covers both starting past the end and running short.
-            if let Some(n) = self.row_limit
-                && n <= (u64::MAX - high(r.source(), at)) >> u32::from(self.paired)
-            {
-                let stop = b.binary_at(W, Binary::Add, r.value(at), inputs);
-                let short = b.compare(Relation::Less, r.value(end), stop);
-                bad = b.binary(Binary::Or, bad, short);
-                continue;
-            }
             let at = r.value(at);
             let end = r.value(end);
             let past = b.compare(Relation::Less, end, at);
@@ -657,15 +608,7 @@ impl Map {
         } else {
             (None, b.constant(W, span - 1))
         };
-        for &(v, extra) in &self.reads {
-            let limit = if extra == 0 {
-                limit
-            } else if self.paired || self.expands {
-                let more = b.constant(W, extra);
-                b.binary(Binary::Add, limit, more)
-            } else {
-                b.constant(W, span - 1 + extra)
-            };
+        for &v in &self.reads {
             let from = b.convert(W, r.value(v));
             let distance = b.binary(Binary::Sub, dest, from);
             let shifted = match bias {

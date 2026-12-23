@@ -256,10 +256,12 @@ pub struct Transition<R> {
     pub to: Location<R>,
 }
 
-/// A write of a value to its slot, at the point where the value is produced.
+/// A write of a value to its slot, where the value is produced or on entry
+/// to a block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Store<R> {
     pub at: Point,
+    pub value: VReg,
     pub register: R,
     pub slot: SpillSlot,
 }
@@ -992,11 +994,11 @@ impl<'a, R: Register> Allocator<'a, R> {
         let mut stores = Vec::new();
         let mut record_store = |point: Point, value: VReg, location| {
             if let Some(slot) = self.value_spills[value.index()]
-                && spills.at_definition[value.index()]
                 && let Some(Location::Register(reg)) = location
             {
                 stores.push(Store {
                     at: point,
+                    value,
                     register: reg,
                     slot,
                 });
@@ -1004,11 +1006,17 @@ impl<'a, R: Register> Allocator<'a, R> {
         };
         for layout in &self.liveness.blocks {
             let block = self.code.blocks[layout.block];
-            for &param in &self.code.block_params[block.params.range()] {
-                record_store(layout.entry, param, self.location(layout.entry, param).ok());
+            let params = self.code.block_params[block.params.range()].iter();
+            for &value in params
+                .filter(|param| spills.at_definition[param.index()])
+                .chain(&spills.at_entry[layout.block.index()])
+            {
+                record_store(layout.entry, value, self.location(layout.entry, value).ok());
             }
             for points in &layout.instructions {
-                if let Some(result) = self.code.instructions[points.instruction].result {
+                if let Some(result) = self.code.instructions[points.instruction].result
+                    && spills.at_definition[result.index()]
+                {
                     record_store(
                         points.late,
                         result,
@@ -3953,43 +3961,64 @@ mod tests {
         code
     }
 
-    /// The blocks in which `value` goes from a register into its slot.
-    fn blocks_spilling(recorded: &Recorded<Two>, value: usize) -> Vec<usize> {
-        recorded
-            .allocation
-            .transitions
-            .iter()
-            .filter(|transition| {
-                transition.value == VReg::at(value)
-                    && matches!(transition.from, Location::Register(_))
-                    && matches!(transition.to, Location::Spill(_))
-            })
-            .map(|transition| recorded.liveness.block_at(transition.at).index())
+    /// The blocks that store `value` ahead of its spills.
+    fn blocks_storing(recorded: &Recorded<Two>, value: usize) -> Vec<usize> {
+        (recorded.allocation.stores.iter())
+            .filter(|store| store.value == VReg::at(value))
+            .map(|store| recorded.liveness.block_at(store.at).index())
             .collect()
     }
 
     #[test]
-    fn value_spilled_only_beside_calls_or_in_rare_blocks_is_stored_there() {
-        for rare in [&[][..], &[1, 4]] {
-            let recorded = allocate_recording(&two_calls_on_arms(rare, false)).unwrap();
-            assert!(recorded.allocation.stores.is_empty());
-            assert_eq!(blocks_spilling(&recorded, 0), [1, 4]);
+    fn value_spilled_on_some_paths_is_stored_on_those() {
+        for (rare, crowded) in [
+            (&[][..], false),
+            (&[1, 4], false),
+            (&[][..], true),
+            (&[1], true),
+        ] {
+            let recorded = allocate_recording(&two_calls_on_arms(rare, crowded)).unwrap();
+            let stored = (0..2).map(|value| blocks_storing(&recorded, value));
+            assert!(
+                stored.clone().any(|blocks| blocks == [1, 4]),
+                "{rare:?} {crowded}"
+            );
+            assert!(
+                stored.clone().all(|blocks| !blocks.contains(&0)),
+                "{rare:?} {crowded}"
+            );
         }
     }
 
+    /// A branch around block 1, which enters a loop that has no register for
+    /// `v0`.
     #[test]
-    fn value_spilled_in_a_light_block_is_stored_where_defined() {
-        for rare in [&[][..], &[1]] {
-            let recorded = allocate_recording(&two_calls_on_arms(rare, true)).unwrap();
-            let stored: Vec<_> = recorded
-                .allocation
-                .stores
-                .iter()
-                .map(|store| recorded.liveness.block_at(store.at).index())
-                .collect();
-            assert_eq!(stored, [0], "{rare:?}");
-            assert!(blocks_spilling(&recorded, 1).is_empty(), "{rare:?}");
-        }
+    fn value_spilled_in_a_loop_on_one_arm_is_stored_before_the_loop() {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 4;
+        code.blocks = Pool::default();
+        let jump = |target| Terminator::Jump {
+            target: BlockId::at(target),
+            args: Range::EMPTY,
+        };
+        append(&mut code, &[], Some(VReg::at(0)));
+        append(&mut code, &[], Some(VReg::at(1)));
+        close(&mut code, 0, branch_on_v1(1, 3));
+        let before = code.order.len();
+        append(&mut code, &[VReg::at(0)], None);
+        close(&mut code, before, jump(2));
+        let body = code.order.len();
+        append(&mut code, &[VReg::at(0)], None);
+        append(&mut code, &[], Some(VReg::at(2)));
+        append(&mut code, &[], Some(VReg::at(3)));
+        append(&mut code, &[VReg::at(2)], None);
+        append(&mut code, &[VReg::at(3)], None);
+        close(&mut code, body, branch_on_v1(2, 3));
+        let after = code.order.len();
+        append(&mut code, &[VReg::at(0)], None);
+        close(&mut code, after, Terminator::Halt);
+        let recorded = allocate_recording(&code).unwrap();
+        assert_eq!(blocks_storing(&recorded, 0), [1]);
     }
 
     /// `v0` and `v1` live across a call on each arm of a branch.
@@ -4018,14 +4047,9 @@ mod tests {
     #[test]
     fn value_spilled_on_every_path_is_stored_where_defined() {
         let recorded = allocate_recording(&calls_on_both_arms()).unwrap();
-        let stored: Vec<_> = recorded
-            .allocation
-            .stores
-            .iter()
-            .map(|store| recorded.liveness.block_at(store.at).index())
-            .collect();
-        assert_eq!(stored, [0, 0]);
-        assert!(blocks_spilling(&recorded, 0).is_empty());
+        for value in 0..2 {
+            assert_eq!(blocks_storing(&recorded, value), [0]);
+        }
     }
 
     #[test]

@@ -146,25 +146,20 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
             } => asm.scale(dst, src, times, plus, bits),
             Inst::ScaledAdd {
                 dst,
-                base,
-                index,
-                scale,
+                address,
+                plus,
+                width,
             } => {
                 asm.step();
-                asm.emit_indexed(
-                    &[0x8D],
-                    RegisterWidth::Low32,
-                    dst,
-                    IndexedAddress { base, index, scale },
-                    0,
-                );
+                asm.emit_indexed(&[0x8D], width, dst, address, plus);
             }
             Inst::Add3 {
                 dst,
                 base,
                 index,
                 plus,
-            } => asm.add3(dst, base, index, plus),
+                width,
+            } => asm.add3(width, dst, (base, index), plus),
             Inst::FloatCompare { left, right, bits } => {
                 asm.step();
                 if bits == 64 {
@@ -977,7 +972,7 @@ impl RawEncoder {
             ShiftDirection::Left => 4,
             ShiftDirection::Right => 5,
         };
-        self.rex(register_width(bits), None, dst);
+        self.rex(RegisterWidth::of(bits), None, dst);
         let operand = 0xC0 | (extension << 3) | dst.low();
         if by == 1 {
             self.emit(&[0xD1, operand]);
@@ -1031,12 +1026,7 @@ impl RawEncoder {
         if bits == 8 {
             self.rex_byte(None, dst);
         } else {
-            let width = if bits == 64 {
-                RegisterWidth::Word
-            } else {
-                RegisterWidth::Low32
-            };
-            self.rex(width, None, dst);
+            self.rex(RegisterWidth::of(bits), None, dst);
         }
         let opcode = match by {
             Some(1) => 0xD0,
@@ -1078,7 +1068,7 @@ impl RawEncoder {
 
     fn multiply_immediate(&mut self, dst: Reg, src: Reg, immediate: i32, bits: u16) {
         self.step();
-        self.rex(register_width(bits), Some(dst), src);
+        self.rex(RegisterWidth::of(bits), Some(dst), src);
         if let Ok(immediate) = i8::try_from(immediate) {
             self.emit(&[0x6B, modrm(dst, src), immediate.cast_unsigned()]);
         } else {
@@ -1088,14 +1078,22 @@ impl RawEncoder {
     }
 
     /// In a scaled-index byte, an index with `rsp`'s number means no index.
-    fn add3(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32) {
+    fn add3(
+        &mut self,
+        width: RegisterWidth,
+        dst: Reg,
+        (base, index): (Reg, Option<Reg>),
+        plus: i32,
+    ) {
         self.step();
         let index_extended = index.is_some_and(Reg::is_extended);
-        let rex = 0b1000
+        let rex = (u8::from(width == RegisterWidth::Word) << 3)
             | (u8::from(dst.is_extended()) << 2)
             | (u8::from(index_extended) << 1)
             | u8::from(base.is_extended());
-        self.emit(&[0x40 | rex]);
+        if rex != 0 {
+            self.emit(&[0x40 | rex]);
+        }
         // A base of `rbp` or `r13` has no form without a displacement.
         let (mode, displacement) = match i8::try_from(plus) {
             Ok(0) if base.low() != 5 => (0b00, Vec::new()),
@@ -1350,7 +1348,7 @@ impl RawEncoder {
     /// set above the result, and it is shorter than the 64-bit form.
     fn alu_sized(&mut self, opcode: u8, dst: Reg, src: Reg, bits: u16) {
         self.step();
-        self.rex(register_width(bits), Some(src), dst);
+        self.rex(RegisterWidth::of(bits), Some(src), dst);
         self.emit(&[opcode, modrm(src, dst)]);
     }
 
@@ -1367,7 +1365,7 @@ impl RawEncoder {
             Alu::Compare => 7,
             Alu::Test => panic!("no immediate form requested for {op:?}"),
         };
-        self.rex(register_width(bits), None, dst);
+        self.rex(RegisterWidth::of(bits), None, dst);
         let operand = 0xC0 | (extension << 3) | dst.low();
         if let Ok(immediate) = i8::try_from(immediate) {
             self.emit(&[0x83, operand, immediate.cast_unsigned()]);
@@ -1511,6 +1509,11 @@ impl RawEncoder {
                 self.rex(RegisterWidth::Low32, Some(dst), base);
                 self.emit_address(&[0x0f, 0x6f], dst, base, 0);
             }
+            ByteVector::Store { src, base } => {
+                self.emit(&[0xf3]);
+                self.rex(RegisterWidth::Low32, Some(src), base);
+                self.emit_address(&[0x0f, 0x7f], src, base, 0);
+            }
             ByteVector::Copy { dst, src } => self.packed_binary(0x6f, dst, src),
             ByteVector::Equal { dst, right, .. } => self.packed_binary(0x74, dst, right),
             ByteVector::Max { dst, right, .. } => self.packed_binary(0xde, dst, right),
@@ -1535,6 +1538,10 @@ impl RawEncoder {
                 let prefix = if aligned { OPERAND_SIZE } else { REPEAT };
                 self.vex_with(MAP_0F, prefix, true, dst, None, base);
                 self.emit_address(&[0x6f], dst, base, 0);
+            }
+            ByteVector::Store { src, base } => {
+                self.vex_with(MAP_0F, REPEAT, true, src, None, base);
+                self.emit_address(&[0x7f], src, base, 0);
             }
             ByteVector::Copy { dst, src } => {
                 self.vex(MAP_0F, true, dst, None, src);
@@ -1785,14 +1792,6 @@ impl ImmediateStore {
                 bytes: 4,
             },
         }
-    }
-}
-
-const fn register_width(bits: u16) -> RegisterWidth {
-    if bits > 32 {
-        RegisterWidth::Word
-    } else {
-        RegisterWidth::Low32
     }
 }
 
@@ -2141,6 +2140,20 @@ mod tests {
             encoded(|a| a.add3(Reg::Rax, Reg::R13, Some(Reg::R12), 0)),
             [0x4B, 0x8D, 0x04, 0x2C]
         );
+    }
+
+    /// `lea` of 32 bits clears the high half, and needs a prefix only for the
+    /// extended registers.
+    #[test]
+    fn a_sum_narrowed_to_32_bits_is_one_instruction() {
+        let sum = |dst, base, index| {
+            encoded(|a| {
+                a.add3(dst, base, Some(index), 0);
+                a.narrow(dst, 32);
+            })
+        };
+        assert_eq!(sum(Reg::Rax, Reg::Rcx, Reg::Rdx), [0x8D, 0x04, 0x11]);
+        assert_eq!(sum(Reg::R14, Reg::R15, Reg::R10), [0x47, 0x8D, 0x34, 0x17]);
     }
 
     /// A base of `r13` has no form without a displacement.

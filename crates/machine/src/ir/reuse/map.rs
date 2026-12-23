@@ -3,7 +3,7 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::ir::{
-    Binary, Class, Exit, FunctionId, Op, Program, RegionId, Relation, ShapeId, ValueId,
+    Binary, Class, Exit, FunctionId, Op, Program, RegionId, Relation, ShapeId, Terminator, ValueId,
 };
 
 pub(in crate::ir) struct Map {
@@ -400,6 +400,10 @@ impl<'a> Step<'a> {
                 else_region,
                 ..
             } => self.branches([then_region, else_region], results),
+            Op::Loop { initial, body } => {
+                let mut held = self.source.values(initial).iter().chain(results);
+                held.all(|&v| scalar(self.source.class(v))) && self.rounds(body)
+            }
             Op::Constant { .. }
             | Op::NaturalConstant(_)
             | Op::Binary { .. }
@@ -425,6 +429,21 @@ impl<'a> Step<'a> {
             Op::Release { value } => self.source.class(value) == Class::Natural,
             _ => false,
         }
+    }
+
+    /// Whether `region`, in a loop, only computes and stays in the function.
+    fn rounds(&mut self, region: RegionId) -> bool {
+        let source = self.source;
+        let leaves = |end: Terminator| end.exit.is_leaving();
+        !source.region(region).terminator.is_some_and(leaves)
+            && source.walk(region).all(|(&op, results)| match op {
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => self.rounds(then_region) && self.rounds(else_region),
+                _ => self.computation(op, results),
+            })
     }
 
     fn branches(&mut self, arms: [RegionId; 2], results: &[ValueId]) -> bool {

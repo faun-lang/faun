@@ -97,7 +97,7 @@ offset_part([':', *rest], Colon | Unknown) -> (
   (value, after) = digits(rest, 2)?
   Ok((Colon, value, after))
 )
-offset_part(bytes is [b, *_], Bare | Unknown) if b.is_digit() then (
+offset_part(bytes is [b, *_], Bare | Unknown) if b.is_ascii_digit() then (
   (value, after) = digits(bytes, 2)?
   Ok((Bare, value, after))
 )

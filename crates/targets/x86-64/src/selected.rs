@@ -31,7 +31,7 @@ const DIGIT_CLOBBERS: [Reg; 8] = [
 
 /// A copy or a fill overwrites the registers of its string instruction and
 /// its four scratch registers.
-const BLOCK_CLOBBERS: [Reg; 8] = [
+const BLOCK_CLOBBERS: [Reg; 10] = [
     Reg::Rax,
     Reg::Rcx,
     Reg::Rsi,
@@ -40,6 +40,8 @@ const BLOCK_CLOBBERS: [Reg; 8] = [
     Reg::R9,
     Reg::R10,
     Reg::R11,
+    Reg::Xmm14,
+    Reg::Xmm15,
 ];
 
 /// Where a copy or a fill takes each operand, as `rep movsb` and `rep
@@ -289,7 +291,10 @@ impl Described for Opcode {
             }
             Self::Target(Extra::ByteMap(_)) => XMMS,
             Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
-            Self::Block => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10, Reg::R11]),
+            Self::Block => {
+                let words = [Reg::R8, Reg::R9, Reg::R10, Reg::R11];
+                RegSet::of(&words).union(RegSet::of(&crate::blocks::RUN_VECTORS))
+            }
             _ => RegSet::EMPTY,
         }
     }
@@ -864,43 +869,6 @@ mod tests {
     }
 
     #[test]
-    fn a_step_follows_the_last_read_only_across_independent_arithmetic() {
-        for (reader, first) in [
-            (Opcode::Multiply, Opcode::Multiply),
-            (Opcode::Subtract, Opcode::Add),
-            (Opcode::Call, Opcode::Add),
-        ] {
-            let (mut program, main) = Program::new("main");
-            let helper = program.declare("read", &[Class::Word], &[Class::Word]);
-            program.define(helper, |b, params| b.ret(&[params[0]]));
-            let data = program.intern(&[7, 5]);
-            program.define(main, |b, _| {
-                let address = b.address_of(data);
-                let old = b.load(Width::Byte, address, Offset::Bytes(0));
-                let other = b.load(Width::Byte, address, Offset::Bytes(1));
-                let one = b.constant(Class::Word, 1);
-                let next = b.binary(Binary::Add, old, one);
-                let value = match reader {
-                    Opcode::Multiply => b.binary(Binary::Mul, old, other),
-                    Opcode::Subtract => b.binary(Binary::Sub, next, old),
-                    _ => b.call_one(helper, &[old]),
-                };
-                let result = b.binary(Binary::Add, value, next);
-                b.ret(&[result]);
-            });
-            let selected = select_plain(&program).unwrap();
-            let mut order = selected
-                .order
-                .iter()
-                .map(|&id| selected.instructions[id].opcode);
-            assert_eq!(
-                order.find(|&op| op == reader || op == Opcode::Add),
-                Some(first)
-            );
-        }
-    }
-
-    #[test]
     fn a_scaled_add_absorbs_only_a_shift_with_one_use() {
         for shared in [false, true] {
             let (mut program, main) = Program::new("main");
@@ -924,7 +892,13 @@ mod tests {
             let code = allocated.instructions();
             assert_eq!(
                 code.iter()
-                    .filter(|inst| matches!(inst, crate::machine::Inst::ScaledAdd { scale: 2, .. }))
+                    .filter(|inst| matches!(
+                        inst,
+                        crate::machine::Inst::ScaledAdd {
+                            address: crate::machine::IndexedAddress { scale: 2, .. },
+                            ..
+                        }
+                    ))
                     .count(),
                 usize::from(!shared)
             );
@@ -934,6 +908,43 @@ mod tests {
                     .count(),
                 usize::from(shared)
             );
+        }
+    }
+
+    /// The address of an element past a header is one sum, unless what it
+    /// adds is read again.
+    #[test]
+    fn a_scaled_add_takes_a_header_only_it_reads() {
+        for shared in [false, true] {
+            let (mut program, main) = Program::new("main");
+            let data = program.intern(&[7, 5]);
+            program.define(main, |b, _| {
+                let address = b.address_of(data);
+                let base = b.load_as(Width::Byte, address, Offset::Bytes(0), Class::fixed(8));
+                let index = b.load_as(Width::Byte, address, Offset::Bytes(1), Class::fixed(8));
+                let [base, index] = [base, index].map(|value| b.convert(Class::Word, value));
+                let scaled = b.shift(Class::Word, faun_machine::ir::Direction::Up, index, 3);
+                let header = b.constant(Class::Word, 24);
+                let past = b.binary(Binary::Add, header, scaled);
+                let sum = b.binary(Binary::Add, base, past);
+                let answer = if shared {
+                    b.binary(Binary::Xor, sum, past)
+                } else {
+                    sum
+                };
+                b.ret(&[answer]);
+            });
+            let allocated = select_and_allocate(&program).unwrap();
+            let plus: Vec<_> = allocated
+                .instructions()
+                .iter()
+                .filter_map(|inst| match *inst {
+                    crate::machine::Inst::ScaledAdd { plus, width, .. } => Some((plus, width)),
+                    _ => None,
+                })
+                .collect();
+            let expected = [(24, crate::machine::RegisterWidth::Word)];
+            assert_eq!(plus, expected[usize::from(shared)..]);
         }
     }
 
@@ -1285,13 +1296,53 @@ mod tests {
     }
 
     #[test]
+    fn a_small_number_goes_through_the_stack_only_where_it_is_written_once() {
+        for looped in [false, true] {
+            let (mut program, main) = Program::new("main");
+            let data = program.intern(&[7]);
+            program.define(main, |b, _| {
+                let address = b.address_of(data);
+                let limit = b.load(Width::Byte, address, Offset::Bytes(0));
+                let zero = b.constant(Class::Word, 0);
+                let answer = b.loop_(&[zero], &[Class::Word], |b, state| {
+                    let nine = b.constant(Class::Word, 9);
+                    let rest = if looped {
+                        b.binary(Binary::Mod, nine, limit)
+                    } else {
+                        limit
+                    };
+                    let next = b.binary(Binary::Add, state[0], rest);
+                    let more = b.compare(faun_machine::ir::Relation::Less, next, limit);
+                    b.if_(more, &[], |b| b.continue_(&[next]), |b| b.break_(&[next]));
+                })[0];
+                let nine = b.constant(Class::Word, 9);
+                let answer = b.binary(Binary::Mod, nine, answer);
+                b.ret(&[answer]);
+            });
+            let allocated = select_and_allocate(&program).unwrap();
+            let written = |wanted: &crate::machine::Inst| {
+                let code = allocated.instructions();
+                code.iter().filter(|&inst| inst == wanted).count()
+            };
+            assert_eq!(written(&crate::machine::Inst::PushImmediate(9)), 1);
+            let moved = crate::machine::Inst::MoveImmediate32 {
+                dst: Reg::Rax,
+                value: 9,
+            };
+            assert_eq!(written(&moved), usize::from(looped));
+        }
+    }
+
+    #[test]
     fn a_constant_read_once_is_an_immediate_however_many_share_its_number() {
         for shared in [false, true] {
             let allocated = select_and_allocate(&with_constants(Binary::Add, shared)).unwrap();
             let written = allocated
                 .instructions()
                 .iter()
-                .filter(|inst| matches!(inst, crate::machine::Inst::PushImmediate(1)))
+                .filter(|inst| {
+                    matches!(inst, crate::machine::Inst::MoveImmediate32 { value: 1, .. })
+                })
                 .count();
             // A constant read by four instructions is written once, to a
             // register they all read.

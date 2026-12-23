@@ -26,7 +26,7 @@ options(flags, header, level) -> flags is (
 
 level_of : Str -> Result(Level, [Usage])
 level_of(flag) -> flag.to_utf8() is (
-  ['-', digit] if digit.is_digit() then Ok(Level.of_nat((digit - '0').to_nat()))
+  ['-', digit] if digit.is_ascii_digit() then Ok(Level.of_nat((digit - '0').to_nat()))
   _ then Error(Usage)
 )
 

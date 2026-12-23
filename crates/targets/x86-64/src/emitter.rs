@@ -18,6 +18,16 @@ pub(crate) enum Known {
 pub(crate) struct Emitter {
     pub(crate) asm: Assembler,
     pub(crate) known: [Option<Known>; 32],
+    pub(crate) runs: Runs,
+}
+
+/// How often the code being written runs. A small number is written in two
+/// short instructions, through the stack, only where that is once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Runs {
+    #[default]
+    Once,
+    Repeatedly,
 }
 
 impl Emitter {
@@ -44,7 +54,7 @@ impl Emitter {
                 },
             );
         } else {
-            materialize(&mut self.asm, dst, value);
+            materialize(&mut self.asm, dst, value, self.runs);
             self.known[dst.index()] = Some(known);
         }
     }
@@ -86,10 +96,12 @@ impl Emitter {
     }
 }
 
-pub(crate) fn materialize(asm: &mut Assembler, dst: Reg, value: u64) {
+pub(crate) fn materialize(asm: &mut Assembler, dst: Reg, value: u64, runs: Runs) {
     if value == 0 {
         asm.xor_self(dst);
-    } else if let Ok(small) = i8::try_from(value.cast_signed()) {
+    } else if runs == Runs::Once
+        && let Ok(small) = i8::try_from(value.cast_signed())
+    {
         asm.push_imm8(small);
         asm.pop(dst);
     } else if let Ok(unsigned) = u32::try_from(value) {

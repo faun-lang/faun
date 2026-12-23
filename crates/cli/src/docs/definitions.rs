@@ -2,13 +2,17 @@
 //! above it, its signature, its source and its examples. Examples are the
 //! ones `faun test` names.
 
-use faun_frontend::ast::{Clause, DataDecl, Item, MethodItem, Module, SignatureDecl, Span};
+use faun_frontend::ast::{
+    Clause, DataDecl, Item, MethodItem, Module, Pattern, PatternId, SignatureDecl, Span, Tree,
+};
 use faun_frontend::examples::{Example, examples};
 
 /// A function or value, as its module writes it.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Definition {
     pub name: String,
+    /// Names bound in any clause take precedence over links in prose.
+    pub parameters: Vec<String>,
     pub comment: String,
     pub signature: Option<String>,
     pub source: String,
@@ -59,7 +63,7 @@ pub(crate) fn module_comment(source: &str) -> String {
 pub(crate) fn definitions(module: &Module, source: &str) -> Vec<Definition> {
     let examples = examples(module, source);
     let parts = module.items.iter().map(|item| Part::new(item, &examples));
-    group(parts, source)
+    group(parts, &module.tree, source)
 }
 
 /// The type named `name`, if `module` declares one.
@@ -110,7 +114,7 @@ fn data_definition(
         comment: comment_above(source, data.span.start),
         declaration,
         sealed,
-        methods: group(methods, source),
+        methods: group(methods, &module.tree, source),
     }
 }
 
@@ -170,7 +174,14 @@ struct Open {
     span: Span,
 }
 
-fn group(parts: impl Iterator<Item = Part>, source: &str) -> Vec<Definition> {
+fn collect_parameters(tree: &Tree, id: PatternId, source: &str, names: &mut Vec<String>) {
+    if let Pattern::Bind(name) | Pattern::As { name, .. } = tree[id] {
+        names.push(name.text(source).to_owned());
+    }
+    tree.for_each_subpattern(id, |child| collect_parameters(tree, child, source, names));
+}
+
+fn group(parts: impl Iterator<Item = Part>, tree: &Tree, source: &str) -> Vec<Definition> {
     let mut done = Vec::new();
     let mut open: Option<Open> = None;
     for part in parts {
@@ -182,15 +193,19 @@ fn group(parts: impl Iterator<Item = Part>, source: &str) -> Vec<Definition> {
                     open.definition.signature = Some(lines_of(source, signature.span));
                 }
             }
-            Part::Clause(clause) => match &mut open {
-                Some(current) if current.definition.name == clause.name.text(source) => {
-                    current.span.end = clause.span.end;
-                }
-                _ => {
+            Part::Clause(clause) => {
+                if open
+                    .as_ref()
+                    .is_some_and(|current| current.definition.name != clause.name.text(source))
+                {
                     done.extend(open.take().map(|open| close(open, source)));
-                    open = Some(start(source, clause.name.0, clause.span));
                 }
-            },
+                let current = open.get_or_insert_with(|| start(source, clause.name.0, clause.span));
+                current.span.end = clause.span.end;
+                for &pattern in &tree[clause.patterns] {
+                    collect_parameters(tree, pattern, source, &mut current.definition.parameters);
+                }
+            }
             Part::Example { of, span } => {
                 if let Some(current) = &mut open
                     && current.definition.name == of.text(source)
@@ -299,6 +314,7 @@ mod tests {
             found,
             [Definition {
                 name: "double".to_owned(),
+                parameters: vec!["n".to_owned()],
                 comment: "Twice `n`.".to_owned(),
                 signature: Some("double : Nat -> Nat".to_owned()),
                 source: "double : Nat -> Nat\ndouble(n) -> n * 2".to_owned(),

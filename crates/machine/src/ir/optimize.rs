@@ -72,9 +72,15 @@ pub(crate) fn optimize_lowering(
     // A loop is weighed as it will run, without what reducing it removes.
     // Rounds written out cost their size, which a small machine cannot
     // spare.
-    let unrolled = word
-        .filter(|&word_bits| word_bits >= UNROLLING_WORD)
-        .and_then(|_| super::unroll::unroll(&reduced));
+    let wide = word.is_some_and(|word_bits| word_bits >= UNROLLING_WORD);
+    let written = wide
+        .then(|| super::called_loops::called_loops(&reduced))
+        .flatten();
+    watch("called-loops", written.as_ref().unwrap_or(&reduced));
+    let unrolled = wide
+        .then(|| super::unroll::unroll(written.as_ref().unwrap_or(&reduced)))
+        .flatten()
+        .or(written);
     watch("unroll", unrolled.as_ref().unwrap_or(&reduced));
     let reduced = unrolled.map_or(reduced, |unrolled| {
         reduce(&unrolled, word, optimization, &mut |_, _| {})
@@ -164,6 +170,11 @@ fn branches(pruned: Program, word: Option<u16>, watch: Watch<'_>) -> Program {
     let pruned =
         super::select_compare::select_compares(&pruned).map_or(pruned, |folded| prune(&folded));
     watch("select-compares", &pruned);
+    // What only some paths read of an element is read on those.
+    let pruned = word
+        .and_then(|word_bits| super::late_fields::late_fields(&pruned, word_bits))
+        .unwrap_or(pruned);
+    watch("late-fields", &pruned);
     pruned
 }
 

@@ -12,7 +12,7 @@ Rule : [Rule(List(U8), List(U8))]
 molecule : Str -> Result(List(U8), [EmptyMolecule, MalformedMolecule])
 molecule(text)
   if text.is_empty() then Error(EmptyMolecule)
-  if !text.to_utf8().all(|byte| byte.is_ascii_letter() | byte.is_digit()) then
+  if !text.to_utf8().all(|byte| byte.is_ascii_letter() | byte.is_ascii_digit()) then
     Error(MalformedMolecule)
   else Ok(text.to_utf8())
 

@@ -67,6 +67,7 @@ mod bounds;
 mod branch_bounds;
 mod builder;
 pub mod byte_lanes;
+mod called_loops;
 mod cell;
 pub mod census;
 mod chain;
@@ -91,7 +92,9 @@ mod hoist;
 mod inactive;
 mod index_sums;
 mod joined_loads;
+mod late_fields;
 mod late_release;
+mod late_steps;
 mod layout;
 mod legalize;
 mod lower;
@@ -143,7 +146,6 @@ pub use claims::place as place_claims;
 pub use contract::{Contract, Effects, Frequency, Passing};
 pub(crate) use counters::bases::hoist_bases;
 pub use counters::counters;
-pub(crate) use counters::together::together as counters_together;
 pub(crate) use counters::{carry_addresses, counters_owned};
 pub use data_layout::{FunctionReport, ListForm, MemoryEffect, Report, StorageSite};
 pub(crate) use fit::fit_if_needed;
@@ -153,6 +155,7 @@ pub(crate) use frame_calls::pass_in_frames;
 pub use high_products::expand_high_products;
 pub(crate) use joined_loads::join_loads;
 pub(crate) use late_release::late_releases;
+pub(crate) use late_steps::late_steps;
 pub use layout::Layout;
 pub use legalize::legalize;
 pub(crate) use legalize::legalize_reporting;
@@ -201,6 +204,8 @@ mod bounds_tests;
 #[cfg(test)]
 mod builder_tests;
 #[cfg(test)]
+mod called_loops_tests;
+#[cfg(test)]
 mod choices_tests;
 #[cfg(test)]
 mod claims_tests;
@@ -226,6 +231,10 @@ mod guarded_naturals_tests;
 mod hoist_tests;
 #[cfg(test)]
 mod interpreter_tests;
+#[cfg(test)]
+mod late_fields_tests;
+#[cfg(test)]
+mod late_steps_tests;
 #[cfg(test)]
 mod legalize_tests;
 #[cfg(test)]

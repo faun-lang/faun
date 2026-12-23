@@ -1797,8 +1797,8 @@ const RUNNING: &[Program] = &[
     Program {
         name: "an implementation's bounds decide a numeral before its default",
         source: "Cell : [Cell(Nat)].(
-           digit : (Cell, Nat -> a) -> Bool where a.is_digit : a -> Bool
-           digit(Cell(n), f) -> f(n).is_digit()
+           digit : (Cell, Nat -> a) -> Bool where a.is_ascii_digit : a -> Bool
+           digit(Cell(n), f) -> f(n).is_ascii_digit()
          )
 
          Bytes : [Bytes(List(U8))].(

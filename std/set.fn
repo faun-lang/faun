@@ -63,8 +63,10 @@ Set(k) : Map(k, Bool).(
   # second, each in insertion order. See also `intersection` and `difference`.
   union : (Set(k), Set(k)) -> Set(k) where Hashable(k)
   union(set, other) -> fold(other, set, insert)
-  expect Set.of_list([1, 2]).union(Set.of_list([2, 3])).to_list() == [1, 2, 3]
+  expect Set.of_list([3, 1]).union(Set.of_list([2, 3])).to_list() == [3, 1, 2]
   expect Set.of_list([1]).union(Set.empty) == Set.of_list([1])
+
+  expect Set.of_list([1, 2]).union(Set.of_list([2, 3])).to_list() == [1, 2, 3]
 
   # Returns the set of values in both sets, in the first set's order.
   intersection : (Set(k), Set(k)) -> Set(k) where Hashable(k)
