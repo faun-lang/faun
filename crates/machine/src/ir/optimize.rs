@@ -192,6 +192,16 @@ fn steady_words(program: Program, word: Option<u16>, watch: Watch<'_>) -> Progra
     summed
 }
 
+/// A legalized program with each parameter and result that is one constant
+/// read as it, and the parameters nothing reads any more taken out.
+pub(crate) fn settle_constants(program: Program) -> Program {
+    let Some(agreed) = super::agreed(&program) else {
+        return program;
+    };
+    let agreed = prune(&agreed);
+    super::unread_params::unread_params(&agreed).unwrap_or(agreed)
+}
+
 pub(crate) fn optimize_runtime(
     program: &Program,
     constant_division_bits: u16,
@@ -206,11 +216,8 @@ pub(crate) fn optimize_runtime(
     };
     // Expose unchanged loop inputs before folding what reads a constant one
     // and sharing expressions such as a row offset.
-    let agreed = super::agreed(program);
-    let agreed = agreed.as_ref().unwrap_or(program);
-    watch("agreed", agreed);
-    let steadied = super::steady_if_needed(agreed);
-    let steadied = steadied.as_ref().unwrap_or(agreed);
+    let steadied = super::steady_if_needed(program);
+    let steadied = steadied.as_ref().unwrap_or(program);
     watch("steady", steadied);
     let read = super::unread_params::unread_params(steadied);
     let read = read.as_ref().unwrap_or(steadied);

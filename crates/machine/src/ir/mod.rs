@@ -173,7 +173,9 @@ pub use model::{
     Offset, Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Site, Span,
     Terminator, Type, TypeId, ValueId, Width, WordWidth,
 };
-pub(crate) use optimize::{Optimization, optimize_lowering, optimize_runtime, prune_runtime};
+pub(crate) use optimize::{
+    Optimization, optimize_lowering, optimize_runtime, prune_runtime, settle_constants,
+};
 pub use optimize::{optimize, optimize_lowered};
 pub use pretty::{Detail, Rendering};
 pub use program::Program;

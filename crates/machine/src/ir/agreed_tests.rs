@@ -1,5 +1,5 @@
 use super::test_support::returned;
-use super::{Binary, Class, Op, Program, Relation, agreed::agreed, validate};
+use super::{Binary, Class, Op, Program, Relation, agreed::agreed, settle_constants, validate};
 
 /// How many sums in `p` read the constant `number`.
 fn sums_reading(p: &Program, number: u64) -> usize {
@@ -140,5 +140,22 @@ fn follows_a_constant_through_a_function_that_calls_itself() {
     for (second, constant) in [(7, 1), (8, 0)] {
         let rewritten = reading_constants(&walking(second));
         assert_eq!(sums_reading(&rewritten, 7), constant, "{second}");
+    }
+}
+
+/// A call would otherwise carry the constant, in a block in its caller's
+/// frame where it carries more than the registers hold.
+#[test]
+fn a_parameter_that_is_one_constant_is_not_passed() {
+    for (second, passed) in [(7, 1), (8, 2)] {
+        let source = walking(second);
+        let settled = settle_constants(source.clone());
+        validate(&settled).unwrap();
+        assert_eq!(
+            returned(&settled, settled.entry()),
+            returned(&source, source.entry())
+        );
+        let walk = &settled.functions[super::FunctionId::at(1)];
+        assert_eq!(settled.signature(walk.params).len(), passed, "{second}");
     }
 }
