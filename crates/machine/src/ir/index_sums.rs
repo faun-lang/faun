@@ -73,7 +73,7 @@ impl Found {
             source,
             definitions: source.definitions(),
             clip: clip(word_bits),
-            exact: HashSet::default(),
+            exact: vec![false; source.values_count()],
             passed: Vec::new(),
             sums: Vec::new(),
             carried: HashMap::default(),
@@ -89,10 +89,7 @@ impl Found {
             ..
         } = uses;
         Self {
-            sums: sums
-                .into_iter()
-                .filter(|sum| !exact.contains(sum))
-                .collect(),
+            sums: sums.into_iter().filter(|sum| !exact[sum.index()]).collect(),
             carried,
             loops: HashMap::default(),
             steady: HashMap::default(),
@@ -138,8 +135,9 @@ struct Uses<'a> {
     source: &'a Program,
     definitions: Definitions<'a>,
     clip: u64,
-    /// The naturals some use tells from another as large as the clip.
-    exact: HashSet<ValueId>,
+    /// Whether some use tells each natural from another as large as the
+    /// clip.
+    exact: Vec<bool>,
     /// The naturals an addition or a branch makes others of, which are used
     /// as those are.
     passed: Vec<(ValueId, ValueId)>,
@@ -148,6 +146,12 @@ struct Uses<'a> {
 }
 
 impl Uses<'_> {
+    fn keep_exact(&mut self, values: impl Iterator<Item = ValueId>) {
+        for value in values {
+            self.exact[value.index()] = true;
+        }
+    }
+
     /// Read `region`, where each of `below` is known to be below the clip.
     fn region(&mut self, region: RegionId, below: &mut Vec<ValueId>) {
         let source = self.source;
@@ -157,7 +161,7 @@ impl Uses<'_> {
         if let Some(terminator) = source.region(region).terminator
             && terminator.exit != Exit::Yield
         {
-            self.exact.extend(source.values(terminator.values));
+            self.keep_exact(source.values(terminator.values).iter().copied());
         }
     }
 
@@ -171,13 +175,13 @@ impl Uses<'_> {
             } => {
                 for (value, other) in [(left, right), (right, left)] {
                     if !self.is_small(other) {
-                        self.exact.insert(value);
+                        self.exact[value.index()] = true;
                     }
                 }
             }
             Op::Convert { value } if source.class(results[0]) != Class::Natural => {
                 if !below.contains(&value) {
-                    self.exact.insert(value);
+                    self.exact[value.index()] = true;
                 }
             }
             Op::Binary {
@@ -200,7 +204,7 @@ impl Uses<'_> {
                 }
             }
             Op::Loop { initial, body } => self.entered(source.values(initial), body, below),
-            _ => self.exact.extend(source.operands(&op)),
+            _ => self.keep_exact(source.operands(&op)),
         }
     }
 
@@ -215,14 +219,14 @@ impl Uses<'_> {
     fn added(&mut self, addends: [ValueId; 2], sum: ValueId) {
         let answered = |addend| matches!(self.definitions.op(addend), Some(Op::If { .. }));
         if addends.into_iter().any(answered) {
-            self.exact.insert(sum);
+            self.exact[sum.index()] = true;
         }
         self.sums.push(sum);
         self.passed.extend(addends.map(|addend| (addend, sum)));
     }
 
     fn entered(&mut self, initial: &[ValueId], body: RegionId, below: &mut Vec<ValueId>) {
-        self.exact.extend(initial);
+        self.keep_exact(initial.iter().copied());
         let params = self.source.values(self.source.region(body).params);
         for (at, (&param, &initial)) in params.iter().zip(initial).enumerate() {
             self.carried.insert(param, Carried { body, at, initial });
@@ -255,15 +259,14 @@ impl Uses<'_> {
 
     /// What makes a natural that has to be exact has to be exact too.
     fn settle(&mut self) {
-        loop {
-            let known = self.exact.len();
+        let mut is_settled = false;
+        while !is_settled {
+            is_settled = true;
             for &(from, into) in &self.passed {
-                if self.exact.contains(&into) {
-                    self.exact.insert(from);
+                if self.exact[into.index()] && !self.exact[from.index()] {
+                    self.exact[from.index()] = true;
+                    is_settled = false;
                 }
-            }
-            if self.exact.len() == known {
-                return;
             }
         }
     }
