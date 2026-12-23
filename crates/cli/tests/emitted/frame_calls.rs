@@ -17,7 +17,7 @@ fill(ledger, 0) -> ledger
 fill(ledger, n) -> fill(
   if n % 4 == 0 then {a: ledger.a.append(n), total: ledger.total + n, *ledger}
   if n % 4 == 1 then {b: ledger.b.append(n), total: ledger.total + n, *ledger}
-  if n % 4 == 2 then {c: ledger.c.append(n), total: ledger.total + n, *ledger}
+  if n % 4 == 2 then {c: [n, *ledger.c], total: ledger.total + n, *ledger}
   else {d: ledger.d.append(n), total: ledger.total + n, *ledger},
   n - 1,
 )
