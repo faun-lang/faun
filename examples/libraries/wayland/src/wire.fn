@@ -39,29 +39,24 @@ expect string("wl_shm") == [7, 0, 0, 0, 'w', 'l', '_', 's', 'h', 'm', 0, 0]
 expect string("abc") == [4, 0, 0, 0, 'a', 'b', 'c', 0]
 
 # The whole messages at the start of bytes received, and the bytes of any
-# message not yet whole after them.
-split : List(U8) -> (List(Message), List(U8))
+# message not yet whole after them. No message is smaller than its first two
+# words.
+split : List(U8) -> Result((List(Message), List(U8)), [Malformed])
 split(bytes) -> split_from(bytes, [])
 
-split_from : (List(U8), List(Message)) -> (List(Message), List(U8))
+split_from : (List(U8), List(Message)) -> Result((List(Message), List(U8)), [Malformed])
+split_from(bytes, found) if bytes.size() < 8 then Ok((found, bytes))
 split_from(bytes, found) -> (
   size = word(bytes, 4) >> 16
-  if bytes.size() < 8 | size < 8 | bytes.size() < size return (found, bytes)
-  message = {
-    object: word(bytes, 0),
-    opcode: word(bytes, 4) & 0xffff,
-    arguments: bytes.keep(size).drop(8),
-  }
+  if size < 8 return Error(Malformed)
+  if bytes.size() < size return Ok((found, bytes))
+  message = {object: word(bytes, 0), opcode: word(bytes, 4) & 0xffff, arguments: bytes.keep(size).drop(8)}
   split_from(bytes.drop(size), found.append(message))
 )
-expect split(request(3, 0, [uint(7)]).concat([2, 0]))
-  == ([{object: 3, opcode: 0, arguments: uint(7)}], [2, 0])
-expect split(request(3, 0, [uint(7)]).keep(10))
-  == ([], request(3, 0, [uint(7)]).keep(10))
-expect split(request(1, 2, []).concat(request(4, 1, [uint(9)]))) == (
-  [{object: 1, opcode: 2, arguments: []}, {object: 4, opcode: 1, arguments: uint(9)}],
-  [],
-)
+expect split(request(3, 0, [uint(7)]).concat([2, 0])) == Ok(([{object: 3, opcode: 0, arguments: uint(7)}], [2, 0]))
+expect split(request(3, 0, [uint(7)]).keep(10)) == Ok(([], request(3, 0, [uint(7)]).keep(10)))
+expect split(request(1, 2, []).concat(request(4, 1, [uint(9)]))) == Ok(([{object: 1, opcode: 2, arguments: []}, {object: 4, opcode: 1, arguments: uint(9)}], []))
+expect split([1, 0, 0, 0, 0, 0, 0, 0]) == Error(Malformed)
 
 # The unsigned word at a place in the arguments, or zero past their end.
 word : (List(U8), Nat) -> Nat
