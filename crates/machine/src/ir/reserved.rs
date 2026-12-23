@@ -364,34 +364,11 @@ fn reckons(source: &Program, op: &Op) -> bool {
         } => [then_region, else_region].into_iter().all(|region| {
             source
                 .yielded(region)
-                .is_some_and(|values| numbers(source, values))
+                .is_some_and(|values| values.iter().all(|&v| !source.class(v).is_buffer()))
                 && source.walk(region).all(|(op, _)| reckons(source, op))
         }),
-        Op::Loop { body, .. } => turns(source, body),
         _ => false,
     }
-}
-
-/// Whether a loop of `body`, or a branch in it, reckons as a branch may
-/// and answers only numbers.
-fn turns(source: &Program, region: RegionId) -> bool {
-    let leaves = source.region(region).terminator.is_none_or(|end| {
-        end.exit.is_leaving()
-            || end.exit == Exit::Break && !numbers(source, source.values(end.values))
-    });
-    !leaves
-        && source.walk(region).all(|(op, _)| match *op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => turns(source, then_region) && turns(source, else_region),
-            _ => reckons(source, op),
-        })
-}
-
-fn numbers(source: &Program, values: &[ValueId]) -> bool {
-    values.iter().all(|&value| !source.class(value).is_buffer())
 }
 
 /// The top-level instructions of a region, in order.
@@ -461,12 +438,10 @@ fn counted(source: &Program, body: RegionId, c: &Countdown) -> Option<(Counted, 
     let step = Flat::of(source, step)?;
     let (counted, written) = written(source, &step, params, count)?;
     let list = params[counted.sequence];
-    // Include reads in branches computing the element, which may read
-    // elements the list has. Only the write may otherwise use the old
-    // buffer, and its result goes straight to Continue.
+    // Include reads in branches computing the element. Only the write
+    // may use the old buffer, and its result goes straight to Continue.
     let mut reads = source
         .walk_within(body)
-        .filter(|(op, _)| !matches!(op, Op::BufferField { .. }))
         .flat_map(|(op, _)| source.operands(op))
         .filter(|&v| v == list || v == written);
     let read_once = reads.next() == Some(list) && reads.next().is_none();
