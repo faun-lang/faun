@@ -303,8 +303,9 @@ fn field_allowance(program: &Program, called: FnId) -> usize {
     3 * (first + second + fields.sum::<usize>())
 }
 
-// A large definition can have a small arm. The range at one call can
-// decide which arm runs even when the join of all calls cannot.
+/// A definition that only chooses between two arms. A large one can have a
+/// small arm. The range at one call can decide which arm runs even when the
+/// join of all calls cannot.
 struct Guard {
     test: Operation,
     inputs: [Atom; 2],
@@ -370,6 +371,16 @@ impl Guard {
     }
 }
 
+/// What a call of a guarded definition becomes.
+#[derive(Clone, Copy)]
+enum Expansion {
+    /// The arm its arguments decide on.
+    Decided(Arm),
+    /// The test, with this arm in place and the call in the other: a call is
+    /// then only for the work that is worth one.
+    Tested(Arm),
+}
+
 fn constant_bound(p: &Program, id: ExprId) -> Option<Bounds> {
     let Expr::Static(value) = p.expr(id) else {
         return None;
@@ -385,7 +396,8 @@ fn expansion(
     ranges: &[Vec<Bounds>],
     guards: &HashMap<FnId, Guard>,
     site: ExprId,
-) -> Option<(Arm, usize)> {
+    small: usize,
+) -> Option<(Expansion, usize)> {
     let Expr::Call(f, _) = p.expr(site) else {
         return None;
     };
@@ -394,12 +406,22 @@ fn expansion(
     if args.len() != p.params(f).len() {
         return None;
     }
-    let at = guard.selected(args)?;
-    Some((guard.arms[at], guard.costs[at]?))
+    if let Some(at) = guard.selected(args) {
+        return Some((Expansion::Decided(guard.arms[at]), guard.costs[at]?));
+    }
+    let (at, cost) = match guard.costs {
+        [Some(cost), None] => (0, cost),
+        [None, Some(cost)] => (1, cost),
+        _ => return None,
+    };
+    // The test, the branch and the call beside the arm.
+    let cost = cost + 4 + args.len();
+    (cost <= small).then_some((Expansion::Tested(guard.arms[at]), cost))
 }
 
-/// Inline only the selected straight-line arm. Leave recursive functions
-/// intact for lowering to loops and for whole-function recognition.
+/// Inline only the selected straight-line arm, or a small one behind its
+/// test. Leave recursive functions intact for lowering to loops and for
+/// whole-function recognition.
 pub(super) fn bounded(p: &mut Program, assumed: &Assumed) {
     let recognised = p.recognised().clone();
     let Some((guards, callers)) = candidates(p, &recognised) else {
@@ -430,13 +452,13 @@ fn rewrite_calls(
         let mut left = limits.per_function.min(total);
         let sites: HashMap<_, _> = walk::within(p, body)
             .filter_map(|site| {
-                let (arm, size) = expansion(p, ranges, guards, site)?;
+                let (expansion, size) = expansion(p, ranges, guards, site, limits.small_callee)?;
                 if size > limits.max_callee.min(left) {
                     return None;
                 }
                 left -= size;
                 total -= size;
-                Some((site, arm))
+                Some((site, expansion))
             })
             .collect();
         if !sites.is_empty() {
@@ -473,7 +495,23 @@ fn candidates(p: &Program, recognised: &Recognised) -> Option<(HashMap<FnId, Gua
     Some((guards, callers))
 }
 
-fn expand(p: &mut Program, id: FnId, body: Body, sites: &HashMap<ExprId, Arm>) -> Body {
+/// A copy of `arm` over `locals`, or the `call` without them.
+fn copied_or(
+    p: &mut Program,
+    arm: Body,
+    locals: Option<&Vec<Atom>>,
+    call: Expr,
+    level: usize,
+) -> Body {
+    let mut inner = copy::Scope::at(level);
+    let answer = match locals {
+        Some(locals) => copy::into(p, arm, locals.clone(), &mut inner, None),
+        None => copy::push(p, &mut inner, call),
+    };
+    copy::close(p, inner, answer)
+}
+
+fn expand(p: &mut Program, id: FnId, body: Body, sites: &HashMap<ExprId, Expansion>) -> Body {
     let n = p.params(id).len();
     let locals = (0..n).map(|i| Atom(Local::at(i))).collect();
     copy::body(
@@ -482,22 +520,35 @@ fn expand(p: &mut Program, id: FnId, body: Body, sites: &HashMap<ExprId, Arm>) -
         locals,
         n,
         Some(&mut |p, scope, site, expr| {
-            let (Some(arm), Expr::Call(f, args)) = (sites.get(&site), expr) else {
+            let (Some(&expansion), Expr::Call(f, args)) = (sites.get(&site), expr) else {
                 return expr;
             };
             let mut locals = p.atoms(args).to_vec();
             let callee = p.function(f).body().expect("a guarded definition");
-            let prefix = p.bindings(callee.bindings);
-            let prefix = prefix[..prefix.len() - 1].to_vec();
-            for id in prefix {
+            let (&test, prefix) = p.bindings(callee.bindings).split_last().expect("a test");
+            for id in prefix.to_vec() {
                 locals.push(copy::push(p, scope, p.expr(id)));
             }
-            locals.push(copy::push(
-                p,
-                scope,
-                Expr::Con(arm.ctor, super::Range::default()),
-            ));
-            Expr::Atom(copy::into(p, arm.body, locals, scope, None))
+            match expansion {
+                Expansion::Decided(arm) => {
+                    let answer = Expr::Con(arm.ctor, super::Range::default());
+                    locals.push(copy::push(p, scope, answer));
+                    Expr::Atom(copy::into(p, arm.body, locals, scope, None))
+                }
+                Expansion::Tested(small) => {
+                    let tested = copy::expr(p, test, &locals, scope, None);
+                    locals.push(tested);
+                    let Expr::Match(_, arms) = p.expr(callee.tail) else {
+                        unreachable!("a guarded definition chooses between two arms");
+                    };
+                    let mut arms = p.arms(arms).to_vec();
+                    for arm in &mut arms {
+                        let copied = (arm.ctor == small.ctor).then_some(&locals);
+                        arm.body = copied_or(p, arm.body, copied, expr, scope.level);
+                    }
+                    Expr::Match(tested, p.terms.store_arms(&arms))
+                }
+            }
         }),
     )
 }
