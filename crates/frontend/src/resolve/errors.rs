@@ -1,12 +1,12 @@
 //! What can be wrong with a name, and how each problem is worded.
 //!
 //! Resolution reports a [`ResolveError`] with the facts. Converting it into a
-//! [`Unplaced`] is the only place that writes sentences, so the wording of
+//! [`Message`] is the only place that writes sentences, so the wording of
 //! the whole stage is read and edited here, by `docs/diagnostics.md`.
 
 use crate::modules::TypeKind;
 
-use super::{ALIAS_PARTS, Advised, UnimportedMember, Unplaced, counted, given};
+use super::{ALIAS_PARTS, Advised, Message, UnimportedMember, counted, given};
 
 pub(super) enum ResolveError {
     Unknown {
@@ -284,7 +284,7 @@ pub(super) enum HiddenPlace {
     Arguments,
 }
 
-impl From<ResolveError> for Unplaced {
+impl From<ResolveError> for Message {
     fn from(error: ResolveError) -> Self {
         use ResolveError as E;
         match error {

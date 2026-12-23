@@ -8,7 +8,7 @@ use super::{
     Untyped, View, component_name_set, components, free_variables, n, parameter_counts,
 };
 use crate::ast::Arrow;
-use crate::pass_errors::PassErrors;
+use faun_diagnostics::PassErrors;
 
 type Methods = HashMap<Symbol, Vec<UnsignedMethod>>;
 type Monotypes = HashMap<Symbol, Ty>;

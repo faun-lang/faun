@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use super::{Namespace, Source, Span};
-use crate::diagnostic::{Advised, Diagnostic, Unplaced};
+use crate::diagnostic::{Advised, Diagnostic, Message};
 use crate::packages::PackageError;
 
 pub(super) enum LoadError {
@@ -157,12 +157,12 @@ pub(crate) enum ModuleFileError {
 }
 
 impl ModuleFileError {
-    fn describe(self, subject: &str, files: &str) -> Unplaced {
+    fn describe(self, subject: &str, files: &str) -> Message {
         match self {
-            Self::Missing { flat, nested } => Unplaced::from(format!("{subject} has no {files}"))
+            Self::Missing { flat, nested } => Message::from(format!("{subject} has no {files}"))
                 .note(format!("neither `{flat}` nor `{nested}` exists")),
             Self::Ambiguous { flat, nested } => {
-                Unplaced::from(format!("{subject} has two {files}s"))
+                Message::from(format!("{subject} has two {files}s"))
                     .note(format!("both `{flat}` and `{nested}` exist"))
                     .help("rename or remove one of them")
             }
@@ -172,18 +172,18 @@ impl ModuleFileError {
 
 impl LoadError {
     pub(super) fn at(self, file: &Source, span: Span) -> Diagnostic {
-        Unplaced::from(self).at_source(file, span)
+        Message::from(self).at_source(file, span)
     }
 
     /// The module that imports this one gives the error its place.
     pub(super) fn unplaced(self) -> Diagnostic {
-        Unplaced::from(self).without_place()
+        Message::from(self).without_place()
     }
 }
 
 const PRELUDE_SCOPE: &str = "every module sees the prelude's types and values";
 
-impl From<LoadError> for Unplaced {
+impl From<LoadError> for Message {
     fn from(error: LoadError) -> Self {
         use LoadError as E;
         match error {

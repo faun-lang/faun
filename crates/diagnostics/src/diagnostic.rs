@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 
 mod render;
 
-pub(crate) use render::{Paint, cells, shown, visible};
+pub use render::{Paint, cells, shown, visible};
 mod rewrite;
 pub use render::Colored;
-pub(crate) use rewrite::{Piece, Rewrite};
+pub use rewrite::{Piece, Rewrite};
 
-use crate::ast::Span;
-use crate::lex::BYTE_ORDER_MARK;
+use crate::source::BYTE_ORDER_MARK;
 use crate::source::Source;
+use crate::source::Span;
 
 /// The width matches the default terminal width used by rustc and Elm.
 pub const WIDTH: usize = 80;
@@ -100,7 +100,8 @@ pub trait Advised: Sized {
     }
 }
 
-pub(crate) fn counted(count: usize, noun: &str) -> String {
+#[must_use]
+pub fn counted(count: usize, noun: &str) -> String {
     if count == 1 {
         format!("1 {noun}")
     } else {
@@ -109,7 +110,8 @@ pub(crate) fn counted(count: usize, noun: &str) -> String {
 }
 
 /// `ty` in backticks after `a` or `an`, as it is read aloud.
-pub(crate) fn with_article(ty: &str) -> String {
+#[must_use]
+pub fn with_article(ty: &str) -> String {
     let article = if ty.starts_with(['A', 'E', 'I', 'O']) || matches!(ty, "F32" | "F64") {
         "an"
     } else {
@@ -118,7 +120,8 @@ pub(crate) fn with_article(ty: &str) -> String {
     format!("{article} `{ty}`")
 }
 
-pub(crate) fn given(count: usize) -> String {
+#[must_use]
+pub fn given(count: usize) -> String {
     if count == 1 {
         "1 was".to_owned()
     } else {
@@ -127,28 +130,29 @@ pub(crate) fn given(count: usize) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ModuleSite {
-    pub(crate) module: crate::ModuleId,
-    pub(crate) span: Span,
+pub struct ModuleSite {
+    pub module: crate::ModuleId,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SiteLabel {
-    pub(crate) site: ModuleSite,
-    pub(crate) text: String,
+pub struct SiteLabel {
+    pub site: ModuleSite,
+    pub text: String,
 }
 
 /// What an error says, before its place is known.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Unplaced {
-    message: String,
-    advice: Box<Advice>,
+pub struct Message {
+    pub text: String,
+    pub advice: Box<Advice>,
 }
 
-impl Unplaced {
-    pub(crate) fn at(self, module: crate::ModuleId, span: Span) -> PassError {
+impl Message {
+    #[must_use]
+    pub fn at(self, module: crate::ModuleId, span: Span) -> PassError {
         PassError {
-            message: self.message,
+            message: self.text,
             at: ModuleSite { module, span },
             advice: self.advice,
             secondary: Vec::new(),
@@ -156,33 +160,35 @@ impl Unplaced {
         }
     }
 
-    pub(crate) fn at_source(self, source: &Source, span: Span) -> Diagnostic {
-        Diagnostic::new(self.message)
+    #[must_use]
+    pub fn at_source(self, source: &Source, span: Span) -> Diagnostic {
+        Diagnostic::new(self.text)
             .at(source, span)
             .advised(*self.advice)
     }
 
-    pub(crate) fn without_place(self) -> Diagnostic {
-        Diagnostic::new(self.message).advised(*self.advice)
+    #[must_use]
+    pub fn without_place(self) -> Diagnostic {
+        Diagnostic::new(self.text).advised(*self.advice)
     }
 }
 
-impl From<String> for Unplaced {
-    fn from(message: String) -> Self {
+impl From<String> for Message {
+    fn from(text: String) -> Self {
         Self {
-            message,
+            text,
             advice: Box::default(),
         }
     }
 }
 
-impl From<&str> for Unplaced {
-    fn from(message: &str) -> Self {
-        Self::from(message.to_owned())
+impl From<&str> for Message {
+    fn from(text: &str) -> Self {
+        Self::from(text.to_owned())
     }
 }
 
-impl Advised for Unplaced {
+impl Advised for Message {
     fn advice(&mut self) -> &mut Advice {
         &mut self.advice
     }
@@ -190,7 +196,7 @@ impl Advised for Unplaced {
 
 /// Passes record module spans so they can report errors without source text.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PassError {
+pub struct PassError {
     pub message: String,
     pub at: ModuleSite,
     /// Boxing keeps the result small on the success path.
@@ -201,17 +207,12 @@ pub(crate) struct PassError {
 }
 
 impl PassError {
-    pub(crate) fn at(module: crate::ModuleId, span: Span, message: impl Into<String>) -> Self {
-        Unplaced::from(message.into()).at(module, span)
+    pub fn at(module: crate::ModuleId, span: Span, message: impl Into<String>) -> Self {
+        Message::from(message.into()).at(module, span)
     }
 
     #[must_use]
-    pub(crate) fn also(
-        mut self,
-        module: crate::ModuleId,
-        span: Span,
-        text: impl Into<String>,
-    ) -> Self {
+    pub fn also(mut self, module: crate::ModuleId, span: Span, text: impl Into<String>) -> Self {
         self.secondary.push(SiteLabel {
             site: ModuleSite { module, span },
             text: text.into(),
@@ -222,40 +223,37 @@ impl PassError {
     /// Add a help that writes the marked code as the reader wrote it, with
     /// `suffix` after it.
     #[must_use]
-    pub(crate) fn complete(self, help: impl Into<String>, suffix: impl Into<String>) -> Self {
+    pub fn complete(self, help: impl Into<String>, suffix: impl Into<String>) -> Self {
         let code = vec![Piece::Source(self.at.span), Piece::Text(suffix.into())];
         self.rewrite(help, code)
     }
 
     /// Add a help that ends in `code`. It replaces an earlier one.
     #[must_use]
-    pub(crate) fn rewrite(self, help: impl Into<String>, code: Vec<Piece>) -> Self {
+    pub fn rewrite(self, help: impl Into<String>, code: Vec<Piece>) -> Self {
         let help = help.into();
         self.rewritten(Rewrite { help, code })
     }
 
     #[must_use]
-    pub(crate) fn rewritten(mut self, rewrite: Rewrite) -> Self {
+    pub fn rewritten(mut self, rewrite: Rewrite) -> Self {
         self.rewrite = Some(Box::new(rewrite));
         self
     }
 
     #[must_use]
-    pub(crate) fn unrewritten(mut self) -> Self {
+    pub fn unrewritten(mut self) -> Self {
         self.rewrite = None;
         self
     }
 
     #[must_use]
-    pub(crate) fn retitled(mut self, message: impl Into<String>) -> Self {
+    pub fn retitled(mut self, message: impl Into<String>) -> Self {
         self.message = message.into();
         self
     }
 
-    pub(crate) fn into_diagnostic<'s>(
-        self,
-        source: impl Fn(crate::ModuleId) -> &'s Source,
-    ) -> Diagnostic {
+    pub fn into_diagnostic<'s>(self, source: impl Fn(crate::ModuleId) -> &'s Source) -> Diagnostic {
         let ModuleSite { module, span } = self.at;
         let mut advice = *self.advice;
         let help = self
@@ -288,16 +286,17 @@ const REPORT_BUG: &str = "report the bug with the program that triggers it";
 /// It is not a [`PassError`] until it has a place, so a pass cannot report
 /// one without.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Defect {
+pub struct Defect {
     rule: String,
 }
 
-pub(crate) fn defect(rule: impl Into<String>) -> Defect {
+pub fn defect(rule: impl Into<String>) -> Defect {
     Defect { rule: rule.into() }
 }
 
 impl Defect {
-    pub(crate) fn at(self, ModuleSite { module, span }: ModuleSite) -> PassError {
+    #[must_use]
+    pub fn at(self, ModuleSite { module, span }: ModuleSite) -> PassError {
         PassError::at(module, span, "this code triggers a compiler bug")
             .note(self.rule)
             .help(REPORT_BUG)
@@ -306,7 +305,7 @@ impl Defect {
 
 /// The error of a step that may not know its own place.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum StepError {
+pub enum StepError {
     Located(PassError),
     Defect(Defect),
 }
@@ -323,8 +322,11 @@ impl From<Defect> for StepError {
     }
 }
 
-pub(crate) trait LocateDefect<T> {
+pub trait LocateDefect<T> {
     /// Places a defect at `site`, and leaves an error its own place.
+    ///
+    /// # Errors
+    /// Returns the error, placed.
     fn or_defect_at(self, site: ModuleSite) -> Result<T, PassError>;
 }
 
@@ -370,7 +372,7 @@ impl Location {
         }
     }
 
-    pub(crate) fn make_relative_to(&mut self, base: &Path) {
+    pub fn make_relative_to(&mut self, base: &Path) {
         if let Ok(relative) = self.path.strip_prefix(base) {
             self.path = relative.to_path_buf();
         }
@@ -561,29 +563,30 @@ impl From<Diagnostic> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ModuleId, Sources};
+    use crate::ModuleId;
+
+    fn source(text: &str) -> Source {
+        Source::detached(Path::new("main.fn"), text.to_owned())
+    }
 
     #[test]
-    fn literal_advice_reaches_the_report_at_the_written_span() {
-        let mut sources = Sources::default();
-        let id = sources.add("main.fn", "x = -1");
-        let source = sources.get(id).unwrap();
-        let failure = crate::blessed::LiteralElaborationError::NegativeNat;
-        let error = failure.at(ModuleId::FIRST, Span::new(4, 6));
-        let report = error.into_diagnostic(|_| source);
+    fn a_message_is_reported_at_its_span() {
+        let source = source("x = -1");
+        let error = Message::from("this number is negative")
+            .help("use `Int`")
+            .at(ModuleId::new(0), Span::new(4, 6));
+        let report = error.into_diagnostic(|_| &source);
         assert_eq!(report.location().unwrap().column, 5);
-        assert_eq!(report.help, ["use `Int`, which has negative numbers"]);
+        assert_eq!(report.help, ["use `Int`"]);
     }
 
     #[test]
     fn wide_labels_keep_secondary_text_and_note_order() {
-        let mut sources = Sources::default();
-        let id = sources.add("main.fn", "x = f(True)");
-        let source = sources.get(id).unwrap();
+        let source = source("x = f(True)");
         let report = Diagnostic::new("mismatch")
-            .at(source, Span::new(6, 10))
+            .at(&source, Span::new(6, 10))
             .expected_found("A".repeat(WIDTH), "Bool")
-            .secondary(source, Span::new(4, 5), "called here")
+            .secondary(&source, Span::new(4, 5), "called here")
             .note("more information")
             .help("try again");
         let plain = report.to_string();
@@ -600,11 +603,9 @@ mod tests {
 
     #[test]
     fn source_controls_no_terminal() {
-        let mut sources = Sources::default();
-        let id = sources.add("main.fn", "x = \"\x1b[31m\u{202e}\" 1\r\ny = 2");
-        let source = sources.get(id).unwrap();
+        let source = source("x = \"\x1b[31m\u{202e}\" 1\r\ny = 2");
         let report = Diagnostic::new("found `\x1b`")
-            .at(source, Span::new(15, 16))
+            .at(&source, Span::new(15, 16))
             .note("one\ntwo\x07")
             .to_string();
         let shown = "error: found `␛`\n --> main.fn:1:14\n  |\n\
@@ -616,7 +617,7 @@ mod tests {
     #[test]
     fn places_only_defects() {
         let site = |start| ModuleSite {
-            module: ModuleId::FIRST,
+            module: ModuleId::new(0),
             span: Span::new(start, start + 1),
         };
         let broken: Result<(), _> = Err(defect("a rule"));
@@ -631,13 +632,11 @@ mod tests {
 
     #[test]
     fn marks_primary_span() {
-        let mut sources = Sources::default();
-        let id = sources.add("main.fn", "main!(host) ->\n  host.exit!(True)\n");
-        let source = sources.get(id).unwrap();
+        let source = source("main!(host) ->\n  host.exit!(True)\n");
         let text = source.text();
         let start = text.find("True").unwrap();
         let diagnostic = Diagnostic::new("mismatched types")
-            .at(source, Span::new(start, start + 4))
+            .at(&source, Span::new(start, start + 4))
             .label("expected `U8`, found `Bool`")
             .help("exit with a number");
         assert_eq!(
@@ -654,18 +653,16 @@ mod tests {
 
     #[test]
     fn marks_secondary_span() {
-        let mut sources = Sources::default();
         let text = "f : Nat -> Nat\nf(n) ->\n  n\n\n\n\n\n\n\nx = f(True)\n";
-        let id = sources.add("main.fn", text);
-        let source = sources.get(id).unwrap();
+        let source = source(text);
         let at = |word: &str| {
             let start = text.find(word).unwrap();
             Span::new(start, start + word.len())
         };
         let diagnostic = Diagnostic::new("mismatched types")
-            .at(source, at("True"))
+            .at(&source, at("True"))
             .label("expected `Nat`, found `Bool`")
-            .secondary(source, at("Nat"), "expected because of this")
+            .secondary(&source, at("Nat"), "expected because of this")
             .note("a numeral is a `Nat`");
         assert_eq!(
             diagnostic.to_string(),
@@ -684,14 +681,12 @@ mod tests {
 
     #[test]
     fn groups_spans_on_one_line() {
-        let mut sources = Sources::default();
         let text = "x = both!(file, file)\n";
-        let id = sources.add("main.fn", text);
-        let source = sources.get(id).unwrap();
+        let source = source(text);
         let diagnostic = Diagnostic::new("used after it was used up")
-            .at(source, Span::new(16, 20))
+            .at(&source, Span::new(16, 20))
             .label("used again here")
-            .secondary(source, Span::new(10, 14), "used up here");
+            .secondary(&source, Span::new(10, 14), "used up here");
         assert_eq!(
             diagnostic.to_string(),
             "error: used after it was used up\n \
@@ -706,15 +701,13 @@ mod tests {
 
     #[test]
     fn moves_wide_mismatch_to_note() {
-        let mut sources = Sources::default();
         let text = "x = parse(\"some long text\", 12345, name)\n";
-        let id = sources.add("main.fn", text);
-        let source = sources.get(id).unwrap();
+        let source = source(text);
         let start = text.find("name").unwrap();
         let span = Span::new(start, start + "name".len());
         let mismatch = |expected: &str| {
             Diagnostic::new("mismatched types")
-                .at(source, span)
+                .at(&source, span)
                 .expected_found(expected, "Str")
         };
         assert_eq!(
@@ -740,14 +733,12 @@ mod tests {
 
     #[test]
     fn joins_adjacent_span_marks() {
-        let mut sources = Sources::default();
         let text = "x = xs.blocks()\n";
-        let id = sources.add("main.fn", text);
-        let source = sources.get(id).unwrap();
+        let source = source(text);
         let diagnostic = Diagnostic::new("`blocks` takes 1 argument, but 0 were given")
-            .at(source, Span::new(7, 13))
+            .at(&source, Span::new(7, 13))
             .secondary(
-                source,
+                &source,
                 Span::new(13, 15),
                 "an argument of type `Nat` is missing",
             );

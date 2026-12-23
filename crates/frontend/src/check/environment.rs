@@ -16,8 +16,8 @@ use crate::blessed::PreludeIds;
 use crate::declarations as n;
 use crate::diagnostic::{Advised, PassError, defect};
 use crate::hir as h;
-use crate::pass_errors::PassErrors;
 use crate::{ModuleId, Symbol, Symbols};
+use faun_diagnostics::PassErrors;
 
 impl<'a> Checker<'a> {
     /// Fails if any declaration does, since every definition may depend on it.

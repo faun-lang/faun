@@ -55,10 +55,10 @@ const INVARIANT: &str = "this changes a grammar invariant: \
     update the README section and this number on purpose";
 
 pub use ast::{Module, Span};
-pub use error::{Advice, Advised, ErrorDetails, LateCheck, SyntaxError};
+pub use error::{ErrorDetails, LateCheck, SyntaxError};
 
 /// Parsing skips the rest of a file once it has this many syntax errors.
-pub const ERRORS_SHOWN: usize = grammar::ERRORS_SHOWN;
+pub use faun_diagnostics::ERRORS_SHOWN;
 
 /// Parse `source` into a module.
 ///

@@ -4,10 +4,11 @@
 //! another language would write it.
 
 use super::ast::Span;
-use super::error::{Advised, SyntaxError};
+use super::error::SyntaxError;
 use super::grammar::{can_begin_expr, is_name};
 use super::lex::{BYTE_ORDER_MARK, Kind, Token};
 use super::literal::decode_text;
+use faun_diagnostics::diagnostic::Advised;
 
 pub(crate) struct Unexpected<'a> {
     pub(crate) tokens: &'a [Token],

@@ -5,8 +5,9 @@
 //! character already. Text of a right-to-left script needs none of them.
 
 use super::ast::Span;
-use super::error::{Advised, LateCheck, SyntaxError};
+use super::error::{LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
+use faun_diagnostics::diagnostic::Advised;
 
 pub(crate) fn validate(tokens: &[Token], source: &str) -> Result<(), SyntaxError> {
     let is_reordering = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');

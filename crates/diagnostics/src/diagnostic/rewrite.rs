@@ -3,20 +3,20 @@
 //! A pass has no source text, so it says how the code is written around the
 //! spans it quotes, and the text is read when the error is rendered.
 
-use crate::ast::Span;
+use crate::source::Span;
 
 /// Longer code is written `…`.
 const SHORT: usize = 40;
 
 /// A help that ends in `code`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Rewrite {
-    pub(crate) help: String,
-    pub(crate) code: Vec<Piece>,
+pub struct Rewrite {
+    pub help: String,
+    pub code: Vec<Piece>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Piece {
+pub enum Piece {
     Text(String),
     /// The code at the span.
     Source(Span),
@@ -27,7 +27,7 @@ pub(crate) enum Piece {
 }
 
 impl Piece {
-    pub(crate) fn text(text: impl Into<String>) -> Self {
+    pub fn text(text: impl Into<String>) -> Self {
         Self::Text(text.into())
     }
 
@@ -49,7 +49,8 @@ impl Piece {
 }
 
 impl Rewrite {
-    pub(crate) fn written(&self, source: &str) -> String {
+    #[must_use]
+    pub fn written(&self, source: &str) -> String {
         let code: String = self
             .code
             .iter()

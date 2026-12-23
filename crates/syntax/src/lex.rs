@@ -194,9 +194,7 @@ impl std::fmt::Display for SourceTooLarge {
 
 impl std::error::Error for SourceTooLarge {}
 
-/// Some editors begin a UTF-8 file with it. It is space there, and an error
-/// anywhere else.
-pub const BYTE_ORDER_MARK: char = '\u{feff}';
+pub use faun_diagnostics::BYTE_ORDER_MARK;
 
 /// Splits source text into tokens, an invalid character into [`Kind::Error`].
 ///

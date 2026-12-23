@@ -1,6 +1,6 @@
 //! What can be wrong with the use of an effect, and how it is worded.
 
-use crate::diagnostic::{Advised, Unplaced};
+use crate::diagnostic::{Advised, Message};
 
 pub(crate) const CALLBACK_NOTE: &str = "only a parameter whose type has `=>` takes an effect";
 pub(crate) const CALLBACK_HELP: &str =
@@ -38,7 +38,7 @@ pub(super) enum PureCode {
     Lambda,
 }
 
-impl From<EffectError> for Unplaced {
+impl From<EffectError> for Message {
     fn from(error: EffectError) -> Self {
         use EffectError as E;
         match error {
@@ -60,12 +60,12 @@ impl From<EffectError> for Unplaced {
     }
 }
 
-pub(crate) fn wrong_arrow(name: &str) -> Unplaced {
+pub(crate) fn wrong_arrow(name: &str) -> Message {
     if name.ends_with('!') {
-        Unplaced::from(format!("the type of `{name}` needs `=>`, not `->`"))
+        Message::from(format!("the type of `{name}` needs `=>`, not `->`"))
             .note(format!("`{name}` is an effect, since its name ends in `!`"))
     } else {
-        Unplaced::from(format!("the type of `{name}` needs `->`, not `=>`"))
+        Message::from(format!("the type of `{name}` needs `->`, not `=>`"))
             .note(format!(
                 "`{name}` is pure, since its name does not end in `!`"
             ))
@@ -73,14 +73,14 @@ pub(crate) fn wrong_arrow(name: &str) -> Unplaced {
     }
 }
 
-fn in_pure_code(effect: &str, by: EffectUse, code: &PureCode) -> Unplaced {
+fn in_pure_code(effect: &str, by: EffectUse, code: &PureCode) -> Message {
     let verb = match by {
         EffectUse::Call => "call",
         EffectUse::Pass => "pass",
     };
     match code {
         PureCode::Function(name) => {
-            Unplaced::from(format!("`{name}` cannot {verb} the effect `{effect}`"))
+            Message::from(format!("`{name}` cannot {verb} the effect `{effect}`"))
                 .note(format!(
                     "`{name}` is pure, since its name does not end in `!`"
                 ))
@@ -89,13 +89,13 @@ fn in_pure_code(effect: &str, by: EffectUse, code: &PureCode) -> Unplaced {
                 ))
         }
         PureCode::Value(name) => {
-            Unplaced::from(format!("`{name}` cannot {verb} the effect `{effect}`"))
+            Message::from(format!("`{name}` cannot {verb} the effect `{effect}`"))
                 .note(format!("`{name}` is a value, and a value is pure"))
                 .help(format!(
                     "{verb} `{effect}` in an effect, and pass the result to what uses `{name}`"
                 ))
         }
-        PureCode::Expectation => Unplaced::from(format!(
+        PureCode::Expectation => Message::from(format!(
             "this expectation cannot {verb} the effect `{effect}`"
         ))
         .note("an expectation is a value, and a value is pure")
@@ -103,7 +103,7 @@ fn in_pure_code(effect: &str, by: EffectUse, code: &PureCode) -> Unplaced {
             "move what `{effect}` computes into a pure definition, and test that"
         )),
         PureCode::Lambda => {
-            Unplaced::from(format!("this lambda cannot {verb} the effect `{effect}`"))
+            Message::from(format!("this lambda cannot {verb} the effect `{effect}`"))
                 .note(CALLBACK_NOTE)
                 .help(CALLBACK_HELP)
         }

@@ -15,6 +15,7 @@ harness = false
 
 [dependencies]
 faun-barb.workspace = true
+faun-diagnostics.workspace = true
 faun-syntax.workspace = true
 num-bigint = { workspace = true, features = ["serde"] }
 num-traits.workspace = true

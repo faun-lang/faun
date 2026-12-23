@@ -16,7 +16,8 @@ use super::ast::{
     Span, Statement, StringPart, Tree, Type, TypeId, UnaryOp, WrittenArrow,
 };
 use super::discarded::discarded;
-use super::error::{Advised, LateCheck, SyntaxError};
+use super::error::{LateCheck, SyntaxError};
+use faun_diagnostics::diagnostic::Advised;
 
 #[derive(Debug)]
 pub(crate) enum Line {

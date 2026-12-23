@@ -4,12 +4,13 @@
 //! only literals they reach; this module is the single authority on escapes,
 //! character scalars, and arbitrary-size integer magnitudes.
 
+use faun_diagnostics::diagnostic::{Advised, Message};
 use std::borrow::Cow;
 
 use num_bigint::BigUint;
 
 use super::ast::{Numeral, NumeralKind, Span};
-use super::error::{Advised, LateCheck, SyntaxError};
+use super::error::{LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
 
 /// Decode raw string text, allocating only when it contains an escape.
@@ -60,7 +61,7 @@ pub fn decode_text(text: &str) -> Result<Cow<'_, str>, SyntaxError> {
     Ok(Cow::Owned(out))
 }
 
-fn malformed(span: Span, message: impl Into<String>) -> SyntaxError {
+fn malformed(span: Span, message: impl Into<Message>) -> SyntaxError {
     SyntaxError::late(LateCheck::Literal, span, message)
 }
 
@@ -259,7 +260,7 @@ mod tests {
         ));
         assert_eq!(decode_text("a\\nb").unwrap(), "a\nb");
         let error = decode_text("a\\q").unwrap_err();
-        assert_eq!(error.message, "unknown escape `\\q`");
+        assert_eq!(error.message.text, "unknown escape `\\q`");
         assert_eq!((error.span.start, error.span.end), (1, 3));
     }
 
@@ -272,6 +273,7 @@ mod tests {
                 decode_text(malformed)
                     .unwrap_err()
                     .message
+                    .text
                     .contains("hexadecimal"),
                 "{malformed}"
             );
@@ -280,12 +282,14 @@ mod tests {
             decode_text("\\u{D800}")
                 .unwrap_err()
                 .message
+                .text
                 .contains("is not a character")
         );
         assert!(
             decode_text("\\u{110000}")
                 .unwrap_err()
                 .message
+                .text
                 .contains("is not a character")
         );
     }

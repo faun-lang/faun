@@ -8,9 +8,9 @@ use crate::blessed::PreludeIds;
 use crate::diagnostic::{Diagnostic, Location};
 use crate::hir as h;
 use crate::host::HostIds;
-use crate::pass_errors::PassErrors;
 use crate::warnings::Warnings;
 use crate::{ModuleId, Source, SourceId, Sources, Symbols};
+use faun_diagnostics::PassErrors;
 
 #[derive(Clone, Debug)]
 pub struct Context {

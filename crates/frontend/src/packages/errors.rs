@@ -2,7 +2,7 @@
 //! worded.
 
 use super::Version;
-use crate::diagnostic::{Advised, Unplaced};
+use crate::diagnostic::{Advised, Message};
 
 pub(crate) enum PackageError {
     Url {
@@ -37,7 +37,7 @@ pub enum UrlError {
     },
 }
 
-impl From<PackageError> for Unplaced {
+impl From<PackageError> for Message {
     fn from(error: PackageError) -> Self {
         use PackageError as E;
         match error {
@@ -74,19 +74,19 @@ impl From<PackageError> for Unplaced {
     }
 }
 
-fn url_error(dependency: &str, error: UrlError) -> Unplaced {
-    let needs_https = || Unplaced::from(format!("dependency `{dependency}` needs an `https` URL"));
+fn url_error(dependency: &str, error: UrlError) -> Message {
+    let needs_https = || Message::from(format!("dependency `{dependency}` needs an `https` URL"));
     match error {
-        UrlError::QueryOrFragment => Unplaced::from(format!(
+        UrlError::QueryOrFragment => Message::from(format!(
             "dependency `{dependency}` has a query or fragment in its URL"
         ))
         .help("remove the `?` or `#` and what follows it"),
-        UrlError::NotBundle { last } => Unplaced::from(format!(
+        UrlError::NotBundle { last } => Message::from(format!(
             "dependency `{dependency}` has no bundle at the end of its URL"
         ))
         .note(format!("`{last}` is not a hash followed by `.tar.zst`"))
         .help("end the URL with the file name that `faun bundle` writes"),
-        UrlError::TwoVersions => Unplaced::from(format!(
+        UrlError::TwoVersions => Message::from(format!(
             "dependency `{dependency}` has two versions in its URL"
         )),
         UrlError::PlainHttp => needs_https().note("only `localhost` can use `http`"),

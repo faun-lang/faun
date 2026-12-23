@@ -1,7 +1,7 @@
 //! What can be wrong with the use of a resource, and how it is worded.
 
 use super::{Leaving, PathEnd, Place};
-use crate::diagnostic::{Advised, PassError, Unplaced};
+use crate::diagnostic::{Advised, Message, PassError};
 
 /// Each `resource` is the resource type in backticks, or "resource".
 pub(super) enum ResourceError {
@@ -105,9 +105,9 @@ impl ResourceError {
         }
     }
 
-    fn worded(&self) -> Unplaced {
+    fn worded(&self) -> Message {
         match self {
-            Self::ConsumedInGuard => Unplaced::from("this guard cannot consume a resource")
+            Self::ConsumedInGuard => Message::from("this guard cannot consume a resource")
                 .label("consumed here")
                 .help("consume it in the clause's body"),
             Self::ConsumedCapture { resource } => consumed_capture(resource),
@@ -149,8 +149,8 @@ impl ResourceError {
     }
 }
 
-fn named_whole(resource: &str) -> Unplaced {
-    Unplaced::from(format!(
+fn named_whole(resource: &str) -> Message {
+    Message::from(format!(
         "this pattern names and destructures a value that contains a {resource}"
     ))
     .help("name the whole value, or name its parts")
@@ -168,8 +168,8 @@ fn point_at_end(error: PassError, end: Option<PathEnd>, function: &str) -> PassE
     error.also(site.module, site.span, label)
 }
 
-fn consumed_by_lambda(resource: &str, function: &str) -> Unplaced {
-    Unplaced::from(format!(
+fn consumed_by_lambda(resource: &str, function: &str) -> Message {
+    Message::from(format!(
         "this lambda cannot consume the {resource} that `{function}` passes it"
     ))
     .label("consumed here")
@@ -178,8 +178,8 @@ fn consumed_by_lambda(resource: &str, function: &str) -> Unplaced {
     ))
 }
 
-fn consumed_capture(resource: &str) -> Unplaced {
-    Unplaced::from(format!(
+fn consumed_capture(resource: &str) -> Message {
+    Message::from(format!(
         "this lambda cannot consume the {resource} it captures"
     ))
     .label("consumed here")
@@ -187,51 +187,51 @@ fn consumed_capture(resource: &str) -> Unplaced {
     .help("consume it after the call that takes the lambda")
 }
 
-fn uneven_parameter(function: &str, resource: &str, ordinal: &str, kind: Disagreement) -> Unplaced {
+fn uneven_parameter(function: &str, resource: &str, ordinal: &str, kind: Disagreement) -> Message {
     match kind {
-        Disagreement::PartialParameter => Unplaced::from(format!(
+        Disagreement::PartialParameter => Message::from(format!(
             "`{function}` consumes only part of its {ordinal} parameter"
         ))
         .help(format!(
             "consume every {resource} in it, or none and let the caller consume them"
         )),
-        Disagreement::BetweenPaths => Unplaced::from(format!(
+        Disagreement::BetweenPaths => Message::from(format!(
             "`{function}` consumes the {resource} in its {ordinal} parameter on only some paths"
         ))
         .help("consume it on every path, or on none and let the caller consume it"),
     }
 }
 
-fn uneven_branches(resource: &str, kind: JoinKind) -> Unplaced {
+fn uneven_branches(resource: &str, kind: JoinKind) -> Message {
     match kind {
-        JoinKind::Arms => Unplaced::from(format!(
+        JoinKind::Arms => Message::from(format!(
             "only some arms of this `is` consume the {resource}"
         ))
         .help("consume it in every arm, or in none"),
-        JoinKind::Branches => Unplaced::from(format!(
+        JoinKind::Branches => Message::from(format!(
             "only one branch of this `if` consumes the {resource}"
         ))
         .help("consume it in both branches, or in neither"),
     }
 }
 
-fn used_again(resource: &str, by: GoneBy, is_partly_consumed: bool) -> Unplaced {
+fn used_again(resource: &str, by: GoneBy, is_partly_consumed: bool) -> Message {
     match by {
-        GoneBy::Pattern => Unplaced::from("this value is already destructured")
+        GoneBy::Pattern => Message::from("this value is already destructured")
             .help("use the names that the pattern binds"),
-        GoneBy::Consumption if is_partly_consumed => Unplaced::from(format!(
+        GoneBy::Consumption if is_partly_consumed => Message::from(format!(
             "this value contains a {resource} that is already consumed"
         )),
-        GoneBy::Consumption => Unplaced::from(format!("this {resource} is already consumed")),
+        GoneBy::Consumption => Message::from(format!("this {resource} is already consumed")),
     }
 }
 
-fn dropped(function: &str, resource: &str, creator: Option<&str>, leaving: Leaving) -> Unplaced {
+fn dropped(function: &str, resource: &str, creator: Option<&str>, leaving: Leaving) -> Message {
     let creator = creator.map_or_else(
         || "it builds".to_owned(),
         |creator| format!("from `{creator}`"),
     );
-    Unplaced::from(format!(
+    Message::from(format!(
         "`{function}` does not consume or return the {resource} {creator} on every path"
     ))
     .label(format!("this {resource} is created here"))

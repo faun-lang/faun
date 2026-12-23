@@ -4,10 +4,10 @@
 //! [`Context`](crate::context::Context) and goes on. Only this file writes
 //! sentences, by `docs/diagnostics.md`, which also says what deserves a warning.
 
-use faun_syntax::ERRORS_SHOWN;
+use faun_diagnostics::ERRORS_SHOWN;
 use rustc_hash::FxHashSet as HashSet;
 
-use crate::diagnostic::{Advised, Diagnostic, ModuleSite, Unplaced};
+use crate::diagnostic::{Advised, Diagnostic, Message, ModuleSite};
 use crate::{ModuleId, Source, Symbol};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,7 +61,7 @@ pub(crate) enum UnusedBinding {
     AgainInBranch,
 }
 
-impl From<Warning> for Unplaced {
+impl From<Warning> for Message {
     fn from(warning: Warning) -> Self {
         match warning {
             Warning::IgnoredResult => Self::from("this `Result` is ignored")
@@ -97,8 +97,8 @@ impl From<Warning> for Unplaced {
     }
 }
 
-fn unused_binding(name: &str, kind: UnusedBinding) -> Unplaced {
-    let warning = Unplaced::from(format!("this binding of `{name}` is unused"));
+fn unused_binding(name: &str, kind: UnusedBinding) -> Message {
+    let warning = Message::from(format!("this binding of `{name}` is unused"));
     match kind {
         UnusedBinding::Whole => warning.help(format!("remove the line, or name it `_{name}`")),
         UnusedBinding::Part => warning.help(format!("name it `_{name}`")),
@@ -168,7 +168,7 @@ impl Warnings {
             .into_iter()
             .take(ERRORS_SHOWN)
             .map(|PlacedWarning { at, warning }| {
-                Unplaced::from(warning)
+                Message::from(warning)
                     .at(at.module, at.span)
                     .into_diagnostic(&source)
                     .into_warning()

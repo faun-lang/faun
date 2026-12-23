@@ -18,7 +18,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::ast::{Item, Module};
-use crate::diagnostic::{Diagnostic, Location, Unplaced};
+use crate::diagnostic::{Diagnostic, Location, Message};
 use crate::modules::{decoded, header_fields, module_base};
 use crate::{ParseError, Source};
 
@@ -345,7 +345,7 @@ pub fn resolve(entry: &Path, fetch: &mut dyn Fetch) -> Result<Packages, Diagnost
         }
         chosen = next;
     }
-    Err(Unplaced::from(PackageError::UnstableVersions).without_place())
+    Err(Message::from(PackageError::UnstableVersions).without_place())
 }
 
 /// Keep the root's requested version unless another mention requires a higher
@@ -368,7 +368,7 @@ fn choose(
                 chain: needing[..needing.len() - 1].to_vec(),
                 needed: highest.url.written.clone(),
             };
-            return Err(Unplaced::from(error)
+            return Err(Message::from(error)
                 .without_place()
                 .at_location(own.origin.location.clone()));
         }
@@ -392,7 +392,7 @@ fn highest(mentioned: &[Mention]) -> Result<&Mention, Diagnostic> {
             version,
             urls: [highest.url.written.clone(), other.url.written.clone()],
         };
-        return Err(Unplaced::from(error)
+        return Err(Message::from(error)
             .without_place()
             .at_location(highest.origin.location.clone()));
     }
@@ -523,7 +523,7 @@ impl Walk<'_> {
         origin: Origin,
     ) -> Result<SelectedModule, Diagnostic> {
         let url = PackageUrl::parse(written).map_err(|error| {
-            Unplaced::from(PackageError::Url {
+            Message::from(PackageError::Url {
                 dependency: name.to_owned(),
                 error,
             })

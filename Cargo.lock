@@ -313,6 +313,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "faun-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "unicode-width",
+]
+
+[[package]]
 name = "faun-driver"
 version = "0.1.0"
 dependencies = [
@@ -327,6 +335,7 @@ name = "faun-frontend"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
+ "faun-diagnostics",
  "faun-syntax",
  "mimalloc",
  "num-bigint",
@@ -382,6 +391,7 @@ dependencies = [
 name = "faun-syntax"
 version = "0.1.0"
 dependencies = [
+ "faun-diagnostics",
  "mimalloc",
  "num-bigint",
  "regex-lite",

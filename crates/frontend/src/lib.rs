@@ -27,7 +27,6 @@ pub mod context;
 mod debug;
 pub mod declarations;
 mod derive;
-pub mod diagnostic;
 mod diagram;
 pub mod examples;
 mod exhaustive;
@@ -47,7 +46,6 @@ mod observe;
 mod package_names;
 pub mod packages;
 mod parse;
-mod pass_errors;
 mod pattern_compile;
 pub mod platform;
 pub mod resolve;
@@ -68,9 +66,9 @@ mod warnings;
 pub use analysis::{
     CheckedProgram, ResolvedPackage, analyze_package, check_resolved, checked, resolve_package,
 };
-pub use diagnostic::Diagnostic;
 pub use diagram::Failure;
 pub use expectations::{Reporting, Selection};
+pub use faun_diagnostics::{Diagnostic, diagnostic};
 pub use faun_syntax::highlight;
 pub use modules::ModuleId;
 pub use parse::{ParseError, parse, parse_in};

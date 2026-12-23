@@ -3,10 +3,11 @@
 //! A suggestion is made only where the tokens leave no doubt what was meant,
 //! since a wrong one costs the reader more than none.
 
-use super::error::{Advised, SyntaxError};
+use super::error::SyntaxError;
 use super::grammar::is_name;
 use super::lex::{Kind, Token};
 use super::unexpected::Unexpected;
+use faun_diagnostics::diagnostic::Advised;
 
 /// What other languages call to write a line.
 pub(crate) const PRINTERS: [&str; 5] = ["print", "println", "printf", "puts", "echo"];

@@ -11,16 +11,16 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::ast as s;
-use super::diagnostic::{Advised, Diagnostic, PassError, Unplaced, counted, given};
+use super::diagnostic::{Advised, Diagnostic, Message, PassError, counted, given};
 use super::examples::{Example, examples};
 use super::hir as h;
 use super::literal;
 use super::modules::{Interface, LoadedModule, LoadedSources, ModuleId, TypeBinding, name_clash};
-use super::pass_errors::PassErrors;
 use super::spelling::closest;
 use super::unimported::{QualifiedWord, UnimportedConstructor, UnimportedMember};
 use super::warnings::{UnusedBinding, Warning, Warnings};
 use super::{Sources, Symbol, Symbols};
+use faun_diagnostics::PassErrors;
 
 /// Incremental resolution reuses globals and aliases from earlier modules.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -1630,7 +1630,7 @@ fn repeated(module: ModuleId, span: s::Span, field: &str) -> PassError {
 }
 
 fn error(module: ModuleId, span: s::Span, problem: ResolveError) -> PassError {
-    Unplaced::from(problem).at(module, span)
+    Message::from(problem).at(module, span)
 }
 
 #[cfg(test)]

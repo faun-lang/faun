@@ -11,7 +11,7 @@
 
 use crate::ast::{Arrow, Span};
 use crate::declarations as n;
-use crate::diagnostic::{PassError, Unplaced};
+use crate::diagnostic::{Message, PassError};
 use crate::hir as h;
 use crate::{ModuleId, Symbol, Symbols};
 
@@ -58,7 +58,7 @@ fn arrow_agrees(function: &n::Function, symbols: &Symbols) -> Result<(), PassErr
     let error = EffectError::WrongArrow {
         name: name.to_owned(),
     };
-    Err(Unplaced::from(error).at(function.module, arrow.unwrap_or(signature.span)))
+    Err(Message::from(error).at(function.module, arrow.unwrap_or(signature.span)))
 }
 
 /// Every clause names a parameter with a `!`, or leaves it unnamed, where its
@@ -91,7 +91,7 @@ fn callback_agrees(function: &n::Function, at: usize, symbols: &Symbols) -> Resu
             let error = EffectError::WrongArrow {
                 name: source_name(symbols, effect.name).to_owned(),
             };
-            return Err(Unplaced::from(error).at(module, span).also(
+            return Err(Message::from(error).at(module, span).also(
                 module,
                 parameter_span(clause, at),
                 "named as an effect here",
@@ -113,7 +113,7 @@ fn callback_agrees(function: &n::Function, at: usize, symbols: &Symbols) -> Resu
         return Ok(());
     };
     let (span, label) = because;
-    Err(Unplaced::from(EffectError::UnmarkedCallback { expected })
+    Err(Message::from(EffectError::UnmarkedCallback { expected })
         .at(module, parameter_span(clause, at))
         .also(module, span, label))
 }
@@ -215,7 +215,7 @@ fn expr(
             let error = EffectError::EffectAsValue {
                 effect: source_name(symbols, *name).to_owned(),
             };
-            Err(Unplaced::from(error).at(module, expression.span))
+            Err(Message::from(error).at(module, expression.span))
         }
         h::ExprKind::Call(head, arguments) => {
             match head.kind {
@@ -284,7 +284,7 @@ fn check_pure_code(
         by,
         code,
     };
-    Err(Unplaced::from(error).at(scope.module, span))
+    Err(Message::from(error).at(scope.module, span))
 }
 
 fn call(

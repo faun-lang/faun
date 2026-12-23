@@ -99,7 +99,7 @@ impl Loader {
         let root = self.root(loading, &syntax, &path, &file)?;
         let imports = import_paths(&syntax, &file);
         let index = self.pending.len() + graph.modules.len();
-        let id = ModuleId(u32::try_from(index).expect("fewer than 2^32 loaded modules"));
+        let id = ModuleId::new(u32::try_from(index).expect("fewer than 2^32 loaded modules"));
         graph.modules.push(DiscoveredModule {
             id,
             path: path.clone(),

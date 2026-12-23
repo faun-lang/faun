@@ -19,12 +19,12 @@ use serde::{Deserialize, Serialize};
 
 use super::blessed::{self, LiteralExpr, PreludeIds};
 use super::context::Context;
-use super::diagnostic::{Advised, Diagnostic, PassError, Unplaced, counted, given};
+use super::diagnostic::{Advised, Diagnostic, Message, PassError, counted, given};
 use super::hir as h;
-use super::pass_errors::PassErrors;
 use super::{ModuleId, Symbol, Symbols};
 use crate::declarations as n;
 use crate::diagnostic::ModuleSite;
+use faun_diagnostics::PassErrors;
 
 pub(crate) use effects::{CALLBACK_HELP, CALLBACK_NOTE, wrong_arrow};
 pub(crate) use equations::{Equations, Instance};
@@ -1008,8 +1008,8 @@ pub(crate) fn extra_arguments(
     })
 }
 
-fn miscounted_fields(constructor: &str, expected: usize, written: usize) -> Unplaced {
-    let error = Unplaced::from(format!(
+fn miscounted_fields(constructor: &str, expected: usize, written: usize) -> Message {
+    let error = Message::from(format!(
         "constructor `{constructor}` takes {}, but {} given",
         counted(expected, "field"),
         given(written)

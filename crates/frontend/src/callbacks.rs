@@ -848,7 +848,7 @@ answer = shift(3, |n| n + 1)
         let external = key(symbols.intern("external"));
         let defined = key(symbols.intern("defined"));
         let site = ModuleSite {
-            module: crate::ModuleId::FIRST,
+            module: crate::ModuleId::new(0),
             span: crate::ast::Span::default(),
         };
         // An uninhabited parameter allows an empty body.

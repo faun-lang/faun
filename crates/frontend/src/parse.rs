@@ -98,13 +98,8 @@ fn parse_error(source: &str, error: faun_syntax::SyntaxError) -> ParseError {
         end,
         line,
         column,
-        message: error.message,
-        advice: Box::new(Advice {
-            label: error.advice.label,
-            types: None,
-            notes: error.advice.notes,
-            help: error.advice.help,
-        }),
+        message: error.message.text,
+        advice: error.message.advice,
         also: Vec::new(),
     }
 }

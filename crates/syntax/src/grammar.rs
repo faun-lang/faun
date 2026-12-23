@@ -18,15 +18,14 @@ use super::ast::{
 };
 use super::block_line::{BlockLine, arrow_parameters};
 use super::discarded::discarded;
-use super::error::{Advised, LateCheck, SyntaxError};
+use super::error::{LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
 use super::lines::{self, Grouped, Grouping, Line, MethodBlock, Read, Typed, WhereList, Written};
 use super::unexpected::Unexpected;
+use faun_diagnostics::ERRORS_SHOWN;
+use faun_diagnostics::diagnostic::Advised;
 
 type Parsed<T> = Result<T, SyntaxError>;
-
-/// The parser skips the rest of a file once it has found this many errors.
-pub(crate) const ERRORS_SHOWN: usize = 20;
 
 pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
     let mut parser = Parser {
@@ -48,7 +47,7 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
     let Grouped { items, first_error } = grouping.finish();
     if parser.errors.len() >= ERRORS_SHOWN {
         parser.errors.truncate(ERRORS_SHOWN);
-        parser.errors[0].advice.notes.push(format!(
+        parser.errors[0].advice().notes.push(format!(
             "the compiler stops reading a file after {ERRORS_SHOWN} errors"
         ));
     }

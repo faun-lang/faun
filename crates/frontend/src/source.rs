@@ -4,74 +4,10 @@
 //! byte ranges.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::ast::Span;
-
-/// Identifies a source in [`Sources`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct SourceId(u32);
-
-impl Default for SourceId {
-    fn default() -> Self {
-        Self::DETACHED
-    }
-}
-
-impl SourceId {
-    /// Reserved for syntax parsed outside a source collection.
-    pub const DETACHED: Self = Self(u32::MAX);
-
-    #[must_use]
-    fn index(self) -> Option<usize> {
-        (self != Self::DETACHED).then(|| usize::try_from(self.0).expect("u32 fits usize"))
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Source {
-    id: SourceId,
-    name: PathBuf,
-    text: String,
-}
-
-impl Source {
-    pub(crate) fn detached(name: &Path, text: String) -> Self {
-        Self {
-            id: SourceId::DETACHED,
-            name: name.to_owned(),
-            text,
-        }
-    }
-
-    pub(crate) fn into_text(self) -> String {
-        self.text
-    }
-
-    pub(crate) const fn id(&self) -> SourceId {
-        self.id
-    }
-
-    #[must_use]
-    pub fn name(&self) -> &Path {
-        &self.name
-    }
-
-    #[must_use]
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    /// Read the text covered by a span.
-    ///
-    /// # Panics
-    /// Panics if the span cannot index this source.
-    #[must_use]
-    pub fn get(&self, span: Span) -> &str {
-        span.text(&self.text)
-    }
-}
+pub use faun_diagnostics::{Source, SourceId};
 
 /// Store source text for one frontend invocation.
 ///
@@ -97,11 +33,7 @@ impl Sources {
     pub(crate) fn insert(&mut self, name: PathBuf, text: String) -> Arc<Source> {
         let raw = u32::try_from(self.files.len()).expect("fewer than 2^32 source files");
         assert_ne!(raw, u32::MAX, "the detached source ID stays reserved");
-        let file = Arc::new(Source {
-            id: SourceId(raw),
-            name,
-            text,
-        });
+        let file = Arc::new(Source::new(SourceId::new(raw), name, text));
         self.files.push(Arc::clone(&file));
         file
     }
@@ -124,7 +56,7 @@ impl Sources {
 
 impl Serialize for Sources {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.files.iter().map(|file| &file.name))
+        serializer.collect_seq(self.files.iter().map(|file| file.name()))
     }
 }
 
@@ -145,6 +77,7 @@ impl<'de> Deserialize<'de> for Sources {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ast::Span;
 
     #[test]
     fn shares_the_importing_source_while_loading_imports() {

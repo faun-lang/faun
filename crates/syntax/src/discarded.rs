@@ -1,8 +1,9 @@
 //! Words the error for a line whose value nothing reads.
 
 use super::ast::{BinaryOp, Expr, ExprId, ExprKind, Name, Run, Tree};
-use super::error::{Advised, LateCheck, SyntaxError};
+use super::error::{LateCheck, SyntaxError};
 use super::foreign::{PRINT_A_LINE, PRINTERS};
+use faun_diagnostics::diagnostic::Advised;
 
 pub(crate) fn discarded(tree: &Tree, value: ExprId, source: &str) -> SyntaxError {
     let error = SyntaxError::late(

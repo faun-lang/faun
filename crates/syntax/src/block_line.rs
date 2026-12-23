@@ -2,10 +2,11 @@
 //! values and bindings stand.
 
 use super::ast::{ExprId, ExprKind, Name, Run, Span, Tree};
-use super::error::{Advised, SyntaxError};
+use super::error::SyntaxError;
 use super::lex::{Kind, Token};
 use super::lines::Written;
 use super::unexpected::unclosed;
+use faun_diagnostics::diagnostic::Advised;
 
 /// A line that the block opened by `open` cannot continue from.
 pub(crate) struct BlockLine<'a> {

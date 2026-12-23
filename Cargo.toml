@@ -2,6 +2,7 @@
 members = [
   "crates/barb",
   "crates/cli",
+  "crates/diagnostics",
   "crates/driver",
   "crates/frontend",
   "crates/fuzz",
@@ -28,6 +29,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 faun-aarch64 = { path = "crates/targets/aarch64", version = "0.1.0" }
 faun-armv6m = { path = "crates/targets/armv6m", version = "0.1.0" }
 faun-barb = { path = "crates/barb", version = "0.1.0" }
+faun-diagnostics = { path = "crates/diagnostics", version = "0.1.0" }
 faun-driver = { path = "crates/driver", version = "0.1.0" }
 faun-frontend = { path = "crates/frontend", version = "0.1.0" }
 faun-machine = { path = "crates/machine", version = "0.1.0" }

@@ -28,19 +28,7 @@ use super::packages::{self, DependencySpec, PackageError, PackageUrl, Packages};
 use super::spelling::closest;
 use super::{Source, SourceId, Sources, Symbol, Symbols};
 use errors::{LoadError, ModuleFileError, NotExportedCause, OtherName};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ModuleId(u32);
-
-impl ModuleId {
-    #[cfg(test)]
-    pub(crate) const FIRST: Self = Self(0);
-
-    #[must_use]
-    pub(crate) fn index(self) -> usize {
-        usize::try_from(self.0).expect("u32 fits usize")
-    }
-}
+pub use faun_diagnostics::ModuleId;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeBinding {
@@ -624,7 +612,7 @@ impl Loader {
             }
             return format!("Mstd_{name}");
         }
-        format!("M{}", id.0)
+        format!("M{}", id.index())
     }
 }
 
