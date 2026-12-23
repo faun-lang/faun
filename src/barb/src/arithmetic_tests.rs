@@ -852,6 +852,54 @@ fn keeps_zero_as_countdown_lower_bound() {
     assert_eq!(facts.result_bounds(main), Bounds::at(0));
 }
 
+/// The bounds of `walk(count, 1)` and `walk(count, 2)`, where `walk` calls
+/// itself for each successor and returns what `done` builds at zero.
+fn walked_apart(done: impl Fn(&mut Builder, FnId, &[Atom]) -> Atom) -> [Bounds; 2] {
+    let mut library = fixture::Library::new();
+    let (nat, zero) = (library.nat, library.zero);
+    let states = [1, 2].map(|state| library.number(state));
+    let program = &mut library.program;
+    let walk = program.declare("walk", &[nat, nat], nat);
+    program.define(walk, |b, args| {
+        b.match_(args[0], nat, |b, ctor, fields| {
+            if ctor == zero {
+                done(b, walk, args)
+            } else {
+                b.call(walk, &[fields[0], args[1]])
+            }
+        })
+    });
+    let callers = states.map(|state| {
+        let caller = program.declare("caller", &[nat], nat);
+        program.define(caller, |b, args| {
+            let state = b.known(state);
+            b.call(walk, &[args[0], state])
+        });
+        caller
+    });
+    let main = program.declare("main", &[nat], nat);
+    program.define(main, |b, args| {
+        let [first, second] = callers.map(|caller| b.call(caller, &[args[0]]));
+        b.call(library.add, &[first, second])
+    });
+    program.set_entry(main);
+    let facts = program.analyze();
+    callers.map(|caller| facts.result_bounds(caller))
+}
+
+#[test]
+fn a_walk_returning_its_state_is_bounded_by_each_caller() {
+    let bounds = walked_apart(|_, _, args| args[1]);
+    assert_eq!(bounds, [Bounds::at(1), Bounds::at(2)]);
+}
+
+/// Every return equals the state only because there is no return.
+#[test]
+fn a_walk_that_never_returns_has_no_bounds() {
+    let bounds = walked_apart(|b, walk, args| b.call(walk, args));
+    assert_eq!(bounds, [Bounds::ANY; 2]);
+}
+
 /// A call chain walked against the order its definitions are declared in
 /// carries what the deepest answers up one call each time round, so a chain
 /// longer than any fixed number of rounds still settles, rather than

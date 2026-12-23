@@ -424,6 +424,22 @@ fn diverging_call_hangs() {
     ));
 }
 
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn endless_list_hangs_where_its_length_is_read() {
+    assert!(hangs(
+        "endless",
+        "ones : Nat -> List(Nat)
+         ones(n) -> [1, *ones(n)]
+
+         main!(host) -> (
+           host.println!(\"before\")
+           host.println!(\"${ones(0) == []} ${ones(0).size()}\")
+           host.exit!(0)
+         )",
+    ));
+}
+
 /// The 6502 passes arguments past the fourth in a cell its caller creates,
 /// and the call ends the caller, so nothing may be released after it.
 #[test]
