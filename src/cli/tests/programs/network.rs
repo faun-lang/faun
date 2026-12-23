@@ -199,6 +199,7 @@ fn poller_waits_for_each_source() {
         "timers: never Error(Cancelled);soon Ok({});late Ok({}); True\n\
          unused: nothing\n\
          refused: nobody Refused;\n\
+         failing: timer Ok({})\n\
          datagrams: Ok({}) self Ok([1, 2]);\n\
          ended: Ok({}) [1, 2, 3] Ok({});then [1, 2, 3] Error(End);later Ok({});\n\
          silent: receive [7] Error(TimedOut);\n\
