@@ -1,7 +1,7 @@
 use super::{
-    Consumption, Contract, Created, Creation, DroppedResource, ExprKind, FunctionKey, GoneBy,
-    Instance, LambdaParameter, Origin, PassError, Path, PathEnd, Place, ResourceError,
-    ResourceSlot, State, Symbol, Walk, WalkContext, d, is_local, place,
+    Consumption, Contract, Created, DroppedResource, ExprKind, Extent, Found, FunctionKey, GoneBy,
+    Instance, LambdaParameter, Leaving, Origin, Path, PathEnd, Place, ResourceError, ResourceSlot,
+    State, Symbol, Walk, WalkContext, Went, consumes, d, first_taken, is_local, place,
 };
 
 impl Walk<'_, '_> {
@@ -37,13 +37,13 @@ impl Walk<'_, '_> {
         let contract = |at: usize| contracts.get(at).copied().unwrap_or(Contract::Lent);
         // What each argument evaluates first, then what looks at a local,
         // then what takes one: all of it happens before the call does.
-        self.evaluate_arguments(arguments, contract);
+        self.evaluate_arguments(callee, arguments, contract);
         for (at, argument) in arguments.iter().enumerate() {
             if is_local(argument) && contract(at) != Contract::Taken {
                 self.look(argument);
             }
         }
-        self.consume_local_arguments(arguments, contract);
+        self.consume_local_arguments(callee, arguments, contract);
         if let Instance::Lambda(_) = callee.instance
             && let Some(&lambda) = self.facts.functions.get(callee)
         {
@@ -57,7 +57,6 @@ impl Walk<'_, '_> {
         if self.facts.carries(expr.ty) {
             let created = Created {
                 resource: self.facts.resource_in(expr.ty),
-                by: Creation::Call(callee.name),
             };
             vec![Origin::Created(place(expr), created)]
         } else {
@@ -68,6 +67,7 @@ impl Walk<'_, '_> {
     /// Every argument but a local, evaluated and lent or taken.
     pub(super) fn evaluate_arguments(
         &mut self,
+        callee: &FunctionKey,
         arguments: &[d::Expr],
         contract: impl Fn(usize) -> Contract,
     ) {
@@ -82,7 +82,7 @@ impl Walk<'_, '_> {
                 // rejected for that too.
                 Contract::Taken | Contract::Disagrees => {
                     let origins = self.value(argument);
-                    self.consume(&origins, place(argument));
+                    self.consume(&origins, place(argument), callee);
                 }
                 Contract::Unknown => {
                     let origins = self.value(argument);
@@ -96,6 +96,7 @@ impl Walk<'_, '_> {
     /// takes it.
     pub(super) fn consume_local_arguments(
         &mut self,
+        callee: &FunctionKey,
         arguments: &[d::Expr],
         contract: impl Fn(usize) -> Contract,
     ) {
@@ -107,7 +108,7 @@ impl Walk<'_, '_> {
                 Contract::Lent => {}
                 Contract::Taken | Contract::Disagrees => {
                     let origins = self.take(argument);
-                    self.consume(&origins, place(argument));
+                    self.consume(&origins, place(argument), callee);
                 }
                 Contract::Unknown => {
                     if let Some(slot) = self.local(argument) {
@@ -120,14 +121,30 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Resources `origins` names, consumed by what `at` asks: taken from
-    /// whatever held them. A guard may only look.
-    pub(super) fn consume(&mut self, origins: &[Origin], at: Place) {
+    /// Resources `origins` names, passed at `at` to `callee`, which closes
+    /// or returns them. A guard may only look.
+    fn consume(&mut self, origins: &[Origin], at: Place, callee: &FunctionKey) {
+        let name = self.facts.spelled(callee.name);
+        let went = if consumes(name.rsplit('.').next().unwrap_or(name)) {
+            Went::Closing
+        } else if matches!(callee.instance, Instance::Lambda(_)) {
+            Went::Moving
+        } else {
+            Went::Passing(callee.name)
+        };
+        self.went.insert(at, went);
         if origins.is_empty() {
             return;
         }
         if self.context == WalkContext::Guard {
-            self.errors.push(ResourceError::ConsumedInGuard.at(at));
+            let resource = origins
+                .iter()
+                .find_map(|origin| self.resource_from(*origin));
+            let error = ResourceError::GoneInGuard {
+                resource: self.facts.called(resource),
+                callee: self.facts.owner_of(callee),
+            };
+            self.report(at, error);
         }
         self.slots.push(ResourceSlot {
             origins: origins.to_vec(),
@@ -169,8 +186,7 @@ impl Walk<'_, '_> {
                 _ => None,
             });
         if let Some(gone) = gone {
-            let error = self.used_twice(expr, gone);
-            self.errors.push(error);
+            self.reject_second_use(expr, gone);
         }
     }
 
@@ -242,47 +258,53 @@ impl Walk<'_, '_> {
             }
         }
         if let Some(gone) = used_twice {
-            let error = self.used_twice(expr, gone);
-            self.errors.push(error);
+            self.reject_second_use(expr, gone);
         }
         origins
     }
 
     /// A resource used again at `expr`, which was consumed at `gone`.
-    pub(super) fn used_twice(&self, expr: &d::Expr, gone: Place) -> PassError {
+    fn reject_second_use(&mut self, expr: &d::Expr, gone: Place) {
         if let Some(consumed) = self.consumed_by_lambda(gone) {
-            let error = ResourceError::ConsumedByLambda {
+            let error = ResourceError::GoneInLambda {
                 resource: self.facts.called(self.facts.resource_in(expr.ty)),
                 function: self.facts.name(self.function).to_owned(),
+                by: self.facts.gone_by(consumed.by),
                 again: place(expr),
             };
-            return error.at(consumed);
+            self.report(consumed.site, error);
+            return;
         }
-        let is_partly_consumed = self
+        let is_in_part = self
             .local(expr)
             .is_some_and(|slot| self.fields.contains_key(&slot));
         let error = ResourceError::UsedAgain {
             resource: self.facts.called(self.facts.resource_in(expr.ty)),
             gone,
             by: self.gone_by(gone),
-            is_partly_consumed,
+            is_in_part,
+            is_closed_twice: false,
         };
-        error.at(place(expr))
+        self.report(place(expr), error);
     }
 
     /// Where a lambda consumed what it was passed at `gone`.
-    fn consumed_by_lambda(&self, gone: Place) -> Option<Place> {
+    fn consumed_by_lambda(&self, gone: Place) -> Option<Consumption> {
         let LambdaParameter { lambda, parameter } = *self.taken_by_lambda.get(&gone)?;
         let (paths, _) = self.facts.paths(lambda, self.known);
-        paths.iter().find_map(|path| path.taken_at(parameter))
+        first_taken(&paths, parameter)
     }
 
     pub(super) fn gone_by(&self, gone: Place) -> GoneBy {
-        if self.destructured.contains(&gone) {
-            GoneBy::Pattern
-        } else {
-            GoneBy::Consumption
-        }
+        self.facts.gone_by(self.went_at(gone))
+    }
+
+    fn went_at(&self, gone: Place) -> Went {
+        self.went.get(&gone).copied().unwrap_or(Went::Moving)
+    }
+
+    pub(super) fn report(&mut self, at: Place, error: ResourceError) {
+        self.errors.push(Found { at, error });
     }
 
     /// Which held thing a name, or a field read off one, is, where it holds
@@ -304,31 +326,38 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// One way the function continues ends here, answering `returned`: what
+    /// One way the function continues ends here with `result`: what
     /// is still held is kept where it is a parameter's and dropped where
     /// it was made here.
-    pub(super) fn end(&mut self, returned: &[Origin], end: PathEnd) {
+    pub(super) fn end(&mut self, result: &[Origin], end: PathEnd) {
         let mut path = Path {
             end,
             taken: Vec::new(),
             kept: Vec::new(),
             partly: self.partly_consumed(),
         };
-        for origin in returned {
+        // An `?` returns the error, not the resource it was tried on.
+        let (returned, by) = match end.kind {
+            Leaving::PropagateError => (&[][..], Went::Moving),
+            Leaving::Return | Leaving::Ending => (result, Went::Return),
+        };
+        for origin in result {
             if let Origin::Parameter(parameter) = origin {
                 path.taken.push(Consumption {
                     parameter: *parameter,
                     site: end.site,
+                    by,
                 });
             }
         }
         let mut dropped = Vec::new();
-        for slot in &self.slots {
+        for (at, slot) in self.slots.iter().enumerate() {
             for origin in &slot.origins {
                 match (slot.state, origin) {
                     (State::Available, Origin::Parameter(parameter)) => path.kept.push(*parameter),
                     (State::Available, Origin::Created(place, created)) => {
                         dropped.push(DroppedResource {
+                            slot: at,
                             site: *place,
                             resource: *created,
                         });
@@ -337,16 +366,66 @@ impl Walk<'_, '_> {
                         path.taken.push(Consumption {
                             parameter: *parameter,
                             site: gone,
+                            by: self.went_at(gone),
                         });
                     }
                     (State::Gone(_) | State::Unknown | State::Empty, _) => {}
                 }
             }
         }
+        self.settle_created(returned, &dropped);
         for created in dropped {
-            self.errors.push(self.dropped(created, end));
+            let at = created.site;
+            let error = self.dropped(&created, end);
+            self.report(at, error);
         }
         self.paths.push(path);
+    }
+
+    /// Which of the resources created on this path it closes or returns.
+    fn settle_created(&mut self, returned: &[Origin], dropped: &[DroppedResource]) {
+        let gone = self.slots.iter().filter(|slot| match slot.state {
+            State::Gone(gone) => self.went_at(gone).is_final(),
+            _ => false,
+        });
+        let origins = gone.flat_map(|slot| &slot.origins).chain(returned);
+        let settled: Vec<Place> = origins
+            .filter_map(|origin| match origin {
+                Origin::Created(place, _) => Some(*place),
+                Origin::Parameter(_) => None,
+            })
+            .collect();
+        for site in settled {
+            if dropped.iter().any(|dropped| dropped.site == site) {
+                self.parted.insert(site);
+            } else {
+                self.settled.insert(site);
+            }
+        }
+    }
+
+    /// Add to each error what only the whole walk shows.
+    pub(super) fn complete_errors(&mut self) {
+        for found in &mut self.errors {
+            if let ResourceError::UsedAgain {
+                gone,
+                is_closed_twice,
+                ..
+            } = &mut found.error
+            {
+                let is_closed = |site| self.went.get(site) == Some(&Went::Closing);
+                *is_closed_twice = is_closed(gone) && is_closed(&found.at);
+            }
+            if let ResourceError::NeverClosed { extent, .. } = &mut found.error {
+                *extent = if self.parted.contains(&found.at) {
+                    Extent::PartOfValue
+                } else if self.settled.contains(&found.at) {
+                    Extent::SomePaths
+                } else {
+                    Extent::EveryPath
+                };
+            }
+        }
     }
 
     /// The parameters a record of which is held in part: a field holding a
@@ -371,26 +450,18 @@ impl Walk<'_, '_> {
         partly
     }
 
-    /// A resource made at `created` that nothing consumes before `end`.
-    pub(super) fn dropped(
-        &self,
-        DroppedResource {
-            site: at,
-            resource: Created { resource, by },
-        }: DroppedResource,
-        end: PathEnd,
-    ) -> PassError {
-        let creator = match by {
-            Creation::Built => None,
-            Creation::Call(callee) => Some(self.facts.spelled(callee).to_owned()),
-        };
-        let error = ResourceError::Dropped {
-            function: self.facts.name(self.function).to_owned(),
-            resource: self.facts.called(resource),
-            creator,
-            end: (end.site != at).then_some(end),
-            leaving: end.kind,
-        };
-        error.at(at)
+    /// A resource that nothing closes or returns before `end`.
+    fn dropped(&self, dropped: &DroppedResource, end: PathEnd) -> ResourceError {
+        let close = self
+            .closable
+            .get(&dropped.slot)
+            .and_then(|closable| self.facts.close_call(self.function, closable));
+        ResourceError::NeverClosed {
+            function: self.facts.owner(self.function),
+            resource: self.facts.called(dropped.resource.resource),
+            extent: Extent::EveryPath,
+            end,
+            close,
+        }
     }
 }

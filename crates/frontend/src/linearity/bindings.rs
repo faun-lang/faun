@@ -1,5 +1,5 @@
 use super::{
-    BranchFlow, Contract, Created, Creation, ExprKind, Facts, HashMap, HashSet, Leaving, Origin,
+    BranchFlow, Closable, Contract, Created, ExprKind, Facts, HashMap, HashSet, Leaving, Origin,
     PathEnd, Pattern, Place, ResourceError, ResourceSlot, State, Symbol, Type, TypeKind, Walk,
     WalkContext, d, is_local, place, result_expr,
 };
@@ -23,7 +23,10 @@ impl<'f, 'a> Walk<'f, 'a> {
             context: WalkContext::Body,
             parameters_site,
             flow: BranchFlow::Continues,
-            destructured: HashSet::default(),
+            went: HashMap::default(),
+            closable: HashMap::default(),
+            settled: HashSet::default(),
+            parted: HashSet::default(),
             taken_by_lambda: HashMap::default(),
             fields: HashMap::default(),
         }
@@ -72,6 +75,9 @@ impl<'f, 'a> Walk<'f, 'a> {
         match pattern {
             Pattern::Bind(local) => {
                 let slot = self.named(origins, ty);
+                if self.facts.closing(ty).is_some() {
+                    self.closable.insert(slot, Closable { local: *local, ty });
+                }
                 self.locals.insert(*local, slot);
             }
             // The whole and its parts would each hold what it holds.
@@ -79,7 +85,7 @@ impl<'f, 'a> Walk<'f, 'a> {
                 let error = ResourceError::NamedWhole {
                     resource: self.facts.called(self.facts.resource_in(ty)),
                 };
-                self.errors.push(error.at(self.parameters_site));
+                self.report(self.parameters_site, error);
                 self.bind(pattern, ty, origins);
             }
             Pattern::Constructor(_, _) if self.facts.is_resource(ty) => {
@@ -211,7 +217,6 @@ impl<'f, 'a> Walk<'f, 'a> {
                 if self.facts.is_resource(expr.ty) {
                     let created = Created {
                         resource: self.facts.resource_in(expr.ty),
-                        by: Creation::Built,
                     };
                     origins.push(Origin::Created(place(expr), created));
                 }
@@ -222,7 +227,6 @@ impl<'f, 'a> Walk<'f, 'a> {
                 if self.facts.is_resource(expr.ty) {
                     let created = Created {
                         resource: self.facts.resource_in(expr.ty),
-                        by: Creation::Built,
                     };
                     origins.push(Origin::Created(place(expr), created));
                 }
@@ -363,17 +367,21 @@ impl<'f, 'a> Walk<'f, 'a> {
 
     /// The resource type what is held at `slot` holds, as its origins say.
     pub(super) fn resource_of(&self, slot: usize) -> Option<Symbol> {
-        self.slots[slot]
-            .origins
+        let origins = &self.slots[slot].origins;
+        origins
             .iter()
-            .find_map(|origin| match origin {
-                Origin::Created(_, created) => created.resource,
-                Origin::Parameter(parameter) => self.facts.program.functions[self.function]
-                    .key
-                    .signature
-                    .parameters
-                    .get(*parameter)
-                    .and_then(|ty| self.facts.resource_in(*ty)),
-            })
+            .find_map(|origin| self.resource_from(*origin))
+    }
+
+    pub(super) fn resource_from(&self, origin: Origin) -> Option<Symbol> {
+        match origin {
+            Origin::Created(_, created) => created.resource,
+            Origin::Parameter(parameter) => self.facts.program.functions[self.function]
+                .key
+                .signature
+                .parameters
+                .get(parameter)
+                .and_then(|ty| self.facts.resource_in(*ty)),
+        }
     }
 }

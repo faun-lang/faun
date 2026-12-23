@@ -1,11 +1,8 @@
-error: this `InputFile` is already consumed
-   --> std/map.fn:115:55
-    |
-114 |     probed(index, slots, digest, key) is (
-    |                   ----- consumed here
-115 |       Found(_, position) then Map({seed: seed, slots: slots.set(position, Filled(key, value)), index: index, size: size})
-    |                                                       ^^^^^ used again here
-   ::: a_file_in_a_map_is_marked_where_it_is_put_there.fn:6:10
-    |
-6   |   open = Map.empty.insert(1, file)
-    |          ------------------------- this call leads there
+error: `Map.insert` cannot take an `InputFile`
+ --> a_file_in_a_map_is_marked_where_it_is_put_there.fn:6:10
+  |
+6 |   open = Map.empty.insert(1, file)
+  |          ^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: it uses the value more than once on some path
+  = note: a resource is closed or returned once

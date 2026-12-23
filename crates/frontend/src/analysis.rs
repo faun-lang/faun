@@ -291,6 +291,6 @@ close_twice!(file) -> (
         let analyzed = analyze_package(&entry, &platform, Packages::default()).unwrap();
         assert!(analyzed.output.main.is_none());
         let error = crate::check_package(&entry, &platform).unwrap_err();
-        assert!(error.to_string().contains("already consumed"), "{error}");
+        assert!(error.to_string().contains("already closed"), "{error}");
     }
 }

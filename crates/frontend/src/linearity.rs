@@ -28,7 +28,7 @@ use crate::hir::LocalId;
 use crate::specialize::{Connective, FunctionKey, Instance, Pattern, Type, TypeKind};
 use crate::{ModuleId, Symbol, Symbols};
 use faun_diagnostics::resources::{
-    Disagreement, GoneBy, JoinKind, Leaving, PathEnd, Resource, ResourceError, led_to_by,
+    Disagreement, Extent, GoneBy, JoinKind, Leaving, Owner, PathEnd, Resource, ResourceError,
 };
 
 /// Whether the target routine called `name` consumes its first argument:
@@ -37,13 +37,14 @@ fn consumes(name: &str) -> bool {
     matches!(name, "close!" | "release!")
 }
 
+mod closing;
 mod shapes;
 
 /// Check resource use across the program.
 ///
 /// # Errors
-/// Returns the first dropped, duplicated, or unconsumed resource at its source
-/// site.
+/// Returns the first dropped, duplicated, or unconsumed resource, at the call
+/// that leads to it where a dependency's code is at fault.
 pub(crate) fn check(
     program: &d::Program,
     declared: &crate::typed::Program,
@@ -64,7 +65,7 @@ pub(crate) fn check(
         let mut found = Vec::new();
         facts.walk(at, &settled, Some(&mut found));
         if let Some(first) = found.into_iter().next() {
-            return Err(facts.traced_to_package(first, at, package));
+            return Err(facts.worded(first, at, package));
         }
     }
     Ok(())
@@ -154,7 +155,9 @@ impl Contract {
 
 struct Facts<'a> {
     program: &'a d::Program,
+    declared: &'a crate::typed::Program,
     symbols: &'a Symbols,
+    result: Symbol,
     opaque: &'a HashSet<Symbol>,
     resources: HashSet<Symbol>,
     functions: HashMap<&'a FunctionKey, usize>,
@@ -168,7 +171,7 @@ struct Facts<'a> {
 impl<'a> Facts<'a> {
     fn of(
         program: &'a d::Program,
-        declared: &crate::typed::Program,
+        declared: &'a crate::typed::Program,
         symbols: &'a Symbols,
         prelude: &PreludeIds,
         opaque: &'a HashSet<Symbol>,
@@ -185,7 +188,9 @@ impl<'a> Facts<'a> {
             .collect();
         Self {
             program,
+            declared,
             symbols,
+            result: prelude.result,
             opaque,
             resources: resources(declared, symbols),
             functions: program
@@ -201,11 +206,11 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// Mark the package's nearest call that reaches the function `at`, where
-    /// the error is in the code of a dependency.
-    fn traced_to_package(&self, error: PassError, at: usize, package: &[ModuleId]) -> PassError {
-        if package.contains(&error.at.module) {
-            return error;
+    /// An error in the code of a dependency marks the package's nearest call
+    /// that reaches the function `at`.
+    fn worded(&self, found: Found, at: usize, package: &[ModuleId]) -> PassError {
+        if package.contains(&found.at.module) {
+            return found.error.at(found.at);
         }
         let mut reached = HashSet::from_iter([at]);
         let mut waiting = VecDeque::from([at]);
@@ -215,14 +220,14 @@ impl<'a> Facts<'a> {
                     continue;
                 };
                 if package.contains(&call.module) {
-                    return led_to_by(call, error);
+                    return found.error.at_call(call, self.name(callee));
                 }
                 if reached.insert(caller) {
                     waiting.push_back(caller);
                 }
             }
         }
-        error
+        found.error.at(found.at)
     }
 
     fn given(&self) -> Vec<Vec<Contract>> {
@@ -268,7 +273,7 @@ impl<'a> Facts<'a> {
         &self,
         at: usize,
         known: &[Vec<Contract>],
-        mut found: Option<&mut Vec<PassError>>,
+        mut found: Option<&mut Vec<Found>>,
     ) -> Vec<Contract> {
         let function = &self.program.functions[at];
         if matches!(function.definition, d::Definition::External(_)) {
@@ -287,12 +292,17 @@ impl<'a> Facts<'a> {
         }
         if let Some(found) = found {
             for (parameter, contract) in contracts.iter().enumerate() {
-                let taken = paths.iter().find_map(|path| path.taken_at(parameter));
                 if parameter < function.captured
-                    && let Some(site) = taken
+                    && let Some(taken) = first_taken(&paths, parameter)
                 {
-                    let resource = self.called(self.resource_in(parameters[parameter]));
-                    found.push(ResourceError::ConsumedCapture { resource }.at(site));
+                    let error = ResourceError::CapturedByLambda {
+                        resource: self.called(self.resource_in(parameters[parameter])),
+                        by: self.gone_by(taken.by),
+                    };
+                    found.push(Found {
+                        at: taken.site,
+                        error,
+                    });
                 } else if *contract == Contract::Disagrees {
                     found.push(self.disagreement(at, parameter, &paths));
                 }
@@ -302,7 +312,7 @@ impl<'a> Facts<'a> {
     }
 
     /// The ways through a function, and what is wrong along them.
-    fn paths(&self, at: usize, known: &[Vec<Contract>]) -> (Vec<Path>, Vec<PassError>) {
+    fn paths(&self, at: usize, known: &[Vec<Contract>]) -> (Vec<Path>, Vec<Found>) {
         let function = &self.program.functions[at];
         let d::Definition::Body(clauses) = &function.definition else {
             return (Vec::new(), Vec::new());
@@ -316,17 +326,18 @@ impl<'a> Facts<'a> {
             };
             let mut walk = Walk::new(self, known, at, parameters_site);
             walk.clause(clause, &function.key.signature.parameters);
+            walk.complete_errors();
             paths.append(&mut walk.paths);
             errors.append(&mut walk.errors);
         }
         (paths, errors)
     }
 
-    fn disagreement(&self, function: usize, parameter: usize, paths: &[Path]) -> PassError {
+    fn disagreement(&self, function: usize, parameter: usize, paths: &[Path]) -> Found {
         // Prefer a path that consumes only part of the parameter.
         let partly = paths.iter().find(|path| path.partly.contains(&parameter));
         let paths = partly.map_or(paths, std::slice::from_ref);
-        let taken = paths.iter().find_map(|path| path.taken_at(parameter));
+        let taken = first_taken(paths, parameter);
         let kept = paths
             .iter()
             .find_map(|path| path.kept.contains(&parameter).then_some(path.end));
@@ -338,18 +349,44 @@ impl<'a> Facts<'a> {
             .and_then(|ty| self.resource_in(*ty));
         let kind = if partly.is_some() {
             Disagreement::PartialParameter
-        } else {
+        } else if taken.is_none_or(|taken| taken.by.is_final()) {
             Disagreement::BetweenPaths
+        } else {
+            Disagreement::Dropped
         };
         let error = ResourceError::UnevenParameter {
-            function: self.name(function).to_owned(),
+            function: self.owner(function),
             parameter,
             resource: self.called(resource),
             kind,
-            consumed: taken.is_some(),
-            kept: kept.filter(|_| taken.is_some()),
+            by: self.gone_by(taken.map_or(Went::Moving, |taken| taken.by)),
+            left: kept,
         };
-        error.at(taken.unwrap_or_else(|| kept.unwrap_or(paths[0].end).site))
+        let at = taken.map_or_else(|| kept.unwrap_or(paths[0].end).site, |taken| taken.site);
+        Found { at, error }
+    }
+
+    fn owner(&self, function: usize) -> Owner {
+        self.owner_of(&self.program.functions[function].key)
+    }
+
+    fn owner_of(&self, function: &FunctionKey) -> Owner {
+        match function.instance {
+            Instance::Lambda(_) => Owner::Lambda,
+            _ => Owner::Function(self.spelled(function.name).to_owned()),
+        }
+    }
+
+    fn gone_by(&self, went: Went) -> GoneBy {
+        match went {
+            Went::Closing => GoneBy::Closing,
+            Went::Passing(callee) => GoneBy::Passing {
+                callee: self.spelled(callee).to_owned(),
+            },
+            Went::Moving => GoneBy::Moving,
+            Went::Return => GoneBy::Return,
+            Went::Pattern => GoneBy::Pattern,
+        }
     }
 
     fn is_resource(&self, ty: Type) -> bool {
@@ -557,13 +594,6 @@ enum Origin {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Created {
     resource: Option<Symbol>,
-    by: Creation,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Creation {
-    Built,
-    Call(Symbol),
 }
 
 struct ResourceSlot {
@@ -647,9 +677,36 @@ struct Path {
     partly: Vec<usize>,
 }
 
+#[derive(Clone, Copy)]
 struct Consumption {
     parameter: usize,
     site: Place,
+    by: Went,
+}
+
+/// How a slot stopped containing its resource.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Went {
+    Closing,
+    /// A function that closes or returns it.
+    Passing(Symbol),
+    /// Into another name or value.
+    Moving,
+    Return,
+    Pattern,
+}
+
+impl Went {
+    /// Whether nothing else in the function contains the resource now.
+    const fn is_final(self) -> bool {
+        matches!(self, Self::Closing | Self::Passing(_) | Self::Return)
+    }
+}
+
+/// An error, worded once every path has been walked.
+struct Found {
+    at: Place,
+    error: ResourceError,
 }
 
 #[derive(Clone, Copy)]
@@ -659,8 +716,15 @@ struct LambdaParameter {
 }
 
 struct DroppedResource {
+    slot: usize,
     site: Place,
     resource: Created,
+}
+
+/// A name whose value is a resource with a `close!`.
+struct Closable {
+    local: LocalId,
+    ty: Type,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -682,15 +746,8 @@ enum WalkContext {
 }
 
 impl Path {
-    fn taken_at(&self, parameter: usize) -> Option<Place> {
-        self.taken
-            .iter()
-            .find(|entry| entry.parameter == parameter)
-            .map(|entry| entry.site)
-    }
-
     fn contract(&self, parameter: usize) -> Contract {
-        let taken = self.taken_at(parameter).is_some();
+        let taken = self.taken.iter().any(|entry| entry.parameter == parameter);
         let kept = self.kept.contains(&parameter);
         match (taken, kept) {
             (true, true) => Contract::Disagrees,
@@ -701,6 +758,15 @@ impl Path {
     }
 }
 
+/// Where the paths close or return a parameter, or else where one moves it.
+fn first_taken(paths: &[Path], parameter: usize) -> Option<Consumption> {
+    let taken = paths.iter().flat_map(|path| &path.taken);
+    taken
+        .filter(|entry| entry.parameter == parameter)
+        .min_by_key(|entry| !entry.by.is_final())
+        .copied()
+}
+
 struct Walk<'f, 'a> {
     facts: &'f Facts<'a>,
     known: &'f [Vec<Contract>],
@@ -708,13 +774,19 @@ struct Walk<'f, 'a> {
     slots: Vec<ResourceSlot>,
     locals: HashMap<LocalId, usize>,
     paths: Vec<Path>,
-    errors: Vec<PassError>,
+    errors: Vec<Found>,
     /// Guards may lend a resource but cannot take it.
     context: WalkContext,
     parameters_site: Place,
     /// An early return ends the branch's ownership state.
     flow: BranchFlow,
-    destructured: HashSet<Place>,
+    /// How the resource at each site went, where it did not only move.
+    went: HashMap<Place, Went>,
+    closable: HashMap<usize, Closable>,
+    /// Where a resource was created that a path closes or returns.
+    settled: HashSet<Place>,
+    /// Where a resource was created that one path both closes and drops.
+    parted: HashSet<Place>,
     /// The lambda's parameter that consumed the argument at each site.
     taken_by_lambda: HashMap<Place, LambdaParameter>,
     /// Track record fields independently so reading one leaves the others.
