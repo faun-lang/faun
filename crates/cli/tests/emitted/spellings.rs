@@ -1,0 +1,227 @@
+//! Tests that the way a program is written does not decide how well it
+//! compiles, read from `faun emit target`: each case is one program in
+//! several spellings, which must all be compiled as the first is.
+
+use crate::support::assert_gap;
+use crate::support::emitted::{Emitted, Pattern, Stage};
+use faun_machine::ir::Binary;
+
+/// A blur of each element of a grid `n` across.
+struct Blur {
+    element: &'static str,
+    /// The mean of the elements at four indices.
+    mean: fn([&str; 4]) -> String,
+}
+
+const BYTES: Blur = Blur {
+    element: "U8",
+    mean: |[a, b, c, d]| {
+        let read = |at| format!("image.get({at}).ok_or(0).to_nat()");
+        let sum = [a, b, c, d].map(read).join(" + ");
+        format!("U8.wrap(({sum}) / 4)")
+    },
+};
+
+const FLOATS: Blur = Blur {
+    element: "F64",
+    mean: |[a, b, c, d]| {
+        let read = |at| format!("image.get({at}).ok_or(0.0)");
+        let sum = [a, b, c, d].map(read).join(" + ");
+        format!("0.25 * ({sum})")
+    },
+};
+
+const NEIGHBOURS: [&str; 4] = ["i - 1", "i + 1", "i - n", "i + n"];
+
+const COORDINATES: &str = "(x, y) = (i % n, i / n)";
+
+impl Blur {
+    /// Whether the blur works out several elements at a time.
+    fn batches(&self, coordinates: &str, chosen: &str, indices: [&str; 4]) -> bool {
+        let Self { element, mean, .. } = self;
+        let chosen = chosen.replace("MEAN", &mean(indices));
+        let emitted = Emitted::of_level(
+            Stage::Target,
+            "x86-64-v3",
+            &format!(
+                "
+        inside : (Nat, Nat) -> Bool
+        inside(x, n) -> x > 0 & x + 1 < n
+
+        blur : (List({element}), List({element}), Nat) -> List({element})
+        blur(image, onto, n) -> onto.with_index().map(|(i, old)| (
+          {coordinates}
+          {chosen}
+        ))
+
+        main!(host) -> (
+          n = host.args!().size() + 30
+          image = List.range(n * n).map(|i| {element}.WIDEN(i % 97))
+          (blurred, _) = 9.times((image, image), |(from, onto)| (blur(from, onto, n), from))
+          host.exit!(if blurred == image & inside(n, n * n) then 1 else 0)
+        )
+        "
+            )
+            .replace(
+                "WIDEN",
+                if *element == "U8" {
+                    "wrap"
+                } else {
+                    "round_of_nat"
+                },
+            ),
+        );
+        emitted.batches() > 0
+    }
+}
+
+/// Each asks whether a pixel is off the border of the grid.
+#[test]
+fn a_blur_batches_however_its_border_is_written() {
+    for blur in [BYTES, FLOATS] {
+        for chosen in [
+            "if x > 0 & x + 1 < n & y > 0 & y + 1 < n then MEAN else old",
+            "if x > 0 & x < n - 1 & y > 0 & y < n - 1 then MEAN else old",
+            "if x >= 1 & y >= 1 & x + 1 < n & y + 1 < n then MEAN else old",
+            "if x != 0 & x != n - 1 & y != 0 & y != n - 1 then MEAN else old",
+            "if x == 0 | y == 0 | x + 1 == n | y + 1 == n then old else MEAN",
+            "if y > 0 & y + 1 < n then (if x > 0 & x + 1 < n then MEAN else old) else old",
+            "if inside(x, n) & inside(y, n) then MEAN else old",
+        ] {
+            assert!(
+                blur.batches(COORDINATES, chosen, NEIGHBOURS),
+                "{} {chosen}",
+                blur.element
+            );
+        }
+    }
+}
+
+#[test]
+fn a_blur_batches_however_its_column_is_written() {
+    let chosen = "if x > 0 & x + 1 < n & y > 0 & y + 1 < n then MEAN else old";
+    for column in ["i % n", "i - y * n", "i - n * (i / n)"] {
+        let coordinates = format!("y = i / n\n          x = {column}");
+        for blur in [BYTES, FLOATS] {
+            assert!(
+                blur.batches(&coordinates, chosen, NEIGHBOURS),
+                "{} {column}",
+                blur.element
+            );
+        }
+    }
+}
+
+/// The choice is part of what a pixel is, not a test of where it is.
+#[test]
+fn a_difference_kept_above_zero_batches() {
+    let difference = Blur {
+        element: "F64",
+        mean: |[a, b, _, _]| {
+            let read = |at| format!("image.get({at}).ok_or(0.0)");
+            let (left, right) = (read(a), read(b));
+            format!("(d = {left} - {right}\n            if d < 0.0 then 0.0 else d)")
+        },
+    };
+    let chosen = "if x > 0 & x + 1 < n & y > 0 & y + 1 < n then MEAN else old";
+    assert!(difference.batches(COORDINATES, chosen, NEIGHBOURS));
+}
+
+/// A border inside the row changes which pixels are blurred along it.
+#[test]
+fn a_blur_does_not_batch_across_a_test_within_the_row() {
+    for blur in [BYTES, FLOATS] {
+        for chosen in [
+            "if x > 0 & x + 2 < n & y > 0 & y + 1 < n then MEAN else old",
+            "if x > 0 & x < n - 2 & y > 0 & y + 1 < n then MEAN else old",
+        ] {
+            assert!(
+                !blur.batches(COORDINATES, chosen, NEIGHBOURS),
+                "{} {chosen}",
+                blur.element
+            );
+        }
+    }
+}
+
+#[test]
+fn gap_a_blur_reading_by_coordinates_is_not_batched() {
+    let chosen = "if x > 0 & x + 1 < n & y > 0 & y + 1 < n then MEAN else old";
+    let indices = [
+        "y * n + x - 1",
+        "y * n + x + 1",
+        "(y - 1) * n + x",
+        "(y + 1) * n + x",
+    ];
+    assert_gap(BYTES.batches(COORDINATES, chosen, indices), &chosen);
+}
+
+/// A count of the bytes of a list that `step` keeps.
+fn counted(step: &str) -> Emitted {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+        kept : List(U8) -> Nat
+        kept(bytes) -> bytes.fold(0, |total, byte| {step})
+
+        main!(host) -> (
+          bytes = List.range(host.args!().size() + 90).map(|n| U8.wrap(n * 7))
+          host.exit!(U8.wrap(kept(bytes)))
+        )
+        "
+        ),
+    )
+}
+
+/// A list's length bounds a count whichever arm adds to it.
+#[test]
+fn a_count_fits_a_word_however_its_step_is_chosen() {
+    for step in [
+        "total + (if byte > 9 then 1 else 0)",
+        "if byte > 9 then total + 1 else total",
+        "if byte > 9 then (if byte > 99 then total + 2 else total + 1) else total",
+    ] {
+        let emitted = counted(step);
+        assert_eq!(emitted.count(Pattern::CallPrefix("nat.add")), 0, "{step}");
+    }
+}
+
+/// Doubling is not bounded by how many times it is done.
+#[test]
+fn a_total_one_arm_doubles_is_a_natural_of_any_size() {
+    let emitted = counted("if byte > 9 then total + total else total + 1");
+    assert_ne!(emitted.count(Pattern::CallPrefix("nat.add")), 0);
+}
+
+/// Splits each number of a list by a divisor and puts it back together.
+fn rebuilt(whole: &str) -> usize {
+    let emitted = Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+        whole : (List(Nat), Nat, Nat) -> List(Nat)
+        whole(numbers, n, m) -> numbers.map(|i| {whole})
+
+        main!(host) -> (
+          n = host.args!().size() + 3
+          numbers = whole(List.range(n + 90), n, n + 1)
+          host.exit!(U8.wrap(numbers.sum()))
+        )
+        "
+        ),
+    );
+    emitted.count(Pattern::Binary(Binary::Mul))
+}
+
+#[test]
+fn a_number_is_its_quotients_multiple_and_its_remainder() {
+    let split = rebuilt("(i / n) * n + i % m");
+    for whole in [
+        "(i / n) * n + i % n",
+        "i % n + n * (i / n)",
+        "i - (i / n) * n + i % n",
+    ] {
+        assert!(rebuilt(whole) < split, "{whole}");
+    }
+}

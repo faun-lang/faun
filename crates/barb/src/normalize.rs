@@ -352,6 +352,7 @@ impl Rewrite<'_> {
         }
         self.chained(scope, site)
             .or_else(|| self.offset(scope, site))
+            .or_else(|| self.divided(site))
             .or_else(|| self.associated(scope, site))
             .or_else(|| self.reduced(scope, site))
     }
@@ -1081,6 +1082,66 @@ impl Rewrite<'_> {
             let rest = self.calculate(Monus, called, by, constant, scope)?;
             Called(called, vec![dynamic, rest])
         }))
+    }
+
+    /// Division by zero is zero and leaves the whole remainder, so a number
+    /// is always its quotient's multiple and its remainder.
+    fn divided(&self, site: &Called) -> Option<Step> {
+        let (called, args) = site.parts();
+        let (op @ (Add | Monus), &[left, right]) = (self.op(called)?, args) else {
+            return None;
+        };
+        let result = self.program.function(called).result;
+        if op == Monus {
+            let (number, by) = self.floored(right)?;
+            let params = self.program.params(called);
+            let modulo = self
+                .recognised
+                .operation_over(self.program, Mod, params, result)
+                .filter(|_| number == left)?;
+            return Some(Again(Called(modulo, vec![number, by])));
+        }
+        [(left, right), (right, left)]
+            .into_iter()
+            .find_map(|(rest, floor)| {
+                let (number, by) = self.floored(floor)?;
+                let BinaryCall {
+                    callee,
+                    operation: Mod,
+                    operands,
+                } = self.known_operation(rest)?
+                else {
+                    return None;
+                };
+                (operands == [number, by] && self.program.params(callee)[0] == result)
+                    .then_some(Done(number))
+            })
+    }
+
+    /// The number and divisor of `number / divisor * divisor`.
+    fn floored(&self, atom: Atom) -> Option<(Atom, Atom)> {
+        let BinaryCall {
+            operation: Mul,
+            operands: [left, right],
+            ..
+        } = self.known_operation(atom)?
+        else {
+            return None;
+        };
+        [(left, right), (right, left)]
+            .into_iter()
+            .find_map(|(quotient, by)| match self.known_operation(quotient)? {
+                BinaryCall {
+                    operation: Div,
+                    operands: [number, divisor],
+                    ..
+                } if divisor == by => Some((number, by)),
+                _ => None,
+            })
+    }
+
+    fn known_operation(&self, atom: Atom) -> Option<BinaryCall> {
+        self.operation(self.written_as(atom)?)
     }
 
     /// Recognition proves both nested calls are pure and total, so combining

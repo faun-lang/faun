@@ -131,6 +131,11 @@ impl Emitted {
         self.count(Pattern::Call(name))
     }
 
+    /// Loops that work out several elements a round.
+    pub(crate) fn batches(&self) -> usize {
+        self.0.byte_chunks().len()
+    }
+
     pub(crate) fn count(&self, pattern: Pattern) -> usize {
         self.0
             .functions()

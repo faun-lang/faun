@@ -19,3 +19,4 @@ mod peels;
 mod placement;
 mod regions;
 mod reuse;
+mod spellings;

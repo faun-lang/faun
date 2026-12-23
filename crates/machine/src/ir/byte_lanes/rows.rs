@@ -263,17 +263,41 @@ fn border(
             (else_region, left, None)
         }
         Relation::Less if constant(left) => (then_region, right, None),
-        Relation::Less if !local.contains(&right) => {
-            let Op::Binary { left: base, .. } = defs.op(left)? else {
-                return None;
+        Relation::Less | Relation::Equal => {
+            // Whether the column is before the last, or is the last.
+            let (base, width) = before_last(p, defs, left, right)?;
+            let inside = match relation {
+                Relation::Less => then_region,
+                _ => else_region,
             };
-            if !plus_one(defs, left, base) || !p.class(right).fits(p.class(left), p.word()) {
-                return None;
-            }
-            (then_region, base, Some(right))
+            (!local.contains(&width)).then_some((inside, base, Some(width)))?
         }
-        _ => return None,
+        Relation::FloatNotAbove(_) => return None,
     })
+}
+
+/// The coordinate and width that comparing `left` with `right` asks about:
+/// `x + 1` with `width`, or `x` with `width - 1`.
+fn before_last(
+    p: &Program,
+    defs: &Definitions<'_>,
+    left: ValueId,
+    right: ValueId,
+) -> Option<(ValueId, ValueId)> {
+    if let Some(Op::Binary {
+        op: Binary::Monus | Binary::Sub,
+        left: width,
+        right: one,
+    }) = defs.op(right)
+        && p.constant_value(one) == Some(1)
+    {
+        return Some((left, width));
+    }
+    let Op::Binary { left: base, .. } = defs.op(left)? else {
+        return None;
+    };
+    (plus_one(defs, left, base) && p.class(right).fits(p.class(left), p.word()))
+        .then_some((base, right))
 }
 
 const fn pure(op: &Op) -> bool {
@@ -282,6 +306,7 @@ const fn pure(op: &Op) -> bool {
         Op::Constant { .. }
             | Op::Convert { .. }
             | Op::Compare { .. }
+            | Op::Shift { .. }
             | Op::Binary {
                 op: Binary::Add,
                 ..
@@ -376,8 +401,8 @@ pub(super) fn read(
         indices.push(pass.step);
     }
     let (ops, store) = match late {
-        Some(late) => late.chosen(p, leaf, *followed.last()?),
-        None => stored(p, &pass, leaf)?,
+        Some(late) if leaf != pass.region => late.chosen(p, leaf, *followed.last()?),
+        _ => stored(p, &pass, leaf)?,
     };
     let walk = Walk::store(index, pass.end, store)?;
     if walk.format.is_some() && batch != Batch::Sixteen || !in_step(p, &ops, local, &indices) {
@@ -480,7 +505,7 @@ struct Borders<'a> {
 
 /// Follow only tests whose outcomes cannot change before the last column,
 /// to the region that works out the element: the one that stores it, or
-/// where no branch chooses what a late store writes, the last of `followed`.
+/// where no border chooses what a late store writes, the last of `followed`.
 /// Substitute each selected yield there, among the loop-carried state.
 fn active(
     p: &Program,
@@ -503,8 +528,11 @@ fn active(
         if branches.next().is_some() {
             return None;
         }
-        let (arm, base, bound) = border(p, defs, branch, test.index, test.local)?;
-        test.grid.check(p, defs, base, bound)?;
+        let inside = border(p, defs, branch, test.index, test.local)
+            .filter(|&(_, base, bound)| test.grid.check(p, defs, base, bound).is_some());
+        let Some((arm, ..)) = inside else {
+            return test.late.then_some(region);
+        };
         let values = p.yielded(arm)?;
         for value in followed.iter_mut() {
             if let Some(i) = outs.iter().position(|v| v == value) {

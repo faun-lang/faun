@@ -377,6 +377,42 @@ fn division_follows_an_exact_unit_counter() {
     }
 }
 
+/// A walk can start by dividing by more than its counter ever reaches.
+#[test]
+fn coordinates_start_below_a_divisor_wider_than_the_counter() {
+    let (mut source, main) = Program::new("main");
+    source.define(main, |b, _| {
+        let counted = |low, high| {
+            Class::Bounded(barb::Bounds {
+                low,
+                high: Some(high),
+            })
+        };
+        let first = unknown(b, counted(0, 200), 4);
+        let width = unknown(b, counted(3, 300), 7);
+        let end = b.constant(counted(0, 200), 12);
+        let zero = b.constant(Class::fixed(16), 0);
+        let result = b.loop_(&[first, zero], &[Class::fixed(16)], |b, state| {
+            let quotient = b.binary_at(Class::Word, Binary::Div, state[0], width);
+            let quotient = b.convert(Class::fixed(16), quotient);
+            let sum = b.binary(Binary::Add, state[1], quotient);
+            let one = b.constant(counted(0, 200), 1);
+            let next = b.binary_at(counted(0, 200), Binary::Add, state[0], one);
+            let done = b.compare(Relation::Equal, next, end);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            b.continue_(&[next, sum]);
+        });
+        b.ret(&result);
+    });
+    let held = counters(&source);
+    validate(&held).unwrap();
+    assert_eq!(divisions(&held), 1);
+    assert_eq!(
+        returned(&held, held.entry()),
+        returned(&source, source.entry())
+    );
+}
+
 /// What a round reads of its counter divided by a width fixed before the
 /// loop.
 #[derive(Clone, Copy, Debug)]

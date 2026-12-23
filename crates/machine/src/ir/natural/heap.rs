@@ -263,7 +263,7 @@ pub(super) fn growing(
         mapped,
     };
     p.kept_heap = Some(KeptHeap {
-        kept_pages: mapped.map(Mapped::kept_pages),
+        kept_pages: mapped.map(|mapped| mapped.kept().slots()),
         ..KeptHeap::new(Place::Arenas { first: heap }, arena, classes)
     });
     let grow = p.external("grow", &[W], crate::ir::Returns::Values(&[A]));
@@ -355,7 +355,7 @@ pub(super) fn growing(
         let met = eq(b, met, one);
         b.exit_if(met, |b| b.ret(&[block]));
         if let Some(mapped) = mapped {
-            mapped.unmap_kept(b);
+            mapped.kept().unmap_all(b);
         }
         // Nothing had room: a new arena, at least as large as the heap.
         let total = b.load(Width::Word, kept, Offset::Words(i32::from(TOTAL)));
@@ -1414,8 +1414,7 @@ pub(in crate::ir) struct KeptHeap {
     listed: Option<u64>,
     /// Where the program keeps cells in runs, the slots of their sizes.
     pub(in crate::ir) runs: Option<KeptRuns>,
-    /// The two words that say where the pages kept for the next large block
-    /// are and how many bytes they hold.
+    /// The slots of the runs of pages kept for the next large blocks.
     kept_pages: Option<DataId>,
 }
 
@@ -1492,7 +1491,7 @@ impl KeptHeap {
         self,
         base: u64,
         bytes: &[u8],
-        kept: &std::ops::Range<u64>,
+        kept: &[std::ops::Range<u64>],
     ) -> Option<usize> {
         let memory = Memory {
             globals: bytes,
@@ -1502,8 +1501,8 @@ impl KeptHeap {
         let mut claimed = 0;
         let mut at = 0;
         while at < size64(bytes.len()) {
-            if !kept.is_empty() && base + at == kept.start {
-                at += kept.end - kept.start;
+            if let Some(run) = kept.iter().find(|run| run.start == base + at) {
+                at += run.end - run.start;
                 continue;
             }
             // A skipped line starts with zero.
@@ -1568,12 +1567,8 @@ pub fn live_objects(
         Place::Target => return None,
     };
     let kept_pages = match kept.kept_pages {
-        Some(pages) => {
-            let slot = u64::from(program.datum(pages).start);
-            let base = memory.word(slot)?;
-            base..base + memory.word(slot + size64(kept.word))?
-        }
-        None => 0..0,
+        Some(slots) => memory.kept_pages(u64::from(program.datum(slots).start))?,
+        None => Vec::new(),
     };
     let mapped = evaluation
         .mappings
@@ -1604,6 +1599,20 @@ impl Memory<'_> {
         let mut value = [0; 8];
         value[..self.word].copy_from_slice(bytes);
         Some(u64::from_le_bytes(value))
+    }
+
+    /// The runs of pages kept for the next large blocks, whose slots lie at
+    /// `slots`.
+    fn kept_pages(&self, slots: u64) -> Option<Vec<std::ops::Range<u64>>> {
+        let word = size64(self.word);
+        (0..super::kept::SLOTS)
+            .map(|slot| {
+                let at = slots + 2 * word * slot;
+                let base = self.word(at)?;
+                Some(base..base + self.word(at + word)?)
+            })
+            .filter(|run| run.as_ref().is_none_or(|run| !run.is_empty()))
+            .collect()
     }
 
     /// Where each arena's blocks begin and end, following the ring from

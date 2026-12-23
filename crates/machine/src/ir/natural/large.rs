@@ -6,20 +6,19 @@
 //! bytes. No block in the heap is ever this large, so a block's size alone
 //! says where it lies.
 //!
-//! The last mapping released is kept. The next request takes as many pages as
-//! it needs from its front, and a block that grows takes the kept pages after
-//! it. A loop that builds a large value each round and drops the one before
-//! then asks the system for nothing, even where the value doubles as it is
-//! built. A block released before the kept pages joins them again. The heap unmaps what is kept before it grows, so that it does not
-//! lie unused beside a growing heap.
+//! A few mappings released are kept, as [`super::kept`] says, for the next
+//! blocks and for blocks that grow. A loop that builds large values each
+//! round and drops those before then asks the system for nothing, even where
+//! a value doubles as it is built.
 
 use super::heap::{SMALLEST_BLOCK, SizeWord};
+use super::kept::Kept;
 use super::{
     A, Binary, Builder, FunctionId, Offset, Program, ValueId, W, Width, add, address, declare, lt,
     number, set_length, sub,
 };
 use crate::ir::block::{Block, BlockKind, Overlap};
-use crate::ir::{DataId, Direction, Relation, Returns};
+use crate::ir::{Direction, Returns};
 
 /// The least size of a mapped block. Below it a block stays in the heap.
 pub(in crate::ir) const LARGE_BYTES: u64 = 128 * 1024;
@@ -33,7 +32,6 @@ pub(super) struct Mapped {
     /// `nat.map(requested, cap)`: a mapped block of at least `requested`
     /// bytes, claimed once for `cap`.
     allocate: FunctionId,
-    unmap: FunctionId,
     remap: FunctionId,
     /// `nat.fill(at, held, bytes)`: tell the system that the fresh bytes of
     /// the pages at `at`, past the first `held` of `bytes`, are about to be
@@ -51,10 +49,9 @@ impl Mapped {
         let unmap = p.external("unmap", &[A, W], Returns::Values(&[]));
         let remap = p.external("remap", &[A, W, W], Returns::Values(&[A]));
         let allocate = declare(p, "nat.map", &[W, W], &[A]);
-        let kept = Kept::append(p, word);
+        let kept = Kept::append(p, word, max, unmap);
         let mapped = Self {
             allocate,
-            unmap,
             remap,
             fill: filling(p),
             kept,
@@ -64,22 +61,20 @@ impl Mapped {
         p.define(allocate, |b, args| {
             let (requested, cap) = (args[0], args[1]);
             let bytes = pages(b, requested);
-            let released = mapped.kept.load(b);
-            let short = lt(b, released.bytes, bytes);
+            let taken = mapped.kept.take(b, bytes);
             let at = b.if_(
-                short,
+                taken,
                 &[A],
                 |b| {
-                    mapped.unmap_kept(b);
+                    let at = b.convert(A, taken);
+                    b.yield_(&[at]);
+                },
+                |b| {
+                    mapped.kept.fresh(b, bytes);
                     let at = b.call_one(map, &[bytes]);
                     let failed = mapped.failed(b, at);
                     b.fail_if(failed, fail);
                     mapped.fill_fresh(b, at, bytes);
-                    b.yield_(&[at]);
-                },
-                |b| {
-                    mapped.kept.advance(b, &released, bytes);
-                    let at = b.convert(A, released.base);
                     b.yield_(&[at]);
                 },
             )[0];
@@ -102,8 +97,7 @@ impl Mapped {
     }
 
     /// Keep the mapping of `block`, of `size` bytes, whose last claim is
-    /// going, and return, where it is mapped. It joins the pages kept before
-    /// where they follow it, and otherwise takes their place.
+    /// going, and return, where it is mapped.
     pub(super) fn give(self, b: &mut Builder<'_>, block: ValueId, size: ValueId) {
         let mapped = is_mapped(b, size);
         b.exit_if(mapped, |b| {
@@ -111,22 +105,7 @@ impl Mapped {
             let none = number(b, 0);
             b.store(Width::Word, block, Offset::Words(1), none);
             let base = b.convert(W, mapping.base);
-            let end = add(b, base, mapping.bytes);
-            let released = self.kept.load(b);
-            let follows = b.compare(Relation::Equal, end, released.base);
-            let bytes = b.if_(
-                follows,
-                &[W],
-                |b| {
-                    let joined = add(b, mapping.bytes, released.bytes);
-                    b.yield_(&[joined]);
-                },
-                |b| {
-                    self.unmap_kept(b);
-                    b.yield_(&[mapping.bytes]);
-                },
-            )[0];
-            self.kept.put(b, base, bytes);
+            self.kept.keep(b, base, mapping.bytes);
             b.ret(&[]);
         });
     }
@@ -185,20 +164,8 @@ impl Mapped {
         b.call(self.fill, &[at, none, bytes]);
     }
 
-    /// The two words that say where the kept pages are and how many bytes
-    /// they hold.
-    pub(super) const fn kept_pages(self) -> DataId {
-        self.kept.0
-    }
-
-    /// Give the kept pages back to the system.
-    pub(super) fn unmap_kept(self, b: &mut Builder<'_>) {
-        let released = self.kept.load(b);
-        b.when(released.bytes, |b| {
-            let base = b.convert(A, released.base);
-            b.call(self.unmap, &[base, released.bytes]);
-            self.kept.advance(b, &released, released.bytes);
-        });
+    pub(super) const fn kept(self) -> Kept {
+        self.kept
     }
 
     const fn least_requested(self) -> u64 {
@@ -224,49 +191,6 @@ fn filling(p: &mut Program) -> FunctionId {
         b.ret(&[]);
     });
     fill
-}
-
-/// Two global words: where the kept pages are, and how many bytes they hold,
-/// which is zero where none are kept.
-#[derive(Clone, Copy, Debug)]
-struct Kept(DataId);
-
-/// What [`Kept`] holds.
-struct Released {
-    base: ValueId,
-    bytes: ValueId,
-}
-
-impl Kept {
-    fn append(p: &mut Program, word: u64) -> Self {
-        let word = usize::try_from(word).expect("a word's bytes");
-        let padding = (word - p.globals().len() % word) % word;
-        if padding != 0 {
-            p.global(&vec![0; padding]);
-        }
-        Self(p.global(&vec![0; 2 * word]))
-    }
-
-    fn load(self, b: &mut Builder<'_>) -> Released {
-        let slot = b.address_of(self.0);
-        Released {
-            base: b.load(Width::Word, slot, Offset::Words(0)),
-            bytes: b.load(Width::Word, slot, Offset::Words(1)),
-        }
-    }
-
-    fn put(self, b: &mut Builder<'_>, base: ValueId, bytes: ValueId) {
-        let slot = b.address_of(self.0);
-        b.store(Width::Word, slot, Offset::Words(0), base);
-        b.store(Width::Word, slot, Offset::Words(1), bytes);
-    }
-
-    /// Keep only what follows the first `taken` bytes of `released`.
-    fn advance(self, b: &mut Builder<'_>, released: &Released, taken: ValueId) {
-        let base = add(b, released.base, taken);
-        let bytes = sub(b, released.bytes, taken);
-        self.put(b, base, bytes);
-    }
 }
 
 /// The block in the `bytes` at `base`, claimed once for `cap`.
@@ -354,27 +278,20 @@ impl Mapping {
             grow,
             &[A],
             |b| {
-                let released = mapped.kept.load(b);
                 let more = sub(b, bytes, self.bytes);
                 let base = b.convert(W, self.base);
                 let end = add(b, base, self.bytes);
-                let follows = b.compare(Relation::Equal, end, released.base);
-                let enough = b.both(follows, |b| {
-                    let short = lt(b, released.bytes, more);
-                    let zero = number(b, 0);
-                    b.compare(Relation::Equal, short, zero)
-                });
+                let taken = mapped.kept.take_at(b, end, more);
                 let at = b.if_(
-                    enough,
+                    taken,
                     &[A],
+                    |b| b.yield_(&[self.base]),
                     |b| {
-                        mapped.kept.advance(b, &released, more);
-                        b.yield_(&[self.base]);
-                    },
-                    |b| {
+                        mapped.kept.fresh(b, more);
                         let moved = b.call_one(mapped.remap, &[self.base, self.bytes, bytes]);
                         let failed = mapped.failed(b, moved);
                         b.exit_if(failed, |b| {
+                            mapped.kept.give_up(b, more);
                             let nil = number(b, 0);
                             b.ret(&[nil]);
                         });
