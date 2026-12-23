@@ -826,24 +826,30 @@ fn runs_written_examples() {
 /// The image of the program that reads the count and leaves, and each
 /// rung's: those that read the count past that program's, the rest whole.
 /// The ladder says what the whole compiler does, so it is measured as the
-/// compiler builds it.
-fn ladder_sizes() -> (usize, Vec<(&'static str, usize)>) {
+/// compiler builds it. A rung may be the smaller, since code is padded.
+fn ladder_sizes() -> (isize, Vec<(&'static str, isize)>) {
     let compiled = |name: &str, text: &str| {
         let program = read(text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        TARGET
-            .compile_machine_ir(&program)
-            .expect("compilation")
-            .len()
+        signed(
+            TARGET
+                .compile_machine_ir(&program)
+                .expect("compilation")
+                .len(),
+        )
     };
     let counted = compiled("reading the count", COUNTED_NOTHING);
     let ladder = LADDER
         .iter()
         .map(|&(name, text)| {
-            let past = usize::from(text.contains("host.args!()")) * counted;
+            let past = isize::from(text.contains("host.args!()")) * counted;
             (name, compiled(name, text) - past)
         })
         .collect();
     (counted, ladder)
+}
+
+fn signed(bytes: usize) -> isize {
+    isize::try_from(bytes).expect("an image's size")
 }
 
 /// Every program whose size is recorded, in the order `SIZES` holds them.
@@ -861,16 +867,17 @@ fn matches_recorded_image_sizes() {
     };
     // The examples are measured as a target writes them, and so is theirs.
     let wrote = bytes(&read(WROTE_NOTHING).expect("an empty write")).len();
+    let wrote = signed(wrote);
     let (counted, ladder) = ladder_sizes();
     let baselines = [("reading the count", counted), ("an empty write", wrote)];
     let corpus = corpus()
         .into_iter()
-        .map(|(name, program)| (name, bytes(&program).len()));
+        .map(|(name, program)| (name, signed(bytes(&program).len())));
     let examples = EXAMPLES.iter().map(|&name| {
         let text = fs::read_to_string(written().join(format!("{name}.fn"))).expect("an example");
         let program = read(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let past = usize::from(text.contains("host.stdout.write_some!([])")) * wrote;
-        (name, bytes(&program).len() - past)
+        let past = isize::from(text.contains("host.stdout.write_some!([])")) * wrote;
+        (name, signed(bytes(&program).len()) - past)
     });
     let arithmetic = [
         ("runtime Mul", Binary::Mul),
@@ -879,7 +886,7 @@ fn matches_recorded_image_sizes() {
     ]
     .map(|(name, op)| {
         let program = programs::arithmetic::cases(16, op, &[(65535, 1)]);
-        (name, bytes(&program).len())
+        (name, signed(bytes(&program).len()))
     });
     let measured: Vec<_> = baselines
         .into_iter()

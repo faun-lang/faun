@@ -96,11 +96,13 @@ the program at each one to look for room, which costs far more than it saves.
 So the runtime looks at the first huge page of each new mapping, and stops
 asking for good the first time it is not given one.
 
-The last mapping released is kept. The next large block takes the pages it
-needs from its front, grows over the rest and joins it again when released. So a loop that builds a picture
-each round and drops the one before makes no system call for memory. The heap
-unmaps what is kept before it grows. Only one is kept, so two large values
-dropped in each round reuse one.
+The pages of large blocks released are kept for the next ones, in up to four
+runs. A block takes the run of its own size, or else the front of the
+longest, and grows over the rest. So a loop that builds a few pictures each
+round, and drops those of the round before, makes no system call for memory.
+What is kept is at most what blocks have used at once, less what they use now,
+so keeping pages maps no more than the program once needed. The heap unmaps
+what is kept before it grows.
 
 A program that runs out of memory exits with status 2, and one that runs out
 of stack with status 3.
