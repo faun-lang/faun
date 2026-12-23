@@ -43,9 +43,11 @@ definitions. It is type-checked with the module, and `faun test PATH` runs
 those of the whole package. Where it ends in a comparison, a failure shows
 both sides. It is pure: a test of effects is a program.
 
-**An `expect` directly beneath a definition is its example.** `faun docs`
-shows it with the comment directly above the definition. A blank line makes
-it only a test, and so does having no method above it in a type's block.
+**An `expect` directly beneath a definition is its example.** Further
+`expect` lines belong to the same definition until a blank line or a new
+definition. A comment alone does not end the examples. `faun docs` shows
+the examples of public definitions. `faun test` runs the examples and
+the tests after the blank line.
 
 ## Packages
 

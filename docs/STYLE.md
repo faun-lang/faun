@@ -198,13 +198,21 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
 
 `faun docs` shows the comment directly above a public definition. Its first
 paragraph is the summary. For a type without its own comment in an imported
-module, the module comment serves as the description. Put examples in
-`expect` lines directly after the definition. `faun test` runs them. Prefer
-one more `expect` to a sentence.
+module, the module comment serves as the description.
 
-**Choose examples where the alternatives give different answers.** Use
-distinct errors to show which failure wins. Use a callback whose argument
-order matters, such as `Str.concat`, to show which argument comes first.
+**Examples teach. Tests verify.** Put examples in `expect` lines directly
+after the last clause of a function or method. Use only names a caller
+can import. A blank line ends the examples. Keep as many tests as needed
+after that line, grouped by behaviour. `faun test` runs both.
+
+**Usually give one to three examples.** Use up to five when a caller needs
+to see several distinct behaviours. Each example should teach something
+new. Omit examples that would only repeat the signature.
+
+**Lead with an ordinary use.** Then show a boundary or failure a caller
+might guess wrong. Change one input at a time and use the same inputs
+across related methods. Use distinct errors to show which failure wins
+and a callback such as `Str.concat` to show argument order.
 
 - **Start with an active verb in the third-person singular, present tense.**
   The function is the implied subject. Omit its name. For example,
