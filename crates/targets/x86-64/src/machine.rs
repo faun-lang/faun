@@ -328,6 +328,11 @@ pub(crate) enum ByteVector {
         base: Reg,
         aligned: bool,
     },
+    /// Writes `src` at `base`, which need not be aligned.
+    Store {
+        src: Reg,
+        base: Reg,
+    },
     Copy {
         dst: Reg,
         src: Reg,
@@ -360,7 +365,10 @@ impl ByteVector {
     fn has_valid_banks(self, lanes: Lanes) -> bool {
         match self {
             Self::Broadcast { dst, src } => dst.is_xmm() && !src.is_xmm(),
-            Self::Load { dst, base, .. } => dst.is_xmm() && !base.is_xmm(),
+            Self::Load {
+                dst: vector, base, ..
+            }
+            | Self::Store { src: vector, base } => vector.is_xmm() && !base.is_xmm(),
             Self::Copy { dst, src } => dst.is_xmm() && src.is_xmm(),
             Self::Equal { dst, left, right } | Self::Max { dst, left, right } => {
                 dst.is_xmm()

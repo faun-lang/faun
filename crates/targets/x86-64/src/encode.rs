@@ -1509,6 +1509,11 @@ impl RawEncoder {
                 self.rex(RegisterWidth::Low32, Some(dst), base);
                 self.emit_address(&[0x0f, 0x6f], dst, base, 0);
             }
+            ByteVector::Store { src, base } => {
+                self.emit(&[0xf3]);
+                self.rex(RegisterWidth::Low32, Some(src), base);
+                self.emit_address(&[0x0f, 0x7f], src, base, 0);
+            }
             ByteVector::Copy { dst, src } => self.packed_binary(0x6f, dst, src),
             ByteVector::Equal { dst, right, .. } => self.packed_binary(0x74, dst, right),
             ByteVector::Max { dst, right, .. } => self.packed_binary(0xde, dst, right),
@@ -1533,6 +1538,10 @@ impl RawEncoder {
                 let prefix = if aligned { OPERAND_SIZE } else { REPEAT };
                 self.vex_with(MAP_0F, prefix, true, dst, None, base);
                 self.emit_address(&[0x6f], dst, base, 0);
+            }
+            ByteVector::Store { src, base } => {
+                self.vex_with(MAP_0F, REPEAT, true, src, None, base);
+                self.emit_address(&[0x7f], src, base, 0);
             }
             ByteVector::Copy { dst, src } => {
                 self.vex(MAP_0F, true, dst, None, src);

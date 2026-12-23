@@ -31,7 +31,7 @@ const DIGIT_CLOBBERS: [Reg; 8] = [
 
 /// A copy or a fill overwrites the registers of its string instruction and
 /// its four scratch registers.
-const BLOCK_CLOBBERS: [Reg; 8] = [
+const BLOCK_CLOBBERS: [Reg; 10] = [
     Reg::Rax,
     Reg::Rcx,
     Reg::Rsi,
@@ -40,6 +40,8 @@ const BLOCK_CLOBBERS: [Reg; 8] = [
     Reg::R9,
     Reg::R10,
     Reg::R11,
+    Reg::Xmm14,
+    Reg::Xmm15,
 ];
 
 /// Where a copy or a fill takes each operand, as `rep movsb` and `rep
@@ -289,7 +291,10 @@ impl Described for Opcode {
             }
             Self::Target(Extra::ByteMap(_)) => XMMS,
             Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
-            Self::Block => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10, Reg::R11]),
+            Self::Block => {
+                let words = [Reg::R8, Reg::R9, Reg::R10, Reg::R11];
+                RegSet::of(&words).union(RegSet::of(&crate::blocks::RUN_VECTORS))
+            }
             _ => RegSet::EMPTY,
         }
     }

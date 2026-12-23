@@ -2,12 +2,10 @@
 //!
 //! A run of at most 16 bytes is two loads and two stores of the widest
 //! piece that fits, overlapping in the middle, or three bytes below four.
-//! A run below 256 bytes is a loop of words, its last word read before the
-//! loop and written after it. Anything longer is `rep movsb` or `rep stosb`,
-//! which on processors with fast short strings moves a cache line a cycle
-//! but costs some 35 cycles to start: measured on a Ryzen 9950X, the word
-//! loop is faster below 256 bytes and `rep movsb` two to five times faster
-//! from a kilobyte.
+//! A run below 256 bytes is a loop of 16-byte vectors, its last vector read
+//! before the loop and written after it. Anything longer is `rep movsb` or
+//! `rep stosb`, which on processors with fast short strings moves a cache
+//! line a cycle but costs some 35 cycles to start.
 //!
 //! Every load of a copy comes before the stores it feeds, and the loop
 //! moves up, so a copy to an address at or below its source is right. The
@@ -15,7 +13,8 @@
 //!
 //! A copy takes its source in `rsi`, its destination in `rdi` and its count
 //! in `rcx`; a fill its destination in `rdi`, its count in `rcx` and its
-//! byte in `rax`. Both write those and `r8` to `r11`, as selection declares.
+//! byte in `rax`. Both write those, `r8` to `r11` and, for more than 16
+//! bytes, `xmm14` and `xmm15`, as selection declares.
 //!
 //! A search compares a vector of bytes at a time, 32 from x86-64-v3 and 16
 //! below. It reads no page the run does not touch, however close to an
@@ -38,7 +37,7 @@ use super::machine::{
 use crate::features::Level;
 use faun_machine::ir::block::{Block, BlockKind, Match, Overlap};
 
-/// Below this, a run is copied by words rather than by `rep movsb`.
+/// Below this, a run is copied by vectors rather than by `rep movsb`.
 const STRING_BYTES: i32 = 256;
 
 /// The two pieces of a short run, reading `rsi` for a copy and the
@@ -77,12 +76,12 @@ pub(crate) fn emit(asm: &mut Assembler, block: Block, level: Level) {
             unreachable!("preparation writes out comparisons")
         }
     };
-    let (done, long) = (asm.label(), asm.label());
+    let (done, above) = (asm.label(), asm.label());
     asm.alu_immediate(Alu::Compare, Reg::Rcx, 16, 64);
-    asm.jump_if(Condition::Above, long);
+    asm.jump_if(Condition::Above, above);
     short(asm, source, done);
-    asm.bind(long);
-    words(asm, source, done);
+    asm.bind(above);
+    long(asm, source, done);
     asm.bind(done);
 }
 
@@ -134,41 +133,59 @@ fn ends(asm: &mut Assembler, source: Source, width: MemoryWidth, bytes: i32) {
     asm.store_indexed(width, last, at(Reg::Rdi, Reg::Rcx), -bytes);
 }
 
+/// The vectors a run of more than 16 bytes goes through: a piece of it, and
+/// its last piece.
+pub(crate) const RUN_VECTORS: [Reg; 2] = [Reg::Xmm14, Reg::Xmm15];
+
 /// More than 16 bytes.
-fn words(asm: &mut Assembler, source: Source, done: Label) {
-    let (string, next) = (asm.label(), asm.label());
+fn long(asm: &mut Assembler, source: Source, done: Label) {
+    let string = asm.label();
     asm.alu_immediate(Alu::Compare, Reg::Rcx, STRING_BYTES, 64);
     asm.jump_if(Condition::NotBelow, string);
-    let word = MemoryWidth::Word;
-    let last = match source {
-        Source::Copied => {
-            asm.load_indexed(word, Reg::R11, at(Reg::Rsi, Reg::Rcx), -8);
-            Reg::R11
-        }
-        Source::Filled => Reg::R8,
-    };
-    asm.add3(Reg::R9, Reg::Rdi, Some(Reg::Rcx), -8);
-    asm.bind(next);
-    let value = match source {
-        Source::Copied => {
-            asm.load(word, Reg::R10, Reg::Rsi, 0);
-            asm.alu_immediate(Alu::Add, Reg::Rsi, 8, 64);
-            Reg::R10
-        }
-        Source::Filled => Reg::R8,
-    };
-    asm.store(word, value, Reg::Rdi, 0);
-    asm.alu_immediate(Alu::Add, Reg::Rdi, 8, 64);
-    asm.alu_immediate(Alu::Subtract, Reg::Rcx, 8, 64);
-    asm.alu_immediate(Alu::Compare, Reg::Rcx, 8, 64);
-    asm.jump_if(Condition::Above, next);
-    asm.store(word, last, Reg::R9, 0);
+    vectors(asm, source);
     asm.jump(done);
     asm.bind(string);
     asm.repeat_string(match source {
         Source::Copied => StringMove::Copy,
         Source::Filled => StringMove::Fill,
     });
+}
+
+/// A run of more than 16 bytes, a vector at a time and then its last one.
+fn vectors(asm: &mut Assembler, source: Source) {
+    let next = asm.label();
+    let lanes = Lanes::Sixteen;
+    let width = lanes.bytes();
+    let load = |asm: &mut Assembler, dst, base| {
+        let aligned = false;
+        asm.bytes(ByteVector::Load { dst, base, aligned }, lanes);
+    };
+    let store = |asm: &mut Assembler, src, base| {
+        asm.bytes(ByteVector::Store { src, base }, lanes);
+    };
+    let [piece, last] = match source {
+        Source::Copied => {
+            asm.add3(Reg::R11, Reg::Rsi, Some(Reg::Rcx), -width);
+            load(asm, RUN_VECTORS[1], Reg::R11);
+            RUN_VECTORS
+        }
+        Source::Filled => {
+            let dst = RUN_VECTORS[0];
+            asm.bytes(ByteVector::Broadcast { dst, src: Reg::Rax }, lanes);
+            [dst; 2]
+        }
+    };
+    asm.add3(Reg::R9, Reg::Rdi, Some(Reg::Rcx), -width);
+    asm.bind(next);
+    if source == Source::Copied {
+        load(asm, piece, Reg::Rsi);
+        asm.alu_immediate(Alu::Add, Reg::Rsi, width, 64);
+    }
+    store(asm, piece, Reg::Rdi);
+    asm.alu_immediate(Alu::Add, Reg::Rdi, width, 64);
+    asm.alu(Alu::Compare, Reg::Rdi, Reg::R9, 64);
+    asm.jump_if(Condition::Below, next);
+    store(asm, last, Reg::R9);
 }
 
 /// The bytes of the smallest page an x86-64 system maps.
