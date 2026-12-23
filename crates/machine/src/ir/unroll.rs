@@ -10,7 +10,8 @@
 //! reads only constants in every round, its rounds are at most
 //! [`MOST_ROUNDS`], and the rounds together hold at most [`MOST_WRITTEN`]
 //! instructions that writing them out does not fold away. One holding
-//! another loop is left as it is, and so is one that adds to a buffer.
+//! another loop is left as it is. What the rounds add to a list one after
+//! another still finds room once: see [`super::reserved`].
 //!
 //! `range(9).all(fits)` also leaves at the first index that does not fit,
 //! which only the running program finds. The rounds after such a test are
@@ -27,7 +28,7 @@ use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
 /// The most rounds written out, the last of which only leaves.
-pub(super) const MOST_ROUNDS: usize = 10;
+pub(super) const MOST_ROUNDS: usize = 17;
 
 /// The most instructions the rounds of one loop may come to, without the
 /// constants and what is worked out from them.
@@ -122,20 +123,6 @@ impl Deciding {
     }
 }
 
-/// Whether `op` adds to a buffer. Room for what a loop adds is found once
-/// for the loop, which rounds written out would each ask for again.
-pub(super) const fn grows(op: &Op) -> bool {
-    matches!(
-        op,
-        Op::BufferPush { .. }
-            | Op::BufferAppend { .. }
-            | Op::BufferPrepend { .. }
-            | Op::BufferExtend { .. }
-            | Op::BufferConcat { .. }
-            | Op::BufferReserve { .. }
-    )
-}
-
 /// The rounds of a loop, worked out from the constants it counts in.
 struct Counted<'a> {
     source: &'a Program,
@@ -173,7 +160,7 @@ impl<'a> Counted<'a> {
         let source = self.source;
         if source
             .walk_within(body)
-            .any(|(op, _)| matches!(op, Op::Loop { .. }) || grows(op))
+            .any(|(op, _)| matches!(op, Op::Loop { .. }))
         {
             return None;
         }
@@ -300,12 +287,12 @@ impl<'a> Counted<'a> {
                 }
                 self.walk(rest.region, rest.from, rest.outer)
             }
-            Exit::Break => Some(()),
+            Exit::Break | Exit::Return | Exit::TailCall(_) => Some(()),
             Exit::Continue if self.passed.is_none() => {
                 self.passed = Some(self.known_of(terminator.values));
                 Some(())
             }
-            _ => None,
+            Exit::Continue => None,
         }
     }
 
@@ -364,14 +351,14 @@ struct Written<'a> {
 
 impl Written<'_> {
     /// Write `rounds` from what the first is passed, and give what the loop
-    /// answers.
+    /// answers, or `None` where every way through them leaves the function.
     fn rounds(
         &self,
         b: &mut Builder,
         rounds: &[Vec<Taken>],
         passed: &[ValueId],
         pass: &mut Unroll,
-    ) -> Vec<ValueId> {
+    ) -> Option<Vec<ValueId>> {
         let source = self.rebuild.source();
         let (taken, later) = rounds.split_first().expect("a round for each that goes on");
         let params = source.values(source.region(self.body).params);
@@ -393,7 +380,7 @@ impl Written<'_> {
         from: usize,
         rest: Option<&Rest<'_>>,
         round: &mut Round<'_>,
-    ) -> Vec<ValueId> {
+    ) -> Option<Vec<ValueId>> {
         let source = self.rebuild.source();
         for (at, (op, results)) in source.walk(region).enumerate().skip(from) {
             if let Some(branch) = Deciding::of(source, *op) {
@@ -419,23 +406,28 @@ impl Written<'_> {
         branch: &Deciding,
         rest: &Rest<'_>,
         round: &mut Round<'_>,
-    ) -> Vec<ValueId> {
+    ) -> Option<Vec<ValueId>> {
         let taken = round.taken.next();
         let arm = match taken.expect("a decision for each deciding branch") {
             Taken::Then => branch.then_region,
             Taken::Else => branch.else_region,
             Taken::Either => {
                 let round = std::cell::RefCell::new(round);
+                let goes_on = std::cell::Cell::new(false);
                 let arm = |b: &mut Builder, arm| {
-                    let answers = self.walk(b, arm, 0, Some(rest), &mut round.borrow_mut());
-                    b.yield_(&answers);
+                    if let Some(answers) = self.walk(b, arm, 0, Some(rest), &mut round.borrow_mut())
+                    {
+                        b.yield_(&answers);
+                        goes_on.set(true);
+                    }
                 };
-                return b.if_(
+                let answers = b.if_(
                     self.rebuild.value(branch.condition),
                     &self.rebuild.classes(self.results),
                     |b| arm(b, branch.then_region),
                     |b| arm(b, branch.else_region),
                 );
+                return goes_on.get().then_some(answers);
             }
         };
         self.walk(b, arm, 0, Some(rest), round)
@@ -449,7 +441,7 @@ impl Written<'_> {
         terminator: Terminator,
         rest: Option<&Rest<'_>>,
         round: &mut Round<'_>,
-    ) -> Vec<ValueId> {
+    ) -> Option<Vec<ValueId>> {
         match terminator.exit {
             Exit::Yield => {
                 let rest = rest.expect("a branch that is yielded to");
@@ -473,7 +465,11 @@ impl Written<'_> {
                 }
                 answers
             }
-            _ => fitted(self.rebuild, b, terminator, self.results),
+            Exit::Break => Some(fitted(self.rebuild, b, terminator, self.results)),
+            Exit::Return | Exit::TailCall(_) => {
+                self.rebuild.exit(b, terminator);
+                None
+            }
         }
     }
 }
@@ -540,8 +536,9 @@ impl Pass for Unroll {
             results,
             named,
         };
-        let answers = written.rounds(b, &rounds, &passed, self);
-        rebuild.stand(results, &answers);
+        if let Some(answers) = written.rounds(b, &rounds, &passed, self) {
+            rebuild.stand(results, &answers);
+        }
         self.rounds.insert(body, rounds);
         true
     }

@@ -97,8 +97,8 @@ fn keeps_a_loop_whose_rounds_it_cannot_count() {
 
 #[test]
 fn keeps_a_loop_of_many_rounds() {
-    assert!(unroll(&summing(9, Sum::Counted)).is_some());
-    assert!(unroll(&summing(10, Sum::Counted)).is_none());
+    assert!(unroll(&summing(16, Sum::Counted)).is_some());
+    assert!(unroll(&summing(17, Sum::Counted)).is_none());
 }
 
 /// Five rounds, each adding its index seventy times to itself, or to the sum
@@ -159,34 +159,50 @@ fn keeps_loops_for_a_small_word() {
     assert_eq!(count(&super::optimize_lowered(&p, 64), is_loop), 0);
 }
 
-/// Room for what a loop adds to a list is found once for the loop.
-#[test]
-fn keeps_a_loop_adding_to_a_list() {
-    use super::BufferSlice;
+/// Three rounds, each adding its index to a list whose second element is the
+/// answer. The loop ends the function where it `returns`, which leaves
+/// nothing to write after it.
+fn listing(returns: bool) -> Program {
     use super::test_support::BUFFERS;
+    use super::{BufferPosition, BufferSlice, Exit};
     let (mut p, main) = super::test_support::program("main");
     p.define(main, |b, _| {
         let shape = b.shape(&[Class::Word]);
         let empty = b.buffer_empty(BUFFERS, shape);
         let [zero, one, three] = [0, 1, 3].map(|value| b.constant(Class::Word, value));
-        let length = b.loop_(&[empty, zero, zero], &[Class::Word], |b, state| {
+        let results: &[Class] = if returns { &[] } else { &[Class::Word] };
+        let last = b.loop_(&[empty, zero, zero], results, |b, state| {
             let done = b.compare(Relation::Equal, state[2], three);
-            b.if_(
-                done,
-                &[],
-                |b| b.break_(&[state[2]]),
-                |b| {
-                    let list = BufferSlice::new(state[0], state[1], state[2]);
-                    let [buffer, start] = b.buffer_append(list, shape, &[state[2]]);
-                    let length = b.binary(Binary::Add, state[2], one);
-                    b.continue_(&[buffer, start, length]);
-                },
-            );
+            b.exit_if(done, |b| {
+                let at = b.binary(Binary::Add, state[1], one);
+                let at = BufferPosition::new(state[0], at);
+                let read = b.buffer_field(Class::Word, shape, at, 0);
+                let exit = if returns { Exit::Return } else { Exit::Break };
+                b.leave(exit, &[read]);
+            });
+            let list = BufferSlice::new(state[0], state[1], state[2]);
+            let [buffer, start] = b.buffer_append(list, shape, &[state[2]]);
+            let length = b.binary(Binary::Add, state[2], one);
+            b.continue_(&[buffer, start, length]);
         });
-        b.ret(&length);
+        if !returns {
+            b.ret(&last);
+        }
     });
     validate(&p).unwrap();
-    assert!(unroll(&p).is_none());
+    p
+}
+
+#[test]
+fn writes_out_a_loop_adding_to_a_list() {
+    for returns in [false, true] {
+        let p = listing(returns);
+        let written = unroll(&p).unwrap();
+        validate(&written).unwrap();
+        let appends = count(&written, |op| matches!(op, Op::BufferAppend { .. }));
+        assert_eq!((count(&written, is_loop), appends), (0, 3));
+        assert_eq!(returned(&written, written.entry()), returned(&p, p.entry()));
+    }
 }
 
 /// Whether the first four numbers a scale of an index gives all differ

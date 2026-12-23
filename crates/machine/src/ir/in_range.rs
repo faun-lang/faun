@@ -28,7 +28,7 @@ use super::definitions::Definitions;
 use super::hoist::tests;
 use super::model::Exit;
 use super::rewrite::{self, Pass, Rebuild};
-use super::unroll::{MOST_ROUNDS, grows};
+use super::unroll::MOST_ROUNDS;
 use super::{Binary, Builder, Class, Direction, Op, Program, Range, RegionId, Relation, ValueId};
 
 /// The most instructions a loop written twice may hold.
@@ -184,7 +184,7 @@ impl<'a> Walked<'a> {
     }
 
     /// Whether every round that does `work` goes on to the next, adding to
-    /// no buffer.
+    /// no buffer, which no vector does.
     fn runs_on(&self, work: RegionId) -> bool {
         let source = self.source;
         if source.every(work).any(grows) {
@@ -530,4 +530,17 @@ fn written(rebuild: &Rebuild<'_>, b: &mut Builder, before: &Before) -> ValueId {
             b.convert(*class, value)
         }
     }
+}
+
+/// Whether `op` adds to a buffer.
+const fn grows(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::BufferPush { .. }
+            | Op::BufferAppend { .. }
+            | Op::BufferPrepend { .. }
+            | Op::BufferExtend { .. }
+            | Op::BufferConcat { .. }
+            | Op::BufferReserve { .. }
+    )
 }
