@@ -25,7 +25,6 @@ pub(crate) fn highlight(code: &str, links: &Links, root: &str) -> String {
                 html.push_str(&escape(text).replace("-&gt;", arrow));
             }
         }
-        }
     }
     html
 }
