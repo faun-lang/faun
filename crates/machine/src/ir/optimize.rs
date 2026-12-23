@@ -173,11 +173,6 @@ fn branches(pruned: Program, word: Option<u16>, watch: Watch<'_>) -> Program {
     let pruned =
         super::select_compare::select_compares(&pruned).map_or(pruned, |folded| prune(&folded));
     watch("select-compares", &pruned);
-    // What only some paths read of an element is read on those.
-    let pruned = word
-        .and_then(|word_bits| super::late_fields::late_fields(&pruned, word_bits))
-        .unwrap_or(pruned);
-    watch("late-fields", &pruned);
     pruned
 }
 

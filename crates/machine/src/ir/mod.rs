@@ -94,7 +94,6 @@ mod in_range;
 mod inactive;
 mod index_sums;
 mod joined_loads;
-mod late_fields;
 mod late_release;
 mod late_steps;
 mod layout;
@@ -240,8 +239,6 @@ mod hoist_tests;
 mod in_range_tests;
 #[cfg(test)]
 mod interpreter_tests;
-#[cfg(test)]
-mod late_fields_tests;
 #[cfg(test)]
 mod late_steps_tests;
 #[cfg(test)]
