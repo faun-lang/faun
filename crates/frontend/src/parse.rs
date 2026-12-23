@@ -1,6 +1,6 @@
 use std::fmt;
 
-use super::ast::{Module, Span};
+use super::ast::{DiscardedValue, Module, Span};
 use super::diagnostic::{Advice, Advised, Diagnostic};
 use super::source::{Source, SourceId};
 
@@ -44,7 +44,7 @@ impl std::error::Error for ParseError {}
 /// # Errors
 ///
 /// Report syntax errors with one-based lines and columns, collecting those
-/// found by grammar recovery. Reject invalid literals and discarded pure values.
+/// found by grammar recovery. Reject invalid literals.
 pub fn parse(source: &str) -> Result<Module, ParseError> {
     parse_in(source, SourceId::DETACHED)
 }
@@ -56,19 +56,27 @@ pub fn parse(source: &str) -> Result<Module, ParseError> {
 ///
 /// # Errors
 ///
-/// Report syntax errors as [`parse`] does. Reject invalid literals and
-/// discarded pure values.
+/// Report syntax errors as [`parse`] does.
 ///
 /// # Panics
 ///
 /// Panics only on a target whose address space cannot represent a `u32` byte
 /// offset; such a target cannot hold a maximum-size accepted source.
 pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError> {
-    let module = faun_syntax::parse(source).map_err(|errors| parse_errors(source, errors))?;
+    let (module, discarded) =
+        faun_syntax::parse_to_resolve(source).map_err(|errors| parse_errors(source, errors))?;
+    let discarded = discarded.into_iter().map(|error| {
+        let error = error.into_inner();
+        DiscardedValue {
+            span: error.span,
+            message: error.message,
+        }
+    });
     Ok(Module {
         source: source_id,
         items: module.items,
         tree: module.tree,
+        discarded: discarded.collect(),
     })
 }
 

@@ -1,7 +1,7 @@
-error: this expression's result is discarded
+error: unknown name `println`
  --> a_line_prints_with_the_host.fn:2:3
   |
 2 |   println("hi")
-  |   ^^^^^^^^^^^^^ unused
+  |   ^^^^^^^
   |
-  = help: print a line with the host: `host.println!(…)`
+  = help: call it on the host: `host.println!("hi")`

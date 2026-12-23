@@ -1,7 +1,7 @@
-error: this expression's result is discarded
- --> an_if_line_whose_branch_answers_a_value_throws_it_away.fn:6:3
+error: mismatched types
+ --> an_if_line_whose_branch_answers_a_value_throws_it_away.fn:6:30
   |
 6 |   if n > 3 then (x = 1) else x + 1
-  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unused
-  |
-  = help: remove the line, or bind the value to a name
+  |                 -------      ^^^^^ expected `{}`, found `Nat`
+  |                 |
+  |                 expected because of this

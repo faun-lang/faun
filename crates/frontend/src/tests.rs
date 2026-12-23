@@ -653,11 +653,7 @@ fn requires_effect_for_discard() {
         "expect (\n  True\n  True\n)",
         "value(x) -> [(\n  x\n  x\n)]",
     ] {
-        let error = parse(source).unwrap_err();
-        assert!(
-            error.message.contains("result is discarded"),
-            "{source}: {error}"
-        );
+        assert!(!parse(source).unwrap().discarded.is_empty(), "{source}");
     }
     for source in [
         "value(x) -> (\n  f!(x)\n  x\n)",

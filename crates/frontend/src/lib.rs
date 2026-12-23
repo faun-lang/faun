@@ -394,6 +394,11 @@ fn resolve_after(
         &mut names.sites,
         &mut warnings,
     )?;
+    let discarded = loaded.modules.iter().zip(0..).flat_map(|(module, index)| {
+        let lines = module.syntax.discarded.iter();
+        lines.map(move |line| line.message.clone().at(ModuleId::new(index), line.span))
+    });
+    let discarded = discarded.collect();
     let mut cx = Context {
         sources: loaded.sources,
         symbols: loaded.symbols,
@@ -404,6 +409,7 @@ fn resolve_after(
         prelude,
         host: Some(host),
         warnings,
+        discarded,
     };
     if let Some(dbg) = dbg {
         debug::locate(&mut program, dbg, debug, &mut cx);

@@ -5,7 +5,7 @@
 
 use crate::ast::Span;
 use crate::blessed::PreludeIds;
-use crate::diagnostic::{Diagnostic, Location};
+use crate::diagnostic::{Diagnostic, Location, PassError};
 use crate::hir as h;
 use crate::host::HostIds;
 use crate::warnings::Warnings;
@@ -26,6 +26,8 @@ pub struct Context {
     /// The host is absent while checking the standard package alone.
     pub host: Option<HostIds>,
     pub(crate) warnings: Warnings,
+    /// Lines whose values nothing reads, reported once the types are right.
+    pub(crate) discarded: Vec<PassError>,
 }
 
 impl Context {

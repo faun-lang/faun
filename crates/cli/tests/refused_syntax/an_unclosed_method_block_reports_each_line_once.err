@@ -4,18 +4,18 @@ error: this `(` needs a closing `)`
 1 | Counter : {count: Nat}.(
   |                        ^
 
-error: this expression's result is discarded
- --> an_unclosed_method_block_reports_each_line_once.fn:4:15
+error: expected a new line, found `2`
+ --> an_unclosed_method_block_reports_each_line_once.fn:4:17
   |
 4 | double(n) -> (n 2)
-  |               ^ unused
+  |                 ^
   |
-  = help: remove the line, or bind the value to a name
+  = help: write a call's arguments in parentheses: `n(2)`
 
-error: this expression's result is discarded
- --> an_unclosed_method_block_reports_each_line_once.fn:5:15
+error: expected a new line, found `3`
+ --> an_unclosed_method_block_reports_each_line_once.fn:5:17
   |
 5 | triple(n) -> (n 3)
-  |               ^ unused
+  |                 ^
   |
-  = help: remove the line, or bind the value to a name
+  = help: write a call's arguments in parentheses: `n(3)`

@@ -356,7 +356,11 @@ impl ClauseResolver<'_> {
             self.binding_context = BindingContext::Binding;
             let pattern = match pattern {
                 Some(pattern) => self.binding_pattern(pattern),
-                None if tree.is_effect_call(value, self.source) => {
+                // A discarded value may have any type here. It is reported
+                // once the types are right.
+                None if tree.is_effect_call(value, self.source)
+                    || !tree.may_stand_alone(value, self.source) =>
+                {
                     self.pattern_written(&s::Pattern::Wild(tree[value].span))
                 }
                 None => self.pattern_written(&s::Pattern::Record {

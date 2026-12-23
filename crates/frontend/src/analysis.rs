@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use faun_diagnostics::PassErrors;
+
 use crate::context::Context;
 use crate::host::Main;
 use crate::library::{LoadedWithLibrary, Types};
@@ -150,6 +152,8 @@ pub(crate) fn check_program(
     typed.extend(inferred.program);
     let coverage = exhaustive::check(&typed, from, &inferred.visible_constructors, cx);
     cx.report(coverage)?;
+    let discarded = std::mem::take(&mut cx.discarded);
+    cx.report(PassErrors::from(discarded).finish())?;
     Ok(Types {
         environment: inferred.environment,
         typed,

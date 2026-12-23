@@ -787,6 +787,13 @@ impl Tree {
         }
     }
 
+    pub(crate) fn blocks(&self) -> impl Iterator<Item = Run<Statement>> + '_ {
+        self.exprs.iter().filter_map(|expr| match expr.kind {
+            ExprKind::Block(lines) => Some(lines),
+            _ => None,
+        })
+    }
+
     /// Only the parser needs the suspects.
     pub(crate) fn forget_suspects(&mut self) {
         self.suspects = Vec::new();

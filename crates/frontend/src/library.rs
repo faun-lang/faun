@@ -162,6 +162,7 @@ impl Library {
             prelude,
             host: None,
             warnings: Warnings::default(),
+            discarded: Vec::new(),
         };
         Ok(crate::ResolvedProgram {
             program,

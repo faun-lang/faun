@@ -15,7 +15,7 @@ use super::ast::{
     MethodItem, Name, NumeralKind, Pattern, PatternField, PatternId, Results, Run, SignatureDecl,
     Span, Statement, StringPart, Tree, Type, TypeId, UnaryOp, WrittenArrow,
 };
-use super::discarded::discarded;
+use super::discarded::{Discard, discarded};
 use super::error::{LateCheck, SyntaxError};
 use faun_diagnostics::syntax::conditions::{self, Skipped, Test};
 use faun_diagnostics::syntax::definitions::{self, FileItem};
@@ -631,20 +631,43 @@ fn statement(tree: &mut Tree, line: Written, source: &str) -> Result<Statement, 
     })
 }
 
-fn reject_discarded_values(
-    tree: &Tree,
-    lines: &[Statement],
-    source: &str,
-) -> Result<(), SyntaxError> {
-    for &line in lines {
-        let Statement::Value(value) = line else {
-            continue;
+/// The lines of the tree's blocks whose values nothing reads, in source order.
+pub(crate) fn discarded_values(tree: &Tree, source: &str) -> Vec<Discard> {
+    let mut discards: Vec<_> = tree
+        .blocks()
+        .flat_map(|lines| BlockLines::of(&tree[lines]).before)
+        .filter_map(|&line| match line {
+            Statement::Value(value) if !tree.may_stand_alone(value, source) => {
+                Some(discarded(tree, value, source))
+            }
+            _ => None,
+        })
+        .collect();
+    discards.sort_by_key(|discard| discard.error.span);
+    discards
+}
+
+struct BlockLines<'a> {
+    /// The lines that run before the result or the first early return.
+    before: &'a [Statement],
+    result: Option<ExprId>,
+    first_return: Option<usize>,
+}
+
+impl<'a> BlockLines<'a> {
+    fn of(lines: &'a [Statement]) -> Self {
+        let first_return = lines.iter().position(|line| line.is_early_return());
+        let (before, result) = match (first_return, lines.split_last()) {
+            (Some(first_return), _) => (&lines[..first_return], None),
+            (None, Some((&Statement::Value(result), before))) => (before, Some(result)),
+            (None, _) => (lines, None),
         };
-        if !tree.may_stand_alone(value, source) {
-            return Err(discarded(tree, value, source));
+        Self {
+            before,
+            result,
+            first_return,
         }
     }
-    Ok(())
 }
 
 /// Only an effect, or a lambda, which has no `clause`, may take a callback
@@ -959,13 +982,11 @@ fn body_expressions(tree: &Tree, body: ExprId, source: &str) -> Result<(), Synta
 }
 
 fn lines_expressions(tree: &Tree, lines: &[Statement], source: &str) -> Result<(), SyntaxError> {
-    let first_return = lines.iter().position(|line| line.is_early_return());
-    let (bound, result) = match (first_return, lines.split_last()) {
-        (Some(first_return), _) => (&lines[..first_return], None),
-        (None, Some((&Statement::Value(result), before))) => (before, Some(result)),
-        (None, _) => (lines, None),
-    };
-    reject_discarded_values(tree, bound, source)?;
+    let BlockLines {
+        before: bound,
+        result,
+        first_return,
+    } = BlockLines::of(lines);
     for line in bound {
         if let Statement::Value(value) | Statement::Binding { value, .. } = *line {
             expression(tree, value, source, Placement::Whole)?;
