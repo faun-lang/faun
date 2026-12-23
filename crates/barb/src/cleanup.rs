@@ -7,6 +7,8 @@
 //! Clearing a slot before updating its element can also let the element reuse
 //! its buffer. The rewrite requires that no remaining view retain the slot.
 
+use std::cell::OnceCell;
+
 use super::facts::Recognised;
 use super::program::FunctionBody;
 use super::terms::TermArena;
@@ -362,33 +364,40 @@ struct Order {
     tail: ExprId,
     base: usize,
     sites: Vec<Option<usize>>,
-    reads: Vec<Vec<usize>>,
-    tail_reads: Vec<usize>,
+    /// The outer locals each binding reads, then the tail, with what is sunk
+    /// into them. Only a body that writes a sequence asks.
+    reads: OnceCell<Vec<Vec<usize>>>,
 }
 
 impl Order {
     fn new(program: &Program, body: Body, base: usize, sites: Vec<Option<usize>>) -> Self {
-        let bindings = program.bindings(body.bindings).to_vec();
-        let mut reads = vec![vec![]; bindings.len()];
-        let mut tail_reads = vec![];
-        free_reads(program, body.tail, base + bindings.len(), &mut tail_reads);
-        for (index, &id) in bindings.iter().enumerate() {
-            match sites[index] {
-                Some(site) if site < bindings.len() => {
-                    free_reads(program, id, base + index, &mut reads[site]);
-                }
-                Some(_) => free_reads(program, id, base + index, &mut tail_reads),
-                None => {}
-            }
-        }
         Self {
-            bindings,
+            bindings: program.bindings(body.bindings).to_vec(),
             tail: body.tail,
             base,
             sites,
-            reads,
-            tail_reads,
+            reads: OnceCell::new(),
         }
+    }
+
+    /// What the binding at `index` reads, or the tail after them all.
+    fn reads(&self, program: &Program, index: usize) -> &[usize] {
+        let reads = self.reads.get_or_init(|| {
+            let tail = self.bindings.len();
+            let mut reads = vec![vec![]; tail + 1];
+            free_reads(program, self.tail, self.base + tail, &mut reads[tail]);
+            for (index, &id) in self.bindings.iter().enumerate() {
+                if let Some(site) = self.sites[index] {
+                    free_reads(program, id, self.base + index, &mut reads[site.min(tail)]);
+                }
+            }
+            reads
+        });
+        &reads[index]
+    }
+
+    fn tail_reads(&self, program: &Program, local: usize) -> bool {
+        self.reads(program, self.bindings.len()).contains(&local)
     }
 
     /// Move dependent reads before a sequence write when possible so the write
@@ -407,7 +416,7 @@ impl Order {
             }
             for &Atom(written) in program.atoms(args) {
                 let written = written.index();
-                if self.tail_reads.contains(&written) {
+                if self.tail_reads(program, written) {
                     continue;
                 }
                 if let Some(moved) = self.moved(
@@ -448,7 +457,8 @@ impl Order {
         loop {
             for &index in &order[at + 1..] {
                 if !moved.contains(&index)
-                    && self.reads[index]
+                    && self
+                        .reads(program, index)
                         .iter()
                         .any(|r| dependent_locals.contains(r))
                 {
@@ -471,11 +481,11 @@ impl Order {
                     .is_some_and(|a| dependent_locals.contains(&a.0.index()))
             {
                 dependent_locals.push(self.base + index);
-                if self.tail_reads.contains(&(self.base + index)) {
+                if self.tail_reads(program, self.base + index) {
                     return None;
                 }
             }
-            self.needed(order, at, index, &mut moved)?;
+            self.needed(program, order, at, index, &mut moved)?;
         }
         (!moved.is_empty()).then_some(moved)
     }
@@ -555,8 +565,8 @@ impl Order {
         let tail = self.bindings.len();
         let mut later = order[view.last + 1..].iter().copied().chain([tail]);
         let mut others =
-            later.any(|index| index != site.binding && self.reads(index).contains(&local));
-        let reads = self.reads(site.binding);
+            later.any(|index| index != site.binding && self.reads(program, index).contains(&local));
+        let reads = self.reads(program, site.binding);
         others |= reads.iter().any(|r| view.locals.contains(r));
         (!others && !arm_reads(program, &site, local)).then_some(Emptied {
             after: site.arm.is_none().then(|| order[view.last]),
@@ -599,7 +609,7 @@ impl Order {
         let mut after = read;
         for (between, &index) in order.iter().enumerate().take(range.end).skip(read + 1) {
             if self
-                .reads(index)
+                .reads(program, index)
                 .iter()
                 .any(|r| dependent_locals.contains(r))
             {
@@ -617,18 +627,15 @@ impl Order {
         }
     }
 
-    fn reads(&self, index: usize) -> &[usize] {
-        self.reads.get(index).unwrap_or(&self.tail_reads)
-    }
-
     fn needed(
         &self,
+        program: &Program,
         order: &[usize],
         at: usize,
         index: usize,
         moved: &mut Vec<usize>,
     ) -> Option<()> {
-        for &read in &self.reads[index] {
+        for &read in self.reads(program, index) {
             let Some(site) = read.checked_sub(self.base).and_then(|at| self.sites[at]) else {
                 continue;
             };
