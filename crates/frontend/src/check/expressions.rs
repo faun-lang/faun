@@ -5,7 +5,7 @@ use super::{
     JoinConstraint, JoinKind, MethodCall, MethodName, Mismatch, ModuleId, ModuleSite, Notation,
     PassError, PendingBare, PendingClosing, PendingNumeral, PendingUpdate, Reach, Scheme, Sign,
     Symbol, Ty, TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View, binary_member, blessed,
-    collect_pattern_locals, h, names_a_function, test_in, unary_member,
+    collect_pattern_locals, h, names_a_function, show, test_in, unary_member,
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
@@ -184,16 +184,23 @@ impl Checker<'_> {
         owner: Symbol,
         constructor: Symbol,
     ) -> PassError {
-        let field = pending
-            .fields
-            .first()
-            .map_or("x", |(name, _)| self.symbols.text(*name));
-        records::unnamed_wrapper(WrapperCopy {
+        let copy = WrapperCopy {
             owner: self.symbols.spelling(owner),
             constructor: self.symbols.spelling(constructor),
-            field,
-        })
-        .at(pending.at.module, pending.base.span)
+            copied: ModuleSite {
+                module: pending.at.module,
+                span: pending.base.span,
+            },
+        };
+        let built = self
+            .env
+            .record_wrappers
+            .iter()
+            .find(|(_, wraps)| Some(**wraps) == pending.constructor);
+        match built {
+            Some((built, _)) => records::other_wrapper(copy, self.symbols.spelling(*built)),
+            None => records::unnamed_wrapper(copy, pending.at.span),
+        }
     }
 
     /// Point at the field whose value has another type, or at a copied value
@@ -225,10 +232,42 @@ impl Checker<'_> {
             })
             // The update inside a path has the span of the whole one.
             .find(|error| error.at != ModuleSite { module, span });
-        replaced.map_or_else(
-            || self.mismatch(module, span, &copied.ty, &shape, reason),
-            |error| self.explain(error, module, Cause::Containing(copied), None),
-        )
+        if let Some(error) = replaced {
+            return self.explain(error, module, Cause::Containing(copied), None);
+        }
+        if let Some((field, ty)) = self.field_without_fields(shape, copied.ty) {
+            let field = self.symbols.text(field);
+            let shown = show(ty, &self.names);
+            let error = match self.record_wrapper(ty) {
+                Some((_, wrapper)) => {
+                    records::path_through_wrapper(field, &shown, self.symbols.spelling(wrapper))
+                }
+                None => records::path_through(field, &shown),
+            };
+            return self.mark_word(error.at(module, span), field);
+        }
+        let error = self.mismatch(module, span, &copied.ty, &shape, reason);
+        self.mark_missing(error, reason)
+    }
+
+    /// The field that a path in an update goes through and that is no record
+    /// in the copied value, with its type.
+    fn field_without_fields(&self, written: Ty, had: Ty) -> Option<(Symbol, Ty)> {
+        let (View::Record(written, _), View::Record(had, _)) = (
+            self.env.infer.resolve(written).view(),
+            self.env.infer.resolve(had).view(),
+        ) else {
+            return None;
+        };
+        written.iter().find_map(|(name, inner)| {
+            let inner = self.env.infer.resolve(*inner);
+            let ty = self.env.infer.resolve(*entry(had, *name)?);
+            match (inner.view(), ty.view()) {
+                (View::Record(..), View::Record(..)) => self.field_without_fields(inner, ty),
+                (View::Record(_, Some(_)), View::Named(..)) => Some((*name, ty)),
+                _ => None,
+            }
+        })
     }
 
     /// Check an update against the record it copies, which is the record a

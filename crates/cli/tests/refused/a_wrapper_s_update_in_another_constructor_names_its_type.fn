@@ -1,0 +1,4 @@
+Line : {from: Nat, to: Nat}
+
+reversed : Line -> Result(Line, Str)
+reversed(line) -> Ok({to: line.from, *line})

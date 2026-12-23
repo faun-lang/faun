@@ -522,8 +522,12 @@ impl Checker<'_> {
         matched: &Ty,
         pattern: &Ty,
     ) -> Result<(), PassError> {
-        self.unify_at(module, span, pattern, matched)
-            .map_err(|error| self.explain_recorded(error, ModuleSite { module, span }, None))
+        let at = ModuleSite { module, span };
+        self.env.infer.unify(*pattern, *matched).map_err(|reason| {
+            let error = self.mismatch(module, span, pattern, matched, &reason);
+            let error = self.explain_recorded(error, at, None);
+            self.mark_missing(error, &reason)
+        })
     }
 
     pub(super) fn mismatch(
@@ -553,12 +557,12 @@ impl Checker<'_> {
         };
         match self.missing_constructor(module, actual, expected) {
             Some(MissingConstructor::Unimported(unimported)) => {
-                return self.not_imported(ModuleSite { module, span }, unimported);
+                let error = self.not_imported(ModuleSite { module, span }, unimported);
+                return self.mark_word(error, self.symbols.text(unimported.spelling));
             }
             Some(MissingConstructor::Undeclared { owner, tag }) => {
-                return self
-                    .undeclared_constructor(module, owner, tag)
-                    .at(module, span);
+                let error = self.undeclared_constructor(module, owner, tag);
+                return self.mark_word(error.at(module, span), self.symbols.text(tag));
             }
             None => {}
         }

@@ -142,6 +142,7 @@ mod render;
 mod ty;
 mod unify;
 mod unimported;
+mod written;
 
 use cause::{Callee, Cause, TypedSpan};
 use circular::Untyped;
@@ -314,15 +315,7 @@ pub(crate) fn type_check_after(
     let dbg_shown = cx.host.as_ref().and_then(|host| host.dbg_shown);
     cx.report(effects::check(&program, &cx.symbols, dbg_shown))?;
 
-    let checker = cx.report(Checker::declare_program(
-        environment,
-        &program,
-        earlier,
-        &cx.symbols,
-        &cx.prelude,
-        &cx.sites,
-        &cx.package,
-    ))?;
+    let checker = cx.report(Checker::declare_program(environment, &program, earlier, cx))?;
     let inferred = checker.infer().map_err(|errors| {
         errors.map(|error| {
             let text = cx.source(error.at.module).text();
@@ -710,6 +703,8 @@ fn passable(ty: &h::Type) -> bool {
 struct Checker<'a> {
     program: &'a n::Program,
     earlier: &'a HashMap<Symbol, n::Data>,
+    /// The source text, which an error quotes and marks parts of.
+    cx: &'a Context,
     symbols: &'a Symbols,
     prelude: &'a PreludeIds,
     sites: &'a h::Sites,

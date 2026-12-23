@@ -2,6 +2,6 @@ error: type `Result` has no constructor `Err`
  --> another_language_s_constructor_is_recognized.fn:2:14
   |
 2 | halved(0) -> Err("nothing to halve")
-  |              ^^^^^^^^^^^^^^^^^^^^^^^
+  |              ^^^
   |
   = help: did you mean `Error`?

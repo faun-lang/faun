@@ -2,7 +2,7 @@ error: constructor `Counter` is private to `counter`
  --> a_sealed_type_s_record_is_not_matched_outside_its_module/main.fn:4:7
   |
 4 | count(Counter({count, *})) -> count
-  |       ^^^^^^^^^^^^^^^^^^^
+  |       ^^^^^^^
   |
   = note: `counter` exports `Counter` without its constructors
   = help: export its constructors from `counter`: `export {Counter.*}`

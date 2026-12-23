@@ -12,11 +12,11 @@ use super::{
     UnsignedMethod, Untyped, first_order, has_hole, passable,
 };
 use crate::ast::Span;
-use crate::blessed::PreludeIds;
+use crate::context::Context;
 use crate::declarations as n;
 use crate::diagnostic::{PassError, defect};
 use crate::hir as h;
-use crate::{ModuleId, Symbol, Symbols};
+use crate::{ModuleId, Symbol};
 use faun_diagnostics::{PassErrors, function_values, signatures};
 
 impl<'a> Checker<'a> {
@@ -25,21 +25,19 @@ impl<'a> Checker<'a> {
         environment: Environment,
         program: &'a n::Program,
         earlier: &'a HashMap<Symbol, n::Data>,
-        symbols: &'a Symbols,
-        prelude: &'a PreludeIds,
-        sites: &'a h::Sites,
-        package: &'a [ModuleId],
+        cx: &'a Context,
     ) -> Result<Self, PassErrors> {
         let mut checker = Self {
             program,
             earlier,
-            symbols,
-            prelude,
-            sites,
-            package,
+            cx,
+            symbols: &cx.symbols,
+            prelude: &cx.prelude,
+            sites: &cx.sites,
+            package: &cx.package,
             env: environment,
             untyped: Untyped::default(),
-            names: TypeNames::new(symbols),
+            names: TypeNames::new(&cx.symbols),
             work: InferenceWork::default(),
         };
         let mut errors = PassErrors::default();
