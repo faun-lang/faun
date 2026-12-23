@@ -2568,6 +2568,96 @@ fn consecutive_appends_reserve_only_an_unobserved_run() {
     }
 }
 
+/// What a test does between two appends to a list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Between {
+    /// Reads another list, in one arm of a branch.
+    Reads,
+    /// Gives up another list.
+    Releases,
+    /// Calls a function, which could do anything.
+    Calls,
+}
+
+impl Between {
+    /// The number to append next, given another list that starts with 2.
+    fn number(
+        self,
+        b: &mut Builder<'_>,
+        shape: ShapeId,
+        other: [ValueId; 2],
+        asked: FunctionId,
+    ) -> ValueId {
+        let word = Class::Word;
+        let two = b.constant(word, 2);
+        match self {
+            Self::Reads => {
+                let held = b.buffer_field(word, shape, other.into(), 0);
+                let is_two = b.compare(Relation::Equal, held, two);
+                let read = |b: &mut Builder<'_>| {
+                    let again = b.buffer_field(word, shape, other.into(), 0);
+                    b.yield_(&[again]);
+                };
+                b.if_(is_two, &[word], read, |b| b.yield_(&[held]))[0]
+            }
+            Self::Releases => {
+                b.release(other[0]);
+                two
+            }
+            Self::Calls => b.call_one(asked, &[]),
+        }
+    }
+}
+
+fn appending_around(between: Between) -> (Program, FunctionId) {
+    let word = Class::Word;
+    let (mut p, main) = test_support::program("main");
+    let shape = p.shape(&[word]);
+    let asked = p.declare("asked", &[], &[word]);
+    p.define(asked, |b, _| {
+        let answer = b.constant(word, 9);
+        b.ret(&[answer]);
+    });
+    p.define(main, |b, _| {
+        let [zero, one, two] = [0, 1, 2].map(|n| b.constant(word, n));
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let empty = BufferSlice::new(empty, zero, zero);
+        let other = b.buffer_push(empty, shape, &[two]);
+        let [first, from] = b.buffer_append(empty, shape, &[one]);
+        let number = between.number(b, shape, other, asked);
+        let [second, start] = b.buffer_append(BufferSlice::new(first, from, one), shape, &[number]);
+        let at = b.binary(Binary::Add, start, one);
+        let read = b.buffer_field(word, shape, [second, at].into(), 0);
+        b.ret(&[read]);
+    });
+    (p, main)
+}
+
+#[test]
+fn a_run_of_appends_goes_on_past_what_leaves_its_list_alone() {
+    for (between, batches, answer) in [
+        (Between::Reads, vec![2], 2_u8),
+        (Between::Releases, vec![2], 2),
+        (Between::Calls, vec![], 9),
+    ] {
+        let (p, main) = appending_around(between);
+        let found = reserved::reserved(&p, |_| true);
+        let counts: Vec<_> = found.batches.values().copied().collect();
+        assert_eq!(counts, batches, "{between:?}");
+        if between == Between::Releases {
+            // Legalization writes the releases itself.
+            continue;
+        }
+        for bits in [16, 32, 64] {
+            let config = fixed_heap(bits, 512);
+            let legalized = legalize(&p, config).unwrap();
+            let evaluation = run(&legalized, main, &[], bits);
+            assert_eq!(evaluation.returned(), Some(&[BigUint::from(answer)][..]));
+            no_live_objects(&legalized, &evaluation, config);
+        }
+    }
+}
+
 /// Elements pushed one after another onto the empty list go in one buffer,
 /// asked for once with room for all of them. A push reading the list before
 /// it ends the run there, and what follows grows the list as before.
