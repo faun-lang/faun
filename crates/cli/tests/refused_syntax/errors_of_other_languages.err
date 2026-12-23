@@ -29,3 +29,11 @@ error: unknown keyword `new`
   |             ^^^
   |
   = help: remove it: `Point(x)`
+
+error: unknown keyword `try`
+ --> errors_of_other_languages.fn:6:3
+  |
+6 |   try (half(x)) catch (x)
+  |   ^^^
+  |
+  = help: return an `Error` early with `?` after a call, or match its result: `value is (Ok(x) then … Error(e) then …)`

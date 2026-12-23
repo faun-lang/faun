@@ -156,6 +156,17 @@ pub fn decimal_needs_fraction(whole: &str, exponent: &str) -> Message {
         .help(format!("write `{whole}.0{exponent}`"))
 }
 
+/// A string's closing quote with other code against it, `"a "b" c"`. The
+/// quoted text is after a `{` in `"{f("b")}"`.
+#[must_use]
+pub fn quote_ends_string(is_in_braces: bool) -> Message {
+    Message::new("this quote ends the string").help(if is_in_braces {
+        "bind the value on the line above, and write its name: `${name}`"
+    } else {
+        r#"write a quote inside the string as `\"`"#
+    })
+}
+
 /// A quote, a `#` or a brace, `written`, in a string's `${…}`.
 #[must_use]
 pub fn splice_cannot_contain(written: &str) -> Message {

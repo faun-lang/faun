@@ -179,18 +179,9 @@ impl Unexpected<'_> {
                 literals::splice_cannot_contain(token.text(self.source)),
             ),
             Kind::Bar if self.expects("an expression") => self.misplaced_lambda(token),
-            Kind::RParen if self.is_unopened() => {
-                SyntaxError::new(token.span(), tokens::unopened(")", "("))
-            }
-            Kind::RBracket if self.is_unopened() => {
-                SyntaxError::new(token.span(), tokens::unopened("]", "["))
-            }
-            Kind::RBrace if self.is_unopened() => {
-                SyntaxError::new(token.span(), tokens::unopened("}", "{"))
-            }
-            kind if kind.is_closing() && self.follows_operand() && self.is_mismatched() => {
-                self.mismatched(token)
-            }
+            kind if kind.is_closing() => self
+                .misplaced_closing(token)
+                .unwrap_or_else(|| self.other(token)),
             Kind::Eof => self.end_of_file(token),
             _ if self.ends_line_before(token) => {
                 let end = self.tokens[self.at - 1].end;
@@ -201,6 +192,37 @@ impl Unexpected<'_> {
             }
             _ => self.other(token),
         }
+    }
+
+    fn misplaced_closing(&self, token: Token) -> Option<SyntaxError> {
+        if token.kind == Kind::RParen
+            && self.kind(-1) == Some(Kind::LParen)
+            && self.expects("an expression")
+        {
+            return self.empty_parentheses();
+        }
+        if self.is_unopened() {
+            let open = match token.kind {
+                Kind::RBracket => "[",
+                Kind::RBrace => "{",
+                _ => "(",
+            };
+            let message = tokens::unopened(token.text(self.source), open);
+            return Some(SyntaxError::new(token.span(), message));
+        }
+        (self.follows_operand() && self.is_mismatched()).then(|| self.mismatched(token))
+    }
+
+    /// `()` as a value, or as the parameters of another language's lambda.
+    fn empty_parentheses(&self) -> Option<SyntaxError> {
+        let message = match self.kind(1) {
+            Some(Kind::Arrow | Kind::FatArrow) if self.begins_argument(self.at - 1) => {
+                expressions::lambda_needs_parameter()
+            }
+            Some(Kind::Arrow | Kind::FatArrow) => return None,
+            _ => expressions::empty_parentheses(),
+        };
+        Some(SyntaxError::new(self.span(-1, 0), message))
     }
 
     fn misplaced_lambda(&self, token: Token) -> SyntaxError {

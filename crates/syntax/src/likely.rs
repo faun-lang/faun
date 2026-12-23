@@ -1,5 +1,6 @@
 //! Recognizes other languages' habits at a token that Faun has, but not there.
 
+use super::ast::Span;
 use super::error::SyntaxError;
 use super::foreign::{C_TYPES, PRINTERS};
 use super::grammar::is_name;
@@ -8,12 +9,19 @@ use super::nearby::is_short;
 use super::unexpected::Unexpected;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::foreign::{self, ArmComma, Chosen, Index};
+use faun_diagnostics::syntax::{definitions, literals};
+
+/// What a help names the members of a tuple that has no names for them.
+const MEMBERS: [&str; 3] = ["first", "second", "third"];
 
 impl Unexpected<'_> {
     /// A mistake at a token that Faun has, but not here.
     pub(crate) fn likely_mistake(&self) -> Option<SyntaxError> {
         let kind = self.kind(0)?;
         let open = self.opener();
+        if let Some(error) = self.string_mistake(kind) {
+            return Some(error);
+        }
         self.import_mistake(kind)
             .or_else(|| self.binding_mistake(kind))
             .or_else(|| self.definition_mistake(kind, open))
@@ -21,6 +29,55 @@ impl Unexpected<'_> {
             .map(|message| SyntaxError::new(self.span(0, 0), message))
             .or_else(|| self.branch_mistake(kind, open))
             .or_else(|| self.value_mistake(kind, open))
+    }
+
+    /// `f"text"`, `import "module"` or code against a string's closing quote.
+    fn string_mistake(&self, kind: Kind) -> Option<SyntaxError> {
+        if self.touches(-1) && self.kind(-1) == Some(Kind::StrEnd) {
+            let is_code = is_name(kind) || matches!(kind, Kind::Number | Kind::StrStart);
+            return is_code.then(|| {
+                SyntaxError::new(
+                    self.span(-1, -1),
+                    literals::quote_ends_string(self.string_has_open_brace()),
+                )
+            });
+        }
+        if kind != Kind::StrStart {
+            return None;
+        }
+        let string = self
+            .closing_of(self.at)
+            .and_then(|close| self.code(self.at, close));
+        if self.kind(-1) == Some(Kind::Ident) && self.text(-1) == "f" && self.touches(-1) {
+            let written = string.and_then(with_splices);
+            return Some(SyntaxError::new(
+                self.span(-1, -1),
+                foreign::string_with_prefix(written.as_deref()),
+            ));
+        }
+        if self.at == self.line + 1 && self.tokens[self.line].kind == Kind::KwImport {
+            let end = self.closing_of(self.at).unwrap_or(self.at);
+            return Some(SyntaxError::new(
+                self.tokens[self.at].span().through(self.tokens[end].span()),
+                foreign::import_of_string(string.and_then(module_of_path).as_deref()),
+            ));
+        }
+        None
+    }
+
+    /// Whether the string before the token ends inside a `{` of its text.
+    fn string_has_open_brace(&self) -> bool {
+        let text = self
+            .at
+            .checked_sub(1)
+            .and_then(|end| Some((self.opening_of(end)?, end)))
+            .map_or("", |(start, end)| {
+                self.tokens[start]
+                    .span()
+                    .through(self.tokens[end].span())
+                    .text(self.source)
+            });
+        text.rfind('{') > text.rfind('}')
     }
 
     fn import_mistake(&self, kind: Kind) -> Option<Message> {
@@ -36,9 +93,8 @@ impl Unexpected<'_> {
                 let module = (self.text_at(from) == "from")
                     .then(|| self.rest_of_row(from + 1))
                     .flatten()
-                    .map(|module| module.trim_matches('"'))
-                    .filter(|module| module.split('.').all(is_field_name));
-                foreign::import_without_module(module, names(self.at).as_deref())
+                    .and_then(module_of_path);
+                foreign::import_without_module(module.as_deref(), names(self.at).as_deref())
             }
             Kind::KwImport if kind == Kind::LBrace && self.kind(-1) == Some(Kind::Dot) => {
                 foreign::import_with_dot(module(self.at - 2), names(self.at).as_deref())
@@ -50,7 +106,7 @@ impl Unexpected<'_> {
                 let alias = self.kind(1).is_some_and(is_name).then(|| self.text(1))?;
                 match self.opener() {
                     Some(_) => foreign::imported_name_with_as(self.text(-1), alias),
-                    None => foreign::import_with_as(self.text(-1), alias),
+                    None => foreign::import_with_as(module(self.at - 1)),
                 }
             }
             Kind::KwExport if begins && is_name(kind) => {
@@ -125,15 +181,7 @@ impl Unexpected<'_> {
         let name = first.text(self.source);
         let follows_name = self.at == self.line + 1 && self.expects("`=`");
         match kind {
-            Kind::Colon
-                if open == Some(self.line + 1)
-                    && self.kind_at(self.line + 1) == Kind::CallParen =>
-            {
-                let signature = self
-                    .written_signature()
-                    .unwrap_or_else(|| format!("{name} : (…) -> …"));
-                Some(foreign::parameter_with_type(self.text(-1), &signature))
-            }
+            Kind::Colon => self.typed_name(open?),
             Kind::LBrace if self.expects("`->`") && self.expects("`=`") => {
                 let head = self.at.checked_sub(1);
                 let head = head.and_then(|last| self.code(self.line, last));
@@ -169,21 +217,58 @@ impl Unexpected<'_> {
         })
     }
 
+    /// `a: A` in the head of a function, or in its signature, whose bracket is
+    /// at `open`.
+    fn typed_name(&self, open: usize) -> Option<Message> {
+        let name = self.text_at(self.line);
+        let first = self.line + 1;
+        if open == first && self.kind_at(first) == Kind::CallParen {
+            let signature = self
+                .written_signature()
+                .unwrap_or_else(|| format!("{name} : (…) -> …"));
+            return Some(foreign::parameter_with_type(self.text(-1), &signature));
+        }
+        let is_signature = matches!(self.kind_at(self.line), Kind::Ident | Kind::EffectIdent)
+            && self.kind_at(first) == Kind::Colon
+            && self.kind_at(open) == Kind::LParen;
+        (is_signature && open == first + 1 && self.kind(-1) == Some(Kind::Ident))
+            .then(|| self.named_types(open))
+    }
+
+    /// `f : (a: A, b: B) -> C`, whose `(` is at `open`.
+    fn named_types(&self, open: usize) -> Message {
+        let arrow = self
+            .closing_of(open)
+            .map(|close| close + 1)
+            .filter(|&at| matches!(self.kind_at(at), Kind::Arrow | Kind::FatArrow));
+        let result = arrow.and_then(|arrow| self.rest_of_row(arrow + 1));
+        let types = || {
+            let parameters = self.typed_parameters(open)?;
+            Some(format!("{parameters} {} {}", self.text_at(arrow?), result?))
+        };
+        definitions::signature_with_parameters(self.text_at(self.line), types().as_deref(), result)
+    }
+
+    /// `(A, B)` for `(a: A, b: B)`, which begins at `open`.
+    fn typed_parameters(&self, open: usize) -> Option<String> {
+        let types = self
+            .split(open + 1, self.closing_of(open)?, Kind::Comma)
+            .into_iter()
+            .filter(|&(first, end)| first < end)
+            .map(|(first, end)| self.typed_parameter(first, end))
+            .collect::<Option<Vec<_>>>()?;
+        Some(match &types[..] {
+            [only] if !only.contains("->") => only.clone(),
+            _ => format!("({})", types.join(", ")),
+        })
+    }
+
     /// `f : (A, B) -> C` for `f(a: A, b: B) -> C {`, or with `…` for a result
     /// that is not written.
     fn written_signature(&self) -> Option<String> {
         let open = self.line + 1;
         let close = self.closing_of(open)?;
-        let types = self
-            .split(open + 1, close, Kind::Comma)
-            .into_iter()
-            .filter(|&(first, end)| first < end)
-            .map(|(first, end)| self.typed_parameter(first, end))
-            .collect::<Option<Vec<_>>>()?;
-        let grouped = match &types[..] {
-            [only] => only.clone(),
-            _ => format!("({})", types.join(", ")),
-        };
+        let grouped = self.typed_parameters(open)?;
         let row_end = self.row_end(close);
         let is_result = matches!(self.kind_at(close + 1), Kind::Arrow | Kind::Colon)
             && self.kind_at(close + 2) == Kind::TypeIdent;
@@ -418,13 +503,16 @@ impl Unexpected<'_> {
                 self.bar_in_braces().map(here)
             }
             Kind::Eq if open_kind == Some(Kind::LBrace) && self.kind(-1) == Some(Kind::Ident) => {
-                let value = self
-                    .expression_end(self.at + 1)
-                    .and_then(|last| self.translated(self.at + 1, last));
-                Some(here(foreign::field_with_equals(
-                    self.text(-1),
-                    value.as_deref(),
-                )))
+                Some(here(self.field_with_equals()))
+            }
+            Kind::Eq
+                if open_kind == Some(Kind::CallParen)
+                    && self.name_bound_in_lambda(self.at).is_some() =>
+            {
+                self.binding_in_lambda().map(here)
+            }
+            Kind::Eq | Kind::Colon if open_kind == Some(Kind::CallParen) => {
+                self.named_argument(open?)
             }
             Kind::Plus if !self.follows_operand() && self.begins_operand(1) => {
                 Some(here(foreign::plus_sign(self.operand_from(self.at + 1))))
@@ -436,15 +524,72 @@ impl Unexpected<'_> {
                 self.copy_with_dots(open?)
             }
             Kind::StrStart | Kind::Number | Kind::Char
-                if open_kind == Some(Kind::LBrace)
-                    && self.expects("a name")
-                    && self.kind_at(self.key_end()? + 1) == Kind::Colon =>
+                if open_kind == Some(Kind::LBrace) && self.is_key() =>
             {
                 self.record_with_keys(open?)
             }
             Kind::LParen => self.spaced_call().map(here),
             _ => self.python_lambda().or_else(|| self.spaced_argument()),
         }
+    }
+
+    fn field_with_equals(&self) -> Message {
+        let value = self
+            .expression_end(self.at + 1)
+            .and_then(|last| self.translated(self.at + 1, last));
+        foreign::field_with_equals(self.text(-1), value.as_deref())
+    }
+
+    /// `|x| total = total + x`. A name that its own value does not read is
+    /// bound in the lambda, not changed.
+    fn binding_in_lambda(&self) -> Option<Message> {
+        let name = self.name_bound_in_lambda(self.at)?;
+        let last = self.expression_end(self.at + 1)?;
+        let value = self.translated(self.at + 1, last)?;
+        let reads_itself = (self.at + 1..=last)
+            .any(|at| self.kind_at(at) == Kind::Ident && self.text_at(at) == name);
+        reads_itself.then(|| self.lambda_changes(name, self.at, &value))
+    }
+
+    /// `f(name: a)` or `f(name = a)`, whose bracket is at `open`.
+    fn named_argument(&self, open: usize) -> Option<SyntaxError> {
+        let name = self.at.checked_sub(1)?;
+        let is_argument = self.kind_at(name) == Kind::Ident && self.begins_argument(name);
+        // A clause's parameters, a signature or a type's definition.
+        let is_declared = open == self.line + 1
+            || self.tokens[self.line].kind == Kind::TypeIdent
+            || self.kind_at(self.line + 1) == Kind::Colon;
+        if !is_argument || is_declared {
+            return None;
+        }
+        let written = || {
+            let close = self.closing_of(open)?;
+            let values = self
+                .split(open + 1, close, Kind::Comma)
+                .into_iter()
+                .filter(|&(first, end)| first < end)
+                .map(|(first, end)| {
+                    let is_named = self.kind_at(first) == Kind::Ident
+                        && matches!(self.kind_at(first + 1), Kind::Eq | Kind::Colon);
+                    self.code(first + 2 * usize::from(is_named), end - 1)
+                })
+                .collect::<Option<Vec<_>>>()?
+                .join(", ");
+            let called = self.code(self.operand_start(open.checked_sub(1)?)?, open - 1)?;
+            let written = format!("{called}({values})");
+            is_short(&written).then_some(written)
+        };
+        Some(SyntaxError::new(
+            self.span(-1, 0),
+            foreign::named_argument(self.text(-1), written().as_deref()),
+        ))
+    }
+
+    fn is_key(&self) -> bool {
+        self.expects("a name")
+            && self
+                .key_end()
+                .is_some_and(|end| self.kind_at(end + 1) == Kind::Colon)
     }
 
     /// The last token of the key that begins at the token.
@@ -608,6 +753,16 @@ impl Unexpected<'_> {
     /// `pair.0`, whose number is the token.
     fn tuple_position(&self) -> Option<SyntaxError> {
         let last = self.at.checked_sub(2)?;
+        if self.kind_at(last) == Kind::Ident
+            && self.operand_start(last) == Some(last)
+            && let Some(bars) = self.lambda_with(self.text_at(last), last)
+            && let Some(lambda) = self.lambda_with_members(self.text_at(last), bars)
+        {
+            return Some(SyntaxError::new(
+                self.span(0, 0),
+                foreign::tuple_position_in_lambda(self.code(last, self.at)?, &lambda),
+            ));
+        }
         let tuple = self
             .operand_start(last)
             .and_then(|first| self.code(first, last));
@@ -618,6 +773,60 @@ impl Unexpected<'_> {
             self.span(0, 0),
             foreign::tuple_position(written, tuple, self.text(0)),
         ))
+    }
+
+    /// `|(_, second)| second` for `|p| p.1`, whose bars are at `bars` and
+    /// where `tuple` is read only by position.
+    fn lambda_with_members(&self, tuple: &str, bars: (usize, usize)) -> Option<String> {
+        let (open, close) = bars;
+        let last = self.expression_end(close + 1)?;
+        if (open..=last).any(|at| MEMBERS.contains(&self.text_at(at))) {
+            return None;
+        }
+        let (pattern, body) = self.named_members(tuple, close + 1, last)?;
+        let parameters: Vec<&str> = (open + 1..close)
+            .filter(|&at| self.kind_at(at) != Kind::Comma)
+            .map(|at| match self.text_at(at) {
+                name if name == tuple => pattern.as_str(),
+                other => other,
+            })
+            .collect();
+        let written = format!("|{}| {body}", parameters.join(", "));
+        is_short(&written).then_some(written)
+    }
+
+    /// The pattern `(first, second)` and the code from `first` to `last` with
+    /// those names for `tuple.0` and `tuple.1`.
+    fn named_members(&self, tuple: &str, first: usize, last: usize) -> Option<(String, String)> {
+        let mut names = ["_"; MEMBERS.len()];
+        let mut body = String::new();
+        let mut end = self.tokens[first].span().start;
+        let mut at = first;
+        while at <= last {
+            let start = self.tokens[at].span().start;
+            body.push_str(
+                Span {
+                    start: end,
+                    end: start,
+                }
+                .text(self.source),
+            );
+            if self.text_at(at) == tuple && self.kind_at(at - 1) != Kind::Dot {
+                let position: usize = self.text_at(at + 2).parse().ok()?;
+                let is_member = self.kind_at(at + 1) == Kind::Dot;
+                let name = MEMBERS.get(position).filter(|_| is_member)?;
+                names[position] = name;
+                body.push_str(name);
+                at += 2;
+            } else {
+                body.push_str(self.text_at(at));
+            }
+            end = self.tokens[at].span().end;
+            at += 1;
+        }
+        let count = names.iter().rposition(|name| *name != "_")? + 1;
+        let pattern = format!("({})", names[..count.max(2)].join(", "));
+        Some((pattern, body))
     }
 
     /// `[…, ...xs]` or `{...record, x: 1}`, whose first `.` is the token.
@@ -759,7 +968,7 @@ impl Unexpected<'_> {
                 "{} : ({}) -> {}",
                 self.text_at(self.line),
                 types.join(", "),
-                self.code(result.0, row_end - 1)?
+                self.rest_of_row(result.0)?
             );
             is_short(&written).then_some(written)
         };
@@ -812,13 +1021,7 @@ impl Unexpected<'_> {
             _ => self.names_to_line_end()?,
         };
         if self.kind(0) == Some(Kind::StrStart) && self.touches(-1) {
-            return (function == "f").then(|| {
-                let written = self.whole_string().and_then(with_splices);
-                SyntaxError::new(
-                    self.span(-1, -1),
-                    foreign::string_with_prefix(written.as_deref()),
-                )
-            });
+            return None;
         }
         let start = self.member_chain()?;
         // Between two members of a tuple, a comma is as likely missing.
@@ -908,6 +1111,14 @@ impl Slice {
             count: self.count.as_deref(),
         }
     }
+}
+
+/// `a.b` for `"./a/b.fn"`.
+fn module_of_path(string: &str) -> Option<String> {
+    let path = string.trim_matches('"');
+    let path = path.strip_prefix("./").unwrap_or(path);
+    let module = path.strip_suffix(".fn").unwrap_or(path).replace('/', ".");
+    module.split('.').all(is_field_name).then_some(module)
 }
 
 fn is_field_name(text: &str) -> bool {

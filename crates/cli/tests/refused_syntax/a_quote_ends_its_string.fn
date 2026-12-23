@@ -1,0 +1,3 @@
+quoted(x) -> "say "hi" now"
+spliced(x) -> "{add(1, "two")}"
+prefixed(x) -> shown(f"sum is {x}")

@@ -101,3 +101,11 @@ error: function `triple` needs its parameters beside its name
    |              ^^
    |
    = help: write `triple(n) -> n * 3`
+
+error: this `return` has no condition
+  --> a_definition_written_as_in_other_languages.fn:17:28
+   |
+17 | returned(xs) -> xs.map(|x| return x)
+   |                            ^^^^^^
+   |
+   = help: remove `return`: a body returns its last value

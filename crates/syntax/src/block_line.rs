@@ -95,7 +95,10 @@ impl BlockLine<'_> {
         let row = self.rest.get(at + 1..)?;
         let length = row
             .iter()
-            .take_while(|token| token.kind != Kind::Eof && !token.begins_line(self.source))
+            .take_while(|token| {
+                let ends = token.kind == Kind::Eof || token.text(self.source) == ";";
+                !ends && !token.begins_line(self.source)
+            })
             .count();
         let last = row.get(length.checked_sub(1)?)?;
         let code = row[0].span().through(last.span()).text(self.source);

@@ -2,3 +2,7 @@ half(n) -> if n == 1 then throw "odd" else n / 2
 third(n) -> throw new Error("not a multiple")
 quarter(n) -> try { half(n) } catch { 0 }
 point(x) -> new Point(x)
+caught(x) -> (
+  try (half(x)) catch (x)
+  x
+)

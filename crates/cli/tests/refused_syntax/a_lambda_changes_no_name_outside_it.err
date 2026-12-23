@@ -1,0 +1,15 @@
+error: this lambda cannot change `total`
+ --> a_lambda_changes_no_name_outside_it.fn:3:29
+  |
+3 |   [1, 2, 3].each!(|x| total = total + x)
+  |                             ^
+  |
+  = help: bind it again with `fold`: `total = [1, 2, 3].fold(total, |total, x| total + x)`
+
+error: this lambda cannot change `total`
+ --> a_lambda_changes_no_name_outside_it.fn:8:29
+  |
+8 |   [1, 2, 3].each!(|x| total += x * 2)
+  |                             ^^
+  |
+  = help: bind it again with `fold`: `total = [1, 2, 3].fold(total, |total, x| total + x * 2)`

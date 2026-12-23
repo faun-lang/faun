@@ -52,20 +52,28 @@ error: this import cannot have an `as`
 7 | import std.combinatorics as combinatorics
   |                          ^^
   |
-  = help: remove it: the module is already named `combinatorics`
-
-error: this import cannot have an `as`
- --> an_import_written_as_in_other_languages.fn:8:26
-  |
-8 | import std.combinatorics as c
-  |                          ^^
-  |
-  = help: remove it, and write `combinatorics` where the module is used
+  = help: import the names to use: `import std.combinatorics {…}`
 
 error: this name cannot be changed with `as`
- --> an_import_written_as_in_other_languages.fn:9:40
+ --> an_import_written_as_in_other_languages.fn:8:40
   |
-9 | import std.combinatorics {permutations as p}
+8 | import std.combinatorics {permutations as p}
   |                                        ^^
   |
   = help: write `:` for the `as`: `permutations: p`
+
+error: this import needs a module's name, not a string
+ --> an_import_written_as_in_other_languages.fn:9:8
+  |
+9 | import "std.fs"
+  |        ^^^^^^^^
+  |
+  = help: write `import std.fs {…}`
+
+error: this import needs its module before the braces
+  --> an_import_written_as_in_other_languages.fn:10:8
+   |
+10 | import { double } from "./maths"
+   |        ^
+   |
+   = help: write `import maths {double}`

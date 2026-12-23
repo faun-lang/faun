@@ -16,10 +16,16 @@ use faun_diagnostics::syntax::{conditions, definitions};
 /// What other languages call to write a line.
 pub(crate) const PRINTERS: [&str; 5] = ["print", "println", "printf", "puts", "echo"];
 
-/// The types that C and its descendants write before a name, except `double`,
-/// which is as likely a function.
+/// The methods that call a lambda with each element.
+const LOOPS: [&str; 5] = ["each!", "each", "for_each", "forEach", "map"];
+
+/// A whole line in a help can be longer than an expression in one.
+const LONGEST_LINE: usize = 80;
+
 const FUNCTION_KEYWORDS: [&str; 5] = ["fn", "fun", "func", "function", "lambda"];
 
+/// The types that C and its descendants write before a name, except `double`,
+/// which is as likely a function.
 pub(crate) const C_TYPES: [&str; 7] = ["int", "float", "bool", "string", "char", "auto", "long"];
 
 impl Unexpected<'_> {
@@ -347,10 +353,7 @@ impl Unexpected<'_> {
         let begins_value = begins_line || !self.kind(-2).is_some_and(Kind::ends_operand);
         Some(match word {
             "match" | "case" | "switch" if !in_list => {
-                let value = self
-                    .operand_end(self.at)
-                    .and_then(|last| self.code(self.at, last));
-                fixes::match_with_is(value.map(bare))
+                fixes::match_with_is(self.operand_from(self.at).map(bare))
             }
             "not" if self.at > self.line + 1 && self.kind(-2) == Some(Kind::KwIs) => {
                 fixes::negate_test(self.negated_test().as_deref())
@@ -359,7 +362,7 @@ impl Unexpected<'_> {
             "for" if !in_list => fixes::map_or_fold(self.loop_after(self.at)),
             "while" if !in_list => fixes::write_recursion(),
             "elif" | "elsif" | "elseif" if begins_line => fixes::write_another_if(),
-            "try" if begins_value && self.kind(0) == Some(Kind::LBrace) => fixes::match_result(),
+            "try" | "catch" if begins_value && self.begins_attempt() => fixes::match_result(),
             "throw" | "raise" if begins_value && !in_list => {
                 fixes::return_error(self.thrown().as_deref())
             }
@@ -367,13 +370,15 @@ impl Unexpected<'_> {
                 fixes::write_expect(self.value_after(self.at - 1).as_deref())
             }
             "new" if begins_value && self.kind(0) == Some(Kind::TypeIdent) => {
-                let call = self
-                    .operand_end(self.at)
-                    .and_then(|last| self.code(self.at, last));
-                fixes::remove_new(call)
+                fixes::remove_new(self.operand_from(self.at))
             }
             _ => return None,
         })
+    }
+
+    /// `try {` or `try (`, where the file has no function `try`.
+    fn begins_attempt(&self) -> bool {
+        matches!(self.kind(0), Some(Kind::LBrace | Kind::LParen)) && !self.defines(self.text(-1))
     }
 
     /// `"text"` for `"text"`, and for `new Error("text")`.
@@ -385,6 +390,7 @@ impl Unexpected<'_> {
             return self.inside(first + 1);
         }
         self.translated(first, self.expression_end(first)?)
+            .map(|written| bare(&written).to_owned())
     }
 
     /// `x` and `xs` of `for x in xs`.
@@ -589,6 +595,13 @@ impl Unexpected<'_> {
     fn operator(&self, offset: isize) -> Option<SyntaxError> {
         let operator = self.pair(offset)?;
         let at = self.index(offset)?;
+        if operator.ends_with('=')
+            && let Some(name) = self.name_bound_in_lambda(at)
+            && let Some(value) = self.changed_value(operator, at, name)
+        {
+            let message = self.lambda_changes(name, at, &value);
+            return Some(SyntaxError::new(self.span(offset, offset + 1), message));
+        }
         let whole = self.expression_around(at);
         let whole = whole.as_deref();
         let fix = match operator {
@@ -647,24 +660,74 @@ impl Unexpected<'_> {
     /// `/=` is another language's `!=` where it does not begin by naming what
     /// it assigns.
     fn assignment(&self, operator: &str, at: usize) -> Option<Fix> {
-        let operator = operator.trim_end_matches('=');
         let changed = self.bound_again(at, |name| {
-            let value = self.value_after(at + 1).unwrap_or_else(|| "…".to_owned());
-            let last = self.expression_end(at + 2);
-            let needs_group = last.is_some_and(|last| {
-                self.operators(at + 2, last)
-                    .any(|inner| !binds_tighter(inner, operator))
-            });
-            if needs_group {
-                format!("{name} {operator} ({value})")
-            } else {
-                format!("{name} {operator} {value}")
-            }
+            self.changed_value(operator, at, name)
+                .unwrap_or_else(|| "…".to_owned())
         });
         changed.or_else(|| {
             let whole = self.expression_around(at);
-            (operator == "/").then(|| fixes::compare_unequal(whole.as_deref()))
+            (operator == "/=").then(|| fixes::compare_unequal(whole.as_deref()))
         })
+    }
+
+    /// `n * (a + b)` for `n *= a + b`, whose operator is at `at`.
+    fn changed_value(&self, operator: &str, at: usize, name: &str) -> Option<String> {
+        let operator = match operator {
+            "+=" | "-=" | "*=" | "/=" | "%=" => &operator[..1],
+            _ => return None,
+        };
+        let value = self.value_after(at + 1).unwrap_or_else(|| "…".to_owned());
+        let last = self.expression_end(at + 2);
+        let needs_group = last.is_some_and(|last| {
+            self.operators(at + 2, last)
+                .any(|inner| !binds_tighter(inner, operator))
+        });
+        Some(if needs_group {
+            format!("{name} {operator} ({value})")
+        } else {
+            format!("{name} {operator} {value}")
+        })
+    }
+
+    /// The name that is all of a lambda's body before the operator at `at`.
+    pub(crate) fn name_bound_in_lambda(&self, at: usize) -> Option<&str> {
+        let name = at.checked_sub(1).filter(|&name| name > self.line)?;
+        let is_parameter = (self.line..name - 1)
+            .rev()
+            .take_while(|&at| self.kind_at(at) != Kind::Bar)
+            .any(|at| self.text_at(at) == self.text_at(name));
+        (self.kind_at(name) == Kind::Ident && self.is_lambda_bar(name - 1) && !is_parameter)
+            .then(|| self.text_at(name))
+    }
+
+    /// `|x| name = value`, whose `=` or operator is at `at`.
+    pub(crate) fn lambda_changes(&self, name: &str, at: usize, value: &str) -> Message {
+        foreign::lambda_changes_name(name, self.folded(name, at, value).as_deref())
+    }
+
+    /// `total = xs.fold(total, |total, x| total + x)` for a line
+    /// `xs.each!(|x| total = total + x)`.
+    fn folded(&self, name: &str, at: usize, value: &str) -> Option<String> {
+        let close = at.checked_sub(2)?;
+        let open = (self.line..close)
+            .rev()
+            .find(|&open| self.kind_at(open) == Kind::Bar)?;
+        let call = open.checked_sub(1)?;
+        let method = call.checked_sub(1)?;
+        let dot = method.checked_sub(1)?;
+        let is_loop = self.kind_at(call) == Kind::CallParen
+            && LOOPS.contains(&self.text_at(method))
+            && self.kind_at(dot) == Kind::Dot
+            && self.is_first_on_line(self.tokens[self.closing_of(call)? + 1]);
+        let list = self.operand_before(dot)?;
+        let begins_line =
+            self.is_first_on_line(self.tokens[self.operand_start(dot.checked_sub(1)?)?]);
+        let item = self.code(open + 1, close - 1)?;
+        if !is_loop || !begins_line || value.contains('…') {
+            return None;
+        }
+        let written = format!("{name} = {list}.fold({name}, |{name}, {item}| {value})");
+        (item != name && written.chars().count() <= LONGEST_LINE).then_some(written)
     }
 
     /// Binds what is before the operator at `at`, a name or a record's field

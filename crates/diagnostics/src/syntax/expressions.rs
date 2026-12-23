@@ -64,6 +64,12 @@ pub fn repeated_shift(shift: &str, operands: Operands<'_>) -> Message {
         .help(format!("write `({a} {shift} {b}) {shift} {c}`"))
 }
 
+/// `()` as a value.
+#[must_use]
+pub fn empty_parentheses() -> Message {
+    Message::new("`()` is not a value").help("write the empty record: `{}`")
+}
+
 #[must_use]
 pub fn lambda_needs_parameter() -> Message {
     Message::new("this lambda needs a parameter")

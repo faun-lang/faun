@@ -130,17 +130,21 @@ pub fn import_without_module(module: Option<&str>, names: Option<&str>) -> Messa
         .help(format!("write `import {module} {{{names}}}`"))
 }
 
-/// `import std.io as io`, whose module is `io` without its `as` too.
+/// `import "module.fn"`.
 #[must_use]
-pub fn import_with_as(name: &str, alias: &str) -> Message {
-    let error = Message::new("this import cannot have an `as`");
-    if name == alias {
-        error.help(format!("remove it: the module is already named `{name}`"))
-    } else {
-        error.help(format!(
-            "remove it, and write `{name}` where the module is used"
-        ))
+pub fn import_of_string(module: Option<&str>) -> Message {
+    let error = Message::new("this import needs a module's name, not a string");
+    match module {
+        Some(module) => error.help(format!("write `import {module} {{…}}`")),
+        None => error.help("write its name without quotes: `import … {…}`"),
     }
+}
+
+/// `import std.io as io`. Only a module's names can be used, not the module.
+#[must_use]
+pub fn import_with_as(module: &str) -> Message {
+    Message::new("this import cannot have an `as`")
+        .help(format!("import the names to use: `import {module} {{…}}`"))
 }
 
 /// `import std.io {a as b}`.
@@ -298,6 +302,29 @@ pub fn print_without_parentheses(printed: &str) -> Message {
     ))
 }
 
+/// `f(name: a)` or `f(name = a)`, as `call` without the names.
+#[must_use]
+pub fn named_argument(name: &str, call: Option<&str>) -> Message {
+    let error = Message::new(format!("this argument cannot be named `{name}`"));
+    match call {
+        Some(call) => error.help(format!("write only the values, in order: `{call}`")),
+        None => error.help("write only its value"),
+    }
+}
+
+/// `|x| name = …`, whose value reads `name`: `fold` is the whole line with
+/// `fold` for its loop.
+#[must_use]
+pub fn lambda_changes_name(name: &str, fold: Option<&str>) -> Message {
+    let error = Message::new(format!("this lambda cannot change `{name}`"));
+    match fold {
+        Some(fold) => error.help(format!("bind it again with `fold`: `{fold}`")),
+        None => error.help(format!(
+            "bind it again with `fold`: `{name} = xs.fold({name}, |{name}, x| …)`"
+        )),
+    }
+}
+
 /// `x -> …` or `x => …` as an argument.
 #[must_use]
 pub fn lambda_with_arrow(parameters: &str, body: Option<&str>) -> Message {
@@ -429,6 +456,14 @@ pub fn tuple_position(written: Option<&str>, tuple: Option<&str>, position: &str
     error.help(format!(
         "name the members on the line above: `{pattern} = {tuple}`"
     ))
+}
+
+/// `|p| p.0`, whose lambda is `lambda` with the members named in its
+/// parameter.
+#[must_use]
+pub fn tuple_position_in_lambda(written: &str, lambda: &str) -> Message {
+    Message::new(format!("`{written}` does not read a member of a tuple"))
+        .help(format!("name the member in the parameter: `{lambda}`"))
 }
 
 /// A tuple's pattern that names only the member at `position`, and the name.
