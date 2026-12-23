@@ -3,3 +3,5 @@ error: this function takes 2 arguments, but 1 was given
   |
 2 | apply(f) -> f(1)
   |             ^--- an argument of type `Nat` is missing
+  |
+  = help: provide the argument: `f(1, …)`

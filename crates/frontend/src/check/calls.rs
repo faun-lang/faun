@@ -85,9 +85,17 @@ impl Checker<'_> {
             Some(arguments) => arguments,
         };
         if parameters.len() != arguments.len() {
-            let name = spelled(self);
-            let error = calls::miscounted(Called::Named(&name), parameters.len(), arguments.len());
-            return Err(error.at(module, head.span));
+            let mut argument_types = Vec::with_capacity(arguments.len());
+            for argument in arguments {
+                argument_types.push(self.expr(module, argument, locals)?);
+            }
+            let call = WrittenCall {
+                span,
+                head,
+                arguments,
+                argument_types: &argument_types,
+            };
+            return Err(self.miscounted_call(module, call, parameters));
         }
         for (at, (argument, parameter)) in arguments.iter().zip(parameters).enumerate() {
             let given = self.expr(module, argument, locals)?;
@@ -340,19 +348,24 @@ impl Checker<'_> {
         parameters: &[Ty],
     ) -> PassError {
         let (parameter_count, argument_count) = (parameters.len(), arguments.len());
-        let name = match head.kind {
-            h::ExprKind::Global(name) | h::ExprKind::Constructor(name) => {
-                Some(self.symbols.spelling(name))
+        let member;
+        let called = match &head.kind {
+            h::ExprKind::Global(name) => Called::Named(self.symbols.spelling(*name)),
+            h::ExprKind::Constructor(name) => Called::Constructor(self.symbols.spelling(*name)),
+            h::ExprKind::Associated(_) => {
+                member = self.quoted(module, head.span);
+                Called::Named(&member)
             }
-            _ => None,
-        };
-        let called = match (&head.kind, name) {
-            (h::ExprKind::Constructor(_), Some(name)) => Called::Constructor(name),
-            (_, Some(name)) => Called::Named(name),
-            (_, None) => Called::Unnamed,
+            _ => Called::Unnamed,
         };
         let error =
             calls::miscounted(called, parameter_count, argument_count).at(module, head.span);
+        if let Some(fields) = self.fields_to_write(module, head, arguments) {
+            let Called::Constructor(name) = called else {
+                unreachable!("a constructor takes the fields")
+            };
+            return calls::one_record(error, name, &fields);
+        }
         if let Some(regrouped) = self.regrouped(head, arguments, argument_types, parameters) {
             return error.rewritten(regrouped);
         }
@@ -384,27 +397,85 @@ impl Checker<'_> {
             start: head.span.end,
             end: span.end,
         };
+        let callee = match head.kind {
+            h::ExprKind::Global(_)
+            | h::ExprKind::Constructor(_)
+            | h::ExprKind::Local(_)
+            | h::ExprKind::Associated(_) => Some(self.quoted(module, head.span)),
+            _ => None,
+        };
+        let given: Vec<String> = arguments
+            .iter()
+            .map(|argument| self.quoted(module, argument.span))
+            .collect();
         let error = calls::missing_arguments(
             error,
             MissingArguments {
+                called,
                 list: Some(ModuleSite {
                     module,
                     span: parenthesized,
                 }),
-                callee: name,
-                given: argument_count,
+                callee: callee.as_deref(),
+                given: &given,
                 types: &missing,
             },
         );
-        let Some(name) = name.filter(|_| argument_count > 0) else {
+        let Some(callee) = callee.filter(|_| argument_count > 0) else {
             return error;
         };
         if let ([argument], 3) = (arguments, parameter_count)
             && matches!(&argument.kind, h::ExprKind::Record(fields) if fields.len() > 1)
         {
-            return calls::suggest_builder(error, name);
+            return calls::suggest_builder(error, &callee);
         }
-        calls::pass_rest_later(error, name, missing.len())
+        if self.is_passed(ModuleSite { module, span }) {
+            return calls::pass_rest_later(error, &callee, &given, missing.len());
+        }
+        error
+    }
+
+    /// Whether a call passes the marked code as an argument, where a lambda can
+    /// take its place.
+    fn is_passed(&self, ModuleSite { module, span }: ModuleSite) -> bool {
+        let passes = |expression: &h::Expr| match &expression.kind {
+            h::ExprKind::Call(head, arguments) => {
+                !matches!(head.kind, h::ExprKind::Constructor(_) | h::ExprKind::Tag(_))
+                    && arguments.iter().any(|argument| argument.span == span)
+            }
+            h::ExprKind::Method(_, _, _, arguments) => {
+                arguments.iter().any(|argument| argument.span == span)
+            }
+            _ => false,
+        };
+        self.program.find_expression(module, passes).is_some()
+    }
+
+    /// The fields of the record that the constructor `head` takes, as they are
+    /// declared, with their values if the call passes each on its own.
+    fn fields_to_write(
+        &self,
+        module: ModuleId,
+        head: &h::Expr,
+        arguments: &[h::Expr],
+    ) -> Option<Vec<(&str, String)>> {
+        let h::ExprKind::Constructor(constructor) = head.kind else {
+            return None;
+        };
+        let owner = self.constructor_owner(constructor)?;
+        let wrapper = self.declaration(owner)?.wrapper.as_ref()?;
+        let h::Type::Record(fields, false) = &wrapper.field else {
+            return None;
+        };
+        let values = (arguments.len() == fields.len()).then_some(arguments);
+        let written = fields.iter().enumerate().map(|(at, (field, _))| {
+            let value = values.map_or_else(
+                || "…".to_owned(),
+                |values| self.quoted(module, values[at].span),
+            );
+            (self.symbols.text(*field), value)
+        });
+        Some(written.collect())
     }
 
     /// The call with its arguments as one tuple, or with a tuple's parts as
@@ -436,13 +507,11 @@ impl Checker<'_> {
         let View::Tuple(members) = self.env.infer.resolve(given).view() else {
             return None;
         };
-        if !fits(members, parameters) {
-            return None;
-        }
-        if matches!(argument.kind, h::ExprKind::Tuple(_)) {
+        // A part of another type is an error of its own once it is passed.
+        if matches!(argument.kind, h::ExprKind::Tuple(_)) && members.len() == parameters.len() {
             return Some(calls::tuple_parts(head.span, argument.span));
         }
-        Some(calls::destructured_tuple(argument.span, members.len()))
+        fits(members, parameters).then(|| calls::destructured_tuple(argument.span, members.len()))
     }
 
     /// Unwrap the success of a `Result` and add its failure to the enclosing

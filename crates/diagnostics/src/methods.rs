@@ -67,7 +67,7 @@ pub fn call_method_in_lambda(
     read: Span,
     parameters: usize,
 ) -> PassError {
-    let parameters = parameter_names(parameters);
+    let parameters = parameter_names("x", parameters);
     let code = vec![
         Piece::Text(format!("|{parameters}| ")),
         Piece::Source(read),

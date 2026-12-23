@@ -1,0 +1,7 @@
+error: `a.make` takes 1 argument, but 2 were given
+ --> a_type_s_member_takes_all_of_its_arguments.fn:2:11
+  |
+2 | two(_) -> a.make(1, 2)
+  |           ^^^^^^    - unexpected argument
+  |
+  = help: remove the extra argument

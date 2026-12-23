@@ -9,6 +9,16 @@ impl Checker<'_> {
         self.cx.source(module).text()
     }
 
+    /// The code at the span, for a help to repeat, or `…` if it is long.
+    pub(super) fn quoted(&self, module: ModuleId, span: Span) -> String {
+        const SHORT: usize = 40;
+        let code = span.text(self.source_text(module));
+        if code.contains('\n') || code.chars().count() > SHORT {
+            return "…".to_owned();
+        }
+        code.to_owned()
+    }
+
     /// Mark `word` alone, if the marked code writes it once.
     pub(super) fn mark_word(&self, mut error: PassError, word: &str) -> PassError {
         error.at.span = self.word_within(error.at, word);

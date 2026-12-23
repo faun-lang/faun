@@ -60,10 +60,13 @@ pub fn remove_extra_arguments(error: PassError, count: usize) -> PassError {
 
 #[derive(Clone, Copy, Debug)]
 pub struct MissingArguments<'a> {
+    pub called: Called<'a>,
     /// Where the arguments are written, if they are.
     pub list: Option<ModuleSite>,
+    /// The code that names the callee, if a name does.
     pub callee: Option<&'a str>,
-    pub given: usize,
+    /// The code of the arguments that are written.
+    pub given: &'a [String],
     /// The types of the missing arguments, of which there is at least one.
     pub types: &'a [String],
 }
@@ -72,6 +75,7 @@ pub struct MissingArguments<'a> {
 pub fn missing_arguments(
     error: PassError,
     MissingArguments {
+        called,
         list,
         callee,
         given,
@@ -79,10 +83,14 @@ pub fn missing_arguments(
     }: MissingArguments<'_>,
 ) -> PassError {
     let count = types.len();
+    let (article, noun) = match called {
+        Called::Constructor(_) => ("a", "field"),
+        Called::Named(_) | Called::Unnamed => ("an", "argument"),
+    };
     let label = match types {
-        [one] => format!("an argument of type `{one}` is missing"),
+        [one] => format!("{article} {noun} of type `{one}` is missing"),
         [init @ .., last] => format!(
-            "{count} arguments of types `{}` and `{last}` are missing",
+            "{count} {noun}s of types `{}` and `{last}` are missing",
             init.join("`, `")
         ),
         [] => unreachable!("an argument is missing"),
@@ -94,12 +102,26 @@ pub fn missing_arguments(
     let Some(callee) = callee else {
         return error;
     };
-    let written = vec!["…"; usize::from(given > 0) + count].join(", ");
-    error.help(if count == 1 {
-        format!("provide the argument: `{callee}({written})`")
-    } else {
-        format!("provide the arguments: `{callee}({written})`")
-    })
+    let mut arguments = given.to_vec();
+    arguments.resize(given.len() + count, "…".to_owned());
+    let plural = if count == 1 { "" } else { "s" };
+    error.help(format!(
+        "provide the {noun}{plural}: `{callee}({})`",
+        arguments.join(", ")
+    ))
+}
+
+/// The constructor `name`, which takes one record, is given its fields.
+#[must_use]
+pub fn one_record(error: PassError, name: &str, fields: &[(&str, String)]) -> PassError {
+    let fields: Vec<String> = fields
+        .iter()
+        .map(|(field, value)| format!("{field}: {value}"))
+        .collect();
+    error.help(format!(
+        "pass one record: `{name}({{{}}})`",
+        fields.join(", ")
+    ))
 }
 
 #[must_use]
@@ -109,24 +131,32 @@ pub fn suggest_builder(error: PassError, function: &str) -> PassError {
     ))
 }
 
+/// `callee` and `given` are the code of the call. The lambda's parameters take
+/// a name that `given` does not mention.
 #[must_use]
-pub fn pass_rest_later(error: PassError, function: &str, missing: usize) -> PassError {
-    let rest = parameter_names(missing);
+pub fn pass_rest_later(
+    error: PassError,
+    callee: &str,
+    given: &[String],
+    missing: usize,
+) -> PassError {
+    let is_free = |name: &&str| !given.iter().any(|argument| argument.contains(name));
+    let Some(name) = ["x", "y", "z"].into_iter().find(is_free) else {
+        return error;
+    };
+    let rest = parameter_names(name, missing);
     error.help(format!(
-        "write a lambda to pass the rest later: `|{rest}| {function}(…, {rest})`"
+        "write a lambda to pass the rest later: `|{rest}| {callee}({}, {rest})`",
+        given.join(", ")
     ))
 }
 
 /// Names for the parameters of a suggested lambda.
-pub(crate) fn parameter_names(count: usize) -> String {
+pub(crate) fn parameter_names(name: &str, count: usize) -> String {
     if count == 1 {
-        return "x".to_owned();
+        return name.to_owned();
     }
-    numbered(count)
-}
-
-fn numbered(count: usize) -> String {
-    let names: Vec<String> = (1..=count).map(|at| format!("x{at}")).collect();
+    let names: Vec<String> = (1..=count).map(|at| format!("{name}{at}")).collect();
     names.join(", ")
 }
 
@@ -157,7 +187,7 @@ pub fn destructured_tuple(tuple: Span, parts: usize) -> Rewrite {
     Rewrite {
         help: "destructure the tuple, then pass its parts".to_owned(),
         code: vec![
-            Piece::Text(format!("({}) = ", numbered(parts))),
+            Piece::Text(format!("({}) = ", parameter_names("x", parts))),
             Piece::Source(tuple),
         ],
     }

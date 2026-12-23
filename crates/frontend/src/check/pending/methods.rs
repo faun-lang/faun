@@ -5,7 +5,7 @@ use super::{
     free_variables, h, n, show, show_pair,
 };
 use crate::ModuleId;
-use crate::ast::Arrow;
+use crate::ast::{Arrow, Span};
 use crate::check::calls::PassedArguments;
 use crate::check::{Callee, Cause, FieldUse, Mismatch, TypedSpan};
 use crate::diagnostic::{Advised, Rewrite};
@@ -1404,11 +1404,16 @@ impl Checker<'_> {
         let name = self.symbols.text(pending.name);
         let given = pending.arguments.len();
         let error = calls::miscounted(Called::Named(name), parameter_count, given);
-        let missing_after = |error, list| {
+        let missing_after = |error, list, arguments: &[Span]| {
+            let given: Vec<String> = arguments
+                .iter()
+                .map(|&argument| self.quoted(module, argument))
+                .collect();
             let missing = MissingArguments {
+                called: Called::Named(name),
                 list,
                 callee: Some(name),
-                given,
+                given: &given,
                 types: missing,
             };
             calls::missing_arguments(error, missing)
@@ -1422,7 +1427,7 @@ impl Checker<'_> {
             return if missing.is_empty() {
                 calls::remove_extra_arguments(error, extra.len())
             } else {
-                missing_after(error, None)
+                missing_after(error, None, &[])
             };
         };
         let error = error.at(module, member);
@@ -1437,7 +1442,7 @@ impl Checker<'_> {
                 .collect();
             return calls::extra_arguments(error, &extra);
         }
-        let parenthesized = crate::ast::Span {
+        let parenthesized = Span {
             start: member.end,
             end: pending.span.end,
         };
@@ -1445,7 +1450,7 @@ impl Checker<'_> {
             module,
             span: parenthesized,
         };
-        missing_after(error, Some(list))
+        missing_after(error, Some(list), &places.arguments)
     }
 
     pub(in crate::check) fn apply_method(
