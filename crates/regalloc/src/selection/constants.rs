@@ -8,7 +8,7 @@
 //! constant read in a loop body is therefore written on each iteration
 //! instead of being kept in a register from before the loop.
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{Draft, Immediate, Inst, Opcode, append};
 use crate::Register;
@@ -137,6 +137,11 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
 
     fn sink_in(&mut self, block: BlockId, reads: &[usize]) {
         let mut original = self.blocks[block].instructions.clone();
+        let operands: HashSet<VReg> = original
+            .iter()
+            .flat_map(|&inst| &self.operands[self.instructions[inst].operands.range()])
+            .copied()
+            .collect();
         let read_here: HashMap<VReg, InstId> = original
             .iter()
             .filter_map(|&inst| {
@@ -147,17 +152,13 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
                     && reads[result.index()] == 1)
                     .then_some((result, inst))
             })
-            .filter(|(value, _)| {
-                original.iter().any(|&inst| {
-                    self.operands[self.instructions[inst].operands.range()].contains(value)
-                })
-            })
+            .filter(|(value, _)| operands.contains(value))
             .collect();
         if read_here.is_empty() {
             return;
         }
         self.delay_steps(&mut original, reads, &read_here);
-        let moved: Vec<InstId> = read_here.values().copied().collect();
+        let moved: HashSet<InstId> = read_here.values().copied().collect();
         let mut instructions = Vec::with_capacity(original.len());
         for inst in original {
             if moved.contains(&inst) {
