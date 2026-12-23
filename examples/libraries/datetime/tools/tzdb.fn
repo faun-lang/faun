@@ -52,8 +52,8 @@ generated : (Str, Str, (Str, List(U8)), (List(Str), Str)) -> Result((Str, Str), 
 generated(release, version, _, _) if release != version then Error("Jiff's bundle is release ${release}, the IANA files ${version}")
 generated(release, _, (index, data), (links, root)) -> (
   entries = entries(index)
-  aliased = links.map(|line| line.split("\t").drop_if(.is_empty()).last().ok_or(""))
-  starts = distinct(entries.map(|it| it.start))
+  aliased = links.map(.split("\t").drop_if(.is_empty()).last().ok_or(""))
+  starts = distinct(entries.map(.start))
   zones = starts.map(|start| canonical(start, entries, aliased))
   kept = zones.map(|it| (it.name, data.drop(it.start).keep(it.end - it.start)))
   aliases = entries.drop_if(|it| zones.any(|zone| zone.name == it.name)).map(|it| (it.name, canonical(it.start, entries, aliased).name))
@@ -97,7 +97,7 @@ Entry = {name: Str, start: Nat, end: Nat}
 entries : Str -> List(Entry)
 entries(text) ->
   text.lines()
-    .keep_if(|line| line.trim().starts_with("(r\""))
+    .keep_if(.trim().starts_with("(r\""))
     .map(|line| entry(line.trim().drop_prefix("(r\"").drop_suffix("),").split("\", ")))
 
 entry : List(Str) -> Entry
@@ -116,8 +116,8 @@ bounded(name, _) -> {name, start: 0, end: 0}
 released : Str -> Str
 released(text) ->
   text.lines()
-    .find(|line| line.trim().starts_with("pub(super) static VERSION:"))
-    .map(|line| line.split("\"").get(1).ok_or("unknown"))
+    .find(.trim().starts_with("pub(super) static VERSION:"))
+    .map(.split("\"").get(1).ok_or("unknown"))
     .ok_or("unknown")
 
 expect released("pub(super) static VERSION: &str = \"2026f\";") == "2026f"
@@ -144,7 +144,7 @@ region_links!(files, [name, *rest], found) -> (
 )
 
 linked! : (Files, (Result(Str, [Unread(Str)]), List(Str)), List(Str)) => Result(List(Str), [Unread(Str)])
-linked!(files, (Ok(text), rest), found) -> region_links!(files, rest, found.concat(text.lines().keep_if(|line| line.starts_with("Link"))))
+linked!(files, (Ok(text), rest), found) -> region_links!(files, rest, found.concat(text.lines().keep_if(.starts_with("Link"))))
 linked!(_, (Error(why), _), _) -> Error(why)
 
 text! : (Files, Str) => Result(Str, [Unread(Str)])
@@ -158,7 +158,7 @@ read!(files, name) -> (
 )
 
 whole! : (Result(InputFile, _), Str) => Result(List(U8), [Unread(Str)])
-whole!(Ok(file), name) -> close_after!(file, |input| input.read_all!()).set_error(Unread(name))
+whole!(Ok(file), name) -> close_after!(file, .read_all!()).set_error(Unread(name))
 whole!(Error(_), name) -> Error(Unread(name))
 
 overwritten! : (Files, Str, Str) => Result({}, [Unwritten])
@@ -167,5 +167,5 @@ overwritten!(files, name, text) -> (
 )
 
 filled! : (Result(OutputFile, _), Str) => Result({}, [Unwritten])
-filled!(Ok(file), text) -> close_after!(file, |output| output.write!(text.to_utf8())).set_error(Unwritten)
+filled!(Ok(file), text) -> close_after!(file, .write!(text.to_utf8())).set_error(Unwritten)
 filled!(Error(_), _) -> Error(Unwritten)
