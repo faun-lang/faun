@@ -45,3 +45,11 @@ error: unknown operator `++`
    |    ^^
    |
    = help: bind the name again: `n = n + 1`
+
+error: unknown keyword `let`
+  --> bindings_of_other_languages.fn:24:3
+   |
+24 |   let half = n / 2;
+   |   ^^^
+   |
+   = help: start with the name: `half = n / 2`

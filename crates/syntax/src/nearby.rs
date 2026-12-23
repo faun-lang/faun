@@ -78,7 +78,7 @@ impl<'a> Unexpected<'a> {
             && at > 0
             && self.tokens[at - 1].end == self.tokens[at].start
             && matches!(self.kind_at(at - 1), Kind::EqEq | Kind::Ne | Kind::Slash);
-        ends_expression(self.kind_at(at)) && !is_part
+        (ends_expression(self.kind_at(at)) || self.text_at(at) == ";") && !is_part
     }
 
     /// The first token of the expression that ends at `last`, on its row but
@@ -234,6 +234,24 @@ impl<'a> Unexpected<'a> {
         })
     }
 
+    /// The bars of the innermost lambda with a parameter `name` whose body has
+    /// the token at `at`.
+    pub(crate) fn lambda_with(&self, name: &str, at: usize) -> Option<(usize, usize)> {
+        (self.line..at).rev().find_map(|close| {
+            let is_close = self.is_lambda_bar(close) && !self.begins_lambda(close);
+            let open = (self.line..close)
+                .rev()
+                .find(|&open| self.kind_at(open) == Kind::Bar)
+                .filter(|_| is_close)?;
+            let has_name = (open + 1..close)
+                .any(|at| self.kind_at(at) == Kind::Ident && self.text_at(at) == name);
+            let has_token = self
+                .expression_end(close + 1)
+                .is_some_and(|last| at <= last);
+            (has_name && has_token).then_some((open, close))
+        })
+    }
+
     /// The expression around the token at `at`, with other languages'
     /// operators in it written as Faun's.
     pub(crate) fn expression_around(&self, at: usize) -> Option<String> {
@@ -366,6 +384,7 @@ impl<'a> Unexpected<'a> {
     /// The code from `first` to the end of its row.
     pub(crate) fn rest_of_row(&self, first: usize) -> Option<&str> {
         let last = self.row_end(first).checked_sub(1)?;
+        let last = last.checked_sub(usize::from(self.text_at(last) == ";"))?;
         if (first..=last).any(|at| self.kind_at(at) == Kind::Error) {
             return None;
         }
@@ -378,8 +397,10 @@ impl<'a> Unexpected<'a> {
         let first = at + 1;
         let last = self.expression_end(first)?;
         let next = self.kind_at(last + 1);
-        let ends =
-            next == Kind::Eof || next.is_closing() || self.is_first_on_line(self.tokens[last + 1]);
+        let ends = next == Kind::Eof
+            || next.is_closing()
+            || self.text_at(last + 1) == ";"
+            || self.is_first_on_line(self.tokens[last + 1]);
         if !ends || !self.kind_at(last).ends_operand() {
             return None;
         }

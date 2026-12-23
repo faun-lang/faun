@@ -1580,6 +1580,7 @@ impl Parser<'_> {
             .map(|before| self.tokens[before].kind);
         // The value of a body's own `if` is the body's.
         let begins_body = matches!(before, Some(Kind::Arrow | Kind::LParen))
+            || self.unexpected().is_lambda_bar(self.at.saturating_sub(1))
             || matches!(before, Some(Kind::KwThen | Kind::KwElse)) && self.is_in_body_if();
         self.here(if self.breaks_line() || begins_body {
             conditions::return_of_last_value()

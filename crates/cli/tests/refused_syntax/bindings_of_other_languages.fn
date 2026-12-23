@@ -20,3 +20,7 @@ counted(n) -> (
   n++
   n
 )
+ended(n) -> (
+  let half = n / 2;
+  half
+)

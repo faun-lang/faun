@@ -1,0 +1,2 @@
+older(person) -> person.with(age: 4)
+least(x) -> clamp(x, low = 0, high = 9)

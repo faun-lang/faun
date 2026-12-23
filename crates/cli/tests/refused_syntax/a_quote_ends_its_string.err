@@ -1,0 +1,23 @@
+error: this quote ends the string
+ --> a_quote_ends_its_string.fn:1:19
+  |
+1 | quoted(x) -> "say "hi" now"
+  |                   ^
+  |
+  = help: write a quote inside the string as `\"`
+
+error: this quote ends the string
+ --> a_quote_ends_its_string.fn:2:24
+  |
+2 | spliced(x) -> "{add(1, "two")}"
+  |                        ^
+  |
+  = help: bind the value on the line above, and write its name: `${name}`
+
+error: this string cannot have an `f` before it
+ --> a_quote_ends_its_string.fn:3:22
+  |
+3 | prefixed(x) -> shown(f"sum is {x}")
+  |                      ^
+  |
+  = help: write a value as `${…}`: `"sum is ${x}"`

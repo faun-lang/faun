@@ -1,0 +1,31 @@
+error: `p.1` does not read a member of a tuple
+ --> a_tuple_s_members_are_named_in_a_lambda.fn:1:35
+  |
+1 | seconds(pairs) -> pairs.map(|p| p.1)
+  |                                   ^
+  |
+  = help: name the member in the parameter: `|(_, second)| second`
+
+error: `p.0` does not read a member of a tuple
+ --> a_tuple_s_members_are_named_in_a_lambda.fn:2:32
+  |
+2 | sums(pairs) -> pairs.map(|p| p.0 + p.1)
+  |                                ^
+  |
+  = help: name the member in the parameter: `|(first, second)| first + second`
+
+error: `pair.1` does not read a member of a tuple
+ --> a_tuple_s_members_are_named_in_a_lambda.fn:3:58
+  |
+3 | total(pairs) -> pairs.fold(0, |total, pair| total + pair.1)
+  |                                                          ^
+  |
+  = help: name the member in the parameter: `|total, (_, second)| total + second`
+
+error: `p.1` does not read a member of a tuple
+ --> a_tuple_s_members_are_named_in_a_lambda.fn:4:40
+  |
+4 | kept(pairs) -> pairs.map(|p| keep(p, p.1))
+  |                                        ^
+  |
+  = help: name the members on the line above: `(_, second) = p`
