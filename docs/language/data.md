@@ -50,6 +50,9 @@ An export decides who may build and match a type
 A record is unordered fields: `{name: "Ada", age: 36}`. `{}` is the unit
 value.
 
+- **`{x, y: 1}` takes `x` from the name in scope,** and is `{x: x, y: 1}`. A
+  pattern has the same two forms: `{before: name, after: rest}` binds `name`
+  and `rest`.
 - **`v.name` reads a field.** A declared type's field is read where `v`'s
   type is known. Otherwise `v` is taken to be a record, but in a type's own
   block, where it is that type.

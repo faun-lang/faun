@@ -146,7 +146,7 @@ Str : List(U8).(
   #
   # Matches separators from left to right without overlap. Each match adds
   # a piece, even at the start or end. Empty text gives `[""]`. An empty
-  # separator leaves the text whole. See also `split_once`.
+  # separator leaves the text whole. See also `split_once` and `words`.
   split : (Str, Str) -> List(Str)
   split(text, Str([])) -> [text]
   split(Str(bytes), Str([first, *more])) -> split_into(bytes, first, more, [], [])
@@ -196,6 +196,19 @@ Str : List(U8).(
 
   expect "a\r".lines() == ["a\r"] & "a\r\r\n".lines() == ["a\r"]
   expect "\n".lines() == [""] & "no end".lines() == ["no end"]
+
+  # Splits the text into the pieces between runs of white space.
+  #
+  # No piece is empty, so text with only white space gives `[]`. White space
+  # is ASCII only, as for `trim`. See also `split`.
+  words : Str -> List(Str)
+  words(Str(bytes)) -> words_of(bytes, [], [])
+  expect "  one two\n three ".words() == ["one", "two", "three"]
+  expect "   ".words() == []
+
+  expect "".words() == [] & "é".words() == ["é"]
+  expect "a \t\r\n\u{b}\u{c}b".words() == ["a", "b"]
+  expect "a\u{a0}b c".words() == ["a\u{a0}b", "c"]
 
   # Returns whether every byte is ASCII, below 0x80.
   #
@@ -331,6 +344,13 @@ separator_index([byte, *rest], first, more, at) if byte == first then (
   else separator_index(rest, first, more, at + 1)
 )
 separator_index([_, *rest], first, more, at) -> separator_index(rest, first, more, at + 1)
+
+words_of : (List(U8), List(U8), List(Str)) -> List(Str)
+words_of([byte, *rest], piece, pieces) if !space(byte) then words_of(rest, [byte, *piece], pieces)
+words_of([_, *rest], [], pieces) -> words_of(rest, [], pieces)
+words_of([_, *rest], piece, pieces) -> words_of(rest, [], [Str(piece.reverse()), *pieces])
+words_of([], [], pieces) -> pieces.reverse()
+words_of([], piece, pieces) -> [Str(piece.reverse()), *pieces].reverse()
 
 lines_of : List(U8) -> List(Str)
 lines_of([]) -> []

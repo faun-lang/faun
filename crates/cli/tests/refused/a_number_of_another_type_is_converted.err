@@ -46,7 +46,7 @@ error: mismatched types
 14 | magnitude(i) -> i
    |                 ^ expected `Nat`, found `Int`
    |
-   = help: take its absolute value: `i.abs()`
+   = help: convert it, which returns a `Result`: `Nat.from_int(i)`
 
 error: mismatched types
   --> a_number_of_another_type_is_converted.fn:17:13

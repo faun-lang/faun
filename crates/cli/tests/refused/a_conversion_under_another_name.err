@@ -4,7 +4,7 @@ error: `Int` has no method `to_nat`
 2 | f(i) -> i.to_nat()
   |         ^^^^^^^^^^
   |
-  = help: take its absolute value: `i.abs()`
+  = help: convert it, which returns a `Result`: `Nat.from_int(i)`
 
 error: `Nat` has no method `to_f64`
  --> a_conversion_under_another_name.fn:5:9
