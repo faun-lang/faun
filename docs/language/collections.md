@@ -99,7 +99,9 @@ all its parts support equality and hashing.
 Two maps are equal if they have the same entries in any order.
 
 **A `SortedMap` is ordered by the key's `compare`.** Its `to_list()`
-returns entries in ascending key order.
+returns entries in ascending key order. Both `SortedMap` and `SortedSet`
+include the lower bound in `range_from(low)` and `range(low, high)`. The
+second form stops before `high`.
 
 The container builds itself from a list: `Map.of_list(entries)`,
 `SortedMap.counted(words)`, `Map.grouped(xs, key)`. The choice of container

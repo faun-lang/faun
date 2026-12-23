@@ -3,7 +3,7 @@
 # second ends with the third's middle. A third cannot cut a UTF-8 character.
 # The words come one to a line; each square found goes out as a line.
 #
-# The loops are `flat_map`, and a sorted set's `from` finds each prefix.
+# The loops are `flat_map`, and a sorted set's `range_from` finds each prefix.
 
 main!(host) -> (
   words = SortedSet.of_list(host.stdin.read_lines!().ok_or([]).map(.trim()))
@@ -34,7 +34,7 @@ thirds(word) -> (
 
 # The words that start with `prefix`, which a sorted set holds together.
 starting : (SortedSet(Str), Str) -> List(Str)
-starting(words, prefix) -> words.from(prefix).keep_while(.starts_with(prefix))
+starting(words, prefix) -> words.range_from(prefix).keep_while(.starts_with(prefix))
 
 expect squares(SortedSet.of_list(["abcdefghi", "defxyzjkl", "ghijklmno"])) == ["abcdefghi,defxyzjkl,ghijklmno"]
 expect squares(SortedSet.of_list(["abcdefghi", "defxyzzzz", "ghijklmno"])) == []
