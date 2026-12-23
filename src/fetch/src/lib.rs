@@ -25,11 +25,13 @@ const REDIRECTS: usize = 3;
 /// left.
 const STALE: Duration = Duration::from_hours(24);
 
-pub(crate) struct Fetcher {
+#[derive(Debug)]
+pub struct Fetcher {
     root: PathBuf,
     agent: ureq::Agent,
     unpacked: u64,
-    pub(crate) downloaded: usize,
+    /// How many packages were not in the cache already.
+    pub downloaded: usize,
 }
 
 fn cache_directory() -> Option<PathBuf> {
@@ -50,7 +52,9 @@ fn cache_directory() -> Option<PathBuf> {
 }
 
 impl Fetcher {
-    pub(crate) fn new() -> Result<Self, Diagnostic> {
+    /// # Errors
+    /// Reports that the environment names no folder for a cache.
+    pub fn new() -> Result<Self, Diagnostic> {
         let root = cache_directory().ok_or_else(|| {
             Diagnostic::new("unknown cache directory")
                 .note(if cfg!(windows) {
@@ -73,7 +77,11 @@ impl Fetcher {
         })
     }
 
-    pub(crate) fn resolve(&mut self, source: &Path) -> Result<Packages, Diagnostic> {
+    /// Fetches what the package at `source` depends on.
+    ///
+    /// # Errors
+    /// Reports a package that cannot be read, downloaded or unpacked.
+    pub fn resolve(&mut self, source: &Path) -> Result<Packages, Diagnostic> {
         packages::resolve(source, self)
     }
 

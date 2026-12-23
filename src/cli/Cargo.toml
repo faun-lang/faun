@@ -13,21 +13,21 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-blake3 = "1.8.7"
+blake3.workspace = true
 bpaf = "0.9"
 faun-aarch64.workspace = true
 faun-armv6m.workspace = true
 faun-barb.workspace = true
 faun-driver.workspace = true
+faun-fetch.workspace = true
 faun-frontend.workspace = true
 faun-machine.workspace = true
 faun-mos6502.workspace = true
 faun-wasm32.workspace = true
 faun-x86-64.workspace = true
 mimalloc.workspace = true
-tar = { version = "0.4.46", default-features = false }
-ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
-zstd = "0.14.4"
+tar.workspace = true
+zstd.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["pipe"] }
