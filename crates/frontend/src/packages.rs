@@ -147,8 +147,10 @@ impl PackageUrl {
                 last: last.to_owned(),
             })?;
         let versions = versions(before);
-        if versions.len() > 1 {
-            return Err(UrlError::TwoVersions);
+        if let [first, second, ..] = versions.as_slice() {
+            return Err(UrlError::TwoVersions {
+                versions: [first.version.to_string(), second.version.to_string()],
+            });
         }
         let scheme = &written[..written.len() - rest.len()];
         let (version, package) = match versions.first() {
@@ -800,7 +802,9 @@ mod tests {
             ),
             (
                 format!("https://example.com/1.0.0/2.0.0/{hash}.tar.zst"),
-                UrlError::TwoVersions,
+                UrlError::TwoVersions {
+                    versions: ["1.0.0".to_owned(), "2.0.0".to_owned()],
+                },
             ),
             (
                 format!("https://example.com/{hash}.tar.zst?x=1"),

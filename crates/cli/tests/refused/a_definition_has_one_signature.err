@@ -6,3 +6,5 @@ error: `twice` has two signatures
 ...
 3 | twice : Str -> Str
   | ^^^^^ written again here
+  |
+  = help: remove one of them

@@ -487,6 +487,7 @@ impl Loader {
             }
             (Loading::Package(mut root) | Loading::Standard(mut root), Some(header)) => {
                 let directory = path.parent().unwrap_or_else(|| Path::new("."));
+                let mut named = HashMap::default();
                 for dependency in header_fields(header, &syntax.tree, text)? {
                     let name = dependency.name.text(text.text()).to_owned();
                     let written = decoded(&syntax.tree[dependency.path], text);
@@ -513,9 +514,11 @@ impl Loader {
                                 })
                             })?
                     };
-                    if root.dependencies.insert(name.clone(), module).is_some() {
-                        return Err(reject(LoadError::RepeatedDependency { name }));
+                    if let Some(&first) = named.get(&name) {
+                        return Err(reject(LoadError::RepeatedDependency { name, first }));
                     }
+                    named.insert(name.clone(), dependency.name.0);
+                    root.dependencies.insert(name, module);
                 }
                 Ok(root)
             }
@@ -626,17 +629,17 @@ pub(crate) fn header_fields<'a>(
     file: &Source,
 ) -> Result<Vec<&'a Dependency>, Diagnostic> {
     let text = file.text();
-    let mut seen = Vec::new();
+    let mut seen = HashMap::default();
     let mut dependencies = Vec::new();
     for field in &tree[header.fields] {
         let name = field.name.text(text);
         let reject = |error: LoadError| error.at(file, field.span);
-        if seen.contains(&name) {
+        if let Some(first) = seen.insert(name, field.name.0) {
             return Err(reject(LoadError::RepeatedHeaderField {
                 field: name.to_owned(),
+                first,
             }));
         }
-        seen.push(name);
         match (name, &field.value) {
             ("faun", HeaderValue::Text(written)) => {
                 let written = decoded(&tree[*written], file);
@@ -673,9 +676,10 @@ pub(crate) fn header_fields<'a>(
             ("faun", HeaderValue::Packages(_)) => {
                 return Err(reject(LoadError::VersionAsPackages));
             }
-            ("uses", HeaderValue::Text(_)) => {
+            ("uses", HeaderValue::Text(written)) => {
                 return Err(reject(LoadError::PackagesAsText {
                     field: name.to_owned(),
+                    written: decoded(&tree[*written], file),
                 }));
             }
             _ => {
@@ -1180,15 +1184,16 @@ pub(crate) fn name_clash(
             path,
             ..
         }) => {
-            let last = syntax.tree[*path].last()?;
-            (last.text(source) == name).then_some(last.0)
+            let path = &syntax.tree[*path];
+            let last = path.last()?;
+            (last.text(source) == name).then(|| (last.0, dotted(path, source)))
         }
         _ => None,
     });
-    if let Some(module) = imported_module {
+    if let Some((module, path)) = imported_module {
         let name = name.to_owned();
         let Some(declared) = declared else {
-            return LoadError::ModuleInPrelude { name }.at(file, module);
+            return LoadError::ModuleInPrelude { name, path }.at(file, module);
         };
         return LoadError::NameOfModule {
             name,
@@ -1308,6 +1313,11 @@ fn module_name_clash(
     None
 }
 
+fn dotted(path: &[Name], source: &str) -> String {
+    let parts: Vec<_> = path.iter().map(|part| part.text(source)).collect();
+    parts.join(".")
+}
+
 fn expose_import(
     scope: &mut Interface,
     ImportedModule {
@@ -1322,13 +1332,7 @@ fn expose_import(
     let source = file.text();
     let import = item.declaration();
     let tree = &item.syntax.tree;
-    let module_path = || {
-        tree[import.path]
-            .iter()
-            .map(|part| part.text(source))
-            .collect::<Vec<_>>()
-            .join(".")
-    };
+    let module_path = || dotted(&tree[import.path], source);
     let exposures = match import.imported {
         Imported::Names(exposures) => exposures,
         Imported::Module => {
@@ -1337,6 +1341,7 @@ fn expose_import(
             if scope.values.contains_key(&name) {
                 return Err(LoadError::ModuleInPrelude {
                     name: last.text(source).to_owned(),
+                    path: module_path(),
                 }
                 .at(file, last.0));
             }

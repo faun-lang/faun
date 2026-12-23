@@ -5,3 +5,5 @@ error: `size` has two signatures
   |   ---- first written here
 3 |   size : Box -> Str
   |   ^^^^ written again here
+  |
+  = help: remove one of them

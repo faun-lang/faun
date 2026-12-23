@@ -5,3 +5,5 @@ error: this module declares type `Color` twice
   | ----- first declared here
 2 | Color : [Green]
   | ^^^^^ declared again here
+  |
+  = help: rename or remove one of them

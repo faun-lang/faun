@@ -22,6 +22,7 @@ pub enum LoadError {
     },
     RepeatedHeaderField {
         field: String,
+        first: Span,
     },
     VersionAsPackages,
     NotVersion {
@@ -31,11 +32,14 @@ pub enum LoadError {
         written: String,
         installed: String,
     },
+    /// The string is a path or a URL.
     PackagesAsText {
         field: String,
+        written: String,
     },
     RepeatedDependency {
         name: String,
+        first: Span,
     },
     Dependency(PackageError),
     UnfetchedDependency {
@@ -127,6 +131,8 @@ pub enum LoadError {
     },
     ModuleInPrelude {
         name: String,
+        /// The module as the import writes it.
+        path: String,
     },
     ImportedAndDeclared {
         namespace: Namespace,
@@ -200,6 +206,9 @@ impl LoadError {
             Self::RepeatedType { first, .. } | Self::RepeatedConstructor { first, .. } => {
                 (*first, "first declared here".to_owned())
             }
+            Self::RepeatedHeaderField { first, .. } | Self::RepeatedDependency { first, .. } => {
+                (*first, "first named here".to_owned())
+            }
             Self::ImportedTwice { first, .. } => (*first, "first imported here".to_owned()),
             Self::NameOfModule { name, import, .. } => {
                 (*import, format!("this import binds `{name}`"))
@@ -228,7 +237,8 @@ pub fn not_a_file(path: &Path) -> Diagnostic {
 
 const PRELUDE_SCOPE: &str = "every module sees the prelude's types and values";
 
-const REMOVE_ONE: &str = "rename or remove one of them";
+const REMOVE_ONE: &str = "remove one of them";
+const RENAME_ONE: &str = "rename or remove one of them";
 
 impl From<LoadError> for Message {
     #[expect(
@@ -258,8 +268,10 @@ impl From<LoadError> for Message {
                     None => error.note("the fields are `faun` and `uses`"),
                 }
             }
-            E::RepeatedHeaderField { field } => {
-                Self::from(format!("this header names `{field}` twice")).label("named again here")
+            E::RepeatedHeaderField { field, .. } => {
+                Self::from(format!("this header names `{field}` twice"))
+                    .label("named again here")
+                    .help(REMOVE_ONE)
             }
             E::VersionAsPackages => Self::from("`faun` needs a version, not packages")
                 .help("write the version in a string: `faun: \"0.1\"`"),
@@ -271,14 +283,16 @@ impl From<LoadError> for Message {
                 "this package needs Faun {written}, but the compiler is for Faun {installed}"
             ))
             .help(format!("build it with Faun {written} or later")),
-            E::PackagesAsText { field } => {
+            E::PackagesAsText { field, written } => {
+                let name = package_name(&written).unwrap_or("…");
                 Self::from(format!("`{field}` needs packages, not a string")).help(format!(
-                    "write each package's name and path: `{field}: {{md5: \"../md5/src/md5\"}}`"
+                    "write each package's name and path: `{field}: {{{name}: \"{written}\"}}`"
                 ))
             }
-            E::RepeatedDependency { name } => {
+            E::RepeatedDependency { name, .. } => {
                 Self::from(format!("this header names dependency `{name}` twice"))
                     .label("named again here")
+                    .help(REMOVE_ONE)
             }
             E::Dependency(error) => Self::from(error),
             E::UnfetchedDependency { name } => {
@@ -295,7 +309,7 @@ impl From<LoadError> for Message {
                 error: ModuleFileError::Ambiguous { flat, nested },
             } => Self::from(format!("dependency `{name}` has two root modules"))
                 .note(both_exist(&flat, &nested))
-                .help(REMOVE_ONE),
+                .help(RENAME_ONE),
 
             E::ImportedModule {
                 path,
@@ -314,7 +328,7 @@ impl From<LoadError> for Message {
                 ..
             } => Self::from(format!("module `{path}` has two files"))
                 .note(both_exist(&flat, &nested))
-                .help(REMOVE_ONE),
+                .help(RENAME_ONE),
             E::PrivateModule { package, module } => {
                 Self::from(format!("`{package}` does not export module `{module}`"))
             }
@@ -364,32 +378,31 @@ impl From<LoadError> for Message {
             E::RepeatedType { name, .. } => {
                 Self::from(format!("this module declares type `{name}` twice"))
                     .label("declared again here")
+                    .help(RENAME_ONE)
             }
-            E::RepeatedSignature { name, .. } => {
-                Self::from(format!("`{name}` has two signatures")).label("written again here")
-            }
-            E::RepeatedValue { name, .. } => {
-                Self::from(format!("value `{name}` is defined twice")).label("defined again here")
-            }
+            E::RepeatedSignature { name, .. } => Self::from(format!("`{name}` has two signatures"))
+                .label("written again here")
+                .help(REMOVE_ONE),
+            E::RepeatedValue { name, .. } => Self::from(format!("value `{name}` is defined twice"))
+                .label("defined again here")
+                .help(RENAME_ONE),
             E::RepeatedConstructor {
                 owner, constructor, ..
             } => Self::from(format!("type `{owner}` declares `{constructor}` twice"))
-                .label("declared again here"),
+                .label("declared again here")
+                .help(RENAME_ONE),
             E::ExportedAliasConstructors { name } => {
                 Self::from(format!("alias `{name}` has no constructors to export"))
                     .help(format!("remove the `.*`: `export {{{name}}}`"))
             }
             E::SealedConstructors { name, module: None } => Self::from(format!(
-                "type `{name}` has no visible constructors to export"
+                "this module has no constructors of `{name}` to export"
             ))
             .help(format!("remove the `.*`: `export {{{name}}}`")),
             E::SealedConstructors {
                 name,
                 module: Some(module),
             } => Self::from(format!(
-                "type `{name}` has no visible constructors to import"
-            ))
-            .note(format!(
                 "`{module}` exports `{name}` without its constructors"
             ))
             .help(format!("remove the `.*`: `import {module} {{{name}}}`")),
@@ -424,17 +437,19 @@ impl From<LoadError> for Message {
                 }
             }
             E::DeclaredInPrelude { namespace, name } => Self::from(in_prelude(namespace, &name))
-                .label("declared here")
+                .label("this name is taken")
                 .note(PRELUDE_SCOPE)
                 .help("choose another name"),
             E::ImportedInPrelude { namespace, name } => Self::from(in_prelude(namespace, &name))
-                .label("imported here")
+                .label("this name is taken")
                 .note(PRELUDE_SCOPE)
                 .help("import it under another name"),
-            E::ModuleInPrelude { name } => Self::from(in_prelude(Namespace::Value, &name))
+            E::ModuleInPrelude { name, path } => Self::from(in_prelude(Namespace::Value, &name))
                 .label("this import binds the same name")
                 .note(PRELUDE_SCOPE)
-                .help("import the module's names in braces"),
+                .help(format!(
+                    "name what to import from it: `import {path} {{…}}`"
+                )),
             E::ImportedAndDeclared {
                 namespace,
                 name,
@@ -448,6 +463,16 @@ impl From<LoadError> for Message {
             .help(format!("import it under another name: `{{{renamed}}}`")),
         }
     }
+}
+
+/// The last part of a path, where that can name a package.
+fn package_name(path: &str) -> Option<&str> {
+    let last = path.rsplit('/').next()?;
+    let is_name = last.starts_with(|first: char| first.is_ascii_lowercase())
+        && last
+            .chars()
+            .all(|each| each.is_ascii_lowercase() || each.is_ascii_digit() || each == '_');
+    is_name.then_some(last)
 }
 
 fn neither_exists(flat: &str, nested: &str) -> String {

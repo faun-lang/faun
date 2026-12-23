@@ -1,0 +1,3 @@
+package {uses: "https://example.com/pcg.tar.zst"}
+
+main!(host) -> host.exit!(0)
