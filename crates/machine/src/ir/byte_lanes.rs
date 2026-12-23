@@ -348,7 +348,7 @@ impl Map {
             return None;
         }
         let ops = p.walk(body).take(p.ops(body).len() - 3);
-        Self::scan(p, batch, walk, ops, vec![], &[])
+        Self::scan(p, batch, walk, ops, &[])
     }
 
     fn scan<'a>(
@@ -356,7 +356,6 @@ impl Map {
         batch: Batch,
         walk: Walk,
         ops: impl IntoIterator<Item = (&'a Op, &'a [ValueId])>,
-        addresses: Vec<(Op, ValueId)>,
         indices: &[ValueId],
     ) -> Option<Self> {
         let mut kind = walk.kinds(indices);
@@ -364,7 +363,7 @@ impl Map {
             batch,
             walk,
             lanes: vec![],
-            addresses,
+            addresses: vec![],
             reads: vec![],
             bounds: vec![],
             clamps: vec![],
@@ -373,13 +372,13 @@ impl Map {
             paired: false,
             expands: false,
         };
-        let stencil = !indices.is_empty() && map.walk.format.is_some();
+        let row = !indices.is_empty();
         for (&op, outs) in ops {
             let [out] = *outs else { return None };
-            if stencil {
+            if row {
                 map.stencil_op(p, &mut kind, op, out)?;
             } else {
-                map.record(p, &mut kind, op, out, !indices.is_empty())?;
+                map.record(p, &mut kind, op, out)?;
             }
         }
         let arithmetic = |(op, _): &(Lane, ValueId)| {
@@ -392,7 +391,7 @@ impl Map {
         {
             return None;
         }
-        if stencil {
+        if row {
             map.check_strides(p, &kind)?;
         }
         Some(map)
@@ -436,23 +435,8 @@ impl Map {
         kind: &mut HashMap<ValueId, Kind>,
         op: Op,
         out: ValueId,
-        guarded: bool,
     ) -> Option<()> {
         let get = |v| kind.get(&v).copied().unwrap_or(Kind::Scalar);
-        // Guarded maps splice in the successful read, retaining the
-        // comparison as a precondition on the entire run.
-        if let Op::Compare {
-            relation: Relation::Less,
-            left,
-            right,
-        } = op
-        {
-            if !guarded || !matches!((get(left), get(right)), (Kind::Index, Kind::Scalar)) {
-                return None;
-            }
-            self.bounds.push((left, right));
-            return Some(());
-        }
         let k = match self.walk.format {
             None => Kind::of(op, self.walk.offset, get)?,
             Some(f) => floats::classify(p, op, out, f, self.walk.offset, get)?,

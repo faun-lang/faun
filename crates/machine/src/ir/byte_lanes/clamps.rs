@@ -31,7 +31,7 @@ impl Map {
                 direction: Direction::Up,
                 by: 1,
                 value,
-            } if matches!(kind(k, value), Kind::Index) => {
+            } if matches!(kind(k, value), Kind::Index) && self.walk.format.is_some() => {
                 self.paired = true;
                 self.addresses.push((op, out));
                 Kind::Pair
@@ -93,7 +93,7 @@ impl Map {
             {
                 Kind::Flipped(left)
             }
-            _ => return self.record(p, k, op, out, false),
+            _ => return self.record(p, k, op, out),
         };
         k.insert(out, result);
         Some(())
@@ -315,9 +315,9 @@ impl Map {
             ) {
                 return None;
             }
-            self.record(p, k, op, id, false)?;
+            self.record(p, k, op, id)?;
         }
-        self.record(p, k, *load, out, false)
+        self.record(p, k, *load, out)
     }
 
     fn check_span(&self, b: &mut Builder, mut bad: ValueId, n: ValueId) -> ValueId {

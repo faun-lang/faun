@@ -1,23 +1,21 @@
-//! Vectorize a guarded map after entering its active interval.
-//! A flat map can also carry a column and optionally a row counter.
-//! Stop before rollover and resume the scalar loop for all borders,
-//! partial batches, failed bounds checks and unsafe overlap.
+//! Vectorize a map over a grid after entering its active interval.
+//! The loop carries a column, and often a row, beside its index. Stop
+//! before rollover and resume the scalar loop for all borders, partial
+//! batches, failed bounds checks and unsafe overlap.
 
 use rustc_hash::FxHashSet;
 
 use super::{
-    Batch, Binary, Builder, Chunk, Class, Definitions, Exit, Map, Op, Program, Rebuild, RegionId,
-    Relation, ValueId, W, Walk, Width,
+    Batch, Binary, Builder, Chunk, Class, Definitions, Direction, Exit, HashMap, Map, Op, Program,
+    Rebuild, RegionId, Relation, ValueId, W, Walk,
 };
 
-mod stencil;
-
 pub(super) struct Row {
-    // Extra loop parameters and whether they advance with the index.
-    post: Option<Vec<(ValueId, bool)>>,
+    /// Loop parameters between the index and the coordinates, and whether
+    /// they advance with the index.
+    state: Vec<(ValueId, bool)>,
     map: Map,
-    grid: Option<Grid>,
-    upper: Option<ValueId>,
+    grid: Grid,
 }
 
 #[derive(Clone, Copy)]
@@ -40,30 +38,19 @@ impl Row {
         // Saturating distances turn out-of-range starts into empty runs.
         // A single test after rounding covers either exhausted dimension.
         let mut count = b.binary_at(W, Binary::Monus, end, index);
-        // Leave the last column for the scalar counter update. An
-        // explicit i + 1 < limit similarly excludes the final element.
-        if let Some((at, limit)) = self
-            .grid
-            .map(|g| (g.column, g.width))
-            .or_else(|| self.upper.map(|v| (self.map.walk.index, v)))
-        {
-            let at = r.value(at);
-            let limit = r.value(limit);
-            let columns = b.binary_at(W, Binary::Monus, limit, at);
-            let inside = if self.post.is_some() {
-                columns
-            } else {
-                b.binary(Binary::Monus, columns, one)
-            };
-            let shorter = b.compare(Relation::Less, count, inside);
-            let shorter = b.convert(Class::fixed(1), shorter);
-            count = b.select(shorter, count, inside);
-        }
-        // A post-tested loop reserves the final iteration of both
-        // dimensions, so subtract once from the shorter distance.
-        if self.post.is_some() {
-            count = b.binary(Binary::Monus, count, one);
-        }
+        let columns = b.binary_at(
+            W,
+            Binary::Monus,
+            r.value(self.grid.width),
+            r.value(self.grid.column),
+        );
+        let shorter = b.compare(Relation::Less, count, columns);
+        let shorter = b.convert(Class::fixed(1), shorter);
+        count = b.select(shorter, count, columns);
+        // The scalar loop takes the last column, which updates the
+        // coordinates, and the last round, so subtract once from the
+        // shorter distance.
+        count = b.binary(Binary::Monus, count, one);
         let mask = b.constant(W, !(self.map.lanes() - 1));
         let n = b.binary(Binary::And, count, mask);
         let mut bad = b.compare(Relation::Equal, n, zero);
@@ -96,16 +83,12 @@ impl Row {
                         b.convert(b.class(v), sum)
                     };
                     let mut args = vec![advance(b, index)];
-                    for &(param, step) in self.post.as_deref().unwrap_or_default() {
+                    for &(param, step) in &self.state {
                         let value = r.value(param);
                         args.push(if step { advance(b, value) } else { value });
                     }
-                    if let Some(grid) = self.grid {
-                        args.push(advance(b, r.value(grid.column)));
-                        if let Some(y) = grid.row {
-                            args.push(r.value(y));
-                        }
-                    }
+                    args.push(advance(b, r.value(self.grid.column)));
+                    args.extend(self.grid.row.map(|row| r.value(row)));
                     b.continue_(&args);
                 },
             );
@@ -126,9 +109,6 @@ struct Iteration<'a> {
     region: RegionId,
     // Instructions following the coordinate rollover.
     tail: usize,
-    /// Sums of the index and an invariant, made before a test that begins
-    /// the round.
-    positions: Vec<ValueId>,
 }
 
 impl Iteration<'_> {
@@ -147,16 +127,13 @@ fn iteration<'a>(
     defs: &Definitions<'_>,
     body: RegionId,
     index: ValueId,
-    local: &FxHashSet<ValueId>,
 ) -> Option<Iteration<'a>> {
-    let (end, region, back, tail, positions) =
-        if let Some(header) = header(p, defs, body, index, local) {
-            let region = skip_constants(p, defs, header.region)?;
-            (header.end, region, region, 0, header.positions)
-        } else {
-            let (end, back) = back_edge(p, defs, body)?;
-            (end, body, back, 2, vec![])
-        };
+    let (end, region, back, tail) = if let Some((end, region)) = header(p, body, index) {
+        (end, region, region, 0)
+    } else {
+        let (end, back) = back_edge(p, defs, body)?;
+        (end, body, back, 2)
+    };
     let exit = p.region(back).terminator?;
     let (&step, updates) = p.values(exit.values).split_first()?;
     if exit.exit != Exit::Continue
@@ -173,7 +150,6 @@ fn iteration<'a>(
         updates,
         region,
         tail,
-        positions,
     })
 }
 
@@ -252,41 +228,6 @@ fn rollover(
     })
 }
 
-// A lower bound stays true as the index advances. A row test is
-// invariant until rollover. Record the upper bound for a flat map.
-fn interior(
-    p: &Program,
-    defs: &Definitions<'_>,
-    mut value: ValueId,
-    index: ValueId,
-    grid: Option<Grid>,
-    local: &FxHashSet<ValueId>,
-) -> Option<(RegionId, Option<ValueId>)> {
-    let mut upper = None;
-    loop {
-        let (arm, base, bound) = border(p, defs, defs.op(value)?, index, local)?;
-        if let Some(g) = grid {
-            g.check(p, defs, base, bound)?;
-        } else {
-            if base != index || bound.is_some() && upper.is_some() {
-                return None;
-            }
-            upper = bound.or(upper);
-        }
-        let &[answer] = p.yielded(arm)? else {
-            return None;
-        };
-        if !matches!(defs.op(answer), Some(Op::If { .. })) {
-            return Some((arm, upper));
-        }
-        let (_, results) = p.walk(arm).next_back()?;
-        if results != [answer] || !p.ops(arm).iter().rev().skip(1).all(pure) {
-            return None;
-        }
-        value = answer;
-    }
-}
-
 fn border(
     p: &Program,
     defs: &Definitions<'_>,
@@ -348,26 +289,6 @@ const fn pure(op: &Op) -> bool {
     )
 }
 
-pub(super) fn read(
-    p: &Program,
-    defs: &Definitions<'_>,
-    body: RegionId,
-    batch: Batch,
-) -> Option<(ValueId, Row)> {
-    let params = p.values(p.region(body).params);
-    let (&index, coords) = params.split_first()?;
-    if batch == Batch::Sixteen
-        && coords.len() >= 2
-        && let Some(row) = stencil::read(p, defs, body, index, coords)
-    {
-        return Some(row);
-    }
-    if coords.len() > 2 {
-        return None;
-    }
-    byte_map(p, defs, body, batch, index, coords)
-}
-
 fn locals(p: &Program, body: RegionId) -> FxHashSet<ValueId> {
     let mut local = FxHashSet::default();
     for (_, results) in p.walk_within(body) {
@@ -376,206 +297,10 @@ fn locals(p: &Program, body: RegionId) -> FxHashSet<ValueId> {
     local
 }
 
-fn byte_map(
-    p: &Program,
-    defs: &Definitions<'_>,
-    body: RegionId,
-    batch: Batch,
-    index: ValueId,
-    coords: &[ValueId],
-) -> Option<(ValueId, Row)> {
-    let mut local = locals(p, body);
-    local.extend(p.values(p.region(body).params).iter().copied());
-    let pass = iteration(p, defs, body, index, &local)?;
-    let Iteration { end, region, .. } = pass;
-    let grid = match coords {
-        [] => None,
-        _ => Some(rollover(p, defs, region, coords, pass.updates, pass.tail)?),
-    };
-    if grid.is_some_and(|g| local.contains(&g.width)) || local.contains(&end) {
-        return None;
-    }
-    let store = store(p, region, pass.tail + usize::from(grid.is_some()))?;
-    let dest = store.dest;
-    let (arm, upper) = interior(p, defs, store.value, index, grid, &local)?;
-    let (&[stored], &[first]) = (p.yielded(arm)?, p.walk(arm).next()?.1) else {
-        return None;
-    };
-    let mut indices = pass.positions;
-    indices.push(pass.step);
-    let ops = calculation(p, defs, arm, index, &indices, dest, local)?;
-    indices.push(dest);
-    let walk = Walk {
-        index,
-        end,
-        dest,
-        stored,
-        offset: store.offset,
-        format: None,
-    };
-    let map = Map::scan(p, batch, walk, ops, store.prefix, &indices)?;
-    Some((
-        first,
-        Row {
-            map,
-            grid,
-            upper,
-            // A round tested where it ends has to leave one for the loop.
-            post: (pass.tail > 0).then(Vec::new),
-        },
-    ))
-}
-
-// Splice a checked load into the straight-line calculation. Its
-// comparison becomes a run guard. Failure executes the original arm,
-// including whatever fallback the program supplied.
-fn checked_reads(p: &Program, arm: RegionId) -> Option<Vec<(&Op, &[ValueId])>> {
-    let mut ops = vec![];
-    let mut body = p.walk(arm);
-    while let Some((op, outs)) = body.next() {
-        let &[out] = outs else {
-            return None;
-        };
-        ops.push((op, outs));
-        if !matches!(op, Op::Compare { .. }) {
-            continue;
-        }
-        let (branch, results) = body.next()?;
-        let Op::If {
-            condition,
-            then_region,
-            ..
-        } = branch
-        else {
-            return None;
-        };
-        if *condition != out || results.len() != 1 {
-            return None;
-        }
-        let (load, loaded) = p.walk(*then_region).next_back()?;
-        if !matches!(load, Op::Load { .. }) || loaded != p.yielded(*then_region)? {
-            return None;
-        }
-        for (op, outs) in p.walk(*then_region).take(p.ops(*then_region).len() - 1) {
-            if outs.len() != 1
-                || !matches!(
-                    op,
-                    Op::Convert { .. } | Op::Binary { .. } | Op::Constant { .. }
-                )
-            {
-                return None;
-            }
-            ops.push((op, outs));
-        }
-        ops.push((load, results));
-    }
-    Some(ops)
-}
-
-fn address_input(
-    p: &Program,
-    defs: &Definitions<'_>,
-    op: Op,
-    out: ValueId,
-    local: &FxHashSet<ValueId>,
-) -> Option<ValueId> {
-    if let Op::Convert { value } = op
-        && p.class(value).fits(p.class(out), p.word())
-    {
-        return Some(value);
-    }
-    if !matches!(p.class(out), Class::Address | W) {
-        return None;
-    }
-    let invariant = |v| {
-        !local.contains(&v)
-            || matches!(defs.op(v), Some(Op::Convert{value}) if !local.contains(&value))
-    };
-    match op {
-        Op::Convert { value } => Some(value),
-        Op::Binary {
-            op: Binary::Add,
-            left,
-            right,
-        } if invariant(left) => Some(right),
-        Op::Binary {
-            op: Binary::Add,
-            left,
-            right,
-        } if invariant(right) => Some(left),
-        _ => None,
-    }
-}
-
-struct Store {
-    dest: ValueId,
-    offset: super::Offset,
-    value: ValueId,
-    prefix: Vec<(Op, ValueId)>,
-}
-
-// The address calculation between the branch and store must be
-// replayed when entering the vector path inside the branch.
-fn store(p: &Program, region: RegionId, after: usize) -> Option<Store> {
-    // The only effects on this path are the old byte read and its
-    // replacement. The other arms of the border tests stay untouched.
-    let mut prefix = vec![];
-    let mut store = None;
-    let mut loaded = false;
-    let mut branch = None;
-    for (&op, outs) in p.walk(region).take(p.ops(region).len() - after) {
-        match op {
-            Op::Load {
-                width: Width::Byte, ..
-            } if !loaded && branch.is_none() => loaded = true,
-            Op::Store {
-                width: Width::Byte,
-                address,
-                offset,
-                value,
-            } if store.is_none() => store = Some((address, offset, value)),
-            Op::If { .. } if branch.is_none() && outs.len() == 1 => branch = Some(outs[0]),
-            _ if pure(&op) => {
-                if let Some(value) = branch
-                    && store.is_none()
-                {
-                    if p.operands(&op).any(|v| v == value) {
-                        return None;
-                    }
-                    prefix.push((op, outs[0]));
-                }
-            }
-            _ => return None,
-        }
-    }
-
-    let (dest, offset, value) = store?;
-    (branch? == value).then_some(Store {
-        dest,
-        offset,
-        value,
-        prefix,
-    })
-}
-
-/// The test a loop starts each round with.
-struct Header {
-    end: ValueId,
-    /// The arm for every index before the end.
-    region: RegionId,
-    /// Sums of the index and an invariant, made before the test.
-    positions: Vec<ValueId>,
-}
-
-fn header(
-    p: &Program,
-    defs: &Definitions<'_>,
-    body: RegionId,
-    index: ValueId,
-    local: &FxHashSet<ValueId>,
-) -> Option<Header> {
+/// Where the index ends and the arm for every index before it, where a
+/// loop starts each round with nothing but that test.
+fn header(p: &Program, body: RegionId, index: ValueId) -> Option<(ValueId, RegionId)> {
     let [
-        ..,
         Op::Compare {
             relation,
             left,
@@ -591,90 +316,7 @@ fn header(
         return None;
     };
     let [region, _] = super::index_arms(relation, then_region, else_region)?;
-    if left != index
-        || p.walk(body).nth_back(1)?.1 != [condition]
-        || !p.class(end).fits(W, p.word())
-        || !p.class(index).fits(W, p.word())
-    {
-        return None;
-    }
-    Some(Header {
-        end,
-        region,
-        positions: positions(p, defs, body, index, local)?,
-    })
-}
-
-/// What `body` makes before its test, if only sums of `index` and an
-/// invariant.
-fn positions(
-    p: &Program,
-    defs: &Definitions<'_>,
-    body: RegionId,
-    index: ValueId,
-    local: &FxHashSet<ValueId>,
-) -> Option<Vec<ValueId>> {
-    p.walk(body)
-        .take(p.ops(body).len() - 2)
-        .map(|(&op, outs)| match (op, outs) {
-            (Op::Binary { .. }, &[out]) if p.class(out) == W => {
-                (address_input(p, defs, op, out, local)? == index).then_some(out)
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-fn skip_constants(p: &Program, defs: &Definitions<'_>, else_region: RegionId) -> Option<RegionId> {
-    let mut region = else_region;
-    while let Some(Op::If {
-        condition,
-        then_region,
-        else_region,
-    }) = p.ops(region).last()
-        && let Some(Op::Constant { value }) = defs.op(*condition)
-    {
-        if !p.ops(region).iter().rev().skip(1).all(pure) {
-            return None;
-        }
-        region = if value == 0 {
-            *else_region
-        } else {
-            *then_region
-        };
-    }
-    Some(region)
-}
-
-fn calculation<'a>(
-    p: &'a Program,
-    defs: &Definitions<'_>,
-    arm: RegionId,
-    index: ValueId,
-    indices: &[ValueId],
-    dest: ValueId,
-    mut local: FxHashSet<ValueId>,
-) -> Option<Vec<(&'a Op, &'a [ValueId])>> {
-    let mut at = dest;
-    while at != index {
-        let op = defs.op(at)?;
-        at = address_input(p, defs, op, at, &local)?;
-    }
-    let ops = checked_reads(p, arm)?;
-    // Free operands of the map scanner must be invariant or unit stride.
-    local.remove(&index);
-    for at in indices {
-        local.remove(at);
-    }
-    for (op, outs) in &ops {
-        if p.operands(op).any(|v| local.contains(&v)) {
-            return None;
-        }
-        if !matches!(op, Op::Compare { .. }) {
-            local.remove(&outs[0]);
-        }
-    }
-    Some(ops)
+    (left == index && p.walk(body).next()?.1 == [condition]).then_some((end, region))
 }
 
 impl Grid {
@@ -696,4 +338,283 @@ impl Grid {
         }
         Some(())
     }
+}
+
+/// A map over a grid in the loop of `body`, and the first value written
+/// where it is entered.
+pub(super) fn read(
+    p: &Program,
+    defs: &Definitions<'_>,
+    body: RegionId,
+    batch: Batch,
+) -> Option<(ValueId, Row)> {
+    let (&index, params) = p.values(p.region(body).params).split_first()?;
+    let pass = iteration(p, defs, body, index)?;
+    let (states, grid) = coordinates(p, defs, &pass, params)?;
+    let (state, changes) = (&params[..states], &pass.updates[..states]);
+    let local = locals(p, body);
+    if [pass.end, grid.width]
+        .iter()
+        .any(|v| local.contains(v) || params.contains(v) || *v == index)
+    {
+        return None;
+    }
+    let late = late_store(p, &pass);
+    let test = Borders {
+        index,
+        grid,
+        local: &local,
+        late: late.is_some(),
+    };
+    let mut followed = changes.to_vec();
+    followed.extend(late.as_ref().map(|late| late.value));
+    let leaf = active(p, defs, &pass, test, &mut followed)?;
+    let state = advancing(p, defs, state, &followed)?;
+    let mut indices = vec![grid.column];
+    indices.extend(state.iter().filter(|(_, steps)| *steps).map(|&(v, _)| v));
+    if leaf != pass.region {
+        indices.push(pass.step);
+    }
+    let (ops, store) = match late {
+        Some(late) => late.chosen(p, leaf, *followed.last()?),
+        None => stored(p, &pass, leaf)?,
+    };
+    let walk = Walk::store(index, pass.end, store)?;
+    if walk.format.is_some() && batch != Batch::Sixteen || !in_step(p, &ops, local, &indices) {
+        return None;
+    }
+    let &[first] = p.walk(leaf).next()?.1 else {
+        return None;
+    };
+    let map = Map::scan(p, batch, walk, ops, &indices)?.bound_row(p, grid);
+    Some((first, Row { state, map, grid }))
+}
+
+/// The grid whose coordinates end `params`, all chosen by one branch, and
+/// how many of `params` come before them.
+fn coordinates(
+    p: &Program,
+    defs: &Definitions<'_>,
+    pass: &Iteration<'_>,
+    params: &[ValueId],
+) -> Option<(usize, Grid)> {
+    let coordinates = p.walk(pass.region).nth_back(pass.tail)?.1.len();
+    let states = params.len().checked_sub(coordinates)?;
+    let updated = pass.updates.get(states..)?;
+    let grid = rollover(p, defs, pass.region, &params[states..], updated, pass.tail)?;
+    Some((states, grid))
+}
+
+/// Each of `state` and whether it steps with the index, where it either
+/// does or stays as it is.
+fn advancing(
+    p: &Program,
+    defs: &Definitions<'_>,
+    state: &[ValueId],
+    changes: &[ValueId],
+) -> Option<Vec<(ValueId, bool)>> {
+    state
+        .iter()
+        .zip(changes)
+        .map(|(&param, &change)| {
+            let steps = change != param;
+            let word = p.class(param) == W && p.class(change) == W;
+            (!steps || word && plus_one(defs, change, param)).then_some((param, steps))
+        })
+        .collect()
+}
+
+type Written<'a> = (&'a Op, &'a [ValueId]);
+
+/// A store after the border tests of what they choose, where a border
+/// keeps the old element by choosing it.
+struct Late<'a> {
+    value: ValueId,
+    store: Op,
+    /// What the round writes between the tests and the store.
+    address: Vec<Written<'a>>,
+}
+
+impl Map {
+    fn bound_row(mut self, p: &Program, grid: Grid) -> Self {
+        use super::{high, word_limit};
+        // The entry guard leaves the last column to the scalar loop.
+        // Clamps can only shorten the run. Invariant expressions never
+        // advance, so only the varying narrow coordinates need a check.
+        let last_column = high(p, grid.width).saturating_sub(1);
+        let n = last_column.min(high(p, self.walk.end));
+        self.row_limit = Some(n);
+        let columns = self.column_limits(p, grid.column, last_column);
+        self.group_reads(p, &columns);
+        self.narrow.retain(|&(out, paired)| {
+            let max = word_limit(p.class(out));
+            if columns.contains_key(&out) {
+                return false;
+            }
+            let room = max - high(p, out);
+            n > room >> u32::from(paired)
+        });
+        self
+    }
+
+    // Bound the untruncated coordinate at every lane by propagating
+    // column + n <= width - 1 through the actual replayed expressions.
+    // In particular a doubled column advances twice as fast, while a
+    // halved column and its neighbors advance only every other lane.
+    fn column_limits(&self, p: &Program, column: ValueId, last: u64) -> HashMap<ValueId, u64> {
+        let mut limits = HashMap::default();
+        if self.narrow.is_empty() {
+            return limits;
+        }
+        limits.insert(column, last);
+        for &(op, out) in &self.addresses {
+            let bound = match op {
+                Op::Convert { value }
+                | Op::Binary {
+                    op: Binary::Monus,
+                    left: value,
+                    ..
+                } => limits.get(&value).copied(),
+                Op::Shift {
+                    value,
+                    direction,
+                    by: 1,
+                } => limits.get(&value).and_then(|&n| match direction {
+                    Direction::Up => n.checked_mul(2),
+                    Direction::Down => Some(n / 2),
+                }),
+                Op::Binary {
+                    op: Binary::Add,
+                    left,
+                    right,
+                } => [(left, right), (right, left)]
+                    .into_iter()
+                    .find_map(|(base, by)| limits.get(&base)?.checked_add(p.constant_value(by)?)),
+                _ => None,
+            };
+            if let Some(n) = bound
+                && n <= super::word_limit(p.class(out))
+            {
+                limits.insert(out, n);
+            }
+        }
+        limits
+    }
+}
+
+impl<'a> Late<'a> {
+    /// What works out `value` in `leaf` and stores it.
+    fn chosen(self, p: &'a Program, leaf: RegionId, value: ValueId) -> (Vec<Written<'a>>, Op) {
+        let mut store = self.store;
+        if let Op::Store { value: stored, .. } = &mut store {
+            *stored = value;
+        }
+        (p.walk(leaf).chain(self.address).collect(), store)
+    }
+}
+
+fn late_store<'a>(p: &'a Program, pass: &Iteration<'_>) -> Option<Late<'a>> {
+    let mut ops = p.walk(pass.region).take(pass.prefix(p, pass.region));
+    let value = ops.find_map(|(op, results)| match (op, results) {
+        (Op::If { .. }, &[value]) => Some(value),
+        _ => None,
+    })?;
+    let mut address = vec![];
+    let store = loop {
+        match ops.next()? {
+            (&store @ Op::Store { value: stored, .. }, _) if stored == value => break store,
+            written if pure(written.0) => address.push(written),
+            _ => return None,
+        }
+    };
+    ops.all(|(op, _)| pure(op)).then_some(Late {
+        value,
+        store,
+        address,
+    })
+}
+
+/// What decides whether a test is of a border.
+#[derive(Clone, Copy)]
+struct Borders<'a> {
+    index: ValueId,
+    grid: Grid,
+    /// What the loop writes.
+    local: &'a FxHashSet<ValueId>,
+    /// Whether the store comes after the tests.
+    late: bool,
+}
+
+/// Follow only tests whose outcomes cannot change before the last column,
+/// to the region that works out the element: the one that stores it, or
+/// where no branch chooses what a late store writes, the last of `followed`.
+/// Substitute each selected yield there, among the loop-carried state.
+fn active(
+    p: &Program,
+    defs: &Definitions<'_>,
+    pass: &Iteration<'_>,
+    test: Borders<'_>,
+    followed: &mut [ValueId],
+) -> Option<RegionId> {
+    let mut region = pass.region;
+    loop {
+        let round = || p.walk(region).take(pass.prefix(p, region));
+        let mut branches = round().filter(|(op, outs)| {
+            matches!(op, Op::If { .. })
+                && (!test.late || followed.last().is_some_and(|value| outs.contains(value)))
+        });
+        let stores = round().any(|(op, _)| matches!(op, Op::Store { .. }));
+        let Some((&branch, outs)) = branches.next().filter(|_| test.late || !stores) else {
+            return Some(region);
+        };
+        if branches.next().is_some() {
+            return None;
+        }
+        let (arm, base, bound) = border(p, defs, branch, test.index, test.local)?;
+        test.grid.check(p, defs, base, bound)?;
+        let values = p.yielded(arm)?;
+        for value in followed.iter_mut() {
+            if let Some(i) = outs.iter().position(|v| v == value) {
+                *value = *values.get(i)?;
+            }
+        }
+        region = arm;
+    }
+}
+
+/// The store in `leaf` and what is written before it.
+fn stored<'a>(
+    p: &'a Program,
+    pass: &Iteration<'_>,
+    leaf: RegionId,
+) -> Option<(Vec<Written<'a>>, Op)> {
+    let mut ops = p.walk(leaf).take(pass.prefix(p, leaf));
+    let mut before = vec![];
+    let store = loop {
+        match ops.next()? {
+            (&store @ Op::Store { .. }, _) => break store,
+            written => before.push(written),
+        }
+    };
+    ops.all(|(op, _)| pure(op)).then_some((before, store))
+}
+
+/// Whether `ops` read only what is there before the row or advances with
+/// `indices`, and one another.
+fn in_step(
+    p: &Program,
+    ops: &[Written<'_>],
+    mut local: FxHashSet<ValueId>,
+    indices: &[ValueId],
+) -> bool {
+    for id in indices {
+        local.remove(id);
+    }
+    ops.iter().all(|(op, outs)| {
+        let reads = p.operands(op).all(|v| !local.contains(&v));
+        for out in *outs {
+            local.remove(out);
+        }
+        reads
+    })
 }

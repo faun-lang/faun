@@ -357,10 +357,13 @@ fn rows(width: u64, count: u64, dest: u64) -> Program {
                 &[],
                 |b| b.break_(&[]),
                 |b| {
-                    let at = b.convert(W, i);
-                    let pos = b.binary(Binary::Add, start, at);
-                    let pointer = b.binary(Binary::Add, base, pos);
-                    let ptr = b.convert(Class::Address, pointer);
+                    let written = |b: &mut Builder| {
+                        let at = b.convert(W, i);
+                        let pos = b.binary(Binary::Add, start, at);
+                        let pointer = b.binary(Binary::Add, base, pos);
+                        b.convert(Class::Address, pointer)
+                    };
+                    let ptr = written(b);
                     let old = b.load(Width::Byte, ptr, Offset::Bytes(0));
                     let inc = b.constant(small, 1);
                     let next = b.binary_at(small, Binary::Add, i, inc);
@@ -376,6 +379,7 @@ fn rows(width: u64, count: u64, dest: u64) -> Program {
                         },
                         |b| b.yield_(&[old]),
                     )[0];
+                    let ptr = written(b);
                     b.store(Width::Byte, ptr, Offset::Bytes(0), value);
                     let last = b.compare(Relation::Equal, col, width);
                     let coords = b.if_(
@@ -434,8 +438,9 @@ fn checked_copy(limit: u64, varying_limit: bool) -> Program {
         let start = b.constant(W, 5);
         let end = b.constant(W, 72);
         let limit = b.constant(W, limit);
-        b.loop_(&[zero], &[], |b, args| {
-            let i = args[0];
+        let width = b.constant(W, 100);
+        b.loop_(&[zero, zero], &[], |b, args| {
+            let (i, x) = (args[0], args[1]);
             let done = b.compare(Relation::Equal, i, end);
             b.if_(
                 done,
@@ -443,7 +448,7 @@ fn checked_copy(limit: u64, varying_limit: bool) -> Program {
                 |b| b.break_(&[]),
                 |b| {
                     let next = b.binary(Binary::Add, i, one);
-                    let before = b.compare(Relation::Less, i, start);
+                    let before = b.compare(Relation::Less, x, start);
                     let value = b.if_(
                         before,
                         &[W],
@@ -470,7 +475,11 @@ fn checked_copy(limit: u64, varying_limit: bool) -> Program {
                     let ptr = b.binary(Binary::Add, dest, i);
                     let ptr = b.convert(Class::Address, ptr);
                     b.store(Width::Byte, ptr, Offset::Bytes(0), value);
-                    b.continue_(&[next]);
+                    let column = b.binary(Binary::Add, x, one);
+                    let last = b.compare(Relation::Equal, column, width);
+                    let column =
+                        b.if_(last, &[W], |b| b.yield_(&[zero]), |b| b.yield_(&[column]))[0];
+                    b.continue_(&[next, column]);
                 },
             );
         });
@@ -483,8 +492,9 @@ fn checked_copy(limit: u64, varying_limit: bool) -> Program {
 fn checks_the_entire_source_range_before_batching() {
     for batch in [Batch::Eight, Batch::Sixteen] {
         // After each scalar step the loop retries with a shorter run.
-        // At most lanes - 1 missing samples can fit in the tail.
-        let minimum = 68 - batch.bytes();
+        // The last round is the scalar loop's, and at most lanes - 1 missing
+        // samples can fit in the tail.
+        let minimum = 67 - batch.bytes();
         for limit in [0, 15, minimum - 1, minimum, 63, 64, 67] {
             let p = checked_copy(limit, false);
             let expected = run(&p);
