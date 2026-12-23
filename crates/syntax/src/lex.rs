@@ -15,6 +15,7 @@
 )]
 
 use super::ast::Span;
+use faun_diagnostics::syntax::tokens::source_too_large;
 
 listed! {
     /// What the lexer decides from a token's surroundings, which the grammar
@@ -188,7 +189,7 @@ pub struct SourceTooLarge;
 
 impl std::fmt::Display for SourceTooLarge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("this file contains 4 GiB or more")
+        f.write_str(&source_too_large().text)
     }
 }
 

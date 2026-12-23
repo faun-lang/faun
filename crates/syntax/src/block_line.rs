@@ -1,12 +1,12 @@
-//! Words the error for a definition written as a line of a block, where only
-//! values and bindings stand.
+//! Finds a definition written as a line of a block, where only values and
+//! bindings stand.
 
 use super::ast::{ExprId, ExprKind, Name, Run, Span, Tree};
 use super::error::SyntaxError;
 use super::lex::{Kind, Token};
 use super::lines::Written;
 use super::unexpected::unclosed;
-use faun_diagnostics::diagnostic::Advised;
+use faun_diagnostics::syntax::{blocks, expressions};
 
 /// A line that the block opened by `open` cannot continue from.
 pub(crate) struct BlockLine<'a> {
@@ -76,21 +76,14 @@ impl BlockLine<'_> {
         let ExprKind::Name(name) = self.tree[callee].kind else {
             return None;
         };
-        let error = SyntaxError::new(
-            self.tree[head].span,
-            "this block cannot contain a definition",
-        );
-        let outside = "define the function outside the block";
         let can_be_lambda = !name.is_effect(self.source) && !self.calls_itself(name);
-        Some(match names(self.tree, parameters, self.source) {
-            Some(parameters) if can_be_lambda => error
-                .help(format!(
-                    "bind a lambda: `{} = |{parameters}| …`",
-                    name.text(self.source)
-                ))
-                .help(outside),
-            _ => error.help(outside),
-        })
+        let message = match names(self.tree, parameters, self.source) {
+            Some(parameters) if can_be_lambda => {
+                blocks::lambda_as_definition(name.text(self.source), &parameters)
+            }
+            _ => blocks::definition_in_block(),
+        };
+        Some(SyntaxError::new(self.tree[head].span, message))
     }
 
     /// A lambda cannot name the value it is bound to.
@@ -109,29 +102,22 @@ impl BlockLine<'_> {
         let ExprKind::Name(name) = self.tree[head].kind else {
             return None;
         };
-        let text = name.text(self.source);
         let span = self.tree[head].span;
         if name.is_capitalised(self.source) {
-            return Some(
-                SyntaxError::new(span, "this block cannot contain a type's definition")
-                    .help("define the type outside the block"),
-            );
+            return Some(SyntaxError::new(span, blocks::type_in_block()));
         }
         let value = self.rest[1..]
             .iter()
             .take_while(|token| token.kind != Kind::Eof && !token.begins_line(self.source))
             .position(|token| token.kind == Kind::Eq);
         let Some(length) = value else {
-            return Some(
-                SyntaxError::new(span, "this block cannot contain a signature")
-                    .help("remove it: the types of a block's names are inferred"),
-            );
+            return Some(SyntaxError::new(span, blocks::signature_in_block()));
         };
         let typed = self.rest[0].span().through(self.rest[length].span());
-        Some(
-            SyntaxError::new(typed, "this binding cannot have a type")
-                .help(format!("remove the type: `{text} = …`")),
-        )
+        Some(SyntaxError::new(
+            typed,
+            blocks::binding_with_type(name.text(self.source)),
+        ))
     }
 
     fn lambda(&self, pattern: ExprId, value: ExprId) -> Option<SyntaxError> {
@@ -139,16 +125,10 @@ impl BlockLine<'_> {
             return None;
         };
         let parameters = arrow_parameters(self.tree, value, self.source)?;
-        Some(
-            SyntaxError::new(
-                self.tree[value].span,
-                "this lambda needs its parameters between bars",
-            )
-            .help(format!(
-                "write `{} = |{parameters}| …`",
-                name.text(self.source)
-            )),
-        )
+        Some(SyntaxError::new(
+            self.tree[value].span,
+            expressions::lambda_needs_bars(name.text(self.source), &parameters),
+        ))
     }
 }
 

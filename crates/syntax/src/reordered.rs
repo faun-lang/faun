@@ -7,7 +7,7 @@
 use super::ast::Span;
 use super::error::{LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
-use faun_diagnostics::diagnostic::Advised;
+use faun_diagnostics::syntax::literals;
 
 pub(crate) fn validate(tokens: &[Token], source: &str) -> Result<(), SyntaxError> {
     let is_reordering = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
@@ -19,18 +19,14 @@ pub(crate) fn validate(tokens: &[Token], source: &str) -> Result<(), SyntaxError
         return Ok(());
     };
     let span = Span::new(start, start + character.len_utf8());
-    let code = u32::from(character);
     let next = tokens.partition_point(|token| token.end <= span.start);
     let is_text = tokens.get(next).is_some_and(|token| {
         token.start <= span.start && matches!(token.kind, Kind::StrText | Kind::Char)
     });
-    let (place, help) = if is_text {
-        ("a string", format!("write `\\u{{{code:x}}}`"))
+    let message = if is_text {
+        literals::reordered_string(character)
     } else {
-        ("a comment", "remove it".to_owned())
+        literals::reordered_comment(character)
     };
-    let message = format!("{place} cannot contain U+{code:04X}");
-    Err(SyntaxError::late(LateCheck::ReorderedText, span, message)
-        .note("it is invisible, and changes the order in which the text around it is shown")
-        .help(help))
+    Err(SyntaxError::late(LateCheck::ReorderedText, span, message))
 }

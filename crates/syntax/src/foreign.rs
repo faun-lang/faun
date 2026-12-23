@@ -7,12 +7,11 @@ use super::error::SyntaxError;
 use super::grammar::is_name;
 use super::lex::{Kind, Token};
 use super::unexpected::Unexpected;
-use faun_diagnostics::diagnostic::Advised;
+use faun_diagnostics::syntax::fixes::{self, Fix};
+use faun_diagnostics::syntax::foreign;
 
 /// What other languages call to write a line.
 pub(crate) const PRINTERS: [&str; 5] = ["print", "println", "printf", "puts", "echo"];
-
-pub(crate) const PRINT_A_LINE: &str = "print a line with the host: `host.println!(…)`";
 
 /// The types that C and its descendants write before a name, except `double`,
 /// which is as likely a function.
@@ -45,18 +44,7 @@ impl Unexpected<'_> {
             let pair = self.pair(at)?;
             let begins = matches!(pair, "//" | "/*" | "--")
                 && (pair != "//" || self.is_first_on_line(self.token(at)?));
-            let help = if pair == "/*" {
-                "start each line of the comment with `#`"
-            } else {
-                "start the comment with `#`"
-            };
-            begins.then(|| {
-                SyntaxError::new(
-                    self.span(at, at + 1),
-                    format!("`{pair}` cannot start a comment"),
-                )
-                .help(help)
-            })
+            begins.then(|| SyntaxError::new(self.span(at, at + 1), foreign::comment_mark(pair)))
         })
     }
 
@@ -66,85 +54,64 @@ impl Unexpected<'_> {
             return None;
         }
         let word = self.text(-1);
-        let help = if self.begins_line(-1) {
+        let fix = if self.begins_line(-1) {
             self.declaration_keyword(word)
                 .or_else(|| self.expression_keyword(word))
         } else {
             self.expression_keyword(word)
         }?;
-        let kind = if word == "not" { "operator" } else { "keyword" };
-        let error = SyntaxError::new(self.span(-1, -1), format!("unknown {kind} `{word}`"));
-        Some(if matches!(word, "for" | "while") {
-            error.note("there are no loops in Faun").help(help)
-        } else {
-            error.help(help)
-        })
+        let message = match word {
+            "not" => foreign::unknown_operator(word, Some(fix)),
+            "for" | "while" => foreign::unknown_loop(word, fix),
+            _ => foreign::unknown_keyword(word, fix),
+        };
+        Some(SyntaxError::new(self.span(-1, -1), message))
     }
 
-    fn declaration_keyword(&self, word: &str) -> Option<String> {
+    fn declaration_keyword(&self, word: &str) -> Option<Fix> {
         let name = self.text(0);
         let is_value = matches!(self.kind(0), Some(Kind::Ident | Kind::EffectIdent));
         let is_type = self.kind(0) == Some(Kind::TypeIdent);
         Some(match word {
             "def" | "fn" | "func" | "fun" | "function" if is_value => {
-                format!("start with the function's name: `{name}(…) -> …`")
+                fixes::start_with_function(name)
             }
             "let" | "const" | "var" | "val"
                 if name == "mut" && self.kind(1) == Some(Kind::Ident) =>
             {
-                format!("start with the name: `{} = …`", self.text(1))
+                fixes::start_with_name(self.text(1))
             }
             "let" | "const" | "var" | "val"
                 if is_value && matches!(self.kind(1), Some(Kind::Eq | Kind::Colon)) =>
             {
-                format!("start with the name: `{name} = …`")
+                fixes::start_with_name(name)
             }
-            "let" | "const" if self.kind(0) == Some(Kind::LParen) => {
-                "start with the pattern: `(a, b) = …`".to_owned()
-            }
-            "type" if is_type => {
-                format!("start with the type's name: `{name} : …`, or `{name} = …` for an alias")
-            }
-            "data" | "enum" if is_type => {
-                format!("start with the type's name: `{name} : [A, B]`")
-            }
-            "struct" | "class" | "record" if is_type => {
-                format!("start with the type's name: `{name} : {{field: Type}}`")
-            }
-            "from" | "use" | "using" if is_value => {
-                "import names from a module: `import module {a, b}`".to_owned()
-            }
-            "pub" | "public" if self.kind(0).is_some_and(is_name) => {
-                "list what the module exports: `export {a, b}`".to_owned()
-            }
+            "let" | "const" if self.kind(0) == Some(Kind::LParen) => fixes::start_with_pattern(),
+            "type" if is_type => fixes::start_with_type(name),
+            "data" | "enum" if is_type => fixes::start_with_tags(name),
+            "struct" | "class" | "record" if is_type => fixes::start_with_record(name),
+            "from" | "use" | "using" if is_value => fixes::import_names(),
+            "pub" | "public" if self.kind(0).is_some_and(is_name) => fixes::export_names(),
             _ => return None,
         })
     }
 
-    fn expression_keyword(&self, word: &str) -> Option<String> {
+    fn expression_keyword(&self, word: &str) -> Option<Fix> {
         if !self.begins_operand(0) {
             return None;
         }
         let open = self.opener().map(|open| self.tokens[open].kind);
         let in_list = matches!(open, Some(Kind::CallParen | Kind::LBracket | Kind::LBrace));
         Some(match word {
-            "match" | "case" | "switch" if !in_list => {
-                "match the value with `is`: `value is (pattern then result …)`".to_owned()
-            }
+            "match" | "case" | "switch" if !in_list => fixes::match_with_is(),
             "not" if self.at > self.line + 1 && self.kind(-2) == Some(Kind::KwIs) => {
-                "negate the whole test: `!(a is b)`".to_owned()
+                fixes::negate_test()
             }
-            "not" => "write `!` before the value: `!a`".to_owned(),
-            "lambda" if open == Some(Kind::CallParen) => {
-                "write the parameters between bars: `|x| …`".to_owned()
-            }
-            "for" if !in_list => {
-                "call a list's method: `xs.map(|x| …)` or `xs.fold(start, |total, x| …)`".to_owned()
-            }
-            "while" if !in_list => "write a function that calls itself".to_owned(),
-            "elif" | "elsif" | "elseif" if self.begins_line(-1) => {
-                "write `if`: conditions are tried in order".to_owned()
-            }
+            "not" => fixes::write_not(),
+            "lambda" if open == Some(Kind::CallParen) => fixes::write_parameters_in_bars(),
+            "for" if !in_list => fixes::map_or_fold(),
+            "while" if !in_list => fixes::write_recursion(),
+            "elif" | "elsif" | "elseif" if self.begins_line(-1) => fixes::write_another_if(),
             _ => return None,
         })
     }
@@ -163,12 +130,11 @@ impl Unexpected<'_> {
             && self.is_first_on_line(self.tokens[word]);
         is_loop.then(|| {
             let word = self.tokens[word];
+            let fix = fixes::call_method_or_write_recursion();
             SyntaxError::new(
                 word.span(),
-                format!("unknown keyword `{}`", word.text(self.source)),
+                foreign::unknown_loop(word.text(self.source), fix),
             )
-            .note("there are no loops in Faun")
-            .help("call a list's method, or write a function that calls itself")
         })
     }
 
@@ -181,10 +147,8 @@ impl Unexpected<'_> {
             .iter()
             .take_while(|token| !self.is_first_on_line(**token))
             .find(|token| matches!(token.kind, Kind::KwThen | Kind::KwElse))?;
-        (is_after && next.kind == Kind::KwElse).then(|| {
-            SyntaxError::new(self.span(0, 0), "this condition is after its value")
-                .help("write the condition first: `if condition then a else b`")
-        })
+        (is_after && next.kind == Kind::KwElse)
+            .then(|| SyntaxError::new(self.span(0, 0), foreign::condition_after_value()))
     }
 
     fn word_operator(&self) -> Option<SyntaxError> {
@@ -192,16 +156,20 @@ impl Unexpected<'_> {
             return None;
         }
         let word = self.text(0);
-        let (kind, help) = match word {
-            "and" if self.begins_operand(1) => ("operator", "write `&`: `a & b`"),
-            "or" if self.begins_operand(1) => ("operator", "write `|`: `a | b`"),
-            "elif" | "elsif" | "elseif" if self.expects("`else`") => {
-                ("keyword", "write `if`: conditions are tried in order")
+        let message = match word {
+            "and" if self.begins_operand(1) => {
+                foreign::unknown_operator(word, Some(fixes::write_and()))
             }
-            "for" if self.text(2) == "in" => ("keyword", "call a list's method: `xs.map(|x| …)`"),
+            "or" if self.begins_operand(1) => {
+                foreign::unknown_operator(word, Some(fixes::write_or()))
+            }
+            "elif" | "elsif" | "elseif" if self.expects("`else`") => {
+                foreign::unknown_keyword(word, fixes::write_another_if())
+            }
+            "for" if self.text(2) == "in" => foreign::unknown_keyword(word, fixes::map_list()),
             _ => return None,
         };
-        Some(SyntaxError::new(self.span(0, 0), format!("unknown {kind} `{word}`")).help(help))
+        Some(SyntaxError::new(self.span(0, 0), message))
     }
 
     fn ternary(&self) -> Option<SyntaxError> {
@@ -215,10 +183,8 @@ impl Unexpected<'_> {
                 })
                 .any(|token| token.kind == Kind::Colon)
         };
-        (after_question && self.begins_operand(0) && has_colon()).then(|| {
-            SyntaxError::new(self.span(-1, -1), "`?` cannot choose between two values")
-                .help("write an `if`: `if condition then a else b`")
-        })
+        (after_question && self.begins_operand(0) && has_colon())
+            .then(|| SyntaxError::new(self.span(-1, -1), foreign::ternary()))
     }
 
     /// `(a, b)` for a block's line that binds `a, b = …`, whose names end by
@@ -254,89 +220,81 @@ impl Unexpected<'_> {
     fn operator(&self, at: isize) -> Option<SyntaxError> {
         let operator = self.pair(at)?;
         let before = self.text(at - 1);
-        let help = match operator {
-            "&&" => Some("write `&`: `a & b`".to_owned()),
+        let fix = match operator {
+            "&&" => Some(fixes::write_and()),
             "||" if !matches!(self.kind(at - 1), Some(Kind::CallParen | Kind::Comma)) => {
-                Some("write `|`: `a | b`".to_owned())
+                Some(fixes::write_or())
             }
-            "//" => Some("divide with `/`, or start a comment with `#`".to_owned()),
-            "**" => Some("call `pow`: `a.pow(b)`".to_owned()),
+            "//" => Some(fixes::divide_or_comment()),
+            "**" => Some(fixes::call_pow()),
             "++" if self.begins_operand(at + 2) && !self.ends_line_after(at + 1) => {
-                Some("join two lists or strings with `concat`: `a.concat(b)`".to_owned())
+                Some(fixes::call_concat())
             }
             "++" => (self.kind(at - 1) == Some(Kind::Ident) && self.begins_line(at - 1))
-                .then(|| format!("bind the name again: `{before} = {before} + 1`")),
-            "<>" | "!==" => Some("compare with `!=`: `a != b`".to_owned()),
-            "===" => Some("compare with `==`: `a == b`".to_owned()),
+                .then(|| fixes::bind_incremented(before)),
+            "<>" | "!==" => Some(fixes::compare_unequal()),
+            "===" => Some(fixes::compare_equal()),
             "+=" | "-=" | "*=" | "/=" | "%=" => self.assignment(operator, at),
-            "|>" => Some("pass the value as an argument: `f(a)`".to_owned()),
+            "|>" => Some(fixes::pass_as_argument()),
             ":=" => self
                 .bare_tuple(self.at.checked_add_signed(at)?)
                 .or_else(|| (self.kind(at - 1) == Some(Kind::Ident)).then(|| before.to_owned()))
-                .map(|bound| format!("write `=`: `{bound} = …`")),
+                .map(|bound| fixes::bind_with_equals(&bound)),
             "::" => self.double_colon(at),
             _ => return None,
         };
-        let error = SyntaxError::new(
+        Some(SyntaxError::new(
             self.span(at, at + 1),
-            format!("unknown operator `{operator}`"),
-        );
-        Some(match help {
-            Some(help) => error.help(help),
-            None => error,
-        })
+            foreign::unknown_operator(operator, fix),
+        ))
     }
 
     /// `/=` is another language's `!=` where it does not begin by naming what
     /// it assigns.
-    fn assignment(&self, operator: &str, at: isize) -> Option<String> {
+    fn assignment(&self, operator: &str, at: isize) -> Option<Fix> {
         let name = self.text(at - 1);
         let names_first = self.kind(at - 1) == Some(Kind::Ident) && self.begins_line(at - 1);
         if names_first {
-            let operator = operator.trim_end_matches('=');
-            return Some(format!(
-                "bind the name again: `{name} = {name} {operator} …`"
-            ));
+            return Some(fixes::bind_again(name, operator.trim_end_matches('=')));
         }
-        (operator == "/=").then(|| "compare with `!=`: `a != b`".to_owned())
+        (operator == "/=").then(fixes::compare_unequal)
     }
 
-    fn double_colon(&self, at: isize) -> Option<String> {
+    fn double_colon(&self, at: isize) -> Option<Fix> {
         let (before, after) = (self.text(at - 1), self.text(at + 2));
         let begins_item = self.at.checked_add_signed(at - 1) == Some(self.line);
         if self.tokens[self.line].kind != Kind::KwImport && begins_item {
-            return Some(format!("write one `:`: `{before} : …`"));
+            return Some(fixes::write_one_colon(before));
         }
         let joins_names = [at - 1, at + 2]
             .into_iter()
             .all(|side| self.kind(side).is_some_and(is_name));
         if joins_names && self.touches(at - 1) && self.touches(at + 1) {
-            return Some(format!("write `.`: `{before}.{after}`"));
+            return Some(fixes::write_dot(before, after));
         }
         self.kind(at - 1)
             .is_some_and(Kind::ends_operand)
-            .then(|| "write a list with its first elements: `[x, *rest]`".to_owned())
+            .then(fixes::write_list_with_rest)
     }
 
     fn fat_arrow(&self) -> Option<SyntaxError> {
         if self.kind(0) != Some(Kind::FatArrow) {
             return None;
         }
-        let error = SyntaxError::new(self.span(0, 0), "`=>` can only be in a type");
-        Some(match self.fat_arrow_fix() {
-            Some(help) => error.help(help),
-            None => error,
-        })
+        Some(SyntaxError::new(
+            self.span(0, 0),
+            foreign::fat_arrow(self.fat_arrow_fix()),
+        ))
     }
 
-    fn fat_arrow_fix(&self) -> Option<String> {
+    fn fat_arrow_fix(&self) -> Option<Fix> {
         let Some(open) = self.opener() else {
-            return Some("write `->` before a function's body: `f(x) -> …`".to_owned());
+            return Some(fixes::write_arrow());
         };
         match self.tokens[open].kind {
             Kind::CallParen => self.arrow_lambda(0),
             Kind::LParen if open > 0 && self.tokens[open - 1].kind == Kind::KwIs => {
-                Some("write `then` before an arm's result: `pattern then …`".to_owned())
+                Some(fixes::write_then_in_arm())
             }
             _ => None,
         }
@@ -344,13 +302,12 @@ impl Unexpected<'_> {
 
     /// Suggests a lambda for an argument written `x -> …` or `(x, y) -> …`,
     /// whose arrow is at `at`.
-    fn arrow_lambda(&self, at: isize) -> Option<String> {
+    fn arrow_lambda(&self, at: isize) -> Option<Fix> {
         let begins_argument =
             |before: Option<Kind>| matches!(before, Some(Kind::CallParen | Kind::Comma));
         if matches!(self.kind(at - 1), Some(Kind::Ident | Kind::Wild)) {
-            let parameter = self.text(at - 1);
             return begins_argument(self.kind(at - 2))
-                .then(|| format!("write a lambda between bars: `|{parameter}| …`"));
+                .then(|| fixes::write_bars(self.text(at - 1)));
         }
         if self.kind(at - 1) != Some(Kind::RParen) {
             return None;
@@ -366,12 +323,11 @@ impl Unexpected<'_> {
             && begins_argument(Some(self.tokens[open - 1].kind))
             && parameters.len() > 2;
         let parameters = parameters.strip_prefix('(')?.strip_suffix(')')?;
-        (is_lambda && !parameters.contains(')'))
-            .then(|| format!("write a lambda between bars: `|{parameters}| …`"))
+        (is_lambda && !parameters.contains(')')).then(|| fixes::write_bars(parameters))
     }
 
     /// The fix for a token that Faun has, but not here.
-    pub(crate) fn likely_fix(&self) -> Option<String> {
+    pub(crate) fn likely_fix(&self) -> Option<Fix> {
         let kind = self.kind(0)?;
         let open = self.opener();
         self.import_fix(kind)
@@ -382,30 +338,26 @@ impl Unexpected<'_> {
             .or_else(|| self.value_fix(kind, open))
     }
 
-    fn import_fix(&self, kind: Kind) -> Option<String> {
+    fn import_fix(&self, kind: Kind) -> Option<Fix> {
         let begins = self.at == self.line + 1;
         Some(match self.tokens[self.line].kind {
-            Kind::KwImport if kind == Kind::LBrace && begins => {
-                "write the module before the braces: `import module {a, b}`".to_owned()
-            }
+            Kind::KwImport if kind == Kind::LBrace && begins => fixes::name_module_first(),
             Kind::KwImport if kind == Kind::LBrace && self.kind(-1) == Some(Kind::Dot) => {
                 let module = self.tokens[self.line + 1]
                     .span()
                     .through(self.span(-2, -2))
                     .text(self.source);
-                format!("write a space in place of the `.`: `import {module} {{…}}`")
+                fixes::separate_module(module)
             }
             Kind::KwImport if matches!(kind, Kind::LParen | Kind::CallParen) => {
-                "write the names in braces: `import module {a, b}`".to_owned()
+                fixes::brace_imports()
             }
-            Kind::KwExport if begins && is_name(kind) => {
-                "write the names in braces: `export {a, b}`".to_owned()
-            }
+            Kind::KwExport if begins && is_name(kind) => fixes::brace_exports(),
             _ => return None,
         })
     }
 
-    fn binding_fix(&self, kind: Kind) -> Option<String> {
+    fn binding_fix(&self, kind: Kind) -> Option<Fix> {
         let has_type = match self.kind(-1) {
             Some(Kind::TypeIdent) => true,
             Some(Kind::Ident) => C_TYPES.contains(&self.text(-1)),
@@ -413,16 +365,16 @@ impl Unexpected<'_> {
         };
         match kind {
             Kind::Ident if has_type && self.begins_line(-1) && self.kind(1) == Some(Kind::Eq) => {
-                Some(format!("remove the type: `{} = …`", self.text(0)))
+                Some(fixes::remove_type(self.text(0)))
             }
             Kind::Eq | Kind::Comma => self
                 .bare_tuple(self.at)
-                .map(|names| format!("write the names in parentheses: `{names} = …`")),
+                .map(|grouped| fixes::group_names(&grouped)),
             _ => None,
         }
     }
 
-    fn definition_fix(&self, kind: Kind, open: Option<usize>) -> Option<String> {
+    fn definition_fix(&self, kind: Kind, open: Option<usize>) -> Option<Fix> {
         let first = self.tokens[self.line];
         let name = first.text(self.source);
         let follows_name = self.at == self.line + 1 && self.expects("`=`");
@@ -431,16 +383,12 @@ impl Unexpected<'_> {
                 if open == Some(self.line + 1)
                     && self.tokens[self.line + 1].kind == Kind::CallParen =>
             {
-                Some(format!(
-                    "write the types in a signature above the function: `{name} : (…) -> …`"
-                ))
+                Some(fixes::write_signature(name))
             }
             Kind::LBrace if self.expects("`->`") && self.expects("`=`") => {
-                Some("write `->`, and the body in parentheses: `-> ( … )`".to_owned())
+                Some(fixes::write_arrow_and_body())
             }
-            Kind::EqEq if follows_name => {
-                Some(format!("define a value with one `=`: `{name} = …`"))
-            }
+            Kind::EqEq if follows_name => Some(fixes::define_with_one_equals(name)),
             Kind::Ident | Kind::Wild if follows_name && first.kind != Kind::TypeIdent => {
                 self.curried_parameters()
             }
@@ -449,82 +397,67 @@ impl Unexpected<'_> {
         }
     }
 
-    fn branch_fix(&self, kind: Kind, open: Option<usize>) -> Option<String> {
+    fn branch_fix(&self, kind: Kind, open: Option<usize>) -> Option<Fix> {
         let is_match = open
             .and_then(|open| open.checked_sub(1))
             .is_some_and(|before| self.tokens[before].kind == Kind::KwIs);
-        let help = match kind {
-            Kind::LBrace | Kind::Colon if self.expects("`return`") => {
-                "write `if a then b else c`, or return early with `if a return b`"
-            }
+        Some(match kind {
+            Kind::LBrace | Kind::Colon if self.expects("`return`") => fixes::write_then_or_return(),
             Kind::LBrace | Kind::Colon if self.expected == ["`then`"] => {
-                "write `if a then b else c`"
+                fixes::write_then_and_else()
             }
-            Kind::Colon if is_match && self.expects("`then`") => {
-                "write `then` before an arm's result: `pattern then …`"
-            }
-            Kind::Eq if self.expects("`then`") && !self.expects("`)`") => {
-                "compare with `==`: `a == b`"
-            }
+            Kind::Colon if is_match && self.expects("`then`") => fixes::write_then_in_arm(),
+            Kind::Eq if self.expects("`then`") && !self.expects("`)`") => fixes::compare_equal(),
             Kind::KwThen if self.expects("a new line") && self.follows_bare_is() => {
-                "write the arms after `is` in parentheses: `value is (pattern then result …)`"
+                fixes::group_arms()
             }
             Kind::Comma if is_match && self.expects("a new line") => {
-                "remove the comma, and write each arm on its own line"
+                fixes::separate_arms_by_lines()
             }
             _ => return None,
-        };
-        Some(help.to_owned())
+        })
     }
 
-    fn type_fix(&self, kind: Kind) -> Option<String> {
+    fn type_fix(&self, kind: Kind) -> Option<Fix> {
         match kind {
             Kind::Lt if self.kind(-1) == Some(Kind::TypeIdent) && self.touches(-1) => {
-                Some(format!(
-                    "write a type's arguments in parentheses: `{}(…)`",
-                    self.text(-1)
-                ))
+                Some(fixes::group_type_arguments(self.text(-1)))
             }
             Kind::Bar
                 if self.expects("`=>`")
                     || self.kind(-1) == Some(Kind::TypeIdent) && self.expects("`]`") =>
             {
-                Some("write alternatives as a row of tags: `[A, B]`".to_owned())
+                Some(fixes::write_tag_row())
             }
             _ => None,
         }
     }
 
-    fn value_fix(&self, kind: Kind, open: Option<usize>) -> Option<String> {
+    fn value_fix(&self, kind: Kind, open: Option<usize>) -> Option<Fix> {
         let open_kind = open.map(|open| self.tokens[open].kind);
         match kind {
             Kind::LBracket if self.follows_operand() && self.touches(-1) => {
                 let is_name =
                     self.kind(-1) == Some(Kind::Ident) && self.kind(-2) != Some(Kind::Dot);
-                let list = if is_name { self.text(-1) } else { "list" };
-                Some(format!("call `get` to read an element: `{list}.get(…)`"))
+                Some(fixes::call_get(is_name.then(|| self.text(-1))))
             }
             Kind::Arrow if open_kind == Some(Kind::CallParen) => self.arrow_lambda(0),
             Kind::Bar if open_kind == Some(Kind::LBrace) => self.bar_in_braces(),
             Kind::Eq if open_kind == Some(Kind::LBrace) && self.kind(-1) == Some(Kind::Ident) => {
-                Some(format!(
-                    "write a field's value after `:`: `{}: …`",
-                    self.text(-1)
-                ))
+                Some(fixes::write_field_colon(self.text(-1)))
             }
             Kind::Plus if !self.follows_operand() && self.begins_operand(1) => {
-                Some("remove the `+`".to_owned())
+                Some(fixes::remove_plus())
             }
             Kind::Number | Kind::Decimal if self.kind(-1) == Some(Kind::Dot) => {
-                Some("destructure a tuple with a pattern: `(first, _) = …`".to_owned())
+                Some(fixes::destructure_tuple())
             }
             Kind::Dot if self.kind(1) == Some(Kind::Dot) && self.expects("`*`") => {
-                let copied = if open_kind == Some(Kind::LBrace) {
-                    "{x: 1, *record}"
+                Some(if open_kind == Some(Kind::LBrace) {
+                    fixes::copy_record()
                 } else {
-                    "[x, *list]"
-                };
-                Some(format!("write `*` to copy the rest: `{copied}`"))
+                    fixes::copy_list()
+                })
             }
             Kind::LParen => self.spaced_call(),
             _ => self.spaced_argument(),
@@ -532,50 +465,34 @@ impl Unexpected<'_> {
     }
 
     /// `{ |x| … }` and `{ record | field = … }`.
-    fn bar_in_braces(&self) -> Option<String> {
+    fn bar_in_braces(&self) -> Option<Fix> {
         if self.kind(-1) == Some(Kind::LBrace) {
-            return Some("write a lambda without braces: `|x| …`".to_owned());
+            return Some(fixes::remove_lambda_braces());
         }
         let updates = self.kind(-2) == Some(Kind::LBrace) && self.kind(1) == Some(Kind::Ident);
-        updates.then(|| {
-            format!(
-                "write the new fields, then the record: `{{{}: …, *{}}}`",
-                self.text(1),
-                self.text(-1)
-            )
-        })
+        updates.then(|| fixes::write_update(self.text(1), self.text(-1)))
     }
 
     /// Suggests `f(…)` for `f (`.
-    fn spaced_call(&self) -> Option<String> {
+    fn spaced_call(&self) -> Option<Fix> {
         let follows_name = self.kind(-1).is_some_and(is_name) && !self.ends_line_after(-1);
-        follows_name.then(|| {
-            format!(
-                "write the `(` straight after the name: `{}(…)`",
-                self.text(-1)
-            )
-        })
+        follows_name.then(|| fixes::close_up_call(self.text(-1)))
     }
 
     /// Suggests `add(a, b) -> …` for `add a b = …`.
-    fn curried_parameters(&self) -> Option<String> {
+    fn curried_parameters(&self) -> Option<Fix> {
         let parameters: Vec<&str> = self.tokens[self.at..]
             .iter()
             .take_while(|token| matches!(token.kind, Kind::Ident | Kind::Wild))
             .map(|token| token.text(self.source))
             .collect();
         let after = self.tokens.get(self.at + parameters.len())?;
-        matches!(after.kind, Kind::Eq | Kind::Arrow).then(|| {
-            format!(
-                "write the parameters in parentheses: `{}({}) -> …`",
-                self.text(-1),
-                parameters.join(", ")
-            )
-        })
+        matches!(after.kind, Kind::Eq | Kind::Arrow)
+            .then(|| fixes::group_parameters(self.text(-1), &parameters))
     }
 
     /// Suggests `(a, b) -> c` for a signature written `a -> b -> c`.
-    fn curried_signature(&self) -> Option<String> {
+    fn curried_signature(&self) -> Option<Fix> {
         if self.tokens[self.line + 1].kind != Kind::Colon {
             return None;
         }
@@ -596,13 +513,12 @@ impl Unexpected<'_> {
             .step_by(2)
             .map(|token| token.text(self.source))
             .collect();
-        let written = match names.split_last() {
+        Some(match names.split_last() {
             Some((result, parameters)) if alternate && self.at < self.line + 2 + types.len() => {
-                format!("({}) -> {result}", parameters.join(", "))
+                fixes::group_parameter_types(parameters, result)
             }
-            _ => "(a, b) -> c".to_owned(),
-        };
-        Some(format!("write the parameters in parentheses: `{written}`"))
+            _ => fixes::group_other_parameter_types(),
+        })
     }
 
     /// Whether the pattern before the token follows an `is` that is no
@@ -641,7 +557,7 @@ impl Unexpected<'_> {
     }
 
     /// Suggests `f(x, y)` for `f x y`, where `y` ends the line.
-    fn spaced_argument(&self) -> Option<String> {
+    fn spaced_argument(&self) -> Option<Fix> {
         if !matches!(self.kind(-1), Some(Kind::Ident | Kind::EffectIdent))
             || !self.expects("a new line")
         {
@@ -649,12 +565,11 @@ impl Unexpected<'_> {
         }
         let function = self.text(-1);
         let arguments = match self.kind(0)? {
-            Kind::StrStart => self.whole_string()?.to_owned(),
-            _ => self.names_to_line_end()?.join(", "),
+            Kind::StrStart => vec![self.whole_string()?],
+            _ => self.names_to_line_end()?,
         };
         if self.kind(0) == Some(Kind::StrStart) && self.touches(-1) {
-            return (function == "f")
-                .then(|| "remove the `f`, and write a value as `${…}`".to_owned());
+            return (function == "f").then(fixes::write_splice);
         }
         let start = self.member_chain()?;
         // Between two members of a tuple, a comma is as likely missing.
@@ -662,15 +577,13 @@ impl Unexpected<'_> {
             return None;
         }
         if start + 1 == self.at && PRINTERS.contains(&function) {
-            return Some(PRINT_A_LINE.to_owned());
+            return Some(fixes::print_a_line());
         }
         let function = self.tokens[start]
             .span()
             .through(self.span(-1, -1))
             .text(self.source);
-        Some(format!(
-            "write a call's arguments in parentheses: `{function}({arguments})`"
-        ))
+        Some(fixes::group_arguments(function, &arguments))
     }
 
     /// The names and numerals from the token to the end of its line, where

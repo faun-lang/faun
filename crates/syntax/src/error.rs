@@ -1,6 +1,6 @@
 //! Errors from parsing a source: a [`SyntaxError`] is a [`Message`] at a span.
 
-use faun_diagnostics::diagnostic::{Advice, Advised, Message};
+use faun_diagnostics::diagnostic::Message;
 
 use super::ast::Span;
 
@@ -69,15 +69,15 @@ pub struct ErrorDetails {
 }
 
 impl SyntaxError {
-    pub(crate) fn new(span: Span, message: impl Into<Message>) -> Self {
+    pub(crate) fn new(span: Span, message: Message) -> Self {
         Self(Box::new(ErrorDetails {
             span,
-            message: message.into(),
+            message,
             late: None,
         }))
     }
 
-    pub(crate) fn late(check: LateCheck, span: Span, message: impl Into<Message>) -> Self {
+    pub(crate) fn late(check: LateCheck, span: Span, message: Message) -> Self {
         let mut error = Self::new(span, message);
         error.late = Some(check);
         error
@@ -99,11 +99,5 @@ impl std::ops::Deref for SyntaxError {
 impl std::ops::DerefMut for SyntaxError {
     fn deref_mut(&mut self) -> &mut ErrorDetails {
         &mut self.0
-    }
-}
-
-impl Advised for SyntaxError {
-    fn advice(&mut self) -> &mut Advice {
-        self.message.advice()
     }
 }
