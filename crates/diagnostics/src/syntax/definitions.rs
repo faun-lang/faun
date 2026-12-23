@@ -2,6 +2,7 @@
 //! signatures, types and constraints.
 
 use crate::diagnostic::{Advised, Message};
+use crate::programs::PROGRAM_SHAPE;
 
 /// A file's line that begins with no name.
 #[must_use]
@@ -30,8 +31,13 @@ pub fn call_defines_nothing() -> Message {
 /// `f() -> …`.
 #[must_use]
 pub fn function_needs_parameter(name: &str) -> Message {
-    Message::from(format!("function `{name}` needs a parameter"))
-        .help(format!("define a value: `{name} = …`"))
+    let error = Message::from(format!("function `{name}` needs a parameter"));
+    if name == "main" {
+        return error.help(format!(
+            "a program starts at `main!`, which takes the host:\n{PROGRAM_SHAPE}"
+        ));
+    }
+    error.help(format!("define a value: `{name} = …`"))
 }
 
 /// `f!() -> …`.

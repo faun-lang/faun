@@ -23,6 +23,13 @@ main!(host) -> (
   host.exit!(0)
 )";
 
+/// The shape of a program whose lines the reader has or will write.
+pub(crate) const PROGRAM_SHAPE: &str = "\
+main!(host) -> (
+  …
+  host.exit!(0)
+)";
+
 fn with_program<E: Advised>(error: E, help: &str) -> E {
     error.help(format!("{help}:\n{FIRST_PROGRAM}"))
 }
@@ -46,10 +53,9 @@ pub fn library_without_main(path: &Path) -> Diagnostic {
 pub fn main_returns(ModuleSite { module, span }: ModuleSite) -> PassError {
     Message::from("`main!` ends without an exit")
         .label("nothing runs after this")
-        .help(
-            "end the program with its exit status, `0` for success:\n\
-             main!(host) -> (\n  …\n  host.exit!(0)\n)",
-        )
+        .help(format!(
+            "end the program with its exit status, `0` for success:\n{PROGRAM_SHAPE}"
+        ))
         .at(module, span)
 }
 
