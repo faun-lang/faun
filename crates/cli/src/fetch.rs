@@ -6,12 +6,16 @@
 //! Everything a build reads is then on disk; the compiler itself never
 //! reaches the network.
 
+use std::fmt::Display;
 use std::fs;
-use std::io::{self, Read};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use faun_frontend::diagnostic::Diagnostic;
+use faun_diagnostics::Diagnostic;
+use faun_diagnostics::commands::{
+    self, BundleError, DownloadError, cannot_download, unusable_bundle,
+};
 use faun_frontend::packages::{self, Fetch, PackageUrl, Packages};
 
 const BUNDLE_LIMIT: u64 = 10 << 20;
@@ -51,15 +55,7 @@ fn cache_directory() -> Option<PathBuf> {
 
 impl Fetcher {
     pub(crate) fn new() -> Result<Self, Diagnostic> {
-        let root = cache_directory().ok_or_else(|| {
-            Diagnostic::new("unknown cache directory")
-                .note(if cfg!(windows) {
-                    "`LOCALAPPDATA` is not set"
-                } else {
-                    "neither `XDG_CACHE_HOME` nor `HOME` is set"
-                })
-                .help("set `FAUN_CACHE` to a directory")
-        })?;
+        let root = cache_directory().ok_or_else(commands::no_cache_directory)?;
         let agent = ureq::Agent::config_builder()
             .max_redirects(0)
             .http_status_as_error(false)
@@ -80,28 +76,25 @@ impl Fetcher {
     fn download(&self, url: &str) -> Result<Vec<u8>, Diagnostic> {
         let mut at = url.to_owned();
         for _ in 0..=REDIRECTS {
-            let failed = |error: &dyn std::fmt::Display| {
-                Diagnostic::new(format!("cannot download `{at}`: {error}"))
-            };
-            let response = self.agent.get(&at).call().map_err(|error| failed(&error))?;
+            let failed = |error: DownloadError| cannot_download(&at, &error);
+            let broken = |error: &dyn Display| failed(DownloadError::Request(error.to_string()));
+            let response = self.agent.get(&at).call().map_err(|error| broken(&error))?;
             let status = response.status();
             if status.is_redirection() {
                 let location = response
                     .headers()
                     .get("location")
                     .and_then(|value| value.to_str().ok())
-                    .ok_or_else(|| failed(&"a redirect with no location"))?;
+                    .ok_or_else(|| failed(DownloadError::RedirectWithoutLocation))?;
                 let next = resolve_redirect(&at, location);
                 if !is_allowed_redirect(&next) {
-                    return Err(failed(&format!(
-                        "it redirects to `{next}`, which is not `https`"
-                    )));
+                    return Err(failed(DownloadError::InsecureRedirect { to: next }));
                 }
                 at = next;
                 continue;
             }
             if !status.is_success() {
-                return Err(failed(&format!("the server returned {status}")));
+                return Err(failed(DownloadError::Status(status.to_string())));
             }
             let mut bytes = Vec::new();
             response
@@ -109,15 +102,16 @@ impl Fetcher {
                 .into_reader()
                 .take(BUNDLE_LIMIT + 1)
                 .read_to_end(&mut bytes)
-                .map_err(|error| failed(&error))?;
+                .map_err(|error| broken(&error))?;
             if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > BUNDLE_LIMIT {
-                return Err(failed(&"it is larger than 10 megabytes"));
+                return Err(failed(DownloadError::TooLarge));
             }
             return Ok(bytes);
         }
-        Err(Diagnostic::new(format!(
-            "cannot download `{url}`: it redirects more than {REDIRECTS} times"
-        )))
+        Err(cannot_download(
+            url,
+            &DownloadError::Redirects { limit: REDIRECTS },
+        ))
     }
 
     fn unpack(&mut self, bundle: &[u8], into: &Path, url: &str) -> Result<(), Diagnostic> {
@@ -127,41 +121,37 @@ impl Fetcher {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos());
         let staging = staging_root.join(format!("{}-{nanoseconds}", std::process::id()));
-        let reject = |message: String| Diagnostic::new(format!("bundle `{url}` {message}"));
-        fs::create_dir_all(&staging)
-            .map_err(|error| reject(format!("cannot be unpacked: {error}")))?;
+        let reject = |error: BundleError| unusable_bundle(url, &error);
+        fs::create_dir_all(&staging).map_err(|error| reject(BundleError::Unpacking(error)))?;
         let total = match extract(bundle, &staging) {
             Ok(total) => total,
-            Err(message) => {
+            Err(error) => {
                 let _ = fs::remove_dir_all(&staging);
-                return Err(reject(message));
+                return Err(reject(error));
             }
         };
         self.unpacked += total;
         if self.unpacked > TOTAL_LIMIT {
             let _ = fs::remove_dir_all(&staging);
-            return Err(Diagnostic::new(
-                "these packages unpack to more than 100 megabytes",
-            ));
+            return Err(commands::packages_too_large());
         }
         set_read_only(&staging);
         if let Some(parent) = into.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| reject(format!("cannot be unpacked: {error}")))?;
+            fs::create_dir_all(parent).map_err(|error| reject(BundleError::Unpacking(error)))?;
         }
         if fs::rename(&staging, into).is_err() {
             // Another process put the same package in place first.
             let _ = fs::remove_dir_all(&staging);
             if !into.join("main.fn").is_file() {
-                return Err(reject("cannot be moved into the cache".to_owned()));
+                return Err(reject(BundleError::Unmovable));
             }
         }
         Ok(())
     }
 }
 
-fn extract(bundle: &[u8], staging: &Path) -> Result<u64, String> {
-    let failed = |error: io::Error| format!("cannot be unpacked: {error}");
+fn extract(bundle: &[u8], staging: &Path) -> Result<u64, BundleError> {
+    let failed = BundleError::Unpacking;
     let decoder = zstd::Decoder::new(bundle).map_err(failed)?;
     let mut archive = tar::Archive::new(decoder.take(BUNDLE_LIMIT + 1));
     let mut total = 0u64;
@@ -172,7 +162,7 @@ fn extract(bundle: &[u8], staging: &Path) -> Result<u64, String> {
             .components()
             .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
         {
-            return Err(format!("contains `{}`, outside its root", path.display()));
+            return Err(BundleError::OutsideRoot { path });
         }
         let target = staging.join(&path);
         match entry.header().entry_type() {
@@ -186,19 +176,14 @@ fn extract(bundle: &[u8], staging: &Path) -> Result<u64, String> {
                 total += u64::try_from(text.len()).unwrap_or(u64::MAX);
                 fs::write(&target, text).map_err(failed)?;
             }
-            _ => {
-                return Err(format!(
-                    "contains `{}`, which is neither a file nor a directory",
-                    path.display()
-                ));
-            }
+            _ => return Err(BundleError::NeitherFileNorDirectory { path }),
         }
     }
     if total > BUNDLE_LIMIT {
-        return Err("unpacks to more than 10 megabytes".to_owned());
+        return Err(BundleError::TooLarge);
     }
     if !staging.join("main.fn").is_file() {
-        return Err("has no root module `main.fn`".to_owned());
+        return Err(BundleError::NoRootModule);
     }
     Ok(total)
 }
@@ -212,14 +197,11 @@ impl Fetch for Fetcher {
         let bytes = self.download(&url.written)?;
         let hash = blake3::hash(&bytes);
         if hash.as_bytes() != &url.hash {
-            return Err(Diagnostic::new(format!(
-                "bundle `{}` does not match the hash in its URL",
-                url.written
-            ))
-            .note(format!(
-                "its hash is `{}`",
-                packages::base58(hash.as_bytes())
-            )));
+            let found = packages::base58(hash.as_bytes());
+            return Err(unusable_bundle(
+                &url.written,
+                &BundleError::WrongHash { found },
+            ));
         }
         self.unpack(&bytes, &directory, &url.written)?;
         self.downloaded += 1;

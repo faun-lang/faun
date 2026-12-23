@@ -29,15 +29,16 @@ use crate::context::Context;
 use crate::diagnostic::PassError;
 use crate::hir as h;
 use crate::typed as t;
-use crate::warnings::Warning;
 use crate::{ModuleId, Symbol, Symbols};
+use faun_diagnostics::warnings::Warning;
 
 mod certain_tests;
-mod errors;
+mod gaps;
 mod numbers;
 
 use certain_tests::CertainTest;
-use errors::{destructured, unreachable_head};
+use faun_diagnostics::coverage::Branch;
+use gaps::{destructured, unreachable_head};
 
 type Column = Option<Ty>;
 
@@ -102,7 +103,12 @@ fn covered(
         let is_written = first.pattern_spans.len() == first.patterns.len();
         if is_written && let Some(found) = checker.unreachable(&heads, &columns) {
             let text = cx.source(function.module).text();
-            return Err(unreachable_head(function.module, "clause", &found, text));
+            return Err(unreachable_head(
+                function.module,
+                Branch::Clause,
+                &found,
+                text,
+            ));
         }
         let mut found = Vec::new();
         let mut alone = Vec::new();
@@ -141,7 +147,7 @@ fn covered(
             let heads: Vec<_> = arms.iter().map(Head::of_arm).collect();
             if let Some(found) = checker.unreachable(&heads, &column) {
                 let text = cx.source(function.module).text();
-                return Err(unreachable_head(function.module, "arm", &found, text));
+                return Err(unreachable_head(function.module, Branch::Arm, &found, text));
             }
         }
     }

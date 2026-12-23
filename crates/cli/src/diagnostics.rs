@@ -5,8 +5,10 @@ use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::Output;
 
+use faun_diagnostics::diagnostic::counted;
+use faun_diagnostics::{Diagnostic, commands};
 use faun_frontend::highlight::highlight;
-use faun_frontend::{Diagnostic, Failure, TestResults, Tests, WithWarnings};
+use faun_frontend::{Failure, TestResults, Tests, WithWarnings};
 
 use crate::args::{Color, OnWarnings, Reports};
 use crate::output::{print_line, report_line};
@@ -88,8 +90,7 @@ pub(crate) fn report_warnings<T>(
         report_line("");
     }
     if denied {
-        return Err(Diagnostic::new("the package has warnings")
-            .note("`--deny-warnings` makes a warning a failure"));
+        return Err(commands::denied_warnings());
     }
     Ok(output)
 }
@@ -105,9 +106,7 @@ pub(crate) fn report_tests(
     // Standard output carries the expectations' records, so what the `dbg`s
     // wrote is on standard error, passed on unchanged.
     io::stderr().write_all(&output.stderr).ok();
-    let TestResults { completed, failed } = tests
-        .parse_output(&output.stdout)
-        .map_err(Diagnostic::new)?;
+    let TestResults { completed, failed } = tests.parse_output(&output.stdout)?;
     let count = tests.expectations.len();
     let failures = failed.len();
     // Each record is printed as its expectation ends, so the one after the
@@ -130,35 +129,24 @@ pub(crate) fn report_tests(
             report_failure(failure, color);
         }
         if let Some(error) = error {
-            report_diagnostic(error.note("so no values are shown"), color);
+            report_diagnostic(commands::unexplained_failures(error), color);
             report_line("");
         }
     }
     if !output.status.success() {
-        let status = format!("the program ended with {}", output.status);
-        return Err(match running {
-            Some(running) => Diagnostic::new("this expectation stops the program")
-                .at_location(running.location)
-                .note(status),
-            None => Diagnostic::new("the expectations stop the program").note(status),
-        });
+        let running = running.map(|running| running.location);
+        return Err(commands::stopped_expectations(running, output.status));
     }
     report_summary(failures, count)
 }
 
 fn report_summary(failures: usize, count: usize) -> Result<(), Diagnostic> {
-    let counted = if count == 1 {
-        "1 expectation".to_owned()
-    } else {
-        format!("{count} expectations")
-    };
-    if failures == 0 {
-        let verb = if count == 1 { "passes" } else { "pass" };
-        return print_line(format_args!("{counted} {verb}"));
+    if failures > 0 {
+        return Err(commands::failed_expectations(failures, count));
     }
-    let verb = if failures == 1 { "fails" } else { "fail" };
-    let message = format!("{failures} of {counted} {verb}");
-    Err(Diagnostic::new(message))
+    let expectations = counted(count, "expectation");
+    let verb = if count == 1 { "passes" } else { "pass" };
+    print_line(format_args!("{expectations} {verb}"))
 }
 
 #[cfg(test)]

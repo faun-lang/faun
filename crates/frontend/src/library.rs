@@ -22,6 +22,7 @@ use crate::packages::Packages;
 use crate::resolve::Resolution;
 use crate::typed;
 use crate::warnings::Warnings;
+use faun_diagnostics::standard::unreadable_snapshot;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Names {
@@ -185,11 +186,7 @@ impl Library {
     /// # Errors
     /// Reports an unreadable snapshot.
     fn read(snapshot: &[u8]) -> Result<Self, Diagnostic> {
-        check::Ty::in_snapshot(|| postcard::from_bytes(snapshot)).map_err(|error| {
-            Diagnostic::new(format!(
-                "the standard library's snapshot is unreadable: {error}"
-            ))
-        })
+        check::Ty::in_snapshot(|| postcard::from_bytes(snapshot)).map_err(unreadable_snapshot)
     }
 
     fn load_package(

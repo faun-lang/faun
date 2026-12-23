@@ -1,11 +1,14 @@
 use super::members::Undischarged;
 use super::{
-    Advised, CONCRETE, Context, Definition, Function, FunctionKey, HashMap, InferredBound,
-    Instance, LocateDefect, ModuleSite, Narrowings, PassError, Program, Rc, Specializer, StepError,
-    Symbol, Ty, Type, concrete_scheme, defect, embeds_signature, match_parameters, t,
+    CONCRETE, Context, Definition, Function, FunctionKey, HashMap, InferredBound, Instance,
+    LocateDefect, ModuleSite, Narrowings, PassError, Program, Rc, Specializer, StepError, Symbol,
+    Ty, Type, concrete_scheme, defect, embeds_signature, match_parameters, t,
 };
 use crate::ast::Span;
 use crate::check::Reach;
+use faun_diagnostics::definitions::{
+    growing_recursion, needed_by, needs_signature, undetermined_bound,
+};
 use rustc_hash::FxHashSet as HashSet;
 
 struct Origin {
@@ -82,10 +85,7 @@ impl Worklist {
             });
         if grows {
             let name = symbols.spelling(key.name);
-            let message = format!("this recursive call uses `{name}` at a larger type");
-            return Err(PassError::at(at.module, at.span, message)
-                .note("the compiler builds a definition for each type, without end")
-                .help(format!("pass `{name}` arguments of the same types")));
+            return Err(growing_recursion(name).at(at.module, at.span));
         }
         let index = self.origins.len();
         self.add(key);
@@ -218,9 +218,7 @@ impl<'a> Specializer<'a> {
             return error;
         }
         match self.nearest_site(index, |site| self.package.contains(&site.module)) {
-            Some(ModuleSite { module, span }) => {
-                error.also(module, span, "needed by this definition")
-            }
+            Some(definition) => needed_by(definition, error),
             None => error,
         }
     }
@@ -301,14 +299,10 @@ impl<'a> Specializer<'a> {
         let name = self.symbols.spelling(function.name);
         if is_signed(bound.ty) {
             let member = self.symbols.text(bound.member);
-            let message = format!("`{name}` bounds `{member}` with a type that no call determines");
-            return PassError::at(function.module, clause.span, message)
-                .help("name each of the bound's types in a parameter or the result");
+            return undetermined_bound(name, member).at(function.module, clause.span);
         }
         let span = self.use_of(clause, bound).unwrap_or(clause.span);
-        PassError::at(function.module, span, format!("`{name}` needs a signature"))
-            .label("the compiler cannot infer a type here")
-            .help(format!("write one above the definition: `{name} : … -> …`"))
+        needs_signature(name).at(function.module, span)
     }
 
     fn use_of(&self, clause: &t::Clause, bound: &InferredBound) -> Option<Span> {

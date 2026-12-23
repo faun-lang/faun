@@ -6,14 +6,14 @@
 
 use crate::literal::{IntegerLiteral, Notation, Sign};
 use serde::{Deserialize, Serialize};
-use std::fmt;
 
 use num_bigint::BigUint;
 
-use super::diagnostic::{Advised, Diagnostic, PassError};
+use super::diagnostic::Diagnostic;
 use super::modules::{LoadedProgram, Modules, TypeBinding};
 use super::{Symbol, Symbols};
-use crate::diagnostic::with_article;
+pub use faun_diagnostics::literals::LiteralElaborationError;
+use faun_diagnostics::standard;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreludeIds {
@@ -285,124 +285,6 @@ pub fn character(
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LiteralElaborationError {
-    NegativeNat,
-    Negative(String),
-    /// The conversion returned `Error` for the numeral.
-    TooLarge {
-        written: BigUint,
-        notation: Notation,
-        name: String,
-        /// The conversion result in source notation.
-        result: String,
-    },
-    NotOneByte {
-        scalar: char,
-        name: String,
-    },
-}
-
-impl fmt::Display for LiteralElaborationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NegativeNat => f.write_str("this negative numeral cannot be a `Nat`"),
-            Self::Negative(name) => {
-                write!(f, "this negative numeral cannot be {}", with_article(name))
-            }
-            Self::TooLarge {
-                written,
-                notation: Notation::Character,
-                name,
-                ..
-            } => {
-                // The lexer already validated the Unicode scalar.
-                let scalar = u32::try_from(written).expect("a character literal is a scalar");
-                let shown = char::from_u32(scalar).expect("a character literal is a scalar");
-                let shown = shown.escape_debug();
-                write!(
-                    f,
-                    "`'{shown}'` (U+{scalar:04X}, {written}) is out of range for `{name}`"
-                )
-            }
-            Self::TooLarge { written, name, .. } => {
-                write!(f, "`{written}` is out of range for `{name}`")
-            }
-            Self::NotOneByte { scalar, name } => {
-                write!(
-                    f,
-                    "`{scalar:?}` is not one byte in UTF-8, so it cannot be a `{name}`"
-                )
-            }
-        }
-    }
-}
-
-impl LiteralElaborationError {
-    #[must_use]
-    pub fn note(&self) -> Option<String> {
-        match self {
-            Self::TooLarge {
-                written,
-                name,
-                result,
-                ..
-            } => Some(format!("`{name}.from_nat({written})` is `{result}`")),
-            Self::NotOneByte { scalar, .. } => {
-                let mut encoded = [0; 4];
-                let bytes = scalar.encode_utf8(&mut encoded).as_bytes();
-                let shown: Vec<String> = bytes.iter().map(|byte| format!("{byte:#04x}")).collect();
-                Some(format!(
-                    "`{scalar:?}` is {} bytes in UTF-8: `[{}]`",
-                    bytes.len(),
-                    shown.join(", ")
-                ))
-            }
-            Self::NegativeNat | Self::Negative(_) => None,
-        }
-    }
-
-    /// Checking and specialization should report the same advice for a literal.
-    pub(crate) fn at(&self, module: crate::ModuleId, span: crate::ast::Span) -> PassError {
-        self.advise(PassError::at(module, span, self.to_string()))
-    }
-
-    #[must_use]
-    pub fn advise<R: Advised>(&self, diagnostic: R) -> R {
-        let diagnostic = match self.note() {
-            Some(note) => diagnostic.note(note),
-            None => diagnostic,
-        };
-        match self.help() {
-            Some(help) => diagnostic.help(help),
-            None => diagnostic,
-        }
-    }
-
-    #[must_use]
-    pub fn help(&self) -> Option<String> {
-        match self {
-            Self::NotOneByte { scalar, .. } => {
-                let text = format!("{:?}", scalar.to_string());
-                let code = u32::from(*scalar);
-                if code < 256 {
-                    Some(format!(
-                        "write `{code:#04x}` for the byte {code}, or `{text}.to_utf8()` for its encoding"
-                    ))
-                } else {
-                    Some(format!("write `{text}.to_utf8()` for its encoding"))
-                }
-            }
-            Self::NegativeNat | Self::Negative(_) => {
-                Some("use `Int`, which has negative numbers".to_owned())
-            }
-            Self::TooLarge { .. } => None,
-        }
-    }
-}
-
-impl std::error::Error for LiteralElaborationError {}
-
 /// Build a `Str` from valid UTF-8 through its private wrappers.
 #[must_use]
 pub fn string(bytes: &[u8], prelude: &PreludeIds) -> LiteralExpr {
@@ -432,7 +314,7 @@ fn binding(program: &Modules<'_>, name: &str) -> Result<TypeBinding, Diagnostic>
         .types
         .get(&local)
         .cloned()
-        .ok_or_else(|| Diagnostic::new(format!("the prelude needs to export type `{name}`")))
+        .ok_or_else(|| standard::unexported_type(name))
 }
 
 fn binding_with_constructors(program: &Modules<'_>, name: &str) -> Result<TypeBinding, Diagnostic> {
@@ -444,7 +326,7 @@ fn binding_with_constructors(program: &Modules<'_>, name: &str) -> Result<TypeBi
         .filter_map(|module| module.scope.types.get(&local))
         .find(|binding| binding.canonical == public.canonical && !binding.constructors.is_empty())
         .cloned()
-        .ok_or_else(|| Diagnostic::new(format!("standard type `{name}` has no constructors")))
+        .ok_or_else(|| standard::no_constructors(name))
 }
 
 fn method(
@@ -458,7 +340,7 @@ fn method(
         .methods
         .get(&local)
         .copied()
-        .ok_or_else(|| Diagnostic::new(format!("standard type `{owner}` has no method `{name}`")))
+        .ok_or_else(|| standard::missing_method(owner, name))
 }
 
 fn constructor(
@@ -468,17 +350,17 @@ fn constructor(
     name: &str,
 ) -> Result<Symbol, Diagnostic> {
     let local = symbol(program.symbols, name)?;
-    binding.constructors.get(&local).copied().ok_or_else(|| {
-        Diagnostic::new(format!(
-            "standard type `{owner}` has no constructor `{name}`"
-        ))
-    })
+    binding
+        .constructors
+        .get(&local)
+        .copied()
+        .ok_or_else(|| standard::missing_constructor(owner, name))
 }
 
 fn symbol(symbols: &Symbols, name: &str) -> Result<Symbol, Diagnostic> {
     symbols
         .find(name)
-        .ok_or_else(|| Diagnostic::new(format!("the standard library has no name `{name}`")))
+        .ok_or_else(|| standard::missing_name(name))
 }
 
 #[cfg(test)]

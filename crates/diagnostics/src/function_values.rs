@@ -2,7 +2,7 @@
 
 use crate::diagnostic::{Advised, Message, with_article};
 
-pub const FUNCTION_USE_NOTE: &str = "a function can only be called or passed as an argument";
+pub(crate) const FUNCTION_USE_NOTE: &str = "a function can only be called or passed as an argument";
 
 #[must_use]
 pub fn stored(ty: &str) -> Message {

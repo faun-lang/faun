@@ -1,6 +1,6 @@
 use super::{
-    ClauseResolver, Compared, Comparison, NameKind, PassError, PatternAlternatives, PatternContext,
-    ResolveError, UnusedBinding, WrittenBinding, capitalised, error, h, literal, named_whole,
+    ClauseResolver, Compared, Comparison, NameError, NameKind, PassError, PatternAlternatives,
+    PatternContext, UnusedBinding, WrittenBinding, capitalised, error, h, literal, named_whole,
     repeated, s, similar, twice,
 };
 
@@ -12,7 +12,7 @@ impl ClauseResolver<'_> {
         pattern: s::PatternId,
     ) -> Result<h::Pattern, PassError> {
         if let Some(span) = named_whole(self.tree, pattern) {
-            return Err(error(self.module, span, ResolveError::BindingNamesWhole));
+            return Err(error(self.module, span, NameError::BindingNamesWhole));
         }
         self.total_pattern(pattern)
     }
@@ -26,7 +26,7 @@ impl ClauseResolver<'_> {
             return Err(error(
                 self.module,
                 self.tree[pattern].span(),
-                ResolveError::BindingWithAlternatives,
+                NameError::BindingWithAlternatives,
             ));
         }
         Ok(resolved)
@@ -54,7 +54,7 @@ impl ClauseResolver<'_> {
                     return Err(error(
                         self.module,
                         name.0,
-                        ResolveError::LocalNamesTypeVariable {
+                        NameError::LocalNamesTypeVariable {
                             name: name.text(self.source).to_owned(),
                         },
                     ));
@@ -87,7 +87,7 @@ impl ClauseResolver<'_> {
                     return Err(error(
                         self.module,
                         name.0,
-                        ResolveError::RepeatedName {
+                        NameError::RepeatedName {
                             name: name.text(self.source).to_owned(),
                             comparison: if self.compared.is_some() {
                                 Comparison::Allowed
@@ -101,7 +101,7 @@ impl ClauseResolver<'_> {
                     return Err(error(
                         self.module,
                         name.0,
-                        ResolveError::RepeatedInAlternative {
+                        NameError::RepeatedInAlternative {
                             name: name.text(self.source).to_owned(),
                         },
                     ));
@@ -147,7 +147,7 @@ impl ClauseResolver<'_> {
                         return Err(error(
                             self.module,
                             *span,
-                            ResolveError::Unknown {
+                            NameError::Unknown {
                                 kind: NameKind::Constructor,
                                 name: name.text(self.source).to_owned(),
                                 similar: similar(
@@ -239,14 +239,14 @@ impl ClauseResolver<'_> {
                     return Err(error(
                         self.module,
                         *span,
-                        ResolveError::EqualityInAlternative { written },
+                        NameError::EqualityInAlternative { written },
                     ));
                 }
                 if self.compared.is_none() {
                     return Err(error(
                         self.module,
                         *span,
-                        ResolveError::EqualityInBinding { written },
+                        NameError::EqualityInBinding { written },
                     ));
                 }
                 let value = self.written(&s::Expr {

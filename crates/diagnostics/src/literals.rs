@@ -1,0 +1,149 @@
+//! What can be wrong with a numeral or a character where its type is known,
+//! and with a list too long for its target.
+
+use crate::diagnostic::{Advised, Message, PassError, with_article};
+use crate::numerals::{DECIMAL_NOTE, NUMERAL_NOTE};
+use crate::{ModuleId, Span};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiteralElaborationError {
+    NegativeNat,
+    Negative(String),
+    /// The conversion returned `Error` for the numeral.
+    TooLarge {
+        written: String,
+        /// The character that the literal is, where it is not a number.
+        character: Option<char>,
+        name: String,
+        /// The conversion result in source notation.
+        result: String,
+    },
+    NotOneByte {
+        scalar: char,
+        name: String,
+    },
+}
+
+impl LiteralElaborationError {
+    #[must_use]
+    pub fn at(&self, module: ModuleId, span: Span) -> PassError {
+        Message::from(self).at(module, span)
+    }
+}
+
+impl From<&LiteralElaborationError> for Message {
+    fn from(error: &LiteralElaborationError) -> Self {
+        use LiteralElaborationError as E;
+        match error {
+            E::NegativeNat => {
+                Self::from("this negative numeral cannot be a `Nat`").help(NEGATIVE_NUMBERS)
+            }
+            E::Negative(name) => Self::from(format!(
+                "this negative numeral cannot be {}",
+                with_article(name)
+            ))
+            .help(NEGATIVE_NUMBERS),
+            E::TooLarge {
+                written,
+                character,
+                name,
+                result,
+            } => Self::from(character.map_or_else(
+                || format!("`{written}` is out of range for `{name}`"),
+                |character| {
+                    format!(
+                        "`'{}'` (U+{:04X}, {written}) is out of range for `{name}`",
+                        character.escape_debug(),
+                        u32::from(character)
+                    )
+                },
+            ))
+            .note(format!("`{name}.from_nat({written})` is `{result}`")),
+            E::NotOneByte { scalar, name } => not_one_byte(*scalar, name),
+        }
+    }
+}
+
+const NEGATIVE_NUMBERS: &str = "use `Int`, which has negative numbers";
+
+fn not_one_byte(scalar: char, name: &str) -> Message {
+    let mut encoded = [0; 4];
+    let bytes = scalar.encode_utf8(&mut encoded).as_bytes();
+    let shown: Vec<String> = bytes.iter().map(|byte| format!("{byte:#04x}")).collect();
+    let text = format!("{:?}", scalar.to_string());
+    let code = u32::from(scalar);
+    Message::from(format!(
+        "`{scalar:?}` is not one byte in UTF-8, so it cannot be a `{name}`"
+    ))
+    .note(format!(
+        "`{scalar:?}` is {} bytes in UTF-8: `[{}]`",
+        bytes.len(),
+        shown.join(", ")
+    ))
+    .help(if code < 256 {
+        format!("write `{code:#04x}` for the byte {code}, or `{text}.to_utf8()` for its encoding")
+    } else {
+        format!("write `{text}.to_utf8()` for its encoding")
+    })
+}
+
+/// How a numeral is written, which decides the types it can have.
+#[derive(Clone, Copy, Debug)]
+pub enum NumeralForm {
+    Whole,
+    Decimal,
+}
+
+/// A numeral used at a type that is not a number, `name` where it has one.
+#[must_use]
+pub fn not_numeric(name: Option<&str>, form: NumeralForm) -> Message {
+    let error = name.map_or_else(
+        || Message::from("this numeral cannot have the type it is used at"),
+        |name| Message::from(format!("this numeral cannot be {}", with_article(name))),
+    );
+    error.note(match form {
+        NumeralForm::Whole => NUMERAL_NOTE,
+        NumeralForm::Decimal => DECIMAL_NOTE,
+    })
+}
+
+const EVALUATED_CONVERSION: &str = "the compiler evaluates it to read the numeral";
+
+/// Each `conversion` below is a type's own, as `Percent.from_nat`.
+#[must_use]
+pub fn conversion_needs_run_time(conversion: &str, written: &str) -> Message {
+    Message::from(format!(
+        "`{conversion}({written})` needs a value from run time"
+    ))
+    .note(EVALUATED_CONVERSION)
+}
+
+#[must_use]
+pub fn conversion_takes_too_long(conversion: &str, written: &str) -> Message {
+    Message::from(format!(
+        "`{conversion}({written})` takes too long to evaluate"
+    ))
+    .note(EVALUATED_CONVERSION)
+}
+
+#[must_use]
+pub fn unreadable_conversion(conversion: &str, written: &str) -> Message {
+    Message::from(format!(
+        "`{conversion}({written})` returns a value the compiler cannot represent as a numeral"
+    ))
+}
+
+#[must_use]
+pub fn conversion_of_own_numeral(conversion: &str) -> Message {
+    Message::from(format!(
+        "`{conversion}` cannot use a numeral of its own type"
+    ))
+    .note(format!("the compiler runs `{conversion}` to read one"))
+}
+
+#[must_use]
+pub fn oversized_list(count: usize, target: &str, longest: u64) -> Message {
+    Message::from(format!(
+        "this list has {count} elements, but a list on {target} holds at most {longest}"
+    ))
+}

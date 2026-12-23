@@ -10,8 +10,8 @@ use crate::diagnostic::ModuleSite;
 use crate::hir as h;
 use crate::modules::{Interface, LoadedProgram};
 use crate::platform::DebugMode;
-use crate::warnings::Warning;
 use crate::{ModuleId, Symbol};
+use faun_diagnostics::warnings::Warning;
 
 /// Bind the host's implementation before resolving calls in any module.
 pub(crate) fn prelude(loaded: &mut LoadedProgram, mode: DebugMode) -> (Interface, Option<Symbol>) {

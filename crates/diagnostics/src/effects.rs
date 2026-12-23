@@ -2,8 +2,8 @@
 
 use crate::diagnostic::{Advised, Message, ModuleSite, PassError};
 
-pub const CALLBACK_NOTE: &str = "only a parameter whose type has `=>` takes an effect";
-pub const CALLBACK_HELP: &str =
+pub(crate) const CALLBACK_NOTE: &str = "only a parameter whose type has `=>` takes an effect";
+pub(crate) const CALLBACK_HELP: &str =
     "pass it to a definition with such a parameter, such as `List.each!`";
 
 /// The arrow in the type of `name` is not the one its name asks for.
