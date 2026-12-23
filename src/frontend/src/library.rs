@@ -67,7 +67,7 @@ static SNAPSHOT: OnceLock<&'static [u8]> = OnceLock::new();
 /// # Errors
 /// Reports errors loading or checking the standard package.
 pub fn standard_snapshot() -> Result<Vec<u8>, Diagnostic> {
-    let modules = Loader::standard(&standard::built_in_root())?;
+    let modules = Loader::standard(&standard::built_in_root(), &Packages::default())?;
     let library = Library::check(modules)?;
     Ok(library.write())
 }
@@ -82,12 +82,18 @@ pub(crate) fn load_package(
     host: &Path,
     packages: Packages,
 ) -> Result<LoadedWithLibrary, Diagnostic> {
-    let library = Library::load(crate::standard_path(), entry, SNAPSHOT.get().copied())?;
+    let snapshot = SNAPSHOT.get().copied();
+    let library = Library::load(crate::standard_path(), entry, snapshot, &packages)?;
     library.load_package(entry, host, packages)
 }
 
 impl Library {
-    fn load(root: &Path, entry: &Path, snapshot: Option<&[u8]>) -> Result<Self, Diagnostic> {
+    fn load(
+        root: &Path,
+        entry: &Path,
+        snapshot: Option<&[u8]>,
+        packages: &Packages,
+    ) -> Result<Self, Diagnostic> {
         if let Some(bytes) = snapshot
             && root == standard::built_in_root()
         {
@@ -96,7 +102,7 @@ impl Library {
                 return Ok(library);
             }
         }
-        let loader = Loader::standard(root)?;
+        let loader = Loader::standard(root, packages)?;
         // A package inside the library needs its own syntax and expectations.
         if loader.contains(entry) {
             return Ok(Self {
@@ -211,7 +217,9 @@ mod tests {
 
     #[test]
     fn preserves_checked_library() {
-        let library = Library::check(Loader::standard(crate::standard_path()).unwrap()).unwrap();
+        let library =
+            Library::check(Loader::standard(crate::standard_path(), &Packages::default()).unwrap())
+                .unwrap();
         let checked = library.types.typed.clone();
         let entry =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/nbody-untyped/main.fn");
@@ -244,7 +252,9 @@ mod tests {
 
     #[test]
     fn omits_library_expectations() {
-        let library = Library::check(Loader::standard(crate::standard_path()).unwrap()).unwrap();
+        let library =
+            Library::check(Loader::standard(crate::standard_path(), &Packages::default()).unwrap())
+                .unwrap();
         let symbols = &library.loader.symbols;
         let expectations = (library.types.typed.functions.iter())
             .filter(|function| symbols.text(function.name).contains("$$expect "))
@@ -257,11 +267,17 @@ mod tests {
     fn only_the_built_in_library_reads_the_snapshot() {
         let entry = Path::new("app.fn");
         let invalid = Some([].as_slice());
-        let error = Library::load(&standard::built_in_root(), entry, invalid).unwrap_err();
+        let error = Library::load(
+            &standard::built_in_root(),
+            entry,
+            invalid,
+            &Packages::default(),
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("snapshot is unreadable"));
 
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std/std.fn");
-        let library = Library::load(&root, entry, invalid).unwrap();
+        let library = Library::load(&root, entry, invalid, &Packages::default()).unwrap();
         assert!(library.names.prelude.is_some());
     }
 
@@ -281,12 +297,17 @@ mod tests {
         let platform = crate::test_platform();
         let host = crate::host_path(&platform).unwrap();
         let root = standard::built_in_root();
-        let compile = |entry: &Path, bytes: Option<&[u8]>| match Library::load(&root, entry, bytes)
-            .and_then(|library| library.load_package(entry, &host, Packages::default()))
-            .and_then(|package| crate::analysis::resolve_loaded(package, platform.debug()))
-            .and_then(crate::check_resolved)
-            .and_then(|checked| crate::lower_checked(checked, &platform))
-            .map(|checked| checked.output)
+        let compile = |entry: &Path, bytes: Option<&[u8]>| match Library::load(
+            &root,
+            entry,
+            bytes,
+            &Packages::default(),
+        )
+        .and_then(|library| library.load_package(entry, &host, Packages::default()))
+        .and_then(|package| crate::analysis::resolve_loaded(package, platform.debug()))
+        .and_then(crate::check_resolved)
+        .and_then(|checked| crate::lower_checked(checked, &platform))
+        .map(|checked| checked.output)
         {
             Ok(crate::Package::Application(barb)) => Ok(Some(barb)),
             Ok(crate::Package::Library) => Ok(None),

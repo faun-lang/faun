@@ -264,7 +264,7 @@ pub fn load_program_using(
     host: &Path,
     packages: Packages,
 ) -> Result<LoadedProgram, Diagnostic> {
-    Loader::standard(prelude)?.load_package(entry, host, packages)
+    Loader::standard(prelude, &packages)?.load_package(entry, host, packages)
 }
 
 #[derive(Clone, Debug)]
@@ -383,8 +383,11 @@ pub(crate) struct LoadedSources<'a> {
 impl Loader {
     /// Load the standard package from its root, `std.fn`. What every
     /// module sees without an import is what its `prelude.fn` exports.
-    pub(crate) fn standard(root_path: &Path) -> Result<Self, Diagnostic> {
-        let mut loader = Self::default();
+    pub(crate) fn standard(root_path: &Path, packages: &Packages) -> Result<Self, Diagnostic> {
+        let mut loader = Self {
+            fetched: packages.only_open(),
+            ..Self::default()
+        };
         let root = loader.package_at(root_path);
         let module = loader.load_module(root_path, Loading::Standard(root.clone()))?;
         let prelude_path = root_path.with_file_name("prelude.fn");
