@@ -84,28 +84,33 @@ impl Alone {
                 pattern,
                 body,
                 name,
-            } => {
-                let mut code = match name {
-                    ParameterName::Written(name) => {
-                        vec![Piece::text("|"), Piece::Source(name), Piece::text("| if ")]
-                    }
-                    ParameterName::Free(name) => {
-                        vec![Piece::Text(format!("|{name}| if {name} is "))]
-                    }
-                };
-                code.extend([
-                    Piece::Source(pattern),
-                    Piece::text(" then "),
-                    Piece::Source(body),
-                    Piece::text(" else …"),
-                ]);
-                error.rewrite("test the argument in the lambda's body", code)
-            }
+            } => error.rewrite(
+                "test the argument in the lambda's body",
+                tested_in_body(pattern, body, name),
+            ),
             Self::Parameters => error.help(
                 "name the argument, and test it in the lambda's body: `if x is … then … else …`",
             ),
         }
     }
+}
+
+fn tested_in_body(pattern: Span, body: Span, name: ParameterName) -> Vec<Piece> {
+    let mut code = match name {
+        ParameterName::Written(name) => {
+            vec![Piece::text("|"), Piece::Source(name), Piece::text("| if ")]
+        }
+        ParameterName::Free(name) => {
+            vec![Piece::Text(format!("|{name}| if {name} is "))]
+        }
+    };
+    code.extend([
+        Piece::Source(pattern),
+        Piece::text(" then "),
+        Piece::Source(body),
+        Piece::text(" else …"),
+    ]);
+    code
 }
 
 impl fmt::Display for Alone {

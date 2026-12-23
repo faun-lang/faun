@@ -26,7 +26,6 @@ use crate::declarations as n;
 use crate::diagnostic::ModuleSite;
 use faun_diagnostics::PassErrors;
 use faun_diagnostics::operators::Prefix;
-use faun_diagnostics::patterns::Tested;
 
 pub(crate) use equations::{Equations, Instance};
 pub use ty::{Ty, TypeVariable, View};
@@ -866,16 +865,6 @@ fn collect_pattern_locals(pattern: &h::Pattern, output: &mut Vec<h::LocalId>) {
                 collect_pattern_locals(part, output);
             }
         }
-    }
-}
-
-/// The test a pattern makes that only a clause can, wherever in it one is.
-fn test_in(pattern: &h::Pattern) -> Option<Tested> {
-    match pattern {
-        h::Pattern::Range(..) => Some(Tested::Range),
-        h::Pattern::String(_) => Some(Tested::String),
-        h::Pattern::Ending(..) => Some(Tested::ListEnd),
-        _ => pattern.parts().find_map(test_in),
     }
 }
 

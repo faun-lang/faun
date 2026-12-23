@@ -5,6 +5,14 @@ use crate::coverage::Alone;
 use crate::diagnostic::{Advised, Message, PassError, Piece, Rewrite, counted, given};
 use crate::{ModuleId, Span};
 
+/// A test of a value that can fail for any value of its type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tested {
+    Range,
+    String,
+    ListEnd,
+}
+
 #[derive(Clone, Debug)]
 pub enum NameError {
     Unknown {
@@ -108,6 +116,10 @@ pub enum NameError {
 
     BindingNamesWhole,
     BindingWithAlternatives {
+        within: Alone,
+    },
+    TestInLambda {
+        tested: Tested,
         within: Alone,
     },
     RepeatedName {
@@ -497,6 +509,12 @@ impl From<NameError> for Message {
                     "a lambda's parameter cannot contain alternatives"
                 }
             }),
+            E::TestInLambda { tested, .. } => Self::from(match tested {
+                Tested::Range => "a lambda's parameter cannot test a range",
+                Tested::String => "a lambda's parameter cannot test a string",
+                Tested::ListEnd => "a lambda's parameter cannot test a list's end",
+            })
+            .note("a test can fail, and a lambda has no other clause"),
             E::RepeatedName {
                 name, comparison, ..
             } => {
@@ -692,7 +710,9 @@ impl NameError {
                 .label("named again here")
                 .at(module, span)
                 .also(module, first, "first named here"),
-            Self::BindingWithAlternatives { within } | Self::EqualityInBinding { within, .. } => {
+            Self::BindingWithAlternatives { within }
+            | Self::TestInLambda { within, .. }
+            | Self::EqualityInBinding { within, .. } => {
                 within.advise(Message::from(self).at(module, span))
             }
             _ => Message::from(self).at(module, span),
@@ -749,6 +769,10 @@ pub enum Foreign<'a> {
 /// Adds how Faun writes `foreign`. It is a help only where the rest of the
 /// call shows that it fits.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm for each name that another language has"
+)]
 pub fn written_otherwise(error: PassError, foreign: Foreign<'_>) -> PassError {
     let around = |before: &str, code: Piece, after: &str| {
         vec![Piece::text(before), code, Piece::text(after)]

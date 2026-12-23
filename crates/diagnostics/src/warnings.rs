@@ -93,6 +93,7 @@ pub struct PassedOver {
 }
 
 impl From<Warning> for Message {
+    #[expect(clippy::too_many_lines, reason = "one arm for each warning")]
     fn from(warning: Warning) -> Self {
         match warning {
             Warning::IgnoredResult { value, around } => {

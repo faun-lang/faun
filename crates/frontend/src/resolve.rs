@@ -25,7 +25,7 @@ use super::{Sources, Symbol, Symbols};
 use faun_diagnostics::PassErrors;
 use faun_diagnostics::coverage::Alone;
 use faun_diagnostics::names::{
-    Comparison, HiddenPlace, MemberKind, MemberUse, NameError, NameKind, Outside, OwnerKind,
+    Comparison, HiddenPlace, MemberKind, MemberUse, NameError, NameKind, Outside, OwnerKind, Tested,
 };
 use faun_diagnostics::warnings::{PassedOver, UnusedBinding, Warning};
 
