@@ -1,6 +1,7 @@
 //! Early returns, and bodies that never return.
 
-use crate::diagnostic::{Advised, Message, ModuleSite, PassError};
+use crate::Span;
+use crate::diagnostic::{Advised, Message, ModuleSite, PassError, Piece, Rewrite, with_article};
 
 #[must_use]
 pub fn guard_returns() -> Message {
@@ -20,6 +21,34 @@ pub fn body_without_result(returned: &str) -> Message {
         "`?` can return an `Error` early, but this body returns `{returned}`"
     ))
     .help("return a `Result` from this body or match the value with `is`")
+}
+
+/// A `?` follows a value of the type `ty`.
+#[must_use]
+pub fn not_a_result(ty: &str) -> Message {
+    Message::from(format!(
+        "this value is {}, not a `Result`",
+        with_article(ty)
+    ))
+    .help("remove the `?`")
+}
+
+/// A `?` returns an `Error` of another type than the body does.
+#[must_use]
+pub fn returns_other_error(found: &str, expected: &str) -> Message {
+    Message::from(format!(
+        "this `?` returns {} error, not {} error",
+        with_article(found),
+        with_article(expected)
+    ))
+}
+
+#[must_use]
+pub fn convert_error(result: Span) -> Rewrite {
+    Rewrite {
+        help: "convert the error first".to_owned(),
+        code: vec![Piece::Receiver(result), Piece::text(".map_error(…)?")],
+    }
 }
 
 #[must_use]

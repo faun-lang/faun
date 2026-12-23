@@ -525,6 +525,9 @@ impl Checker<'_> {
     ) -> Result<Ty, PassError> {
         let marks = self.work.clause_marks.unwrap_or_else(|| self.marks());
         let operand_ty = self.expr(module, value, locals)?;
+        if let Some(error) = self.not_a_result(operand_ty) {
+            return Err(error.at(module, value.span));
+        }
         let (ok, error) = (self.env.infer.fresh(), self.env.infer.fresh());
         let result = Ty::named(self.prelude.result, vec![ok, error]);
         let cause = Cause::Language(Expectation::QuestionMark);
@@ -551,12 +554,35 @@ impl Checker<'_> {
             .infer
             .subsume(error, returned_error)
             .map_err(|reason| {
-                let returned = Ty::named(self.prelude.result, vec![unknown, error]);
-                let error = self.mismatch(module, span, &returned, &join_ty, &reason);
-                let error = returns::returns_error_early(error);
+                let types = [error, returned_error].map(|ty| self.env.infer.resolve(ty));
+                let error = if matches!(
+                    types.map(Ty::view),
+                    [View::Variants(..), View::Variants(..)]
+                ) {
+                    let returned = Ty::named(self.prelude.result, vec![unknown, error]);
+                    let error = self.mismatch(module, span, &returned, &join_ty, &reason);
+                    returns::returns_error_early(error)
+                } else {
+                    let [found, expected] = types.map(|ty| show(ty, &self.names));
+                    returns::returns_other_error(&found, &expected)
+                        .at(module, span)
+                        .rewritten(returns::convert_error(value.span))
+                };
                 self.explain(error, module, Cause::Join(join), None)
             })?;
         Ok(ok)
+    }
+
+    /// The error of a `?` after a value of the type `ty`, which is known.
+    fn not_a_result(&self, ty: Ty) -> Option<Message> {
+        let ty = self.env.infer.resolve(ty);
+        let is_other = match ty.view() {
+            View::Named(name, _) => name != self.prelude.result,
+            View::Tuple(_) => true,
+            View::Record(fields, _) => !fields.is_empty(),
+            _ => false,
+        };
+        is_other.then(|| returns::not_a_result(&show(ty, &self.names)))
     }
 
     pub(super) fn method_symbol(
