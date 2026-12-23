@@ -9,3 +9,5 @@ error: mismatched types
    |
 82 |   add : (Nat, Nat) -> Nat
    |   ----------------------- method defined here
+   |
+   = help: parse it, which returns a `Result`: `Nat.from_str(s)`

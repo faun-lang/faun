@@ -5,6 +5,8 @@ error: mismatched types
   |                  --- expected because of this return type
 2 | name_of(n) -> n
   |               ^ expected `Str`, found `Nat`
+  |
+  = help: splice the value into a string: `"${n}"`
 
 error: mismatched types
  --> independent_type_errors_are_all_reported.fn:5:17
@@ -13,6 +15,8 @@ error: mismatched types
   |                    --- expected because of this return type
 5 | length_of(s) -> s
   |                 ^ expected `Nat`, found `Str`
+  |
+  = help: parse it, which returns a `Result`: `Nat.from_str(s)`
 
 error: `Str` has no method `add`
  --> independent_type_errors_are_all_reported.fn:7:15
@@ -21,6 +25,7 @@ error: `Str` has no method `add`
   |               ^^^^^^^^^
   |
   = note: this operator calls `add`
+  = help: join them with `concat`: `n.concat("one")`
 
 error: `is_small` needs a numeral type, not a `Str`
   --> independent_type_errors_are_all_reported.fn:11:8

@@ -6,3 +6,4 @@ error: mismatched types
   |
   = note: `limit` is a top-level value, so every use of it has one type
   = help: give `limit` a signature, or define a value for each type
+  = help: keep its low 8 bits: `U8.wrap(limit)`

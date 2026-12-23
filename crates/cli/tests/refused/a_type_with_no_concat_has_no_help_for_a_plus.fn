@@ -1,0 +1,5 @@
+f : (Bool, Bool) -> Bool
+f(a, b) -> a + b
+
+g : (Str, Str) -> Str
+g(a, b) -> a - b

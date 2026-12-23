@@ -1,0 +1,11 @@
+f : Str -> Int
+f(text) -> Int.from_str(text) * 2
+
+g : Str -> Int
+g(text) -> 2 * Int.from_str(text)
+
+h : Str -> Result(Int, [Malformed])
+h(text) -> Ok(Int.from_str(text) + 1)
+
+i : Str -> Int
+i(text) -> Int.from_str(text)

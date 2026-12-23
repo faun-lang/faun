@@ -2,17 +2,18 @@ use super::{
     Advised, BoundMember, BoundSite, CallMismatch, Checker, ConstructorRecord, Defaulted, HashSet,
     MethodImpl, MethodSource, ModuleSite, NumeralOperation, Pass, PassError, PendingMethod, Reach,
     Requirement, Scheme, SuppliedArguments, Symbol, Ty, TypePair, View, apply_signature,
-    argument_at, counted, defect, extra_arguments, free_variables, given, missing_arguments, n,
+    argument_at, counted, defect, extra_arguments, free_variables, given, h, missing_arguments, n,
     show, show_pair,
 };
 use crate::ModuleId;
 use crate::ast::Arrow;
 use crate::check::calls::PassedArguments;
+use crate::check::conversions::{Operand, concatenation};
 use crate::check::{
-    Callee, Cause, FieldUse, Mismatch, NUMERAL_NOTE, TO_STR, TO_STR_HELP, TO_STR_NOTE, TypedSpan,
+    Callee, Cause, FieldUse, Mismatch, NUMERAL_NOTE, TO_STR_HELP, TO_STR_NOTE, TypedSpan,
 };
-use crate::diagnostic::with_article;
-use crate::spelling::closest;
+use crate::diagnostic::{Rewrite, with_article};
+use crate::spelling::{self, closest};
 
 /// How many method calls a numeral's types are followed through.
 const NUMERAL_CHAIN: usize = 8;
@@ -301,8 +302,15 @@ impl Checker<'_> {
         if let Some(help) = self.derivable(pending.name, receiver) {
             return error.help(help);
         }
-        if name == TO_STR {
+        if spelling::converts_to_text(name) {
             return error.note(TO_STR_NOTE).help(TO_STR_HELP);
+        }
+        let help = self
+            .joined(pending)
+            .or_else(|| self.taken_out(pending))
+            .or_else(|| self.converted(pending));
+        if let Some(help) = help {
+            return error.rewritten(help);
         }
         let owners = self.env.methods.get(&pending.name).into_iter().flatten();
         let unimported = owners
@@ -328,6 +336,80 @@ impl Checker<'_> {
                 .help(help);
         }
         error.did_you_mean(self.similar_member(pending, receiver).as_deref())
+    }
+
+    /// The `+` whose operands are both of type `ty`, where `ty` has `concat`
+    /// and no `add`.
+    pub(in crate::check) fn sum_of(&self, ty: Ty) -> Option<&PendingMethod> {
+        self.work.pending_methods.iter().find(|pending| {
+            !pending.resolved
+                && self.env.infer.resolve(pending.receiver) == ty
+                && self.joined(pending).is_some()
+        })
+    }
+
+    /// `a + b` written with `concat`. An operand is spliced into a string
+    /// where a number was given the type of the text beside it.
+    fn joined(&self, pending: &PendingMethod) -> Option<Rewrite> {
+        let receiver = self.env.infer.resolve(pending.receiver);
+        let View::Named(owner, _) = receiver.view() else {
+            return None;
+        };
+        let places = pending.places.as_ref()?;
+        let [argument] = places.arguments[..] else {
+            return None;
+        };
+        let is_sum = self.is_sum(pending.name) && !names_member(pending);
+        if !is_sum || !self.has_method(owner, "concat") {
+            return None;
+        }
+        let has_number =
+            self.is_text(receiver)
+                && self.work.pending_numerals.iter().any(|numeral| {
+                    !numeral.resolved && self.env.infer.resolve(numeral.ty) == receiver
+                });
+        let is_string = |span| {
+            let string = |written: &h::Expr| {
+                written.span == span && matches!(written.kind, h::ExprKind::String(_))
+            };
+            self.program
+                .find_expression(pending.module, string)
+                .is_some()
+        };
+        let operand = |span| Operand {
+            span,
+            is_spliced: has_number && !is_string(span),
+        };
+        Some(concatenation(operand(places.receiver), operand(argument)))
+    }
+
+    /// What to write for `to_nat`, `to_f64` and the like on a number that has
+    /// another conversion.
+    fn converted(&self, pending: &PendingMethod) -> Option<Rewrite> {
+        let target = self.symbols.text(pending.name).strip_prefix("to_")?;
+        let places = pending.places.as_ref()?;
+        let conversion = self.conversion_to(pending.receiver, target)?;
+        Some(conversion.of(places.receiver))
+    }
+
+    /// The value in a `Result` whose own type has the method.
+    fn taken_out(&self, pending: &PendingMethod) -> Option<Rewrite> {
+        let value = self.success(self.env.infer.resolve(pending.receiver))?;
+        let View::Named(owner, _) = value.view() else {
+            return None;
+        };
+        if !self.has_method(owner, self.symbols.text(pending.name)) {
+            return None;
+        }
+        let places = pending.places.as_ref()?;
+        let is_numeral = |span| {
+            let module = pending.module;
+            self.is_numeral(ModuleSite { module, span })
+        };
+        let result = std::iter::once(places.receiver)
+            .chain(places.arguments.iter().copied())
+            .find(|span| !is_numeral(*span))?;
+        Some(self.value_or_fallback().of(result))
     }
 
     /// Suggest only for a member the program writes, which an operator's or a
@@ -675,6 +757,12 @@ impl Checker<'_> {
                 )
             },
         );
+        if let Some(error) = variable.and_then(|variable| {
+            let error = PassError::at(pending.module, pending.span, &message);
+            self.meant_as_type(error, variable)
+        }) {
+            return error;
+        }
         // A numeral implicitly requires a member, so the diagnostic names both
         // the numeral and its complete bound.
         if let (Some(operation), None) = (pending.numeral, pending.required_by) {
@@ -1404,11 +1492,18 @@ impl Checker<'_> {
             let error = self.mismatch(at.module, at.span, &returned, &pending.result, reason);
             return self.explain_recorded(error, at, Some(pending.result));
         }
-        let TypePair { expected, found } = show_pair(
-            self.env.infer.resolve(pending.result),
-            self.env.infer.resolve(returned),
-            &self.names,
-        );
+        let result = self.env.infer.resolve(pending.result);
+        let carried = self.carried(at, result);
+        if carried.is_some() || (pending.places.is_some() && !names_member(pending)) {
+            let at = ModuleSite {
+                span: carried.unwrap_or(at.span),
+                ..at
+            };
+            let error = self.mismatch(at.module, at.span, &returned, &result, reason);
+            return self.explain_recorded(error, at, Some(result));
+        }
+        let TypePair { expected, found } =
+            show_pair(result, self.env.infer.resolve(returned), &self.names);
         PassError::at(
             at.module,
             at.span,

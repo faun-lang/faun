@@ -5,3 +5,5 @@ error: mismatched types
   |               --- expected because of this return type
 4 | next(n) -> n + 1
   |            ^^^^^ expected `Str`, found `Nat`
+  |
+  = help: splice the value into a string: `"${n + 1}"`

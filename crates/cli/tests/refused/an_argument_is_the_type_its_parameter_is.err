@@ -8,3 +8,5 @@ error: mismatched types
   |             ----- ^ expected `Str`, found `Nat`
   |             |
   |             this function needs another type
+  |
+  = help: splice the value into a string: `"${n}"`

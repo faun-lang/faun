@@ -1,0 +1,8 @@
+S : {name: Str, age: Nat}
+
+f : S -> Str
+f(s) -> s.name
+
+g = f({name: "a", age: 3})
+
+h = f({name: "a"})

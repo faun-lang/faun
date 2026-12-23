@@ -6,4 +6,4 @@ error: this numeral cannot be a `Str`
 2 | f(n) -> if n == 0 then 1 else 2
   |                        ^ expected `Str`, found a numeral
   |
-  = note: a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`
+  = help: write a string: `"1"`

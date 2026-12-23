@@ -177,7 +177,7 @@ impl Checker<'_> {
         match cause {
             Cause::IfCondition => error.note("an `if` condition is a `Bool`"),
             Cause::Guard => error.note("a guard is a `Bool`"),
-            Cause::QuestionMark => error.note("`?` takes a `Result`"),
+            Cause::QuestionMark => error.unrewritten().note("`?` takes a `Result`"),
             Cause::Copied(Collection::List) => {
                 error.note("`*` in a list copies the elements of another list")
             }
@@ -372,14 +372,17 @@ impl Checker<'_> {
     }
 
     fn type_of(&self, expression: &h::Expr) -> Ty {
-        let typed = self
-            .work
-            .expression_types
-            .iter()
-            .rev()
-            .find(|typed| typed.site == expression.site)
-            .expect("a checked expression has a type");
-        self.env.infer.resolve(typed.ty)
+        let ty = self.recorded_type(expression);
+        self.env
+            .infer
+            .resolve(ty.expect("a checked expression has a type"))
+    }
+
+    /// The type of an expression in the definition being checked.
+    pub(super) fn recorded_type(&self, expression: &h::Expr) -> Option<Ty> {
+        let mut recorded = self.work.expression_types.iter().rev();
+        let typed = recorded.find(|typed| typed.site == expression.site)?;
+        Some(typed.ty)
     }
 
     /// The parts of a written value, if it has the form that is expected.

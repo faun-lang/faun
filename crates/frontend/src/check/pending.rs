@@ -121,7 +121,12 @@ impl Checker<'_> {
                 self.check_comparison(module, left, right)?;
             }
             if places.same_operands {
-                self.expect_type(module, argument, &ty, &receiver_type, cause)?;
+                self.expect_type(module, argument, &ty, &receiver_type, cause)
+                    .map_err(|error| {
+                        let operands = [(receiver.span, receiver_type), (argument.span, ty)]
+                            .map(|(span, ty)| TypedSpan { span, ty });
+                        self.convert_operands(error, name, operands)
+                    })?;
             } else {
                 self.record_cause(module, argument, &ty, cause);
             }

@@ -1,0 +1,10 @@
+greet : Str -> Str
+greet(name) -> "hello " + name
+
+count = "n = " + 1
+
+left : (Nat, Str) -> Str
+left(n, text) -> n + text
+
+more : List(Nat) -> List(Nat)
+more(xs) -> xs + [1]

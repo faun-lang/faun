@@ -1,0 +1,15 @@
+error: `Bool` has no method `add`
+ --> a_type_with_no_concat_has_no_help_for_a_plus.fn:2:12
+  |
+2 | f(a, b) -> a + b
+  |            ^^^^^
+  |
+  = note: this operator calls `add`
+
+error: `Str` has no method `sub`
+ --> a_type_with_no_concat_has_no_help_for_a_plus.fn:5:12
+  |
+5 | g(a, b) -> a - b
+  |            ^^^^^
+  |
+  = note: this operator calls `sub`

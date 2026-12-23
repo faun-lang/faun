@@ -1,0 +1,10 @@
+Shape : {sides: Nat}
+
+f : int -> int
+f(n) -> n + 1
+
+g : str -> Str
+g(text) -> text
+
+h : shape -> Shape
+h(s) -> s

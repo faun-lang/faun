@@ -301,7 +301,7 @@ impl Checker<'_> {
             ))
     }
 
-    fn is_unsigned(&self, definition: Symbol) -> bool {
+    pub(super) fn is_unsigned(&self, definition: Symbol) -> bool {
         self.program
             .functions
             .iter()
@@ -666,6 +666,9 @@ impl Checker<'_> {
         let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
         let TypePair { expected, found } =
             show_pair(self.env.infer.resolve(expected), actual, &self.names);
+        if let Some(error) = self.point_left_out(ModuleSite { module, span }, Some(types[1])) {
+            return error;
+        }
         let error = PassError::at(module, span, "mismatched types").expected_found(expected, found);
         if let Some(error) = self.unimported_in_mismatch(&error, module, types, reason) {
             return error;
@@ -679,6 +682,14 @@ impl Checker<'_> {
         } else {
             error
         };
+        let [actual, expected] = types;
+        let variable = types.into_iter().find_map(|ty| self.names.variable(ty));
+        if let Some(error) =
+            variable.and_then(|variable| self.meant_as_type(error.clone(), variable))
+        {
+            return error;
+        }
+        let error = self.convert(error, actual, expected);
         match reason {
             Mismatch::Reason("incompatible types") => error,
             _ => error.note(reason.describe(&self.names)),

@@ -8,3 +8,5 @@ error: mismatched types
   |            -----       ^^^^ expected `Nat`, found `Str`
   |            |
   |            this function needs another type for argument 2
+  |
+  = help: parse it, which returns a `Result`: `Nat.from_str(name)`

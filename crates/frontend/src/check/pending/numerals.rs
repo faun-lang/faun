@@ -3,9 +3,17 @@ use super::{
     NumeralOperation, NumeralType, PassError, PendingMethod, PendingNumeral, Reach, Symbol, Ty,
     View, blessed, free_variables, is_never, show,
 };
-use crate::check::{DECIMAL_NOTE, NEVER_RETURNS_HELP, NUMERAL_NOTE};
-use crate::diagnostic::with_article;
+use crate::check::{Cause, DECIMAL_NOTE, NEVER_RETURNS_HELP, NUMERAL_NOTE};
+use crate::diagnostic::{Piece, with_article};
 use crate::warnings::VisibleOwner;
+
+/// The character that `numeral` writes, as a string.
+fn as_string(numeral: &PendingNumeral) -> Option<String> {
+    let scalar = u32::try_from(&numeral.magnitude).ok()?;
+    let character = char::from_u32(scalar)?;
+    let is_plain = character == ' ' || character.is_ascii_graphic();
+    (is_plain && !matches!(character, '"' | '\\' | '$')).then(|| format!("\"{character}\""))
+}
 
 fn without_point(numeral: &PendingNumeral, float: &str) -> PassError {
     if numeral.notation == Notation::Character {
@@ -73,6 +81,92 @@ impl Checker<'_> {
         })
     }
 
+    /// The integer numeral in the marked code whose missing decimal point
+    /// makes the decimal beside it an integer, as `1` does in `1 + 1.5`.
+    pub(in crate::check) fn point_left_out(
+        &self,
+        ModuleSite { module, span }: ModuleSite,
+        expected: Option<Ty>,
+    ) -> Option<PassError> {
+        let is_integer = |ty: Ty| {
+            let ty = self.env.infer.resolve(ty);
+            !matches!(ty.view(), View::Var(_) | View::Rigid(_)) && self.takes_integer_numeral(ty)
+        };
+        let numerals = || {
+            let numerals = self.work.pending_numerals.iter();
+            numerals.filter(|numeral| numeral.module == module && is_integer(numeral.ty))
+        };
+        let decimal = numerals().find(|numeral| {
+            numeral.scale.is_some()
+                && span.start <= numeral.span.start
+                && numeral.span.end <= span.end
+        })?;
+        let at = ModuleSite {
+            module,
+            span: decimal.span,
+        };
+        let Some(Cause::Equal(other)) = self.work.causes.get(&at) else {
+            return None;
+        };
+        let integer =
+            numerals().find(|numeral| numeral.scale.is_none() && numeral.span == other.span)?;
+        let floats = &self.prelude.floats;
+        let float = floats
+            .iter()
+            .find(|float| expected == Some(Ty::named(float.ty, Vec::new())))
+            .or_else(|| floats.first())?;
+        Some(without_point(integer, &float.name))
+    }
+
+    /// A numeral of a type that is not a number's. Where the numeral reaches
+    /// the use that needs the type through a name or a generic function, the
+    /// use is what is wrong.
+    fn misplaced_numeral(&self, numeral: &PendingNumeral, ty: Ty) -> PassError {
+        let shown = show(ty, &self.names);
+        let at = ModuleSite {
+            module: numeral.module,
+            span: numeral.span,
+        };
+        if let Some(used) = self.carried(at, ty) {
+            let error = PassError::at(at.module, used, "mismatched types")
+                .label(format!("expected `{shown}`, found a number"));
+            let at = ModuleSite { span: used, ..at };
+            let error = self.explain_recorded(error, at, Some(ty));
+            return self.splice_text(error, ty);
+        }
+        let noun = match numeral.notation {
+            Notation::Character => "character",
+            Notation::Numeric => "numeral",
+        };
+        let message = format!("this {noun} cannot be {}", with_article(&shown));
+        PassError::at(numeral.module, numeral.span, message)
+            .label(format!("expected `{shown}`, found a {noun}"))
+    }
+
+    /// Write a numeral used as text as a string.
+    fn numeral_as_text(&self, numeral: &PendingNumeral, ty: Ty) -> PassError {
+        if let Some(sum) = self.sum_of(ty) {
+            return self.lacking(sum, &ty);
+        }
+        let error = self.misplaced_numeral(numeral, ty);
+        if error.at.span != numeral.span {
+            return error;
+        }
+        let at = error.at;
+        let error = self.explain_recorded(error, at, Some(ty));
+        let help = "write a string";
+        match numeral.notation {
+            Notation::Character => match as_string(numeral) {
+                Some(string) => error.rewrite(help, vec![Piece::Text(string)]),
+                None => error,
+            },
+            Notation::Numeric => {
+                let quote = || Piece::text("\"");
+                error.rewrite(help, vec![quote(), Piece::Source(numeral.span), quote()])
+            }
+        }
+    }
+
     pub(in crate::check) fn elaborate(
         &mut self,
         numeral: &PendingNumeral,
@@ -96,7 +190,11 @@ impl Checker<'_> {
                 }
                 return Ok(());
             }
+            (Some(_), None) if self.is_text(ty) => return Err(self.numeral_as_text(numeral, ty)),
             (Some(_), None) => {
+                if let Some(error) = self.point_left_out(at, None) {
+                    return Err(error);
+                }
                 let error = PassError::at(
                     numeral.module,
                     numeral.span,
@@ -134,11 +232,13 @@ impl Checker<'_> {
             }
             // Only prelude integers accept numeral syntax here. Mention a
             // conversion only if the type provides it.
+            _ if self.is_text(ty) => return Err(self.numeral_as_text(numeral, ty)),
             _ => {
                 let shown = show(ty, &self.names);
-                let message = format!("this numeral cannot be {}", with_article(&shown));
-                let error = PassError::at(numeral.module, numeral.span, message)
-                    .label(format!("expected `{shown}`, found a numeral"));
+                let error = self.misplaced_numeral(numeral, ty);
+                if error.at.span != numeral.span {
+                    return Err(error);
+                }
                 let unimported = [self.prelude.nat, self.prelude.int]
                     .into_iter()
                     .find_map(|owner| self.unimported_in_row(&error, at.module, owner, ty));

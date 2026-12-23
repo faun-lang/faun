@@ -20,9 +20,9 @@ error: this numeral cannot be a `Str`
 5 | c : Str
   |     --- expected because of this type
 6 | c = 1.5
-  |     ^^^
+  |     ^^^ expected `Str`, found a numeral
   |
-  = note: a numeral with a decimal point or an exponent is an `F32` or an `F64`
+  = help: write a string: `"1.5"`
 
 error: this character cannot be an `F64`
  --> a_float_is_written_with_a_decimal_point.fn:8:5
@@ -36,9 +36,9 @@ error: this numeral cannot be a `Str`
 9  | e : Str
    |     --- expected because of this type
 10 | e = 1e5
-   |     ^^^
+   |     ^^^ expected `Str`, found a numeral
    |
-   = note: a numeral with a decimal point or an exponent is an `F32` or an `F64`
+   = help: write a string: `"1e5"`
 
 error: this numeral cannot be a `Nat`
   --> a_float_is_written_with_a_decimal_point.fn:12:5

@@ -5,3 +5,5 @@ error: mismatched types
   |            ----------------- expected because of this return type
 2 | f(n) -> Bad(n)
   |             ^ expected `Str`, found `Nat`
+  |
+  = help: splice the value into a string: `"${n}"`

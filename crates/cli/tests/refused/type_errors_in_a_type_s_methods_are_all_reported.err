@@ -27,6 +27,7 @@ error: mismatched types
   |
   = note: expected `Str`
              found `Nat`
+  = help: splice the value into a string: `"${account.balance}"`
 
 error: mismatched types
   --> type_errors_in_a_type_s_methods_are_all_reported.fn:17:19
@@ -35,3 +36,5 @@ error: mismatched types
    |                    --- expected because of this return type
 17 | empty(account) -> account.is_empty()
    |                   ^^^^^^^^^^^^^^^^^^ expected `Str`, found `Bool`
+   |
+   = help: splice the value into a string: `"${account.is_empty()}"`
