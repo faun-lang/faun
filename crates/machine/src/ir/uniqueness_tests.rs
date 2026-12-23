@@ -512,6 +512,65 @@ fn keeps_what_a_refill_leaves_as_it_was() {
     }
 }
 
+/// A word read from an element and put back, with another, in the second
+/// arm of a branch whose first writes the element too, or `past` it.
+fn put_back_in_an_arm(past: bool) -> Program {
+    let (mut program, main) = test_support::program("main");
+    program.define(main, |b, _| {
+        let shape = b.shape(&[Class::Word, Class::Word]);
+        let [zero, one, five] = [0, 1, 5].map(|value| b.constant(Class::Word, value));
+        let nothing = b.buffer_empty(BUFFERS, shape);
+        let none = BufferSlice::new(nothing, zero, zero);
+        let [rows, start] = b.buffer_push(none, shape, &[five, five]);
+        let word = b.buffer_field(Class::Word, shape, BufferPosition::new(rows, start), 0);
+        let taken = BufferSlice::new(rows, start, one);
+        let first = b.compare(Relation::Equal, word, one);
+        let written =
+            |b: &mut Builder, words: &[ValueId]| b.buffer_replace(taken, zero, shape, words);
+        let filled = b.if_(
+            first,
+            &[Class::Buffer(BUFFERS), Class::Word],
+            |b| {
+                let filled = written(b, &[one, one]);
+                b.yield_(&filled);
+            },
+            |b| {
+                let filled = if past {
+                    [rows, start]
+                } else {
+                    written(b, &[word, one])
+                };
+                b.yield_(&filled);
+            },
+        );
+        if past {
+            written(b, &[word, one]);
+        }
+        let read = b.buffer_field(
+            Class::Word,
+            shape,
+            BufferPosition::new(filled[0], filled[1]),
+            1,
+        );
+        b.ret(&[read]);
+    });
+    program
+}
+
+/// A write in the arm of a branch not taken is not between a reading before
+/// the branch and a write in the other arm. It may be before one past it.
+#[test]
+fn keeps_what_only_another_arm_writes_over() {
+    for (past, kept) in [(false, &[vec![0]][..]), (true, &[])] {
+        let program = put_back_in_an_arm(past);
+        validate(&program).unwrap();
+        let found = unique(&program, &ownership::owned_parameters(&program), &|_| false);
+        // The write in the first arm puts nothing back.
+        let found: Vec<_> = found.kept.into_values().collect();
+        assert_eq!(found, kept, "{past}");
+    }
+}
+
 /// What becomes of the word beside the list a loop works on while it is
 /// out of its element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

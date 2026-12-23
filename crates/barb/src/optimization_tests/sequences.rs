@@ -1,5 +1,5 @@
 use crate::constructor;
-use crate::{Atom, Builder, FnId, Program, TypeId, Value, validate};
+use crate::{Atom, Builder, Expr, FnId, Program, TypeId, Value, validate};
 
 use super::{callees, run};
 
@@ -947,11 +947,23 @@ fn rows(p: &mut Program, w: &Walks) -> TypeId {
 
 /// Vacates `p` and checks that `update` answers as it did, writing its
 /// list `writes` times.
-fn assert_vacated(mut p: Program, w: &Walks, rows: TypeId, update: FnId, writes: usize) {
+fn assert_vacated(p: Program, w: &Walks, rows: TypeId, update: FnId, writes: usize) {
+    assert_written(p, w, rows, (update, crate::vacate::vacate), writes);
+}
+
+/// Runs `pass` on `p` and checks that `update` answers as it did, writing
+/// its list `writes` times.
+fn assert_written(
+    mut p: Program,
+    w: &Walks,
+    rows: TypeId,
+    (update, pass): (FnId, fn(&mut Program)),
+    writes: usize,
+) {
     crate::fixture::enter(&mut p, &[update]);
     validate(&p).unwrap();
     let original = p.clone();
-    crate::vacate::vacate(&mut p);
+    pass(&mut p);
     validate(&p).unwrap();
     assert_eq!(named_calls(&p, update, "replace"), writes, "{}", p.render());
     let (nil, cons) = (p.ctor_at(rows, 0), p.ctor_at(rows, 1));
@@ -994,6 +1006,128 @@ fn takes_out_an_element_that_is_changed_and_written_over() {
         b.call(w.reverse, &[row, empty])
     });
     assert_vacated(p, &w, rows, reversed, 2);
+}
+
+/// What becomes of a list between two writes of one element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Between {
+    /// The element is read back and written over changed.
+    ReadBack,
+    /// That, or for the first element nothing more.
+    InOneBranch,
+    /// That, and the list the first write answered is answered in part.
+    ReadAfter,
+    /// Nothing was left where the element was.
+    TakenOut,
+}
+
+/// `update(xs, i)` writing the element at `i` with `i` before it, and then
+/// again as `case` says.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one function varying what is between its writes"
+)]
+fn written_twice(p: &mut Program, w: &Walks, rows: TypeId, case: Between) -> FnId {
+    let drop = crate::sequence::write_drop(p, rows, w.nat);
+    let replace = crate::sequence::write_replace(p, rows, w.nat);
+    let (nil, cons) = (p.ctor_at(rows, 0), p.ctor_at(rows, 1));
+    let update = p.declare("update", &[rows, w.nat], rows);
+    // Where there is an element, the list `list` with it written over by
+    // what `change` makes of it.
+    let written = |b: &mut Builder, list, at, change: &dyn Fn(&mut Builder, Atom) -> Atom| {
+        let rest = b.call(drop, &[list, at]);
+        b.match_(rest, rows, |b, ctor, fields| {
+            if ctor == nil {
+                return list;
+            }
+            change(b, fields[0])
+        })
+    };
+    p.define(update, |b, args| {
+        let (xs, at) = (args[0], args[1]);
+        written(b, xs, at, &|b, row| {
+            let taken = case == Between::TakenOut;
+            let changed = if taken {
+                b.con(w.nil, &[])
+            } else {
+                b.con(w.cons, &[at, row])
+            };
+            let once = b.call(replace, &[xs, at, changed]);
+            let again = |b: &mut Builder| {
+                written(b, once, at, &|b, found| {
+                    let changed = b.con(w.cons, &[at, if taken { row } else { found }]);
+                    b.call(replace, &[once, at, changed])
+                })
+            };
+            match case {
+                Between::ReadBack | Between::TakenOut => again(b),
+                Between::InOneBranch => {
+                    b.match_(
+                        at,
+                        w.nat,
+                        |b, _, fewer| {
+                            if fewer.is_empty() { once } else { again(b) }
+                        },
+                    )
+                }
+                Between::ReadAfter => {
+                    let twice = again(b);
+                    b.match_(twice, rows, |b, _, fields| match *fields {
+                        [first, _] => b.con(cons, &[first, once]),
+                        _ => once,
+                    })
+                }
+            }
+        })
+    });
+    update
+}
+
+/// An element written and at once written over is written once, on each
+/// path that writes it. Its first write stays where the list it answers is
+/// read otherwise, and where it takes the element out to be changed.
+#[test]
+fn writes_an_element_once_that_is_written_over_twice() {
+    for (case, writes) in [
+        (Between::ReadBack, 1),
+        (Between::InOneBranch, 2),
+        (Between::ReadAfter, 2),
+        (Between::TakenOut, 2),
+    ] {
+        let (mut p, w) = walks();
+        let rows = rows(&mut p, &w);
+        let update = written_twice(&mut p, &w, rows, case);
+        assert_written(p, &w, rows, (update, crate::rewritten::rewritten), writes);
+    }
+}
+
+/// Where only one branch writes the element over, the first write goes
+/// into the other.
+#[test]
+fn makes_a_write_only_in_the_branch_that_reads_it() {
+    let (mut p, w) = walks();
+    let rows = rows(&mut p, &w);
+    let update = written_twice(&mut p, &w, rows, Between::InOneBranch);
+    crate::fixture::enter(&mut p, &[update]);
+    crate::rewritten::rewritten(&mut p);
+    let body = p.function(update).body().unwrap();
+    let branches = crate::walk::within(&p, body)
+        .filter_map(|expr| match p.expr(expr) {
+            Expr::Match(_, arms) => Some(p.arms(arms).to_vec()),
+            _ => None,
+        })
+        .flatten();
+    let most = branches
+        .map(|arm| {
+            let direct = p.bindings(arm.body.bindings).iter().chain([&arm.body.tail]);
+            let writes = direct.filter(|&&expr| {
+                matches!(p.expr(expr), Expr::Call(callee, _)
+                    if p.name(p.function(callee).name) == "replace")
+            });
+            writes.count()
+        })
+        .max();
+    assert_eq!(most, Some(1), "{}", p.render());
 }
 
 /// The first element is read by matching the list itself.
