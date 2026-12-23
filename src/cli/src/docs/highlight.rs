@@ -19,7 +19,11 @@ pub(crate) fn highlight(code: &str, links: &Links, root: &str) -> String {
                 let class = name(class);
                 let _ = write!(html, r#"<span class="{class}">{}</span>"#, escape(text));
             }
-            (None, _) => html.push_str(&escape(text)),
+            // A browser may break a line after the arrow's hyphen.
+            (None, _) => {
+                let arrow = r#"<span class="arrow">-&gt;</span>"#;
+                html.push_str(&escape(text).replace("-&gt;", arrow));
+            }
         }
     }
     html
@@ -60,7 +64,8 @@ mod tests {
         let links = Links::from([("List".to_owned(), "List.html".to_owned())]);
         assert_eq!(
             highlight("size : List(a) -> Nat # count", &links, "../"),
-            "size : <a class=\"type\" href=\"../List.html\">List</a>(a) -&gt; \
+            "size : <a class=\"type\" href=\"../List.html\">List</a>(a) \
+             <span class=\"arrow\">-&gt;</span> \
              <span class=\"type\">Nat</span> <span class=\"comment\"># count</span>"
         );
     }

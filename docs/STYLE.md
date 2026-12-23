@@ -179,7 +179,8 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
 
 ### Method order
 
-`faun docs` uses source order for both the page and its sidebar.
+`faun docs` groups constants, functions and methods, on the page and in its
+sidebar. Each group is in source order.
 
 - **Start with the basics.** Put constructors and simple queries first,
   then common operations before specialized ones.
