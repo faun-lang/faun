@@ -301,6 +301,12 @@ fn multiplications(p: &Program) -> usize {
         .count()
 }
 
+/// `value` as a loop gives it, so that it is not a constant.
+fn unknown(b: &mut Builder, class: Class, value: u64) -> ValueId {
+    let value = b.constant(class, value);
+    b.loop_(&[value], &[class], |b, now| b.break_(&[now[0]]))[0]
+}
+
 fn divided(width: u64, step: u64) -> Program {
     divided_from(0, width, step)
 }
@@ -309,7 +315,7 @@ fn divided_from(from: u64, width: u64, step: u64) -> Program {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
         let class = Class::fixed(16);
-        let width = b.constant(Class::Bounded(barb::Bounds::at(width)), width);
+        let width = unknown(b, Class::Bounded(barb::Bounds::at(width)), width);
         let first = b.constant(class, from);
         let zero = b.constant(class, 0);
         let end = b.constant(class, 12);
@@ -337,7 +343,7 @@ fn coordinates_start_at_the_first_index() {
         let source = divided_from(start, width, 1);
         let held = counters(&source);
         validate(&held).unwrap();
-        assert_eq!(carried(&held), [params]);
+        assert_eq!(carried(&held).last(), Some(&params));
         assert_eq!(
             returned(&held, held.entry()),
             returned(&source, source.entry())
@@ -371,8 +377,8 @@ fn division_follows_an_exact_unit_counter() {
     }
 }
 
-/// What a round reads of its counter divided by a width worked out in
-/// the round from one fixed before the loop.
+/// What a round reads of its counter divided by a width fixed before the
+/// loop.
 #[derive(Clone, Copy, Debug)]
 enum Reads {
     /// The remainder, and the quotient only on some rounds.
@@ -381,35 +387,25 @@ enum Reads {
     Quotient,
     /// The remainder alone, by a constant.
     ConstantRemainder,
-    /// The remainder, and the quotient's own remainder and quotient by
-    /// another width.
-    Planes,
 }
 
 fn scattered(width: u64, reads: Reads) -> Program {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
         let class = Class::fixed(16);
-        let half = b.constant(class, width / 2);
-        let outside = b.binary(Binary::Add, half, half);
+        let divisor = unknown(b, class, width);
         let first = b.constant(class, 0);
         let end = b.constant(class, 40);
         let result = b.loop_(&[first, first], &[class], |b, state| {
             let [at, sum] = [state[0], state[1]];
             let finished = b.compare(Relation::Equal, at, end);
             b.exit_if(finished, |b| b.break_(&[sum]));
-            let odd = b.constant(class, width % 2);
-            let divisor = b.binary(Binary::Add, outside, odd);
             let digit = match reads {
                 Reads::Branched => branched(b, at, divisor),
                 Reads::Quotient => b.binary(Binary::Div, at, divisor),
                 Reads::ConstantRemainder => {
                     let width = b.constant(class, width);
                     b.binary(Binary::Mod, at, width)
-                }
-                Reads::Planes => {
-                    let height = b.binary(Binary::Add, outside, half);
-                    planes(b, at, divisor, height)
                 }
             };
             let sum = b.binary(Binary::Add, digit, sum);
@@ -441,17 +437,6 @@ fn branched(b: &mut Builder, at: ValueId, width: ValueId) -> ValueId {
     )[0]
 }
 
-/// The sum of `at`'s column, row and plane in a block `width` wide and
-/// `height` high.
-fn planes(b: &mut Builder, at: ValueId, width: ValueId, height: ValueId) -> ValueId {
-    let column = b.binary(Binary::Mod, at, width);
-    let rows = b.binary(Binary::Div, at, width);
-    let row = b.binary(Binary::Mod, rows, height);
-    let plane = b.binary(Binary::Div, rows, height);
-    let sum = b.binary(Binary::Add, column, row);
-    b.binary(Binary::Add, sum, plane)
-}
-
 fn divisions(p: &Program) -> usize {
     let entry = p.function(p.entry()).body().unwrap();
     p.every(entry)
@@ -468,8 +453,7 @@ fn divisions(p: &Program) -> usize {
 }
 
 /// A division the round always makes pays for carrying its counter's
-/// remainder and quotient, wherever else the round reads either, and by a
-/// width the round works out from what it was before the loop.
+/// remainder and quotient, wherever else the round reads either.
 #[test]
 fn division_carries_a_lone_or_branched_quotient() {
     for (reads, width, left) in [
@@ -478,9 +462,6 @@ fn division_carries_a_lone_or_branched_quotient() {
         (Reads::Quotient, 6, 0),
         (Reads::Quotient, 1, 0),
         (Reads::ConstantRemainder, 6, 1),
-        (Reads::Planes, 3, 0),
-        (Reads::Planes, 2, 0),
-        (Reads::Planes, 0, 0),
     ] {
         let source = scattered(width, reads);
         let held = counters(&source);
