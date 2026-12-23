@@ -54,6 +54,8 @@ fn documents_standard_library() {
     assert!(list.contains(r#"aria-controls="navigation""#));
     assert!(read(&site.join("menu.js")).contains("aria-expanded"));
     assert!(read(&site.join("favicon.svg")).starts_with("<svg"));
+    assert!(index.contains(r#"["Host.try_run_stdin!","host/Host.html#try_run_stdin!","#));
+    assert!(read(&site.join("host/index.html")).contains("x86-64 Linux"));
     assert!(
         !list.contains(r#"class="home""#),
         "no home link unless asked"
@@ -111,6 +113,10 @@ fn shows_only_what_the_package_exports() {
     let entry = scratch.write("boxes.fn", BOXES);
     let site = scratch.root().join("site");
     document(&entry, &site, &[]);
+    assert!(
+        !site.join("host").exists(),
+        "the host is the standard library's"
+    );
     let index = read(&site.join("index.html"));
     assert!(index.contains(r#"id="wrap""#));
     assert!(!index.contains(r#"id="helper""#));
