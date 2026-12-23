@@ -1,7 +1,7 @@
 //! What an editor needs of resolution: where each name is written and what it
 //! means there, in code that may not compile.
 //!
-//! A compile records nothing and stops at an error. With a [`Recorder`], an
+//! A compile records nothing and stops at an error. With a `Recorder`, an
 //! expression or a pattern in error becomes a hole, and what is around it
 //! still resolves.
 
