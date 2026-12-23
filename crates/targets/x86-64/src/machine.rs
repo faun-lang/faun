@@ -1930,7 +1930,8 @@ impl Assembler {
         displacement: i32,
     ) -> bool {
         let len = self.code.insts().len();
-        if len == 0 || self.code.labelled_from(len - 1) || src.is_xmm() {
+        // A jump to the constant enters the store in its place.
+        if self.code.labelled_from(len) || src.is_xmm() {
             return false;
         }
         let bits = match width {
@@ -2450,6 +2451,28 @@ mod tests {
 
     /// A zero-extended constant folds only where the sign-extended immediate
     /// means the same value.
+    #[test]
+    fn a_store_takes_the_place_of_its_constant_unless_a_jump_skips_it() {
+        let address = Address {
+            base: Reg::Rcx,
+            index: None,
+            scale: 0,
+        };
+        for skipped in [false, true] {
+            let mut a = Assembler::default();
+            let [head, store] = [a.label(), a.label()];
+            a.bind(head);
+            a.xor_self(Reg::Rdx);
+            if skipped {
+                a.bind(store);
+            }
+            let folded = a.fold_store_immediate(MemoryWidth::Byte, Reg::Rdx, address, 24);
+            assert_eq!(folded, !skipped);
+            assert_eq!(a.code.position(head), Some(0));
+            assert_eq!(a.code.insts().len(), 1);
+        }
+    }
+
     #[test]
     fn folds_constant_when_immediate_matches() {
         let mut builder = Assembler::default();
