@@ -5,7 +5,7 @@ import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError,
 import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, clock!, wait!}
 import appkit {Waker}
 
-export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept!, open_watcher!, register!, register_input!, changes!, watch_stops!, watch_window!, tick!, is_waiting, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error}
+export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, watch_window!, tick!, is_waiting, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error}
 
 input : Stream
 input = Stream(0)
@@ -178,14 +178,14 @@ wait_again!(socket) -> (
 duplicate! : Handle => Result(Handle, Nat)
 duplicate!(handle) -> opened(control!(handle, 67, 0))
 
-# The next connection, whose operations wait. Darwin gives it its listener's
-# flags, which Linux does not.
-accept! : Handle => Result(Handle, Nat)
-accept!(socket) -> (
-  accepted = kept!(opened(accept_from!(socket, 0, 0, 0)))?
-  wait_again!(accepted)
-  Ok(accepted)
-)
+# The next connection. Darwin gives it its listener's flags, so its operations
+# wait where the listener's do.
+accept_blocking! : Handle => Result(Handle, Nat)
+accept_blocking!(socket) -> kept!(opened(accept_from!(socket, 0, 0, 0)))
+
+# The same, of a listener whose operations never wait.
+accept_nonblocking! : Handle => Result(Handle, Nat)
+accept_nonblocking!(socket) -> accept_blocking!(socket)
 
 # Whether an error says only that an operation would wait.
 is_waiting : Nat -> Bool

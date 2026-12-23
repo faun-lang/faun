@@ -5,7 +5,7 @@
 
 package {}
 
-import std.host {Address, CloseError, ConnectError, Connections, Datagram, Instant, MonotonicClock, StopRequests, WatchError, WatchedStdin, WatchedStopRequests, WatchedTcpListener, WatchedTcpStream, WatchedUdpSocket, Watcher, Watchers}
+import std.host {Address, CloseError, ConnectError, Connections, Datagram, Instant, MonotonicClock, StopRequests, WatchError, WatchedStdin, WatchedStopRequests, WatchedConnectingTcpStream, WatchedTcpListener, WatchedTcpStream, WatchedUdpSocket, Watcher, Watchers}
 import polling {Operation.*, Limit, unlimited, Waiting, Notice.*, Started.*, Polling, Cause, Step.*, polling, enrolled, wait_on, wait_again, read_dry, paused, notified, wait_for_time, wait_for_stop, wait_for_window, cancelled, is_hearing_stops, stops_key, reported, next_step, readable, writable}
 import held {Held, take, put!, close_all!}
 
@@ -137,7 +137,7 @@ Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
       watched is (
         Ok(stream) then (
           limit = limited!(watching, within)
-          own!(watching, Stream(stream), Connecting(payload), limit)
+          own!(watching, Connection(stream), Connecting(payload), limit)
         )
         Error(Other(code)) then (unconnected(watching, Other(code), payload), Over)
       )
@@ -256,9 +256,10 @@ Hearing : [Deaf, Hearing(WatchedStopRequests)].(
   close!(Hearing(stops)) -> stops.close!()
 )
 
-Socket : [Listener(WatchedTcpListener), Stream(WatchedTcpStream), Udp(WatchedUdpSocket), Input(WatchedStdin)].(
+Socket : [Listener(WatchedTcpListener), Connection(WatchedConnectingTcpStream), Stream(WatchedTcpStream), Udp(WatchedUdpSocket), Input(WatchedStdin)].(
   id : Socket -> Nat
   id(Listener(listener)) -> listener.id()
+  id(Connection(stream)) -> stream.id()
   id(Stream(stream)) -> stream.id()
   id(Udp(socket)) -> socket.id()
   id(Input(input)) -> input.id()
@@ -266,6 +267,10 @@ Socket : [Listener(WatchedTcpListener), Stream(WatchedTcpStream), Udp(WatchedUdp
   close! : Socket => {}
   close!(Listener(listener)) -> (
     _ = listener.close!()
+    {}
+  )
+  close!(Connection(stream)) -> (
+    _ = stream.close!()
     {}
   )
   close!(Stream(stream)) -> (
@@ -290,15 +295,10 @@ performed!(poller, id, Listener(listener), waiting is {operation: Accepting(payl
   Error(TooManyOpen) then Fired(pausing!(poller, id), Accepted(listener, Error(TooManyOpen), payload))
   Error(Other(code)) then Fired(pausing!(poller, id), Accepted(listener, Error(Other(code)), payload))
 )
-performed!(poller, id, Stream(stream), waiting is {operation: Connecting(payload), *}) -> stream.finish_connecting!() is (
-  Ok(_) then Fired(poller, Connected(Ok(stream), payload))
-  Error(WouldWait) then waited!(poller, id, Stream(stream), waiting, writable)
-  Error(Refused) then unreached!(poller, stream, Refused, payload)
-  Error(Unreachable) then unreached!(poller, stream, Unreachable, payload)
-  Error(TimedOut) then unreached!(poller, stream, TimedOut, payload)
-  Error(Denied) then unreached!(poller, stream, Denied, payload)
-  Error(TooManyOpen) then unreached!(poller, stream, TooManyOpen, payload)
-  Error(Other(code)) then unreached!(poller, stream, Other(code), payload)
+performed!(poller, id, Connection(starting), waiting is {operation: Connecting(payload), *}) -> starting.finish!() is (
+  Ready(stream) then Fired(poller, Connected(Ok(stream), payload))
+  WouldWait(pending) then waited!(poller, id, Connection(pending), waiting, writable)
+  Failed(error) then Fired(poller, Connected(connect_failure(error), payload))
 )
 performed!(poller, id, Stream(stream), {operation: Receiving(bytes, count, payload), serial, limit}) -> (
   requested = count.max(1).min(largest_read)
@@ -355,12 +355,6 @@ performed!(poller, _, socket, _) -> (
   poller.wait!()
 )
 
-unreached! : (Poller(c), WatchedTcpStream, ConnectError, c) => Next(c)
-unreached!(poller, stream, error, payload) -> (
-  _ = stream.close!()
-  Fired(poller, Connected(connect_failure(error), payload))
-)
-
 # The most one read is asked for, which it can always return at once.
 largest_read : Nat
 largest_read = 65536
@@ -404,7 +398,7 @@ connect_failure(error) -> Error(error)?
 # Returns a socket whose operation was cancelled or took too long.
 given_up! : (Poller(c), Socket, Operation(c), Cause) => Next(c)
 given_up!(poller, Listener(listener), Accepting(payload), _) -> Fired(poller, Accepted(listener, Error(Cancelled), payload))
-given_up!(poller, Stream(stream), Connecting(payload), cause) -> (
+given_up!(poller, Connection(stream), Connecting(payload), cause) -> (
   _ = stream.close!()
   Fired(poller, Connected(Error(cause is (
     TimedOut then TimedOut

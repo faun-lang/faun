@@ -2,7 +2,7 @@
 # that says which are ready, and requests to stop the program, each field's and
 # method's type spelled out.
 
-import std.host {Host, Stdin, WatchedStdin, Stdout, Reader, Line, LinesError, WriteError, Instant, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Address, Datagram, Chunk, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, CloseError}
+import std.host {Host, Stdin, WatchedStdin, Stdout, Reader, Line, LinesError, WriteError, Instant, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, ConnectingTcpStream, WatchedConnectingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Address, Datagram, Chunk, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, CloseError}
 
 host_listeners : Host -> Listeners
 host_listeners(host) -> host.listeners
@@ -37,7 +37,7 @@ listener_watch_with!(listener, watcher, key) -> listener.watch_with!(watcher, ke
 listener_close! : TcpListener => Result({}, CloseError)
 listener_close!(listener) -> listener.close!()
 
-watched_listener_accept! : WatchedTcpListener => Result(TcpStream, [WouldWait, TooManyOpen, Other(Nat)])
+watched_listener_accept! : WatchedTcpListener => Result(NonblockingTcpStream, [WouldWait, TooManyOpen, Other(Nat)])
 watched_listener_accept!(listener) -> listener.accept!()
 
 watched_listener_address! : WatchedTcpListener => Result(Address, [Other(Nat)])
@@ -52,7 +52,7 @@ watched_listener_close!(listener) -> listener.close!()
 connections_open! : (Connections, Address, Duration) => Result(TcpStream, ConnectError)
 connections_open!(connections, address, within) -> connections.open!(address, within)
 
-connections_start! : (Connections, Address) => Result(NonblockingTcpStream, ConnectError)
+connections_start! : (Connections, Address) => Result(ConnectingTcpStream, ConnectError)
 connections_start!(connections, address) -> connections.start!(address)
 
 stream_read_some! : (TcpStream, Nat) => Result(Chunk, ReceiveError)
@@ -109,8 +109,23 @@ unwatched_stream_watch_with!(stream, watcher, key) -> stream.watch_with!(watcher
 unwatched_stream_close! : NonblockingTcpStream => Result({}, CloseError)
 unwatched_stream_close!(stream) -> stream.close!()
 
-watched_stream_finish_connecting! : WatchedTcpStream => Result({}, [WouldWait, Refused, Unreachable, TimedOut, Denied, TooManyOpen, Other(Nat)])
-watched_stream_finish_connecting!(stream) -> stream.finish_connecting!()
+connecting_stream_id : ConnectingTcpStream -> Nat
+connecting_stream_id(stream) -> stream.id()
+
+connecting_stream_watch_with! : (ConnectingTcpStream, Watcher, U64) => Result(WatchedConnectingTcpStream, WatchError)
+connecting_stream_watch_with!(stream, watcher, key) -> stream.watch_with!(watcher, key)
+
+connecting_stream_close! : ConnectingTcpStream => Result({}, CloseError)
+connecting_stream_close!(stream) -> stream.close!()
+
+watched_connecting_stream_finish! : WatchedConnectingTcpStream => [Ready(WatchedTcpStream), WouldWait(WatchedConnectingTcpStream), Failed(ConnectError)]
+watched_connecting_stream_finish!(stream) -> stream.finish!()
+
+watched_connecting_stream_id : WatchedConnectingTcpStream -> Nat
+watched_connecting_stream_id(stream) -> stream.id()
+
+watched_connecting_stream_close! : WatchedConnectingTcpStream => Result({}, CloseError)
+watched_connecting_stream_close!(stream) -> stream.close!()
 
 watched_stream_read_some! : (WatchedTcpStream, Nat) => Result(Chunk, [WouldWait, Reset, TimedOut, Other(Nat)])
 watched_stream_read_some!(stream, count) -> stream.read_some!(count)
