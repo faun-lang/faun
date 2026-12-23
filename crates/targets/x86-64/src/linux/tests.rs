@@ -586,8 +586,8 @@ fn a_narrow_sum_beside_its_operands_wraps() {
         b.ret(&[result]);
     });
     program.define(main, |b, _| {
-        let results = [(u64::from(u32::MAX), 8), (1, 2)].map(|arguments| {
-            let arguments = [arguments.0, arguments.1].map(|value| b.constant(narrow, value));
+        let results = [[u64::from(u32::MAX), 8], [1, 2]].map(|arguments| {
+            let arguments = arguments.map(|value| b.constant(narrow, value));
             b.call_one(mixed, &arguments)
         });
         let result = b.binary(Binary::Add, results[0], results[1]);
