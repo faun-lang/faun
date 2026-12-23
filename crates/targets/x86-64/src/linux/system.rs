@@ -24,6 +24,9 @@ pub(super) const SYS_EXIT: u64 = 60;
 /// The number the start keeps the address of the vDSO's `clock_gettime`
 /// under, where a program reads a clock.
 const CLOCK: u8 = 1;
+/// The number a byte is kept under that is one once the kernel has had no
+/// huge page to give, where a program maps memory.
+const NO_HUGE_PAGES: u8 = 2;
 
 pub(crate) struct Linux {
     /// Where the start writes the address of the vDSO's `clock_gettime`.
@@ -38,6 +41,8 @@ pub(crate) struct Linux {
     signal_stack: SignalStack,
     /// Where the start records whether the processor has FMA3.
     fma: Option<DataId>,
+    /// Where [`huge_pages`] records that the kernel had none to give.
+    no_huge_pages: Option<DataId>,
 }
 
 impl Linux {
@@ -51,6 +56,9 @@ impl Linux {
         let fma = selection
             .selects(Raw::Kept(FMA))
             .then(|| program.global(&[0]));
+        let no_huge_pages = selection
+            .selects(Raw::Kept(NO_HUGE_PAGES))
+            .then(|| program.global(&[0]));
         Self {
             vdso,
             reads_arguments: selection.selects(Raw::ArgumentCount)
@@ -60,6 +68,7 @@ impl Linux {
                 .any(|raw| matches!(raw, Raw::SystemCall(SYS_WRITE | SYS_WRITEV))),
             signal_stack,
             fma,
+            no_huge_pages,
         }
     }
 }
@@ -106,6 +115,7 @@ impl System for Linux {
         match id {
             FMA => self.fma,
             CLOCK => self.vdso,
+            NO_HUGE_PAGES => self.no_huge_pages,
             _ => None,
         }
         .unwrap_or_else(|| panic!("Linux keeps nothing under {id}"))
@@ -139,6 +149,7 @@ pub(crate) const ROUTINES: Routines = &[
     ("grow", grow),
     ("map", grow),
     ("remap", remap),
+    ("huge_pages", huge_pages),
     ("unmap", system_call::<11>),
     ("set_heap_end", system_call::<12>),
     ("socket!", system_call::<41>),
@@ -221,6 +232,9 @@ const SYS_MREMAP: u16 = 25;
 const MREMAP_MAYMOVE: u64 = 1;
 const SYS_MADVISE: u16 = 28;
 const MADV_HUGEPAGE: u64 = 14;
+const MADV_NOHUGEPAGE: u64 = 15;
+const SYS_MINCORE: u16 = 27;
+const PAGE_BYTES: u64 = 4096;
 const HUGE_PAGE_BYTES: u64 = 2 * 1024 * 1024;
 const PROT_READ_WRITE: u64 = 0x3;
 const MAP_PRIVATE_ANONYMOUS: u64 = 0x22;
@@ -233,34 +247,73 @@ fn grow(builder: &mut Builder, args: &[VReg]) -> VReg {
     let flags = builder.word(MAP_PRIVATE_ANONYMOUS);
     let no_file = builder.word(u64::MAX);
     let offset = builder.word(0);
-    let address = builder.system_call(
+    builder.system_call(
         SYS_MMAP,
         &[anywhere, size, protection, flags, no_file, offset],
-    );
-    huge_pages(builder, address, size)
+    )
 }
 
 /// Moves a mapping to as many bytes as it is newly passed. The kernel may
 /// move the pages wherever the mapping cannot grow where it lies.
 fn remap(builder: &mut Builder, args: &[VReg]) -> VReg {
     let may_move = builder.word(MREMAP_MAYMOVE);
-    let address = builder.system_call(SYS_MREMAP, &[args[0], args[1], args[2], may_move]);
-    huge_pages(builder, address, args[2])
+    builder.system_call(SYS_MREMAP, &[args[0], args[1], args[2], may_move])
 }
 
-/// Advises huge pages for a mapping of `size` bytes at `address` before its
-/// first write, including when a small mapping grows, and returns `address`
-/// even if the kernel declines. Where the mapping failed, `address` is an
-/// error, which no page starts at, so the kernel declines that too.
-fn huge_pages(builder: &mut Builder, address: VReg, size: VReg) -> VReg {
+/// Asks for huge pages for the mapping of `args[2]` bytes at `args[0]`, whose
+/// first `args[1]` bytes it held before.
+///
+/// Where free memory is in small pieces, the kernel by default stops a
+/// program that asks, to move other pages together, at the first touch of
+/// every huge page, and mostly in vain: that takes many times longer than
+/// touching small pages. So the first huge page's worth of new bytes is
+/// touched here. Where only a small page of it came, the advice is taken
+/// back, and the program asks no more.
+fn huge_pages(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (address, held, size) = (args[0], args[1], args[2]);
+    let new = builder.add(address, held);
+    let less = builder.word(HUGE_PAGE_BYTES - 1);
+    let up = builder.add(new, less);
+    let first = builder.and_by(up, !(HUGE_PAGE_BYTES - 1));
     let huge = builder.word(HUGE_PAGE_BYTES);
-    let small = builder.below(size, huge);
-    let (small, large) = builder.branch(small);
-    builder.enter(large);
+    let past = builder.add(first, huge);
+    let end = builder.add(address, size);
+    let short = builder.below(end, past);
+    let (short, long) = builder.branch(short);
+
+    builder.enter(long);
+    let none = builder.kept(NO_HUGE_PAGES);
+    let none = builder.load(Width::Byte, none, 0);
+    let (none, ask) = builder.branch(none);
+
+    // Fresh bytes are zero already. The last small page is in memory only
+    // where the whole huge page is.
+    builder.enter(ask);
     let advice = builder.word(MADV_HUGEPAGE);
     builder.system_call(SYS_MADVISE, &[address, size, advice]);
-    let advised = builder.block();
-    builder.rejoin(&[small, advised]);
+    let zero = builder.word(0);
+    builder.store(Width::Byte, first, 0, zero);
+    let present = builder.local(1);
+    let zero = builder.word(0);
+    builder.store(Width::Byte, present, 0, zero);
+    let before_last = builder.word(HUGE_PAGE_BYTES - PAGE_BYTES);
+    let last = builder.add(first, before_last);
+    let page = builder.word(PAGE_BYTES);
+    builder.system_call(SYS_MINCORE, &[last, page, present]);
+    let present = builder.local(1);
+    let present = builder.load(Width::Byte, present, 0);
+    let (given, refused) = builder.branch(present);
+
+    // The whole mapping again, since `mremap` takes no mapping whose parts
+    // are advised differently.
+    builder.enter(refused);
+    let advice = builder.word(MADV_NOHUGEPAGE);
+    builder.system_call(SYS_MADVISE, &[address, size, advice]);
+    let none_left = builder.kept(NO_HUGE_PAGES);
+    let one = builder.word(1);
+    builder.store(Width::Byte, none_left, 0, one);
+    let refused = builder.block();
+    builder.rejoin(&[short, none, given, refused]);
     address
 }
 
