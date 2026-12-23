@@ -87,6 +87,44 @@ fn bounds_operands_in_false_branch() {
 
 /// A byte a load read is below what eight bits keep, wherever it is read,
 /// and a word it read is not.
+/// Whether converting `any & below` and `below + step` to a byte takes
+/// nothing off, where the two have as many bits as given.
+fn whole_masked_and_summed(below: u16, step: u16) -> [bool; 2] {
+    let number = Class::fixed(64);
+    let (mut program, main) = Program::new_with_params(
+        "main",
+        &[
+            ("any", number),
+            ("below", Class::fixed(below)),
+            ("step", Class::fixed(step)),
+        ],
+    );
+    let mut converted = None;
+    program.define(main, |b, args| {
+        let byte = Class::fixed(8);
+        let masked = b.binary_at(number, Binary::And, args[0], args[1]);
+        let summed = b.binary_at(number, Binary::Add, args[1], args[2]);
+        let bytes = [masked, summed].map(|value| b.convert(byte, value));
+        converted = Some(bytes);
+        let bytes = b.binary_at(byte, Binary::Xor, bytes[0], bytes[1]);
+        let wide = b.convert(Class::Word, bytes);
+        b.ret(&[wide]);
+    });
+    let whole = conversions_taking_nothing(&program);
+    converted.unwrap().map(|value| whole[value.index()])
+}
+
+/// An index into a table of a power of two is a hash masked by its size
+/// less one, which the size bounds.
+#[test]
+fn bounds_a_mask_by_either_side_and_a_sum_by_its_total() {
+    assert_eq!(whole_masked_and_summed(7, 7), [true, true]);
+    assert_eq!(whole_masked_and_summed(8, 1), [true, false]);
+    assert_eq!(whole_masked_and_summed(9, 1), [false, false]);
+    // The largest sum passes 64 bits.
+    assert_eq!(whole_masked_and_summed(64, 1), [false, false]);
+}
+
 #[test]
 fn bounds_subword_load() {
     let (mut program, main) = Program::new_with_params("main", &[("address", Class::Word)]);

@@ -463,15 +463,16 @@ impl Walk<'_> {
         self.high_stepping(value, false)
     }
 
-    /// The greatest a loop's first value can be, which may also be a sum or
-    /// a difference bounded one step from its operands.
+    /// The greatest a loop's first value or what a conversion reads can be,
+    /// which may also be a sum, a difference or a mask bounded one step from
+    /// its operands.
     fn start_high(&self, value: ValueId) -> Option<u64> {
         self.high_stepping(value, true)
     }
 
-    /// The greatest `value` can be, and where `steps`, also as a sum or a
-    /// difference bounded one step from its operands, never by walking back
-    /// through the sums they come from.
+    /// The greatest `value` can be, and where `steps`, also as a sum, a
+    /// difference or a mask bounded one step from its operands, never by
+    /// walking back through the sums they come from.
     fn high_stepping(&self, value: ValueId, steps: bool) -> Option<u64> {
         let declared = self
             .program
@@ -491,9 +492,10 @@ impl Walk<'_> {
             .min()
     }
 
-    /// The greatest a sum or a difference can be: a sum of two values with
-    /// bounds whose total no word overflows is at most that total, and one
-    /// less than a value not zero on the path is one less than it.
+    /// The greatest a sum, a difference or a mask can be: a sum of two values
+    /// with bounds whose total neither its class nor any word overflows is
+    /// at most that total, one less than a value not zero on the path is one
+    /// less than it, and what two values share is at most either.
     fn stepped(&self, value: ValueId) -> Option<u64> {
         let Some(Op::Binary { op, left, right }) = self.definitions.op(value) else {
             return None;
@@ -502,11 +504,26 @@ impl Walk<'_> {
             Binary::Add => self
                 .high_stepping(left, false)?
                 .checked_add(self.high_stepping(right, false)?)
-                .filter(|&total| u16::try_from(total).is_ok()),
+                .filter(|&total| self.holds(value, total)),
             Binary::Sub if self.definitions.number(right) == Some(1) && self.is_nonzero(left) => {
                 self.high_stepping(left, false)?.checked_sub(1)
             }
+            Binary::And => [left, right]
+                .into_iter()
+                .filter_map(|side| self.high_stepping(side, false))
+                .min(),
             _ => None,
+        }
+    }
+
+    /// Whether a sum of `total` is `value` itself, with nothing lost: a word
+    /// may be 16 bits.
+    fn holds(&self, value: ValueId, total: u64) -> bool {
+        let class = self.program.class(value);
+        if class.width().is_some() {
+            keeps(class, total)
+        } else {
+            u16::try_from(total).is_ok()
         }
     }
 
@@ -531,10 +548,14 @@ impl Walk<'_> {
 
     /// Whether `value` is below what `class` keeps, on the path walked.
     fn below(&self, value: ValueId, class: Class) -> bool {
-        let Some(kept) = class.width() else {
-            return false;
-        };
-        self.high(value)
-            .is_some_and(|high| kept >= 64 || high >> kept == 0)
+        self.start_high(value)
+            .is_some_and(|high| keeps(class, high))
     }
+}
+
+/// Whether `class` holds `high`, and so everything below it.
+fn keeps(class: Class, high: u64) -> bool {
+    class
+        .width()
+        .is_some_and(|width| width >= 64 || high >> width == 0)
 }
