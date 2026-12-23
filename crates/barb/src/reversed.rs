@@ -34,10 +34,14 @@ pub(crate) fn unreversed(program: &mut Program) {
         .flat_map(|id| (0..program.params(id).len()).map(move |at| (id, at)))
         .filter_map(|(id, at)| Walk::of(program, &recognised, &callers, id, at))
         .collect();
+    let mut rewritten = HashSet::default();
     for walk in walks {
-        if let Some(caller) = callers.outside(walk.id)
-            && bounded::fuse(program, caller, &walk)
-        {
+        // What was read of a body holds of that body alone.
+        if rewritten.contains(&walk.id) {
+            continue;
+        }
+        let outside: Vec<_> = callers.outside(walk.id).collect();
+        if bounded::fuse(program, &outside, &walk, &mut rewritten) {
             continue;
         }
         let Some(append) = append(program, &recognised, &walk) else {

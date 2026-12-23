@@ -1,13 +1,16 @@
 //! A reader matching a few exact lengths needs only those prefixes.
 //! Once the last length is exceeded, keep running the producer but
-//! discard its elements. This preserves even effectful producers.
+//! discard its elements. This preserves even effectful producers. Readers
+//! of as many elements share one producer.
 use super::{Change, Origin, Walk, scoped};
 use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, copy, walk};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 fn at(i: usize) -> Atom {
     Atom(Local::at(i))
 }
 
+/// A match on what the walk answers, reading no more than a few elements.
 struct Reader {
     base: usize,
     branches: Vec<Body>,
@@ -15,35 +18,39 @@ struct Reader {
     test: ExprId,
     source: ExprId,
 }
-pub(super) fn fuse(p: &mut Program, caller: FnId, builder: &Walk) -> bool {
+
+/// What holds a prefix, and the walk that answers one, by the length of the
+/// longest.
+type Workers = HashMap<usize, (TypeId, FnId)>;
+
+/// Rewrite each of `callers` that matches a few exact lengths of what
+/// `builder` answers, adding it to `rewritten`. Whether no call of
+/// `builder` is left.
+pub(super) fn fuse(
+    p: &mut Program,
+    callers: &[FnId],
+    builder: &Walk,
+    rewritten: &mut HashSet<FnId>,
+) -> bool {
     let list = p.params(builder.id)[builder.accumulator];
     // Bound specialization even when a large walk has a small reader.
     if p.function(builder.id).result != list
         || p.entry() == builder.id
         || p.code_size(p.function(builder.id).body().unwrap()) > 384
+        || !safe(p, builder)
     {
         return false;
     }
-    let b = p.function(caller).body().unwrap();
-    let mut plan = None;
-    let mut calls = 0;
-    scoped::visit(p, b, &mut scoped::parameters(p, caller), &mut |e, s| {
-        if matches!(p.expr(e),Expr::Call(f,_) if f==builder.id) {
-            calls += 1;
+    let mut workers = Workers::default();
+    for &caller in callers {
+        while let Some(reader) = Reader::next(p, caller, builder) {
+            reader.install(p, caller, builder, &mut workers);
+            rewritten.insert(caller);
         }
-        if plan.is_none()
-            && let Expr::Match(a, arms) = p.expr(e)
-            && let Origin::Binding(src) = s[a.0.index()]
-        {
-            plan = Reader::find(p, builder, s, src, e, arms);
-        }
-    });
-    let Some(r) = plan else { return false };
-    if calls != 1 || !r.single(p, caller, b) || !safe(p, builder) {
-        return false;
     }
-    r.install(p, caller, builder, b, list);
-    true
+    callers
+        .iter()
+        .all(|&caller| !walk::calls(p, p.function(caller).body().unwrap(), builder.id))
 }
 
 fn safe(p: &Program, builder: &Walk) -> bool {
@@ -76,6 +83,27 @@ fn safe(p: &Program, builder: &Walk) -> bool {
             .count()
 }
 impl Reader {
+    /// The first in `caller`.
+    fn next(p: &Program, caller: FnId, builder: &Walk) -> Option<Self> {
+        let body = p.function(caller).body()?;
+        let mut found = None;
+        scoped::visit(
+            p,
+            body,
+            &mut scoped::parameters(p, caller),
+            &mut |test, origins| {
+                if found.is_none()
+                    && let Expr::Match(on, arms) = p.expr(test)
+                    && let Origin::Binding(source) = origins[on.0.index()]
+                {
+                    found = Self::find(p, builder, origins, source, test, arms)
+                        .filter(|reader| reader.single(p, caller, body));
+                }
+            },
+        );
+        found
+    }
+
     fn find(
         p: &Program,
         builder: &Walk,
@@ -167,8 +195,16 @@ impl Reader {
                 .chain([&self.test, &self.source])
                 .all(|&id| walk::within(p, b).filter(|&e| e == id).count() == 1)
     }
-    fn install(&self, p: &mut Program, caller: FnId, builder: &Walk, b: Body, list: TypeId) {
+    fn install(&self, p: &mut Program, caller: FnId, builder: &Walk, workers: &mut Workers) {
         let overflow = self.branches.len() - 1;
+        let (ty, first) = *workers
+            .entry(overflow)
+            .or_insert_with(|| Self::workers(p, builder, overflow));
+        self.reader(p, caller, builder, ty, first);
+    }
+
+    fn workers(p: &mut Program, builder: &Walk, overflow: usize) -> (TypeId, FnId) {
+        let list = p.params(builder.id)[builder.accumulator];
         let shape = crate::sequence::sequence(p, list).unwrap();
         let elem = p.fields(shape.push)[0];
         let ty = p.declare_type("Prefix");
@@ -198,7 +234,7 @@ impl Reader {
         for n in 0..workers.len() {
             Self::worker(p, builder, ty, &workers, base.len(), n);
         }
-        self.reader(p, caller, b, builder, ty, workers[0]);
+        (ty, workers[0])
     }
 
     fn worker(
@@ -250,15 +286,8 @@ impl Reader {
         let new = copy::body(p, body, locals, count, Some(&mut edit));
         p.replace_body(worker, new);
     }
-    fn reader(
-        &self,
-        p: &mut Program,
-        caller: FnId,
-        b: Body,
-        builder: &Walk,
-        ty: TypeId,
-        first: FnId,
-    ) {
+    fn reader(&self, p: &mut Program, caller: FnId, builder: &Walk, ty: TypeId, first: FnId) {
+        let b = p.function(caller).body().unwrap();
         let mut arms = vec![];
         for (n, &branch) in self.branches.iter().enumerate() {
             let ctor = p.ctor_at(ty, u32::try_from(n).expect("bounded length"));
@@ -274,7 +303,7 @@ impl Reader {
         let arms = p.terms.store_arms(&arms);
         let one = p.ctor_at(ty, 1);
         let new = p.terms.rewrite(b, &mut |t, e| match t.expr(e) {
-            Expr::Call(f, args) if f == builder.id => {
+            Expr::Call(_, args) if self.leaves.contains(&e) => {
                 let mut args = t.atoms(args).to_vec();
                 args.remove(builder.accumulator);
                 Some(Expr::Call(first, t.store_atoms(args.into_iter())))

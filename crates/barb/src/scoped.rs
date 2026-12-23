@@ -99,11 +99,10 @@ pub(super) fn reads_field(program: &Program, arms: Range, level: usize) -> bool 
 pub(super) struct Callers(Vec<Vec<FnId>>);
 
 impl Callers {
-    pub(super) fn outside(&self, id: FnId) -> Option<FnId> {
-        let mut ids = self.0[id.index()].iter().copied().filter(|&x| x != id);
-        let first = ids.next()?;
-        ids.next().is_none().then_some(first)
+    pub(super) fn outside(&self, id: FnId) -> impl Iterator<Item = FnId> {
+        self.0[id.index()].iter().copied().filter(move |&x| x != id)
     }
+
     pub(super) fn of(program: &Program) -> Self {
         let mut callers = vec![Vec::new(); program.functions().len()];
         for id in program.function_ids() {
