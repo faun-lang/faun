@@ -19,7 +19,7 @@ use faun_machine::ir::byte_lanes::{Chunk, Step};
 use faun_machine::ir::{Direction, Line, Offset, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::parallel_copy::{self, CopySource, MovePlan};
-use faun_regalloc::registers::SpillSlot;
+use faun_regalloc::registers::{SpillSlot, successors};
 use faun_regalloc::selection::{Lends, Machine as _};
 use faun_regalloc::{FrameOrder, FunctionId};
 
@@ -83,7 +83,8 @@ const EXIT: Opcode = Opcode::Target(Extra::Raw(Raw::Exit));
 /// A function of Windows may use the 32 bytes above its return address.
 const WINDOWS_SHADOW: i32 = 32;
 
-pub(crate) const CALLEE_SAVED: [Reg; 5] = [Reg::R12, Reg::R13, Reg::R14, Reg::R15, Reg::Rbp];
+pub(crate) const CALLEE_SAVED: [Reg; 6] =
+    [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15, Reg::Rbp];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Keeping {
@@ -240,6 +241,7 @@ impl<'a> Lowering<'a> {
         for function in self.selected.functions.iter().rev() {
             starts[function.entry.index()] = Some(*function);
         }
+        let continues = self.continues();
         for (at, &id) in self.order.iter().enumerate() {
             let layout = &self.liveness.blocks[id.index()];
             let block = self.selected.blocks[layout.block];
@@ -251,8 +253,10 @@ impl<'a> Lowering<'a> {
             };
             let next = self.order.get(at + 1).copied();
             self.out.asm.write_at(Line::default());
-            self.out.asm.bind(self.block_labels[layout.block.index()]);
-            self.out.forget_all();
+            if !continues[layout.block.index()] {
+                self.out.asm.bind(self.block_labels[layout.block.index()]);
+                self.out.forget_all();
+            }
             self.pending_condition = None;
             if let Some(function) = starts[layout.block.index()] {
                 let label = self.block_labels[layout.block.index()];
@@ -290,6 +294,32 @@ impl<'a> Lowering<'a> {
             self.system.exit(&mut self.out);
         }
         self.out.asm.finish()
+    }
+
+    /// Whether each block only continues the one written before it, whose
+    /// jump is the one way in, so what is known at its end still holds.
+    fn continues(&self) -> Vec<bool> {
+        let mut entered = vec![0_usize; self.selected.blocks.len()];
+        for function in &self.selected.functions {
+            entered[function.entry.index()] += 1;
+        }
+        for &id in self.order {
+            for target in successors(self.selected.blocks[id].terminator)
+                .into_iter()
+                .flatten()
+            {
+                entered[target.index()] += 1;
+            }
+        }
+        let mut continues = vec![false; entered.len()];
+        for pair in self.order.windows(2) {
+            if let Terminator::Jump { target, .. } = self.selected.blocks[pair[0]].terminator
+                && target == pair[1]
+            {
+                continues[target.index()] = entered[target.index()] == 1;
+            }
+        }
+        continues
     }
 
     /// Whether a block written selects `raw`.
@@ -895,6 +925,11 @@ impl<'a> Lowering<'a> {
                 };
                 self.out.asm.shift_by_count(direction, result()?);
             }
+            (Opcode::Target(Extra::ShiftAnywhere(direction)), Immediate::Bits(_)) => {
+                self.out
+                    .asm
+                    .shift_anywhere(direction, result()?, reg(0)?, reg(1)?);
+            }
             (
                 Opcode::RotateLeft | Opcode::Target(Extra::RotateImmediate),
                 Immediate::Rotate { bits, by },
@@ -1178,12 +1213,6 @@ impl<'a> Lowering<'a> {
             Raw::Import { slot } => self.emit_import(slot, operands)?,
             Raw::Call => self.emit_c_call(),
             Raw::Kept(id) => self.out.load_data_address(result()?, self.system.kept(id)),
-            Raw::ArgumentCount => {
-                self.out
-                    .asm
-                    .load(memory_width(Width::Word), result()?, Reg::Rbx, 0);
-            }
-            Raw::ArgumentArray => self.out.asm.add3(result()?, Reg::Rbx, None, 8),
             Raw::Exit => {
                 self.out.asm.omit_redundant_exit_narrow();
                 if let Some(epilogue) = self.exit_epilogue {
@@ -1202,16 +1231,10 @@ impl<'a> Lowering<'a> {
     /// Calls the system's function at `slot` in the table of imports under
     /// Windows's convention, its first four operands already in place.
     fn emit_import(&mut self, slot: u16, operands: &[Reg]) -> Result<(), String> {
-        // Windows needs the stack aligned at a call, and the frame
-        // may be anywhere, so `rbx`, which the function keeps, holds
-        // where it was.
         let stacked = &operands[operands.len().min(4)..];
         let words = i32::try_from(stacked.len().next_multiple_of(2))
             .map_err(|_| "x86 import has too many operands")?;
-        self.out
-            .asm
-            .mov_reg(Reg::Rbx, Reg::Rsp, RegisterWidth::Word);
-        self.out.asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
+        self.align_stack();
         self.out
             .asm
             .alu_immediate(Alu::Subtract, Reg::Rsp, WINDOWS_SHADOW + words * 8, 64);
@@ -1229,23 +1252,29 @@ impl<'a> Lowering<'a> {
         self.out
             .asm
             .load(MemoryWidth::Word, Reg::Rax, Reg::Rax, i32::from(slot));
-        self.out.asm.call_register(Reg::Rax);
-        self.out
-            .asm
-            .mov_reg(Reg::Rsp, Reg::Rbx, RegisterWidth::Word);
-        self.out.forget_all();
+        self.call_aligned();
         Ok(())
     }
 
     /// Calls the address in `rax` under the C convention of System V.
     fn emit_c_call(&mut self) {
-        // The C convention needs the stack aligned at a call, so
-        // `rbp`, which the function keeps, holds where it was.
+        self.align_stack();
+        self.call_aligned();
+    }
+
+    /// Aligns the stack, as a call out of the program needs and a frame may
+    /// not be. `rbp`, saved, holds where it was until [`Self::call_aligned`].
+    fn align_stack(&mut self) {
         self.out.asm.push_reg(Reg::Rbp);
         self.out
             .asm
             .mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
         self.out.asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
+    }
+
+    /// Calls the address in `rax`, which keeps `rbp`, and puts the stack back
+    /// as [`Self::align_stack`] found it.
+    fn call_aligned(&mut self) {
         self.out.asm.call_register(Reg::Rax);
         self.out
             .asm

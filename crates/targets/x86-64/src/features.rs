@@ -4,7 +4,7 @@
 use faun_machine::ir::DataId;
 
 use crate::emitter::Emitter;
-use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth};
+use crate::machine::{Alu, Condition, MemoryWidth, Reg};
 
 /// A microarchitecture level of the x86-64 psABI.
 ///
@@ -77,14 +77,12 @@ const XMM_AND_YMM: i32 = 0b110;
 
 /// Writes one to `slot` where the processor has FMA3 and the system keeps
 /// its registers. This runs before the system's own start, while nothing is
-/// live; `rbx` is the system's, and CPUID writes it.
+/// live.
 pub(crate) fn detect_fma(out: &mut Emitter, slot: DataId) {
     out.forget_all();
     let done = out.asm.label();
-    out.asm.mov_reg(Reg::R8, Reg::Rbx, RegisterWidth::Word);
     out.materialize(Reg::Rax, 1);
     out.asm.cpuid();
-    out.asm.mov_reg(Reg::Rbx, Reg::R8, RegisterWidth::Word);
     out.asm
         .alu_immediate(Alu::And, Reg::Rcx, FMA_AND_OSXSAVE, 32);
     out.asm

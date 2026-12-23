@@ -246,6 +246,12 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
             Inst::Divide { divisor, width } => asm.divide(divisor, width),
             Inst::MultiplyWide => asm.multiply_wide(),
             Inst::HighProduct { dst, src } => asm.high_product(dst, src),
+            Inst::ShiftAnywhere {
+                direction,
+                dst,
+                src,
+                count,
+            } => asm.shift_anywhere(direction, dst, src, count),
             Inst::Increment { dst } => {
                 asm.step();
                 asm.rex(RegisterWidth::Word, None, dst);
@@ -1032,6 +1038,24 @@ impl RawEncoder {
         };
         self.rex(RegisterWidth::Word, None, dst);
         self.emit(&[0xD3, 0xC0 | (extension << 3) | dst.low()]);
+    }
+
+    fn shift_anywhere(&mut self, direction: ShiftDirection, dst: Reg, src: Reg, count: Reg) {
+        self.step();
+        let prefix = match direction {
+            ShiftDirection::Left => 0x01,
+            ShiftDirection::Right => 0x03,
+        };
+        let r = u8::from(!dst.is_extended()) << 7;
+        let b = u8::from(!src.is_extended()) << 5;
+        let vvvv = (!u8::from(count) & 0xF) << 3;
+        self.emit(&[
+            0xC4,
+            r | 0x40 | b | 0x02,
+            0x80 | vvvv | prefix,
+            0xF7,
+            modrm(dst, src),
+        ]);
     }
 
     fn rorx(&mut self, dst: Reg, src: Reg, bits: u16, by: u8) {
@@ -2419,6 +2443,18 @@ mod tests {
         assert_eq!(
             encoded(|a| a.high_product(Reg::R9, Reg::Rdx)),
             [0xC4, 0x62, 0xB3, 0xF6, 0xCA]
+        );
+    }
+
+    #[test]
+    fn a_shift_anywhere_names_three_registers() {
+        assert_eq!(
+            encoded(|a| a.shift_anywhere(ShiftDirection::Left, Reg::Rax, Reg::Rdi, Reg::Rcx)),
+            [0xC4, 0xE2, 0xF1, 0xF7, 0xC7]
+        );
+        assert_eq!(
+            encoded(|a| a.shift_anywhere(ShiftDirection::Right, Reg::R9, Reg::R10, Reg::R12)),
+            [0xC4, 0x42, 0x9B, 0xF7, 0xCA]
         );
     }
 

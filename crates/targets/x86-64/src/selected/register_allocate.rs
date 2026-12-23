@@ -25,9 +25,8 @@ type Allocation = registers::Allocation<Reg>;
 type Location = registers::Location<Reg>;
 
 /// Nothing outside the program calls into it, so no register needs
-/// preserving for a caller. `r11` and `rsp` have their own jobs, and `rbx`
-/// is the system's.
-const ALLOCATABLE_REGISTERS: [Reg; 29] = [
+/// preserving for a caller. `r11` and `rsp` have their own jobs.
+const ALLOCATABLE_REGISTERS: [Reg; 30] = [
     Reg::Rax,
     Reg::Rcx,
     Reg::Rdx,
@@ -36,6 +35,7 @@ const ALLOCATABLE_REGISTERS: [Reg; 29] = [
     Reg::R8,
     Reg::R9,
     Reg::R10,
+    Reg::Rbx,
     Reg::R12,
     Reg::R13,
     Reg::R14,

@@ -78,13 +78,13 @@ fn ladder_code_size_ratchets() {
         sizes,
         [
             ("a constant", 7),
-            ("the count", 31),
-            ("the count and a constant", 34),
-            ("the low bits of a sum", 31),
-            ("the count under a guard", 34),
-            ("the count and more", 34),
-            ("a shared intermediate", 34),
-            ("a count down", 63),
+            ("the count", 0),
+            ("the count and a constant", 0),
+            ("the low bits of a sum", 0),
+            ("the count under a guard", 7),
+            ("the count and more", 7),
+            ("a shared intermediate", 7),
+            ("a count down", 32),
             ("a greeting", 45),
         ]
     );
@@ -696,6 +696,80 @@ fn kept_condition_is_not_retested() {
     );
 }
 
+fn three_or_twice(
+    b: &mut faun_machine::ir::Builder<'_>,
+    three: faun_machine::ir::ValueId,
+    number: faun_machine::ir::ValueId,
+) -> faun_machine::ir::ValueId {
+    use faun_machine::ir::{Binary, Class};
+    b.if_(
+        three,
+        &[Class::Word],
+        |b| {
+            let three = b.constant(Class::Word, 3);
+            b.yield_(&[three]);
+        },
+        |b| {
+            let twice = b.binary(Binary::Add, number, number);
+            b.yield_(&[twice]);
+        },
+    )[0]
+}
+
+/// The other arm yields a zero, or a number it loads.
+fn tests_a_joined_load(other_loads: bool) -> faun_machine::ir::Program {
+    use faun_machine::ir::{Binary, Class, Offset, Program, Relation, Width};
+    let (mut source, main) = Program::new("main");
+    let held = source.global(&[0, 5]);
+    let tested = source.declare("tested", &[Class::Address, Class::Word], &[Class::Word]);
+    source.define(tested, |b, params| {
+        let zero = b.constant(Class::Word, 0);
+        let first = b.compare(Relation::Equal, params[1], zero);
+        let joined = b.if_(
+            first,
+            &[Class::Word],
+            |b| {
+                let loaded = b.load(Width::Byte, params[0], Offset::Bytes(1));
+                b.yield_(&[loaded]);
+            },
+            |b| {
+                let other = b.load(Width::Byte, params[0], Offset::Bytes(0));
+                b.yield_(&[if other_loads { other } else { zero }]);
+            },
+        );
+        let zero = b.constant(Class::Word, 0);
+        let none = b.compare(Relation::Equal, joined[0], zero);
+        let chosen = three_or_twice(b, none, params[1]);
+        b.ret(&[chosen]);
+    });
+    source.define(main, |b, _| {
+        let at = b.address_of(held);
+        let (zero, one) = (b.constant(Class::Word, 0), b.constant(Class::Word, 1));
+        let loaded = b.call_one(tested, &[at, zero]);
+        let other = b.call_one(tested, &[at, one]);
+        let sum = b.binary(Binary::Add, loaded, other);
+        b.ret(&[sum]);
+    });
+    source
+}
+
+/// A number loaded in one arm and tested after the join is tested where it
+/// lies, where the other arm's zero goes past the test. Where the other arm
+/// has a number too, the test is of whichever register both leave it in.
+#[test]
+fn a_loaded_number_is_tested_in_memory_past_a_join_nothing_else_enters() {
+    for other_loads in [false, true] {
+        let source = tests_a_joined_load(other_loads);
+        assert_eq!(shared::status(&source), 3);
+        let allocated = allocate(&TARGET.prepare(&source).unwrap()).unwrap();
+        let folded = allocated
+            .instructions()
+            .iter()
+            .any(|inst| matches!(inst, crate::machine::Inst::CompareMemory { .. }));
+        assert_eq!(folded, !other_loads, "{:?}", allocated.instructions());
+    }
+}
+
 /// A number loaded for a comparison alone is compared where it lies, and
 /// one read again after the comparison is loaded.
 #[test]
@@ -997,29 +1071,66 @@ fn selected_searches_run_at_every_level() {
             (level, blocks::searched_at_page_ends()),
         ]
     }) {
-        let target = TARGET.at(level);
-        let program = target.prepare(&program).unwrap();
-        let options = Options {
-            frame_pointers: FramePointers::Omitted,
-            level,
-        };
-        let code = crate::linux::allocate(&program, options).unwrap();
+        let (code, status) = run_at(level, &program);
         assert!(
             code.instructions()
                 .iter()
                 .any(|inst| matches!(inst, Inst::Bytes { lanes: used, .. } if *used == lanes)),
             "{level:?}"
         );
-        let dir = shared::scratch("faun-searches");
-        let path = target
-            .write(&target.emit(&program), &dir.join("program"))
-            .unwrap();
-        let status = shared::unless_busy(|| std::process::Command::new(&path).status()).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(
-            status.code(),
-            Some(0),
-            "{level:?}: the first case that failed"
-        );
+        assert_eq!(status, 0, "{level:?}: the first case that failed");
     }
+}
+
+/// A shift by a count nothing knows reads it from any register where BMI2
+/// is there, and from `cl` where it is not.
+#[test]
+fn a_shift_reads_its_count_where_the_level_lets_it() {
+    use crate::features::Level;
+    use crate::machine::Inst;
+    use faun_machine::ir::{Binary, Class::Word, Program};
+    let (mut source, main) = Program::new("main");
+    let shifts = source.declare("shifts", &[Word, Word, Word], &[Word]);
+    source.define(shifts, |b, params| {
+        let up = b.binary(Binary::ShiftUp, params[0], params[1]);
+        let down = b.binary(Binary::ShiftDown, params[0], params[2]);
+        let sum = b.binary(Binary::Add, up, down);
+        b.ret(&[sum]);
+    });
+    source.define(main, |b, _| {
+        let [first, second] = [[20, 2, 3], [9, 1, 0]].map(|args| {
+            let args = args.map(|arg| b.constant(Word, arg));
+            b.call_one(shifts, &args)
+        });
+        let sum = b.binary(Binary::Add, first, second);
+        b.ret(&[sum]);
+    });
+    for (level, by_count, anywhere) in [(Level::V1, 2, 0), (Level::V3, 0, 2)] {
+        let (code, status) = run_at(level, &source);
+        assert_eq!(status, 80 + 2 + 18 + 9);
+        let count = |is: fn(&Inst) -> bool| code.instructions().iter().filter(|i| is(i)).count();
+        let found = [
+            count(|inst| matches!(inst, Inst::ShiftByCount { .. })),
+            count(|inst| matches!(inst, Inst::ShiftAnywhere { .. })),
+        ];
+        assert_eq!(found, [by_count, anywhere], "{level:?}");
+    }
+}
+
+/// The code `source` is given at `level`, and the status it exits with.
+fn run_at(level: crate::features::Level, source: &faun_machine::ir::Program) -> (Allocated, i32) {
+    let target = TARGET.at(level);
+    let program = target.prepare(source).unwrap();
+    let options = Options {
+        frame_pointers: FramePointers::Omitted,
+        level,
+    };
+    let code = crate::linux::allocate(&program, options).unwrap();
+    let dir = shared::scratch("faun-level");
+    let path = target
+        .write(&target.emit(&program), &dir.join("program"))
+        .unwrap();
+    let status = shared::unless_busy(|| std::process::Command::new(&path).status()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    (code, status.code().unwrap())
 }

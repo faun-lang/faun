@@ -6,7 +6,7 @@ mod invariants;
 mod lanes;
 mod register_allocate;
 
-use super::machine::Reg;
+use super::machine::{Reg, ShiftDirection};
 use crate::system::{Builder, Raw, Routines, System};
 use crate::{Options, WORD_BITS};
 use faun_machine::ir::block::BlockKind;
@@ -117,6 +117,9 @@ pub(crate) enum Extra {
     /// BMI2's `mulx`: the high word of the product of `rdx` and any
     /// register, written to any register, leaving the operands as they were.
     HighProduct,
+    /// BMI2's `shlx` and `shrx`: a shift that reads its number and its count
+    /// from any registers and writes any register.
+    ShiftAnywhere(ShiftDirection),
 }
 
 pub(crate) type Opcode = selection::Opcode<Extra>;
@@ -299,9 +302,10 @@ impl Described for Opcode {
             Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
             // Each writes `rax` before it reads its last operand: the number
             // of the system call, or the address of the function.
-            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Import { .. } | Raw::Exit)) => {
-                RegSet::of(&[Reg::Rax])
-            }
+            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Exit)) => RegSet::of(&[Reg::Rax]),
+            // `rbp` holds where the stack was while the last operands are
+            // written to it.
+            Self::Target(Extra::Raw(Raw::Import { .. })) => RegSet::of(&[Reg::Rbp]),
             Self::Target(Extra::ByteMap(_)) => XMMS,
             Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
             Self::Block => {
@@ -381,7 +385,7 @@ fn raw_operand(raw: Raw, use_at: usize) -> Option<Reg> {
             _ => abi_register(use_at - 1),
         },
         Raw::Exit => Some(Reg::Rdi),
-        Raw::Kept(_) | Raw::ArgumentCount | Raw::ArgumentArray => None,
+        Raw::Kept(_) => None,
     }
 }
 
@@ -571,6 +575,10 @@ pub(crate) fn select(
                 }
                 (Opcode::Target(Extra::FloatBits(op)), _) => Opcode::Target(Extra::VexBits(op)),
                 (Opcode::MultiplyHigh, _) => Opcode::Target(Extra::HighProduct),
+                (Opcode::ShiftUp, _) => Opcode::Target(Extra::ShiftAnywhere(ShiftDirection::Left)),
+                (Opcode::ShiftDown, _) => {
+                    Opcode::Target(Extra::ShiftAnywhere(ShiftDirection::Right))
+                }
                 (opcode, _) => opcode,
             };
         }
