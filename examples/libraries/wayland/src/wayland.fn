@@ -95,18 +95,7 @@ Global = {name: Nat, interface: Str, version: Nat}
 
 # The objects a window asks for, by their ids, and zero for one not asked
 # for.
-Ids = {
-  compositor: Nat,
-  shm: Nat,
-  wm_base: Nat,
-  seat: Nat,
-  surface: Nat,
-  xdg_surface: Nat,
-  toplevel: Nat,
-  pool: Nat,
-  pointer: Nat,
-  keyboard: Nat,
-}
+Ids = {compositor: Nat, shm: Nat, wm_base: Nat, seat: Nat, surface: Nat, xdg_surface: Nat, toplevel: Nat, pool: Nat, pointer: Nat, keyboard: Nat, decoration: Nat, cursors: Nat, cursor: Nat}
 
 # Everything a window knows, as a value: the step from each message is pure, and
 # the effects only move bytes.
@@ -164,18 +153,7 @@ introduced!(display, socket, title, width, height) -> (
 # sent each global in it.
 greeting : (Nat, Nat) -> State
 greeting(width, height) -> {
-  ids: {
-    compositor: 0,
-    shm: 0,
-    wm_base: 0,
-    seat: 0,
-    surface: 0,
-    xdg_surface: 0,
-    toplevel: 0,
-    pool: 0,
-    pointer: 0,
-    keyboard: 0,
-  },
+  ids: {compositor: 0, shm: 0, wm_base: 0, seat: 0, surface: 0, xdg_surface: 0, toplevel: 0, pool: 0, pointer: 0, keyboard: 0, decoration: 0, cursors: 0, cursor: 0},
   globals: [],
   next_id: 4,
   free_ids: [],
@@ -218,27 +196,33 @@ bound(state, title) -> (
     request(wm_base_id, 2, [uint(xdg_surface), uint(surface)]),
     request(xdg_surface, 1, [uint(toplevel)]),
     request(toplevel, 2, [string(title)]),
-    request(surface, 6, []),
   ]
-  ids = {
-    compositor: compositor_id,
-    shm: shm_id,
-    wm_base: wm_base_id,
-    surface,
-    xdg_surface,
-    toplevel,
-    *sixth.ids,
-  }
-  with_window = sent({ids, *sixth}, binds.concat(window).flatten())
-  Ok(seated(with_window))
+  ids = {compositor: compositor_id, shm: shm_id, wm_base: wm_base_id, surface, xdg_surface, toplevel, *sixth.ids}
+  created = sent({ids, *sixth}, binds.concat(window).flatten())
+  with_seat = with_global(decorated(created), "wl_seat", |known, id| {seat: id, *known})
+  with_cursors = with_global(with_seat, "wp_cursor_shape_manager_v1", |known, id| {cursors: id, *known})
+  Ok(sent(with_cursors, request(surface, 6, [])))
 )
 
-# The seat bound, where the compositor has one, to hear the pointer and keys.
-seated : State -> State
-seated(state) -> global(state, "wl_seat") is (
-  Ok(seat) then (
+# The state with a global bound, where the compositor has it.
+with_global : (State, Str, (Ids, Nat) -> Ids) -> State
+with_global(state, interface, named) -> global(state, interface) is (
+  Ok(offered) then (
     (next, id) = allocated(state)
-    sent({ids: {seat: id, *next.ids}, *next}, binding(seat, id))
+    sent({ids: named(next.ids, id), *next}, binding(offered, id))
+  )
+  Error(_) then state
+)
+
+# The title bar and border asked for, where the compositor draws them. This comes
+# before the surface is first committed.
+decorated : State -> State
+decorated(state) -> global(state, "zxdg_decoration_manager_v1") is (
+  Ok(offered) then (
+    (once, manager) = allocated(state)
+    (next, decoration) = allocated(once)
+    requests = [binding(offered, manager), request(manager, 1, [uint(decoration), uint(state.ids.toplevel)]), request(decoration, 1, [uint(2)])]
+    sent({ids: {decoration, *next.ids}, *next}, requests.flatten())
   )
   Error(_) then state
 )
@@ -395,13 +379,8 @@ configured(state, serial) -> (
 # The pointer and the keyboard, asked for once the seat says it has them.
 with_devices : (State, Nat) -> State
 with_devices(state, capabilities) -> (
-  pointed =
-    if (capabilities & 1) != 0 & state.ids.pointer == 0 then
-      device(state, 0, |ids, id| {pointer: id, *ids})
-    else state
-  if (capabilities & 2) != 0 & pointed.ids.keyboard == 0 then
-    device(pointed, 1, |ids, id| {keyboard: id, *ids})
-  else pointed
+  pointed = if (capabilities & 1) != 0 & state.ids.pointer == 0 then with_cursor(device(state, 0, |ids, id| {pointer: id, *ids})) else state
+  if (capabilities & 2) != 0 & pointed.ids.keyboard == 0 then device(pointed, 1, |ids, id| {keyboard: id, *ids}) else pointed
 )
 
 device : (State, Nat, (Ids, Nat) -> Ids) -> State
@@ -410,11 +389,22 @@ device(state, opcode, named) -> (
   sent({ids: named(next.ids, id), *next}, request(state.ids.seat, opcode, [uint(id)]))
 )
 
+# What sets the pointer's shape, where the compositor has shapes.
+with_cursor : State -> State
+with_cursor(state) if state.ids.cursors == 0 then state
+with_cursor(state) -> (
+  (next, cursor) = allocated(state)
+  sent({ids: {cursor, *next.ids}, *next}, request(state.ids.cursors, 1, [uint(cursor), uint(state.ids.pointer)]))
+)
+
+# The shape is undefined over a window that has not set one since the pointer
+# entered it. The first shape is the usual arrow.
 from_pointer : (State, Nat, List(U8)) -> State
-from_pointer(state, 0, arguments) ->
-  reported(state, Pointer(fixed(arguments, 8), fixed(arguments, 12)))
-from_pointer(state, 2, arguments) ->
-  reported(state, Pointer(fixed(arguments, 4), fixed(arguments, 8)))
+from_pointer(state, 0, arguments) -> (
+  shaped = if state.ids.cursor == 0 then state else sent(state, request(state.ids.cursor, 1, [uint(word(arguments, 0)), uint(1)]))
+  reported(shaped, Pointer(fixed(arguments, 8), fixed(arguments, 12)))
+)
+from_pointer(state, 2, arguments) -> reported(state, Pointer(fixed(arguments, 4), fixed(arguments, 8)))
 from_pointer(state, 3, arguments)
   if word(arguments, 12) == 1 then
     reported(state, ButtonDown(button(word(arguments, 8))))
@@ -525,30 +515,13 @@ torn_down : State -> State
 torn_down(state) -> (
   ids = state.ids
   buffers = state.buffers.flat_map(|buffer| request(buffer.id, 0, []))
-  sent(
-    state,
-    buffers
-      .concat(request(ids.pool, 1, []))
-      .concat(request(ids.toplevel, 0, []))
-      .concat(request(ids.xdg_surface, 0, []))
-      .concat(request(ids.surface, 0, [])),
-  )
+  decoration = if ids.decoration == 0 then [] else request(ids.decoration, 0, [])
+  sent(state, buffers.concat(request(ids.pool, 1, [])).concat(decoration).concat(request(ids.toplevel, 0, [])).concat(request(ids.xdg_surface, 0, [])).concat(request(ids.surface, 0, [])))
 )
 
 # A window whose seat, pointer and keyboard are bound, for the examples.
 listening : State
-listening = {
-  ids: {
-    seat: 9,
-    pointer: 14,
-    keyboard: 15,
-    xdg_surface: 7,
-    toplevel: 8,
-    wm_base: 5,
-    *greeting(320, 240).ids,
-  },
-  *greeting(320, 240),
-}
+listening = {ids: {seat: 9, pointer: 14, keyboard: 15, cursor: 16, xdg_surface: 7, toplevel: 8, wm_base: 5, *greeting(320, 240).ids}, *greeting(320, 240)}
 
 # The events and requests one message makes.
 answered : Message -> (List(WindowEvent), List(U8))
@@ -556,6 +529,7 @@ answered(message) -> (
   state = handled({outgoing: [], *listening}, message)
   (state.events, state.outgoing)
 )
+expect answered({object: 14, opcode: 0, arguments: [1, 6].flat_map(uint).concat(int(256)).concat(int(512))}) == ([Pointer(1, 2)], request(16, 1, [uint(1), uint(1)]))
 expect answered({object: 14, opcode: 2, arguments: uint(1).concat(int(2688)).concat(int(-256))}) == ([Pointer(10, -1)], [])
 expect answered({object: 14, opcode: 3, arguments: [1, 2, 0x110, 1].flat_map(uint)}) == ([ButtonDown(0)], [])
 expect answered({object: 14, opcode: 3, arguments: [1, 2, 0x111, 0].flat_map(uint)}) == ([ButtonUp(1)], [])
