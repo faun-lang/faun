@@ -23,18 +23,21 @@ impl Checker<'_> {
     /// `f x y`.
     pub(super) fn call_without_parentheses(&self, module: ModuleId, head: Span) -> Option<String> {
         let source = self.source_text(module);
+        let length = u32::try_from(source.len()).expect("a source has u32 offsets");
         let mut arguments = Vec::new();
-        let mut end = head.end;
+        let mut rest = Span {
+            start: head.end,
+            end: length,
+        };
         loop {
-            let rest = &source[end as usize..];
-            let spaces = rest.len() - rest.trim_start_matches(' ').len();
-            let start = end + u32::try_from(spaces).expect("a source has u32 offsets");
-            let begins = |expression: &h::Expr| expression.span.start == start;
+            let spaces = rest.text(source).bytes().take_while(|&byte| byte == b' ');
+            rest.start += u32::try_from(spaces.count()).expect("a source has u32 offsets");
+            let begins = |expression: &h::Expr| expression.span.start == rest.start;
             let Some(argument) = self.program.find_expression(module, begins) else {
                 break;
             };
             arguments.push(self.quoted(module, argument.span));
-            end = argument.span.end;
+            rest.start = argument.span.end;
         }
         let function = self.quoted(module, head);
         (!arguments.is_empty()).then(|| format!("{function}({})", arguments.join(", ")))

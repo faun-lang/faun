@@ -144,7 +144,7 @@ fn beyond_variable(noun: &str, variable: Option<&str>) -> Message {
 fn take_as_parameter(error: Message, variable: Option<&str>, example: &str) -> Message {
     let variable = variable.unwrap_or("a");
     error.help(format!(
-        "take the value as a parameter, or bound its type with a member, such as `{variable}.{example} : {variable}`"
+        "take the value as a parameter, or name a member that gives it: `where {variable}.{example} : {variable}`"
     ))
 }
 

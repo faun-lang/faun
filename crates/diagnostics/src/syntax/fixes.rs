@@ -173,7 +173,7 @@ pub struct Loop<'a> {
 
 /// `for x in xs`.
 pub fn map_or_fold(written: Option<Loop<'_>>) -> Fix {
-    let Loop { item, list } = written.unwrap_or(Loop {
+    let Loop { item, list } = written.unwrap_or_else(|| Loop {
         item: "x",
         list: "xs".to_owned(),
     });

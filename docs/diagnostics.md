@@ -73,8 +73,8 @@ the fix obvious, as in "this row names `Red` twice".
 | any other fault   | _subject_ _verb_ …, in the present tense    |
 
 The subject is the reader's code, `` type `Color` `` or "this binding",
-never the language in general: "this splice has a width", not "a splice takes
-no width". Where types differ, the message says which value is wrong and its
+never the language in general: "this `${…}` cannot have a width", not
+"a `${…}` has no width". Where types differ, the message says which value is wrong and its
 label says `` expected `Nat`, found `Str` ``.
 
 ## A help works
@@ -121,17 +121,17 @@ more trust than none.
 function, argument, type, field, list. Faun's own words need the code that
 shows them, so the message is clear to someone who has never met the word:
 
-| Faun's word     | In a message                                              |
-| --------------- | --------------------------------------------------------- |
-| row, tag        | show it: `[NotFound, *]`                                  |
-| `*` in a type   | "`*` stands for what the caller chooses"                  |
-| bound           | name the clause: "the signature's `where`"                |
-| type variable   | "`a` can be any type", where the reader wrote `a`         |
-| consume         | what the reader calls: "close", "return"                  |
-| clause, arm     | show one: `f(0) -> …`, `Ok(x) then …`                     |
-| `{}`, `[]`      | "nothing" and "never returns", with the type in backticks |
-| numeral, splice | "number", `${…}`                                          |
-| constraint alias | "set of bounds" |
+| Faun's word      | In a message                                              |
+| ---------------- | --------------------------------------------------------- |
+| row, tag         | show it: `[NotFound, *]`                                  |
+| `*` in a type    | "`*` stands for what the caller chooses"                  |
+| bound            | name the clause: "the signature's `where`"                |
+| type variable    | "`a` can be any type", where the reader wrote `a`         |
+| consume          | what the reader calls: "close", "return"                  |
+| clause, arm      | show one: `f(0) -> …`, `Ok(x) then …`                     |
+| `{}`, `[]`       | "nothing" and "never returns", with the type in backticks |
+| numeral, splice  | "number", `${…}`                                          |
+| constraint alias | "set of bounds"                                           |
 
 Never used: structural tag, receiver, closure, unify, lowering, and any other
 word for how the compiler or its types work.

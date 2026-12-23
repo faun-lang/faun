@@ -129,10 +129,11 @@ impl Checker<'_> {
             });
             self.finish_pending(marks, Finish::Binding)?;
             if matches!(self.env.infer.resolve(value).view(), View::Function(..)) {
-                let error = match self.call_without_parentheses(module, binding.value.span) {
-                    Some(call) => foreign::call_without_parentheses(&call),
-                    None => function_values::named(),
-                };
+                let error = self
+                    .call_without_parentheses(module, binding.value.span)
+                    .map_or_else(function_values::named, |call| {
+                        foreign::call_without_parentheses(&call)
+                    });
                 return Err(error.at(module, binding.value.span));
             }
             for local in bound {
