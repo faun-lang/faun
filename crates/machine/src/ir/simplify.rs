@@ -1,5 +1,6 @@
 //! Simplifications for shapes introduced by lowering.
 
+mod bits;
 mod division;
 mod float_order;
 mod guarded;
@@ -434,6 +435,7 @@ impl rewrite::Pass for Simplify<'_> {
             } => {
                 self.taken(rebuild, b, condition, [then_region, else_region], results)
                     || self.interval(rebuild, b, condition, [then_region, else_region], results)
+                    || self.bits(rebuild, b, condition, [then_region, else_region], results)
                     || self.lookup(rebuild, b, condition, [then_region, else_region], results)
                     || self.branching(rebuild, b, condition, [then_region, else_region], results)
             }
