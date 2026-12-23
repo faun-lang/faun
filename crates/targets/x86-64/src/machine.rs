@@ -1946,15 +1946,24 @@ impl Assembler {
         });
     }
 
-    pub(crate) fn fold_add3(&mut self, dst: Reg, base: Reg, constant: Reg) -> bool {
+    pub(crate) fn fold_add3(&mut self, dst: Reg, base: Reg, constant: Reg, bits: u16) -> bool {
         if base == constant {
             return false;
         }
-        let Some(plus) = self.remove_written_constant(constant, 64) else {
+        let Some(plus) = self.remove_written_constant(constant, bits) else {
             return false;
         };
-        self.add3(dst, base, None, plus);
+        self.sum(dst, base, None, plus, bits);
         true
+    }
+
+    /// [`Self::add3`] of numbers of `bits`, which in 32 or fewer clears the
+    /// high half as `add` does.
+    pub(crate) fn sum(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32, bits: u16) {
+        self.add3(dst, base, index, plus);
+        if bits <= 32 {
+            self.narrow(dst, 32);
+        }
     }
 
     pub(crate) fn fold_alu_immediate(&mut self, op: Alu, dst: Reg, src: Reg, bits: u16) -> bool {
@@ -3210,7 +3219,10 @@ mod tests {
                 builder.bind(after);
             }
             builder.load_slot(Reg::Rdi, FrameSlot::at(3));
-            assert_eq!(builder.fold_add3(Reg::Rax, Reg::Rdi, Reg::Rax), !labelled);
+            assert_eq!(
+                builder.fold_add3(Reg::Rax, Reg::Rdi, Reg::Rax, 64),
+                !labelled
+            );
         }
     }
 

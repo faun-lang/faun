@@ -408,11 +408,10 @@ trait Placed {
 }
 
 impl Placed for Inst {
-    /// A sum computed across the whole register can be emitted as an address
-    /// computation, which reads both operands where they are; every sum wider
-    /// than 32 bits is one, whatever bound its class gives it.
+    /// A sum can be emitted as an address computation, which reads both
+    /// operands where they are.
     fn can_place_result_anywhere(self) -> bool {
-        self.opcode == Opcode::Add && matches!(self.immediate, Immediate::Bits(bits) if bits > 32)
+        self.opcode == Opcode::Add && matches!(self.immediate, Immediate::Bits(_))
     }
 
     fn clobbers(self) -> RegSet {
