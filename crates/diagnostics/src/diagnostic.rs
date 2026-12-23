@@ -760,14 +760,14 @@ mod tests {
              |                                    ^^^^ expected `Nat`, found `Str`"
         );
         assert_eq!(
-            mismatch("List(Nat) -> List(Nat)").to_string(),
+            mismatch("(List(Nat), Nat) -> List(Nat)").to_string(),
             "error: mismatched types\n \
              --> main.fn:1:36\n  \
              |\n\
              1 | x = parse(\"some long text\", 12345, name)\n  \
              |                                    ^^^^ expected one type, found another\n  \
              |\n  \
-             = note: expected `List(Nat) -> List(Nat)`\n             \
+             = note: expected `(List(Nat), Nat) -> List(Nat)`\n             \
              found `Str`"
         );
     }
