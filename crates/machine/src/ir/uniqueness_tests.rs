@@ -1,8 +1,6 @@
 use super::*;
 use crate::ir::test_support::{self, BUFFERS};
-use crate::ir::{
-    BufferPosition, BufferSlice, Builder, FunctionId, Offset, Relation, Width, validate,
-};
+use crate::ir::{BufferPosition, BufferSlice, Builder, Offset, Relation, Width, validate};
 
 #[derive(Clone, Copy, Debug)]
 enum Replacement {
@@ -775,4 +773,118 @@ fn list_passed_by_a_tail_call_may_not_be_empty() {
     validate(&program).unwrap();
     let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
     assert_eq!(found.owned.len(), 1, "the loop copies a list it may share");
+}
+
+/// How `main` uses a list between building it and passing it to `grow`.
+#[derive(Clone, Copy, Debug)]
+enum Caller {
+    /// Passes on what another call returned.
+    PassesResult,
+    /// Passes one list to two calls.
+    PassesTwice,
+    /// Reads the list after the call.
+    ReadsAfter,
+    /// Passes it through a function that ends in a call to `grow`.
+    PassesThroughTailCall,
+    /// Passes on one of two lists, the other of which it reads later.
+    PassesEither,
+}
+
+fn grown_by(caller: Caller) -> Program {
+    let (mut program, main) = test_support::program("main");
+    let word = Class::Word;
+    let list = [Class::Buffer(BUFFERS), word, word];
+    let grow = declare_grow(&mut program);
+    let forward = program.declare("forward", &list, &list);
+    program.define(forward, |b, list| b.tail_call(grow, list));
+    program.define(main, |b, _| {
+        let shape = b.shape(&[word]);
+        let zero = b.constant(word, 0);
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let built = b.call(grow, &[empty, zero, zero]);
+        let grown = match caller {
+            Caller::PassesThroughTailCall => b.call(forward, &built),
+            Caller::PassesEither => {
+                let other = b.call(grow, &[empty, zero, zero]);
+                let read = b.buffer_field(word, shape, BufferPosition::new(built[0], built[1]), 0);
+                let list = b.if_(read, &list, |b| b.yield_(&built), |b| b.yield_(&other));
+                let grown = b.call(grow, &list);
+                b.buffer_field(word, shape, BufferPosition::new(other[0], other[1]), 0);
+                let kept = b.call(grow, &other);
+                let len = b.binary(Binary::Add, grown[2], kept[2]);
+                vec![grown[0], grown[1], len]
+            }
+            _ => b.call(grow, &built),
+        };
+        let mut sum = grown[2];
+        if matches!(caller, Caller::PassesTwice) {
+            let again = b.call(grow, &built);
+            sum = b.binary(Binary::Add, sum, again[2]);
+        }
+        if matches!(caller, Caller::ReadsAfter) {
+            let read = b.buffer_field(word, shape, BufferPosition::new(built[0], built[1]), 0);
+            sum = b.binary(Binary::Add, sum, read);
+        }
+        b.ret(&[sum]);
+    });
+    program
+}
+
+#[test]
+fn unshared_only_where_every_caller_gives_its_list_up() {
+    for (caller, is_unshared) in [
+        (Caller::PassesResult, true),
+        (Caller::PassesThroughTailCall, true),
+        (Caller::PassesTwice, false),
+        (Caller::ReadsAfter, false),
+        (Caller::PassesEither, false),
+    ] {
+        let program = grown_by(caller);
+        validate(&program).unwrap();
+        let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+        assert_eq!(found.appended.len(), 1, "{caller:?}");
+        assert_eq!(found.owned.is_empty(), is_unshared, "{caller:?}");
+        test_support::settled(&program, |_| {});
+    }
+}
+
+/// A chain of functions, each passing its list to the next, the last of
+/// which appends to it. `main` passes a list it does or does not read again.
+fn passed_down(depth: usize, is_read_after: bool) -> Program {
+    let (mut program, main) = test_support::program("main");
+    let word = Class::Word;
+    let list = [Class::Buffer(BUFFERS), word, word];
+    let mut next = declare_grow(&mut program);
+    for at in 0..depth {
+        let through = program.declare(&format!("through{at}"), &list, &list);
+        program.define(through, |b, list| {
+            let returned = b.call(next, list);
+            b.ret(&returned);
+        });
+        next = through;
+    }
+    program.define(main, |b, _| {
+        let shape = b.shape(&[word]);
+        let zero = b.constant(word, 0);
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let built = b.call(next, &[empty, zero, zero]);
+        let grown = b.call(next, &built);
+        let mut sum = grown[2];
+        if is_read_after {
+            let read = b.buffer_field(word, shape, BufferPosition::new(built[0], built[1]), 0);
+            sum = b.binary(Binary::Add, sum, read);
+        }
+        b.ret(&[sum]);
+    });
+    program
+}
+
+#[test]
+fn follows_a_list_through_a_chain_of_calls() {
+    for is_read_after in [false, true] {
+        let program = passed_down(100, is_read_after);
+        validate(&program).unwrap();
+        let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+        assert_eq!(found.owned.is_empty(), !is_read_after);
+    }
 }

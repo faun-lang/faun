@@ -14,11 +14,18 @@
 //! a buffer nothing else holds, even where it grows the buffer. So a buffer
 //! nothing else holds on entry, carried round only from one append to the
 //! next, is one nothing else holds every time round.
+//!
+//! `calls` follows buffers from one function to another: a buffer that
+//! every caller passes unshared needs no test or copy where it is written.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::ownership;
-use super::{Binary, Class, Exit, Op, Program, Range, RegionId, ShapeId, Terminator, ValueId};
+use super::{
+    Binary, Class, Exit, FunctionId, Op, Program, Range, RegionId, ShapeId, Terminator, ValueId,
+};
+
+mod calls;
 
 #[derive(Default)]
 pub(super) struct Unique {
@@ -65,67 +72,17 @@ pub(super) fn unique(
     let ownable = |shape: ShapeId| plain(shape) && replaced.contains(&shape);
     let mut found = Unique::default();
     let borrows = ownership::Borrows::of(source, owned);
-    let empty = always_empty(source);
-    for function in source.functions() {
-        if let Some(body) = function.body() {
-            let mut walk = Walk::new(source, owned, &borrows, &empty);
-            walk.region(
-                body,
-                RegionContext {
-                    within: None,
-                    inside: None,
-                    path: 0,
-                },
-            );
-            walk.decide(plain, &ownable, &mut found);
-        }
+    let mut walks: Vec<Walk<'_>> = source
+        .functions
+        .iter_enumerated()
+        .filter(|(_, function)| function.body().is_some())
+        .map(|(id, _)| Walk::of(source, id, owned, &borrows))
+        .collect();
+    calls::settle(&mut walks);
+    for walk in &walks {
+        walk.decide(plain, &ownable, &mut found);
     }
     found
-}
-
-/// The parameters every call passes the empty list in the image, which
-/// has no room, so its first append makes a buffer nothing else holds.
-fn always_empty(source: &Program) -> HashSet<ValueId> {
-    let bodies = || source.functions().iter().filter_map(super::Function::body);
-    let empties: HashSet<ValueId> = bodies()
-        .flat_map(|body| source.walk_within(body))
-        .filter(|(op, _)| makes_empty_list(source, **op))
-        .flat_map(|(_, results)| results.iter().copied())
-        .collect();
-    let mut passed: Vec<Option<Vec<bool>>> = vec![None; source.functions().len()];
-    let calls = source.ops.iter().filter_map(|op| match *op {
-        Op::Call { function, args, .. } => Some((function, args)),
-        _ => None,
-    });
-    let tail_calls = source.regions.iter().filter_map(|region| {
-        let Terminator { exit, values } = region.terminator?;
-        match exit {
-            Exit::TailCall(function) => Some((function, values)),
-            _ => None,
-        }
-    });
-    for (function, args) in calls.chain(tail_calls) {
-        let args = source.values(args);
-        let each = passed[function.index()].get_or_insert_with(|| vec![true; args.len()]);
-        for (empty, arg) in each.iter_mut().zip(args) {
-            *empty &= empties.contains(arg);
-        }
-    }
-    source
-        .functions()
-        .iter()
-        .zip(passed)
-        .filter_map(|(function, passed)| Some((function.body()?, passed?)))
-        .flat_map(|(body, passed)| {
-            let params = source.values(source.region(body).params);
-            params
-                .iter()
-                .zip(passed)
-                .filter(|&(_, empty)| empty)
-                .map(|(&param, _)| param)
-                .collect::<Vec<_>>()
-        })
-        .collect()
 }
 
 /// Whether `op` is the empty list in the image, made or known.
@@ -248,10 +205,12 @@ struct Transfer {
 
 struct Walk<'a> {
     source: &'a Program,
+    function: FunctionId,
     owned: &'a [Vec<bool>],
     borrows: &'a ownership::Borrows,
-    /// The parameters every caller passes the empty list.
-    empty: &'a HashSet<ValueId>,
+    /// The parameters and call results that are unshared buffers, or the
+    /// empty list in the image.
+    unshared: HashSet<ValueId>,
     ops: Vec<Instruction>,
     defs: HashMap<ValueId, Def>,
     /// Uses inside a loop cannot move a value defined outside it because later
@@ -263,21 +222,24 @@ struct Walk<'a> {
     yields: HashMap<usize, Vec<Transfer>>,
     continues: HashMap<RegionId, Vec<Transfer>>,
     breaks: HashMap<RegionId, Vec<Transfer>>,
+    returns: Vec<Transfer>,
+    tail_calls: Vec<(FunctionId, Transfer)>,
     loops: HashMap<RegionId, usize>,
 }
 
 impl<'a> Walk<'a> {
-    fn new(
+    fn of(
         source: &'a Program,
+        function: FunctionId,
         owned: &'a [Vec<bool>],
         borrows: &'a ownership::Borrows,
-        empty: &'a HashSet<ValueId>,
     ) -> Self {
-        Self {
+        let mut walk = Self {
             source,
+            function,
             owned,
             borrows,
-            empty,
+            unshared: HashSet::default(),
             ops: Vec::new(),
             defs: HashMap::default(),
             homes: HashMap::default(),
@@ -287,8 +249,33 @@ impl<'a> Walk<'a> {
             yields: HashMap::default(),
             continues: HashMap::default(),
             breaks: HashMap::default(),
+            returns: Vec::new(),
+            tail_calls: Vec::new(),
             loops: HashMap::default(),
-        }
+        };
+        let homes = walk.params().iter().map(|&param| (param, None));
+        walk.homes.extend(homes);
+        walk.region(
+            walk.body(),
+            RegionContext {
+                within: None,
+                inside: None,
+                path: 0,
+            },
+        );
+        walk.assume_unshared();
+        walk
+    }
+
+    fn body(&self) -> RegionId {
+        let function = self.source.function(self.function);
+        function
+            .body()
+            .expect("only a function with a body is walked")
+    }
+
+    fn params(&self) -> &'a [ValueId] {
+        self.source.values(self.source.region(self.body()).params)
     }
 
     fn arm(&mut self, path: usize, instruction: usize, arm: Arm) -> usize {
@@ -454,7 +441,8 @@ impl<'a> Walk<'a> {
                     self.breaks.entry(body).or_default().push(exit);
                 }
             }
-            Exit::Return | Exit::TailCall(_) => {}
+            Exit::Return => self.returns.push(exit),
+            Exit::TailCall(function) => self.tail_calls.push((function, exit)),
         }
     }
 
@@ -477,6 +465,13 @@ impl<'a> Walk<'a> {
             })
     }
 
+    /// Whether what `site` takes as `value` is a buffer nothing else can
+    /// see. The empty list in the image counts, since it has no element to
+    /// replace and no room, so its first append moves to a new buffer.
+    fn passes(&self, value: ValueId, site: Site, carried: &Carried, known: &mut Fresh) -> bool {
+        self.is_empty_list(value) || (self.fresh(value, carried, known) && self.moved(value, site))
+    }
+
     /// Cache uniqueness only for one set of assumptions about loop parameters,
     /// so converging paths reuse results safely.
     fn fresh(&self, value: ValueId, carried: &Carried, known: &mut Fresh) -> bool {
@@ -489,6 +484,9 @@ impl<'a> Walk<'a> {
     }
 
     fn is_fresh(&self, value: ValueId, carried: &Carried, known: &mut Fresh) -> bool {
+        if self.unshared.contains(&value) {
+            return true;
+        }
         match self.defs.get(&value) {
             Some(&Def::Result(at, 0))
                 if matches!(
@@ -510,8 +508,7 @@ impl<'a> Walk<'a> {
                 };
                 exits.is_some_and(|exits| {
                     exits.iter().all(|Transfer { values, site }| {
-                        self.fresh(values[index], carried, known)
-                            && self.moved(values[index], *site)
+                        self.passes(values[index], *site, carried, known)
                     })
                 })
             }
@@ -561,16 +558,11 @@ impl<'a> Walk<'a> {
         let mut known = Fresh::default();
         for &(body, index) in &carried {
             let (entered, site) = self.initial(body, index);
-            if self.fresh(entered, &carried, &mut known) && self.moved(entered, site) {
+            if self.passes(entered, site, &carried, &mut known) {
                 continue;
             }
             let param = self.source.values(self.source.region(body).params)[index];
             let by = self.rewrite(param);
-            // An empty list in the image has no room, so its first append
-            // makes the buffer one nothing else holds.
-            if by == Rewrite::Appending && self.is_empty_list(entered) {
-                continue;
-            }
             let (at, shape) = slices[&(body, index)];
             found
                 .owned
@@ -586,30 +578,40 @@ impl<'a> Walk<'a> {
         plain: &dyn Fn(ShapeId) -> bool,
         slices: &HashMap<(RegionId, usize), (Slice, ShapeId)>,
     ) -> Carried {
+        // Never insert an entry copy for a managed table. Its
+        // incoming buffer and every back edge must be private.
+        self.settled(slices.keys().copied().collect(), |buffer| {
+            plain(slices[&buffer].1)
+        })
+    }
+
+    /// Those of `carried` that are unshared on every iteration, where each
+    /// is unshared on entry or `may_copy` says to copy it there.
+    fn settled(
+        &self,
+        mut carried: Carried,
+        may_copy: impl Fn((RegionId, usize)) -> bool,
+    ) -> Carried {
         // Start by assuming carried buffers are unique. Remove invalid
         // assumptions until the set stabilizes.
-        let mut carried: Carried = slices.keys().copied().collect();
         loop {
             let mut known = Fresh::default();
             let kept: Carried = carried
                 .iter()
                 .copied()
                 .filter(|&(body, index)| {
-                    let (_, shape) = slices[&(body, index)];
                     let (input, site) = self.initial(body, index);
-                    // Never insert an entry copy for a managed table. Its
-                    // incoming buffer and every back edge must be private.
-                    let private = !plain(shape);
-                    (!private || self.fresh(input, &carried, &mut known) && self.moved(input, site))
-                        && self.carries_its_own(body, index, &carried, &mut known, private)
+                    let is_entered_unshared = self.passes(input, site, &carried, &mut known);
+                    (is_entered_unshared
+                        || (may_copy((body, index)) && self.changes_every_round(body, index)))
+                        && self.carries_its_own(body, index, &carried, &mut known)
                 })
                 .collect();
             if kept == carried {
-                break;
+                return carried;
             }
             carried = kept;
         }
-        carried
     }
 
     /// The buffers of `carried` whose uniqueness a write in place relies
@@ -649,7 +651,7 @@ impl<'a> Walk<'a> {
                     // A buffer that may be shared on entry is copied there,
                     // so nothing relies on where it came from.
                     let (entered, site) = self.initial(body, index);
-                    if self.fresh(entered, carried, &mut known) && self.moved(entered, site) {
+                    if self.passes(entered, site, carried, &mut known) {
                         pending.push(entered);
                     }
                     let rounds = self.continues.get(&body).into_iter().flatten();
@@ -1055,32 +1057,41 @@ impl<'a> Walk<'a> {
     ) -> HashMap<(RegionId, usize), (Slice, ShapeId)> {
         let source = self.source;
         let mut slices = HashMap::default();
-        for &body in self.loops.keys() {
+        for (body, index) in self.loop_buffers() {
             let params = source.values(source.region(body).params);
-            // Making a buffer one nothing else holds takes its claim, which a
-            // loop borrowing it does not have.
-            let borrowed: Vec<bool> = self.borrows.of_loop(body).take(params.len()).collect();
-            for (index, &param) in params.iter().enumerate() {
-                if borrowed[index] {
-                    continue;
-                }
-                let appends = || self.writes(param, |op| matches!(op, Op::BufferAppend { .. }));
-                let owns = |shape: ShapeId| {
-                    ownable(shape)
-                        || if plain(shape) {
-                            appends()
-                        } else {
-                            self.writes(param, |op| matches!(op, Op::BufferReplace { .. }))
-                        }
-                };
-                if let Some(slice) = self.slice(params, index)
-                    && let Some(shape) = self.shape(param).filter(|&shape| owns(shape))
-                {
-                    slices.insert((body, index), (slice, shape));
-                }
+            let param = params[index];
+            let appends = || self.writes(param, |op| matches!(op, Op::BufferAppend { .. }));
+            let owns = |shape: ShapeId| {
+                ownable(shape)
+                    || if plain(shape) {
+                        appends()
+                    } else {
+                        self.writes(param, |op| matches!(op, Op::BufferReplace { .. }))
+                    }
+            };
+            if let Some(slice) = self.slice(params, index)
+                && let Some(shape) = self.shape(param).filter(|&shape| owns(shape))
+            {
+                slices.insert((body, index), (slice, shape));
             }
         }
         slices
+    }
+
+    /// The buffers each loop carries with a claim. One it borrows has none
+    /// for the loop to take, so it is never unshared.
+    fn loop_buffers(&self) -> impl Iterator<Item = (RegionId, usize)> + '_ {
+        self.loops.keys().flat_map(|&body| {
+            let params = self.source.values(self.source.region(body).params);
+            params
+                .iter()
+                .zip(self.borrows.of_loop(body))
+                .enumerate()
+                .filter(|&(_, (&param, is_borrowed))| {
+                    !is_borrowed && matches!(self.source.class(param), Class::Buffer(_))
+                })
+                .map(move |(index, _)| (body, index))
+        })
     }
 
     /// Where `params` hold the start and length of the buffer at `index`.
@@ -1150,33 +1161,27 @@ impl<'a> Walk<'a> {
     }
 
     fn is_empty_list(&self, value: ValueId) -> bool {
-        self.empty.contains(&value)
-            || matches!(self.defs.get(&value), Some(&Def::Result(at, 0))
-                if makes_empty_list(self.source, self.ops[at].op))
+        matches!(self.defs.get(&value), Some(&Def::Result(at, 0))
+            if makes_empty_list(self.source, self.ops[at].op))
     }
 
-    // An optional append can pass its list straight through. Starting
-    // empty needs no entry copy, even if the loop never writes. On the
-    // unchanged edge require the same exclusive transfer as on a write.
+    /// Whether no iteration passes on the buffer as it came. A loop that
+    /// may never write its buffer is not worth a copy on entry.
+    fn changes_every_round(&self, body: RegionId, index: usize) -> bool {
+        let param = self.source.values(self.source.region(body).params)[index];
+        let mut rounds = self.continues.get(&body).into_iter().flatten();
+        rounds.all(|round| round.values[index] != param)
+    }
+
     fn carries_its_own(
         &self,
         body: RegionId,
         index: usize,
         carried: &Carried,
         known: &mut Fresh,
-        private: bool,
     ) -> bool {
-        let param = self.source.values(self.source.region(body).params)[index];
-        self.continues.get(&body).is_none_or(|rounds| {
-            rounds.iter().all(|Transfer { values, site }| {
-                (private
-                    || values[index] != param
-                    || (self.is_empty_list(self.initial(body, index).0)
-                        && self.rewrite(param) == Rewrite::Appending))
-                    && self.fresh(values[index], carried, known)
-                    && self.moved(values[index], *site)
-            })
-        })
+        let mut rounds = self.continues.get(&body).into_iter().flatten();
+        rounds.all(|Transfer { values, site }| self.passes(values[index], *site, carried, known))
     }
 }
 
