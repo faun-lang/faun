@@ -73,9 +73,12 @@ pub(crate) fn optimize_lowering(
     // Rounds written out cost their size, which a small machine cannot
     // spare.
     let wide = word.is_some_and(|word_bits| word_bits >= UNROLLING_WORD);
+    let ranged = wide.then(|| super::in_range::in_range(&reduced)).flatten();
+    watch("in-range", ranged.as_ref().unwrap_or(&reduced));
     let written = wide
-        .then(|| super::called_loops::called_loops(&reduced))
-        .flatten();
+        .then(|| super::called_loops::called_loops(ranged.as_ref().unwrap_or(&reduced)))
+        .flatten()
+        .or(ranged);
     watch("called-loops", written.as_ref().unwrap_or(&reduced));
     let unrolled = wide
         .then(|| super::unroll::unroll(written.as_ref().unwrap_or(&reduced)))

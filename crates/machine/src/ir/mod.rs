@@ -90,6 +90,7 @@ mod fronts;
 mod guarded_naturals;
 mod high_products;
 mod hoist;
+mod in_range;
 mod inactive;
 mod index_sums;
 mod joined_loads;
@@ -235,6 +236,8 @@ mod frame_tests;
 mod guarded_naturals_tests;
 #[cfg(test)]
 mod hoist_tests;
+#[cfg(test)]
+mod in_range_tests;
 #[cfg(test)]
 mod interpreter_tests;
 #[cfg(test)]
