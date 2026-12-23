@@ -19,6 +19,9 @@ and arguments are bytes.
 - **`compare` is byte order,** which is Unicode scalar order and not a
   dictionary's: `"Zebra" < "apple"`.
 
+**A literal may span lines.** It keeps each line break and every space, the
+indentation included.
+
 **A splice inserts text.** `"${x}"` inserts a `Str` as it is, and any other
 value as its `inspect()`. `\$` escapes. `pad_start` and
 `pad_end` pad, and `"${n}".pad_start(7)` pads what is not a `Str`. A
