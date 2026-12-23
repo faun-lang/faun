@@ -6,7 +6,8 @@ use super::{
 use crate::check::{Cause, Mismatch, TypedSpan};
 use crate::warnings::VisibleOwner;
 use faun_diagnostics::numerals::{self, Literal};
-use faun_diagnostics::{returns, types};
+use faun_diagnostics::returns;
+use faun_diagnostics::types::{self, Alike};
 
 /// The character that `numeral` writes, if a string can contain it as it is.
 fn plain_character(numeral: &PendingNumeral) -> Option<char> {
@@ -159,7 +160,7 @@ impl Checker<'_> {
     ) -> PassError {
         let reason = Mismatch::Conflict(types::Conflict::Incompatible);
         let error = self.mismatch(decimal.module, integer.span, &integer.ty, &float, &reason);
-        let error = types::between(error, types::Alike::Operands);
+        let error = types::between(error, Alike::Operands);
         types::because_of_value(error, decimal, Some(&show(float, &self.names)))
     }
 
@@ -177,6 +178,13 @@ impl Checker<'_> {
             let at = ModuleSite { span: used, ..at };
             let error = self.explain_recorded(error, at, Some(ty));
             return self.splice_text(error, ty);
+        }
+        if self.success(ty).is_some()
+            && let Some(&Cause::Equal(Alike::Operands, operand)) = self.work.causes.get(&at)
+        {
+            return types::result_as_operand(&shown)
+                .at(at.module, operand.span)
+                .rewritten(self.value_or_fallback().of(operand.span));
         }
         numerals::mismatch(literal(numeral.notation), &shown).at(numeral.module, numeral.span)
     }

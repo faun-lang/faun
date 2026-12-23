@@ -1,0 +1,8 @@
+next : List(Nat) -> Nat
+next(xs) -> (
+  n = xs.get(0) + 1
+  n
+)
+
+sum : (List(Nat), Nat) -> Nat
+sum(xs, n) -> xs.get(0) + n

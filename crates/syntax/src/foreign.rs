@@ -401,7 +401,35 @@ impl Unexpected<'_> {
         }
         Some(Loop {
             item: self.text_at(item),
-            list: self.code(list, self.operand_end(list)?)?,
+            list: self
+                .looped_numbers(list)
+                .or_else(|| Some(self.code(list, self.operand_end(list)?)?.to_owned()))?,
+        })
+    }
+
+    /// The list of the numbers in the `1..n`, `range(n)` or `range(1, n)`
+    /// that begins at `first`. The last one is `n - 1` in most languages.
+    fn looped_numbers(&self, first: usize) -> Option<String> {
+        let end = self.operand_end(first)?;
+        let (start, last) = if [end + 1, end + 2].map(|at| self.kind_at(at)) == [Kind::Dot; 2] {
+            let last = self.code(end + 3, self.operand_end(end + 3)?)?;
+            (self.code(first, end)?, last)
+        } else if self.text_at(first) == "range" && self.closing_of(first + 1) == Some(end) {
+            match self.split(first + 2, end, Kind::Comma).as_slice() {
+                [(only, last)] => ("0", self.code(*only, last.checked_sub(1)?)?),
+                [(start, comma), (last, close)] => (
+                    self.code(*start, comma.checked_sub(1)?)?,
+                    self.code(*last, close.checked_sub(1)?)?,
+                ),
+                _ => return None,
+            }
+        } else {
+            return None;
+        };
+        Some(if start == "0" {
+            format!("List.range({last})")
+        } else {
+            format!("List.range({last}).drop({start})")
         })
     }
 

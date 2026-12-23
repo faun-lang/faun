@@ -132,6 +132,13 @@ pub(crate) fn mentions(name: &str, field: &str) -> bool {
         .any(|word| word == field || field.strip_suffix('s') == Some(word))
 }
 
+/// Whether the method `name` reads a whole file in other languages.
+pub(crate) fn reads_a_file(name: &str) -> bool {
+    let name = snake_case(name);
+    let mut words = name.trim_end_matches('!').split('_');
+    words.any(|word| matches!(word, "read" | "load" | "contents" | "text" | "slurp"))
+}
+
 /// What a function or a value is for in the languages that have it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Purpose {
@@ -153,7 +160,7 @@ pub(crate) fn foreign_purpose(name: &str) -> Option<Purpose> {
         "assert" | "assert_eq" | "assert_equal" | "assertEquals" => Purpose::Assert,
         "range" => Purpose::Range,
         "int" | "atoi" | "parse_int" | "parseInt" => Purpose::Parse("Int"),
-        "float" | "double" | "parse_float" | "parseFloat" => Purpose::Parse("F64"),
+        "float" | "parse_float" | "parseFloat" => Purpose::Parse("F64"),
         "string" | "repr" => Purpose::Text,
         "open" | "read_file" | "readFile" => Purpose::Open,
         "input" | "gets" | "read_line" | "readline" => Purpose::Input,

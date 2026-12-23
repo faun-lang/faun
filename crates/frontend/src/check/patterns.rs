@@ -4,6 +4,7 @@ use super::{
     Ty, TypedSpan, UNDECLARED_CONSTRUCTOR, View, collect_pattern_locals, h, show,
 };
 use crate::diagnostic::{HasAdvice, defect};
+use faun_diagnostics::syntax::foreign;
 use faun_diagnostics::types::Expectation;
 use faun_diagnostics::{function_values, patterns, returns, types};
 
@@ -128,7 +129,11 @@ impl Checker<'_> {
             });
             self.finish_pending(marks, Finish::Binding)?;
             if matches!(self.env.infer.resolve(value).view(), View::Function(..)) {
-                return Err(function_values::named().at(module, binding.value.span));
+                let error = match self.call_without_parentheses(module, binding.value.span) {
+                    Some(call) => foreign::call_without_parentheses(&call),
+                    None => function_values::named(),
+                };
+                return Err(error.at(module, binding.value.span));
             }
             for local in bound {
                 let ty = locals[local.index()]

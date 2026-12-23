@@ -243,6 +243,12 @@ pub fn because_of_value(
     error.also(module, span, label)
 }
 
+/// The other operand is a number.
+#[must_use]
+pub fn result_as_operand(ty: &str) -> Message {
+    Message::new("this operand is a `Result`, not a number").label(format!("this is `{ty}`"))
+}
+
 /// What gives one of several values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {

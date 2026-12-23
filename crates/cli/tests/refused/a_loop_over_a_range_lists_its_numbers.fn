@@ -1,0 +1,11 @@
+main!(host) -> (
+  for i in 1..101 {
+    host.println!("${i}")
+  }
+  host.exit!(0)
+)
+
+show!(host, n) -> (
+  for i in range(n):
+    host.println!("${i}")
+)

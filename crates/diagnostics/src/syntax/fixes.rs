@@ -165,20 +165,20 @@ pub fn write_another_if() -> Fix {
 }
 
 /// What `for x in xs` goes through, and names each time.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Loop<'a> {
     pub item: &'a str,
-    pub list: &'a str,
+    pub list: String,
 }
 
 /// `for x in xs`.
 pub fn map_or_fold(written: Option<Loop<'_>>) -> Fix {
     let Loop { item, list } = written.unwrap_or(Loop {
         item: "x",
-        list: "xs",
+        list: "xs".to_owned(),
     });
     Fix(format!(
-        "call a list's method: `{list}.map(|{item}| …)`, `{list}.fold(start, |total, {item}| …)`, or `{list}.each!(|{item}| …)` for an effect"
+        "call a list's method: `{list}.map(|{item}| …)`, `.fold(start, |total, {item}| …)`, or `.each!(|{item}| …)` for an effect"
     ))
 }
 

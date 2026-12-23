@@ -475,17 +475,23 @@ impl Checker<'_> {
             return None;
         };
         let owner = self.constructor_owner(constructor)?;
-        let wrapper = self.declaration(owner)?.wrapper.as_ref()?;
-        let h::Type::Record(fields, false) = &wrapper.field else {
+        let data = self.declaration(owner)?;
+        let h::Type::Record(fields, false) = &data.wrapper.as_ref()?.field else {
             return None;
         };
+        let mut fields: Vec<_> = fields
+            .iter()
+            .map(|(field, _)| self.symbols.text(*field))
+            .collect();
+        let declared = self.declared_fields(data);
+        fields.sort_by_key(|field| declared.iter().position(|name| name == field));
         let values = (arguments.len() == fields.len()).then_some(arguments);
-        let written = fields.iter().enumerate().map(|(at, (field, _))| {
+        let written = fields.into_iter().enumerate().map(|(at, field)| {
             let value = values.map_or_else(
                 || "…".to_owned(),
                 |values| self.quoted(module, values[at].span),
             );
-            (self.symbols.text(*field), value)
+            (field, value)
         });
         Some(written.collect())
     }

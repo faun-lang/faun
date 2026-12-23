@@ -106,6 +106,19 @@ pub fn method_of_field(receiver: Span, field: &str, call: Span) -> Rewrite {
     }
 }
 
+/// `arguments` names the file, and `open` opens it on the receiver.
+#[must_use]
+pub fn open_first(receiver: Span, open: &str, arguments: Span) -> Rewrite {
+    Rewrite {
+        help: "open the file first, which returns a `Result`".to_owned(),
+        code: vec![
+            Piece::Receiver(receiver),
+            Piece::text(open),
+            Piece::Source(arguments),
+        ],
+    }
+}
+
 /// A tuple of `parts` parts has no field.
 #[must_use]
 pub fn destructure(tuple: Span, parts: usize) -> Rewrite {
@@ -453,9 +466,7 @@ pub fn because_of_given(error: PassError, given: Given, name: &str) -> PassError
 
 #[must_use]
 pub fn returns_other_type(name: &str, found: &str, expected: &str) -> Message {
-    Message::new(format!(
-        "`{name}` returns `{found}`, but this call needs `{expected}`"
-    ))
+    Message::new(format!("`{name}` returns `{found}`, not `{expected}`"))
 }
 
 /// The subject of a message about a type variable, which may have no name.

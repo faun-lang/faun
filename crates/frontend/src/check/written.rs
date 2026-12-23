@@ -1,8 +1,8 @@
 //! Places in the source text that the tree does not record, such as a field's
 //! name or a part of a pattern.
 
-use super::{Checker, Mismatch, ModuleId, ModuleSite, PassError, View};
-use crate::ast::Span;
+use super::{Checker, Mismatch, ModuleId, ModuleSite, PassError, View, h, n};
+use crate::ast::{self, Span};
 
 impl Checker<'_> {
     fn source_text(&self, module: ModuleId) -> &str {
@@ -17,6 +17,54 @@ impl Checker<'_> {
             return "…".to_owned();
         }
         code.to_owned()
+    }
+
+    /// `f(x, y)` for a function `f` that values follow on its line, as in
+    /// `f x y`.
+    pub(super) fn call_without_parentheses(&self, module: ModuleId, head: Span) -> Option<String> {
+        let source = self.source_text(module);
+        let mut arguments = Vec::new();
+        let mut end = head.end;
+        loop {
+            let rest = &source[end as usize..];
+            let spaces = rest.len() - rest.trim_start_matches(' ').len();
+            let start = end + u32::try_from(spaces).expect("a source has u32 offsets");
+            let begins = |expression: &h::Expr| expression.span.start == start;
+            let Some(argument) = self.program.find_expression(module, begins) else {
+                break;
+            };
+            arguments.push(self.quoted(module, argument.span));
+            end = argument.span.end;
+        }
+        let function = self.quoted(module, head);
+        (!arguments.is_empty()).then(|| format!("{function}({})", arguments.join(", ")))
+    }
+
+    /// The names of the record that `data` wraps, in the order it declares
+    /// them, which its type does not keep.
+    pub(super) fn declared_fields(&self, data: &n::Data) -> Vec<&str> {
+        let source = self.source_text(data.module);
+        let (module, _) = faun_syntax::parse_lenient(source);
+        let tree = &module.tree;
+        let declared = module.items.iter().find_map(|item| match item {
+            ast::Item::Data(written) if written.span == data.span => Some(written.representation),
+            _ => None,
+        });
+        let field = match declared {
+            Some(ast::DataRepresentation::Wrapper(field)) => Some(field),
+            Some(ast::DataRepresentation::Sum(constructors)) => tree[constructors]
+                .first()
+                .and_then(|only| tree[only.fields].first())
+                .copied(),
+            None => None,
+        };
+        match field.map(|field| &tree[field]) {
+            Some(ast::Type::Record { fields, .. }) => tree[*fields]
+                .iter()
+                .map(|field| field.name.text(source))
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// The code at the span before `end`, if it ends so.

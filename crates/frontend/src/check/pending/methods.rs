@@ -328,7 +328,8 @@ impl Checker<'_> {
         match self.similar_member(pending, receiver) {
             Some(similar) => error.did_you_mean(Some(&similar)),
             None => self
-                .of_fields(&error, pending, *receiver)
+                .read_unopened(&error, pending, *receiver)
+                .or_else(|| self.of_fields(&error, pending, *receiver))
                 .unwrap_or_else(|| self.name_members(error, pending, *receiver)),
         }
     }
@@ -350,6 +351,44 @@ impl Checker<'_> {
         let mut wrong = arguments.iter().filter(is_wrong);
         let only = wrong.next()?;
         wrong.next().is_none().then_some(only.span)
+    }
+
+    /// `files.read!(name)` or `host.read_file!(name)`, for a file that has
+    /// to be opened first.
+    fn read_unopened(
+        &self,
+        error: &PassError,
+        pending: &PendingMethod,
+        receiver: Ty,
+    ) -> Option<PassError> {
+        let opens = |ty: Ty| {
+            matches!(ty.view(), View::Named(owner, _)
+                if self.symbols.spelling(owner) == "Files" && self.has_method(owner, "open!"))
+        };
+        let places = pending.places.as_ref()?;
+        let member = places.member?;
+        if !spelling::reads_a_file(self.symbols.text(pending.name)) || pending.arguments.len() != 1
+        {
+            return None;
+        }
+        let open = if opens(receiver) {
+            ".open!"
+        } else {
+            let files = self.symbols.find("files")?;
+            let View::Function(_, ty) = self.declared_field_of(files, receiver)?.ty.view() else {
+                return None;
+            };
+            if !opens(ty) {
+                return None;
+            }
+            ".files.open!"
+        };
+        let arguments = Span {
+            start: member.end,
+            end: pending.span.end,
+        };
+        let call = methods::open_first(places.receiver, open, arguments);
+        Some(error.clone().rewritten(call))
     }
 
     /// Say which fields of the receiver have the method, or one that its name
@@ -1585,8 +1624,9 @@ impl Checker<'_> {
         }
         let TypePair { expected, found } =
             show_pair(result, self.env.infer.resolve(returned), &self.names);
-        methods::returns_other_type(self.symbols.text(pending.name), &found, &expected)
-            .at(at.module, at.span)
+        let error = methods::returns_other_type(self.symbols.text(pending.name), &found, &expected)
+            .at(at.module, at.span);
+        self.convert(error, returned, result)
     }
 
     pub(in crate::check) fn miscounted_method(
