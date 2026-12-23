@@ -747,7 +747,7 @@ repeated(bytes, at, node, once) -> (
       (high, end) = number(bytes, after + 1, Error({}))
       if bytes.get(end) != Ok('}') return Error({at, problem: BadRepeat})
       if high is Ok(high) & high < low return Error({at, problem: BadRepeat})
-      repeated(bytes, end + 1, times(node, low, high.map_error(|_| Unbounded)), True)
+      repeated(bytes, end + 1, times(node, low, high.set_error(Unbounded)), True)
     )
     _ then Error({at, problem: BadRepeat})
   )

@@ -83,7 +83,7 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
   get!(Database(files, dirs), name) -> (
     valid_name(name) else return Error(InvalidName)
     bytes = first_reading!(files, dirs, name)?
-    TimeZone.of_tzif(name, bytes).map_error(|_| Malformed)
+    TimeZone.of_tzif(name, bytes).set_error(Malformed)
   )
 )
 
@@ -278,7 +278,7 @@ first_change(tz, now, low, high) -> (
 
 # What an opened file holds, and the file closed.
 contents! : Result(InputFile, OpenError) => Result(List(U8), TzifError)
-contents!(Ok(file)) -> close_after!(file, |input| input.read_all!()).map_error(|_| Unread)
+contents!(Ok(file)) -> close_after!(file, |input| input.read_all!()).set_error(Unread)
 contents!(Error(error)) -> Error(Unreadable(error))
 
 # Reading TZif ---------------------------------------------------------------
