@@ -5,20 +5,26 @@
 //! that tests it. Threading those edges turns `count < most & …` into the
 //! comparison and a conditional jump, with no number written and tested.
 //!
-//! A block is passed through only if nothing it writes, its parameters
-//! included, is read outside it, and all it does is arithmetic with no effect.
-//! An edge moves only where the walk decided a branch.
+//! A block is passed through only if all it does is arithmetic with no effect.
+//! An edge moves only where the walk decided a branch, and only to where
+//! nothing written on the way, parameters included, is still to be read. A
+//! number tested for one side and again beyond the other is so tested once,
+//! however many sides it has.
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{BlockDraft, Draft, Immediate, Inst, Opcode, append};
 use crate::Register;
 use crate::registers::{Terminator, VReg};
-use barb::index::{Pool, Range};
+use barb::index::{Pool, Range, index};
 
 use crate::registers::{BlockId, InstId};
 
+index!(ReadId);
+
 const STEPS: usize = 8;
+/// The most blocks a value is followed through to find where it is wanted.
+const MOST_LIVE: usize = 64;
 
 enum Evaluation {
     Known(Carried),
@@ -41,8 +47,61 @@ enum Carried {
 
 struct Facts {
     numbers: HashMap<VReg, u64>,
-    outside: Vec<bool>,
     entries: Vec<bool>,
+}
+
+/// Where the values read outside the blocks that write them are still to be
+/// read. An edge moved past the blocks that only test a number makes no value
+/// live anywhere it was not, so what held before the first moved holds after.
+#[derive(Default)]
+struct Wanted {
+    home: Vec<Option<BlockId>>,
+    /// The blocks reading each value that is not theirs, linked from
+    /// `newest` by the place of the one before.
+    readers: Pool<ReadId, (BlockId, Option<ReadId>)>,
+    newest: Vec<Option<ReadId>>,
+    incoming: Vec<Vec<BlockId>>,
+    /// The blocks each value asked of is live into, unless they are many.
+    live: HashMap<VReg, Option<HashSet<BlockId>>>,
+}
+
+impl Wanted {
+    fn read(&mut self, value: VReg, by: BlockId) {
+        let newest = &mut self.newest[value.index()];
+        let again = newest.is_some_and(|at| self.readers[at].0 == by);
+        if self.home[value.index()] != Some(by) && !again {
+            *newest = Some(self.readers.push((by, *newest)));
+        }
+    }
+
+    /// Whether a block other than the one writing it reads `value`. A number
+    /// written for an edge that moved is read by that edge alone.
+    fn outside(&self, value: VReg) -> bool {
+        self.newest.get(value.index()).is_some_and(Option::is_some)
+    }
+
+    fn live_into(&mut self, value: VReg, block: BlockId) -> bool {
+        let blocks = self.live.entry(value).or_insert_with(|| {
+            let mut live = HashSet::default();
+            let mut waiting = Vec::new();
+            let mut next = self.newest[value.index()];
+            while let Some(at) = next {
+                let (by, before) = self.readers[at];
+                waiting.push(by);
+                next = before;
+            }
+            while let Some(block) = waiting.pop() {
+                if Some(block) != self.home[value.index()] && live.insert(block) {
+                    if live.len() > MOST_LIVE {
+                        return None;
+                    }
+                    waiting.extend(&self.incoming[block.index()]);
+                }
+            }
+            Some(live)
+        });
+        blocks.as_ref().is_none_or(|live| live.contains(&block))
+    }
 }
 
 struct Edge {
@@ -64,9 +123,9 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         }
         let facts = Facts {
             numbers: self.numbers(),
-            outside: self.read_outside(),
             entries,
         };
+        let mut wanted = self.wanted();
         let mut changed = false;
         for at in 0..self.blocks.len() {
             let block = BlockId::at(at);
@@ -76,9 +135,9 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
             let known = constant_branch(&terminator, &facts.numbers);
             let moved = match known.unwrap_or(terminator) {
                 Terminator::Jump { target, args } => self
-                    .follow_edge(block, target, args, &facts)
+                    .follow_edge(block, target, args, &facts, &mut wanted)
                     .map(|Edge { target, args }| Terminator::Jump { target, args })
-                    .or_else(|| self.inline_branch(target, args, &facts.outside)),
+                    .or_else(|| self.inline_branch(target, args, &wanted)),
                 Terminator::Branch {
                     condition,
                     allowed,
@@ -87,8 +146,10 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
                     else_target,
                     else_args,
                 } => {
-                    let then_side = self.follow_edge(block, then_target, then_args, &facts);
-                    let else_side = self.follow_edge(block, else_target, else_args, &facts);
+                    let then_side =
+                        self.follow_edge(block, then_target, then_args, &facts, &mut wanted);
+                    let else_side =
+                        self.follow_edge(block, else_target, else_args, &facts, &mut wanted);
                     (then_side.is_some() || else_side.is_some()).then(|| {
                         let Edge {
                             target: then_target,
@@ -132,7 +193,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         &mut self,
         target: BlockId,
         args: Range,
-        outside: &[bool],
+        wanted: &Wanted,
     ) -> Option<Terminator<R>> {
         let block = &self.blocks[target];
         let Some(Terminator::Branch {
@@ -146,8 +207,8 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         else {
             return None;
         };
-        let read_outside = |param: &VReg| outside.get(param.index()).copied().unwrap_or(true);
-        if !block.instructions.is_empty() || block.params.iter().any(read_outside) {
+        if !block.instructions.is_empty() || block.params.iter().any(|&param| wanted.outside(param))
+        {
             return None;
         }
         let argument_of: HashMap<VReg, VReg> = block
@@ -185,60 +246,59 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
             .collect()
     }
 
-    #[expect(clippy::too_many_lines, reason = "one walk over every kind of read")]
-    fn read_outside(&self) -> Vec<bool> {
-        let mut home = vec![None; self.widths.len()];
+    /// The block that writes each value.
+    fn homes(&self) -> Vec<Option<BlockId>> {
+        let mut homes = vec![None; self.widths.len()];
         for (id, block) in self.blocks.iter_enumerated() {
-            for &param in &block.params {
-                home[param.index()] = Some(id);
-            }
-            for &inst in &block.instructions {
-                if let Some(result) = self.instructions[inst].result {
-                    home[result.index()] = Some(id);
-                }
+            let results = block.instructions.iter();
+            let results = results.filter_map(|&inst| self.instructions[inst].result);
+            for value in block.params.iter().copied().chain(results) {
+                homes[value.index()] = Some(id);
             }
         }
-        let mut outside = vec![false; self.widths.len()];
-        let mut read = |value: VReg, by: BlockId| {
-            if home[value.index()] != Some(by) {
-                outside[value.index()] = true;
-            }
+        homes
+    }
+
+    fn wanted(&self) -> Wanted {
+        let mut wanted = Wanted {
+            home: self.homes(),
+            newest: vec![None; self.widths.len()],
+            incoming: vec![Vec::new(); self.blocks.len()],
+            ..Wanted::default()
         };
         for (id, block) in self.blocks.iter_enumerated() {
-            for &inst in &block.instructions {
-                for &operand in &self.operands[self.instructions[inst].operands.range()] {
-                    read(operand, id);
+            let mut read = |values: Range| {
+                for &value in &self.operands[values.range()] {
+                    wanted.read(value, id);
                 }
+            };
+            for &inst in &block.instructions {
+                read(self.instructions[inst].operands);
             }
             match block.terminator {
-                Some(Terminator::Jump { args, .. }) => {
-                    for &arg in &self.operands[args.range()] {
-                        read(arg, id);
-                    }
+                Some(Terminator::Jump { target, args }) => {
+                    read(args);
+                    wanted.incoming[target.index()].push(id);
                 }
                 Some(Terminator::Branch {
                     condition,
+                    then_target,
                     then_args,
+                    else_target,
                     else_args,
                     ..
                 }) => {
-                    read(condition, id);
-                    for &arg in self.operands[then_args.range()]
-                        .iter()
-                        .chain(&self.operands[else_args.range()])
-                    {
-                        read(arg, id);
-                    }
+                    read(then_args);
+                    read(else_args);
+                    wanted.read(condition, id);
+                    wanted.incoming[then_target.index()].push(id);
+                    wanted.incoming[else_target.index()].push(id);
                 }
-                Some(Terminator::Return { values, .. }) => {
-                    for &value in &self.operands[values.range()] {
-                        read(value, id);
-                    }
-                }
+                Some(Terminator::Return { values, .. }) => read(values),
                 Some(Terminator::Halt) | None => {}
             }
         }
-        outside
+        wanted
     }
 
     #[expect(
@@ -250,13 +310,9 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         from: BlockId,
         target: BlockId,
         args: Range,
-        facts: &Facts,
+        Facts { numbers, entries }: &Facts,
+        wanted: &mut Wanted,
     ) -> Option<Edge> {
-        let Facts {
-            numbers,
-            outside,
-            entries,
-        } = facts;
         let mut carried: Vec<Carried> = self.operands[args.range()]
             .iter()
             .map(|&value| match numbers.get(&value) {
@@ -270,19 +326,17 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
             .collect();
         let mut at = target;
         let mut landing = None;
+        let mut known: HashMap<VReg, Option<Carried>> = HashMap::default();
+        let mut escaping = Vec::new();
         for _ in 0..STEPS {
             if at == from || entries[at.index()] {
                 break;
             }
             let block = &self.blocks[at];
-            let mut known: HashMap<VReg, Option<Carried>> = HashMap::default();
             for (&param, &value) in block.params.iter().zip(&carried) {
                 known.insert(param, Some(value));
             }
-            let outside = |value: VReg| outside.get(value.index()).copied().unwrap_or(true);
-            if block.params.iter().any(|&param| outside(param)) {
-                break;
-            }
+            escaping.extend(block.params.iter().filter(|&&param| wanted.outside(param)));
             let mut passable = true;
             for &inst in &block.instructions {
                 let inst = self.instructions[inst];
@@ -290,11 +344,10 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
                     passable = false;
                     break;
                 };
-                if outside(result) {
-                    passable = false;
-                    break;
+                if wanted.outside(result) {
+                    escaping.push(result);
                 }
-                match self.evaluate(inst, &known) {
+                match self.evaluate(inst, &known, numbers) {
                     Evaluation::Known(value) => known.insert(result, Some(value)),
                     Evaluation::Unknown => known.insert(result, None),
                     Evaluation::Stops => {
@@ -343,7 +396,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
             };
             carried = next_carried;
             at = next;
-            if decides {
+            if decides && !escaping.iter().any(|&value| wanted.live_into(value, at)) {
                 landing = Some(Landing {
                     target: at,
                     values: carried.clone(),
@@ -372,11 +425,17 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         })
     }
 
-    fn evaluate(&self, inst: Inst<X>, known: &HashMap<VReg, Option<Carried>>) -> Evaluation {
+    fn evaluate(
+        &self,
+        inst: Inst<X>,
+        known: &HashMap<VReg, Option<Carried>>,
+        numbers: &HashMap<VReg, u64>,
+    ) -> Evaluation {
         let operands = &self.operands[inst.operands.range()];
         let number = |at: usize| match known.get(&operands[at]) {
             Some(Some(Carried::Number { number, .. })) => Some(*number),
-            _ => None,
+            Some(_) => None,
+            None => numbers.get(&operands[at]).copied(),
         };
         let Some(result) = inst.result else {
             return Evaluation::Stops;
