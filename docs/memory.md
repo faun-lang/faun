@@ -60,7 +60,8 @@ where it lies. Anything shared is copied first.
 The compiler makes a count of one more common: it moves a pure read before
 the write that would invalidate it, and empties an element of a list while
 it is changed, so the element is unshared too. Where a buffer is known to be
-unshared, the test is left out.
+unshared, the test is left out. That is followed through calls: a parameter is
+unshared where every caller passes a list it does not use again.
 
 A program keeps this by letting an old value die: bind the name again,
 `order = order.append(x)`. A `snapshot = order` that is read later makes the

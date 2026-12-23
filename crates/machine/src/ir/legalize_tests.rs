@@ -3176,24 +3176,32 @@ fn large(b: &mut Builder, n: u64) -> ValueId {
     b.binary(Binary::Add, sum, n)
 }
 
-/// How often a routine is called to give up an element of one natural
-/// written back as read and `others` more written afresh, in a buffer
-/// nothing else holds.
-fn gives_up_beside_a_kept_claim(others: u64) -> u64 {
-    let (mut source, main) = test_support::program("main");
-    let list = Class::Buffer(BUFFERS);
-    let classes: Vec<_> = (0..=others).map(|_| Class::Natural).collect();
-    let renew = source.declare("renew", &[list, Class::Word], &[list, Class::Word]);
+/// A function writing back the first natural of a list's one element as
+/// read, and the others afresh.
+fn declare_renew(source: &mut Program, classes: &[Class]) -> FunctionId {
+    let list = [Class::Buffer(BUFFERS), Class::Word];
+    let renew = source.declare("renew", &list, &list);
     source.define(renew, |b, args| {
-        let shape = b.shape(&classes);
+        let shape = b.shape(classes);
         let (zero, one) = (b.constant(Class::Word, 0), b.constant(Class::Word, 1));
         let at = BufferPosition::new(args[0], args[1]);
         let mut fields = vec![b.buffer_field(Class::Natural, shape, at, 0)];
-        fields.extend((0..others).map(|n| large(b, 10 + n)));
+        fields.extend((10..).take(classes.len() - 1).map(|n| large(b, n)));
         let sequence = BufferSlice::new(args[0], args[1], one);
         let written = b.buffer_replace(sequence, zero, shape, &fields);
         b.ret(&written);
     });
+    renew
+}
+
+/// How often a routine is called to give up an element of one natural
+/// written back as read and `others` more written afresh, in a buffer
+/// nothing else holds. A call never made passes a shared one, so that the
+/// count is tested.
+fn gives_up_beside_a_kept_claim(others: u64) -> u64 {
+    let (mut source, main) = test_support::program("main");
+    let classes: Vec<_> = (0..=others).map(|_| Class::Natural).collect();
+    let renew = declare_renew(&mut source, &classes);
     source.define(main, |b, _| {
         let shape = b.shape(&classes);
         let fields: Vec<_> = (0..=others).map(|n| large(b, n)).collect();
@@ -3204,6 +3212,16 @@ fn gives_up_beside_a_kept_claim(others: u64) -> u64 {
         let at = BufferPosition::new(renewed[0], renewed[1]);
         let first = b.buffer_field(Class::Natural, shape, at, 0);
         let same = b.compare(Relation::Equal, first, fields[0]);
+        b.if_(
+            same,
+            &[],
+            |b| b.yield_(&[]),
+            |b| {
+                b.call(renew, &renewed);
+                b.buffer_field(Class::Natural, shape, at, 0);
+                b.yield_(&[]);
+            },
+        );
         b.ret(&[same]);
     });
     let config = Config {

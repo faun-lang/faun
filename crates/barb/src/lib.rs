@@ -105,6 +105,7 @@ pub use signed::{SignedSum, SignedTerm};
 
 pub use budget::LimitExceeded;
 pub use builder::Builder;
+pub use calls::rounds;
 pub use constant::{
     Constant, ConstantView, ConstructionError, ConstructorView, NaturalView, SpineView, TooWide,
     Value,

@@ -372,7 +372,8 @@ fn unshared_sorted_map_updates_its_values_in_place() {
 /// A count is the second word of a buffer, `Words(1)`.
 const COUNT: Pattern = Pattern::At(Offset::Words(1));
 
-/// `walk` is called twice, so it stays a function.
+/// `walk` is called twice, so it stays a function, and passed one list both
+/// times, so it cannot take its list to be unshared.
 fn emitted_loop(step: &str) -> Emitted {
     Emitted::of(
         Stage::Target,
@@ -383,7 +384,8 @@ fn emitted_loop(step: &str) -> Emitted {
             main!(host) -> (
               args = host.args!()
               n = args.size()
-              host.exit!(U8.wrap(walk(walk(List.repeat(U32.wrap(n), n + 40), 0, 1), 1, 2).sum()))
+              marks = List.repeat(U32.wrap(n), n + 40)
+              host.exit!(U8.wrap(walk(marks, 0, 1).sum() + walk(marks, 1, 2).sum()))
             )
             "
         ),
@@ -439,7 +441,7 @@ fn loop_appending_to_a_list_it_hands_on_reads_the_count_each_time() {
 /// `stamp` calls itself twice, so it stays a function, and every caller
 /// passes it an unshared list.
 #[test]
-fn gap_function_replacing_elements_reads_no_count() {
+fn function_every_caller_passes_an_unshared_list_reads_no_count() {
     let emitted = Emitted::of(
         Stage::Target,
         "
@@ -455,7 +457,7 @@ fn gap_function_replacing_elements_reads_no_count() {
         ",
     );
     let stamp = emitted.function("stamp");
-    assert_gap(stamp.count(COUNT) == 0, &stamp);
+    assert_eq!(stamp.count(COUNT), 0, "{stamp:?}");
 }
 
 /// Every caller starts `walk` with the empty list, which has no room, so
