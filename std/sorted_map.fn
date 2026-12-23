@@ -21,7 +21,7 @@ export {SortedMap}
 #
 # Keys that compare `Eq` by `compare` identify the same entry. See also `Map`
 # for entries in insertion order.
-SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
+SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), U8)].(
   # The empty map.
   empty : SortedMap(k, v)
   empty = Tip
@@ -100,9 +100,7 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   #
   # See also `update` and `update_or`.
   insert : (SortedMap(k, v), k, v) -> SortedMap(k, v) where Ordered(k)
-  insert(Tip, key, value) -> Bin(Tip, key, value, Tip, 1)
-  insert(Bin(left, found, existing, right, depth), key, value) ->
-    inserted_at(key.compare(found), left, found, existing, right, depth, key, value)
+  insert(map, key, value) -> bound(map, key, |_| value)
   expect SortedMap.empty.insert(2, "b").insert(1, "a").insert(2, "c").to_list() == [(1, "a"), (2, "c")]
   expect SortedMap.empty.insert(1, "a").get(1) == Ok("a")
 
@@ -130,9 +128,7 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   #
   # See also `update`.
   update_or : (SortedMap(k, v), k, v, v -> v) -> SortedMap(k, v) where Ordered(k)
-  update_or(map, key, missing, change) ->
-    if contains(map, key) then update(map, key, change)
-    else insert(map, key, change(missing))
+  update_or(map, key, missing, change) -> bound(map, key, |found| change(found.ok_or(missing)))
   expect SortedMap.of_list([("a", 2)]).update_or("a", 10, |n| n + 1).get("a") == Ok(3)
   expect SortedMap.empty.update_or("a", 10, |n| n + 1).get("a") == Ok(11)
 
@@ -228,52 +224,32 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   expect SortedMap.counted(["b", "a", "b"]).inspect() == "SortedMap.of_list([(\"a\", 1), (\"b\", 2)])"
 )
 
-height : SortedMap(k, v) -> Nat
+# An AVL tree of every entry memory could hold is far less than 256 high.
+height : SortedMap(k, v) -> U8
 height(Tip) -> 0
 height(Bin(_, _, _, _, depth)) -> depth
 
 node : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
 node(left, key, value, right) -> Bin(left, key, value, right, height(left).max(height(right)) + 1)
 
-# Rebuild a node whose children differ in height by at most one more than
-# AVL allows (one child just grew by one), restoring the invariant with the
-# classic single or double rotation toward the lighter side.
-balanced : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
-balanced(left, key, value, right)
-  if height(right) + 1 < height(left) then rotate_right(left, key, value, right)
-  if height(left) + 1 < height(right) then rotate_left(left, key, value, right)
-  else node(left, key, value, right)
+# The node of `left`, `key`, `value` and `right`, where `left` may be up to two
+# higher than `right`: a single or double rotation restores the balance.
+lean_left : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
+lean_left(Bin(outer, pivot, held, inner, depth), key, value, right) if depth > height(right) + 1 then (
+  if inner is Bin(near, middle, kept, far, _) & height(inner) > height(outer)
+    then node(node(outer, pivot, held, near), middle, kept, node(far, key, value, right))
+    else node(outer, pivot, held, node(inner, key, value, right))
+)
+lean_left(left, key, value, right) -> node(left, key, value, right)
 
-# The left child grew. A heavier-or-level inner-left rotates once; a heavier
-# inner-right needs the double rotation through it.
-rotate_right : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
-rotate_right(Tip, key, value, right) -> node(Tip, key, value, right)
-rotate_right(Bin(inner_left, pivot_key, pivot_value, inner_right, _), key, value, right) if height(inner_right) <= height(inner_left) then
-  node(inner_left, pivot_key, pivot_value, node(inner_right, key, value, right))
-rotate_right(Bin(inner_left, pivot_key, pivot_value, Tip, depth), key, value, right) ->
-  node(Bin(inner_left, pivot_key, pivot_value, Tip, depth), key, value, right)
-rotate_right(Bin(inner_left, pivot_key, pivot_value, Bin(middle_left, middle_key, middle_value, middle_right, _), _), key, value, right) ->
-  node(
-    node(inner_left, pivot_key, pivot_value, middle_left),
-    middle_key,
-    middle_value,
-    node(middle_right, key, value, right),
-  )
-
-# The mirror image: the right child grew.
-rotate_left : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
-rotate_left(left, key, value, Tip) -> node(left, key, value, Tip)
-rotate_left(left, key, value, Bin(inner_left, pivot_key, pivot_value, inner_right, _)) if height(inner_left) <= height(inner_right) then
-  node(node(left, key, value, inner_left), pivot_key, pivot_value, inner_right)
-rotate_left(left, key, value, Bin(Tip, pivot_key, pivot_value, inner_right, depth)) ->
-  node(left, key, value, Bin(Tip, pivot_key, pivot_value, inner_right, depth))
-rotate_left(left, key, value, Bin(Bin(middle_left, middle_key, middle_value, middle_right, _), pivot_key, pivot_value, inner_right, _)) ->
-  node(
-    node(left, key, value, middle_left),
-    middle_key,
-    middle_value,
-    node(middle_right, pivot_key, pivot_value, inner_right),
-  )
+# The mirror image: `right` may be up to two higher than `left`.
+lean_right : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
+lean_right(left, key, value, Bin(inner, pivot, held, outer, depth)) if depth > height(left) + 1 then (
+  if inner is Bin(near, middle, kept, far, _) & height(inner) > height(outer)
+    then node(node(left, key, value, near), middle, kept, node(far, pivot, held, outer))
+    else node(node(left, key, value, inner), pivot, held, outer)
+)
+lean_right(left, key, value, right) -> node(left, key, value, right)
 
 # The comparison's verdict walks left, stops, or walks right. The
 # children arrive straight from `get`'s pattern, so each walk descends.
@@ -282,24 +258,23 @@ got(Lt, left, _, _, key) -> SortedMap.get(left, key)
 got(Eq, _, value, _, _) -> Ok(value)
 got(Gt, _, _, right, key) -> SortedMap.get(right, key)
 
-# The comparison's verdict replaces in place or descends, rebalancing the
-# grown side. The node arrives as its pieces, and the recursion goes into
-# a child.
-inserted_at : (Order, SortedMap(k, v), k, v, SortedMap(k, v), Nat, k, v) -> SortedMap(k, v) where Ordered(k)
-inserted_at(Eq, left, _, _, right, depth, key, value) -> Bin(left, key, value, right, depth)
-inserted_at(Lt, left, found, existing, right, _, key, value) ->
-  balanced(SortedMap.insert(left, key, value), found, existing, right)
-inserted_at(Gt, left, found, existing, right, _, key, value) ->
-  balanced(left, found, existing, SortedMap.insert(right, key, value))
+# The map with `key` bound to what `value` returns for the value it has.
+bound : (SortedMap(k, v), k, Result(v, [Missing]) -> v) -> SortedMap(k, v) where Ordered(k)
+bound(Tip, key, value) -> Bin(Tip, key, value(Error(Missing)), Tip, 1)
+bound(Bin(left, found, existing, right, depth), key, value) -> key.compare(found) is (
+  Lt then lean_left(bound(left, key, value), found, existing, right)
+  Eq then Bin(left, key, value(Ok(existing)), right, depth)
+  Gt then lean_right(left, found, existing, bound(right, key, value))
+)
 
 # The comparison's verdict removes here or descends, rebalancing the side
 # that did not shrink. The node arrives as its pieces, as for `inserted_at`,
 # and the recursion goes into a child.
 removed_at : (Order, SortedMap(k, v), k, v, SortedMap(k, v), k) -> SortedMap(k, v) where Ordered(k)
 removed_at(Lt, left, found, value, right, key) ->
-  balanced(SortedMap.remove(left, key), found, value, right)
+  lean_right(SortedMap.remove(left, key), found, value, right)
 removed_at(Gt, left, found, value, right, key) ->
-  balanced(left, found, value, SortedMap.remove(right, key))
+  lean_left(left, found, value, SortedMap.remove(right, key))
 removed_at(Eq, left, _, _, right, _) -> joined(left, right)
 
 # The two children of a removed node as one tree. Every key on the left is
@@ -310,7 +285,7 @@ joined : (SortedMap(k, v), SortedMap(k, v)) -> SortedMap(k, v)
 joined(left, Tip) -> left
 joined(left, Bin(inner_left, key, value, inner_right, _)) -> (
   ((least, least_value), rest) = split_smallest(inner_left, key, value, inner_right)
-  balanced(left, least, least_value, rest)
+  lean_left(left, least, least_value, rest)
 )
 
 # The smallest entry of the node `(left, key, value, right)` and that node
@@ -320,7 +295,7 @@ split_smallest : (SortedMap(k, v), k, v, SortedMap(k, v)) -> ((k, v), SortedMap(
 split_smallest(Tip, key, value, right) -> ((key, value), right)
 split_smallest(Bin(inner_left, inner_key, inner_value, inner_right, _), key, value, right) -> (
   (least, rest) = split_smallest(inner_left, inner_key, inner_value, inner_right)
-  (least, balanced(rest, key, value, right))
+  (least, lean_right(rest, key, value, right))
 )
 
 
