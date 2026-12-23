@@ -21,7 +21,7 @@
       # The command is one crate of several, and its manifest is the one
       # place it is named. The version is the workspace's, being every
       # crate's.
-      cargoToml = builtins.fromTOML (builtins.readFile ./crates/cli/Cargo.toml);
+      cargoToml = builtins.fromTOML (builtins.readFile ./src/cli/Cargo.toml);
       workspace = builtins.fromTOML (builtins.readFile ./Cargo.toml);
       # Shared by the package checks and the full test shell.
       testTools =

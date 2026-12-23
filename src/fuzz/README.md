@@ -35,6 +35,6 @@ that something else still holds, since that is where counts go wrong.
 
 **A finding** is a directory under `fuzz-findings`, with the program, a
 smaller one that fails the same way, and both outputs. When it is fixed, the
-small one moves to `crates/cli/tests/found`, which the tests run on every
+small one moves to `src/cli/tests/found`, which the tests run on every
 target. Until then it can wait in `known`, with a line `# fails: TEXT`, and
 no longer fails a run.

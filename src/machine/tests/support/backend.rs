@@ -247,7 +247,7 @@ const SIZES: &[(&str, [isize; 3])] = &[
 ];
 
 /// The `crates` directory, found from whichever crate includes this file:
-/// `machine` itself, or a target under `crates/targets`.
+/// `machine` itself, or a target under `src/targets`.
 fn crates() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()

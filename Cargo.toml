@@ -1,17 +1,17 @@
 [workspace]
 members = [
-  "crates/barb",
-  "crates/cli",
-  "crates/diagnostics",
-  "crates/driver",
-  "crates/frontend",
-  "crates/fuzz",
-  "crates/machine",
-  "crates/regalloc",
-  "crates/syntax",
-  "crates/targets/*",
+  "src/barb",
+  "src/cli",
+  "src/diagnostics",
+  "src/driver",
+  "src/frontend",
+  "src/fuzz",
+  "src/machine",
+  "src/regalloc",
+  "src/syntax",
+  "src/targets/*",
 ]
-default-members = ["crates/cli"]
+default-members = ["src/cli"]
 resolver = "3"
 
 [workspace.package]
@@ -26,18 +26,18 @@ num-traits = "0.2"
 rustc-hash = "2.1.3"
 serde = { version = "1.0.230", features = ["derive"] }
 
-faun-aarch64 = { path = "crates/targets/aarch64", version = "0.1.0" }
-faun-armv6m = { path = "crates/targets/armv6m", version = "0.1.0" }
-faun-barb = { path = "crates/barb", version = "0.1.0" }
-faun-diagnostics = { path = "crates/diagnostics", version = "0.1.0" }
-faun-driver = { path = "crates/driver", version = "0.1.0" }
-faun-frontend = { path = "crates/frontend", version = "0.1.0" }
-faun-machine = { path = "crates/machine", version = "0.1.0" }
-faun-mos6502 = { path = "crates/targets/mos6502", version = "0.1.0" }
-faun-regalloc = { path = "crates/regalloc", version = "0.1.0" }
-faun-syntax = { path = "crates/syntax", version = "0.1.0" }
-faun-wasm32 = { path = "crates/targets/wasm32", version = "0.1.0" }
-faun-x86-64 = { path = "crates/targets/x86-64", version = "0.1.0" }
+faun-aarch64 = { path = "src/targets/aarch64", version = "0.1.0" }
+faun-armv6m = { path = "src/targets/armv6m", version = "0.1.0" }
+faun-barb = { path = "src/barb", version = "0.1.0" }
+faun-diagnostics = { path = "src/diagnostics", version = "0.1.0" }
+faun-driver = { path = "src/driver", version = "0.1.0" }
+faun-frontend = { path = "src/frontend", version = "0.1.0" }
+faun-machine = { path = "src/machine", version = "0.1.0" }
+faun-mos6502 = { path = "src/targets/mos6502", version = "0.1.0" }
+faun-regalloc = { path = "src/regalloc", version = "0.1.0" }
+faun-syntax = { path = "src/syntax", version = "0.1.0" }
+faun-wasm32 = { path = "src/targets/wasm32", version = "0.1.0" }
+faun-x86-64 = { path = "src/targets/x86-64", version = "0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,4 +1,4 @@
-//! Tests that need no Windows. `crates/cli/tests/windows.rs` runs programs.
+//! Tests that need no Windows. `src/cli/tests/windows.rs` runs programs.
 
 use faun_machine::targets::Target;
 

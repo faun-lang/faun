@@ -30,7 +30,7 @@ bless:
     FAUN_BLESS=1 cargo nextest run --locked -p faun --test refused
     FAUN_BLESS=1 cargo nextest run --locked -p faun --test compiler barb_recognition::float_table_matches_standard
 
-# Compare random programs across targets (see crates/fuzz/README.md)
+# Compare random programs across targets (see src/fuzz/README.md)
 [positional-arguments]
 fuzz *args:
     cargo build --locked --release -q -p faun -p faun-fuzz

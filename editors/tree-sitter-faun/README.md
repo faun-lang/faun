@@ -3,7 +3,7 @@
 A tree-sitter grammar for Faun, for editors: Helix highlights, indents, and
 selects by it.
 
-`grammar.js` ports `crates/syntax/src/grammar.ebnf` rule for rule. What the
+`grammar.js` ports `src/syntax/src/grammar.ebnf` rule for rule. What the
 compiler's lexer reads by looking past a token, `src/scanner.c` reads here:
 whether a name's `!` makes it an effect's, and that a splice contains no
 string, brace or comment. Lines stay flat, as in the EBNF, so a clause's body is the lines after it rather than a

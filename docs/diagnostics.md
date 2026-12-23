@@ -3,9 +3,9 @@
 An error says what is wrong with the reader's code and what to type
 instead. For many readers it is the first page of Faun's manual they see.
 
-Every sentence is written in [`crates/diagnostics`](../crates/diagnostics),
+Every sentence is written in [`src/diagnostics`](../src/diagnostics),
 a file per topic. The whole output for a program is in
-`crates/cli/tests/refused`, `refused_syntax` or `warned`, beside the program.
+`src/cli/tests/refused`, `refused_syntax` or `warned`, beside the program.
 Run `just bless` to rewrite them, then read the diff aloud.
 
 ## Error, warning or lint
@@ -138,7 +138,7 @@ word for how the compiler or its types work.
 
 ## What is checked
 
-What makes a message from text is private to `crates/diagnostics`, and in a
+What makes a message from text is private to `src/diagnostics`, and in a
 debug build it stops at one that breaks a rule a machine can check: person,
 capitals, full stops, length and the words no message uses. The tests of the
 programs above run a debug build. The rest is for whoever reads the diff.

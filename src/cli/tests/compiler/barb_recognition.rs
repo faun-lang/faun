@@ -586,7 +586,7 @@ fn float_table_matches_standard() {
     );
 }
 
-const STALE: &str = "Barb's table of the standard's float code (crates/barb/src/floats/known.rs) \
+const STALE: &str = "Barb's table of the standard's float code (src/barb/src/floats/known.rs) \
      is stale, so this operation would run as the software routine on x86-64: \
      run `just bless` (FAUN_BLESS=1 cargo nextest run -p faun --test compiler \
      barb_recognition::float_table_matches_standard) and read the diff";
