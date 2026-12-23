@@ -66,23 +66,6 @@ const fn is_search(immediate: Immediate) -> bool {
     matches!(immediate, Immediate::Block(block) if matches!(block.kind, BlockKind::Find(_)))
 }
 
-/// Whether each step of a batch of floats is read by one other, which then
-/// overwrites it, so that each load or broadcast gets one vector.
-fn consumed_once(chunk: &faun_machine::ir::byte_lanes::Chunk) -> bool {
-    use faun_machine::ir::byte_lanes::Step;
-    let mut seen = vec![false; chunk.steps.len()];
-    seen[chunk.stored] = true;
-    for &step in &chunk.steps {
-        let mut repeated = |i: usize| std::mem::replace(&mut seen[i], true);
-        match step {
-            Step::Float(_, a, b) if repeated(a) || (a != b && repeated(b)) => return false,
-            Step::Positive(a) if repeated(a) => return false,
-            _ => {}
-        }
-    }
-    !seen.contains(&false)
-}
-
 const VECTORS: [Reg; 10] = [
     Reg::Xmm0,
     Reg::Xmm1,
@@ -169,11 +152,8 @@ impl Machine for X86 {
         // Expand the batch as one instruction so 128- and 256-bit temporaries
         // cannot be spilled into word slots. Fall back to scalar operations
         // where there are too few registers.
-        let fits = match chunk.format {
-            Some(_) => consumed_once(chunk) && args.len() <= VECTORS.len() + 2,
-            None => lanes::registers(chunk).is_some(),
-        };
-        if !fits {
+        let crowded = chunk.format.is_some() && args.len() > VECTORS.len() + 2;
+        if crowded || lanes::registers(chunk).is_none() {
             return false;
         }
         s.emit(

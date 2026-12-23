@@ -28,23 +28,6 @@ type CopyMove = parallel_copy::Move<Reg>;
 
 pub(super) const COPY_SCRATCH: Reg = Reg::R11;
 
-/// Either input dies here. Preserve a broadcast for the next iteration
-/// without changing the order of the operands.
-fn float_step(
-    chunk: &Chunk,
-    regs: &[Reg],
-    float: barb::float::Float,
-    left: usize,
-    right: usize,
-) -> (Packed, usize, usize) {
-    let dst = if matches!(chunk.steps[left], Step::Broadcast(_)) {
-        right
-    } else {
-        left
-    };
-    (Packed::Float(float, regs[left]), dst, right)
-}
-
 /// Swapping a cycle of moves broken through [`COPY_SCRATCH`] takes one
 /// instruction a register, where moving took one more, and two more for the
 /// save.
@@ -1270,11 +1253,7 @@ impl<'a> Lowering<'a> {
                 .map_or(0, |f| if f.bits() == 64 { 3 } else { 2 }),
         };
         let disp = displacement(chunk.offset)?;
-        let out = if chunk.format.is_some() {
-            Self::float_steps(asm, chunk, args, disp, addr)
-        } else {
-            Self::byte_steps(asm, chunk, args, disp, addr)
-        };
+        let out = Self::steps(asm, chunk, args, disp, addr);
         if chunk.format.is_some() {
             let mut dest = addr(args[1]);
             dest.scale -= u8::from(chunk.paired);
@@ -1316,7 +1295,8 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn byte_steps(
+    /// Works out each step of `chunk`, and answers where the stored one is.
+    fn steps(
         asm: &mut crate::machine::Assembler,
         chunk: &Chunk,
         args: &[Reg],
@@ -1326,83 +1306,74 @@ impl<'a> Lowering<'a> {
         let wide = chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen;
         let regs = lanes::registers(chunk).expect("selection found a register for each step");
         let mut inputs = args[2..].iter();
-        for (&step, &dst) in chunk.steps.iter().zip(&regs) {
-            let words = |op| Packed::Words { op, wide };
+        let mut input = || *inputs.next().expect("one register per input");
+        let mut steps = chunk.steps.iter().zip(&regs).enumerate().peekable();
+        while let Some((at, (&step, &dst))) = steps.next() {
             match step {
-                Step::Load(_) => {
-                    let &base = inputs.next().expect("one register per input");
-                    Self::load_lanes(asm, chunk, step, dst, addr(base), disp);
+                Step::Load(_) | Step::Expand(..) => {
+                    let from = addr(input());
+                    // A sum that replaces its right operand is the only one
+                    // to read it, so may read it from memory.
+                    if let Some(&(_, (&Step::Float(float, left, right), &sum))) = steps.peek()
+                        && matches!(step, Step::Load(_))
+                        && !chunk.paired
+                        && right == at
+                        && left != at
+                        && sum == dst
+                    {
+                        steps.next();
+                        asm.packed(Packed::FloatMemory(float, from, disp), dst, regs[left]);
+                    } else {
+                        Self::load_lanes(asm, chunk, step, dst, from, disp);
+                    }
                 }
                 Step::Broadcast(_) => {
-                    let &value = inputs.next().expect("one register per input");
-                    asm.packed(Packed::BroadcastWords { wide }, dst, value);
+                    let op =
+                        (chunk.format).map_or(Packed::BroadcastWords { wide }, Packed::Broadcast);
+                    asm.packed(op, dst, input());
                 }
                 Step::Constant(value) => {
                     asm.mov_imm32(COPY_SCRATCH, u32::from(value));
                     asm.packed(Packed::BroadcastWords { wide }, dst, COPY_SCRATCH);
                 }
-                _ => {
-                    let lanes::Operands { left, right } = lanes::operands(step);
-                    let mut other = right.map(|right| regs[right]);
-                    if other == Some(dst) && regs[left] != dst {
-                        other = Some(regs[left]);
-                    } else if regs[left] != dst {
-                        asm.packed(words(Words::Copy), dst, regs[left]);
-                    }
-                    asm.packed(lanes::operation(step, wide), dst, other.unwrap_or(dst));
-                }
+                _ => Self::compute_lanes(asm, chunk, step, dst, &regs),
             }
         }
         regs[chunk.stored]
     }
 
-    fn float_steps(
+    /// Works a step out into `dst` from the steps before it, in `regs`.
+    fn compute_lanes(
         asm: &mut crate::machine::Assembler,
         chunk: &Chunk,
-        args: &[Reg],
-        disp: i32,
-        addr: impl Fn(Reg) -> IndexedAddress,
-    ) -> Reg {
-        let mut regs = Vec::with_capacity(chunk.steps.len());
-        let mut inputs = crate::selected::VECTORS.into_iter().zip(&args[2..]);
-        let mut steps = chunk.steps.iter().copied().peekable();
-        while let Some(step) = steps.next() {
-            let (op, left, right) = match step {
-                Step::Expand(..) | Step::Load(_) => {
-                    let (r, &base) = inputs.next().expect("one register per load");
-                    // Selection proved each input is consumed just once.
-                    // Never commute the operands to fold a left-hand load.
-                    if let Some(&Step::Float(float, left, right)) = steps.peek()
-                        && matches!(step, Step::Load(_))
-                        && !chunk.paired
-                        && right == regs.len()
-                        && left != right
-                    {
-                        steps.next();
-                        regs.push(r); // Keep indices aligned past the consumed load.
-                        (Packed::FloatMemory(float, addr(base), disp), left, left)
-                    } else {
-                        Self::load_lanes(asm, chunk, step, r, addr(base), disp);
-                        regs.push(r);
-                        continue;
-                    }
+        step: Step,
+        dst: Reg,
+        regs: &[Reg],
+    ) {
+        match step {
+            Step::Float(float, left, right) => {
+                asm.packed(Packed::Float(float, regs[left]), dst, regs[right]);
+            }
+            Step::Positive(_) => {
+                let format = chunk.format.expect("a step of floats");
+                asm.packed(Packed::Positive(format), dst, dst);
+            }
+            _ => {
+                let wide = chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen;
+                let lanes::Operands { left, right } = lanes::operands(step);
+                let mut other = right.map(|right| regs[right]);
+                if other == Some(dst) && regs[left] != dst {
+                    other = Some(regs[left]);
+                } else if regs[left] != dst {
+                    let copy = Packed::Words {
+                        op: Words::Copy,
+                        wide,
+                    };
+                    asm.packed(copy, dst, regs[left]);
                 }
-                Step::Broadcast(_) => {
-                    let (r, &value) = inputs.next().expect("one register per input");
-                    asm.packed(Packed::Broadcast(chunk.format.unwrap()), r, value);
-                    regs.push(r);
-                    continue;
-                }
-                Step::Positive(a) => (Packed::Positive(chunk.format.unwrap()), a, a),
-                Step::Float(float, a, b) => float_step(chunk, &regs, float, a, b),
-                Step::Constant(_) | Step::Binary(..) | Step::Less(..) | Step::Shift(..) => {
-                    unreachable!("a step of bytes")
-                }
-            };
-            asm.packed(op, regs[left], regs[right]);
-            regs.push(regs[left]);
+                asm.packed(lanes::operation(step, wide), dst, other.unwrap_or(dst));
+            }
         }
-        regs[chunk.stored]
     }
 
     /// Expects `src` to be zero above its width; `dst` may be `src`.
