@@ -2,7 +2,7 @@
 
 use crate::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Operation, Range, TypeShape};
 
-use crate::{Facts, Program};
+use crate::{Facts, Program, scoped};
 
 impl Facts {
     /// Prove that a call produces ASCII when its accumulator starts empty or ASCII.
@@ -230,7 +230,7 @@ impl Ascii<'_> {
         let p = self.program;
         match p.expr(expr) {
             Expr::Atom(atom) => Some(known[atom.0.index()]),
-            Expr::Static(_) => literal(p, expr).map(Passed::Number),
+            Expr::Static(_) => scoped::literal(p, expr).map(Passed::Number),
             Expr::Con(ctor, fields) => {
                 let &[field] = p.atoms(fields) else {
                     return None;
@@ -336,9 +336,11 @@ impl Ascii<'_> {
     ) -> Option<(Key, Body, ExprId)> {
         let p = self.program;
         match (p.bindings(body.bindings), wrapper) {
-            (&[limit, test, ..], _) => {
-                Some((Key::Literal(literal(p, limit)?), after(body, 2), test))
-            }
+            (&[limit, test, ..], _) => Some((
+                Key::Literal(scoped::literal(p, limit)?),
+                after(body, 2),
+                test,
+            )),
             (&[], Some(ctor)) => {
                 let Expr::Match(on, _) = p.expr(body.tail) else {
                     return None;
@@ -574,14 +576,4 @@ fn after(body: Body, count: usize) -> Body {
         bindings: Range::of(range.start + count, range.len() - count),
         tail: body.tail,
     }
-}
-
-fn literal(program: &Program, expr: ExprId) -> Option<u64> {
-    let Expr::Static(value) = program.expr(expr) else {
-        return None;
-    };
-    let crate::ConstantView::Natural(n) = program.constant(value).view() else {
-        return None;
-    };
-    n.try_u64().ok()
 }

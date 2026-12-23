@@ -4,8 +4,8 @@
 
 use crate::facts::Recognised;
 use crate::{
-    Atom, Body, ConstantView, Expr, ExprId, FnId, Local, Operation, Program, TypeId, calls, copy,
-    flow, parameter,
+    Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, TypeId, calls, copy, flow,
+    parameter,
     scoped::{self, Origin},
     walk,
 };
@@ -62,16 +62,6 @@ fn binding(scope: &[Origin], atom: Atom) -> Option<ExprId> {
     }
 }
 
-fn number(p: &Program, id: ExprId) -> Option<u64> {
-    let Expr::Static(k) = p.expr(id) else {
-        return None;
-    };
-    let ConstantView::Natural(n) = p.constant(k).view() else {
-        return None;
-    };
-    n.try_u64().ok()
-}
-
 impl Plan {
     fn find(p: &Program, id: FnId, body: Body, known: &Recognised) -> Option<Self> {
         let calls = flow::calls_of(p, body, id);
@@ -113,7 +103,9 @@ impl Plan {
                 && known.operations[step.index()] == Some(Operation::Add)
                 && let &[x, k] = p.atoms(operands)
                 && x == counter
-                && binding(scope, k).and_then(|n| number(p, n)).is_some()
+                && binding(scope, k)
+                    .and_then(|n| scoped::literal(p, n))
+                    .is_some()
                 && let Some(period) = period(p, f, known)
             {
                 return Some(Self {
@@ -222,7 +214,7 @@ fn period(p: &Program, id: FnId, known: &Recognised) -> Option<usize> {
             if !open[x.0.index()] {
                 return None;
             }
-            let constant = number(p, walk::bound(p, body, 1, k.0.index())?)?;
+            let constant = scoped::literal(p, walk::bound(p, body, 1, k.0.index())?)?;
             match ops[f.index()]? {
                 Operation::Mod if (2..=4).contains(&constant) => {
                     if modulus.is_some_and(|n| n != constant) {
