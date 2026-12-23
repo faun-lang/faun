@@ -1,31 +1,54 @@
 //! Attach inference decisions to typed HIR before releasing resolved syntax.
 
-use super::{Facts, Ty};
+use rustc_hash::FxHashSet as HashSet;
+
+use super::{Facts, Ty, View};
 use crate::ast::{BinaryOp, Span};
 use crate::blessed::{self, PreludeIds};
+use crate::context::Context;
+use crate::debug;
 use crate::hir as h;
 use crate::typed as t;
+use crate::{ModuleId, Symbol};
 
 pub(super) fn finish(
     program: crate::declarations::Program,
     mut facts: Facts,
-    prelude: &PreludeIds,
-    sites: &mut h::Sites,
+    cx: &mut Context,
 ) -> t::Program {
     let mut members = std::mem::take(&mut facts.unsigned_members);
+    for function in &program.functions {
+        if let (Some(owner), Some(signature)) = (function.owner, &function.signature) {
+            members.insert((owner, signature.spelling), function.name);
+        }
+    }
+    let prelude = &cx.prelude;
+    let printed_enums = (program.data.values())
+        .filter(|data| (data.constructors.iter()).all(|constructor| constructor.fields.is_empty()))
+        .filter(|data| data.wrapper.is_none())
+        .map(|data| data.name)
+        .filter(|&name| {
+            (prelude.inspect).is_some_and(|inspect| members.contains_key(&(name, inspect)))
+        })
+        .collect();
     let narrowed = std::mem::take(&mut facts.narrowed);
     let mut elaborator = Elaborator {
         facts,
         prelude,
-        sites,
+        sites: &mut cx.sites,
+        printed_enums,
+        dbg_shown: cx.host.as_ref().and_then(|host| host.dbg_shown),
+        source: "",
+    };
+    let source = |module: ModuleId| {
+        let source = cx.sources.get(cx.module_sources[module.index()]);
+        source.expect("a resolved module has a source").text()
     };
     let functions = program
         .functions
         .into_iter()
         .map(|function| {
-            if let (Some(owner), Some(signature)) = (function.owner, &function.signature) {
-                members.insert((owner, signature.spelling), function.name);
-            }
+            elaborator.source = source(function.module);
             let span = function.clauses.first().map_or_else(
                 || {
                     function
@@ -77,6 +100,11 @@ struct Elaborator<'a> {
     facts: Facts,
     prelude: &'a PreludeIds,
     sites: &'a mut h::Sites,
+    /// Types whose constructors have no fields, and which have an `inspect`.
+    printed_enums: HashSet<Symbol>,
+    dbg_shown: Option<Symbol>,
+    /// The text of the module being elaborated.
+    source: &'a str,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -130,6 +158,56 @@ impl Elaborator<'_> {
         } else {
             t::Target::Direct(self.facts.methods[&site])
         }
+    }
+
+    /// Fills the last argument of a `dbg`, a list, with the name and text of
+    /// each small local that the value before it reads. They have the span of
+    /// the whole call, as nothing in it is written for them.
+    fn fill_locals(&mut self, span: Span, arguments: &mut [t::Expr]) {
+        let [_, value, locals] = arguments else {
+            return;
+        };
+        let t::ExprKind::List(elements, _) = &mut locals.kind else {
+            unreachable!("a located `dbg` ends in a list");
+        };
+        let Some(member) = self.prelude.inspect else {
+            return;
+        };
+        let str_ = Ty::named(self.prelude.str_, Vec::new());
+        let read = debug::small_locals(value, self.source, |ty| self.is_small(ty));
+        for read in read {
+            let name = blessed::string(read.name.as_bytes(), self.prelude);
+            let name = self.generated(span, str_, t::ExprKind::Literal(name));
+            let local = self.generated(span, read.ty, t::ExprKind::Local(read.local));
+            let target = t::Target::Bound {
+                owner: read.ty,
+                member,
+                bare: false,
+            };
+            let text = self.generated(span, str_, t::ExprKind::Method(target, vec![local]));
+            let pair = t::ExprKind::Tuple(vec![name, text]);
+            elements.push(self.generated(span, Ty::tuple(vec![str_, str_]), pair));
+        }
+    }
+
+    /// Whether `ty` is of numbers, strings or constructors without fields,
+    /// which take little room. The host leaves out a long string.
+    fn is_small(&self, ty: Ty) -> bool {
+        let View::Named(name, []) = ty.view() else {
+            return false;
+        };
+        let prelude = self.prelude;
+        [
+            prelude.nat,
+            prelude.int,
+            prelude.str_,
+            prelude.bool_,
+            prelude.order,
+        ]
+        .contains(&name)
+            || prelude.words.iter().any(|word| word.ty == name)
+            || prelude.floats.iter().any(|float| float.ty == name)
+            || self.printed_enums.contains(&name)
     }
 
     const fn generated(&mut self, span: Span, ty: Ty, kind: t::ExprKind) -> t::Expr {
@@ -223,8 +301,13 @@ impl Elaborator<'_> {
                     t::ExprKind::Lambda(patterns, Box::new(self.expr(*body)))
                 }
                 h::ExprKind::Call(head, arguments) => {
-                    let arguments = arguments.into_iter().map(|e| self.expr(e)).collect();
+                    let mut arguments: Vec<_> =
+                        arguments.into_iter().map(|e| self.expr(e)).collect();
                     match &head.kind {
+                        h::ExprKind::Global(name) if Some(*name) == self.dbg_shown => {
+                            self.fill_locals(span, &mut arguments);
+                            t::ExprKind::Call(Box::new(self.expr(*head)), arguments)
+                        }
                         h::ExprKind::Associated(..) => {
                             t::ExprKind::Method(self.target(site, MemberAccess::Call), arguments)
                         }

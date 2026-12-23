@@ -108,8 +108,13 @@ file, a use after closing, and a `?` that would leave one open.
 ## `dbg`
 
 `dbg(value)` returns `value`. With `--debug` it also writes the source
-location, expression and value to standard error. Without the flag the
-compiler warns about the call.
+location, expression and value to standard error, and then the small locals
+that the expression reads: numbers, short strings and constructors without
+fields. Without the flag the compiler warns about the call.
+
+```text
+[main.fn:2] sum + x * 2 = 6  (sum = 2, x = 2)
+```
 
 Pure code can call `dbg`. The compiler may skip or combine pure
 expressions, so the number of lines printed can vary. Use an effect

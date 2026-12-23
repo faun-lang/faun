@@ -1,7 +1,7 @@
 # The standard streams and files, over what the system provides.
 
 import shared.types {Chunk, ReadError, LinesError, WriteError, WatchError}
-import shared.streams {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!}
+import shared.streams {beside, filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!}
 import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
 import calls {input, output, errors, longest_read, longest_append, outcome, read_error, write_error, register_input!}
 import network {Watcher.*}
@@ -186,10 +186,10 @@ read_count(answer) -> outcome(answer).map_error(read_error)
 
 # What `dbg(value)` is in a build asked for with `--debug`: `value`, after
 # writing it on standard error, behind `at`, which says where the `dbg` is
-# written. It writes though it is pure, which only it may, and only on a
-# best effort: see `docs/language/effects.md`.
-dbg_shown : (Str, a) -> a where Printable(a)
-dbg_shown(at, value) -> (
-  errors.write!("${at}${value}\n".to_utf8())
+# written, and before the `locals` it reads. It writes though it is pure, which
+# only it may, and only on a best effort: see `docs/language/effects.md`.
+dbg_shown : (Str, a, List((Str, Str))) -> a where Printable(a)
+dbg_shown(at, value, locals) -> (
+  errors.write!("${at}${value}${beside(locals)}\n".to_utf8())
   value
 )

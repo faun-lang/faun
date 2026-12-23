@@ -351,7 +351,7 @@ pub(crate) fn type_check_after(
     let (environment, facts) = cx.report(inferred)?;
     cx.warnings.keep_imports(&facts.visible_owners);
     let visible_constructors = std::mem::take(&mut program.visible_constructors);
-    let program = elaborate::finish(program, facts, &cx.prelude, &mut cx.sites);
+    let program = elaborate::finish(program, facts, cx);
     Ok(Inferred {
         environment,
         program,
