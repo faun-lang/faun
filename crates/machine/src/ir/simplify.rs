@@ -958,6 +958,11 @@ impl<'a> Wrote<'a> {
             });
         }
         let (left, expected) = self.equals_constant(condition)?;
+        if expected == 0
+            && let Some(test) = self.rest_test(source, left)
+        {
+            return Some(test);
+        }
         let (
             Op::If {
                 condition: test,
@@ -982,6 +987,71 @@ impl<'a> Wrote<'a> {
             }),
             _ => None,
         }
+    }
+
+    /// Whether `rest` is zero, where it is a length less the smaller of an
+    /// index and that length: the comparison that chose the smaller says.
+    fn rest_test(&self, source: &Program, rest: ValueId) -> Option<BranchTest> {
+        let Op::Binary {
+            op: Binary::Sub | Binary::Monus,
+            left: len,
+            right: smaller,
+        } = self.op(rest)?
+        else {
+            return None;
+        };
+        let Choice { test, yes, no } = self.scalar_choice(source, smaller)?;
+        let Op::Compare {
+            relation: Relation::Less,
+            left: index,
+            right: bound,
+        } = self.op(test)?
+        else {
+            return None;
+        };
+        // Low bits are never more than the whole, so what is chosen is no more
+        // than the index, nor the bound more than the length.
+        let answers_smaller = self.is_part(source, yes, index)
+            && self.kept_from(source, no) == self.kept_from(source, len);
+        (answers_smaller && self.is_part(source, bound, len)).then_some(BranchTest {
+            condition: test,
+            order: ArmOrder::Reversed,
+        })
+    }
+
+    /// Whether `part` is `whole`, or was converted from it, which may have
+    /// kept only its low bits.
+    fn is_part(&self, source: &Program, mut part: ValueId, whole: ValueId) -> bool {
+        let whole = self.kept_from(source, whole);
+        loop {
+            part = self.kept_from(source, part);
+            if part == whole {
+                return true;
+            }
+            let Some(Op::Convert { value }) = self.op(part) else {
+                return false;
+            };
+            part = value;
+        }
+    }
+
+    /// The value first converted to `value` by conversions that each kept
+    /// the number.
+    fn kept_from(&self, source: &Program, mut value: ValueId) -> ValueId {
+        while let Some(Op::Convert { value: from }) = self.op(value)
+            && self.keeps(source, value)
+        {
+            value = from;
+        }
+        value
+    }
+
+    /// Whether the conversion that wrote `result` wrote the number it read.
+    fn keeps(&self, source: &Program, result: ValueId) -> bool {
+        source.fitted.contains(&result)
+            || source.class(result) == Class::Natural
+            || matches!(self.op(result), Some(Op::Convert { value })
+                if source.class(value).fits(source.class(result), source.word()))
     }
 
     /// Whether an arm's result `at` is `expected`, where that is known: a
