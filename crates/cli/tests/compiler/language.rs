@@ -402,6 +402,46 @@ const RUNNING: &[Program] = &[
         expected: 55 + 10 + 2,
     },
     Program {
+        name: "guarded arms each fall through to the next once, and read the names around them",
+        source: "Opt : [Some(Nat), None]
+         
+         above : (Nat, Nat) -> Opt
+         above(a, b) -> if a > b then Some(a) else None
+         
+         g : (Nat, Nat, Nat) -> Nat
+         g(n, limit, base) -> n is (
+           0 then base
+           _ if above(limit, 0) is Some(y) & y < 2 then y + base
+           _ if above(limit, 1) is Some(y) & y < 3 then y + base
+           _ if above(limit, 2) is Some(y) & y < 4 then y + base
+           _ if above(limit, 3) is Some(y) & y < 5 then y + base
+           _ if above(limit, 4) is Some(y) & y < 6 then y + base
+           _ if above(limit, 5) is Some(y) & y < 7 then y + base
+           _ if above(limit, 6) is Some(y) & y < 8 then y + base
+           _ if above(limit, 7) is Some(y) & y < 9 then y + base
+           _ if above(limit, 8) is Some(y) & y < 10 then y + base
+           _ if above(limit, 9) is Some(y) & y < 11 then y + base
+           _ if above(limit, 10) is Some(y) & y < 12 then y + base
+           _ if above(limit, 11) is Some(y) & y < 13 then y + base
+           _ if above(limit, 12) is Some(y) & y < 14 then y + base
+           _ if above(limit, 13) is Some(y) & y < 15 then y + base
+           _ if above(limit, 14) is Some(y) & y < 16 then y + base
+           _ if above(limit, 15) is Some(y) & y < 17 then y + base
+           _ if above(limit, 16) is Some(y) & y < 18 then y + base
+           _ if above(limit, 17) is Some(y) & y < 19 then y + base
+           _ if above(limit, 18) is Some(y) & y < 20 then y + base
+           _ if above(limit, 19) is Some(y) & y < 21 then y + base
+           _ then 50
+         )
+         
+         main!(host) -> (
+           args = host.args!()
+           n = args.size()
+           host.exit!(U8.wrap(g(0, n, 3) + g(n, n + 4, 10 * n) + g(n, n + 40, n)))
+         )",
+        expected: 3 + 15 + 50,
+    },
+    Program {
         name: "a guard of alternatives each testing goes on to the next clause once",
         source: "h : (Bool, Bool) -> Nat
          h(a, b) if (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) then 7
