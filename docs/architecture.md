@@ -16,6 +16,7 @@ source ─ syntax ──── tokens and a tree, as written
 
 | Crate      | Owns                                                                                 |
 | ---------- | ------------------------------------------------------------------------------------ |
+| `diagnostics` | every sentence the compiler says, and how it is shown ([README](../crates/diagnostics/README.md)) |
 | `syntax`   | the lexer, the parser and the [grammar](../crates/syntax/README.md)                  |
 | `frontend` | names, types, coverage, resources, packages ([README](../crates/frontend/README.md)) |
 | `barb`     | the core language and its optimizer ([README](../crates/barb/README.md))             |
