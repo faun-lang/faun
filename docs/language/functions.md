@@ -86,8 +86,16 @@ Suit : [Clubs, Hearts, Spades].(
 expect Clubs < Spades & "${Hearts}" == "Hearts"
 ```
 
-Only `equals`, `compare`, `inspect` and `hash_into` can be derived. A sum is
-ordered by its constructors as declared, then by their fields.
+Only four members can be derived, each with this signature for a type `T`:
+
+```ruby ignore
+equals : (T, T) -> Bool
+compare : (T, T) -> Order
+inspect : T -> Str
+hash_into : (T, h) -> h where Hasher(h)
+```
+
+A sum is ordered by its constructors as declared, then by their fields.
 
 - **A type with `compare` has `equals` from it,** and may not declare both, so
   the two cannot disagree.

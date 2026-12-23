@@ -612,19 +612,7 @@ impl Checker<'_> {
             return None;
         }
         let record = show(receiver, &self.names);
-        // A derived member's clauses share its signature span.
-        let at = ModuleSite {
-            module: pending.module,
-            span: pending.span,
-        };
-        let deriving = self
-            .env
-            .methods
-            .values()
-            .flatten()
-            .find(|method| self.env.defined.get(&method.target) == Some(&at))
-            .and_then(|method| self.program.data.get(&method.owner));
-        if let Some(data) = deriving {
+        if let Some(data) = self.deriving(pending) {
             let name = self.symbols.spelling(data.name);
             let message = format!("the compiler cannot derive `compare` for `{name}`");
             return Some(
@@ -649,6 +637,21 @@ impl Checker<'_> {
             (Some(key), None) => format!("compare a key of each record, such as `{key}`"),
             _ => "wrap the record in a type with a `compare` clause".to_owned(),
         }))
+    }
+
+    /// The type whose derived member uses `pending`.
+    fn deriving(&self, pending: &PendingMethod) -> Option<&n::Data> {
+        // A derived member's clauses share its signature span.
+        let at = ModuleSite {
+            module: pending.module,
+            span: pending.span,
+        };
+        self.env
+            .methods
+            .values()
+            .flatten()
+            .find(|method| self.env.defined.get(&method.target) == Some(&at))
+            .and_then(|method| self.program.data.get(&method.owner))
     }
 
     pub(in crate::check) fn named(&self, fields: &[(Symbol, Ty)]) -> Vec<Symbol> {
@@ -859,6 +862,13 @@ impl Checker<'_> {
         error.help(match (through, variable) {
             (Some(alias), Some(variable)) => {
                 add_bound(&format!("{}({variable})", self.symbols.spelling(alias)))
+            }
+            // A derived `hash_into` feeds the hasher itself, in code nobody wrote.
+            (None, Some(variable))
+                if self.prelude.write_u64 == Some(pending.name)
+                    && self.deriving(pending).is_some() =>
+            {
+                add_bound(&format!("Hasher({variable})"))
             }
             _ => help,
         })

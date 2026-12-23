@@ -70,7 +70,14 @@ pub(crate) fn write(
         sources,
         warnings: RefCell::default(),
     };
-    let pages = builder.module(program.entry, &package, "");
+    let mut pages = builder.module(program.entry, &package, "");
+    // Only the standard library's own package contains the prelude, and only
+    // there is the target's host mounted, as `std.host`.
+    if program.package.contains(&program.prelude) {
+        let host = builder.module(program.host, "host", "host/");
+        pages[0].children.push(summary("host", &host[0]));
+        pages.extend(host);
+    }
     let site = html::Site::new(&package, &pages, home);
     for page in &pages {
         write_file(&directory.join(&page.path), &site.render(page))?;

@@ -23,7 +23,31 @@ meant.
 ## Host and capabilities
 
 `main!` is passed the program's `Host`, and returns `[]`, so every path ends
-in `exit!` or in a runner such as `run!`:
+in `exit!` or in a runner. A runner calls a pure function with the program's
+input, prints what it returns and exits:
+
+```ruby
+main!(host) -> host.try_run_stdin!(total)
+
+total : {stdin: List(U8), *} -> Result(Nat, _)
+total({stdin, *}) -> (
+  text = Str.from_utf8(stdin)?
+  numbers = text.lines().try_map(Nat.from_str)?
+  Ok(numbers.sum())
+)
+
+expect total({stdin: "1\n20\n".to_utf8()}) == Ok(21)
+```
+
+| Runner           | The function is passed | An `Error` it returns                               |
+| ---------------- | ---------------------- | --------------------------------------------------- |
+| `run!`           | `{args}`               | is printed like any value, with status 0            |
+| `run_stdin!`     | `{args, stdin}`        | is printed like any value, with status 0            |
+| `try_run!`       | `{args}`               | goes to standard error as `error: …`, with status 1 |
+| `try_run_stdin!` | `{args, stdin}`        | goes to standard error as `error: …`, with status 1 |
+
+`args` is a `List(List(U8))` that starts with the program's name, and `stdin` a
+`List(U8)`. A program with more to do calls the host's methods itself:
 
 ```ruby ignore
 main!(host) -> (
@@ -32,6 +56,8 @@ main!(host) -> (
 )
 ```
 
+- **The host's fields and methods are in the standard library's pages,** under
+  `host`. `faun docs --target` writes them for another target.
 - **`main!` needs no signature.** Import `Host` only to pass it on.
 - **What a program is handed is a field; what it does is a `!` method.**
   `host.stdout` and `host.files` are capabilities, and `host.args!()` reads

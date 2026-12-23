@@ -5,4 +5,4 @@ error: the compiler cannot derive `hash_into` with this type
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: a member without clauses is derived
-  = help: write its clauses, or change its type: `hash_into : (Point, h) -> h`
+  = help: write its clauses, or change its type: `hash_into : (Point, h) -> h where Hasher(h)`

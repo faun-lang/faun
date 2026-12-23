@@ -309,7 +309,14 @@ fn derivable_signature(
         Member::Equals => format!("({own}, {own}) -> Bool"),
         Member::Compare => format!("({own}, {own}) -> Order"),
         Member::ToStr => format!("{own} -> Str"),
-        Member::HashInto => format!("({own}, h) -> h"),
+        Member::HashInto => {
+            let mut bounds = vec!["Hasher(h)".to_owned()];
+            bounds.extend(data.parameters.iter().map(|parameter| {
+                let parameter = symbols.text(*parameter);
+                format!("{parameter}.hash_into : ({parameter}, h) -> h")
+            }));
+            format!("({own}, h) -> h where {}", bounds.join(" & "))
+        }
     };
     format!("{} : {expected}", symbols.text(signature.spelling))
 }

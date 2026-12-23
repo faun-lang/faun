@@ -37,6 +37,12 @@ host_run!(host, app) -> host.run!(app)
 host_run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> a) => [] where Printable(a)
 host_run_stdin!(host, app) -> host.run_stdin!(app)
 
+host_try_run! : (Host, {args: List(List(U8))} -> Result(a, e)) => [] where Printable(a) & Printable(e)
+host_try_run!(host, app) -> host.try_run!(app)
+
+host_try_run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> Result(a, e)) => [] where Printable(a) & Printable(e)
+host_try_run_stdin!(host, app) -> host.try_run_stdin!(app)
+
 stdin_read_some! : (Stdin, Nat) => Result(Chunk, ReadError)
 stdin_read_some!(input, count) -> input.read_some!(count)
 
