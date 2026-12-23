@@ -12,6 +12,7 @@ pub fn wrong_arrow(name: &str) -> Message {
     if name.ends_with('!') {
         Message::from(format!("the type of `{name}` needs `=>`, not `->`"))
             .note(format!("`{name}` is an effect, since its name ends in `!`"))
+            .help("write `=>`, or remove the `!` from the name")
     } else {
         Message::from(format!("the type of `{name}` needs `->`, not `=>`"))
             .note(pure_by_name(name))
@@ -81,7 +82,8 @@ pub enum PureCode<'a> {
     Function(&'a str),
     Value(&'a str),
     Expectation,
-    Lambda,
+    /// A lambda in the function of this name, or in a value.
+    Lambda(Option<&'a str>),
 }
 
 #[must_use]
@@ -91,9 +93,15 @@ pub fn in_pure_code(effect: &str, by: EffectUse, code: PureCode<'_>) -> Message 
         PureCode::Function(name) => {
             Message::from(format!("`{name}` cannot {verb} the effect `{effect}`"))
                 .note(pure_by_name(name))
-                .help(format!(
-                    "rename it to `{name}!`, here and where it is called"
-                ))
+                .help(match by {
+                    EffectUse::Call => {
+                        format!("rename it to `{name}!`, here and where it is called")
+                    }
+                    // What takes the effect now is a pure function's parameter.
+                    EffectUse::Pass => {
+                        format!("rename it to `{name}!`, and pass `{effect}` to an effect such as `List.each!`")
+                    }
+                })
         }
         PureCode::Value(name) => {
             Message::from(format!("`{name}` cannot {verb} the effect `{effect}`"))
@@ -109,10 +117,15 @@ pub fn in_pure_code(effect: &str, by: EffectUse, code: PureCode<'_>) -> Message 
         .help(format!(
             "move what `{effect}` computes into a pure definition, and test that"
         )),
-        PureCode::Lambda => {
-            Message::from(format!("this lambda cannot {verb} the effect `{effect}`"))
-                .note(CALLBACK_NOTE)
-                .help(CALLBACK_HELP)
+        PureCode::Lambda(function) => {
+            let error = Message::from(format!("this lambda cannot {verb} the effect `{effect}`"))
+                .note(CALLBACK_NOTE);
+            match function {
+                Some(name) => error.help(format!(
+                    "rename `{name}` to `{name}!`, and pass the lambda to an effect such as `List.each!`"
+                )),
+                None => error,
+            }
         }
     }
 }
