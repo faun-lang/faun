@@ -10,6 +10,11 @@ use super::{
     numbers_element, peeled, pieces_shaped, tagged, uninhabited, width,
 };
 
+/// The narrowest word that a sum of two numbers is held in as a signed one: a
+/// smaller machine works on a word of its own registers at more than one
+/// instruction.
+const NARROWEST_SIGNED: u16 = 32;
+
 pub(super) struct Signature {
     pub(super) params: Vec<Class>,
     pub(super) returns: Vec<Class>,
@@ -478,7 +483,7 @@ impl<'a> Demand<'a> {
         if sum != ty {
             self.type_(sum)?;
             let inner = self.carries[sum.index()];
-            return Ok(matches!(inner, Storage::Tagged(_))
+            return Ok(matches!(inner, Storage::Tagged(_) | Storage::Signed(_))
                 .then_some(inner)
                 .ok_or(Cause::WrappedCell));
         }
@@ -497,6 +502,12 @@ impl<'a> Demand<'a> {
     }
 
     fn tag_layout(&mut self, ty: barb::TypeId, ctors: &[barb::CtorId]) -> Result<Storage, Cause> {
+        if self.fits_signed(ctors) {
+            return Ok(Storage::Signed(append_range(
+                &mut self.leaves,
+                &[Class::Word],
+            )));
+        }
         let layouts = self.text_fields().map_or_else(Vec::new, |fields| {
             ctors.iter().map(|&ctor| fields.arm(ctor)).collect()
         });
@@ -522,6 +533,25 @@ impl<'a> Demand<'a> {
             self.dense_tags.insert(ty, plan);
         }
         Ok(Storage::Tagged(append_range(&mut self.leaves, &leaves)))
+    }
+
+    /// Whether a sum of `ctors` is held in one word, whose top bit is its tag.
+    fn fits_signed(&self, ctors: &[barb::CtorId]) -> bool {
+        let word = self.routines.word();
+        let magnitude = |&ctor: &barb::CtorId| {
+            let &[field] = self.program.fields(ctor) else {
+                return false;
+            };
+            let natural = matches!(
+                barb::type_shape(self.program, field),
+                barb::TypeShape::Natural { .. }
+            );
+            let carried = field_carried(self.program, self.facts, &self.carries, ctor, 0);
+            natural
+                && matches!(carried, Some(Carried::One(class @ Class::Bounded(_)))
+                    if class.width().is_some_and(|bits| bits < word))
+        };
+        word >= NARROWEST_SIGNED && ctors.len() == 2 && ctors.iter().all(magnitude)
     }
 
     fn text_fields(&self) -> Option<Fields<'_>> {
@@ -701,7 +731,9 @@ pub(super) fn field_carried(
             Some(Carried::One(Class::Word))
         }
         Storage::Scalar | Storage::Exact => Some(Carried::One(width(bounds))),
-        Storage::Flat(run) | Storage::Tagged(run) | Storage::Seq(run) => Some(Carried::Flat(run)),
+        Storage::Flat(run) | Storage::Tagged(run) | Storage::Signed(run) | Storage::Seq(run) => {
+            Some(Carried::Flat(run))
+        }
         Storage::Erased => None,
         Storage::Undemanded => panic!("a bound field type must have been demanded"),
     }
