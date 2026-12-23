@@ -26,10 +26,10 @@ const KEPT_CONSTANT: Opcode = Opcode::Target(Extra::KeptConstant);
 const VECTOR_ROOM: usize = 14;
 
 /// The general registers live at once in a loop of the program's entry,
-/// kept constants with them, may take the thirteen the allocator assigns but
+/// kept constants with them, may take the fourteen the allocator assigns but
 /// one, which the fixed operands of a shift, a division or a multiplication
 /// need.
-const ENTRY_ROOM: usize = 12;
+const ENTRY_ROOM: usize = 13;
 
 /// In any other function they may take the eight a call overwrites but
 /// one, unless the function already needs more: a register the function

@@ -286,9 +286,10 @@ impl Described for Opcode {
             Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
             // Each writes `rax` before it reads its last operand: the number
             // of the system call, or the address of the function.
-            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Import { .. } | Raw::Exit)) => {
-                RegSet::of(&[Reg::Rax])
-            }
+            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Exit)) => RegSet::of(&[Reg::Rax]),
+            // `rbp` holds where the stack was while the last operands are
+            // written to it.
+            Self::Target(Extra::Raw(Raw::Import { .. })) => RegSet::of(&[Reg::Rbp]),
             Self::Target(Extra::ByteMap(_)) => XMMS,
             Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
             Self::Block => {
@@ -368,7 +369,7 @@ fn raw_operand(raw: Raw, use_at: usize) -> Option<Reg> {
             _ => abi_register(use_at - 1),
         },
         Raw::Exit => Some(Reg::Rdi),
-        Raw::Kept(_) | Raw::ArgumentCount | Raw::ArgumentArray => None,
+        Raw::Kept(_) => None,
     }
 }
 

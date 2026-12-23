@@ -18,8 +18,6 @@ use crate::emitter::Emitter;
 use crate::selected::{Extra, GPRS, Opcode, Selected, X86};
 
 /// How the operating system starts and ends a program.
-///
-/// `rbx` is the system's, and no program changes it.
 pub(crate) trait System {
     /// Writes what runs before the program.
     fn start(&mut self, uses: ProgramUses, out: &mut Emitter);
@@ -88,12 +86,6 @@ pub(crate) enum Raw {
     /// The address of the data the system keeps under the number it holds:
     /// see [`System::kept`].
     Kept(u8),
-    /// The count of the program's arguments, which lies where the start kept
-    /// its address, in `rbx`.
-    ArgumentCount,
-    /// The address of the addresses of the program's arguments, which follow
-    /// their count.
-    ArgumentArray,
     /// Ends the program with the status in `rdi`, as the entry's return does.
     Exit,
 }
@@ -367,16 +359,6 @@ impl<'s, 'a> Builder<'s, 'a> {
     /// The address of what the system keeps under `id`.
     pub(crate) fn kept(&mut self, id: u8) -> VReg {
         self.raw(Raw::Kept(id), &[])
-    }
-
-    /// The count of the program's arguments.
-    pub(crate) fn argument_count(&mut self) -> VReg {
-        self.raw(Raw::ArgumentCount, &[])
-    }
-
-    /// The address of the addresses of the program's arguments.
-    pub(crate) fn argument_array(&mut self) -> VReg {
-        self.raw(Raw::ArgumentArray, &[])
     }
 
     /// Ends the program with `status`.

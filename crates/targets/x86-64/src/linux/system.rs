@@ -11,7 +11,7 @@
 
 use crate::emitter::Emitter;
 use crate::linux::{start, vdso};
-use crate::machine::{Reg, RegisterWidth};
+use crate::machine::{MemoryWidth, Reg};
 use crate::system::{Builder, FMA, ProgramUses, Raw, Routines, Selection, System};
 use faun_machine::ir::{DataId, Program, Width};
 use faun_regalloc::registers::VReg;
@@ -27,13 +27,15 @@ const CLOCK: u8 = 1;
 /// The number a byte is kept under that is one once the kernel has had no
 /// huge page to give, where a program maps memory.
 const NO_HUGE_PAGES: u8 = 2;
+/// The number the address of the argument count is kept under.
+const ARGUMENTS: u8 = 3;
 
 pub(crate) struct Linux {
     /// Where the start writes the address of the vDSO's `clock_gettime`.
     vdso: Option<DataId>,
-    /// The start keeps what `rsp` was in `rbx`: the address of the argument
-    /// count, with the arguments' addresses above it.
-    reads_arguments: bool,
+    /// Where the start keeps the address of the argument count, with the
+    /// arguments' addresses above it.
+    arguments: Option<DataId>,
     writes: bool,
     /// Where the handler of a stack overflow runs. In the globals its pages
     /// are touched only by an overflow; in the start's frame they would push
@@ -52,6 +54,9 @@ impl Linux {
         let vdso = selection
             .selects(Raw::Kept(CLOCK))
             .then(|| program.global(&[0; 8]));
+        let arguments = selection
+            .selects(Raw::Kept(ARGUMENTS))
+            .then(|| program.global(&[0; 8]));
         let signal_stack = SignalStack::in_program(program);
         let fma = selection
             .selects(Raw::Kept(FMA))
@@ -61,8 +66,7 @@ impl Linux {
             .then(|| program.global(&[0]));
         Self {
             vdso,
-            reads_arguments: selection.selects(Raw::ArgumentCount)
-                || selection.selects(Raw::ArgumentArray),
+            arguments,
             writes: selection
                 .raw()
                 .any(|raw| matches!(raw, Raw::SystemCall(SYS_WRITE | SYS_WRITEV))),
@@ -92,8 +96,9 @@ impl SignalStack {
 
 impl System for Linux {
     fn start(&mut self, uses: ProgramUses, out: &mut Emitter) {
-        if self.reads_arguments {
-            out.mov_reg(Reg::Rbx, Reg::Rsp, RegisterWidth::Word);
+        if let Some(slot) = self.arguments {
+            out.load_data_address(Reg::Rax, slot);
+            out.asm.store(MemoryWidth::Word, Reg::Rsp, Reg::Rax, 0);
         }
         if let Some(slot) = self.vdso {
             vdso::find_vdso_clock(out, slot);
@@ -115,6 +120,7 @@ impl System for Linux {
         match id {
             FMA => self.fma,
             CLOCK => self.vdso,
+            ARGUMENTS => self.arguments,
             NO_HUGE_PAGES => self.no_huge_pages,
             _ => None,
         }
@@ -194,15 +200,23 @@ fn exit(builder: &mut Builder, args: &[VReg]) -> VReg {
     args[0]
 }
 
-/// The start kept the address of the count.
 fn argument_count(builder: &mut Builder, _: &[VReg]) -> VReg {
-    builder.argument_count()
+    let count = arguments(builder);
+    builder.load(Width::Word, count, 0)
+}
+
+/// The address of the count of the program's arguments, whose own addresses
+/// follow it, a word each.
+fn arguments(builder: &mut Builder) -> VReg {
+    let kept = builder.kept(ARGUMENTS);
+    builder.load(Width::Word, kept, 0)
 }
 
 /// The byte at the second operand's place in the argument at the first's.
-/// The arguments' addresses follow the count, a word each.
 fn argument_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
-    let array = builder.argument_array();
+    let count = arguments(builder);
+    let eight = builder.word(8);
+    let array = builder.add(count, eight);
     let argument = builder.load_indexed(Width::Word, array, args[0], 3);
     builder.load_indexed(Width::Byte, argument, args[1], 0)
 }
@@ -213,8 +227,10 @@ fn argument_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
 /// routine reads that zero, so a walk that stops at an empty entry never
 /// reads beyond the list.
 fn environment_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
-    let array = builder.argument_array();
-    let count = builder.argument_count();
+    let arguments = arguments(builder);
+    let eight = builder.word(8);
+    let array = builder.add(arguments, eight);
+    let count = builder.load(Width::Word, arguments, 0);
     let one = builder.word(1);
     let after_arguments = builder.add(count, one);
     let index = builder.add(after_arguments, args[0]);
