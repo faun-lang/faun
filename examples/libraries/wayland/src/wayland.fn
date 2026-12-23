@@ -4,16 +4,15 @@
 
 package {}
 
-import std.host {Display, DisplaySocket, SharedMemory, DisplayError, PresentError, WatchError, Watcher, WindowEvent.*}
+import std.host {Display, DisplaySocket, SharedMemory, PresentError, WatchError, Watcher, WindowEvent.*}
 import wire {Message, request, uint, int, string, split, word, fixed, text}
 import keys {usage, button}
 
 export {WaylandWindow, WindowError}
 
-# What opening a window can meet: no compositor, one the program may not reach
-# or that is not listening, one without a desktop's windows, or one that closed
-# the connection.
-WindowError = [Missing, Denied, Refused, Unsupported, Disconnected, Other(Nat)]
+# A failure to connect to the compositor or open a window. `Malformed`
+# means the socket path is too long.
+WindowError = [Missing, Malformed, Denied, Refused, Unsupported, Disconnected, Other(Nat)]
 
 # A window. It never waits: a program has a watcher say when it may have events, as
 # the `poller` library does, reads them, and shows a picture each time one is `Draw`.
@@ -21,10 +20,7 @@ WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
   # A window with a title, which asks to be a size in pixels. It shows
   # nothing until the first picture is presented.
   open! : (Display, Str, Nat, Nat) => Result(WaylandWindow, WindowError)
-  open!(display, title, width, height) -> display.connect!() is (
-    Ok(socket) then introduced!(display, socket, title, width, height)
-    Error(error) then Error(window_error(error))
-  )
+  open!(display, title, width, height) -> introduced!(display, display.connect!()?, title, width, height)
 
   # Has the watcher report under the key when the window may have events. Watch
   # a window once, before reading its events. It is closed on failure.
@@ -74,12 +70,6 @@ WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
 grown! : (SharedMemory, Nat, Nat) => Bool
 grown!(_, size, earlier) if size <= earlier then True
 grown!(memory, size, _) -> memory.resize!(size).is_ok()
-
-window_error : DisplayError -> WindowError
-window_error(Missing) -> Missing
-window_error(Denied) -> Denied
-window_error(Refused) -> Refused
-window_error(Other(code)) -> Other(code)
 
 # Whether the compositor has said when to draw next.
 Callback : [Done, Pending(Nat)]
@@ -142,7 +132,7 @@ introduced!(display, socket, title, width, height) -> (
     Ok(memory) then pooled!(socket, memory, state, pool)
     Error(error) then (
       _ = socket.close!()
-      Error(window_error(error))
+      Error(error)
     )
   )
 )
