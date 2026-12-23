@@ -37,3 +37,19 @@ error: unknown operator `-=`
   |     ^^
   |
   = help: bind the name again: `n = n - 1`
+
+error: unknown operator `*=`
+  --> assignment_operators_of_other_languages.fn:13:5
+   |
+13 |   n *= 2 + 3
+   |     ^^
+   |
+   = help: bind the name again: `n = n * (2 + 3)`
+
+error: unknown operator `+=`
+  --> assignment_operators_of_other_languages.fn:17:14
+   |
+17 |   person.age += 1
+   |              ^^
+   |
+   = help: bind a changed copy: `person = {age: person.age + 1, *person}`

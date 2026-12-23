@@ -111,3 +111,11 @@ error: unknown keyword `elif`
    |                             ^^^^
    |
    = help: write `if`: conditions are tried in order
+
+error: unknown keyword `const`
+  --> keywords_of_other_languages.fn:22:1
+   |
+22 | const half = (n) => n / 2
+   | ^^^^^
+   |
+   = help: start with the function's name: `half(n) -> n / 2`

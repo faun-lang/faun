@@ -53,3 +53,91 @@ error: this tuple has only one member
   |              ^^^^
   |
   = help: remove the comma: `(a)`
+
+error: `xs[-1]` does not read an element
+ --> a_list_or_record_written_as_in_other_languages.fn:8:15
+  |
+8 | last(xs) -> xs[-1]
+  |               ^^^^
+  |
+  = help: call `last`, which returns a `Result`: `xs.last()`
+
+error: `xs[1:3]` does not read a part of a list
+ --> a_list_or_record_written_as_in_other_languages.fn:9:15
+  |
+9 | part(xs) -> xs[1:3]
+  |               ^^^^^
+  |
+  = help: call the list's methods: `xs.drop(1).keep(2)`
+
+error: `person["name"]` does not read a value
+  --> a_list_or_record_written_as_in_other_languages.fn:10:23
+   |
+10 | name(person) -> person["name"]
+   |                       ^^^^^^^^
+   |
+   = help: read a record's field: `person.name`, or a map's value: `person.get("name")`
+
+error: `person["name"]` does not read a value
+  --> a_list_or_record_written_as_in_other_languages.fn:11:29
+   |
+11 | spliced(person) -> "${person["name"]}"
+   |                             ^
+   |
+   = help: read a record's field: `person.name`, or call a map's `get` on the line above
+
+error: this field cannot be named `"ada"`
+  --> a_list_or_record_written_as_in_other_languages.fn:12:9
+   |
+12 | ages = {"ada": 36, "alan": 41}
+   |         ^^^^^
+   |
+   = help: build a map: `Map.of_list([("ada", 36), ("alan", 41)])`, or name the fields of a record: `{ada: 36, alan: 41}`
+
+error: this field cannot be named `1`
+  --> a_list_or_record_written_as_in_other_languages.fn:13:10
+   |
+13 | names = {1: "one"}
+   |          ^
+   |
+   = help: build a map: `Map.of_list([(1, "one")])`
+
+error: this copy needs `*`, not `...`
+  --> a_list_or_record_written_as_in_other_languages.fn:14:16
+   |
+14 | widened(p) -> {...p, width: 1}
+   |                ^^^
+   |
+   = help: write `{width: 1, *p}`
+
+error: this copy needs `*`, not `...`
+  --> a_list_or_record_written_as_in_other_languages.fn:15:14
+   |
+15 | named({name, ...rest}) -> name
+   |              ^^^
+   |
+   = help: write `{name, *}`
+
+error: this record cannot be updated with `with`
+  --> a_list_or_record_written_as_in_other_languages.fn:16:18
+   |
+16 | renamed(p) -> {p with name = "Ada"}
+   |                  ^^^^
+   |
+   = help: write the new fields, then the record: `{name: "Ada", *p}`
+
+error: `xs[0]` does not change an element
+  --> a_list_or_record_written_as_in_other_languages.fn:18:5
+   |
+18 |   xs[0] = 4
+   |     ^^^
+   |
+   = help: bind a changed copy: `xs = xs.set(0, 4)`
+
+error: `ages["ada"]` does not change a value
+  --> a_list_or_record_written_as_in_other_languages.fn:22:7
+   |
+22 |   ages["ada"] = 37
+   |       ^^^^^^^
+   |
+   = help: bind a changed copy: `ages = ages.insert("ada", 37)`

@@ -13,3 +13,7 @@ braced(xs) -> xs.map({ |x| x + 1 })
 updated(point) -> { point | x = 1 }
 add : Int -> Int -> Int
 nested : Int -> List(Int) -> Int
+sum : Nat, Nat -> Nat
+found(x, xs) -> x `elem` xs
+total(xs) -> xs.fold(0, lambda x, y: x + y)
+raised(xs) -> xs.map(fn(x) -> x + 1)

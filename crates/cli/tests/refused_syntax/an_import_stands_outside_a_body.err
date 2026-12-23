@@ -1,0 +1,7 @@
+error: this `import` cannot be inside a body
+ --> an_import_stands_outside_a_body.fn:2:3
+  |
+2 |   import std.combinatorics
+  |   ^^^^^^
+  |
+  = help: move it to the top of the file

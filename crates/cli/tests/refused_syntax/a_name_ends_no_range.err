@@ -1,0 +1,35 @@
+error: this range cannot end with `n`
+ --> a_name_ends_no_range.fn:1:27
+  |
+1 | below(n) -> List.range(0..n)
+  |                           ^
+  |
+  = note: the ends of a range are numbers, characters or `_`
+  = help: list the numbers below `n`: `List.range(n)`
+
+error: this range cannot end with `n`
+ --> a_name_ends_no_range.fn:2:14
+  |
+2 | listed(n) -> [0..n]
+  |              ^^^^^^
+  |
+  = note: the ends of a range are numbers, characters or `_`
+  = help: list the numbers below `n`: `List.range(n)`
+
+error: this range cannot end with `n`
+ --> a_name_ends_no_range.fn:3:15
+  |
+3 | counted(n) -> [1..n]
+  |               ^^^^^^
+  |
+  = note: the ends of a range are numbers, characters or `_`
+  = help: list the numbers from `1` that are below `n`: `List.range(n).drop(1)`
+
+error: this range cannot end with `n`
+ --> a_name_ends_no_range.fn:4:25
+  |
+4 | within(x, n) -> x is 0..n
+  |                         ^
+  |
+  = note: the ends of a range are numbers, characters or `_`
+  = help: compare in a guard: `x if x >= 0 & x <= n`

@@ -141,3 +141,11 @@ error: unknown character `\`
    |                      ^
    |
    = help: write a lambda's parameters between bars: `|x| x + 1`
+
+error: unknown operator `|>`
+  --> operators_of_other_languages.fn:19:18
+   |
+19 | staged(xs) -> xs |> List.map(double) |> List.sum
+   |                  ^^
+   |
+   = help: pass the value as an argument: `List.sum(List.map(xs, double))`

@@ -1,0 +1,4 @@
+double(n) -> (
+  import std.combinatorics
+  n * 2
+)

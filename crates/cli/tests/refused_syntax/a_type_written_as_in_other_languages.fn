@@ -7,3 +7,5 @@ third : [Red *] -> Nat
 fourth : {x: Nat, *, *} -> Nat
 fifth : a -> a where a.zero : a, Show(a)
 sixth(n) -> n
+Maybe a = Just a | Nothing
+sixth : List Nat -> Nat

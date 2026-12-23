@@ -69,3 +69,35 @@ error: this function's parameters need parentheses
    |                           ^^
    |
    = help: group their types: `nested : (Int, List(Int)) -> Int`
+
+error: this function's parameters need parentheses
+  --> calls_of_other_languages.fn:16:10
+   |
+16 | sum : Nat, Nat -> Nat
+   |          ^
+   |
+   = help: group their types: `sum : (Nat, Nat) -> Nat`
+
+error: unknown character `` ` ``
+  --> calls_of_other_languages.fn:17:19
+   |
+17 | found(x, xs) -> x `elem` xs
+   |                   ^
+   |
+   = help: call the method: `xs.contains(x)`
+
+error: unknown keyword `lambda`
+  --> calls_of_other_languages.fn:18:25
+   |
+18 | total(xs) -> xs.fold(0, lambda x, y: x + y)
+   |                         ^^^^^^
+   |
+   = help: write the parameters between bars: `|x, y| x + y`
+
+error: this lambda needs its parameters between bars, without an arrow
+  --> calls_of_other_languages.fn:19:28
+   |
+19 | raised(xs) -> xs.map(fn(x) -> x + 1)
+   |                            ^^
+   |
+   = help: write `|x| x + 1`

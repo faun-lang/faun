@@ -61,3 +61,19 @@ error: these bounds need `&` between them, not a comma
   |                                ^
   |
   = help: write `&` for the comma
+
+error: type `Maybe` needs parentheses around its arguments
+  --> a_type_written_as_in_other_languages.fn:10:7
+   |
+10 | Maybe a = Just a | Nothing
+   |       ^
+   |
+   = help: write `Maybe(a)`
+
+error: type `List` needs parentheses around its arguments
+  --> a_type_written_as_in_other_languages.fn:11:14
+   |
+11 | sixth : List Nat -> Nat
+   |              ^^^
+   |
+   = help: write `List(Nat)`
