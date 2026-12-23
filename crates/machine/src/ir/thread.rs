@@ -85,6 +85,8 @@ struct Plan {
     /// What the earlier branch answered and every test of it, which decide
     /// the later branch and any branch in its arms on them.
     decided: HashSet<ValueId>,
+    /// Those branches in its arms, by their first arm.
+    branches: HashSet<RegionId>,
 }
 
 #[derive(Clone, Copy)]
@@ -106,6 +108,9 @@ struct Plans {
     /// The tests and branches that go, by their first result or first arm.
     gone: HashSet<ValueId>,
     gone_branches: HashSet<RegionId>,
+    /// The branches decided in the arms of a plan's later branch, by their
+    /// first arm: none is written, so none can stand for another.
+    decided_branches: HashSet<RegionId>,
     /// The first branch of each plan, by its first arm.
     tops: HashSet<RegionId>,
     /// What the branches enclosing each arm that answers say of what it
@@ -131,6 +136,8 @@ struct Tally {
     reads: HashMap<ValueId, usize>,
     /// The arms that write anything but constants and tests.
     heavy: HashSet<RegionId>,
+    /// The branches decided in those arms, by their first arm.
+    branches: HashSet<RegionId>,
 }
 
 impl Tally {
@@ -202,6 +209,7 @@ impl Plans {
             results: later_results.to_vec(),
             tests: Vec::new(),
             decided: HashSet::default(),
+            branches: HashSet::default(),
         };
         // Tests in the later branch's arms are decided too where every arm
         // before answers those tags as constants; failing that, tests of
@@ -210,9 +218,8 @@ impl Plans {
         for deep in &reader.depths(ops[at].0, answered) {
             if let Some((taken, arms)) = self.attempt(reader, uses, ops[at].0, &later, &tests, deep)
             {
-                self.gone.extend(hoisted.iter().map(|&(_, value)| value));
-                self.hoisted.insert(then_region, hoisted);
-                self.take(taken, arms, then_region, tests);
+                self.clear_between(then_region, tests, hoisted);
+                self.take(taken, arms, then_region);
                 return;
             }
         }
@@ -231,6 +238,9 @@ impl Plans {
     ) -> Option<(Plan, Vec<Found>)> {
         let answered: HashSet<ValueId> = later.answered.iter().copied().collect();
         let tally = reader.tally(later, tests, deep)?;
+        if tally.branches.iter().any(|&region| self.claimed(region)) {
+            return None;
+        }
         // Nothing else reads what the earlier branch answered or the tests.
         if tally
             .decided
@@ -251,6 +261,7 @@ impl Plans {
         let taken = Plan {
             tests: reader.tests(tests),
             decided: tally.decided,
+            branches: tally.branches,
             ..later.clone()
         };
         // Every arm decides the later branch, and an arm of it that writes
@@ -267,12 +278,14 @@ impl Plans {
         Some((taken, arms))
     }
 
-    /// Whether another plan takes or threads `region`.
+    /// Whether another plan takes, threads or decides `region`.
     fn claimed(&self, region: RegionId) -> bool {
-        self.threaded.contains_key(&region) || self.gone_branches.contains(&region)
+        self.threaded.contains_key(&region)
+            || self.gone_branches.contains(&region)
+            || self.decided_branches.contains(&region)
     }
 
-    /// Whether another plan takes or threads a branch `arms` would thread,
+    /// Whether another plan claims a branch `arms` would thread,
     /// or answers in one of them: a branch is not threaded again.
     fn claims(&self, arms: &[Found]) -> bool {
         arms.iter()
@@ -309,9 +322,23 @@ impl Plans {
         Some(reached)
     }
 
-    fn take(&mut self, taken: Plan, arms: Vec<Found>, then_region: RegionId, tests: Vec<ValueId>) {
+    /// Leave nothing between the branch whose first arm is `then_region` and
+    /// the later one: the tests go, and the constants are written before both.
+    fn clear_between(
+        &mut self,
+        then_region: RegionId,
+        tests: Vec<ValueId>,
+        constants: Vec<(Op, ValueId)>,
+    ) {
+        self.gone.extend(tests);
+        self.gone.extend(constants.iter().map(|&(_, value)| value));
+        self.hoisted.insert(then_region, constants);
+    }
+
+    fn take(&mut self, taken: Plan, arms: Vec<Found>, then_region: RegionId) {
         let plan = self.list.len();
         self.gone_branches.insert(taken.then_region);
+        self.decided_branches.extend(&taken.branches);
         self.list.push(taken);
         for found in arms {
             self.arms.insert(found.key, found.arm);
@@ -322,7 +349,6 @@ impl Plans {
         }
         self.threaded.insert(then_region, plan);
         self.tops.insert(then_region);
-        self.gone.extend(tests);
     }
 }
 
@@ -423,6 +449,7 @@ impl Reader<'_> {
                     else_region,
                 } if tally.decided.contains(&condition) => {
                     tally.read(condition);
+                    tally.branches.insert(then_region);
                     if !self.decides(then_region, answered, tally)
                         || !self.decides(else_region, answered, tally)
                     {
