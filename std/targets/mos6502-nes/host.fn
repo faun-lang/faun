@@ -189,5 +189,5 @@ colours!([colour, *rest], at) -> (
 
 # What `dbg(value)` is in a build asked for with `--debug`: `value`. A
 # console has nowhere to write it.
-dbg_shown : (Str, a) -> a where Printable(a)
-dbg_shown(_, value) -> value
+dbg_shown : (Str, a, List((Str, Str))) -> a where Printable(a)
+dbg_shown(_, value, _) -> value

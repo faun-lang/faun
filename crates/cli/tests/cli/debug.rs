@@ -112,3 +112,95 @@ fn dbg_stands_on_own_line() {
     assert_eq!((status, out.as_str()), (Some(0), "3\n"));
     assert_only_warns(&said);
 }
+
+const LOCALS: &str = r#"Suit : [Clubs, Hearts].(
+  inspect : Suit -> Str
+)
+
+total : List(Nat) -> Nat
+total(xs) -> xs.fold(0, |sum, x| dbg(sum + x * 2))
+
+shown : (Str, Suit, List(Nat), Result(Nat, [Lost]), a) -> Nat where Printable(a)
+shown(text, suit, xs, found, any) -> (
+  dbg(text.size())
+  dbg((suit, "${any}", xs))
+  dbg(xs.map(|x| x + text.size()))
+  dbg(found is Ok(n) & n > text.size())
+  dbg(dbg(text.size() + 1) + xs.size())
+)
+
+main!(host) -> (
+  host.println!(total([1, 2, 3]).inspect())
+  host.println!(shown("abc", Hearts, [1], Ok(4), 7).inspect())
+  host.println!(shown("a".repeat(39), Clubs, [], Error(Lost), 7).inspect())
+  host.exit!(0)
+)
+"#;
+
+const LOCALS_WRITTEN: &str = r#"[main.fn:8] sum + x * 2 = 2  (sum = 0, x = 1)
+[main.fn:8] sum + x * 2 = 6  (sum = 2, x = 2)
+[main.fn:8] sum + x * 2 = 12  (sum = 6, x = 3)
+[main.fn:12] text.size() = 3  (text = "abc")
+[main.fn:13] (suit, "${any}", xs) = (Hearts, "7", [1])  (suit = Hearts)
+[main.fn:14] xs.map(|x| x + text.size()) = [4]  (text = "abc")
+[main.fn:15] found is Ok(n) & n > text.size() = True  (text = "abc")
+[main.fn:16] text.size() + 1 = 4  (text = "abc")
+[main.fn:16] dbg(text.size() + 1) + xs.size() = 5  (text = "abc")
+[main.fn:12] text.size() = 39
+[main.fn:13] (suit, "${any}", xs) = (Clubs, "7", [])  (suit = Clubs)
+[main.fn:14] xs.map(|x| x + text.size()) = []
+[main.fn:15] found is Ok(n) & n > text.size() = False
+[main.fn:16] text.size() + 1 = 40
+[main.fn:16] dbg(text.size() + 1) + xs.size() = 40
+"#;
+
+/// The names are those of numbers, short strings and constructors without
+/// fields, which the expression reads and does not bind.
+#[test]
+fn dbg_writes_the_small_locals_it_reads() {
+    let package = Package::new("dbg-locals", LOCALS);
+    for target in ["x86_64-linux", "wasm32-wasi", "mos6502-sim65"] {
+        let Ran {
+            status,
+            stderr: said,
+            ..
+        } = faun(
+            &["run", "--debug", "--target", target],
+            &package.entry(),
+            &[],
+            b"",
+        );
+        assert_eq!(status, Some(0), "{target}: {said}");
+        assert_eq!(said, LOCALS_WRITTEN, "{target}");
+    }
+}
+
+/// What a `dbg` is passed besides its value is not part of the expectation.
+#[test]
+fn failure_with_dbg_shows_only_what_is_written() {
+    let package = Package::new(
+        "dbg-drawn",
+        "expect (
+          n = [1, 2].size()
+          dbg(n + 1) == 4
+        )",
+    );
+    let Ran { stderr: said, .. } = faun(&["test", "--debug"], &package.entry(), &[], b"");
+    let (written, drawn) = said.split_once("── ✗ fail").expect("a failure");
+    assert_eq!(written, "[main.fn:5] n + 1 = 3  (n = 2)\n");
+    let (_, drawn) = drawn.split_once("\n\n").expect("a header");
+    assert_eq!(
+        drawn,
+        "\
+expect (
+  n = [1, 2].size()
+  dbg(n + 1) == 4
+  |   | |    |
+  3   2 3    False
+
+)
+
+error: 1 of 1 expectation fails
+"
+    );
+}
