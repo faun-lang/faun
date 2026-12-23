@@ -35,7 +35,7 @@
 //! showed.
 
 use super::rewrite::{self, Pass, Rebuild};
-use super::{Builder, Exit, Op, Program, RegionId, Terminator, ValueId};
+use super::{Builder, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId};
 
 /// The most instructions a result written twice may hold.
 const MAX_EXIT_OPS: usize = 4;
@@ -165,6 +165,10 @@ struct Rotate {
 }
 
 impl Pass for Rotate {
+    fn keeps(&self, source: &Program, _: FunctionId, body: RegionId) -> bool {
+        !source.holds_loop(body, |_| true)
+    }
+
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         if matches!(op, Op::If { .. }) {
             self.branches += 1;

@@ -34,10 +34,9 @@ use barb::Bounds;
 
 use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
-use super::steady::{kept, started, within};
 use super::{
-    Binary, Builder, Class, Direction, Exit, Op, Program, Range, RegionId, Relation, Terminator,
-    ValueId, prune,
+    Binary, Builder, Class, Direction, Exit, FunctionId, Op, Program, Range, RegionId, Relation,
+    Terminator, ValueId, prune,
 };
 
 pub(super) mod address;
@@ -315,6 +314,10 @@ struct Ending {
 }
 
 impl Pass for Counters {
+    fn keeps(&self, source: &Program, _: FunctionId, body: RegionId) -> bool {
+        !source.holds_loop(body, |body| self.gone.contains_key(&body))
+    }
+
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         match op {
             Op::Loop { initial, body } => self.loop_(rebuild, b, initial, body, results),
@@ -427,4 +430,56 @@ fn ending_class(b: &Builder, done: ValueId, left: ValueId) -> Class {
         .map(Class::Bounded)
         .filter(|&class| class.fits(Class::Word, b.word()))
         .unwrap_or(Class::Word)
+}
+
+/// What starts the loop of `body`, each at the class the loop holds it at,
+/// which is what its body reads where a parameter goes.
+pub(super) fn started(
+    rebuild: &Rebuild<'_>,
+    b: &mut Builder,
+    initial: Range,
+    body: RegionId,
+) -> Vec<ValueId> {
+    let source = rebuild.source();
+    let params = source.values(source.region(body).params);
+    rebuild
+        .args(initial)
+        .into_iter()
+        .zip(params)
+        .map(|(value, &param)| {
+            let class = source.class(param);
+            if b.class(value) == class {
+                value
+            } else {
+                b.convert(class, value)
+            }
+        })
+        .collect()
+}
+
+/// The values whose parameters stay.
+pub(super) fn kept(values: &[ValueId], dropped: &[bool]) -> Vec<ValueId> {
+    values
+        .iter()
+        .zip(dropped)
+        .filter(|&(_, &goes)| !goes)
+        .map(|(&value, _)| value)
+        .collect()
+}
+
+/// What the body reads for each parameter of a loop started with `before`:
+/// what started it where it goes, and the loop's own `now` where it stays.
+pub(super) fn within(before: &[ValueId], dropped: &[bool], now: &[ValueId]) -> Vec<ValueId> {
+    let mut now = now.iter();
+    before
+        .iter()
+        .zip(dropped)
+        .map(|(&outside, &goes)| {
+            if goes {
+                outside
+            } else {
+                *now.next().expect("a kept parameter")
+            }
+        })
+        .collect()
 }

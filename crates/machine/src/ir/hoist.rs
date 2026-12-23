@@ -31,9 +31,9 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
+use super::counters::started;
 use super::model::{Exit, Terminator};
 use super::rewrite::{self, Pass, Rebuild};
-use super::steady::started;
 use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
 /// What the instructions hoisted from one loop must come to: a division,

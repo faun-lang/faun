@@ -12,7 +12,9 @@ macro_rules! __index {
         $vis struct $name($at u32);
 
         impl $crate::index::Id for $name {
+            #[inline]
             fn at(index: usize) -> Self { Self::at(index) }
+            #[inline]
             fn index(self) -> usize { self.index() }
         }
 
@@ -21,11 +23,13 @@ macro_rules! __index {
             ///
             /// If the program outgrew the four billion of these it may have.
             #[must_use]
+            #[inline]
             $at fn at(index: usize) -> Self {
                 Self(u32::try_from(index).expect("a program within 4G of these"))
             }
 
             #[must_use]
+            #[inline]
             $vis fn index(self) -> usize {
                 usize::try_from(self.0).expect("an index that fits a pointer")
             }
@@ -36,7 +40,9 @@ macro_rules! __index {
         $vis struct $name($vis u32);
 
         impl $crate::index::Id for $name {
+            #[inline]
             fn at(index: usize) -> Self { Self::at(index) }
+            #[inline]
             fn index(self) -> usize { self.index() }
         }
 
@@ -45,11 +51,13 @@ macro_rules! __index {
             ///
             /// If the program outgrew the four billion of these it may have.
             #[must_use]
+            #[inline]
             $vis fn at(index: usize) -> Self {
                 Self(u32::try_from(index).expect("a program within 4G of these"))
             }
 
             #[must_use]
+            #[inline]
             $vis fn index(self) -> usize {
                 usize::try_from(self.0).expect("an index that fits a pointer")
             }
@@ -431,6 +439,7 @@ impl Range {
     ///
     /// If the program outgrew the four billion entries a pool may hold.
     #[must_use]
+    #[inline]
     pub fn of(start: usize, len: usize) -> Self {
         Self {
             start: u32::try_from(start).expect("a pool within 4G"),
@@ -442,6 +451,7 @@ impl Range {
     ///
     /// Never, on any machine whose pointers reach 32 bits.
     #[must_use]
+    #[inline]
     pub fn len(self) -> usize {
         usize::try_from(self.len).expect("a length that fits a pointer")
     }
@@ -460,6 +470,7 @@ impl Range {
     ///
     /// Never, on any machine whose pointers reach 32 bits.
     #[must_use]
+    #[inline]
     pub fn range(self) -> std::ops::Range<usize> {
         let start = usize::try_from(self.start).expect("an index that fits a pointer");
         start..start + self.len()

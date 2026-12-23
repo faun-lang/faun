@@ -28,6 +28,21 @@ pub(super) enum NumericRole {
     SignedAdd,
 }
 
+impl Program {
+    /// Whether a function's parameters may change: one with a body that no
+    /// later tier finds by the order of its parameters, other than the entry.
+    pub(super) fn is_reshapable(&self, id: super::FunctionId) -> bool {
+        let contract = &self.function(id).contract;
+        id != self.entry()
+            && *contract
+                == Contract {
+                    effects: contract.effects,
+                    frequency: contract.frequency,
+                    ..Contract::default()
+                }
+    }
+}
+
 impl Contract {
     pub(super) fn prepends_decimal(&self) -> bool {
         self.numeric == NumericRole::PrependDecimal

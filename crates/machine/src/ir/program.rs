@@ -135,7 +135,7 @@ pub(super) enum Convertible {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Knowns {
     pub(super) pool: Pool<super::KnownId, super::Known>,
-    ids: std::collections::HashMap<super::Known, super::KnownId>,
+    ids: rustc_hash::FxHashMap<super::Known, super::KnownId>,
 }
 
 impl Program {
@@ -447,9 +447,32 @@ impl Program {
             .map(|(at, op)| (op, &self.operands[self.results[at].range()]))
     }
 
+    /// `region`, and each held within it.
+    pub(super) fn regions_within(&self, region: RegionId) -> Vec<RegionId> {
+        let mut regions = vec![region];
+        for op in self.every(region) {
+            match *op {
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => regions.extend([then_region, else_region]),
+                Op::Loop { body, .. } => regions.push(body),
+                _ => {}
+            }
+        }
+        regions
+    }
+
+    /// Whether `region` holds a loop whose body is one of these.
+    pub(super) fn holds_loop(&self, region: RegionId, is_one: impl Fn(RegionId) -> bool) -> bool {
+        self.every(region)
+            .any(|op| matches!(*op, Op::Loop { body, .. } if is_one(body)))
+    }
+
     // Keep the current run in the cursor. Straight-line functions never
     // allocate a stack. Visit else before then, as in the original walk.
-    fn nested(&self, region: RegionId) -> impl Iterator<Item = (usize, &Op)> {
+    pub(super) fn nested(&self, region: RegionId) -> impl Iterator<Item = (usize, &Op)> {
         let mut current = self.regions[region].ops.range();
         let mut pending = Vec::new();
         std::iter::from_fn(move || {
@@ -907,6 +930,14 @@ impl Program {
             classes,
             names: Range::of(start, params.len()),
         }
+    }
+
+    /// A constant no region holds yet.
+    pub(super) fn mint_constant(&mut self, class: Class, value: u64) -> ValueId {
+        let result = self.mint_value(class);
+        let value = super::model::wrap(class, value);
+        self.convertible[result] = Some(Convertible::Constant(value));
+        result
     }
 
     fn mint_value(&mut self, class: Class) -> ValueId {

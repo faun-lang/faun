@@ -15,7 +15,7 @@
 //! value's string and array do, and a read does not say which constructor
 //! it reads; a program need not build the one an arm reads.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use super::{Class, Holds, Op, Program, ShapeId, TypeId, ValueId};
 

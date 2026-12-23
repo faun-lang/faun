@@ -32,7 +32,7 @@ const WORD_FLOOR: u16 = 16;
 const LOW_DEPTH: u8 = 32;
 
 #[must_use]
-pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program {
+pub(crate) fn simplify(source: &Program, optimization: Optimization) -> Program {
     simplified(source, optimization).0
 }
 

@@ -25,7 +25,7 @@ use super::address::scale;
 use crate::ir::common::common;
 use crate::ir::definitions::Definitions;
 use crate::ir::rewrite::{self, Pass, Rebuild};
-use crate::ir::{Binary, Builder, Class, Direction, Op, Program, RegionId, ValueId};
+use crate::ir::{Binary, Builder, Class, Direction, FunctionId, Op, Program, RegionId, ValueId};
 
 /// `source` with each address summed as far out of its loops as its terms
 /// are known, if one can be.
@@ -318,6 +318,14 @@ fn added(b: &mut Builder, sum: Option<ValueId>, value: ValueId) -> ValueId {
 }
 
 impl Pass for Bases {
+    fn keeps(&self, source: &Program, _: FunctionId, body: RegionId) -> bool {
+        !source.walk_within(body).any(|(_, results)| {
+            results
+                .first()
+                .is_some_and(|first| self.sites.contains_key(first))
+        })
+    }
+
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         if let Op::Loop { body, .. } = op {
             for (base, from) in self.before.remove(&body).unwrap_or_default() {

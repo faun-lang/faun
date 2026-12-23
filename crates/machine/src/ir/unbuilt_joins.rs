@@ -8,7 +8,7 @@
 
 use rustc_hash::FxHashSet as HashSet;
 
-use super::prune::Read;
+use super::liveness::Live;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, FunctionId, Op, Program, Relation, ValueId};
 
@@ -32,13 +32,13 @@ fn unlimited_sums(source: &Program, most: u64) -> HashSet<ValueId> {
     if !source.ops.iter().any(is_join) {
         return HashSet::default();
     }
-    let read = Read::of(source);
+    let live = Live::of(source);
     let mut joined = HashSet::default();
     let mut sums = HashSet::default();
-    for region in source.regions.ids().filter(|&id| read.reaches(id)) {
-        for (op, results) in source.walk(region) {
-            let is_needed = read.is_needed(source, op, results);
-            match *op {
+    for region in source.regions.ids().filter(|&id| live.reaches(id)) {
+        for at in source.region(region).ops.range() {
+            let is_needed = live.needs(at);
+            match source.ops[at] {
                 Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. }
                     if !is_needed =>
                 {
@@ -56,7 +56,7 @@ fn unlimited_sums(source: &Program, most: u64) -> HashSet<ValueId> {
                     && longest(source, left, most).saturating_add(longest(source, right, most))
                         > most =>
                 {
-                    sums.insert(results[0]);
+                    sums.insert(source.values(source.results[at])[0]);
                 }
                 _ => {}
             }

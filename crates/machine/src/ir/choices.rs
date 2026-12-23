@@ -15,7 +15,9 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
-use super::{Binary, Builder, Class, Exit, Op, Program, RegionId, Relation, ValueId, WordWidth};
+use super::{
+    Binary, Builder, Class, Exit, FunctionId, Op, Program, RegionId, Relation, ValueId, WordWidth,
+};
 
 /// The most operations an arm may compute, besides constants and
 /// conversions, and still be run on a path that would not have run it.
@@ -264,6 +266,12 @@ struct Choices<'a> {
 }
 
 impl Pass for Choices<'_> {
+    fn keeps(&self, source: &Program, _: FunctionId, body: RegionId) -> bool {
+        !source
+            .every(body)
+            .any(|op| matches!(op, Op::If { condition, .. } if self.chosen.contains(condition)))
+    }
+
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         if let Op::Compare { .. } = op
             && self.moved.contains_key(&results[0])

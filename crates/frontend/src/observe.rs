@@ -243,7 +243,7 @@ impl Recorder<'_> {
         let t::Definition::Body(clauses) = &mut function.definition else {
             unreachable!("an expectation has a body");
         };
-        let [clause] = clauses.as_mut_slice() else {
+        let [clause] = &mut clauses[..] else {
             unreachable!("an expectation is one clause");
         };
         self.locals = clause.locals;

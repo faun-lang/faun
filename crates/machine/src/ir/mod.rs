@@ -60,7 +60,6 @@
 //! layout is not part of the public API.
 
 mod accumulate;
-mod agreed;
 mod append_arms;
 mod arithmetic;
 pub mod block;
@@ -76,11 +75,11 @@ mod choices;
 mod claims;
 mod common;
 mod contract;
+mod copies;
 mod counters;
 mod data_layout;
 mod definitions;
 mod digits;
-mod echoes;
 #[cfg(any(test, feature = "test-support"))]
 pub mod evaluate;
 mod fit;
@@ -98,6 +97,7 @@ mod late_release;
 mod late_steps;
 mod layout;
 mod legalize;
+mod liveness;
 mod lower;
 mod merge_ifs;
 mod model;
@@ -123,14 +123,12 @@ mod simplify;
 mod sink;
 mod split;
 mod statics;
-mod steady;
 mod steady_words;
 mod tail;
 mod thread;
 mod types;
 mod unbuilt_joins;
 mod uniqueness;
-mod unread_params;
 mod unroll;
 mod validate;
 pub mod word_rotates;
@@ -138,14 +136,15 @@ mod words;
 
 pub use accumulate::accumulate;
 pub(crate) use accumulate::accumulate_if_needed;
-pub(crate) use agreed::agreed;
 pub use bounds::{conversions_taking_nothing, nonzero_divisors};
 pub use builder::Builder;
 pub use choices::choose;
 pub(crate) use choices::choose_if_needed;
 pub(crate) use claims::insert as insert_claims;
 pub use claims::place as place_claims;
+pub(crate) use common::common;
 pub use contract::{Contract, Effects, Frequency, Passing};
+pub(crate) use copies::read_copies;
 pub(crate) use counters::bases::hoist_bases;
 pub use counters::counters;
 pub(crate) use counters::{carry_addresses, counters_owned};
@@ -174,7 +173,8 @@ pub use model::{
     Terminator, Type, TypeId, ValueId, Width, WordWidth,
 };
 pub(crate) use optimize::{
-    Optimization, optimize_lowering, optimize_runtime, prune_runtime, settle_constants,
+    Lowered, Optimization, Pass, optimize_lowering, pass_names, report_unused, rewritten, run,
+    swept,
 };
 pub use optimize::{optimize, optimize_lowered};
 pub use pretty::{Detail, Rendering};
@@ -187,18 +187,16 @@ pub use rotate::rotate;
 pub use selects::expand_selects;
 pub use shifts::RegisterShifts;
 pub(crate) use shifts::expand_shifts;
+pub(crate) use simplify::simplify;
+pub(crate) use sink::sink;
 pub use split::split;
 pub(crate) use split::split_owned;
-pub use steady::steady;
-pub(crate) use steady::steady_if_needed;
 pub use validate::validate;
 pub(crate) use validate::validate_between_passes;
 
 /// Receives the name of each pass and the program it produced.
 pub type Watch<'a> = &'a mut dyn FnMut(&'static str, &Program);
 
-#[cfg(test)]
-mod agreed_tests;
 #[cfg(test)]
 mod append_arms_tests;
 #[cfg(test)]
@@ -219,6 +217,8 @@ mod claims_tests;
 mod common_tests;
 #[cfg(test)]
 mod contract_tests;
+#[cfg(test)]
+mod copies_tests;
 #[cfg(test)]
 mod cost_tests;
 #[cfg(test)]
@@ -246,6 +246,8 @@ mod legalize_tests;
 #[cfg(test)]
 mod lent_tests;
 #[cfg(test)]
+mod liveness_tests;
+#[cfg(test)]
 mod merge_ifs_tests;
 #[cfg(test)]
 mod natural_tests;
@@ -270,8 +272,6 @@ mod select_tests;
 #[cfg(test)]
 mod split_tests;
 #[cfg(test)]
-mod steady_tests;
-#[cfg(test)]
 mod tail_tests;
 #[cfg(test)]
 mod test_support;
@@ -281,8 +281,6 @@ mod tests;
 mod types_tests;
 #[cfg(test)]
 mod unbuilt_joins_tests;
-#[cfg(test)]
-mod unread_params_tests;
 #[cfg(test)]
 mod unroll_tests;
 #[cfg(test)]

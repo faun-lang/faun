@@ -33,7 +33,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use super::definitions::Definitions;
 use super::model::Exit;
 use super::rewrite::{self, Pass, Rebuild};
-use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
+use super::{Binary, Builder, Class, FunctionId, Op, Program, RegionId, Relation, ValueId};
 
 /// `source` with each run of branches on one condition merged into one.
 ///
@@ -734,6 +734,12 @@ impl Merge {
 }
 
 impl Pass for Merge {
+    fn keeps(&self, source: &Program, _: FunctionId, body: RegionId) -> bool {
+        !source.every(body).any(
+            |op| matches!(op, Op::If { then_region, .. } if self.runs.contains_key(then_region)),
+        )
+    }
+
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, known: &[ValueId]) -> bool {
         if known
             .first()

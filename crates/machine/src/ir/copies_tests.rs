@@ -1,8 +1,8 @@
-use super::agreed::{agreed, agreed_fields};
+use super::copies::{agreed_fields, read_copies};
 use super::test_support::returned;
 use super::{
     Binary, BufferPosition, BufferSlice, Builder, Class, Holds, ListForm, Op, Program, Relation,
-    ShapeId, TypeId, ValueId, settle_constants, validate,
+    ShapeId, TypeId, ValueId, validate,
 };
 
 /// How many sums in `p` read the constant `number`.
@@ -19,7 +19,7 @@ fn sums_reading(p: &Program, number: u64) -> usize {
 
 /// `p` with what is always one constant read as it, which answers the same.
 fn reading_constants(p: &Program) -> Program {
-    let rewritten = agreed(p).unwrap_or_else(|| p.clone());
+    let rewritten = read_copies(p.clone());
     validate(&rewritten).unwrap();
     assert_eq!(
         returned(&rewritten, rewritten.entry()),
@@ -153,7 +153,7 @@ fn follows_a_constant_through_a_function_that_calls_itself() {
 fn a_parameter_that_is_one_constant_is_not_passed() {
     for (second, passed) in [(7, 1), (8, 2)] {
         let source = walking(second);
-        let settled = settle_constants(source.clone());
+        let settled = read_copies(source.clone());
         validate(&settled).unwrap();
         assert_eq!(
             returned(&settled, settled.entry()),
@@ -285,5 +285,191 @@ fn a_held_list_grown_at_its_end_still_starts_at_zero() {
             lists.first_start(b, list)
         });
         assert_eq!(start, known, "{at_end}");
+    }
+}
+
+/// How many parameters each loop of the entry carries, outermost first.
+fn carried(p: &Program) -> Vec<usize> {
+    let entry = p.function(p.entry()).body().unwrap();
+    p.every(entry)
+        .filter_map(|op| match *op {
+            Op::Loop { initial, .. } => Some(initial.len()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Rounds of an outer loop, each summing a step `k` five times in an inner
+/// loop: both hand `k` on as it came, and the outer hands the inner its own
+/// `k`, so once the inner's goes the outer's can.
+fn nested() -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let k = b.constant(Class::Word, 7);
+        let result = b.loop_(&[zero, zero, k], &[Class::Word], |b, outer| {
+            let (round, total, k) = (outer[0], outer[1], outer[2]);
+            let three = b.constant(Class::Word, 3);
+            let done = b.compare(Relation::Equal, round, three);
+            b.exit_if(done, |b| b.break_(&[total]));
+            let summed = b.loop_(&[zero, total, k], &[Class::Word], |b, inner| {
+                let (count, sum, k) = (inner[0], inner[1], inner[2]);
+                let five = b.constant(Class::Word, 5);
+                let done = b.compare(Relation::Equal, count, five);
+                b.exit_if(done, |b| b.break_(&[sum]));
+                let one = b.constant(Class::Word, 1);
+                let next = b.binary(Binary::Add, count, one);
+                let sum = b.binary(Binary::Add, sum, k);
+                b.continue_(&[next, sum, k]);
+            });
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, round, one);
+            b.continue_(&[next, summed[0], k]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn reads_invariant_loop_state_from_entry() {
+    let source = nested();
+    validate(&source).unwrap();
+    assert_eq!(carried(&source), [3, 3]);
+    let value = read_copies(source.clone());
+    validate(&value).unwrap();
+    assert_eq!(carried(&value), [2, 2]);
+    assert_eq!(returned(&value, value.entry()), [105u8.into()]);
+}
+
+fn forwarded_state(changes: bool) -> Program {
+    let (mut program, main) = Program::new("main");
+    program
+        .bind_layout(super::Layout { word_bits: 64 })
+        .unwrap();
+    program.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let one = b.constant(Class::Word, 1);
+        let two = b.constant(Class::Word, 2);
+        let result = b.loop_(&[zero, two], &[Class::Word], |b, now| {
+            let [step, state] = [now[0], now[1]];
+            let finished = b.compare(Relation::Equal, step, two);
+            b.exit_if(finished, |b| b.break_(&[state]));
+            let first = b.compare(Relation::Equal, step, zero);
+            let next = b.if_(
+                first,
+                &[Class::Word],
+                |b| b.yield_(&[state]),
+                |b| b.yield_(&[if changes { one } else { state }]),
+            );
+            let step = b.binary(Binary::Add, step, one);
+            b.continue_(&[step, next[0]]);
+        });
+        b.ret(&result);
+    });
+    program
+}
+
+#[test]
+fn both_branches_must_forward_the_same_loop_state() {
+    for changes in [false, true] {
+        let source = forwarded_state(changes);
+        let value = read_copies(source.clone());
+        validate(&value).unwrap();
+        assert_eq!(carried(&value), [if changes { 2 } else { 1 }]);
+        assert_eq!(
+            returned(&value, value.entry()),
+            returned(&source, source.entry())
+        );
+    }
+}
+
+/// A loop counting twice, the second count started at `start` and stepped
+/// by `step`, that sums the products of the two.
+fn counted_twice(start: u64, step: u64) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let start = b.constant(Class::Word, start);
+        let result = b.loop_(&[zero, start, zero], &[Class::Word], |b, now| {
+            let [first, second, sum] = [now[0], now[1], now[2]];
+            let four = b.constant(Class::Word, 4);
+            let done = b.compare(Relation::Equal, first, four);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let product = b.binary(Binary::Mul, first, second);
+            let sum = b.binary(Binary::Add, sum, product);
+            let one = b.constant(Class::Word, 1);
+            let first = b.binary(Binary::Add, first, one);
+            let step = b.constant(Class::Word, step);
+            let second = b.binary(Binary::Add, second, step);
+            b.continue_(&[first, second, sum]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn keeps_one_of_two_counts_that_start_and_step_alike() {
+    for (start, step, kept, sum) in [(0, 1, 2, 14u8), (1, 1, 3, 20), (0, 2, 3, 28)] {
+        let source = counted_twice(start, step);
+        let value = read_copies(source.clone());
+        validate(&value).unwrap();
+        assert_eq!(carried(&value), [kept]);
+        assert_eq!(returned(&value, value.entry()), [sum.into()]);
+    }
+}
+
+/// What a function answers whose every branch yields the value before it
+/// on both arms, with one more added on the last arm where `changes`.
+fn echoing(changes: bool) -> Program {
+    const BRANCHES: usize = 64;
+    let (mut program, main) = Program::new("main");
+    let walk = program.declare("walk", &[Class::Word], &[Class::Word]);
+    program.define(walk, |b, params| {
+        let mut value = params[0];
+        for branch in 1..=BRANCHES {
+            let before = value;
+            value = b.if_(
+                params[0],
+                &[Class::Word],
+                |b| b.yield_(&[before]),
+                |b| {
+                    if changes && branch == BRANCHES {
+                        let one = b.constant(Class::Word, 1);
+                        let more = b.binary(Binary::Add, before, one);
+                        b.yield_(&[more]);
+                    } else {
+                        b.yield_(&[before]);
+                    }
+                },
+            )[0];
+        }
+        b.ret(&[value]);
+    });
+    program.define(main, |b, _| {
+        let seven = b.constant(Class::Word, 7);
+        let eight = b.constant(Class::Word, 8);
+        let answers = [seven, eight].map(|passed| b.call_one(walk, &[passed]));
+        let sum = b.binary(Binary::Mul, answers[0], answers[1]);
+        b.ret(&[sum]);
+    });
+    validate(&program).unwrap();
+    program
+}
+
+#[test]
+fn a_call_answers_what_every_branch_hands_on() {
+    for (changes, called, answer) in [(false, 0, 56u8), (true, 2, 72)] {
+        let source = echoing(changes);
+        let read = read_copies(source.clone());
+        validate(&read).unwrap();
+        let answers = |p: &Program| returned(p, p.entry());
+        assert_eq!(
+            (answers(&source), answers(&read)),
+            ([answer.into()].into(), [answer.into()].into())
+        );
+        let calls = (read.ops.iter()).filter(|op| matches!(op, Op::Call { .. }));
+        assert_eq!(calls.count(), called);
     }
 }

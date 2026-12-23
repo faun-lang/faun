@@ -419,7 +419,7 @@ fn handing_on(changed: bool) -> Program {
 #[test]
 fn reads_what_both_arms_hand_on_from_before_the_branch() {
     for (changed, crossing) in [(false, 1), (true, 2)] {
-        let pruned = super::prune::prune(handing_on(changed));
+        let pruned = super::read_copies(handing_on(changed));
         validate(&pruned).expect("a sound program");
         let body = pruned.function(pruned.entry()).body().expect("a body");
         let results = pruned
@@ -2383,6 +2383,15 @@ fn forwards_only_unchanged_scalar_fields() {
     }
 }
 
+/// What preparation first makes of a program once it is legalized.
+fn legalized(p: &Program, constant_division_bits: u16, software_division: bool) -> Program {
+    let legalized = super::Optimization::Legalized {
+        constant_division_bits,
+        software_division,
+    };
+    super::common(super::simplify(&super::read_copies(p.clone()), legalized))
+}
+
 #[test]
 fn unchanged_loop_inputs_expose_a_shared_product() {
     let (mut p, main) = test_support::program("main");
@@ -2402,7 +2411,7 @@ fn unchanged_loop_inputs_expose_a_shared_product() {
         });
         b.ret(&sum);
     });
-    let optimized = super::optimize_runtime(&p, 64, false, 64, 64, &mut |_, _| {});
+    let optimized = legalized(&p, 64, false);
     assert_eq!(returns(&optimized), BigUint::from(90u8));
     assert_eq!(
         count(&optimized, |op| matches!(
@@ -2441,7 +2450,7 @@ fn divides_below_twice_the_divisor_by_comparing() {
                     let answer = b.convert(Class::Word, held);
                     b.ret(&[answer]);
                 });
-                let optimized = super::optimize_runtime(&p, 0, software, 64, 64, &mut |_, _| {});
+                let optimized = legalized(&p, 0, software);
                 let expected = if op == Binary::Div { x / 255 } else { x % 255 };
                 assert_eq!(
                     returns(&optimized),
