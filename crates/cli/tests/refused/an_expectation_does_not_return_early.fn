@@ -1,0 +1,1 @@
+expect Nat.from_str("3")? == 3

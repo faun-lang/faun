@@ -1,0 +1,7 @@
+error: `?` cannot return early from an `expect`
+ --> an_expectation_does_not_return_early.fn:1:8
+  |
+1 | expect Nat.from_str("3")? == 3
+  |        ^^^^^^^^^^^^^^^^^^
+  |
+  = help: compare the whole `Result`: `result.map(f) == Ok(value)`
