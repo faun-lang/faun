@@ -292,7 +292,8 @@ mod tests {
     fn targets_declare_routines_in_system() {
         let fixture = Fixture::new("host");
         let entry = fixture.write("main.fn", "main!(host) -> host.exit!(0)\n");
-        let targets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std/targets");
+        let targets =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/targets");
         let mut found = 0;
         for target in std::fs::read_dir(targets).unwrap() {
             let host = target.unwrap().path().join("host.fn");

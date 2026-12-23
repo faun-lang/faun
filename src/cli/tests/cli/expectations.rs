@@ -941,7 +941,7 @@ fn standard_library_passes() {
 ))]
 #[test]
 fn checks_standard_library_source() {
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
         .env("FAUN_STD", &source)
         .arg("test")

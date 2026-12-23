@@ -31,7 +31,7 @@ source ─ syntax ──── tokens and a tree, as written
 
 | Folder     | Holds                                                                    |
 | ---------- | ------------------------------------------------------------------------ |
-| `std`      | the standard library, and each target's host under `std/targets`         |
+| `library`  | the standard library, and each target's host under `library/targets`     |
 | `examples` | programs, and libraries that are packages of their own                   |
 | `eval`     | the compiler measured against its own past ([method](../eval/README.md)) |
 | `docs`     | [the notes](README.md)                                                   |

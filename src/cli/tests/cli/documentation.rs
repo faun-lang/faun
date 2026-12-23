@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 use crate::support::Package;
 
 fn faun_docs(entry: &Path, output: &Path, options: &[&str]) -> Output {
-    let standard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let standard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../library");
     Command::new(env!("CARGO_BIN_EXE_faun"))
         .arg("docs")
         .args(options)
@@ -37,7 +37,7 @@ fn read(path: &Path) -> String {
 fn documents_standard_library() {
     let scratch = Package::empty("standard-docs");
     let site = scratch.root().join("site");
-    let standard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let standard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../library");
     document(&standard.join("std.fn"), &site, &["--deny-warnings"]);
     assert!(read(&site.join("index.html")).contains(r#"href="List.html""#));
     let list = read(&site.join("List.html"));

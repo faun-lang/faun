@@ -276,7 +276,7 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("snapshot is unreadable"));
 
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std/std.fn");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/std.fn");
         let library = Library::load(&root, entry, invalid, &Packages::default()).unwrap();
         assert!(library.names.prelude.is_some());
     }

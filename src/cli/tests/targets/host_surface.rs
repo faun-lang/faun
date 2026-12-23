@@ -14,7 +14,7 @@ use crate::support::{Ran, faun};
 use std::path::{Path, PathBuf};
 
 fn standard() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library")
 }
 
 /// Every target, by its Faun package.
@@ -177,7 +177,7 @@ fn guide_package_runs() {
         panic!("the guide has a system, a host and a program");
     };
     let package = support::Package::new("guide-target", program);
-    let root = package.entry().with_file_name("std");
+    let root = package.entry().with_file_name("library");
     copy_standard(&standard(), &root);
     let target = root.join("targets/x86_64-linux");
     std::fs::create_dir_all(&target).unwrap();

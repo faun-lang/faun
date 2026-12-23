@@ -943,7 +943,7 @@ fn is_for_another_target(path: &Path) -> bool {
     } else {
         "x86_64-linux"
     };
-    let targets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../std/targets");
+    let targets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../library/targets");
     path.file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(|stem| stem != own && targets.join(stem).is_dir())

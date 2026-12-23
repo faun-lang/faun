@@ -1,7 +1,7 @@
 # Targets
 
 A target is two things: a Rust crate that turns machine IR into an
-executable, and a Faun package, `std/targets/<target>`, that says what a
+executable, and a Faun package, `library/targets/<target>`, that says what a
 program can do there.
 
 ## The Faun package

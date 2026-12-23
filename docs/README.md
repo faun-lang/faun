@@ -60,7 +60,7 @@ Open, not rejected: calling C, concurrency
 - **One owner.** A topic is explained in one note. Others link to it.
 - **Reasons, not mechanics.** The [grammar](../src/syntax/src/grammar.ebnf),
   the rejected programs in `src/cli/tests/refused/`, and the
-  [standard library](../std) with its `expect`s say exactly what is
+  [standard library](../library) with its `expect`s say exactly what is
   accepted, and are tested. Where a note disagrees with them, it is wrong.
 - **Few names of code, few measurements.** Both go out of date. Keep the
   number a decision rests on.

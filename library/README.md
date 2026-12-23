@@ -9,7 +9,7 @@ The library is built into the compiler. To test an edit without rebuilding
 it, name this directory:
 
 ```sh
-FAUN_STD=std faun test std/std.fn
+FAUN_STD=library faun test library/std.fn
 ```
 
 After editing a float routine under `float/`, write the
