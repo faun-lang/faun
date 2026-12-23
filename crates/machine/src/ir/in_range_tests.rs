@@ -17,6 +17,9 @@ enum Index {
     /// Sixteen times the count, and sixteen: in the last of the most rounds
     /// there can be, as much as its class holds.
     Tight,
+    /// Thirty-two times the count, and sixteen: more than its class holds in
+    /// the last of the most rounds there can be, so there are never as many.
+    Proved,
     /// How far the walk starts, less the count.
     Falling,
     /// What eight bits keep of the sum.
@@ -68,6 +71,12 @@ fn index(b: &mut Builder, index: Index, from: ValueId, at: ValueId) -> ValueId {
         }
         Index::Tight => {
             let far = b.shift(wide, Direction::Up, at, 4);
+            let sixteen = b.constant(COUNT, 16);
+            b.binary_at(wide, Binary::Add, far, sixteen)
+        }
+        Index::Proved => {
+            let times = b.constant(COUNT, 32);
+            let far = b.binary_at(wide, Binary::Mul, at, times);
             let sixteen = b.constant(COUNT, 16);
             b.binary_at(wide, Binary::Add, far, sixteen)
         }
@@ -231,11 +240,12 @@ fn asks_of_the_last_index_once() {
     asks_once(Index::Sum, Walk::CountingTo, &[[40, 0, 15], [0, 11, 0]]);
 }
 
-/// The index of round `n` from the first, 0, is `16n + 16`, `3n - 4` or
-/// `2n + 5`.
+/// The index of round `n` from the first, 0, is `16n + 16`, `32n + 16`,
+/// `3n - 4` or `2n + 5`.
 #[test]
 fn asks_of_the_last_of_any_index_that_rises() {
     asks_once(Index::Tight, Walk::CountingDown, &[[0, 3, 49], [0, 3, 48]]);
+    asks_once(Index::Proved, Walk::CountingDown, &[[0, 3, 81], [0, 3, 80]]);
     asks_once(
         Index::Stride,
         Walk::CountingDown,
