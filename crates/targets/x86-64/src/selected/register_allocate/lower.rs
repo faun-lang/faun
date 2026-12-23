@@ -7,8 +7,8 @@ use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
 use crate::Options;
 use crate::emitter::{Emitter, Known, Runs, materialize};
 use crate::machine::{
-    Address, Allocated, Alu, Condition, FrameSlot, IndexedAddress, Label, MemoryWidth, Packed, Reg,
-    RegisterWidth, ScanDirection, ShiftDirection,
+    Address, Against, Allocated, Alu, Condition, FrameSlot, IndexedAddress, Label, MemoryWidth,
+    Packed, Reg, RegisterWidth, ScanDirection, ShiftDirection,
 };
 use crate::selected::{
     BlockId, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86,
@@ -101,6 +101,15 @@ enum Division {
 struct Operand {
     value: VReg,
     reg: Reg,
+}
+
+/// An operand of a comparison.
+#[derive(Clone, Copy, Debug)]
+struct Compared {
+    value: VReg,
+    reg: Reg,
+    /// Whether nothing reads the register after the comparison.
+    last: bool,
 }
 
 /// Selected code, its allocation, and the order its blocks are written in.
@@ -382,11 +391,20 @@ impl<'a> Lowering<'a> {
         Some(folded)
     }
 
+    /// Whether a load writes `value` for one reader.
+    fn is_loaded_once(&self, value: VReg) -> bool {
+        self.code.uses.reads(value) == 1
+            && self
+                .code
+                .uses
+                .definition(value)
+                .is_some_and(|at| self.selected.instructions[at].opcode == Opcode::Load)
+    }
+
     /// Where the load that wrote `operand` for this reader alone read it,
     /// once the reader is to read the memory itself.
     fn fold_float_load(&mut self, operand: Operand, bits: u16) -> Option<(Address, i32)> {
-        let definition = self.selected.instructions[self.code.uses.definition(operand.value)?];
-        if definition.opcode != Opcode::Load || self.code.uses.reads(operand.value) != 1 {
+        if !self.is_loaded_once(operand.value) {
             return None;
         }
         self.out.asm.fold_float_load(operand.reg, bits)
@@ -466,41 +484,31 @@ impl<'a> Lowering<'a> {
             .then_some(Condition::Below)
     }
 
-    fn compare(&mut self, op: Opcode, left: Operand, right: Operand, bits: u16) -> Condition {
-        let Operand {
-            value: left_value,
-            reg: left,
-        } = left;
-        let Operand {
-            value: right,
-            reg: right_reg,
-        } = right;
+    fn compare(&mut self, op: Opcode, left: Compared, right: Compared, bits: u16) -> Condition {
         if op == Opcode::Below
-            && let Some(condition) = self.below_in_flags(left_value, left, right_reg, bits)
+            && let Some(condition) = self.below_in_flags(left.value, left.reg, right.reg, bits)
         {
             return condition;
         }
-        let unique = self.is_unique_constant(right);
-        if unique && op == Opcode::Below && self.out.asm.fold_below_sign_bit(left, right_reg, bits)
+        let unique = self.is_unique_constant(right.value);
+        if unique
+            && op == Opcode::Below
+            && self.out.asm.fold_below_sign_bit(left.reg, right.reg, bits)
         {
-            self.out.forget(right_reg);
+            self.out.forget(right.reg);
             return Condition::NotSign;
         }
-        if (unique || self.is_only_zero(right))
+        if (unique || self.is_only_zero(right.value))
             && self
                 .out
                 .asm
-                .fold_alu_immediate(Alu::Compare, left, right_reg, bits)
+                .fold_alu_immediate(Alu::Compare, left.reg, right.reg, bits)
         {
-            self.out.forget(right_reg);
-            return self.compared_immediate(op, left_value, left, bits);
-        } else if bits == 64
-            && self.code.uses.reads(right) == 1
-            && self.out.asm.fold_word_load_compare(left, right_reg)
-        {
-            self.out.forget(right_reg);
-        } else {
-            self.out.asm.alu(Alu::Compare, left, right_reg, bits);
+            self.out.forget(right.reg);
+            return self.compared_immediate(op, left, bits);
+        }
+        if !self.compared_in_memory(left, right, bits) {
+            self.out.asm.alu(Alu::Compare, left.reg, right.reg, bits);
         }
         if op == Opcode::Equal {
             Condition::Equal
@@ -509,17 +517,37 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn compared_immediate(&mut self, op: Opcode, value: VReg, reg: Reg, bits: u16) -> Condition {
-        if self.code.uses.reads(value) == 1 {
-            if op == Opcode::Equal
-                && let Some(condition) = self.out.asm.fold_test_of_condition(reg)
-            {
-                self.out.forget(reg);
-                return condition;
+    /// Compare an operand in memory, where a load or a reload wrote its
+    /// register for the comparison alone.
+    fn compared_in_memory(&mut self, left: Compared, right: Compared, bits: u16) -> bool {
+        if left.reg == right.reg {
+            return false;
+        }
+        [
+            (right, Against::Left(left.reg)),
+            (left, Against::Right(right.reg)),
+        ]
+        .into_iter()
+        .any(|(loaded, against)| {
+            let folded = loaded.last && self.out.asm.fold_compared_load(loaded.reg, against, bits);
+            if folded {
+                self.out.forget(loaded.reg);
             }
-            if bits == 64 && self.out.asm.fold_word_immediate_compare(reg) {
-                self.out.forget(reg);
-            }
+            folded
+        })
+    }
+
+    fn compared_immediate(&mut self, op: Opcode, left: Compared, bits: u16) -> Condition {
+        let Compared { value, reg, last } = left;
+        if op == Opcode::Equal
+            && self.code.uses.reads(value) == 1
+            && let Some(condition) = self.out.asm.fold_test_of_condition(reg)
+        {
+            self.out.forget(reg);
+            return condition;
+        }
+        if last && self.out.asm.fold_compared_immediate(reg) {
+            self.out.forget(reg);
         }
         if op == Opcode::Equal {
             self.out.asm.drop_zero_test(reg, bits);
@@ -946,6 +974,8 @@ impl<'a> Lowering<'a> {
                 self.emit_division(division, operands[0], operands[1], reg(1)?, nonzero);
             }
             (Opcode::Equal | Opcode::Below | Opcode::FloatNotAbove, Immediate::Bits(bits)) => {
+                let after = self.allocation.occupied(points.late);
+                let last = |reg| !after.contains(reg) || result_reg == Some(reg);
                 let condition = if inst.opcode == Opcode::FloatNotAbove {
                     let right = Operand {
                         value: self.selected.operands[inst.operands.range()][1],
@@ -964,13 +994,15 @@ impl<'a> Lowering<'a> {
                     Condition::NotAbove
                 } else {
                     let operands = &self.selected.operands[inst.operands.range()];
-                    let compared = Operand {
+                    let compared = Compared {
                         value: operands[0],
                         reg: reg(0)?,
+                        last: last(reg(0)?),
                     };
-                    let source = Operand {
+                    let source = Compared {
                         value: operands[1],
                         reg: reg(1)?,
+                        last: last(reg(1)?),
                     };
                     self.compare(inst.opcode, compared, source, bits)
                 };
@@ -1479,6 +1511,7 @@ impl<'a> Lowering<'a> {
                 {
                     (condition_code, condition_code.inverse())
                 } else {
+                    let tested = condition;
                     let condition = match self.allocation.conditions[layout.block.index()]
                         .ok_or_else(|| {
                             format!("x86 branch on v{} has no condition", condition.index())
@@ -1492,6 +1525,11 @@ impl<'a> Lowering<'a> {
                         (set, set.inverse())
                     } else {
                         self.out.asm.alu(Alu::Test, condition, condition, 64);
+                        if self.is_loaded_once(tested)
+                            && self.out.asm.fold_compared_immediate(condition)
+                        {
+                            self.out.forget(condition);
+                        }
                         (Condition::NotEqual, Condition::Equal)
                     }
                 };

@@ -88,19 +88,15 @@ struct ClassLookup {
 
 pub(super) fn counting(
     p: &mut Program,
-    CountRoutines {
-        retain,
-        release,
-        fail,
-    }: CountRoutines,
+    routines: CountRoutines,
     max: u64,
     classes: Option<SizeClasses>,
     sizes: SizeWord,
     mapped: Option<Mapped>,
 ) {
-    p.define(retain, |b, args| {
+    p.define(routines.retain, |b, args| {
         let a = args[0];
-        let refs = live_count(b, a, fail);
+        let refs = live_count(b, a, routines.fail);
         let immortal = number(b, max);
         let static_ = eq(b, refs, immortal);
         b.unless(static_, |b| {
@@ -110,18 +106,28 @@ pub(super) fn counting(
         });
         b.ret(&[a]);
     });
+    define_release(p, routines, max, classes, sizes, mapped);
+}
+
+/// Most claims given up are the last, so that is asked first.
+fn define_release(
+    p: &mut Program,
+    CountRoutines { release, fail, .. }: CountRoutines,
+    max: u64,
+    classes: Option<SizeClasses>,
+    sizes: SizeWord,
+    mapped: Option<Mapped>,
+) {
     p.define(release, |b, args| {
         let a = args[0];
-        let refs = live_count(b, a, fail);
-        let immortal = number(b, max);
-        let static_ = eq(b, refs, immortal);
-        b.unless(static_, |b| {
+        let refs = b.load(Width::Word, a, Offset::Words(1));
+        let next = if classes.is_some() || sizes != SizeWord::Whole || mapped.is_some() {
             let one = number(b, 1);
-            let next = sub(b, refs, one);
-            if classes.is_some() || sizes != SizeWord::Whole || mapped.is_some() {
-                let nil = number(b, 0);
-                let last = eq(b, next, nil);
-                b.when(last, |b| {
+            let last = eq(b, refs, one);
+            b.if_(
+                last,
+                &[W],
+                |b| {
                     b.census_free(a);
                     match (classes, mapped) {
                         (Some(classes), _) => classes.put(b, a, mapped),
@@ -129,12 +135,33 @@ pub(super) fn counting(
                         (None, None) => {}
                     }
                     sizes.free(b, a);
-                });
-            }
-            b.store(Width::Word, a, Offset::Words(1), next);
-        });
+                    let nil = number(b, 0);
+                    b.yield_(&[nil]);
+                },
+                |b| {
+                    let next = one_fewer(b, refs, max, fail);
+                    b.yield_(&[next]);
+                },
+            )[0]
+        } else {
+            one_fewer(b, refs, max, fail)
+        };
+        b.store(Width::Word, a, Offset::Words(1), next);
         b.ret(&[]);
     });
+}
+
+/// One claim fewer than `refs`, which is not the last. An immortal object
+/// has no count to lower: the routine returns.
+fn one_fewer(b: &mut Builder<'_>, refs: ValueId, max: u64, fail: FunctionId) -> ValueId {
+    let nil = number(b, 0);
+    let freed = eq(b, refs, nil);
+    b.fail_if(freed, fail);
+    let immortal = number(b, max);
+    let static_ = eq(b, refs, immortal);
+    b.exit_if(static_, |b| b.ret(&[]));
+    let one = number(b, 1);
+    sub(b, refs, one)
 }
 
 fn live_count(b: &mut Builder<'_>, object: ValueId, fail: FunctionId) -> ValueId {
@@ -469,8 +496,11 @@ impl Allocator {
             mapped,
         } = self;
         let enter = |b: &mut Builder<'_>, cap: ValueId| {
-            let requested = arena.requested(b, cap);
+            // A request for nothing, or one whose size wraps, comes to less
+            // than the smallest block, so no size list answers either.
+            let requested = block_size(b, cap, arena.word);
             let larger = |b: &mut Builder<'_>| {
+                arena.answer_unusual(b, cap);
                 if let Some(mapped) = mapped {
                     mapped.take(b, requested, cap);
                 }
@@ -931,10 +961,9 @@ impl Arena {
         self.cells.unwrap_or_default()
     }
 
-    /// The bytes of the block a request for `cap` bytes asks for. A
-    /// request for none returns the one empty object, and one too large
-    /// to meet fails.
-    fn requested(self, b: &mut Builder<'_>, cap: ValueId) -> ValueId {
+    /// Return the one empty object for a request for no bytes, and fail for
+    /// one too large to meet.
+    fn answer_unusual(self, b: &mut Builder<'_>, cap: ValueId) {
         let nil = number(b, 0);
         let is_empty = eq(b, cap, nil);
         b.exit_if(is_empty, |b| {
@@ -945,7 +974,6 @@ impl Arena {
         let limit = number(b, self.max / 4);
         let huge = lt(b, limit, cap);
         b.fail_if(huge, self.fail);
-        block_size(b, cap, self.word)
     }
 }
 
