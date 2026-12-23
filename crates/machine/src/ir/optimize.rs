@@ -121,12 +121,8 @@ const REDUCTION: &[Pass<Lowered>] = &[
         rewritten(program, super::counters::prefix::remove)
     }),
     // What a loop, a branch or a call only hands on is read as it was, and
-    // what nothing reads then goes.
+    // what nothing reads goes.
     ("copies", |program, _| super::read_copies(program)),
-    // What a function or a loop passes only to itself goes.
-    ("unread-params", |program, _| {
-        swept(program, super::unread_params)
-    }),
     // What an arm builds only to be appended goes straight after the list.
     ("append-arms", |program, _| {
         swept(program, super::append_arms::append_arms)

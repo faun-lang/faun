@@ -1,12 +1,5 @@
 use super::test_support::returned;
-use super::{Binary, Class, Op, Program, Relation, unread_params::unread_params, validate};
-
-/// `p` without what nothing reads, nor what a loop or a function passes only
-/// to itself.
-fn prune(p: Program) -> Program {
-    let p = super::prune(p);
-    unread_params(&p).map_or(p, super::prune)
-}
+use super::{Binary, Class, Op, Program, Relation, prune, validate};
 
 /// A loop counting down from 4 with a second value it only passes round,
 /// answering the count or, where `answers_passed`, the value passed.

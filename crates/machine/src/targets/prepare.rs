@@ -101,9 +101,6 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
     // Exposing unchanged loop inputs also lets expressions that read them,
     // such as a row offset, be shared.
     ("copies", |program, _| ir::read_copies(program)),
-    ("late-unread", |program, _| {
-        rewritten(program, ir::unread_params)
-    }),
     // What a call cannot answer in registers passes through a block in the
     // caller's frame.
     ("frame-calls", |program, machine| match machine.call_abi {

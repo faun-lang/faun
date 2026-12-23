@@ -97,6 +97,7 @@ mod late_release;
 mod late_steps;
 mod layout;
 mod legalize;
+mod liveness;
 mod lower;
 mod merge_ifs;
 mod model;
@@ -128,7 +129,6 @@ mod thread;
 mod types;
 mod unbuilt_joins;
 mod uniqueness;
-mod unread_params;
 mod unroll;
 mod validate;
 pub mod word_rotates;
@@ -191,7 +191,6 @@ pub(crate) use simplify::simplify;
 pub(crate) use sink::sink;
 pub use split::split;
 pub(crate) use split::split_owned;
-pub(crate) use unread_params::unread_params;
 pub use validate::validate;
 pub(crate) use validate::validate_between_passes;
 
@@ -247,6 +246,8 @@ mod legalize_tests;
 #[cfg(test)]
 mod lent_tests;
 #[cfg(test)]
+mod liveness_tests;
+#[cfg(test)]
 mod merge_ifs_tests;
 #[cfg(test)]
 mod natural_tests;
@@ -280,8 +281,6 @@ mod tests;
 mod types_tests;
 #[cfg(test)]
 mod unbuilt_joins_tests;
-#[cfg(test)]
-mod unread_params_tests;
 #[cfg(test)]
 mod unroll_tests;
 #[cfg(test)]
