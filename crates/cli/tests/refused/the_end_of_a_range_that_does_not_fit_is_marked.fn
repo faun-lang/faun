@@ -1,0 +1,11 @@
+small : (List(U8), Nat) -> Bool
+small([0..3], -3..4) -> True
+small(_, _) -> False
+
+letter : Result(U8, Nat) -> Bool
+letter(Ok('('..'é')) -> True
+letter(_) -> False
+
+# The source has two ranges here, so neither has a mark of its own.
+both : (Nat, Nat) -> Bool
+both((0..1, -3..2)) -> True

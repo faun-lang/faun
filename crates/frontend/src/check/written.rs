@@ -32,6 +32,21 @@ impl Checker<'_> {
         only(words(code, word)).map_or(span, |at| part(span, at, word))
     }
 
+    /// The ends of the range in a pattern, or the whole pattern for each unless
+    /// it has one range of two plain numbers or characters.
+    pub(super) fn range_ends(&self, ModuleSite { module, span }: ModuleSite) -> [Span; 2] {
+        let code = span.text(self.source_text(module));
+        let Some(dots) = only(code.match_indices("..").map(|(at, _)| at)) else {
+            return [span; 2];
+        };
+        let start = literal_before(&code[..dots]);
+        let end = literal_after(&code[dots + 2..]);
+        [(dots - start.len(), start), (dots + 2, end)].map(|(at, end)| match end {
+            "" => span,
+            end => part(span, at, end),
+        })
+    }
+
     /// Mark the one field or tag that the marked code writes and the type it
     /// meets lacks.
     pub(super) fn mark_missing(&self, error: PassError, reason: &Mismatch) -> PassError {
@@ -55,6 +70,35 @@ impl Checker<'_> {
         }
         error
     }
+}
+
+/// The number or character that `code` ends in, or nothing.
+fn literal_before(code: &str) -> &str {
+    let Some(inner) = code.strip_suffix('\'') else {
+        return &code[code.trim_end_matches(is_in_number).len()..];
+    };
+    match inner.rfind('\'') {
+        Some(open) if !inner[..open].ends_with('\\') => &code[open..],
+        _ => "",
+    }
+}
+
+/// The number or character that `code` starts with, or nothing.
+fn literal_after(code: &str) -> &str {
+    let Some(inner) = code.strip_prefix('\'') else {
+        return &code[..code.len() - code.trim_start_matches(is_in_number).len()];
+    };
+    let mut is_escaped = false;
+    let close = inner.find(|letter| {
+        let closes = letter == '\'' && !is_escaped;
+        is_escaped = letter == '\\' && !is_escaped;
+        closes
+    });
+    close.map_or("", |close| &code[..close + 2])
+}
+
+const fn is_in_number(letter: char) -> bool {
+    letter.is_ascii_alphanumeric() || matches!(letter, '_' | '-')
 }
 
 fn only(mut found: impl Iterator<Item = usize>) -> Option<usize> {
@@ -100,6 +144,22 @@ mod tests {
             ("(n, n)", "n", vec![1, 4]),
         ] {
             assert_eq!(words(code, word).collect::<Vec<_>>(), expected, "{code}");
+        }
+    }
+
+    #[test]
+    fn reads_the_ends_of_a_range() {
+        for (code, start, end) in [
+            ("0..300", "0", "300"),
+            ("[-3..0xff]", "-3", "0xff"),
+            ("Ok('('..'é')", "'('", "'é'"),
+            (r"'\u{80}'..'\''", r"'\u{80}'", r"'\''"),
+            (r"'\''..'z'", "", "'z'"),
+            ("_.. ", "_", ""),
+        ] {
+            let (before, after) = code.split_once("..").expect("a range");
+            let ends = (literal_before(before), literal_after(after));
+            assert_eq!(ends, (start, end), "{code}");
         }
     }
 

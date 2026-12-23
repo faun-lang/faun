@@ -1,0 +1,26 @@
+error: this negative numeral cannot be a `Nat`
+ --> the_end_of_a_range_that_does_not_fit_is_marked.fn:2:15
+  |
+2 | small([0..3], -3..4) -> True
+  |               ^^
+  |
+  = help: use `Int`, which has negative numbers
+
+error: `'é'` is not one byte in UTF-8, so it cannot be a `U8`
+ --> the_end_of_a_range_that_does_not_fit_is_marked.fn:6:16
+  |
+6 | letter(Ok('('..'é')) -> True
+  |                ^^^
+  |
+  = note: `'é'` is 2 bytes in UTF-8: `[0xc3, 0xa9]`
+  = help: write `0xe9` for the byte 233, or `"é".to_utf8()` for its encoding
+
+error: `both` takes 2 parameters, but this clause has 1
+  --> the_end_of_a_range_that_does_not_fit_is_marked.fn:11:6
+   |
+10 | both : (Nat, Nat) -> Bool
+   |         -------- the signature has 2 parameters
+11 | both((0..1, -3..2)) -> True
+   |      ^^^^^^^^^^^^^
+   |
+   = note: `(A, B) -> C` takes 2 parameters, and `((A, B)) -> C` takes one tuple
