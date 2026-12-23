@@ -21,7 +21,8 @@ in its source are its examples and tests.
   [poller](poller/README.md) (waiting for several things at once),
   [proptest](proptest/README.md)
 - **Games:** [chess](chess/README.md)
-- **Windows:** [pixels](pixels/README.md) (a pure program in any window),
+- **Windows and sound:** [pixels](pixels/README.md) (a pure program in any
+  window), [pulse](pulse/README.md) (sound on Linux),
   [wayland](wayland/README.md) (a window on Linux)
 
 Libraries that other repositories use have repositories of their own:
