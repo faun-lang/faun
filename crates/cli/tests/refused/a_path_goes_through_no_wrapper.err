@@ -1,0 +1,13 @@
+error: a path cannot go through field `from`, which is a `Point`
+ --> a_path_goes_through_no_wrapper.fn:5:22
+  |
+5 | moved(line) -> Line({from.x: 1, *line})
+  |                      ^^^^
+  |
+  = note: an update of a `Point` names its type: `Point({…})`
+
+error: field `b` is a `Nat`, not a record
+ --> a_path_goes_through_no_wrapper.fn:8:19
+  |
+8 | deep(outer) -> {a.b.c: 1, *outer}
+  |                   ^

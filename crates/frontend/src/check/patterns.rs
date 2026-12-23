@@ -271,7 +271,8 @@ impl Checker<'_> {
             }
             h::Pattern::Tag(label, fields) => {
                 if let Some(reason) = self.impossible_tag(*label, *expected) {
-                    return Err(self.mismatch(module, span, expected, expected, &reason));
+                    let error = self.mismatch(module, span, expected, expected, &reason);
+                    return Err(self.mark_missing(error, &reason));
                 }
                 let field_types: Vec<_> = fields.iter().map(|_| self.env.infer.fresh()).collect();
                 let row = Ty::variants(

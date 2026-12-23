@@ -1,8 +1,8 @@
-error: this update cannot copy the fields of type `Counter`
+error: the fields of `Counter` are private to `counter`
  --> a_sealed_type_s_fields_are_not_copied_by_an_update_outside_its_module/main.fn:4:19
   |
 4 | reset(counter) -> {count: 0, *counter}
   |                   ^^^^^^^^^^^^^^^^^^^^
   |
-  = note: the module of `Counter` does not export its constructors, so its fields are private to that module
-  = help: use a method of `Counter`, or export the constructors: `export {Counter.*}`
+  = note: `counter` exports `Counter` without its constructors
+  = help: export its constructors from `counter`: `export {Counter.*}`

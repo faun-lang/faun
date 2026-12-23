@@ -124,7 +124,10 @@ fn parameter_span(clause: &h::Clause, at: usize) -> Span {
 }
 
 fn in_clause(module: ModuleId, clause: &h::Clause, symbols: &Symbols) -> Result<(), PassError> {
-    let owner = Some(clause);
+    let owner = Owner {
+        clause,
+        in_lambda: false,
+    };
     let scope = Scope {
         module,
         effects: &clause.effects,
@@ -158,14 +161,19 @@ impl Scope<'_> {
     }
 }
 
+/// What holds an expression.
+#[derive(Clone, Copy)]
+struct Owner<'a> {
+    clause: &'a h::Clause,
+    /// It is a part of a lambda in the clause, which can use an effect if the
+    /// clause can.
+    in_lambda: bool,
+}
+
 /// An argument passed straight into a call: an effect named there, or a
 /// callback the clause was passed, is forwarded as a callback, which only an
 /// effect may do; anything else is an expression inside the call.
-fn argument(
-    scope: Scope<'_>,
-    argument: &h::Expr,
-    owner: Option<&h::Clause>,
-) -> Result<(), PassError> {
+fn argument(scope: Scope<'_>, argument: &h::Expr, owner: Owner<'_>) -> Result<(), PassError> {
     let effect = match argument.kind {
         h::ExprKind::Global(name) if scope.symbols.text(name).ends_with('!') => Some(name),
         h::ExprKind::Local(local) => scope.callback(local),
@@ -185,13 +193,7 @@ fn argument(
     )
 }
 
-/// `owner` is the definition whose clause holds `expression`, or nothing
-/// inside a lambda a pure definition holds, which can only be pure.
-fn expr(
-    scope: Scope<'_>,
-    expression: &h::Expr,
-    owner: Option<&h::Clause>,
-) -> Result<(), PassError> {
+fn expr(scope: Scope<'_>, expression: &h::Expr, owner: Owner<'_>) -> Result<(), PassError> {
     let Scope {
         module, symbols, ..
     } = scope;
@@ -233,7 +235,10 @@ fn expr(
         }
         // A lambda's body runs where it is called, as a definition's does.
         h::ExprKind::Lambda(_, body) => {
-            let owner = owner.filter(|clause| effect(clause.name));
+            let owner = Owner {
+                in_lambda: true,
+                ..owner
+            };
             expr(scope, body, owner)
         }
         _ => expression.try_for_each_child(within),
@@ -251,34 +256,26 @@ fn check_pure_code(
     scope: Scope<'_>,
     span: Span,
     Use { effect, by }: Use,
-    owner: Option<&h::Clause>,
+    owner: Owner<'_>,
 ) -> Result<(), PassError> {
-    let code = match owner {
-        None => PureCode::Lambda,
-        Some(clause) => {
-            let name = source_name(scope.symbols, clause.name);
-            if name.ends_with('!') {
-                return Ok(());
-            }
-            if name.starts_with("expect ") {
-                PureCode::Expectation
-            } else if clause.patterns.is_empty() {
-                PureCode::Value(name)
-            } else {
-                PureCode::Function(name)
-            }
-        }
+    let Owner { clause, in_lambda } = owner;
+    let name = source_name(scope.symbols, clause.name);
+    if name.ends_with('!') {
+        return Ok(());
+    }
+    let is_expectation = name.starts_with("expect ");
+    let function = (!is_expectation && !clause.patterns.is_empty()).then_some(name);
+    let code = match function {
+        _ if in_lambda => PureCode::Lambda(function),
+        Some(name) => PureCode::Function(name),
+        None if is_expectation => PureCode::Expectation,
+        None => PureCode::Value(name),
     };
     let effect = source_name(scope.symbols, effect);
     Err(effects::in_pure_code(effect, by, code).at(scope.module, span))
 }
 
-fn call(
-    scope: Scope<'_>,
-    span: Span,
-    effect: Symbol,
-    owner: Option<&h::Clause>,
-) -> Result<(), PassError> {
+fn call(scope: Scope<'_>, span: Span, effect: Symbol, owner: Owner<'_>) -> Result<(), PassError> {
     let by = EffectUse::Call;
     check_pure_code(scope, span, Use { effect, by }, owner)
 }

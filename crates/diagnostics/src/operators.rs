@@ -1,6 +1,7 @@
 //! Operators, and which operand each applies to.
 
-use crate::diagnostic::{Advised, Message, PassError};
+use crate::Span;
+use crate::diagnostic::{Advised, Message, PassError, Piece, Rewrite};
 
 /// A prefix operator where a reader may expect another operand.
 #[derive(Clone, Copy, Debug)]
@@ -54,10 +55,23 @@ pub fn because_of_grouping(
         .help(format!("group the `{looser}`: `{code}`"))
 }
 
-/// `method` is what the operator calls.
+/// `method`, which the operator calls, is declared with two different types.
 #[must_use]
 pub fn operands_differ(method: &str) -> Message {
-    Message::from("both operands of this operator must have the same type")
+    Message::from("this operator takes two operands of one type")
         .note(format!("`{method}` takes two different types"))
-        .help(format!("call `{method}` as a method"))
+}
+
+/// `left` and `right` are the operands.
+#[must_use]
+pub fn called_as_method(method: &str, left: Span, right: Span) -> Rewrite {
+    Rewrite {
+        help: "call the method".to_owned(),
+        code: vec![
+            Piece::Receiver(left),
+            Piece::Text(format!(".{method}(")),
+            Piece::Source(right),
+            Piece::text(")"),
+        ],
+    }
 }

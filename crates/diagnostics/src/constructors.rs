@@ -1,6 +1,6 @@
 //! Constructors that a type or a module lacks.
 
-use crate::diagnostic::{Advised, Message, PassError};
+use crate::diagnostic::{Advised, Message, PassError, listed, with_article};
 
 /// What a module writes to use a constructor it has not imported.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,6 +14,82 @@ pub struct MissingImport {
 #[must_use]
 pub fn unknown(owner: &str, tag: &str) -> Message {
     Message::from(format!("type `{owner}` has no constructor `{tag}`"))
+}
+
+/// The most constructors that a note names.
+const FEW: usize = 6;
+
+/// Name every constructor of the type that lacks one, unless there are many.
+#[must_use]
+pub fn name_constructors(error: Message, constructors: &[&str]) -> Message {
+    match constructors {
+        [] => error,
+        [only] => error.note(format!("its one constructor is `{only}`")),
+        few if few.len() <= FEW => {
+            error.note(format!("its constructors are {}", listed(few, "and")))
+        }
+        _ => error,
+    }
+}
+
+/// A type whose module exports it without its constructors.
+#[derive(Clone, Copy, Debug)]
+pub struct Sealed<'a> {
+    pub owner: &'a str,
+    /// The module as an import names it, if this one can import from it.
+    pub module: Option<&'a str>,
+    /// Whether the package can change what the module exports.
+    pub is_own: bool,
+    /// Whether the type has a method that takes a value of it.
+    pub has_methods: bool,
+}
+
+impl Sealed<'_> {
+    pub(crate) fn home(self) -> String {
+        self.module.map_or_else(
+            || format!("the module of `{}`", self.owner),
+            |module| format!("`{module}`"),
+        )
+    }
+
+    pub(crate) fn explain<E: Advised>(self, error: E) -> E {
+        let owner = self.owner;
+        error.note(format!(
+            "{} exports `{owner}` without its constructors",
+            self.home()
+        ))
+    }
+
+    /// Say how to do without what is private, or how to export it.
+    pub(crate) fn advise<E: Advised>(self, error: E) -> E {
+        let owner = self.owner;
+        let error = self.explain(error);
+        match (self.has_methods, self.is_own) {
+            (true, true) => error.help(format!(
+                "use a method of `{owner}`, or export its constructors: `export {{{owner}.*}}`"
+            )),
+            (true, false) => error.help(format!("use a method of `{owner}`")),
+            (false, true) => error.help(format!(
+                "export its constructors from {}: `export {{{owner}.*}}`",
+                self.home()
+            )),
+            (false, false) => error,
+        }
+    }
+}
+
+#[must_use]
+pub fn private(constructor: &str, sealed: Sealed<'_>) -> Message {
+    sealed.advise(Message::from(format!(
+        "constructor `{constructor}` is private to {}",
+        sealed.home()
+    )))
+}
+
+/// A type lacks a constructor, and none that it has can be named here.
+#[must_use]
+pub fn name_no_constructor(error: Message, sealed: Sealed<'_>) -> Message {
+    sealed.explain(error)
 }
 
 #[must_use]
@@ -65,22 +141,38 @@ pub enum Ownership {
 }
 
 /// `word` is written as a tag in a module that owns it through `owner`.
+#[derive(Clone, Copy, Debug)]
+pub struct OwnedWord<'a> {
+    pub word: &'a str,
+    pub owner: &'a str,
+    pub ownership: Ownership,
+    /// The type that lists the word as a tag.
+    pub row: &'a str,
+    /// The type of the marked code.
+    pub found: &'a str,
+}
+
 #[must_use]
-pub fn owned_word(error: PassError, word: &str, owner: &str, ownership: Ownership) -> PassError {
-    error
-        .note(format!(
-            "`{word}` is `{owner}.{word}` throughout this module, never a tag"
-        ))
-        .note("a module's own constructors, and those it imports with `.*`, own their words throughout it")
-        .help(match ownership {
-            Ownership::Prelude => {
-                format!("rename the tag: every module imports `{owner}.*`")
-            }
-            Ownership::Declared => format!(
-                "rename the constructor, or, if `{owner}` has no methods, make it an alias of a row: `{owner} = [...]`"
-            ),
-            Ownership::Imported => format!(
-                "rename the tag, or import `{owner}` without `.*` and write `{owner}.{word}` for the constructor"
-            ),
-        })
+pub fn owned_word(
+    OwnedWord {
+        word,
+        owner,
+        ownership,
+        row,
+        found,
+    }: OwnedWord<'_>,
+) -> Message {
+    Message::from(format!(
+        "`{word}` is a constructor of `{owner}`, not a tag of `{row}`"
+    ))
+    .label(format!("this is {}", with_article(found)))
+    .help(match ownership {
+        Ownership::Prelude => {
+            format!("rename the tag, since every module imports `{owner}.*`")
+        }
+        Ownership::Declared => format!("rename the tag, or the constructor of `{owner}`"),
+        Ownership::Imported => format!(
+            "rename the tag, or import `{owner}` without `.*` and write `{owner}.{word}` for the constructor"
+        ),
+    })
 }
