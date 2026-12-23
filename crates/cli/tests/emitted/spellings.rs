@@ -5,6 +5,7 @@
 use crate::support::assert_gap;
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use faun_machine::ir::Binary;
+use faun_machine::ir::block::Match;
 
 /// A blur of each element of a grid `n` across.
 struct Blur {
@@ -166,7 +167,7 @@ fn counted(step: &str) -> Emitted {
         kept(bytes) -> bytes.fold(0, |total, byte| {step})
 
         main!(host) -> (
-          bytes = List.range(host.args!().size() + 90).map(|n| U8.wrap(n * 7))
+          bytes = host.stdin.read_all!().ok_or([])
           host.exit!(U8.wrap(kept(bytes)))
         )
         "
@@ -192,6 +193,37 @@ fn a_count_fits_a_word_however_its_step_is_chosen() {
 fn a_total_one_arm_doubles_is_a_natural_of_any_size() {
     let emitted = counted("if byte > 9 then total + total else total + 1");
     assert_ne!(emitted.count(Pattern::CallPrefix("nat.add")), 0);
+}
+
+/// How many searches skip to the next byte that is counted.
+fn searches(step: &str) -> usize {
+    counted(step).count(Pattern::Find(Match::Equal))
+}
+
+#[test]
+fn a_count_of_one_byte_searches_for_it_however_it_is_written() {
+    for step in [
+        "if byte == 10 then total + 1 else total",
+        "if 10 == byte then total + 1 else total",
+        "if byte != 10 then total else 1 + total",
+        "total + (if byte == 10 then 1 else 0)",
+        "(if byte == 10 then 1 else 0) + total",
+        "if byte == 10 then total else total + 1",
+    ] {
+        assert_eq!(searches(step), 1, "{step}");
+    }
+}
+
+/// Skipping bytes would lose what each adds.
+#[test]
+fn a_count_does_not_skip_bytes_that_each_change_it_otherwise() {
+    for step in [
+        "if byte == 10 then total else total + 2",
+        "total + (if byte == 10 then 1 else 3)",
+        "if byte < 10 then total + 1 else total",
+    ] {
+        assert_eq!(searches(step), 0, "{step}");
+    }
 }
 
 /// Splits each number of a list by a divisor and puts it back together.
