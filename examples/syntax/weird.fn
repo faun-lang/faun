@@ -2,6 +2,8 @@
 # rustc's `tests/ui/expr/weird-exprs.rs`. Nothing here is how a program
 # should read; everything here is how one may.
 
+# fmt: off
+
 # A prefix stacks.
 not_quite : Bool -> Bool
 not_quite(b) -> !!!!!!!!!b
