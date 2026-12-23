@@ -35,6 +35,10 @@ pub(super) struct Mapped {
     allocate: FunctionId,
     unmap: FunctionId,
     remap: FunctionId,
+    /// `nat.fill(at, held, bytes)`: tell the system that the fresh bytes of
+    /// the pages at `at`, past the first `held` of `bytes`, are about to be
+    /// filled.
+    fill: FunctionId,
     kept: Kept,
     word: u64,
     /// The greatest word, near which the system's failures lie.
@@ -52,6 +56,7 @@ impl Mapped {
             allocate,
             unmap,
             remap,
+            fill: filling(p),
             kept,
             word,
             max,
@@ -69,6 +74,7 @@ impl Mapped {
                     let at = b.call_one(map, &[bytes]);
                     let failed = mapped.failed(b, at);
                     b.fail_if(failed, fail);
+                    mapped.fill_fresh(b, at, bytes);
                     b.yield_(&[at]);
                 },
                 |b| {
@@ -172,6 +178,13 @@ impl Mapped {
         b.exit_unless(small, |b| b.ret(&[nil]));
     }
 
+    /// Tell the system that the `bytes` at `at`, all fresh, are about to be
+    /// filled.
+    pub(super) fn fill_fresh(self, b: &mut Builder<'_>, at: ValueId, bytes: ValueId) {
+        let none = number(b, 0);
+        b.call(self.fill, &[at, none, bytes]);
+    }
+
     /// The two words that say where the kept pages are and how many bytes
     /// they hold.
     pub(super) const fn kept_pages(self) -> DataId {
@@ -199,6 +212,18 @@ impl Mapped {
         let from = b.convert(W, at);
         lt(b, last, from)
     }
+}
+
+/// `nat.fill`, which only calls the target's routine: that is long, so its
+/// callers share one.
+fn filling(p: &mut Program) -> FunctionId {
+    let huge_pages = p.external("huge_pages", &[A, W, W], Returns::Values(&[]));
+    let fill = declare(p, "nat.fill", &[A, W, W], &[]);
+    p.define(fill, |b, args| {
+        b.call(huge_pages, args);
+        b.ret(&[]);
+    });
+    fill
 }
 
 /// Two global words: where the kept pages are, and how many bytes they hold,
@@ -353,6 +378,7 @@ impl Mapping {
                             let nil = number(b, 0);
                             b.ret(&[nil]);
                         });
+                        b.call(mapped.fill, &[moved, self.bytes, bytes]);
                         b.yield_(&[moved]);
                     },
                 )[0];

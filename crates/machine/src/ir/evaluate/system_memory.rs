@@ -182,6 +182,8 @@ impl Memory<'_> {
             (MemoryRoutine::Remap, &[at, bytes, new_bytes]) => {
                 vec![Number::from(system.remap(at, bytes, new_bytes)?)]
             }
+            // Advice, which a strict system ignores.
+            (MemoryRoutine::HugePages, &[_, _, _]) => Vec::new(),
             (MemoryRoutine::SetHeapEnd, &[at]) => vec![Number::from(self.set_heap_end(at)?)],
             _ => return Err(Error::InvalidProgram("a memory routine's arguments")),
         })

@@ -80,7 +80,8 @@ A target provides memory in one of two ways:
 - **Owned:** on the 6502 and the board, the heap and the stack share what
   the image leaves, and the split is fixed when the program is laid out.
 
-The optional routines are `map`, `unmap`, `remap` and `set_heap_end`. Fresh
+The optional routines are `map`, `unmap`, `remap`, `huge_pages` and
+`set_heap_end`. Fresh
 bytes are zero, and a routine that fails returns an address too near the top
 of memory to use. A target without a routine omits it, and the runtime does
 without.
@@ -88,6 +89,12 @@ without.
 On x86-64 Linux a block of 128 KiB or more is a mapping of its own, which
 grows by moving pages. In the heap, a doubling buffer leaves holes too small to
 reuse: reading 100 MiB held 298 MiB, and holds 103 MiB.
+
+The runtime asks Linux for huge pages, of 2 MiB, which save most of the page
+faults a large list costs. Where free memory is in small pieces, Linux stops
+the program at each one to look for room, which costs far more than it saves.
+So the runtime looks at the first huge page of each new mapping, and stops
+asking for good the first time it is not given one.
 
 The last mapping released is kept. The next large block takes the pages it
 needs from its front, grows over the rest and joins it again when released. So a loop that builds a picture

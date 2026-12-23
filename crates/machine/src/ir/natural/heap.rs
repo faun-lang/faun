@@ -364,6 +364,9 @@ pub(super) fn growing(
         let (page, chunk) = (got[0], got[1]);
         let growth_failed = growth_failed(b, page, chunk);
         b.fail_if(growth_failed, fail);
+        if let Some(mapped) = mapped {
+            mapped.fill_fresh(b, page, chunk);
+        }
         b.census_arena(page, chunk);
         let from = b.convert(W, page);
         let after_first = b.load(Width::Word, first, Offset::Words(0));
