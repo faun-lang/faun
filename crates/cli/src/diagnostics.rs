@@ -2,30 +2,51 @@
 
 use std::fs;
 use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
 use std::process::Output;
 
-use faun_frontend::{Comparison, Diagnostic, Failure, Side, Tests, WithWarnings};
+use faun_frontend::{Diagnostic, Failure, TestResults, Tests, WithWarnings};
 
 use crate::args::{Color, OnWarnings, Reports};
 use crate::output::{print_line, report_line};
 
 pub(crate) fn report_diagnostic(diagnostic: Diagnostic, color: Color) {
-    let here = std::env::current_dir().and_then(fs::canonicalize);
-    let diagnostic = match here {
-        Ok(here) => diagnostic.relative_to(&here),
-        Err(_) => diagnostic,
+    let diagnostic = match working_directory() {
+        Some(here) => diagnostic.relative_to(&here),
+        None => diagnostic,
     };
+    if colors_stderr(color) {
+        report_line(diagnostic.colored());
+    } else {
+        report_line(diagnostic);
+    }
+}
+
+fn report_failure(failure: Failure, color: Color) {
+    let failure = match working_directory() {
+        Some(here) => failure.relative_to(&here),
+        None => failure,
+    };
+    if colors_stderr(color) {
+        report_line(failure.colored());
+    } else {
+        report_line(failure);
+    }
+    report_line("");
+}
+
+fn working_directory() -> Option<PathBuf> {
+    std::env::current_dir().and_then(fs::canonicalize).ok()
+}
+
+fn colors_stderr(color: Color) -> bool {
     let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     let stderr = if io::stderr().is_terminal() {
         Stderr::Terminal
     } else {
         Stderr::Elsewhere
     };
-    if is_colored(color, variable, stderr) {
-        report_line(diagnostic.colored());
-    } else {
-        report_line(diagnostic);
-    }
+    is_colored(color, variable, stderr)
 }
 
 /// `variable` returns only variables set to something. The precedence of
@@ -72,73 +93,64 @@ pub(crate) fn report_warnings<T>(
     Ok(output)
 }
 
-pub(crate) fn report_tests(tests: &Tests, output: &Output, color: Color) -> Result<(), Diagnostic> {
+/// Reports each false expectation, with what `explain` finds its parts to be,
+/// then how many there are.
+pub(crate) fn report_tests(
+    tests: Tests,
+    output: &Output,
+    color: Color,
+    explain: impl FnOnce(Tests, Vec<usize>) -> Result<Vec<Failure>, Diagnostic>,
+) -> Result<(), Diagnostic> {
     // Standard output carries the expectations' records, so what the `dbg`s
     // wrote is on standard error, passed on unchanged.
     io::stderr().write_all(&output.stderr).ok();
-    let results = tests
+    let TestResults { completed, failed } = tests
         .parse_output(&output.stdout)
         .map_err(Diagnostic::new)?;
+    let count = tests.expectations.len();
+    let failures = failed.len();
+    // Each record is printed as its expectation ends, so the one after the
+    // last record is the one that stopped.
+    let running = tests.expectations.get(completed).cloned();
+    if !failed.is_empty() {
+        let expectations = tests.expectations.clone();
+        let unexplained = failed.clone();
+        let (failures, error) = match explain(tests, failed) {
+            Ok(failures) => (failures, None),
+            Err(error) => {
+                let failures = unexplained
+                    .into_iter()
+                    .map(|index| Failure::of(expectations[index].clone()))
+                    .collect();
+                (failures, Some(error))
+            }
+        };
+        for failure in failures {
+            report_failure(failure, color);
+        }
+        if let Some(error) = error {
+            report_diagnostic(error.note("so no values are shown"), color);
+            report_line("");
+        }
+    }
     if !output.status.success() {
-        report_failures(&results.failed, color);
-        // Each record is printed as its expectation ends, so the one after the
-        // last record is the one that stopped.
         let status = format!("the program ended with {}", output.status);
-        return Err(match tests.expectations.get(results.completed) {
+        return Err(match running {
             Some(running) => Diagnostic::new("this expectation stops the program")
-                .at_location(running.location.clone())
+                .at_location(running.location)
                 .note(status),
             None => Diagnostic::new("the expectations stop the program").note(status),
         });
     }
-    report_summary(&results.failed, tests.expectations.len(), color)
+    report_summary(failures, count)
 }
 
-fn report_failures(failed: &[Failure<'_>], color: Color) {
-    for failure in failed {
-        let diagnostic = Diagnostic::new("this expectation is false");
-        let expectation = failure.expectation;
-        let mut diagnostic = diagnostic.at_location(expectation.location.clone());
-        if let Some(definition) = &expectation.example_of {
-            diagnostic = diagnostic.note(format!("it is an example of `{definition}`"));
-        }
-        match &failure.sides {
-            Some(Comparison {
-                left: Side::Shown(left),
-                right: Side::Shown(right),
-            }) => {
-                diagnostic = diagnostic
-                    .note(format!("left:  {left}"))
-                    .note(format!("right: {right}"));
-            }
-            Some(
-                Comparison {
-                    left: Side::Unshown(ty),
-                    ..
-                }
-                | Comparison {
-                    right: Side::Unshown(ty),
-                    ..
-                },
-            ) => {
-                diagnostic =
-                    diagnostic.note(format!("`{ty}` has no `inspect`, so neither side is shown"));
-            }
-            None => {}
-        }
-        report_diagnostic(diagnostic, color);
-        report_line("");
-    }
-}
-
-fn report_summary(failed: &[Failure<'_>], count: usize, color: Color) -> Result<(), Diagnostic> {
-    report_failures(failed, color);
+fn report_summary(failures: usize, count: usize) -> Result<(), Diagnostic> {
     let counted = if count == 1 {
         "1 expectation".to_owned()
     } else {
         format!("{count} expectations")
     };
-    let failures = failed.len();
     if failures == 0 {
         let verb = if count == 1 { "passes" } else { "pass" };
         return print_line(format_args!("{counted} {verb}"));

@@ -54,6 +54,27 @@ pub fn expectations(text: &str, target: &dyn Target) -> Result<Program, String> 
     with_source(text, |path| expectations_at(path, target))
 }
 
+/// Lowers the program that `faun test` runs next, which prints what the parts
+/// of each `failed` expectation were. The other result reads what it printed.
+///
+/// # Errors
+/// As [`lower`].
+pub fn explanation(
+    text: &str,
+    failed: Vec<usize>,
+    target: &dyn Target,
+) -> Result<(Program, faun_frontend::Explained), String> {
+    crate::load_standard();
+    with_source(text, |path| {
+        let platform = crate::platform(target);
+        let tests = faun_frontend::lower_tests_to_barb(path, &platform)?;
+        let mut explained = tests.explain(failed, &platform)?;
+        let barb = std::mem::take(&mut explained.barb);
+        let program = crate::lower_to_machine_ir(&crate::optimize(barb, target), target)?;
+        Ok((program, explained))
+    })
+}
+
 /// [`expectations`] of the package whose entry is at `path`.
 ///
 /// # Errors

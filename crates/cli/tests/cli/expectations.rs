@@ -116,7 +116,7 @@ fn expect_below_definition_is_example() {
     let output = faun.arg("test").arg(package.entry()).output().unwrap();
     let reported = String::from_utf8(output.stderr).unwrap();
     assert!(
-        reported.contains("= note: it is an example of `Box.get`"),
+        reported.contains("\n\nThis is an example of `Box.get`.\n"),
         "{reported}"
     );
     assert_eq!(reported.matches("an example of").count(), 1, "{reported}");
@@ -495,64 +495,282 @@ fn reports_failing_expectation() {
     let reported = String::from_utf8(output.stderr).unwrap();
     assert!(!output.status.success(), "{reported}");
     // The package's source starts after the host import and a blank line.
+    let entry = package.entry().display().to_string();
+    let rule = "─".repeat(65_usize.saturating_sub(entry.len()).max(2));
     let expected = format!(
-        "error: this expectation is false\n \
-         --> {}:5:1\n  \
-         |\n\
-         5 | expect 1 + 1 == 3\n  \
-         | ^^^^^^^^^^^^^^^^^\n  \
-         |\n  \
-         = note: left:  2\n  \
-         = note: right: 3\n\
+        "── ✗ fail {rule} {entry}:5:1\n\
+         \n\
+         expect 1 + 1 == 3\n\
+         {S:9}|   |\n\
+         {S:9}2   False\n\
          \n\
          error: 1 of 2 expectations fails\n",
-        package.entry().display()
+        S = "",
     );
     assert_eq!(reported, expected);
 }
 
+/// The drawing of each expectation, below its header.
+fn drawings(name: &str, source: &str) -> Vec<String> {
+    let package = Package::new(name, source);
+    let Checked { failed, count } =
+        support::test_file_within(&package.entry(), 100_000_000).unwrap();
+    assert_eq!(failed.len(), count, "each expectation is false");
+    failed
+        .into_iter()
+        .map(|drawn| {
+            let (header, drawing) = drawn.split_once("\n\n").expect("a header");
+            assert!(header.starts_with("── ✗ fail ─"), "{header}");
+            assert!(header.contains(" main.fn:"), "{header}");
+            drawing.to_owned()
+        })
+        .collect()
+}
+
+const FINDING: &str = "\
+nums = [3, 1, 2]
+count = 2
+
+find : (List(Nat), Nat) -> Result(Nat, [NotFound])
+find(xs, wanted) -> xs.find(|x| x == wanted)
+
+";
+
 #[test]
-fn failed_comparison_shows_both() {
-    let package = Package::new(
-        "failed-comparison",
+#[expect(clippy::too_many_lines, reason = "the drawings are most of it")]
+fn failure_shows_each_value_beneath_its_code() {
+    let drawn = drawings(
+        "drawn-values",
+        &format!(
+            "{FINDING}\
+expect nums.map(|x| x + count).size() == nums.size() * 2
+expect Ok(count) == Ok(3)
+expect -5 + Int.of_nat(count) >= 0
+expect \"${{count}} of ${{nums}}\" == \"2 of 3\"
+expect {{a: count, b: 1}} == {{b: 1, a: 3}}
+"
+        ),
+    );
+    let expected = [
+        "\
+expect nums.map(|x| x + count).size() == nums.size() * 2
+       |    |                  |      |  |    |      |
+       |    [5, 3, 4]          3      |  |    3      6
+       [3, 1, 2]                      |  [3, 1, 2]
+                                      False",
+        "\
+expect Ok(count) == Ok(3)
+       |  |      |
+       |  2      False
+       Ok(2)",
+        "\
+expect -5 + Int.of_nat(count) >= 0
+          | |          |      |
+          | 2          2      False
+          -3",
+        "\
+expect \"${count} of ${nums}\" == \"2 of 3\"
+       |  |           |      |
+       |  2           |      False
+       |              [3, 1, 2]
+       \"2 of [3, 1, 2]\"",
+        "\
+expect {a: count, b: 1} == {b: 1, a: 3}
+       |   |            |
+       |   2            False
+       {a: 2, b: 1}",
+    ];
+    assert_eq!(drawn, expected);
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "the drawings are most of it")]
+fn failure_shows_what_was_not_evaluated() {
+    let drawn = drawings(
+        "drawn-branches",
+        &format!(
+            "{FINDING}\
+expect find(nums, 7).is_ok() & nums.size() > 5
+expect !(count == 2 | nums.is_empty())
+expect find(nums, 9) is Ok(n) & n > 3
+expect find(nums, 3) is (
+  Ok(n) then n + count == 100
+  Error(_) then count == 2
+)
+expect (if count > 1 then count else 1) == 3
+"
+        ),
+    );
+    let expected = [
+        "\
+expect find(nums, 7).is_ok() & nums.size() > 5
+       |    |        |       | ~~~~~~~~~~~~~~~
+       |    |        False   | (not evaluated)
+       |    [3, 1, 2]        False
+       Error(NotFound)",
+        "\
+expect !(count == 2 | nums.is_empty())
+       | |     |    | ~~~~~~~~~~~~~~~
+       | 2     True | (not evaluated)
+       False        True",
+        "\
+expect find(nums, 9) is Ok(n) & n > 3
+       |    |        |        | ~~~~~
+       |    |        False    | (not evaluated)
+       |    [3, 1, 2]         False
+       Error(NotFound)",
+        "\
+expect find(nums, 3) is (
+       |    |
+       |    [3, 1, 2]
+       Ok(3)
+
+  Ok(n) then n + count == 100
+             | | |     |
+             3 5 2     False
+
+  Error(_) then count == 2
+                ~~~~~~~~~~
+                (not evaluated)
+
+)",
+        "\
+expect (if count > 1 then count else 1) == 3
+           |     |        |          ~  |
+           2     True     2          |  False
+                                     (not evaluated)",
+    ];
+    assert_eq!(drawn, expected);
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "the drawings are most of it")]
+fn failure_shows_a_block_line_by_line() {
+    let drawn = drawings(
+        "drawn-blocks",
+        &format!(
+            "{FINDING}\
+expect (
+  find(nums, 3) is Ok(n) else return False
+  size = nums.size() # three
+  if n > 2 return size == n + 1
+  n == 3
+)
+
+Box : [Box(Nat)].(
+  get : Box -> Nat
+  get(Box(n)) -> n
+  expect (
+    n = Box(3).get()
+    n == 4
+  )
+)
+"
+        ),
+    );
+    let expected = [
+        "\
+expect (
+  find(nums, 3) is Ok(n) else return False
+  |    |        |
+  |    |        True
+  |    [3, 1, 2]
+  Ok(3)
+
+  size = nums.size() # three
+         |
+         [3, 1, 2]
+
+  if n > 2 return size == n + 1
+     | |          |    |  | |
+     3 True       3    |  3 4
+                       False
+
+  n == 3
+  ~~~~~~
+  (not evaluated)
+
+)",
+        "\
+expect (
+  n = Box(3).get()
+  n == 4
+  | |
+  3 False
+
+)
+
+This is an example of `Box.get`.",
+    ];
+    assert_eq!(drawn, expected);
+}
+
+/// A type without `inspect` is named only beside the comparison it is in.
+#[test]
+fn failure_names_a_type_without_inspect() {
+    let drawn = drawings(
+        "drawn-without-inspect",
         "Level : Nat.(
-           of_nat : Nat -> Level
-           of_nat(n) -> Level(n)
-
            equals : (Level, Level) -> Bool
+           next : Level -> Level
+           next(Level(n)) -> Level(n + 1)
          )
+         level = Level(1)
 
-         double : Nat -> Nat
-         double(n) -> n * 2
-
-         expect double(2) == 4
-         expect double(3) == 7
-         expect [\"a\", \"b\"] != [\"a\", \"b\"]
-         expect (
-           tripled = double(3) + 3
-           tripled < 9
-         )
-         expect U8.wrap(250) + 10 >= 255
-         expect Level.of_nat(1) == Level.of_nat(2)
-         expect [Level.of_nat(1)] == []
-         expect double(1) == 2 & double(2) == 5",
+expect level.next() == Level(1)
+expect [level] == []",
     );
-    let reported = support::test_file_within(&package.entry(), 100_000_000).unwrap();
+    let expected = [
+        "\
+expect level.next() == Level(1)
+             |      |
+             |      False
+             (`Level` has no `inspect`)",
+        "\
+expect [level] == []
+       |       |
+       |       False
+       (`Level` has no `inspect`)",
+    ];
+    assert_eq!(drawn, expected);
+}
+
+/// The drawing cuts a long value, so the sides are repeated from just before
+/// their first difference.
+#[test]
+fn long_sides_show_where_they_differ() {
+    let drawn = drawings(
+        "drawn-difference",
+        "upto : Nat -> List(Nat)
+         upto(n) -> List.range(n)
+
+expect upto(40) == upto(39).append(4)",
+    );
+    let [drawn] = drawn.as_slice() else {
+        panic!("one expectation is false");
+    };
+    let (_, difference) = drawn.split_once("\n\n").expect("a difference");
     assert_eq!(
-        reported,
-        Checked {
- failed: vec![
-                "main.fn:14: this expectation is false\n  left:  6\n  right: 7".to_owned(),
-                "main.fn:15: this expectation is false\n  left:  [\"a\", \"b\"]\n  right: [\"a\", \"b\"]".to_owned(),
-                "main.fn:16: this expectation is false\n  left:  9\n  right: 9".to_owned(),
-                "main.fn:20: this expectation is false\n  left:  4\n  right: 255".to_owned(),
-                "main.fn:21: this expectation is false\n  `Level` has no `inspect`, so neither side is shown".to_owned(),
-                "main.fn:22: this expectation is false\n  `Level` has no `inspect`, so neither side is shown".to_owned(),
-                "main.fn:23: this expectation is false".to_owned(),
-            ],
- count: 8,
- }
+        difference,
+        "\
+left:  …34, 35, 36, 37, 38, 39]
+right: …34, 35, 36, 37, 38, 4]
+                            ^"
     );
+}
+
+/// The rewrite of an expectation evaluates every kind of expression, and any
+/// expectation may be the one that fails.
+#[test]
+fn explains_every_standard_expectation() {
+    let platform = faun_driver::platform(&X86_64_LINUX);
+    let tests =
+        faun_frontend::lower_tests_to_barb(faun_frontend::standard_path(), &platform).unwrap();
+    let indexes = (0..tests.expectations.len()).collect();
+    for failure in support::explain(tests, indexes) {
+        let drawn = failure.to_string();
+        assert!(drawn.contains('|'), "{drawn}");
+    }
 }
 
 #[test]

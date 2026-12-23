@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Typed definitions and the source and symbol tables needed to inspect them.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct CheckedProgram {
     pub program: typed::Program,
     pub context: Context,

@@ -122,10 +122,10 @@ pub(crate) struct VisibleOwner {
     pub(crate) owner: Symbol,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Warnings(Vec<PlacedWarning>);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct PlacedWarning {
     at: ModuleSite,
     warning: Warning,

@@ -16,14 +16,14 @@ const LONGEST: usize = 2 * WIDTH;
 const BEFORE_MARK: usize = WIDTH / 2;
 
 // Locations count characters, but snippets use display cells.
-fn cells(text: &str) -> usize {
+pub(crate) fn cells(text: &str) -> usize {
     text.split('\t').map(UnicodeWidthStr::width).sum::<usize>()
         + text.bytes().filter(|&byte| byte == b'\t').count() * DIAGNOSTIC_TAB.len()
 }
 
 /// `text` with a picture for each control character, which a terminal would
 /// obey, and for each that reorders the text around it.
-fn visible(text: &str) -> String {
+pub(crate) fn visible(text: &str) -> String {
     text.chars()
         .map(|character| match character {
             '\n' | '\t' => character,
@@ -210,7 +210,7 @@ impl fmt::Display for Colored<'_> {
 }
 
 #[derive(Clone, Copy)]
-enum Paint {
+pub(crate) enum Paint {
     Plain,
     Ansi,
 }
@@ -275,7 +275,7 @@ struct FileLabels<'a> {
 }
 
 impl Paint {
-    fn with(self, style: &str, text: impl fmt::Display) -> String {
+    pub(crate) fn with(self, style: &str, text: impl fmt::Display) -> String {
         let text = visible(&text.to_string());
         match self {
             Self::Ansi => format!("\x1b[{style}m{text}\x1b[0m"),
@@ -400,7 +400,7 @@ impl fmt::Display for Diagnostic {
 
 /// Windows makes a path absolute by a prefix, `\\?\`, that no reader wrote and
 /// many programs do not take.
-fn shown(path: &Path) -> String {
+pub(crate) fn shown(path: &Path) -> String {
     let path = visible(&path.display().to_string());
     if !cfg!(windows) {
         return path;

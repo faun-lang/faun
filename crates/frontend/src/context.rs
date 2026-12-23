@@ -12,7 +12,7 @@ use crate::pass_errors::PassErrors;
 use crate::warnings::Warnings;
 use crate::{ModuleId, Source, SourceId, Sources, Symbols};
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Context {
     pub sources: Sources,
     pub symbols: Symbols,

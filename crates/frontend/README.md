@@ -27,6 +27,9 @@ which of them consume their arguments.
 - **Callbacks** become the values they capture and a direct call. The
   resource checker runs after this, on concrete calls.
 - **Paths that continue with the same work** share a function, a join.
+- **Expectations** become a `main!` that prints which are true. To explain
+  the false ones, `observe` rewrites their checked definitions to record each
+  value, that program runs too, and `diagram` draws what it printed.
 
 ## What is blessed
 

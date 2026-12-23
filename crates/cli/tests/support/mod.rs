@@ -546,35 +546,56 @@ fn evaluate_expectations(
         }
         Err(error) => panic!("{error:?}"),
     }
-    let failed = result.failed.iter().map(describe_failure).collect();
+    let failed = if result.failed.is_empty() {
+        Vec::new()
+    } else {
+        describe_failures(tests, result.failed)
+    };
     Ok(Checked { failed, count })
 }
 
-fn describe_failure(failure: &faun_frontend::Failure<'_>) -> FailedExpectation {
-    let at = format_location(&failure.expectation.location);
-    let saw = match &failure.sides {
-        Some(faun_frontend::Comparison {
-            left: faun_frontend::Side::Shown(left),
-            right: faun_frontend::Side::Shown(right),
-        }) => {
-            format!("\n  left:  {left}\n  right: {right}")
-        }
-        Some(
-            faun_frontend::Comparison {
-                left: faun_frontend::Side::Unshown(ty),
-                ..
-            }
-            | faun_frontend::Comparison {
-                right: faun_frontend::Side::Unshown(ty),
-                ..
-            },
-        ) => {
-            format!("\n  `{ty}` has no `inspect`, so neither side is shown")
-        }
-        None => String::new(),
-    };
-    let said = format!("{at}: this expectation is false{saw}");
-    FailedExpectation { at, said }
+/// Evaluates the `failed` expectations again and draws what they saw.
+fn describe_failures(tests: faun_frontend::Tests, failed: Vec<usize>) -> Vec<FailedExpectation> {
+    explain(tests, failed)
+        .into_iter()
+        .map(|failure| {
+            let at = format_location(&failure.expectation.location);
+            let directory = failure
+                .expectation
+                .location
+                .path
+                .parent()
+                .map(PathBuf::from);
+            let said = failure
+                .relative_to(&directory.unwrap_or_default())
+                .to_string();
+            FailedExpectation { at, said }
+        })
+        .collect()
+}
+
+/// What each of the expectations at `indexes` saw, whether or not it is false.
+pub(crate) fn explain(
+    tests: faun_frontend::Tests,
+    indexes: Vec<usize>,
+) -> Vec<faun_frontend::Failure> {
+    let count = indexes.len();
+    let mut explained = tests
+        .explain(indexes, &faun_driver::platform(&X86_64_LINUX))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let program = Executable::prepare(std::mem::take(&mut explained.barb));
+    let mut streams = Streams::default();
+    let spent = program
+        .evaluate(&mut streams, 10 * EXPECTATION_FUEL)
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(spent.status, 0);
+    let records = streams.output.split(|&byte| byte == 0x1e);
+    assert_eq!(
+        records.count(),
+        count + 1,
+        "each expectation ends one record"
+    );
+    explained.read(&streams.output)
 }
 
 /// `spent` contains what each expectation before the exhausted one took, in
