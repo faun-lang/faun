@@ -2,7 +2,9 @@
 
 use crate::Span;
 use crate::calls::parameter_names;
-use crate::diagnostic::{Advised, Message, ModuleSite, PassError, Piece, with_article};
+use crate::diagnostic::{
+    Advised, Message, ModuleSite, PassError, Piece, Rewrite, listed, with_article,
+};
 
 pub(crate) const INSPECT_NOTE: &str = "`inspect` writes a value as source does, a `Str` in quotes";
 
@@ -35,6 +37,103 @@ impl MemberKind {
 #[must_use]
 pub fn lacks(receiver: &str, kind: MemberKind, name: &str) -> Message {
     Message::from(format!("`{receiver}` has no {} `{name}`", kind.noun()))
+}
+
+/// The members of the type `owner` that a value of it has.
+#[derive(Clone, Copy, Debug)]
+pub struct Members<'a> {
+    pub owner: &'a str,
+    pub methods: &'a [&'a str],
+    pub fields: &'a [&'a str],
+}
+
+/// Name every member that the reader could have meant, unless there are many.
+#[must_use]
+pub fn name_members(error: PassError, members: Members<'_>) -> PassError {
+    const FEW: usize = 12;
+    let Members {
+        owner,
+        methods,
+        fields,
+    } = members;
+    if methods.len() + fields.len() > FEW {
+        return error;
+    }
+    let named = |noun: &str, names: &[&str]| match names {
+        [one] => format!("the {noun} `{one}`"),
+        several => format!("the {noun}s {}", listed(several, "and")),
+    };
+    match (methods, fields) {
+        ([], []) => error,
+        ([], fields) => error.note(format!("`{owner}` has {}", named("field", fields))),
+        (methods, []) => error.note(format!("`{owner}` has {}", named("method", methods))),
+        (methods, fields) => error.note(format!(
+            "`{owner}` has {}, and {}",
+            named("method", methods),
+            named("field", fields)
+        )),
+    }
+}
+
+/// Several fields of the marked value have the method.
+#[must_use]
+pub fn fields_with_method(error: PassError, fields: &[&str], name: &str) -> PassError {
+    error.note(format!(
+        "the fields {} have a method `{name}`",
+        listed(fields, "and")
+    ))
+}
+
+/// The method's name mentions the `field`, which has `methods` of its own.
+#[must_use]
+pub fn mentioned_field(error: PassError, field: &str, methods: &[&str]) -> PassError {
+    error.note(match methods {
+        [one] => format!("field `{field}` has the method `{one}`"),
+        several => format!("field `{field}` has the methods {}", listed(several, "and")),
+    })
+}
+
+/// The method is one of the `field` of the receiver.
+#[must_use]
+pub fn method_of_field(receiver: Span, field: &str, call: Span) -> Rewrite {
+    Rewrite {
+        help: format!("call the method of its field `{field}`"),
+        code: vec![
+            Piece::Receiver(receiver),
+            Piece::Text(format!(".{field}.")),
+            Piece::Source(call),
+        ],
+    }
+}
+
+/// A tuple of `parts` parts has no field.
+#[must_use]
+pub fn destructure(tuple: Span, parts: usize) -> Rewrite {
+    Rewrite {
+        help: "destructure the tuple".to_owned(),
+        code: vec![
+            Piece::Text(format!("({}) = ", parameter_names("x", parts))),
+            Piece::Source(tuple),
+        ],
+    }
+}
+
+/// The marked value has the type `ty`.
+#[must_use]
+pub fn this_is(error: Message, ty: &str) -> Message {
+    error.label(format!("this is {}", with_article(ty)))
+}
+
+/// The marked definition calls the member `name` at the site, on a value of a
+/// type that has none.
+#[must_use]
+pub fn needed_here(
+    error: PassError,
+    ModuleSite { module, span }: ModuleSite,
+    definition: &str,
+    name: &str,
+) -> PassError {
+    error.also(module, span, format!("`{definition}` needs `{name}` here"))
 }
 
 /// `definition` calls the member `name` of what it is given.
@@ -82,10 +181,19 @@ fn only_called(error: PassError, name: &str) -> PassError {
 
 /// The member has a name that other languages give to `inspect`.
 #[must_use]
-pub fn call_inspect(error: PassError) -> PassError {
-    error
-        .note(INSPECT_NOTE)
-        .help("call `inspect()`, or splice the value into a string to insert its text: `\"${…}\"`")
+pub fn call_inspect(error: PassError, value: Option<Span>) -> PassError {
+    let error = error.note(INSPECT_NOTE);
+    let Some(value) = value else {
+        return error.help("call `inspect()`");
+    };
+    error.rewrite(
+        "call `inspect()`, or splice the value into a string",
+        vec![
+            Piece::text("\"${"),
+            Piece::Splice(value),
+            Piece::text("}\""),
+        ],
+    )
 }
 
 /// Why a value is a `Nat` where an `Int` has the method.
@@ -96,16 +204,22 @@ pub enum NatOrigin {
     Known,
 }
 
+/// `value` is the receiver, if the code writes one.
 #[must_use]
-pub fn method_of_int(error: PassError, name: &str, origin: NatOrigin) -> PassError {
-    error
-        .note(format!("`Int` has a method `{name}`"))
-        .help(match origin {
-            NatOrigin::Default => {
-                "give it the type `Int` in a signature, or convert it: `Int.of_nat(…)`"
-            }
-            NatOrigin::Known => "convert it to an `Int`: `Int.of_nat(…)`",
-        })
+pub fn method_of_int(
+    error: PassError,
+    name: &str,
+    origin: NatOrigin,
+    value: Option<Span>,
+) -> PassError {
+    let error = error.note(format!("`Int` has a method `{name}`"));
+    let help = match origin {
+        NatOrigin::Default => "give the number the type `Int` in a signature, or convert it",
+        NatOrigin::Known => "convert the number to an `Int`",
+    };
+    let value = value.map_or_else(|| Piece::text("…"), Piece::Source);
+    let code = vec![Piece::text("Int.of_nat("), value, Piece::text(")")];
+    error.rewrite(help, code)
 }
 
 /// A member that the compiler derives.
@@ -233,17 +347,14 @@ pub enum Unknown<'a> {
 
 #[must_use]
 pub fn undecided(name: &str, unknown: Unknown<'_>) -> Message {
-    Message::from(format!(
-        "the compiler cannot infer which `{name}` this calls"
-    ))
-    .note(match unknown {
-        Unknown::Receiver => "nothing decides the type of the value it is called on".to_owned(),
+    let error = Message::from(match unknown {
+        Unknown::Receiver => format!("`{name}` is called on a value of unknown type"),
         Unknown::Part { receiver, member } => format!(
-            "`{member}` on {} needs the `{name}` of an unknown type, `_`",
+            "`{member}` on {} needs the `{name}` of an unknown type",
             with_article(receiver)
         ),
-    })
-    .help("give the value a type in a signature")
+    });
+    error.help("give the value a type in a signature")
 }
 
 #[must_use]
@@ -284,7 +395,7 @@ pub fn name_through_type(
     TypeMember { owner, name, kind }: TypeMember<'_>,
 ) -> PassError {
     error.help(match kind {
-        TypeMemberKind::Value => format!("write it without a receiver: `{owner}.{name}`"),
+        TypeMemberKind::Value => format!("read it from the type: `{owner}.{name}`"),
         TypeMemberKind::Function => format!("call it on the type: `{owner}.{name}(…)`"),
     })
 }
@@ -332,11 +443,8 @@ pub fn returns_other_type(name: &str, found: &str, expected: &str) -> Message {
 }
 
 /// The subject of a message about a type variable, which may have no name.
-pub(crate) fn type_variable(name: Option<&str>) -> String {
-    name.map_or_else(
-        || "this type variable".to_owned(),
-        |name| format!("type variable `{name}`"),
-    )
+fn type_variable(name: Option<&str>) -> String {
+    name.map_or_else(|| "this type".to_owned(), |name| format!("type `{name}`"))
 }
 
 #[must_use]
@@ -368,11 +476,19 @@ pub fn unknown_variable(variable: &str, similar: Option<&str>) -> Message {
     }
 }
 
+/// The note on what a type variable of a signature stands for.
+pub(crate) fn any_type<E: Advised>(error: E, variable: Option<&str>) -> E {
+    match variable {
+        Some(variable) => error.note(format!("`{variable}` can be any type")),
+        None => error,
+    }
+}
+
 /// A field that a signature's type variable cannot have.
 #[must_use]
-pub fn write_record(error: PassError, field: &str) -> PassError {
-    error.note("a signature cannot bound a field").help(format!(
-        "write a record with the field: `{{{field}: _, *}}`"
+pub fn write_record(error: PassError, variable: Option<&str>, field: &str) -> PassError {
+    any_type(error, variable).help(format!(
+        "write the type of a record with the field: `{{{field}: _, *}}`"
     ))
 }
 

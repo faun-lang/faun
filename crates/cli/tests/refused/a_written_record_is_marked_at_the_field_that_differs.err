@@ -7,4 +7,4 @@ error: the argument of `greet` has the wrong type
 4 | expect greet({name: "a", age: "3", city: "b", email: "c"}) == "a"
   |                               ^^^ expected `Nat`, found `Str`
   |
-  = help: write a numeral: `3`
+  = help: write a number: `3`

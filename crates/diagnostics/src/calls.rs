@@ -287,7 +287,7 @@ impl WrongArgument {
     fn label(&self) -> String {
         let expected = &self.expected;
         self.found.as_ref().map_or_else(
-            || format!("expected `{expected}`, found a numeral"),
+            || format!("expected `{expected}`, found a number"),
             |found| format!("expected `{expected}`, found `{found}`"),
         )
     }

@@ -1,9 +1,9 @@
-error: this numeral cannot be a `Str`
+error: this number cannot be a `Str`
  --> a_numeral_is_not_the_type_of_another_element.fn:1:9
   |
 1 | expect [1, "a"].size() == 2
   |         ^  --- expected because this is `Str`
   |         |
-  |         expected `Str`, found a numeral
+  |         expected `Str`, found a number
   |
   = help: write a string: `"1"`

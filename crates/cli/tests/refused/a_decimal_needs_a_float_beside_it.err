@@ -1,0 +1,41 @@
+error: mismatched types
+ --> a_decimal_needs_a_float_beside_it.fn:2:20
+  |
+1 | scaled : Nat -> F64
+  |                 --- expected because of this return type
+2 | scaled(n) -> 2.5 * n
+  |              ---   ^ expected `F64`, found `Nat`
+  |              |
+  |              expected because this is `F64`
+  |
+  = help: round it to an `F64`: `F64.round_of_nat(n)`
+
+error: mismatched types
+ --> a_decimal_needs_a_float_beside_it.fn:5:18
+  |
+4 | shifted : (Nat, Nat) -> F64
+  |                         --- expected because of this return type
+5 | shifted(n, m) -> n * m + 0.5
+  |                  ^^^^^   --- expected because this is `F64`
+  |                  |
+  |                  expected `F64`, found `Nat`
+  |
+  = help: round it to an `F64`: `F64.round_of_nat(n * m)`
+
+error: mismatched types
+ --> a_decimal_needs_a_float_beside_it.fn:9:13
+  |
+8 | whole : Nat -> F64
+  |                --- expected because of this return type
+9 | whole(n) -> n * 3
+  |             ^^^^^ expected `F64`, found `Nat`
+  |
+  = help: round it to an `F64`: `F64.round_of_nat(n * 3)`
+
+error: this number cannot be a `Nat`
+  --> a_decimal_needs_a_float_beside_it.fn:12:15
+   |
+12 | rounded(n) -> 2.5 * n
+   |               ^^^
+   |
+   = note: a number with a decimal point or an exponent is an `F32` or an `F64`

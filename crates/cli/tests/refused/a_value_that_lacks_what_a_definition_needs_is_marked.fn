@@ -1,0 +1,6 @@
+double(x) -> x.mul(2)
+both(a, b) -> a.mul(b)
+
+one = double(True)
+# Either argument could be the wrong one.
+two = both(True, False)

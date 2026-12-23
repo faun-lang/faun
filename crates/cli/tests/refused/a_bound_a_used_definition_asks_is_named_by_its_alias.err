@@ -1,4 +1,4 @@
-error: type variable `h` has no method `write_u64`
+error: type `h` has no method `write_u64`
  --> a_bound_a_used_definition_asks_is_named_by_its_alias.fn:2:3
   |
 2 |   hash_into : (Point, h) -> h

@@ -1,8 +1,8 @@
 error: `Shape` has no method `inspect`
- --> dbg_takes_only_what_has_an_inspect.fn:7:40
+ --> dbg_takes_only_what_has_an_inspect.fn:7:44
   |
 7 | main!(host) -> host.exit!(U8.wrap(area(dbg(Dot))))
-  |                                        ^^^
+  |                                            ^^^ this is a `Shape`
   |
   = note: `dbg` needs `inspect`
   = help: derive it in the block of `Shape`: `inspect : Shape -> Str`
