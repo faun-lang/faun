@@ -10,7 +10,7 @@ import system {Handle.*, socket!, environment_byte!, memory_file!}
 export {Display.*, DisplaySocket.*, SharedMemory.*, DisplayError}
 
 # A failure to connect to the compositor or share memory with it.
-DisplayError = [Missing, Malformed, Denied, Refused, Other(Nat)]
+DisplayError = [Missing, Malformed, Denied, Refused, NoSpace, Other(Nat)]
 
 # The capability to connect to the Wayland compositor and share memory
 # with it.
@@ -28,9 +28,10 @@ Display : [Display].(
   )
 
   # Creates a zero-filled block of the given size in bytes that the program
-  # can share with the compositor.
+  # can share with the compositor. Returns `Error(NoSpace)` if the size
+  # exceeds the limit of 2^40 bytes.
   share! : (Display, Nat) => Result(SharedMemory, DisplayError)
-  share!(_, size) if size > largest_memory then Error(Other(27))
+  share!(_, size) if size > largest_memory then Error(NoSpace)
   share!(_, size) -> sized!(opened(memory_file!("faun".to_utf8().append(0))), size)
 )
 

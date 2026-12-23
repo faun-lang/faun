@@ -12,7 +12,7 @@ export {WaylandWindow, WindowError}
 
 # A failure to connect to the compositor or open a window. `Malformed`
 # means the socket path is too long.
-WindowError = [Missing, Malformed, Denied, Refused, Unsupported, Disconnected, Other(Nat)]
+WindowError = [Missing, Malformed, Denied, Refused, NoSpace, Unsupported, Disconnected, Other(Nat)]
 
 # A window. It never waits: a program has a watcher say when it may have events, as
 # the `poller` library does, reads them, and shows a picture each time one is `Draw`.
