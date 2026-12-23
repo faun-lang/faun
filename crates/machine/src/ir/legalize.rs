@@ -191,6 +191,7 @@ fn prepare_pass<'a>(
         reserved: super::reserved::reserved(source, |s| shapes.plain(s)),
         blocks: RefCell::default(),
         tags: RefCell::default(),
+        numbers: RefCell::default(),
         constants: constants(source, output, config)?,
         chunks: (!plan.constructors.is_empty())
             .then(|| Chunks::append(output, &library, &plan, config.word_bits)),

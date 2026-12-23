@@ -326,6 +326,73 @@ fn guards_immediate_natural_decoding() {
     }
 }
 
+/// The smaller of a natural and `limit`, by `limit < n` where `flipped` and
+/// `n < limit` otherwise, its number read in the arm that found it small.
+fn capped(limit: u64, flipped: bool) -> (Program, FunctionId) {
+    let (mut p, main) = test_support::program_with_params("main", &[("n", Class::Word)]);
+    p.define(main, |b, args| {
+        let n = b.convert(Class::Natural, args[0]);
+        let nothing = b.natural(&BigUint::ZERO);
+        let n = b.binary_at(Class::Natural, Binary::Add, n, nothing);
+        let bound = b.constant(Class::fixed(9), limit);
+        let bound = b.convert(Class::Natural, bound);
+        let number = |b: &mut Builder| {
+            let number = b.fit_word(Class::fixed(9), n);
+            let number = b.convert(Class::Word, number);
+            b.yield_(&[number]);
+        };
+        let limit = |b: &mut Builder| {
+            let limit = b.constant(Class::Word, limit);
+            b.yield_(&[limit]);
+        };
+        let result = if flipped {
+            let above = b.compare(Relation::Less, bound, n);
+            b.if_(above, &[Class::Word], limit, number)
+        } else {
+            let below = b.compare(Relation::Less, n, bound);
+            b.if_(below, &[Class::Word], number, limit)
+        };
+        b.ret(&result);
+    });
+    (p, main)
+}
+
+/// An object is above every immediate, in either order, and the arm that
+/// found the natural below one reads its number from the comparison.
+#[test]
+fn compares_a_natural_with_an_immediate_once() {
+    let limit = 256;
+    for (bits, flipped) in [(32u16, false), (32, true), (64, false), (64, true)] {
+        let (p, main) = capped(limit, flipped);
+        let config = fixed_heap(bits, 512);
+        let scalar = legalize(&p, config).unwrap();
+        for n in [0, limit - 1, limit, limit + 1, u64::MAX >> (64 - bits)] {
+            let actual = run(&scalar, main, &[BigUint::from(n)], bits);
+            let expected = BigUint::from(n.min(limit));
+            assert_eq!(actual.returned(), Some(&[expected][..]), "{n} of {bits}");
+            assert_eq!(actual.counts.calls_to(&scalar, "nat.compare"), 0);
+            no_live_objects(&scalar, &actual, config);
+        }
+        let halved = scalar
+            .every(scalar.function(main).body().unwrap())
+            .filter_map(|op| match *op {
+                Op::If { then_region, .. } => Some(scalar.ops(then_region)),
+                _ => None,
+            })
+            .flatten()
+            .any(|op| {
+                matches!(
+                    op,
+                    Op::Shift {
+                        direction: Direction::Down,
+                        ..
+                    }
+                )
+            });
+        assert!(flipped || !halved, "{bits}");
+    }
+}
+
 /// How many claims the legalized entry makes of a natural it passes on in
 /// one arm of `n < 100`, the arm where that holds when `below`, and again
 /// after the branch.

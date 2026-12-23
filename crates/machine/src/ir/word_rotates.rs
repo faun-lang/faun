@@ -5,7 +5,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::{Binary, Direction, Function, Op, Program, ValueId};
+use super::{Binary, Class, Direction, Function, Op, Program, ValueId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Count {
@@ -231,11 +231,13 @@ impl Shapes<'_> {
         } = self.high_part(high)?;
         let (low_shift, bits) = match self.op(low)? {
             Op::Convert { value } => (value, self.bits(low)),
-            // A 64-bit left shift already drops the bits above the word.
+            // A left shift of a word already drops the bits above it.
             Op::Shift {
                 direction: Direction::Up,
                 ..
-            } if self.bits(low) == 64 => (low, 64),
+            } if self.bits(low) == 64 || self.program.class(low) == Class::Word => {
+                (low, self.bits(low))
+            }
             _ => return None,
         };
         if !matches!(bits, 8 | 16 | 32 | 64) {
@@ -314,7 +316,6 @@ impl Shapes<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::Class;
 
     /// The shared shift is not omitted because `main` also returns it.
     #[test]
@@ -361,5 +362,28 @@ mod tests {
             assert_eq!(plan.roots.contains_key(result), at < 3);
         }
         assert!(!plan.omitted.contains(&shared.unwrap()));
+    }
+
+    /// A word's halves rejoin where the word is as wide as the rotate.
+    #[test]
+    fn rotates_a_word_whatever_its_width() {
+        let (mut p, main) = Program::new_with_params("main", &[("x", Class::Word)]);
+        let mut joins = Vec::new();
+        p.define(main, |b, a| {
+            for up in [31, 30, 63] {
+                let low = b.shift(Class::Word, Direction::Down, a[0], 1);
+                let high = b.shift(Class::Word, Direction::Up, a[0], up);
+                joins.push(b.binary(Binary::Or, low, high));
+            }
+            b.ret(&[joins[0]]);
+        });
+        for (bits, rotated) in [(32, 0), (64, 2)] {
+            let plan = Plan::new(&p, bits);
+            let roots: Vec<_> = joins
+                .iter()
+                .map(|join| plan.roots.contains_key(join))
+                .collect();
+            assert_eq!(roots, [0, 1, 2].map(|at| at == rotated), "{bits}");
+        }
     }
 }
