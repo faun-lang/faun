@@ -92,6 +92,7 @@ mod hoist;
 mod inactive;
 mod index_sums;
 mod joined_loads;
+mod late_fields;
 mod late_release;
 mod layout;
 mod legalize;
@@ -227,6 +228,8 @@ mod guarded_naturals_tests;
 mod hoist_tests;
 #[cfg(test)]
 mod interpreter_tests;
+#[cfg(test)]
+mod late_fields_tests;
 #[cfg(test)]
 mod legalize_tests;
 #[cfg(test)]
