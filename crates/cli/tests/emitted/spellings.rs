@@ -157,6 +157,79 @@ fn gap_a_blur_reading_by_coordinates_is_not_batched() {
     assert_gap(BYTES.batches(COORDINATES, chosen, indices), &chosen);
 }
 
+/// A list of a size the program works out from its arguments.
+const SIZED: &str = "List.range(host.args!().size() * 99).map(|i| U8.wrap(i * 7))";
+const READ: &str = "host.stdin.read_all!().ok_or([])";
+
+/// Whether `made`, a list of bytes made from `from`, `onto` and `k`, is
+/// worked out several at a time where the lists are at first `start`.
+fn maps(start: &str, made: &str) -> bool {
+    let emitted = Emitted::of_level(
+        Stage::Target,
+        "x86-64-v3",
+        &format!(
+            "
+        made : (List(U8), List(U8), U8) -> List(U8)
+        made(from, onto, k) -> {made}
+
+        main!(host) -> (
+          from = {start}
+          k = U8.wrap(host.args!().size())
+          (result, _) = 9.times((from, from), |(a, b)| (made(a, b, k), a))
+          host.exit!(if result == from then 1 else 0)
+        )
+        "
+        ),
+    );
+    emitted.batches() > 0
+}
+
+#[test]
+fn a_map_of_bytes_batches_whatever_it_makes_of_each() {
+    for each in [
+        "p + 9",
+        "255 - p",
+        "p ^ k",
+        "p & 90",
+        "p >> 3",
+        "if p < 100 then 0 else 255",
+        "if k <= p then p else k",
+    ] {
+        assert!(maps(SIZED, &format!("from.map(|p| {each})")), "{each}");
+    }
+}
+
+const AVERAGE_BY_INDEX: &str =
+    "from.with_index().map(|(i, p)| U8.wrap((p.to_nat() + onto.get(i).ok_or(0).to_nat()) / 2))";
+
+#[test]
+fn an_average_of_two_lists_batches_however_they_are_read() {
+    for made in [
+        "from.map2(onto, |p, q| U8.wrap((p.to_nat() + q.to_nat()) / 2))",
+        AVERAGE_BY_INDEX,
+    ] {
+        assert!(maps(SIZED, made), "{made}");
+    }
+}
+
+/// The index of a list read from outside is a natural of any size.
+#[test]
+fn gap_an_average_by_index_of_lists_read_is_not_batched() {
+    assert_gap(maps(READ, AVERAGE_BY_INDEX), &AVERAGE_BY_INDEX);
+}
+
+/// A lane of 16 bits holds neither product.
+#[test]
+fn a_map_of_bytes_past_their_lanes_is_not_batched() {
+    for each in [
+        "U8.wrap(p.to_nat() * 300 / 7)",
+        "U8.wrap(p.to_nat() * p.to_nat() / 256)",
+    ] {
+        let made = format!("from.map(|p| {each})");
+        assert!(!maps(SIZED, &made), "{each}");
+    }
+}
+
 /// A count of the bytes of a list that `step` keeps.
 fn counted(step: &str) -> Emitted {
     Emitted::of(
