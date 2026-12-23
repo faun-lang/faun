@@ -13,6 +13,7 @@ check:
     cargo fmt --all -- --check
     nixfmt --check flake.nix
     cargo clippy --locked --workspace --all-targets -- -D warnings
+    cargo clippy --locked -p faun-playground --target wasm32-unknown-unknown -- -D warnings
     RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
 
 # Run every test, or those of the packages given

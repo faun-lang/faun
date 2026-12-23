@@ -370,6 +370,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "faun-playground"
+version = "0.1.0"
+dependencies = [
+ "faun-driver",
+ "faun-frontend",
+ "faun-machine",
+ "faun-wasm32",
+]
+
+[[package]]
 name = "faun-regalloc"
 version = "0.1.0"
 dependencies = [

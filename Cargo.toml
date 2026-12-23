@@ -6,6 +6,7 @@ members = [
   "src/frontend",
   "src/fuzz",
   "src/machine",
+  "src/playground",
   "src/regalloc",
   "src/syntax",
   "src/targets/*",
@@ -107,3 +108,12 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# The playground's compiler, which a page downloads.
+[profile.playground]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

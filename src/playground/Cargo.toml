@@ -1,0 +1,26 @@
+[package]
+name = "faun-playground"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The Faun compiler as a web page calls it"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+faun-driver.workspace = true
+faun-frontend.workspace = true
+faun-machine.workspace = true
+faun-wasm32.workspace = true
+
+# The workspace forbids unsafe code, which no crate can lift. Naming an export
+# or an import for the page takes an unsafe attribute, and `page` has those.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
