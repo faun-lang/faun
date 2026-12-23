@@ -9,12 +9,23 @@
 //! taken to be the first constant found reaching it until another value is
 //! found reaching it too.
 //!
-//! This runs once the program is legalized, when where a list starts is a
-//! word like any other.
+//! [`agreed`] runs once the program is legalized, when where a list starts
+//! is a word like any other.
+//!
+//! A list held in another list has its start in memory, where legalization
+//! leaves nothing to tell what was written there. So legalization asks
+//! [`agreed_fields`] of the program it is given. Only a few operations write
+//! a list's elements, each to a buffer of one type, and a field that all of
+//! them write as one constant into buffers of that type is read as it.
+
+use rustc_hash::FxHashMap as HashMap;
 
 use super::rewrite::{self, Pass, Rebuild};
 use super::unread_params::reshapable;
-use super::{Builder, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId};
+use super::{
+    Builder, Exit, FunctionId, KnownLeaf, Op, Program, RegionId, ShapeId, Terminator, TypeId,
+    ValueId,
+};
 
 /// What a value is known to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,21 +51,36 @@ impl Known {
 /// `None` where there is none.
 #[must_use]
 pub(crate) fn agreed(source: &Program) -> Option<Program> {
-    let mut facts = Facts::of(source);
-    while facts.sweep() {}
-    let constants: Vec<Option<u64>> = facts
-        .values
-        .iter()
-        .enumerate()
-        .map(|(at, &known)| match known {
-            Known::Always(number) if facts.reached[at] => Some(number),
-            _ => None,
-        })
-        .collect();
+    let constants = Facts::of(source).constants();
     constants
         .iter()
         .any(Option::is_some)
         .then(|| rewrite::rebuild(source, &mut Agreed { constants }))
+}
+
+/// The constant each read of a field of a list's elements reads, by the value
+/// read, where whatever wrote that field wrote one constant.
+#[must_use]
+pub(super) fn agreed_fields(source: &Program) -> Vec<Option<u64>> {
+    if takes_objects(source) {
+        return vec![None; source.values_count()];
+    }
+    Facts::of(source).constants()
+}
+
+/// Whether anything outside the program gives it a cell or a buffer, whose
+/// elements nothing in it wrote.
+fn takes_objects(source: &Program) -> bool {
+    let objects = |classes| {
+        source
+            .signature(classes)
+            .iter()
+            .any(|class| class.is_object())
+    };
+    source.functions.iter_enumerated().any(|(id, function)| {
+        id == source.entry() && objects(function.params)
+            || function.body().is_none() && objects(function.returns.classes())
+    })
 }
 
 /// What has been found so far.
@@ -66,8 +92,35 @@ struct Facts<'a> {
     reached: Vec<bool>,
     /// What each function answers.
     results: Vec<Vec<Known>>,
+    /// What is written to each field of the elements in buffers of a type.
+    fields: HashMap<(TypeId, usize), Known>,
+    /// The same of the program's static lists, which name a shape alone.
+    statics: HashMap<(ShapeId, usize), Known>,
     /// Whether this sweep has found anything new.
     changed: bool,
+}
+
+fn static_fields(source: &Program) -> HashMap<(ShapeId, usize), Known> {
+    let mut fields = HashMap::default();
+    for object in source
+        .known
+        .pool
+        .iter()
+        .filter(|object| object.tag.is_none())
+    {
+        let width = source.shaped(object.shape).len();
+        for (at, leaf) in object.leaves.iter().enumerate() {
+            let known = match leaf {
+                KnownLeaf::Number(number) => Known::Always(number),
+                KnownLeaf::Natural(_) | KnownLeaf::Object(_) => Known::Varies,
+            };
+            let field = fields
+                .entry((object.shape, at % width))
+                .or_insert(Known::Open);
+            *field = field.meet(known);
+        }
+    }
+    fields
 }
 
 /// Where the values a region leaves with go.
@@ -109,8 +162,24 @@ impl<'a> Facts<'a> {
             values,
             reached: vec![false; source.values_count()],
             results,
+            fields: HashMap::default(),
+            statics: static_fields(source),
             changed: false,
         }
+    }
+
+    /// The constant each parameter, result and field read is, where it is
+    /// always one.
+    fn constants(mut self) -> Vec<Option<u64>> {
+        while self.sweep() {}
+        self.values
+            .iter()
+            .zip(&self.reached)
+            .map(|(&known, &reached)| match known {
+                Known::Always(number) if reached => Some(number),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Follow every value once more. Whether anything new was found.
@@ -205,11 +274,92 @@ impl<'a> Facts<'a> {
                     self.reach(result, self.results[function.index()][at]);
                 }
             }
+            _ if self.list(op, results) => {}
             _ => {
                 for result in results {
                     self.values[result.index()] = Known::Varies;
                 }
             }
+        }
+    }
+
+    /// Follow what `op` reads of a list's elements, or writes to them.
+    /// Whether that is all it answers.
+    fn list(&mut self, op: &Op, results: &[ValueId]) -> bool {
+        let source = self.source;
+        // One that grows or changes a list in place leaves its start alone,
+        // and one that copies it first starts the copy at zero.
+        let kept_start = |facts: &mut Self, start: ValueId| {
+            facts.reach(results[1], Known::Always(0));
+            facts.reach(results[1], facts.values[start.index()]);
+            true
+        };
+        match *op {
+            Op::BufferField {
+                buffer,
+                index,
+                shape,
+                ..
+            } => {
+                let index = index as usize;
+                let held = self.held_as(buffer);
+                let written = held.iter().map(|&ty| self.fields.get(&(ty, index)));
+                let known = written
+                    .chain([self.statics.get(&(shape, index))])
+                    .flatten()
+                    .fold(Known::Open, |all, &known| all.meet(known));
+                self.reach(results[0], known);
+                true
+            }
+            Op::BufferPush { operands, .. } => {
+                self.write(results[0], &source.values(operands)[3..]);
+                false
+            }
+            Op::BufferAppend { operands, .. } => {
+                let operands = source.values(operands);
+                self.write(results[0], &operands[3..]);
+                kept_start(self, operands[1])
+            }
+            Op::BufferReplace { operands, .. } => {
+                let operands = source.values(operands);
+                self.write(results[0], &operands[4..]);
+                kept_start(self, operands[1])
+            }
+            Op::BufferReserve { operands, .. } => kept_start(self, source.values(operands)[1]),
+            Op::BufferRepeat { operands, .. } => {
+                self.write(results[0], &source.values(operands)[1..]);
+                false
+            }
+            // What is written through an address says nothing of itself.
+            Op::BufferAt { buffer, shape, .. } => {
+                for at in 0..source.shaped(shape).len() {
+                    self.write_field(buffer, at, Known::Varies);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// The types `buffer` may have been built as.
+    fn held_as(&self, buffer: ValueId) -> Vec<TypeId> {
+        let class = self.source.class(buffer);
+        let ty = class.object_type().expect("a buffer has a type");
+        self.source.types.members(&ty).to_vec()
+    }
+
+    fn write(&mut self, buffer: ValueId, fields: &[ValueId]) {
+        for (at, field) in fields.iter().enumerate() {
+            self.write_field(buffer, at, self.values[field.index()]);
+        }
+    }
+
+    fn write_field(&mut self, buffer: ValueId, at: usize, known: Known) {
+        for ty in self.held_as(buffer) {
+            let field = self.fields.entry((ty, at)).or_insert(Known::Open);
+            let now = field.meet(known);
+            self.changed |= now != *field;
+            *field = now;
         }
     }
 
