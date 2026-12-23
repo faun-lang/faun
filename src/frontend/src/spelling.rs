@@ -118,11 +118,17 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
         "items" | "entries" => &["to_list"],
         "new" | "create" | "init" | "make" => &["empty"],
         "parse" | "of_string" | "from_string" => &["from_str"],
+        "bytes" | "encode" => &["to_utf8"],
+        _ => familiar_effects(name),
+    }
+}
+
+fn familiar_effects(name: &str) -> &'static [&'static str] {
+    match name {
         "write!" | "puts!" | "echo!" => &["println!"],
         "argv" | "argv!" => &["args!"],
         "lines!" | "readlines!" => &["read_lines!"],
         "read_to_string!" | "text!" => &["read_text!"],
-        "bytes" | "encode" => &["to_utf8"],
         _ => &[],
     }
 }
