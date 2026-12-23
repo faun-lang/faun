@@ -5,7 +5,7 @@
 //! keeps the origin of every local in scope as it goes.
 
 use super::facts::Recognised;
-use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range};
+use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range};
 
 /// Where a local in scope came from.
 #[derive(Clone, Copy)]
@@ -39,12 +39,7 @@ pub(super) fn visit(
         if let Expr::Match(_, arms) = program.expr(expr) {
             let level = origins.len();
             for arm in program.arms(arms) {
-                let fields = program.fields(arm.ctor).len();
-                origins.extend((0..fields).map(|at| Origin::Field {
-                    matched: expr,
-                    ctor: arm.ctor,
-                    at,
-                }));
+                enter(program, origins, expr, *arm);
                 visit(program, arm.body, origins, visit_one);
                 origins.truncate(level);
             }
@@ -52,6 +47,28 @@ pub(super) fn visit(
         origins.push(Origin::Binding(expr));
     }
     origins.truncate(outer);
+}
+
+/// Adds the origins of the fields `arm` of the match `matched` binds.
+pub(super) fn enter(program: &Program, origins: &mut Vec<Origin>, matched: ExprId, arm: Arm) {
+    let fields = program.fields(arm.ctor).len();
+    origins.extend((0..fields).map(|at| Origin::Field {
+        matched,
+        ctor: arm.ctor,
+        at,
+    }));
+}
+
+/// Whether two locals are one, or bound to one constant.
+pub(super) fn same(program: &Program, origins: &[Origin], one: Atom, other: Atom) -> bool {
+    let constant = |atom: Atom| match origins[atom.0.index()] {
+        Origin::Binding(wrote) => match program.expr(wrote) {
+            Expr::Static(value) => Some(value),
+            _ => None,
+        },
+        _ => None,
+    };
+    one == other || constant(one).is_some_and(|one| constant(other) == Some(one))
 }
 
 /// Whether `atom` is bound to a constructor with no fields: an empty

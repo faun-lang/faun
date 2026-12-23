@@ -199,20 +199,11 @@ impl<'a> Finder<'a> {
         let level = self.origins.len();
         let mut left = Vec::new();
         for &arm in self.program.arms(arms) {
-            self.enter(matched, arm);
+            scoped::enter(self.program, &mut self.origins, matched, arm);
             left.extend(self.body(arm.body));
             self.origins.truncate(level);
         }
         left
-    }
-
-    fn enter(&mut self, matched: ExprId, arm: Arm) {
-        let fields = self.program.fields(arm.ctor).len();
-        self.origins.extend((0..fields).map(|at| Origin::Field {
-            matched,
-            ctor: arm.ctor,
-            at,
-        }));
     }
 
     /// The elements `callee` is given a part of in `args` and may hand back
@@ -388,7 +379,7 @@ impl<'a> Finder<'a> {
                     let known = writes.len();
                     let level = self.origins.len();
                     let every = program.arms(arms).iter().all(|&arm| {
-                        self.enter(expr, arm);
+                        scoped::enter(program, &mut self.origins, expr, arm);
                         let written =
                             self.written(reading, &self::exprs(program, arm.body), writes);
                         self.origins.truncate(level);
@@ -413,25 +404,12 @@ impl<'a> Finder<'a> {
         let Some(at) = reading.index else {
             return scoped::is_empty(self.program, &self.origins, index);
         };
-        at == index
-            || self
-                .constant(at)
-                .is_some_and(|at| self.constant(index) == Some(at))
-    }
-
-    fn constant(&self, atom: Atom) -> Option<ConstId> {
-        let Origin::Binding(wrote) = self.origins[atom.0.index()] else {
-            return None;
-        };
-        match self.program.expr(wrote) {
-            Expr::Static(value) => Some(value),
-            _ => None,
-        }
+        scoped::same(self.program, &self.origins, at, index)
     }
 }
 
 /// The expressions of `body`, in the order they run.
-fn exprs(program: &Program, body: Body) -> Vec<ExprId> {
+pub(super) fn exprs(program: &Program, body: Body) -> Vec<ExprId> {
     let bindings = program.bindings(body.bindings).iter().copied();
     bindings.chain([body.tail]).collect()
 }
@@ -603,7 +581,7 @@ impl Fillers {
 
 /// Whether a value of `ty` can hold a list or a tree, which an update
 /// would rather change than copy.
-fn holds_storage(program: &Program, ty: TypeId, seen: &mut Vec<TypeId>) -> bool {
+pub(super) fn holds_storage(program: &Program, ty: TypeId, seen: &mut Vec<TypeId>) -> bool {
     if seen.contains(&ty) {
         return true;
     }
