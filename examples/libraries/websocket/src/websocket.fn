@@ -1,0 +1,16 @@
+# The WebSocket protocol, RFC 6455, for servers and clients. Nothing here reads or
+# writes. A program passes what arrived to a connection, and writes the bytes it
+# returns.
+
+package {
+  uses: {
+    sha1: "../../sha1/src/sha1",
+  },
+}
+
+import handshake {accept, choose_protocol, Handshake}
+import connection {Connection, Message, Event, Failure}
+import close_code {CloseCode}
+import mask {Unmasked.*, MaskKey.*}
+
+export {accept, choose_protocol, Handshake, Connection, Message, Event, Failure, CloseCode, Unmasked.*, MaskKey.*}
