@@ -44,7 +44,7 @@ pub enum Case {
 /// The cases [`checked`] runs.
 #[must_use]
 pub fn cases() -> Vec<Case> {
-    const LENGTHS: [u16; 12] = [0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 33, 40];
+    const LENGTHS: [u16; 13] = [0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 40];
     let copy = |from, to, bytes, overlap| Case::Copy {
         from,
         to,

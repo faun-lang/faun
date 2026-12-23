@@ -9,8 +9,9 @@
 //! past those, and with an equal one in a region around its own, which has
 //! always run by then. A cheap one is shared with an equal one in a region
 //! around its own only where its region reads that one anyway, so the
-//! register is held there already. What an arm or a loop body calculated
-//! is forgotten where it ends.
+//! register is held there already. Calculated again or not, it is known to
+//! be equal, so a costly calculation on it is shared. What an arm or a loop
+//! body calculated is forgotten where it ends.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -105,8 +106,8 @@ struct Common {
     /// What the ops of the region being rewritten, and of each around it,
     /// read: the innermost last.
     reads: Vec<HashSet<ValueId>>,
-    /// What it and the regions around it have calculated that costs more
-    /// than a register.
+    /// What it and the regions around it have calculated. What costs less
+    /// than a register is here only to be known as equal.
     lasting: HashMap<Key, ValueId>,
     /// The keys of `lasting`, in the order they were added.
     added: Vec<(RegionId, Key)>,
@@ -324,17 +325,23 @@ impl Common {
         if let Some(previous) = found {
             self.canonical[result.index()] = self.canonical[previous.index()];
             self.replacements.record(result, previous);
-        } else {
-            if self.table(reach).len() == MAX_EXPRESSIONS {
-                self.table(reach).clear();
-                if reach == Reach::Lasting {
-                    self.added.clear();
-                }
+            return;
+        }
+        if reach == Reach::Nearby {
+            if self.nearby.len() == MAX_EXPRESSIONS {
+                self.nearby.clear();
             }
-            self.table(reach).insert(key, result);
-            if reach == Reach::Lasting {
-                self.added.push((region, key));
+            self.nearby.insert(key, result);
+            if let Some(previous) = self.lasting.get(&key) {
+                self.canonical[result.index()] = self.canonical[previous.index()];
+                return;
             }
         }
+        if self.lasting.len() == MAX_EXPRESSIONS {
+            self.lasting.clear();
+            self.added.clear();
+        }
+        self.lasting.insert(key, result);
+        self.added.push((region, key));
     }
 }
