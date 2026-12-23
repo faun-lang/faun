@@ -717,6 +717,9 @@ pub struct Region {
     pub ops: Range,
     /// A missing terminator requires instructions that cannot fall through.
     pub terminator: Option<Terminator>,
+    /// Whether the loop this is the body of is not known to end. The ranges
+    /// of its results hold only once it has.
+    pub may_hang: bool,
 }
 
 /// Unit returns still transfer control back to the caller.

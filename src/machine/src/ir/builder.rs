@@ -19,6 +19,7 @@ pub struct Builder<'a> {
     ops: &'a mut Vec<Op>,
     results: &'a mut Vec<Range>,
     terminator: Option<Terminator>,
+    may_hang: bool,
 }
 
 impl Builder<'_> {
@@ -64,6 +65,7 @@ impl Builder<'_> {
             ops: &mut Vec::new(),
             results: &mut Vec::new(),
             terminator: None,
+            may_hang: false,
         };
         build(&mut builder, &params)?;
         Ok(builder.finish())
@@ -1020,6 +1022,11 @@ impl Builder<'_> {
         self.exit(Exit::Break, values);
     }
 
+    /// Writing `old` again here makes a loop no surer to end.
+    pub(super) const fn keep_hanging(&mut self, old: Region) {
+        self.may_hang |= old.may_hang;
+    }
+
     fn exit(&mut self, exit: Exit, values: &[ValueId]) {
         self.open();
         self.terminator = Some(Terminator {
@@ -1051,6 +1058,7 @@ impl Builder<'_> {
             ops: self.ops,
             results: self.results,
             terminator: None,
+            may_hang: false,
         };
         build(&mut builder, &params);
         let region = builder.finish();
@@ -1099,6 +1107,7 @@ impl Builder<'_> {
             params: self.params,
             ops: Range::of(start, len),
             terminator: self.terminator,
+            may_hang: self.may_hang,
         }
     }
 }

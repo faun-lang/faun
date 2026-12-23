@@ -898,6 +898,7 @@ impl Program {
             params: values,
             ops: Range::default(),
             terminator: None,
+            may_hang: false,
         });
         let name = self.symbol(name);
         let returns = self.sign(returns);
