@@ -98,7 +98,12 @@ const EXPANSION: &[Pass<Machine>] = &[
 
 const OPTIMIZATION: &[Pass<Machine>] = &[
     // What is one constant wherever it is passed takes no word of a block.
-    ("agreed", |program, _| ir::settle_constants(program)),
+    // Exposing unchanged loop inputs also lets expressions that read them,
+    // such as a row offset, be shared.
+    ("copies", |program, _| ir::read_copies(program)),
+    ("late-unread", |program, _| {
+        rewritten(program, ir::unread_params)
+    }),
     // What a call cannot answer in registers passes through a block in the
     // caller's frame.
     ("frame-calls", |program, machine| match machine.call_abi {
@@ -106,14 +111,6 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
             rewritten(program, |p| ir::pass_in_frames(p, arguments, results))
         }
         _ => program,
-    }),
-    // Expose unchanged loop inputs before folding what reads a constant one
-    // and sharing expressions such as a row offset.
-    ("steady", |program, _| {
-        rewritten(program, ir::steady_if_needed)
-    }),
-    ("late-unread", |program, _| {
-        rewritten(program, ir::unread_params)
     }),
     ("final-simplify", |program, machine| {
         let legalized = Optimization::Legalized {

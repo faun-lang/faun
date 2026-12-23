@@ -166,17 +166,21 @@ fn program(bits: u16, mode: Optimization) -> Program {
     let (nat, bool_, equals) = (library.nat, library.bool_, library.equals);
     let natural = Natural::of(library);
     let (zero, succ, yes) = (library.zero, library.succ, library.true_);
+    let modulo = library.modulo;
     let p = &mut hosted.library.program;
 
     let keep_zero = keep_zero(p, host, nat, input, zero);
-    // select_zero!(h, False) -> keep_zero!(h, Zero)
-    // select_zero!(h, True) -> keep_zero!(h, Zero)
-    let select_params = [parameter("h", host), parameter("flag", bool_)];
+    // select_zero!(h, False, n) -> keep_zero!(h, n)
+    // select_zero!(h, True, n) -> keep_zero!(h, n)
+    let select_params = [
+        parameter("h", host),
+        parameter("flag", bool_),
+        parameter("n", nat),
+    ];
     let select_zero = p.declare_named("select_zero!", &select_params, nat);
     p.define(select_zero, |b, args| {
         b.match_(args[1], bool_, |b, _, _| {
-            let zero = b.con(zero, &[]);
-            b.call(keep_zero, &[args[0], zero])
+            b.call(keep_zero, &[args[0], args[2]])
         })
     });
     // zero_or_one(False, n) -> n
@@ -195,7 +199,9 @@ fn program(bits: u16, mode: Optimization) -> Program {
         let count = b.call(input, &[host]);
         let one = written(b, natural, 1);
         let first = b.call(equals, &[count, one]);
-        let z = b.call(select_zero, &[host, first]);
+        // No constant, though nothing but zero.
+        let none = b.call(modulo, &[count, one]);
+        let z = b.call(select_zero, &[host, first, none]);
         let status = b.call(zero_or_one, &[first, z]);
         b.call(exit, &[host, status])
     });
@@ -217,7 +223,7 @@ fn preserves_zero_width_parameters_results_and_joins() {
         let p = program(word_bits, Optimization::Unoptimized);
         for (name, params, result) in [
             ("keep_zero!", vec![ZERO], ZERO),
-            ("select_zero!", vec![BIT], ZERO),
+            ("select_zero!", vec![BIT, ZERO], ZERO),
             ("zero_or_one", vec![BIT, ZERO], BIT),
         ] {
             let function = p

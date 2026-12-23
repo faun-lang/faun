@@ -118,7 +118,7 @@ fn counts_after_every_pass() {
 fn pruning_leaves_no_unused_value() {
     let counted = Counted::of(TOTAL);
     assert!(counted.after("lower", "unused-values") > 0);
-    assert_eq!(counted.after("prune", "unused-values"), 0);
+    assert_eq!(counted.after("copies", "unused-values"), 0);
     assert_eq!(counted.after("final-prune", "unused-values"), 0);
 }
 

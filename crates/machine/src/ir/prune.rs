@@ -9,7 +9,6 @@
 use barb::index::append_range;
 
 use super::contract::Effects;
-use super::rewrite::Replacements;
 use super::{
     DataId, Exit, FunctionId, Op, Origin, Program, Range, Region, RegionId, Returns, Span,
     Terminator, ValueId,
@@ -21,7 +20,6 @@ pub(crate) fn prune(mut program: Program) -> Program {
     let read = Read::of(&program);
     let mut cut = Cut {
         dropped: vec![false; program.ops.len()],
-        forwarded: Replacements::default(),
         read,
     };
     for id in program.functions.ids() {
@@ -33,23 +31,16 @@ pub(crate) fn prune(mut program: Program) -> Program {
             cut.region(&mut program, body, &kept);
         }
     }
-    let Cut {
-        read,
-        mut dropped,
-        forwarded,
-    } = cut;
+    let Cut { read, mut dropped } = cut;
     for (region, &reached) in program.regions.iter_mut().zip(&read.regions) {
         if !reached {
             dropped[region.ops.range()].fill(true);
-            *region = Region {
-                params: Range::EMPTY,
-                ops: Range::EMPTY,
-                terminator: None,
-            };
+            *region = Region::EMPTY;
         }
     }
     sign_again(&mut program, &read.usage.returned);
-    forwarded.apply_without(&mut program, &dropped);
+    super::rewrite::compact(&mut program, &dropped);
+    super::rewrite::renumber(&mut program);
     pack(&mut program);
     program
 }
@@ -174,7 +165,6 @@ struct Cut {
     read: Read,
     /// By the position of the instruction.
     dropped: Vec<bool>,
-    forwarded: Replacements,
 }
 
 impl Cut {
@@ -207,10 +197,8 @@ impl Cut {
                 else_region,
                 ..
             } => {
-                let mut mask = self.read.read_of(program.values(run));
-                self.forward_shared(program, [then_region, else_region], run, &mut mask);
                 let kept = Kept {
-                    yielded: mask,
+                    yielded: self.read.read_of(program.values(run)),
                     ..kept.clone()
                 };
                 self.region(program, then_region, &kept);
@@ -226,89 +214,12 @@ impl Cut {
                 self.region(program, body, &kept);
                 program.results[at] = keep(program, run, &kept.broken);
             }
-            Op::Call { function, args, .. } => {
-                if self.forward(program, function, args, run).is_some() {
-                    self.dropped[at] = true;
-                } else {
-                    let kept = &self.read.usage.returned[function.index()];
-                    program.results[at] = keep(program, run, kept);
-                }
+            Op::Call { function, .. } => {
+                let kept = &self.read.usage.returned[function.index()];
+                program.results[at] = keep(program, run, kept);
             }
             _ => {}
         }
-    }
-
-    /// A field carried unchanged through both arms already has a name.
-    /// Keep the branch and its effects. Only the transfers disappear: claims
-    /// are placed on what the program reads once this is done, and by then
-    /// an address is all that is left of what held one.
-    fn forward_shared(
-        &mut self,
-        source: &Program,
-        [then_region, else_region]: [RegionId; 2],
-        results: Range,
-        mask: &mut [bool],
-    ) {
-        let (Some(left), Some(right)) = (source.yielded(then_region), source.yielded(else_region))
-        else {
-            return;
-        };
-        for (at, &result) in source.values(results).iter().enumerate() {
-            let value = left[at];
-            if mask[at]
-                && value == right[at]
-                && source.class(value) == source.class(result)
-                && !matches!(
-                    source.class(value),
-                    super::Class::Address | super::Class::Frame(_)
-                )
-            {
-                self.forwarded.record(result, value);
-                mask[at] = false;
-            }
-        }
-    }
-
-    // A loop can lose all its back edges when bounds select a base case.
-    // If it only returns its initial parameters, forward those at the call.
-    fn forward(
-        &mut self,
-        p: &Program,
-        function: FunctionId,
-        args: Range,
-        results: Range,
-    ) -> Option<()> {
-        let f = p.function(function);
-        if p.layout.is_some() || f.contract.effects != Effects::Inert {
-            return None;
-        }
-        let entry = f.body()?;
-        let [Op::Loop { initial, body }] = p.ops(entry) else {
-            return None;
-        };
-        if p.values(*initial) != p.values(p.region(entry).params)
-            || p.region(*body).terminator?.exit != Exit::Return
-            || p.walk(*body)
-                .any(|(op, out)| self.read.is_needed(p, op, out))
-        {
-            return None;
-        }
-        let params = p.values(p.region(*body).params);
-        let mut pairs = vec![];
-        for (&result, returned) in p.values(results).iter().zip(p.outgoing(*body)) {
-            if !self.read.values[result.index()] {
-                continue;
-            }
-            let arg = p.values(args)[params.iter().position(|x| x == returned)?];
-            if p.class(result) != p.class(arg) {
-                return None;
-            }
-            pairs.push((result, arg));
-        }
-        for (result, arg) in pairs {
-            self.forwarded.record(result, arg);
-        }
-        Some(())
     }
 }
 

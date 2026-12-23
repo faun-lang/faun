@@ -120,14 +120,12 @@ const REDUCTION: &[Pass<Lowered>] = &[
     ("prefixes", |program, _| {
         rewritten(program, super::counters::prefix::remove)
     }),
-    // What a call hands back unchanged is read from what was passed.
-    ("echoes", |program, _| {
-        rewritten(program, super::echoes::forward_echoes)
-    }),
-    ("prune", |program, _| prune(program)),
+    // What a loop, a branch or a call only hands on is read as it was, and
+    // what nothing reads then goes.
+    ("copies", |program, _| super::read_copies(program)),
     // What a function or a loop passes only to itself goes.
     ("unread-params", |program, _| {
-        swept(program, super::unread_params::unread_params)
+        swept(program, super::unread_params)
     }),
     // What an arm builds only to be appended goes straight after the list.
     ("append-arms", |program, _| {
@@ -262,15 +260,6 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
     watch("reduce", &program);
     report_unused(&program);
     program
-}
-
-/// A legalized program with each parameter and result that is one constant
-/// read as it, and the parameters nothing reads any more taken out.
-pub(crate) fn settle_constants(program: Program) -> Program {
-    let Some(agreed) = super::agreed(&program) else {
-        return program;
-    };
-    rewritten(prune(agreed), super::unread_params::unread_params)
 }
 
 /// In a build with debug assertions, say on standard error how many values

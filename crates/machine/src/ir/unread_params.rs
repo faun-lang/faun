@@ -88,7 +88,7 @@ impl Read {
             let Some(body) = function.body() else {
                 continue;
             };
-            if reshapable(source, id) {
+            if source.is_reshapable(id) {
                 walk.list_parts(body);
             } else {
                 walk.read_all(source.values(source.region(body).params));
@@ -129,19 +129,6 @@ impl Read {
             .map(|param| self.read[param.index()])
             .collect()
     }
-}
-
-/// Whether a function's parameters may change: one with a body that no
-/// later tier finds by the order of its parameters, other than the entry.
-pub(super) fn reshapable(source: &Program, id: FunctionId) -> bool {
-    let function = source.function(id);
-    id != source.entry()
-        && function.contract
-            == super::Contract {
-                effects: function.contract.effects,
-                frequency: function.contract.frequency,
-                ..super::Contract::default()
-            }
 }
 
 struct Walk<'a> {

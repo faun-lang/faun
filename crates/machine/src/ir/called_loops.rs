@@ -12,7 +12,6 @@
 
 use super::model::Terminator;
 use super::rewrite::{self, Pass, Rebuild};
-use super::unread_params::reshapable;
 use super::{
     Builder, Class, Definition, Exit, FunctionId, Op, Program, Range, RegionId, Returns, ValueId,
 };
@@ -193,7 +192,7 @@ fn written(source: &Program, id: FunctionId) -> Option<usize> {
     let loops = ops().any(|(op, _)| matches!(op, Op::Loop { .. }));
     let calls = ops().any(|(op, _)| matches!(op, Op::Call { .. }));
     (matches!(function.returns, Returns::Values(_))
-        && reshapable(source, id)
+        && source.is_reshapable(id)
         && loops
         && !calls
         && counted.count() <= MOST_WRITTEN

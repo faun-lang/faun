@@ -108,10 +108,7 @@ pub(super) fn rebuild_declared<P: Pass>(
 ) -> Program {
     let mut output = skeleton(source, declared);
     reserve_body_storage(source, &mut output);
-    let rebuild = Rebuild {
-        source,
-        values: vec![Cell::new(None); source.values_count()],
-    };
+    let rebuild = Rebuild::new(source);
     for (id, function) in source.functions.iter_enumerated() {
         if let Some(body) = function.body() {
             rebuild.function(&mut output, id, body, pass);
@@ -490,14 +487,31 @@ impl Replacements {
         rename(program, &names);
     }
 
-    /// Apply these after taking out each instruction that `dropped` marks,
-    /// and no other, and every value nothing is left to write.
-    pub(super) fn apply_without(self, program: &mut Program, dropped: &[bool]) {
-        if dropped.contains(&true) {
-            compact(program, dropped);
-        }
+    /// Have every instruction and way out read the values kept, leaving
+    /// what wrote the others for pruning.
+    pub(super) fn read_instead(self, program: &mut Program) {
         let names = self.names(program);
-        renumber(program, &names);
+        let exits = program
+            .regions
+            .iter()
+            .filter_map(|region| region.terminator);
+        let mut runs: Vec<_> = exits.map(|exit| exit.values).collect();
+        for op in &mut program.ops {
+            match op.reads() {
+                Reads::Inline(values) => {
+                    for value in values.into_iter().flatten() {
+                        *value = names[value.index()];
+                    }
+                }
+                Reads::Run(run) => runs.push(*run),
+            }
+        }
+        for run in runs {
+            for value in &mut program.operands[run.range()] {
+                *value = names[value.index()];
+            }
+        }
+        rename_sources(program, &names);
     }
 
     /// What each value is called now. One kept in place of another may have
@@ -528,21 +542,48 @@ fn rename(program: &mut Program, names: &[ValueId]) {
     for value in &mut program.operands {
         *value = names[value.index()];
     }
-    for entry in &mut program.convertible {
-        if let Some(super::program::Convertible::Converted(value)) = entry {
-            *value = names[value.index()];
-        }
-    }
+    rename_sources(program, names);
     program
         .fitted
         .retain(|value| names[value.index()] == *value);
 }
 
+/// Have what a builder converts again convert the values kept.
+fn rename_sources(program: &mut Program, names: &[ValueId]) {
+    for entry in &mut program.convertible {
+        if let Some(super::program::Convertible::Converted(value)) = entry {
+            *value = names[value.index()];
+        }
+    }
+}
+
+/// Write each of `constants` first in its region.
+pub(super) fn begin_with(program: &mut Program, mut constants: Vec<(RegionId, ValueId)>) {
+    constants.sort_by_key(|&(region, _)| region.index());
+    let mut dropped = vec![false; program.ops.len()];
+    for run in constants.chunk_by(|(one, _), (other, _)| one == other) {
+        let old = program.regions[run[0].0].ops.range();
+        let start = program.ops.len();
+        for &(_, constant) in run {
+            let value = program.constant_value(constant).expect("a constant");
+            let result = program.store_operands(&[constant]);
+            program.ops.push(Op::Constant { value });
+            program.results.push(result);
+        }
+        program.ops.extend_from_within(old.clone());
+        program.results.extend_from_within(old.clone());
+        dropped[old].fill(true);
+        program.regions[run[0].0].ops = Range::of(start, program.ops.len() - start);
+    }
+    dropped.resize(program.ops.len(), false);
+    compact(program, &dropped);
+}
+
 /// Number again, in the order they were, the values that a parameter or an
 /// instruction of `program` still writes, and hold no other: what asks for
 /// every value, as a target does of their classes, is not told of one that
-/// is gone. Each value is read as what `names` calls it.
-fn renumber(program: &mut Program, names: &[ValueId]) {
+/// is gone.
+pub(super) fn renumber(program: &mut Program) {
     let written = written(program);
     let mut kept = 0;
     let places: Vec<Option<ValueId>> = (written.iter())
@@ -552,7 +593,7 @@ fn renumber(program: &mut Program, names: &[ValueId]) {
             place
         })
         .collect();
-    let place = |value: ValueId| places[names[value.index()].index()];
+    let place = |value: ValueId| places[value.index()];
 
     store_operands_as(program, |value| {
         place(value).expect("a value something writes")
@@ -569,7 +610,7 @@ fn renumber(program: &mut Program, names: &[ValueId]) {
         }
     }
     program.fitted = (program.fitted.iter())
-        .filter_map(|value| places[value.index()])
+        .filter_map(|&value| place(value))
         .collect();
 }
 
@@ -618,7 +659,7 @@ fn store_operands_as(program: &mut Program, name: impl Fn(ValueId) -> ValueId) {
 
 /// Region IDs need not be in storage order. Translate both ends of each
 /// instruction run using the number of survivors before each old position.
-fn compact(program: &mut Program, dropped: &[bool]) {
+pub(super) fn compact(program: &mut Program, dropped: &[bool]) {
     // A vector alternative refers to the original operands and instruction order.
     program.chunks.clear();
     let mut starts = Vec::with_capacity(program.ops.len() + 1);

@@ -815,6 +815,15 @@ pub struct Region {
     pub terminator: Option<Terminator>,
 }
 
+impl Region {
+    /// One nothing reaches.
+    pub(super) const EMPTY: Self = Self {
+        params: Range::EMPTY,
+        ops: Range::EMPTY,
+        terminator: None,
+    };
+}
+
 /// Unit returns still transfer control back to the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Returns<T> {

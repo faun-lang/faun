@@ -419,7 +419,7 @@ fn handing_on(changed: bool) -> Program {
 #[test]
 fn reads_what_both_arms_hand_on_from_before_the_branch() {
     for (changed, crossing) in [(false, 1), (true, 2)] {
-        let pruned = super::prune::prune(handing_on(changed));
+        let pruned = super::read_copies(handing_on(changed));
         validate(&pruned).expect("a sound program");
         let body = pruned.function(pruned.entry()).body().expect("a body");
         let results = pruned
@@ -875,8 +875,9 @@ fn answers_the_tags_every_arm_knows() {
 }
 
 fn opaque(b: &mut super::Builder, value: u64) -> ValueId {
-    let held = b.constant(Class::Word, value);
-    b.loop_(&[held], &[Class::Word], |b, state| b.break_(&[state[0]]))[0]
+    let held = b.data(&value.to_le_bytes());
+    let at = b.address_of(held);
+    b.load(super::Width::Word, at, super::Offset::Bytes(0))
 }
 
 /// Whether nothing of `len` is left past `index`, whose low byte alone is
@@ -2372,7 +2373,7 @@ fn forwards_only_unchanged_scalar_fields() {
             let sum = b.binary(Binary::Add, pair[0], pair[1]);
             b.ret(&[sum]);
         });
-        let result = super::prune::prune(p.clone());
+        let result = super::read_copies(p.clone());
         assert_eq!(returns(&result), returns(&p));
         let body = result.function(main).body().unwrap();
         let (_, outputs) = result
@@ -2389,7 +2390,7 @@ fn legalized(p: &Program, constant_division_bits: u16, software_division: bool) 
         constant_division_bits,
         software_division,
     };
-    super::common(super::simplify(&super::steady(p), legalized))
+    super::common(super::simplify(&super::read_copies(p.clone()), legalized))
 }
 
 #[test]
