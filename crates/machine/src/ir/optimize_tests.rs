@@ -1922,30 +1922,33 @@ fn a_positive_difference_keeps_its_bounded_subtraction() {
         high: Some(16),
     });
     let (mut p, main) = test_support::program("main");
-    let sides = p.declare("sides", &[], &[Class::Word; 2]);
-    p.define(sides, |b, _| {
-        let left = b.constant(Class::Word, 1016);
-        let right = b.constant(Class::Word, 1000);
-        b.ret(&[left, right]);
-    });
-    p.define(main, |b, _| {
-        let sides = b.call(sides, &[]);
+    let past = p.declare("past", &[Class::Word; 2], &[Class::Word]);
+    p.define(past, |b, sides| {
         let result = b.binary_at(class, Binary::Monus, sides[0], sides[1]);
         let result = b.convert(Class::Word, result);
         b.ret(&[result]);
     });
+    p.define(main, |b, _| {
+        let results = [[1016, 1000], [1003, 1001]].map(|sides| {
+            let sides = sides.map(|side| b.constant(Class::Word, side));
+            b.call_one(past, &sides)
+        });
+        let sum = b.binary(Binary::Add, results[0], results[1]);
+        b.ret(&[sum]);
+    });
     let held = super::optimize_lowered(&p, 64);
-    assert_eq!(
-        count_at(&held, |op, result| matches!(
+    let body = held.function(past).body().unwrap();
+    let kept = held.walk(body).any(|(op, results)| {
+        matches!(
             op,
             Op::Binary {
                 op: Binary::Monus,
                 ..
             }
-        ) && result == class),
-        1
-    );
-    assert_eq!(returns(&held), BigUint::from(16u8));
+        ) && held.class(results[0]) == class
+    });
+    assert!(kept);
+    assert_eq!(returns(&held), BigUint::from(18u8));
 }
 
 /// A shift and a sum of numbers no bits wide are the constant zero, which
@@ -3323,6 +3326,69 @@ fn a_length_less_a_number_is_below_the_length() {
             assert_eq!(returns(&held), returns(&source), "{len} {taken}");
             let compares = count(&held, |op| matches!(op, Op::Compare { .. }));
             assert_eq!(compares, usize::from(other), "{len} {taken}");
+        }
+    }
+}
+
+/// The number a remainder by `size` is taken by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Divisor {
+    Size,
+    LowBits,
+    Another,
+}
+
+/// Whether `at` modulo a divisor is below `size`, asked as `asked` does.
+fn remainder_within(asked: Relation, at: u64, size: u64, by: Divisor) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let whole = unknown(b, Class::Word, size);
+        let divisor = match by {
+            Divisor::Size => b.fit_word(Class::fixed(12), whole),
+            Divisor::LowBits => b.convert(Class::fixed(8), whole),
+            Divisor::Another => unknown(b, Class::fixed(12), size),
+        };
+        let at = unknown(b, Class::fixed(12), at);
+        let at = b.binary_at(Class::fixed(12), Binary::Mod, at, divisor);
+        let answer = if asked == Relation::Less {
+            b.compare(Relation::Less, at, whole)
+        } else {
+            let left = b.binary_at(Class::Word, Binary::Monus, whole, at);
+            let zero = b.constant(Class::Word, 0);
+            b.compare(Relation::Equal, left, zero)
+        };
+        b.ret(&[answer]);
+    });
+    p
+}
+
+/// A remainder is below its divisor but where that is 0, so whether it is
+/// asks nothing of the remainder. A size cut to its low bits, as 256 is to
+/// 0, is another divisor.
+#[test]
+fn a_remainder_is_below_its_divisor_unless_that_is_zero() {
+    for asked in [Relation::Less, Relation::Equal] {
+        for (at, size) in [(7, 0), (7, 5), (3, 5), (0, 1), (300, 256), (3, 256)] {
+            for by in [Divisor::Size, Divisor::LowBits, Divisor::Another] {
+                let source = remainder_within(asked, at, size, by);
+                let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+                let held = super::prune::prune(&held);
+                assert_eq!(returns(&held), returns(&source), "{at} {size} {by:?}");
+                let divides = count(&held, |op| {
+                    matches!(
+                        op,
+                        Op::Binary {
+                            op: Binary::Mod,
+                            ..
+                        }
+                    )
+                });
+                assert_eq!(
+                    divides,
+                    usize::from(by != Divisor::Size),
+                    "{at} {size} {by:?}"
+                );
+            }
         }
     }
 }

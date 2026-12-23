@@ -492,8 +492,14 @@ impl rewrite::Pass for Simplify<'_> {
                 right,
             } => {
                 self.divisible(rebuild, b, left, right, results[0])
+                    || self.past_remainder(rebuild, b, left, right, results[0])
                     || self.equal_before_difference(rebuild, b, left, right, results[0])
             }
+            Op::Compare {
+                relation: Relation::Less,
+                left,
+                right,
+            } => self.remainder_below(rebuild, b, left, right, results[0]),
             _ => false,
         }
     }

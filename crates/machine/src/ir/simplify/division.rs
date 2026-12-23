@@ -8,6 +8,7 @@
 //!
 //! Whether a number is a multiple of an odd constant is asked of its
 //! product with the constant's inverse, without the remainder.
+//! Whether a remainder is below its divisor is asked of the divisor alone.
 //!
 //! Where division is a routine and no product is cheap, a dividend known to
 //! be below twice the divisor is divided by one comparison instead.
@@ -433,6 +434,68 @@ impl Simplify<'_> {
         let divisible = b.compare(Relation::Less, product, limit);
         rebuild.stands_for(result, divisible);
         true
+    }
+
+    /// Asks whether anything is left of `size` past `x % size` as whether
+    /// `size` is 0: a remainder is below its divisor but where that is 0.
+    pub(super) fn past_remainder(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        left: ValueId,
+        right: ValueId,
+        result: ValueId,
+    ) -> bool {
+        let source = rebuild.source();
+        let Some(Op::Binary {
+            op: Binary::Monus,
+            left: size,
+            right: at,
+        }) = self.wrote.op(self.wrote.kept_from(source, left))
+        else {
+            return false;
+        };
+        if self.number(right) != Some(0) || !self.is_remainder(source, at, size) {
+            return false;
+        }
+        let zero = b.constant(upto(0), 0);
+        let empty = b.compare(Relation::Equal, rebuild.value(size), zero);
+        rebuild.stands_for(result, empty);
+        true
+    }
+
+    /// Asks `x % size < size` as `0 < size`, as [`Self::past_remainder`]
+    /// does.
+    pub(super) fn remainder_below(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        at: ValueId,
+        size: ValueId,
+        result: ValueId,
+    ) -> bool {
+        let source = rebuild.source();
+        if !self.is_remainder(source, at, size) {
+            return false;
+        }
+        let zero = b.constant(upto(0), 0);
+        let below = b.compare(Relation::Less, zero, rebuild.value(size));
+        rebuild.stands_for(result, below);
+        true
+    }
+
+    /// Whether `at` is a remainder by the number `size`, or low bits of one,
+    /// which are no more than it.
+    fn is_remainder(&self, source: &Program, mut at: ValueId, size: ValueId) -> bool {
+        while let Some(Op::Convert { value }) = self.wrote.op(at) {
+            at = value;
+        }
+        matches!(source.class(size), Class::Word | Class::Bounded(_))
+            && matches!(self.wrote.op(at), Some(Op::Binary {
+                op: Binary::Mod,
+                right: divisor,
+                ..
+            }) if self.wrote.kept_from(source, divisor) == self.wrote.kept_from(source, size))
     }
 
     /// The number and the constant divisor of a remainder `tested` is, or

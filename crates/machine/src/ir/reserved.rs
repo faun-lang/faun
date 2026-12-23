@@ -246,7 +246,9 @@ impl Reserved {
         for region in source.regions.ids() {
             let mut run: Option<Run> = None;
             for (op, results) in source.walk(region) {
-                if scalar_step(op) {
+                // The list written holds its only claim, so giving up another
+                // leaves it alone.
+                if matches!(op, Op::Release { .. }) || scalar_step(source, op, results) {
                     continue;
                 }
                 let Some((end, operands, shape)) = write_at_end(op) else {
@@ -291,15 +293,27 @@ const fn write_at_end(op: &Op) -> Option<(End, Range, ShapeId)> {
     }
 }
 
-const fn scalar_step(op: &Op) -> bool {
-    matches!(
-        op,
-        Op::Constant { .. }
-            | Op::Binary {
-                op: Binary::Add,
-                ..
-            }
-    )
+/// Whether `op` only works out numbers, which it may read from a list.
+fn scalar_step(source: &Program, op: &Op, results: &[ValueId]) -> bool {
+    let number = |value: &ValueId| matches!(source.class(*value), Class::Word | Class::Bounded(_));
+    let scalar = match *op {
+        Op::Constant { .. } | Op::Convert { .. } | Op::BufferField { .. } => true,
+        Op::Binary { left, right, .. } | Op::Compare { left, right, .. } => {
+            number(&left) && number(&right)
+        }
+        Op::If {
+            then_region,
+            else_region,
+            ..
+        } => [then_region, else_region].iter().all(|&arm| {
+            source
+                .walk(arm)
+                .all(|(op, results)| scalar_step(source, op, results))
+                && source.yielded(arm).is_some()
+        }),
+        _ => false,
+    };
+    scalar && results.iter().all(number)
 }
 
 fn successor(
