@@ -4,6 +4,7 @@ use super::{
     Signature, Specializer, Symbol, Type, TypeKind, View, defect, match_signature, match_type,
     scheme_result, substitute_type, t,
 };
+use crate::diagnostic::with_article;
 
 use crate::check::{DECIMAL_NOTE, NUMERAL_NOTE};
 
@@ -89,10 +90,8 @@ impl Specializer<'_> {
     fn not_numeric(&self, ModuleSite { module, span }: ModuleSite, ty: Type) -> PassError {
         let message = match ty.kind() {
             TypeKind::Named(name, _) => {
-                format!(
-                    "this numeral cannot be a `{}`",
-                    self.symbols.spelling(*name)
-                )
+                let name = with_article(self.symbols.spelling(*name));
+                format!("this numeral cannot be {name}")
             }
             _ => "this numeral cannot have the type it is used at".to_owned(),
         };

@@ -11,7 +11,7 @@ use super::{
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
-use crate::diagnostic::defect;
+use crate::diagnostic::{defect, with_article};
 
 struct Update<'e> {
     copied: TypedSpan,
@@ -190,9 +190,12 @@ impl Checker<'_> {
             .fields
             .first()
             .map_or("x", |(name, _)| self.symbols.text(*name));
-        let message = format!("this update copies a `{owner}` without naming the type it builds");
+        let message = format!(
+            "this update copies {} without naming the type it builds",
+            with_article(owner)
+        );
         PassError::at(pending.at.module, pending.base.span, message)
-            .label(format!("this is a `{owner}`"))
+            .label(format!("this is {}", with_article(owner)))
             .note("braces alone build a record, and a wrapper is copied only inside its own constructor")
             .help(format!(
                 "wrap the update in `{constructor}(…)`: `{constructor}({{{field}: …, *…}})`"

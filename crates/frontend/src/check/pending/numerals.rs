@@ -4,11 +4,12 @@ use super::{
     View, blessed, free_variables, is_never, show,
 };
 use crate::check::{DECIMAL_NOTE, NEVER_RETURNS_HELP, NUMERAL_NOTE};
+use crate::diagnostic::with_article;
 use crate::warnings::VisibleOwner;
 
 fn without_point(numeral: &PendingNumeral, float: &str) -> PassError {
     if numeral.notation == Notation::Character {
-        let message = format!("this character cannot be an `{float}`");
+        let message = format!("this character cannot be {}", with_article(float));
         return PassError::at(numeral.module, numeral.span, message);
     }
     let sign = if numeral.sign.is_negative() { "-" } else { "" };
@@ -99,7 +100,10 @@ impl Checker<'_> {
                 let error = PassError::at(
                     numeral.module,
                     numeral.span,
-                    format!("this numeral cannot be a `{}`", show(ty, &self.names)),
+                    format!(
+                        "this numeral cannot be {}",
+                        with_article(&show(ty, &self.names))
+                    ),
                 )
                 .note(DECIMAL_NOTE);
                 return Err(self.explain_recorded(error, at, Some(ty)));
@@ -132,7 +136,7 @@ impl Checker<'_> {
             // conversion only if the type provides it.
             _ => {
                 let shown = show(ty, &self.names);
-                let message = format!("this numeral cannot be a `{shown}`");
+                let message = format!("this numeral cannot be {}", with_article(&shown));
                 let error = PassError::at(numeral.module, numeral.span, message)
                     .label(format!("expected `{shown}`, found a numeral"));
                 let unimported = [self.prelude.nat, self.prelude.int]

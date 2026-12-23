@@ -24,7 +24,7 @@ use super::{
 };
 use crate::blessed::{self, NumeralType};
 use crate::declarations as n;
-use crate::diagnostic::{Advised, PassError, counted, defect, given};
+use crate::diagnostic::{Advised, PassError, counted, defect, given, with_article};
 use crate::hir as h;
 use crate::{ModuleId, Symbol};
 
@@ -369,7 +369,7 @@ impl Checker<'_> {
             let shown = show(resolved, &self.names);
             let message = "this value cannot contain a function";
             return Err(PassError::at(inputs.module, inputs.span, message)
-                .label(format!("this is a `{shown}`"))
+                .label(format!("this is {}", with_article(&shown)))
                 .note(FUNCTION_USE_NOTE));
         }
         Ok(())

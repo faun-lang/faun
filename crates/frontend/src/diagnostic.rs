@@ -103,6 +103,16 @@ pub(crate) fn counted(count: usize, noun: &str) -> String {
     }
 }
 
+/// `ty` in backticks after `a` or `an`, as it is read aloud.
+pub(crate) fn with_article(ty: &str) -> String {
+    let article = if ty.starts_with(['A', 'E', 'I', 'O']) || matches!(ty, "F32" | "F64") {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} `{ty}`")
+}
+
 pub(crate) fn given(count: usize) -> String {
     if count == 1 {
         "1 was".to_owned()

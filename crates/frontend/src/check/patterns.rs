@@ -4,7 +4,7 @@ use super::{
     PendingClosing, PendingNumeral, Scheme, Ty, TypedSpan, UNDECLARED_CONSTRUCTOR, UNIT_BLOCK_NOTE,
     View, collect_pattern_locals, h, miscounted_fields, show,
 };
-use crate::diagnostic::defect;
+use crate::diagnostic::{defect, with_article};
 
 impl Checker<'_> {
     pub(super) fn check_clause(
@@ -223,7 +223,11 @@ impl Checker<'_> {
                         let first = show(self.env.infer.resolve(bound), &self.names);
                         let other = show(self.env.infer.resolve(expected), &self.names);
                         PassError::at(module, span, "this `|` binds one name to two types").label(
-                            format!("one alternative binds a `{first}`, and another a `{other}`"),
+                            format!(
+                                "one alternative binds {}, and another {}",
+                                with_article(&first),
+                                with_article(&other)
+                            ),
                         )
                     });
                 }

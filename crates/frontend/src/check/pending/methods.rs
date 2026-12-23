@@ -11,6 +11,7 @@ use crate::check::calls::PassedArguments;
 use crate::check::{
     Callee, Cause, FieldUse, Mismatch, NUMERAL_NOTE, TO_STR, TO_STR_HELP, TO_STR_NOTE, TypedSpan,
 };
+use crate::diagnostic::with_article;
 use crate::spelling::closest;
 
 /// How many method calls a numeral's types are followed through.
@@ -212,10 +213,13 @@ impl Checker<'_> {
         }
         let shown = show(receiver, &self.names);
         let message = pending.required_by.map_or_else(
-            || format!("this numeral cannot be a `{shown}`"),
+            || format!("this numeral cannot be {}", with_article(&shown)),
             |Requirement { definition, .. }| {
                 let definition = self.symbols.spelling(definition);
-                format!("`{definition}` needs a numeral type, not a `{shown}`")
+                format!(
+                    "`{definition}` needs a numeral type, not {}",
+                    with_article(&shown)
+                )
             },
         );
         let error = PassError::at(pending.module, pending.span, message).note(NUMERAL_NOTE);
@@ -228,7 +232,11 @@ impl Checker<'_> {
             Some(ModuleSite { module, span })
                 if (module, span) != (pending.module, pending.span) =>
             {
-                error.also(module, span, format!("this numeral would be a `{shown}`"))
+                error.also(
+                    module,
+                    span,
+                    format!("this numeral would be {}", with_article(&shown)),
+                )
             }
             _ => error,
         })
@@ -611,7 +619,10 @@ impl Checker<'_> {
         } else {
             let receiver = show(self.env.infer.resolve(origin.receiver), &self.names);
             let owner = self.symbols.text(origin.name);
-            format!("`{owner}` on a `{receiver}` needs the `{member}` of an unknown type, `_`")
+            format!(
+                "`{owner}` on {} needs the `{member}` of an unknown type, `_`",
+                with_article(&receiver)
+            )
         };
         PassError::at(pending.module, pending.span, message)
             .note(note)
@@ -1324,12 +1335,12 @@ impl Checker<'_> {
             TypeMemberKind::Value => (
                 "value",
                 format!("write it without a receiver: `{owner}.{member}`"),
-                format!("this reads `{member}` from a `{owner}`"),
+                format!("this reads `{member}` from {}", with_article(owner)),
             ),
             TypeMemberKind::Function => (
                 "function",
                 format!("call it on the type: `{owner}.{member}(…)`"),
-                format!("this calls `{member}` on a `{owner}`"),
+                format!("this calls `{member}` on {}", with_article(owner)),
             ),
         };
         let message = format!("`{owner}.{member}` is a {noun}, not a method");

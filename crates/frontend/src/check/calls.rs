@@ -6,6 +6,7 @@ use super::{
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
+use crate::diagnostic::with_article;
 use crate::spelling::closest;
 use crate::unimported::UnimportedConstructor;
 
@@ -196,7 +197,7 @@ impl Checker<'_> {
             }
             _ => {
                 let shown = show(resolved, &self.names);
-                let message = format!("this value is a `{shown}`, not a function");
+                let message = format!("this value is {}, not a function", with_article(&shown));
                 Err(PassError::at(module, head.span, message))
             }
         }
@@ -292,7 +293,8 @@ impl Checker<'_> {
         };
         error
             .note(format!(
-                "`{name}` reads fields of a record, and a `{owner}` is not a record"
+                "`{name}` reads fields of a record, and {} is not a record",
+                with_article(owner)
             ))
             .help(format!(
                 "give `{name}` a signature naming the type, `{name} : {parameters} {arrow} _`, or read the field where the type is known and pass it"
