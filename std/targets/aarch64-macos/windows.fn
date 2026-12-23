@@ -10,13 +10,13 @@ import appkit {name, message!, message_with!, created!, text!, address, window_m
 
 export {Windows.*, Window, WindowError}
 
-# A failure to open a window because no screen is available.
+# A failure to open a window because AppKit is unavailable.
 WindowError = [Unavailable]
 
 # The capability to open windows on the screen.
 Windows : [Windows].(
   # Opens a window with the title, whose picture is the width and height
-  # in pixels, or `Error(Unavailable)` where there is no screen.
+  # in pixels, or `Error(Unavailable)` if AppKit is unavailable.
   open! : (Windows, Str, Nat, Nat) => Result(Window, WindowError)
   open!(_, title, width, height) -> (
     pool = pool!({})
