@@ -12,7 +12,7 @@ use crate::check::conversions::{Operand, concatenation};
 use crate::check::{
     Callee, Cause, FieldUse, Mismatch, NUMERAL_NOTE, TO_STR_HELP, TO_STR_NOTE, TypedSpan,
 };
-use crate::diagnostic::{Rewrite, with_article};
+use crate::diagnostic::{Piece, Rewrite, with_article};
 use crate::spelling::{self, closest};
 
 /// How many method calls a numeral's types are followed through.
@@ -284,6 +284,9 @@ impl Checker<'_> {
             if let Some(owner) = self.type_value(pending, *receiver) {
                 return self.type_member_called(pending, owner, TypeMemberKind::Value);
             }
+            if let Some(error) = self.uncalled(error.clone(), pending, *receiver) {
+                return error;
+            }
             if let Some(constructor) = self.misnamed_wrapper(pending.name, receiver) {
                 let owner = show(receiver, &self.names);
                 return error
@@ -336,6 +339,38 @@ impl Checker<'_> {
                 .help(help);
         }
         error.did_you_mean(self.similar_member(pending, receiver).as_deref())
+    }
+
+    /// A method read as a field. Where a function is needed, the help is a
+    /// lambda that calls it.
+    fn uncalled(
+        &self,
+        error: PassError,
+        pending: &PendingMethod,
+        receiver: Ty,
+    ) -> Option<PassError> {
+        let View::Named(owner, _) = receiver.view() else {
+            return None;
+        };
+        let name = self.symbols.text(pending.name);
+        if !self.has_method(owner, name) {
+            return None;
+        }
+        let error = error.note(format!("`{name}` is a method, which can only be called"));
+        let View::Function(parameters, _) = self.env.infer.resolve(pending.result).view() else {
+            return Some(error.complete("call it", "(…)"));
+        };
+        let parameters: Vec<String> = match parameters.len() {
+            1 => vec!["x".to_owned()],
+            count => (1..=count).map(|at| format!("x{at}")).collect(),
+        };
+        let parameters = parameters.join(", ");
+        let code = vec![
+            Piece::Text(format!("|{parameters}| ")),
+            Piece::Source(pending.span),
+            Piece::Text(format!("({parameters})")),
+        ];
+        Some(error.rewrite("pass a lambda that calls it", code))
     }
 
     /// The `+` whose operands are both of type `ty`, where `ty` has `concat`
