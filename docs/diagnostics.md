@@ -1,7 +1,7 @@
 # Diagnostics
 
 An error says what is wrong with the reader's code and what to type
-instead. The words of every message are in `crates/cli/tests/refused`,
+instead. The words of every message are in `src/cli/tests/refused`,
 `refused_syntax` and `warned`, beside the program that gets it. Run the
 `refused` test with `FAUN_BLESS=1` to rewrite them, then read the diff aloud.
 

@@ -1,15 +1,8 @@
 {
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-26.11";
-  # Zola 0.22 for the site: 0.23, in 26.11, drops the macros its templates
-  # use, as the benchmarks' site does too.
-  inputs.zola.url = "github:nixos/nixpkgs/nixos-26.05";
 
   outputs =
-    {
-      self,
-      nixpkgs,
-      zola,
-    }:
+    { nixpkgs, ... }:
     let
       supportedSystems = [
         "x86_64-linux"
@@ -21,7 +14,7 @@
       # The command is one crate of several, and its manifest is the one
       # place it is named. The version is the workspace's, being every
       # crate's.
-      cargoToml = builtins.fromTOML (builtins.readFile ./crates/cli/Cargo.toml);
+      cargoToml = builtins.fromTOML (builtins.readFile ./src/cli/Cargo.toml);
       workspace = builtins.fromTOML (builtins.readFile ./Cargo.toml);
       # Shared by the package checks and the full test shell.
       testTools =
@@ -75,12 +68,6 @@
               mainProgram = "faun";
             };
           };
-          # The parser as an editor loads it, at `parser`, with its queries.
-          tree-sitter-faun = pkgs.tree-sitter.buildGrammar {
-            language = "faun";
-            version = workspace.workspace.package.version;
-            src = ./editors/tree-sitter-faun;
-          };
         }
       );
 
@@ -95,7 +82,6 @@
             clippy
             rustfmt
             rust-analyzer
-            dprint
             nixfmt
           ];
           tests = tools ++ [ pkgs.cargo-nextest ];
@@ -115,15 +101,7 @@
             packages = tools ++ [ pkgs.python3 ];
           };
           test = pkgs.mkShell {
-            packages =
-              tests
-              ++ testTools pkgs
-              ++ [
-                (testPython pkgs)
-                pkgs.tree-sitter
-                pkgs.nodejs
-                pkgs.fd
-              ];
+            packages = tests ++ testTools pkgs ++ [ (testPython pkgs) ];
           };
           # What `just compare` measures with, kept out of the default shell so
           # that everyday work and CI need not build an emulator.
@@ -136,22 +114,6 @@
               ];
             # Named rather than put on the path: this sim65 is not the tests'.
             SIM65 = "${sim65}/bin/sim65";
-          };
-          # What builds the site, and counts a compiler for its history: Zola,
-          # Python with tree-sitter and Faun's grammar to colour Faun, and
-          # Valgrind to count instructions.
-          site = pkgs.mkShell {
-            packages = tools ++ [
-              (pkgs.python3.withPackages (python: [ python.tree-sitter ]))
-              zola.legacyPackages.${system}.zola
-              pkgs.valgrind
-            ];
-            GRAMMARS = pkgs.linkFarm "grammars" {
-              faun = self.packages.${system}.tree-sitter-faun;
-            };
-            # The benchmarks' C tool that measures memory is built as they
-            # build it.
-            hardeningDisable = [ "all" ];
           };
           # What a cartridge is run in, by the tests that play one and by
           # `faun run --target mos6502-nes`: Mesen, a

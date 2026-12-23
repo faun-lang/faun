@@ -77,7 +77,7 @@ The library is checked against the
 [Chess Programming Wiki's counts](https://www.chessprogramming.org/Perft_Results)
 for all six of its positions. Its `expect` lines check the shallow counts
 on the reference interpreter.
-[`crates/cli/tests/programs/chess.rs`](../../../crates/cli/tests/programs/chess.rs) checks deeper
+[`src/cli/tests/programs/chess.rs`](../../../src/cli/tests/programs/chess.rs) checks deeper
 ones with the example built for the machine.
 
 ## Speed
