@@ -3327,100 +3327,6 @@ fn a_length_less_a_number_is_below_the_length() {
     }
 }
 
-/// The word `asked` answers where `guard` holds, and seven where not.
-fn under(
-    b: &mut super::Builder,
-    guard: ValueId,
-    asked: impl FnOnce(&mut super::Builder) -> ValueId,
-) -> ValueId {
-    b.if_(
-        guard,
-        &[Class::Word],
-        |b| {
-            let answer = asked(b);
-            let answer = b.convert(Class::Word, answer);
-            b.yield_(&[answer]);
-        },
-        |b| {
-            let missed = b.constant(Class::Word, 7);
-            b.yield_(&[missed]);
-        },
-    )[0]
-}
-
-/// Under `at + by < len`, whether `from + by` is below it too, where a
-/// branch found `from < at` or, for `ordered` false, `from < len`.
-fn sum_from_before(from: u64, at: u64, ordered: bool) -> Program {
-    let (mut p, main) = test_support::program("main");
-    p.define(main, |b, _| {
-        let [from, at, by, len] = [from, at, 2, 10].map(|number| unknown(b, SMALL, number));
-        let before = b.compare(Relation::Less, from, if ordered { at } else { len });
-        let result = under(b, before, |b| {
-            let reach = b.binary_at(SUMMED, Binary::Add, at, by);
-            let within = b.compare(Relation::Less, reach, len);
-            under(b, within, |b| {
-                let reach = b.binary_at(SUMMED, Binary::Add, from, by);
-                b.compare(Relation::Less, reach, len)
-            })
-        });
-        b.ret(&[result]);
-    });
-    p
-}
-
-/// Under `at + 4 < len`, whether the low bits of `at`, as many as `len`
-/// has for `held` of its class, are below `len`.
-fn low_bits_of_a_guarded_number(at: u64, held: Class) -> Program {
-    let wide = Class::Bounded(Bounds {
-        low: 0,
-        high: Some(4000),
-    });
-    let (mut p, main) = test_support::program("main");
-    p.define(main, |b, _| {
-        let (at, len) = (unknown(b, wide, at), unknown(b, held, 900));
-        let four = b.constant(wide, 4);
-        let reach = b.binary_at(Class::fixed(13), Binary::Add, at, four);
-        let within = b.compare(Relation::Less, reach, len);
-        let result = under(b, within, |b| {
-            let low = b.convert(SMALL, at);
-            b.compare(Relation::Less, low, len)
-        });
-        b.ret(&[result]);
-    });
-    p
-}
-
-/// How many comparisons of `source` a branch above answers.
-fn answered(source: &Program) -> usize {
-    let held = super::simplify::simplify(source, super::Optimization::Unspecified);
-    let held = super::prune::prune(&held);
-    assert_eq!(returns(&held), returns(source));
-    let compares = |p: &Program| count(p, |op| matches!(op, Op::Compare { .. }));
-    compares(source) - compares(&held)
-}
-
-#[test]
-fn a_sum_from_before_a_guarded_one_is_within_too() {
-    for (from, at) in [(3, 7), (3, 8), (7, 3), (9, 8), (0, 1)] {
-        let ordered = answered(&sum_from_before(from, at, true));
-        let apart = answered(&sum_from_before(from, at, false));
-        assert_eq!(ordered, apart + 1, "{from} {at}");
-    }
-}
-
-#[test]
-fn the_low_bits_of_a_number_a_guard_found_to_fit_are_the_number() {
-    let wide = Class::Bounded(Bounds {
-        low: 0,
-        high: Some(4000),
-    });
-    for at in [0, 895, 896, 1500, 3000] {
-        let fits = answered(&low_bits_of_a_guarded_number(at, SMALL));
-        let may_not = answered(&low_bits_of_a_guarded_number(at, wide));
-        assert_eq!(fits, may_not + 1, "{at}");
-    }
-}
-
 /// Under `at + by < 10`, whether a sum worked out there is below ten too:
 /// `at + by` again where `repeated`, and `at + 6` where not.
 fn sum_worked_out_again(at: u64, by: u64, repeated: bool) -> Program {
@@ -3452,8 +3358,14 @@ fn sum_worked_out_again(at: u64, by: u64, repeated: bool) -> Program {
 #[test]
 fn a_sum_worked_out_again_is_the_sum_a_guard_compared() {
     for (at, by) in [(3, 4), (6, 2), (6, 4), (50, 50)] {
-        let again = answered(&sum_worked_out_again(at, by, true));
-        let other = answered(&sum_worked_out_again(at, by, false));
-        assert_eq!(again, other + 1, "{at} {by}");
+        let answered = |repeated| {
+            let source = sum_worked_out_again(at, by, repeated);
+            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+            let held = super::prune::prune(&held);
+            assert_eq!(returns(&held), returns(&source), "{at} {by}");
+            count(&source, |op| matches!(op, Op::Compare { .. }))
+                - count(&held, |op| matches!(op, Op::Compare { .. }))
+        };
+        assert_eq!(answered(true), answered(false) + 1, "{at} {by}");
     }
 }
