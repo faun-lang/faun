@@ -87,24 +87,3 @@ jobs:
         run: |
           Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 8 |
             Format-List TimeCreated, Message
-
-  # What the macOS target builds, run on an Apple Silicon Mac: the target's
-  # conformance cases, which run what it builds in place there, and the
-  # CLI's programs. It runs on main alone: GitHub is short of Macs, and a job
-  # that gets none in 15 minutes is cancelled, which blocked merges.
-  macos:
-    if: github.event_name == 'push'
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --locked -p faun-aarch64
-      - run: cargo test --locked -p faun --test macos
-      # macOS keeps where in a program it crashed.
-      - if: failure()
-        run: |
-          for report in $(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -4); do
-            echo "== $report"; head -c 6000 "$report"; echo
-          done

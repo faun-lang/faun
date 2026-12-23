@@ -1,0 +1,26 @@
+# What the macOS target builds, run on an Apple Silicon Mac: the target's
+# conformance cases, which run what it builds in place there, and the CLI's
+# programs. It runs on main each night, or when asked, apart from the other
+# checks: GitHub is short of Macs, and a job that gets none in 15 minutes is
+# cancelled, which showed main as failing when nothing was broken.
+name: macOS
+
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p faun-aarch64
+      - run: cargo test --locked -p faun --test macos
+      # macOS keeps where in a program it crashed.
+      - if: failure()
+        run: |
+          for report in $(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -4); do
+            echo "== $report"; head -c 6000 "$report"; echo
+          done
