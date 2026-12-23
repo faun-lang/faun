@@ -2,11 +2,11 @@
 
 export {close_after!}
 
-# Passes the resource to the function, then closes the resource, whatever the
-# function returned. Returns the function's `Error` if it failed, and otherwise
-# the one from closing if that failed.
+# Calls `use!` with the resource, then closes it even if `use!` fails.
+# Returns the first error if either step fails. If both fail, the error
+# from `use!` wins. If both succeed, returns the result of `use!`.
 #
-# The function can return early with `?`. It cannot close or return the
+# The callback can return early with `?`. It cannot close or return the
 # resource itself.
 close_after! : (r, r => Result(a, e)) => Result(a, e) where
   r.close! : r => Result({}, e)

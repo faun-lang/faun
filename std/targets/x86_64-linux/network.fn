@@ -141,8 +141,8 @@ Connections : [Connections].(
     )
   )
 
-  # Starts connecting to the address. Watch the returned stream, and once it is
-  # writable, `finish_connecting!` returns whether it connected.
+  # Starts connecting to the address. Watch the returned stream. Once it
+  # is writable, call `WatchedTcpStream.finish_connecting!` to check the result.
   start! : (Connections, Address) => Result(NonblockingTcpStream, ConnectError)
   start!(_, address) -> connecting!(address).map(NonblockingTcpStream)
 )
@@ -312,8 +312,9 @@ NonblockingTcpStream : [NonblockingTcpStream(Handle)].(
 
 # A stream that a watcher watches, which never waits.
 WatchedTcpStream : [WatchedTcpStream(Handle)].(
-  # Returns whether a stream that `Connections.start!` returned has connected,
-  # or `Error(WouldWait)` where that is not known yet.
+  # Checks the connection started by `Connections.start!`. Returns `Ok({})`
+  # on success, `Error(WouldWait)` while the connection is pending, or the
+  # connection error on failure.
   finish_connecting! : WatchedTcpStream => Result({}, [WouldWait, Refused, Unreachable, TimedOut, Denied, TooManyOpen, Other(Nat)])
   finish_connecting!(WatchedTcpStream(socket)) -> connection!(socket, 0) is (
     Ok(Ok(_)) then Ok({})

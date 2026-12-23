@@ -115,15 +115,17 @@ Ip : [V4(U32), V6(U64, U64)].(
   loopback : Ip
   loopback = V4(0x7f000001)
 
-  # Parses four dot-separated decimal numbers from 0 through 255. Returns
-  # `Error(Malformed)` for other input, including IPv6 addresses.
+  # Parses an IPv4 address in dotted decimal. Returns `Error(Malformed)`
+  # for other input, including IPv6 addresses.
   #
-  # Each part accepts leading zeros and an optional `+` as `Nat.from_str` does.
+  # Each of the four parts ranges from 0 through 255 and accepts leading
+  # zeros and an optional `+` as `Nat.from_str` does.
   from_str : Str -> Result(Ip, [Malformed])
   from_str(text) -> v4(text.split("."), U32.zero, 0)
   expect Ip.from_str("127.0.0.1") == Ok(V4(0x7f000001))
   expect Ip.from_str("256.0.0.1") == Error(Malformed)
   expect Ip.from_str("1.2.3") == Error(Malformed)
+  expect Ip.from_str("::1") == Error(Malformed)
 )
 
 # The four parts `parts` write, after `word` holds `count` of them.
