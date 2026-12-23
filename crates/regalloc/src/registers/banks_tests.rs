@@ -663,3 +663,58 @@ fn value_unread_in_a_loop_overwriting_its_register_starts_in_memory() {
     assert!(matches!(head(false), Some(Location::Spill(_))));
     assert!(matches!(head(true), Some(Location::Register(_))));
 }
+
+/// Loop head 1 takes `v2`. Block 2 passes on another value, made in `made`,
+/// and block 3 passes on `v2`, or its own value from `made` where
+/// `both_make`. They join in block 4, which goes round with what it takes.
+fn loop_joining_what_goes_round(made: Reg, both_make: bool) -> Code<Reg> {
+    let mut code = code(6);
+    inst(
+        &mut code,
+        Some(0),
+        &[],
+        &[spec(GP, Constraint::Any)],
+        RegSet::EMPTY,
+    );
+    inst(
+        &mut code,
+        Some(1),
+        &[],
+        &[spec(FP, Constraint::Any)],
+        RegSet::EMPTY,
+    );
+    let pass = |code: &mut Code<Reg>, value| {
+        code.operands.push(VReg::at(value));
+        Range::of(code.operands.len() - 1, 1)
+    };
+    let started = pass(&mut code, 0);
+    block(&mut code, &[], 0, 2, jump(1, started));
+    let arms = [(2, Range::EMPTY), (3, Range::EMPTY)];
+    block(&mut code, &[(2, GP)], 2, 2, branch(1, FP, arms));
+    for (value, makes) in [(3, true), (4, both_make)] {
+        let start = code.order.len();
+        if makes {
+            let result = [spec(GP, Constraint::Fixed(made))];
+            inst(&mut code, Some(value), &[], &result, RegSet::EMPTY);
+        }
+        let passed = pass(&mut code, if makes { value } else { 2 });
+        let end = code.order.len();
+        block(&mut code, &[], start, end, jump(4, passed));
+    }
+    let end = code.order.len();
+    let again = pass(&mut code, 5);
+    let targets = [(1, again), (5, Range::EMPTY)];
+    block(&mut code, &[(5, GP)], end, end, branch(1, FP, targets));
+    block(&mut code, &[], end, end, Terminator::Halt);
+    code
+}
+
+#[test]
+fn what_goes_round_a_loop_joins_in_the_register_an_edge_has_it_in() {
+    for made in [Reg::G0, Reg::G1] {
+        let passed = loop_joining_what_goes_round(made, false);
+        assert_eq!(at_entry(&passed, 4, 5), at_entry(&passed, 1, 2));
+        let made_anew = loop_joining_what_goes_round(made, true);
+        assert_eq!(at_entry(&made_anew, 4, 5), Some(Location::Register(made)));
+    }
+}

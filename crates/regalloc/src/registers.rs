@@ -1465,8 +1465,10 @@ impl<'a, R: Register> Allocator<'a, R> {
         locations
     }
 
-    /// A parameter in a loop stays where the incoming edge left it, because
-    /// that edge is taken on every iteration and the return only once.
+    /// A parameter that goes around a loop starts in the register the loop's
+    /// start keeps, where an edge has it there already. Any other in a loop
+    /// stays where the incoming edge left it, because that edge is taken on
+    /// every iteration and the return only once.
     fn expected_register_on_edge(
         &self,
         block: BlockId,
@@ -1474,21 +1476,21 @@ impl<'a, R: Register> Allocator<'a, R> {
         position: usize,
         incoming: &[Incoming<'_, R>],
     ) -> Option<R> {
-        let preferred = self.preferred[param.index()]?;
-        if self.distances.is_in_loop(block) || self.destination_registers(param).loop_head.is_some()
-        {
-            return None;
-        }
+        let expected = match self.destination_registers(param).loop_head {
+            Some(head) => head,
+            None if self.distances.is_in_loop(block) => return None,
+            None => self.preferred[param.index()]?,
+        };
         incoming
             .iter()
             .any(|incoming| {
                 self.code.operands[incoming.args.range()]
                     .get(position)
                     .is_some_and(|&arg| {
-                        incoming.state.location(arg) == Some(Location::Register(preferred))
+                        incoming.state.location(arg) == Some(Location::Register(expected))
                     })
             })
-            .then_some(preferred)
+            .then_some(expected)
     }
 
     /// A value another edge left in memory starts there unless the block reads

@@ -204,8 +204,8 @@ const SIZES: &[(&str, [isize; 3])] = &[
     // straight from the host.
     ("a constant", [127, 17, 36]),
     ("the count", [0, 8, 16]),
-    ("the count and a constant", [0, 11, 19]),
-    ("the low bits of a sum", [0, 9, 19]),
+    ("the count and a constant", [24, 11, 19]),
+    ("the low bits of a sum", [24, 9, 19]),
     ("the count under a guard", [24, 27, 26]),
     ("the count and more", [24, 29, 29]),
     ("a shared intermediate", [24, 37, 41]),
