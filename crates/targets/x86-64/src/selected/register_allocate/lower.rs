@@ -8,10 +8,10 @@ use crate::Options;
 use crate::emitter::{Emitter, Known, Runs, materialize};
 use crate::machine::{
     Address, Against, Allocated, Alu, Condition, FrameSlot, IndexedAddress, Label, MemoryWidth,
-    Packed, Reg, RegisterWidth, ScanDirection, ShiftDirection,
+    Packed, Reg, RegisterWidth, ScanDirection, ShiftDirection, Words,
 };
 use crate::selected::{
-    BlockId, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86,
+    BlockId, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86, lanes,
 };
 use crate::system::ProgramUses;
 use crate::system::{FMA, Raw, System};
@@ -1299,7 +1299,11 @@ impl<'a> Lowering<'a> {
                 .map_or(0, |f| if f.bits() == 64 { 3 } else { 2 }),
         };
         let disp = displacement(chunk.offset)?;
-        let out = Self::byte_steps(asm, chunk, args, wide, disp, addr);
+        let out = if chunk.format.is_some() {
+            Self::float_steps(asm, chunk, args, disp, addr)
+        } else {
+            Self::byte_steps(asm, chunk, args, disp, addr)
+        };
         if chunk.format.is_some() {
             let mut dest = addr(args[1]);
             dest.scale -= u8::from(chunk.paired);
@@ -1345,7 +1349,46 @@ impl<'a> Lowering<'a> {
         asm: &mut crate::machine::Assembler,
         chunk: &Chunk,
         args: &[Reg],
-        wide: bool,
+        disp: i32,
+        addr: impl Fn(Reg) -> IndexedAddress,
+    ) -> Reg {
+        let wide = chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen;
+        let regs = lanes::registers(chunk).expect("selection found a register for each step");
+        let mut inputs = args[2..].iter();
+        for (&step, &dst) in chunk.steps.iter().zip(&regs) {
+            let words = |op| Packed::Words { op, wide };
+            match step {
+                Step::Load(_) => {
+                    let &base = inputs.next().expect("one register per input");
+                    Self::load_lanes(asm, chunk, step, dst, addr(base), disp);
+                }
+                Step::Broadcast(_) => {
+                    let &value = inputs.next().expect("one register per input");
+                    asm.packed(Packed::BroadcastWords { wide }, dst, value);
+                }
+                Step::Constant(value) => {
+                    asm.mov_imm32(COPY_SCRATCH, u32::from(value));
+                    asm.packed(Packed::BroadcastWords { wide }, dst, COPY_SCRATCH);
+                }
+                _ => {
+                    let lanes::Operands { left, right } = lanes::operands(step);
+                    let mut other = right.map(|right| regs[right]);
+                    if other == Some(dst) && regs[left] != dst {
+                        other = Some(regs[left]);
+                    } else if regs[left] != dst {
+                        asm.packed(words(Words::Copy), dst, regs[left]);
+                    }
+                    asm.packed(lanes::operation(step, wide), dst, other.unwrap_or(dst));
+                }
+            }
+        }
+        regs[chunk.stored]
+    }
+
+    fn float_steps(
+        asm: &mut crate::machine::Assembler,
+        chunk: &Chunk,
+        args: &[Reg],
         disp: i32,
         addr: impl Fn(Reg) -> IndexedAddress,
     ) -> Reg {
@@ -1381,11 +1424,9 @@ impl<'a> Lowering<'a> {
                 }
                 Step::Positive(a) => (Packed::Positive(chunk.format.unwrap()), a, a),
                 Step::Float(float, a, b) => float_step(chunk, &regs, float, a, b),
-                Step::Add(a, b) => (if wide { Packed::AddWide } else { Packed::Add }, a, b),
-                Step::Shift(dir, a, by) if wide => {
-                    (Packed::ShiftWide(dir, u8::try_from(by).unwrap()), a, a)
+                Step::Constant(_) | Step::Binary(..) | Step::Less(..) | Step::Shift(..) => {
+                    unreachable!("a step of bytes")
                 }
-                Step::Shift(dir, a, by) => (Packed::Shift(dir, u8::try_from(by).unwrap()), a, a),
             };
             asm.packed(op, regs[left], regs[right]);
             regs.push(regs[left]);

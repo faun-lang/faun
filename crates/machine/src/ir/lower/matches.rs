@@ -1,15 +1,53 @@
 use super::{
-    Binary, BufferPosition, Callee, Carried, Class, Fact, Locals, LoweredValue, Lowering, Relation,
+    Binary, BufferPosition, Callee, Carried, Class, Fact, LoweredValue, Lowering, Relation,
     ReturnValue, Storage, TagArm, ValueId, reachable, reached, tag_plan, uninhabited, widest,
     width, yielded,
 };
 use crate::ir::Builder;
+use std::cell::RefCell;
 
 use super::ranges::{Leaf, Search, Segment};
 
 struct RangeArm {
     segment: Segment,
     result: ReturnValue<Carried>,
+}
+
+/// The locals around a match, which its arms take turns to extend.
+struct Scope<'a>(RefCell<Bound<'a>>);
+
+struct Bound<'a> {
+    locals: &'a mut Vec<Option<LoweredValue>>,
+    statics: &'a mut Vec<Option<Fact>>,
+}
+
+impl<'a> Scope<'a> {
+    const fn new(
+        locals: &'a mut Vec<Option<LoweredValue>>,
+        statics: &'a mut Vec<Option<Fact>>,
+    ) -> Self {
+        Self(RefCell::new(Bound { locals, statics }))
+    }
+
+    /// Lower one arm, and take what it bound out of scope.
+    fn enter<T>(
+        &self,
+        lower: impl FnOnce(&mut Vec<Option<LoweredValue>>, &mut Vec<Option<Fact>>) -> T,
+    ) -> T {
+        let Bound { locals, statics } = &mut *self.0.borrow_mut();
+        let level = locals.len();
+        let lowered = lower(locals, statics);
+        locals.truncate(level);
+        statics.truncate(level);
+        lowered
+    }
+
+    fn carried(&self, b: &Builder<'_>) -> Vec<Option<Carried>> {
+        let bound = self.0.borrow();
+        let carried = |value: &LoweredValue| value.carried(b);
+        let locals = bound.locals.iter();
+        locals.map(|value| value.as_ref().map(carried)).collect()
+    }
 }
 
 impl Lowering<'_> {
@@ -32,17 +70,18 @@ impl Lowering<'_> {
         b: &mut Builder,
         scrutinee: Option<&LoweredValue>,
         arms: barb::Range,
-        locals: &Locals,
-        statics: &[Option<Fact>],
+        locals: &mut Vec<Option<LoweredValue>>,
+        statics: &mut Vec<Option<Fact>>,
         bounds: barb::Bounds,
     ) -> ReturnValue<LoweredValue> {
+        let scope = &Scope::new(locals, statics);
         let all_arms = arms;
         let mut arms = reachable(self.barb, self.facts, arms, bounds);
         let Some(first) = arms.next() else {
             return ReturnValue::Never;
         };
         let Some(second) = arms.next() else {
-            return self.only_arm(b, scrutinee, &first, locals, statics);
+            return self.only_arm(b, scrutinee, &first, scope);
         };
         let owner = self.barb.ctor(first.ctor).owner;
         let scrutinee = scrutinee.expect("a tested value is carried");
@@ -54,10 +93,10 @@ impl Lowering<'_> {
                 .iter()
                 .find(|arm| u64::from(self.barb.tag(arm.ctor)) == tag)
         {
-            return self.only_arm(b, Some(scrutinee), arm, locals, statics);
+            return self.only_arm(b, Some(scrutinee), arm, scope);
         }
         if self.is_sequence(owner) {
-            return self.sequence_branch(b, scrutinee, [first, second], locals, statics);
+            return self.sequence_branch(b, scrutinee, [first, second], scope);
         }
         let is_destructured = matches!(
             self.carries[owner.index()],
@@ -65,10 +104,7 @@ impl Lowering<'_> {
         );
         if is_destructured {
             let planned = {
-                let mut carried: Vec<_> = locals
-                    .iter()
-                    .map(|value| value.as_ref().map(|value| value.carried(b)))
-                    .collect();
+                let mut carried = scope.carried(b);
                 let base = carried.len();
                 tag_plan(
                     self.arithmetic(),
@@ -87,7 +123,7 @@ impl Lowering<'_> {
                 LoweredValue::One(cell) => b.cell_tag(*cell),
                 LoweredValue::Flat { values, .. } => values[0],
             };
-            return self.cell_tags(b, scrutinee, tag, &planned, locals, statics);
+            return self.cell_tags(b, scrutinee, tag, &planned, scope);
         }
         // More than one arm means the value says which, so it is held, and
         // held in one value: a product is held flat, and it has one arm.
@@ -103,20 +139,17 @@ impl Lowering<'_> {
             } else {
                 (second, first)
             };
-            return self.natural_branch(b, scrutinee, &empty, &counted, locals, statics);
+            return self.natural_branch(b, scrutinee, &empty, &counted, scope);
         }
         let arms = {
-            let mut carried = locals
-                .iter()
-                .map(|value| value.as_ref().map(|value| value.carried(b)))
-                .collect();
+            let mut carried = scope.carried(b);
             let arms = self.with_default([first, second].into_iter().chain(arms).collect());
             tag_plan(self.arithmetic(), arms.into_iter(), |arm| {
                 self.body_result(arm.body, &mut carried)
             })
         };
         let class = b.class(scrutinee);
-        self.tags(b, scrutinee, class, &arms, locals, statics)
+        self.tags(b, scrutinee, class, &arms, scope)
     }
 
     fn known_tag(
@@ -143,14 +176,10 @@ impl Lowering<'_> {
         b: &mut Builder,
         scrutinee: &LoweredValue,
         arms: [barb::Arm; 2],
-        locals: &Locals,
-        statics: &[Option<Fact>],
+        scope: &Scope<'_>,
     ) -> ReturnValue<LoweredValue> {
         let result = {
-            let mut carried: Vec<_> = locals
-                .iter()
-                .map(|value| value.as_ref().map(|value| value.carried(b)))
-                .collect();
+            let mut carried = scope.carried(b);
             let base = carried.len();
             let mut result = ReturnValue::Never;
             for arm in arms {
@@ -177,11 +206,11 @@ impl Lowering<'_> {
             is_empty,
             &join,
             |b| {
-                let result = self.only_arm(b, Some(scrutinee), &nil, locals, statics);
+                let result = self.only_arm(b, Some(scrutinee), &nil, scope);
                 yielded(b, result, &join);
             },
             |b| {
-                let result = self.only_arm(b, Some(scrutinee), &step, locals, statics);
+                let result = self.only_arm(b, Some(scrutinee), &step, scope);
                 yielded(b, result, &join);
             },
         );
@@ -194,8 +223,7 @@ impl Lowering<'_> {
         scrutinee: ValueId,
         empty: &barb::Arm,
         counted: &barb::Arm,
-        locals: &Locals,
-        statics: &[Option<Fact>],
+        scope: &Scope<'_>,
     ) -> ReturnValue<LoweredValue> {
         let class = b.class(scrutinee);
         // Both arms answer alike, so whichever of them comes back says what
@@ -203,10 +231,7 @@ impl Lowering<'_> {
         // The counting arm binds what the scrutinee wraps, which holds what
         // the scrutinee holds.
         let result = {
-            let mut carried = locals
-                .iter()
-                .map(|value| value.as_ref().map(|value| value.carried(b)))
-                .collect();
+            let mut carried = scope.carried(b);
             let result = self.body_result(empty.body, &mut carried);
             carried.push(Some(Carried::One(class)));
             self.widest(result, self.body_result(counted.body, &mut carried))
@@ -218,18 +243,17 @@ impl Lowering<'_> {
             is_zero,
             &join,
             |b| {
-                let mut inner = locals.to_vec();
-                let mut inner_statics = statics.to_vec();
-                let result = self.body(b, empty.body, &mut inner, &mut inner_statics);
+                let result =
+                    scope.enter(|locals, statics| self.body(b, empty.body, locals, statics));
                 yielded(b, result, &join);
             },
             |b| {
-                let mut inner = locals.to_vec();
-                let mut inner_statics = statics.to_vec();
                 let predecessor = predecessor(b, scrutinee);
-                inner.push(Some(LoweredValue::One(predecessor)));
-                inner_statics.push(None);
-                let result = self.body(b, counted.body, &mut inner, &mut inner_statics);
+                let result = scope.enter(|locals, statics| {
+                    locals.push(Some(LoweredValue::One(predecessor)));
+                    statics.push(None);
+                    self.body(b, counted.body, locals, statics)
+                });
                 yielded(b, result, &join);
             },
         );
@@ -241,51 +265,50 @@ impl Lowering<'_> {
         b: &mut Builder,
         scrutinee: Option<&LoweredValue>,
         arm: &barb::Arm,
-        locals: &Locals,
-        statics: &[Option<Fact>],
+        scope: &Scope<'_>,
     ) -> ReturnValue<LoweredValue> {
-        let mut inner = locals.to_vec();
-        let mut inner_statics = statics.to_vec();
-        let owner = self.barb.ctor(arm.ctor).owner;
-        // Only a step that binds something reads the value it steps into,
-        // and a type carrying nothing has no such step.
-        if let Some(scrutinee) = scrutinee {
-            // Ask transparency first, the way construction does. A wrapper
-            // around a product is held as that product, so its storage
-            // class is the product's -- and taking one apart here would
-            // take the product apart a step early.
-            if barb::single_field(self.barb, owner).is_some() {
-                inner.push(Some(scrutinee.clone()));
-                inner_statics.push(None);
-            } else if self.is_sequence(owner) {
-                self.bind_sequence_fields(b, scrutinee, arm.ctor, &mut inner, &mut inner_statics);
-            } else if let Storage::Flat(_) = self.carries[owner.index()] {
-                self.bind_flat_fields(scrutinee.values(), arm.ctor, &mut inner, &mut inner_statics);
-            } else if let Storage::Tagged(run) = self.carries[owner.index()] {
-                let values = scrutinee.values();
-                self.bind_tagged_fields(b, values, arm.ctor, run, &mut inner, &mut inner_statics);
-            } else if let Storage::Cell(_) = self.carries[owner.index()] {
-                self.bind_cell_fields(b, scrutinee.one(), arm.ctor, &mut inner, &mut inner_statics);
-            } else if let barb::TypeShape::Sequence { push, .. }
-            | barb::TypeShape::Natural { push, .. }
-            | barb::TypeShape::Spine { push, .. } = barb::type_shape(self.barb, owner)
-                && arm.ctor == push
-            {
-                inner.push(Some(LoweredValue::One(predecessor(b, scrutinee.one()))));
-                inner_statics.push(None);
+        scope.enter(|locals, statics| {
+            let owner = self.barb.ctor(arm.ctor).owner;
+            // Only a step that binds something reads the value it steps into,
+            // and a type carrying nothing has no such step.
+            if let Some(scrutinee) = scrutinee {
+                // Ask transparency first, the way construction does. A wrapper
+                // around a product is held as that product, so its storage
+                // class is the product's -- and taking one apart here would
+                // take the product apart a step early.
+                if barb::single_field(self.barb, owner).is_some() {
+                    locals.push(Some(scrutinee.clone()));
+                    statics.push(None);
+                } else if self.is_sequence(owner) {
+                    self.bind_sequence_fields(b, scrutinee, arm.ctor, locals, statics);
+                } else if let Storage::Flat(_) = self.carries[owner.index()] {
+                    self.bind_flat_fields(scrutinee.values(), arm.ctor, locals, statics);
+                } else if let Storage::Tagged(run) = self.carries[owner.index()] {
+                    let values = scrutinee.values();
+                    self.bind_tagged_fields(b, values, arm.ctor, run, locals, statics);
+                } else if let Storage::Cell(_) = self.carries[owner.index()] {
+                    self.bind_cell_fields(b, scrutinee.one(), arm.ctor, locals, statics);
+                } else if let barb::TypeShape::Sequence { push, .. }
+                | barb::TypeShape::Natural { push, .. }
+                | barb::TypeShape::Spine { push, .. } = barb::type_shape(self.barb, owner)
+                    && arm.ctor == push
+                {
+                    locals.push(Some(LoweredValue::One(predecessor(b, scrutinee.one()))));
+                    statics.push(None);
+                }
+            } else {
+                // The arm still binds what its constructor declares, and a
+                // constructor of a type carrying nothing declares nothing that
+                // is carried either.
+                for carried in self.fields_carried(arm.ctor) {
+                    locals.push(None);
+                    statics.push(None);
+                    let message = "a carried field belongs to a carried type";
+                    debug_assert!(carried.is_none(), "{message}");
+                }
             }
-        } else {
-            // The arm still binds what its constructor declares, and a
-            // constructor of a type carrying nothing declares nothing that
-            // is carried either.
-            for carried in self.fields_carried(arm.ctor) {
-                inner.push(None);
-                inner_statics.push(None);
-                let message = "a carried field belongs to a carried type";
-                debug_assert!(carried.is_none(), "{message}");
-            }
-        }
-        self.body(b, arm.body, &mut inner, &mut inner_statics)
+            self.body(b, arm.body, locals, statics)
+        })
     }
 
     /// A step of a sequence binds its element, read from the buffer, and its
@@ -414,14 +437,13 @@ impl Lowering<'_> {
 
     /// Matching a tag tests each arm in turn, and the last needs no test.
     /// A jump table is left to a target.
-    pub(super) fn tags(
+    fn tags(
         &self,
         b: &mut Builder,
         scrutinee: ValueId,
         class: Class,
         arms: &[TagArm],
-        locals: &Locals,
-        statics: &[Option<Fact>],
+        scope: &Scope<'_>,
     ) -> ReturnValue<LoweredValue> {
         let (
             TagArm {
@@ -432,15 +454,11 @@ impl Lowering<'_> {
             rest,
         ) = arms.split_first().expect("an arm to match");
         if rest.is_empty() {
-            let mut inner = locals.to_vec();
-            let mut inner_statics = statics.to_vec();
-            return self.body(b, arm.body, &mut inner, &mut inner_statics);
+            return scope.enter(|locals, statics| self.body(b, arm.body, locals, statics));
         }
         if self.has_arm_per_tag(arms) {
             return self.searched(b, scrutinee, arms, &|b, arm| {
-                let mut inner = locals.to_vec();
-                let mut inner_statics = statics.to_vec();
-                self.body(b, arm.body, &mut inner, &mut inner_statics)
+                scope.enter(|locals, statics| self.body(b, arm.body, locals, statics))
             });
         }
         let join = self.join(*result);
@@ -450,13 +468,11 @@ impl Lowering<'_> {
             is_this_one,
             &join,
             |b| {
-                let mut inner = locals.to_vec();
-                let mut inner_statics = statics.to_vec();
-                let result = self.body(b, arm.body, &mut inner, &mut inner_statics);
+                let result = scope.enter(|locals, statics| self.body(b, arm.body, locals, statics));
                 yielded(b, result, &join);
             },
             |b| {
-                let result = self.tags(b, scrutinee, class, rest, locals, statics);
+                let result = self.tags(b, scrutinee, class, rest, scope);
                 yielded(b, result, &join);
             },
         );
@@ -543,13 +559,11 @@ impl Lowering<'_> {
         &self,
         b: &mut Builder,
         search: Search,
-        locals: &Locals,
-        statics: &[Option<Fact>],
+        locals: &mut Vec<Option<LoweredValue>>,
+        statics: &mut Vec<Option<Fact>>,
     ) -> ReturnValue<LoweredValue> {
-        let mut carried: Vec<_> = locals
-            .iter()
-            .map(|value| value.as_ref().map(|value| value.carried(b)))
-            .collect();
+        let scope = Scope::new(locals, statics);
+        let mut carried = scope.carried(b);
         let arms = search
             .segments
             .into_iter()
@@ -560,11 +574,12 @@ impl Lowering<'_> {
             })
             .collect::<Vec<_>>();
         let lower = |b: &mut Builder, leaf: Leaf| {
-            let mut inner = locals.to_vec();
-            let mut inner_statics = statics.to_vec();
-            inner.resize(leaf.level, None);
-            inner_statics.resize(leaf.level, None);
-            self.body(b, leaf.body, &mut inner, &mut inner_statics)
+            scope.enter(|locals, statics| {
+                debug_assert!(locals.len() <= leaf.level, "a leaf is within the search");
+                locals.resize(leaf.level, None);
+                statics.resize(leaf.level, None);
+                self.body(b, leaf.body, locals, statics)
+            })
         };
         self.search_ranges(b, search.subject, &arms, search.first_split, &lower)
     }
@@ -605,8 +620,7 @@ impl Lowering<'_> {
         lowered: &LoweredValue,
         discriminator: ValueId,
         arms: &[TagArm],
-        locals: &Locals,
-        statics: &[Option<Fact>],
+        scope: &Scope<'_>,
     ) -> ReturnValue<LoweredValue> {
         let (
             TagArm {
@@ -617,11 +631,11 @@ impl Lowering<'_> {
             rest,
         ) = arms.split_first().expect("an arm to match");
         if rest.is_empty() {
-            return self.only_arm(b, Some(lowered), arm, locals, statics);
+            return self.only_arm(b, Some(lowered), arm, scope);
         }
         if self.has_arm_per_tag(arms) {
             return self.searched(b, discriminator, arms, &|b, arm| {
-                self.only_arm(b, Some(lowered), arm, locals, statics)
+                self.only_arm(b, Some(lowered), arm, scope)
             });
         }
         let join = self.join(*result);
@@ -632,11 +646,11 @@ impl Lowering<'_> {
             is_this_one,
             &join,
             |b| {
-                let result = self.only_arm(b, Some(lowered), arm, locals, statics);
+                let result = self.only_arm(b, Some(lowered), arm, scope);
                 yielded(b, result, &join);
             },
             |b| {
-                let result = self.cell_tags(b, lowered, discriminator, rest, locals, statics);
+                let result = self.cell_tags(b, lowered, discriminator, rest, scope);
                 yielded(b, result, &join);
             },
         );

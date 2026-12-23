@@ -425,7 +425,7 @@ impl Rewrite<'_> {
             kept,
         };
         let mut scope = Scope::at(params.len() + head.kept.len());
-        let result = head.body(program, body, params, &mut scope);
+        let result = head.body(program, body, &mut params, &mut scope);
         FunctionBody::new(id, copy::close(program, scope, result))
     }
 }
@@ -443,7 +443,7 @@ impl Head<'_> {
         &self,
         program: &mut Program,
         body: Body,
-        mut locals: Vec<Atom>,
+        locals: &mut Vec<Atom>,
         scope: &mut Scope,
     ) -> Atom {
         let base = locals.len();
@@ -462,9 +462,9 @@ impl Head<'_> {
             .collect();
         for (level, &binding) in (base..).zip(&exprs[..exprs.len() - 1]) {
             let value = if read_here.contains(&Atom(Local::at(level))) {
-                self.read(program, binding, &locals, scope)
+                self.read(program, binding, locals, scope)
             } else {
-                self.copied(program, binding, &locals, scope)
+                self.copied(program, binding, locals, scope)
             };
             locals.push(value);
         }
@@ -480,20 +480,26 @@ impl Head<'_> {
             return self.first_found(program, [first, second], scope);
         }
         let Expr::Match(on, arms) = program.expr(body.tail) else {
-            return self.read(program, body.tail, &locals, scope);
+            return self.read(program, body.tail, locals, scope);
         };
-        let arms = self.arms(program, arms, &locals, scope.level);
+        let arms = self.arms(program, arms, locals, scope.level);
         copy::push(program, scope, Expr::Match(locals[on.0.index()], arms))
     }
 
-    fn arms(&self, program: &mut Program, arms: Range, locals: &[Atom], level: usize) -> Range {
+    fn arms(
+        &self,
+        program: &mut Program,
+        arms: Range,
+        locals: &mut Vec<Atom>,
+        level: usize,
+    ) -> Range {
         let mut rebuilt = Vec::new();
         for arm in program.arms(arms).to_vec() {
-            let inner_level = level + program.fields(arm.ctor).len();
-            let mut inner = locals.to_vec();
-            inner.extend((level..inner_level).map(|at| Atom(Local::at(at))));
-            let mut scope = Scope::at(inner_level);
-            let result = self.body(program, arm.body, inner, &mut scope);
+            let fields = program.fields(arm.ctor).len();
+            let mut scope = Scope::at(level + fields);
+            let result = copy::within_arm(locals, level, fields, |locals| {
+                self.body(program, arm.body, locals, &mut scope)
+            });
             rebuilt.push(Arm {
                 ctor: arm.ctor,
                 body: copy::close(program, scope, result),

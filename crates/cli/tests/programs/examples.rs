@@ -152,7 +152,8 @@ fn helper_takes_stream_or_fake() {
     );
 }
 
-/// The status is 0 whichever variant of the `Result` the program returns.
+/// The status is 0 whichever variant of the `Result` the program returns, since
+/// `run!` and `run_stdin!` print any value alike.
 #[test]
 fn runners_print_result() {
     let constant_app = support::Package::new(
@@ -193,6 +194,47 @@ fn runners_print_result() {
             written: "Error(\"too long\")\n".to_owned()
         }
     );
+}
+
+/// `try_run!` and `try_run_stdin!` keep an error out of the output and in the
+/// status.
+#[test]
+fn try_runners_report_error() {
+    let app = "check(size) if size > 3 then Error(\"too long\")
+         check(size) -> Ok(size)
+         ";
+    for (name, main, long) in [
+        (
+            "try-run",
+            "main!(host) -> host.try_run!(|{args, *}| check(args.size()))",
+            &["b", "c", "d"][..],
+        ),
+        (
+            "try-run-stdin",
+            "main!(host) -> host.try_run_stdin!(|{args, stdin}| check(args.size() + stdin.size()))",
+            &["d"],
+        ),
+    ] {
+        let input: &[u8] = if name == "try-run" { b"" } else { b"ab" };
+        let package = support::Package::new(name, &format!("{app}\n{main}\n"));
+        for target in ["x86_64-linux", "wasm32-wasi", "mos6502-sim65"] {
+            let run = ["run", "--target", target];
+            let short = support::faun(&run, &package.entry(), &[], input);
+            let expected = if name == "try-run" { "1\n" } else { "3\n" };
+            assert_eq!(
+                short.status,
+                Some(0),
+                "{name} on {target}: {}",
+                short.stderr
+            );
+            assert_eq!(short.stdout, expected, "{name} on {target}");
+            assert_eq!(short.stderr, "", "{name} on {target}");
+            let failed = support::faun(&run, &package.entry(), long, input);
+            assert_eq!(failed.status, Some(1), "{name} on {target}");
+            assert_eq!(failed.stdout, "", "{name} on {target}");
+            assert_eq!(failed.stderr, "error: too long\n", "{name} on {target}");
+        }
+    }
 }
 
 #[test]

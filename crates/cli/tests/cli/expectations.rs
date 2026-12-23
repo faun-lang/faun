@@ -510,6 +510,64 @@ fn reports_failing_expectation() {
     assert_eq!(reported, expected);
 }
 
+/// What `faun test main.fn --only` prints for each argument to it, in a
+/// package with one other module and a file it does not import.
+fn tested_only<const N: usize>(arguments: [&str; N]) -> [String; N] {
+    let package = Package::verbatim(
+        "only",
+        "import halves {half}\n\nexpect half(4) == 1\nexpect half(6) == 3\n",
+    );
+    package.write(
+        "halves.fn",
+        "export {half}\n\nhalf : Nat -> Nat\nhalf(n) -> n / 2\n\n\
+         expect half(7) == 3\nexpect (\n  n = half(1)\n  n == 1\n)\n",
+    );
+    package.write("other.fn", "expect True\n");
+    arguments.map(|only| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
+            .current_dir(package.root())
+            .args(["test", "main.fn", "--only", only])
+            .output()
+            .unwrap();
+        String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
+    })
+}
+
+#[test]
+fn only_selects_a_module_or_a_line() {
+    let [main, halves, first, second] =
+        tested_only(["main.fn", "halves.fn", "./halves.fn:6", "main.fn:4:1"]);
+    for module in [main, halves] {
+        assert!(
+            module.ends_with("error: 1 of 2 expectations fails\n"),
+            "{module}"
+        );
+    }
+    assert_eq!(first, "1 expectation passes\n");
+    assert_eq!(second, "1 expectation passes\n");
+    // Any line of an expectation selects it.
+    for printed in tested_only(["halves.fn:7:1", "halves.fn:9", "halves.fn:10"]) {
+        assert!(printed.contains(" halves.fn:7:1\n"), "{printed}");
+        assert!(
+            printed.ends_with("error: 1 of 1 expectation fails\n"),
+            "{printed}"
+        );
+    }
+}
+
+#[test]
+fn only_reports_what_selects_nothing() {
+    assert_eq!(
+        tested_only(["main.fn:1", "other.fn"]),
+        [
+            "error: no `expect` is at line 1 of `main.fn`\n  \
+             = help: the nearest is at line 3\n",
+            "error: `other.fn` is not a module of this package\n  \
+             = help: a package is its root module and what that imports\n"
+        ]
+    );
+}
+
 /// The drawing of each expectation, below its header.
 fn drawings(name: &str, source: &str) -> Vec<String> {
     let package = Package::new(name, source);

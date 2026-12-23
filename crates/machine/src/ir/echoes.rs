@@ -227,9 +227,9 @@ impl<'a> Tracer<'a> {
         self.origin(echoes, params, value, &mut seen)
     }
 
-    /// The parameter `value` is on every path, if one. A value met again
-    /// while it is being traced is a loop carrying it round unchanged, which
-    /// changes nothing.
+    /// The parameter `value` is on every path, if one. A trace meets every
+    /// path's answer, so a value it has seen, on another path or around a
+    /// loop, adds nothing.
     fn origin(
         &self,
         echoes: &[Vec<Echo>],
@@ -248,7 +248,7 @@ impl<'a> Tracer<'a> {
         }
         seen.insert(value);
         let source = self.source;
-        let echo = if let Some(&(at, position)) = self.loops.get(&value) {
+        if let Some(&(at, position)) = self.loops.get(&value) {
             // A loop's parameter is what starts it and what each turn passes on.
             let Op::Loop { initial, body } = source.ops[at] else {
                 unreachable!("a loop parameter's loop");
@@ -269,9 +269,7 @@ impl<'a> Tracer<'a> {
             self.written(echoes, params, at, position, seen)
         } else {
             Echo::Other
-        };
-        seen.remove(&value);
-        echo
+        }
     }
 
     fn written(
@@ -358,4 +356,58 @@ fn loop_regions(source: &Program, body: RegionId) -> Vec<RegionId> {
         at += 1;
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Binary, Class, validate};
+    use super::*;
+
+    /// More branches than a trace could follow one path at a time.
+    const BRANCHES: usize = 64;
+
+    /// What a function answers whose every branch yields the value before it
+    /// on both arms, with one more added on the last arm where `changes`.
+    fn answered(changes: bool) -> Vec<Echo> {
+        let (mut program, main) = Program::new("main");
+        let walk = program.declare("walk", &[Class::Word], &[Class::Word]);
+        program.define(walk, |b, params| {
+            let mut value = params[0];
+            for branch in 1..=BRANCHES {
+                let before = value;
+                value = b.if_(
+                    params[0],
+                    &[Class::Word],
+                    |b| b.yield_(&[before]),
+                    |b| {
+                        if changes && branch == BRANCHES {
+                            let one = b.constant(Class::Word, 1);
+                            let more = b.binary(Binary::Add, before, one);
+                            b.yield_(&[more]);
+                        } else {
+                            b.yield_(&[before]);
+                        }
+                    },
+                )[0];
+            }
+            b.ret(&[value]);
+        });
+        program.define(main, |b, _| {
+            let seven = b.constant(Class::Word, 7);
+            let answer = b.call_one(walk, &[seven]);
+            b.ret(&[answer]);
+        });
+        validate(&program).unwrap();
+        echoes(&program)[walk.index()].clone()
+    }
+
+    #[test]
+    fn follows_a_value_many_branches_share_once() {
+        assert_eq!(answered(false), [Echo::Param(0)]);
+    }
+
+    #[test]
+    fn declines_a_value_one_shared_branch_changes() {
+        assert_eq!(answered(true), [Echo::Other]);
+    }
 }

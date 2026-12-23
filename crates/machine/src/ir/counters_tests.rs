@@ -76,6 +76,50 @@ fn walk_tests_its_count_done_against_where_it_ends() {
     }
 }
 
+/// Two counts from `starts`, one summed and both answered at the end.
+fn twins(starts: [u64; 2], steps: [u64; 2]) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let narrow = Class::fixed(16);
+        let first = b.constant(narrow, starts[0]);
+        let second = b.constant(Class::Word, starts[1]);
+        let results = b.loop_(&[first, second], &[Class::Word; 2], |b, now| {
+            let end = b.constant(narrow, 40);
+            let done = b.compare(Relation::Less, end, now[0]);
+            let odd = b.constant(Class::Word, 3);
+            let mixed = b.binary(Binary::Xor, now[1], odd);
+            b.exit_if(done, |b| b.break_(&[now[1], mixed]));
+            let up = b.constant(narrow, steps[0]);
+            let next = b.binary(Binary::Add, now[0], up);
+            let up = b.constant(Class::Word, steps[1]);
+            let other = b.binary(Binary::Add, now[1], up);
+            b.continue_(&[next, other]);
+        });
+        let both = b.binary(Binary::Add, results[0], results[1]);
+        b.ret(&[both]);
+    });
+    p
+}
+
+/// However each is read. Another start or step makes them two.
+#[test]
+fn counts_that_start_and_step_alike_are_one() {
+    for (starts, steps, left) in [
+        ([4, 4], [3, 3], 1),
+        ([4, 5], [3, 3], 2),
+        ([4, 4], [3, 2], 2),
+    ] {
+        let source = twins(starts, steps);
+        let value = counters(&source);
+        validate(&value).unwrap();
+        assert_eq!(carried(&value), [left], "{starts:?} {steps:?}");
+        assert_eq!(
+            returned(&value, value.entry()),
+            returned(&source, source.entry())
+        );
+    }
+}
+
 /// From the top of the word, the count done wraps past zero, and so does
 /// where it ends.
 #[test]

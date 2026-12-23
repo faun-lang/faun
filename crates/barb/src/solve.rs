@@ -19,6 +19,7 @@ use crate::Bounds;
 mod counted_result;
 mod extents;
 mod radix;
+mod shared;
 mod state;
 mod steps;
 #[cfg(test)]
@@ -332,12 +333,12 @@ fn summaries(
         .iter()
         .enumerate()
         .map(|(at, entry)| {
-            let InitialState::Reachable { mut state, .. } = started(&plan.layouts[at], entry)?
-            else {
+            let InitialState::Reachable { state, .. } = started(&plan.layouts[at], entry)? else {
                 return None;
             };
-            plan.bound_ordered_parameters(at, entry, &mut state.values);
-            Some(state.values)
+            let mut values = state.values.to_vec();
+            plan.bound_ordered_parameters(at, entry, &mut values);
+            Some(values)
         })
         .collect();
     let mut result_bounds = stored.results.clone();
@@ -640,7 +641,7 @@ impl Plan {
                 }
             })
             .collect();
-        let layouts = numeric
+        let mut layouts: Vec<_> = numeric
             .functions
             .iter()
             .enumerate()
@@ -663,6 +664,11 @@ impl Plan {
                 _ => Layout::default(),
             })
             .collect();
+        if let Some(length) = numeric.length {
+            for &(at, param) in &numeric.sequence_params {
+                layouts[at].lists.push((param, length));
+            }
+        }
         for each in &mut callers {
             each.sort_unstable();
             each.dedup();
@@ -1918,7 +1924,7 @@ fn starts_alike(layout: &Layout, first: &Entry, second: &Entry) -> bool {
             Some(InitialState::Reachable { state: first, .. }),
             Some(InitialState::Reachable { state: second, .. }),
         ) => {
-            first.values == second.values
+            first.values.to_vec() == second.values.to_vec()
                 && first
                     .packs
                     .iter()
@@ -1941,6 +1947,11 @@ fn started(layout: &Layout, entry: &Entry) -> Option<InitialState> {
     for sum in &entry.sums {
         if let Some(limit) = sum.limit(Bounds::NOTHING) {
             values[sum.total] = values[sum.total].and(limit);
+        }
+    }
+    for &(param, length) in &layout.lists {
+        if !values[param].is_nothing() {
+            values[param] = values[param].and(length);
         }
     }
     let params = values.len();
@@ -1968,11 +1979,10 @@ fn started(layout: &Layout, entry: &Entry) -> Option<InitialState> {
         empty |= !domain.close();
         packs.push(Rc::new(domain));
     }
-    let fresh = vec![false; values.len()];
     let mut state = State {
-        values,
+        fresh: values.iter().map(|_| false).collect(),
+        values: values.into_iter().collect(),
         packs,
-        fresh,
         narrowed: Vec::new(),
         shifts: Vec::new(),
     };

@@ -121,6 +121,132 @@ fn falls_back_for_wrapping_indices_and_carries_between_lanes() {
     }
 }
 
+/// What a map makes of a byte and a number the program does not know.
+type Each = fn(&mut Builder, ValueId, ValueId) -> ValueId;
+
+/// Every byte, and what `each` makes of it with 100.
+fn map(each: Each) -> Program {
+    const COUNT: u64 = 259;
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let mut bytes = [0; 640];
+    for (at, byte) in bytes[..260].iter_mut().enumerate() {
+        *byte = u8::try_from(at % 256).unwrap();
+    }
+    bytes[639] = 100;
+    let data = p.global(&bytes);
+    p.define(main, |b, _| {
+        let address = b.address_of(data);
+        let base = b.convert(W, address);
+        let past = b.constant(W, 300);
+        let output = b.binary(Binary::Add, base, past);
+        let known = b.load_as(Width::Byte, address, Offset::Bytes(639), Class::fixed(8));
+        let zero = b.constant(W, 0);
+        let one = b.constant(W, 1);
+        let end = b.constant(W, COUNT);
+        b.loop_(&[zero], &[], |b, args| {
+            let next = b.binary(Binary::Add, args[0], one);
+            let read = b.binary(Binary::Add, base, args[0]);
+            let read = b.convert(Class::Address, read);
+            let byte = b.load(Width::Byte, read, Offset::Bytes(0));
+            let value = each(b, byte, known);
+            let value = b.convert(Class::fixed(8), value);
+            let write = b.binary(Binary::Add, output, args[0]);
+            let write = b.convert(Class::Address, write);
+            b.store(Width::Byte, write, Offset::Bytes(0), value);
+            let done = b.compare(Relation::Equal, next, end);
+            b.if_(done, &[], |b| b.break_(&[]), |b| b.continue_(&[next]));
+        });
+        b.ret(&[zero]);
+    });
+    p
+}
+
+/// `op` of a byte and `by`, held exactly.
+fn with(b: &mut Builder, op: Binary, byte: ValueId, by: u64) -> ValueId {
+    let by = b.constant(W, by);
+    b.binary_at(W, op, byte, by)
+}
+
+/// `then` where `left` is related to `right`, and otherwise `other`.
+fn choose(
+    b: &mut Builder,
+    relation: Relation,
+    [left, right]: [ValueId; 2],
+    [then, other]: [ValueId; 2],
+) -> ValueId {
+    let test = b.compare(relation, left, right);
+    let test = b.convert(Class::fixed(1), test);
+    b.select_at(W, test, then, other)
+}
+
+const MAPS: [(&str, Each); 11] = [
+    ("add", |b, byte, _| with(b, Binary::Add, byte, 200)),
+    ("and", |b, byte, _| with(b, Binary::And, byte, 0x5a)),
+    ("or", |b, byte, _| with(b, Binary::Or, byte, 0x5a)),
+    ("xor", |b, byte, _| with(b, Binary::Xor, byte, 0x15a)),
+    ("scale", |b, byte, _| {
+        let scaled = with(b, Binary::Mul, byte, 77);
+        b.shift(W, Direction::Down, scaled, 8)
+    }),
+    ("invert", |b, byte, _| {
+        let most = b.constant(W, 255);
+        b.binary_at(W, Binary::Sub, most, byte)
+    }),
+    ("unknown", |b, byte, known| {
+        let sum = b.binary_at(W, Binary::Add, known, byte);
+        b.binary_at(W, Binary::Xor, sum, known)
+    }),
+    ("below", |b, byte, known| {
+        let ends = [b.constant(W, 7), b.constant(W, 250)];
+        choose(b, Relation::Less, [byte, known], ends)
+    }),
+    ("above", |b, byte, known| {
+        let zero = b.constant(W, 0);
+        choose(b, Relation::Less, [known, byte], [byte, zero])
+    }),
+    ("equal", |b, byte, known| {
+        let one = b.constant(W, 1);
+        choose(b, Relation::Equal, [byte, known], [one, byte])
+    }),
+    ("capped", |b, byte, _| {
+        let sum = with(b, Binary::Add, byte, 90);
+        let most = b.constant(W, 255);
+        choose(b, Relation::Less, [sum, most], [sum, most])
+    }),
+];
+
+#[test]
+fn a_map_of_operations_on_lanes_batches_every_byte() {
+    for (name, each) in MAPS {
+        let p = map(each);
+        let original = run(&p);
+        for batch in [Batch::Eight, Batch::Sixteen] {
+            let wide = run(&widen(p.clone(), batch));
+            assert_eq!(wide.globals, original.globals, "{name}");
+            assert!(wide.counts.stores < 50, "{name}");
+        }
+    }
+}
+
+/// Each would carry or borrow between lanes, or needs a product of two.
+#[test]
+fn a_map_that_leaves_its_lane_is_not_batched() {
+    let maps: [Each; 4] = [
+        |b, byte, _| with(b, Binary::Mul, byte, 258),
+        |b, byte, _| b.binary_at(W, Binary::Mul, byte, byte),
+        |b, byte, known| b.binary_at(W, Binary::Sub, known, byte),
+        |b, byte, _| {
+            let high = b.shift(W, Direction::Up, byte, 8);
+            let limit = b.constant(W, 1000);
+            choose(b, Relation::Less, [high, limit], [byte, limit])
+        },
+    ];
+    for each in maps {
+        assert!(widen(map(each), Batch::Sixteen).byte_chunks().is_empty());
+    }
+}
+
 fn sum(count: u64, bits: u16) -> Program {
     let (mut p, main) = Program::new("main");
     p.bind_layout(Layout { word_bits: 64 }).unwrap();

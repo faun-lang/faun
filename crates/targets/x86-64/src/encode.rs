@@ -6,11 +6,26 @@
 use super::machine::{
     Address, Against, Allocated, Alu, Bitwise, ByteVector, Condition, IndexedAddress, Inst, Lanes,
     Memory, MemoryWidth, Narrowing, Reg, RegisterWidth, ScanDirection, ShiftDirection, SlotOffset,
-    StringMove,
+    StringMove, Words,
 };
 use super::{Code, Reloc, Run};
 use barb::index::Range;
 use faun_machine::targets::code::{self, BranchWidth, Layout};
+
+impl Words {
+    const fn opcode(self) -> u8 {
+        match self {
+            Self::Copy => 0x6f,
+            Self::Add => 0xfd,
+            Self::Sub => 0xf9,
+            Self::Mul => 0xd5,
+            Self::And => 0xdb,
+            Self::Or => 0xeb,
+            Self::Xor => 0xef,
+            Self::More => 0x65,
+        }
+    }
+}
 
 /// VEX's code for the legacy prefix 0x66.
 const OPERAND_SIZE: u8 = 1;
@@ -1520,15 +1535,43 @@ impl RawEncoder {
                 self.emit(&[0xc5, 0xf8, 0x77, 0xf3]);
                 self.emit_indexed(&[0x0f, 0x7f], RegisterWidth::Low32, dst, addr, disp);
             }
-            Packed::AddWide => self.emit(&[0xc4, prefix, source, 0xfd, modrm(dst, src)]),
+            Packed::Words { op, wide } => self.words(op, wide, dst, src),
+            Packed::BroadcastWords { wide } => self.broadcast_words(wide, dst, src),
             Packed::ShiftWide(dir, by) | Packed::Shift(dir, by) => {
                 let wide = matches!(op, Packed::ShiftWide(..)).then_some((prefix, source));
                 self.packed_shift(dst, dir, by, wide);
             }
             Packed::Zero => self.packed_binary(0xef, dst, src),
             Packed::Extend => self.packed_binary(0x60, dst, src),
-            Packed::Add => self.packed_binary(0xfd, dst, src),
             Packed::Pack => self.packed_binary(0x67, dst, src),
+        }
+    }
+
+    fn words(&mut self, op: Words, wide: bool, dst: Reg, src: Reg) {
+        if wide {
+            let left = (op != Words::Copy).then_some(dst);
+            self.vex(1, true, dst, left, src);
+            self.emit(&[op.opcode(), modrm(dst, src)]);
+        } else {
+            self.packed_binary(op.opcode(), dst, src);
+        }
+    }
+
+    fn broadcast_words(&mut self, wide: bool, dst: Reg, src: Reg) {
+        if wide {
+            // vmovd, then vpbroadcastw.
+            self.vex(1, false, dst, None, src);
+            self.emit(&[0x6e, modrm(dst, src)]);
+            self.vex(2, true, dst, None, dst);
+            self.emit(&[0x79, modrm(dst, dst)]);
+        } else {
+            // movd, pshuflw and pshufd: to the low four words, then all.
+            self.packed_binary(0x6e, dst, src);
+            self.emit(&[0xf2]);
+            self.rex(RegisterWidth::Low32, Some(dst), dst);
+            self.emit(&[0x0f, 0x70, modrm(dst, dst), 0]);
+            self.packed_binary(0x70, dst, dst);
+            self.emit(&[0]);
         }
     }
 
@@ -2054,12 +2097,16 @@ mod tests {
         let bytes = encoded(|a| {
             a.packed(Packed::Zero, Reg::Xmm10, Reg::Xmm10);
             a.packed(Packed::Extend, r, Reg::Xmm10);
-            a.packed(Packed::Add, r, Reg::Xmm7);
+            let add = |wide| Packed::Words {
+                op: Words::Add,
+                wide,
+            };
+            a.packed(add(false), r, Reg::Xmm7);
             a.packed(Packed::Shift(Up, 3), r, r);
             a.packed(Packed::Shift(Down, 4), r, r);
             a.packed(Packed::Pack, r, r);
             a.packed(Packed::LoadWide(address, 24), r, r);
-            a.packed(Packed::AddWide, r, Reg::Xmm9);
+            a.packed(add(true), r, Reg::Xmm9);
             a.packed(Packed::ShiftWide(Up, 1), r, r);
             a.packed(Packed::ShiftWide(Down, 2), r, r);
             a.packed(Packed::StoreWide(address, 24), r, r);
@@ -2073,6 +2120,39 @@ mod tests {
                 0xc1, 0xc4, 0xc1, 0x3d, 0x71, 0xf0, 1, 0xc4, 0xc1, 0x3d, 0x71, 0xd0, 2, 0xc4, 0x41,
                 0x3d, 0x67, 0xc0, 0xc4, 0x43, 0xfd, 0, 0xc0, 0xd8, 0xc5, 0xf8, 0x77, 0xf3, 0x47,
                 0x0f, 0x7f, 0x44, 0x0c, 0x18,
+            ]
+        );
+    }
+
+    #[test]
+    fn each_operation_on_words_is_encoded_at_both_widths() {
+        use crate::machine::Packed;
+        use Reg::{R11, Xmm1, Xmm2, Xmm3, Xmm8, Xmm9, Xmm10};
+        let bytes = encoded(|a| {
+            let mut words = |op, wide, dst, src| a.packed(Packed::Words { op, wide }, dst, src);
+            words(Words::Copy, false, Xmm8, Xmm3);
+            words(Words::Sub, false, Xmm1, Xmm9);
+            words(Words::Mul, false, Xmm8, Xmm2);
+            words(Words::And, false, Xmm1, Xmm2);
+            words(Words::Or, false, Xmm1, Xmm2);
+            words(Words::Xor, false, Xmm1, Xmm2);
+            words(Words::More, false, Xmm9, Xmm10);
+            words(Words::Copy, true, Xmm8, Xmm3);
+            words(Words::Sub, true, Xmm1, Xmm9);
+            words(Words::Mul, true, Xmm8, Xmm2);
+            words(Words::More, true, Xmm9, Xmm10);
+            a.packed(Packed::BroadcastWords { wide: false }, Xmm9, R11);
+            a.packed(Packed::BroadcastWords { wide: true }, Xmm9, R11);
+        });
+        assert_eq!(
+            bytes,
+            [
+                0x66, 0x44, 0x0f, 0x6f, 0xc3, 0x66, 0x41, 0x0f, 0xf9, 0xc9, 0x66, 0x44, 0x0f, 0xd5,
+                0xc2, 0x66, 0x0f, 0xdb, 0xca, 0x66, 0x0f, 0xeb, 0xca, 0x66, 0x0f, 0xef, 0xca, 0x66,
+                0x45, 0x0f, 0x65, 0xca, 0xc4, 0x61, 0x7d, 0x6f, 0xc3, 0xc4, 0xc1, 0x75, 0xf9, 0xc9,
+                0xc4, 0x61, 0x3d, 0xd5, 0xc2, 0xc4, 0x41, 0x35, 0x65, 0xca, 0x66, 0x45, 0x0f, 0x6e,
+                0xcb, 0xf2, 0x45, 0x0f, 0x70, 0xc9, 0x00, 0x66, 0x45, 0x0f, 0x70, 0xc9, 0x00, 0xc4,
+                0x41, 0x79, 0x6e, 0xcb, 0xc4, 0x42, 0x7d, 0x79, 0xc9
             ]
         );
     }

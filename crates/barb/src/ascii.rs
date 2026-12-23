@@ -43,32 +43,25 @@ impl Facts {
             operations: &self.recognised().operations,
         };
         let scan = analysis.scan(function)?;
-        let Operation::Equals { no, yes } = scan.operation else {
-            return None;
-        };
-        let [miss, _] = analysis.ascii_arms(scan.branch, local(scan.base + 1), [no, yes])?;
-        let Expr::Call(callee, args) = program.expr(miss.tail) else {
-            return None;
-        };
-        let args = program.atoms(args);
-        if callee != function || args.first() != Some(&scan.rest) {
+        let args = analysis.miss(&scan)?;
+        let (rest, state) = args.split_first()?;
+        if *rest != Passed::Rest {
             return None;
         }
-        let counter = match *program.bindings(miss.bindings) {
-            [] => None,
-            [step] => Some(analysis.successor_counter(&scan, step, args)?),
-            [one, step] => Some(analysis.search_counter(&scan, [one, step], args)?),
-            _ => return None,
-        };
-        let unchanged = (1..args.len())
-            .filter(|&at| Some(at) != counter)
-            .all(|at| args[at] == local(at));
+        let mut counter = None;
+        for (at, &passed) in (1..).zip(state) {
+            if passed == Passed::Next(at) && counter.is_none() {
+                counter = Some(at);
+            } else if passed != Passed::Param(at) {
+                return None;
+            }
+        }
         let key = match scan.key {
             Key::Literal(byte) => SearchKey::Byte(byte.try_into().ok()?),
             Key::Parameter(at) if Some(at) != counter => SearchKey::Parameter(at),
             Key::Parameter(_) => return None,
         };
-        unchanged.then_some(Search { key, counter })
+        Some(Search { key, counter })
     }
 
     /// Recognise a two-tag predicate that tests every element against a limit.
@@ -153,6 +146,21 @@ enum Key {
     Parameter(usize),
 }
 
+/// What a local is where a walk misses, as far as passing it on goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Passed {
+    /// The walk's parameter at this position, as it is.
+    Param(usize),
+    /// One more than the walk's parameter at this position.
+    Next(usize),
+    /// The rest of the list.
+    Rest,
+    Number(u64),
+    /// A constructor without fields.
+    Constructor(CtorId),
+    Other,
+}
+
 struct Ascii<'a> {
     program: &'a Program,
     operations: &'a [Option<Operation>],
@@ -169,46 +177,109 @@ struct Scan {
 }
 
 impl Ascii<'_> {
-    /// The parameter of `args` that a search's miss adds one to, where it
-    /// binds `one` and then `step`, their sum.
-    fn search_counter(
-        &self,
-        scan: &Scan,
-        [one, step]: [ExprId; 2],
-        args: &[Atom],
-    ) -> Option<usize> {
-        let program = self.program;
-        let Expr::Call(add, added) = program.expr(step) else {
+    /// What a walk that tests each element for equality passes itself where
+    /// one is not equal, however it says so, if it does nothing else there.
+    fn miss(&self, scan: &Scan) -> Option<Vec<Passed>> {
+        let Operation::Equals { no, .. } = scan.operation else {
             return None;
         };
-        let &[count, by] = program.atoms(added) else {
-            return None;
-        };
-        let counter = (1..args.len()).find(|&at| count == local(at))?;
-        let counts = self.operations[add.index()] == Some(Operation::Add)
-            && by == local(scan.base + 2)
-            && literal(program, one)? == 1
-            && args[counter] == local(scan.base + 3);
-        counts.then_some(counter)
+        let arity = self.program.params(scan.function).len();
+        let mut known: Vec<_> = (0..=scan.base)
+            .map(|at| match at {
+                _ if at < arity => Passed::Param(at),
+                _ if local(at) == scan.rest => Passed::Rest,
+                _ => Passed::Other,
+            })
+            .collect();
+        if let Key::Literal(byte) = scan.key {
+            known[scan.base] = Passed::Number(byte);
+        }
+        known.push(Passed::Constructor(no));
+        self.call_reached(scan, scan.branch, &mut known)
     }
 
-    /// The parameter of `args` that a search's miss binds the successor of,
-    /// as `step`.
-    fn successor_counter(&self, scan: &Scan, step: ExprId, args: &[Atom]) -> Option<usize> {
-        let program = self.program;
-        let Expr::Con(succ, fields) = program.expr(step) else {
+    /// What the call to itself that `body` ends in passes, given what each
+    /// local is.
+    fn call_reached(
+        &self,
+        scan: &Scan,
+        body: Body,
+        known: &mut Vec<Passed>,
+    ) -> Option<Vec<Passed>> {
+        let p = self.program;
+        for &binding in p.bindings(body.bindings) {
+            let passed = self.passed(scan, binding, known)?;
+            known.push(passed);
+        }
+        match p.expr(body.tail) {
+            Expr::Call(callee, args) if callee == scan.function => Some(
+                p.atoms(args)
+                    .iter()
+                    .map(|arg| known[arg.0.index()])
+                    .collect(),
+            ),
+            Expr::Match(on, arms) => {
+                let arm = self.chosen(on, arms, known)?;
+                self.call_reached(scan, arm, known)
+            }
+            _ => None,
+        }
+    }
+
+    fn passed(&self, scan: &Scan, expr: ExprId, known: &mut Vec<Passed>) -> Option<Passed> {
+        let p = self.program;
+        match p.expr(expr) {
+            Expr::Atom(atom) => Some(known[atom.0.index()]),
+            Expr::Static(_) => literal(p, expr).map(Passed::Number),
+            Expr::Con(ctor, fields) => {
+                let &[field] = p.atoms(fields) else {
+                    return None;
+                };
+                let Passed::Param(at) = known[field.0.index()] else {
+                    return None;
+                };
+                let ty = p.params(scan.function)[at];
+                matches!(crate::type_shape(p, ty), TypeShape::Natural { push, .. } if push == ctor)
+                    .then_some(Passed::Next(at))
+            }
+            Expr::Call(callee, args) => self.summed(callee, p.atoms(args), known),
+            Expr::Match(on, arms) => {
+                let arm = self.chosen(on, arms, known)?;
+                let level = known.len();
+                for &binding in p.bindings(arm.bindings) {
+                    let passed = self.passed(scan, binding, known)?;
+                    known.push(passed);
+                }
+                let passed = self.passed(scan, arm.tail, known);
+                known.truncate(level);
+                passed
+            }
+        }
+    }
+
+    fn summed(&self, callee: FnId, args: &[Atom], known: &[Passed]) -> Option<Passed> {
+        let &[left, right] = args else {
             return None;
         };
-        let &[count] = program.atoms(fields) else {
+        if self.operations[callee.index()] != Some(Operation::Add) {
+            return None;
+        }
+        match (known[left.0.index()], known[right.0.index()]) {
+            (Passed::Number(0), same) | (same, Passed::Number(0)) => Some(same),
+            (Passed::Param(at), Passed::Number(1)) | (Passed::Number(1), Passed::Param(at)) => {
+                Some(Passed::Next(at))
+            }
+            _ => None,
+        }
+    }
+
+    /// The arm that a local known to be a constructor without fields takes.
+    fn chosen(&self, on: Atom, arms: Range, known: &[Passed]) -> Option<Body> {
+        let Passed::Constructor(ctor) = known[on.0.index()] else {
             return None;
         };
-        let counter = (1..args.len()).find(|&at| count == local(at))?;
-        let TypeShape::Natural { push, .. } =
-            crate::type_shape(program, program.params(scan.function)[counter])
-        else {
-            return None;
-        };
-        (succ == push && args[counter] == local(scan.base + 2)).then_some(counter)
+        let arms = self.program.arms(arms);
+        arms.iter().find(|arm| arm.ctor == ctor).map(|arm| arm.body)
     }
 
     // Match the list and any wrapper around its head. Only the comparison
@@ -236,7 +307,11 @@ impl Ascii<'_> {
         let Expr::Call(compare, args) = p.expr(test) else {
             return None;
         };
-        if p.atoms(args) != [item, local(base)] {
+        let operation = self.operations[compare.index()]?;
+        let ordered = [item, local(base)];
+        let flipped = [local(base), item];
+        let either = matches!(operation, Operation::Equals { .. });
+        if p.atoms(args) != ordered && !(either && p.atoms(args) == flipped) {
             return None;
         }
         Some(Scan {
@@ -244,17 +319,14 @@ impl Ascii<'_> {
             empty,
             rest,
             base,
-            operation: self.operations[compare.index()]?,
+            operation,
             key,
-            branch: Body {
-                bindings: Range::of(0, 0),
-                tail: body.tail,
-            },
+            branch: body,
         })
     }
 
-    /// What a step compares each element with, the body the comparison is
-    /// bound in, and the comparison: a constant bound first, or a parameter
+    /// What a step compares each element with, what follows the comparison,
+    /// and the comparison: a constant bound first, or a parameter
     /// below `arity` taken out of the elements' `wrapper`.
     fn key(
         &self,
@@ -264,7 +336,9 @@ impl Ascii<'_> {
     ) -> Option<(Key, Body, ExprId)> {
         let p = self.program;
         match (p.bindings(body.bindings), wrapper) {
-            (&[limit, test], _) => Some((Key::Literal(literal(p, limit)?), body, test)),
+            (&[limit, test, ..], _) => {
+                Some((Key::Literal(literal(p, limit)?), after(body, 2), test))
+            }
             (&[], Some(ctor)) => {
                 let Expr::Match(on, _) = p.expr(body.tail) else {
                     return None;
@@ -274,10 +348,10 @@ impl Ascii<'_> {
                     return None;
                 }
                 let [unwrapped] = self.ascii_arms(body, on, [ctor])?;
-                let &[test] = p.bindings(unwrapped.bindings) else {
+                let &[test, ..] = p.bindings(unwrapped.bindings) else {
                     return None;
                 };
-                Some((Key::Parameter(at), unwrapped, test))
+                Some((Key::Parameter(at), after(unwrapped, 1), test))
             }
             _ => None,
         }
@@ -491,6 +565,15 @@ impl<'a, 'b> Writer<'a, 'b> {
 
 fn local(index: usize) -> Atom {
     Atom(<Local as crate::index::Id>::at(index))
+}
+
+/// `body` past its first `count` bindings.
+fn after(body: Body, count: usize) -> Body {
+    let range = body.bindings.range();
+    Body {
+        bindings: Range::of(range.start + count, range.len() - count),
+        tail: body.tail,
+    }
 }
 
 fn literal(program: &Program, expr: ExprId) -> Option<u64> {
