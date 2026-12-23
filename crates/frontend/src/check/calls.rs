@@ -565,6 +565,9 @@ impl Checker<'_> {
             .infer
             .unify(join_ty, early_return_ty)
             .map_err(|_| {
+                if self.is_expectation(join) {
+                    return returns::expectation_tries().at(module, span);
+                }
                 let returned = show(self.env.infer.resolve(join_ty), &self.names);
                 returns::body_without_result(&returned).at(module, span)
             })?;

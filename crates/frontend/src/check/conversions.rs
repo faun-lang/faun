@@ -268,10 +268,13 @@ impl Checker<'_> {
             return (!self.is_float(to) && self.has_method(from, "integer_part"))
                 .then_some(Conversion::IntegerPart);
         }
+        // `abs` would fit the types and hide a mistake: a position below zero
+        // would name another element.
         if to == self.prelude.nat {
+            let checked = format!("from_{suffix}");
             return self
-                .has_method(from, "abs")
-                .then_some(Conversion::AbsoluteValue);
+                .has_method(to, &checked)
+                .then(|| Conversion::Checked(format!("{target}.{checked}")));
         }
         self.has_method(to, "wrap")
             .then_some(Conversion::LowBits(number))

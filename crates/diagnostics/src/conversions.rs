@@ -18,7 +18,8 @@ pub enum Conversion {
         method: String,
     },
     IntegerPart,
-    AbsoluteValue,
+    /// The function returns a `Result`.
+    Checked(String),
     /// The type of the bits, such as `U8`.
     LowBits(String),
     /// The value in a `Result`, where the body can use `?`.
@@ -81,8 +82,9 @@ impl Conversion {
             | Self::Splice
             | Self::WrapInOk
             | Self::WrapRecord(_) => Fit::Exact,
-            Self::Rounding { .. } | Self::AbsoluteValue | Self::LowBits(_) => Fit::Lossy,
-            Self::IntegerPart
+            Self::Rounding { .. } | Self::LowBits(_) => Fit::Lossy,
+            Self::Checked(_)
+            | Self::IntegerPart
             | Self::TriedValue
             | Self::ValueOrFallback
             | Self::Parsing(_)
@@ -102,7 +104,7 @@ impl Conversion {
             Self::Method(_) | Self::Function(_) => "convert it".to_owned(),
             Self::Rounding { number, .. } => format!("round it to an `{number}`"),
             Self::IntegerPart => "take its integer part, an `Int` in a `Result`".to_owned(),
-            Self::AbsoluteValue => "take its absolute value".to_owned(),
+            Self::Checked(_) => "convert it, which returns a `Result`".to_owned(),
             Self::LowBits(word) => {
                 let bits = word.trim_start_matches(char::is_alphabetic);
                 format!("keep its low {bits} bits")
@@ -126,10 +128,9 @@ impl Conversion {
     fn around(&self) -> Around {
         match self {
             Self::Method(method) => Around::method(&format!("{method}()")),
-            Self::Function(function) => Around::call(function),
+            Self::Function(function) | Self::Checked(function) => Around::call(function),
             Self::Rounding { number, method } => Around::call(&format!("{number}.{method}")),
             Self::IntegerPart => Around::method("integer_part()"),
-            Self::AbsoluteValue => Around::method("abs()"),
             Self::LowBits(word) => Around::call(&format!("{word}.wrap")),
             Self::TriedValue | Self::ValueOrFallback => Around::method("ok_or(…)"),
             Self::Parsing(number) => Around::call(&format!("{number}.from_str")),

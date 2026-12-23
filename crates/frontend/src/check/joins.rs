@@ -158,6 +158,10 @@ impl Checker<'_> {
         }
     }
 
+    pub(super) fn is_expectation(&self, join: usize) -> bool {
+        matches!(self.work.joins[join].kind, JoinKind::Expect)
+    }
+
     pub(super) fn join_type(&self, join: usize) -> Ty {
         self.work.joins[join].result_ty
     }

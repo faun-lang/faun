@@ -14,6 +14,12 @@ pub fn guard_tries() -> Message {
         .help("match the `Result` in the clause's body")
 }
 
+#[must_use]
+pub fn expectation_tries() -> Message {
+    Message::new("`?` cannot return early from an `expect`")
+        .help("compare the whole `Result`: `result.map(f) == Ok(value)`")
+}
+
 /// A body with a `?` returns `returned`, which is no `Result`.
 #[must_use]
 pub fn body_without_result(returned: &str) -> Message {

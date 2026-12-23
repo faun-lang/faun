@@ -1,0 +1,5 @@
+position : (List(Str), Int) -> Result(Str, _)
+position(names, at) -> names.get(at)
+
+each : List(Int) -> List(Nat)
+each(numbers) -> numbers

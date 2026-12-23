@@ -642,7 +642,8 @@ impl Checker<'_> {
     }
 
     /// Suggest only for a member the program writes, which an operator's or a
-    /// bound's is not. Where a field read names a method that takes only the
+    /// bound's is not, and by its spelling only one that takes as many
+    /// arguments. Where a field read names a method that takes only the
     /// receiver, the suggestion is the call.
     fn similar_member(&self, pending: &PendingMethod, receiver: &Ty) -> Option<String> {
         if !names_member(pending)
@@ -658,8 +659,13 @@ impl Checker<'_> {
         };
         let written = self.symbols.text(pending.name);
         let texts = || members.iter().map(|member| self.symbols.text(*member));
+        let callable = members.iter().filter(|member| {
+            pending.reach != Reach::Called
+                || self.can_take(**member, *receiver, pending.arguments.len())
+        });
+        let callable = callable.map(|member| self.symbols.text(*member));
         let similar =
-            spelling::familiar(written, &texts()).or_else(|| closest(written, texts()))?;
+            spelling::familiar(written, &texts()).or_else(|| closest(written, callable))?;
         let member = *members
             .iter()
             .find(|member| self.symbols.text(**member) == similar)?;
@@ -1060,6 +1066,23 @@ impl Checker<'_> {
                     && matches!(method.source, MethodSource::Definition)
                     && matches!(method.scheme.ty.view(), View::Function(parameters, _) if parameters.len() == 1)
             })
+    }
+
+    /// Whether a call of the member could pass this many arguments beside the
+    /// receiver. A field is not a method, and is never ruled out.
+    fn can_take(&self, member: Symbol, receiver: Ty, arguments: usize) -> bool {
+        let View::Named(owner, _) = receiver.view() else {
+            return true;
+        };
+        let methods = self.env.methods.get(&member).into_iter().flatten();
+        let mut counts = methods
+            .filter(|method| method.owner == owner)
+            .filter_map(|method| match method.scheme.ty.view() {
+                View::Function(parameters, _) => Some(parameters.len()),
+                _ => None,
+            })
+            .peekable();
+        counts.peek().is_none() || counts.any(|count| count == arguments + 1)
     }
 
     /// The type that `receiver` is, where its block has a value of the
