@@ -46,7 +46,7 @@ closing!(handle) -> outcome(handle.close!()).map(|_| {}).map_error(close_error)
 address_of! : Handle => Result(Address, [Other(Nat)])
 address_of!(socket) -> (
   (bytes, answer) = socket.address!([], 28)
-  outcome(answer).map(|_| address_in(bytes)).map_error(|code| Other(code))
+  outcome(answer).map(|_| address_in(bytes)).map_error(Other)
 )
 
 # A socket that `watcher` reports under `key` and whose operations never wait.
@@ -126,17 +126,15 @@ Connections : [Connections].(
   open! : (Connections, Address, Duration) => Result(TcpStream, ConnectError)
   open!(_, address, within) -> (
     deadline = now!({}).shift(within)
-    connecting!(address) is (
-      Error(error) then Error(error)
-      Ok(socket) then reached!(socket, deadline) is (
-        Ok(_) then (
-          wait_again!(socket)
-          Ok(TcpStream(socket))
-        )
-        Error(error) then (
-          socket.close!()
-          Error(error)
-        )
+    socket = connecting!(address)?
+    reached!(socket, deadline) is (
+      Ok(_) then (
+        wait_again!(socket)
+        Ok(TcpStream(socket))
+      )
+      Error(error) then (
+        socket.close!()
+        Error(error)
       )
     )
   )
@@ -361,7 +359,7 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   # Returns another stream of the same connection, so that one can send while
   # the other receives. The connection closes once both are closed.
   duplicate! : WatchedTcpStream => Result(NonblockingTcpStream, [Other(Nat)])
-  duplicate!(WatchedTcpStream(socket)) -> another!(socket).map(NonblockingTcpStream).map_error(|code| Other(code))
+  duplicate!(WatchedTcpStream(socket)) -> another!(socket).map(NonblockingTcpStream).map_error(Other)
 
   # Returns the socket's number, unique among open sockets.
   id : WatchedTcpStream -> Nat
@@ -459,7 +457,7 @@ datagram!(socket) -> (
 Watchers : [Watchers].(
   # Opens a watcher that watches nothing.
   open! : Watchers => Result(Watcher, WatchError)
-  open!(_) -> open_watcher!({}).map(Watcher).map_error(|code| Other(code))
+  open!(_) -> open_watcher!({}).map(Watcher).map_error(Other)
 )
 
 # Reports changes to many things at once: sockets, standard input, requests to
@@ -488,5 +486,5 @@ StopRequests : [StopRequests].(
   # Has the watcher report each request under the key, in place of stopping the
   # program, until the returned value is closed.
   watch_with! : (StopRequests, Watcher, U64) => Result(WatchedStopRequests, WatchError)
-  watch_with!(_, Watcher(queue), key) -> watch_stops!(queue, key).map_error(|code| Other(code))
+  watch_with!(_, Watcher(queue), key) -> watch_stops!(queue, key).map_error(Other)
 )

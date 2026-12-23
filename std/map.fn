@@ -67,7 +67,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # The seed affects neither insertion order nor equality. When the keys come
   # from untrusted input, use a seed from the host's `Entropy`.
   with_seed : U64 -> Map(k, v)
-  with_seed(seed) -> Map({seed: seed, slots: [], index: List.repeat(0, 16), size: 0})
+  with_seed(seed) -> Map({seed, slots: [], index: List.repeat(0, 16), size: 0})
   expect Map.with_seed(7).is_empty()
   expect Map.with_seed(7).insert("a", 1) == Map.of_list([("a", 1)])
 
@@ -112,8 +112,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   insert(Map({seed, slots, index, size}), key, value) -> (
     digest = digest_of(seed, key)
     probed(index, slots, digest, key) is (
-      Found(_, position) then Map({seed: seed, slots: slots.set(position, Filled(key, value)), index: index, size: size})
-      Vacant(place) then added(Map({seed: seed, slots: slots, index: index, size: size}), place, digest, key, value)
+      Found(_, position) then Map({seed, slots: slots.set(position, Filled(key, value)), index, size})
+      Vacant(place) then added(Map({seed, slots, index, size}), place, digest, key, value)
     )
   )
   expect Map.empty.insert("a", 1).insert("b", 2).insert("a", 3).to_list() == [("a", 3), ("b", 2)]
@@ -127,7 +127,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   update(map, key, change) -> (
     Map({seed, slots, index, size}) = map
     slot_of(seed, index, slots, key) is Found(_, position) else return map
-    Map({seed: seed, slots: edited(slots, position, key, change), index: index, size: size})
+    Map({seed, slots: edited(slots, position, key, change), index, size})
   )
   expect Map.of_list([("a", 1)]).update("a", |n| n + 1).update("b", |n| n + 1).to_list() == [("a", 2)]
   # A map kept from before a change still has what it had.
@@ -145,8 +145,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   update_or(Map({seed, slots, index, size}), key, missing, change) -> (
     digest = digest_of(seed, key)
     probed(index, slots, digest, key) is (
-      Found(_, position) then Map({seed: seed, slots: edited(slots, position, key, change), index: index, size: size})
-      Vacant(place) then added(Map({seed: seed, slots: slots, index: index, size: size}), place, digest, key, change(missing))
+      Found(_, position) then Map({seed, slots: edited(slots, position, key, change), index, size})
+      Vacant(place) then added(Map({seed, slots, index, size}), place, digest, key, change(missing))
     )
   )
   expect Map.of_list([("a", 2)]).update_or("a", 10, |n| n + 1).get("a") == Ok(3)
@@ -170,7 +170,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     mask = index_mask(index.size())
     at = U64.wrap(place)
     shifted = closed(seed, index, slots, mask, at, (at + 1) & mask)
-    Map({seed: seed, slots: slots.set(position, Removed), index: shifted, size: size - 1})
+    Map({seed, slots: slots.set(position, Removed), index: shifted, size: size - 1})
   )
   expect Map.of_list([("a", 1), ("b", 2)]).remove("a").to_list() == [("b", 2)]
   expect Map.of_list([("a", 1)]).remove("b").to_list() == [("a", 1)]
@@ -190,7 +190,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # Applies a function to every value, keeping the keys and their order.
   map_values : (Map(k, v), v -> w) -> Map(k, w)
   map_values(Map({seed, slots, index, size}), change) ->
-    Map({seed: seed, slots: slots.map(|slot| value_changed(slot, change)), index: index, size: size})
+    Map({seed, slots: slots.map(|slot| value_changed(slot, change)), index, size})
   expect Map.of_list([("a", 1), ("b", 2)]).map_values(|n| n * 10).to_list() == [("a", 10), ("b", 20)]
   expect Map.of_list([("a", 1)]).map_values(|n| n.inspect()).get("a") == Ok("1")
 
@@ -363,7 +363,7 @@ added : (Map(k, v), Nat, U64, k, v) -> Map(k, v) where
   k.hash_into : (k, Mixer) -> Mixer
 added(Map({seed, slots, index, size}), place, digest, key, value) -> (
   entry = (digest & !index_mask(index.size())) | U64.wrap(slots.size() + 1)
-  resized(Map({seed: seed, slots: slots.append(Filled(key, value)), index: index.set(place, entry), size: size + 1}))
+  resized(Map({seed, slots: slots.append(Filled(key, value)), index: index.set(place, entry), size: size + 1}))
 )
 
 # Once three quarters of the index name slots, removed ones among them,
@@ -380,7 +380,7 @@ resized : Map(k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
 resized(Map({seed, slots, index, size})) if index.size() * 3 < slots.size() * 4 then (
   live = if slots.size() == size then slots else slots.keep_if(is_filled)
   room = if size * 2 < index.size() then index.size() else index.size() * 2
-  Map({seed: seed, slots: live, index: indexed(live, 0, List.repeat(0, room), room, seed), size: size})
+  Map({seed, slots: live, index: indexed(live, 0, List.repeat(0, room), room, seed), size})
 )
 resized(map) -> map
 

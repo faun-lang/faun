@@ -490,7 +490,7 @@ rounded(fmt, negative, mantissa, field, rule) -> (
 bump : (Rounding, Bool, Nat, Nat, Nat) -> Nat
 bump(Toward, _, _, _, _) -> 0
 bump(Down, negative, _, rest, _) -> (negative & (rest > 0)).to_nat()
-bump(Up, negative, _, rest, _) -> (negative.not() & (rest > 0)).to_nat()
+bump(Up, negative, _, rest, _) -> (!negative & (rest > 0)).to_nat()
 bump(Away, _, _, rest, unit) -> (rest * 2 >= unit).to_nat()
 bump(Even, _, whole, rest, unit) -> ((rest * 2 > unit) | ((rest * 2 == unit) & (whole % 2 == 1))).to_nat()
 
@@ -568,7 +568,7 @@ raise(r, s, mp, mm, k, closed, digits)
 
 lower : (Nat, Nat, Nat, Nat, Nat, Bool, Nat) -> (List(Nat), Nat)
 lower(r, s, mp, mm, k, closed, digits)
-  if reaches((r + mp) * 10, s, closed).not() then
+  if !reaches((r + mp) * 10, s, closed) then
     lower(r * 10, s, mp * 10, mm * 10, k - 1, closed, digits)
   else (generate(r, s, mp, mm, closed, digits), k)
 

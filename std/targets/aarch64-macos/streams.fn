@@ -70,7 +70,7 @@ Stdin : [Stdin].(
   # Has the watcher report under the key when there may be something to read,
   # and returns the stream that never waits.
   watch_with! : (Stdin, Watcher, U64) => Result(WatchedStdin, WatchError)
-  watch_with!(_, Watcher(queue), key) -> register_input!(queue, key).map(|_| WatchedStdin).map_error(|code| Other(code))
+  watch_with!(_, Watcher(queue), key) -> register_input!(queue, key).map(|_| WatchedStdin).map_error(Other)
 )
 
 # Standard input that a watcher watches, which never waits. Call `close!` when
