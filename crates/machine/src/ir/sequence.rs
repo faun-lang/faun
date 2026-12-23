@@ -610,13 +610,11 @@ impl Library {
             &[A, W],
             |b| b.yield_(&[buffer, start]),
             |b| {
-                // Scalar copies have no claim range. As in reserved,
-                // ask the doubling helper for half the final length.
-                let rounded = b.binary(Binary::Add, len, one);
-                let half = b.shift(W, super::Direction::Down, rounded, 1);
-                let fresh = b.call_one(grow, &[buffer, start, len, half]);
-                let front = number(b, 0);
-                b.yield_(&[fresh, front]);
+                // Scalar copies have no claim range. The routine makes room
+                // for what it copies beside the total, so none is asked for.
+                let zero = number(b, 0);
+                let fresh = b.call_one(grow, &[buffer, start, len, zero]);
+                b.yield_(&[fresh, zero]);
             },
         );
         [owned[0], owned[1]]
@@ -805,7 +803,7 @@ impl Library {
             .copied_width(element.packed)
             .expect("a fresh buffer is filled here only for an element copied here");
         let total = b.binary(Binary::Add, len, count);
-        let room = room_for(b, total, element.packed);
+        let room = room_for(b, len, total, element.packed);
         let Destination { fresh, capacity } = self.runtime.destination(
             b,
             room,
@@ -1291,12 +1289,6 @@ impl Library {
     /// A buffer nothing else holds with room for `count` more elements of
     /// `element`, which hold no claims, at `end` of the sequence, whose
     /// claim this takes; and where the sequence starts in it.
-    ///
-    /// A buffer moved to is asked for at half what is needed, since one is
-    /// made with as much room again as it is asked for, and the count is
-    /// all this loop adds. A sequence longer than the count is given as
-    /// much room again as it has instead: it may be passed here time after
-    /// time, and room for the count alone would copy it whole each time.
     pub(super) fn reserved(
         &self,
         b: &mut Builder<'_>,
@@ -1310,11 +1302,7 @@ impl Library {
         let one = number(b, 1);
         let moved = |b: &mut Builder<'_>| {
             let total = b.binary(Binary::Add, len, count);
-            let rounded = b.binary(Binary::Add, total, one);
-            let half = b.shift(W, super::Direction::Down, rounded, 1);
-            let doubles = b.compare(Relation::Less, half, len);
-            let asked = b.if_(doubles, &[W], |b| b.yield_(&[len]), |b| b.yield_(&[half]))[0];
-            let fresh = b.call_one(grow, &[buffer, start, len, asked]);
+            let fresh = b.call_one(grow, &[buffer, start, len, total]);
             let front = if back {
                 number(b, 0)
             } else {

@@ -265,8 +265,7 @@ impl Runtime {
         [fresh, at]
     }
 
-    /// A buffer of `layout` with room for `total` elements and as many
-    /// again, and at least [`MINIMUM_CAPACITY`], holding the `len` elements
+    /// A buffer of `layout` with `room`, holding the `len` elements
     /// from `start` of `object` where `placed` says, with claims to what
     /// they hold; the `total` less `len` beside them are counted as holding
     /// claims and free to write. `object` is given up.
@@ -522,12 +521,17 @@ pub(super) fn copy_run(
     });
 }
 
-/// Room for `total` elements and as many again, and at least
-/// [`MINIMUM_CAPACITY`].
-pub(super) fn room_for(b: &mut Builder<'_>, total: ValueId, element: &Packed) -> ValueId {
-    let two = number(b, 2);
-    let doubled = b.binary(Binary::Mul, total, two);
-    least_room(b, doubled, element)
+/// Room for `total` elements, `len` of them copied from a smaller buffer,
+/// and for as many again as are copied. So a sequence grown many times is
+/// copied a bounded number of times, and one written once has no spare room.
+pub(super) fn room_for(
+    b: &mut Builder<'_>,
+    len: ValueId,
+    total: ValueId,
+    element: &Packed,
+) -> ValueId {
+    let room = b.binary(Binary::Add, total, len);
+    least_room(b, room, element)
 }
 
 /// `capacity`, or what the smallest buffer has room for where that is more.
@@ -991,8 +995,7 @@ pub(super) fn define_copies(program: &mut Program, runtime: Runtime, reversed: &
 ///
 /// One nothing else holds with that room is written in place, giving up
 /// whatever claims a longer sequence left there. Otherwise its elements are
-/// copied to the end of one with as much room again, and at least
-/// [`MINIMUM_CAPACITY`], as a push would.
+/// copied to the end of one with the room [`room_for`] gives, as a push would.
 pub(super) fn define_room(
     program: &mut Program,
     id: FunctionId,
@@ -1084,9 +1087,8 @@ fn reuse_front(
 /// One nothing else holds with that room is written in place, giving up
 /// whatever claims a longer sequence left there. Otherwise its elements are
 /// moved to the front if a discarded prefix can hold them, or copied
-/// to the start of one with as much room again after, and at least
-/// [`MINIMUM_CAPACITY`], so a run of appends copies each element a bounded
-/// number of times.
+/// to the start of one with the room [`room_for`] gives, so a run of appends
+/// copies each element a bounded number of times.
 pub(super) fn define_after(
     program: &mut Program,
     id: FunctionId,
@@ -1510,7 +1512,7 @@ fn define_begin(
         let (object, total) = (args[0], args[1]);
         let room = Room {
             total,
-            capacity: room_for(b, total, layout.element.packed),
+            capacity: least_room(b, total, layout.element.packed),
         };
         let none = number(b, 0);
         let [fresh, _] = runtime.placed(b, room, none, layout, placed);
@@ -1547,7 +1549,7 @@ pub(super) fn define_grow(
         }
         let room = Room {
             total: args[3],
-            capacity: room_for(b, args[3], layout.element.packed),
+            capacity: room_for(b, sequence.len, args[3], layout.element.packed),
         };
         if placed == Placed::AtStart
             && let Some(extend) = runtime.extend
