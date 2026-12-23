@@ -201,6 +201,10 @@ impl<'a> Nest<'a> {
                     self.flatten(definitions, (part, times.wrapping_mul(by)), depth, terms);
                 }
             }
+            // A multiple of what is known further out is known there too.
+            Some(parts) if matches!(parts[..], [(from, _)] if self.depth[from.index()] < depth) => {
+                terms.push((parts[0].0, times.wrapping_mul(parts[0].1)));
+            }
             // A conversion that keeps every bit is written again for free.
             Some(parts) if matches!(definitions.op(value), Some(Op::Convert { .. })) => {
                 terms.push((parts[0].0, times));

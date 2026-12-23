@@ -935,15 +935,34 @@ enum Addressed {
     FromAStart,
     /// The same, summing `start + at` too.
     AndSumsTheIndex,
+    /// At `table + (start * 2 + at) * 2`.
+    FromARow,
+    /// At `table + (step * 2 + at) * 2`, for the step of this round.
+    FromItsStep,
     /// At `table + at * 2`.
     FromItsTable,
+}
+
+impl Addressed {
+    fn index(self, b: &mut Builder, start: ValueId, at: ValueId, step: ValueId) -> ValueId {
+        let row = match self {
+            Self::FromItsTable => return at,
+            Self::FromAStart | Self::AndSumsTheIndex => {
+                return b.binary(Binary::Add, start, at);
+            }
+            Self::FromARow => start,
+            Self::FromItsStep => step,
+        };
+        let first = b.shift(Class::Word, super::Direction::Up, row, 1);
+        b.binary(Binary::Add, first, at)
+    }
 }
 
 /// The sum of the elements a loop reads at 0, 1, 3 and 6 past the first:
 /// steps that change, so that no address is stepped in the index's place.
 fn elements(reads: Addressed) -> Program {
     let (mut p, main) = Program::new("main");
-    let table: Vec<u8> = (1..=10_u16).flat_map(u16::to_le_bytes).collect();
+    let table: Vec<u8> = (1..=16_u16).flat_map(u16::to_le_bytes).collect();
     let table = p.intern(&table);
     p.define(main, |b, _| {
         let table = b.address_of(table);
@@ -958,12 +977,7 @@ fn elements(reads: Addressed) -> Program {
             let ten = b.constant(Class::Word, 10);
             let done = b.compare(Relation::Equal, at, ten);
             b.exit_if(done, |b| b.break_(&[sum]));
-            let index = match reads {
-                Addressed::FromItsTable => at,
-                Addressed::FromAStart | Addressed::AndSumsTheIndex => {
-                    b.binary(Binary::Add, start, at)
-                }
-            };
+            let index = reads.index(b, start, at, step);
             let offset = b.shift(Class::Word, super::Direction::Up, index, 1);
             let address = b.binary(Binary::Add, table, offset);
             let address = b.convert(Class::Address, address);
@@ -1016,13 +1030,28 @@ fn an_element_is_read_from_a_base_outside_the_loop() {
     assert_eq!(sums_a_round(&based) + 1, sums_a_round(&source));
 }
 
-/// An index read besides is summed all the same, and a table alone is
-/// already one register.
+/// Where a row starts is a multiple worked out in the loop of a number that
+/// is not.
+#[test]
+fn a_multiple_of_what_is_outside_the_loop_joins_the_base() {
+    let source = elements(Addressed::FromARow);
+    validate(&source).unwrap();
+    let based = super::hoist_bases(&source).expect("a table and a row to sum");
+    let based = super::prune(&based);
+    validate(&based).unwrap();
+    assert_eq!(returned(&source, source.entry()), [30_u8.into()]);
+    assert_eq!(returned(&based, based.entry()), [30_u8.into()]);
+    assert_eq!(sums_a_round(&based) + 1, sums_a_round(&source));
+}
+
+/// An index read besides is summed all the same, a table alone is already
+/// one register, and a multiple of what a round changes is in no base.
 #[test]
 fn an_address_with_no_sum_to_save_stays() {
     for (reads, sum) in [
         (Addressed::AndSumsTheIndex, 22 + 18_u8),
         (Addressed::FromItsTable, 14),
+        (Addressed::FromItsStep, 34),
     ] {
         let source = elements(reads);
         assert_eq!(returned(&source, source.entry()), [sum.into()]);

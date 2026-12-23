@@ -1544,7 +1544,9 @@ impl Pass<'_> {
     fn write_sum(&self, b: &mut Builder, ops: &[Op], results: &[ValueId]) -> Option<usize> {
         let helper = self.take_sum?;
         let sum = self.sum_inputs(ops)?;
-        let value = Library::take_sum(b, helper, self.value(sum.left), self.value(sum.right));
+        let value = self
+            .library
+            .take_sum(b, helper, self.value(sum.left), self.value(sum.right));
         self.mapped(results[0], value);
         Some(sum.releases)
     }

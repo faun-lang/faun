@@ -320,38 +320,35 @@ impl Map {
         self.record(p, k, *load, out)
     }
 
-    fn check_span(&self, b: &mut Builder, mut bad: ValueId, n: ValueId) -> ValueId {
+    fn check_span(&self, b: &mut Builder, refused: &mut Vec<ValueId>, n: ValueId) {
         if self.paired || self.expands {
             // Both the input counter and the byte span must fit one word.
             let bits = super::floats::scale(self.walk.format.unwrap()) + 1;
             let max = b.constant(W, u64::MAX >> bits);
-            let overflow = b.compare(Relation::Less, max, n);
-            bad = b.binary(Binary::Or, bad, overflow);
+            refused.push(b.compare(Relation::Less, max, n));
         }
-        bad
     }
 
     pub(super) fn limit_run(
         &self,
         r: &Rebuild<'_>,
         b: &mut Builder,
-        mut bad: ValueId,
+        refused: &mut Vec<ValueId>,
         mut n: ValueId,
-    ) -> (ValueId, ValueId) {
-        bad = self.check_span(b, bad, n);
+    ) -> ValueId {
+        self.check_span(b, refused, n);
         if self.clamps.is_empty() {
-            return (bad, n);
+            return n;
         }
         for limit in &self.clamps {
             match *limit {
                 Limit::Lower(at, min) => {
-                    let below = b.compare(Relation::Less, r.value(at), r.value(min));
-                    bad = b.binary(Binary::Or, bad, below);
+                    refused.push(b.compare(Relation::Less, r.value(at), r.value(min)));
                 }
                 Limit::Even(at) => {
                     let low = b.convert(Class::fixed(1), r.value(at));
-                    let low = b.convert(W, low);
-                    bad = b.binary(Binary::Or, bad, low);
+                    let one = b.constant(W, 1);
+                    refused.push(b.compare(Relation::Equal, low, one));
                 }
                 Limit::Half(at, max) | Limit::Upper(at, max) => {
                     let room = b.binary_at(W, Binary::Monus, r.value(max), r.value(at));
@@ -374,8 +371,8 @@ impl Map {
         let mask = b.constant(W, !(self.lanes() - 1));
         let n = b.binary(Binary::And, n, mask);
         let zero = b.constant(W, 0);
-        let empty = b.compare(Relation::Equal, n, zero);
-        (b.binary(Binary::Or, bad, empty), n)
+        refused.push(b.compare(Relation::Equal, n, zero));
+        n
     }
 }
 fn identity(p: &Program, region: RegionId, value: ValueId) -> bool {

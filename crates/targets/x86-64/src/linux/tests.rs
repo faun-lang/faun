@@ -81,10 +81,10 @@ fn ladder_code_size_ratchets() {
             ("the count", 0),
             ("the count and a constant", 0),
             ("the low bits of a sum", 0),
-            ("the count under a guard", 6),
-            ("the count and more", 6),
-            ("a shared intermediate", 32),
-            ("a count down", 39),
+            ("the count under a guard", 0),
+            ("the count and more", 0),
+            ("a shared intermediate", 0),
+            ("a count down", 7),
             ("a greeting", 45),
         ]
     );
@@ -885,6 +885,68 @@ fn a_choice_of_zero_reads_the_flags_of_its_comparison() {
         "{code:?}"
     );
     assert_eq!(shared::execute(&program), (10, String::new()));
+}
+
+/// `(x & 1 == 1 | x & 2 < 2) & x & 4 == 4` of each `x` below eight, as the
+/// bits of a status. Where `kept`, the second comparison is read again.
+fn asks_three_things(kept: bool) -> faun_machine::ir::Program {
+    use faun_machine::ir::{Binary, Class, Program, Relation};
+
+    let (mut source, main) = Program::new("main");
+    let asks = source.declare("asks", &[Class::Word], &[Class::Word]);
+    source.define(asks, |b, params| {
+        let mut asked = |bit, relation| {
+            let bit = b.constant(Class::Word, bit);
+            let read = b.binary(Binary::And, params[0], bit);
+            b.compare(relation, read, bit)
+        };
+        let odd = asked(1, Relation::Equal);
+        let low = asked(2, Relation::Less);
+        let high = asked(4, Relation::Equal);
+        let either = b.binary(Binary::Or, odd, low);
+        let all = b.binary(Binary::And, either, high);
+        let [yes, no] = [1, 0].map(|answer| {
+            move |b: &mut faun_machine::ir::Builder<'_>| {
+                let answer = b.constant(Class::Word, answer);
+                b.yield_(&[answer]);
+            }
+        });
+        let answer = b.if_(all, &[Class::Word], yes, no)[0];
+        let again = if kept {
+            low
+        } else {
+            b.constant(Class::Word, 0)
+        };
+        let answer = b.binary(Binary::Xor, answer, again);
+        b.ret(&[answer]);
+    });
+    source.define(main, |b, _| {
+        let mut status = b.constant(Class::Word, 0);
+        for x in 0..8 {
+            let [x, by] = [x, 1 << x].map(|number| b.constant(Class::Word, number));
+            let answer = b.call(asks, &[x])[0];
+            let bit = b.binary(Binary::Mul, answer, by);
+            status = b.binary(Binary::Add, status, bit);
+        }
+        b.ret(&[status]);
+    });
+    TARGET.prepare(&source).unwrap()
+}
+
+/// Four, five and seven answer yes: six is neither odd nor without its
+/// second bit. That bit is missing from 0, 1, 4 and 5.
+#[test]
+fn joined_comparisons_are_asked_in_turn() {
+    for (kept, status) in [(false, 0b1011_0000), (true, 0b1011_0000 ^ 0b0011_0011)] {
+        let program = asks_three_things(kept);
+        assert_eq!(shared::execute(&program).0, status);
+        let allocated = allocate(&program).unwrap();
+        let written = allocated
+            .instructions()
+            .iter()
+            .any(|inst| matches!(inst, crate::machine::Inst::SetIf { .. }));
+        assert_eq!(written, kept);
+    }
 }
 
 #[test]

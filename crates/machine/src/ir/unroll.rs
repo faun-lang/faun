@@ -27,7 +27,7 @@ use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
 /// The most rounds written out, the last of which only leaves.
-const MOST_ROUNDS: usize = 10;
+pub(super) const MOST_ROUNDS: usize = 10;
 
 /// The most instructions the rounds of one loop may come to, without the
 /// constants and what is worked out from them.
@@ -124,7 +124,7 @@ impl Deciding {
 
 /// Whether `op` adds to a buffer. Room for what a loop adds is found once
 /// for the loop, which rounds written out would each ask for again.
-const fn grows(op: &Op) -> bool {
+pub(super) const fn grows(op: &Op) -> bool {
     matches!(
         op,
         Op::BufferPush { .. }

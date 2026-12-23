@@ -167,16 +167,16 @@ struct Carried {
 
 /// A test a round makes before its work: a region ending in a branch, one
 /// arm of which leaves the loop and the other holds the rest of the round.
-struct Test {
+pub(super) struct Test {
     region: RegionId,
-    condition: ValueId,
+    pub(super) condition: ValueId,
     /// What the branch answers.
     results: Vec<ValueId>,
     leaving: RegionId,
-    staying: RegionId,
+    pub(super) staying: RegionId,
     /// Whether the arm that leaves is the one taken where the condition
     /// holds.
-    leaves_first: bool,
+    pub(super) leaves_first: bool,
 }
 
 struct Plan {
@@ -453,7 +453,7 @@ fn worth(written: &Written<'_>, op: &Op) -> usize {
 
 /// The tests the round of `body` makes before its work, outermost first,
 /// and the region of the work.
-fn tests(source: &Program, body: RegionId) -> (Vec<Test>, RegionId) {
+pub(super) fn tests(source: &Program, body: RegionId) -> (Vec<Test>, RegionId) {
     let mut tests = Vec::new();
     let mut region = body;
     while let Some(test) = test(source, region, region == body) {

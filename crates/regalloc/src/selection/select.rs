@@ -12,6 +12,7 @@ use faun_machine::ir::{
 };
 
 use super::addresses::linear_step;
+use super::in_turn::Asked;
 use super::{BlockDraft, Callee, Draft, Function, Immediate, Inst, Lends, Opcode, append, rounds};
 use crate::FunctionId as Owner;
 use crate::registers::{
@@ -108,6 +109,8 @@ pub struct Selector<'a, M: Machine> {
     pub preheaders: Vec<Option<BlockId>>,
     /// The block before the innermost loop each block is in, by block.
     pub loop_preheaders: Vec<Option<BlockId>>,
+    /// How often each value of the program is read.
+    pub(super) uses: Vec<usize>,
     indexed: Indexed,
     rotates: rotates::Plan,
     /// An entry is true where an enclosing comparison has already bounded
@@ -739,13 +742,13 @@ impl<'a, M: Machine> Selector<'a, M> {
 
     fn new(source: &'a Program, machine: M) -> Result<Self, String> {
         let mut widths = Self::widths(source)?;
+        let uses = source.use_counts();
         let (indexed, rotates, passed_to_blocks) = {
             let read = Reads::collect(source, &mut widths);
-            let uses = source.use_counts();
             let indexed = Indexed::of::<M>(source, &read, &uses);
             (
                 indexed,
-                read.candidates.plan(M::WORD_BITS, uses),
+                read.candidates.plan(M::WORD_BITS, uses.clone()),
                 read.passed,
             )
         };
@@ -755,6 +758,7 @@ impl<'a, M: Machine> Selector<'a, M> {
             draft: Draft::new(widths),
             preheaders: Vec::new(),
             loop_preheaders: Vec::new(),
+            uses,
             indexed,
             whole: faun_machine::ir::conversions_taking_nothing(source),
             forwarded: vec![None; source.values_count()],
@@ -1480,21 +1484,19 @@ impl<M: Machine> Selector<'_, M> {
                             M::NAME
                         ));
                     }
+                    let condition = self.vreg(condition);
+                    let asked = self.take_asked(block, condition);
+                    let joins = asked.as_ref().map_or(0, Asked::joins);
+                    let nexts: Vec<_> = (0..joins).map(|_| self.split(block, &[])).collect();
                     let then_target = self.block(owner, then_params);
                     let else_target = self.block(owner, else_params);
                     let join = self.result_block(owner, results);
                     self.set_preheaders(join, flow.preheader, flow.loop_preheader);
-                    self.terminate(
-                        block,
-                        Terminator::Branch {
-                            condition: self.vreg(condition),
-                            allowed: M::GPRS,
-                            then_target,
-                            then_args: Range::EMPTY,
-                            else_target,
-                            else_args: Range::EMPTY,
-                        },
-                    );
+                    let sides = [then_target, else_target];
+                    match asked {
+                        Some(asked) => self.ask(block, &nexts, &asked, sides),
+                        None => self.branch(block, condition, sides),
+                    }
                     self.region(
                         owner,
                         then_region,

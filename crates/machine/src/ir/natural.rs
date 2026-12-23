@@ -507,9 +507,11 @@ impl Library {
         Some(f)
     }
 
-    // The carry and either tag lead to the same call. On the other path
-    // both operands are immediate, so neither has a claim to release.
+    /// Two immediates below a quarter of the words sum to an immediate, so
+    /// only larger or named operands call the helper. On the other path
+    /// neither operand has a claim to release.
     pub(super) fn take_sum(
+        &self,
         b: &mut Builder<'_>,
         helper: FunctionId,
         a: ValueId,
@@ -518,11 +520,9 @@ impl Library {
         let x = b.convert(W, a);
         let y = b.convert(W, c);
         let sum = add(b, x, y);
-        let over = lt(b, sum, x);
-        let both = b.binary(Binary::Or, x, y);
-        let named = is_object(b, both);
-        let named = b.convert(W, named);
-        let slow = add(b, named, over);
+        let both = self.together(b, x, y);
+        let both = self.rotated(b, both);
+        let slow = b.shift(W, Direction::Down, both, self.top_bit() - 1);
         b.if_(
             slow,
             &[A],
@@ -588,8 +588,8 @@ impl Library {
         })[0]
     }
 
-    /// A doubled immediate fits after multiplication exactly when it is at most
-    /// the maximum word divided by the factor.
+    /// An immediate fits after multiplication exactly when, doubled, it is at
+    /// most the maximum word divided by the factor.
     pub(super) fn scaled(
         &self,
         b: &mut Builder<'_>,
@@ -604,11 +604,9 @@ impl Library {
         }
         let top = (self.half - 1) * 2 + 1;
         let x = b.convert(W, other);
-        let most = b.constant(W, top / factor);
-        let over = lt(b, most, x);
-        let named = is_object(b, other);
-        let named = b.convert(W, named);
-        let slow = add(b, named, over);
+        let most = b.constant(W, top / factor / 2);
+        let number = self.rotated(b, other);
+        let slow = lt(b, most, number);
         b.if_(
             slow,
             &[A],
@@ -638,11 +636,9 @@ impl Library {
         // A named operand sets the low bit of both together, and a large one
         // puts them past twice the root.
         let both = b.binary(Binary::Or, x, y);
-        let most = number(b, 2 * root - 1);
-        let over = lt(b, most, both);
-        let named = is_object(b, both);
-        let named = b.convert(W, named);
-        let slow = add(b, named, over);
+        let most = number(b, root - 1);
+        let both = self.rotated(b, both);
+        let slow = lt(b, most, both);
         b.if_(
             slow,
             &[A],
@@ -728,13 +724,31 @@ impl Library {
         }
     }
 
+    /// The bits of two encoded numbers together. One known to be an immediate
+    /// below a quarter of the words sets neither the tag nor the top bit, so
+    /// it is left out.
+    fn together(&self, b: &mut Builder<'_>, x: ValueId, y: ValueId) -> ValueId {
+        let sets_neither = |value: ValueId| {
+            b.constant_value(value)
+                .is_some_and(|number| number < self.half && number % 2 == 0)
+        };
+        match [x, y].map(sets_neither) {
+            [_, true] => x,
+            [true, false] => y,
+            [false, false] => b.binary(Binary::Or, x, y),
+        }
+    }
+
+    fn top_bit(&self) -> u16 {
+        u16::try_from(self.half.ilog2()).expect("a word's bits fit u16")
+    }
+
     /// `value` with its tag moved to the top bit: an immediate's number, and
     /// more than any immediate's for an object.
     fn rotated(&self, b: &mut Builder<'_>, value: ValueId) -> ValueId {
         let encoded = b.convert(W, value);
         let number = b.shift(W, Direction::Down, encoded, 1);
-        let top = u16::try_from(self.half.ilog2()).expect("a word's bits fit u16");
-        let tag = b.shift(W, Direction::Up, encoded, top);
+        let tag = b.shift(W, Direction::Up, encoded, self.top_bit());
         b.binary(Binary::Or, number, tag)
     }
 
