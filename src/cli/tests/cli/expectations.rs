@@ -589,7 +589,7 @@ const FINDING: &str = "\
 nums = [3, 1, 2]
 count = 2
 
-find : (List(Nat), Nat) -> Result(Nat, [NotFound])
+find : (List(Nat), Nat) -> Result(Nat, [Missing])
 find(xs, wanted) -> xs.find(|x| x == wanted)
 
 ";
@@ -665,7 +665,7 @@ expect find(nums, 7).is_ok() & nums.size() > 5
        |    |        |       | ~~~~~~~~~~~~~~~
        |    |        False   | (not evaluated)
        |    [3, 1, 2]        False
-       Error(NotFound)",
+       Error(Missing)",
         "\
 expect !(count == 2 | nums.is_empty())
        | |     |    | ~~~~~~~~~~~~~~~
@@ -676,7 +676,7 @@ expect find(nums, 9) is Ok(n) & n > 3
        |    |        |        | ~~~~~
        |    |        False    | (not evaluated)
        |    [3, 1, 2]         False
-       Error(NotFound)",
+       Error(Missing)",
         "\
 expect find(nums, 3) is (
        |    |
