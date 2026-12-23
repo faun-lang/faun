@@ -111,20 +111,38 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # A missing key leaves the map unchanged. Use `update_or` to bind a
   # missing key.
   update : (SortedMap(k, v), k, v -> v) -> SortedMap(k, v) where Ordered(k)
-  update(map, key, change) -> get(map, key).map(|value| insert(map, key, change(value))).ok_or(map)
+  update(Tip, _, _) -> Tip
+  update(Bin(left, found, value, right, depth), key, change) -> key.compare(found) is (
+    Lt then Bin(update(left, key, change), found, value, right, depth)
+    Eq then Bin(left, key, change(value), right, depth)
+    Gt then Bin(left, found, value, update(right, key, change), depth)
+  )
   expect SortedMap.of_list([(1, 10)]).update(1, |n| n + 1).update(2, |n| n + 1).to_list() == [(1, 11)]
+  # A map kept from before a change still has what it had.
+  expect (
+    before = SortedMap.of_list([(2, [2]), (1, [1]), (3, [3])])
+    after = before.update(1, .append(0)).update(3, .append(0))
+    before.values() == [[1], [2], [3]] & after.values() == [[1, 0], [2], [3, 0]]
+  )
 
   # Returns the map with `key` bound to `change(value)` if the key exists
   # or to `change(missing)` if it is absent.
   #
   # See also `update`.
   update_or : (SortedMap(k, v), k, v, v -> v) -> SortedMap(k, v) where Ordered(k)
-  update_or(map, key, missing, change) -> insert(map, key, change(get(map, key).ok_or(missing)))
+  update_or(map, key, missing, change) ->
+    if contains(map, key) then update(map, key, change)
+    else insert(map, key, change(missing))
   expect SortedMap.of_list([("a", 2)]).update_or("a", 10, |n| n + 1).get("a") == Ok(3)
   expect SortedMap.empty.update_or("a", 10, |n| n + 1).get("a") == Ok(11)
 
   expect SortedMap.of_list([(2, [1])]).update_or(1, [], |xs| [0, *xs]).update_or(2, [], |xs| [0, *xs]).to_list() == [(1, [0]), (2, [0, 1])]
   expect SortedMap.empty.update_or("a", 0, |n| n + 1).get("a") == Ok(1)
+  expect (
+    before = SortedMap.of_list([(1, [1])])
+    after = before.update_or(1, [], .append(2)).update_or(2, [], .append(3))
+    before.to_list() == [(1, [1])] & after.to_list() == [(1, [1, 2]), (2, [3])]
+  )
 
   # Returns the map without the key and its value.
   #
