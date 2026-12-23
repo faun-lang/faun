@@ -148,16 +148,37 @@ pub(super) fn inline_loops(program: &mut Program) {
         if loops.is_empty() {
             return;
         }
-        rewrite(
-            program,
-            Some(inlining),
-            Rules::Inline,
-            FoldLimits::default(),
-            Some(&loops),
-        );
-        resimplify(program, &loops);
-        super::sweep::sweep(program);
+        expand(program, inlining, &loops);
     }
+}
+
+/// Copy each helper that came down to a few operations wherever it is
+/// called. The first pass left it a call because it had yet to be given the
+/// values its callers hand it.
+pub(super) fn inline_small(program: &mut Program) {
+    let limits = InlineLimits::for_program(program);
+    let limits = InlineLimits {
+        max_callee: limits.small_callee,
+        ..limits
+    };
+    let recognised = program.recognised().clone();
+    let Some(inlining) = Inlining::for_loops(program, limits, &recognised) else {
+        return;
+    };
+    let callers = inlining.callers(program, &recognised);
+    if !callers.is_empty() {
+        expand(program, inlining, &callers);
+    }
+}
+
+/// Give `callers` the helpers `inlining` permits, simplify what came of
+/// them, and drop the helpers nothing calls any more.
+fn expand(program: &mut Program, inlining: Inlining, callers: &[FnId]) {
+    let rules = Rules::Inline;
+    let limits = FoldLimits::default();
+    rewrite(program, Some(inlining), rules, limits, Some(callers));
+    resimplify(program, callers);
+    super::sweep::sweep(program);
 }
 
 pub(super) fn reinline(program: &mut Program, changed: &[FnId]) {
