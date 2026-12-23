@@ -13,6 +13,8 @@ use crate::hir as h;
 use crate::modules::LoadedProgram;
 use crate::typed;
 use crate::{ModuleId, Symbol};
+use faun_diagnostics::programs::{empty_file, main_signature, main_without_clause};
+use faun_diagnostics::standard::{host_without_start, start_without_main};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostIds {
@@ -123,16 +125,15 @@ pub(crate) fn start(
         .host()
         .start
         .and_then(find)
-        .ok_or_else(|| Diagnostic::new("the host module needs to define `start!`"))?;
+        .ok_or_else(host_without_start)?;
     let View::Function(&[main_ty], returns) = start.scheme.ty.view() else {
-        return Err(Diagnostic::new("`start!` needs to take a `main!` alone"));
+        return Err(start_without_main());
     };
     let written = find(main.symbol).expect("a `main!` with a clause is checked");
     let span = written.span;
     if !written.scheme.variables.is_empty() || written.scheme.ty != main_ty {
         let ty = crate::check::written(main_ty, &cx.symbols);
-        let message = format!("`main!` needs the signature `main! : {ty}`");
-        return Err(cx.diagnostic(main.module, span, message));
+        return Err(main_signature(&ty).at_source(cx.source(main.module), span));
     }
     let mut expr = |ty, kind| typed::Expr {
         site: cx.sites.fresh(),
@@ -196,12 +197,20 @@ impl Main {
     /// A library has no `main!`, so this returns `None`.
     ///
     /// # Errors
-    /// Rejects a `main!` declaration without a clause.
+    /// Rejects a `main!` declaration without a clause, and an entry that
+    /// declares nothing.
     ///
     /// # Panics
     /// Panics if the entry module has no source.
     pub fn find_in(program: &LoadedProgram) -> Result<Option<Self>, Diagnostic> {
         let module = program.module(program.entry);
+        let file = program
+            .sources
+            .get(module.source)
+            .expect("a loaded module has a source");
+        if module.syntax.items.is_empty() {
+            return Err(empty_file().at_source(file, Span::default()));
+        }
         let Some(symbol) = program
             .symbols
             .find("main!")
@@ -209,10 +218,6 @@ impl Main {
         else {
             return Ok(None);
         };
-        let file = program
-            .sources
-            .get(module.source)
-            .expect("a loaded module has a source");
         let source = file.text();
         let is_main = |name: &crate::ast::Name| name.text(source) == "main!";
         let mut named = None;
@@ -237,9 +242,7 @@ impl Main {
             named = named.or_else(|| name.filter(is_main));
         }
         let named = named.expect("a module declares or imports each of its names");
-        Err(Diagnostic::new("`main!` needs a clause in this module")
-            .at(file, named.0)
-            .help("write a clause: `main!(host) -> …`"))
+        Err(main_without_clause().at_source(file, named.0))
     }
 }
 

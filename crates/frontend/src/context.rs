@@ -40,15 +40,6 @@ impl Context {
         self.host.as_ref().expect("the host is loaded")
     }
 
-    /// Places a message at a span in a loaded module.
-    ///
-    /// # Panics
-    /// Panics if `module` is outside this program.
-    #[must_use]
-    pub fn diagnostic(&self, module: ModuleId, span: Span, message: String) -> Diagnostic {
-        Diagnostic::new(message).at(self.source(module), span)
-    }
-
     pub(crate) fn take_warnings(&mut self) -> Vec<Diagnostic> {
         std::mem::take(&mut self.warnings)
             .into_diagnostics(&self.package, |module| self.source(module))

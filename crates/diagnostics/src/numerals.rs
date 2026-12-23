@@ -5,9 +5,9 @@ use crate::diagnostic::{Advised, Message, ModuleSite, PassError, Piece, Rewrite,
 use crate::methods::{add_bound, any_type};
 use crate::types::MISMATCHED;
 
-pub const NUMERAL_NOTE: &str = "a number is a `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`";
+pub(crate) const NUMERAL_NOTE: &str = "a number is a `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`";
 
-pub const DECIMAL_NOTE: &str =
+pub(crate) const DECIMAL_NOTE: &str =
     "a number with a decimal point or an exponent is an `F32` or an `F64`";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

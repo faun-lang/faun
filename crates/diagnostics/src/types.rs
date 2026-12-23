@@ -1,14 +1,16 @@
 //! Types that differ, and why one was expected.
 
-use crate::diagnostic::{Advised, Message, ModuleSite, PassError, counted};
+use crate::diagnostic::{
+    Advised, Message, ModuleSite, PassError, Piece, Rewrite, Types, counted, with_article,
+};
 
 pub(crate) const MISMATCHED: &str = "mismatched types";
 
 const UNIT_BLOCK_NOTE: &str = "a block ending in a binding or an early-return line returns `{}`";
 
 #[must_use]
-pub fn mismatch(expected: String, found: String) -> Message {
-    Message::from(MISMATCHED).expected_found(expected, found)
+pub fn mismatch(types: Types) -> Message {
+    Message::from(MISMATCHED).types(types)
 }
 
 /// Why two types cannot be one.
@@ -56,6 +58,8 @@ pub fn conflict(conflict: Conflict) -> Message {
 pub fn because_of_conflict(error: PassError, conflict: Conflict) -> PassError {
     match conflict {
         Conflict::Incompatible => error,
+        Conflict::ContainsItself => wrong_title(error, "this value's type would contain itself")
+            .note("`_` stands for a type that is not known yet"),
         _ => error.note(conflict.text()),
     }
 }
@@ -120,48 +124,108 @@ pub enum Expectation {
     CopiedList,
     /// A value that `*` copies into a record.
     CopiedRecord,
-    /// A match that is a whole line and gives no value.
-    StandaloneMatch,
+    /// A branch of an `if` or an `is` that is a whole line.
+    NoValue,
 }
 
 #[must_use]
 pub fn because(error: PassError, expectation: Expectation) -> PassError {
     match expectation {
-        Expectation::IfCondition => error.note("an `if` condition is a `Bool`"),
-        Expectation::Guard => error.note("a guard is a `Bool`"),
-        Expectation::Expect => error.note("`expect` takes a `Bool`"),
-        Expectation::QuestionMark => error.unrewritten().note("`?` takes a `Result`"),
-        Expectation::CopiedList => error.note("`*` in a list copies the elements of another list"),
-        Expectation::CopiedRecord => {
-            error.note("`*` in a record copies the fields of another record")
-        }
-        Expectation::StandaloneMatch => {
-            error.note("each arm in a standalone match either returns early or produces `{}`")
+        Expectation::IfCondition => titled(error, "this condition is not a `Bool`")
+            .unwrap_or_else(|error| error.note("an `if` condition is a `Bool`")),
+        Expectation::Guard => titled(error, "this guard is not a `Bool`")
+            .unwrap_or_else(|error| error.note("a guard is a `Bool`")),
+        Expectation::Expect => titled(error, "this expectation is not a `Bool`")
+            .unwrap_or_else(|error| error.note("`expect` takes a `Bool`")),
+        Expectation::QuestionMark => titled(error, "the value before `?` is not a `Result`")
+            .unwrap_or_else(|error| error.note("`?` takes a `Result`"))
+            .unrewritten(),
+        Expectation::CopiedList => wrong_title(error, "the value after `*` is not a list")
+            .note("`*` in a list copies the elements of another list"),
+        Expectation::CopiedRecord => wrong_title(error, "the value after `*` is not a record")
+            .note("`*` in a record copies the fields of another record"),
+        Expectation::NoValue => {
+            let ModuleSite { module, span } = error.at;
+            let bound = Rewrite {
+                help: "bind it to `_`".to_owned(),
+                code: vec![Piece::text("(_ = "), Piece::Source(span), Piece::text(")")],
+            };
+            Message::from("this branch's result is discarded")
+                .label("unused")
+                .note("nothing reads the value of an `if` or an `is` on a line of its own")
+                .at(module, span)
+                .rewritten(bound)
         }
     }
 }
 
-/// Where a signature writes a type.
+/// [`titled`], or the error as it was.
+fn wrong_title(error: PassError, title: impl Into<String>) -> PassError {
+    titled(error, title).unwrap_or_else(|error| error)
+}
+
+/// Say what has the wrong type, in an error that says only that types differ.
+fn titled(error: PassError, title: impl Into<String>) -> Result<PassError, PassError> {
+    if error.message == MISMATCHED {
+        Ok(error.retitled(title))
+    } else {
+        Err(error)
+    }
+}
+
+/// `subject` has the wrong type, unless the error already says more.
+#[must_use]
+pub(crate) fn wrong_type(error: PassError, subject: &str) -> PassError {
+    wrong_title(error, format!("{subject} has the wrong type"))
+}
+
+/// What a signature gives the type of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WrittenType {
+pub enum Signed<'a> {
     Parameter,
-    Return,
-    /// The type of a definition with no parameters.
-    Value,
+    /// What the function of this name returns.
+    Result(&'a str),
+    /// The definition of this name, which has no parameters.
+    Value(&'a str),
 }
 
 #[must_use]
 pub fn because_of_type(
     error: PassError,
     ModuleSite { module, span }: ModuleSite,
-    written: WrittenType,
+    signed: Signed<'_>,
 ) -> PassError {
-    let label = match written {
-        WrittenType::Parameter => "expected because of this parameter type",
-        WrittenType::Return => "expected because of this return type",
-        WrittenType::Value => "expected because of this type",
+    let (error, label) = match signed {
+        Signed::Parameter => (
+            wrong_type(error, "this pattern"),
+            "expected because of this parameter type",
+        ),
+        Signed::Result(name) => (
+            titled(error, format!("`{name}` returns the wrong type")).unwrap_or_else(|error| error),
+            "expected because of this return type",
+        ),
+        Signed::Value(name) => (
+            wrong_type(error, &format!("`{name}`")),
+            "expected because of this type",
+        ),
     };
     error.also(module, span, label)
+}
+
+/// Values that have one type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alike {
+    Operands,
+    Elements,
+}
+
+#[must_use]
+pub fn between(error: PassError, alike: Alike) -> PassError {
+    let title = match alike {
+        Alike::Operands => "these operands have different types",
+        Alike::Elements => "these elements have different types",
+    };
+    wrong_title(error, title)
 }
 
 /// `ty` is the type of the value at the site, if it is short.
@@ -208,6 +272,15 @@ pub fn decided_elsewhere(error: PassError, name: &str) -> PassError {
 #[must_use]
 pub fn block_without_value(error: PassError) -> PassError {
     error.note(UNIT_BLOCK_NOTE)
+}
+
+/// `ty` contains a record with the fields that are read.
+#[must_use]
+pub fn contains_a_record(error: PassError, ty: &str) -> PassError {
+    error.note(format!(
+        "{} contains a record, but it is a type of its own",
+        with_article(ty)
+    ))
 }
 
 /// Undo [`block_without_value`].

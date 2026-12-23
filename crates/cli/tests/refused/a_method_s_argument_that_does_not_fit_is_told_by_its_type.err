@@ -1,10 +1,8 @@
-error: mismatched types
+error: the argument of `add` has the wrong type
   --> a_method_s_argument_that_does_not_fit_is_told_by_its_type.fn:2:18
    |
 2  | f(n, s) -> n.add(s)
-   |              --- ^ expected `Nat`, found `Str`
-   |              |
-   |              this method needs another type
+   |                  ^ expected `Nat`, found `Str`
   ::: std/nat.fn:85:3
    |
 85 |   add : (Nat, Nat) -> Nat

@@ -113,7 +113,7 @@ impl Checker<'_> {
             span: decimal.span,
         };
         let other = match self.work.causes.get(&at) {
-            Some(Cause::Equal(other)) => *other,
+            Some(Cause::Equal(_, other)) => *other,
             _ => self.right_operand(at)?,
         };
         let floats = &self.prelude.floats;
@@ -159,6 +159,7 @@ impl Checker<'_> {
     ) -> PassError {
         let reason = Mismatch::Conflict(types::Conflict::Incompatible);
         let error = self.mismatch(decimal.module, integer.span, &integer.ty, &float, &reason);
+        let error = types::between(error, types::Alike::Operands);
         types::because_of_value(error, decimal, Some(&show(float, &self.names)))
     }
 
@@ -284,7 +285,7 @@ impl Checker<'_> {
                         .is_some_and(|owned| owned.iter().any(|method| method.owner == owner)));
                 return Err(if converts && !numeral.sign.is_negative() {
                     numerals::build_from_nat(error, &shown, &numeral.magnitude.to_string())
-                } else if is_never(&ty) {
+                } else if is_never(&ty) && error.advice.help.is_empty() {
                     returns::end_without_returning(error)
                 } else {
                     error

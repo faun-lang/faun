@@ -2,10 +2,8 @@ error: these `if` branches have incompatible types
  --> each_star_of_a_tag_row_is_a_rest_of_its_own.fn:4:36
   |
 4 | pick(x, y, c) -> (if c then x else y) is (
-  |                             -      ^ expected one type, found another
+  |                             -      ^ expected `[A, B, *1]`, found `[A, B, *2]`
   |                             |
   |                             expected because of this
   |
-  = note: expected `[A, B, *1]`
-             found `[A, B, *2]`
   = note: each `*` in a signature stands for a different rest, which the caller chooses

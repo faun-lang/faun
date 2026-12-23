@@ -11,16 +11,22 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::ast as s;
-use super::diagnostic::{Advised, Diagnostic, Message, PassError, counted, given};
+use super::diagnostic::{Diagnostic, Message, PassError};
 use super::examples::{Example, examples};
 use super::hir as h;
 use super::literal;
-use super::modules::{Interface, LoadedModule, LoadedSources, ModuleId, TypeBinding, name_clash};
+use super::modules::{
+    Interface, LoadedModule, LoadedSources, ModuleId, TypeBinding, TypeKind, name_clash,
+};
 use super::spelling::closest;
 use super::unimported::{QualifiedWord, UnimportedConstructor, UnimportedMember};
-use super::warnings::{UnusedBinding, Warning, Warnings};
+use super::warnings::Warnings;
 use super::{Sources, Symbol, Symbols};
 use faun_diagnostics::PassErrors;
+use faun_diagnostics::names::{
+    Comparison, HiddenPlace, MemberKind, MemberUse, NameError, NameKind, Outside, OwnerKind,
+};
+use faun_diagnostics::warnings::{UnusedBinding, Warning};
 
 /// Incremental resolution reuses globals and aliases from earlier modules.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -457,7 +463,7 @@ impl ModuleResolver<'_> {
         let spelling = symbols.intern("expect");
         let boolean = symbols.intern("Bool");
         let Some(boolean) = self.names.scope.names.types.get(&boolean) else {
-            let problem = ResolveError::ExpectWithoutBool;
+            let problem = NameError::ExpectWithoutBool;
             return Err(error(self.module.id, clause.span, problem).into());
         };
         self.items.push(h::Item::Signature(h::SignatureDecl {
@@ -574,7 +580,7 @@ fn alias_parameters(
         return Err(error(
             module,
             alias.span,
-            ResolveError::UnusedParameter {
+            NameError::UnusedParameter {
                 alias: name.to_owned(),
                 parameter: symbols.text(*unused).to_owned(),
             },
@@ -588,6 +594,16 @@ fn alias_parameters(
 struct ParameterOwner {
     kind: OwnerKind,
     name: s::Name,
+}
+
+impl From<TypeKind> for OwnerKind {
+    fn from(kind: TypeKind) -> Self {
+        match kind {
+            TypeKind::Data => Self::Type,
+            TypeKind::Alias => Self::Alias,
+            TypeKind::Constraints => Self::ConstraintAlias,
+        }
+    }
 }
 
 /// The parameters `owner` declares, each once, and every type variable
@@ -605,7 +621,7 @@ fn declared_parameters(
         return Err(error(
             module,
             repeated.0,
-            ResolveError::RepeatedParameter {
+            NameError::RepeatedParameter {
                 owner: owner.kind,
                 name: name(),
                 parameter: repeated.text(source).to_owned(),
@@ -624,7 +640,7 @@ fn declared_parameters(
         return Err(error(
             module,
             variable.0,
-            ResolveError::UndeclaredParameter {
+            NameError::UndeclaredParameter {
                 owner: owner.kind,
                 name: name(),
                 variable: variable.text(source).to_owned(),
@@ -814,7 +830,7 @@ fn expand_signature(
         constraint_aliases,
     }: ExpandedAliases<'_>,
     symbols: &mut Symbols,
-) -> Result<(), (s::Span, ResolveError)> {
+) -> Result<(), (s::Span, NameError)> {
     let whole = |problem| (signature.span, problem);
     let constraints =
         expand_constraints(&signature.constraints, constraint_aliases, symbols).map_err(whole)?;
@@ -858,7 +874,7 @@ fn handed_out_through_alias(
     signature: &h::SignatureDecl,
     aliases: &Aliases,
     symbols: &Symbols,
-) -> Option<(s::Span, ResolveError)> {
+) -> Option<(s::Span, NameError)> {
     let (parameter_spans, result_span) = match &signature.source {
         h::SignatureSource::Written {
             parameters, result, ..
@@ -892,7 +908,7 @@ fn handed_out_through_alias(
                 HandedOut::Written => None,
                 HandedOut::ThroughAlias(alias) => Some(symbols.spelling(alias).to_owned()),
             };
-            return Some((span, ResolveError::HandedOutRest { alias }));
+            return Some((span, NameError::HandedOutRest { alias }));
         }
     }
     None
@@ -936,7 +952,7 @@ fn typed(
     ty: h::Type,
     constraint_aliases: &ConstraintAliases,
     symbols: &Symbols,
-) -> Result<h::Type, ResolveError> {
+) -> Result<h::Type, NameError> {
     fn named(ty: &h::Type, constraint_aliases: &ConstraintAliases) -> Option<Symbol> {
         match ty {
             h::Type::Named(name, _) if constraint_aliases.contains_key(name) => Some(*name),
@@ -947,7 +963,7 @@ fn typed(
         }
     }
     named(&ty, constraint_aliases).map_or(Ok(ty), |alias| {
-        Err(ResolveError::ConstraintAliasAsType {
+        Err(NameError::ConstraintAliasAsType {
             alias: symbols.spelling(alias).to_owned(),
         })
     })
@@ -959,7 +975,7 @@ fn expand_constraints(
     written: &[h::Constraint],
     aliases: &ConstraintAliases,
     symbols: &mut Symbols,
-) -> Result<Vec<h::Constraint>, ResolveError> {
+) -> Result<Vec<h::Constraint>, NameError> {
     let mut expansion = Expansion {
         aliases,
         applications: Vec::new(),
@@ -996,11 +1012,7 @@ struct Expansion<'a> {
 }
 
 impl Expansion<'_> {
-    fn add(
-        &mut self,
-        constraint: h::Constraint,
-        symbols: &mut Symbols,
-    ) -> Result<(), ResolveError> {
+    fn add(&mut self, constraint: h::Constraint, symbols: &mut Symbols) -> Result<(), NameError> {
         let (variable, member, ty) = match constraint {
             h::Constraint::Member {
                 variable,
@@ -1023,7 +1035,7 @@ impl Expansion<'_> {
         });
         match earlier {
             Some(earlier) if *earlier == ty => Ok(()),
-            Some(_) => Err(ResolveError::ConflictingBounds {
+            Some(_) => Err(NameError::ConflictingBounds {
                 variable: symbols.text(variable).to_owned(),
                 member: symbols.text(member).to_owned(),
             }),
@@ -1048,23 +1060,23 @@ impl Expansion<'_> {
         name: Symbol,
         arguments: &[h::Type],
         symbols: &mut Symbols,
-    ) -> Result<(), ResolveError> {
+    ) -> Result<(), NameError> {
         let aliases = self.aliases;
         let spelled = symbols.spelling(name).to_owned();
         let alias = aliases
             .get(&name)
-            .ok_or_else(|| ResolveError::NotConstraintAlias {
+            .ok_or_else(|| NameError::NotConstraintAlias {
                 name: spelled.clone(),
             })?;
         if alias.parameters.len() != arguments.len() {
-            return Err(ResolveError::ConstraintAliasArguments {
+            return Err(NameError::ConstraintAliasArguments {
                 alias: spelled,
                 expected: alias.parameters.len(),
                 given: arguments.len(),
             });
         }
         if self.expanding.contains(&name) {
-            return Err(ResolveError::RecursiveConstraintAlias { alias: spelled });
+            return Err(NameError::RecursiveConstraintAlias { alias: spelled });
         }
         let application = AliasApplication {
             name,
@@ -1083,8 +1095,9 @@ impl Expansion<'_> {
         }
         if self.applications.len() > ALIAS_PARTS {
             let outermost = self.expanding.first().copied().unwrap_or(name);
-            return Err(ResolveError::OversizedConstraintAlias {
+            return Err(NameError::OversizedConstraintAlias {
                 alias: symbols.spelling(outermost).to_owned(),
+                limit: ALIAS_PARTS,
             });
         }
         let mut substitution: HashMap<Symbol, h::Type> = alias
@@ -1132,7 +1145,7 @@ impl Expansion<'_> {
                     ..
                 } => {
                     let h::Type::Variable(variable) = substitution[variable] else {
-                        return Err(ResolveError::BoundOnType {
+                        return Err(NameError::BoundOnType {
                             alias: spelled,
                             parameter: symbols.text(*variable).to_owned(),
                         });
@@ -1196,13 +1209,13 @@ fn expand(
     aliases: &Aliases,
     symbols: &Symbols,
     expanding: &mut Vec<Symbol>,
-) -> Result<h::Type, ResolveError> {
+) -> Result<h::Type, NameError> {
     let spelled = |name: Symbol| symbols.spelling(name).to_owned();
     Ok(match ty {
         h::Type::Named(name, arguments) if aliases.contains_key(name) => {
             let alias = &aliases[name];
             if expanding.contains(name) {
-                return Err(ResolveError::RecursiveAlias {
+                return Err(NameError::RecursiveAlias {
                     alias: spelled(*name),
                 });
             }
@@ -1224,8 +1237,9 @@ fn expand(
                 },
             );
             if made > ALIAS_PARTS {
-                return Err(ResolveError::OversizedAlias {
+                return Err(NameError::OversizedAlias {
                     alias: spelled(*name),
+                    limit: ALIAS_PARTS,
                 });
             }
             let replacements = alias.parameters.iter().copied().zip(arguments).collect();
@@ -1547,8 +1561,6 @@ struct ClauseResolver<'a> {
 mod bindings;
 mod builders;
 mod certain_expectation;
-mod errors;
-use errors::{Comparison, HiddenPlace, MemberKind, NameKind, Outside, OwnerKind, ResolveError};
 mod expressions;
 mod patterns;
 mod scope;
@@ -1573,7 +1585,7 @@ fn global_value(
         error(
             module,
             name.0,
-            ResolveError::Unknown {
+            NameError::Unknown {
                 kind: NameKind::Value,
                 name: name.text(source).to_owned(),
                 similar: None,
@@ -1594,7 +1606,7 @@ fn method_name(
         error(
             module,
             name.0,
-            ResolveError::Unknown {
+            NameError::Unknown {
                 kind: NameKind::Method,
                 name: name.text(source).to_owned(),
                 similar: None,
@@ -1623,13 +1635,13 @@ fn repeated(module: ModuleId, span: s::Span, field: &str) -> PassError {
     error(
         module,
         span,
-        ResolveError::RepeatedField {
+        NameError::RepeatedField {
             field: field.to_owned(),
         },
     )
 }
 
-fn error(module: ModuleId, span: s::Span, problem: ResolveError) -> PassError {
+fn error(module: ModuleId, span: s::Span, problem: NameError) -> PassError {
     Message::from(problem).at(module, span)
 }
 

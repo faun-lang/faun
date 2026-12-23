@@ -1,12 +1,11 @@
 use super::{
-    Advised, Conversion, Defect, Expr, ExprKind, FunctionKey, HashMap, Instance, IntegerLiteral,
+    Conversion, Defect, Expr, ExprKind, FunctionKey, HashMap, Instance, IntegerLiteral,
     LiteralExpr, LocateDefect, ModuleId, ModuleSite, Narrowed, Notation, NumeralType, PassError,
     Signature, Specializer, Symbol, Type, TypeKind, View, defect, match_signature, match_type,
     scheme_result, substitute_type, t,
 };
-use crate::diagnostic::with_article;
-
-use faun_diagnostics::numerals::{DECIMAL_NOTE, NUMERAL_NOTE};
+use crate::diagnostic::Message;
+use faun_diagnostics::literals::{LiteralElaborationError, NumeralForm, not_numeric};
 
 impl Specializer<'_> {
     /// A numeral at its type here: elaborated by checking where that type
@@ -25,10 +24,7 @@ impl Specializer<'_> {
                 }
                 _ => None,
             }
-            .ok_or_else(|| {
-                self.not_numeric(ModuleSite { module, span }, ty)
-                    .note(DECIMAL_NOTE)
-            })?;
+            .ok_or_else(|| self.not_numeric(ty, NumeralForm::Decimal).at(module, span))?;
             let literal =
                 crate::blessed::decimal(numeral.magnitude.clone(), scale, numeral.sign, float);
             return self.literal(module, span, &literal, ty);
@@ -74,10 +70,7 @@ impl Specializer<'_> {
                 .map(NumeralType::Word),
             _ => None,
         }
-        .ok_or_else(|| {
-            self.not_numeric(ModuleSite { module, span }, ty)
-                .note(NUMERAL_NOTE)
-        })?;
+        .ok_or_else(|| self.not_numeric(ty, NumeralForm::Whole).at(module, span))?;
         if numeral.notation == Notation::Character {
             crate::blessed::character(&numeral.magnitude, kind, self.prelude)
                 .map_err(|failure| failure.at(module, span))?;
@@ -87,15 +80,12 @@ impl Specializer<'_> {
         self.literal(module, span, &literal, ty)
     }
 
-    fn not_numeric(&self, ModuleSite { module, span }: ModuleSite, ty: Type) -> PassError {
-        let message = match ty.kind() {
-            TypeKind::Named(name, _) => {
-                let name = with_article(self.symbols.spelling(*name));
-                format!("this numeral cannot be {name}")
-            }
-            _ => "this numeral cannot have the type it is used at".to_owned(),
+    fn not_numeric(&self, ty: Type, form: NumeralForm) -> Message {
+        let name = match ty.kind() {
+            TypeKind::Named(name, _) => Some(self.symbols.spelling(*name)),
+            _ => None,
         };
-        PassError::at(module, span, message)
+        not_numeric(name, form)
     }
 
     /// `low <= high` at `ty`: the `le` view of what `ty`'s `compare` answers.
@@ -301,9 +291,13 @@ impl Specializer<'_> {
         {
             Narrowed::Value(value) => Ok(value),
             Narrowed::Rejected(rejected_value) => {
-                let failure = crate::blessed::LiteralElaborationError::TooLarge {
-                    written: written.clone(),
-                    notation,
+                let character = (notation == Notation::Character).then(|| {
+                    let scalar = u32::try_from(written).ok().and_then(char::from_u32);
+                    scalar.expect("a character literal is a scalar")
+                });
+                let failure = LiteralElaborationError::TooLarge {
+                    written: written.to_string(),
+                    character,
                     name,
                     result: rejected_value,
                 };

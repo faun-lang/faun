@@ -26,6 +26,7 @@ use crate::declarations as n;
 use crate::diagnostic::{PassError, defect};
 use crate::hir as h;
 use crate::{ModuleId, Symbol};
+use faun_diagnostics::types::Alike;
 use faun_diagnostics::{function_values, methods as method_messages};
 
 /// A written literal or a conversion required by an inferred bound.
@@ -101,11 +102,14 @@ impl Checker<'_> {
         for (at, argument) in arguments.iter().enumerate() {
             let ty = self.expr(module, argument, locals)?;
             let cause = member.map_or(
-                Cause::Equal(TypedSpan {
-                    span: receiver.span,
-                    ty: receiver_type,
-                }),
-                |member| Callee::method(member, None).argument(at, arguments.len()),
+                Cause::Equal(
+                    Alike::Operands,
+                    TypedSpan {
+                        span: receiver.span,
+                        ty: receiver_type,
+                    },
+                ),
+                |_| Callee::method(name, None).argument(at, arguments.len()),
             );
             if self.prelude.equals == Some(name) && arguments.len() == 1 {
                 // Check written tags before unification can widen either row.
@@ -135,7 +139,12 @@ impl Checker<'_> {
                     span: argument.span,
                     ty,
                 };
-                self.record_cause(module, receiver, &receiver_type, Cause::Equal(operand));
+                self.record_cause(
+                    module,
+                    receiver,
+                    &receiver_type,
+                    Cause::Equal(Alike::Operands, operand),
+                );
             }
             argument_types.push(ty);
         }

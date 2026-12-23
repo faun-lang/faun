@@ -1,7 +1,7 @@
 use std::fmt;
 
 use super::ast::{DiscardedValue, Module, Span};
-use super::diagnostic::{Advice, Advised, Diagnostic};
+use super::diagnostic::{Diagnostic, Message};
 use super::source::{Source, SourceId};
 
 /// A lexical or grammatical error at a source position.
@@ -13,24 +13,15 @@ pub struct ParseError {
     pub end: usize,
     pub line: usize,
     pub column: usize,
-    pub message: String,
-    /// Boxed, as it is rarely more than empty, so a `Result` carrying the
-    /// error stays small on the path that succeeds.
-    pub advice: Box<Advice>,
+    pub message: Message,
     /// The errors after this one in the same source, for a parse that went
     /// on past it: each line that could not be read is one.
     pub also: Vec<Self>,
 }
 
-impl Advised for ParseError {
-    fn advice(&mut self) -> &mut Advice {
-        &mut self.advice
-    }
-}
-
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}: {}", self.line, self.column, self.message)
+        write!(f, "{}:{}: {}", self.line, self.column, self.message.text)
     }
 }
 
@@ -106,17 +97,15 @@ fn parse_error(source: &str, error: faun_syntax::SyntaxError) -> ParseError {
         end,
         line,
         column,
-        message: error.message.text,
-        advice: error.message.advice,
+        message: error.message,
         also: Vec::new(),
     }
 }
 
 impl ParseError {
     pub(crate) fn into_diagnostic(self, file: &Source) -> Diagnostic {
-        let mut diagnostic = Diagnostic::new(self.message)
-            .at(file, Span::new(self.offset, self.end))
-            .advised(*self.advice);
+        let span = Span::new(self.offset, self.end);
+        let mut diagnostic = self.message.at_source(file, span);
         diagnostic.also = self
             .also
             .into_iter()

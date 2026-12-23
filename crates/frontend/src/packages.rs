@@ -9,8 +9,6 @@
 //!
 //! [`resolve`] gets unpacked bundles through [`Fetch`].
 
-mod errors;
-
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -22,8 +20,8 @@ use crate::diagnostic::{Diagnostic, Location, Message};
 use crate::modules::{decoded, header_fields, module_base};
 use crate::{ParseError, Source};
 
-pub(crate) use errors::PackageError;
-pub use errors::UrlError;
+use faun_diagnostics::modules::cannot_read;
+use faun_diagnostics::packages::{PackageError, UrlError};
 
 /// The Bitcoin alphabet excludes easily confused characters.
 const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -261,9 +259,7 @@ pub(crate) struct ParsedRoot {
 
 impl ParsedRoot {
     fn read(path: &Path) -> Result<Self, Diagnostic> {
-        let text = std::fs::read_to_string(path).map_err(|error| {
-            Diagnostic::new(format!("cannot read `{}`: {error}", path.display()))
-        })?;
+        let text = std::fs::read_to_string(path).map_err(|error| cannot_read(path, error))?;
         let syntax = crate::parse(&text);
         Ok(Self {
             file: Source::detached(path, text),
@@ -329,7 +325,7 @@ pub fn resolve(entry: &Path, fetch: &mut dyn Fetch) -> Result<Packages, Diagnost
         };
         walk.package(
             entry,
-            &mut vec![root_name(entry)],
+            &mut vec![entry.display().to_string()],
             0,
             PackagePosition::Entry,
         )?;
@@ -389,7 +385,7 @@ fn highest(mentioned: &[Mention]) -> Result<&Mention, Diagnostic> {
         let version = highest.url.version.expect("a group's versions are written");
         let error = PackageError::TwoBundles {
             dependency: highest.dependency().to_owned(),
-            version,
+            version: version.to_string(),
             urls: [highest.url.written.clone(), other.url.written.clone()],
         };
         return Err(Message::from(error)
@@ -469,7 +465,7 @@ impl Walk<'_> {
         {
             let SelectedModule { module, chosen } = if PackageUrl::is_url(&written) {
                 let origin = Origin {
-                    chain: [&chain[..], &[format!("`{name}`")]].concat(),
+                    chain: [&chain[..], std::slice::from_ref(&name)].concat(),
                     position,
                     location: at.clone(),
                 };
@@ -491,7 +487,7 @@ impl Walk<'_> {
                 shown,
             });
             if !shown {
-                chain.push(format!("`{name}`"));
+                chain.push(name);
                 self.package(&module, chain, depth + 1, PackagePosition::Dependency)
                     .map_err(|diagnostic| diagnostic.or_at_location(at))?;
                 chain.pop();
@@ -554,10 +550,6 @@ impl Walk<'_> {
             .flatten();
         Ok(SelectedModule { module, chosen })
     }
-}
-
-fn root_name(entry: &Path) -> String {
-    format!("`{}`", entry.display())
 }
 
 #[derive(Debug)]

@@ -8,7 +8,7 @@ use super::render::{differ, is_small, show};
 use super::{Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View, h};
 use crate::ast::Span;
 use faun_diagnostics::calls::{self, CalleeKind};
-use faun_diagnostics::types::{self, Conflict, Expectation, WrittenType};
+use faun_diagnostics::types::{self, Alike, Conflict, Expectation, Signed};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Cause {
@@ -16,7 +16,7 @@ pub(super) enum Cause {
     Language(Expectation),
     Argument(Argument),
     /// A value that has the same type, as the other operand has.
-    Equal(TypedSpan),
+    Equal(Alike, TypedSpan),
     /// A value that contains the type, as a matched value does.
     Containing(TypedSpan),
     ParameterType(Span),
@@ -41,15 +41,15 @@ pub(super) struct Argument {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Callee {
     pub(super) kind: CalleeKind,
-    pub(super) span: Span,
+    pub(super) name: Option<Symbol>,
     pub(super) definition: Option<Symbol>,
 }
 
 impl Callee {
-    pub(super) const fn method(span: Span, definition: Option<Symbol>) -> Self {
+    pub(super) const fn method(name: Symbol, definition: Option<Symbol>) -> Self {
         Self {
             kind: CalleeKind::Method,
-            span,
+            name: Some(name),
             definition,
         }
     }
@@ -63,14 +63,14 @@ impl Callee {
     }
 
     pub(super) const fn of(head: &h::Expr) -> Self {
-        let (kind, definition) = match head.kind {
-            h::ExprKind::Global(global) => (CalleeKind::Function, Some(global)),
-            h::ExprKind::Constructor(_) => (CalleeKind::Constructor, None),
-            _ => (CalleeKind::Function, None),
+        let (kind, name, definition) = match head.kind {
+            h::ExprKind::Global(global) => (CalleeKind::Function, Some(global), Some(global)),
+            h::ExprKind::Constructor(name) => (CalleeKind::Constructor, Some(name), None),
+            _ => (CalleeKind::Function, None, None),
         };
         Self {
             kind,
-            span: head.span,
+            name,
             definition,
         }
     }
@@ -151,21 +151,21 @@ impl Checker<'_> {
             Cause::Language(expectation) => types::because(error, expectation),
             Cause::Argument(Argument { callee, at, count }) => {
                 let position = (count > 1).then_some(at + 1);
-                calls::because_of_callee(error, self.written_callee(module, callee), position)
+                calls::because_of_callee(error, self.written_callee(callee), position)
             }
-            Cause::Equal(value) => {
+            Cause::Equal(alike, value) => {
                 let is_equal = expected.is_none_or(|expected| {
                     self.env.infer.resolve(value.ty) == self.env.infer.resolve(expected)
                 });
                 if is_equal {
-                    self.point_at_value(error, module, value)
+                    self.point_at_value(types::between(error, alike), module, value)
                 } else {
                     error
                 }
             }
             Cause::Containing(value) => self.point_at_value(error, module, value),
             Cause::ParameterType(span) => {
-                types::because_of_type(error, ModuleSite { module, span }, WrittenType::Parameter)
+                types::because_of_type(error, ModuleSite { module, span }, Signed::Parameter)
             }
             Cause::Join(join) => self.explain_join(error, join),
             Cause::Within(span) => self.explain_recorded(error, ModuleSite { module, span }, None),
@@ -183,16 +183,13 @@ impl Checker<'_> {
         types::because_of_value(error, ModuleSite { module, span }, short)
     }
 
-    pub(super) fn written_callee(&self, module: ModuleId, callee: Callee) -> calls::Callee {
+    pub(super) fn written_callee(&self, callee: Callee) -> calls::Callee<'_> {
         let defined = callee
             .definition
             .and_then(|name| self.env.defined.get(&name));
         calls::Callee {
             kind: callee.kind,
-            at: ModuleSite {
-                module,
-                span: callee.span,
-            },
+            name: callee.name.map(|name| self.symbols.spelling(name)),
             defined: defined.copied(),
         }
     }

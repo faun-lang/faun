@@ -4,7 +4,7 @@ use crate::Span;
 use crate::diagnostic::{
     Advised, Message, ModuleSite, PassError, Piece, Rewrite, counted, given, with_article,
 };
-use crate::types::MISMATCHED;
+use crate::types::wrong_type;
 
 /// What a call names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,15 +237,23 @@ impl CalleeKind {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Callee {
+pub struct Callee<'a> {
     pub kind: CalleeKind,
-    pub at: ModuleSite,
+    pub name: Option<&'a str>,
     pub defined: Option<ModuleSite>,
 }
 
-impl Callee {
-    fn mark(self, error: PassError, label: String) -> PassError {
-        let error = error.also(self.at.module, self.at.span, label);
+impl Callee<'_> {
+    /// The argument at `position`, which is `None` for the only one.
+    fn argument(self, position: Option<usize>) -> String {
+        match (self.name, position) {
+            (Some(name), Some(position)) => format!("argument {position} of `{name}`"),
+            (Some(name), None) => format!("the argument of `{name}`"),
+            (None, _) => "this argument".to_owned(),
+        }
+    }
+
+    fn mark_definition(self, error: PassError) -> PassError {
         match self.defined {
             Some(ModuleSite { module, span }) => {
                 error.also(module, span, format!("{} defined here", self.kind.noun()))
@@ -255,15 +263,14 @@ impl Callee {
     }
 }
 
-/// `position` counts from one, and is `None` for a sole argument.
+/// `position` counts from one, and is `None` for the only argument.
 #[must_use]
-pub fn because_of_callee(error: PassError, callee: Callee, position: Option<usize>) -> PassError {
-    let noun = callee.kind.noun();
-    let label = position.map_or_else(
-        || format!("this {noun} needs another type"),
-        |position| format!("this {noun} needs another type for argument {position}"),
-    );
-    callee.mark(error, label)
+pub fn because_of_callee(
+    error: PassError,
+    callee: Callee<'_>,
+    position: Option<usize>,
+) -> PassError {
+    callee.mark_definition(wrong_type(error, &callee.argument(position)))
 }
 
 #[derive(Clone, Debug)]
@@ -288,28 +295,30 @@ impl WrongArgument {
 
 /// Several arguments of one call are wrong.
 #[must_use]
-pub fn wrong_arguments(callee: Callee, wrong: &[WrongArgument]) -> PassError {
+pub fn wrong_arguments(callee: Callee<'_>, wrong: &[WrongArgument]) -> PassError {
     let [before @ .., last] = wrong else {
         unreachable!("an argument is wrong")
     };
+    let positions: Vec<String> = before
+        .iter()
+        .map(|argument| argument.position.to_string())
+        .collect();
+    let of = callee
+        .name
+        .map_or_else(String::new, |name| format!(" of `{name}`"));
+    let title = format!(
+        "arguments {} and {}{of} have the wrong types",
+        positions.join(", "),
+        last.position
+    );
     let first = &wrong[0];
-    let error = Message::from(MISMATCHED)
+    let error = Message::from(title)
         .label(first.label())
         .at(first.at.module, first.at.span);
     let error = wrong[1..].iter().fold(error, |error, other| {
         error.also(other.at.module, other.at.span, other.label())
     });
-    let positions: Vec<String> = before
-        .iter()
-        .map(|argument| argument.position.to_string())
-        .collect();
-    let label = format!(
-        "this {} needs other types for arguments {} and {}",
-        callee.kind.noun(),
-        positions.join(", "),
-        last.position
-    );
-    callee.mark(error, label)
+    callee.mark_definition(error)
 }
 
 /// An unsigned function that reads fields of a parameter is passed a value of
@@ -342,10 +351,7 @@ pub fn reads_fields(
         all => format!("({})", all.join(", ")),
     };
     error
-        .note(format!(
-            "`{function}` reads fields of a record, and {} is not a record",
-            with_article(passed)
-        ))
+        .note(format!("`{function}` reads the fields of a record"))
         .help(format!(
             "give `{function}` a signature naming the type, `{function} : {types} {arrow} _`, or read the field where the type is known and pass it"
         ))

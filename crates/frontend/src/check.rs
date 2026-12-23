@@ -149,7 +149,7 @@ use circular::Untyped;
 use component_bounds::{ComponentUse, RequiredBound};
 use components::{RequiredMembers, binary_member, components, names_used, unary_member};
 use joins::{Join, JoinConstraint, JoinKind, PendingJoinInput};
-use render::{TypeNames, TypePair, show, show_pair};
+use render::{TypeNames, TypePair, show, show_mismatch, show_pair};
 
 /// `ty` as a program writes it.
 pub(crate) fn written(ty: Ty, symbols: &Symbols) -> String {

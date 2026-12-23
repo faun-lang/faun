@@ -8,7 +8,7 @@ error: this character cannot be a `Str`
   |
   = help: write a string: `"a"`
 
-error: mismatched types
+error: these operands have different types
  --> a_character_is_no_string.fn:5:20
   |
 5 | g(byte) -> byte == "a"
@@ -18,7 +18,7 @@ error: mismatched types
   |
   = help: write a character: `'a'`
 
-error: mismatched types
+error: these operands have different types
  --> a_character_is_no_string.fn:8:14
   |
 8 | h(n) -> n == "12"
@@ -28,7 +28,7 @@ error: mismatched types
   |
   = help: write a number: `12`
 
-error: mismatched types
+error: these operands have different types
   --> a_character_is_no_string.fn:11:20
    |
 11 | i(byte) -> byte == "ab"

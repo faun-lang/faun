@@ -56,11 +56,10 @@ fn help_examples_work() {
         main!(host) -> host.exit!(0)",
     );
     let directory = package.entry().parent().unwrap().to_owned();
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello.fn"),
-        directory.join("hello.fn"),
-    )
-    .unwrap();
+    let hello = include_str!("../../../../examples/hello.fn");
+    // An error shows a reader with no program this one.
+    assert_eq!(hello.trim_end(), faun_diagnostics::programs::FIRST_PROGRAM);
+    std::fs::write(directory.join("hello.fn"), hello).unwrap();
     let Ran { stdout: help, .. } = faun(&["--help"]);
     let (_, examples) = help.split_once("\nExamples:\n").expect("help has examples");
     let invocations = examples

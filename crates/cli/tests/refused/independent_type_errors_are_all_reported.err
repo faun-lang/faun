@@ -1,4 +1,4 @@
-error: mismatched types
+error: `name_of` returns the wrong type
  --> independent_type_errors_are_all_reported.fn:2:15
   |
 1 | name_of : Nat -> Str
@@ -8,7 +8,7 @@ error: mismatched types
   |
   = help: splice the value into a string: `"${n}"`
 
-error: mismatched types
+error: `length_of` returns the wrong type
  --> independent_type_errors_are_all_reported.fn:5:17
   |
 4 | length_of : Str -> Nat

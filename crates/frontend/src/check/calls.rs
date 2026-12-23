@@ -1,7 +1,7 @@
 use super::{
     BoundMember, BoundSite, Callee, Cause, Checker, ExpressionSite, HashSet, Mismatch, ModuleId,
     ModuleSite, PassError, Reach, Scheme, Symbol, Ty, TypePair, View, WrittenCall, callback_counts,
-    free_scheme, free_variables, h, n, show, show_pair,
+    free_scheme, free_variables, h, n, show, show_mismatch, show_pair,
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
@@ -201,7 +201,7 @@ impl Checker<'_> {
         match wrong.len() {
             0 => error,
             1 => self.explain(error, module, callee.argument(at, spans.len()), None),
-            _ => calls::wrong_arguments(self.written_callee(module, callee), &wrong),
+            _ => calls::wrong_arguments(self.written_callee(callee), &wrong),
         }
     }
 
@@ -257,6 +257,18 @@ impl Checker<'_> {
             .functions
             .iter()
             .any(|function| function.name == definition && function.signature.is_none())
+    }
+
+    /// The type `found` declares, if it holds a record that `expected` would
+    /// take.
+    fn holder_of(&self, expected: Ty, found: Ty) -> Option<Symbol> {
+        let (View::Record(read, _), View::Named(owner, _)) = (expected.view(), found.view()) else {
+            return None;
+        };
+        let fields = self.wrapper_fields(owner)?;
+        read.iter()
+            .all(|(name, _)| fields.contains(name))
+            .then_some(owner)
     }
 
     /// The fields of the record a wrapper type holds.
@@ -668,12 +680,11 @@ impl Checker<'_> {
             return error.at(module, span);
         }
         let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
-        let TypePair { expected, found } =
-            show_pair(self.env.infer.resolve(expected), actual, &self.names);
+        let shown = show_mismatch(self.env.infer.resolve(expected), actual, &self.names);
         if let Some(error) = self.point_left_out(ModuleSite { module, span }, Some(types[1])) {
             return error;
         }
-        let error = types::mismatch(expected, found).at(module, span);
+        let error = types::mismatch(shown).at(module, span);
         if let Some(error) = self.unimported_in_mismatch(&error, module, types, reason) {
             return error;
         }
@@ -681,6 +692,10 @@ impl Checker<'_> {
             return error;
         }
         let error = self.owned_in_mismatch(error, module, types);
+        let error = match self.holder_of(types[1], actual) {
+            Some(holder) => types::contains_a_record(error, self.symbols.spelling(holder)),
+            None => error,
+        };
         let error = if nothing && self.ends_empty(ModuleSite { module, span }) {
             types::block_without_value(error)
         } else {

@@ -1,4 +1,4 @@
-error: mismatched types
+error: `next` returns the wrong type
  --> a_block_ending_in_a_binding_answers_nothing.fn:4:3
   |
 1 | next : Nat -> Nat

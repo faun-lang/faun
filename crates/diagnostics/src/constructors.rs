@@ -124,7 +124,7 @@ fn import_constructor<E: Advised>(
 /// The constructor is written after the name of its type, which is imported
 /// from elsewhere.
 #[must_use]
-pub fn import_type(error: Message, MissingImport { import, literal }: &MissingImport) -> Message {
+pub fn import_type<E: Advised>(error: E, MissingImport { import, literal }: &MissingImport) -> E {
     error.help(literal.map_or_else(
         || format!("import the type: `{import}`"),
         |literal| format!("write `{literal}`, or import the type: `{import}`"),

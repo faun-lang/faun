@@ -5,6 +5,4 @@ error: `[A, B]` has no tag `C`
   | --------- function defined here
 ...
 4 | main!(host) -> host.exit!(U8.wrap(f(C)))
-  |                                   - ^
-  |                                   |
-  |                                   this function needs another type
+  |                                     ^

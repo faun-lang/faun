@@ -1,14 +1,11 @@
-//! What can be wrong with a name, and how each problem is worded.
-//!
-//! Resolution reports a [`ResolveError`] with the facts. Converting it into a
-//! [`Message`] is the only place that writes sentences, so the wording of
-//! the whole stage is read and edited here, by `docs/diagnostics.md`.
+//! What can be wrong with a name, and with the patterns, records and types
+//! it is written in.
 
-use crate::modules::TypeKind;
+use crate::Span;
+use crate::diagnostic::{Advised, Message, Piece, Rewrite, counted, given};
 
-use super::{ALIAS_PARTS, Advised, Message, UnimportedMember, counted, given};
-
-pub(super) enum ResolveError {
+#[derive(Clone, Debug)]
+pub enum NameError {
     Unknown {
         kind: NameKind,
         name: String,
@@ -41,11 +38,11 @@ pub(super) enum ResolveError {
         word: String,
         owners: Vec<String>,
     },
-    /// `verb` is what the reader does with the member once it is imported.
+    /// `module.member`, where `import` imports the member.
     ModuleMember {
         module: String,
         member: String,
-        verb: &'static str,
+        used: MemberUse,
         import: Option<String>,
     },
     MissingMember {
@@ -54,10 +51,9 @@ pub(super) enum ResolveError {
         kind: MemberKind,
         similar: Option<String>,
     },
-    UnimportedMember {
+    UnimportedConstructor {
         owner: String,
-        member: String,
-        unimported: UnimportedMember,
+        constructor: String,
     },
     /// A local named as a type variable of the definition's signature.
     LocalNamesTypeVariable {
@@ -179,6 +175,7 @@ pub(super) enum ResolveError {
     },
     OversizedAlias {
         alias: String,
+        limit: usize,
     },
 
     ConstraintAliasAsType {
@@ -197,6 +194,7 @@ pub(super) enum ResolveError {
     },
     OversizedConstraintAlias {
         alias: String,
+        limit: usize,
     },
     BoundOnType {
         alias: String,
@@ -208,8 +206,8 @@ pub(super) enum ResolveError {
     },
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum NameKind {
+#[derive(Clone, Copy, Debug)]
+pub enum NameKind {
     Name,
     Value,
     Type,
@@ -231,15 +229,22 @@ impl NameKind {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum MemberKind {
+#[derive(Clone, Copy, Debug)]
+pub enum MemberKind {
     Method,
     Constructor,
 }
 
+/// What the reader does with a module's member.
+#[derive(Clone, Copy, Debug)]
+pub enum MemberUse {
+    Read,
+    Called,
+}
+
 /// What declares type parameters.
-#[derive(Clone, Copy)]
-pub(super) enum OwnerKind {
+#[derive(Clone, Copy, Debug)]
+pub enum OwnerKind {
     Type,
     Alias,
     ConstraintAlias,
@@ -255,38 +260,32 @@ impl OwnerKind {
     }
 }
 
-impl From<TypeKind> for OwnerKind {
-    fn from(kind: TypeKind) -> Self {
-        match kind {
-            TypeKind::Data => Self::Type,
-            TypeKind::Alias => Self::Alias,
-            TypeKind::Constraints => Self::ConstraintAlias,
-        }
-    }
-}
-
 /// Whether a pattern may test what it matches with `==name`.
-#[derive(Clone, Copy)]
-pub(super) enum Comparison {
+#[derive(Clone, Copy, Debug)]
+pub enum Comparison {
     Allowed,
     Rejected,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Outside {
+#[derive(Clone, Copy, Debug)]
+pub enum Outside {
     TopLevel,
     Imported,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum HiddenPlace {
+#[derive(Clone, Copy, Debug)]
+pub enum HiddenPlace {
     Elsewhere,
     Arguments,
 }
 
-impl From<ResolveError> for Message {
-    fn from(error: ResolveError) -> Self {
-        use ResolveError as E;
+impl From<NameError> for Message {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each mistake, so that similar ones are read together"
+    )]
+    fn from(error: NameError) -> Self {
+        use NameError as E;
         match error {
             E::Unknown {
                 kind,
@@ -327,15 +326,20 @@ impl From<ResolveError> for Message {
             E::ModuleMember {
                 module,
                 member,
-                verb,
+                used,
                 import,
             } => {
                 let error = Self::from(format!("`{module}` is a module, not a value"))
                     .label("this module cannot be used as a value")
                     .note("a module's names are imported one by one");
-                match import {
-                    Some(import) => error.help(format!("write `{import}` and {verb} `{member}`")),
-                    None => error,
+                match (import, used) {
+                    (Some(import), MemberUse::Read) => {
+                        error.help(format!("write `{import}` and use `{member}`"))
+                    }
+                    (Some(import), MemberUse::Called) => {
+                        error.help(format!("write `{import}` and call `{member}`"))
+                    }
+                    (None, _) => error,
                 }
             }
             E::MissingMember {
@@ -354,13 +358,9 @@ impl From<ResolveError> for Message {
                 "type `{owner}` has no visible constructor `{member}`"
             ))
             .did_you_mean(similar.as_deref()),
-            E::UnimportedMember {
-                owner,
-                member,
-                unimported,
-            } => unimported.advise(Self::from(format!(
-                "constructor `{owner}.{member}` is not imported"
-            ))),
+            E::UnimportedConstructor { owner, constructor } => Self::from(format!(
+                "constructor `{owner}.{constructor}` is not imported"
+            )),
             E::LocalNamesTypeVariable { name } => {
                 Self::from(format!("this binding cannot be named `{name}`"))
                     .note(format!(
@@ -571,8 +571,8 @@ impl From<ResolveError> for Message {
             }
             E::RecursiveAlias { alias } => Self::from(format!("alias `{alias}` contains itself"))
                 .help("declare a recursive type with `:`"),
-            E::OversizedAlias { alias } => Self::from(format!(
-                "alias `{alias}` expands to more than {ALIAS_PARTS} parts"
+            E::OversizedAlias { alias, limit } => Self::from(format!(
+                "alias `{alias}` expands to more than {limit} parts"
             )),
 
             E::ConstraintAliasAsType { alias } => {
@@ -594,8 +594,8 @@ impl From<ResolveError> for Message {
             E::RecursiveConstraintAlias { alias } => {
                 Self::from(format!("constraint alias `{alias}` contains itself"))
             }
-            E::OversizedConstraintAlias { alias } => Self::from(format!(
-                "constraint alias `{alias}` expands to more than {ALIAS_PARTS} aliases"
+            E::OversizedConstraintAlias { alias, limit } => Self::from(format!(
+                "constraint alias `{alias}` expands to more than {limit} aliases"
             )),
             E::BoundOnType { alias, parameter } => Self::from(format!(
                 "constraint alias `{alias}` needs a type variable for `{parameter}`"
@@ -610,4 +610,37 @@ impl From<ResolveError> for Message {
 
 fn uneven(name: &str) -> String {
     format!("this `|` binds `{name}` in only some alternatives")
+}
+
+/// `Int.from_u8(c)` as `c.to_int()`.
+#[must_use]
+pub fn conversion_method(value: Span, method: &str) -> Rewrite {
+    Rewrite {
+        help: "convert it".to_owned(),
+        code: vec![Piece::Receiver(value), Piece::Text(format!(".{method}()"))],
+    }
+}
+
+/// `println!(…)` as `host.println!(…)`.
+#[must_use]
+pub fn host_effect(effect: &str, arguments: Span) -> Rewrite {
+    Rewrite {
+        help: "call it on the host".to_owned(),
+        code: vec![
+            Piece::Text(format!("host.{effect}")),
+            Piece::Source(arguments),
+        ],
+    }
+}
+
+/// `f(x, y)` as `x.f(y)`, where `rest` is what follows the first argument.
+#[must_use]
+pub fn method_call(receiver: Span, method: &str, rest: &str) -> Rewrite {
+    Rewrite {
+        help: "call it as a method".to_owned(),
+        code: vec![
+            Piece::Receiver(receiver),
+            Piece::Text(format!(".{method}({rest}")),
+        ],
+    }
 }

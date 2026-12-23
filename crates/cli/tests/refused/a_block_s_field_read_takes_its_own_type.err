@@ -1,14 +1,10 @@
-error: mismatched types
+error: the argument of `Counter.count` has the wrong type
  --> a_block_s_field_read_takes_its_own_type.fn:6:49
   |
 3 |   count(counter) -> counter.count
   |   ------------------------------- function defined here
 ...
 6 | main!(host) -> host.exit!(U8.wrap(Counter.count({count: 3})))
-  |                                   ------------- ^^^^^^^^^^ expected one type, found another
-  |                                   |
-  |                                   this function needs another type
+  |                                                 ^^^^^^^^^^ expected `Counter`, found `{count: _}`
   |
-  = note: expected `Counter`
-             found `{count: _}`
   = help: wrap the record in `Counter`: `Counter({count: 3})`

@@ -11,6 +11,7 @@ use crate::context::Context;
 use crate::declarations as n;
 use crate::diagnostic::Diagnostic;
 use crate::hir as h;
+use faun_diagnostics::definitions::{equals_and_compare, underivable};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{Symbol, Symbols};
@@ -50,13 +51,8 @@ pub(crate) fn requested(
             Ok(clauses) => function.clauses = clauses,
             Err(Underivable { expected }) => {
                 let member = cx.symbols.text(signature.spelling);
-                let message = format!("the compiler cannot derive `{member}` with this type");
-                return Err(cx
-                    .diagnostic(function.module, signature.span, message)
-                    .note("a member without clauses is derived")
-                    .help(format!(
-                        "write its clauses, or change its type: `{expected}`"
-                    )));
+                return Err(underivable(member, &expected)
+                    .at_source(cx.source(function.module), signature.span));
             }
         }
     }
@@ -79,11 +75,8 @@ fn ordered(program: &mut n::Program, cx: &mut Context) -> Result<(), Diagnostic>
         if let Some(&index) = members.get(&(owner, equals)) {
             let declared = &program.functions[index];
             let type_name = cx.symbols.spelling(owner);
-            let message = format!("`{type_name}` declares both `equals` and `compare`");
-            return Err(cx
-                .diagnostic(declared.module, declared_at(declared), message)
-                .note("two values are equal when `compare` returns `Eq`")
-                .help("remove `equals`"));
+            return Err(equals_and_compare(type_name)
+                .at_source(cx.source(declared.module), declared_at(declared)));
         }
         let implied = equals_of(program, cx, at, equals);
         program.functions.push(implied);

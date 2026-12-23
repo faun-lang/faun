@@ -1,4 +1,4 @@
-error: mismatched types
+error: these operands have different types
   --> comparisons_and_logic_require_operands_of_the_same_type.fn:12:32
    |
 12 | above(score, limit) -> score > limit

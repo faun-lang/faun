@@ -11,6 +11,7 @@ test-support = ["dep:faun-syntax", "faun-barb/test-support", "faun-machine/test-
 
 [dependencies]
 faun-barb.workspace = true
+faun-diagnostics.workspace = true
 faun-frontend.workspace = true
 faun-machine.workspace = true
 faun-syntax = { workspace = true, optional = true }

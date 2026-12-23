@@ -6,7 +6,7 @@
 
 use rustc_hash::FxHashSet as HashSet;
 
-use crate::diagnostic::Message;
+use crate::diagnostic::Advised;
 use crate::modules::{ImportSource, Interface, LoadedModule};
 use crate::{Symbol, Symbols};
 use faun_diagnostics::constructors::{self, MissingImport};
@@ -124,7 +124,7 @@ impl UnimportedMember {
         })
     }
 
-    pub(crate) fn advise(&self, error: Message) -> Message {
+    pub(crate) fn advise<E: Advised>(&self, error: E) -> E {
         constructors::import_type(error, &self.missing)
     }
 }

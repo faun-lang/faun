@@ -5,6 +5,4 @@ error: `{age: _}` has no field `name`
   | -------------------------------- function defined here
 ...
 4 | main!(host) -> host.exit!(U8.wrap(get_name({age: 3})))
-  |                                   -------- ^^^^^^^^
-  |                                   |
-  |                                   this function needs another type
+  |                                            ^^^^^^^^

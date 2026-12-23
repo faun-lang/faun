@@ -2,7 +2,7 @@
 
 use crate::diagnostic::{Advised, Message, with_article};
 
-pub const FUNCTION_USE_NOTE: &str = "a function can only be called or passed as an argument";
+pub(crate) const FUNCTION_USE_NOTE: &str = "a function can only be called or passed as an argument";
 
 /// What to store in place of a function.
 const DATA_HELP: &str = "store data that says what to do, and give its type a method that does it";
