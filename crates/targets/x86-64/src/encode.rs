@@ -164,7 +164,8 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
                 base,
                 index,
                 plus,
-            } => asm.add3(dst, base, index, plus),
+                width,
+            } => asm.add3(width, dst, (base, index), plus),
             Inst::FloatCompare { left, right, bits } => {
                 asm.step();
                 if bits == 64 {
@@ -1088,14 +1089,22 @@ impl RawEncoder {
     }
 
     /// In a scaled-index byte, an index with `rsp`'s number means no index.
-    fn add3(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32) {
+    fn add3(
+        &mut self,
+        width: RegisterWidth,
+        dst: Reg,
+        (base, index): (Reg, Option<Reg>),
+        plus: i32,
+    ) {
         self.step();
         let index_extended = index.is_some_and(Reg::is_extended);
-        let rex = 0b1000
+        let rex = (u8::from(width == RegisterWidth::Word) << 3)
             | (u8::from(dst.is_extended()) << 2)
             | (u8::from(index_extended) << 1)
             | u8::from(base.is_extended());
-        self.emit(&[0x40 | rex]);
+        if rex != 0 {
+            self.emit(&[0x40 | rex]);
+        }
         // A base of `rbp` or `r13` has no form without a displacement.
         let (mode, displacement) = match i8::try_from(plus) {
             Ok(0) if base.low() != 5 => (0b00, Vec::new()),
@@ -2141,6 +2150,20 @@ mod tests {
             encoded(|a| a.add3(Reg::Rax, Reg::R13, Some(Reg::R12), 0)),
             [0x4B, 0x8D, 0x04, 0x2C]
         );
+    }
+
+    /// `lea` of 32 bits clears the high half, and needs a prefix only for the
+    /// extended registers.
+    #[test]
+    fn a_sum_narrowed_to_32_bits_is_one_instruction() {
+        let sum = |dst, base, index| {
+            encoded(|a| {
+                a.add3(dst, base, Some(index), 0);
+                a.narrow(dst, 32);
+            })
+        };
+        assert_eq!(sum(Reg::Rax, Reg::Rcx, Reg::Rdx), [0x8D, 0x04, 0x11]);
+        assert_eq!(sum(Reg::R14, Reg::R15, Reg::R10), [0x47, 0x8D, 0x34, 0x17]);
     }
 
     /// A base of `r13` has no form without a displacement.
