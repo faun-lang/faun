@@ -572,19 +572,23 @@ cosines = [
 # `-u^3` and `u^5` scaled by `2^128`, and of `-u^7` by `2^64`.
 sine_coefficients : List(U64)
 sine_coefficients = [
+  # fmt: off
   0xc90fdaa22168c234, 0xc4c6628b80dbed80,
   0x14abbce625be52be, 0xabb8e5506ca45b03,
   0x00a335e33bad570e, 0x044c54995bb97635,
   0x0000000000000000, 0x000265a5999d06c4,
+  # fmt: on
 ]
 
 # `cos(2pi/8 u)` for `u < 2^-11` to `2^-128`: the coefficients of `1`,
 # `-u^2`, `u^4` and `-u^6` scaled by `2^128`, and of `u^8` by `2^64`.
 cosine_coefficients : List(U64)
 cosine_coefficients = [
+  # fmt: off
   0xffffffffffffffff, 0xffffffffffffffff,
   0x4ef4f326f9177969, 0x2b71366cbcf0b096,
   0x040f07c206d6b0ec, 0xd4c9076e3db78fed,
   0x00155d3c7e3cbef9, 0xeec6962368fb7c41,
   0x0000000000000000, 0x00003c3e845b5510,
+  # fmt: on
 ]
