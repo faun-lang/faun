@@ -20,7 +20,7 @@ main!(host) -> (
 
 # `now` read in `zone`, as RFC 9557 writes it.
 shown : (Timestamp, TimeZone) -> Str
-shown(now, zone) -> Zoned.new(now, zone).map(|zoned| zoned.to_rfc9557()).ok_or("out of range")
+shown(now, zone) -> Zoned.new(now, zone).map(.to_rfc9557()).ok_or("out of range")
 
 # 2025-12-02T15:04:05Z, and the 2025-07-01 noon UTC, in summer up north.
 winter : Timestamp
