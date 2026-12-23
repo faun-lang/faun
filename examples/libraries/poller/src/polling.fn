@@ -44,7 +44,7 @@ Operation(c) : [
   Connecting(c),
   Receiving(List(U8), Nat, c),
   Sending(List(List(U8)), c),
-  ReceivingDatagram(c),
+  ReceivingDatagram(Nat, c),
   ReadingInput(List(U8), Nat, c),
 ]
 

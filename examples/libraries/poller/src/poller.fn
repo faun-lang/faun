@@ -24,8 +24,8 @@ Source(c) : [
   # Room to send all of the pieces. It gives up once none could be sent for the
   # duration.
   Send(WatchedTcpStream, List(List(U8)), Duration, c),
-  # The socket's next datagram.
-  ReceiveDatagram(WatchedUdpSocket, c),
+  # The socket's next datagram, of a number of bytes at most.
+  ReceiveDatagram(WatchedUdpSocket, Nat, c),
   # Some of standard input, up to a number of bytes, read onto the end of a
   # list.
   ReadInput(WatchedStdin, List(U8), Nat, c),
@@ -40,34 +40,12 @@ Source(c) : [
 # Every source has one event, though a watched window has one for each change.
 # A source that was cancelled returns `Error(Cancelled)`.
 Event(c) : [
-  Accepted(
-    WatchedTcpListener,
-    Result(WatchedTcpStream, [TooManyOpen, Cancelled, Other(Nat)]),
-    c,
-  ),
-  Connected(
-    Result(WatchedTcpStream, [
-      Refused, Unreachable, TimedOut, Denied, TooManyOpen, Cancelled, Other(Nat)
-    ]),
-    c,
-  ),
-  Received(
-    WatchedTcpStream,
-    List(U8),
-    Result({}, [End, Reset, TimedOut, Cancelled, Other(Nat)]),
-    c,
-  ),
-  Sent(
-    WatchedTcpStream,
-    Result({}, [Reset, BrokenPipe, TimedOut, Stalled, Cancelled, Other(Nat)]),
-    c,
-  ),
-  DatagramReceived(
-    WatchedUdpSocket, Result(Datagram, [Reset, TimedOut, Cancelled, Other(Nat)]), c
-  ),
-  InputRead(
-    WatchedStdin, List(U8), Result({}, [End, IsADirectory, Cancelled, Other(Nat)]), c
-  ),
+  Accepted(WatchedTcpListener, Result(WatchedTcpStream, [TooManyOpen, Cancelled, Other(Nat)]), c),
+  Connected(Result(WatchedTcpStream, [Refused, Unreachable, TimedOut, Denied, TooManyOpen, Cancelled, Other(Nat)]), c),
+  Received(WatchedTcpStream, List(U8), Result({}, [End, Reset, TimedOut, Cancelled, Other(Nat)]), c),
+  Sent(WatchedTcpStream, Result({}, [Reset, BrokenPipe, TimedOut, Stalled, Cancelled, Other(Nat)]), c),
+  DatagramReceived(WatchedUdpSocket, Result(Datagram, [TooLong, Cancelled, Other(Nat)]), c),
+  InputRead(WatchedStdin, List(U8), Result({}, [End, IsADirectory, Cancelled, Other(Nat)]), c),
   Elapsed(Result({}, [Cancelled]), c),
   StopRequested(Result({}, [Cancelled, Other(Nat)]), c),
   WindowChanged(Result({}, [Cancelled]), c),
@@ -153,7 +131,7 @@ Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
     limit = limited!(poller, within)
     own!(poller, Stream(stream), Sending(pieces, payload), limit)
   )
-  start!(poller, ReceiveDatagram(socket, payload)) -> own!(poller, Udp(socket), ReceivingDatagram(payload), unlimited)
+  start!(poller, ReceiveDatagram(socket, longest, payload)) -> own!(poller, Udp(socket), ReceivingDatagram(longest, payload), unlimited)
   start!(poller, ReadInput(input, bytes, count, payload)) -> own!(poller, Input(input), ReadingInput(bytes, count, payload), unlimited)
   start!(poller, Connect(connections, address, within, payload)) -> connections.start!(address) is (
     Error(error) then (unconnected(poller, error, payload), Over)
@@ -398,15 +376,11 @@ performed!(poller, id, Stream(stream), {
     Error(Other(code)) then Fired(poller, Sent(stream, Error(Other(code)), payload))
   )
 )
-performed!(
-  poller, id, Udp(socket), waiting is {operation: ReceivingDatagram(payload), *}
-) -> socket.receive!() is (
+performed!(poller, id, Udp(socket), waiting is {operation: ReceivingDatagram(longest, payload), *}) -> socket.receive!(longest) is (
   Ok(datagram) then Fired(poller, DatagramReceived(socket, Ok(datagram), payload))
   Error(WouldWait) then waited!(poller, id, Udp(socket), waiting, readable)
-  Error(Reset) then Fired(poller, DatagramReceived(socket, Error(Reset), payload))
-  Error(TimedOut) then Fired(poller, DatagramReceived(socket, Error(TimedOut), payload))
-  Error(Other(code)) then
-    Fired(poller, DatagramReceived(socket, Error(Other(code)), payload))
+  Error(TooLong) then Fired(poller, DatagramReceived(socket, Error(TooLong), payload))
+  Error(Other(code)) then Fired(poller, DatagramReceived(socket, Error(Other(code)), payload))
 )
 performed!(poller, id, Input(input), {
   operation: ReadingInput(bytes, count, payload), serial, limit
@@ -489,24 +463,16 @@ given_up!(poller, Connection(stream), Connecting(payload), cause) -> (
     Cancelled then Cancelled
   )), payload))
 )
-given_up!(poller, Stream(stream), Receiving(bytes, _, payload), cause) -> Fired(
-  poller,
-  Received(stream, bytes, Error(cause is (
-    TimedOut then TimedOut
-    Cancelled then Cancelled
-  )), payload),
-)
-given_up!(poller, Stream(stream), Sending(_, payload), cause) -> Fired(
-  poller,
-  Sent(stream, Error(cause is (
-    TimedOut then TimedOut
-    Cancelled then Cancelled
-  )), payload),
-)
-given_up!(poller, Udp(socket), ReceivingDatagram(payload), _) ->
-  Fired(poller, DatagramReceived(socket, Error(Cancelled), payload))
-given_up!(poller, Input(input), ReadingInput(bytes, _, payload), _) ->
-  Fired(poller, InputRead(input, bytes, Error(Cancelled), payload))
+given_up!(poller, Stream(stream), Receiving(bytes, _, payload), cause) -> Fired(poller, Received(stream, bytes, Error(cause is (
+  TimedOut then TimedOut
+  Cancelled then Cancelled
+)), payload))
+given_up!(poller, Stream(stream), Sending(_, payload), cause) -> Fired(poller, Sent(stream, Error(cause is (
+  TimedOut then TimedOut
+  Cancelled then Cancelled
+)), payload))
+given_up!(poller, Udp(socket), ReceivingDatagram(_, payload), _) -> Fired(poller, DatagramReceived(socket, Error(Cancelled), payload))
+given_up!(poller, Input(input), ReadingInput(bytes, _, payload), _) -> Fired(poller, InputRead(input, bytes, Error(Cancelled), payload))
 given_up!(poller, socket, _, _) -> (
   socket.close!()
   poller.wait!()

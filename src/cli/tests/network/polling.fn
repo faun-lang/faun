@@ -144,7 +144,7 @@ datagrams!(host, poller) -> (
   poller.watch!(opened) is (
     (watching, Ok(socket)) then (
       sent = socket.send!(address, [1, 2])
-      next!((watching.add!(ReceiveDatagram(socket, "self")), "${sent} "))
+      next!((watching.add!(ReceiveDatagram(socket, 512, "self")), "${sent} "))
     )
     (watching, Error(error)) then (watching, "${error}")
   )

@@ -7,6 +7,7 @@ main!(host) -> (
   host.println!("streams ${streams!(host.listeners, host.connections)}")
   host.println!("refused ${refused!(host.listeners, host.connections)}")
   host.println!("datagrams ${datagrams!(host.datagrams)}")
+  host.println!("lengths ${lengths!(host.datagrams)}")
   host.println!("version six ${six!(host.datagrams)}")
   host.exit!(0)
 )
@@ -76,12 +77,29 @@ datagrams!(datagrams) -> (
   )
   sent = sender.send!(to, "hello".to_utf8())
   emptied = sender.send!(to, [])
-  first = receiver.receive!()
-  empty = receiver.receive!()
+  first = receiver.receive!(100)
+  empty = receiver.receive!(100)
   from = sender.address!()
   _ = receiver.close!()
   _ = sender.close!()
   "${sent} ${emptied} ${first.map(|got| got.bytes)} ${first.map(|got| got.from.port) == from.map(|address| address.port)} ${empty.map(|got| got.bytes)}"
+)
+
+# One of just the longest length, one longer, which is lost, one after it, and
+# one longer than any network takes.
+lengths! : Datagrams => Str
+lengths!(datagrams) -> (
+  datagrams.open!(anywhere) is Ok(socket) else return "no socket"
+  to = socket.address!().ok_or(anywhere)
+  _ = socket.send!(to, [1, 2])
+  _ = socket.send!(to, [1, 2, 3])
+  _ = socket.send!(to, [4])
+  whole = socket.receive!(2).map(|got| got.bytes)
+  longer = socket.receive!(2).map(|got| got.bytes)
+  next = socket.receive!(2).map(|got| got.bytes)
+  sent = socket.send!(to, List.repeat(0, 65508))
+  _ = socket.close!()
+  "${whole} ${longer} ${next} ${sent}"
 )
 
 six! : Datagrams => Str
@@ -90,7 +108,7 @@ six!(datagrams) -> (
   said = socket.address!() is (
     Ok(address) then (
       _ = socket.send!(address, [6])
-      returned = socket.receive!() == Ok({from: address, bytes: [6]})
+      returned = socket.receive!(1) == Ok({from: address, bytes: [6]})
       "${returned}"
     )
     Error(error) then "${error}"

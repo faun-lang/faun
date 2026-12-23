@@ -1,41 +1,10 @@
 # What Linux's answers mean, and what is made of the calls `system` declares:
 # everything here is Faun.
 
-import shared.types {
-  OutputMode.*,
-  EditMode.*,
-  Ip.*,
-  Address,
-  Change,
-  OpenError,
-  ReadError,
-  WriteError,
-  CloseError,
-  BindError,
-  AcceptError,
-  ConnectError,
-  ReceiveError,
-  SendError,
-  sockaddr,
-  address_at,
-}
-import system {
-  Handle.*,
-  Stream.*,
-  socket!,
-  option!,
-  accept_from!,
-  control!,
-  poller!,
-  watch!,
-  events!,
-  events_by_milliseconds!,
-  signal_mask!,
-  signal_fd!,
-  sleep!,
-}
+import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ConnectError, ReceiveError, SendError, SendDatagramError, sockaddr, address_at}
+import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, events_by_milliseconds!, signal_mask!, signal_fd!, sleep!}
 
-export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, is_waiting, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error}
+export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, is_waiting, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error, send_datagram_error}
 
 input : Stream
 input = Stream(0)
@@ -247,6 +216,14 @@ send_error(32) -> BrokenPipe
 send_error(104) -> Reset
 send_error(110) -> TimedOut
 send_error(code) -> Other(code)
+
+send_datagram_error : Nat -> SendDatagramError
+send_datagram_error(1) -> Denied
+send_datagram_error(13) -> Denied
+send_datagram_error(90) -> TooLong
+send_datagram_error(101) -> Unreachable
+send_datagram_error(113) -> Unreachable
+send_datagram_error(code) -> Other(code)
 
 # Linux's `epoll`.
 Queue = Handle
