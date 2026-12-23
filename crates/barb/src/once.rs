@@ -163,8 +163,8 @@ fn fold(program: &mut Program, candidates: Vec<FnId>) -> Vec<FnId> {
 /// What finding out which constants come back may take in all, about half a
 /// second. Their values are not kept, so only the work bounds their size.
 const FINISHING: FoldLimits = FoldLimits {
-    work: 64_000_000,
-    work_per_function: 64_000_000,
+    work: 96_000_000,
+    work_per_function: 96_000_000,
     max_bytes: usize::MAX,
     max_depth: 1024,
 };
