@@ -584,64 +584,82 @@ fn loop_head_spills_unread_mixed_bank_value() {
     );
 }
 
-/// `v0` lives across a call in rare block 2 of a loop and is read after
-/// the loop. Block 3 joins the rare arm and the arm run often.
-fn loop_calling_on_rare_arm(bank: RegSet) -> Code<Reg> {
-    let mut code = code(2);
-    let jump = |target| Terminator::Jump {
+fn jump(target: usize, args: Range) -> Terminator<Reg> {
+    Terminator::Jump {
         target: BlockId::at(target),
-        args: Range::EMPTY,
-    };
-    let branch = |then_target, else_target| Terminator::Branch {
-        condition: VReg::at(1),
-        allowed: bank,
-        then_target: BlockId::at(then_target),
-        then_args: Range::EMPTY,
-        else_target: BlockId::at(else_target),
-        else_args: Range::EMPTY,
-    };
-    for value in 0..2 {
-        inst(
-            &mut code,
-            Some(value),
-            &[],
-            &[spec(bank, Constraint::Any)],
-            RegSet::EMPTY,
-        );
+        args,
     }
-    block(&mut code, &[], 0, 2, jump(1));
-    block(&mut code, &[], 2, 2, branch(2, 4));
+}
+
+fn branch(condition: usize, allowed: RegSet, targets: [(usize, Range); 2]) -> Terminator<Reg> {
+    let [(then_target, then_args), (else_target, else_args)] = targets;
+    Terminator::Branch {
+        condition: VReg::at(condition),
+        allowed,
+        then_target: BlockId::at(then_target),
+        then_args,
+        else_target: BlockId::at(else_target),
+        else_args,
+    }
+}
+
+/// `v0` lives across a call in rare block 2 of a loop and is read after
+/// the loop, and also far on in block 3 where `read_in_loop`. Block 3 joins
+/// the rare arm and the arm run often.
+fn loop_calling_on_rare_arm(bank: RegSet, read_in_loop: bool) -> Code<Reg> {
+    let mut code = code(2);
+    let to = |target| (target, Range::EMPTY);
+    let read = [spec(bank, Constraint::Any); 2];
+    for value in 0..2 {
+        inst(&mut code, Some(value), &[], &read[..1], RegSet::EMPTY);
+    }
+    block(&mut code, &[], 0, 2, jump(1, Range::EMPTY));
+    block(&mut code, &[], 2, 2, branch(1, bank, [to(2), to(4)]));
     inst(&mut code, None, &[], &[], RegSet(GP.0 | FP.0));
-    block(&mut code, &[], 2, 3, jump(3));
-    block(&mut code, &[], 3, 3, branch(1, 5));
-    block(&mut code, &[], 3, 3, jump(3));
-    inst(
-        &mut code,
-        None,
-        &[0, 1],
-        &[spec(bank, Constraint::Any); 2],
-        RegSet::EMPTY,
-    );
-    block(&mut code, &[], 3, 4, Terminator::Halt);
+    block(&mut code, &[], 2, 3, jump(3, Range::EMPTY));
+    if read_in_loop {
+        for _ in 0..ENTRY_RELOAD_DISTANCE {
+            inst(&mut code, None, &[], &[], RegSet::EMPTY);
+        }
+        inst(&mut code, None, &[0], &read[..1], RegSet::EMPTY);
+    }
+    let joined = code.order.len();
+    block(&mut code, &[], 3, joined, branch(1, bank, [to(1), to(5)]));
+    block(&mut code, &[], joined, joined, jump(3, Range::EMPTY));
+    inst(&mut code, None, &[0, 1], &read, RegSet::EMPTY);
+    block(&mut code, &[], joined, joined + 1, Terminator::Halt);
     code.deferred = vec![false, false, true, false, false, false];
     code
 }
 
-fn at_join(code: &Code<Reg>) -> Option<Location<Reg>> {
+/// Where `value` is as `block` starts.
+fn at_entry(code: &Code<Reg>, block: usize, value: usize) -> Option<Location<Reg>> {
     let Recorded {
         liveness, states, ..
     } = allocate_recording(code).unwrap();
-    states.location(&liveness, liveness.blocks[3].entry, VReg::at(0))
+    states.location(&liveness, liveness.blocks[block].entry, VReg::at(value))
 }
 
 #[test]
 fn loop_keeps_register_past_rare_spill() {
-    let kept = at_join(&loop_calling_on_rare_arm(RegSet(GP.0 | FP.0)));
+    let kept = at_entry(&loop_calling_on_rare_arm(RegSet(GP.0 | FP.0), true), 3, 0);
     assert!(matches!(kept, Some(Location::Register(_))), "{kept:?}");
 }
 
 #[test]
 fn rare_spill_stays_in_memory_without_a_spare_register() {
-    let left = at_join(&loop_calling_on_rare_arm(GP));
+    let left = at_entry(&loop_calling_on_rare_arm(GP, true), 3, 0);
     assert!(matches!(left, Some(Location::Spill(_))), "{left:?}");
+}
+
+/// Every register is overwritten in the loop. A value it reads starts in
+/// one all the same.
+#[test]
+fn value_unread_in_a_loop_overwriting_its_register_starts_in_memory() {
+    let head = |read_in_loop| {
+        let code = loop_calling_on_rare_arm(RegSet(GP.0 | FP.0), read_in_loop);
+        at_entry(&code, 1, 0)
+    };
+    assert!(matches!(head(false), Some(Location::Spill(_))));
+    assert!(matches!(head(true), Some(Location::Register(_))));
 }

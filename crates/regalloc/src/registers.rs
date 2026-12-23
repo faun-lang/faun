@@ -960,7 +960,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             // A join is entered as often as what follows it, so a value moved
             // there saves nothing and is often wanted back where it was.
             if self.loop_heads[layout.block.index()] {
-                self.settle_for_loop(layout, &predecessors[layout.block.index()]);
+                self.settle_for_loop(layout, &predecessors[layout.block.index()])?;
             }
             self.load_for_loop(layout, &predecessors[layout.block.index()]);
             self.allocate_entry(layout)?;
@@ -1211,10 +1211,15 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     /// The move happens once, on entry, instead of out of the way and back on
-    /// every iteration.
-    fn settle_for_loop(&mut self, layout: &BlockPoints, predecessors: &[Predecessor]) {
+    /// every iteration. With no register to move to, a value the loop never
+    /// reads goes to memory.
+    fn settle_for_loop(
+        &mut self,
+        layout: &BlockPoints,
+        predecessors: &[Predecessor],
+    ) -> Result<(), String> {
         let Some(last) = self.loop_end(predecessors) else {
-            return;
+            return Ok(());
         };
         let LoopClobbers {
             disturbed,
@@ -1235,8 +1240,12 @@ impl<'a, R: Register> Allocator<'a, R> {
             let reserved = RegSet(!self.homes[value.index()].0 | disturbed.0);
             if let Some(free) = self.free_register(reserved) {
                 self.placement.set(value, Location::Register(free));
+            } else if self.is_unread_in_loop(layout, value) {
+                let slot = self.spill(value)?;
+                self.placement.set(value, slot);
             }
         }
+        Ok(())
     }
 
     /// A predecessor that is not yet allocated branches back to the head, or
