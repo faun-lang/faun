@@ -41,8 +41,7 @@ pub(crate) fn bundle(
     files.sort();
     let bytes = build_archive(&files)?;
     let hash = packages::base58(blake3::hash(&bytes).as_bytes());
-    fs::create_dir_all(directory)
-        .map_err(|error| commands::cannot_write_into(directory, &error))?;
+    fs::create_dir_all(directory).map_err(|error| commands::cannot_create(directory, &error))?;
     let written = directory.join(format!("{hash}.tar.zst"));
     fs::write(&written, bytes).map_err(|error| commands::cannot_write(&written, &error))?;
     Ok(written)
