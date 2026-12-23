@@ -100,6 +100,10 @@ const REDUCTION: &[Pass<Lowered>] = &[
     ("simplify", |program, machine| {
         simplify(&program, machine.optimization())
     }),
+    // What every arm of a branch comes to is worked out before it.
+    ("arm-sums", |program, machine| {
+        rewritten(program, |p| super::arm_sums::arm_sums(p, machine.word?))
+    }),
     // A natural a loop carries unchanged is converted to a word before it.
     ("steady-words", |program, machine| {
         rewritten(program, |p| {
