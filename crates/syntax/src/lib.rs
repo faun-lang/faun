@@ -38,6 +38,7 @@ mod grammar;
 pub mod lex;
 mod lines;
 pub mod literal;
+mod reordered;
 mod unexpected;
 pub mod visit;
 
@@ -173,5 +174,6 @@ fn validate_module(
     source: &str,
 ) -> Result<(), SyntaxError> {
     lines::validate(&module.items, &mut module.tree, source)?;
+    reordered::validate(tokens, source)?;
     literal::validate(tokens, source)
 }
