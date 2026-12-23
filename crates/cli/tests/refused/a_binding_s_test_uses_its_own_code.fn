@@ -1,0 +1,11 @@
+either(result) -> (
+  Ok(n) | Error(n) = result
+  n
+)
+
+second(pairs) -> (
+  (_, Ok(n) | Error(n)) = pairs.first().ok_or((0, Ok(0)))
+  n
+)
+
+largest(x, results) -> results.map(|(Ok(n) | Error(n))| n + x)

@@ -1,7 +1,7 @@
 use super::{
     ClauseResolver, Compared, Comparison, NameError, NameKind, PassError, PatternAlternatives,
     PatternContext, UnusedBinding, WrittenBinding, capitalised, error, h, literal, named_whole,
-    repeated, s, similar, twice,
+    reject_repeated_field, s, similar,
 };
 
 impl ClauseResolver<'_> {
@@ -26,7 +26,9 @@ impl ClauseResolver<'_> {
             return Err(error(
                 self.module,
                 self.tree[pattern].span(),
-                NameError::BindingWithAlternatives,
+                NameError::BindingWithAlternatives {
+                    within: self.within,
+                },
             ));
         }
         Ok(resolved)
@@ -72,7 +74,7 @@ impl ClauseResolver<'_> {
                     if self.pattern_context == PatternContext::Match {
                         return Ok(self.rebind(*name, spelling));
                     }
-                    return self.assign(*name, spelling);
+                    return self.bind_again(*name, spelling);
                 }
                 // Reuse the bindings allocated for the first alternative.
                 let alternate = self
@@ -83,12 +85,14 @@ impl ClauseResolver<'_> {
                     Some(bound) => !bound.insert(spelling) && !alternate,
                     None => self.locals.contains_key(&spelling),
                 };
+                let first = self.bound_at.insert(spelling, name.0).unwrap_or(name.0);
                 if again_here && self.alternatives == PatternAlternatives::Outside {
                     return Err(error(
                         self.module,
                         name.0,
                         NameError::RepeatedName {
                             name: name.text(self.source).to_owned(),
+                            first,
                             comparison: if self.compared.is_some() {
                                 Comparison::Allowed
                             } else {
@@ -103,6 +107,7 @@ impl ClauseResolver<'_> {
                         name.0,
                         NameError::RepeatedInAlternative {
                             name: name.text(self.source).to_owned(),
+                            first,
                         },
                     ));
                 }
@@ -224,11 +229,8 @@ impl ClauseResolver<'_> {
                         Ok((self.symbols.intern(field.name.text(self.source)), pattern))
                     })
                     .collect::<Result<Vec<_>, PassError>>()?;
-                if let Some(written) =
-                    twice(tree[*fields].iter().map(|field| field.name), self.source)
-                {
-                    return Err(repeated(self.module, written.0, written.text(self.source)));
-                }
+                let names = tree[*fields].iter().map(|field| field.name);
+                reject_repeated_field(self.module, names, self.source)?;
                 resolved.sort_by_key(|(name, _)| *name);
                 Ok(h::Pattern::Record(resolved, *open))
             }
@@ -246,7 +248,10 @@ impl ClauseResolver<'_> {
                     return Err(error(
                         self.module,
                         *span,
-                        NameError::EqualityInBinding { written },
+                        NameError::EqualityInBinding {
+                            written,
+                            within: self.within,
+                        },
                     ));
                 }
                 let value = self.written(&s::Expr {

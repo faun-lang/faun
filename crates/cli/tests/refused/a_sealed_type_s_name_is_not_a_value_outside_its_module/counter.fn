@@ -1,0 +1,6 @@
+export {Counter}
+
+Counter : {count: Nat, step: Nat}.(
+  of : Nat -> Counter
+  of(step) -> Counter({count: 0, step})
+)

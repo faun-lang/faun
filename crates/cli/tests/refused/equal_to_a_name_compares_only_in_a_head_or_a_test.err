@@ -5,4 +5,4 @@ error: this pattern cannot contain `==x`
   |    ^^^
   |
   = note: a comparison can fail, and this pattern must always match
-  = help: test the value: `value is pattern else return …`
+  = help: test the value: `pair is (==x, y) else return …`

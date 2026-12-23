@@ -1,5 +1,8 @@
-error: type `Failure` has no visible constructor `NotFound`
+error: constructor `NotFound` is private to `sealed`
  --> a_sealed_constructor_is_not_reached_by_qualifying_it/main.fn:6:16
   |
 6 | leak = Failure.NotFound
   |                ^^^^^^^^
+  |
+  = note: `sealed` exports `Failure` without its constructors
+  = help: export its constructors from `sealed`: `export {Failure.*}`

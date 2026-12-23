@@ -4,4 +4,4 @@ error: `x` is not in scope here
 3 |   xs is [x, *_] else return x
   |                             ^ the test that binds `x` might not succeed here
   |
-  = note: a test binds its names along `&`, in `then`, below its `else` line, and in its clause or arm; an `|` keeps only the names both sides bind
+  = note: the names that an `else` line tests for are in scope only on the lines below it

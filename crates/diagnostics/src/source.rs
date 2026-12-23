@@ -44,6 +44,11 @@ impl Span {
     }
 
     #[must_use]
+    pub const fn contains(self, part: Self) -> bool {
+        self.start <= part.start && part.end <= self.end
+    }
+
+    #[must_use]
     pub const fn through(self, end: Self) -> Self {
         Self {
             start: self.start,

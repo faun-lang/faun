@@ -1,0 +1,11 @@
+greeting(person) -> (
+  name = person.name
+  "Hello {name}!"
+)
+
+farewell(person) -> (
+  name = person.name
+  "Bye {names}!"
+)
+
+expect greeting({name: "Ada"}) == farewell({name: "Ada"})

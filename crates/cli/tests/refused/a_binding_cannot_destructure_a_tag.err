@@ -5,4 +5,4 @@ error: this binding cannot destructure a tag
   |   ^^^^^^^^^
   |
   = note: a binding destructures only records, tuples and a type's one constructor
-  = help: test the value: `value is … else return …`
+  = help: test the value: `shape is Circle(r) else return …`

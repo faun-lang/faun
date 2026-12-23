@@ -1,0 +1,18 @@
+f(n) -> (
+  m = n + (
+    n = 2
+    1
+  )
+  m
+)
+
+g(pairs) -> (
+  total = 0
+  sums = pairs.fold(0, |sum, pair| (
+    total = sum + pair
+    sum
+  ))
+  sums + total
+)
+
+expect f(1) == g([1])

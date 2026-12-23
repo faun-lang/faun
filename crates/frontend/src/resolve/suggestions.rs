@@ -1,12 +1,15 @@
 //! What a name that is not in scope was probably meant to be.
 
 use super::{
-    ClauseResolver, HashMap, MemberUse, ModuleId, NameError, NameKind, PassError, Scope, Symbol,
-    Symbols, TypeBinding, error, s, similar,
+    ClauseResolver, HashMap, MemberKind, MemberUse, ModuleId, NameError, NameKind, PassError,
+    Scope, Symbol, Symbols, TypeBinding, capitalised, error, s, similar,
 };
+use crate::diagnostic::Message;
 use crate::diagnostic::Rewrite;
 use crate::modules::{LoadedModule, is_module_of};
 use crate::spelling::{self, Purpose};
+use crate::unimported::{SealedType, sealed_type};
+use faun_diagnostics::constructors::{self, Sealed};
 use faun_diagnostics::names::{
     Foreign, conversion_method, host_effect, method_call, written_otherwise,
 };
@@ -122,7 +125,13 @@ pub(super) fn similar_member(
             return conversion;
         }
     }
-    similar(member, binding.methods.keys(), symbols)
+    let methods = binding.methods.keys().map(|&method| symbols.text(method));
+    match spelling::familiar(member, &methods) {
+        // Not a name to write in the place of this one.
+        Some("empty") => None,
+        Some(familiar) => Some(familiar.to_owned()),
+        None => similar(member, binding.methods.keys(), symbols),
+    }
 }
 
 impl ClauseResolver<'_> {
@@ -240,16 +249,28 @@ impl ClauseResolver<'_> {
 
     /// A name with a `!` in `expression`, which a call of it needs.
     pub(super) fn effect_in(&self, expression: s::ExprId) -> Option<s::Name> {
-        let tree = self.tree;
+        self.find(expression, |part| match self.tree[part].kind {
+            s::ExprKind::Name(name) | s::ExprKind::Method { name, .. } => {
+                Some(name).filter(|name| name.text(self.source).ends_with('!'))
+            }
+            _ => None,
+        })
+    }
+
+    /// The first of `expression` and its parts, each before its own, that
+    /// `matches` has a result for.
+    pub(super) fn find<T>(
+        &self,
+        expression: s::ExprId,
+        mut matches: impl FnMut(s::ExprId) -> Option<T>,
+    ) -> Option<T> {
         let mut pending = vec![expression];
         while let Some(expression) = pending.pop() {
-            if let s::ExprKind::Name(name) | s::ExprKind::Method { name, .. } =
-                tree[expression].kind
-                && name.text(self.source).ends_with('!')
-            {
-                return Some(name);
+            let found = matches(expression);
+            if found.is_some() {
+                return found;
             }
-            let _ = tree.try_for_each_child(expression, |child| {
+            let _ = self.tree.try_for_each_child(expression, |child| {
                 pending.push(child);
                 Ok::<(), ()>(())
             });
@@ -257,7 +278,197 @@ impl ClauseResolver<'_> {
         None
     }
 
-    fn foreign(&self, written: &str, call: Option<NamedCall>) -> Option<Foreign> {
+    /// The error for a type's name where a value is read.
+    pub(super) fn type_as_value(&self, name: s::Name, constructor: Option<String>) -> PassError {
+        let written = name.text(self.source);
+        let spelling = self.symbols.find(written);
+        let binding = spelling.and_then(|spelling| self.scope.names.types.get(&spelling));
+        let is_prelude = self.modules[self.module.index()]
+            .import_sources
+            .iter()
+            .filter(|source| source.path == "std")
+            .any(|source| {
+                let types = &source.interface(self.modules).types;
+                spelling
+                    .and_then(|spelling| types.get(&spelling))
+                    .is_some_and(|ty| binding.is_some_and(|own| own.canonical == ty.canonical))
+            });
+        if !is_prelude
+            && let Some(binding) = binding
+            && let Some(private) = self.private_constructor(name, name, binding)
+        {
+            return private;
+        }
+        let is_plain = constructor.is_none();
+        let error = error(
+            self.module,
+            name.0,
+            NameError::TypeAsValue {
+                name: written.to_owned(),
+                constructor,
+            },
+        );
+        let has = |method| binding.is_some_and(|own| has_method(own, method, self.symbols));
+        let call = self.named_call.filter(|call| call.name == name.0);
+        let argument = call.and_then(NamedCall::only_argument);
+        let argument = argument.map(|argument| &self.tree[argument]);
+        let foreign = match argument {
+            Some(_) if written == "Str" => call.and_then(|call| self.converted_to_text(call)),
+            Some(argument) if matches!(argument.kind, s::ExprKind::String(_)) => has("from_str")
+                .then_some(Foreign::Parse {
+                    ty: written,
+                    text: Some(argument.span),
+                }),
+            None if is_plain && has("empty") => Some(Foreign::Empty { owner: written }),
+            _ => None,
+        };
+        let Some(foreign) = foreign else {
+            return error;
+        };
+        written_otherwise(error, foreign)
+    }
+
+    /// `owner.member`, where the module of the type keeps that constructor to
+    /// itself.
+    pub(super) fn private_constructor(
+        &self,
+        owner: s::Name,
+        member: s::Name,
+        binding: &TypeBinding,
+    ) -> Option<PassError> {
+        let constructor = member.text(self.source);
+        let (sealed, found) = self.sealed(owner.text(self.source), binding)?;
+        found
+            .constructors
+            .contains_key(&self.symbols.find(constructor)?)
+            .then(|| constructors::private(constructor, sealed).at(self.module, member.0))
+    }
+
+    fn sealed<'s>(
+        &'s self,
+        owner: &'s str,
+        binding: &TypeBinding,
+    ) -> Option<(Sealed<'s>, SealedType<'s>)> {
+        let reader = &self.modules[self.module.index()];
+        let spelling = self.symbols.find(owner)?;
+        let found = sealed_type(spelling, binding.canonical, reader, self.modules)?;
+        let source = found.source;
+        let is_own = [source.module, self.module]
+            .iter()
+            .all(|module| self.package.contains(module));
+        let sealed = Sealed {
+            owner,
+            module: Some(&source.path),
+            is_own,
+            // A program is passed the host's types, and creates none of them.
+            has_methods: !binding.methods.is_empty() && source.path != "std.host",
+        };
+        Some((sealed, found))
+    }
+
+    /// `owner` has no constructor `member`, private or not.
+    pub(super) fn missing_constructor(
+        &self,
+        owner: s::Name,
+        member: s::Name,
+        binding: &TypeBinding,
+    ) -> PassError {
+        let [owner, written] = [owner, member].map(|name| name.text(self.source));
+        let missing = Message::from(NameError::MissingMember {
+            owner: owner.to_owned(),
+            member: written.to_owned(),
+            kind: MemberKind::Constructor,
+            similar: similar(written, binding.constructors.keys(), self.symbols),
+        });
+        let error = match self.sealed(owner, binding) {
+            Some((sealed, _)) => constructors::name_no_constructor(missing, sealed),
+            None => missing,
+        };
+        error.at(self.module, member.0)
+    }
+
+    pub(super) fn missing_method(
+        &self,
+        owner: s::Name,
+        member: s::Name,
+        binding: &TypeBinding,
+    ) -> PassError {
+        let [ty, written] = [owner, member].map(|name| name.text(self.source));
+        let foreign = self.foreign_method(ty, member, binding);
+        let similar = match foreign {
+            None => similar_member(ty, written, binding, self.scope, self.symbols),
+            Some(_) => None,
+        };
+        let problem = NameError::MissingMember {
+            owner: ty.to_owned(),
+            member: written.to_owned(),
+            kind: MemberKind::Method,
+            similar,
+        };
+        let error = error(self.module, member.0, problem);
+        match (self.converted_by_method(owner, member), foreign) {
+            (Some(method), _) => error.rewritten(method),
+            (None, Some(foreign)) => written_otherwise(error, foreign),
+            (None, None) => error,
+        }
+    }
+
+    /// `Map.new()` or `Int.parse("42")`.
+    fn foreign_method<'n>(
+        &self,
+        owner: &'n str,
+        member: s::Name,
+        binding: &TypeBinding,
+    ) -> Option<Foreign<'n>> {
+        let methods = binding.methods.keys();
+        let methods = methods.map(|&method| self.symbols.text(method));
+        match spelling::familiar(member.text(self.source), &methods)? {
+            "empty" => Some(Foreign::Empty { owner }),
+            "from_str" => {
+                let call = self.named_call.filter(|call| call.name == member.0)?;
+                let text = &self.tree[call.only_argument()?];
+                matches!(text.kind, s::ExprKind::String(_)).then_some(Foreign::Parse {
+                    ty: owner,
+                    text: Some(text.span),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// `Dict.new()` or `Dict.size`, where nothing in scope is named `Dict`. The
+    /// word is otherwise a tag, which has neither fields nor methods of its
+    /// own.
+    pub(super) fn unknown_owner(
+        &self,
+        head: s::ExprId,
+        method: Option<s::Name>,
+    ) -> Option<PassError> {
+        let s::ExprKind::Name(owner) = self.tree[self.tree.bare(head)].kind else {
+            return None;
+        };
+        let written = owner.text(self.source);
+        let spelling = self.symbols.find(written);
+        let names = &self.scope.names;
+        let is_known = spelling.is_some_and(|spelling| {
+            names.types.contains_key(&spelling) || names.constructors.contains_key(&spelling)
+        });
+        if !capitalised(written) || is_known {
+            return None;
+        }
+        let is_type = spelling.is_some_and(|name| self.scope.importable_types.contains_key(&name))
+            || familiar_type(written, self.scope, self.symbols).is_some();
+        let is_derived = method.is_some_and(|method| {
+            matches!(
+                method.text(self.source),
+                "equals" | "compare" | "inspect" | "hash_into"
+            )
+        });
+        (is_type && !is_derived)
+            .then(|| unknown_type(self.module, owner, self.source, self.scope, self.symbols))
+    }
+
+    fn foreign(&self, written: &str, call: Option<NamedCall>) -> Option<Foreign<'static>> {
         let purpose = spelling::foreign_purpose(written)?;
         let argument = call.and_then(NamedCall::only_argument);
         let span = argument.map(|argument| self.tree[argument].span);
@@ -273,19 +484,23 @@ impl ClauseResolver<'_> {
                     matches!(written, Some(s::ExprKind::String(_)))
                 }),
             },
-            Purpose::Text => match self.splice {
-                None => Foreign::Text { value: span? },
-                Some(splice) if Some(splice) == call.map(|call| call.whole) => {
-                    Foreign::SplicedText { value: span? }
-                }
-                Some(_) => return None,
-            },
+            Purpose::Text => return self.converted_to_text(call?),
             Purpose::Open if self.host_has("Files", "open!") => Foreign::Open {
                 path: span.filter(|_| self.has_host()),
             },
             Purpose::Input if self.host_has("Stdin", "read_text!") => Foreign::Input,
             Purpose::Null | Purpose::Open | Purpose::Input => return None,
         })
+    }
+
+    /// `str(x)`, unless it is a part of what a `${…}` contains.
+    fn converted_to_text(&self, call: NamedCall) -> Option<Foreign<'static>> {
+        let value = self.tree[call.only_argument()?].span;
+        match self.splice {
+            None => Some(Foreign::Text { value }),
+            Some(splice) if splice == call.whole => Some(Foreign::SplicedText { value }),
+            Some(_) => None,
+        }
     }
 
     fn has_host(&self) -> bool {

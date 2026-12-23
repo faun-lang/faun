@@ -11,6 +11,7 @@ use crate::ast::Span;
 use crate::check::{Ty, View};
 use crate::diagnostic::{ModuleSite, PassError};
 use crate::literal::Notation;
+use crate::spelling::lone_parameter;
 use crate::typed as t;
 use crate::{ModuleId, Symbols};
 use faun_diagnostics::coverage::{
@@ -41,8 +42,20 @@ pub(super) fn unreachable_head(
 /// Rejects a pattern that always matches but that lowering cannot unpack.
 pub(super) fn destructured(module: ModuleId, binding: &t::Binding) -> Result<(), PassError> {
     unsupported_part(&binding.pattern).map_or(Ok(()), |part| {
-        Err(coverage::destructuring_binding(part).at(module, binding.pattern_span))
+        let at = ModuleSite {
+            module,
+            span: binding.pattern_span,
+        };
+        Err(coverage::destructuring_binding(part, alone(binding), at))
     })
+}
+
+const fn alone(binding: &t::Binding) -> coverage::Alone {
+    coverage::Alone::Binding {
+        pattern: binding.pattern_span,
+        value: binding.value.span,
+        is_bare: false,
+    }
 }
 
 impl Coverage<'_> {
@@ -62,12 +75,21 @@ impl Coverage<'_> {
             [pattern] => self.matched(pattern),
             _ => Matched::Arguments,
         };
+        let span = written.span(text);
         let kind = match written {
-            Alone::Binding(_) => coverage::Alone::Binding,
-            Alone::Lambda { .. } => coverage::Alone::Lambda,
+            Alone::Binding(binding) => alone(binding),
+            Alone::Lambda { patterns, body, .. } if patterns.len() == 1 => {
+                let pattern = Span {
+                    start: span.start + 1,
+                    end: span.end - 1,
+                };
+                lone_parameter(pattern, body.span, text)
+            }
+            Alone::Lambda { .. } => coverage::Alone::Parameters,
         };
         let missing = self.missing_cases(module, missing, patterns.len());
-        coverage::uncovered_alone(kind, &whole, &matched, &missing).at(module, written.span(text))
+        let at = ModuleSite { module, span };
+        coverage::uncovered_alone(kind, at, &whole, &matched, &missing)
     }
 
     pub(super) fn uncovered_function(

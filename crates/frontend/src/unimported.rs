@@ -4,7 +4,7 @@
 //! where its type is expected. These say which import makes it a constructor,
 //! or that none does.
 
-use rustc_hash::FxHashSet as HashSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::diagnostic::Advised;
 use crate::modules::{ImportSource, Interface, LoadedModule};
@@ -69,6 +69,35 @@ impl UnimportedConstructor {
         }
         unimported
     }
+}
+
+/// A type that a module exports without its constructors.
+pub(crate) struct SealedType<'a> {
+    pub(crate) source: &'a ImportSource,
+    pub(crate) constructors: &'a HashMap<Symbol, Symbol>,
+}
+
+/// The type `ty`, which the reader's module names `owner` and has none of the
+/// constructors of.
+pub(crate) fn sealed_type<'a>(
+    owner: Symbol,
+    ty: Symbol,
+    reader: &'a LoadedModule,
+    modules: &'a [LoadedModule],
+) -> Option<SealedType<'a>> {
+    let source = reader.import_sources.iter().find(|source| {
+        let exported = source.interface(modules).types.get(&owner);
+        exported
+            .is_some_and(|exported| exported.canonical == ty && exported.constructors.is_empty())
+    })?;
+    let mut declared = modules
+        .iter()
+        .filter_map(|module| module.scope.types.get(&owner));
+    let own = declared.find(|own| own.canonical == ty && !own.constructors.is_empty())?;
+    Some(SealedType {
+        source,
+        constructors: &own.constructors,
+    })
 }
 
 /// The constructors that no module exports, of the types that `source` does.

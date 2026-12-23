@@ -1,0 +1,47 @@
+error: `v` is not in scope here
+ --> a_name_a_test_binds_is_in_scope_only_where_it_succeeded.fn:1:41
+  |
+1 | in_else(r) -> if r is Ok(v) then v else v
+  |                                         ^ the test that binds `v` might not succeed here
+  |
+  = note: the names that an `if` tests for are in scope only in its `then`
+
+error: `v` is not in scope here
+ --> a_name_a_test_binds_is_in_scope_only_where_it_succeeded.fn:5:17
+  |
+5 |   Error(_) then v
+  |                 ^ the test that binds `v` might not succeed here
+  |
+  = note: the names in an arm's pattern are in scope only in that arm
+
+error: `v` is not in scope here
+ --> a_name_a_test_binds_is_in_scope_only_where_it_succeeded.fn:9:26
+  |
+9 |   r is Ok(v) else return v
+  |                          ^ the test that binds `v` might not succeed here
+  |
+  = note: the names that an `else` line tests for are in scope only on the lines below it
+
+error: `v` is not in scope here
+  --> a_name_a_test_binds_is_in_scope_only_where_it_succeeded.fn:15:3
+   |
+15 |   v
+   |   ^ the test that binds `v` might not succeed here
+   |
+   = note: the names that this `if` tests for are in scope only in its `return`
+
+error: `v` is not in scope here
+  --> a_name_a_test_binds_is_in_scope_only_where_it_succeeded.fn:20:11
+   |
+20 |   (is_ok, v)
+   |           ^ the test that binds `v` might not succeed here
+   |
+   = note: the names in a test are in scope along `&`, and in the `then` of its `if`
+
+error: `v` is not in scope here
+  --> a_name_a_test_binds_is_in_scope_only_where_it_succeeded.fn:23:45
+   |
+23 | on_one_side(r, s) -> if r is Ok(v) | s then v else 0
+   |                                             ^ the test that binds `v` might not succeed here
+   |
+   = note: `|` keeps only the names that both sides bind

@@ -46,7 +46,7 @@ pub enum InsteadOfTest {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnusedBinding {
     /// The name is all the line binds.
     Whole,
@@ -56,9 +56,23 @@ pub enum UnusedBinding {
     /// The name is also the field's, as in `{x, *} = point`.
     Field,
     Again,
-    /// The branch or lambda that binds the name again ends, and the new value
-    /// with it.
+    /// The branch that binds the name again ends, and the new value with it.
     AgainInBranch,
+    /// `list` is what the lambda is called for each element of.
+    AgainInLambda {
+        list: Option<PassedOver>,
+    },
+    /// A block within an expression.
+    AgainInBlock,
+    /// A string in the same definition contains `{name}`.
+    InBraces,
+}
+
+/// `list.method(|element| …)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassedOver {
+    pub list: String,
+    pub element: String,
 }
 
 impl From<Warning> for Message {
@@ -92,12 +106,12 @@ impl From<Warning> for Message {
                 .help("remove the `True`, or the expectation"),
             Warning::SilentDbg => Self::from("this `dbg` writes nothing without `--debug`")
                 .help("remove it, or pass `--debug`"),
-            Warning::UnusedBinding { name, kind } => unused_binding(&name, kind),
+            Warning::UnusedBinding { name, kind } => unused_binding(&name, &kind),
         }
     }
 }
 
-fn unused_binding(name: &str, kind: UnusedBinding) -> Message {
+fn unused_binding(name: &str, kind: &UnusedBinding) -> Message {
     let warning = Message::from(format!("this binding of `{name}` is unused"));
     match kind {
         UnusedBinding::Whole => warning.help(format!("remove the line, or name it `_{name}`")),
@@ -111,6 +125,23 @@ fn unused_binding(name: &str, kind: UnusedBinding) -> Message {
         UnusedBinding::AgainInBranch => warning.label("bound again here").help(format!(
             "bind the branch result to keep the new value: `{name} = if … then … else {name}`"
         )),
+        UnusedBinding::AgainInLambda { list } => {
+            let warning = warning
+                .label("bound again here")
+                .note(format!("a lambda cannot change `{name}` outside itself"));
+            match list {
+                Some(PassedOver { list, element }) => warning.help(format!(
+                    "carry the value between elements: `{name} = {list}.fold({name}, |{name}, {element}| …)`"
+                )),
+                None => warning,
+            }
+        }
+        UnusedBinding::AgainInBlock => warning
+            .label("bound again here")
+            .note(format!("the new value of `{name}` ends with this block")),
+        UnusedBinding::InBraces => warning
+            .note(format!("`{{{name}}}` in a string is only text"))
+            .help(format!("splice the value into the string: `${{{name}}}`")),
     }
 }
 

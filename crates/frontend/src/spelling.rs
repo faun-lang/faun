@@ -1,5 +1,8 @@
 //! Finds the name a misspelled one was probably meant to be.
 
+use crate::ast::Span;
+use faun_diagnostics::coverage::{Alone, ParameterName};
+
 /// The candidate closest to `name`, or `None` where none is close enough to
 /// suggest. Equally close candidates go by alphabetical order, so a hash map's
 /// order never reaches a message.
@@ -109,6 +112,8 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
         "is_err" => &["is_error"],
         "map_err" => &["map_error"],
         "items" | "entries" => &["to_list"],
+        "new" | "create" | "init" | "make" => &["empty"],
+        "parse" | "of_string" | "from_string" => &["from_str"],
         "write!" | "puts!" | "echo!" => &["println!"],
         _ => &[],
     }
@@ -142,6 +147,33 @@ pub(crate) fn foreign_purpose(name: &str) -> Option<Purpose> {
         _ if converts_to_text(name) => Purpose::Text,
         _ => return None,
     })
+}
+
+/// A lambda's only parameter, with a name for the value it matches.
+pub(crate) fn lone_parameter(pattern: Span, body: Span, source: &str) -> Alone {
+    let is_word = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
+    let written = pattern.text(source).split_once(" is ");
+    let name = match written {
+        Some((name, _)) if name.chars().all(is_word) => ParameterName::Written(Span {
+            start: pattern.start,
+            end: pattern.start + u32::try_from(name.len()).expect("a source has u32 offsets"),
+        }),
+        _ => {
+            let words =
+                [pattern, body].map(|span| span.text(source).split(|letter| !is_word(letter)));
+            let words: Vec<&str> = words.into_iter().flatten().collect();
+            let mut names = ["x", "value", "argument"].into_iter();
+            let Some(free) = names.find(|name| !words.contains(name)) else {
+                return Alone::Parameters;
+            };
+            ParameterName::Free(free)
+        }
+    };
+    Alone::Lambda {
+        pattern,
+        body,
+        name,
+    }
 }
 
 /// Whether other languages turn a value into text by `name`.
