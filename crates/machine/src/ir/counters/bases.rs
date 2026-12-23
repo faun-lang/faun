@@ -47,6 +47,56 @@ pub(crate) fn hoist_bases(source: &Program) -> Option<Program> {
 /// A value and what it is multiplied by.
 type Term = (ValueId, u64);
 
+/// How many bits `value` is, where a word holds it.
+pub(super) fn word_bits(source: &Program, value: ValueId) -> Option<u16> {
+    let word = source.word().bits();
+    match source.class(value) {
+        Class::Address | Class::Word => Some(word),
+        class => class.width().filter(|&bits| bits <= word),
+    }
+}
+
+/// The terms `value` is the sum of, where it is one, or is a multiple
+/// of one by a constant.
+pub(super) fn parts(
+    source: &Program,
+    definitions: &Definitions<'_>,
+    value: ValueId,
+) -> Option<Vec<Term>> {
+    let number = |value| source.constant_value(value);
+    let width = |value| word_bits(source, value);
+    let parts = match definitions.op(value)? {
+        Op::Binary {
+            op: Binary::Add,
+            left,
+            right,
+        } => vec![(left, 1), (right, 1)],
+        Op::Binary {
+            op: Binary::Mul,
+            left,
+            right,
+        } => match (number(left), number(right)) {
+            (None, Some(times)) => vec![(left, times)],
+            (Some(times), None) => vec![(right, times)],
+            _ => return None,
+        },
+        Op::Shift {
+            direction: Direction::Up,
+            value,
+            by,
+        } => vec![(value, 1_u64.checked_shl(u32::from(by))?)],
+        Op::Convert { value: from } if width(from) <= width(value) => {
+            vec![(from, 1)]
+        }
+        _ => return None,
+    };
+    width(value)?;
+    parts
+        .iter()
+        .all(|&(part, _)| width(part).is_some())
+        .then_some(parts)
+}
+
 /// Where each value of a program is written among its loops.
 struct Nest<'a> {
     source: &'a Program,
@@ -112,15 +162,6 @@ impl<'a> Nest<'a> {
         }
     }
 
-    /// How many bits `value` is, where a word holds it.
-    fn width(&self, value: ValueId) -> Option<u16> {
-        let word = self.source.word().bits();
-        match self.source.class(value) {
-            Class::Address | Class::Word => Some(word),
-            class => class.width().filter(|&bits| bits <= word),
-        }
-    }
-
     /// Note each sum of an address that something else reads too.
     fn keep_shared(&mut self, definitions: &Definitions<'_>) {
         let uses = self.source.use_counts();
@@ -131,7 +172,7 @@ impl<'a> Nest<'a> {
             if !seen.insert(value) {
                 continue;
             }
-            for (part, _) in self.parts(definitions, value).into_iter().flatten() {
+            for (part, _) in parts(self.source, definitions, value).into_iter().flatten() {
                 *within.entry(part).or_default() += 1;
                 open.push(part);
             }
@@ -141,45 +182,6 @@ impl<'a> Nest<'a> {
             .filter(|&(value, read)| uses[value.index()] != read)
             .map(|(value, _)| value)
             .collect();
-    }
-
-    /// The terms `value` is the sum of, where it is one, or is a multiple
-    /// of one by a constant.
-    fn parts(&self, definitions: &Definitions<'_>, value: ValueId) -> Option<Vec<Term>> {
-        let number = |value| match definitions.op(value) {
-            Some(Op::Constant { value }) => Some(value),
-            _ => None,
-        };
-        let parts = match definitions.op(value)? {
-            Op::Binary {
-                op: Binary::Add,
-                left,
-                right,
-            } => vec![(left, 1), (right, 1)],
-            Op::Binary {
-                op: Binary::Mul,
-                left,
-                right,
-            } => match (number(left), number(right)) {
-                (None, Some(times)) => vec![(left, times)],
-                (Some(times), None) => vec![(right, times)],
-                _ => return None,
-            },
-            Op::Shift {
-                direction: Direction::Up,
-                value,
-                by,
-            } => vec![(value, 1_u64.checked_shl(u32::from(by))?)],
-            Op::Convert { value: from } if self.width(from) <= self.width(value) => {
-                vec![(from, 1)]
-            }
-            _ => return None,
-        };
-        self.width(value)?;
-        parts
-            .iter()
-            .all(|&(part, _)| self.width(part).is_some())
-            .then_some(parts)
     }
 
     /// Add to `terms` what `value`, taken `times`, is the sum of, as far as
@@ -193,7 +195,7 @@ impl<'a> Nest<'a> {
     ) {
         let here = self.depth[value.index()] == depth;
         let shared = self.shared.contains(&value);
-        match self.parts(definitions, value).filter(|_| here) {
+        match parts(self.source, definitions, value).filter(|_| here) {
             Some(parts) if !shared && self.is_sum(definitions, &parts) => {
                 for (part, by) in parts {
                     self.flatten(definitions, (part, times.wrapping_mul(by)), depth, terms);
@@ -207,14 +209,13 @@ impl<'a> Nest<'a> {
         }
     }
 
-    /// Whether `parts` is a sum, or a multiple of one: a multiple of
+    /// Whether `terms` is a sum, or a multiple of one: a multiple of
     /// anything else is one term.
-    fn is_sum(&self, definitions: &Definitions<'_>, parts: &[Term]) -> bool {
-        match *parts {
+    fn is_sum(&self, definitions: &Definitions<'_>, terms: &[Term]) -> bool {
+        match *terms {
             [(multiplied, _)] => {
                 !self.shared.contains(&multiplied)
-                    && self
-                        .parts(definitions, multiplied)
+                    && parts(self.source, definitions, multiplied)
                         .is_some_and(|parts| self.is_sum(definitions, &parts))
             }
             _ => true,
@@ -254,7 +255,10 @@ impl Bases {
         let mut terms = Vec::new();
         // The address is taken apart whatever else reads it: it is written
         // again where it was.
-        for (part, by) in nest.parts(definitions, address).into_iter().flatten() {
+        for (part, by) in parts(nest.source, definitions, address)
+            .into_iter()
+            .flatten()
+        {
             nest.flatten(definitions, (part, by), around.len(), &mut terms);
         }
         let depth = |&(value, _): &Term| nest.depth[value.index()];
