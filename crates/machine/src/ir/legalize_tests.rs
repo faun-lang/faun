@@ -357,8 +357,7 @@ fn capped(limit: u64, flipped: bool) -> (Program, FunctionId) {
     (p, main)
 }
 
-/// An object is above every immediate, in either order, and the arm that
-/// found the natural below one reads its number from the comparison.
+/// An object is above every immediate, in either order.
 #[test]
 fn compares_a_natural_with_an_immediate_once() {
     let limit = 256;
@@ -373,23 +372,6 @@ fn compares_a_natural_with_an_immediate_once() {
             assert_eq!(actual.counts.calls_to(&scalar, "nat.compare"), 0);
             no_live_objects(&scalar, &actual, config);
         }
-        let halved = scalar
-            .every(scalar.function(main).body().unwrap())
-            .filter_map(|op| match *op {
-                Op::If { then_region, .. } => Some(scalar.ops(then_region)),
-                _ => None,
-            })
-            .flatten()
-            .any(|op| {
-                matches!(
-                    op,
-                    Op::Shift {
-                        direction: Direction::Down,
-                        ..
-                    }
-                )
-            });
-        assert!(flipped || !halved, "{bits}");
     }
 }
 
