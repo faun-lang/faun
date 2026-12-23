@@ -3,6 +3,7 @@
 pub mod diagnostic;
 mod pass_errors;
 mod source;
+pub mod syntax;
 
 pub use diagnostic::Diagnostic;
 pub use pass_errors::{ERRORS_SHOWN, PassErrors};

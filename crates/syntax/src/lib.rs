@@ -59,6 +59,7 @@ pub use error::{ErrorDetails, LateCheck, SyntaxError};
 
 /// Parsing skips the rest of a file once it has this many syntax errors.
 pub use faun_diagnostics::ERRORS_SHOWN;
+use faun_diagnostics::syntax::tokens::source_too_large;
 
 /// Parse `source` into a module.
 ///
@@ -85,9 +86,9 @@ pub fn parse_lenient(source: &str) -> (Module, Vec<SyntaxError>) {
 fn recovered(file: Result<ParsedFile<'_>, lex::SourceTooLarge>) -> (Module, Vec<SyntaxError>) {
     match file {
         Ok(file) => (file.module, file.errors),
-        Err(error) => (
+        Err(lex::SourceTooLarge) => (
             Module::default(),
-            vec![SyntaxError::new(Span::default(), error.to_string())],
+            vec![SyntaxError::new(Span::default(), source_too_large())],
         ),
     }
 }
