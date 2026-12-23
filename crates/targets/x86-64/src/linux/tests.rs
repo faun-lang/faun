@@ -497,7 +497,8 @@ fn chained_frames_keep_program_output() {
             std::fs::create_dir_all(&dir).unwrap();
             let image = TARGET.emit_with(&program, symbols);
             let path = TARGET.write(&image, &dir.join("program")).unwrap();
-            let output = std::process::Command::new(&path).output().unwrap();
+            let output =
+                shared::unless_busy(|| std::process::Command::new(&path).output()).unwrap();
             std::fs::remove_dir_all(&dir).unwrap();
             (output.status.code(), output.stdout)
         };
@@ -958,7 +959,7 @@ fn selected_searches_run_at_every_level() {
         let path = target
             .write(&target.emit(&program), &dir.join("program"))
             .unwrap();
-        let status = std::process::Command::new(&path).status().unwrap();
+        let status = shared::unless_busy(|| std::process::Command::new(&path).status()).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             status.code(),
