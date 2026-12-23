@@ -3267,6 +3267,39 @@ fn a_guard_of_a_narrowed_length_bounds_the_length() {
     }
 }
 
+/// Whether the low bits of a length held as a word, or of another number
+/// equal to it where `other`, are below the length once less `taken`.
+fn less_a_number(len: u64, taken: u64, other: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let whole = unknown(b, Class::Word, len);
+        let from = if other {
+            unknown(b, SMALL, len)
+        } else {
+            b.convert(SMALL, whole)
+        };
+        let taken = b.constant(SMALL, taken);
+        let less = b.binary_at(SMALL, Binary::Sub, from, taken);
+        let below = b.compare(Relation::Less, less, whole);
+        b.ret(&[below]);
+    });
+    p
+}
+
+#[test]
+fn a_length_less_a_number_is_below_the_length() {
+    for (len, taken) in [(10, 1), (10, 7), (3, 3)] {
+        for other in [false, true] {
+            let source = less_a_number(len, taken, other);
+            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+            let held = super::prune::prune(&held);
+            assert_eq!(returns(&held), returns(&source), "{len} {taken}");
+            let compares = count(&held, |op| matches!(op, Op::Compare { .. }));
+            assert_eq!(compares, usize::from(other), "{len} {taken}");
+        }
+    }
+}
+
 /// Under `at + by < 10`, whether a sum worked out there is below ten too:
 /// `at + by` again where `repeated`, and `at + 6` where not.
 fn sum_worked_out_again(at: u64, by: u64, repeated: bool) -> Program {
