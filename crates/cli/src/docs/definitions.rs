@@ -20,7 +20,15 @@ pub(crate) struct Definition {
     pub lines: Lines,
     /// Where its name is first written.
     pub name_span: Span,
-    /// Where the source is read online, when that is known.
+    pub origin: Origin,
+}
+
+/// The file a definition is written in.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Origin {
+    /// Its name alone, as `list.fn`.
+    pub file: String,
+    /// The definition's lines online, when their address is known.
     pub link: Option<String>,
 }
 
@@ -324,7 +332,7 @@ mod tests {
                 ],
                 lines: Lines { first: 2, last: 3 },
                 name_span: Span::new(13, 19),
-                link: None,
+                origin: Origin::default(),
             }]
         );
     }

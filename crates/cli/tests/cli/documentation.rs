@@ -43,7 +43,6 @@ fn documents_standard_library() {
     let list = read(&site.join("List.html"));
     assert!(list.contains(r#"id="map""#));
     assert!(list.contains(r#"<pre class="examples">"#));
-    assert!(list.contains("<summary>Source</summary>"));
     assert!(read(&site.join("combinatorics/index.html")).contains(r#"href="../style.css""#));
     let index = read(&site.join("search-index.js"));
     assert!(index.contains(r#"["List.map","List.html#map","#));
@@ -127,10 +126,19 @@ fn shows_only_what_the_package_exports() {
         "a sealed type hides its constructors"
     );
     assert!(page.contains(r#"<a href="Box.html#get"><code>get</code></a>"#));
-    assert!(
-        !page.contains("source-link"),
-        "outside a repository, no link"
-    );
+}
+
+#[test]
+fn folds_the_source_where_it_has_no_link() {
+    let scratch = Package::empty("folded-docs");
+    let entry = scratch.write("boxes.fn", BOXES);
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    let page = read(&site.join("Box.html"));
+    let fold = r#"<details class="source"><summary title="Source">boxes.fn:7</summary>"#;
+    assert!(page.contains(fold), "{page}");
+    assert!(page.contains("twice(box) -&gt; box.get()"));
+    assert!(!page.contains(r#"<a class="source""#));
 }
 
 #[test]
@@ -141,7 +149,9 @@ fn links_each_definition_to_its_lines() {
     let url = "https://example.com/boxes/blob/v1.0.0/";
     document(&entry, &site, &["--source-url", url]);
     let page = read(&site.join("Box.html"));
-    assert!(page.contains(r#"href="https://example.com/boxes/blob/v1.0.0/boxes.fn#L7-L8""#));
+    let link = r#"<a class="source" href="https://example.com/boxes/blob/v1.0.0/boxes.fn#L7-L8" title="Source">boxes.fn:7</a>"#;
+    assert!(page.contains(link), "{page}");
+    assert!(!page.contains("<details"), "the link is the one way there");
     assert!(read(&site.join("index.html")).contains("boxes.fn#L17-L18"));
 }
 
@@ -178,17 +188,19 @@ fn shows_the_inferred_type_of_a_definition_without_a_signature() {
     document(&entry, &site, &[]);
     let index = read(&site.join("index.html"));
     assert!(
-        index.contains("<code>twice : (a -&gt; a, a) -&gt; a</code>"),
-        "{index}"
-    );
-    assert!(
         index.contains(
-            r#"largest : (a, a) -&gt; a <span class="keyword">where</span> a.compare : (a, a) -&gt; <span class="type">Order</span>"#
+            r##"<code><a class="name" href="#twice">twice</a> : (a -&gt; a, a) -&gt; a</code>"##
         ),
         "{index}"
     );
     assert!(
-        index.contains(r#"<code>one : <span class="type">Nat</span></code>"#),
+        index.contains(
+            r#"largest</a> : (a, a) -&gt; a <span class="keyword">where</span> a.compare : (a, a) -&gt; <span class="type">Order</span>"#
+        ),
+        "{index}"
+    );
+    assert!(
+        index.contains(r#"one</a> : <span class="type">Nat</span></code>"#),
         "a value's type is its result's: {index}"
     );
 }

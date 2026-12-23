@@ -3,8 +3,9 @@
 //! The pages follow the root module's export list. A type gets a page with
 //! its methods, an exported module gets a directory, and functions stand on
 //! their module's page. Each definition shows its signature as written, the
-//! comment directly above it, its examples and its source, as `faun test`
-//! associates them. The site needs no server: search reads a script.
+//! comment directly above it and its examples, as `faun test` associates
+//! them. Its source is a link where it has an address online, and otherwise
+//! folded on the page. The site needs no server: search reads a script.
 
 mod definitions;
 mod highlight;
@@ -22,7 +23,7 @@ use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::modules::{LoadedModule, LoadedProgram};
 use faun_frontend::{CheckedProgram, ModuleId, Symbol};
 
-use definitions::{Definition, TypeDefinition};
+use definitions::{Definition, Origin, TypeDefinition};
 pub(crate) use source_links::SourceLinks;
 
 /// What a name in code or a comment links to, from the site's root.
@@ -225,9 +226,14 @@ impl Pages<'_> {
             (definition.signature.clone()).or_else(|| self.inferred_signature(id, &definition));
         Definition {
             signature,
-            link: self
-                .sources
-                .and_then(|sources| sources.link(file, definition.lines)),
+            origin: Origin {
+                file: file
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                link: self
+                    .sources
+                    .and_then(|sources| sources.link(file, definition.lines)),
+            },
             ..definition
         }
     }

@@ -134,21 +134,23 @@ pre {
 
 .definition { margin: 32px 0; }
 .definition .prose p:first-child { margin-top: 0; }
-.definition .signature { margin: 0; padding: 8px 12px; font-weight: 600; border-left: 3px solid var(--accent); }
-/* Each sits on the signature's first line: its top padding, then a line as tall as the signature's. */
-.source-link { position: absolute; right: 12px; top: 8px; font: 13px/21px ui-monospace, monospace; color: var(--quiet); }
-.code { position: relative; }
-.code:has(.source-link) .signature { padding-right: 160px; }
-.anchor { position: absolute; left: -20px; top: 8px; line-height: 21px; color: var(--quiet); opacity: 0; }
-.code:hover .anchor, .anchor:focus { opacity: 1; }
-:target .signature { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+/* The signature, then where its source is: beside it where both fit, and
+   otherwise beneath. */
+.head { display: flex; flex-wrap: wrap; align-items: baseline; padding: 8px 12px; background: var(--panel); border-left: 3px solid var(--accent); border-radius: 6px; }
+.definition .signature { margin: 0; padding: 0; font-weight: 600; white-space: pre-wrap; text-indent: 2ch hanging each-line; }
+.name { color: var(--text); }
+:target .head { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+.source { margin-left: auto; padding-left: 16px; color: var(--quiet); font: 13px/21px ui-monospace, monospace; }
+/* Without a link, the source is folded here instead, and opens beneath the
+   signature: its parts lie in the head's own row. */
+details.source { max-width: 100%; }
+@supports selector(::details-content) { details.source { display: contents; } }
+.source summary { margin-left: auto; padding-left: 16px; cursor: pointer; }
+.source[open]::details-content { flex-basis: 100%; min-width: 0; }
+.source pre { margin: 8px 0 0; padding: 0; color: var(--text); }
 
-
-.detail { color: var(--quiet); font-size: 15px; }
-.detail .prose p:first-child { margin-top: 8px; }
-
-details summary { cursor: pointer; color: var(--quiet); font-size: 14px; }
-details[open] summary { color: var(--text); }
+.head + .prose { color: var(--quiet); font-size: 15px; }
+.definition .head + .prose p:first-child { margin-top: 8px; }
 
 .prose p { margin: 8px 0; }
 .prose code { padding: 1px 4px; background: var(--panel); border-radius: 4px; }
