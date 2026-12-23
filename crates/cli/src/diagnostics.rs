@@ -104,9 +104,7 @@ pub(crate) fn report_tests(
     // Standard output carries the expectations' records, so what the `dbg`s
     // wrote is on standard error, passed on unchanged.
     io::stderr().write_all(&output.stderr).ok();
-    let TestResults { completed, failed } = tests
-        .parse_output(&output.stdout)
-        .map_err(Diagnostic::new)?;
+    let TestResults { completed, failed } = tests.parse_output(&output.stdout)?;
     let count = tests.expectations.len();
     let failures = failed.len();
     // Each record is printed as its expectation ends, so the one after the

@@ -21,6 +21,7 @@ use crate::hir as h;
 use crate::host::Main;
 use crate::lex::{self, Kind};
 use crate::modules::LoadedProgram;
+use faun_diagnostics::programs::{foreign_module, no_expectation_at};
 
 /// Select which expectation results to print.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,12 +100,8 @@ impl Selection {
         let named = (program.modules.iter())
             .filter(|other| cx.package.contains(&other.source))
             .any(|other| canonical(cx.source(other.source).name()) == module);
-        let shown = self.module.display();
         if !named {
-            return Err(
-                Diagnostic::new(format!("`{shown}` is not a module of this package"))
-                    .help("a package is its root module and what that imports"),
-            );
+            return Err(foreign_module(&self.module));
         }
         expectations.retain(|indexed| canonical(&indexed.expectation.location.path) == module);
         let Some(line) = self.line else {
@@ -116,11 +113,7 @@ impl Selection {
             .min_by_key(|start| start.abs_diff(line));
         expectations.retain(|indexed| indexed.expectation.lines().contains(&line));
         if expectations.is_empty() {
-            let error = Diagnostic::new(format!("no `expect` is at line {line} of `{shown}`"));
-            return Err(match nearest {
-                Some(nearest) => error.help(format!("the nearest is at line {nearest}")),
-                None => error.note("the module has none"),
-            });
+            return Err(no_expectation_at(line, &self.module, nearest));
         }
         Ok(expectations)
     }

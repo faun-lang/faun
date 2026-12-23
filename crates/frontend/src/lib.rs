@@ -9,6 +9,8 @@
 use std::path::{Path, PathBuf};
 
 use context::Context;
+use faun_diagnostics::programs;
+use faun_diagnostics::standard::no_host_package;
 use library::{LoadedWithLibrary, Names};
 pub use library::{standard_snapshot, use_standard_snapshot};
 use modules::LoadedProgram;
@@ -162,8 +164,7 @@ fn application(checked: WithWarnings<Package>) -> Result<WithWarnings<barb::Prog
             output: *barb,
             warnings,
         }),
-        Package::Library => Err(Diagnostic::new("a library has no `main!` to build")
-            .help("write a clause `main!(host) -> ...`")),
+        Package::Library => Err(programs::library_without_main()),
     }
 }
 
@@ -208,14 +209,13 @@ impl Tests {
     ///
     /// # Errors
     /// Rejects records missing a valid expectation number or a status marker.
-    pub fn parse_output(&self, printed: &[u8]) -> Result<TestResults, String> {
+    pub fn parse_output(&self, printed: &[u8]) -> Result<TestResults, Diagnostic> {
         let mut results = TestResults {
             completed: 0,
             failed: Vec::new(),
         };
         for record in expectations::records(printed) {
-            let invalid_record =
-                || format!("the expectations answered `{}`", record.escape_debug());
+            let invalid_record = || programs::unknown_record(&record);
             let (number, passed) = match record.strip_suffix('+') {
                 Some(number) => (number, true),
                 None => (record.strip_suffix('-').ok_or_else(invalid_record)?, false),
@@ -446,10 +446,7 @@ pub(crate) fn checked_for_test(entry: &Path) -> Checked {
 fn host_path(platform: &Platform) -> Result<PathBuf, Diagnostic> {
     let path = standard_path().with_file_name(format!("targets/{}/host.fn", platform.name()));
     if !standard::is_module(&path) {
-        return Err(Diagnostic::new(format!(
-            "no Faun package for target `{}`",
-            platform.name()
-        )));
+        return Err(no_host_package(platform.name()));
     }
     Ok(path)
 }
