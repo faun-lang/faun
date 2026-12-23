@@ -185,26 +185,16 @@ impl<'a> Site<'a> {
         }
     }
 
-    /// A definition: the comment's first paragraph, the signature with the way
-    /// to its source, the rest of the comment, then the examples, as the
-    /// source orders them.
+    /// A definition: the signature with the way to its source, the comment,
+    /// then the examples.
     fn definition(&self, definition: &Definition, root: &str, prefix: &str) -> String {
-        let name = escape(&definition.name);
-        let (summary, detail) = definition
-            .comment
-            .split_once("\n\n")
-            .unwrap_or((&definition.comment, ""));
-        let mut html = format!(r#"<section class="definition" id="{name}">"#);
-        html.push_str(&self.prose(summary, root, prefix, &definition.parameters));
-        let _ = write!(
-            html,
-            r#"<div class="head">{}{}</div>"#,
+        let mut html = format!(
+            r#"<section class="definition" id="{}"><div class="head">{}{}</div>"#,
+            escape(&definition.name),
             self.signature(definition, root),
             self.source(definition, root)
         );
-        if !detail.trim().is_empty() {
-            html.push_str(&self.prose(detail, root, prefix, &definition.parameters));
-        }
+        html.push_str(&self.prose(&definition.comment, root, prefix, &definition.parameters));
         if !definition.examples.is_empty() {
             let _ = write!(
                 html,

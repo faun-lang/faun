@@ -30,8 +30,8 @@
 :root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
-/* Keeps a linked definition below the header, their rules in one place. */
-html { scroll-padding-top: calc(var(--bar-height) - 1px); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+/* Keeps a linked definition below the header. */
+html { scroll-padding-top: calc(var(--bar-height) + 0.5rem); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
   max-width: 66rem; margin: 0 auto; padding: 0 var(--gutter);
   background: var(--paper); color: var(--ink);
@@ -118,14 +118,14 @@ pre a { text-decoration-color: var(--rule); }
 .children dd { margin: 0; }
 .children p { margin: 0; }
 
-.definition { padding: 1rem 0; border-top: 1px solid var(--rule); }
-.definition > :last-child, .definition > .prose:last-child > :last-child { margin-bottom: 0; }
-/* The signature, then where its source is: beside it where both fit, and
-   otherwise beneath. */
-.head { display: flex; flex-wrap: wrap; align-items: baseline; margin-bottom: 0.5rem; }
-.signature { font-size: 0.875rem; }
+.definition { margin-top: 2rem; }
+h2 + .definition { margin-top: 1rem; }
+/* A definition begins with its signature on a band of its own, then where its
+   source is: beside it where both fit, and otherwise beneath. */
+.head { display: flex; flex-wrap: wrap; align-items: baseline; margin-bottom: 0.6rem; padding: 0.5rem 1rem; border-radius: 8px; background: var(--wash); }
+.signature { font-size: 1rem; line-height: 1.5; }
 .name { font-weight: 700; }
-:target > .head { background: var(--wash); box-shadow: 0 0 0 0.35rem var(--wash); border-radius: 2px; }
+:target > .head { box-shadow: inset 0 0 0 1px var(--bar); }
 .source { margin-left: auto; padding-left: 1rem; color: var(--muted); font: 0.8125rem/1.6 var(--mono); text-decoration: none; }
 
 .keyword { color: var(--code-keyword); }
@@ -168,6 +168,7 @@ details.source { max-width: 100%; }
   .menu:hover { color: var(--ink); }
   .search { position: static; }
   #search { height: 2.75rem; }
+  .head { margin-inline: calc(-1 * var(--gutter)); padding: 0.5rem var(--gutter) 0.25rem; border-radius: 0; }
   .search kbd { display: none; }
   #results { top: calc(100% - 0.25rem); }
   #results a { grid-template-columns: minmax(0, 1fr); padding: 0.4rem 0.5rem; }
@@ -177,7 +178,7 @@ details.source { max-width: 100%; }
   .children { display: block; }
   .children dd { margin-bottom: 0.75rem; }
   /* A tap reaches past the line, into the space beneath it. */
-  a.source, .source summary { margin-bottom: -0.4rem; padding-block: 0.35rem 0.6rem; }
+  a.source, .source summary { margin-block: -0.25rem -0.4rem; padding-block: 0.25rem 0.6rem; }
 }
 nav:popover-open {
   position: fixed; inset: 0 auto 0 0;
