@@ -87,25 +87,33 @@ impl Orders {
             self.empty = true;
             return false;
         }
-        let side = self.side;
-        for source in 0..side {
-            let first = self.between(source, from);
-            if first >= INFINITE {
+        // No path from `to` back to itself is shorter than none, so its own
+        // row stays as it is read here.
+        let mut reach = Vec::with_capacity(self.side);
+        self.reach(to, &mut reach);
+        for (source, row) in self.entries.chunks_exact_mut(self.side).enumerate() {
+            if row[from] >= INFINITE {
                 continue;
             }
-            for destination in 0..side {
-                let last = self.between(to, destination);
-                if last < INFINITE {
-                    let at = source * side + destination;
-                    self.entries[at] = self.entries[at].min(Self::accepted(
-                        source,
-                        destination,
-                        first + bound + last,
-                    ));
-                }
+            let first = row[from] + bound;
+            for &(destination, last) in &reach {
+                let found = Self::accepted(source, destination, first + last);
+                row[destination] = row[destination].min(found);
             }
         }
         true
+    }
+
+    /// Replace `reach` with each value a bound relates `from` to, and it.
+    fn reach(&self, from: usize, reach: &mut Vec<(usize, Bound)>) {
+        let row = &self.entries[from * self.side..][..self.side];
+        reach.clear();
+        reach.extend(
+            row.iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, last)| last < INFINITE),
+        );
     }
 
     /// Hold a value related to nothing yet, and what its bounds say of the
@@ -229,17 +237,12 @@ impl Orders {
     pub(super) fn close(&mut self) -> bool {
         let mut reach = Vec::with_capacity(self.side);
         for via in 0..self.side {
-            reach.clear();
-            reach.extend((0..self.side).filter_map(|to| {
-                let last = self.between(via, to);
-                (last < INFINITE).then_some((to, last))
-            }));
-            for from in 0..self.side {
-                let first = self.between(from, via);
+            self.reach(via, &mut reach);
+            for row in self.entries.chunks_exact_mut(self.side) {
+                let first = row[via];
                 if first < INFINITE {
                     for &(to, last) in &reach {
-                        let at = from * self.side + to;
-                        self.entries[at] = self.entries[at].min(first + last);
+                        row[to] = row[to].min(first + last);
                     }
                 }
             }
