@@ -25,57 +25,9 @@ import shared.lines {
   fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
 }
 import system {clock!}
-import calls {
-  Handle,
-  Queue,
-  WatchedStopRequests,
-  number,
-  outcome,
-  is_passing,
-  Transport.*,
-  open_socket!,
-  connect!,
-  connect_error,
-  reuse!,
-  send_at_once!,
-  never_wait!,
-  wait_again!,
-  duplicate!: another!,
-  bind_error,
-  sockaddr,
-  address_in,
-  close_error,
-  accept!,
-  is_waiting,
-  accepts_again,
-  accept_error,
-  send_error,
-  longest_read,
-  receive_error,
-  open_watcher!,
-  register!,
-  watch_stops!,
-  changes!,
-}
+import calls {Handle, Queue, WatchedStopRequests, number, outcome, is_passing, Transport.*, open_socket!, connect!, connect_error, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!: another!, bind_error, sockaddr, address_in, close_error, accept_blocking!, accept_nonblocking!, is_waiting, accepts_again, accept_error, send_error, longest_read, receive_error, open_watcher!, register!, watch_stops!, changes!}
 
-export {
-  Listeners.*,
-  TcpListener,
-  WatchedTcpListener,
-  Connections.*,
-  TcpStream,
-  NonblockingTcpStream,
-  WatchedTcpStream,
-  Datagrams.*,
-  UdpSocket,
-  WatchedUdpSocket,
-  Watchers.*,
-  Watcher.*,
-  StopRequests.*,
-  WatchedStopRequests,
-  received,
-  sent,
-}
+export {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream, NonblockingTcpStream, ConnectingTcpStream, WatchedConnectingTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket, Watchers.*, Watcher.*, StopRequests.*, WatchedStopRequests, received, sent}
 
 # The capability to listen for TCP connections.
 Listeners : [Listeners].(
@@ -133,8 +85,7 @@ registering!(socket, queue, key) -> register!(queue, socket, key) is (
 TcpListener : [TcpListener(Handle)].(
   # Waits for a connection and returns it.
   accept! : TcpListener => Result(TcpStream, AcceptError)
-  accept!(TcpListener(socket)) ->
-    accepted!(socket).map(TcpStream).map_error(accept_error)
+  accept!(TcpListener(socket)) -> accepted!(socket, accept_blocking!).map(TcpStream).map_error(accept_error)
 
   # Returns the address the listener is at.
   address! : TcpListener => Result(Address, [Other(Nat)])
@@ -157,13 +108,12 @@ TcpListener : [TcpListener(Handle)].(
 
 # A listener that a watcher watches, which never waits.
 WatchedTcpListener : [WatchedTcpListener(Handle)].(
-  # Returns the next connection, or `Error(WouldWait)` where none has come.
-  accept! :
-    WatchedTcpListener => Result(TcpStream, [WouldWait, TooManyOpen, Other(Nat)])
-  accept!(WatchedTcpListener(socket)) -> accepted!(socket) is (
-    Ok(stream) then Ok(TcpStream(stream))
-    Error(code) if is_waiting(code) then Error(WouldWait)
-      else Error(accept_error(code))?
+  # Returns the next connection as a stream that never waits, or
+  # `Error(WouldWait)` where none has come.
+  accept! : WatchedTcpListener => Result(NonblockingTcpStream, [WouldWait, TooManyOpen, Other(Nat)])
+  accept!(WatchedTcpListener(socket)) -> accepted!(socket, accept_nonblocking!) is (
+    Ok(stream) then Ok(NonblockingTcpStream(stream))
+    Error(code) if is_waiting(code) then Error(WouldWait) else Error(accept_error(code))?
   )
 
   # Returns the address the listener is at.
@@ -181,9 +131,9 @@ WatchedTcpListener : [WatchedTcpListener(Handle)].(
 
 # The next connection, asking again where a connection was given up before it
 # was taken or a signal came first.
-accepted! : Handle => Result(Handle, Nat)
-accepted!(socket) -> accept!(socket) is (
-  Error(code) if accepts_again(code) then accepted!(socket) else Error(code)
+accepted! : (Handle, Handle => Result(Handle, Nat)) => Result(Handle, Nat)
+accepted!(socket, accept!) -> accept!(socket) is (
+  Error(code) if accepts_again(code) then accepted!(socket, accept!) else Error(code)
   taken then taken
 )
 
@@ -207,10 +157,10 @@ Connections : [Connections].(
     )
   )
 
-  # Starts connecting to the address. Watch the returned stream. Once it
-  # is writable, call `WatchedTcpStream.finish_connecting!` to check the result.
-  start! : (Connections, Address) => Result(NonblockingTcpStream, ConnectError)
-  start!(_, address) -> connecting!(address).map(NonblockingTcpStream)
+  # Starts connecting to the address without waiting. Have a watcher say when
+  # to finish.
+  start! : (Connections, Address) => Result(ConnectingTcpStream, ConnectError)
+  start!(_, address) -> connecting!(address).map(ConnectingTcpStream)
 )
 
 # A socket that never waits and has started to connect.
@@ -389,20 +339,48 @@ NonblockingTcpStream : [NonblockingTcpStream(Handle)].(
   close!(NonblockingTcpStream(socket)) -> closing!(socket)
 )
 
-# A stream that a watcher watches, which never waits.
-WatchedTcpStream : [WatchedTcpStream(Handle)].(
-  # Checks the connection started by `Connections.start!`. Returns `Ok({})`
-  # on success, `Error(WouldWait)` while the connection is pending, or the
-  # connection error on failure.
-  finish_connecting! : WatchedTcpStream => Result(
-    {}, [WouldWait, Refused, Unreachable, TimedOut, Denied, TooManyOpen, Other(Nat)]
-  )
-  finish_connecting!(WatchedTcpStream(socket)) -> connection!(socket, 0) is (
-    Ok(Ok(_)) then Ok({})
-    Ok(Error(error)) then Error(error)?
-    Error(_) then Error(WouldWait)
+# A connection that has started, before a watcher watches it.
+ConnectingTcpStream : [ConnectingTcpStream(Handle)].(
+  # Returns the socket's number, unique among open sockets.
+  id : ConnectingTcpStream -> Nat
+  id(ConnectingTcpStream(socket)) -> number(socket)
+
+  # Has the watcher report under the key that the stream is writable once it
+  # has connected or failed to, and then its changes. Closes the stream on
+  # failure.
+  watch_with! : (ConnectingTcpStream, Watcher, U64) => Result(WatchedConnectingTcpStream, WatchError)
+  watch_with!(ConnectingTcpStream(socket), Watcher(queue), key) -> registering!(socket, queue, key).map(WatchedConnectingTcpStream)
+
+  # Closes the stream and gives up connecting.
+  close! : ConnectingTcpStream => Result({}, CloseError)
+  close!(ConnectingTcpStream(socket)) -> closing!(socket)
+)
+
+# A connection that has started and that a watcher watches.
+WatchedConnectingTcpStream : [WatchedConnectingTcpStream(Handle)].(
+  # Returns the connected stream, still watched under the same key, or why it
+  # did not connect, which closes it. `WouldWait` has what to finish later.
+  finish! : WatchedConnectingTcpStream => [Ready(WatchedTcpStream), WouldWait(WatchedConnectingTcpStream), Failed(ConnectError)]
+  finish!(WatchedConnectingTcpStream(socket)) -> connection!(socket, 0) is (
+    Ok(Ok(_)) then Ready(WatchedTcpStream(socket))
+    Ok(Error(error)) then (
+      socket.close!()
+      Failed(error)
+    )
+    Error(_) then WouldWait(WatchedConnectingTcpStream(socket))
   )
 
+  # Returns the socket's number, unique among open sockets.
+  id : WatchedConnectingTcpStream -> Nat
+  id(WatchedConnectingTcpStream(socket)) -> number(socket)
+
+  # Closes the stream and gives up connecting.
+  close! : WatchedConnectingTcpStream => Result({}, CloseError)
+  close!(WatchedConnectingTcpStream(socket)) -> closing!(socket)
+)
+
+# A stream that a watcher watches, which never waits.
+WatchedTcpStream : [WatchedTcpStream(Handle)].(
   # Returns up to the requested number of bytes, `Ok(End)` when the peer
   # finishes sending, or `Error(WouldWait)` where none have come. A request
   # for zero returns `Ok(Data([]))`.
