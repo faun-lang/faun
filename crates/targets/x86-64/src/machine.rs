@@ -789,10 +789,15 @@ impl Inst {
                     && a.index != Reg::Rsp
             }
             Self::Packed {
-                op: Packed::Broadcast(_) | Packed::BroadcastWords { .. },
+                op: Packed::BroadcastWords { .. },
                 dst,
                 src,
             } => dst.is_xmm() && !src.is_xmm(),
+            Self::Packed {
+                op: Packed::Broadcast(_),
+                dst,
+                ..
+            } => dst.is_xmm(),
             Self::Packed {
                 op: Packed::Float(_, left),
                 dst,

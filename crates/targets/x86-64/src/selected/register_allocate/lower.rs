@@ -714,9 +714,9 @@ impl<'a> Lowering<'a> {
             self.out.forget(reg);
         }
         match (inst.opcode, inst.immediate) {
-            (Opcode::Target(Extra::ByteMap(id)), Immediate::None) => {
+            (Opcode::Target(Extra::ByteMap(lanes)), Immediate::None) => {
                 let args = (0..uses.len()).map(reg).collect::<Result<Vec<_>, _>>()?;
-                self.byte_map(&self.chunks[id], &args)?;
+                self.byte_map(&self.chunks[lanes.chunk], &args)?;
             }
             // Flags a select is about to read outlast a move, and not the
             // exclusive or that otherwise writes a zero.
@@ -1240,7 +1240,7 @@ impl<'a> Lowering<'a> {
     fn byte_map(&mut self, chunk: &Chunk, args: &[Reg]) -> Result<(), String> {
         self.out.forget_all();
         let asm = &mut self.out.asm;
-        let zero = Reg::Xmm10;
+        let zero = lanes::ZERO;
         let wide = chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen;
         if !wide {
             asm.packed(Packed::Zero, zero, zero);
@@ -1291,7 +1291,7 @@ impl<'a> Lowering<'a> {
             asm.packed(Packed::LoadWide(addr, disp), r, r);
         } else {
             asm.load_indexed(MemoryWidth::Word, r, addr, disp);
-            asm.packed(Packed::Extend, r, Reg::Xmm10);
+            asm.packed(Packed::Extend, r, lanes::ZERO);
         }
     }
 
