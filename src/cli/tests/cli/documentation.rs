@@ -51,6 +51,13 @@ fn documents_standard_library() {
         "Hashable(a) = where a.equals : (a, a) -> Bool & a.hash_into : (a, Mixer) -> Mixer"
     ));
     assert!(list.contains(r#"popovertarget="navigation""#));
+    let within_host = r#"<li class="within"><a href="../host/Reader.html">Reader</a></li>"#;
+    assert!(list.contains(r#"<li><a href="host/index.html">host</a></li>"#));
+    assert!(!list.contains(r#"<li class="within">"#));
+    assert!(read(&site.join("host/Host.html")).contains(within_host));
+    assert!(list.contains(r##"<h3>Constants</h3><ul class="constant"><li><a href="#empty">"##));
+    assert!(list.contains(r##"<h3>Functions</h3><ul class="function"><li><a href="#range">"##));
+    assert!(list.contains(r##"<h3>Methods</h3><ul class="method"><li><a href="#size">"##));
     assert!(index.contains(r#"["Host.try_run_stdin!","host/Host.html#try_run_stdin!","#));
     assert!(read(&site.join("host/index.html")).contains("x86-64 Linux"));
     assert!(
