@@ -285,6 +285,7 @@ fn rewrite(
         let count = rewrite.program.params(id).len();
         rewrite.written.clear();
         rewrite.calls.clear();
+        rewrite.shapes.clear();
         if rewrite.rules.reads_through() {
             rewrite.sole_readers = super::walk::sole_readers(rewrite.program, body, count);
             rewrite.sole_readers.sort_unstable();
@@ -438,8 +439,10 @@ struct Call(FnId, Vec<Operand>);
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Operand {
     Local(usize),
-    Value(super::TypeId, Vec<u8>),
+    /// A value is one constant however many times it is written.
+    Value(super::ConstId),
 }
+
 struct Scope {
     bindings: Vec<ExprId>,
     level: usize,
@@ -708,7 +711,7 @@ impl Rewrite<'_> {
         if !self.rules.simplifies() || matches!(expr, Expr::Atom(_) | Expr::Static(_)) {
             return None;
         }
-        let mut shape = Vec::new();
+        let mut shape = Vec::with_capacity(16);
         self.shaped(expr, base, &mut shape)?;
         Some(shape)
     }
@@ -729,12 +732,7 @@ impl Rewrite<'_> {
         };
         match expr {
             Expr::Atom(atom) => shape.extend([0, local(atom)]),
-            Expr::Static(value) => {
-                let constant = self.program.constant(value);
-                let bytes = constant.encoded();
-                shape.extend([1, constant.owner().index(), bytes.len()]);
-                shape.extend(bytes.iter().map(|&byte| usize::from(byte)));
-            }
+            Expr::Static(value) => shape.extend([1, value.index()]),
             Expr::Con(ctor, fields) => {
                 (!self.is_recursive(self.program.ctor(ctor).owner)).then_some(())?;
                 shape.extend([2, ctor.index()]);
@@ -1366,13 +1364,8 @@ impl Rewrite<'_> {
         let mut operands: Vec<_> = args
             .iter()
             .map(|&atom| {
-                self.known(atom).map_or_else(
-                    || Operand::Local(atom.0.index()),
-                    |value| {
-                        let constant = self.program.constant(value);
-                        Operand::Value(constant.owner(), constant.encoded().to_vec())
-                    },
-                )
+                self.known(atom)
+                    .map_or_else(|| Operand::Local(atom.0.index()), Operand::Value)
             })
             .collect();
         if matches!(
