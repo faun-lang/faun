@@ -231,6 +231,11 @@ no longer computes those.
   that every piece in a record is cut from the same buffer, on each path that
   makes such a record, and a start and length that fit 4 bytes. One source for
   a whole list does not do: a reader's lines lie in chunks of 64 KB.
+- **Writing a round that can only be the last without a loop.** Where a
+  definition calls itself only with a constructor whose arm never calls
+  back, that arm can be a definition of its own and the loop goes. It
+  matched as meant in richards, which ran 1.6% more instructions, and
+  moved nothing else.
 
 ## The 6502
 
