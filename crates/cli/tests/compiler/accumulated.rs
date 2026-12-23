@@ -129,3 +129,36 @@ fn takes_no_stack_for_each_link_of_a_chain() {
         (Some(0), "9000003000000 90000030000000")
     );
 }
+
+/// A walk that puts a link in front of its own result builds the chain front
+/// to back and turns it round.
+#[test]
+fn takes_no_stack_to_build_a_chain() {
+    let package = Package::new(
+        "built-chain",
+        r#"
+        Links : [End, Link(Nat, Nat, Links)]
+
+        linked : (Nat, Links) -> Links
+        linked(0, links) -> links
+        linked(n, links) if n % 3 == 0 then linked(n - 1, links)
+        linked(n, links) -> Link(n, 2, linked(n - 1, links))
+
+        first : (Links, Nat) -> List(Nat)
+        first(Link(x, y, rest), n) if n > 0 then [x * y, *first(rest, n - 1)]
+        first(_, _) -> []
+
+        main!(host) -> (
+          args = host.args!()
+          end = Link(70, 1, End)
+          host.println!("${first(linked(3000000 * args.size(), end), 3)} ${first(linked(4, end), 9)}")
+          host.exit!(0)
+        )
+        "#,
+    );
+    let Ran { status, stdout, .. } = faun(&["run"], &package.entry(), &[], b"");
+    assert_eq!(
+        (status, stdout.trim()),
+        (Some(0), "[5999998, 5999996, 5999992] [8, 4, 2, 70]")
+    );
+}

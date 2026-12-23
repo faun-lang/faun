@@ -15,7 +15,8 @@ of three objects with a reference count:
   length. A tail, `drop` or `keep` is the same buffer with another start or
   length, so it copies nothing. A declared type shaped as a list is stored
   so too, unless the program extends values of it that it still uses, as a
-  search does. Then it is a chain of cells, whose steps share their rest.
+  search does, or passes several through a recursion that branches. Then it
+  is a chain of cells: one word to pass, and steps that share their rest.
 - **A large natural.** A small one is in the word itself.
 
 A one-constructor wrapper is stored as what it wraps. Data known at compile

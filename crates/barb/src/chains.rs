@@ -15,12 +15,25 @@
 //! A search that tries every move from one position copies the position
 //! for each move. Stored as a chain, where each step is a cell that
 //! references the next, the same step is one cell and the value it extends
-//! is shared. So a type becomes a chain here, before anything is
-//! recognized of sequences, where all of these are true:
+//! is shared.
 //!
-//! - **It is extended while in use.** A step is built on a local that is
-//!   read again afterwards, or the local is passed to a parameter that the
-//!   callee builds a step on, and read again after the call.
+//! A buffer also takes three words to pass: where it is, and which part of
+//! it is meant. A recursion that takes several piles and returns them all
+//! moves those words at every call, where a chain is one word:
+//!
+//! ```text
+//! move(disks, from, to, via) = .. move(disks - 1, from, via, to) ..
+//!                              .. move(disks - 1, via, to, below) ..
+//! ```
+//!
+//! So a type becomes a chain here, before anything is recognized of
+//! sequences, where the first of these is true, and all of the rest:
+//!
+//! - **It is extended while in use, or passed around in numbers.** A step is
+//!   built on a local that is read again afterwards, or the local is passed
+//!   to a parameter that the callee builds a step on, and read again after
+//!   the call. Or a definition that calls itself more than once on one path
+//!   takes two or more and returns two or more.
 //! - **Nothing reads it as a list.** No definition recognized as a sequence
 //!   operation takes or returns it. A buffer gives its length, a run of its
 //!   elements, a replaced element and an element added at its end without
@@ -29,9 +42,12 @@
 //!   it, since a routine reads a buffer.
 //! - **No walk of it waits on itself.** A cycle of calls with a call
 //!   outside tail position uses stack for every iteration. Later passes
-//!   make such a cycle a loop where it builds or walks a sequence, and not
-//!   where it builds or walks a chain. So such a cycle may neither return
-//!   the type nor pass itself a different value of it.
+//!   make such a cycle a loop where it builds or walks a sequence. Of a
+//!   chain they do so only for a walk that builds one front to back, or
+//!   that adds to or multiplies its own result. So any other such cycle may
+//!   neither return the type nor pass itself a different value of it,
+//!   unless it calls itself more than once on one path, which no pass makes
+//!   a loop of either.
 //!
 //! Only the type's shape changes. Its constructors, its constants and
 //! every definition stay as written. Enter through [`chains`].
@@ -43,7 +59,8 @@ use rustc_hash::FxHashMap;
 use super::calls;
 use super::facts::Recognised;
 use super::walk;
-use super::{Atom, Body, Expr, ExprId, FnId, Program, TypeId, TypeShape, type_shape};
+use super::{Atom, Body, ConstantView, Expr, ExprId, FnId, Operation, Program};
+use super::{TypeId, TypeShape, type_shape};
 
 /// Make a chain of every type the program uses as one.
 pub(crate) fn chains(program: &mut Program) {
@@ -58,16 +75,17 @@ fn chained(program: &Program) -> Vec<TypeId> {
     if found.0.iter().all(|&extended| !extended) {
         return Vec::new();
     }
-    found.decline_listed(program, &program.recognition());
+    let recognised = program.recognition();
+    found.decline_listed(program, &recognised);
     found.decline_external(program);
-    found.decline_waiting(program);
+    found.decline_waiting(program, &recognised);
     (0..found.0.len())
         .filter(|&at| found.0[at])
         .map(TypeId::at)
         .collect()
 }
 
-/// Which types are extended while in use, less those declined since.
+/// Which types have a reason to be chains, less those declined since.
 struct Candidates(Vec<bool>);
 
 impl Candidates {
@@ -82,6 +100,11 @@ impl Candidates {
                 };
                 let depth = program.params(id).len();
                 scan.body(body, depth, &mut Vec::new(), &mut extended);
+                if calls_on_a_path(program, body, id) > 1 {
+                    for ty in passed_in_numbers(program, id) {
+                        extended[ty.index()] = true;
+                    }
+                }
             }
         }
         Self(extended)
@@ -123,12 +146,13 @@ impl Candidates {
 
     /// Decline every sequence that a cycle of calls with a call outside
     /// tail position returns, or passes itself changed.
-    fn decline_waiting(&mut self, program: &Program) {
+    fn decline_waiting(&mut self, program: &Program, recognised: &Recognised) {
         let graph = calls::graph(program);
         let direct = Direct::of(program);
         for round in calls::rounds(&graph) {
             let waits = round.iter().any(|&id| waits(program, &round, id));
-            if !waits {
+            let alike = matches!(*round, [id] if loops_or_never_can(program, recognised, id));
+            if !waits || alike {
                 continue;
             }
             for &id in &round {
@@ -169,6 +193,130 @@ fn waits_in(program: &Program, round: &[FnId], body: Body) -> bool {
             }
             _ => false,
         }
+}
+
+/// Whether a definition that only calls itself takes no more stack over a
+/// chain than over a sequence: a later pass makes it a loop over either, or
+/// over neither.
+fn loops_or_never_can(program: &Program, recognised: &Recognised, id: FnId) -> bool {
+    super::forward::becomes_a_loop(program, id)
+        || program.function(id).body().is_some_and(|body| {
+            calls_on_a_path(program, body, id) > 1 || accumulates(program, recognised, id, body)
+        })
+}
+
+/// The most calls of `id` that one way through `body` makes.
+fn calls_on_a_path(program: &Program, body: Body, id: FnId) -> usize {
+    (program.bindings(body.bindings).iter().chain([&body.tail]))
+        .map(|&expr| match program.expr(expr) {
+            Expr::Call(callee, _) => usize::from(callee == id),
+            Expr::Match(_, arms) => (program.arms(arms).iter())
+                .map(|arm| calls_on_a_path(program, arm.body, id))
+                .max()
+                .unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// The sequences that `id` takes two or more of and returns two or more of.
+fn passed_in_numbers(program: &Program, id: FnId) -> Vec<TypeId> {
+    let function = program.function(id);
+    let several = |held: Vec<TypeId>| {
+        let mut held: Vec<_> = held.into_iter().map(TypeId::index).collect();
+        held.sort_unstable();
+        let mut twice: Vec<_> = (held.windows(2))
+            .filter(|pair| pair[0] == pair[1])
+            .map(|pair| pair[0])
+            .collect();
+        twice.dedup();
+        twice
+    };
+    let returned = several(held(program, &[function.result]));
+    (several(held(program, program.params(id))).into_iter())
+        .filter(|at| returned.contains(at))
+        .map(TypeId::at)
+        .collect()
+}
+
+/// The most types looked through for the sequences a value holds.
+const MOST_HELD: usize = 64;
+
+/// The sequences that values of `types` hold, each as often as they do, as
+/// far as looking through [`MOST_HELD`] types finds.
+fn held(program: &Program, types: &[TypeId]) -> Vec<TypeId> {
+    let mut found = Vec::new();
+    let mut waiting = types.to_vec();
+    for _ in 0..MOST_HELD {
+        let Some(ty) = waiting.pop() else {
+            break;
+        };
+        match type_shape(program, ty) {
+            TypeShape::Sequence { .. } => found.push(ty),
+            TypeShape::Natural { .. } => {}
+            _ => waiting.extend(fields(program, ty)),
+        }
+    }
+    found
+}
+
+/// Whether every way through `body` that waits for a call of `id` only adds
+/// to what it returns, or multiplies it. Machine IR carries a running total.
+fn accumulates(program: &Program, recognised: &Recognised, id: FnId, body: Body) -> bool {
+    let bindings = program.bindings(body.bindings);
+    let waits = |&expr: &ExprId| {
+        walk::nested(program, [expr])
+            .any(|inner| matches!(program.expr(inner), Expr::Call(callee, _) if callee == id))
+    };
+    match (bindings.iter().position(waits), program.expr(body.tail)) {
+        (None, Expr::Match(_, arms)) => {
+            (program.arms(arms).iter()).all(|arm| accumulates(program, recognised, id, arm.body))
+        }
+        (None, _) => true,
+        (Some(at), Expr::Call(callee, args)) => {
+            at + 1 == bindings.len()
+                && matches!(program.expr(bindings[at]), Expr::Call(..))
+                && program.atoms(args).len() == 2
+                && callee != id
+                && combines(program, recognised, callee)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `id` is the sum or the product of its two arguments, or that of
+/// what they hold, whole or as many of its low bits as its result keeps.
+fn combines(program: &Program, recognised: &Recognised, id: FnId) -> bool {
+    let operation = |id: FnId| recognised.operations[id.index()];
+    let unordered = |id| matches!(operation(id), Some(Operation::Add | Operation::Mul));
+    let Some(mut body) = program.function(id).body() else {
+        return false;
+    };
+    while let Some(only) = walk::top_match(program, body)
+        && let &[arm] = program.arms(only.arms)
+    {
+        body = arm.body;
+    }
+    let mut combined = 0;
+    unordered(id)
+        || (program.bindings(body.bindings).iter().chain([&body.tail])).all(|&expr| {
+            match program.expr(expr) {
+                Expr::Call(callee, _) if unordered(callee) => {
+                    combined += 1;
+                    true
+                }
+                Expr::Call(callee, _) => operation(callee) == Some(Operation::Mod),
+                Expr::Static(value) => keeps_low_bits(program, value),
+                Expr::Atom(_) | Expr::Con(..) => true,
+                Expr::Match(..) => false,
+            }
+        }) && combined == 1
+}
+
+/// Whether the remainder by `modulus` is the low bits of a number.
+fn keeps_low_bits(program: &Program, modulus: super::ConstId) -> bool {
+    matches!(program.constant(modulus).view(), ConstantView::Natural(n)
+        if n.to_biguint().count_ones() == 1)
 }
 
 /// The sequences in each argument `id` passes to its `round`, except its

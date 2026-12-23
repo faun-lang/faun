@@ -17,6 +17,11 @@
 //! and `walk` calls `walk'` with nothing built. Every call `walk'` makes of
 //! itself is then in tail position, which is a loop.
 //!
+//! A chain has no end to put an element after. There `built` is a chain with
+//! the last element first, and a clause calling nothing turns it round onto
+//! what it answers. Each link is written again in place, so the walk still
+//! allocates each once.
+//!
 //! The list may be a field of what the walk answers, the rest of a pair it
 //! took apart and put back together around one more element: `map_with_state`
 //! answers its state beside its list. A call answering the walk's answer
@@ -34,8 +39,9 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
-use super::{Arm, Atom, Body, CtorId, Expr, FnId, Local, Program, SequenceOperation, TypeId};
-use super::{TypeShape, type_shape};
+use super::sequence::{SequenceConstructors, links};
+use super::{Arm, Atom, Body, CtorId, Expr, FnId, Local, Program, Range, SequenceOperation};
+use super::{TypeId, TypeShape, type_shape};
 
 /// Rewrite every walk building a list on the way out to build it front to
 /// back.
@@ -70,13 +76,11 @@ enum Place {
     Field { ctor: CtorId, field: usize },
 }
 
-/// A walk this rewrites: the sequence it builds, its constructors, and
-/// where it is in the result.
+/// A walk this rewrites: the list it builds, its constructors, and where it
+/// is in the result.
 struct Walk {
     list: TypeId,
-    empty: CtorId,
-    push: CtorId,
-    recursive: usize,
+    shape: SequenceConstructors,
     place: Place,
 }
 
@@ -86,9 +90,9 @@ enum Tail {
     Branch,
     /// Its own answer for other arguments: a call of itself in tail position.
     Pass,
-    /// Its own answer for other arguments with one more element in front,
-    /// `element`, where the list is.
-    Step { element: Atom, place: Place },
+    /// Its own answer for other arguments with one more link in front, of
+    /// these `fields`, where the list is.
+    Step { fields: Range, place: Place },
     /// Something calling nothing of itself.
     Base,
 }
@@ -113,22 +117,13 @@ fn walk(program: &Program, id: FnId) -> Option<Walk> {
         Place::Whole => result,
         Place::Field { ctor, field } => program.types_of(program.ctor(ctor).fields)[field],
     };
-    let TypeShape::Sequence {
-        empty,
-        push,
-        recursive,
-        ..
-    } = type_shape(program, list)
-    else {
-        return None;
-    };
-    (program.fields(push).len() == 2).then_some(Walk {
-        list,
-        empty,
-        push,
-        recursive,
-        place,
-    })
+    let shape = links(program, list)?;
+    Some(Walk { list, shape, place })
+}
+
+/// Whether [`forward`] writes `id` as a loop.
+pub(super) fn becomes_a_loop(program: &Program, id: FnId) -> bool {
+    walk(program, id).is_some()
 }
 
 /// Whether every way through `body`, whose first binding takes `base`, is
@@ -177,9 +172,9 @@ fn tail(program: &Program, id: FnId, body: Body, base: usize) -> Option<Tail> {
     if let Some((&last, earlier)) = before
         && matches!(program.expr(last), Expr::Call(callee, _) if callee == id)
         && !calls_before(earlier)
-        && let Some((element, place)) = stepped(program, body, base)
+        && let Some((fields, place)) = stepped(program, body, base)
     {
-        return Some(Tail::Step { element, place });
+        return Some(Tail::Step { fields, place });
     }
     if calls_before(bindings) {
         return None;
@@ -191,41 +186,40 @@ fn tail(program: &Program, id: FnId, body: Body, base: usize) -> Option<Tail> {
     }
 }
 
-/// The element a body whose last binding calls itself puts in front of
-/// what that call answers, as its tail, and where the list is: the call's
-/// answer the rest of a push, or a field of it destructured and put back
-/// together as one.
-fn stepped(program: &Program, body: Body, base: usize) -> Option<(Atom, Place)> {
+/// The fields of the link a body whose last binding calls itself puts in
+/// front of what that call answers, as its tail, and where the list is: the
+/// call's answer the rest of a push, or a field of it destructured and put
+/// back together as one.
+fn stepped(program: &Program, body: Body, base: usize) -> Option<(Range, Place)> {
     let count = program.bindings(body.bindings).len();
     let call = base + count - 1;
-    let (element, place) = match program.expr(body.tail) {
+    let (pushed, place) = match program.expr(body.tail) {
         // `[x, *walk(rest)]`
-        Expr::Con(ctor, fields) => {
-            let element = pushed(program, ctor, program.atoms(fields), call)?;
-            (element, Place::Whole)
-        }
+        Expr::Con(ctor, fields) => (pushed(program, ctor, fields, call)?, Place::Whole),
         // `(a, list) = walk(rest); (a, [x, *list])`
         Expr::Match(on, arms) if on.0.index() == call => {
             let &[arm] = program.arms(arms) else {
                 return None;
             };
-            let (element, field) = rebuilt(program, arm, base + count)?;
+            let (pushed, field) = rebuilt(program, arm, base + count)?;
             let place = Place::Field {
                 ctor: arm.ctor,
                 field,
             };
-            (element, place)
+            (pushed, place)
         }
         _ => return None,
     };
-    // The element is made before the call, never out of what it answers.
-    (element.0.index() < call).then_some((element, place))
+    // The link is of what is made before the call, never of what it answers.
+    let made_before = |field: &&Atom| field.0.index() < call;
+    let fields = program.atoms(pushed);
+    (fields.iter().filter(made_before).count() + 1 == fields.len()).then_some((pushed, place))
 }
 
 /// Where an arm destructuring what a call answered, its fields from level
-/// `first`, puts it back together with one field pushed onto: the element
-/// pushed, and which field.
-fn rebuilt(program: &Program, arm: Arm, first: usize) -> Option<(Atom, usize)> {
+/// `first`, puts it back together with one field pushed onto: the fields of
+/// the push, and which field.
+fn rebuilt(program: &Program, arm: Arm, first: usize) -> Option<(Range, usize)> {
     let taken = program.fields(arm.ctor).len();
     let &[pushing] = program.bindings(arm.body.bindings) else {
         return None;
@@ -251,24 +245,15 @@ fn rebuilt(program: &Program, arm: Arm, first: usize) -> Option<(Atom, usize)> {
         }
     }
     let field = field?;
-    let element = pushed(program, push, program.atoms(pushed_fields), first + field)?;
-    Some((element, field))
+    Some((pushed(program, push, pushed_fields, first + field)?, field))
 }
 
-/// The element of a push whose rest is local `rest`, where `ctor` is a
-/// sequence's push and the element is not `rest` too.
-fn pushed(program: &Program, ctor: CtorId, fields: &[Atom], rest: usize) -> Option<Atom> {
-    let TypeShape::Sequence {
-        push, recursive, ..
-    } = type_shape(program, program.ctor(ctor).owner)
-    else {
-        return None;
-    };
-    let &[a, b] = fields else {
-        return None;
-    };
-    let (element, tail) = if recursive == 0 { (b, a) } else { (a, b) };
-    (ctor == push && tail.0.index() == rest && element.0.index() != rest).then_some(element)
+/// The `fields` of a push whose rest is local `rest`, where `ctor` is the
+/// push of a type of links.
+fn pushed(program: &Program, ctor: CtorId, fields: Range, rest: usize) -> Option<Range> {
+    let shape = links(program, program.ctor(ctor).owner)?;
+    let is_rest = |field: &Atom| field.0.index() == rest;
+    (ctor == shape.push && is_rest(&program.atoms(fields)[shape.recursive])).then_some(fields)
 }
 
 /// Whether `expr` calls `id`, anywhere in it.
@@ -277,11 +262,13 @@ fn calls_itself(program: &Program, id: FnId, expr: super::ExprId) -> bool {
         .any(|inner| matches!(program.expr(inner), Expr::Call(callee, _) if callee == id))
 }
 
-/// The sequence operations a rewritten walk calls, for one sequence type.
+/// What a rewritten walk calls, for one type of links.
 #[derive(Clone, Copy)]
 struct Helpers {
-    append: FnId,
-    prepend: FnId,
+    /// Puts one element after what was built. A chain has nothing to call.
+    append: Option<FnId>,
+    /// Puts what was built before a list, turned round where it is a chain.
+    finish: FnId,
 }
 
 struct Writer<'a> {
@@ -330,7 +317,7 @@ impl Writer<'_> {
 
         let mut scope = Scope::at(arity);
         let none = self.program.terms.store_atoms(std::iter::empty());
-        let nothing = copy::push(self.program, &mut scope, Expr::Con(walk.empty, none));
+        let nothing = copy::push(self.program, &mut scope, Expr::Con(walk.shape.empty, none));
         let args = (0..arity)
             .map(|at| Atom(Local::at(at)))
             .chain([nothing])
@@ -372,11 +359,9 @@ impl Writer<'_> {
             // `walk(..)` is `walk'(.., built)`.
             Tail::Pass => self.again(rewriting, body.tail, locals, rewriting.built, scope),
             // `[x, *walk(..)]` is `walk'(.., built ++ [x])`.
-            Tail::Step { element, .. } => {
+            Tail::Step { fields, .. } => {
                 let &call = bindings.last().expect("a step calls itself last");
-                let element = locals[element.0.index()];
-                let append = rewriting.helpers.append;
-                let built = self.call(scope, append, vec![rewriting.built, element]);
+                let built = self.link(rewriting, fields, locals, scope);
                 self.again(rewriting, call, locals, built, scope)
             }
             Tail::Base => {
@@ -386,6 +371,35 @@ impl Writer<'_> {
         };
         self.program.terms.resume(outer);
         written
+    }
+
+    /// What was built with one more link, whose element has these `fields`.
+    fn link(
+        &mut self,
+        rewriting: &Rewriting<'_>,
+        fields: Range,
+        locals: &[Atom],
+        scope: &mut Scope,
+    ) -> Atom {
+        let SequenceConstructors {
+            push, recursive, ..
+        } = rewriting.walk.shape;
+        let mut linked: Vec<Atom> = (self.program.atoms(fields).iter().enumerate())
+            .map(|(at, field)| {
+                if at == recursive {
+                    rewriting.built
+                } else {
+                    locals[field.0.index()]
+                }
+            })
+            .collect();
+        if let Some(append) = rewriting.helpers.append {
+            // A sequence's push has one element beside the rest.
+            let element = linked.remove(usize::from(recursive == 0));
+            return self.call(scope, append, vec![rewriting.built, element]);
+        }
+        let linked = self.program.terms.store_atoms(linked.into_iter());
+        copy::push(self.program, scope, Expr::Con(push, linked))
     }
 
     /// A match, each arm written as a way through of its own. Its arms'
@@ -443,17 +457,17 @@ impl Writer<'_> {
     /// What a clause calling nothing of itself answers, with what was built
     /// before its list.
     fn finish(&mut self, rewriting: &Rewriting<'_>, result: Atom, scope: &mut Scope) -> Atom {
-        let prepend = rewriting.helpers.prepend;
+        let finish = rewriting.helpers.finish;
         let built = rewriting.built;
         match rewriting.walk.place {
-            Place::Whole => self.call(scope, prepend, vec![built, result]),
+            Place::Whole => self.call(scope, finish, vec![built, result]),
             Place::Field { ctor, field } => {
                 let fields = self.program.fields(ctor).len();
                 let taken: Vec<Atom> = (0..fields)
                     .map(|at| Atom(Local::at(scope.level + at)))
                     .collect();
                 let mut inner = Scope::at(scope.level + fields);
-                let joined = self.call(&mut inner, prepend, vec![built, taken[field]]);
+                let joined = self.call(&mut inner, finish, vec![built, taken[field]]);
                 let mut rebuilt = taken;
                 rebuilt[field] = joined;
                 let rebuilt = self.program.terms.store_atoms(rebuilt.into_iter());
@@ -476,9 +490,18 @@ impl Writer<'_> {
         if let Some(&helpers) = self.helpers.get(&walk.list) {
             return helpers;
         }
-        let list = walk.list;
-        let element = self.program.types_of(self.program.ctor(walk.push).fields)
-            [usize::from(walk.recursive == 0)];
+        let helpers = self.written_helpers(walk.list);
+        self.helpers.insert(walk.list, helpers);
+        helpers
+    }
+
+    fn written_helpers(&mut self, list: TypeId) -> Helpers {
+        let TypeShape::Sequence { element, .. } = type_shape(self.program, list) else {
+            return Helpers {
+                append: None,
+                finish: super::sequence::write_reverse_onto(self.program, list),
+            };
+        };
         let prepend = self
             .recognised
             .sequence_over(self.program, SequenceOperation::Prepend, &[list, list])
@@ -490,8 +513,9 @@ impl Writer<'_> {
             .recognised
             .sequence_over(self.program, SequenceOperation::Append, &[list, element])
             .unwrap_or_else(|| super::sequence::write_append(self.program, list, element, prepend));
-        let helpers = Helpers { append, prepend };
-        self.helpers.insert(list, helpers);
-        helpers
+        Helpers {
+            append: Some(append),
+            finish: prepend,
+        }
     }
 }

@@ -60,6 +60,23 @@ pub(super) fn sequence(program: &Program, ty: TypeId) -> Option<SequenceConstruc
     }
 }
 
+/// The constructors of a type whose values are links one after another, each
+/// with something beside the next: a sequence, or a chain stored link by link.
+pub(super) fn links(program: &Program, ty: TypeId) -> Option<SequenceConstructors> {
+    match type_shape(program, ty) {
+        TypeShape::Spine {
+            empty,
+            push,
+            recursive,
+        } => Some(SequenceConstructors {
+            empty,
+            push,
+            recursive,
+        }),
+        _ => sequence(program, ty),
+    }
+}
+
 /// The reversal must add each input element to the front of the accumulator.
 pub(super) fn reverses(program: &Program, id: FnId) -> bool {
     let function = program.function(id);
@@ -447,7 +464,7 @@ pub(super) fn write_reverse_onto(program: &mut Program, list: TypeId) -> FnId {
         empty,
         push,
         recursive,
-    } = sequence(program, list).expect("a sequence operation is over a sequence");
+    } = links(program, list).expect("a type of links");
     let reverse = program.declare("reverse_onto", &[list, list], list);
     program.define(reverse, |b, args| {
         let (from, onto) = (args[0], args[1]);
@@ -455,17 +472,10 @@ pub(super) fn write_reverse_onto(program: &mut Program, list: TypeId) -> FnId {
             if ctor == empty {
                 return onto;
             }
-            let (element, rest) = if recursive == 0 {
-                (fields[1], fields[0])
-            } else {
-                (fields[0], fields[1])
-            };
-            let pushed = if recursive == 0 {
-                b.con(push, &[onto, element])
-            } else {
-                b.con(push, &[element, onto])
-            };
-            b.call(reverse, &[rest, pushed])
+            let mut turned = fields.to_vec();
+            turned[recursive] = onto;
+            let pushed = b.con(push, &turned);
+            b.call(reverse, &[fields[recursive], pushed])
         })
     });
     reverse

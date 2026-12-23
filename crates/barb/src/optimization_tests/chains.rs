@@ -1,5 +1,9 @@
 use crate::chains::chains;
-use crate::{Atom, Builder, CtorId, FnId, Program, TypeId, TypeShape, constructor, type_shape};
+use crate::tests::nat;
+use crate::{Atom, Builder, CtorId, FnId, Program, TypeId, TypeShape, Value};
+use crate::{constructor, type_shape};
+
+use super::{calls_to, named, run};
 
 /// `Trail = Start | Step(Nat, Trail)` beside the library, and a pair of
 /// trails.
@@ -228,42 +232,146 @@ fn a_trail_inside_an_external_routine_result_stays_a_sequence() {
     }));
 }
 
+/// `weight(trail, n)`, which returns `n` for the empty trail, and otherwise
+/// what `weigh` makes of a step's number and the weight of the rest.
+fn weight(p: &mut Program, w: &Trails, weigh: impl Fn(&mut Builder, Atom, Atom) -> Atom) -> FnId {
+    let weight = p.declare("weight", &[w.trail, w.nat], w.nat);
+    p.define(weight, |b, args| {
+        b.match_(args[0], w.trail, |b, ctor, fields| {
+            if ctor == w.start {
+                return args[1];
+            }
+            let rest = b.call(weight, &[fields[1], args[1]]);
+            weigh(b, fields[0], rest)
+        })
+    });
+    weight
+}
+
 #[test]
-fn a_walk_of_the_rest_outside_tail_position_keeps_a_sequence() {
-    assert!(!chained_with(|p, w, _| {
-        // weight(trail, n) = match trail { Start => n, Step(m, rest) => add(m, weight(rest, n)) }
-        let weight = p.declare("weight", &[w.trail, w.nat], w.nat);
-        p.define(weight, |b, args| {
-            b.match_(args[0], w.trail, |b, ctor, fields| {
-                if ctor == w.start {
-                    args[1]
-                } else {
-                    let rest = b.call(weight, &[fields[1], args[1]]);
-                    b.call(w.add, &[fields[0], rest])
-                }
-            })
-        });
-        vec![weight]
+fn a_walk_that_only_adds_to_its_own_result_makes_a_chain() {
+    assert!(chained_with(|p, w, _| {
+        vec![weight(p, w, |b, number, rest| {
+            b.call(w.add, &[number, rest])
+        })]
     }));
 }
 
 #[test]
-fn a_walk_that_builds_on_its_own_result_keeps_a_sequence() {
+fn a_walk_that_waits_on_the_rest_for_more_than_a_sum_keeps_a_sequence() {
+    // Of a number and the rest, the rest where that is not zero.
     assert!(!chained_with(|p, w, _| {
-        // counted(trail, n) = match n { Zero => trail, Succ(m) => Step(m, counted(trail, m)) }
-        let counted = p.declare("counted", &[w.trail, w.nat], w.trail);
-        p.define(counted, |b, args| {
-            b.match_(args[1], w.nat, |b, ctor, fields| {
-                if ctor == w.succ {
-                    let rest = b.call(counted, &[args[0], fields[0]]);
-                    b.con(w.step, &[fields[0], rest])
-                } else {
-                    args[0]
-                }
-            })
-        });
-        vec![counted]
+        vec![weight(p, w, |b, number, rest| {
+            b.match_(
+                rest,
+                w.nat,
+                |_, ctor, _| {
+                    if ctor == w.succ { rest } else { number }
+                },
+            )
+        })]
     }));
+}
+
+/// `counted(trail, n) = match n { Zero => trail, Succ(m) => .. }`, which
+/// makes a step of `m` and what it returns for `m`, or of `m` and the rest
+/// of that where `replacing`.
+fn counted(p: &mut Program, w: &Trails, replacing: bool) -> FnId {
+    let counted = p.declare("counted", &[w.trail, w.nat], w.trail);
+    p.define(counted, |b, args| {
+        b.match_(args[1], w.nat, |b, ctor, less| {
+            if ctor != w.succ {
+                return args[0];
+            }
+            let below = b.call(counted, &[args[0], less[0]]);
+            if !replacing {
+                return b.con(w.step, &[less[0], below]);
+            }
+            b.match_(below, w.trail, |b, ctor, fields| {
+                let rest = if ctor == w.start { below } else { fields[1] };
+                b.con(w.step, &[less[0], rest])
+            })
+        })
+    });
+    counted
+}
+
+#[test]
+fn a_walk_that_puts_a_step_on_its_own_result_makes_a_chain() {
+    assert!(chained_with(|p, w, _| vec![counted(p, w, false)]));
+}
+
+#[test]
+fn a_walk_that_takes_its_own_result_apart_keeps_a_sequence() {
+    assert!(!chained_with(|p, w, _| vec![counted(p, w, true)]));
+}
+
+#[test]
+fn a_walk_that_builds_a_chain_becomes_a_loop() {
+    let (mut p, w) = trails();
+    let counted = counted(&mut p, &w, false);
+    p.set_entry(counted);
+    p.chain(w.trail);
+    let args = |p: &Program| {
+        let end = Value(w.start, vec![]);
+        let one = Value(w.step, vec![nat(p, w.nat, 7), end]);
+        vec![one, nat(p, w.nat, 3)]
+    };
+    let before = run(&p, counted, args(&p), &mut Vec::new());
+    crate::forward::forward(&mut p);
+    crate::validate(&p).unwrap();
+    assert_eq!(calls_to(&p, counted, counted), 0);
+    let forward = named(&p, "counted.forward");
+    assert!(crate::flow::tail_recursive(&p, forward));
+    assert_eq!(run(&p, counted, args(&p), &mut Vec::new()), before);
+}
+
+/// How often a recursion that moves steps between two trails calls itself.
+#[derive(Clone, Copy)]
+enum Moves {
+    /// Twice, one call after the other.
+    Twice,
+    /// Once, by its number.
+    Once,
+}
+
+/// Whether a trail is a chain where `move` takes two and returns two.
+fn moves(calls: Moves) -> bool {
+    let (mut p, w) = trails();
+    let moved = p.declare_type("Moved");
+    p.define_type(moved, &[constructor("Moved", &[w.trail, w.trail, w.nat])]);
+    let ends = p.ctor_at(moved, 0);
+    // move(from, to, n) = match n { Zero => Moved(from, to, n), Succ(m) => .. }
+    let move_ = p.declare("move", &[w.trail, w.trail, w.nat], moved);
+    p.define(move_, |b, args| {
+        b.match_(args[2], w.nat, |b, ctor, less| {
+            if ctor != w.succ {
+                return b.con(ends, &[args[0], args[1], args[2]]);
+            }
+            let once = b.call(move_, &[args[1], args[0], less[0]]);
+            if matches!(calls, Moves::Once) {
+                return once;
+            }
+            b.match_(once, moved, |b, _, piles| {
+                let longer = b.con(w.step, &[args[2], piles[0]]);
+                b.call(move_, &[longer, piles[1], less[0]])
+            })
+        })
+    });
+    enter(&mut p, &w, &[move_]);
+    crate::validate(&p).unwrap();
+    chains(&mut p);
+    is_chain(&p, &w)
+}
+
+#[test]
+fn trails_that_a_branching_recursion_takes_and_returns_make_chains() {
+    assert!(moves(Moves::Twice));
+}
+
+#[test]
+fn trails_that_a_loop_takes_and_returns_stay_sequences() {
+    assert!(!moves(Moves::Once));
 }
 
 #[test]

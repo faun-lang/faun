@@ -87,8 +87,9 @@ What a program gains:
 
 - **Why is a type shaped as a list sometimes made a chain first?** Every
   list operation is recognized by that shape and stored as a buffer, so a
-  program that extends a value it still uses would copy it at each step.
-  Only a type nothing reads as a list qualifies ([memory](../../docs/memory.md)).
+  program that extends a value it still uses would copy it at each step,
+  and one that returns several moves three words for each. Only a type
+  nothing reads as a list qualifies ([memory](../../docs/memory.md)).
 - **Why does a loop look at its helpers again after simplifying?** A helper
   is priced early by code that folds away later. Only innermost loops do
   this: elsewhere it grew programs and made nothing faster.
