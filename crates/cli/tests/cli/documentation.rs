@@ -56,6 +56,34 @@ fn documents_standard_library() {
 }
 
 #[test]
+fn parameters_shadow_bare_links_but_not_qualified_ones() {
+    let scratch = Package::empty("parameter-docs");
+    let entry = scratch.write(
+        "boxes.fn",
+        "export {Box}
+Box : [Box(Nat)].(
+  # The number in the box.
+  count : Box -> Nat
+  count(Box(n)) -> n
+
+  # Adds `count` to the number.
+  #
+  # See `count` and `Box.count`.
+  add : (Box, Nat) -> Nat
+  add(Box(n), count) -> n + count
+)
+",
+    );
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    let page = read(&site.join("Box.html"));
+    assert!(page.contains("Adds <code>count</code>"));
+    assert!(page.contains(
+        r#"See <code>count</code> and <a href="Box.html#count"><code>Box.count</code></a>"#
+    ));
+}
+
+#[test]
 fn links_each_page_to_the_home_given() {
     let scratch = Package::empty("home-docs");
     let entry = scratch.write("boxes.fn", BOXES);

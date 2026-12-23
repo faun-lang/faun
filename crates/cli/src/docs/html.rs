@@ -137,7 +137,7 @@ impl<'a> Site<'a> {
                 highlight(declaration, &self.links, root)
             );
         }
-        html.push_str(&self.prose(&page.comment, root, &qualified_prefix(page)));
+        html.push_str(&self.prose(&page.comment, root, &qualified_prefix(page), &[]));
         self.children(page, root, &mut html);
         if !page.definitions.is_empty() {
             let heading = match page.kind {
@@ -165,7 +165,7 @@ impl<'a> Site<'a> {
                     r#"<dt><a href="{root}{}">{}</a></dt><dd>{}</dd>"#,
                     child.path,
                     escape(&child.name),
-                    self.prose(&child.summary, root, "")
+                    self.prose(&child.summary, root, "", &[])
                 );
             }
             html.push_str("</dl>");
@@ -182,7 +182,7 @@ impl<'a> Site<'a> {
             .split_once("\n\n")
             .unwrap_or((&definition.comment, ""));
         let mut html = format!(r#"<section class="definition" id="{name}">"#);
-        html.push_str(&self.prose(summary, root, prefix));
+        html.push_str(&self.prose(summary, root, prefix, &definition.parameters));
         html.push_str(&self.code(definition, root));
         let _ = write!(
             html,
@@ -193,7 +193,7 @@ impl<'a> Site<'a> {
             let _ = write!(
                 html,
                 r#"<div class="detail">{}</div>"#,
-                self.prose(detail, root, prefix)
+                self.prose(detail, root, prefix, &definition.parameters)
             );
         }
         if !definition.examples.is_empty() {
@@ -231,7 +231,7 @@ impl<'a> Site<'a> {
 
     /// A comment as paragraphs and lists, with its code spans linked. On a
     /// type's page, `prefix` names the type, so a bare name finds a method.
-    fn prose(&self, comment: &str, root: &str, prefix: &str) -> String {
+    fn prose(&self, comment: &str, root: &str, prefix: &str, parameters: &[String]) -> String {
         if comment.trim().is_empty() {
             return String::new();
         }
@@ -243,26 +243,35 @@ impl<'a> Site<'a> {
             if block.trim_start().starts_with("- ") {
                 html.push_str("<ul>");
                 for item in block.trim_start()[2..].split("\n- ") {
-                    let _ = write!(html, "<li>{}</li>", self.inline(item, root, prefix));
+                    let _ = write!(
+                        html,
+                        "<li>{}</li>",
+                        self.inline(item, root, prefix, parameters)
+                    );
                 }
                 html.push_str("</ul>");
             } else {
-                let _ = write!(html, "<p>{}</p>", self.inline(block, root, prefix));
+                let _ = write!(
+                    html,
+                    "<p>{}</p>",
+                    self.inline(block, root, prefix, parameters)
+                );
             }
         }
         html.push_str("</div>");
         html
     }
 
-    fn inline(&self, text: &str, root: &str, prefix: &str) -> String {
+    fn inline(&self, text: &str, root: &str, prefix: &str, parameters: &[String]) -> String {
         let mut html = String::new();
         for (at, piece) in text.split('`').enumerate() {
             if at % 2 == 0 {
                 html.push_str(&escape(piece));
-            } else if let Some(href) = self
-                .links
-                .get(&format!("{prefix}{piece}"))
-                .or_else(|| self.links.get(piece))
+            } else if !parameters.iter().any(|name| name == piece)
+                && let Some(href) = self
+                    .links
+                    .get(&format!("{prefix}{piece}"))
+                    .or_else(|| self.links.get(piece))
             {
                 let _ = write!(
                     html,
