@@ -4,5 +4,4 @@ error: value `ones` needs itself
 1 | ones = [1, *ones]
   |             ^^^^
   |
-  = note: a value is evaluated before anything can read it
-  = help: give it a parameter, since a function can call itself
+  = note: a value cannot contain itself, since it is evaluated before anything reads it

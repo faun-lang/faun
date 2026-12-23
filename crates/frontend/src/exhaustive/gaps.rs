@@ -36,7 +36,7 @@ pub(super) fn unreachable_head(
         module,
         span: found.span,
     };
-    coverage::unreachable(branch, at, earlier)
+    coverage::unreachable(branch, at, earlier, found.overlap)
 }
 
 /// Rejects a pattern that always matches but that lowering cannot unpack.

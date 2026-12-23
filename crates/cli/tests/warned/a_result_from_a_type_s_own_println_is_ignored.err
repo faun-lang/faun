@@ -4,7 +4,7 @@ warning: this `Result` is ignored
 12 |   out.println!(text)
    |   ^^^^^^^^^^^^^^^^^^
    |
-   = help: pass its error on with `?`, or discard it: `_ = …`
+   = help: test it, `out.println!(text) is Ok(_) else return …`, or discard it: `_ = out.println!(text)`
 
 warning: this `Result` is ignored
   --> a_result_from_a_type_s_own_println_is_ignored.fn:18:3
@@ -12,5 +12,5 @@ warning: this `Result` is ignored
 18 |   shout.println!("hello")
    |   ^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = help: pass its error on with `?`, or discard it: `_ = …`
+   = help: test it, `shout.println!("hello") is Ok(_) else return host.exit!(1)`, or discard it: `_ = shout.println!("hello")`
 

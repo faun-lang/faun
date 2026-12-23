@@ -6,4 +6,4 @@ error: this clause cannot run
 3 | f(n) if n > 3 then 2
   |   ^ earlier clauses match all of these values
   |
-  = help: remove this clause, or move it up
+  = help: move this clause above the one that matches them, or remove it

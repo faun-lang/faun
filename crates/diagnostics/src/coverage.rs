@@ -390,6 +390,19 @@ pub fn destructuring_binding(
     binding.advise(error.at(module, span))
 }
 
+/// How the values that a clause or an arm matches compare to those of the
+/// earlier ones, which match all of them.
+#[derive(Clone, Copy, Debug)]
+pub enum Overlap {
+    /// One earlier clause matches the same values.
+    Same,
+    /// One earlier clause matches these and more.
+    Narrower,
+    /// It matches all that an earlier one does, which could not run after it.
+    Wider,
+    Partial,
+}
+
 /// The one earlier clause or arm that matches all that a later one does.
 #[derive(Clone, Copy, Debug)]
 pub struct Earlier {
@@ -403,6 +416,7 @@ pub fn unreachable(
     branch: Branch,
     ModuleSite { module, span }: ModuleSite,
     earlier: Option<Earlier>,
+    overlap: Overlap,
 ) -> PassError {
     let error = Message::from(format!("this {branch} cannot run"))
         .label(format!("earlier {branch}s match all of these values"))
@@ -418,7 +432,14 @@ pub fn unreachable(
                 constructor.to_lowercase()
             ))
             .help(format!("match the constructor: `{constructor}`")),
-        None => error.help(format!("remove this {branch}, or move it up")),
+        None => error.help(match overlap {
+            Overlap::Same => format!("remove one of the two {branch}s"),
+            Overlap::Narrower => {
+                format!("move this {branch} above the one that matches them, or remove it")
+            }
+            Overlap::Wider => format!("remove this {branch}"),
+            Overlap::Partial => format!("remove this {branch}, or move it up"),
+        }),
     }
 }
 

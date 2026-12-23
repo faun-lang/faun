@@ -70,7 +70,9 @@ fn instead_of(
             let line = format!("{} = {}", pattern_text, value.span.text(source));
             InsteadOfTest::Binding(line.split_whitespace().collect::<Vec<_>>().join(" "))
         }
-        _ => InsteadOfTest::Unknown,
+        _ => InsteadOfTest::Arms {
+            value: value.span.text(source).to_owned(),
+        },
     }
 }
 

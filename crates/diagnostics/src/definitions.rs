@@ -7,13 +7,12 @@ use crate::diagnostic::{Advised, Message, ModuleSite, PassError};
 #[must_use]
 pub fn circular_value(name: &str, reads: &[&str]) -> Message {
     let error = Message::from(format!("value `{name}` needs itself"));
-    let error = if reads.len() == 1 {
-        error.note("a value is evaluated before anything can read it")
+    if reads.len() == 1 {
+        error.note("a value cannot contain itself, since it is evaluated before anything reads it")
     } else {
         let path: Vec<_> = reads.iter().map(|read| format!("needs `{read}`")).collect();
         error.note(format!("`{name}` {}", path.join(", which ")))
-    };
-    error.help("give it a parameter, since a function can call itself")
+    }
 }
 
 /// `expected` is a type `member` could be derived with.
