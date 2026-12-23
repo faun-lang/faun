@@ -38,7 +38,7 @@ pub(super) fn cleanup(program: &mut Program) {
             rewrite.copy_body(body)
         } else {
             let count = program.params(id).len();
-            let (plan, _) = plan_body(program, &mut inert, body, count);
+            let plan = plan_body(program, &mut inert, body, &mut Reads::at(count));
             let locals = (0..count).map(|at| Some(Atom(Local::at(at)))).collect();
             rewrite.body(plan, locals, count)
         };
@@ -90,6 +90,102 @@ impl Read {
             (read, other) if read == other => read,
             _ => Self::Here,
         }
+    }
+}
+
+/// How the body being planned reads each local in scope.
+///
+/// The bodies around it have one entry a local between them, so entering an
+/// arm costs what the arm reads, however many locals are in scope.
+struct Reads {
+    locals: Vec<LocalRead>,
+    /// The level the next local takes.
+    level: usize,
+    body: u32,
+    bodies: u32,
+    /// The entries of the bodies around this one it has written over.
+    replaced: Vec<(usize, LocalRead)>,
+}
+
+/// How `body` reads a local. No other body has read it since.
+#[derive(Clone, Copy)]
+struct LocalRead {
+    body: u32,
+    read: Read,
+}
+
+impl LocalRead {
+    const NONE: Self = Self {
+        body: u32::MAX,
+        read: Read::Unread,
+    };
+}
+
+/// The body an arm is in, to go back to.
+#[derive(Clone, Copy)]
+struct Outer {
+    body: u32,
+    level: usize,
+    replaced: usize,
+}
+
+impl Reads {
+    const fn at(level: usize) -> Self {
+        Self {
+            locals: vec![],
+            level,
+            body: 0,
+            bodies: 0,
+            replaced: vec![],
+        }
+    }
+
+    fn add(&mut self, local: usize, read: Read) {
+        if self.locals.len() <= local {
+            self.locals.resize(local + 1, LocalRead::NONE);
+        }
+        let entry = &mut self.locals[local];
+        if entry.body == self.body {
+            entry.read = entry.read.and(read);
+        } else {
+            let body = self.body;
+            let before = std::mem::replace(entry, LocalRead { body, read });
+            self.replaced.push((local, before));
+        }
+    }
+
+    /// How the last local in scope is read, which goes out of scope.
+    fn pop(&mut self) -> Read {
+        self.level -= 1;
+        match self.locals.get(self.level) {
+            Some(entry) if entry.body == self.body => entry.read,
+            _ => Read::Unread,
+        }
+    }
+
+    const fn enter(&mut self, fields: usize) -> Outer {
+        let outer = Outer {
+            body: self.body,
+            level: self.level,
+            replaced: self.replaced.len(),
+        };
+        self.bodies += 1;
+        self.body = self.bodies;
+        self.level += fields;
+        outer
+    }
+
+    /// Leave an arm for the body it is in, answering the locals of that body
+    /// or around it the arm read.
+    fn leave(&mut self, outer: Outer) -> Vec<usize> {
+        self.body = outer.body;
+        self.level = outer.level;
+        let replaced = self.replaced.split_off(outer.replaced);
+        for &(local, before) in &replaced {
+            self.locals[local] = before;
+        }
+        let read = replaced.into_iter().map(|(local, _)| local);
+        read.filter(|&local| local < outer.level).collect()
     }
 }
 
@@ -149,24 +245,20 @@ impl Inert {
     }
 }
 
-fn plan_body(
-    program: &Program,
-    inert: &mut Inert,
-    body: Body,
-    base: usize,
-) -> (PlannedBody, Vec<bool>) {
+fn plan_body(program: &Program, inert: &mut Inert, body: Body, reads: &mut Reads) -> PlannedBody {
     let bindings = program.bindings(body.bindings);
-    let mut reads = vec![Read::Unread; base + bindings.len()];
-    let mut tail = plan_expr(program, inert, body.tail, &mut reads, bindings.len(), None);
+    let base = reads.level;
+    reads.level += bindings.len();
+    let mut tail = plan_expr(program, inert, body.tail, reads, bindings.len(), None);
     let mut retained: Vec<Option<PlannedExpr>> = (0..bindings.len()).map(|_| None).collect();
     let mut sites = vec![None; bindings.len()];
     for (index, &id) in bindings.iter().enumerate().rev() {
-        let read = reads.pop().expect("one local per binding");
+        let read = reads.pop();
         match (read, inert.is(program, id)) {
             (Read::Unread, true) => {}
             (Read::InArm { site, arm }, true) => {
                 sites[index] = Some(site);
-                let planned = plan_expr(program, inert, id, &mut reads, index, Some((site, arm)));
+                let planned = plan_expr(program, inert, id, reads, index, Some((site, arm)));
                 let target = if site == bindings.len() {
                     &mut tail
                 } else {
@@ -178,11 +270,10 @@ fn plan_body(
             }
             _ => {
                 sites[index] = Some(index);
-                retained[index] = Some(plan_expr(program, inert, id, &mut reads, index, None));
+                retained[index] = Some(plan_expr(program, inert, id, reads, index, None));
             }
         }
     }
-    let captures = reads.iter().map(|&read| read != Read::Unread).collect();
     let (order, emptying) = Order::new(program, body, base, sites).planned(program, inert);
     let planned = PlannedBody {
         sunk: vec![],
@@ -191,7 +282,7 @@ fn plan_body(
         emptied: vec![],
         tail,
     };
-    (planned.emptying(emptying), captures)
+    planned.emptying(emptying)
 }
 
 impl PlannedBody {
@@ -217,36 +308,28 @@ fn plan_expr(
     program: &Program,
     inert: &mut Inert,
     id: ExprId,
-    reads: &mut [Read],
+    reads: &mut Reads,
     site: usize,
     within: Option<(usize, usize)>,
 ) -> PlannedExpr {
     let here = within.map_or(Read::Here, |(site, arm)| Read::InArm { site, arm });
-    let read = |reads: &mut [Read], a: Atom, as_read: Read| {
-        let at = &mut reads[a.0.index()];
-        *at = at.and(as_read);
-    };
     let mut children = vec![];
     match program.expr(id) {
-        Expr::Atom(a) => read(reads, a, here),
+        Expr::Atom(a) => reads.add(a.0.index(), here),
         Expr::Static(..) => {}
         Expr::Con(_, args) | Expr::Call(_, args) => {
             for &a in program.atoms(args) {
-                read(reads, a, here);
+                reads.add(a.0.index(), here);
             }
         }
         Expr::Match(value, arms) => {
-            read(reads, value, here);
+            reads.add(value.0.index(), here);
             for (index, arm) in program.arms(arms).iter().enumerate() {
                 let in_arm = within.map_or(Read::InArm { site, arm: index }, |_| here);
-                let base = reads.len() + program.fields(arm.ctor).len();
-                let (plan, captures) = plan_body(program, inert, arm.body, base);
-                // Fields are local to the arm, so its parent's captures exclude
-                // them.
-                for (at, captured) in captures.into_iter().enumerate().take(reads.len()) {
-                    if captured {
-                        reads[at] = reads[at].and(in_arm);
-                    }
+                let outer = reads.enter(program.fields(arm.ctor).len());
+                let plan = plan_body(program, inert, arm.body, reads);
+                for captured in reads.leave(outer) {
+                    reads.add(captured, in_arm);
                 }
                 children.push(plan);
             }
