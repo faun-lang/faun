@@ -536,16 +536,21 @@ fn value_details(
             "none",
             "acyclic product fits the leaf limit",
         ),
-        Storage::Tagged(run) => (
-            "tag and shared fields",
-            None,
-            Some(run),
-            "first leaf",
-            "acyclic sum fits the slot limit",
-        ),
+        Storage::Tagged(run) | Storage::Signed(run) => sum_details(storage, run),
         Storage::Seq(run) => sequence_details(machine, &demand.leaves, run, word_bits),
     };
     Some(details)
+}
+
+fn sum_details(storage: Storage, run: barb::Range) -> ValueDetails {
+    let (name, tag, why) = if let Storage::Signed(_) = storage {
+        let why = "two constructors of a number each";
+        ("one signed word", "top bit", why)
+    } else {
+        let why = "acyclic sum fits the slot limit";
+        ("tag and shared fields", "first leaf", why)
+    };
+    (name, None, Some(run), tag, why)
 }
 
 fn sequence_details(

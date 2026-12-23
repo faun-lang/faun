@@ -64,6 +64,11 @@ pub(super) enum Storage {
     /// A sum held as its tag and its slots: a run in the leaf pool, the tag
     /// first, then machine numbers, then each kind of managed leaf in turn.
     Tagged(barb::Range),
+    /// A sum of two constructors, each of one number that leaves the top bit
+    /// of a word clear, held as that one word: the first's number itself, and
+    /// the complement of the second's. So `Pos(n) | NegSucc(n)` is the
+    /// integer in two's complement.
+    Signed(barb::Range),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
