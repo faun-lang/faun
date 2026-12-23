@@ -1653,6 +1653,21 @@ fn a_list_limits_the_walk_even_when_the_caller_lost_its_length() {
     assert_eq!(most(&program), Some(255));
 }
 
+/// A number passed the same way has no such limit.
+#[test]
+fn a_list_passed_with_no_known_length_fits_in_memory() {
+    let mut program = counting(1000);
+    program.length = Some(Bounds {
+        low: 0,
+        high: Some(255),
+    });
+    program.functions[0].entry_inputs.as_mut().unwrap()[0] = Bounds::ANY;
+    let longest = |program: &Numeric| solve(program).parameter_bounds[0].as_ref().unwrap()[0].high;
+    assert_eq!(longest(&program), None);
+    program.sequence_params.push((0, 0));
+    assert_eq!(longest(&program), Some(255));
+}
+
 #[test]
 fn multiplying_a_quotient_back_is_bounded_by_the_dividend() {
     for (args, high) in [

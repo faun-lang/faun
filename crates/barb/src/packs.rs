@@ -3,6 +3,7 @@
 //! Closing one matrix over an entire body would take cubic time, so unrelated
 //! values use independent intervals.
 
+use super::Bounds;
 use super::facts::{Operation, SequenceOperation};
 use super::numeric::{
     Arm, Block, Built, Call, CallRecognition, Field, FieldBinding, Function, Kind, Site, Statement,
@@ -24,6 +25,8 @@ pub(super) struct Layout {
     pub sizes: Vec<usize>,
     /// At least two parameters share a pack.
     pub relates_parameters: bool,
+    /// The parameters that are lists, and what bounds the length of each.
+    pub lists: Vec<(Var, Bounds)>,
 }
 
 impl Layout {
@@ -433,5 +436,6 @@ fn placed(
         places,
         sizes,
         relates_parameters,
+        lists: Vec::new(),
     }
 }

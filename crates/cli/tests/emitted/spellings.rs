@@ -157,13 +157,10 @@ fn gap_a_blur_reading_by_coordinates_is_not_batched() {
     assert_gap(BYTES.batches(COORDINATES, chosen, indices), &chosen);
 }
 
-/// A list of a size the program works out from its arguments.
-const SIZED: &str = "List.range(host.args!().size() * 99).map(|i| U8.wrap(i * 7))";
-const READ: &str = "host.stdin.read_all!().ok_or([])";
-
 /// Whether `made`, a list of bytes made from `from`, `onto` and `k`, is
-/// worked out several at a time where the lists are at first `start`.
-fn maps(start: &str, made: &str) -> bool {
+/// worked out several at a time. Nothing says how long the lists are but
+/// that memory holds them.
+fn maps(made: &str) -> bool {
     let emitted = Emitted::of_level(
         Stage::Target,
         "x86-64-v3",
@@ -173,7 +170,7 @@ fn maps(start: &str, made: &str) -> bool {
         made(from, onto, k) -> {made}
 
         main!(host) -> (
-          from = {start}
+          from = host.stdin.read_all!().ok_or([])
           k = U8.wrap(host.args!().size())
           (result, _) = 9.times((from, from), |(a, b)| (made(a, b, k), a))
           host.exit!(if result == from then 1 else 0)
@@ -195,38 +192,30 @@ fn a_map_of_bytes_batches_whatever_it_makes_of_each() {
         "if p < 100 then 0 else 255",
         "if k <= p then p else k",
     ] {
-        assert!(maps(SIZED, &format!("from.map(|p| {each})")), "{each}");
+        assert!(maps(&format!("from.map(|p| {each})")), "{each}");
     }
 }
-
-const AVERAGE_BY_INDEX: &str =
-    "from.with_index().map(|(i, p)| U8.wrap((p.to_nat() + onto.get(i).ok_or(0).to_nat()) / 2))";
 
 #[test]
 fn an_average_of_two_lists_batches_however_they_are_read() {
     for made in [
         "from.map2(onto, |p, q| U8.wrap((p.to_nat() + q.to_nat()) / 2))",
-        AVERAGE_BY_INDEX,
+        "from.with_index().map(|(i, p)| U8.wrap((p.to_nat() + onto.get(i).ok_or(0).to_nat()) / 2))",
     ] {
-        assert!(maps(SIZED, made), "{made}");
+        assert!(maps(made), "{made}");
     }
 }
 
-/// The index of a list read from outside is a natural of any size.
+/// A lane of 16 bits does not hold the first product. It holds the second,
+/// but only products by a number are batched.
 #[test]
-fn gap_an_average_by_index_of_lists_read_is_not_batched() {
-    assert_gap(maps(READ, AVERAGE_BY_INDEX), &AVERAGE_BY_INDEX);
-}
-
-/// A lane of 16 bits holds neither product.
-#[test]
-fn a_map_of_bytes_past_their_lanes_is_not_batched() {
+fn a_map_of_products_lanes_cannot_make_is_not_batched() {
     for each in [
         "U8.wrap(p.to_nat() * 300 / 7)",
         "U8.wrap(p.to_nat() * p.to_nat() / 256)",
     ] {
         let made = format!("from.map(|p| {each})");
-        assert!(!maps(SIZED, &made), "{each}");
+        assert!(!maps(&made), "{each}");
     }
 }
 
