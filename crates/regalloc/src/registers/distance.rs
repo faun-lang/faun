@@ -20,7 +20,8 @@ pub(super) struct Distances {
     /// Distances beyond each terminator, in live-value order.
     starts: Vec<usize>,
     out: Vec<u32>,
-    loop_depths: Vec<u32>,
+    /// The loops each block is in.
+    loops: Vec<Vec<usize>>,
     /// Absolute next read in the current block, or a point beyond its end.
     /// A point plus a loop penalty can exceed u32 even for a valid distance.
     reads: Vec<u64>,
@@ -30,11 +31,13 @@ pub(super) struct Distances {
 
 impl Distances {
     pub(super) fn is_in_loop(&self, block: BlockId) -> bool {
-        self.loop_depth(block) > 0
+        !self.loops[block.index()].is_empty()
     }
 
-    pub(super) fn loop_depth(&self, block: BlockId) -> u32 {
-        self.loop_depths[block.index()]
+    /// Whether `block` is in a loop that `outside` is not in.
+    pub(super) fn is_in_deeper_loop(&self, block: BlockId, outside: BlockId) -> bool {
+        let around = &self.loops[outside.index()];
+        (self.loops[block.index()].iter()).any(|found| !around.contains(found))
     }
 
     pub(super) fn new<R: Register>(code: &Code<R>, liveness: &Liveness, flow: &Flow) -> Self {
@@ -44,15 +47,16 @@ impl Distances {
             starts.push(slots);
             slots += liveness.live(layout.terminator).len();
         }
-        let exits = exit_costs(code, flow);
+        let loops = enclosing_loops(code, flow);
+        let costs = exit_costs(code, &loops);
         let mut distances = Self {
             starts,
             out: vec![NEVER; slots],
-            loop_depths: exits.loop_depths,
+            loops,
             reads: vec![u64::MAX; code.values],
             later: Vec::new(),
         };
-        distances.solve(code, liveness, &exits.costs, flow);
+        distances.solve(code, liveness, &costs, flow);
         distances
     }
 
@@ -302,11 +306,8 @@ fn enclosing_loops<R: Register>(code: &Code<R>, flow: &Flow) -> Vec<Vec<usize>> 
     enclosing
 }
 
-fn exit_costs<R: Register>(code: &Code<R>, flow: &Flow) -> LoopExits {
-    let enclosing = enclosing_loops(code, flow);
-    let exit_costs = code
-        .blocks
-        .iter_enumerated()
+fn exit_costs<R: Register>(code: &Code<R>, enclosing: &[Vec<usize>]) -> Vec<[u32; 2]> {
+    (code.blocks.iter_enumerated())
         .map(|(id, block)| {
             successors(block.terminator).map(|target| {
                 target.map_or(0, |target| {
@@ -318,20 +319,7 @@ fn exit_costs<R: Register>(code: &Code<R>, flow: &Flow) -> LoopExits {
                 })
             })
         })
-        .collect();
-    LoopExits {
-        costs: exit_costs,
-        loop_depths: enclosing
-            .iter()
-            .map(|loops| u32::try_from(loops.len()).unwrap_or(u32::MAX))
-            .collect(),
-    }
-}
-
-#[derive(Debug)]
-struct LoopExits {
-    costs: Vec<[u32; 2]>,
-    loop_depths: Vec<u32>,
+        .collect()
 }
 
 #[cfg(test)]
@@ -344,7 +332,7 @@ mod tests {
         let distances = Distances {
             starts: Vec::new(),
             out: Vec::new(),
-            loop_depths: Vec::new(),
+            loops: Vec::new(),
             reads: vec![u64::from(end.0) + u64::from(NEVER), u64::MAX],
             later: Vec::new(),
         };

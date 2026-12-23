@@ -79,7 +79,12 @@ impl<R: Register> Allocator<'_, R> {
 
     /// The writes at points, ordered by point.
     fn slot_writes(&self, stores: &[Store<R>]) -> Vec<Write> {
-        let mut writes = self.writes_at_definitions(stores);
+        let mut writes = self.results_in_slots();
+        writes.extend(stores.iter().map(|store| Write {
+            at: store.at.index(),
+            slot: slot_index(store.slot.0),
+            value: store.value,
+        }));
         for transition in &self.transitions {
             if let Location::Spill(SpillSlot(slot)) = transition.to {
                 writes.push(Write {
@@ -93,36 +98,23 @@ impl<R: Register> Allocator<'_, R> {
         writes
     }
 
-    /// A parameter in its slot was written there on the edges into its block.
-    fn writes_at_definitions(&self, stores: &[Store<R>]) -> Vec<Write> {
+    fn results_in_slots(&self) -> Vec<Write> {
         let mut writes = Vec::new();
-        for layout in &self.liveness.blocks {
-            let params = &self.code.block_params[self.code.blocks[layout.block].params.range()];
-            let results = (layout.instructions.iter()).filter_map(|points| {
-                let result = self.code.instructions[points.instruction].result?;
-                Some((points.late, result))
-            });
-            let defined = params
-                .iter()
-                .map(|&param| (layout.entry, param))
-                .chain(results);
-            for (at, value) in defined {
-                let Some(slot) = self.value_spills[value.index()] else {
-                    continue;
-                };
-                let is_result = at != layout.entry;
-                let first = stores.partition_point(|store| store.at.0 < at.0);
-                let is_stored = (stores[first..].iter())
-                    .take_while(|store| store.at == at)
-                    .any(|store| store.slot == slot);
-                if is_stored || (is_result && self.location(at, value) == Ok(Location::Spill(slot)))
-                {
-                    writes.push(Write {
-                        at: at.index(),
-                        slot: slot_index(slot.0),
-                        value,
-                    });
-                }
+        for points in self
+            .liveness
+            .blocks
+            .iter()
+            .flat_map(|layout| &layout.instructions)
+        {
+            if let Some(value) = self.code.instructions[points.instruction].result
+                && let Some(slot) = self.value_spills[value.index()]
+                && self.location(points.late, value) == Ok(Location::Spill(slot))
+            {
+                writes.push(Write {
+                    at: points.late.index(),
+                    slot: slot_index(slot.0),
+                    value,
+                });
             }
         }
         writes
