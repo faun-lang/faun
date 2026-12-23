@@ -48,9 +48,12 @@ pub fn needs_clause(name: &str, member: &str, parameters: usize) -> Message {
         0 => format!("{member} = …"),
         _ => format!("{member}({}) -> …", vec!["_"; parameters].join(", ")),
     };
-    Message::from(format!("`{name}` needs a clause"))
-        .note("only the host can declare a definition without one")
-        .help(format!("write a clause: `{clause}`"))
+    let error = Message::from(format!("`{name}` needs a clause"))
+        .help(format!("write a clause: `{clause}`"));
+    if name == member {
+        return error;
+    }
+    error.note("the compiler derives only `equals`, `compare`, `inspect` and `hash_into`")
 }
 
 /// The definition `name` is `T.to_str`.

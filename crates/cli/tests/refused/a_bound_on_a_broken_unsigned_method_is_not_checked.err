@@ -5,4 +5,4 @@ error: `Str` has no method `add`
   |                    ^^^^^^^^^^
   |
   = note: this operator calls `add`
-  = help: join them with `concat`: `"less".concat("${1}")`
+  = help: join them with `concat`: `"less".concat("1")`

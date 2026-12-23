@@ -7,7 +7,7 @@ use super::{Checker, ModuleId, ModuleSite, PassError, Symbol, Ty, TypedSpan, Vie
 use crate::ast::Span;
 use crate::diagnostic::Rewrite;
 use crate::spelling;
-use faun_diagnostics::conversions::{self, Conversion, Operand, concatenation};
+use faun_diagnostics::conversions::{self, Conversion, concatenation};
 use faun_diagnostics::types;
 
 impl Checker<'_> {
@@ -90,10 +90,7 @@ impl Checker<'_> {
         let [left_type, right_type] = types;
         let has_text = types.iter().any(|ty| self.is_text(*ty));
         if has_text && types.iter().all(|ty| self.is_printable(*ty)) && self.is_sum(operator) {
-            let operand = |ty, span| Operand {
-                span,
-                is_spliced: !self.is_text(ty),
-            };
+            let operand = |ty, span| self.operand(module, span, self.is_text(ty));
             return error.rewritten(concatenation(
                 operand(left_type, left.span),
                 operand(right_type, right.span),

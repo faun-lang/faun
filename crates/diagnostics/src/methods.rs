@@ -159,22 +159,38 @@ pub struct Uncompared<'a> {
     pub record: Option<ComparedRecord<'a>>,
 }
 
-/// The record that the type holds, with a field to compare it by.
+/// The record that the type contains, and its fields.
 #[derive(Clone, Copy, Debug)]
 pub struct ComparedRecord<'a> {
     pub constructor: &'a str,
-    pub field: &'a str,
+    pub fields: &'a [&'a str],
 }
 
 impl Uncompared<'_> {
     fn write_compare(self) -> String {
         let owner = self.owner;
-        match self.record {
-            Some(ComparedRecord { constructor, field }) => format!(
-                "write a `compare` clause in the block of `{owner}`: `compare({constructor}(a), {constructor}(b)) -> a.{field}.compare(b.{field})`"
-            ),
-            None => format!("write a `compare` clause in the block of `{owner}`"),
-        }
+        let Some(ComparedRecord {
+            constructor,
+            fields,
+        }) = self.record
+        else {
+            return format!("write a `compare` clause in the block of `{owner}`");
+        };
+        // `compare` decides `equals` too, so it reads every field.
+        let read = |record: &str| {
+            let read: Vec<_> = fields
+                .iter()
+                .map(|field| format!("{record}.{field}"))
+                .collect();
+            read.join(", ")
+        };
+        let (left, right) = match fields {
+            [_] => (read("a"), read("b")),
+            _ => (format!("({})", read("a")), format!("({})", read("b"))),
+        };
+        format!(
+            "write a `compare` clause in the block of `{owner}`: `compare({constructor}(a), {constructor}(b)) -> {left}.compare({right})`"
+        )
     }
 }
 

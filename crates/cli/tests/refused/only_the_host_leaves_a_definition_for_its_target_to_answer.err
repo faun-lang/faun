@@ -4,5 +4,4 @@ error: `fd_put!` needs a clause
 3 | fd_put! : (U32, List(U8)) => Nat
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: only the host can declare a definition without one
   = help: write a clause: `fd_put!(_, _) -> …`
