@@ -6,11 +6,11 @@ error: mismatched types
   |                        |
   |                        expected because this is `Price`
 
-error: both operands of this operator must have the same type
+error: this operator takes two operands of one type
   --> arithmetic_requires_operands_of_the_same_type.fn:10:18
    |
 10 | double(price) -> price * 2
    |                  ^^^^^^^^^
    |
    = note: `mul` takes two different types
-   = help: call `mul` as a method
+   = help: call the method: `price.mul(2)`

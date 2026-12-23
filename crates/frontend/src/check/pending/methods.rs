@@ -1255,7 +1255,13 @@ impl Checker<'_> {
         };
         if places.same_operands {
             let name = self.symbols.text(pending.name);
-            return operators::operands_differ(name).at(module, pending.span);
+            let error = operators::operands_differ(name).at(module, pending.span);
+            // `compare` returns an `Order`, and the operator a `Bool`.
+            if name == "compare" {
+                return error;
+            }
+            let call = operators::called_as_method(name, places.receiver, argument);
+            return error.rewritten(call);
         }
         let actual = pending.arguments[at - 1];
         let error = self.mismatch(module, argument, &actual, &parameter, &reason);

@@ -516,7 +516,7 @@ fn misplaced_function(
     let message = match (misplaced, is_function) {
         (Some(_), true) => function_values::returned_by_callback(),
         (Some(_), false) => function_values::in_parameter(name),
-        (None, true) => function_values::returned_by_signature(name),
+        (None, true) => function_values::returned(name),
         (None, false) => function_values::in_result(name),
     };
     Some(message.at(module, span))
