@@ -8,11 +8,7 @@
 #
 # Usage: main SEED [ROUNDS]
 
-package {
-  uses: {
-    pcg: "../libraries/random/src/random"
-  }
-}
+package {uses: {pcg: "../libraries/random/src/random"}}
 
 import std.host {Host}
 import throw {Throw}
@@ -28,7 +24,7 @@ Bot : [
   BeatLast(BeatLast),
   Rotate(Rotate),
   RandomBot(RandomBot),
-  Freq(Freq)
+  Freq(Freq),
 ].(
   name : Bot -> Str
   name(AlwaysRock(bot)) -> bot.name()
@@ -63,7 +59,7 @@ lineup(seed) -> [
   BeatLast(BeatLast.start),
   Rotate(Rotate.start),
   RandomBot(RandomBot.start(seed)),
-  Freq(Freq.start)
+  Freq(Freq.start),
 ]
 
 Settings = {seed: Nat, rounds: Nat}
@@ -100,7 +96,8 @@ line(score) -> row(score.name, score.wins, score.draws, score.losses)
 
 # One line of the table, the heading's or a bot's: the name left-aligned,
 # then three counts right-aligned.
-row(name, wins, draws, losses) -> "${left(name)}${right(wins)}${right(draws)}${right(losses)}\n"
+row(name, wins, draws, losses) ->
+  "${left(name)}${right(wins)}${right(draws)}${right(losses)}\n"
 
 # A value's text, as a splice writes it, padded to a column.
 left(value) -> "${value}".pad_end(12)
@@ -132,11 +129,8 @@ expect play(AlwaysRock.start, BeatLast.start, 5) == {left: 0, right: 4, draws: 1
 expect play(BeatLast.start, Rotate.start, 30) == {left: 0, right: 0, draws: 30}
 
 # The union plays the same game as the bare types.
-expect play(
-  AlwaysRock(AlwaysRock.start),
-  BeatLast(BeatLast.start),
-  5
-) == {left: 0, right: 4, draws: 1}
+expect play(AlwaysRock(AlwaysRock.start), BeatLast(BeatLast.start), 5) ==
+  {left: 0, right: 4, draws: 1}
 
 # The counter reads a wall of Rock after one round and returns Paper from
 # then on.
@@ -146,13 +140,8 @@ expect play(AlwaysRock.start, Freq.start, 5) == {left: 0, right: 4, draws: 1}
 # Rock's counter and meets each throw of the cycle in turn.
 expect play(Freq.start, Rotate.start, 6) == {left: 1, right: 2, draws: 3}
 
-expect tournament(lineup(1), 3).map(.name) == [
-  "always_rock",
-  "beat_last",
-  "rotate",
-  "random",
-  "freq"
-]
+expect tournament(lineup(1), 3).map(.name) ==
+  ["always_rock", "beat_last", "rotate", "random", "freq"]
 
 # Two bots of one name keep a line each: a wall of Rock against itself draws
 # every round, and both lines count it.

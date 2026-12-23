@@ -6,7 +6,12 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {Handle.*, Stream.*, Object.*, open!, random!, clock!, wait!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, class!, selector!, send!, send_rect!, send_bytes!, measure!, copy_text!, pool!, drain!, bitmap!, draw!, waker!, arm!, invalidate!}
+export {
+  Handle.*, Stream.*, Object.*, open!, random!, clock!, wait!, exit!, argument_count!,
+  argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!,
+  signal_action!, class!, selector!, send!, send_rect!, send_bytes!, measure!,
+  copy_text!, pool!, drain!, bitmap!, draw!, waker!, arm!, invalidate!,
+}
 
 # Something open, by Darwin's number for it, until it is closed.
 Handle : [Handle(U32)].(

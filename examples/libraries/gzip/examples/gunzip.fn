@@ -4,11 +4,7 @@
 # its comment. A file rejected says why on standard error, with status
 # one; a command line not understood gives the usage, with status two.
 
-package {
-  uses: {
-    gzip: "../src/gzip"
-  }
-}
+package {uses: {gzip: "../src/gzip"}}
 
 import gzip {members, Member}
 

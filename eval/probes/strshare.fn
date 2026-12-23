@@ -10,7 +10,8 @@ letter(seed, at) -> 'a' + U8.wrap((seed * 31 + at * 17) % 26)
 
 # A word of `length` letters.
 spelled : (Nat, Nat) -> Str
-spelled(length, seed) -> Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or("")
+spelled(length, seed) ->
+  Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or("")
 
 weight : Str -> Nat
 weight(word) -> word.size() + word.to_utf8().first().ok_or(0).to_nat()

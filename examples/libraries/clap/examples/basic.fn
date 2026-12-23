@@ -3,11 +3,7 @@
 # values plus claims on argv positions, and Match.sequence assembles those
 # values through the record-builder syntax.
 
-package {
-  uses: {
-    clap_lib: "../src/clap"
-  }
-}
+package {uses: {clap_lib: "../src/clap"}}
 
 import clap_lib {Args, Match, ArgError}
 
@@ -28,42 +24,57 @@ Mode : [Fast, Slow].(
   inspect(Slow) -> "Slow"
 )
 
-parse_args : List(Str) -> Result({verbose: Bool, count: Nat, output: Str,
-  mode: Mode, rest: List(Str)}, ArgError)
+parse_args : List(Str) -> Result(
+  {verbose: Bool, count: Nat, output: Str, mode: Mode, rest: List(Str)}, ArgError
+)
 parse_args(argv) -> (
   args = Args.of(argv)
   args.finish(Match.sequence.{
-    verbose: args.opt("verbose").short("v")
-      .help("Enable verbose output").flag().default(False),
-    count: args.opt("count").short("n")
-      .help("Number of times to run").nat().default(1),
-    output: args.opt("output").short("o")
-      .help("Output destination").str().default("<stdout>"),
-    mode: args.opt("mode").short("m")
+    verbose: args.opt("verbose")
+      .short("v")
+      .help("Enable verbose output")
+      .flag()
+      .default(False),
+    count: args.opt("count").short("n").help("Number of times to run").nat().default(1),
+    output: args.opt("output")
+      .short("o")
+      .help("Output destination")
+      .str()
+      .default("<stdout>"),
+    mode: args.opt("mode")
+      .short("m")
       .help("Execution mode: fast or slow")
-      .parse(Mode.from_str).default(Fast),
-    rest: args.rest().min(1)
+      .parse(Mode.from_str)
+      .default(Fast),
+    rest: args.rest().min(1),
   })
 )
 
 # `arg` makes absence fail the outer parse.
-required_args : List(Str) -> Result({count: Nat, output: Str, mode: Mode,
-  rest: List(Str)}, ArgError)
+required_args :
+  List(Str) -> Result({count: Nat, output: Str, mode: Mode, rest: List(Str)}, ArgError)
 required_args(argv) -> (
   args = Args.of(argv)
   args.finish(Match.sequence.{
     count: args.opt("count").nat().arg(),
     output: args.opt("output").str().arg(),
     mode: args.opt("mode").parse(Mode.from_str).arg(),
-    rest: args.rest()
+    rest: args.rest(),
   })
 )
 
 # `opt` preserves absence as the named `Missing` error. `auto` derives the
 # short spelling from the long name's first letter.
-optional_args : List(Str) -> Result({verbose: Result(Bool, [Missing]),
-  count: Result(Nat, [Missing]), output: Result(Str, [Missing]),
-  mode: Result(Mode, [Missing]), rest: List(Str)}, ArgError)
+optional_args : List(Str) -> Result(
+  {
+    verbose: Result(Bool, [Missing]),
+    count: Result(Nat, [Missing]),
+    output: Result(Str, [Missing]),
+    mode: Result(Mode, [Missing]),
+    rest: List(Str),
+  },
+  ArgError,
+)
 optional_args(argv) -> (
   args = Args.of(argv)
   args.finish(Match.sequence.{
@@ -71,7 +82,7 @@ optional_args(argv) -> (
     count: args.opt("count").auto().nat().opt(),
     output: args.opt("output").auto().str().opt(),
     mode: args.opt("mode").auto().parse(Mode.from_str).opt(),
-    rest: args.rest()
+    rest: args.rest(),
   })
 )
 
@@ -87,13 +98,11 @@ report(Ok(config)) -> (
 )
 
 # Options may appear in any order and may be interspersed with positionals.
-expect parse_args(["input.ori", "--count", "3", "--verbose", "--output", "out.c"]) == Ok({
-  verbose: True, count: 3, output: "out.c", mode: Fast, rest: ["input.ori"]
-})
+expect parse_args(["input.ori", "--count", "3", "--verbose", "--output", "out.c"]) ==
+  Ok({verbose: True, count: 3, output: "out.c", mode: Fast, rest: ["input.ori"]})
 
-expect parse_args(["-o", "out.c", "input.ori", "-v", "-n", "3"]) == Ok({
-  verbose: True, count: 3, output: "out.c", mode: Fast, rest: ["input.ori"]
-})
+expect parse_args(["-o", "out.c", "input.ori", "-v", "-n", "3"]) ==
+  Ok({verbose: True, count: 3, output: "out.c", mode: Fast, rest: ["input.ori"]})
 
 # The generated help, line for line — the byte-exact expectation below reads
 # far better assembled than inlined.
@@ -117,31 +126,30 @@ expect parse_args(["-h"]) == Error(Help(help_text))
 expect parse_args(["--", "--literal-file"]) == Ok({
   verbose: False, count: 1, output: "<stdout>", mode: Fast, rest: ["--literal-file"]
 })
-expect parse_args(["--", "--help"]) == Ok({
-  verbose: False, count: 1, output: "<stdout>", mode: Fast, rest: ["--help"]
-})
+expect parse_args(["--", "--help"]) ==
+  Ok({verbose: False, count: 1, output: "<stdout>", mode: Fast, rest: ["--help"]})
 
 expect parse_args([]).is_error()
 expect parse_args(["--mystery"]).is_error()
 expect parse_args(["--count", "many"]).is_error()
 expect parse_args(["input.ori", "--mode", "unknown"]).is_error()
-expect parse_args(["input.ori", "--mode", "slow"]) == Ok({
-  verbose: False, count: 1, output: "<stdout>", mode: Slow, rest: ["input.ori"]
-})
+expect parse_args(["input.ori", "--mode", "slow"]) ==
+  Ok({verbose: False, count: 1, output: "<stdout>", mode: Slow, rest: ["input.ori"]})
 expect parse_args(["--verbose", "-v"]).is_error()
 expect parse_args(["--verbose", "--no-verbose"]).is_error()
-expect parse_args(["--no-verbose", "input.ori"]) == Ok({
-  verbose: False, count: 1, output: "<stdout>", mode: Fast, rest: ["input.ori"]
-})
+expect parse_args(["--no-verbose", "input.ori"]) ==
+  Ok({verbose: False, count: 1, output: "<stdout>", mode: Fast, rest: ["input.ori"]})
 
 expect required_args([]).is_error()
-expect required_args(["--count", "2", "--output", "out.c", "--mode", "fast"]) == Ok({
-  count: 2, output: "out.c", mode: Fast, rest: []
-})
+expect required_args(["--count", "2", "--output", "out.c", "--mode", "fast"]) ==
+  Ok({count: 2, output: "out.c", mode: Fast, rest: []})
 
 expect optional_args([]) == Ok({
-  verbose: Error(Missing), count: Error(Missing), output: Error(Missing),
-  mode: Error(Missing), rest: []
+  verbose: Error(Missing),
+  count: Error(Missing),
+  output: Error(Missing),
+  mode: Error(Missing),
+  rest: [],
 })
 expect optional_args(["--no-verbose", "-c", "2", "-o", "out.c", "-m", "slow"]) == Ok({
   verbose: Ok(False), count: Ok(2), output: Ok("out.c"), mode: Ok(Slow), rest: []

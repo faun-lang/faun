@@ -3,9 +3,15 @@
 # AppKit reads its events from the program's run loop, so the run loop has to do the
 # waiting where there is a window, and the kqueue, itself a descriptor, wakes it.
 
-import system {Handle, Object.*, class!, selector!, send!, send_rect!, send_bytes!, pool!, drain!, waker!, arm!, invalidate!}
+import system {
+  Handle, Object.*, class!, selector!, send!, send_rect!, send_bytes!, pool!, drain!,
+  waker!, arm!, invalidate!,
+}
 
-export {Waker, name, message!, message_with!, created!, text!, address, window_mark, next_event!, taken_event!}
+export {
+  Waker, name, message!, message_with!, created!, text!, address, window_mark,
+  next_event!, taken_event!,
+}
 
 Waker : [Waker(Object, Object)].(
   # What wakes the run loop when `watcher` has something to report.
@@ -20,7 +26,9 @@ Waker : [Waker(Object, Object)].(
   wait! : (Waker, Nat) => Bool
   wait!(Waker(waker, mode), nanoseconds) -> (
     pool = pool!({})
-    has_events = if next_event!(address(mode)) == U64.zero then awaited!(waker, mode, nanoseconds) else True
+    has_events =
+      if next_event!(address(mode)) == U64.zero then awaited!(waker, mode, nanoseconds)
+      else True
     drain!(pool)
     has_events
   )
@@ -37,8 +45,25 @@ awaited! : (Object, Object, Nat) => Bool
 awaited!(waker, mode, nanoseconds) -> (
   arm!(waker)
   seconds = F64.round_of_nat(nanoseconds) / 1000000000.0
-  until = send_rect!(class!(name("NSDate")), selector!(name("dateWithTimeIntervalSinceNow:")), seconds.to_bits(), 0, 0, 0, 0, 0, 0)
-  send!(message!(class!(name("NSRunLoop")), "currentRunLoop"), selector!(name("runMode:beforeDate:")), address(mode), until, 0, 0)
+  until = send_rect!(
+    class!(name("NSDate")),
+    selector!(name("dateWithTimeIntervalSinceNow:")),
+    seconds.to_bits(),
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+  )
+  send!(
+    message!(class!(name("NSRunLoop")), "currentRunLoop"),
+    selector!(name("runMode:beforeDate:")),
+    address(mode),
+    until,
+    0,
+    0,
+  )
   next_event!(address(mode)) != U64.zero
 )
 
@@ -55,7 +80,11 @@ next_event!(mode) -> (
   event = first_event!(mode, 0)
   if event == U64.zero return U64.zero
   if is_ours!(message!(event, "window")) return event
-  message_with!(message!(class!(name("NSApplication")), "sharedApplication"), "sendEvent:", first_event!(mode, 1))
+  message_with!(
+    message!(class!(name("NSApplication")), "sharedApplication"),
+    "sendEvent:",
+    first_event!(mode, 1),
+  )
   next_event!(mode)
 )
 
@@ -78,7 +107,14 @@ first_event! : (U64, U64) => U64
 first_event!(mode, taking) -> (
   application = message!(class!(name("NSApplication")), "sharedApplication")
   past = message!(class!(name("NSDate")), "distantPast")
-  send!(application, selector!(name("nextEventMatchingMask:untilDate:inMode:dequeue:")), any_event, past, mode, taking)
+  send!(
+    application,
+    selector!(name("nextEventMatchingMask:untilDate:inMode:dequeue:")),
+    any_event,
+    past,
+    mode,
+    taking,
+  )
 )
 
 any_event : U64
@@ -91,7 +127,8 @@ message! : (U64, Str) => U64
 message!(receiver, selector) -> send!(receiver, selector!(name(selector)), 0, 0, 0, 0)
 
 message_with! : (U64, Str, U64) => U64
-message_with!(receiver, selector, argument) -> send!(receiver, selector!(name(selector)), argument, 0, 0, 0)
+message_with!(receiver, selector, argument) ->
+  send!(receiver, selector!(name(selector)), argument, 0, 0, 0)
 
 created! : Str => Object
 created!(class) -> Object(message!(message!(class!(name(class)), "alloc"), "init"))
@@ -99,7 +136,12 @@ created!(class) -> Object(message!(message!(class!(name(class)), "alloc"), "init
 text! : Str => Object
 text!(content) -> (
   allocated = message!(class!(name("NSString")), "alloc")
-  Object(send_bytes!(allocated, selector!(name("initWithBytes:length:encoding:")), content.to_utf8(), utf8_encoding))
+  Object(send_bytes!(
+    allocated,
+    selector!(name("initWithBytes:length:encoding:")),
+    content.to_utf8(),
+    utf8_encoding,
+  ))
 )
 
 utf8_encoding : U64

@@ -6,7 +6,27 @@
 
 Shape = [Empty, Sized(Nat)]
 
-weigh : (Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat) -> Nat
+weigh : (
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+  Nat,
+) -> Nat
 weigh(turns, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r) ->
   if turns == 0 then a + 2 * c + 3 * e + 4 * g + 5 * i + 6 * k + 7 * m + 8 * o + 9 * q
   else 1 + weigh(turns - 1, r, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q)
@@ -33,7 +53,9 @@ main!(host) -> (
   host.println!("${none(n)} ${none(n) + n}")
   host.println!("${weigh(n, z, n, z, n, z, n, z, n, z, n, z, n, z, n, z, n, z, n)}")
   host.println!("${weigh(n, n, z, n, z, n, z, n, z, n, z, n, z, n, z, n, z, n, z)}")
-  host.println!("${[].find_index(|x| n == 3).ok_or(0)} ${[n].drop(1).find_index(|x| x == 3).ok_or(0)}")
+  host.println!(
+    "${[].find_index(|x| n == 3).ok_or(0)} ${[n].drop(1).find_index(|x| x == 3).ok_or(0)}",
+  )
   list = [z, n, z]
   host.println!("${list} ${list.size()} ${list.get(2).ok_or(9)} ${list == [0, n, 0]}")
   helped = [nothing(List.range(n).get(0).ok_or(0), False)]

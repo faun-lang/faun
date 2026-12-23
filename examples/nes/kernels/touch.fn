@@ -6,11 +6,14 @@ touch(box, px, py)
 
 frames : (List({x: U8, y: U8}), U8, U8) -> U8
 frames(_, 0, hits) -> hits
-frames(boxes, left, hits) -> frames(boxes, left - 1, boxes.fold(hits, |sum, box| sum + touch(box, left * 3, left * 2)))
+frames(boxes, left, hits) -> frames(
+  boxes, left - 1, boxes.fold(hits, |sum, box| sum + touch(box, left * 3, left * 2))
+)
 
 made : (Nat, List({x: U8, y: U8})) -> List({x: U8, y: U8})
 made(16, boxes) -> boxes
-made(at, boxes) -> made(at + 1, boxes.append({x: U8.wrap(at * 13 + 20), y: U8.wrap(at * 11 + 20)}))
+made(at, boxes) ->
+  made(at + 1, boxes.append({x: U8.wrap(at * 13 + 20), y: U8.wrap(at * 11 + 20)}))
 
 seed(True) -> 1
 seed(False) -> 0

@@ -5,12 +5,7 @@
 # claim. A failing property doesn't just say "wrong"; it hands back the
 # smallest witness of why.
 
-package {
-  uses: {
-    proptest: "../src/proptest",
-    random: "../../random/src/random"
-  }
-}
+package {uses: {proptest: "../src/proptest", random: "../../random/src/random"}}
 
 import proptest {Verdict, gen_nat, gen_list, shrink_nat, shrink_list}
 import random {Pcg32}
@@ -57,24 +52,15 @@ nat_list_pairs(state) -> (
 )
 
 expect Verdict.forall(
-  30, Pcg32.seed(7),
-  nat_lists,
-  reverse_twice_is_identity,
-  nat_list_shrinks
+  30, Pcg32.seed(7), nat_lists, reverse_twice_is_identity, nat_list_shrinks
 ).passed()
 
 expect Verdict.forall(
-  30, Pcg32.seed(11),
-  nat_list_pairs,
-  pair_len_sum,
-  no_shrinks
+  30, Pcg32.seed(11), nat_list_pairs, pair_len_sum, no_shrinks
 ).passed()
 
 # The broken law is falsified, and the counterexample shrinks to exactly the
 # boundary: 101. Not whichever large draw the seed happened to produce.
-expect Verdict.forall(
-  30, Pcg32.seed(7),
-  nats,
-  at_most_one_hundred,
-  shrink_nat
-).smallest(0).equals(101)
+expect Verdict.forall(30, Pcg32.seed(7), nats, at_most_one_hundred, shrink_nat)
+  .smallest(0)
+  .equals(101)

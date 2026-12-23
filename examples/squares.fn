@@ -13,14 +13,15 @@ main!(host) -> (
 
 squares : SortedSet(Str) -> List(Str)
 squares(words) -> words.to_list().flat_map(|first|
-  if thirds(first) is Ok((middle, last)) then
-    starting(words, last).flat_map(|third|
-      if thirds(third) is Ok((third_middle, _)) then
-        starting(words, middle)
-          .keep_if(|second| second.size() == 9 & second.ends_with(third_middle))
-          .map(|second| "${first},${second},${third}")
-      else [])
-  else [])
+  if thirds(first) is Ok((middle, last)) then starting(words, last).flat_map(|third|
+    if thirds(third) is Ok((third_middle, _)) then
+      starting(words, middle)
+        .keep_if(|second| second.size() == 9 & second.ends_with(third_middle))
+        .map(|second| "${first},${second},${third}")
+    else []
+  )
+  else []
+)
 
 # The middle and last thirds, only when both cuts leave valid text.
 thirds : Str -> Result((Str, Str), [NotNineBytes, InvalidUtf8])
@@ -36,8 +37,10 @@ thirds(word) -> (
 starting : (SortedSet(Str), Str) -> List(Str)
 starting(words, prefix) -> words.range_from(prefix).keep_while(.starts_with(prefix))
 
-expect squares(SortedSet.of_list(["abcdefghi", "defxyzjkl", "ghijklmno"])) == ["abcdefghi,defxyzjkl,ghijklmno"]
+expect squares(SortedSet.of_list(["abcdefghi", "defxyzjkl", "ghijklmno"])) ==
+  ["abcdefghi,defxyzjkl,ghijklmno"]
 expect squares(SortedSet.of_list(["abcdefghi", "defxyzzzz", "ghijklmno"])) == []
 expect squares(SortedSet.of_list(["a"])) == []
-expect squares(SortedSet.of_list(["abcéxdé", "éxmnoghi", "déghijkl"])) == ["abcéxdé,éxmnoghi,déghijkl"]
+expect squares(SortedSet.of_list(["abcéxdé", "éxmnoghi", "déghijkl"])) ==
+  ["abcéxdé,éxmnoghi,déghijkl"]
 expect thirds("abécdefg") == Error(InvalidUtf8)

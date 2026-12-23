@@ -15,12 +15,16 @@ Reverse(a) : [Reverse(a)].(
   compare : (Reverse(a), Reverse(a)) -> Order where Ordered(a)
   compare(Reverse(left), Reverse(right)) -> right.compare(left)
   expect [1, 3, 2].sort_on(Reverse) == [3, 2, 1]
-  expect [(1, "z"), (2, "b"), (2, "a")].sort_on(|(n, _)| Reverse(n)) == [(2, "b"), (2, "a"), (1, "z")]
-  expect [(1, "z"), (2, "b"), (2, "a")].sort_on(|(n, s)| (Reverse(n), s)) == [(2, "a"), (2, "b"), (1, "z")]
+  expect [(1, "z"), (2, "b"), (2, "a")].sort_on(|(n, _)| Reverse(n)) ==
+    [(2, "b"), (2, "a"), (1, "z")]
+  expect [(1, "z"), (2, "b"), (2, "a")].sort_on(|(n, s)| (Reverse(n), s)) ==
+    [(2, "a"), (2, "b"), (1, "z")]
 
   expect Reverse(2) < Reverse(1) & Reverse("b") < Reverse("a")
   expect Reverse(3) == Reverse(3) & Reverse(3).compare(Reverse(3)) == Eq
-  expect [("fig", 2), ("kiwi", 5), ("apple", 2), ("pear", 5)].sort_on(|(word, count)| (Reverse(count), word)) == [("kiwi", 5), ("pear", 5), ("apple", 2), ("fig", 2)]
+  expect [("fig", 2), ("kiwi", 5), ("apple", 2), ("pear", 5)].sort_on(|(word, count)|
+    (Reverse(count), word)
+  ) == [("kiwi", 5), ("pear", 5), ("apple", 2), ("fig", 2)]
 
   # Returns the wrapped value's text inside `Reverse(…)`.
   inspect : Reverse(a) -> Str where Printable(a)

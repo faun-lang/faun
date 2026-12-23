@@ -26,7 +26,9 @@ U64 : Nat.(
   expect U64.from_str("18446744073709551616") == Error(TooBig)
   expect U64.from_str("-1") == Error(Malformed)
 
-  expect [0, 1, 18446744073709551615].all(|value| U64.from_str(value.inspect()) == Ok(value))
+  expect [0, 1, 18446744073709551615].all(|value|
+    U64.from_str(value.inspect()) == Ok(value)
+  )
   expect U64.from_str("+7") == Ok(7)
   expect U64.from_str("+-1") == Error(Malformed)
 
@@ -43,7 +45,9 @@ U64 : Nat.(
   expect U64.from_utf8("18446744073709551616".to_utf8()) == Error(TooBig)
   expect U64.from_utf8("18446744073709551616x".to_utf8()) == Error(Malformed)
 
-  expect [0, 1, 18446744073709551615].all(|value| U64.from_utf8(value.inspect().to_utf8()) == Ok(value))
+  expect [0, 1, 18446744073709551615].all(|value|
+    U64.from_utf8(value.inspect().to_utf8()) == Ok(value)
+  )
   expect U64.from_utf8("18446744073709551615".to_utf8()) == Ok(18446744073709551615)
   expect U64.from_utf8([]) == Error(Malformed)
   expect U64.from_utf8("+".to_utf8()) == Error(Malformed)
@@ -329,13 +333,13 @@ U64 : Nat.(
   of_le_bytes : (U8, U8, U8, U8, U8, U8, U8, U8) -> U64
   of_le_bytes(a, b, c, d, e, f, g, h) ->
     of_u8(a) |
-    shift_left(of_u8(b), 8) |
-    shift_left(of_u8(c), 16) |
-    shift_left(of_u8(d), 24) |
-    shift_left(of_u8(e), 32) |
-    shift_left(of_u8(f), 40) |
-    shift_left(of_u8(g), 48) |
-    shift_left(of_u8(h), 56)
+      shift_left(of_u8(b), 8) |
+      shift_left(of_u8(c), 16) |
+      shift_left(of_u8(d), 24) |
+      shift_left(of_u8(e), 32) |
+      shift_left(of_u8(f), 40) |
+      shift_left(of_u8(g), 48) |
+      shift_left(of_u8(h), 56)
   expect U64.of_le_bytes(1, 0, 0, 0, 0, 0, 0, 0x80) == 0x8000000000000001
 
   # Returns the word's 8 bytes, least significant first.
@@ -406,7 +410,8 @@ u64_checked([], value) -> Ok(value)
 u64_checked([byte, *rest], value) -> (
   digit = byte - '0'
   if 9 < digit return Error(Malformed)
-  if value < 1844674407370955161 | (value == 1844674407370955161 & digit <= 5) then u64_checked(rest, value * 10 + U64.of_u8(digit))
+  if value < 1844674407370955161 | (value == 1844674407370955161 & digit <= 5) then
+    u64_checked(rest, value * 10 + U64.of_u8(digit))
   if rest.all(.is_ascii_digit()) then Error(TooBig)
   else Error(Malformed)
 )

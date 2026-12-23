@@ -14,11 +14,7 @@
 # bounded by a counter, and a shrinker that does not shrink runs out of it
 # rather than continuing forever.
 
-package {
-  uses: {
-    random: "../../random/src/random"
-  }
-}
+package {uses: {random: "../../random/src/random"}}
 
 import random {Pcg32}
 
@@ -37,8 +33,10 @@ Verdict(a) : [Passed, Falsified(a, a)].(
 
   # The drawn value either upholds the law and the trials continue, or it is
   # the counterexample to shrink. The verdict is computed, so it enters a head.
-  forall_step : (Bool, a, Pcg32, Nat, Pcg32 -> (a, Pcg32), a -> Bool, a -> List(a)) -> Verdict(a)
-  forall_step(True, _, next, rest, gen, prop, shrink) -> forall(rest, next, gen, prop, shrink)
+  forall_step :
+    (Bool, a, Pcg32, Nat, Pcg32 -> (a, Pcg32), a -> Bool, a -> List(a)) -> Verdict(a)
+  forall_step(True, _, next, rest, gen, prop, shrink) ->
+    forall(rest, next, gen, prop, shrink)
   forall_step(False, value, _, _, _, prop, shrink) ->
     Falsified(value, proptest_minimize(value, prop, shrink, 1000))
 
@@ -72,7 +70,8 @@ proptest_minimize(value, prop, shrink, left) -> (
 # The first candidate the property rejects, if any.
 proptest_refute : (List(a), a -> Bool) -> Result(a, [Exhausted])
 proptest_refute([], prop) -> Error(Exhausted)
-proptest_refute([c, *rest], prop) -> if prop(c) then proptest_refute(rest, prop) else Ok(c)
+proptest_refute([c, *rest], prop) ->
+  if prop(c) then proptest_refute(rest, prop) else Ok(c)
 
 # Draw a `Nat` in `0 ..= bound`.
 gen_nat : (Pcg32, Nat) -> (Nat, Pcg32)

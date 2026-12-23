@@ -4,11 +4,7 @@
 #
 # Sizes: x86_64-linux 3, wasm32-wasi 3, mos6502-sim65 1
 
-package {
-  uses: {
-    chess: "../../examples/libraries/chess/src/chess"
-  }
-}
+package {uses: {chess: "../../examples/libraries/chess/src/chess"}}
 
 import chess {Position, perft}
 

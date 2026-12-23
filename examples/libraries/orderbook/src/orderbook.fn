@@ -51,7 +51,15 @@ Parts(o, i, p) = {
 Book(o, i, p) : Parts(o, i, p).(
   # Returns the book with no orders.
   empty : Book(o, i, p)
-  empty = Book({orders: [], free_orders: [], levels: [], free_levels: [], bids: [], asks: [], by_id: Map.empty})
+  empty = Book({
+    orders: [],
+    free_orders: [],
+    levels: [],
+    free_levels: [],
+    bids: [],
+    asks: [],
+    by_id: Map.empty,
+  })
 
   # Returns the number of resting orders.
   size : Book(o, i, p) -> Nat
@@ -98,7 +106,8 @@ Book(o, i, p) : Parts(o, i, p).(
   # The order's identifier must not rest in the book already. An order that
   # fills completely, including one of zero quantity that crosses, does not
   # rest.
-  submit : (Book(o, i, p), o) -> (List(Fill(o)), Book(o, i, p)) where LimitOrder(o, i, q, p)
+  submit : (Book(o, i, p), o) -> (List(Fill(o)), Book(o, i, p))
+    where LimitOrder(o, i, q, p)
   submit(Book(parts), order) -> (
     (fills, matched) = matching(parts, order, [])
     (fills, Book(matched))
@@ -106,7 +115,8 @@ Book(o, i, p) : Parts(o, i, p).(
 
   # Returns the resting order with an identifier, and the book without it, or
   # `Error(Missing)` and the book unchanged when none rests.
-  cancel : (Book(o, i, p), i) -> (Result(o, [Missing]), Book(o, i, p)) where LimitOrder(o, i, q, p)
+  cancel : (Book(o, i, p), i) -> (Result(o, [Missing]), Book(o, i, p))
+    where LimitOrder(o, i, q, p)
   cancel(Book(parts), id) -> (
     parts.by_id.get(id) is Ok(key) else return (Error(Missing), Book(parts))
     parts.orders.get(key) is Ok(node) else return (Error(Missing), Book(parts))
@@ -118,7 +128,8 @@ Book(o, i, p) : Parts(o, i, p).(
   # returns the book. Returns `Error(Missing)` when no order rests with the
   # identifier and `Error(NotReduced)` when the quantity is not lower, each
   # with the book unchanged.
-  reduce : (Book(o, i, p), i, q) -> (Result({}, [Missing, NotReduced]), Book(o, i, p)) where LimitOrder(o, i, q, p)
+  reduce : (Book(o, i, p), i, q) -> (Result({}, [Missing, NotReduced]), Book(o, i, p))
+    where LimitOrder(o, i, q, p)
   reduce(Book(parts), id, quantity) -> (
     parts.by_id.get(id) is Ok(key) else return (Error(Missing), Book(parts))
     parts.orders.get(key) is Ok(node) else return (Error(Missing), Book(parts))
@@ -151,22 +162,31 @@ best_order(parts, prices) -> (
 
 # The fills so far and the book once the taker has met every maker it
 # crosses, resting whatever of it is left.
-matching : (Parts(o, i, p), o, List(Fill(o))) -> (List(Fill(o)), Parts(o, i, p)) where LimitOrder(o, i, q, p)
+matching : (Parts(o, i, p), o, List(Fill(o))) -> (List(Fill(o)), Parts(o, i, p))
+  where LimitOrder(o, i, q, p)
 matching(parts, taker, fills) -> (
   buying = taker.is_buy()
   best_maker(parts, buying) is Ok(key) else return (fills, rest(parts, taker))
   parts.orders.get(key) is Ok(node) else return (fills, rest(parts, taker))
   maker = node.order
-  crossing = if buying then taker.price() >= maker.price() else taker.price() <= maker.price()
+  crossing =
+    if buying then taker.price() >= maker.price() else taker.price() <= maker.price()
   if !crossing return (fills, rest(parts, taker))
   wanted = taker.quantity()
   offered = maker.quantity()
   wanted.compare(offered) is (
     Eq then (fills.append(Full(maker)), remove(parts, key, node))
-    Gt then matching(remove(parts, key, node), taker.with_quantity(wanted - offered), fills.append(Full(maker)))
+    Gt then matching(
+      remove(parts, key, node),
+      taker.with_quantity(wanted - offered),
+      fills.append(Full(maker)),
+    )
     Lt then (
       left = {order: maker.with_quantity(offered - wanted), *node}
-      (fills.append(Partial(maker.with_quantity(wanted))), {orders: parts.orders.set(key, left), *parts})
+      (
+        fills.append(Partial(maker.with_quantity(wanted))),
+        {orders: parts.orders.set(key, left), *parts},
+      )
     )
   )
 )
@@ -192,7 +212,9 @@ rest(parts, order) -> (
   prices = if buying then parts.bids else parts.asks
   index = position(prices, price, buying)
   key = parts.free_orders.last().ok_or(parts.orders.size())
-  free_orders = if parts.free_orders.is_empty() then [] else parts.free_orders.keep(parts.free_orders.size() - 1)
+  free_orders =
+    if parts.free_orders.is_empty() then []
+    else parts.free_orders.keep(parts.free_orders.size() - 1)
   prices.get(index) is (
     Ok((at, level)) if at == price then (
       parts.levels.get(level) is Ok({head, tail}) else return parts
@@ -208,7 +230,9 @@ rest(parts, order) -> (
     )
     _ then (
       level = parts.free_levels.last().ok_or(parts.levels.size())
-      free_levels = if parts.free_levels.is_empty() then [] else parts.free_levels.keep(parts.free_levels.size() - 1)
+      free_levels =
+        if parts.free_levels.is_empty() then []
+        else parts.free_levels.keep(parts.free_levels.size() - 1)
       node = {order, level, previous: End, next: End}
       inserted = [*prices.keep(index), (price, level), *prices.drop(index)]
       placed = {
@@ -228,12 +252,14 @@ rest(parts, order) -> (
 # ascend and asks descend.
 position : (Prices(p), p, Bool) -> Nat where Ordered(p)
 position(prices, price, buying) ->
-  if buying then prices.bisect(|(at, _)| at < price) else prices.bisect(|(at, _)| at > price)
+  if buying then prices.bisect(|(at, _)| at < price)
+  else prices.bisect(|(at, _)| at > price)
 
 # The slots with a value at a key, which is either a slot freed earlier or
 # the next past the end.
 claim : (List(a), Nat, a) -> List(a)
-claim(slots, key, value) -> if key < slots.size() then slots.set(key, value) else slots.append(value)
+claim(slots, key, value) ->
+  if key < slots.size() then slots.set(key, value) else slots.append(value)
 
 with_next : (List(Node(o)), Link, Link) -> List(Node(o))
 with_next(orders, End, _) -> orders
@@ -248,18 +274,26 @@ with_previous(orders, At(key), previous) -> orders.update(key, |node| {previous,
 # caller's to change.
 unlink : (Parts(o, i, p), Nat, Node(o)) -> Parts(o, i, p) where LimitOrder(o, i, q, p)
 unlink(parts, key, node) -> (
-  orders = with_previous(with_next(parts.orders, node.previous, node.next), node.next, node.previous)
+  orders = with_previous(
+    with_next(parts.orders, node.previous, node.next), node.next, node.previous
+  )
   free_orders = parts.free_orders.append(key)
-  parts.levels.get(node.level) is Ok({head, tail}) else return {orders, free_orders, *parts}
+  parts.levels.get(node.level) is Ok({head, tail})
+    else return {orders, free_orders, *parts}
   if head != key | tail != key return (
-    level = {head: if head == key then slot_or(node.next, head) else head, tail: if tail == key then slot_or(node.previous, tail) else tail}
+    level = {
+      head: if head == key then slot_or(node.next, head) else head,
+      tail: if tail == key then slot_or(node.previous, tail) else tail,
+    }
     {orders, free_orders, levels: parts.levels.set(node.level, level), *parts}
   )
   buying = node.order.is_buy()
   prices = if buying then parts.bids else parts.asks
   index = position(prices, node.order.price(), buying)
   removed = [*prices.keep(index), *prices.drop(index + 1)]
-  emptied = {orders, free_orders, free_levels: parts.free_levels.append(node.level), *parts}
+  emptied = {
+    orders, free_orders, free_levels: parts.free_levels.append(node.level), *parts
+  }
   if buying then {bids: removed, *emptied} else {asks: removed, *emptied}
 )
 
@@ -296,36 +330,51 @@ placed(orders) -> orders.fold(Book.empty, |book, order| (
 ))
 
 ladder : Book(Simple, Nat, Nat)
-ladder = placed([buy(0, 4, 99), buy(1, 3, 100), buy(2, 2, 100), sell(3, 2, 101), sell(4, 5, 101), sell(5, 3, 102)])
+ladder = placed([
+  buy(0, 4, 99),
+  buy(1, 3, 100),
+  buy(2, 2, 100),
+  sell(3, 2, 101),
+  sell(4, 5, 101),
+  sell(5, 3, 102),
+])
 
 empty_book : Book(Simple, Nat, Nat)
 empty_book = Book.empty
 
-expect empty_book.is_empty() & empty_book.best_bid() == Error(Empty) & empty_book.best_ask() == Error(Empty)
+expect empty_book.is_empty() &
+  empty_book.best_bid() == Error(Empty) &
+  empty_book.best_ask() == Error(Empty)
 
 # Bids come highest first and asks lowest first, each price in time order.
 expect ladder.bids() == [buy(1, 3, 100), buy(2, 2, 100), buy(0, 4, 99)]
 expect ladder.asks() == [sell(3, 2, 101), sell(4, 5, 101), sell(5, 3, 102)]
-expect ladder.best_bid() == Ok(buy(1, 3, 100)) & ladder.best_ask() == Ok(sell(3, 2, 101))
+expect ladder.best_bid() == Ok(buy(1, 3, 100)) &
+  ladder.best_ask() == Ok(sell(3, 2, 101))
 expect ladder.size() == 6 & ladder.get(4) == Ok(sell(4, 5, 101)) & !ladder.contains(9)
 
 # An order that crosses nothing rests and fills nothing.
 expect (
   (fills, book) = ladder.submit(buy(6, 1, 100))
-  fills == [] & book.bids() == [buy(1, 3, 100), buy(2, 2, 100), buy(6, 1, 100), buy(0, 4, 99)]
+  fills == [] &
+    book.bids() == [buy(1, 3, 100), buy(2, 2, 100), buy(6, 1, 100), buy(0, 4, 99)]
 )
 
 # A sweep takes makers in priority up to its limit and rests the rest.
 expect (
   (fills, book) = ladder.submit(buy(6, 10, 101))
   fills == [Full(sell(3, 2, 101)), Full(sell(4, 5, 101))] &
-    book.best_bid() == Ok(buy(6, 3, 101)) & book.asks() == [sell(5, 3, 102)] & !book.contains(3)
+    book.best_bid() == Ok(buy(6, 3, 101)) &
+    book.asks() == [sell(5, 3, 102)] &
+    !book.contains(3)
 )
 
 # A taker smaller than the maker fills it in part, and the maker keeps its place.
 expect (
   (fills, book) = ladder.submit(sell(6, 1, 99))
-  fills == [Partial(buy(1, 1, 100))] & book.best_bid() == Ok(buy(1, 2, 100)) & !book.contains(6)
+  fills == [Partial(buy(1, 1, 100))] &
+    book.best_bid() == Ok(buy(1, 2, 100)) &
+    !book.contains(6)
 )
 
 # An exact match fills and leaves nothing resting.
@@ -340,7 +389,9 @@ expect (
   (cancelled, book) = ladder.cancel(2)
   (again, _) = book.cancel(2)
   (_, gone) = book.cancel(0)
-  cancelled == Ok(buy(2, 2, 100)) & again == Error(Missing) & book.bids() == [buy(1, 3, 100), buy(0, 4, 99)] &
+  cancelled == Ok(buy(2, 2, 100)) &
+    again == Error(Missing) &
+    book.bids() == [buy(1, 3, 100), buy(0, 4, 99)] &
     gone.bids() == [buy(1, 3, 100)]
 )
 
@@ -349,7 +400,10 @@ expect (
   (reduced, book) = ladder.reduce(1, 1)
   (same, _) = book.reduce(1, 1)
   (unknown, _) = book.reduce(9, 1)
-  reduced == Ok({}) & same == Error(NotReduced) & unknown == Error(Missing) & book.best_bid() == Ok(buy(1, 1, 100))
+  reduced == Ok({}) &
+    same == Error(NotReduced) &
+    unknown == Error(Missing) &
+    book.best_bid() == Ok(buy(1, 1, 100))
 )
 
 # A freed slot is used again, and a sweep through every level empties the side.
@@ -358,6 +412,9 @@ expect (
   refilled = placed([sell(7, 1, 101)]).asks() == [sell(7, 1, 101)]
   (fills, swept) = cancelled.submit(buy(8, 100, 200))
   (_, rested) = swept.submit(sell(9, 1, 300))
-  refilled & fills.size() == 2 & swept.asks() == [] & swept.best_bid() == Ok(buy(8, 92, 200)) &
+  refilled &
+    fills.size() == 2 &
+    swept.asks() == [] &
+    swept.best_bid() == Ok(buy(8, 92, 200)) &
     rested.asks() == [sell(9, 1, 300)]
 )

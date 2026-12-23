@@ -1,10 +1,6 @@
 # Parse every line as two natural numbers separated by `x`.
 
-package {
-  uses: {
-    parser: "../src/parser"
-  }
-}
+package {uses: {parser: "../src/parser"}}
 
 import parser {Input}
 

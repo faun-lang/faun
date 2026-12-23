@@ -1,7 +1,12 @@
 # The types every target shares, and what they mean.
 
-export {Bytes, Chunk, OutputMode.*, EditMode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Change, WindowEvent.*, PresentError, sockaddr, address_at, dbg_hidden}
-
+export {
+  Bytes, Chunk, OutputMode.*, EditMode.*, Entry, Kind, Info, IoError, OpenError,
+  ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError,
+  Instant.*, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError,
+  ReceiveError, SendError, WatchError, Change, WindowEvent.*, PresentError, sockaddr,
+  address_at, dbg_hidden,
+}
 
 # A sequence of bytes.
 Bytes = List(U8)
@@ -31,7 +36,18 @@ Kind = [Regular, Folder, Link, Special]
 Info = {kind: Kind, size: Nat}
 
 # A failure to open a file or directory.
-OpenError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, Escapes, Malformed, NoSpace, Unsupported, Other(Nat)]
+OpenError = [
+  NotFound,
+  Denied,
+  AlreadyExists,
+  NotADirectory,
+  IsADirectory,
+  Escapes,
+  Malformed,
+  NoSpace,
+  Unsupported,
+  Other(Nat),
+]
 
 # A failure to list a directory, including a name with invalid UTF-8.
 ListError = [NotFound, Denied, InvalidUtf8, Other(Nat)]
@@ -57,7 +73,21 @@ EntropyError = [EntropyUnavailable]
 
 # A common error type for file and stream operations. Use `?` to propagate
 # errors whose tags occur here.
-IoError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, BrokenPipe, NoSpace, Stalled, Unsupported, Other(Nat)]
+IoError = [
+  NotFound,
+  Denied,
+  AlreadyExists,
+  NotADirectory,
+  IsADirectory,
+  NotEmpty,
+  Escapes,
+  Malformed,
+  BrokenPipe,
+  NoSpace,
+  Stalled,
+  Unsupported,
+  Other(Nat),
+]
 
 # A reading of the monotonic clock. Two readings in the same run give an
 # elapsed duration. The clock’s origin and whether it advances during
@@ -69,10 +99,13 @@ Instant : [Instant(U64)].(
 
   # Returns the signed duration from the second instant to the first.
   since : (Instant, Instant) -> Duration
-  since(Instant(later), Instant(earlier)) -> Duration.of_nanoseconds(Int.of_nat(later.to_nat()) - Int.of_nat(earlier.to_nat()))
+  since(Instant(later), Instant(earlier)) ->
+    Duration.of_nanoseconds(Int.of_nat(later.to_nat()) - Int.of_nat(earlier.to_nat()))
 
-  expect Instant(U64.wrap(5000)).since(Instant(U64.wrap(2000))) == Duration.of_microseconds(3)
-  expect Instant(U64.wrap(2000)).since(Instant(U64.wrap(5000))) == Duration.of_microseconds(-3)
+  expect Instant(U64.wrap(5000)).since(Instant(U64.wrap(2000))) ==
+    Duration.of_microseconds(3)
+  expect Instant(U64.wrap(2000)).since(Instant(U64.wrap(5000))) ==
+    Duration.of_microseconds(-3)
 
   # Returns the instant shifted by the given duration.
   #
@@ -82,13 +115,15 @@ Instant : [Instant(U64)].(
   # A negative duration moves the instant back. Shifts beyond the clock's
   # range stop at its first or last instant, about 584 years apart.
   shift : (Instant, Duration) -> Instant
-  shift(Instant(at), duration) -> Instant(clamped(Int.of_nat(at.to_nat()) + duration.to_nanoseconds()))
+  shift(Instant(at), duration) ->
+    Instant(clamped(Int.of_nat(at.to_nat()) + duration.to_nanoseconds()))
 
   expect Instant(U64.wrap(5)).shift(Duration.of_nanoseconds(3)) == Instant(U64.wrap(8))
   expect Instant(U64.wrap(5)).shift(-Duration.of_nanoseconds(3)) == Instant(U64.wrap(2))
   expect Instant(U64.wrap(5)).shift(Duration.zero) == Instant(U64.wrap(5))
   expect Instant(U64.wrap(5)).shift(Duration.of_nanoseconds(-9)) == Instant(U64.zero)
-  expect Instant(U64.wrap(5)).shift(Duration.of_seconds(Int.of_nat(10.pow(12)))) == Instant(U64.wrap(18446744073709551615))
+  expect Instant(U64.wrap(5)).shift(Duration.of_seconds(Int.of_nat(10.pow(12)))) ==
+    Instant(U64.wrap(18446744073709551615))
 )
 
 # `nanoseconds` as an `Instant` holds it, kept to the moments one can hold.
@@ -107,7 +142,9 @@ Ip : [V4(U32), V6(U64, U64)].(
   # hexadecimal groups separated by colons.
   to_text : Ip -> Str
   to_text(V4(word)) -> [24, 16, 8, 0].map(|at| ((word >> at) & 255).inspect()).join(".")
-  to_text(V6(high, low)) -> [high, low].flat_map(|word| [48, 32, 16, 0].map(|at| hex16(U64.wrap(word >> at) & 65535))).join(":")
+  to_text(V6(high, low)) -> [high, low]
+    .flat_map(|word| [48, 32, 16, 0].map(|at| hex16(U64.wrap(word >> at) & 65535)))
+    .join(":")
   expect V4(0x7f000001).to_text() == "127.0.0.1"
   expect V6(0, 1).to_text() == "0:0:0:0:0:0:0:1"
 
@@ -138,11 +175,13 @@ Ip : [V4(U32), V6(U64, U64)].(
 # The four parts `parts` write, after `word` holds `count` of them.
 v4 : (List(Str), U32, Nat) -> Result(Ip, [Malformed])
 v4([], word, 4) -> Ok(V4(word))
-v4([part, *rest], word, count) if count < 4 then v4_part(rest, word, count, Nat.from_str(part))
+v4([part, *rest], word, count)
+  if count < 4 then v4_part(rest, word, count, Nat.from_str(part))
 v4(_, _, _) -> Error(Malformed)
 
 v4_part : (List(Str), U32, Nat, Result(Nat, [Malformed])) -> Result(Ip, [Malformed])
-v4_part(rest, word, count, Ok(byte)) if byte < 256 then v4(rest, (word << 8) | U32.wrap(byte), count + 1)
+v4_part(rest, word, count, Ok(byte))
+  if byte < 256 then v4(rest, (word << 8) | U32.wrap(byte), count + 1)
 v4_part(_, _, _, _) -> Error(Malformed)
 
 # Sixteen bits in hexadecimal, without leading zeros.
@@ -173,8 +212,12 @@ sockaddr({ip: V6(high, low), port}) -> (
   (hi, lo) = port.to_be_bytes()
   [10, 0, hi, lo, 0, 0, 0, 0, *ipv6_half(high), *ipv6_half(low), 0, 0, 0, 0]
 )
-expect sockaddr({ip: Ip.loopback, port: 8080}) == [2, 0, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
-expect sockaddr({ip: V6(0x20010db800000000, 1), port: 443}) == [10, 0, 1, 187, 0, 0, 0, 0, 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]
+expect sockaddr({ip: Ip.loopback, port: 8080}) ==
+  [2, 0, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+expect sockaddr({ip: V6(0x20010db800000000, 1), port: 443}) == [
+  10, 0, 1, 187, 0, 0, 0, 0, 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,
+  0, 0,
+]
 
 ipv6_half : U64 -> List(U8)
 ipv6_half(word) -> (
@@ -184,16 +227,20 @@ ipv6_half(word) -> (
 
 # The address in a `sockaddr` of the kind `sockaddr` lays out.
 address_at : (List(U8), [IsV4, IsV6]) -> Address
-address_at(bytes, IsV4) -> {ip: V4(U32.wrap(big_endian(bytes, 4, 4))), port: U16.wrap(big_endian(bytes, 2, 2))}
+address_at(bytes, IsV4) ->
+  {ip: V4(U32.wrap(big_endian(bytes, 4, 4))), port: U16.wrap(big_endian(bytes, 2, 2))}
 address_at(bytes, IsV6) -> {
   ip: V6(U64.wrap(big_endian(bytes, 8, 8)), U64.wrap(big_endian(bytes, 16, 8))),
   port: U16.wrap(big_endian(bytes, 2, 2)),
 }
-expect address_at(sockaddr({ip: Ip.loopback, port: 8080}), IsV4) == {ip: Ip.loopback, port: 8080}
-expect address_at(sockaddr({ip: V6(0x20010db800000000, 1), port: 443}), IsV6) == {ip: V6(0x20010db800000000, 1), port: 443}
+expect address_at(sockaddr({ip: Ip.loopback, port: 8080}), IsV4) ==
+  {ip: Ip.loopback, port: 8080}
+expect address_at(sockaddr({ip: V6(0x20010db800000000, 1), port: 443}), IsV6) ==
+  {ip: V6(0x20010db800000000, 1), port: 443}
 
 big_endian : (List(U8), Nat, Nat) -> Nat
-big_endian(bytes, at, count) -> bytes.drop(at).keep(count).fold(0, |number, byte| number * 256 + byte.to_nat())
+big_endian(bytes, at, count) ->
+  bytes.drop(at).keep(count).fold(0, |number, byte| number * 256 + byte.to_nat())
 
 # Bytes received whole, and where they came from.
 Datagram = {from: Address, bytes: List(U8)}
@@ -227,7 +274,16 @@ Change = {key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool}
 # and button zero is the primary button. `CloseRequested` leaves the
 # window open. `Draw` gives the width and height in pixels when the window
 # opens, after it shows a picture and when it changes size.
-WindowEvent : [KeyDown(Nat), KeyUp(Nat), Text(Str), Pointer(Int, Int), ButtonDown(Nat), ButtonUp(Nat), CloseRequested, Draw(Nat, Nat)].(
+WindowEvent : [
+  KeyDown(Nat),
+  KeyUp(Nat),
+  Text(Str),
+  Pointer(Int, Int),
+  ButtonDown(Nat),
+  ButtonUp(Nat),
+  CloseRequested,
+  Draw(Nat, Nat),
+].(
   # Returns whether both events have the same tag and equal fields.
   equals : (WindowEvent, WindowEvent) -> Bool
 )

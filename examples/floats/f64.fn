@@ -17,43 +17,78 @@ expect F64.equals(0.1.add(0.2), 0.3).not()
 expect 0.1.add(0.2).inspect() == "0.30000000000000004"
 expect 1.0.div(3.0).inspect() == "0.3333333333333333"
 expect 2.0.sqrt().to_bits() == 0x3ff6a09e667f3bcd
-expect 9007199254740992.0.add(1.0) == 9007199254740992.0   # a tie past 2^53, to even
+expect 9007199254740992.0.add(1.0) == 9007199254740992.0  # a tie past 2^53, to even
 expect 9007199254740992.0.add(3.0) == 9007199254740996.0
 expect F64.to_bits(0.1) == 0x3fb999999999999a
-expect F64.fma(f64(0x3ff0000000000001), f64(0x3ff0000000000001), f64(0xbff0000000000002)).to_bits() == 0x3970000000000000
+expect F64.fma(
+  f64(0x3ff0000000000001), f64(0x3ff0000000000001), f64(0xbff0000000000002)
+).to_bits() == 0x3970000000000000
 
 # `fma` at its edges: signed zeros, subnormal and overflowing products,
 # addends far from the product, and ties.
-expect F64.fma(f64(0x3ff8000000000000), f64(0x4000000000000000), f64(0xc008000000000000)).to_bits() == 0x0000000000000000   # an exact zero is +0
-expect F64.fma(f64(0x8000000000000000), f64(0x4000000000000000), f64(0x8000000000000000)).to_bits() == 0x8000000000000000   # zeros keep the sum's sign
-expect F64.fma(f64(0x0010000000000001), f64(0x3fe0000000000000), f64(0x8010000000000000)).to_bits() == 0x8008000000000000   # cancellation to a subnormal
-expect F64.fma(f64(0x2000000000000001), f64(0x2000000000000001), f64(0x8000000000000001)).to_bits() == 0x0010000000000001   # a tiny product less a subnormal
-expect F64.fma(f64(0x7fefffffffffffff), f64(0x4000000000000000), f64(0xffefffffffffffff)).to_bits() == 0x7fefffffffffffff   # a product past the largest, brought back
-expect F64.fma(f64(0x7fefffffffffffff), f64(0x7fefffffffffffff), f64(0xfff0000000000000)).to_bits() == 0xfff0000000000000   # an infinite addend
-expect F64.fma(f64(0x3ff0000000000001), f64(0x3ff0000000000001), f64(0x4690000000000000)).to_bits() == 0x4690000000000000   # an addend far above the product
-expect F64.fma(f64(0x3ff0000000000000), f64(0x3ca0000000000000), f64(0x3ff0000000000000)).to_bits() == 0x3ff0000000000000   # a tie, to even
-expect F64.fma(f64(0x3ff0000000000001), f64(0x3ca0000000000000), f64(0x3ff0000000000000)).to_bits() == 0x3ff0000000000001   # just past the tie
-expect F64.fma(f64(0x0000000000000001), f64(0x3fe0000000000000), f64(0x0000000000000000)).to_bits() == 0x0000000000000000   # half the smallest subnormal, to even
-expect F64.fma(f64(0x0000000000000003), f64(0x3fe0000000000000), f64(0x8000000000000000)).to_bits() == 0x0000000000000002   # a subnormal tie, to even
+expect F64.fma(
+  f64(0x3ff8000000000000), f64(0x4000000000000000), f64(0xc008000000000000)
+).to_bits() == 0x0000000000000000  # an exact zero is +0
+expect F64.fma(
+  f64(0x8000000000000000), f64(0x4000000000000000), f64(0x8000000000000000)
+).to_bits() == 0x8000000000000000  # zeros keep the sum's sign
+expect F64.fma(
+  f64(0x0010000000000001), f64(0x3fe0000000000000), f64(0x8010000000000000)
+).to_bits() == 0x8008000000000000  # cancellation to a subnormal
+expect F64.fma(
+  f64(0x2000000000000001), f64(0x2000000000000001), f64(0x8000000000000001)
+).to_bits() == 0x0010000000000001  # a tiny product less a subnormal
+expect F64.fma(
+  f64(0x7fefffffffffffff), f64(0x4000000000000000), f64(0xffefffffffffffff)
+).to_bits() == 0x7fefffffffffffff  # a product past the largest, brought back
+expect F64.fma(
+  f64(0x7fefffffffffffff), f64(0x7fefffffffffffff), f64(0xfff0000000000000)
+).to_bits() == 0xfff0000000000000  # an infinite addend
+expect F64.fma(
+  f64(0x3ff0000000000001), f64(0x3ff0000000000001), f64(0x4690000000000000)
+).to_bits() == 0x4690000000000000  # an addend far above the product
+expect F64.fma(
+  f64(0x3ff0000000000000), f64(0x3ca0000000000000), f64(0x3ff0000000000000)
+).to_bits() == 0x3ff0000000000000  # a tie, to even
+expect F64.fma(
+  f64(0x3ff0000000000001), f64(0x3ca0000000000000), f64(0x3ff0000000000000)
+).to_bits() == 0x3ff0000000000001  # just past the tie
+expect F64.fma(
+  f64(0x0000000000000001), f64(0x3fe0000000000000), f64(0x0000000000000000)
+).to_bits() == 0x0000000000000000  # half the smallest subnormal, to even
+expect F64.fma(
+  f64(0x0000000000000003), f64(0x3fe0000000000000), f64(0x8000000000000000)
+).to_bits() == 0x0000000000000002  # a subnormal tie, to even
 
 # `product_error` is `fma(x, y, -(x * y))` everywhere, from the host's fma:
 # Dekker's product inside its range, and at and past each of its edges.
-expect f64(0x3ff0000000000001).product_error(f64(0x3ff0000000000001)).to_bits() == 0x3970000000000000   # the error of a square
-expect f64(0x7e30000000000001).product_error(f64(0x3ff0000000000001)).to_bits() == 0x77b0000000000000   # a factor past 2^996, beyond Veltkamp's split
-expect f64(0x7fe0000000000001).product_error(f64(0x3fe0000000000001)).to_bits() == 0x7950000000000000   # a product near the largest
-expect f64(0x7fefffffffffffff).product_error(f64(0x4000000000000000)).to_bits() == 0xfff0000000000000   # a product that overflows
-expect f64(0x7ff0000000000000).product_error(f64(0x3ff0000000000000)).to_bits() == 0x7ff8000000000000   # an infinity
-expect f64(0x0000000000000000).product_error(f64(0x7ff0000000000000)).to_bits() == 0x7ff8000000000000   # zero times infinity
-expect f64(0x8000000000000000).product_error(f64(0x3ff0000000000000)).to_bits() == 0x0000000000000000   # a negative zero
-expect f64(0x2000000000000001).product_error(f64(0x2000000000000001)).to_bits() == 0x0000000000000000   # an error below the subnormals, rounded
-expect f64(0x0000000000000003).product_error(f64(0x3fe0000000000001)).to_bits() == 0x8000000000000000   # a subnormal factor
-expect f64(0x1fe0000000000001).product_error(f64(0x3ff0000000000001)).to_bits() == 0x1960000000000000   # exponents summing to -1023
-expect f64(0x7ff8000000000000).product_error(f64(0x3ff0000000000000)).to_bits() == 0x7ff8000000000000   # the NaN
+expect f64(0x3ff0000000000001).product_error(f64(0x3ff0000000000001)).to_bits() ==
+  0x3970000000000000  # the error of a square
+expect f64(0x7e30000000000001).product_error(f64(0x3ff0000000000001)).to_bits() ==
+  0x77b0000000000000  # a factor past 2^996, beyond Veltkamp's split
+expect f64(0x7fe0000000000001).product_error(f64(0x3fe0000000000001)).to_bits() ==
+  0x7950000000000000  # a product near the largest
+expect f64(0x7fefffffffffffff).product_error(f64(0x4000000000000000)).to_bits() ==
+  0xfff0000000000000  # a product that overflows
+expect f64(0x7ff0000000000000).product_error(f64(0x3ff0000000000000)).to_bits() ==
+  0x7ff8000000000000  # an infinity
+expect f64(0x0000000000000000).product_error(f64(0x7ff0000000000000)).to_bits() ==
+  0x7ff8000000000000  # zero times infinity
+expect f64(0x8000000000000000).product_error(f64(0x3ff0000000000000)).to_bits() ==
+  0x0000000000000000  # a negative zero
+expect f64(0x2000000000000001).product_error(f64(0x2000000000000001)).to_bits() ==
+  0x0000000000000000  # an error below the subnormals, rounded
+expect f64(0x0000000000000003).product_error(f64(0x3fe0000000000001)).to_bits() ==
+  0x8000000000000000  # a subnormal factor
+expect f64(0x1fe0000000000001).product_error(f64(0x3ff0000000000001)).to_bits() ==
+  0x1960000000000000  # exponents summing to -1023
+expect f64(0x7ff8000000000000).product_error(f64(0x3ff0000000000000)).to_bits() ==
+  0x7ff8000000000000  # the NaN
 
 expect F64.infinity.sub(F64.infinity).to_bits() == 0x7ff8000000000000
 expect F64.nan.equals(F64.nan)
 expect F64.infinity < F64.nan
-expect f64(0xfff0000000000001).to_bits() == 0x7ff8000000000000   # a NaN pattern reads canonical
+expect f64(0xfff0000000000001).to_bits() == 0x7ff8000000000000  # a NaN pattern reads canonical
 expect F64.largest.inspect() == "1.7976931348623157e308"
 expect F64.smallest_normal.inspect() == "2.2250738585072014e-308"
 expect F64.smallest_subnormal.inspect() == "5.0e-324"
@@ -63,10 +98,10 @@ expect 5.0e-324.div(2.0) == 0.0
 expect F64.from_str("0.1") == Ok(0.1)
 expect F64.from_str(0.1.add(0.2).inspect()) == Ok(0.1.add(0.2))
 expect F64.round_of_nat(2.pow(100)).inspect() == "1.2676506002282294e30"
-expect F64.round_of_nat(0).to_bits() == 0                        # positive zero
+expect F64.round_of_nat(0).to_bits() == 0  # positive zero
 expect F64.round_of_nat(2.pow(52) - 1).to_bits() == 0x432ffffffffffffe
 expect F64.round_of_nat(2.pow(52)).to_bits() == 0x4330000000000000
-expect F64.round_of_nat(2.pow(53) + 1).to_bits() == 0x4340000000000000 # a tie, to even
+expect F64.round_of_nat(2.pow(53) + 1).to_bits() == 0x4340000000000000  # a tie, to even
 expect F64.of_bits(0x800fffffffffffff).integer_part() == Ok(0)
 expect F64.of_bits(0x3fefffffffffffff).integer_part() == Ok(0)
 expect F64.integer_part(-1.0) == Ok(-1)
@@ -74,7 +109,7 @@ expect F64.integer_part(1.0e18) == Ok(Int.of_nat(10.pow(18)))
 expect (-0.5).ceil().inspect() == "-0.0"
 expect 2.5.round_even() == 2.0
 expect [1.5, 2.5].sum() == 4.0
-expect F64.inspect(F64.from_str("3.4028235e38").ok_or(0.0)) == "3.4028235e38"   # every binary32 is a binary64
+expect F64.inspect(F64.from_str("3.4028235e38").ok_or(0.0)) == "3.4028235e38"  # every binary32 is a binary64
 
 # A conversion rounds; a reading rejects to.
 expect F64.from_nat(2.pow(53)) == Ok(9007199254740992.0)

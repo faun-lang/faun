@@ -39,20 +39,27 @@ Timestamp : [Timestamp(Int)].(
 
   # Returns the signed duration from the second moment to the first.
   since : (Timestamp, Timestamp) -> Duration
-  since(Timestamp(later), Timestamp(earlier)) -> Duration.of_nanoseconds(later - earlier)
-  expect Timestamp.of_unix_seconds(5).since(Timestamp.of_unix_seconds(2)) == Duration.of_seconds(3)
-  expect Timestamp.of_unix_seconds(2).since(Timestamp.of_unix_seconds(5)) == Duration.of_seconds(-3)
+  since(Timestamp(later), Timestamp(earlier)) ->
+    Duration.of_nanoseconds(later - earlier)
+  expect Timestamp.of_unix_seconds(5).since(Timestamp.of_unix_seconds(2)) ==
+    Duration.of_seconds(3)
+  expect Timestamp.of_unix_seconds(2).since(Timestamp.of_unix_seconds(5)) ==
+    Duration.of_seconds(-3)
 
   # Returns the moment shifted by the given duration.
   #
   # A negative duration moves the moment back. The result never overflows.
   shift : (Timestamp, Duration) -> Timestamp
   shift(Timestamp(at), duration) -> Timestamp(at + duration.to_nanoseconds())
-  expect Timestamp.unix_epoch.shift(Duration.of_milliseconds(1500)) == Timestamp.of_unix_milliseconds(1500)
-  expect Timestamp.unix_epoch.shift(-Duration.of_seconds(1)) == Timestamp.of_unix_seconds(-1)
+  expect Timestamp.unix_epoch.shift(Duration.of_milliseconds(1500)) ==
+    Timestamp.of_unix_milliseconds(1500)
+  expect Timestamp.unix_epoch.shift(-Duration.of_seconds(1)) ==
+    Timestamp.of_unix_seconds(-1)
 
   expect Timestamp.unix_epoch.shift(Duration.zero) == Timestamp.unix_epoch
-  expect Timestamp.unix_epoch.shift(Duration.of_seconds(-3)).since(Timestamp.unix_epoch) == Duration.of_seconds(-3)
+  expect Timestamp.unix_epoch.shift(Duration.of_seconds(-3)).since(
+    Timestamp.unix_epoch
+  ) == Duration.of_seconds(-3)
 
   # Returns how many nanoseconds the moment is after the epoch, exactly.
   #
@@ -84,7 +91,8 @@ Timestamp : [Timestamp(Int)].(
     days = seconds / 86400
     of_day = (seconds % 86400).abs()
     (year, month, day) = civil(days)
-    date = "${padded(year, 4)}-${padded(Int.of_nat(month), 2)}-${padded(Int.of_nat(day), 2)}"
+    date =
+      "${padded(year, 4)}-${padded(Int.of_nat(month), 2)}-${padded(Int.of_nat(day), 2)}"
     time = "${two(of_day / 3600)}:${two(of_day / 60 % 60)}:${two(of_day % 60)}"
     "${date}T${time}${fraction(at.subsecond_nanoseconds())}Z"
   )

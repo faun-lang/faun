@@ -11,19 +11,17 @@
 # Written in the most natural Faun spelling: where that runs slowly, the
 # compiler has a bug to fix.
 
-package {
-  uses: {
-    crc: "../../crc/src/crc"
-  }
-}
+package {uses: {crc: "../../crc/src/crc"}}
 
 import crc {crc32, adler32}
-import symbols {length_table, distance_table, fixed_literal_lengths, first_codes, reversed}
+import symbols {
+  length_table, distance_table, fixed_literal_lengths, first_codes, reversed
+}
 import deflate {deflate, Level}
 
 export {
-  inflate, inflate_from, zlib_decompress, gzip_decompress, InflateError,
-  deflate, zlib_compress, gzip_compress, Level
+  inflate, inflate_from, zlib_decompress, gzip_decompress, InflateError, deflate,
+  zlib_compress, gzip_compress, Level,
 }
 
 # Every way a stream can be rejected.
@@ -72,7 +70,8 @@ zlib_decompress(input) -> (
   input is [cmf, flg, *] else return Error(Truncated)
   method = cmf.to_nat()
   flags = flg.to_nat()
-  if (method & 15) != 8 | method / 16 > 7 | (method * 256 + flags) % 31 != 0 return Error(BadHeader)
+  if (method & 15) != 8 | method / 16 > 7 | (method * 256 + flags) % 31 != 0 return
+    Error(BadHeader)
   # A preset dictionary is for a protocol to agree on; there is none here.
   if (flags & 32) != 0 return Error(BadHeader)
   (out, end) = inflate_at(input, 16)?
@@ -105,11 +104,15 @@ gzip_members(input, at, out) -> (
 gzip_header : (List(U8), Nat) -> Result(Nat, InflateError)
 gzip_header(input, at) -> (
   if at + 10 > input.size() return Error(Truncated)
-  if byte(input, at) != 0x1f | byte(input, at + 1) != 0x8b | byte(input, at + 2) != 8 return Error(BadHeader)
+  if byte(input, at) != 0x1f |
+    byte(input, at + 1) != 0x8b |
+    byte(input, at + 2) != 8 return Error(BadHeader)
   flags = byte(input, at + 3)
   # The reserved flags must be clear.
   if (flags & 0xe0) != 0 return Error(BadHeader)
-  extra = if (flags & 4) == 0 then at + 10 else at + 12 + byte(input, at + 10) + byte(input, at + 11) * 256
+  extra =
+    if (flags & 4) == 0 then at + 10
+    else at + 12 + byte(input, at + 10) + byte(input, at + 11) * 256
   name = if (flags & 8) == 0 then extra else past_zero(input, extra)?
   comment = if (flags & 16) == 0 then name else past_zero(input, name)?
   header_crc = if (flags & 2) == 0 then comment else comment + 2
@@ -156,7 +159,9 @@ gzip_compress(input, level) -> (
   )
   (a, b, c, d) = crc32(input).to_le_bytes()
   (e, f, g, h) = U32.wrap(input.size()).to_le_bytes()
-  [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, extra, 255].concat(deflate(input, level)).concat([a, b, c, d, e, f, g, h])
+  [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, extra, 255]
+    .concat(deflate(input, level))
+    .concat([a, b, c, d, e, f, g, h])
 )
 
 # The output of the stream starting at bit `start`, and the bit just past
@@ -223,20 +228,26 @@ long = 0xfff0
 # returns.
 huffman : (List(Nat), Bool) -> Result(Huffman, InflateError)
 huffman(lengths, lone) -> (
-  counts = lengths.fold(List.repeat(0, 16), |counts, length| counts.update(length, |count| count + 1))
+  counts = lengths.fold(List.repeat(0, 16), |counts, length|
+    counts.update(length, |count| count + 1)
+  )
   width = lengths.max().ok_or(0)
   left = unused(counts, 1, 1)?
   if left > 0 & (width > 1 | !lone) return Error(BadCode)
   firsts = first_codes(counts, 1, 0, [0])
   quick = width.min(quick_bits)
   size = 1 << quick
-  (_, table) = lengths.with_index().fold((firsts, List.repeat(0, size)), |(next, table), (symbol, length)|
-    if length == 0 then (next, table)
-    else (
+  (_, table) = lengths.with_index().fold(
+    (firsts, List.repeat(0, size)),
+    |(next, table), (symbol, length)| if length == 0 then (next, table) else (
       code = next.get(length).ok_or(0)
       at = reversed(code, length, 0)
-      (next.set(length, code + 1), place(table, at, length, size, (symbol << 4) | length))
-    ))
+      (
+        next.set(length, code + 1),
+        place(table, at, length, size, (symbol << 4) | length),
+      )
+    ),
+  )
   symbols = if width > quick then in_code_order(lengths) else []
   Ok({table, quick, counts, symbols})
 )
@@ -252,7 +263,10 @@ place(table, at, length, size, entry)
 # length, which is the order of their codes.
 in_code_order : List(Nat) -> List(Nat)
 in_code_order(lengths) ->
-  lengths.with_index().keep_if(|(_, length)| length > 0).sort_on(|(symbol, length)| length * 512 + symbol).map(|(symbol, _)| symbol)
+  lengths.with_index()
+    .keep_if(|(_, length)| length > 0)
+    .sort_on(|(symbol, length)| length * 512 + symbol)
+    .map(|(symbol, _)| symbol)
 
 # How many codes of the longest length are left unused, or `BadCode`
 # where some length has more codes than are left for it.
@@ -293,13 +307,17 @@ slow_decode(total, {counts, symbols, *}, bit, word, entry) -> (
 # puff's decoding, a bit at a time: `code` the bits read so far, `first`
 # the first code of `length` bits, and `index` how many symbols have
 # shorter codes.
-canonical : (Nat, List(Nat), List(Nat), Nat, Nat, Nat, Nat) -> Result((Nat, Nat), InflateError)
+canonical :
+  (Nat, List(Nat), List(Nat), Nat, Nat, Nat, Nat) -> Result((Nat, Nat), InflateError)
 canonical(_, _, _, 16, _, _, _) -> Error(BadCode)
 canonical(word, counts, symbols, length, code, first, index) -> (
   read = code + ((word >> (length - 1)) & 1)
   count = counts.get(length).ok_or(0)
-  if read < first + count return Ok((symbols.get(index + read - first).ok_or(0), length))
-  canonical(word, counts, symbols, length + 1, read * 2, (first + count) * 2, index + count)
+  if read < first + count return
+    Ok((symbols.get(index + read - first).ok_or(0), length))
+  canonical(
+    word, counts, symbols, length + 1, read * 2, (first + count) * 2, index + count
+  )
 )
 
 # The bits from `bit` on, the first the least significant: at least 17 of
@@ -326,10 +344,15 @@ dynamic_header(input, total, bit) -> (
   lengths_start = bit + 14 + length_count * 3
   if lengths_start > total return Error(Truncated)
   order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
-  code_lengths = order.keep(length_count).with_index().fold(List.repeat(0, 19), |lengths, (i, symbol)|
-    lengths.set(symbol, bits(input, bit + 14 + i * 3, 3)))
+  code_lengths = order.keep(length_count)
+    .with_index()
+    .fold(List.repeat(0, 19), |lengths, (i, symbol)|
+      lengths.set(symbol, bits(input, bit + 14 + i * 3, 3))
+    )
   length_code = huffman(code_lengths, False)?
-  (lengths, start) = code_lengths_read(input, total, length_code, lengths_start, literal_count + distance_count, [])?
+  (lengths, start) = code_lengths_read(
+    input, total, length_code, lengths_start, literal_count + distance_count, []
+  )?
   # A block with no end-of-block code could never end.
   if lengths.get(256).ok_or(0) == 0 return Error(BadCode)
   literals = huffman(lengths.keep(literal_count), True)?
@@ -338,13 +361,15 @@ dynamic_header(input, total, bit) -> (
 )
 
 # `count` code lengths, read through the code-length code, with its runs.
-code_lengths_read : (List(U8), Nat, Huffman, Nat, Nat, List(Nat)) -> Result((List(Nat), Nat), InflateError)
+code_lengths_read : (List(U8), Nat, Huffman, Nat, Nat, List(Nat)) ->
+  Result((List(Nat), Nat), InflateError)
 code_lengths_read(input, total, code, bit, count, lengths) -> (
   if lengths.size() == count return Ok((lengths, bit))
   # A run past the last length is rejected.
   if lengths.size() > count return Error(BadCode)
   (symbol, at) = decode(input, total, code, bit)?
-  if symbol < 16 return code_lengths_read(input, total, code, at, count, lengths.append(symbol))
+  if symbol < 16 return
+    code_lengths_read(input, total, code, at, count, lengths.append(symbol))
   (value, extra, least) = symbol is (
     16 then (lengths.last().ok_or(16), 2, 3)
     17 then (0, 3, 3)
@@ -354,23 +379,30 @@ code_lengths_read(input, total, code, bit, count, lengths) -> (
   if value == 16 return Error(BadCode)
   if at + extra > total return Error(Truncated)
   run = least + bits(input, at, extra)
-  code_lengths_read(input, total, code, at + extra, count, lengths.concat(List.repeat(value, run)))
+  code_lengths_read(
+    input, total, code, at + extra, count, lengths.concat(List.repeat(value, run))
+  )
 )
 
 # A block's symbols to its end: literals written, matches copied from the
 # output so far.
-codes : (List(U8), Nat, Huffman, Huffman, Nat, List(U8)) -> Result((List(U8), Nat), InflateError)
+codes : (List(U8), Nat, Huffman, Huffman, Nat, List(U8)) ->
+  Result((List(U8), Nat), InflateError)
 codes(input, total, literals, distances, bit, out) -> (
   (symbol, at) = decode(input, total, literals, bit)?
-  if symbol < 256 return codes(input, total, literals, distances, at, out.append(U8.wrap(symbol)))
+  if symbol < 256 return
+    codes(input, total, literals, distances, at, out.append(U8.wrap(symbol)))
   if symbol == 256 return Ok((out, at))
   length_table.get(symbol - 257) is Ok(length_entry) else return Error(BadCode)
   (length, after_length) = extra(input, total, length_entry, at)?
   (distance_symbol, at2) = decode(input, total, distances, after_length)?
-  distance_table.get(distance_symbol) is Ok(distance_entry) else return Error(BadDistance)
+  distance_table.get(distance_symbol) is Ok(distance_entry)
+    else return Error(BadDistance)
   (distance, after) = extra(input, total, distance_entry, at2)?
   if distance > out.size() return Error(BadDistance)
-  codes(input, total, literals, distances, after, copy(out, out.size() - distance, length))
+  codes(
+    input, total, literals, distances, after, copy(out, out.size() - distance, length)
+  )
 )
 
 # A base read from its table's entry, plus its extra bits, and the bit
@@ -392,7 +424,8 @@ copy(out, from, length)
 # `left` bytes from `from` on appended, one at a time.
 repeat : (List(U8), Nat, Nat) -> List(U8)
 repeat(out, _, 0) -> out
-repeat(out, from, left) -> repeat(out.append(out.get(from).ok_or(0)), from + 1, left - 1)
+repeat(out, from, left) ->
+  repeat(out.append(out.get(from).ok_or(0)), from + 1, left - 1)
 
 # A stored block of "hi", final.
 expect inflate([1, 2, 0, 0xfd, 0xff, 'h', 'i']) == Ok("hi".to_utf8())
@@ -401,7 +434,8 @@ expect inflate([1, 2, 0, 0xfd, 0xff, 'h', 'i']) == Ok("hi".to_utf8())
 expect inflate([0x4b, 0x04, 0x00]) == Ok("a".to_utf8())
 
 # An overlapping match: "abcabcabcabc".
-expect inflate([0x4b, 0x4c, 0x4a, 0x4e, 0x84, 0x21, 0x00]) == Ok("abcabcabcabc".to_utf8())
+expect inflate([0x4b, 0x4c, 0x4a, 0x4e, 0x84, 0x21, 0x00]) ==
+  Ok("abcabcabcabc".to_utf8())
 
 expect inflate([]) == Error(Truncated)
 expect inflate([0x07]) == Error(BadBlockType)
@@ -410,16 +444,20 @@ expect inflate([1, 2, 0, 0xfd, 0xff, 'h']) == Error(Truncated)
 expect inflate([0x4b, 0x4c, 0x4a, 0x4e]) == Error(Truncated)
 
 # zlib.compress(b"hello") and gzip.compress(b"hello", mtime=0).
-expect zlib_decompress([0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x06, 0x2c, 0x02, 0x15]) == Ok("hello".to_utf8())
-expect zlib_decompress([0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x06, 0x2c, 0x02, 0x16]) == Error(ChecksumMismatch)
+expect zlib_decompress([
+  0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x06, 0x2c, 0x02, 0x15
+]) == Ok("hello".to_utf8())
+expect zlib_decompress([
+  0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x06, 0x2c, 0x02, 0x16
+]) == Error(ChecksumMismatch)
 expect zlib_decompress([0x78, 0x9d, 0xcb]) == Error(BadHeader)
 expect gzip_decompress([
-  0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 0xff, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00,
-  0x86, 0xa6, 0x10, 0x36, 5, 0, 0, 0,
+  0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 0xff, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x86,
+  0xa6, 0x10, 0x36, 5, 0, 0, 0,
 ]) == Ok("hello".to_utf8())
 expect gzip_decompress([
-  0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 0xff, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00,
-  0x86, 0xa6, 0x10, 0x36, 6, 0, 0, 0,
+  0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 0xff, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x86,
+  0xa6, 0x10, 0x36, 6, 0, 0, 0,
 ]) == Error(LengthMismatch)
 
 # Levels from each search read back as what they wrote, and each
@@ -433,7 +471,9 @@ expect (
     List.range(300).map(|i| U8.wrap(i * i % 251)),
     List.repeat(U8.wrap(7), 600),
   ]
-  [0, 1, 6, 9].all(|n| inputs.all(|input| inflate(deflate(input, Level.of_nat(n))) == Ok(input)))
+  [0, 1, 6, 9].all(|n|
+    inputs.all(|input| inflate(deflate(input, Level.of_nat(n))) == Ok(input))
+  )
 )
 
 expect (

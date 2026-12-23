@@ -451,7 +451,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   # Only the amount modulo the length counts, so rotating by the length gives
   # the list unchanged. See also `rotate_left`.
   rotate_right : (List(a), Nat) -> List(a)
-  rotate_right(values, amount) -> rotate_left(values, values.size() - amount % values.size())
+  rotate_right(values, amount) ->
+    rotate_left(values, values.size() - amount % values.size())
   expect [1, 2, 3, 4].rotate_right(1) == [4, 1, 2, 3]
   expect [1, 2, 3, 4].rotate_right(5) == [4, 1, 2, 3]
 
@@ -481,7 +482,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   # empty window at each boundary, including both ends, for a total of
   # `values.size() + 1`. See also `blocks` for groups that do not overlap.
   windows : (List(a), Nat) -> List(List(a))
-  windows(values, size) -> List.range(values.size() + 1 - size).map(|at| values.drop(at).keep(size))
+  windows(values, size) ->
+    List.range(values.size() + 1 - size).map(|at| values.drop(at).keep(size))
   expect [1, 2, 3].windows(2) == [[1, 2], [2, 3]]
   expect [1].windows(2) == []
   expect [1, 2].windows(0) == [[], [], []]
@@ -529,8 +531,10 @@ List(a) : [Nil, Cons(a, List(a))].(
     next = f(state, head)?
     try_fold(tail, next, f)
   )
-  expect ["1", "2"].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n)) == Ok(3)
-  expect ["1", "x"].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n)) == Error(Malformed)
+  expect ["1", "2"].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n)) ==
+    Ok(3)
+  expect ["1", "x"].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n)) ==
+    Error(Malformed)
   expect [].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n)) == Ok(0)
 
   # Combines the elements from right to left, starting from an initial value.
@@ -579,7 +583,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   # `sort`.
   min : List(a) -> Result(a, [Empty]) where Ordered(a)
   min([]) -> Error(Empty)
-  min([head, *tail]) -> Ok(tail.fold(head, |least, value| (value < least).select(value, least)))
+  min([head, *tail]) ->
+    Ok(tail.fold(head, |least, value| (value < least).select(value, least)))
   expect [4, 9, 2].min() == Ok(2)
   expect List.range(0).min() == Error(Empty)
 
@@ -592,7 +597,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   # `min`.
   max : List(a) -> Result(a, [Empty]) where Ordered(a)
   max([]) -> Error(Empty)
-  max([head, *tail]) -> Ok(tail.fold(head, |most, value| (value > most).select(value, most)))
+  max([head, *tail]) ->
+    Ok(tail.fold(head, |most, value| (value > most).select(value, most)))
   expect [4, 9, 2].max() == Ok(9)
   expect List.range(0).max() == Error(Empty)
 
@@ -684,7 +690,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   sort_on : (List(a), a -> k) -> List(a) where Ordered(k)
   sort_on(values, key) -> merge_sort(values, key)
   expect ["kiwi", "fig", "banana"].sort_on(.size()) == ["fig", "kiwi", "banana"]
-  expect [(2, "b"), (1, "x"), (2, "a")].sort_on(|(key, _)| key) == [(1, "x"), (2, "b"), (2, "a")]
+  expect [(2, "b"), (1, "x"), (2, "a")].sort_on(|(key, _)| key) ==
+    [(1, "x"), (2, "b"), (2, "a")]
 
   # Uses binary search to find the first index where the test fails.
   #
@@ -733,8 +740,10 @@ List(a) : [Nil, Cons(a, List(a))].(
 join_into : (List(a), a, a, Bool) -> a where
   a.concat : (a, a) -> a
 join_into([], joined, _, _) -> joined
-join_into([piece, *rest], joined, separator, True) -> join_into(rest, joined.concat(separator).concat(piece), separator, True)
-join_into([piece, *rest], _, separator, False) -> join_into(rest, piece, separator, True)
+join_into([piece, *rest], joined, separator, True) ->
+  join_into(rest, joined.concat(separator).concat(piece), separator, True)
+join_into([piece, *rest], _, separator, False) ->
+  join_into(rest, piece, separator, True)
 
 reverse_into : (List(a), List(a)) -> List(a)
 reverse_into([], output) -> output
@@ -762,9 +771,12 @@ fold_back : (List(a), b, (a, b) -> b) -> b
 fold_back([], state, _) -> state
 fold_back([head, *tail], state, f) -> fold_back(tail, f(head, state), f)
 
-blocks_from : (List(a), Nat, List(List(a))) -> {complete: List(List(a)), remainder: List(a)}
-blocks_from(values, size, complete) if values.size() < size then {complete, remainder: values}
-blocks_from(values, size, complete) -> blocks_from(values.drop(size), size, complete.append(values.keep(size)))
+blocks_from :
+  (List(a), Nat, List(List(a))) -> {complete: List(List(a)), remainder: List(a)}
+blocks_from(values, size, complete)
+  if values.size() < size then {complete, remainder: values}
+blocks_from(values, size, complete) ->
+  blocks_from(values.drop(size), size, complete.append(values.keep(size)))
 
 front : List(a) -> Result(a, [OutOfBounds])
 front([]) -> Error(OutOfBounds)
@@ -781,7 +793,8 @@ bisect_between : (List(a), a -> Bool, Nat, Nat) -> Nat
 bisect_between(_, _, low, high) if low >= high then low
 bisect_between(values, test, low, high) -> (
   middle = (low + high) / 2
-  values.get(middle) is Ok(value) & test(value) else return bisect_between(values, test, low, middle)
+  values.get(middle) is Ok(value) & test(value)
+    else return bisect_between(values, test, low, middle)
   bisect_between(values, test, middle + 1, high)
 )
 
@@ -821,14 +834,17 @@ merge_sort(values, key) -> merge_runs(values, values, key, 1)
 
 merge_runs : (List(a), List(a), a -> k, Nat) -> List(a) where Ordered(k)
 merge_runs(values, _, _, width) if width >= values.size() then values
-merge_runs(values, spare, key, width) -> merge_runs(merge_pass(values, spare, key, width, 0), values, key, 2 * width)
+merge_runs(values, spare, key, width) ->
+  merge_runs(merge_pass(values, spare, key, width, 0), values, key, 2 * width)
 
 merge_pass : (List(a), List(a), a -> k, Nat, Nat) -> List(a) where Ordered(k)
 merge_pass(from, into, _, _, start) if start >= from.size() then into
 merge_pass(from, into, key, width, start) -> (
   middle = (start + width).min(from.size())
   end = (middle + width).min(from.size())
-  merge_pass(from, merge_pair(from, into, key, start, middle, middle, end), key, width, end)
+  merge_pass(
+    from, merge_pair(from, into, key, start, middle, middle, end), key, width, end
+  )
 )
 
 # Merges the runs from `left` to `middle` and from `right` to `end`. An
@@ -837,10 +853,16 @@ merge_pass(from, into, key, width, start) -> (
 # stable.
 merge_pair : (List(a), List(a), a -> k, Nat, Nat, Nat, Nat) -> List(a) where Ordered(k)
 merge_pair(from, into, key, left, middle, right, end) -> (
-  from.get(left) is Ok(lower) & left < middle else return copy_run(from, into, right, end, 0)
-  from.get(right) is Ok(upper) & right < end else return copy_run(from, into, left, middle, end - middle)
-  if key(lower) <= key(upper) then merge_pair(from, into.set(left + right - middle, lower), key, left + 1, middle, right, end)
-  else merge_pair(from, into.set(left + right - middle, upper), key, left, middle, right + 1, end)
+  from.get(left) is Ok(lower) & left < middle
+    else return copy_run(from, into, right, end, 0)
+  from.get(right) is Ok(upper) & right < end
+    else return copy_run(from, into, left, middle, end - middle)
+  if key(lower) <= key(upper) then merge_pair(
+    from, into.set(left + right - middle, lower), key, left + 1, middle, right, end
+  )
+  else merge_pair(
+    from, into.set(left + right - middle, upper), key, left, middle, right + 1, end
+  )
 )
 
 # Copies the elements from `next` to `end`, each to the place `ahead` of its
@@ -855,9 +877,14 @@ repeat_onto : (a, Nat, List(a)) -> List(a)
 repeat_onto(_, 0, built) -> built
 repeat_onto(value, Succ(count), built) -> repeat_onto(value, count, [value, *built])
 
-expect ["a"].join(", ") == "a" & ["", ""].join("-") == "-" & ["x"].drop(1).join("-") == "" & [[1], [], [2]].join([0]) == [1, 0, 0, 2]
+expect ["a"].join(", ") == "a" &
+  ["", ""].join("-") == "-" &
+  ["x"].drop(1).join("-") == "" &
+  [[1], [], [2]].join([0]) == [1, 0, 0, 2]
 expect [0].drop(1).sort().is_empty()
 expect [5, 3, 9, 1, 5, 6, 2, 8, 7, 4, 0].sort() == [0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9]
-expect [1, 20, 3].inspect() == "[1, 20, 3]" & [0].drop(1).inspect() == "[]" & "${[[1], []]}" == "[[1], []]"
+expect [1, 20, 3].inspect() == "[1, 20, 3]" &
+  [0].drop(1).inspect() == "[]" &
+  "${[[1], []]}" == "[[1], []]"
 expect [1, 3].bisect(|x| x < 0) == 0 & [0].drop(1).bisect(|x| x < 1) == 0
 expect [0].drop(1).update(0, |x| x + 1) == [0].drop(1)

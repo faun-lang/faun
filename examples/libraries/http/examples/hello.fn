@@ -3,11 +3,7 @@
 #
 #     faun run hello.fn -- 8080
 
-package {
-  uses: {
-    http: "../src/http"
-  }
-}
+package {uses: {http: "../src/http"}}
 
 import http {Request, Response, Method.*, serve!, text, request_to}
 import std.host {Host, Ip}

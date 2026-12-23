@@ -22,7 +22,8 @@ Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
 
   # How many keys it holds, counted by walking every node.
   size : Trie(v) -> Nat
-  size(Trie({value, children})) -> children.fold(value.is_ok().to_nat(), |count, _, child| count + child.size())
+  size(Trie({value, children})) ->
+    children.fold(value.is_ok().to_nat(), |count, _, child| count + child.size())
 
   # The trie with `key` holding `value`, in place of any it held.
   insert : (Trie(v), Str, v) -> Trie(v)
@@ -56,7 +57,9 @@ Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
   prefixes : (Trie(v), Str) -> List((Str, v))
   prefixes(trie, text) -> (
     bytes = text.to_utf8()
-    beginnings(trie, bytes, 0, []).reverse().map(|(length, value)| (key_of(bytes.keep(length)), value))
+    beginnings(trie, bytes, 0, [])
+      .reverse()
+      .map(|(length, value)| (key_of(bytes.keep(length)), value))
   )
 
   # Returns the longest stored key that begins `text`, with its value.
@@ -119,7 +122,9 @@ key_of : List(U8) -> Str
 key_of(bytes) -> Str.from_utf8(bytes).ok_or("")
 
 words : Trie(Nat)
-words = Trie.of_list([("tea", 1), ("ten", 2), ("to", 3), ("inn", 4), ("in", 5), ("i", 6), ("tea", 7)])
+words = Trie.of_list([
+  ("tea", 1), ("ten", 2), ("to", 3), ("inn", 4), ("in", 5), ("i", 6), ("tea", 7)
+])
 
 nothing : Trie(Nat)
 nothing = Trie.empty
@@ -128,16 +133,27 @@ expect nothing.is_empty() & nothing.size() == 0 & nothing.get("") == Error(Missi
 expect words.size() == 6 & words.get("tea") == Ok(7) & words.get("te") == Error(Missing)
 expect words.contains("i") & !words.contains("inns") & !words.contains("")
 expect words.keys() == ["i", "in", "inn", "tea", "ten", "to"]
-expect words.with_prefix("te") == [("tea", 7), ("ten", 2)] & words.with_prefix("x") == []
+expect words.with_prefix("te") == [("tea", 7), ("ten", 2)] &
+  words.with_prefix("x") == []
 expect words.with_prefix("") == words.to_list()
-expect words.prefixes("inner") == [("i", 6), ("in", 5), ("inn", 4)] & words.prefixes("zoo") == []
-expect words.longest_prefix("tent") == Ok(("ten", 2)) & words.longest_prefix("t") == Error(Missing)
+expect words.prefixes("inner") == [("i", 6), ("in", 5), ("inn", 4)] &
+  words.prefixes("zoo") == []
+expect words.longest_prefix("tent") == Ok(("ten", 2)) &
+  words.longest_prefix("t") == Error(Missing)
 # Removing a key prunes what led only to it, and keeps what others share.
 expect (
   fewer = words.remove("inn").remove("to").remove("tex")
-  fewer.keys() == ["i", "in", "tea", "ten"] & fewer.remove("i").remove("in").with_prefix("i") == []
+  fewer.keys() == ["i", "in", "tea", "ten"] &
+    fewer.remove("i").remove("in").with_prefix("i") == []
 )
-expect words.remove("tea").remove("ten").remove("to").remove("i").remove("in").remove("inn").is_empty()
+expect words.remove("tea")
+  .remove("ten")
+  .remove("to")
+  .remove("i")
+  .remove("in")
+  .remove("inn")
+  .is_empty()
 # The empty key is a key like any other, and bytes beyond ASCII are bytes.
 expect nothing.insert("", 1).get("") == Ok(1) & nothing.insert("", 1).size() == 1
-expect Trie.of_list([("héllo", 1), ("hé", 2), ("h", 3)]).with_prefix("hé") == [("hé", 2), ("héllo", 1)]
+expect Trie.of_list([("héllo", 1), ("hé", 2), ("h", 3)]).with_prefix("hé") ==
+  [("hé", 2), ("héllo", 1)]

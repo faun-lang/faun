@@ -21,7 +21,11 @@ main!(host) -> (
 started! : (Host, Result(TcpListener, BindError), Result(Poller({}), WatchError)) => U8
 started!(host, Ok(bound), Ok(poller)) -> poller.watch!(bound) is (
   (watching, Ok(listener)) then (
-    serve!(watching.add!(Accept(listener, {})).add!(StopRequest(host.stop_requests, {})).wait!())
+    serve!(
+      watching.add!(Accept(listener, {}))
+        .add!(StopRequest(host.stop_requests, {}))
+        .wait!(),
+    )
   )
   (watching, Error(_)) then (
     _ = watching.close!()

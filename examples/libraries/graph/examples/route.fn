@@ -3,11 +3,7 @@
 # other by Dijkstra's algorithm and by A* guided by the steps left, and the
 # grid's components counted, returning both costs and the components.
 
-package {
-  uses: {
-    graph: "../src/graph"
-  }
-}
+package {uses: {graph: "../src/graph"}}
 
 import graph {Edge, dijkstra, astar, components}
 
@@ -22,14 +18,24 @@ Field : {side: Nat}.(
   edges_from(field is Field({side}), cell) -> (
     if field.wall(cell) return []
     (x, y) = (cell % side, cell / side)
-    beside = [(x > 0, cell - 1), (x + 1 < side, cell + 1), (y > 0, cell - side), (y + 1 < side, cell + side)]
-    beside.keep_if(|(within, next)| within & !field.wall(next)).map(|(_, next)| {target: next, weight: 1})
+    beside = [
+      (x > 0, cell - 1),
+      (x + 1 < side, cell + 1),
+      (y > 0, cell - side),
+      (y + 1 < side, cell + side),
+    ]
+    beside.keep_if(|(within, next)| within & !field.wall(next)).map(|(_, next)| {
+      target: next, weight: 1
+    })
   )
 
   # Every step once, from the earlier cell of the two.
   edges : Field -> List((Nat, Nat, Nat))
   edges(field) -> List.range(field.node_count()).flat_map(|cell|
-    field.edges_from(cell).keep_if(|step| step.target > cell).map(|step| (cell, step.target, step.weight)))
+    field.edges_from(cell)
+      .keep_if(|step| step.target > cell)
+      .map(|step| (cell, step.target, step.weight))
+  )
 
   wall : (Field, Nat) -> Bool
   wall(Field({side}), cell) -> (
@@ -63,4 +69,5 @@ main!(host) -> host.run!(app)
 # The gaps, in rows 5 and 6, lie on a way down and across, so the route
 # costs what the corners are apart; each wall cell is a component of its
 # own beside the one of open cells.
-expect app({args: ["route", "9"].map(Str.to_utf8)}) == Ok({dijkstra: 16, astar: 16, components: 17})
+expect app({args: ["route", "9"].map(Str.to_utf8)}) ==
+  Ok({dijkstra: 16, astar: 16, components: 17})

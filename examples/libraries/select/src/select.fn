@@ -86,10 +86,12 @@ counted(values) -> (
 
 # The merge, `waiting` the length of `left`, so a right element taken
 # first passes every element still waiting.
-merged_counting : (List(a), Nat, List(a), List(a), Nat) -> (List(a), Nat) where Ordered(a)
+merged_counting : (List(a), Nat, List(a), List(a), Nat) -> (List(a), Nat)
+  where Ordered(a)
 merged_counting([x, *xs], waiting, right is [y, *_], built, count) if x <= y then
   merged_counting(xs, waiting - 1, right, [x, *built], count)
-merged_counting(left, waiting, [y, *ys], built, count) -> merged_counting(left, waiting, ys, [y, *built], count + waiting)
+merged_counting(left, waiting, [y, *ys], built, count) ->
+  merged_counting(left, waiting, ys, [y, *built], count + waiting)
 merged_counting(left, _, [], built, count) -> (built.reverse().concat(left), count)
 
 # Whether every element is no greater than the one after it.
@@ -100,14 +102,25 @@ is_sorted(_) -> True
 scattered : List(Nat)
 scattered = [9, 4, 7, 1, 8, 2, 6, 3, 5, 0, 4, 7]
 
-expect List.range(12).all(|k| select(scattered, k) == scattered.sort().get(k)) & select(scattered, 12) == Error(OutOfBounds)
-expect median([5, 1, 4]) == Ok(4) & median([5, 1, 4, 2]) == Ok(2) & median([0].drop(1)) == Error(Empty)
+expect List.range(12).all(|k| select(scattered, k) == scattered.sort().get(k)) &
+  select(scattered, 12) == Error(OutOfBounds)
+expect median([5, 1, 4]) == Ok(4) &
+  median([5, 1, 4, 2]) == Ok(2) &
+  median([0].drop(1)) == Error(Empty)
 expect median(["pear", "fig", "apple"]) == Ok("fig")
-expect smallest(scattered, 4) == [0, 1, 2, 3] & smallest(scattered, 0) == [] & smallest([3, 1], 9) == [1, 3]
+expect smallest(scattered, 4) == [0, 1, 2, 3] &
+  smallest(scattered, 0) == [] &
+  smallest([3, 1], 9) == [1, 3]
 expect smallest([2, 2, 2, 1, 2], 3) == [1, 2, 2]
-expect radix_sort(scattered) == scattered.sort() & radix_sort([]) == [] & radix_sort([0, 0]) == [0, 0]
-expect radix_sort([70000, 3, 256, 255, 65536, 1, 4294967296]) == [1, 3, 255, 256, 65536, 70000, 4294967296]
-expect merge([1, 3, 5], [2, 3, 6, 7]) == [1, 2, 3, 3, 5, 6, 7] & merge([0].drop(1), [1]) == [1]
+expect radix_sort(scattered) == scattered.sort() &
+  radix_sort([]) == [] &
+  radix_sort([0, 0]) == [0, 0]
+expect radix_sort([70000, 3, 256, 255, 65536, 1, 4294967296]) ==
+  [1, 3, 255, 256, 65536, 70000, 4294967296]
+expect merge([1, 3, 5], [2, 3, 6, 7]) == [1, 2, 3, 3, 5, 6, 7] &
+  merge([0].drop(1), [1]) == [1]
 expect dedup([1, 1, 2, 3, 3, 3]) == [1, 2, 3] & dedup(["a", "a"]) == ["a"]
-expect inversions([2, 4, 1, 3, 5]) == 3 & inversions(List.range(10)) == 0 & inversions(List.range(10).reverse()) == 45
+expect inversions([2, 4, 1, 3, 5]) == 3 &
+  inversions(List.range(10)) == 0 &
+  inversions(List.range(10).reverse()) == 45
 expect is_sorted([1, 2, 2, 3]) & !is_sorted([2, 1]) & is_sorted([0].drop(1))

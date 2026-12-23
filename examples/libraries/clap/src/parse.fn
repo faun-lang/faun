@@ -1,11 +1,8 @@
 # First-order argv scanning and claim tracking for clap.
 
 export {
-  ShortMode, ResolvedShort, ArgSpec.*,
-  FlagScan, ValueScan,
-  spec_long, resolve_short,
-  scan_flag_spec, scan_value_spec,
-  collect_rest
+  ShortMode, ResolvedShort, ArgSpec.*, FlagScan, ValueScan, spec_long, resolve_short,
+  scan_flag_spec, scan_value_spec, collect_rest,
 }
 
 ShortMode = [NoShort, Named(Str), Auto]
@@ -107,8 +104,9 @@ merge_flag(_, _, Conflict, _) -> Conflict
 scan_value([], _, _, _) -> Absent
 scan_value(["--", *], _, _, _) -> Absent
 scan_value([arg], long, short, _) if is_positive(arg, long, short) then NeedsValue(arg)
-scan_value([arg, value, *rest], long, short, index) if is_positive(arg, long, short) then
-  merge_value(value, arg, scan_value(rest, long, short, index + 2), index)
+scan_value([arg, value, *rest], long, short, index)
+  if is_positive(arg, long, short) then
+    merge_value(value, arg, scan_value(rest, long, short, index + 2), index)
 scan_value([_, *tail], long, short, index) -> scan_value(tail, long, short, index + 1)
 
 merge_value(value, _, Absent, index) -> Found(value, [index, index + 1])

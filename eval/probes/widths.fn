@@ -22,7 +22,8 @@ compared(a, b) -> (
 # `a` against the numbers whose high bits are `high` and whose low 32 bits
 # are zero, `byte` and `word`.
 row : (Nat, Nat, Nat, Nat) -> Nat
-row(a, high, byte, word) -> compared(a, high) + compared(a, high + byte) + compared(a, high + word)
+row(a, high, byte, word) ->
+  compared(a, high) + compared(a, high + byte) + compared(a, high + word)
 
 # Step `i`'s numbers: a word and its low byte, each against itself and the
 # other above the high bits of `carry`, one or zero in bit 32, and of

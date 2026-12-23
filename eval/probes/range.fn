@@ -6,10 +6,11 @@
 package {}
 
 pixels : (Nat, Nat) -> List(U8)
-pixels(width, height) -> List.range(height).fold([], |out, y| List.range(width).fold(out, |out, x| (
-  level = U8.wrap(x + y)
-  out.append(level).append(level).append(level).append(255)
-)))
+pixels(width, height) ->
+  List.range(height).fold([], |out, y| List.range(width).fold(out, |out, x| (
+    level = U8.wrap(x + y)
+    out.append(level).append(level).append(level).append(255)
+  )))
 
 main!(host) -> (
   args = host.args!()

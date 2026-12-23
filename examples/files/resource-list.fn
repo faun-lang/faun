@@ -18,7 +18,8 @@ _split : List(OutputFile) -> (List(OutputFile), List(OutputFile))
 _split([]) -> ([], [])
 _split([file, *rest]) -> halves(_split(rest), file)
 
-halves : ((List(OutputFile), List(OutputFile)), OutputFile) -> (List(OutputFile), List(OutputFile))
+halves : ((List(OutputFile), List(OutputFile)), OutputFile) ->
+  (List(OutputFile), List(OutputFile))
 halves((left, right), file) -> (right, left.prepend(file))
 
 close_head! : List(OutputFile) => List(OutputFile)

@@ -20,7 +20,8 @@ sorted(items) -> (
 merged : (List(Item), List(Item), List(Item)) -> List(Item)
 merged([], right, built) -> built.reverse().concat(right)
 merged(left, [], built) -> built.reverse().concat(left)
-merged([x, *left], right is [y, *_], built) if x.score <= y.score then merged(left, right, [x, *built])
+merged([x, *left], right is [y, *_], built)
+  if x.score <= y.score then merged(left, right, [x, *built])
 merged(left, [y, *right], built) -> merged(left, right, [y, *built])
 
 ordered : Nat -> List(Nat)

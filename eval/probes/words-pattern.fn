@@ -6,7 +6,9 @@
 package {}
 
 walk : (List(U8), Nat) -> Nat
-walk([a, b, c, d, *rest], sum) -> walk(rest, sum + a.to_nat() + b.to_nat() * 256 + c.to_nat() * 65536 + d.to_nat() * 16777216)
+walk([a, b, c, d, *rest], sum) -> walk(
+  rest, sum + a.to_nat() + b.to_nat() * 256 + c.to_nat() * 65536 + d.to_nat() * 16777216
+)
 walk(_, sum) -> sum
 
 main!(host) -> (

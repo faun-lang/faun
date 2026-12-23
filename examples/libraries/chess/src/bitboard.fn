@@ -77,20 +77,33 @@ Bitboard : U64.(
   # `.` for one not, as a board is drawn from White's side.
   to_grid : Bitboard -> Str
   to_grid(board) -> List.range(8).reverse()
-    .map(|rank| List.range(8).map(|file| if board.contains(Square.at(rank * 8 + file)) then "x" else ".").join(""))
+    .map(|rank|
+      List.range(8)
+        .map(|file| if board.contains(Square.at(rank * 8 + file)) then "x" else ".")
+        .join("")
+    )
     .join("\n")
-  expect corners.to_grid() == "x......x\n........\n........\n........\n........\n........\n........\nx......x"
+  expect corners.to_grid() ==
+    "x......x\n........\n........\n........\n........\n........\n........\nx......x"
 
   equals : (Bitboard, Bitboard) -> Bool
 )
 
 # The laws the operators' symbols promise, shown on a few sets.
 samples : List(Bitboard)
-samples = [Bitboard.empty, Bitboard.full, corners, first_rank, !corners, corners ^ first_rank]
+samples = [
+  Bitboard.empty, Bitboard.full, corners, first_rank, !corners, corners ^ first_rank
+]
 
 expect samples.all(|a| samples.all(|b| (a & b) == (b & a) & (a | b) == (b | a)))
-expect samples.all(|a| samples.all(|b| samples.all(|c| ((a & b) & c) == (a & (b & c)) & ((a | b) | c) == (a | (b | c)))))
-expect samples.all(|b| !!b == b & (b & !b) == Bitboard.empty & (b | !b) == Bitboard.full)
+expect samples.all(|a|
+  samples.all(|b|
+    samples.all(|c| ((a & b) & c) == (a & (b & c)) & ((a | b) | c) == (a | (b | c)))
+  )
+)
+expect samples.all(|b|
+  !!b == b & (b & !b) == Bitboard.empty & (b | !b) == Bitboard.full
+)
 expect samples.all(|a| samples.all(|b| !(a & b) == (!a | !b) & !(a | b) == (!a & !b)))
 
 # The four corner squares, and the first rank, to show the operations on.
@@ -105,4 +118,5 @@ first_rank = Bitboard(U64.wrap(0xff))
 # it, and `bits & (bits - 1)` is `bits` without it.
 lowest_first : (U64, List(Square)) -> List(Square)
 lowest_first(0, found) -> found
-lowest_first(bits, found) -> lowest_first(bits & (bits - 1), found.append(Square.at(bits.trailing_zeros())))
+lowest_first(bits, found) ->
+  lowest_first(bits & (bits - 1), found.append(Square.at(bits.trailing_zeros())))

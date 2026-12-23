@@ -5,7 +5,8 @@ package {}
 
 import std {Succ}
 
-h0([]) -> List.range(1).map(|x36| U32.wrap(0)).map2(List.range(2).map(|x37| 0), |x38, x39| 0)
+h0([]) ->
+  List.range(1).map(|x36| U32.wrap(0)).map2(List.range(2).map(|x37| 0), |x38, x39| 0)
 h0([h2, *t3]) -> h0(t3)
 h1(0, a44) -> a44
 h1(Succ(k41), a42) -> h1(k41, List.range(1).map(|x43| U32.wrap(0)).size())

@@ -3,7 +3,8 @@
 package {}
 
 dropped : Nat -> List(Nat)
-dropped(count) -> [0].fold(List.range(count % 2), |kept, _| kept.drop(count)).prepend(count)
+dropped(count) ->
+  [0].fold(List.range(count % 2), |kept, _| kept.drop(count)).prepend(count)
 
 main!(host) -> (
   args = host.args!()

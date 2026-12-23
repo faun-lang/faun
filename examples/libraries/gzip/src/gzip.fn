@@ -14,12 +14,7 @@
 # Written in the most natural Faun spelling: where that runs slowly, the
 # compiler has a bug to fix.
 
-package {
-  uses: {
-    crc: "../../crc/src/crc",
-    flate: "../../flate/src/flate"
-  }
-}
+package {uses: {crc: "../../crc/src/crc", flate: "../../flate/src/flate"}}
 
 import crc {crc32}
 import flate {deflate, inflate_from, InflateError, Level}
@@ -31,10 +26,32 @@ export {compress, decompress, members, Header, Member, Os, Level, GzipError}
 compress : (List(U8), Level) -> List(U8)
 compress(data, level) -> Header.empty.compress(data, level)
 expect decompress(compress("hello".to_utf8(), Level.default)) == Ok("hello".to_utf8())
-expect compress([], Level.none) == [
-  0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255, 1, 0, 0, 0xff, 0xff,
-  0, 0, 0, 0, 0, 0, 0, 0,
-]
+expect compress([], Level.none) ==
+  [
+    0x1f,
+    0x8b,
+    8,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    255,
+    1,
+    0,
+    0,
+    0xff,
+    0xff,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+  ]
 
 # The bytes a gzip file holds: every member's data, one after another, as
 # `gunzip` writes them, each checked by its CRC-32 and length. `members`
@@ -43,13 +60,16 @@ decompress : List(U8) -> Result(List(U8), GzipError)
 decompress(input) -> members(input).map(.map(.data).flatten())
 # What `gzip -n` writes for "hello".
 expect decompress([
-  0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00,
-  0x86, 0xa6, 0x10, 0x36, 5, 0, 0, 0,
+  0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x86,
+  0xa6, 0x10, 0x36, 5, 0, 0, 0,
 ]) == Ok("hello".to_utf8())
 expect decompress("hello".to_utf8()) == Error(NotGzip)
-expect decompress(compress("hello".to_utf8(), Level.default).keep(20)) == Error(Truncated)
+expect decompress(compress("hello".to_utf8(), Level.default).keep(20)) ==
+  Error(Truncated)
 # Two members read as one file, as `cat a.gz b.gz` makes.
-expect decompress(compress("ab".to_utf8(), Level.best).concat(compress("cd".to_utf8(), Level.none))) == Ok("abcd".to_utf8())
+expect decompress(
+  compress("ab".to_utf8(), Level.best).concat(compress("cd".to_utf8(), Level.none))
+) == Ok("abcd".to_utf8())
 
 # Each member of a gzip file, in order: its header and its data. A file
 # holds one or more. Zero bytes after the last are padding, which `gzip`
@@ -59,11 +79,18 @@ members : List(U8) -> Result(List(Member), GzipError)
 members(input) -> members_from(input, 0, [])
 expect (
   named = Header.empty.with_name("a.txt".to_utf8()).with_mtime(1700000000)
-  read = members(named.compress("one".to_utf8(), Level.best).concat(compress("two".to_utf8(), Level.fastest)))
-  read == Ok([{header: named, data: "one".to_utf8()}, {header: Header.empty, data: "two".to_utf8()}])
+  read = members(named.compress("one".to_utf8(), Level.best).concat(compress(
+    "two".to_utf8(), Level.fastest
+  )))
+  read == Ok([
+    {header: named, data: "one".to_utf8()},
+    {header: Header.empty, data: "two".to_utf8()},
+  ])
 )
-expect members(compress("x".to_utf8(), Level.default).concat([0, 0])) == Ok([{header: Header.empty, data: "x".to_utf8()}])
-expect members(compress("x".to_utf8(), Level.default).concat([0, 1])) == Error(TrailingData)
+expect members(compress("x".to_utf8(), Level.default).concat([0, 0])) ==
+  Ok([{header: Header.empty, data: "x".to_utf8()}])
+expect members(compress("x".to_utf8(), Level.default).concat([0, 1])) ==
+  Error(TrailingData)
 
 # One member of a gzip file: the header it carried, and the bytes it held.
 Member = {header: Header, data: List(U8)}
@@ -87,13 +114,20 @@ Header : {
   # No name, no comment, no extra field, no time and an unknown system,
   # as `gzip -n` writes but for the system.
   empty : Header
-  empty = Header({name: Error(Missing), comment: Error(Missing), extra: Error(Missing), mtime: 0, os: Unknown})
+  empty = Header({
+    name: Error(Missing),
+    comment: Error(Missing),
+    extra: Error(Missing),
+    mtime: 0,
+    os: Unknown,
+  })
   expect Header.empty.name() == Error(Missing) & Header.empty.os() == Unknown
 
   # The original file's name.
   name : Header -> Result(List(U8), [Missing])
   name(Header({name, *})) -> name
-  expect Header.empty.with_name("notes.txt".to_utf8()).name() == Ok("notes.txt".to_utf8())
+  expect Header.empty.with_name("notes.txt".to_utf8()).name() ==
+    Ok("notes.txt".to_utf8())
 
   # A comment for people to read.
   comment : Header -> Result(List(U8), [Missing])
@@ -105,7 +139,8 @@ Header : {
   # them out. They are returned as they were read.
   extra : Header -> Result(List(U8), [Missing])
   extra(Header({extra, *})) -> extra
-  expect Header.empty.with_extra(['A', 'B', 1, 0, 'x']).extra() == Ok(['A', 'B', 1, 0, 'x'])
+  expect Header.empty.with_extra(['A', 'B', 1, 0, 'x']).extra() ==
+    Ok(['A', 'B', 1, 0, 'x'])
 
   # When the original file was last changed, in seconds since the start
   # of 1970 UTC, or zero where the header gives no time.
@@ -132,7 +167,8 @@ Header : {
   # field's length can say.
   with_extra : (Header, List(U8)) -> Header
   with_extra(header, extra) -> Header({extra: Ok(extra.keep(65535)), *header})
-  expect Header.empty.with_extra(List.repeat(0, 70000)).extra().map(.size()) == Ok(65535)
+  expect Header.empty.with_extra(List.repeat(0, 70000)).extra().map(.size()) ==
+    Ok(65535)
 
   # `header` saying the original file was last changed at `mtime`, in
   # seconds since the start of 1970 UTC; zero gives no time.
@@ -154,8 +190,13 @@ Header : {
     header.to_bytes(level).concat(deflate(data, level)).concat([a, b, c, d, e, f, g, h])
   )
   expect (
-    header = Header.empty.with_name("a.txt".to_utf8()).with_comment("hi".to_utf8()).with_extra(['A', 'B', 0, 0]).with_mtime(7).with_os(Unix)
-    members(header.compress("abc".to_utf8(), Level.default)) == Ok([{header, data: "abc".to_utf8()}])
+    header = Header.empty.with_name("a.txt".to_utf8())
+      .with_comment("hi".to_utf8())
+      .with_extra(['A', 'B', 0, 0])
+      .with_mtime(7)
+      .with_os(Unix)
+    members(header.compress("abc".to_utf8(), Level.default)) ==
+      Ok([{header, data: "abc".to_utf8()}])
   )
 
   # The header's bytes, as a member compressed at `level` begins.
@@ -171,7 +212,8 @@ Header : {
     )
     fixed = [0x1f, 0x8b, 8, U8.wrap(flags), a, b, c, d, slowest, os_byte(os)]
     extra_bytes = extra is (
-      Ok(field) then [U8.wrap(field.size() % 256), U8.wrap(field.size() / 256)].concat(field)
+      Ok(field) then
+        [U8.wrap(field.size() % 256), U8.wrap(field.size() / 256)].concat(field)
       Error(_) then []
     )
     fixed.concat(extra_bytes).concat(zero_ended(name)).concat(zero_ended(comment))
@@ -319,7 +361,8 @@ header_checked(_, flags, _, end) if (flags & 2) == 0 then Ok(end)
 header_checked(input, _, at, end) -> (
   if end + 2 > input.size() return Error(Truncated)
   (a, b, _, _) = crc32(input.drop(at).keep(end - at)).to_le_bytes()
-  if byte(input, end) != a | byte(input, end + 1) != b return Error(HeaderChecksumMismatch)
+  if byte(input, end) != a | byte(input, end + 1) != b return
+    Error(HeaderChecksumMismatch)
   Ok(end + 2)
 )
 
@@ -328,7 +371,9 @@ byte(input, at) -> input.get(at).ok_or(0)
 
 # The four bytes at `at`, least significant first.
 word : (List(U8), Nat) -> U32
-word(input, at) -> U32.of_le_bytes(byte(input, at), byte(input, at + 1), byte(input, at + 2), byte(input, at + 3))
+word(input, at) -> U32.of_le_bytes(
+  byte(input, at), byte(input, at + 1), byte(input, at + 2), byte(input, at + 3)
+)
 
 # A header flag's bit, where its field is there.
 flag : (Result(List(U8), [Missing]), Nat) -> Nat
@@ -410,8 +455,22 @@ expect (
 
 # Every input at every level reads back, and as one file when joined.
 expect (
-  inputs = [[], "a".to_utf8(), List.range(1000).map(|i| U8.wrap(i * i % 251)), List.repeat(U8.wrap(7), 600)]
-  file = [0, 1, 6, 9].flat_map(|n| inputs.map(|input| compress(input, Level.of_nat(n)))).flatten()
-  [0, 1, 6, 9].all(|n| inputs.all(|input| decompress(compress(input, Level.of_nat(n))) == Ok(input))) &
-    decompress(file) == Ok(inputs.flatten().concat(inputs.flatten()).concat(inputs.flatten()).concat(inputs.flatten()))
+  inputs = [
+    [],
+    "a".to_utf8(),
+    List.range(1000).map(|i| U8.wrap(i * i % 251)),
+    List.repeat(U8.wrap(7), 600),
+  ]
+  file = [0, 1, 6, 9]
+    .flat_map(|n| inputs.map(|input| compress(input, Level.of_nat(n))))
+    .flatten()
+  [0, 1, 6, 9].all(|n|
+    inputs.all(|input| decompress(compress(input, Level.of_nat(n))) == Ok(input))
+  ) &
+    decompress(file) == Ok(
+      inputs.flatten()
+        .concat(inputs.flatten())
+        .concat(inputs.flatten())
+        .concat(inputs.flatten()),
+    )
 )

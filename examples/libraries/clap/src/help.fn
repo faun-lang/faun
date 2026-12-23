@@ -1,14 +1,10 @@
 # Documentation metadata and generated help rendering for clap.
 
-import parse {
-  ArgSpec, ResolvedShort,
-  spec_long, resolve_short
-}
+import parse {ArgSpec, ResolvedShort, spec_long, resolve_short}
 
 export {
-  HelpValue, HelpMode, HelpItem,
-  spec_metavar, help_option, help_min,
-  help_requested, render_help
+  HelpValue, HelpMode, HelpItem, spec_metavar, help_option, help_min, help_requested,
+  render_help,
 }
 
 HelpValue = [Flag, Named(Str)]
@@ -22,9 +18,8 @@ HelpItem = [Option(OptionInfo), Rest(Nat)]
 # Custom parsers have no runtime type reflection, so derive their metavar from
 # the option name while preserving the type-based NAT and STR built-ins.
 spec_metavar : ArgSpec -> Str
-spec_metavar(spec) -> Str.from_utf8(
-  spec_long(spec).to_utf8().map(.to_ascii_upper())
-).ok_or("")
+spec_metavar(spec) ->
+  Str.from_utf8(spec_long(spec).to_utf8().map(.to_ascii_upper())).ok_or("")
 
 # A spec whose short name fails to resolve documents itself long-only; the
 # scan reports the real error, so help never has to.

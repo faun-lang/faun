@@ -23,9 +23,7 @@ Ansi : [AnsiNamespace].(
   # The reset restores defaults, not an earlier surrounding style.
   color : (Str, {fg: Color, bg: Color}) -> Str
   color(text, colors) -> ansi_style(
-    text,
-    [Style.foreground(colors.fg), Style.background(colors.bg)],
-    ""
+    text, [Style.foreground(colors.fg), Style.background(colors.bg)], ""
   ).concat(ansi_reset_style)
 
   reset_style : Str
@@ -36,8 +34,14 @@ Ansi : [AnsiNamespace].(
 )
 
 ColorName : [
-  ColorBlack, ColorRed, ColorGreen, ColorYellow,
-  ColorBlue, ColorMagenta, ColorCyan, ColorWhite
+  ColorBlack,
+  ColorRed,
+  ColorGreen,
+  ColorYellow,
+  ColorBlue,
+  ColorMagenta,
+  ColorCyan,
+  ColorWhite,
 ]
 
 Color : [
@@ -46,7 +50,7 @@ Color : [
   ColorBright(ColorName),
   ColorIndexed(U8),
   ColorRgb(U8, U8, U8),
-  ColorHex(U32)
+  ColorHex(U32),
 ].(
   default : Color
   default = ColorDefault
@@ -119,7 +123,7 @@ Style : [
   StyleStrikethrough(Bool),
   StyleInvert(Bool),
   StyleForeground(Color),
-  StyleBackground(Color)
+  StyleBackground(Color),
 ].(
   reset : Style
   reset = StyleReset
@@ -189,7 +193,7 @@ Control : [
   ControlEraseLineToStart,
   ControlEraseLineAll,
   ControlScrollUp(Nat),
-  ControlScrollDown(Nat)
+  ControlScrollDown(Nat),
 ].(
   screen_size : Control
   screen_size = ControlScreenSize
@@ -367,9 +371,8 @@ ansi_control_code(ControlScrollUp(amount)) -> amount.inspect().concat("S")
 ansi_control_code(ControlScrollDown(amount)) -> amount.inspect().concat("T")
 
 expect Ansi.escape(Control.cursor_up(3)).to_utf8() == [27, '[', '3', 'A']
-expect Ansi.escape(Control.cursor_to(12, 40)).to_utf8() == [
-  27, '[', '1', '2', ';', '4', '0', 'H'
-]
+expect Ansi.escape(Control.cursor_to(12, 40)).to_utf8() ==
+  [27, '[', '1', '2', ';', '4', '0', 'H']
 expect Ansi.style("warning", [Style.bold, Style.foreground(Color.yellow)])
   .to_utf8() == [
     # fmt: off
@@ -388,5 +391,8 @@ expect Ansi.color("ok", {fg: Color.rgb(1, 2, 3), bg: Color.indexed(17)})
     # fmt: on
   ]
 expect Ansi.style("red", [Style.foreground(Color.hex(0xff0000))])
-  .to_utf8() == [27, '[', '3', '8', ';', '2', ';', '2', '5', '5', ';', '0', ';', '0', 'm', 'r', 'e', 'd']
+  .to_utf8() == [
+    27, '[', '3', '8', ';', '2', ';', '2', '5', '5', ';', '0', ';', '0', 'm', 'r', 'e',
+    'd',
+  ]
 expect Ansi.reset_terminal.to_utf8() == [27, 'c']

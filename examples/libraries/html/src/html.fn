@@ -12,10 +12,7 @@ package {}
 
 export {Html, Attribute}
 
-Attribute : [
-  HtmlAttribute(Str, Str),
-  HtmlBooleanAttribute(Str)
-].(
+Attribute : [HtmlAttribute(Str, Str), HtmlBooleanAttribute(Str)].(
   equals : (Attribute, Attribute) -> Bool
   equals(HtmlAttribute(a0, a1), HtmlAttribute(b0, b1)) -> a0 == b0 & a1 == b1
   equals(HtmlBooleanAttribute(a0), HtmlBooleanAttribute(b0)) -> a0 == b0
@@ -130,7 +127,7 @@ Html : [
   HtmlRaw(Str),
   HtmlElement(Str, List(Attribute), List(Html)),
   HtmlVoidElement(Str, List(Attribute)),
-  HtmlFragment(List(Html))
+  HtmlFragment(List(Html)),
 ].(
   # Builds a text node escaped at rendering time.
   text : Str -> Html
@@ -151,7 +148,8 @@ Html : [
   # Element names are emitted verbatim. Dynamic names therefore use the same
   # explicit unsafe vocabulary as raw markup; named constructors are preferred.
   dangerously_element : (Str, List(Attribute), List(Html)) -> Html
-  dangerously_element(name, attributes, children) -> HtmlElement(name, attributes, children)
+  dangerously_element(name, attributes, children) ->
+    HtmlElement(name, attributes, children)
 
   # Builds a void element with a trusted, verbatim tag name.
   # Attribute values are still escaped.
@@ -378,12 +376,14 @@ Html : [
   dangerously_script : Str -> Html
   dangerously_script(source) -> HtmlElement("script", [], [HtmlRaw(source)])
   dangerously_script_with : (List(Attribute), Str) -> Html
-  dangerously_script_with(attributes, source) -> HtmlElement("script", attributes, [HtmlRaw(source)])
+  dangerously_script_with(attributes, source) ->
+    HtmlElement("script", attributes, [HtmlRaw(source)])
 
   dangerously_style : Str -> Html
   dangerously_style(source) -> HtmlElement("style", [], [HtmlRaw(source)])
   dangerously_style_with : (List(Attribute), Str) -> Html
-  dangerously_style_with(attributes, source) -> HtmlElement("style", attributes, [HtmlRaw(source)])
+  dangerously_style_with(attributes, source) ->
+    HtmlElement("style", attributes, [HtmlRaw(source)])
 
   template : List(Html) -> Html
   template(children) -> HtmlElement("template", [], children)
@@ -477,14 +477,22 @@ html_escape_bytes(['\'', *rest]) ->
   "&#39;".to_utf8().concat(html_escape_bytes(rest))
 html_escape_bytes([byte, *rest]) -> html_escape_bytes(rest).prepend(byte)
 
-expect Html.text("<script>alert('x')</script>").render() == "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"
-expect Html.div_with([Attribute.class("card")], [Html.text("A&B")]).render() == "<div class=\"card\">A&amp;B</div>"
-expect Html.input_with([Attribute.type("checkbox"), Attribute.checked]).render() == "<input type=\"checkbox\" checked>"
-expect Html.div([Html.text("before"), Html.br, Html.text("after")]).render() == "<div>before<br>after</div>"
-expect Html.a_with([Attribute.href("/?q=\"x\"&next=<y>")], [Html.text("go")]).render() == "<a href=\"/?q=&quot;x&quot;&amp;next=&lt;y&gt;\">go</a>"
+expect Html.text("<script>alert('x')</script>").render() ==
+  "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"
+expect Html.div_with([Attribute.class("card")], [Html.text("A&B")]).render() ==
+  "<div class=\"card\">A&amp;B</div>"
+expect Html.input_with([Attribute.type("checkbox"), Attribute.checked]).render() ==
+  "<input type=\"checkbox\" checked>"
+expect Html.div([Html.text("before"), Html.br, Html.text("after")]).render() ==
+  "<div>before<br>after</div>"
+expect Html.a_with(
+  [Attribute.href("/?q=\"x\"&next=<y>")], [Html.text("go")]
+).render() == "<a href=\"/?q=&quot;x&quot;&amp;next=&lt;y&gt;\">go</a>"
 expect Html.fragment([
-  Html.text("safe <text>"),
-  Html.dangerously_raw("<strong>trusted</strong>")
-]).render().equals("safe &lt;text&gt;<strong>trusted</strong>")
-expect Html.html([Html.body([Html.h1([Html.text("Ori")])])]).render_document() == "<!doctype html><html><body><h1>Ori</h1></body></html>"
+  Html.text("safe <text>"), Html.dangerously_raw("<strong>trusted</strong>")
+])
+  .render()
+  .equals("safe &lt;text&gt;<strong>trusted</strong>")
+expect Html.html([Html.body([Html.h1([Html.text("Ori")])])]).render_document() ==
+  "<!doctype html><html><body><h1>Ori</h1></body></html>"
 expect Attribute.classes(["one", "two", "three"]) == Attribute.class("one two three")

@@ -1,11 +1,17 @@
 # What Windows's answers mean, and what is made of the routines `system`
 # declares: everything here is Faun.
 
-import shared.types {OutputMode.*, EditMode.*, OpenError, ReadError, WriteError, CloseError}
+import shared.types {
+  OutputMode.*, EditMode.*, OpenError, ReadError, WriteError, CloseError
+}
 import system {Opened.*, Stream.*, sleep!}
 import text {located, utf8_lossy}
 
-export {Handle, input, output, errors, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, open_error, read_error, write_error, close_error}
+export {
+  Handle, input, output, errors, longest_read, longest_append, sleep!, outcome, opened,
+  is_passing, path, Access.*, flags, rights, open_error, read_error, write_error,
+  close_error,
+}
 
 # Something open, until it is closed: what the system opened, with what is
 # made of its routines, as streams and files use it.

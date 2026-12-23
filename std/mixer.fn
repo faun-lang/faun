@@ -15,7 +15,8 @@ Mixer : U64.(
   write_u64 : (Mixer, U64) -> Mixer
   write_u64(Mixer(state), word) -> Mixer(state.xor(word).mul(0x100000001b3))
 
-  expect mixer_finish(mixer_seeded(0).write_u64(1).write_u64(2)) != mixer_finish(mixer_seeded(0).write_u64(2).write_u64(1))
+  expect mixer_finish(mixer_seeded(0).write_u64(1).write_u64(2)) !=
+    mixer_finish(mixer_seeded(0).write_u64(2).write_u64(1))
 
   # Returns the hasher with the byte string fed to it: its length, then its
   # bytes.
@@ -29,7 +30,8 @@ Mixer : U64.(
       |fed, byte| write_u64(fed, U64.wrap(byte.to_nat())),
     )
 
-  expect mixer_finish(mixer_seeded(0).write_bytes([1]).write_bytes([2])) != mixer_finish(mixer_seeded(0).write_bytes([1, 2]))
+  expect mixer_finish(mixer_seeded(0).write_bytes([1]).write_bytes([2])) !=
+    mixer_finish(mixer_seeded(0).write_bytes([1, 2]))
 )
 
 # Returns the hasher that hashing under a seed begins from.

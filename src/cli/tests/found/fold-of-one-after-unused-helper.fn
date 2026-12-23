@@ -19,15 +19,23 @@ h1([h11, *t12], e9, e10) -> 0
 h4 : (List(Nat)) -> Nat
 h4([]) -> 0
 h4([h26, *t27]) -> (
-    r28 = h4(t27)
-    0.max(h1(List.range(1).map(|x29| List.repeat(0, 0)).fold(List.repeat(0, 0), |a30, x31| List.repeat(0, 0)), {a: A0(U32.wrap(0)), b: Int.of_nat(0), c: 0}, List.repeat(False, 0)))
-  )
+  r28 = h4(t27)
+  0.max(h1(
+    List.range(1)
+      .map(|x29| List.repeat(0, 0))
+      .fold(List.repeat(0, 0), |a30, x31| List.repeat(0, 0)),
+    {a: A0(U32.wrap(0)), b: Int.of_nat(0), c: 0},
+    List.repeat(False, 0),
+  ))
+)
 
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
   v43 = h4(List.range(0))
-  v55 = {a: List.range(1).map(|x56| A0(U32.wrap(0)))}.a.fold(1, |a63, x64| List.range(8).fold(0, |a66, x67| 0).min(8589934591))
+  v55 = {a: List.range(1).map(|x56| A0(U32.wrap(0)))}.a.fold(1, |a63, x64|
+    List.range(8).fold(0, |a66, x67| 0).min(8589934591)
+  )
   p2 = v55
   host.println!("${p2}")
   host.exit!(0)

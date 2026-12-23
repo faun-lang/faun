@@ -15,7 +15,8 @@ parse_light(_) -> Error(MalformedLight)
 parse_grid : Str -> Result(List(List(U8)), _)
 parse_grid(input) -> rectangular(input.lines())
 
-rectangular : List(Str) -> Result(List(List(U8)), [EmptyGrid, UnequalRows, MalformedLight])
+rectangular :
+  List(Str) -> Result(List(List(U8)), [EmptyGrid, UnequalRows, MalformedLight])
 rectangular([]) -> Error(EmptyGrid)
 rectangular([first, *rest])
   if first.is_empty() then Error(EmptyGrid)
@@ -45,7 +46,8 @@ step(rows) -> (
     .map2(sums.drop(1).append(dark), add_rows)
   # The nine-cell sum includes the current light; the rule counts only eight.
   rows.map2(counts, |row, totals|
-    row.map2(totals, |current, total| next_light(current, total - current)))
+    row.map2(totals, |current, total| next_light(current, total - current))
+  )
 )
 
 corners : (List(List(U8)), Bool) -> List(List(U8))
@@ -62,10 +64,10 @@ corner_row(row, True) -> (
   row.with_index().map(|(at, current)| (at == 0 | at == last).select(1, current))
 )
 
-
 solve : (List(List(U8)), Nat, Bool) -> Nat
-solve(grid, steps, stuck) -> steps.times(corners(grid, stuck), |lights| corners(step(lights), stuck))
-  .map(.count(.equals(1))).sum()
+solve(grid, steps, stuck) ->
+  steps.times(corners(grid, stuck), |lights| corners(step(lights), stuck))
+    .map(.count(.equals(1))).sum()
 
 part1 : (Str, Nat) -> Result(Nat, _)
 part1(input, steps) -> Ok(solve(parse_grid(input)?, steps, False))

@@ -10,16 +10,16 @@ T1 : [A1(Nat), C1([Bad, Worse])]
 
 h0 : (Nat) -> [Bad, Worse]
 h0(k) -> (A1(k) is (
-    C1(f9) then f9
-    A1(3) then Worse
-    A1(n) then Bad
-  ))
+  C1(f9) then f9
+  A1(3) then Worse
+  A1(n) then Bad
+))
 
 h1 : (Nat) -> Result(Nat, [Bad, Worse])
 h1(k) -> Ok(k).try_map(|x18| (C1(Worse) is (
-    C1(f24) then (if x18 == 3 then Error(f24) else Ok(x18))
-    A1(n) then Ok(n)
-  )))
+  C1(f24) then (if x18 == 3 then Error(f24) else Ok(x18))
+  A1(n) then Ok(n)
+)))
 
 main!(host) -> (
   args = host.args!()

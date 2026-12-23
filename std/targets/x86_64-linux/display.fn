@@ -3,7 +3,10 @@
 
 import shared.types {Chunk, CloseError, WatchError, WriteError}
 import shared.streams {filled}
-import calls {Handle, outcome, opened, never_wait!, longest_read, write_error, close_error, register!}
+import calls {
+  Handle, outcome, opened, never_wait!, longest_read, write_error, close_error,
+  register!,
+}
 import network {Watcher.*, received, sent}
 import system {Handle.*, socket!, environment_byte!, memory_file!}
 
@@ -56,7 +59,8 @@ socket_path : (Result(List(U8), [Missing]), List(U8)) -> Result(List(U8), [Missi
 socket_path(_, name) if name.first() == Ok(47) then Ok(name)
 socket_path(Ok(directory), name) -> Ok(directory.append(47).concat(name))
 socket_path(Error(_), _) -> Error(Missing)
-expect socket_path(Ok("/run/user/1000".to_utf8()), "wayland-0".to_utf8()) == Ok("/run/user/1000/wayland-0".to_utf8())
+expect socket_path(Ok("/run/user/1000".to_utf8()), "wayland-0".to_utf8()) ==
+  Ok("/run/user/1000/wayland-0".to_utf8())
 expect socket_path(Error(Missing), "/tmp/w".to_utf8()) == Ok("/tmp/w".to_utf8())
 expect socket_path(Error(Missing), "wayland-0".to_utf8()) == Error(Missing)
 
@@ -95,13 +99,14 @@ DisplaySocket : [DisplaySocket(Handle)].(
   # Has the watcher report under the key when the compositor sends something or
   # has room for more. Closes the connection on failure.
   watch_with! : (DisplaySocket, Watcher, U64) => Result(DisplaySocket, WatchError)
-  watch_with!(DisplaySocket(socket), Watcher(queue), key) -> register!(queue, socket, key) is (
-    Ok(_) then Ok(DisplaySocket(socket))
-    Error(code) then (
-      socket.close!()
-      Error(Other(code))
+  watch_with!(DisplaySocket(socket), Watcher(queue), key) ->
+    register!(queue, socket, key) is (
+      Ok(_) then Ok(DisplaySocket(socket))
+      Error(code) then (
+        socket.close!()
+        Error(Other(code))
+      )
     )
-  )
 
   # Waits until there is something to read. It may return sooner.
   wait! : DisplaySocket => {}
@@ -112,18 +117,22 @@ DisplaySocket : [DisplaySocket(Handle)].(
 
   # Writes a prefix of the bytes and returns the number written, or
   # `Error(WouldWait)` where there is no room.
-  write_some! : (DisplaySocket, List(U8)) => Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+  write_some! : (DisplaySocket, List(U8)) =>
+    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
   write_some!(DisplaySocket(socket), bytes) -> sent(outcome(socket.write!(bytes)))
 
   # Writes a prefix of the bytes and shares the memory with the compositor.
   # Returns the number of bytes written, as `write_some!` does. The program
   # retains the memory.
-  write_some_sharing! : (DisplaySocket, List(U8), SharedMemory) => Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
-  write_some_sharing!(DisplaySocket(socket), bytes, SharedMemory(file)) -> sent(outcome(socket.send_handle!(bytes, file)))
+  write_some_sharing! : (DisplaySocket, List(U8), SharedMemory) =>
+    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+  write_some_sharing!(DisplaySocket(socket), bytes, SharedMemory(file)) ->
+    sent(outcome(socket.send_handle!(bytes, file)))
 
   # Returns up to the given number of bytes, `Ok(End)` when the compositor
   # closes the connection, or `Error(WouldWait)` where none have come.
-  read_some! : (DisplaySocket, Nat) => Result(Chunk, [WouldWait, Reset, TimedOut, Other(Nat)])
+  read_some! :
+    (DisplaySocket, Nat) => Result(Chunk, [WouldWait, Reset, TimedOut, Other(Nat)])
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(DisplaySocket(socket), count) -> (
     (bytes, answer) = socket.read!([], count.min(longest_read))
@@ -133,7 +142,8 @@ DisplaySocket : [DisplaySocket(Handle)].(
   # Closes the connection. The compositor destroys the objects created
   # through it.
   close! : DisplaySocket => Result({}, CloseError)
-  close!(DisplaySocket(socket)) -> outcome(socket.close!()).map(|_| {}).map_error(close_error)
+  close!(DisplaySocket(socket)) ->
+    outcome(socket.close!()).map(|_| {}).map_error(close_error)
 )
 
 # A block of memory the program can share with the compositor.
@@ -148,11 +158,13 @@ SharedMemory : [SharedMemory(Handle)].(
   # space with zeros.
   resize! : (SharedMemory, Nat) => Result({}, WriteError)
   resize!(_, size) if size > largest_memory then Error(NoSpace)
-  resize!(SharedMemory(file), size) -> outcome(file.resize!(within(size))).map(|_| {}).map_error(write_error)
+  resize!(SharedMemory(file), size) ->
+    outcome(file.resize!(within(size))).map(|_| {}).map_error(write_error)
 
   # Closes the program’s handle to the shared memory.
   close! : SharedMemory => Result({}, CloseError)
-  close!(SharedMemory(file)) -> outcome(file.close!()).map(|_| {}).map_error(close_error)
+  close!(SharedMemory(file)) ->
+    outcome(file.close!()).map(|_| {}).map_error(close_error)
 )
 
 # The most memory a program shares, a terabyte, which keeps a size within what

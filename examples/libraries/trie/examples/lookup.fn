@@ -2,11 +2,7 @@
 # spelled backwards, inserted one at a time, then every one looked up and
 # every key under a few prefixes listed, returning how many were found.
 
-package {
-  uses: {
-    trie: "../src/trie"
-  }
-}
+package {uses: {trie: "../src/trie"}}
 
 import trie {Trie}
 
@@ -28,4 +24,5 @@ app({args}) -> (
 
 main!(host) -> host.run!(app)
 
-expect app({args: ["lookup", "100"].map(Str.to_utf8)}) == Ok({keys: 100, found: 100, listed: 11})
+expect app({args: ["lookup", "100"].map(Str.to_utf8)}) ==
+  Ok({keys: 100, found: 100, listed: 11})

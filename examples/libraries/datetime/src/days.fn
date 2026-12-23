@@ -4,20 +4,9 @@
 # each year. Every other module reaches the calendar through these.
 
 export {
-  is_leap,
-  month_length,
-  year_length,
-  days_from_civil,
-  civil_from_days,
-  weekday_number,
-  ordinal,
-  iso_week,
-  weeks_in_iso_year,
-  nanoseconds_per_second,
-  nanoseconds_per_minute,
-  nanoseconds_per_hour,
-  nanoseconds_per_day,
-  seconds_per_day,
+  is_leap, month_length, year_length, days_from_civil, civil_from_days, weekday_number,
+  ordinal, iso_week, weeks_in_iso_year, nanoseconds_per_second, nanoseconds_per_minute,
+  nanoseconds_per_hour, nanoseconds_per_day, seconds_per_day,
 }
 
 nanoseconds_per_second : Int
@@ -100,7 +89,8 @@ expect weekday_number(0) == 4 & weekday_number(-4) == 7 & weekday_number(4) == 1
 
 # Which day of its year a date is, from 1 for the first of January.
 ordinal : (Int, Nat, Nat) -> Nat
-ordinal(year, month, day) -> (days_from_civil(year, month, day) - days_from_civil(year, 1, 1)).abs() + 1
+ordinal(year, month, day) ->
+  (days_from_civil(year, month, day) - days_from_civil(year, 1, 1)).abs() + 1
 expect ordinal(2024, 12, 31) == 366 & ordinal(2023, 3, 1) == 60
 
 # How many weeks the ISO 8601 week-numbering `year` has: 53 where it
@@ -111,7 +101,9 @@ weeks_in_iso_year(year) -> (
   long = first == 4 | (first == 3 & is_leap(year))
   long.select(53, 52)
 )
-expect weeks_in_iso_year(2020) == 53 & weeks_in_iso_year(2024) == 52 & weeks_in_iso_year(2026) == 53
+expect weeks_in_iso_year(2020) == 53 &
+  weeks_in_iso_year(2024) == 52 &
+  weeks_in_iso_year(2026) == 53
 
 # The ISO 8601 week-numbering year and week a date falls in: week 1 holds
 # the year's first Thursday, so the first days of January may belong to

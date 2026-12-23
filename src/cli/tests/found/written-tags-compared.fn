@@ -9,9 +9,19 @@ main!(host) -> (
   n = host.args!().size()
   show!(host, [Bad == Worse(n), Worse(n) == Bad, Bad != Worse(n)])
   show!(host, [Worse(n) == Worse(n), Worse(n) == Worse(n + 1)])
-  show!(host, [Error(Bad) == Error(Worse(n)), Error(Bad) == Error(Bad), Ok(n) == Error(Bad)])
-  show!(host, [(Bad, n) == (Worse(n), n), {a: Bad} == {a: Worse(n)}, {b: n, a: Bad} == {a: Bad, b: n}])
-  show!(host, [[Bad] == [Worse(n)], [Bad, Worse(n)] == [Bad], [Bad, Worse(n)] == [Bad, Worse(n)]])
-  show!(host, [Worse(Bad) == Worse(Late(n)), Worse([Error(Bad)]) == Worse([Error(Late)])])
+  show!(host, [
+    Error(Bad) == Error(Worse(n)), Error(Bad) == Error(Bad), Ok(n) == Error(Bad)
+  ])
+  show!(host, [
+    (Bad, n) == (Worse(n), n),
+    {a: Bad} == {a: Worse(n)},
+    {b: n, a: Bad} == {a: Bad, b: n},
+  ])
+  show!(host, [
+    [Bad] == [Worse(n)], [Bad, Worse(n)] == [Bad], [Bad, Worse(n)] == [Bad, Worse(n)]
+  ])
+  show!(host, [
+    Worse(Bad) == Worse(Late(n)), Worse([Error(Bad)]) == Worse([Error(Late)])
+  ])
   host.exit!(0)
 )

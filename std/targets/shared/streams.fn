@@ -4,7 +4,11 @@
 import types {Chunk, ReadError, WriteError}
 import reader {Unread, line_of!}
 
-export {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!, finish!, try_finish!, serve_stdin!, try_serve_stdin!, beside}
+export {
+  filled, read_everything!, read_everything_as_text!, read_every_line!,
+  write_everything!, write_every_piece!, finish!, try_finish!, serve_stdin!,
+  try_serve_stdin!, beside,
+}
 
 # What a read returns, from the bytes the target filled and what it said:
 # none is the end, since a read asked for none never reaches the target.
@@ -16,24 +20,28 @@ filled(bytes, Ok(_)) -> Ok(Data(bytes))
 # Reads every byte to the end of what a target opened, asking for `room`
 # bytes and then for `chunk` at a time past them. `meant` says what the
 # target's answer to a read means.
-read_everything! : (r, Nat, Nat, Nat -> Result(Nat, ReadError)) => Result(List(U8), ReadError) where
-  r.read! : (r, List(U8), Nat) => (List(U8), Nat)
+read_everything! : (r, Nat, Nat, Nat -> Result(Nat, ReadError)) =>
+  Result(List(U8), ReadError) where
+    r.read! : (r, List(U8), Nat) => (List(U8), Nat)
 read_everything!(input, room, chunk, meant) -> read_into!(input, [], room, chunk, meant)
 
 # Reads what is left after `read`. No more room is made until `room` bytes
 # fill, and then room for `chunk`.
-read_into! : (r, List(U8), Nat, Nat, Nat -> Result(Nat, ReadError)) => Result(List(U8), ReadError) where
-  r.read! : (r, List(U8), Nat) => (List(U8), Nat)
+read_into! : (r, List(U8), Nat, Nat, Nat -> Result(Nat, ReadError)) =>
+  Result(List(U8), ReadError) where
+    r.read! : (r, List(U8), Nat) => (List(U8), Nat)
 read_into!(input, read, room, chunk, meant) -> (
   (more, answer) = input.read!(read, room)
   count = meant(answer)?
   if count == 0 then Ok(more)
-  else read_into!(input, more, if count < room then room - count else chunk, chunk, meant)
+  else
+    read_into!(input, more, if count < room then room - count else chunk, chunk, meant)
 )
 
 # Every byte to the end of what `input` reads, as text.
-read_everything_as_text! : r => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8]) where
-  r.read_all! : r => Result(List(U8), ReadError)
+read_everything_as_text! : r =>
+  Result(Str, [IsADirectory, Other(Nat), InvalidUtf8]) where
+    r.read_all! : r => Result(List(U8), ReadError)
 read_everything_as_text!(input) -> (
   bytes = input.read_all!()?
   text = Str.from_utf8(bytes)?
@@ -47,8 +55,9 @@ read_every_line! : r => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8
   r.read_some! : (r, Nat) => Result(Chunk, ReadError)
 read_every_line!(input) -> lines_after!(input, {bytes: [], ended: False}, [])
 
-lines_after! : (r, Unread, List(Str)) => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8]) where
-  r.read_some! : (r, Nat) => Result(Chunk, ReadError)
+lines_after! : (r, Unread, List(Str)) =>
+  Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8]) where
+    r.read_some! : (r, Nat) => Result(Chunk, ReadError)
 lines_after!(input, unread, texts) -> (
   (rest, read) = line_of!(input, unread)
   read? is Line(line) else return Ok(texts)
@@ -60,7 +69,8 @@ lines_after!(input, unread, texts) -> (
 # take none of it again, so that is `stalled` rather than a reason to ask again.
 write_everything! : (w, List(U8), e) => Result({}, e) where
   w.write_some! : (w, List(U8)) => Result(Nat, e)
-write_everything!(output, bytes, stalled) -> write_rest!(output, bytes, bytes.size(), stalled)
+write_everything!(output, bytes, stalled) ->
+  write_rest!(output, bytes, bytes.size(), stalled)
 
 # Write the last `left` of `bytes` until none are left. Nothing is counted,
 # since a total would be a number the host's returns add up to, wider than
@@ -81,10 +91,12 @@ write_rest!(output, bytes, left, stalled) -> (
 write_every_piece! : (w, List(List(U8)), e) => Result({}, e) where
   w.write_some_pieces! : (w, List(List(U8))) => Result(Nat, e)
 write_every_piece!(_, [], _) -> Ok({})
-write_every_piece!(output, [[], *rest], stalled) -> write_every_piece!(output, rest, stalled)
+write_every_piece!(output, [[], *rest], stalled) ->
+  write_every_piece!(output, rest, stalled)
 write_every_piece!(output, pieces, stalled) -> (
   went = output.write_some_pieces!(pieces)?
-  if went == 0 then Error(stalled) else write_every_piece!(output, unwritten(pieces, went), stalled)
+  if went == 0 then Error(stalled)
+  else write_every_piece!(output, unwritten(pieces, went), stalled)
 )
 
 # What is left of `pieces` once `went` of their bytes are written.
@@ -117,15 +129,28 @@ try_finish!(_, errors, Error(error)) -> report!(errors, error)
 
 # Run `app` on the arguments and what standard input held, as `finish!` does.
 # Input that could not be read is reported on `errors`, and the app is not run.
-serve_stdin! : (o, w, Result(List(U8), ReadError), List(List(U8)), {args: List(List(U8)), stdin: List(U8)} -> a) => U8 where
+serve_stdin! : (
+  o,
+  w,
+  Result(List(U8), ReadError),
+  List(List(U8)),
+  {args: List(List(U8)), stdin: List(U8)} -> a,
+) => U8 where
   o.write! : (o, List(U8)) => Result({}, WriteError) &
   w.write! : (w, List(U8)) => Result({}, WriteError) &
   Printable(a)
-serve_stdin!(output, _, Ok(input), args, app) -> finish!(output, app({args: args, stdin: input}))
+serve_stdin!(output, _, Ok(input), args, app) ->
+  finish!(output, app({args: args, stdin: input}))
 serve_stdin!(_, errors, Error(error), _, _) -> report!(errors, error)
 
 # Run `app` as `serve_stdin!` does, and finish as `try_finish!` does.
-try_serve_stdin! : (o, w, Result(List(U8), ReadError), List(List(U8)), {args: List(List(U8)), stdin: List(U8)} -> Result(a, e)) => U8 where
+try_serve_stdin! : (
+  o,
+  w,
+  Result(List(U8), ReadError),
+  List(List(U8)),
+  {args: List(List(U8)), stdin: List(U8)} -> Result(a, e),
+) => U8 where
   o.write! : (o, List(U8)) => Result({}, WriteError) &
   w.write! : (w, List(U8)) => Result({}, WriteError) &
   Printable(a) &
@@ -154,4 +179,5 @@ beside(locals) -> (
 )
 
 expect beside([]) == ""
-expect beside([("n", "1"), ("text", "x".repeat(41)), ("b", "True")]) == "  (n = 1, b = True)"
+expect beside([("n", "1"), ("text", "x".repeat(41)), ("b", "True")]) ==
+  "  (n = 1, b = True)"

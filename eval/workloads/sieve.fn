@@ -17,7 +17,8 @@ sieve(prime, n)
   else sieve(prime, n + 1)
 
 primes : Nat -> Nat
-primes(limit) -> sieve(List.repeat(True, limit).set(0, False).set(1, False), 2).count(|prime| prime)
+primes(limit) ->
+  sieve(List.repeat(True, limit).set(0, False).set(1, False), 2).count(|prime| prime)
 
 expect primes(0) == 0 & primes(2) == 0 & primes(3) == 1
 expect primes(100) == 25

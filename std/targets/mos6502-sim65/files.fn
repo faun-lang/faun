@@ -1,12 +1,22 @@
 # Files beneath where the program runs. What may be done with one is its
 # type, so a file opened to be read has nothing that writes it.
 
-import shared.types {Chunk, OutputMode, OpenError, ReadError, LinesError, WriteError, CloseError}
-import shared.streams {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!}
-import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
+import shared.types {
+  Chunk, OutputMode, OpenError, ReadError, LinesError, WriteError, CloseError
+}
+import shared.streams {
+  filled, read_everything!, read_everything_as_text!, read_every_line!,
+  write_everything!, write_every_piece!,
+}
+import shared.lines {
+  fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
+}
 import system {open!}
 import streams {room, without_writing, read_count}
-import calls {Handle, longest_read, outcome, opened, read_error, write_error, path, Access.*, flags, rights, is_passing, open_error, close_error}
+import calls {
+  Handle, longest_read, outcome, opened, read_error, write_error, path, Access.*, flags,
+  rights, is_passing, open_error, close_error,
+}
 
 export {Files.*, InputFile, OutputFile}
 
@@ -50,7 +60,8 @@ InputFile : [InputFile(Handle)].(
 
   # Reads all remaining bytes.
   read_all! : InputFile => Result(List(U8), ReadError)
-  read_all!(InputFile(handle)) -> read_everything!(handle, room(handle.size!()), longest_read, read_count)
+  read_all!(InputFile(handle)) ->
+    read_everything!(handle, room(handle.size!()), longest_read, read_count)
 
   # Reads the remaining bytes as text, or returns `Error(InvalidUtf8)` for
   # invalid UTF-8.
@@ -67,13 +78,15 @@ InputFile : [InputFile(Handle)].(
   #
   # Strips line endings as `Str.lines` does. Stops at the first read error
   # or returns `Error(InvalidUtf8)` for a line with invalid UTF-8.
-  fold_lines! : (InputFile, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), InvalidUtf8])
+  fold_lines! :
+    (InputFile, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), InvalidUtf8])
   fold_lines!(file, state, step) -> without_writing(fold_every_line!(file, state, step))
 
   # Calls an effectful function on each line in order, without its line
   # ending. Stops at the first read error or invalid UTF-8 line. Earlier
   # effects remain visible.
-  each_line! : (InputFile, Str => {}) => Result({}, [IsADirectory, Other(Nat), InvalidUtf8])
+  each_line! :
+    (InputFile, Str => {}) => Result({}, [IsADirectory, Other(Nat), InvalidUtf8])
   each_line!(file, step!) -> without_writing(run_every_line!(file, step!))
 
   # Transforms each line without its ending and writes the result followed
@@ -87,8 +100,9 @@ InputFile : [InputFile(Handle)].(
 
   # Writes zero or more lines for each input line, in order, with a newline
   # after each output line. Handles buffering and errors as `map_lines!` does.
-  flat_map_lines! : (InputFile, w, Str -> List(Str)) => Result({}, LinesError(ReadError, f)) where
-    w.write! : (w, List(U8)) => Result({}, f)
+  flat_map_lines! : (InputFile, w, Str -> List(Str)) =>
+    Result({}, LinesError(ReadError, f)) where
+      w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(file, output, step) -> flat_map_every_line!(file, output, step)
 
   # Returns the size in bytes reported by the system. It can change between

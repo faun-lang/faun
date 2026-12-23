@@ -7,7 +7,8 @@ scaled : Nat -> Nat
 scaled(n)
   if n < 8388608 then 5
   if n < 16777216 then 6
-  if n < 4294967296 then F32.sub(F32.of_bits(U32.wrap(n / 65536 + 1392508928)), 1.0).to_bits().to_nat()
+  if n < 4294967296 then
+    F32.sub(F32.of_bits(U32.wrap(n / 65536 + 1392508928)), 1.0).to_bits().to_nat()
   else 7
 
 main!(host) -> (

@@ -13,7 +13,6 @@
 # the map of Australia in three colours, a variable for each region in each
 # colour.
 
-
 Literal(v) : [Yes(v), Not(v)].(
   # The opposite literal, written `-literal`.
   neg : Literal(v) -> Literal(v)
@@ -81,7 +80,9 @@ regions : List(Region)
 regions = [WA, NT, SA, Q, NSW, V, T]
 
 borders : List((Region, Region))
-borders = [(WA, NT), (WA, SA), (NT, SA), (NT, Q), (SA, Q), (SA, NSW), (SA, V), (Q, NSW), (NSW, V)]
+borders = [
+  (WA, NT), (WA, SA), (NT, SA), (NT, Q), (SA, Q), (SA, NSW), (SA, V), (Q, NSW), (NSW, V)
+]
 
 colours : List(Colour)
 colours = [Red, Green, Blue]
@@ -100,7 +101,8 @@ painted_once(region, colours) -> [
 
 # Neighbours are never the same colour.
 apart : ((r, r), List(c)) -> Formula((r, c))
-apart((here, there), colours) -> colours.map(|colour| [Not((here, colour)), Not((there, colour))])
+apart((here, there), colours) ->
+  colours.map(|colour| [Not((here, colour)), Not((there, colour))])
 
 colouring : (List(r), List((r, r)), List(c)) -> Formula((r, c))
 colouring(regions, borders, colours) -> regions

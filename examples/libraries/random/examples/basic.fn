@@ -3,11 +3,7 @@
 # The seed arrives on stdin so constant folding cannot stand in for the
 # compiled arithmetic.
 
-package {
-  uses: {
-    random: "../src/random"
-  }
-}
+package {uses: {random: "../src/random"}}
 
 import random {Pcg32}
 
@@ -29,13 +25,7 @@ report_draws : U64 -> Str
 report_draws(seed) -> draw(Pcg32.seed(seed), 6).map(U32.inspect).join("\n")
 
 # The same fixed vector random.ori pins, seen through the decimal printer.
-expect draw(Pcg32.seed(42), 6).map(U32.inspect) == [
-  "3270867926",
-  "1795671209",
-  "1924641435",
-  "1143034755",
-  "4121910957",
-  "1757328946"
-]
+expect draw(Pcg32.seed(42), 6).map(U32.inspect) ==
+  ["3270867926", "1795671209", "1924641435", "1143034755", "4121910957", "1757328946"]
 
 main!(host) -> host.run_stdin!(app)

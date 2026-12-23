@@ -5,11 +5,7 @@
 #
 #     faun run examples/perft.fn 3 "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"
 
-package {
-  uses: {
-    chess: "../src/chess"
-  }
-}
+package {uses: {chess: "../src/chess"}}
 
 import chess {Position, divide}
 
@@ -26,10 +22,15 @@ report(args) -> (
   Ok(lines.append("").append("Nodes searched: ${total}").join("\n"))
 )
 
-expect report(["perft", "1"].map(Str.to_utf8)) is Ok(text) & text.ends_with("Nodes searched: 20")
-expect report(["perft", "2", "4k3/8/8/8/8/8/8/4K2R w K - 0 1"].map(Str.to_utf8)) is Ok(text) & text.ends_with("Nodes searched: 66")
+expect report(["perft", "1"].map(Str.to_utf8)) is Ok(text) &
+  text.ends_with("Nodes searched: 20")
+expect report(
+  ["perft", "2", "4k3/8/8/8/8/8/8/4K2R w K - 0 1"].map(Str.to_utf8)
+) is Ok(text) &
+  text.ends_with("Nodes searched: 66")
 expect report(["perft", "x"].map(Str.to_utf8)) == Error(Malformed)
-expect report(["perft", "1", "8/8/8/8/8/8/8/8 w - - 0 1"].map(Str.to_utf8)) == Error(InvalidKings)
+expect report(["perft", "1", "8/8/8/8/8/8/8/8 w - - 0 1"].map(Str.to_utf8)) ==
+  Error(InvalidKings)
 
 main!(host) -> (
   report(host.args!()) is (

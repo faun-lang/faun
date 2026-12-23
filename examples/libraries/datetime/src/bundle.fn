@@ -13,16 +13,24 @@ export {tzdb_source}
 # TZif bytes, and each alias of `aliases`, an alias and the zone it names,
 # from the database's `release`; and the block the library's root module
 # imports and exports them by. A zone whose bytes are not TZif is named.
-tzdb_source : (Str, List((Str, List(U8))), List((Str, Str))) -> Result((Str, Str), [Malformed(Str)])
+tzdb_source :
+  (Str, List((Str, List(U8))), List((Str, Str))) -> Result((Str, Str), [Malformed(Str)])
 tzdb_source(release, zones, aliases) -> (
-  read = zones.try_map(|(name, bytes)| parse_tzif(bytes).map(|tzif| (name, tzif)).set_error(Malformed(name)))?
+  read = zones.try_map(|(name, bytes)|
+    parse_tzif(bytes).map(|tzif| (name, tzif)).set_error(Malformed(name))
+  )?
   names = zones.map(|(name, _)| name).concat(aliases.map(|(alias, _)| alias)).sort()
   identifiers = names.map(identifier)
-  listed = ["bundled_zone", "bundled_zones", "bundled_aliases"].concat(identifiers).map(|name| "  ${name},").join("\n")
+  listed = ["bundled_zone", "bundled_zones", "bundled_aliases"]
+    .concat(identifiers)
+    .map(|name| "  ${name},")
+    .join("\n")
   module = [
     header(release, zones.size(), aliases.size()).concat("export {\n${listed}\n}\n"),
     read.map(|(name, tzif)| zone_source(name, tzif)).join("\n"),
-    aliases.map(|(alias, of)| "${identifier(alias)} : TimeZone\n${identifier(alias)} = Zone(\"${alias}\", tzif_${identifier(of)})\n").join("\n"),
+    aliases.map(|(alias, of)|
+      "${identifier(alias)} : TimeZone\n${identifier(alias)} = Zone(\"${alias}\", tzif_${identifier(of)})\n"
+    ).join("\n"),
     lookup(zones.map(|(name, _)| name).sort(), aliases),
   ].join("\n")
   root = "import tzdb {\n${listed}\n}\n\nexport {\n${listed}\n}\n"
@@ -49,7 +57,9 @@ import time_zone {TimeZone.*, Tzif}
 zone_source : (Str, Tzif) -> Str
 zone_source(name, tzif) -> (
   id = identifier(name)
-  transitions = tzif.transitions.map(|it| "    {at: ${it.at}, kind: ${local_source(it.kind)}},").join("\n")
+  transitions = tzif.transitions.map(|it|
+    "    {at: ${it.at}, kind: ${local_source(it.kind)}},"
+  ).join("\n")
   [
     "${id} : TimeZone\n${id} = Zone(\"${name}\", tzif_${id})\n",
     "tzif_${id} : Tzif\ntzif_${id} = {\n  initial: ${local_source(tzif.initial)},\n  transitions: [\n${transitions}\n  ],\n  rule: ${rule_source(tzif.rule)},\n}\n",
@@ -65,11 +75,13 @@ bool_source(False) -> "False"
 
 rule_source : [NoRule, Rule(PosixTz)] -> Str
 rule_source(NoRule) -> "NoRule"
-rule_source(Rule(tz)) -> "Rule({std: ${local_source(tz.std)}, dst: ${dst_source(tz.dst)}})"
+rule_source(Rule(tz)) ->
+  "Rule({std: ${local_source(tz.std)}, dst: ${dst_source(tz.dst)}})"
 
 dst_source : [NoDst, Dst(LocalType, PosixRule, PosixRule)] -> Str
 dst_source(NoDst) -> "NoDst"
-dst_source(Dst(kind, start, end)) -> "Dst(${local_source(kind)}, ${change_source(start)}, ${change_source(end)})"
+dst_source(Dst(kind, start, end)) ->
+  "Dst(${local_source(kind)}, ${change_source(start)}, ${change_source(end)})"
 
 change_source : PosixRule -> Str
 change_source(change) -> "{day: ${day_source(change.day)}, time: ${change.time}}"
@@ -97,21 +109,25 @@ lookup(names, aliases) -> (
 
 # `text` as a string literal.
 quoted : Str -> Str
-quoted(text) -> "\"".concat(text.split("\\").join("\\\\").split("\"").join("\\\"")).concat("\"")
+quoted(text) ->
+  "\"".concat(text.split("\\").join("\\\\").split("\"").join("\\\"")).concat("\"")
 
 # `America/Port-au-Prince` as `america_port_au_prince`, `Etc/GMT+5` as
 # `etc_gmt_plus_5` and `Etc/GMT-5` as `etc_gmt_minus_5`.
 identifier : Str -> Str
 identifier(name) -> (
   bytes = name.to_utf8()
-  spelled = bytes.with_index().map(|(at, byte)| spelled_byte(byte, bytes.get(at + 1).ok_or(U8.wrap(0))))
+  spelled = bytes.with_index().map(|(at, byte)|
+    spelled_byte(byte, bytes.get(at + 1).ok_or(U8.wrap(0)))
+  )
   collapsed(spelled.join(""))
 )
 
 spelled_byte : (U8, U8) -> Str
 spelled_byte(byte, _)
   if byte >= 65 & byte <= 90 then Str.from_ascii([byte + 32]).ok_or("")
-  if (byte >= 97 & byte <= 122) | (byte >= 48 & byte <= 57) then Str.from_ascii([byte]).ok_or("")
+  if (byte >= 97 & byte <= 122) | (byte >= 48 & byte <= 57) then
+    Str.from_ascii([byte]).ok_or("")
 spelled_byte(43, _) -> "_plus_"
 spelled_byte(45, next) if next >= 48 & next <= 57 then "_minus_"
 spelled_byte(_, _) -> "_"

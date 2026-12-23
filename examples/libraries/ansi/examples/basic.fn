@@ -1,19 +1,14 @@
 # Terminal styling through the ANSI library's qualified color, style, and
 # control builders.
 
-package {
-  uses: {
-    ansi_lib: "../src/ansi"
-  }
-}
+package {uses: {ansi_lib: "../src/ansi"}}
 
 import ansi_lib {Ansi, Color, Style, Control}
 
 banner : Str -> Str
-banner(text) -> Ansi.color(
-  Ansi.style(text, [Style.bold, Style.underline]),
-  {fg: Color.bright_cyan, bg: Color.default}
-)
+banner(text) -> Ansi.color(Ansi.style(text, [Style.bold, Style.underline]), {
+  fg: Color.bright_cyan, bg: Color.default
+})
 
 app : {stdin: List(U8), *} -> Result(Str, _)
 app(input) -> (

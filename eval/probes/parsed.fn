@@ -33,7 +33,8 @@ factor(['(', *rest]) -> sum(rest)? is (
   (inner, [')', *rest]) then Ok((Group(inner), rest))
   _ then Error(Stopped)
 )
-factor([digit, *rest]) if digit.is_ascii_digit() then Ok((Number(U32.of_u8(digit - '0')), rest))
+factor([digit, *rest])
+  if digit.is_ascii_digit() then Ok((Number(U32.of_u8(digit - '0')), rest))
 factor(_) -> Error(Stopped)
 
 value : Expr -> U32
@@ -45,7 +46,18 @@ value(Add(a, b)) -> value(a) + value(b)
 # The text `seed` picks: `d+-(d+d)+d`, cut short where `seed` divides by 8.
 written : U32 -> List(U8)
 written(seed) -> (
-  text = [digit(seed), '+', '-', '(', digit(seed >> 3), '+', digit(seed >> 6), ')', '+', digit(seed >> 9)]
+  text = [
+    digit(seed),
+    '+',
+    '-',
+    '(',
+    digit(seed >> 3),
+    '+',
+    digit(seed >> 6),
+    ')',
+    '+',
+    digit(seed >> 9),
+  ]
   if seed % 8 == 0 then text.keep(6) else text
 )
 
@@ -61,7 +73,9 @@ worth(seed) -> sum(written(seed)) is (
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
-  total = List.range(n).fold(0, |total, at| (total + worth(U32.wrap(at) * 2654435761)) % 65521)
+  total = List.range(n).fold(0, |total, at|
+    (total + worth(U32.wrap(at) * 2654435761)) % 65521
+  )
   host.println!("${total}")
   host.exit!(0)
 )

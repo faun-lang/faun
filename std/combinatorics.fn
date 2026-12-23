@@ -10,9 +10,8 @@
 # `|(a, b)|`. The list pattern `|[a, b]|` would miss lists of other lengths.
 
 export {
-  permutations, permutations2,
-  combinations, combinations2, combinations3, combinations_with_replacement,
-  product, product2, product3
+  permutations, permutations2, combinations, combinations2, combinations3,
+  combinations_with_replacement, product, product2, product3,
 }
 
 # Returns all ordered selections of length `k` from the list, using each
@@ -37,7 +36,8 @@ expect permutations(["a", "b", "c"], 3).size() == 6
 permutations2 : List(a) -> List((a, a))
 permutations2(xs) -> selections(xs).flat_map(|(x, others)| others.map(|y| (x, y)))
 expect permutations2([1, 2, 3]) == [(1, 2), (1, 3), (2, 1), (2, 3), (3, 1), (3, 2)]
-expect permutations2(["home", "work"]).map(|(from, to)| "${from}->${to}") == ["home->work", "work->home"]
+expect permutations2(["home", "work"]).map(|(from, to)| "${from}->${to}") ==
+  ["home->work", "work->home"]
 expect permutations2([1]) == []
 
 # Returns all selections of length `k` in the list's order, using each
@@ -76,7 +76,9 @@ expect combinations2([1, 2, 3, 4]).count(|(a, b)| a + b == 5) == 2
 combinations3 : List(a) -> List((a, a, a))
 combinations3(xs) -> triples_onto(xs, [])
 expect combinations3([1, 2, 3, 4]) == [(1, 2, 3), (1, 2, 4), (1, 3, 4), (2, 3, 4)]
-expect combinations3([1721, 979, 366, 299, 675, 1456]).keep_if(|(a, b, c)| a + b + c == 2020) == [(979, 366, 675)]
+expect combinations3([1721, 979, 366, 299, 675, 1456]).keep_if(|(a, b, c)|
+  a + b + c == 2020
+) == [(979, 366, 675)]
 expect combinations3([1, 2]) == []
 
 # Returns all selections of length `k` in the list's order, allowing each
@@ -86,7 +88,8 @@ expect combinations3([1, 2]) == []
 # length, an empty list gives `[]`. See also `combinations`.
 combinations_with_replacement : (List(a), Nat) -> List(List(a))
 combinations_with_replacement(xs, k) -> generate(xs, k, Reused, InOrder)
-expect combinations_with_replacement([1, 2, 3], 2) == [[1, 1], [1, 2], [1, 3], [2, 2], [2, 3], [3, 3]]
+expect combinations_with_replacement([1, 2, 3], 2) ==
+  [[1, 1], [1, 2], [1, 3], [2, 2], [2, 3], [3, 3]]
 expect combinations_with_replacement(["vanilla", "mint"], 3).size() == 4
 expect combinations_with_replacement([1], 3) == [[1, 1, 1]]
 
@@ -121,7 +124,8 @@ expect product2([1], [0].drop(1)) == []
 # The first list's elements vary slowest. See also `product2`.
 product3 : (List(a), List(b), List(c)) -> List((a, b, c))
 product3(xs, ys, zs) -> xs.flat_map(|x| ys.flat_map(|y| zs.map(|z| (x, y, z))))
-expect product3([1, 2], ["a"], [True, False]) == [(1, "a", True), (1, "a", False), (2, "a", True), (2, "a", False)]
+expect product3([1, 2], ["a"], [True, False]) ==
+  [(1, "a", True), (1, "a", False), (2, "a", True), (2, "a", False)]
 expect product3([0, 1], [0, 1], [0, 1]).size() == 8
 
 Reuse : [Once, Reused]
@@ -129,7 +133,8 @@ Arrangement : [InOrder, AnyOrder]
 
 generate : (List(a), Nat, Reuse, Arrangement) -> List(List(a))
 generate(_, 0, _, _) -> [[]]
-generate(xs, count, reuse, order) -> walk(choices(xs, reuse, order), count - 1, reuse, order)
+generate(xs, count, reuse, order) ->
+  walk(choices(xs, reuse, order), count - 1, reuse, order)
 
 # Each choice extended by every shorter selection from what it leaves.
 walk : (List((a, List(a))), Nat, Reuse, Arrangement) -> List(List(a))
@@ -161,9 +166,12 @@ suffixes([head, *tail]) -> suffixes(tail).prepend((head, tail))
 # Passing the result along keeps every call last, so these are loops.
 pairs_onto : (List(a), List((a, a))) -> List((a, a))
 pairs_onto([], out) -> out
-pairs_onto([x, *rest], out) -> pairs_onto(rest, rest.fold(out, |pairs, y| pairs.append((x, y))))
+pairs_onto([x, *rest], out) ->
+  pairs_onto(rest, rest.fold(out, |pairs, y| pairs.append((x, y))))
 
 triples_onto : (List(a), List((a, a, a))) -> List((a, a, a))
 triples_onto([], out) -> out
 triples_onto([x, *rest], out) ->
-  triples_onto(rest, pairs_onto(rest, []).fold(out, |triples, (y, z)| triples.append((x, y, z))))
+  triples_onto(
+    rest, pairs_onto(rest, []).fold(out, |triples, (y, z)| triples.append((x, y, z)))
+  )

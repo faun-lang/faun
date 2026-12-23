@@ -4,7 +4,9 @@
 import std {Succ}
 import shared.types {Entry, Kind, Info, OpenError, ListError, InspectError, CloseError}
 import system {open!}
-import calls {Handle, outcome, opened, path, is_passing, open_error, close_error, directory_error}
+import calls {
+  Handle, outcome, opened, path, is_passing, open_error, close_error, directory_error
+}
 
 export {Directories.*, Directory}
 
@@ -92,26 +94,32 @@ opening!(path, tries) -> (
 
 opening_again! : (List(U8), Nat, Result(Handle, Nat)) => Result(Directory, OpenError)
 opening_again!(_, _, Ok(handle)) -> Ok(Directory(handle))
-opening_again!(path, Succ(tries), Error(code)) if is_passing(code) then opening!(path, tries)
+opening_again!(path, Succ(tries), Error(code))
+  if is_passing(code) then opening!(path, tries)
 opening_again!(_, _, Error(code)) -> Error(open_error(code))
 
 # Open `path` in `directory`, as `opening!` does beneath where the program
 # runs.
 opening_in! : (Handle, List(U8), Nat) => Result(Directory, OpenError)
 opening_in!(directory, path, tries) -> (
-  opening_in_again!(directory, path, tries, opened(directory.open_in!(path, entry_flags)))
+  opening_in_again!(
+    directory, path, tries, opened(directory.open_in!(path, entry_flags))
+  )
 )
 
-opening_in_again! : (Handle, List(U8), Nat, Result(Handle, Nat)) => Result(Directory, OpenError)
+opening_in_again! :
+  (Handle, List(U8), Nat, Result(Handle, Nat)) => Result(Directory, OpenError)
 opening_in_again!(_, _, _, Ok(handle)) -> Ok(Directory(handle))
-opening_in_again!(directory, path, Succ(tries), Error(code)) if is_passing(code) then opening_in!(directory, path, tries)
+opening_in_again!(directory, path, Succ(tries), Error(code))
+  if is_passing(code) then opening_in!(directory, path, tries)
 opening_in_again!(_, _, _, Error(code)) -> Error(open_error(code))
 
 # `name` as the system reads it, where it is one part of a name.
 component : Str -> Result(List(U8), [Escapes, Malformed])
 component(name)
   if name == ".." then Error(Escapes)
-  if name == "" | name == "." | name.to_utf8().any(|byte| byte == '/' | byte == 0) then Error(Malformed)
+  if name == "" | name == "." | name.to_utf8().any(|byte| byte == '/' | byte == 0) then
+    Error(Malformed)
   else Ok(name.to_utf8().append(0))
 expect component("a.txt") == Ok("a.txt".to_utf8().append(0))
 expect component("..") == Error(Escapes)
@@ -167,11 +175,14 @@ record(bytes, at) -> (
   length = byte_at(bytes, at + 16) + 256 * byte_at(bytes, at + 17)
   next = if length < 20 then bytes.size() else at + length
   named = bytes.keep(next).drop(at + 19)
-  name = Str.from_utf8(named.keep(named.find_index(|byte| byte == 0).ok_or(named.size())))?
+  name = Str.from_utf8(named.keep(
+    named.find_index(|byte| byte == 0).ok_or(named.size())
+  ))?
   Ok({name, code: byte_at(bytes, at + 18), next})
 )
 expect record(dirent("a.fire", 8), 0) == Ok({name: "a.fire", code: 8, next: 32})
-expect record(dirent("b", 4).concat(dirent("..", 0)), 24) == Ok({name: "..", code: 0, next: 48})
+expect record(dirent("b", 4).concat(dirent("..", 0)), 24) ==
+  Ok({name: "..", code: 0, next: 48})
 expect record(dirent("x", 10).concat([0, 0]), 0).map(|found| found.next) == Ok(24)
 expect record(dirent_bytes([102, 255], 8), 0) == Error(InvalidUtf8)
 expect record([1, 2, 3], 0).map(|found| found.next) == Ok(3)
@@ -211,7 +222,9 @@ inspected!(directory, path) -> (
 # A `struct stat`'s kind, from the type bits of `st_mode` at 24, and its
 # `st_size` at 48.
 info : List(U8) -> Info
-info(stat) -> {kind: stat_kind(little_endian(stat, 24, 4) & 61440), size: little_endian(stat, 48, 8)}
+info(stat) -> {
+  kind: stat_kind(little_endian(stat, 24, 4) & 61440), size: little_endian(stat, 48, 8)
+}
 expect info(stat_of(33188, 5050)) == {kind: Regular, size: 5050}
 expect info(stat_of(16877, 4096)) == {kind: Folder, size: 4096}
 expect info(stat_of(41471, 9)) == {kind: Link, size: 9}
@@ -238,4 +251,6 @@ stat_kind(_) -> Special
 
 # The little-endian number of `count` bytes at `at`.
 little_endian : (List(U8), Nat, Nat) -> Nat
-little_endian(bytes, at, count) -> List.range(count).fold(U64.zero, |word, k| word | (U64.wrap(byte_at(bytes, at + k)) << (8 * k))).to_nat()
+little_endian(bytes, at, count) -> List.range(count)
+  .fold(U64.zero, |word, k| word | (U64.wrap(byte_at(bytes, at + k)) << (8 * k)))
+  .to_nat()

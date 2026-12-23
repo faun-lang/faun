@@ -4,7 +4,11 @@
 import shared.types {OutputMode.*, OpenError, ReadError, WriteError, CloseError}
 import system {Opened.*, Stream.*}
 
-export {Handle, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, path, Access.*, flags, rights, open_error, read_error, write_error, close_error}
+export {
+  Handle, input, output, errors, longest_read, longest_append, outcome, opened,
+  is_passing, path, Access.*, flags, rights, open_error, read_error, write_error,
+  close_error,
+}
 
 # Something open, until it is closed: what the system opened, with what is
 # made of its routines, as streams and files use it.

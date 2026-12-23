@@ -3,21 +3,19 @@
 # `steps` steps from one, each step doubling the digits; returning the
 # digits of each denominator and their first decimals.
 
-package {
-  uses: {
-    rational: "../src/rational"
-  }
-}
+package {uses: {rational: "../src/rational"}}
 
 import rational {Rational}
 
 harmonic : Nat -> Rational
-harmonic(n) -> List.range(n).fold(Rational.zero, |sum, k| sum + Rational.of_nat(k + 1).recip())
+harmonic(n) ->
+  List.range(n).fold(Rational.zero, |sum, k| sum + Rational.of_nat(k + 1).recip())
 
 # `x` after `steps` of Newton's method for `x * x = 2`.
 root_two : (Rational, Nat) -> Rational
 root_two(x, 0) -> x
-root_two(x, steps) -> root_two((x + Rational.of_nat(2) / x) / Rational.of_nat(2), steps - 1)
+root_two(x, steps) ->
+  root_two((x + Rational.of_nat(2) / x) / Rational.of_nat(2), steps - 1)
 
 Tally = {harmonic: Str, digits: Nat, root: Str, root_digits: Nat}
 
@@ -27,9 +25,15 @@ app({args}) -> (
   steps = Nat.from_utf8(args.get(2).ok_or("10".to_utf8()))?
   h = harmonic(n)
   r = root_two(Rational.one, steps)
-  Ok({harmonic: h.to_fixed(6), digits: h.den().inspect().size(), root: r.to_fixed(12), root_digits: r.den().inspect().size()})
+  Ok({
+    harmonic: h.to_fixed(6),
+    digits: h.den().inspect().size(),
+    root: r.to_fixed(12),
+    root_digits: r.den().inspect().size(),
+  })
 )
 
 main!(host) -> host.run!(app)
 
-expect app({args: ["harmonic", "10", "1"].map(Str.to_utf8)}) == Ok({harmonic: "2.928968", digits: 4, root: "1.500000000000", root_digits: 1})
+expect app({args: ["harmonic", "10", "1"].map(Str.to_utf8)}) ==
+  Ok({harmonic: "2.928968", digits: 4, root: "1.500000000000", root_digits: 1})

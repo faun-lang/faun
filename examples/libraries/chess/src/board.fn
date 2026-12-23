@@ -67,7 +67,9 @@ Board : Sets.(
   piece_at(board, square) -> (
     if !board.occupied().contains(square) return Error(Empty)
     color = if board.by_color(White).contains(square) then White else Black
-    role = [Pawn, Knight, Bishop, Rook, Queen, King].find(|role| board.by_role(role).contains(square)).set_error(Empty)?
+    role = [Pawn, Knight, Bishop, Rook, Queen, King]
+      .find(|role| board.by_role(role).contains(square))
+      .set_error(Empty)?
     Ok(Piece(color, role))
   )
   expect Board.empty.put(E1, Piece(White, King)).piece_at(E1) == Ok(Piece(White, King))
@@ -78,7 +80,9 @@ Board : Sets.(
   put : (Board, Square, Piece) -> Board
   put(board, square, Piece(color, role)) -> (
     Board(sets) = board.remove(square)
-    sided = if color == White then {white: sets.white.with(square), *sets} else {black: sets.black.with(square), *sets}
+    sided =
+      if color == White then {white: sets.white.with(square), *sets}
+      else {black: sets.black.with(square), *sets}
     Board(with_role(sided, role, square))
   )
   expect Board.empty.put(A1, Piece(White, Rook)).pieces() == [(A1, Piece(White, Rook))]
@@ -99,16 +103,18 @@ Board : Sets.(
 
   # Every piece on the board and its square, `a1` first.
   pieces : Board -> List((Square, Piece))
-  pieces(board) -> board.occupied().squares().flat_map(|square| board.piece_at(square) is (
-    Ok(piece) then [(square, piece)]
-    Error(Empty) then []
-  ))
+  pieces(board) ->
+    board.occupied().squares().flat_map(|square| board.piece_at(square) is (
+      Ok(piece) then [(square, piece)]
+      Error(Empty) then []
+    ))
   expect Board.start.pieces().size() == 32
 
   # Where `color`'s king stands. A position always has one; a board
   # without one returns `a1`.
   king : (Board, Color) -> Square
-  king(board, color) -> (board.by_color(color) & board.by_role(King)).squares().first().ok_or(A1)
+  king(board, color) ->
+    (board.by_color(color) & board.by_role(King)).squares().first().ok_or(A1)
   expect Board.start.king(Black).name() == "e8"
 
   # The squares the piece on `square` attacks: those it could take a piece
@@ -135,8 +141,15 @@ Board : Sets.(
       (knight_attacks(square) & board.by_role(Knight)) |
         (king_attacks(square) & board.by_role(King)) |
         (pawn_attacks(!by, square) & board.by_role(Pawn)) |
-        (sliding(Direction.straight, square, occupied) & (board.by_role(Rook) | board.by_role(Queen))) |
-        (sliding(Direction.diagonal, square, occupied) & (board.by_role(Bishop) | board.by_role(Queen))))
+        (
+          sliding(Direction.straight, square, occupied) &
+            (board.by_role(Rook) | board.by_role(Queen))
+        ) |
+        (
+          sliding(Direction.diagonal, square, occupied) &
+            (board.by_role(Bishop) | board.by_role(Queen))
+        )
+    )
   )
   expect Board.start.attackers(F3, White).squares() == [G1, E2, G2]
 
@@ -152,11 +165,13 @@ Board : Sets.(
   start = (
     back = [Rook, Knight, Bishop, Queen, King, Bishop, Knight, Rook]
     middle = List.repeat(Error(Empty), 32)
-    of_cells(back.map(|role| Ok(Piece(White, role)))
-      .concat(List.repeat(Ok(Piece(White, Pawn)), 8))
-      .concat(middle)
-      .concat(List.repeat(Ok(Piece(Black, Pawn)), 8))
-      .concat(back.map(|role| Ok(Piece(Black, role)))))
+    of_cells(
+      back.map(|role| Ok(Piece(White, role)))
+        .concat(List.repeat(Ok(Piece(White, Pawn)), 8))
+        .concat(middle)
+        .concat(List.repeat(Ok(Piece(Black, Pawn)), 8))
+        .concat(back.map(|role| Ok(Piece(Black, role)))),
+    )
   )
   expect Board.start.to_fen() == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
 
@@ -170,7 +185,8 @@ Board : Sets.(
     cells = rows.reverse().try_map(row)?
     Ok(of_cells(cells.flatten()))
   )
-  expect Board.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR") == Ok(Board.start)
+  expect Board.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR") ==
+    Ok(Board.start)
   expect Board.from_fen("8/8/8/8/8/8/8/9") == Error(InvalidBoard)
   expect Board.from_fen("8/8/8/8/8/8/8/7") == Error(InvalidBoard)
   expect Board.from_fen("8/8/8/8/8/8/8") == Error(InvalidBoard)
@@ -184,7 +200,8 @@ Board : Sets.(
       .map(|rank| written(cells.drop(rank * 8).keep(8), 0, []))
       .join("/")
   )
-  expect Board.empty.put(E1, Piece(White, King)).put(E8, Piece(Black, King)).to_fen() == "4k3/8/8/8/8/8/8/4K3"
+  expect Board.empty.put(E1, Piece(White, King)).put(E8, Piece(Black, King)).to_fen() ==
+    "4k3/8/8/8/8/8/8/4K3"
 
   equals : (Board, Board) -> Bool
 )
@@ -224,13 +241,23 @@ expect knight_attacks(A1).squares() == [C2, B3]
 expect knight_attacks(D4).count() == 8
 
 knight_table : List(Bitboard)
-knight_table = List.range(64).map(|n| [
-  (North, NorthWest), (North, NorthEast), (East, NorthEast), (East, SouthEast),
-  (South, SouthEast), (South, SouthWest), (West, SouthWest), (West, NorthWest),
-].fold(Bitboard.empty, |jumps, (first, second)| step(Square.at(n), first).try_map(|middle| step(middle, second)) is (
-  Ok(landing) then jumps.with(landing)
-  Error(OffBoard) then jumps
-)))
+knight_table = List.range(64).map(|n|
+  [
+    (North, NorthWest),
+    (North, NorthEast),
+    (East, NorthEast),
+    (East, SouthEast),
+    (South, SouthEast),
+    (South, SouthWest),
+    (West, SouthWest),
+    (West, NorthWest),
+  ].fold(Bitboard.empty, |jumps, (first, second)|
+    step(Square.at(n), first).try_map(|middle| step(middle, second)) is (
+      Ok(landing) then jumps.with(landing)
+      Error(OffBoard) then jumps
+    )
+  )
+)
 
 # The squares a king on `square` attacks, evaluated once for every
 # square: one step any way.
@@ -239,24 +266,28 @@ king_attacks(square) -> king_table.get(square.index()).ok_or(Bitboard.empty)
 expect king_attacks(A1).squares() == [B1, A2, B2]
 
 king_table : List(Bitboard)
-king_table = List.range(64).map(|n| Direction.all.fold(Bitboard.empty, |near, way| step(Square.at(n), way) is (
-  Ok(next) then near.with(next)
-  Error(OffBoard) then near
-)))
+king_table = List.range(64).map(|n|
+  Direction.all.fold(Bitboard.empty, |near, way| step(Square.at(n), way) is (
+    Ok(next) then near.with(next)
+    Error(OffBoard) then near
+  ))
+)
 
 # The squares a pawn of `color` on `square` attacks: one step forward to
 # either side.
 pawn_attacks : (Color, Square) -> Bitboard
-pawn_attacks(color, square) -> pawn_captures(color).fold(Bitboard.empty, |taken, way| step(square, way) is (
-  Ok(next) then taken.with(next)
-  Error(OffBoard) then taken
-))
+pawn_attacks(color, square) ->
+  pawn_captures(color).fold(Bitboard.empty, |taken, way| step(square, way) is (
+    Ok(next) then taken.with(next)
+    Error(OffBoard) then taken
+  ))
 expect pawn_attacks(Black, E5).squares() == [D4, F4]
 
 # The squares a slider on `square` reaches along each of `ways`: every
 # square to the first piece of `occupied` in the way, and that piece's.
 sliding : (List(Direction), Square, Bitboard) -> Bitboard
-sliding(ways, square, occupied) -> ways.fold(Bitboard.empty, |reached, way| reached | ray(square, way, occupied))
+sliding(ways, square, occupied) ->
+  ways.fold(Bitboard.empty, |reached, way| reached | ray(square, way, occupied))
 expect sliding(Direction.straight, A1, Board.start.occupied()).squares() == [B1, A2]
 
 # The squares from `square` the way `way` points, to the first piece of
@@ -282,7 +313,8 @@ pawn_captures(Black) -> [SouthWest, SouthEast]
 row : Str -> Result(List(Result(Piece, [Empty])), [InvalidBoard])
 row(text) -> (
   cells = text.to_utf8().try_fold([], |cells, letter| (
-    if letter >= '1' & letter <= '8' return Ok(cells.concat(List.repeat(Error(Empty), (letter - '0').to_nat())))
+    if letter >= '1' & letter <= '8' return
+      Ok(cells.concat(List.repeat(Error(Empty), (letter - '0').to_nat())))
     piece = piece_of_letter(letter).set_error(InvalidBoard)?
     Ok(cells.append(Ok(piece)))
   ))?
@@ -294,7 +326,8 @@ row(text) -> (
 written : (List(Result(Piece, [Empty])), Nat, List(U8)) -> Str
 written([], empty, out) -> Str.from_ascii(counted(empty, out)).ok_or("")
 written([Error(Empty), *rest], empty, out) -> written(rest, empty + 1, out)
-written([Ok(piece), *rest], empty, out) -> written(rest, 0, counted(empty, out).append(piece_letter(piece)))
+written([Ok(piece), *rest], empty, out) ->
+  written(rest, 0, counted(empty, out).append(piece_letter(piece)))
 
 # `out` with the count of `empty` squares written after it, where there
 # are any.

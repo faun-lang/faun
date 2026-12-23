@@ -13,8 +13,12 @@ main!(host) -> (
   )
   v157 = v140
   v158 = (
-    b163 = (if v125 then List.range(n).map(|x164| v157) else List.repeat(U8.wrap(0), 0)).contains(U8.wrap(0))
-    List.repeat(List.repeat(U32.wrap(0), 0), 0).find(|x166| b163).ok_or(List.repeat(U32.wrap(0), 0))
+    b163 = (
+      if v125 then List.range(n).map(|x164| v157) else List.repeat(U8.wrap(0), 0)
+    ).contains(U8.wrap(0))
+    List.repeat(List.repeat(U32.wrap(0), 0), 0)
+      .find(|x166| b163)
+      .ok_or(List.repeat(U32.wrap(0), 0))
   )
   p4 = v158
   host.println!("${p4}")

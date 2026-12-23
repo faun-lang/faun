@@ -12,15 +12,9 @@
 
 package {}
 
-import parse {
-  ArgSpec,
-  spec_long,
-  scan_flag_spec, scan_value_spec,
-  collect_rest
-}
+import parse {ArgSpec, spec_long, scan_flag_spec, scan_value_spec, collect_rest}
 import help {
-  HelpValue, HelpItem,
-  spec_metavar, help_option, help_min, help_requested, render_help
+  HelpValue, HelpItem, spec_metavar, help_option, help_min, help_requested, render_help
 }
 
 export {Args, Match, Opt, ParsedArg, ArgError}
@@ -31,11 +25,7 @@ ArgError = [Help(Str), Invalid(Str)]
 # shape its help entry renders, and the argv positions it claimed.
 OptionDoc = {spec: ArgSpec, shape: HelpValue, claims: List(Nat)}
 
-Match(a) : [
-  Matched(a, List(Nat)),
-  Failed(Str),
-  Documented(Match(a), HelpItem)
-].(
+Match(a) : [Matched(a, List(Nat)), Failed(Str), Documented(Match(a), HelpItem)].(
   # A builder, `Match.sequence.{verbose: …, count: …}`, pairs its fields in
   # the order written, so help lists the options in that order. Documentation
   # wrappers preserve every declaration even when ordinary parsing has failed.
@@ -122,11 +112,7 @@ Opt : ArgSpec.(
 # All option kinds converge on one first-order state before applying required,
 # optional, or defaulted cardinality. This keeps those three policies generic
 # rather than repeating them in every public builder.
-ParsedArg(a) : [
-  Omitted(OptionDoc),
-  Value(a, OptionDoc),
-  Failed(Str, OptionDoc)
-].(
+ParsedArg(a) : [Omitted(OptionDoc), Value(a, OptionDoc), Failed(Str, OptionDoc)].(
   # Requires an option to be present and valid.
   arg : ParsedArg(a) -> Match(a)
   arg(Omitted(doc)) -> lost(doc, Required, missing(doc))

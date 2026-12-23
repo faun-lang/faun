@@ -23,7 +23,9 @@ Nat : [Zero, Succ(Nat)].(
   expect Nat.from_str("+7") == Ok(7)
   expect Nat.from_str("-1") == Error(Malformed)
 
-  expect [0, 1, 18446744073709551616, 2.pow(200)].all(|n| Nat.from_str(n.inspect()) == Ok(n))
+  expect [0, 1, 18446744073709551616, 2.pow(200)].all(|n|
+    Nat.from_str(n.inspect()) == Ok(n)
+  )
   expect Nat.from_str("+") == Error(Malformed)
   expect Nat.from_str("++7") == Error(Malformed)
   expect Nat.from_str(" 1") == Error(Malformed)
@@ -39,7 +41,9 @@ Nat : [Zero, Succ(Nat)].(
   expect Nat.from_utf8([]) == Error(Malformed)
   expect Nat.from_utf8("１２".to_utf8()) == Error(Malformed)
 
-  expect [0, 1, 18446744073709551616, 2.pow(200)].all(|n| Nat.from_utf8(n.inspect().to_utf8()) == Ok(n))
+  expect [0, 1, 18446744073709551616, 2.pow(200)].all(|n|
+    Nat.from_utf8(n.inspect().to_utf8()) == Ok(n)
+  )
   expect Nat.from_utf8([48, 55]) == Ok(7)
   expect Nat.from_utf8([43, 55]) == Ok(7)
   expect Nat.from_utf8([43]) == Error(Malformed)
@@ -271,13 +275,15 @@ nat_unsigned(digits) -> nat_digits(digits, 0)
 
 nat_digits : (List(U8), Nat) -> Result(Nat, [Malformed])
 nat_digits([], value) -> Ok(value)
-nat_digits([byte, *rest], value) if byte.is_ascii_digit() then nat_digits(rest, value * 10 + (byte.to_nat() - '0'))
+nat_digits([byte, *rest], value)
+  if byte.is_ascii_digit() then nat_digits(rest, value * 10 + (byte.to_nat() - '0'))
 nat_digits(_, _) -> Error(Malformed)
 
 and_bits : (Nat, Nat, Nat, Nat) -> Nat
 and_bits(0, _, _, built) -> built
 and_bits(_, 0, _, built) -> built
-and_bits(a, b, place, built) -> and_bits(a / 2, b / 2, place * 2, built + a % 2 * (b % 2) * place)
+and_bits(a, b, place, built) ->
+  and_bits(a / 2, b / 2, place * 2, built + a % 2 * (b % 2) * place)
 
 or_bits : (Nat, Nat, Nat, Nat) -> Nat
 or_bits(0, b, place, built) -> built + b * place
@@ -290,7 +296,8 @@ or_bits(a, b, place, built) -> (
 xor_bits : (Nat, Nat, Nat, Nat) -> Nat
 xor_bits(0, b, place, built) -> built + b * place
 xor_bits(a, 0, place, built) -> built + a * place
-xor_bits(a, b, place, built) -> xor_bits(a / 2, b / 2, place * 2, built + (a + b) % 2 * place)
+xor_bits(a, b, place, built) ->
+  xor_bits(a / 2, b / 2, place * 2, built + (a + b) % 2 * place)
 
 pow_into : (Nat, Nat, Nat) -> Nat
 pow_into(_, 0, built) -> built
@@ -329,9 +336,13 @@ expect Nat.from_str("").is_error() & Nat.from_str("12a").is_error()
 expect (0 & 7) == 0 & (0 | 7) == 7 & (7 ^ 7) == 0 & (5 | 0) == 5
 expect (1267650600228229401496703205376 | 1) == 1267650600228229401496703205377
 expect 1.shift_left(100) == 1267650600228229401496703205376 & 0.shift_left(9) == 0
-expect (40007.shift_right(10) & 7) == 7 & 40007.shift_right(13) == 4 & 5.shift_right(3) == 0
+expect (40007.shift_right(10) & 7) == 7 &
+  40007.shift_right(13) == 4 &
+  5.shift_right(3) == 0
 expect 2.pow(0) == 1 & 3.pow(5) == 243 & 0.pow(3) == 0
 expect Nat.gcd(0, 7) == 7 & Nat.gcd(7, 0) == 7 & Nat.gcd(1, 9) == 1 & Nat.gcd(9, 1) == 1
 expect Nat.gcd(18, 12) == 6 & Nat.gcd(9, 9) == 9 & Nat.gcd(35, 64) == 1
-expect Nat.gcd(1267650600228229401496703205376, 3541774862152233910272) == 1180591620717411303424
-expect Nat.gcd(618970019642690137449562111, 18446744073709551616) == 1 & Nat.gcd(110680464442257309696, 166020696663385964544) == 55340232221128654848
+expect Nat.gcd(1267650600228229401496703205376, 3541774862152233910272) ==
+  1180591620717411303424
+expect Nat.gcd(618970019642690137449562111, 18446744073709551616) == 1 &
+  Nat.gcd(110680464442257309696, 166020696663385964544) == 55340232221128654848

@@ -11,7 +11,16 @@ package {
 }
 
 import shared.types {dbg_hidden}
-import system {peek8!, peek16!, peek32!, poke8!, poke16!, poke32!, wait_interrupt!: system_wait_interrupt!, exit!: system_exit!}
+import system {
+  peek8!,
+  peek16!,
+  peek32!,
+  poke8!,
+  poke16!,
+  poke32!,
+  wait_interrupt!: system_wait_interrupt!,
+  exit!: system_exit!,
+}
 
 export {Host.*, Led, Timer, Pins.*, Pin, Pull.*, Input, Output, Source.*, Bus}
 
@@ -225,7 +234,8 @@ ticked!(_) -> (
 milliseconds : Duration -> U32
 milliseconds(duration)
   if duration <= Duration.zero then 0
-  else U32.from_nat((duration.to_nanoseconds().abs() + 999999) / 1000000).ok_or(0xFFFFFFFF)
+  else
+    U32.from_nat((duration.to_nanoseconds().abs() + 999999) / 1000000).ok_or(0xFFFFFFFF)
 
 pause! : U32 => {}
 pause!(milliseconds) -> (
@@ -245,7 +255,12 @@ ticks!(left) -> (
 ready! : (List(Source(c)), U32, U32) => c
 ready!(sources, soonest, elapsed) -> (
   poke32!(interrupt_pending_clear, line_interrupt)
-  finish!(sources, soonest, elapsed, first_ready(sources, peek32!(line_changed), elapsed >= soonest, elapsed))
+  finish!(
+    sources,
+    soonest,
+    elapsed,
+    first_ready(sources, peek32!(line_changed), elapsed >= soonest, elapsed),
+  )
 )
 
 finish! : (List(Source(c)), U32, U32, Readiness(c)) => c
@@ -259,16 +274,21 @@ finish!(sources, soonest, elapsed, Waiting) -> (
 
 # The first time in the sources, found once rather than at every tick.
 soonest : List(Source(c)) -> U32
-soonest(sources) -> sources.fold(0xFFFFFFFF, |found, source| if source is After(within, _) then found.min(milliseconds(within)) else found)
+soonest(sources) -> sources.fold(0xFFFFFFFF, |found, source|
+  if source is After(within, _) then found.min(milliseconds(within)) else found
+)
 
 # The first source that is ready, and the line it is done with.
 Readiness(c) : [Ready(U32, c), Waiting]
 
 first_ready : (List(Source(c)), U32, Bool, U32) -> Readiness(c)
 first_ready([], _, _, _) -> Waiting
-first_ready([Changed(Input(pin), value), *_], changed, _, _) if changed.and(bit(pin.line)) != 0 then Ready(bit(pin.line), value)
-first_ready([After(within, value), *_], _, True, elapsed) if elapsed >= milliseconds(within) then Ready(0, value)
-first_ready([_, *rest], changed, is_time_up, elapsed) -> first_ready(rest, changed, is_time_up, elapsed)
+first_ready([Changed(Input(pin), value), *_], changed, _, _)
+  if changed.and(bit(pin.line)) != 0 then Ready(bit(pin.line), value)
+first_ready([After(within, value), *_], _, True, elapsed)
+  if elapsed >= milliseconds(within) then Ready(0, value)
+first_ready([_, *rest], changed, is_time_up, elapsed) ->
+  first_ready(rest, changed, is_time_up, elapsed)
 
 # Only a wait for a time wakes the processor to count it.
 is_timed : Source(c) -> Bool

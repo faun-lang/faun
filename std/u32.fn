@@ -43,7 +43,9 @@ U32 : Nat.(
   expect U32.from_utf8("4294967296".to_utf8()) == Error(TooBig)
   expect U32.from_utf8("4294967296x".to_utf8()) == Error(Malformed)
 
-  expect [0, 1, 4294967295].all(|value| U32.from_utf8(value.inspect().to_utf8()) == Ok(value))
+  expect [0, 1, 4294967295].all(|value|
+    U32.from_utf8(value.inspect().to_utf8()) == Ok(value)
+  )
   expect U32.from_utf8("4294967295".to_utf8()) == Ok(4294967295)
   expect U32.from_utf8([]) == Error(Malformed)
   expect U32.from_utf8("+".to_utf8()) == Error(Malformed)
@@ -322,9 +324,9 @@ U32 : Nat.(
   of_le_bytes : (U8, U8, U8, U8) -> U32
   of_le_bytes(a, b, c, d) ->
     of_u8(a) |
-    shift_left(of_u8(b), 8) |
-    shift_left(of_u8(c), 16) |
-    shift_left(of_u8(d), 24)
+      shift_left(of_u8(b), 8) |
+      shift_left(of_u8(c), 16) |
+      shift_left(of_u8(d), 24)
   expect U32.of_le_bytes(0x78, 0x56, 0x34, 0x12) == 0x12345678
 
   # Returns the word's 4 bytes, least significant first.
@@ -391,7 +393,8 @@ u32_checked([], value) -> Ok(value)
 u32_checked([byte, *rest], value) -> (
   digit = byte - '0'
   if 9 < digit return Error(Malformed)
-  if value < 429496729 | (value == 429496729 & digit <= 5) then u32_checked(rest, value * 10 + U32.of_u8(digit))
+  if value < 429496729 | (value == 429496729 & digit <= 5) then
+    u32_checked(rest, value * 10 + U32.of_u8(digit))
   if rest.all(.is_ascii_digit()) then Error(TooBig)
   else Error(Malformed)
 )

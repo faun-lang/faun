@@ -10,12 +10,12 @@ T1 : [A1, D1(T1)]
 h2 : (T1) -> List(Nat)
 h2(A1) -> []
 h2(D1(f)) -> (
-    r = h2(f)
-    r.concat([(r is (
-      [h, *t] if False then 0
-      _ then 0
-    ))])
-  )
+  r = h2(f)
+  r.concat([(r is (
+    [h, *t] if False then 0
+    _ then 0
+  ))])
+)
 
 main!(host) -> (
   args = host.args!()
