@@ -416,6 +416,12 @@ impl Rewrite<'_> {
         if builds.evaluates && !sole {
             return None;
         }
+        if outer
+            .iter()
+            .any(|arm| self.repeats_a_call(arm, &builds.reached))
+        {
+            return None;
+        }
         let repeated = self.repeated(&builds.reached, site.locals.len());
         if repeated.len() > COPIED {
             return None;
@@ -444,6 +450,18 @@ impl Rewrite<'_> {
             .iter()
             .all(|arm| self.program.fields(arm.ctor).is_empty())
             || matches!(outer, [arm] if self.program.fields(arm.ctor).len() == 1)
+    }
+
+    /// Whether `arm` is reached twice and calls a definition with a body
+    /// first thing, seen without reading what the arm goes on to.
+    fn repeats_a_call(&self, arm: &Arm, reached: &[Build]) -> bool {
+        let bindings = self.program.bindings(arm.body.bindings);
+        reached
+            .iter()
+            .filter(|build| build.arm == *arm)
+            .nth(1)
+            .is_some()
+            && bindings.iter().any(|&expr| self.calls_a_body(expr))
     }
 
     /// Each expression written again where the arms `reached`, whose fields
