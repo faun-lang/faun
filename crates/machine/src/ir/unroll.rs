@@ -11,7 +11,9 @@
 //! [`MOST_ROUNDS`], and the rounds together hold at most [`MOST_WRITTEN`]
 //! instructions that writing them out does not fold away. One holding
 //! another loop is left as it is. What the rounds add to a list one after
-//! another still finds room once: see [`super::reserved`].
+//! another still finds room once: see [`super::reserved`]. A list that more
+//! is then put in front of or built round is left to its loop, which finds
+//! the room for that too.
 //!
 //! `range(9).all(fits)` also leaves at the first index that does not fit,
 //! which only the running program finds. The rounds after such a test are
@@ -21,7 +23,7 @@
 //! if fits(0) then (if fits(1) then ... else false) else false
 //! ```
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::model::{Exit, Terminator, wrap};
 use super::rewrite::{self, Pass, Rebuild};
@@ -48,9 +50,11 @@ pub(super) fn unroll(source: &Program) -> Option<Program> {
             constants[source.values(*results)[0].index()] = Some(value);
         }
     }
+    let extended = extended(source);
     let mut rounds = HashMap::default();
-    for op in &source.ops {
+    for (op, &results) in source.ops.iter().zip(&source.results) {
         if let Op::Loop { initial, body } = *op
+            && !(source.values(results).iter()).any(|result| extended.contains(result))
             && let Some(taken) = Counted::new(source, &constants).rounds(initial, body)
         {
             rounds.insert(body, taken);
@@ -60,6 +64,22 @@ pub(super) fn unroll(source: &Program) -> Option<Program> {
         return None;
     }
     Some(rewrite::rebuild(source, &mut Unroll { rounds }))
+}
+
+/// The lists put behind another element, or copied into a longer one.
+fn extended(source: &Program) -> HashSet<ValueId> {
+    source
+        .ops
+        .iter()
+        .filter_map(|op| match *op {
+            Op::BufferPush { operands, .. } => source.values(operands).get(..1),
+            Op::BufferConcat { operands, .. } => Some(source.values(operands)),
+            _ => None,
+        })
+        .flatten()
+        .copied()
+        .filter(|&value| source.class(value).is_buffer())
+        .collect()
 }
 
 /// What a deciding branch does in one round.

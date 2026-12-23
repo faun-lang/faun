@@ -205,6 +205,59 @@ fn writes_out_a_loop_adding_to_a_list() {
     }
 }
 
+/// Three numbers added to a list in a loop, and one more put after them, or
+/// before them where `front`. Answers the first and the last.
+fn building_round(front: bool) -> Program {
+    use super::test_support::BUFFERS;
+    use super::{BufferPosition, BufferSlice};
+    let (mut p, main) = super::test_support::program("main");
+    p.define(main, |b, _| {
+        let shape = b.shape(&[Class::Word]);
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let [zero, one, three, nine] = [0, 1, 3, 9].map(|value| b.constant(Class::Word, value));
+        let state = [empty, zero, zero];
+        let classes = [Class::Buffer(BUFFERS), Class::Word];
+        let built = b.loop_(&state, &classes, |b, state| {
+            let done = b.compare(Relation::Equal, state[2], three);
+            b.exit_if(done, |b| b.break_(&state[..2]));
+            let list = BufferSlice::new(state[0], state[1], state[2]);
+            let [buffer, start] = b.buffer_append(list, shape, &[state[2]]);
+            let length = b.binary(Binary::Add, state[2], one);
+            b.continue_(&[buffer, start, length]);
+        });
+        let list = BufferSlice::new(built[0], built[1], three);
+        let [buffer, start] = if front {
+            b.buffer_push(list, shape, &[nine])
+        } else {
+            b.buffer_append(list, shape, &[nine])
+        };
+        let end = b.binary(Binary::Add, start, three);
+        let [first, fourth] = [start, end]
+            .map(|at| b.buffer_field(Class::Word, shape, BufferPosition::new(buffer, at), 0));
+        let ten = b.constant(Class::Word, 10);
+        let first = b.binary(Binary::Mul, first, ten);
+        let sum = b.binary(Binary::Add, first, fourth);
+        b.release(buffer);
+        b.ret(&[sum]);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+/// A counted loop leaves room before its list for what is put there.
+#[test]
+fn leaves_the_loop_of_a_list_more_is_put_in_front_of() {
+    assert!(unroll(&building_round(true)).is_none());
+    let after = building_round(false);
+    let written = unroll(&after).unwrap();
+    validate(&written).unwrap();
+    assert_eq!(count(&written, is_loop), 0);
+    assert_eq!(
+        returned(&written, written.entry()),
+        returned(&after, after.entry())
+    );
+}
+
 /// Whether the first four numbers a scale of an index gives all differ
 /// from `sought`, asked in a loop that leaves at the first that does not.
 /// The scale is of the index alone, or of a number the program asks for
