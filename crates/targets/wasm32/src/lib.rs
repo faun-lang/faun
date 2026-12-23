@@ -21,6 +21,11 @@ const END: u8 = 0x0B;
 
 pub(crate) const WORD_BITS: u16 = 32;
 
+/// The limits every engine shares, from the WebAssembly JavaScript interface.
+/// A module past one is valid, and no engine loads it.
+const LOCAL_COUNT: usize = 50_000;
+const BODY_BYTES: usize = 7_654_321;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wasm32Wasi;
 
@@ -59,6 +64,33 @@ impl Target for Wasm32Wasi {
             ),
             ..Instructions::default()
         }
+    }
+
+    fn limits(&self, program: &Program) -> Result<(), String> {
+        // No body has more locals than the program has values, but for the
+        // few it is lowered with.
+        if program.values_count() + 100 <= LOCAL_COUNT {
+            return Ok(());
+        }
+        let code = lower::lower(program);
+        let functions = program.functions().iter();
+        for (function, body) in functions.filter(|f| f.body().is_some()).zip(&code.bodies) {
+            let locals = [body.locals, body.wides, body.doubles].iter().sum::<u32>();
+            let locals = usize::try_from(locals).expect("a count fits") + body.params.len();
+            let name = program.name(function.name);
+            if locals > LOCAL_COUNT {
+                return Err(format!(
+                    "`{name}` holds {locals} values, and a WebAssembly function has at most {LOCAL_COUNT}"
+                ));
+            }
+            if body.code.len() > BODY_BYTES {
+                return Err(format!(
+                    "`{name}` is {} bytes of code, and a WebAssembly function has at most {BODY_BYTES}",
+                    body.code.len()
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {
