@@ -70,6 +70,36 @@ fn checked_index_reaches_the_replacement_inside_update() {
     }
 }
 
+/// A walk reading a list from its end starts at the list's length, so no
+/// step asks whether it is within the list. One starting further on asks.
+#[test]
+fn a_walk_from_the_end_stays_within_the_list() {
+    let tests = [(0, [0, 13]), (1, [1, 1])].map(|(past, expected)| {
+        let package = Package::new(
+            &format!("from-the-end-{past}"),
+            &format!(
+                "
+                folded : (List(U8), U8, Nat) -> U8
+                folded(_, out, 0) -> out
+                folded(xs, out, at) -> if xs.get(at - 1) is Ok(x) then folded(xs, out * 3 + x, at - 1) else out + 1
+
+                main!(host) -> (
+                  bytes = host.args!().get(1).ok_or(\"abc\".to_utf8())
+                  host.exit!(folded(bytes, 0, bytes.size() + {past}))
+                )
+                "
+            ),
+        );
+        for (bytes, expected) in ["", "\u{1}\u{4}"].into_iter().zip(expected) {
+            let run = faun(&["run"], &package.entry(), &[bytes], b"");
+            assert_eq!(run.status, Some(expected), "{}", run.stderr);
+        }
+        let Ran { stdout, .. } = faun(&["emit", "machine"], &package.entry(), &[], b"");
+        stdout.matches(" = Monus ").count()
+    });
+    assert_eq!(tests[0] + 1, tests[1]);
+}
+
 /// Two lists joined where only the length is read: one more than each
 /// target can hold, on a 16-bit, a 32-bit and a 64-bit word, and one that
 /// fits them all.

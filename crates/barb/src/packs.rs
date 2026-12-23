@@ -253,6 +253,10 @@ impl Relating<'_> {
         for &arg in args.iter().take(if both { 2 } else { usize::from(first) }) {
             self.edge(site, arg);
         }
+        if matches!(sequence, Some(SequenceOperation::Length)) {
+            // A walk called with a list and its length reads within the list.
+            self.groups.push(vec![site]);
+        }
         self.direct_call(callee, args, operation, site);
         self.goes_round(callee, args);
     }
