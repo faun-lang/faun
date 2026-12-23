@@ -16,18 +16,18 @@ topic has one note, which says what is true today and why.
 | [Modules](language/modules.md)         | imports, exports, packages, `expect`                    |
 | [Effects](language/effects.md)         | `!`, `Host`, resources, `dbg`                           |
 | [Host API](language/host.md)           | why each host contract has its shape, and what is next  |
-| [Syntax](../crates/syntax/README.md)   | commas, lines and what keeps the grammar small          |
+| [Syntax](../src/syntax/README.md)      | commas, lines and what keeps the grammar small          |
 
-| The compiler                             | Owns                                                  |
-| ---------------------------------------- | ----------------------------------------------------- |
-| [Architecture](architecture.md)          | the whole repository, and where a pass belongs        |
-| [Frontend](../crates/frontend/README.md) | from source to Barb                                   |
-| [Barb](../crates/barb/README.md)         | the core language, its rules and its optimizer        |
-| [Ranges](ranges.md)                      | how a number is proved small, and how floats run      |
-| [Memory](memory.md)                      | layouts, reference counts, writing in place, the heap |
-| [Targets](targets.md)                    | adding one, and what its Faun package holds           |
-| [Diagnostics](diagnostics.md)            | how an error or a warning is worded                   |
-| [Fuzzing](../crates/fuzz/README.md)      | finding miscompiles                                   |
+| The compiler                          | Owns                                                  |
+| ------------------------------------- | ----------------------------------------------------- |
+| [Architecture](architecture.md)       | the whole repository, and where a pass belongs        |
+| [Frontend](../src/frontend/README.md) | from source to Barb                                   |
+| [Barb](../src/barb/README.md)         | the core language, its rules and its optimizer        |
+| [Ranges](ranges.md)                   | how a number is proved small, and how floats run      |
+| [Memory](memory.md)                   | layouts, reference counts, writing in place, the heap |
+| [Targets](targets.md)                 | adding one, and what its Faun package holds           |
+| [Diagnostics](diagnostics.md)         | how an error or a warning is worded                   |
+| [Fuzzing](../src/fuzz/README.md)      | finding miscompiles                                   |
 
 [STYLE.md](STYLE.md) says how Faun code and its documentation are written.
 
@@ -58,8 +58,8 @@ Open, not rejected: calling C, concurrency
 ## Keeping the notes
 
 - **One owner.** A topic is explained in one note. Others link to it.
-- **Reasons, not mechanics.** The [grammar](../crates/syntax/src/grammar.ebnf),
-  the rejected programs in `crates/cli/tests/refused/`, and the
+- **Reasons, not mechanics.** The [grammar](../src/syntax/src/grammar.ebnf),
+  the rejected programs in `src/cli/tests/refused/`, and the
   [standard library](../std) with its `expect`s say exactly what is
   accepted, and are tested. Where a note disagrees with them, it is wrong.
 - **Few names of code, few measurements.** Both go out of date. Keep the

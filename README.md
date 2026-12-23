@@ -105,7 +105,7 @@ Read more in the [language reference](docs/README.md).
 ```sh
 git clone https://github.com/faun-lang/faun
 cd faun
-cargo install --locked --path crates/cli
+cargo install --locked --path src/cli
 ```
 
 ## Usage

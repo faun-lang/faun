@@ -42,7 +42,7 @@ There are no loops. A walk is one of three things:
 
 - **A list's own method,** `map`, `keep_if`, `any`, `find`, `zip`.
 - **A fold.** `try_fold` stops at the first `Error`. A plain `fold` also stops
-  reading in [the shapes the compiler recognizes](../../crates/barb/README.md#the-schedule),
+  reading in [the shapes the compiler recognizes](../../src/barb/README.md#the-schedule),
   which is an optimization and not a promise.
 - **A function calling itself,** with a clause for each case.
 

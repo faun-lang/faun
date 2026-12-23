@@ -152,7 +152,7 @@ registers : U16
 registers = 0x2000
 
 # Where the cartridge keeps what a program sets, which its routine at each
-# frame's end reads: the numbers `crates/targets/mos6502/src/nes.rs`
+# frame's end reads: the numbers `src/targets/mos6502/src/nes.rs`
 # names.
 sprites : Nat
 sprites = 512

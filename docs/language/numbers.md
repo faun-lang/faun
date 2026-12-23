@@ -13,7 +13,7 @@ as a machine word ([ranges](../ranges.md)).
 
 They are ordinary types in `std`. `Nat : [Zero, Succ(Nat)]` is a natural's
 definition and not how it runs, since the compiler recognizes arithmetic
-[by its shape](../../crates/barb/README.md#recognized-not-blessed).
+[by its shape](../../src/barb/README.md#recognized-not-blessed).
 
 ## Numerals
 

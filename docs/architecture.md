@@ -14,17 +14,17 @@ source ─ syntax ──── tokens and a tree, as written
          targets/* ─ registers, calls, instructions, the executable
 ```
 
-| Crate      | Owns                                                                                 |
-| ---------- | ------------------------------------------------------------------------------------ |
-| `syntax`   | the lexer, the parser and the [grammar](../crates/syntax/README.md)                  |
-| `frontend` | names, types, coverage, resources, packages ([README](../crates/frontend/README.md)) |
-| `barb`     | the core language and its optimizer ([README](../crates/barb/README.md))             |
-| `machine`  | machine IR, [memory](memory.md), the runtime, and the `Target` trait                 |
-| `regalloc` | a register allocator and selector a target may use                                   |
-| `targets`  | [a crate per machine](targets.md): x86-64, AArch64, wasm32, Armv6-M, the 6502        |
-| `driver`   | runs the line, and holds the standard library, checked in advance                    |
-| `cli`      | the `faun` command, and the tests of whole programs                                  |
-| `fuzz`     | random programs, run every way the compiler can ([README](../crates/fuzz/README.md)) |
+| Crate      | Owns                                                                              |
+| ---------- | --------------------------------------------------------------------------------- |
+| `syntax`   | the lexer, the parser and the [grammar](../src/syntax/README.md)                  |
+| `frontend` | names, types, coverage, resources, packages ([README](../src/frontend/README.md)) |
+| `barb`     | the core language and its optimizer ([README](../src/barb/README.md))             |
+| `machine`  | machine IR, [memory](memory.md), the runtime, and the `Target` trait              |
+| `regalloc` | a register allocator and selector a target may use                                |
+| `targets`  | [a crate per machine](targets.md): x86-64, AArch64, wasm32, Armv6-M, the 6502     |
+| `driver`   | runs the line, and holds the standard library, checked in advance                 |
+| `cli`      | the `faun` command, and the tests of whole programs                               |
+| `fuzz`     | random programs, run every way the compiler can ([README](../src/fuzz/README.md)) |
 
 | Folder     | Holds                                                                    |
 | ---------- | ------------------------------------------------------------------------ |
