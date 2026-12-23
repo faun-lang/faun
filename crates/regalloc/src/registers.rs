@@ -808,6 +808,8 @@ struct Allocator<'a, R: 'static> {
     heavy: Vec<bool>,
     /// Every entry is zero between loops.
     value_banks: Vec<u64>,
+    /// The fewest registers that any value may be kept in.
+    narrowest: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -865,6 +867,12 @@ struct LoopClobbers<R> {
     fixed_reads: Vec<FixedRead<R>>,
 }
 
+fn narrowest(homes: &[RegSet], registers: RegSet) -> usize {
+    let room = |home: &RegSet| (home.0 & registers.0).count_ones();
+    let fewest = homes.iter().map(room).min().unwrap_or(0);
+    usize::try_from(fewest).expect("a count of registers")
+}
+
 struct UsedBanks {
     pressures: Vec<BankPressure>,
     seen: Vec<VReg>,
@@ -915,6 +923,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             pressure: pressures(liveness),
             heavy: heavy_blocks(code),
             value_banks: vec![0; code.values],
+            narrowest: narrowest(&banks.homes, RegSet::of(&code.registers)),
         })
     }
 
@@ -1458,10 +1467,13 @@ impl<'a, R: Register> Allocator<'a, R> {
             .iter()
             .position(|other| other.block == layout.block)
             .expect("a block laid out");
+        // No bank is short where all that is live fits the narrowest.
         let points: Vec<_> = self.liveness.blocks[start..]
             .iter()
             .take_while(|inner| inner.block.index() <= last)
+            .filter(|inner| self.pressure[inner.block.index()] > self.narrowest)
             .flat_map(|inner| inner.entry.index()..=inner.terminator.index())
+            .filter(|&at| self.liveness.live_at(at).0.len() > self.narrowest)
             .collect();
         let mut value_banks = std::mem::take(&mut self.value_banks);
         let UsedBanks {
