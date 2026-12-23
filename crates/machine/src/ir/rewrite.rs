@@ -491,15 +491,13 @@ impl Replacements {
     }
 
     /// Apply these after taking out each instruction that `dropped` marks,
-    /// and no other.
+    /// and no other, and every value nothing is left to write.
     pub(super) fn apply_without(self, program: &mut Program, dropped: &[bool]) {
         if dropped.contains(&true) {
             compact(program, dropped);
         }
-        if !self.0.is_empty() {
-            let names = self.names(program);
-            rename(program, &names);
-        }
+        let names = self.names(program);
+        renumber(program, &names);
     }
 
     /// What each value is called now. One kept in place of another may have
@@ -538,6 +536,84 @@ fn rename(program: &mut Program, names: &[ValueId]) {
     program
         .fitted
         .retain(|value| names[value.index()] == *value);
+}
+
+/// Number again, in the order they were, the values that a parameter or an
+/// instruction of `program` still writes, and hold no other: what asks for
+/// every value, as a target does of their classes, is not told of one that
+/// is gone. Each value is read as what `names` calls it.
+fn renumber(program: &mut Program, names: &[ValueId]) {
+    let written = written(program);
+    let mut kept = 0;
+    let places: Vec<Option<ValueId>> = (written.iter())
+        .map(|&written| {
+            let place = written.then(|| ValueId::at(kept));
+            kept += usize::from(written);
+            place
+        })
+        .collect();
+    let place = |value: ValueId| places[names[value.index()].index()];
+
+    store_operands_as(program, |value| {
+        place(value).expect("a value something writes")
+    });
+    let mut held = written.iter();
+    program.classes.retain(|_| held.next() == Some(&true));
+    let mut held = written.iter();
+    program.lines.retain(|_| held.next() == Some(&true));
+    let mut held = written.iter();
+    program.convertible.retain(|_| held.next() == Some(&true));
+    for entry in &mut program.convertible {
+        if let Some(super::program::Convertible::Converted(from)) = *entry {
+            *entry = place(from).map(super::program::Convertible::Converted);
+        }
+    }
+    program.fitted = (program.fitted.iter())
+        .filter_map(|value| places[value.index()])
+        .collect();
+}
+
+/// Which values a parameter or an instruction writes.
+fn written(program: &Program) -> Vec<bool> {
+    let mut written = vec![false; program.values_count()];
+    let params = program.regions.iter().map(|region| region.params);
+    for run in params.chain(program.results.iter().copied()) {
+        for value in program.values(run) {
+            written[value.index()] = true;
+        }
+    }
+    written
+}
+
+/// Store the operands of `program` again under the names `name` gives them,
+/// without the runs nothing holds any more.
+fn store_operands_as(program: &mut Program, name: impl Fn(ValueId) -> ValueId) {
+    let from = std::mem::take(&mut program.operands);
+    let to = &mut program.operands;
+    to.reserve(from.len());
+    let mut copy = |run: &mut Range| {
+        let start = to.len();
+        let values = from[run.range()].iter();
+        to.extend(values.map(|&value| name(value)));
+        *run = Range::of(start, to.len() - start);
+    };
+    for op in &mut program.ops {
+        match op.reads() {
+            Reads::Inline(values) => {
+                for value in values.into_iter().flatten() {
+                    *value = name(*value);
+                }
+            }
+            Reads::Run(run) => copy(run),
+        }
+    }
+    program.results.iter_mut().for_each(&mut copy);
+    for region in &mut program.regions {
+        copy(&mut region.params);
+        if let Some(terminator) = &mut region.terminator {
+            copy(&mut terminator.values);
+        }
+    }
 }
 
 /// Region IDs need not be in storage order. Translate both ends of each

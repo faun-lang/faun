@@ -106,6 +106,11 @@ impl<I: Id, T> Pool<I, T> {
         }
     }
 
+    /// Discard the entries `keep` refuses, which renumbers those after them.
+    pub fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
+        self.entries.retain(keep);
+    }
+
     /// Validate the index before adding an entry so failure leaves storage
     /// intact.
     pub fn push(&mut self, value: T) -> I {

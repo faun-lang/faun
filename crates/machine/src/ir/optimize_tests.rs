@@ -429,6 +429,36 @@ fn reads_what_both_arms_hand_on_from_before_the_branch() {
     }
 }
 
+/// A target asks every value a program holds for its class, so one whose
+/// writer went must go as well.
+#[test]
+fn a_pruned_program_holds_only_what_it_still_writes() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let test = b.constant(Class::Word, 1);
+        b.if_(
+            test,
+            &[Class::Natural],
+            |b| {
+                let one = b.constant(Class::Natural, 1);
+                b.yield_(&[one]);
+            },
+            |b| {
+                let two = b.constant(Class::Natural, 2);
+                b.yield_(&[two]);
+            },
+        );
+        let answer = b.constant(Class::Word, 7);
+        b.ret(&[answer]);
+    });
+    validate(&p).expect("a sound program");
+    assert!(p.values_count() > 1);
+    let pruned = super::prune::prune(p);
+    validate(&pruned).expect("a sound program");
+    assert_eq!(pruned.values_count(), 1);
+    assert_eq!(returns(&pruned), BigUint::from(7u8));
+}
+
 #[test]
 fn runs_optimization_stages_independently() {
     let p = tagged([1, 0]);

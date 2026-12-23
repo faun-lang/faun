@@ -33,11 +33,12 @@ pub(crate) fn prune(mut program: Program) -> Program {
     }
     let Cut {
         read,
-        dropped,
+        mut dropped,
         forwarded,
     } = cut;
     for (region, &reached) in program.regions.iter_mut().zip(&read.regions) {
         if !reached {
+            dropped[region.ops.range()].fill(true);
             *region = Region {
                 params: Range::EMPTY,
                 ops: Range::EMPTY,
