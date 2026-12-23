@@ -22,10 +22,11 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
+use super::reuse::tail_loop;
 use super::rewrite::{self, Pass, Rebuild};
 use super::unread_params::reshapable;
 use super::{
-    Builder, Class, Exit, Function, FunctionId, KnownId, KnownLeaf, Op, Program, RegionId, ShapeId,
+    Builder, Class, Exit, FunctionId, KnownId, KnownLeaf, Op, Program, RegionId, ShapeId,
     Terminator, TypeId, ValueId,
 };
 
@@ -74,14 +75,20 @@ pub(crate) fn agreed(source: &Program) -> Option<Program> {
 ///
 /// Legalization finds the start and the length of a list a loop grows beside
 /// its buffer. So what a loop carries stays, and so do the start and the
-/// length of a list passed in a buffer that is not one constant.
+/// length of a list passed in a buffer that is not one constant. It knows a
+/// recursive map or builder by its parameters all starting its loop, so
+/// those stay too.
 #[must_use]
 pub(super) fn agreed_params(source: &Program) -> Option<Program> {
     let agreed = agreed_fields(source);
     let mut constants = vec![None; agreed.len()];
-    for body in source.functions.iter().filter_map(Function::body) {
-        let params = source.values(source.region(body).params);
-        settle(source, &agreed, params, &mut constants);
+    for (id, function) in source.functions.iter_enumerated() {
+        if let Some(body) = function.body()
+            && !loops_over_itself(source, id, body)
+        {
+            let params = source.values(source.region(body).params);
+            settle(source, &agreed, params, &mut constants);
+        }
     }
     for (op, &results) in source.ops.iter().zip(&source.results) {
         if matches!(op, Op::Call { .. }) {
@@ -92,6 +99,15 @@ pub(super) fn agreed_params(source: &Program) -> Option<Program> {
         .iter()
         .any(Option::is_some)
         .then(|| rewrite::rebuild(source, &mut Agreed { constants }))
+}
+
+/// Whether the function `id` only starts a loop with its parameters, and
+/// calls itself in it.
+fn loops_over_itself(source: &Program, id: FunctionId, body: RegionId) -> bool {
+    tail_loop(source, body).is_some()
+        && source
+            .walk_within(body)
+            .any(|(op, _)| matches!(*op, Op::Call { function, .. } if function == id))
 }
 
 /// Take what `values`, passed or answered together, are `agreed` to be into
