@@ -13,6 +13,7 @@
 
 mod runtime;
 use super::data_layout::element_at;
+pub(super) use runtime::allocate;
 use runtime::copy_run;
 use runtime::define_after;
 use runtime::define_concat;
@@ -30,7 +31,6 @@ use runtime::scalar_workspace;
 use runtime::{
     CopyOrder, Destination, ElementLayout, Mover, Room, Runtime, Walkers, least_room, room_for,
 };
-pub(super) use runtime::{acquire_input, allocate, input_storage};
 
 use std::collections::BTreeMap;
 

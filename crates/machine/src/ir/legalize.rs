@@ -195,7 +195,6 @@ fn prepare_pass<'a>(
         constants: constants(source, output, config)?,
         chunks: (!plan.constructors.is_empty())
             .then(|| Chunks::append(output, &library, &plan, config.word_bits)),
-        read_room: input_storage(source, output, config, &shapes),
         small_within: super::guarded_naturals::small_within(source, config.word_bits),
         byte_borrows: super::data_layout::ByteBorrows::of(source),
         plan,
@@ -261,14 +260,6 @@ pub(super) fn immortal(source: &Program) -> Vec<bool> {
     immortal
 }
 
-/// Counts whose reservations fit the shared buffer. Keep the data last so
-/// its unused payload is supplied by the loader.
-struct InputStorage {
-    capacity: u64,
-    data: DataId,
-    bounds: BTreeMap<ValueId, u64>,
-}
-
 /// Only a sequence's buffer is ever as large as a mapping.
 fn mapped_where_buffers(source: &Program, config: Config) -> Config {
     if has_class(source, |class| matches!(class, Class::Buffer(_))) {
@@ -278,50 +269,6 @@ fn mapped_where_buffers(source: &Program, config: Config) -> Config {
         heap: config.heap.unmapped(),
         ..config
     }
-}
-
-fn input_storage(
-    source: &Program,
-    output: &mut Program,
-    config: Config,
-    shapes: &Shapes,
-) -> Option<InputStorage> {
-    if !config.heap.is_requested() || config.word_bits != 64 {
-        return None;
-    }
-    let mut bounds = BTreeMap::new();
-    for op in &source.ops {
-        if let Op::BufferRoom { count, shape } = *op
-            && shapes.packed(shape).size == 1
-        {
-            // Machine IR can pass values between classes of the same width.
-            // Reserve for that entire width unless the producer is a literal.
-            let bits = source.class(count).width().unwrap_or(64);
-            bounds.insert(
-                count,
-                u64::MAX.checked_shr(u32::from(64 - bits)).unwrap_or(0),
-            );
-        }
-    }
-    if bounds.is_empty() {
-        return None;
-    }
-    for body in source.functions().iter().filter_map(super::Function::body) {
-        for (op, results) in source.walk_within(body) {
-            if let Op::Constant { value } = *op
-                && let Some(bound) = bounds.get_mut(&results[0])
-            {
-                *bound = value;
-            }
-        }
-    }
-    bounds.retain(|_, size| (1..=65536).contains(size));
-    let capacity = *bounds.values().max()?;
-    Some(InputStorage {
-        capacity,
-        data: sequence::input_storage(output, capacity),
-        bounds,
-    })
 }
 
 struct ManagedRuntime {

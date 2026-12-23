@@ -1,7 +1,7 @@
 use crate::ir::block::{Block, BlockKind, Overlap, Placement, is_short};
 use crate::ir::natural::WordAccess;
 use crate::ir::packing::BUFFER;
-use crate::ir::{Class, DataId, Direction, Slot};
+use crate::ir::{Class, Direction, Slot};
 
 use super::{
     A, Binary, BufferMove, BufferSlice, Builder, CAPACITY, Claims, Copies, Element, FunctionId,
@@ -622,58 +622,6 @@ pub(super) fn scalar_workspace(p: &mut Program, heap: FunctionId) -> FunctionId 
         b.ret(&[other, capacity]);
     });
     acquire
-}
-
-/// Two independent read destinations let a stream retain a tail from the
-/// preceding read. The kernel supplies their zeroed headers and payloads.
-pub(in crate::ir) fn input_storage(p: &mut Program, capacity: u64) -> DataId {
-    let bytes = (Header::Scalar.words() * 8 + capacity).next_multiple_of(8);
-    p.global(&vec![
-        0;
-        usize::try_from(2 * bytes).expect("bounded input size")
-    ])
-}
-
-/// A slot is free when its last sequence or slice has released it. Like the
-/// scalar workspace, these objects lie outside the heap's scanned arenas.
-pub(in crate::ir) fn acquire_input(
-    b: &mut Builder<'_>,
-    storage: DataId,
-    limit: u64,
-    fresh: impl FnOnce(&mut Builder) -> ValueId,
-) -> ValueId {
-    let first = b.address_of(storage);
-    let offset = number(b, (Header::Scalar.words() * 8 + limit).next_multiple_of(8));
-    let second = byte_offset(b, first, offset);
-    let object = |b: &mut Builder, at: ValueId| {
-        let one = number(b, 1);
-        let capacity = number(b, limit);
-        b.store(Width::Word, at, Offset::Words(1), one);
-        b.store(Width::Word, at, Offset::Words(CAPACITY), capacity);
-        b.yield_(&[at]);
-    };
-    let zero = number(b, 0);
-    let refs = b.load(Width::Word, first, Offset::Words(1));
-    let free = b.compare(Relation::Equal, refs, zero);
-    b.if_(
-        free,
-        &[A],
-        |b| object(b, first),
-        |b| {
-            let refs = b.load(Width::Word, second, Offset::Words(1));
-            let free = b.compare(Relation::Equal, refs, zero);
-            let other = b.if_(
-                free,
-                &[A],
-                |b| object(b, second),
-                |b| {
-                    let room = fresh(b);
-                    b.yield_(&[room]);
-                },
-            )[0];
-            b.yield_(&[other]);
-        },
-    )[0]
 }
 
 fn allocated_stride(b: &mut Builder<'_>, stride: ValueId) -> ValueId {
