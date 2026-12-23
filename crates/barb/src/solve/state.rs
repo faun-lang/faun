@@ -7,6 +7,7 @@ use crate::domain::{Constraint, Orders};
 use crate::numeric::Payload;
 use crate::packs::{Layout, PackPosition};
 
+use super::shared::Shared;
 use super::{Thresholds, settle};
 
 /// Slots in a pack follow binding order. Sibling arms can reuse the
@@ -62,10 +63,10 @@ impl Scope {
 /// copies only what the arm says something of.
 #[derive(Debug)]
 pub(super) struct State {
-    pub(super) values: Vec<Bounds>,
+    pub(super) values: Shared<Bounds>,
     pub(super) packs: Vec<Rc<Orders>>,
     /// Whether each value is related to nothing yet, but by its bounds.
-    pub(super) fresh: Vec<bool>,
+    pub(super) fresh: Shared<bool>,
     /// The values narrowed since this was last emptied, which what they
     /// were evaluated from may learn from during backward propagation.
     pub(super) narrowed: Vec<usize>,
@@ -108,7 +109,7 @@ impl State {
                 return false;
             }
             if narrowed != stored {
-                self.values[level] = narrowed;
+                self.values.set(level, narrowed);
                 self.narrowed.push(level);
             }
         }
@@ -131,9 +132,7 @@ impl State {
     /// What either of two states holds, of the values both have.
     pub(super) fn join(&mut self, other: &Self) {
         self.shifts.retain(|shift| other.shifts.contains(shift));
-        for (stored, other) in self.values.iter_mut().zip(&other.values) {
-            *stored = stored.or(*other);
-        }
+        self.values.merge(&other.values, Bounds::or);
         for (stored, other) in self.packs.iter_mut().zip(&other.packs) {
             if !Rc::ptr_eq(stored, other) {
                 Rc::make_mut(stored).join(other);

@@ -9,12 +9,14 @@
 //! result so a runner can identify where execution stopped.
 
 use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 
 use crate::Expectation;
 use crate::Symbol;
 use crate::analysis::ResolvedPackage;
 use crate::ast::Span;
 use crate::context::Context;
+use crate::diagnostic::Diagnostic;
 use crate::hir as h;
 use crate::host::Main;
 use crate::lex::{self, Kind};
@@ -63,21 +65,79 @@ pub(crate) struct Indexed {
 pub(crate) fn add_runner(
     mut package: ResolvedPackage,
     main: Main,
+    only: Option<&Selection>,
     reporting: Reporting,
-) -> (ResolvedPackage, Vec<Indexed>) {
-    let expectations = enter(&mut package.program, &mut package.context, &main, reporting);
+) -> Result<(ResolvedPackage, Vec<Indexed>), Diagnostic> {
+    let ResolvedPackage {
+        program, context, ..
+    } = &mut package;
+    let mut expectations = collect_expectations(program, context);
+    if let Some(only) = only {
+        expectations = only.select(expectations, program, context)?;
+    }
+    enter(program, context, &main, &expectations, reporting);
     package.main = Some(main);
-    (package, expectations)
+    Ok((package, expectations))
+}
+
+/// The expectations of one module, or the one at a line of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub module: PathBuf,
+    /// Any line of the expectation, starting at one.
+    pub line: Option<usize>,
+}
+
+impl Selection {
+    fn select(
+        &self,
+        mut expectations: Vec<Indexed>,
+        program: &h::Program,
+        cx: &Context,
+    ) -> Result<Vec<Indexed>, Diagnostic> {
+        let module = canonical(&self.module);
+        let named = (program.modules.iter())
+            .filter(|other| cx.package.contains(&other.source))
+            .any(|other| canonical(cx.source(other.source).name()) == module);
+        let shown = self.module.display();
+        if !named {
+            return Err(
+                Diagnostic::new(format!("`{shown}` is not a module of this package"))
+                    .help("a package is its root module and what that imports"),
+            );
+        }
+        expectations.retain(|indexed| canonical(&indexed.expectation.location.path) == module);
+        let Some(line) = self.line else {
+            return Ok(expectations);
+        };
+        let nearest = expectations
+            .iter()
+            .map(|indexed| indexed.expectation.location.line)
+            .min_by_key(|start| start.abs_diff(line));
+        expectations.retain(|indexed| indexed.expectation.lines().contains(&line));
+        if expectations.is_empty() {
+            let error = Diagnostic::new(format!("no `expect` is at line {line} of `{shown}`"));
+            return Err(match nearest {
+                Some(nearest) => error.help(format!("the nearest is at line {nearest}")),
+                None => error.note("the module has none"),
+            });
+        }
+        Ok(expectations)
+    }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn enter(
     program: &mut h::Program,
     cx: &mut Context,
     main: &Main,
+    expectations: &[Indexed],
     reporting: Reporting,
-) -> Vec<Indexed> {
-    let expectations = collect_expectations(program, cx);
-    let clause = entry(cx, main, &expectations, reporting);
+) {
+    let clause = entry(cx, main, expectations, reporting);
     let spelling = cx.symbols.intern("expect main!");
     let signature = cx
         .host()
@@ -89,7 +149,6 @@ fn enter(
         .expect("the entry module was resolved");
     module.items.extend(signature);
     module.items.push(h::Item::Clause(clause));
-    expectations
 }
 
 fn collect_expectations(program: &h::Program, cx: &Context) -> Vec<Indexed> {

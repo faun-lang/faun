@@ -412,12 +412,12 @@ impl Counted {
     fn walk_body(&self, program: &mut Program, walk: &Walk) -> Body {
         let arity = program.params(walk.id).len();
         let body = program.function(walk.id).body().expect("a walk has a body");
-        let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let mut locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
         self.body(
             program,
             walk,
             body,
-            locals,
+            &mut locals,
             program.params(self.function).len(),
         )
     }
@@ -429,13 +429,13 @@ impl Counted {
         program: &mut Program,
         walk: &Walk,
         body: Body,
-        mut locals: Vec<Atom>,
+        locals: &mut Vec<Atom>,
         level: usize,
     ) -> Body {
         let mut scope = Scope::at(level);
         let bindings = program.bindings(body.bindings).to_vec();
         for expr in bindings.into_iter().chain([body.tail]) {
-            let value = self.expr(program, walk, expr, &locals, &mut scope);
+            let value = self.expr(program, walk, expr, locals, &mut scope);
             locals.push(value);
         }
         let result = locals.pop().expect("the tail");
@@ -456,7 +456,7 @@ impl Counted {
         program: &mut Program,
         walk: &Walk,
         expr: ExprId,
-        locals: &[Atom],
+        locals: &mut Vec<Atom>,
         scope: &mut Scope,
     ) -> Atom {
         let start = Atom(Local::at(walk.accumulator));
@@ -550,15 +550,15 @@ impl Counted {
         program: &mut Program,
         walk: &Walk,
         matched: Matched,
-        locals: &[Atom],
+        locals: &mut Vec<Atom>,
         scope: &mut Scope,
     ) -> Atom {
         let mut copied = Vec::new();
         for arm in program.arms(matched.arms).to_vec() {
             let fields = program.fields(arm.ctor).len();
-            let mut inner = locals.to_vec();
-            inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
-            let body = self.body(program, walk, arm.body, inner, scope.level + fields);
+            let body = copy::within_arm(locals, scope.level, fields, |locals| {
+                self.body(program, walk, arm.body, locals, scope.level + fields)
+            });
             copied.push(Arm {
                 ctor: arm.ctor,
                 body,

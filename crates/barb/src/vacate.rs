@@ -69,8 +69,8 @@ pub(crate) fn vacate(program: &mut Program) {
                 takes,
                 kept: HashMap::default(),
             };
-            let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
-            bodies.push(FunctionBody::new(id, taking.body(body, locals, arity)));
+            let mut locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+            bodies.push(FunctionBody::new(id, taking.body(body, &mut locals, arity)));
         }
     }
     program.replace_bodies(bodies);
@@ -441,17 +441,17 @@ struct Taking<'a> {
 }
 
 impl Taking<'_> {
-    fn body(&mut self, body: Body, mut locals: Vec<Atom>, level: usize) -> Body {
+    fn body(&mut self, body: Body, locals: &mut Vec<Atom>, level: usize) -> Body {
         let mut scope = Scope::at(level);
         for binding in self.program.bindings(body.bindings).to_vec() {
-            let value = self.expr(binding, &locals, &mut scope);
+            let value = self.expr(binding, locals, &mut scope);
             locals.push(value);
         }
-        let result = self.expr(body.tail, &locals, &mut scope);
+        let result = self.expr(body.tail, locals, &mut scope);
         copy::close(self.program, scope, result)
     }
 
-    fn expr(&mut self, id: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
+    fn expr(&mut self, id: ExprId, locals: &mut Vec<Atom>, scope: &mut Scope) -> Atom {
         // Two arms may share an expression, so what goes before it stays.
         for take in self.takes.get(&id).cloned().into_iter().flatten() {
             let kept = self.take_out(&take, locals, scope);
@@ -479,13 +479,13 @@ impl Taking<'_> {
         local
     }
 
-    fn arms(&mut self, arms: Range, locals: &[Atom], level: usize) -> Range {
+    fn arms(&mut self, arms: Range, locals: &mut Vec<Atom>, level: usize) -> Range {
         let mut copied = Vec::new();
         for arm in self.program.arms(arms).to_vec() {
             let fields = self.program.fields(arm.ctor).len();
-            let mut inner = locals.to_vec();
-            inner.extend((0..fields).map(|at| Atom(Local::at(level + at))));
-            let body = self.body(arm.body, inner, level + fields);
+            let body = copy::within_arm(locals, level, fields, |locals| {
+                self.body(arm.body, locals, level + fields)
+            });
             copied.push(Arm { body, ..arm });
         }
         self.program.terms.store_arms(&copied)

@@ -543,23 +543,6 @@ fn is_guard_satisfied(guard: &Guard, bound: &HashMap<String, Value>) -> bool {
     }
 }
 
-/// Counts a list's end that tests its elements as covering nothing whole, as
-/// checking reads it only as a test.
-fn is_covering(pattern: &Pattern) -> bool {
-    let anything = |inner: &Pattern| matches!(inner, Pattern::Wild | Pattern::Bind(_));
-    match pattern {
-        Pattern::Last(last) => anything(last),
-        Pattern::LastTwo(first, second) => anything(first) && anything(second),
-        Pattern::Succ(inner)
-        | Pattern::Some(inner)
-        | Pattern::One(inner)
-        | Pattern::Head(inner, _) => is_covering(inner),
-        Pattern::Two(first, second) => is_covering(first) && is_covering(second),
-        Pattern::Or(each) => each.iter().all(is_covering),
-        _ => true,
-    }
-}
-
 struct Modelled {
     answering: Option<usize>,
     covered: bool,
@@ -578,7 +561,7 @@ fn evaluate_model(function: &Function, values: &[Value]) -> Modelled {
         if !matched {
             continue;
         }
-        covered |= clause.guard.is_none() && clause.patterns.iter().all(is_covering);
+        covered |= clause.guard.is_none();
         let is_admitted = clause
             .guard
             .as_ref()

@@ -53,8 +53,8 @@ pub(crate) fn seed(program: &mut Program) {
             written: vec![None; arity],
             changed: false,
         };
-        let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
-        let rewritten = seeding.body(body, locals, arity);
+        let mut locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let rewritten = seeding.body(body, &mut locals, arity);
         if seeding.changed {
             bodies.push(FunctionBody::new(id, rewritten));
         }
@@ -237,7 +237,7 @@ struct Seeding<'a> {
 }
 
 impl Seeding<'_> {
-    fn body(&mut self, body: Body, mut locals: Vec<Atom>, level: usize) -> Body {
+    fn body(&mut self, body: Body, locals: &mut Vec<Atom>, level: usize) -> Body {
         let base = self.written.len();
         let bindings = self.program.bindings(body.bindings).to_vec();
         let plan = self.plan(&bindings, body.tail, base);
@@ -247,9 +247,9 @@ impl Seeding<'_> {
                 self.changed = true;
                 locals[alias.0.index()]
             } else if let Some(before) = plan.seeded[at] {
-                self.seeded_call(binding, before, &locals, &mut scope)
+                self.seeded_call(binding, before, locals, &mut scope)
             } else {
-                self.expr(binding, &locals, &mut scope, plan.joins[at])
+                self.expr(binding, locals, &mut scope, plan.joins[at])
             };
             locals.push(value);
             self.written.push(Some(binding));
@@ -262,7 +262,7 @@ impl Seeding<'_> {
     fn expr(
         &mut self,
         expr: ExprId,
-        locals: &[Atom],
+        locals: &mut Vec<Atom>,
         scope: &mut Scope,
         join: Option<(FnId, Atom)>,
     ) -> Atom {
@@ -272,15 +272,15 @@ impl Seeding<'_> {
         let mut rebuilt = Vec::new();
         for arm in self.program.arms(arms).to_vec() {
             let fields = self.program.fields(arm.ctor).len();
-            let mut inner = locals.to_vec();
-            inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
             let outer = self.written.len();
             self.written.resize(outer + fields, None);
             let body = match join {
                 Some((callee, prefix)) => self.join_arm(arm.body, callee, prefix),
                 None => arm.body,
             };
-            let body = self.body(body, inner, scope.level + fields);
+            let body = copy::within_arm(locals, scope.level, fields, |locals| {
+                self.body(body, locals, scope.level + fields)
+            });
             self.written.truncate(outer);
             rebuilt.push(Arm {
                 ctor: arm.ctor,

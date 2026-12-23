@@ -34,7 +34,9 @@ fn preserves_numeral_and_guard_decisions() {
         symbols: &checked.cx.symbols,
         run_out: RunOut::NonExhaustive,
         joins: &Joins::default(),
+        name: prelude.nat,
         clauses: None,
+        steps: None,
     };
     let subjects = [Subject {
         value: Value(0),
@@ -86,7 +88,9 @@ fn orders_unpacks_and_locates_errors() {
         symbols: &checked.cx.symbols,
         run_out: RunOut::NonExhaustive,
         joins: &Joins::default(),
+        name: prelude.nat,
         clauses: None,
+        steps: None,
     };
     let nat = Type::named(prelude.nat, Vec::new());
     let record = Type::new(TypeKind::Record(vec![(a, nat), (b, nat)]));
@@ -279,6 +283,48 @@ fn unnamed_constructors_share_the_remaining_clauses() {
         assert!(joins > 0);
         assert!(arms <= 16 * tags, "{arms} arms for {tags} tags");
     }
+}
+
+/// How many functions the `count` arms of `chained`, each with a guard that
+/// can fail in two places, are compiled to.
+fn functions_of_guarded_arms(count: usize) -> usize {
+    let arms: Vec<String> = (0..count)
+        .map(|at| format!("  _ if above(limit, {at}) is Found(x) & x > {at} then x + limit"))
+        .collect();
+    let source = format!(
+        "
+Search : [Found(Nat), Missing]
+
+above : (Nat, Nat) -> Search
+above(a, b) -> if a > b then Found(a) else Missing
+
+chained : (Nat, Nat) -> Nat
+chained(n, limit) -> n is (
+{}
+  _ then 0
+)
+
+answer : Nat
+answer = chained(1, 2)
+",
+        arms.join("\n")
+    );
+    let (program, checked) = compiled(&source);
+    let named = |function: &&Function| {
+        let name = checked.cx.symbols.text(function.key.name);
+        name.ends_with("$$chained")
+    };
+    program.functions.iter().filter(named).count()
+}
+
+#[test]
+fn a_match_in_a_body_shares_its_arms_past_a_limit() {
+    assert_eq!(functions_of_guarded_arms(4), 1, "a few arms are copied");
+    let functions = functions_of_guarded_arms(40);
+    assert!(
+        (3..100).contains(&functions),
+        "{functions} functions for 40 arms"
+    );
 }
 
 /// The decision taken where `decision` matches a `Cons`, and the head and

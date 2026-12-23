@@ -37,8 +37,8 @@ pub(crate) fn filled(program: &mut Program) {
                 written: vec![None; arity],
                 changed: false,
             };
-            let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
-            let rewritten = filling.body(body, locals, arity);
+            let mut locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+            let rewritten = filling.body(body, &mut locals, arity);
             if !filling.changed {
                 break;
             }
@@ -294,7 +294,7 @@ impl Slices {
 }
 
 impl Filling<'_> {
-    fn body(&mut self, body: Body, mut locals: Vec<Atom>, level: usize) -> Body {
+    fn body(&mut self, body: Body, locals: &mut Vec<Atom>, level: usize) -> Body {
         let outer = self.written.len();
         let bindings = self.program.bindings(body.bindings).to_vec();
         let mut scope = Scope::at(level);
@@ -304,30 +304,30 @@ impl Filling<'_> {
             {
                 self.changed = true;
                 self.written.truncate(outer);
-                let result = self.fill(&read, &locals, &mut scope);
+                let result = self.fill(&read, locals, &mut scope);
                 return copy::close(self.program, scope, result);
             }
-            let value = self.expr(binding, &locals, &mut scope);
+            let value = self.expr(binding, locals, &mut scope);
             locals.push(value);
             self.written.push(Some(binding));
         }
-        let result = self.expr(body.tail, &locals, &mut scope);
+        let result = self.expr(body.tail, locals, &mut scope);
         self.written.truncate(outer);
         copy::close(self.program, scope, result)
     }
 
-    fn expr(&mut self, expr: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
+    fn expr(&mut self, expr: ExprId, locals: &mut Vec<Atom>, scope: &mut Scope) -> Atom {
         let Expr::Match(on, arms) = self.program.expr(expr) else {
             return copy::expr(self.program, expr, locals, scope, None);
         };
         let mut rebuilt = Vec::new();
         for arm in self.program.arms(arms).to_vec() {
             let fields = self.program.fields(arm.ctor).len();
-            let mut inner = locals.to_vec();
-            inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
             let outer = self.written.len();
             self.written.resize(outer + fields, None);
-            let body = self.body(arm.body, inner, scope.level + fields);
+            let body = copy::within_arm(locals, scope.level, fields, |locals| {
+                self.body(arm.body, locals, scope.level + fields)
+            });
             self.written.truncate(outer);
             rebuilt.push(Arm {
                 ctor: arm.ctor,
