@@ -150,6 +150,7 @@ details.source { max-width: 100%; }
   :root { --site-height: 3rem; --gutter: 1rem; }
   /* The header hides what passes beneath it, from edge to edge. */
   header { box-shadow: calc(-1 * var(--gutter)) 0 var(--paper), var(--gutter) 0 var(--paper); }
+.arrow { white-space: nowrap; }
   .declaration, .examples, .source pre { margin-inline: calc(-1 * var(--gutter)); padding: 0.625rem var(--gutter); border-inline: 0; border-radius: 0; font-size: 0.6875rem; }
 }
 

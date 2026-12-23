@@ -161,7 +161,7 @@ fn folds_the_source_where_it_has_no_link() {
     let page = read(&site.join("Box.html"));
     let fold = r#"<details class="source"><summary title="Source">boxes.fn:7</summary>"#;
     assert!(page.contains(fold), "{page}");
-    assert!(page.contains("twice(box) -&gt; box.get()"));
+    assert!(page.contains(r#"twice(box) <span class="arrow">-&gt;</span> box.get()"#));
     assert!(!page.contains(r#"<a class="source""#));
 }
 
@@ -213,13 +213,13 @@ fn shows_the_inferred_type_of_a_definition_without_a_signature() {
     let index = read(&site.join("index.html"));
     assert!(
         index.contains(
-            r##"<code><a class="name" href="#twice">twice</a> : (a -&gt; a, a) -&gt; a</code>"##
+            r##"<code><a class="name" href="#twice">twice</a> : (a <span class="arrow">-&gt;</span> a, a) <span class="arrow">-&gt;</span> a</code>"##
         ),
         "{index}"
     );
     assert!(
         index.contains(
-            r#"largest</a> : (a, a) -&gt; a <span class="keyword">where</span> a.compare : (a, a) -&gt; <span class="type">Order</span>"#
+            r#"largest</a> : (a, a) <span class="arrow">-&gt;</span> a <span class="keyword">where</span> a.compare : (a, a) <span class="arrow">-&gt;</span> <span class="type">Order</span>"#
         ),
         "{index}"
     );
