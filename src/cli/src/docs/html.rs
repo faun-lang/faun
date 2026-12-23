@@ -103,63 +103,65 @@ impl<'a> Site<'a> {
         format!("const searchIndex = [\n{}\n];\n", rows.join(",\n"))
     }
 
-    /// The package's pages, then what this one defines. What a module holds is
-    /// listed only on its own pages. Both lists are open in the page as written,
-    /// and `menu.js` folds the first where the two share a column.
+    /// The package's pages, then what this one defines. Both lists are open in
+    /// the page as written, and `menu.js` folds the first where the two share a
+    /// column.
     fn navigation(&self, page: &Page, root: &str) -> String {
         let mut html = String::new();
         if self.pages.len() > 1 {
-            let _ = write!(
-                html,
-                r#"<details class="pages" open><summary>All of {}</summary><ul>"#,
-                escape(self.package)
-            );
-            for other in self.pages {
-                let module = module_directory(other);
-                if !page.path.starts_with(module) {
-                    continue;
-                }
-                let within = if module.is_empty() {
-                    ""
-                } else {
-                    r#" class="within""#
-                };
-                let current = if other.path == page.path {
-                    r#" aria-current="page""#
-                } else {
-                    ""
-                };
-                let _ = write!(
-                    html,
-                    r#"<li{within}><a href="{root}{}"{current}>{}</a></li>"#,
-                    other.path,
-                    escape(&self.title_of(other))
-                );
-            }
-            html.push_str("</ul></details>");
+            self.list_pages(page, root, &mut html);
         }
         if !page.definitions.is_empty() {
-            let _ = write!(
-                html,
-                r#"<div class="here"><h2>{}</h2>"#,
-                escape(&self.title_of(page))
-            );
-            for (kind, definitions) in by_kind(page) {
-                let _ = write!(
-                    html,
-                    r#"<h3>{}</h3><ul class="{}">"#,
-                    kind.heading(),
-                    kind.class()
-                );
-                for definition in definitions {
-                    let name = escape(&definition.name);
-                    let _ = write!(html, r##"<li><a href="#{name}">{name}</a></li>"##);
-                }
-                html.push_str("</ul>");
-            }
-            html.push_str("</div>");
+            self.list_definitions(page, &mut html);
         }
         html
+    }
+
+    /// The package's pages. What a module holds is listed only on its own.
+    fn list_pages(&self, page: &Page, root: &str, html: &mut String) {
+        let _ = write!(
+            html,
+            r#"<details class="pages" open><summary>All of {}</summary><ul>"#,
+            escape(self.package)
+        );
+        for other in self.pages {
+            let module = module_directory(other);
+            if !page.path.starts_with(module) {
+                continue;
+            }
+            let within = if module.is_empty() {
+                ""
+            } else {
+                r#" class="within""#
+            };
+            let current = if other.path == page.path {
+                r#" aria-current="page""#
+            } else {
+                ""
+            };
+            let _ = write!(
+                html,
+                r#"<li{within}><a href="{root}{}"{current}>{}</a></li>"#,
+                other.path,
+                escape(&self.title_of(other))
+            );
+        }
+        html.push_str("</ul></details>");
+    }
+
+    fn list_definitions(&self, page: &Page, html: &mut String) {
+        let title = escape(&self.title_of(page));
+        let _ = write!(html, r#"<div class="here"><h2>{title}</h2>"#);
+        for (kind, definitions) in by_kind(page) {
+            let (heading, class) = (kind.heading(), kind.class());
+            let _ = write!(html, r#"<h3>{heading}</h3><ul class="{class}">"#);
+            for definition in definitions {
+                let name = escape(&definition.name);
+                let _ = write!(html, r##"<li><a href="#{name}">{name}</a></li>"##);
+            }
+            html.push_str("</ul>");
+        }
+        html.push_str("</div>");
     }
 
     fn main(&self, page: &Page, root: &str) -> String {

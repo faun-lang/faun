@@ -21,8 +21,10 @@ pub(crate) fn highlight(code: &str, links: &Links, root: &str) -> String {
             }
             // A browser may break a line after the arrow's hyphen.
             (None, _) => {
-                html.push_str(&escape(text).replace("-&gt;", r#"<span class="arrow">-&gt;</span>"#))
+                let arrow = r#"<span class="arrow">-&gt;</span>"#;
+                html.push_str(&escape(text).replace("-&gt;", arrow));
             }
+        }
         }
     }
     html
