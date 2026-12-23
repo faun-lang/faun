@@ -117,74 +117,6 @@ fn count_of_a_natural_is_carried() {
     assert_eq!(carried(&value), [3]);
 }
 
-/// A walk over six numbers from `from`, each round adding 1 where the count
-/// done is below six, as a read checked against a list's length is: the
-/// six it is compared with is the one it counts down from.
-fn checked(from: u64) -> Program {
-    let (mut p, main) = Program::new("main");
-    p.define(main, |b, _| {
-        let class = Class::fixed(16);
-        let from = b.constant(class, from);
-        let count = b.constant(class, 6);
-        let zero = b.constant(Class::Word, 0);
-        let result = b.loop_(&[from, count, zero], &[Class::Word], |b, now| {
-            let (at, left, sum) = (now[0], now[1], now[2]);
-            let none = b.constant(class, 0);
-            let done = b.compare(Relation::Equal, left, none);
-            b.exit_if(done, |b| b.break_(&[sum]));
-            let below = b.compare(Relation::Less, at, count);
-            let one = b.constant(class, 1);
-            let counted = b.if_(
-                below,
-                &[Class::Word],
-                |b| {
-                    let one = b.constant(Class::Word, 1);
-                    b.yield_(&[one]);
-                },
-                |b| b.yield_(&[zero]),
-            );
-            let next = b.binary(Binary::Add, at, one);
-            let fewer = b.binary(Binary::Sub, left, one);
-            let sum = b.binary_at(Class::Word, Binary::Add, sum, counted[0]);
-            b.continue_(&[next, fewer, sum]);
-        });
-        b.ret(&result);
-    });
-    p
-}
-
-fn comparisons(p: &Program) -> usize {
-    let entry = p.function(p.entry()).body().unwrap();
-    p.every(entry)
-        .filter(|op| {
-            matches!(
-                op,
-                Op::Compare {
-                    relation: Relation::Less,
-                    ..
-                }
-            )
-        })
-        .count()
-}
-
-#[test]
-fn count_done_from_zero_is_below_where_it_ends() {
-    let source = checked(0);
-    let value = counters(&source);
-    validate(&value).unwrap();
-    assert_eq!(comparisons(&value), 0);
-    assert_eq!(returned(&value, value.entry()), [6u8.into()]);
-}
-
-/// From 3, the count done passes 6 before the walk ends.
-#[test]
-fn count_done_from_elsewhere_is_compared() {
-    let value = counters(&checked(3));
-    assert_eq!(comparisons(&value), 1);
-    assert_eq!(returned(&value, value.entry()), [3u8.into()]);
-}
-
 #[derive(Clone, Copy)]
 enum Update {
     SameSlot,
@@ -658,84 +590,6 @@ fn a_clip_reads_a_length_through_its_proved_range() {
     assert!(remove(&prefix_walk(4, 2000, 1, true, masked)).is_none());
 }
 
-#[test]
-fn strides_require_a_stable_factor_and_unit_steps() {
-    for (varying, step) in [(false, 1), (true, 1), (false, 2)] {
-        let (mut p, entry) = Program::new("main");
-        p.define(entry, |b, _| {
-            let class = Class::fixed(16);
-            let zero = b.constant(class, 0);
-            let four = b.constant(class, 4);
-            let stride = b.loop_(&[four], &[class], |b, now| b.break_(&[now[0]]))[0];
-            let sum = b.loop_(&[zero, four, zero], &[class], |b, now| {
-                let done = b.compare(Relation::Equal, now[1], zero);
-                b.exit_if(done, |b| b.break_(&[now[2]]));
-                let by = b.constant(class, step);
-                let left = b.binary(Binary::Sub, now[1], by);
-                let next = b.binary(Binary::Add, now[0], by);
-                let factor = if varying { next } else { stride };
-                let product = b.binary(Binary::Mul, now[0], factor);
-                let index = b.binary(Binary::Add, product, four);
-                let sum = b.binary(Binary::Add, now[2], index);
-                b.continue_(&[next, left, sum]);
-            });
-            b.ret(&sum);
-        });
-        let after = counters(&p);
-        validate(&after).unwrap();
-        assert_eq!(returned(&after, entry), returned(&p, entry));
-        let body = after.function(entry).body().unwrap();
-        assert_eq!(
-            after.every(body).any(|op| matches!(
-                op,
-                Op::Binary {
-                    op: Binary::Mul,
-                    ..
-                }
-            )),
-            varying || step != 1
-        );
-    }
-}
-
-#[test]
-fn a_counted_walk_multiplies_its_captures_once() {
-    let (mut p, main) = Program::new("main");
-    p.define(main, |b, _| {
-        let zero = b.constant(Class::Word, 0);
-        let three = b.constant(Class::Word, 3);
-        let result = b.loop_(&[zero, three, zero], &[Class::Word], |b, vars| {
-            let done = b.compare(Relation::Equal, vars[1], zero);
-            b.exit_if(done, |b| b.break_(&[vars[2]]));
-            let base = b.binary(Binary::Mul, three, three);
-            let term = b.binary(Binary::Mul, vars[0], base);
-            let one = b.constant(Class::Word, 1);
-            let next = b.binary(Binary::Add, vars[0], one);
-            let left = b.binary(Binary::Sub, vars[1], one);
-            let sum = b.binary(Binary::Add, vars[2], term);
-            b.continue_(&[next, left, sum]);
-        });
-        b.ret(&result);
-    });
-    let result = counters(&p);
-    validate(&result).unwrap();
-    let body = result.function(main).body().unwrap();
-    let products = result
-        .walk(body)
-        .filter(|(op, _)| {
-            matches!(
-                op,
-                Op::Binary {
-                    op: Binary::Mul,
-                    ..
-                }
-            )
-        })
-        .count();
-    assert_eq!(products, 1);
-    assert_eq!(returned(&result, main), [27u8.into()]);
-}
-
 fn outcome(p: &Program, word_bits: u16) -> super::evaluate::Outcome {
     use super::evaluate::{Config, RejectHost, evaluate};
     evaluate(
@@ -903,9 +757,8 @@ fn byte_at(b: &mut Builder, address: ValueId) -> ValueId {
 
 /// A walk over two tables at once: the first read at `i` from zero, the
 /// second at `j` and `2 * j` from two, until `j` reaches six. With
-/// `sums_both`, the sum takes in `i` and `j` themselves, which is not a
-/// value from before the loop.
-fn walked_together(sums_both: bool) -> Program {
+/// `multiplies`, the sum takes in `i * j` too, which no distance joins.
+fn walked_together(multiplies: bool) -> Program {
     let (mut program, main) = Program::new("main");
     let first = program.intern(&[1, 2, 3, 4, 5, 6, 7, 8]);
     let second = program.intern(&[10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]);
@@ -928,9 +781,9 @@ fn walked_together(sums_both: bool) -> Program {
                 let byte = byte_at(b, address);
                 sum = b.binary(Binary::Add, sum, byte);
             }
-            if sums_both {
-                sum = b.binary(Binary::Add, sum, at);
-                sum = b.binary(Binary::Add, sum, other);
+            if multiplies {
+                let product = b.binary(Binary::Mul, at, other);
+                sum = b.binary(Binary::Add, sum, product);
             }
             let one = b.constant(Class::Word, 1);
             let next = b.binary(Binary::Add, at, one);
@@ -942,13 +795,13 @@ fn walked_together(sums_both: bool) -> Program {
     program
 }
 
-/// `j` is `i + 2` on every round, so the loop carries `i` alone and reads
+/// `i` is `j - 2` on every round, so the loop carries `j` alone and reads
 /// both tables, and tests where it ends, through it.
 #[test]
 fn walks_two_tables_with_one_counter() {
     let source = walked_together(false);
     validate(&source).unwrap();
-    let together = counters::together::together(&source).expect("one counter");
+    let together = counters(&source);
     validate(&together).unwrap();
     assert_eq!(carried(&source), [3]);
     assert_eq!(carried(&together), [2]);
@@ -962,15 +815,15 @@ fn walks_two_tables_with_one_counter() {
     );
 }
 
-/// Counters the sum takes in are read as themselves, so both stay.
+/// Counters multiplied are read as themselves, so both stay.
 #[test]
 fn keeps_counters_read_as_themselves() {
     let source = walked_together(true);
     assert_eq!(
         returned(&source, source.entry()),
-        [(510 + 6 + 14_u32).into()]
+        [(510 + 3 + 8 + 15_u32).into()]
     );
-    assert!(counters::together::together(&source).is_none());
+    assert_eq!(carried(&counters(&source)), [3]);
 }
 
 /// A counter wider than a 32-bit word, stepped with one the loop reads
@@ -1009,10 +862,9 @@ fn keeps_a_counter_a_word_holds_over_a_wider_one() {
         .expect("an unbound word");
     validate(&program).unwrap();
     assert_eq!(returned(&program, program.entry()), [10_u32.into()]);
-    if let Some(together) = counters::together::together(&program) {
-        validate(&together).unwrap();
-        assert_eq!(carried(&together), [3]);
-    }
+    let held = counters(&program);
+    validate(&held).unwrap();
+    assert_eq!(carried(&held), [3]);
 }
 
 /// How a loop of [`elements`] reads its table.

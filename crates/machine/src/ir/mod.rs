@@ -143,7 +143,6 @@ pub use claims::place as place_claims;
 pub use contract::{Contract, Effects, Frequency, Passing};
 pub(crate) use counters::bases::hoist_bases;
 pub use counters::counters;
-pub(crate) use counters::together::together as counters_together;
 pub(crate) use counters::{carry_addresses, counters_owned};
 pub use data_layout::{FunctionReport, ListForm, MemoryEffect, Report, StorageSite};
 pub(crate) use fit::fit_if_needed;
