@@ -960,7 +960,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             // A join is entered as often as what follows it, so a value moved
             // there saves nothing and is often wanted back where it was.
             if self.loop_heads[layout.block.index()] {
-                self.settle_for_loop(layout, &predecessors[layout.block.index()]);
+                self.settle_for_loop(layout, &predecessors[layout.block.index()])?;
             }
             self.load_for_loop(layout, &predecessors[layout.block.index()]);
             self.allocate_entry(layout)?;
@@ -1211,10 +1211,15 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     /// The move happens once, on entry, instead of out of the way and back on
-    /// every iteration.
-    fn settle_for_loop(&mut self, layout: &BlockPoints, predecessors: &[Predecessor]) {
+    /// every iteration. With no register to move to, a value the loop never
+    /// reads goes to memory.
+    fn settle_for_loop(
+        &mut self,
+        layout: &BlockPoints,
+        predecessors: &[Predecessor],
+    ) -> Result<(), String> {
         let Some(last) = self.loop_end(predecessors) else {
-            return;
+            return Ok(());
         };
         let LoopClobbers {
             disturbed,
@@ -1235,8 +1240,12 @@ impl<'a, R: Register> Allocator<'a, R> {
             let reserved = RegSet(!self.homes[value.index()].0 | disturbed.0);
             if let Some(free) = self.free_register(reserved) {
                 self.placement.set(value, Location::Register(free));
+            } else if self.is_unread_in_loop(layout, value) {
+                let slot = self.spill(value)?;
+                self.placement.set(value, slot);
             }
         }
+        Ok(())
     }
 
     /// A predecessor that is not yet allocated branches back to the head, or
@@ -1456,8 +1465,10 @@ impl<'a, R: Register> Allocator<'a, R> {
         locations
     }
 
-    /// A parameter in a loop stays where the incoming edge left it, because
-    /// that edge is taken on every iteration and the return only once.
+    /// A parameter that goes around a loop starts in the register the loop's
+    /// start keeps, where an edge has it there already. Any other in a loop
+    /// stays where the incoming edge left it, because that edge is taken on
+    /// every iteration and the return only once.
     fn expected_register_on_edge(
         &self,
         block: BlockId,
@@ -1465,21 +1476,21 @@ impl<'a, R: Register> Allocator<'a, R> {
         position: usize,
         incoming: &[Incoming<'_, R>],
     ) -> Option<R> {
-        let preferred = self.preferred[param.index()]?;
-        if self.distances.is_in_loop(block) || self.destination_registers(param).loop_head.is_some()
-        {
-            return None;
-        }
+        let expected = match self.destination_registers(param).loop_head {
+            Some(head) => head,
+            None if self.distances.is_in_loop(block) => return None,
+            None => self.preferred[param.index()]?,
+        };
         incoming
             .iter()
             .any(|incoming| {
                 self.code.operands[incoming.args.range()]
                     .get(position)
                     .is_some_and(|&arg| {
-                        incoming.state.location(arg) == Some(Location::Register(preferred))
+                        incoming.state.location(arg) == Some(Location::Register(expected))
                     })
             })
-            .then_some(preferred)
+            .then_some(expected)
     }
 
     /// A value another edge left in memory starts there unless the block reads

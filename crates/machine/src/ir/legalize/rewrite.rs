@@ -119,6 +119,9 @@ pub(super) struct Pass<'a> {
     /// Which replacements write a buffer nothing else holds, and which
     /// loops make theirs one on entry.
     pub(super) unique: crate::ir::uniqueness::Unique,
+    /// The constant each value read from a list's element is, where it is
+    /// always one.
+    pub(super) agreed_fields: Vec<Option<u64>>,
     pub(super) reserved: crate::ir::reserved::Reserved,
     /// Which cells are built in the block of one given up.
     pub(super) reuse: Reuse,
@@ -1257,6 +1260,15 @@ impl Pass<'_> {
         index: u32,
     ) -> ValueId {
         let packed = self.shapes.packed(shape);
+        let class = self.source.class(old_result);
+        // A short list held in the element itself starts where that lies.
+        if let Some(number) = self.agreed_fields[old_result.index()]
+            && class.is_number()
+            && class != Class::Natural
+            && !packed.has_stored()
+        {
+            return b.constant(class, number);
+        }
         let start = word(b, start);
         let form = self.list_form(source);
         // The length, address and scalar leaves can share the index

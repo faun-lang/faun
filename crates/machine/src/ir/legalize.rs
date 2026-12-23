@@ -188,6 +188,7 @@ fn prepare_pass<'a>(
         take_sum: None,
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
         reuse: reuse(source, &library, &shapes, &plan, maps),
+        agreed_fields: super::agreed::agreed_fields(source),
         reserved: super::reserved::reserved(source, |s| shapes.plain(s)),
         blocks: RefCell::default(),
         tags: RefCell::default(),

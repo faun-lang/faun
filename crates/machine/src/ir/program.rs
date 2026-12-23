@@ -105,12 +105,16 @@ impl Types {
         if actual == expected {
             return true;
         }
-        let members = |ty: super::TypeId| match self.pool.get(ty).map(|ty| &*ty.members) {
-            None | Some([]) => vec![ty],
-            Some(members) => members.to_vec(),
-        };
-        let expected = members(expected);
-        members(actual).iter().any(|ty| expected.contains(ty))
+        let expected = self.members(&expected);
+        self.members(&actual).iter().any(|ty| expected.contains(ty))
+    }
+
+    /// The types an object held as `ty` may have been built as.
+    pub(super) fn members<'a>(&'a self, ty: &'a super::TypeId) -> &'a [super::TypeId] {
+        match self.pool.get(*ty).map(|ty| &*ty.members) {
+            None | Some([]) => std::slice::from_ref(ty),
+            Some(members) => members,
+        }
     }
 
     /// The type of the cells a run of values of `classes` is packed in, one

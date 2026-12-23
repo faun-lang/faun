@@ -14,8 +14,8 @@ pub const PREPARATION_PASSES: [&str; 25] = [
     "high-products",
     "digit-shifts",
     "blocks",
-    "frame-calls",
     "agreed",
+    "frame-calls",
     "steady",
     "late-unread",
     "final-simplify",
@@ -53,6 +53,9 @@ pub(crate) fn prepare_watching<T: Target + ?Sized>(
     };
     watch("legalize", &legalized);
     let expanded = expand(target, legalized, watch);
+    // What is one constant wherever it is passed takes no word of a block.
+    let expanded = crate::ir::settle_constants(expanded);
+    watch("agreed", &expanded);
     let expanded = frame_calls(target, expanded);
     watch("frame-calls", &expanded);
     let prepared = optimize(target, &expanded, watch);
