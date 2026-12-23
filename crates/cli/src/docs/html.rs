@@ -70,7 +70,7 @@ impl<'a> Site<'a> {
             let prefix = qualified_prefix(page);
             if page.kind == PageKind::Type || page.path != "index.html" {
                 let shown = page.declaration.as_deref().unwrap_or("module");
-                entries.push([page.title.clone(), page.path.clone(), first_line(shown)]);
+                entries.push([page.title.clone(), page.path.clone(), search_text(shown)]);
             }
             for definition in &page.definitions {
                 entries.push([
@@ -306,7 +306,7 @@ fn qualified_prefix(page: &Page) -> String {
 fn signature_type(definition: &Definition) -> String {
     let signature = definition.signature.as_deref().unwrap_or("");
     let written = signature.split_once(" : ").map_or(signature, |(_, ty)| ty);
-    first_line(written)
+    search_text(written)
 }
 
 /// `file.fn:12`, from a link to the file's lines.
@@ -316,8 +316,8 @@ fn link_text(url: &str, line: usize) -> String {
     format!("{name}:{line}")
 }
 
-fn first_line(text: &str) -> String {
-    text.lines().next().unwrap_or("").to_owned()
+fn search_text(text: &str) -> String {
+    text.lines().map(str::trim).collect::<Vec<_>>().join(" ")
 }
 
 fn json_string(text: &str) -> String {

@@ -45,7 +45,12 @@ fn documents_standard_library() {
     assert!(list.contains(r#"<pre class="examples">"#));
     assert!(list.contains("<summary>Source</summary>"));
     assert!(read(&site.join("combinatorics/index.html")).contains(r#"href="../style.css""#));
-    assert!(read(&site.join("search-index.js")).contains(r#"["List.map","List.html#map","#));
+    let index = read(&site.join("search-index.js"));
+    assert!(index.contains(r#"["List.map","List.html#map","#));
+    assert!(index.contains("List(a) -> a where a.zero : a & a.add : (a, a) -> a"));
+    assert!(index.contains(
+        "Hashable(a) = where a.equals : (a, a) -> Bool & a.hash_into : (a, Mixer) -> Mixer"
+    ));
     assert!(list.contains(r#"aria-controls="navigation""#));
     assert!(read(&site.join("menu.js")).contains("aria-expanded"));
     assert!(read(&site.join("favicon.svg")).starts_with("<svg"));
