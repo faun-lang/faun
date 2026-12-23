@@ -109,6 +109,9 @@ pub(crate) enum Extra {
     /// A bitwise operation of a float's pattern in a vector register with a
     /// constant, such as a negation's exclusive or with the sign bit.
     FloatBits(Bitwise),
+    /// The float equal to a whole number that its format holds exactly, in
+    /// as many bits as its immediate gives.
+    FloatOfWhole,
     VexBits(Bitwise),
     ScaledAdd,
     ByteMap(usize),
@@ -191,6 +194,7 @@ impl Machine for X86 {
             .draft
             .schedule_byte_sums(Extra::ScaledAdd, &selector.preheaders);
         floats::select_bits(&mut selector.draft);
+        floats::convert_whole(&mut selector.draft);
         invariants::hoist(selector);
     }
 
@@ -408,11 +412,10 @@ trait Placed {
 }
 
 impl Placed for Inst {
-    /// A sum computed across the whole register can be emitted as an address
-    /// computation, which reads both operands where they are; every sum wider
-    /// than 32 bits is one, whatever bound its class gives it.
+    /// A sum can be emitted as an address computation, which reads both
+    /// operands where they are.
     fn can_place_result_anywhere(self) -> bool {
-        self.opcode == Opcode::Add && matches!(self.immediate, Immediate::Bits(bits) if bits > 32)
+        self.opcode == Opcode::Add && matches!(self.immediate, Immediate::Bits(_))
     }
 
     fn clobbers(self) -> RegSet {
@@ -483,6 +486,7 @@ impl Placed for Inst {
     fn allowed(self, role: Role, use_at: usize) -> RegSet {
         match self.opcode {
             Opcode::FloatNotAbove | Opcode::Truncate if role == Role::Use => XMMS,
+            Opcode::Target(Extra::FloatOfWhole) if role == Role::Def => XMMS,
             Opcode::Float
             | Opcode::Target(
                 Extra::FloatConstant | Extra::FloatBits(_) | Extra::VexBits(_) | Extra::FloatBinary,

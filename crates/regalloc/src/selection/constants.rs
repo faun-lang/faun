@@ -115,7 +115,8 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         }
     }
 
-    pub(super) fn reads(&self) -> Vec<usize> {
+    #[must_use]
+    pub fn reads(&self) -> Vec<usize> {
         let mut reads = vec![0usize; self.widths.len()];
         for block in &self.blocks {
             for &inst in &block.instructions {

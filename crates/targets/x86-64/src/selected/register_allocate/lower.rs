@@ -802,6 +802,9 @@ impl<'a> Lowering<'a> {
             (Opcode::Target(Extra::FloatBits(op) | Extra::VexBits(op)), Immediate::Bits(_)) => {
                 self.out.asm.float_bits(op, result()?, reg(0)?, reg(1)?);
             }
+            (Opcode::Target(Extra::FloatOfWhole), Immediate::Bits(bits)) => {
+                self.out.asm.float_of_whole(bits, result()?, reg(0)?);
+            }
             (Opcode::Select, Immediate::None) => {
                 let (condition, then, otherwise) = (reg(0)?, reg(1)?, reg(2)?);
                 let dst = result()?;
@@ -843,35 +846,32 @@ impl<'a> Lowering<'a> {
                 let width = RegisterWidth::of(bits);
                 self.out.asm.scaled_add(result()?, address, plus, width);
             }
-            (Opcode::Add, Immediate::Bits(bits)) if bits > 32 => {
+            (Opcode::Add, Immediate::Bits(bits)) => {
                 let source = self.selected.operands[inst.operands.range()][1];
                 let (left, right, dst) = (reg(0)?, reg(1)?, result()?);
+                let bits = if bits > 32 { 64 } else { bits };
                 if dst == left {
                     if self.is_unique_constant(source)
-                        && self.out.asm.fold_alu_immediate(Alu::Add, dst, right, 64)
+                        && self.out.asm.fold_alu_immediate(Alu::Add, dst, right, bits)
                     {
                         self.out.forget(right);
                     } else {
-                        self.out.asm.alu(Alu::Add, dst, right, 64);
+                        self.out.asm.alu(Alu::Add, dst, right, bits);
                     }
                 } else if self.is_unique_constant(source)
-                    && self.out.asm.fold_add3(dst, left, right)
+                    && self.out.asm.fold_add3(dst, left, right, bits)
                 {
                     // The folded constant displaces the other operand, even
                     // where the constant was written to the destination.
                     self.out.forget(right);
                 } else if dst == right {
-                    self.out.asm.alu(Alu::Add, dst, left, 64);
+                    self.out.asm.alu(Alu::Add, dst, left, bits);
                 } else {
-                    self.out.asm.add3(dst, left, Some(right), 0);
+                    self.out.asm.sum(dst, left, Some(right), 0, bits);
                 }
             }
-            (
-                Opcode::Add | Opcode::Subtract | Opcode::And | Opcode::Or | Opcode::Xor,
-                Immediate::Bits(bits),
-            ) => {
+            (Opcode::Subtract | Opcode::And | Opcode::Or | Opcode::Xor, Immediate::Bits(bits)) => {
                 let op = match inst.opcode {
-                    Opcode::Add => Alu::Add,
                     Opcode::Subtract => Alu::Subtract,
                     Opcode::And => Alu::And,
                     Opcode::Or => Alu::Or,

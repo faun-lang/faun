@@ -1116,3 +1116,86 @@ fn operations_read_from_memory_a_number_loaded_for_them_alone() {
         }
     }
 }
+
+/// `whole + power`, as a float, less `power`: the whole number itself, where
+/// it fits below the power's fraction and `offset` is nothing.
+fn offset_by_a_power(format: Format, whole: Class, offset: u64, cases: &[u64]) -> Program {
+    let fraction = fraction_bits(format);
+    let power = format.power_of_two(fraction);
+    let class = Class::fixed(format.bits());
+    let sub = Float {
+        format,
+        operation: Operation::Sub,
+    };
+    let (mut program, main) = Program::new("whole numbers as floats");
+    let converted = program.declare("converted", &[whole], &[class]);
+    program.define(converted, |b, args| {
+        let added = b.constant(class, power + offset);
+        let power = b.constant(class, power);
+        let sum = b.binary_at(class, Binary::Add, args[0], added);
+        let result = b.float(sub, &[sum, power]);
+        b.ret(&[result]);
+    });
+    program.define(main, |b, _| {
+        let mut failed = b.constant(Class::Word, 0);
+        for &case in cases {
+            let input = b.constant(whole, case);
+            let result = b.call_one(converted, &[input]);
+            let result = b.convert(Class::Word, result);
+            let expected = b.constant(Class::Word, less_a_power(format, offset + case));
+            let differs = b.binary(Binary::Xor, result, expected);
+            failed = b.binary(Binary::Or, failed, differs);
+        }
+        let zero = b.constant(Class::Word, 0);
+        let failed = b.compare(Relation::Less, zero, failed);
+        b.ret(&[failed]);
+    });
+    program
+}
+
+/// The pattern of the float `power + added`, as patterns, less `power`.
+fn less_a_power(format: Format, added: u64) -> u64 {
+    let power = format.power_of_two(fraction_bits(format));
+    match format {
+        Format::Binary32 => {
+            let [sum, power] = [power + added, power]
+                .map(|pattern| f32::from_bits(u32::try_from(pattern).unwrap()));
+            u64::from((sum - power).to_bits())
+        }
+        Format::Binary64 => (f64::from_bits(power + added) - f64::from_bits(power)).to_bits(),
+    }
+}
+
+const fn fraction_bits(format: Format) -> u16 {
+    match format {
+        Format::Binary32 => 23,
+        Format::Binary64 => 52,
+    }
+}
+
+/// One instruction converts a whole number the format's fraction holds. A
+/// wider one may round, and any other sum is not the number.
+#[test]
+fn a_small_whole_number_becomes_a_float_in_one_instruction() {
+    for format in [Format::Binary32, Format::Binary64] {
+        let fraction = fraction_bits(format);
+        let largest = (1 << fraction) - 1;
+        let converts = |bits, offset, cases: &[u64]| {
+            let program = offset_by_a_power(format, Class::fixed(bits), offset, cases);
+            let allocated = crate::linux::tests::allocate(&program).unwrap();
+            assert_eq!(status(&program), 0, "{format:?} {bits} {offset}");
+            allocated
+                .instructions()
+                .iter()
+                .any(|inst| matches!(inst, Inst::FloatOfWhole { .. }))
+        };
+        assert!(converts(8, 0, &[0, 1, 255]));
+        assert!(converts(fraction, 0, &[0, 1, largest - 1, largest]));
+        assert!(!converts(
+            fraction + 1,
+            0,
+            &[0, largest, largest + 1, largest + 2]
+        ));
+        assert!(!converts(8, 1, &[0, 1, 255]));
+    }
+}

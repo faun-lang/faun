@@ -79,12 +79,12 @@ fn ladder_code_size_ratchets() {
         [
             ("a constant", 7),
             ("the count", 0),
-            ("the count and a constant", 7),
-            ("the low bits of a sum", 7),
-            ("the count under a guard", 7),
-            ("the count and more", 7),
-            ("a shared intermediate", 7),
-            ("a count down", 32),
+            ("the count and a constant", 0),
+            ("the low bits of a sum", 0),
+            ("the count under a guard", 6),
+            ("the count and more", 6),
+            ("a shared intermediate", 32),
+            ("a count down", 39),
             ("a greeting", 45),
         ]
     );
@@ -528,6 +528,8 @@ fn sum_beside_operand_is_one_instruction() {
     for (operand, sum) in [
         (Class::Word, Class::Word),
         (bounded(1 << 46), bounded(1 << 47)),
+        (Class::fixed(32), Class::fixed(32)),
+        (Class::fixed(9), Class::fixed(10)),
     ] {
         sum_is_one_instruction(operand, sum);
     }
@@ -559,6 +561,41 @@ fn sum_is_one_instruction(operand: faun_machine::ir::Class, sum: faun_machine::i
             .any(|pair| matches!(pair, [Inst::Move { .. }, Inst::Alu { op: Alu::Add, .. }])),
         "{body:?}"
     );
+}
+
+/// A sum of 32 bits drops what it carries, written over neither operand.
+#[test]
+fn a_narrow_sum_beside_its_operands_wraps() {
+    use faun_machine::ir::{Binary, Class, Program};
+    let narrow = Class::fixed(32);
+    let (mut program, main) = Program::new("main");
+    let mixed = program.declare("mixed", &[narrow; 2], &[Class::Word]);
+    program.define(mixed, |b, params| {
+        let [left, right] = [params[0], params[1]];
+        let five = b.constant(narrow, 5);
+        let sums = [right, five].map(|other| {
+            let sum = b.binary_at(narrow, Binary::Add, left, other);
+            b.convert(Class::Word, sum)
+        });
+        let both = b.binary(Binary::Add, sums[0], sums[1]);
+        let words = [left, right].map(|value| b.convert(Class::Word, value));
+        let operands = b.binary(Binary::Xor, words[0], words[1]);
+        let low = b.constant(Class::Word, 0);
+        let result = b.binary(Binary::Mul, operands, low);
+        let result = b.binary(Binary::Add, both, result);
+        b.ret(&[result]);
+    });
+    program.define(main, |b, _| {
+        let results = [[u64::from(u32::MAX), 8], [1, 2]].map(|arguments| {
+            let arguments = arguments.map(|value| b.constant(narrow, value));
+            b.call_one(mixed, &arguments)
+        });
+        let result = b.binary(Binary::Add, results[0], results[1]);
+        b.ret(&[result]);
+    });
+    let (_, status) = run_at(crate::features::Level::V1, &program);
+    // 7 and 4, then 3 and 6.
+    assert_eq!(status, 20);
 }
 
 fn sum_then_its_operand(

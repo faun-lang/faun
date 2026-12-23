@@ -133,13 +133,7 @@ impl Inlining {
     /// goes; copied to two places, the loop has two callers and learns from
     /// neither.
     pub(super) fn loops(&self, program: &Program, recognised: &Recognised) -> Vec<FnId> {
-        let copied = |called: &FnId| {
-            !self.breakers[called.index()]
-                && !self.enter_loops[called.index()]
-                && !recognised.is_recognised(*called)
-                && program.function(*called).body().is_some()
-                && self.costs[called.index()] <= self.limits.max_callee
-        };
+        let copied = |called: &FnId| self.copies(program, recognised, *called);
         let moved = |called: &FnId| {
             matches!(self.moved[called.index()], Move::IntoLoop)
                 && self.costs[called.index()] <= self.limits.per_function
@@ -157,6 +151,30 @@ impl Inlining {
             })
             .map(|(id, _)| id)
             .collect()
+    }
+
+    /// The definitions that call a helper these limits copy.
+    pub(super) fn callers(&self, program: &Program, recognised: &Recognised) -> Vec<FnId> {
+        super::calls::graph(program)
+            .iter()
+            .enumerate()
+            .map(|(at, called)| (FnId::at(at), called))
+            .filter(|&(id, called)| {
+                !recognised.is_recognised(id)
+                    && called
+                        .iter()
+                        .any(|&called| self.copies(program, recognised, called))
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    fn copies(&self, program: &Program, recognised: &Recognised, called: FnId) -> bool {
+        !self.breakers[called.index()]
+            && !self.enter_loops[called.index()]
+            && !recognised.is_recognised(called)
+            && program.function(called).body().is_some()
+            && self.costs[called.index()] <= self.limits.max_callee
     }
 
     pub(super) const fn begin_function(&mut self) {

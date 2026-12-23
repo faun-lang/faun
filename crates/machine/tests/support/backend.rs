@@ -194,8 +194,8 @@ const EXAMPLES: [&str; 10] = [
 const SIZES: &[(&str, [isize; 3])] = &[
     // Targets with ample code space build the argument list with a buffer
     // begun for its first element, managed queue compaction and inline append.
-    ("reading the count", [6288, 3372, 4698]),
-    ("an empty write", [185, 64, 203]),
+    ("reading the count", [6248, 3372, 4698]),
+    ("an empty write", [179, 64, 203]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
     // a rung's arm that leaves early now lies past the loop that builds the
@@ -203,13 +203,13 @@ const SIZES: &[(&str, [isize; 3])] = &[
     // guarded rungs and the count down are larger than when the count came
     // straight from the host.
     ("a constant", [127, 17, 36]),
-    ("the count", [0, 8, 16]),
-    ("the count and a constant", [24, 11, 19]),
-    ("the low bits of a sum", [24, 9, 19]),
-    ("the count under a guard", [24, 27, 26]),
-    ("the count and more", [24, 29, 29]),
-    ("a shared intermediate", [24, 37, 41]),
-    ("a count down", [56, 67, 95]),
+    ("the count", [32, 8, 16]),
+    ("the count and a constant", [40, 11, 19]),
+    ("the low bits of a sum", [40, 9, 19]),
+    ("the count under a guard", [40, 27, 26]),
+    ("the count and more", [40, 29, 29]),
+    ("a shared intermediate", [40, 37, 41]),
+    ("a count down", [64, 67, 95]),
     ("a greeting", [178, 51, 137]),
     // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),
@@ -233,11 +233,11 @@ const SIZES: &[(&str, [isize; 3])] = &[
     ("two-and-two", [128, 17, 96]),
     ("double", [128, 17, 96]),
     ("leave", [128, 17, 96]),
-    ("bool", [5, 39, 13]),
-    ("nat", [20, 49, 18]),
-    ("width", [6, 35, 15]),
-    ("argc", [7, 41, 28]),
-    ("expressions", [10, 39, 21]),
+    ("bool", [11, 39, 13]),
+    ("nat", [21, 49, 18]),
+    ("width", [12, 35, 15]),
+    ("argc", [14, 41, 28]),
+    ("expressions", [14, 39, 21]),
     ("hello", [232, 201, 311]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.

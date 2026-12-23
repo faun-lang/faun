@@ -641,6 +641,13 @@ pub(crate) enum Inst {
         src: Reg,
         bits: u16,
     },
+    /// `cvtsi2ss` or `cvtsi2sd` from a whole register, into the low lane of
+    /// `dst`.
+    FloatOfWhole {
+        dst: Reg,
+        src: Reg,
+        bits: u16,
+    },
     /// `andps`, `orps` or `xorps`, which give the bits the integer operation
     /// would across the whole vector register.
     FloatBits {
@@ -828,6 +835,9 @@ impl Inst {
             } => left.is_xmm() && address.has_valid_banks() && matches!(bits, 32 | 64),
             Self::Truncate { dst, src, bits } => {
                 !dst.is_xmm() && src.is_xmm() && matches!(bits, 32 | 64)
+            }
+            Self::FloatOfWhole { dst, src, bits } => {
+                dst.is_xmm() && !src.is_xmm() && matches!(bits, 32 | 64)
             }
             Self::Float {
                 float,
@@ -1532,6 +1542,13 @@ impl Assembler {
         self.push(Inst::Truncate { dst, src, bits });
     }
 
+    /// Clear the register first: the conversion keeps the lanes above, and
+    /// would wait for whatever wrote them last.
+    pub(crate) fn float_of_whole(&mut self, bits: u16, dst: Reg, src: Reg) {
+        self.float_bits(Bitwise::Xor, dst, dst, dst);
+        self.push(Inst::FloatOfWhole { dst, src, bits });
+    }
+
     pub(crate) fn float_bits(&mut self, op: Bitwise, dst: Reg, left: Reg, right: Reg) {
         self.push(Inst::FloatBits {
             op,
@@ -1946,15 +1963,24 @@ impl Assembler {
         });
     }
 
-    pub(crate) fn fold_add3(&mut self, dst: Reg, base: Reg, constant: Reg) -> bool {
+    pub(crate) fn fold_add3(&mut self, dst: Reg, base: Reg, constant: Reg, bits: u16) -> bool {
         if base == constant {
             return false;
         }
-        let Some(plus) = self.remove_written_constant(constant, 64) else {
+        let Some(plus) = self.remove_written_constant(constant, bits) else {
             return false;
         };
-        self.add3(dst, base, None, plus);
+        self.sum(dst, base, None, plus, bits);
         true
+    }
+
+    /// [`Self::add3`] of numbers of `bits`, which in 32 or fewer clears the
+    /// high half as `add` does.
+    pub(crate) fn sum(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32, bits: u16) {
+        self.add3(dst, base, index, plus);
+        if bits <= 32 {
+            self.narrow(dst, 32);
+        }
     }
 
     pub(crate) fn fold_alu_immediate(&mut self, op: Alu, dst: Reg, src: Reg, bits: u16) -> bool {
@@ -3210,7 +3236,10 @@ mod tests {
                 builder.bind(after);
             }
             builder.load_slot(Reg::Rdi, FrameSlot::at(3));
-            assert_eq!(builder.fold_add3(Reg::Rax, Reg::Rdi, Reg::Rax), !labelled);
+            assert_eq!(
+                builder.fold_add3(Reg::Rax, Reg::Rdi, Reg::Rax, 64),
+                !labelled
+            );
         }
     }
 

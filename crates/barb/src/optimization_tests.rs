@@ -1762,3 +1762,36 @@ fn leaves_helpers_called_outside_an_innermost_loop() {
         assert_eq!(calls_to(&p, named(&p, caller), helper), 2, "{caller}");
     }
 }
+
+/// What came down to a few operations is copied wherever it is called, a
+/// loop or not; what costs more, and what enters a loop, stays a call.
+#[test]
+fn copies_helpers_of_a_few_operations_into_every_caller() {
+    let original = helper_callers();
+    let mut p = original.clone();
+    super::normalize::inline_small(&mut p);
+    validate(&p).unwrap();
+    let helper = named(&original, "helper");
+    for caller in ["walk", "tree", "long", "around", "through", "plain"] {
+        let caller = named(&original, caller);
+        assert_eq!(calls_to(&original, caller, helper), 2);
+    }
+    assert!(
+        p.functions().iter().all(|f| p.name(f.name) != "helper"),
+        "{}",
+        p.render()
+    );
+    let [long, through, wide, entering, effect] =
+        ["long", "through", "wide", "entering", "effect!"].map(|name| named(&p, name));
+    assert_eq!(calls_to(&p, long, wide), 1);
+    assert_eq!(calls_to(&p, through, entering), 1);
+    let ty = p.params(long)[0];
+    let number = super::tests::nat(&p, ty, 3);
+    let (mut before, mut after) = (vec![], vec![]);
+    let [tree, was] = [&p, &original].map(|p| named(p, "tree"));
+    assert_eq!(
+        run(&p, tree, vec![number.clone()], &mut after),
+        run(&original, was, vec![number], &mut before)
+    );
+    assert_eq!(after, vec![effect; before.len()]);
+}
