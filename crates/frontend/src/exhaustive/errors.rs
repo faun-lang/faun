@@ -14,14 +14,29 @@ use crate::literal::Notation;
 use crate::typed as t;
 use crate::{ModuleId, Symbols};
 
-pub(super) fn unreachable_head(module: ModuleId, what: &str, found: &Unreachable) -> PassError {
+pub(super) fn unreachable_head(
+    module: ModuleId,
+    what: &str,
+    found: &Unreachable,
+    text: &str,
+) -> PassError {
     let error = PassError::at(module, found.span, format!("this {what} cannot run"))
         .label(format!("earlier {what}s match all of these values"));
     let error = match found.covered_by {
         Some(span) => error.also(module, span, "this matches them"),
         None => error,
     };
-    error.help(format!("remove this {what}, or move it up"))
+    let constructor = match found.covered_by.map(|span| span.text(text)) {
+        Some("true" | "(true)") => "True",
+        Some("false" | "(false)") => "False",
+        _ => return error.help(format!("remove this {what}, or move it up")),
+    };
+    error
+        .note(format!(
+            "a lowercase `{}` in a pattern is a name, which matches every value",
+            constructor.to_lowercase()
+        ))
+        .help(format!("match the constructor: `{constructor}`"))
 }
 
 /// Rejects a pattern that always matches but that lowering cannot unpack.

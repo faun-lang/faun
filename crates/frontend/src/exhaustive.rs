@@ -101,7 +101,8 @@ fn covered(
         // The compiler writes a derived member's clauses, so none is a mistake.
         let is_written = first.pattern_spans.len() == first.patterns.len();
         if is_written && let Some(found) = checker.unreachable(&heads, &columns) {
-            return Err(unreachable_head(function.module, "clause", &found));
+            let text = cx.source(function.module).text();
+            return Err(unreachable_head(function.module, "clause", &found, text));
         }
         let mut found = Vec::new();
         let mut alone = Vec::new();
@@ -139,7 +140,8 @@ fn covered(
             }
             let heads: Vec<_> = arms.iter().map(Head::of_arm).collect();
             if let Some(found) = checker.unreachable(&heads, &column) {
-                return Err(unreachable_head(function.module, "arm", &found));
+                let text = cx.source(function.module).text();
+                return Err(unreachable_head(function.module, "arm", &found, text));
             }
         }
     }
