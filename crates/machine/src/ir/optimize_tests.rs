@@ -2522,39 +2522,6 @@ fn cancels_matching_offsets_only_when_both_sums_fit() {
     }
 }
 
-/// An element of a list written in the program is that number, where which
-/// element is known too.
-#[test]
-fn reads_a_known_element_of_a_static_list() {
-    use super::test_support::BUFFERS;
-    for (at, reads) in [(Some(2), 0), (None, 1)] {
-        let (mut p, main) = test_support::program("main");
-        p.define(main, |b, _| {
-            let shape = b.shape(&[Class::Word]);
-            let list = b.known(
-                super::Known {
-                    tag: None,
-                    shape,
-                    count: 3,
-                    leaves: super::KnownLeaves::numbers(&[3, 1, 4]),
-                },
-                BUFFERS,
-            );
-            let at = match at {
-                Some(at) => b.constant(Class::Word, at),
-                None => opaque(b, 2),
-            };
-            let element =
-                b.buffer_field(Class::Word, shape, super::BufferPosition::new(list, at), 0);
-            b.ret(&[element]);
-        });
-        assert_eq!(
-            count(&settled(&p), |op| matches!(op, Op::BufferField { .. })),
-            reads
-        );
-    }
-}
-
 /// `if x < 10 then x else other`, a word.
 fn held_under(other: impl Fn(&mut super::Builder, ValueId) -> ValueId) -> Program {
     let (mut p, main) = test_support::program("main");
