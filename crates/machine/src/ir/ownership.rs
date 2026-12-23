@@ -327,7 +327,7 @@ impl Unclaimed {
                 }
                 Op::BufferField { buffer: holder, .. } => {
                     self.borrowed[results[0].index()] =
-                        held_by_address(source.class(results[0])) && self.borrowed[holder.index()];
+                        managed(source.class(results[0])) && self.borrowed[holder.index()];
                 }
                 Op::If {
                     then_region,
@@ -361,7 +361,7 @@ impl Unclaimed {
         }
         let mut lent = vec![false; results.len()];
         for (place, &result) in results.iter().enumerate() {
-            if !held_by_address(source.class(result)) {
+            if !managed(source.class(result)) {
                 continue;
             }
             let immortal = |values: &&[ValueId]| self.immortal[values[place].index()];

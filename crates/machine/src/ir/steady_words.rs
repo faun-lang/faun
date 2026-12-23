@@ -77,7 +77,7 @@ impl Found {
 
 /// Whether every `Continue` of the loop of `body` passes it the parameter
 /// at `at` as it came.
-fn is_steady(source: &Program, body: RegionId, at: usize) -> bool {
+pub(super) fn is_steady(source: &Program, body: RegionId, at: usize) -> bool {
     let param = source.values(source.region(body).params)[at];
     source
         .exits(body, Exit::Continue)

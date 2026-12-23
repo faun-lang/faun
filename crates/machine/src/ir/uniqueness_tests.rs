@@ -512,6 +512,83 @@ fn keeps_what_a_refill_leaves_as_it_was() {
     }
 }
 
+/// What becomes of the word beside the list a loop works on while it is
+/// out of its element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Word {
+    /// It is put back as it was.
+    PutBack,
+    /// Another is put there.
+    Changed,
+    /// It is put back, after the emptied element is read.
+    Observed,
+}
+
+/// An element of a list and a word with both taken out, a loop, and both
+/// put back.
+fn refilled_after_a_loop(case: Word) -> Program {
+    let (mut program, main) = test_support::program("main");
+    program.define(main, |b, _| {
+        let list = Class::Buffer(BUFFERS);
+        let shape = b.shape(&[list, Class::Word]);
+        let [zero, one, five] = [0, 1, 5].map(|value| b.constant(Class::Word, value));
+        let nothing = b.buffer_empty(BUFFERS, shape);
+        let none = BufferSlice::new(nothing, zero, zero);
+        let [rows, start] = b.buffer_push(none, shape, &[nothing, five]);
+        let at = BufferPosition::new(rows, start);
+        let word = b.buffer_field(Class::Word, shape, at, 1);
+        let taken = BufferSlice::new(rows, start, one);
+        let [hole, start] = b.buffer_replace(taken, zero, shape, &[nothing, zero]);
+        let counted = b.loop_(&[zero], &[Class::Word], |b, state| {
+            let done = b.compare(Relation::Equal, state[0], five);
+            b.exit_if(done, |b| b.break_(&[state[0]]));
+            let next = b.binary(Binary::Add, state[0], one);
+            b.continue_(&[next]);
+        })[0];
+        let seen = if case == Word::Observed {
+            b.buffer_field(Class::Word, shape, BufferPosition::new(hole, start), 1)
+        } else {
+            zero
+        };
+        let beside = if case == Word::Changed { one } else { word };
+        let hole = BufferSlice::new(hole, start, one);
+        let [full, start] = b.buffer_replace(hole, zero, shape, &[nothing, beside]);
+        let read = b.buffer_field(Class::Word, shape, BufferPosition::new(full, start), 1);
+        let sum = b.binary(Binary::Add, read, counted);
+        let sum = b.binary(Binary::Add, sum, seen);
+        b.ret(&[sum]);
+    });
+    program
+}
+
+/// Nothing between the two writes, a loop included, sees an element whose
+/// only use refills it, and a word put back as it was need not be written.
+#[test]
+fn skips_emptying_an_element_nothing_sees_before_its_refill() {
+    for (case, clears, unwritten) in [
+        (Word::PutBack, true, true),
+        (Word::Changed, true, false),
+        (Word::Observed, false, false),
+    ] {
+        let program = refilled_after_a_loop(case);
+        validate(&program).unwrap();
+        let body = program.function(program.entry()).body().unwrap();
+        let writes: Vec<_> = program
+            .walk(body)
+            .filter(|(op, _)| matches!(op, Op::BufferReplace { .. }))
+            .map(|(_, results)| results[0])
+            .collect();
+        let found = unique(&program, &ownership::owned_parameters(&program), &|_| false);
+        assert_eq!(found.cleared.contains(&writes[0]), clears, "{case:?}");
+        let left = found.replaced.get(&writes[1]);
+        assert_eq!(
+            left.is_some_and(|left| left.contains(&1)),
+            unwritten,
+            "{case:?}"
+        );
+    }
+}
+
 #[test]
 #[expect(
     clippy::too_many_lines,

@@ -693,8 +693,9 @@ impl<'a> Walk<'a> {
         plain: &dyn Fn(ShapeId) -> bool,
         found: &mut Unique,
     ) {
-        let (buffer, result) = (self.source.values(operands)[0], self.ops[at].results[0]);
-        let unchanged = self.unchanged_fields(at, operands, shape);
+        let replaced = self.source.values(operands);
+        let (buffer, result) = (replaced[0], self.ops[at].results[0]);
+        let unchanged = self.unchanged_fields(at, replaced, &replaced[4..], shape);
         if !unchanged.is_empty() {
             found.kept.insert(result, unchanged);
         }
@@ -723,11 +724,13 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Updating a nested list takes the element out, appends to a
-    /// field and puts the element back. The first replacement returns
-    /// an exclusive buffer. Its only use must refill the same slot,
-    /// and every managed field between the writes must be immortal or,
-    /// by `kept`, left as it was by both.
+    /// Updating a nested list takes the element out, changes a field and
+    /// puts the element back. The first replacement returns an exclusive
+    /// buffer. Its only use must refill the same slot, so whatever comes
+    /// between them, a call or a loop, cannot see what the slot holds, and
+    /// every managed field between the writes must be immortal or, by
+    /// `kept`, left as it was by both. A field with no claim need only be
+    /// put back as it was before the first.
     fn cleared(
         &self,
         at: usize,
@@ -754,22 +757,20 @@ impl<'a> Walk<'a> {
             || clear.results[1] != args[1]
             || previous[3] != args[3]
             || self.uses.get(&buffer)?.len() != 1
-            || !self.ops[first + 1..at].iter().all(|i| {
-                matches!(
-                    i.op,
-                    Op::BufferAppend { .. }
-                        | Op::Constant { .. }
-                        | Op::Binary {
-                            op: Binary::Add,
-                            ..
-                        }
-                )
-            })
         {
             return None;
         }
         let mut left = kept.get(&buffer).cloned().unwrap_or_default();
         left.retain(|&leaf| previous[4 + leaf] == args[4 + leaf]);
+        let classes = self.source.shaped(shape);
+        let put_back = self.unchanged_fields(first, previous, &args[4..], shape);
+        left.extend(
+            put_back
+                .into_iter()
+                .filter(|&leaf| !ownership::managed(classes[leaf])),
+        );
+        left.sort_unstable();
+        left.dedup();
         self.empty_claims(&previous[4..], shape, &left)
             .then_some(Cleared { first, left })
     }
@@ -838,8 +839,17 @@ impl<'a> Walk<'a> {
             .then_some(buffer)
     }
 
-    fn unchanged_fields(&self, at: usize, operands: Range, shape: ShapeId) -> Vec<usize> {
-        let &[buffer, start, len, index, ref fields @ ..] = self.source.values(operands) else {
+    /// Which of `fields` the replacement `at`, given `replaced`, finds in
+    /// the element it writes over: those read from there, with nothing
+    /// written to the buffer since.
+    fn unchanged_fields(
+        &self,
+        at: usize,
+        replaced: &[ValueId],
+        fields: &[ValueId],
+        shape: ShapeId,
+    ) -> Vec<usize> {
+        let &[buffer, start, len, index, ..] = replaced else {
             unreachable!("a replacement names a sequence and index");
         };
         let first = self.unwritten_from(at);
