@@ -255,6 +255,14 @@ impl Loader {
                 module: dependency,
             });
         }
+        if let Some(host) = self.host
+            && sources.iter().all(|source| source.module != host)
+        {
+            sources.push(ImportSource {
+                path: "std.host".to_owned(),
+                module: host,
+            });
+        }
         Ok(LinkedImports { imports, sources })
     }
 

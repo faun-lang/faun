@@ -1,0 +1,20 @@
+a : String -> Nat
+a(_) -> 1
+
+b : Integer -> Nat
+b(_) -> 1
+
+c : I64 -> Nat
+c(_) -> 1
+
+d : Boolean -> Nat
+d(_) -> 1
+
+e : Double -> Nat
+e(_) -> 1
+
+f : Byte -> Nat
+f(_) -> 1
+
+g : Array(Nat) -> Nat
+g(_) -> 1

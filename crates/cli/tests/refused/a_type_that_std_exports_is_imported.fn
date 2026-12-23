@@ -1,0 +1,8 @@
+go! : Host => {}
+go!(host) -> host.println!("hello")
+
+f : List(Reverse(Nat)) -> Nat
+f(xs) -> xs.size()
+
+g : Nowhere -> Nat
+g(_) -> 1

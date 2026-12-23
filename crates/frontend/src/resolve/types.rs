@@ -473,15 +473,7 @@ fn resolve_type(
                 }
             } else {
                 let binding = scope.use_type(spelling).ok_or_else(|| {
-                    error(
-                        module,
-                        name.0,
-                        ResolveError::Unknown {
-                            kind: NameKind::Type,
-                            name: name.text(source).to_owned(),
-                            similar: similar(name.text(source), scope.names.types.keys(), symbols),
-                        },
-                    )
+                    super::suggestions::unknown_type(module, name, source, scope, symbols)
                 })?;
                 // A constraint alias is no type at all, which expansion reports.
                 if binding.kind != TypeKind::Constraints

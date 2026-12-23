@@ -1,0 +1,11 @@
+f : List(Nat) -> Nat
+f(xs) -> size(xs)
+
+g : (Nat, Nat) -> Nat
+g(a, b) -> max(a + 1, b)
+
+h : List(Nat) -> List(Nat)
+h(xs) -> push(xs, 4)
+
+i : Nat -> List(Nat)
+i(n) -> repeat(1, n)

@@ -30,6 +30,121 @@ pub(crate) fn closest<'a>(
         .map(|(_, candidate)| candidate)
 }
 
+/// Faun's type for what other languages call `name`.
+pub(crate) fn familiar_type(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "String" | "Text" => "Str",
+        "Integer" | "I8" | "I16" | "I32" | "I64" | "I128" | "Int8" | "Int16" | "Int32"
+        | "Int64" | "BigInt" => "Int",
+        "Natural" | "Uint" | "UInt" | "Usize" => "Nat",
+        "Uint8" | "UInt8" | "Byte" | "Char" => "U8",
+        "Uint16" | "UInt16" => "U16",
+        "Uint32" | "UInt32" => "U32",
+        "Uint64" | "UInt64" => "U64",
+        "Boolean" => "Bool",
+        "Float" | "Double" | "Float64" => "F64",
+        "Float32" => "F32",
+        "Array" | "Vec" | "Vector" => "List",
+        "Option" | "Optional" | "Maybe" | "Either" => "Result",
+        "Dict" | "Dictionary" | "HashMap" => "Map",
+        "HashSet" => "Set",
+        _ => return None,
+    })
+}
+
+/// The one of `methods` that other languages call `name`.
+pub(crate) fn familiar<'a>(
+    name: &str,
+    methods: &(impl Iterator<Item = &'a str> + Clone),
+) -> Option<&'a str> {
+    let words = snake_case(name);
+    let find = |wanted: &str| methods.clone().find(|method| *method == wanted);
+    familiar_methods(&words)
+        .iter()
+        .find_map(|familiar| find(familiar))
+        .or_else(|| find(&words).filter(|_| words != name))
+}
+
+/// Faun's names for what other languages call the method `name`, the
+/// likeliest first. Each type has only some of them.
+fn familiar_methods(name: &str) -> &'static [&'static str] {
+    match name {
+        "len" | "length" => &["size"],
+        "push" | "push_back" | "add" => &["append", "insert"],
+        "cons" | "push_front" | "unshift" => &["prepend"],
+        "extend" | "append" | "plus" => &["concat"],
+        "put" => &["insert"],
+        "delete" | "erase" => &["remove"],
+        "filter" | "select" => &["keep_if"],
+        "reject" => &["drop_if"],
+        "reduce" | "foldl" | "fold_left" | "inject" => &["fold"],
+        "foldr" => &["fold_right"],
+        "take" => &["keep"],
+        "skip" => &["drop"],
+        "take_while" => &["keep_while"],
+        "skip_while" => &["drop_while"],
+        "bind" | "and_then" | "then" => &["try_map", "flat_map"],
+        "head" => &["first"],
+        "enumerate" => &["with_index"],
+        "sort_by" | "sorted_by" => &["sort_on"],
+        "sorted" => &["sort"],
+        "has" | "includes" | "contains_key" | "has_key" | "elem" => &["contains"],
+        "index_of" | "position" => &["find_index"],
+        "foreach!" | "for_each!" => &["each!"],
+        "strip" => &["trim"],
+        "nth" | "at" => &["get"],
+        "unwrap" | "unwrap_or" | "with_default" | "get_or" => &["ok_or"],
+        "is_err" => &["is_error"],
+        "map_err" => &["map_error"],
+        "items" | "entries" => &["to_list"],
+        "write!" | "puts!" | "echo!" => &["println!"],
+        _ => &[],
+    }
+}
+
+/// Whether other languages turn a value into text by `name`.
+pub(crate) fn converts_to_text(name: &str) -> bool {
+    matches!(name, "to_str" | "to_string" | "toString" | "str")
+}
+
+/// The type, in lower case, that a conversion named `from_x`, `of_x` or
+/// `round_of_x` converts from.
+pub(crate) fn converted_type(name: &str) -> Option<&str> {
+    ["round_of_", "of_", "from_"]
+        .iter()
+        .find_map(|form| name.strip_prefix(form))
+}
+
+/// The names a conversion from the type `from` can have, the exact one first.
+pub(crate) fn conversions(from: &str) -> impl Iterator<Item = String> {
+    ["of_", "round_of_", "from_"]
+        .into_iter()
+        .map(move |form| format!("{form}{from}"))
+}
+
+/// Whether the standard library's types have a function `name` that takes no
+/// value of the type, so it is called as `List.range(3)`.
+pub(crate) fn is_type_function(name: &str) -> bool {
+    converted_type(name).is_some()
+        || name.starts_with("with_")
+        || matches!(
+            name,
+            "range" | "repeat" | "wrap" | "grouped" | "counted" | "hex" | "is_ascii" | "is_utf8"
+        )
+}
+
+/// `name` in words separated by `_`, as Faun writes `isEmpty`.
+fn snake_case(name: &str) -> String {
+    let mut words = String::with_capacity(name.len() + 2);
+    for letter in name.chars() {
+        if letter.is_ascii_uppercase() && !words.is_empty() {
+            words.push('_');
+        }
+        words.push(letter.to_ascii_lowercase());
+    }
+    words
+}
+
 /// The restricted Damerau-Levenshtein distance, which counts two swapped
 /// neighbours as one edit.
 fn edit_distance(from: &[char], to: &[char]) -> usize {

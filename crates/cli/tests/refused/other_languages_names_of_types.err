@@ -1,0 +1,55 @@
+error: unknown type `String`
+ --> other_languages_names_of_types.fn:1:5
+  |
+1 | a : String -> Nat
+  |     ^^^^^^
+  |
+  = help: did you mean `Str`?
+
+error: unknown type `Integer`
+ --> other_languages_names_of_types.fn:4:5
+  |
+4 | b : Integer -> Nat
+  |     ^^^^^^^
+  |
+  = help: did you mean `Int`?
+
+error: unknown type `I64`
+ --> other_languages_names_of_types.fn:7:5
+  |
+7 | c : I64 -> Nat
+  |     ^^^
+  |
+  = help: did you mean `Int`?
+
+error: unknown type `Boolean`
+  --> other_languages_names_of_types.fn:10:5
+   |
+10 | d : Boolean -> Nat
+   |     ^^^^^^^
+   |
+   = help: did you mean `Bool`?
+
+error: unknown type `Double`
+  --> other_languages_names_of_types.fn:13:5
+   |
+13 | e : Double -> Nat
+   |     ^^^^^^
+   |
+   = help: did you mean `F64`?
+
+error: unknown type `Byte`
+  --> other_languages_names_of_types.fn:16:5
+   |
+16 | f : Byte -> Nat
+   |     ^^^^
+   |
+   = help: did you mean `U8`?
+
+error: unknown type `Array`
+  --> other_languages_names_of_types.fn:19:5
+   |
+19 | g : Array(Nat) -> Nat
+   |     ^^^^^
+   |
+   = help: did you mean `List`?

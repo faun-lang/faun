@@ -127,7 +127,7 @@ impl Resolution {
                     .expect("loaded module has source");
                 name_clash(clash, symbols, source, &module.syntax)
             })?;
-            scopes.push(Scope::new(scope));
+            scopes.push(Scope::new(scope, importable_types(module, modules)));
         }
         values(part, &scopes, sources, symbols, &mut self.values);
         let mut errors = PassErrors::default();
@@ -1344,6 +1344,7 @@ fn resolve_branch(
         hidden: HashSet::default(),
         tested: Vec::new(),
         hidden_in_arguments: Vec::new(),
+        named_call: None,
         conditional: 0,
         binding_context: BindingContext::Outside,
         nested: 0,
@@ -1522,6 +1523,8 @@ struct ClauseResolver<'a> {
     tested: Vec<Symbol>,
     /// A test in one argument cannot introduce a local into another argument.
     hidden_in_arguments: Vec<Symbol>,
+    /// The call whose function is being resolved.
+    named_call: Option<NamedCall>,
     compared: Option<Vec<Compared>>,
     alternatives: PatternAlternatives,
     /// Assignments are rejected inside conditions and the short-circuit
@@ -1551,6 +1554,8 @@ mod patterns;
 mod scope;
 use scope::Scope;
 mod signed;
+mod suggestions;
+use suggestions::{NamedCall, importable_types};
 
 fn capitalised(word: &str) -> bool {
     word.starts_with(|character: char| character.is_ascii_uppercase())

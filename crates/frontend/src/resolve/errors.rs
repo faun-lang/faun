@@ -14,6 +14,13 @@ pub(super) enum ResolveError {
         name: String,
         similar: Option<String>,
     },
+    /// `std` or `std.host` exports the type, and `import` names it.
+    UnimportedType {
+        name: String,
+        import: String,
+    },
+    /// `not x`, for which Faun has `!x`.
+    Not,
     /// A module imported whole exports the name, and `import` names it.
     UnimportedName {
         name: String,
@@ -287,6 +294,9 @@ impl From<ResolveError> for Unplaced {
                 similar,
             } => Self::from(format!("unknown {} `{name}`", kind.noun()))
                 .did_you_mean(similar.as_deref()),
+            E::UnimportedType { name, import } => Self::from(format!("unknown type `{name}`"))
+                .help(format!("import it: `{import}`")),
+            E::Not => Self::from("unknown name `not`").help("negate a `Bool` with `!`: `!done`"),
             E::UnimportedName { name, import } => Self::from(format!("unknown name `{name}`"))
                 .help(format!("import it by name: `{import}`")),
             E::ModuleAsValue { module } => {

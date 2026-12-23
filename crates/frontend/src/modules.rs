@@ -162,8 +162,8 @@ pub struct LoadedModule {
     pub import_sources: Vec<ImportSource>,
 }
 
-/// A module that another can certainly import from: one it already does, or
-/// `std`.
+/// A module that another can certainly import from: one it already does,
+/// `std`, or `std.host`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ImportSource {
     /// As an import writes it: `std.combinatorics`.

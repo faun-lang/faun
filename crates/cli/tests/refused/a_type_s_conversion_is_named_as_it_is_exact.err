@@ -1,0 +1,15 @@
+error: type `U32` has no method `from_u8`
+ --> a_type_s_conversion_is_named_as_it_is_exact.fn:2:13
+  |
+2 | f(c) -> U32.from_u8(c)
+  |             ^^^^^^^
+  |
+  = help: did you mean `of_u8`?
+
+error: type `Int` has no method `from_u8`
+ --> a_type_s_conversion_is_named_as_it_is_exact.fn:5:13
+  |
+5 | g(c) -> Int.from_u8(c)
+  |             ^^^^^^^
+  |
+  = help: convert it: `c.to_int()`
