@@ -1,5 +1,12 @@
-//! Carry addresses in place of counters used only to reach memory.
-//! For several rows sharing an index, carry the index and hoist their bases.
+//! Carry the address a counter reaches in place of the counter, where a loop
+//! uses it for nothing else.
+//!
+//! ```text
+//! loop(i = 0):                            loop(at = base):
+//!   if i == n then done                     if at == base + n * 24 then done
+//!   load base + i * 24                      load at
+//!   continue(i + 1)                         continue(at + 24)
+//! ```
 
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
@@ -7,27 +14,28 @@ use super::Reading;
 use crate::ir::rewrite::{self, Pass, Rebuild};
 use crate::ir::steady::started;
 use crate::ir::{
-    Binary, Builder, Class, Direction, Exit, Offset, Op, Program, Range, RegionId, Relation,
-    Terminator, ValueId,
+    Binary, Builder, Class, Direction, Exit, Op, Program, Range, RegionId, Relation, Terminator,
+    ValueId,
 };
 
-/// `indexed` says whether a load reaches a base plus a scaled index in one
-/// instruction, so that a single base needs no address carried.
-pub(super) fn carry(source: &Program, indexed: bool) -> Option<Program> {
-    plan(source, indexed).map(|mut pass| rewrite::rebuild(source, &mut pass))
-}
-
-pub(in crate::ir) fn plan(source: &Program, indexed: bool) -> Option<impl Pass> {
-    let mut candidates = source
+/// `indexed` says whether a load reaches a base plus an index scaled by up to
+/// eight in one instruction, so that such an address need not be carried.
+pub(in crate::ir) fn carry(source: &Program, indexed: bool) -> Option<Program> {
+    let loops: Vec<_> = source
         .ops
         .iter()
-        .filter_map(|op| candidate(source, *op))
-        .peekable();
-    candidates.peek()?;
+        .filter_map(|op| match *op {
+            Op::Loop { initial, body } if tests_first(source, body) => Some((initial, body)),
+            _ => None,
+        })
+        .collect();
+    if loops.is_empty() {
+        return None;
+    }
     let definitions = source.definitions();
     let uses = source.use_counts();
     let mut cursors = Map::default();
-    for (initial, body) in candidates {
+    for (initial, body) in loops {
         let reading = Reading {
             source,
             definitions: &definitions,
@@ -36,159 +44,74 @@ pub(in crate::ir) fn plan(source: &Program, indexed: bool) -> Option<impl Pass> 
             initial: source.values(initial),
             rounds: source.exits(body, Exit::Continue),
         };
-        let found = LoopRead::of(&reading, indexed).cursors();
+        let found = Accesses::of(&reading).map_or_else(Vec::new, |found| found.cursors(indexed));
         if !found.is_empty() {
             cursors.insert(body, found);
         }
     }
-    (!cursors.is_empty()).then_some(Carry {
-        cursors,
-        open: Vec::new(),
+    (!cursors.is_empty()).then(|| {
+        let open = Vec::new();
+        rewrite::rebuild(source, &mut Carry { cursors, open })
     })
 }
 
-fn candidate(source: &Program, op: Op) -> Option<(Range, RegionId)> {
-    let Op::Loop { initial, body } = op else {
-        return None;
-    };
+/// Whether a loop tests a parameter before its round. One that tests the next
+/// index at the end keeps its index, which the 6502 steps in `Y`.
+fn tests_first(source: &Program, body: RegionId) -> bool {
     let params = source.values(source.region(body).params);
-    let counted = || {
-        source.walk(body).any(|(op, _)| {
-            matches!(op, Op::Compare { relation: Relation::Equal, left, right }
-                if params.contains(left) || params.contains(right))
-        })
-    };
-    (!params.is_empty()
-        && params.len() <= 4
-        && (counted() || (params.len() == 1 && repeated(source, body))))
-    .then_some((initial, body))
+    source.ops(body).iter().any(|op| {
+        matches!(op, Op::Compare { relation: Relation::Equal, left, right }
+            if params.contains(left) || params.contains(right))
+    })
 }
 
-// A bottom-tested loop compares the next index. Only pay to set up
-// several bases when the loop actually reads them before branching.
-fn repeated(source: &Program, body: RegionId) -> bool {
-    source
-        .ops(body)
-        .iter()
-        .take_while(|op| !matches!(op, Op::If { .. }))
-        .filter(|op| matches!(op, Op::Load { .. }))
-        .nth(1)
-        .is_some()
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-struct Base {
-    terms: Vec<(ValueId, u64)>,
-    stride: u64,
-}
+/// What an address adds to a multiple of the index: values known before the
+/// loop, each with what it is multiplied by.
+#[derive(Default, PartialEq, Eq)]
+struct Base(Vec<(ValueId, u64)>);
 
 impl Base {
     fn add(&mut self, value: ValueId, times: u64) {
-        match self.terms.binary_search_by_key(&value, |&(value, _)| value) {
-            Ok(at) => self.terms[at].1 = self.terms[at].1.wrapping_add(times),
-            Err(at) => self.terms.insert(at, (value, times)),
+        match self.0.binary_search_by_key(&value, |&(value, _)| value) {
+            Ok(at) => self.0[at].1 = self.0[at].1.wrapping_add(times),
+            Err(at) => self.0.insert(at, (value, times)),
         }
     }
 
-    fn invariant(&self, b: &mut Builder, entry: impl Fn(ValueId) -> ValueId) -> ValueId {
-        let mut address = b.constant(Class::Word, 0);
-        for &(value, times) in &self.terms {
-            let value = scale(b, entry(value), times);
-            address = if b.known_number(address) == Some(0) {
-                value
-            } else {
-                b.binary_at(Class::Word, Binary::Add, address, value)
-            };
-        }
-        address
-    }
-
-    fn address(&self, b: &mut Builder, base: ValueId, index: ValueId) -> ValueId {
-        let offset = scale(b, index, self.stride);
-        if b.known_number(offset) == Some(0) {
-            base
-        } else {
-            b.binary(Binary::Add, base, offset)
-        }
+    fn sum(&self, b: &mut Builder, entry: impl Fn(ValueId) -> ValueId) -> ValueId {
+        self.0
+            .iter()
+            .map(|&(value, times)| (entry(value), times))
+            .fold(None, |sum, (value, times)| {
+                let value = scale(b, value, times);
+                Some(sum.map_or(value, |sum| {
+                    b.binary_at(Class::Word, Binary::Add, sum, value)
+                }))
+            })
+            .expect("a base has a term")
     }
 }
 
+/// An address: `base + index * stride + offset`.
 #[derive(Default)]
-struct Affine {
+struct Sum {
     base: Base,
+    stride: u64,
     offset: u64,
 }
 
-/// A memory operand before applying the cursor.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Access {
-    address: ValueId,
-    offset: Offset,
-}
-
-#[derive(Default)]
-struct Slots {
-    loads: Map<Access, Slot>,
-    stores: Map<Access, Slot>,
-}
-
-struct Slot {
-    displacement: i32,
-    address_offset: u64,
-}
-
-impl Slots {
-    fn len(&self) -> usize {
-        self.loads.len() + self.stores.len()
-    }
-
-    fn shares_slot(&self) -> bool {
-        self.stores.values().any(|stored| {
-            self.loads
-                .values()
-                .any(|loaded| loaded.displacement == stored.displacement)
-        })
-    }
-
-    fn addresses(&self, b: &mut Builder, cursor: ValueId) -> Map<u64, ValueId> {
-        // An address addition wraps; a memory displacement may trap on overflow.
-        let mut offsets: Vec<_> = self
-            .loads
-            .values()
-            .chain(self.stores.values())
-            .map(|slot| slot.address_offset)
-            .collect();
-        offsets.sort_unstable();
-        offsets.dedup();
-        offsets
-            .into_iter()
-            .map(|offset| {
-                let address = if offset == 0 {
-                    cursor
-                } else {
-                    let bytes = word_constant(b, offset);
-                    b.binary(Binary::Add, cursor, bytes)
-                };
-                (offset, b.convert(Class::Address, address))
-            })
-            .collect()
-    }
-}
-
+/// A loop parameter replaced by the address it reaches.
 struct Cursor {
     at: usize,
     base: Base,
-    slots: Slots,
+    stride: u64,
+    /// Each address of the loop this one reaches, and how far past it.
+    reached: Map<ValueId, u64>,
+    /// What only the addresses and the index's own step read.
     dead: Set<ValueId>,
-    step: Step,
-}
-
-enum Step {
-    Counted(End),
-    By(ValueId),
-    Indexed,
-    /// A step of a constant, which may be written inside the loop.
-    Fixed(u64),
+    /// What each round adds to the index.
+    step: u64,
+    end: Option<End>,
 }
 
 struct End {
@@ -196,226 +119,132 @@ struct End {
     limit: ValueId,
 }
 
-struct LoopRead<'a> {
+/// The addresses a loop reads and writes at, one for each time it does.
+struct Accesses<'a> {
     reading: &'a Reading<'a>,
+    /// The values written in the loop, and its parameters.
     local: Set<ValueId>,
-    loads: Vec<Access>,
-    stores: Vec<Access>,
-    tests: Vec<(ValueId, ValueId, ValueId)>,
-    invariant: Set<ValueId>,
-    has_call: bool,
-    indexed: bool,
+    /// The parameters every round passes on as they are.
+    steady: Set<ValueId>,
+    addresses: Vec<ValueId>,
 }
 
-impl<'a> LoopRead<'a> {
-    fn of(reading: &'a Reading<'a>, indexed: bool) -> Self {
+impl<'a> Accesses<'a> {
+    /// None for a loop that calls or has a loop within.
+    fn of(reading: &'a Reading<'a>) -> Option<Self> {
         let source = reading.source;
+        let params = source.values(source.region(reading.body).params);
+        let steady = params.iter().enumerate().filter_map(|(at, &param)| {
+            let mut rounds = reading.rounds.iter();
+            rounds.all(|round| round[at] == param).then_some(param)
+        });
         let mut found = Self {
             reading,
-            local: source
-                .values(source.region(reading.body).params)
-                .iter()
-                .copied()
-                .collect(),
-            loads: Vec::new(),
-            stores: Vec::new(),
-            tests: Vec::new(),
-            invariant: Self::invariant(reading),
-            has_call: false,
-            indexed,
+            local: params.iter().copied().collect(),
+            steady: steady.collect(),
+            addresses: Vec::new(),
         };
-        let mut regions = vec![reading.body];
-        while let Some(region) = regions.pop() {
-            for (op, results) in source.walk(region) {
-                found.note(*op, results, region == reading.body, &mut regions);
+        for (op, results) in source.walk_within(reading.body) {
+            found.local.extend(results);
+            match *op {
+                Op::Load { address, .. } | Op::Store { address, .. } => {
+                    found.addresses.push(address);
+                }
+                Op::Call { .. } | Op::Loop { .. } => return None,
+                _ => {}
             }
         }
-        found
+        Some(found)
     }
 
-    fn note(&mut self, op: Op, results: &[ValueId], header: bool, regions: &mut Vec<RegionId>) {
-        self.local.extend(results);
-        match op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => regions.extend([then_region, else_region]),
-            Op::Load {
-                address, offset, ..
-            } => self.loads.push(Access { address, offset }),
-            Op::Store {
-                address, offset, ..
-            } => self.stores.push(Access { address, offset }),
-            Op::Compare {
-                relation: Relation::Equal,
-                left,
-                right,
-            } if header => {
-                self.tests.push((results[0], left, right));
-            }
-            Op::Call { .. } | Op::Loop { .. } => self.has_call = true,
-            _ => {}
-        }
-    }
-
-    fn invariant(reading: &Reading<'_>) -> Set<ValueId> {
-        reading
-            .source
-            .values(reading.source.region(reading.body).params)
-            .iter()
-            .copied()
-            .enumerate()
-            .filter_map(|(at, param)| {
-                reading
-                    .rounds
-                    .iter()
-                    .all(|round| round[at] == param)
-                    .then_some(param)
-            })
+    fn cursors(&self, indexed: bool) -> Vec<Cursor> {
+        let source = self.reading.source;
+        let params = source.values(source.region(self.reading.body).params);
+        (0..params.len())
+            .filter_map(|at| self.cursor(at, params[at], indexed))
             .collect()
     }
 
-    fn cursors(&self) -> Vec<Cursor> {
-        if self.has_call || self.loads.is_empty() {
-            return Vec::new();
+    fn cursor(&self, at: usize, index: ValueId, indexed: bool) -> Option<Cursor> {
+        let step = self.step(at, index)?;
+        let (base, stride, reached) = self.reached(index)?;
+        if indexed && stride.is_power_of_two() && stride <= 8 {
+            return None;
         }
-        let p = self.reading.source;
-        let params = p.values(p.region(self.reading.body).params);
-        let mut cursors = Vec::new();
-        for (at, &index) in params.iter().enumerate() {
-            let mut groups = Map::default();
-            self.group(index, &mut groups);
-            if params.len() == 1
-                && repeated(p, self.reading.body)
-                && groups
-                    .keys()
-                    .filter(|base| base.terms.len() > 1)
-                    .nth(1)
-                    .is_some()
-                && self.reading.stepped(at, Binary::Add) == Some(1)
-            {
-                return self.indexed(groups);
-            }
-            if let Some((base, slots)) = self.shared_slots(groups)
-                && let Some((dead, step)) = self.replaced(at, index, &base, &slots)
-            {
-                cursors.push(Cursor {
-                    at,
-                    base,
-                    slots,
-                    dead,
-                    step,
-                });
-            }
+        let (reads, mut dead) = self.read_by(&reached);
+        let rounds = &self.reading.rounds;
+        let used = reads.get(&index).copied().unwrap_or(0) + rounds.len();
+        let end = match self.reading.uses[index.index()].checked_sub(used)? {
+            0 => None,
+            1 if step == 1 => Some(self.end(index, stride, &reached)?),
+            _ => return None,
+        };
+        for round in rounds {
+            dead.extend([round[at], self.through_fit(round[at])]);
         }
-        cursors
+        Some(Cursor {
+            at,
+            base,
+            stride,
+            reached,
+            dead,
+            step,
+            end,
+        })
     }
 
-    // A second index need not control the loop. Its step can be zero or
-    // variable because no exit test compares the resulting addresses.
-    fn stride(&self, at: usize, index: ValueId) -> Option<Step> {
-        let [round] = self.reading.rounds.as_slice() else {
-            return None;
-        };
-        let next = self.through_fit(round[at]);
-        let Op::Binary {
-            op: Binary::Add,
-            left,
-            right,
-        } = self.reading.definitions.op(next)?
-        else {
-            return None;
-        };
-        let by = if left == index {
-            right
-        } else if right == index {
-            left
-        } else {
-            return None;
-        };
-        let p = self.reading.source;
-        let fits = |v| p.class(v).fits(Class::Word, p.word());
-        if !(fits(index) && fits(next) && fits(by)) {
-            return None;
-        }
-        if let Some(number) = self.reading.source.constant_value(by) {
-            return Some(Step::Fixed(number));
-        }
-        (!self.local.contains(&by)).then_some(Step::By(by))
-    }
-
-    fn shared_slots(&self, groups: Map<Base, Slots>) -> Option<(Base, Slots)> {
-        // A single base plus a power-of-two scale may already fit a load.
-        groups
-            .into_iter()
-            .filter(|(base, slots)| {
-                !base.terms.is_empty()
-                    && (slots.shares_slot()
-                        || self.stores.is_empty()
-                            && (!self.indexed
-                                || base.terms.len() > 1
-                                || !base.stride.is_power_of_two()
-                                || base.stride > 8))
-            })
-            .max_by(|(base, slots), (other, more)| {
-                (slots.len(), base.stride, &base.terms).cmp(&(
-                    more.len(),
-                    other.stride,
-                    &other.terms,
-                ))
-            })
-    }
-
-    fn group(&self, index: ValueId, slots: &mut Map<Base, Slots>) {
-        let mut record = |access: Access, store| {
-            let mut affine = Affine::default();
-            let word = self.reading.source.word().bits();
-            if !self.affine(access.address, index, 1, &mut affine, 8)
-                || affine.base.stride == 0
-                || affine.base.stride > u64::from(i32::MAX.cast_unsigned())
-            {
-                return;
-            }
-            let offset = match access.offset {
-                Offset::Bytes(bytes) => i64::from(bytes),
-                Offset::Words(words) => i64::from(words) * i64::from(word / 8),
+    /// The constant every round adds to `index`, each sum read by nothing but
+    /// that round.
+    fn step(&self, at: usize, index: ValueId) -> Option<u64> {
+        let source = self.reading.source;
+        let fits = |value| source.class(value).fits(Class::Word, source.word());
+        let mut steps = self.reading.rounds.iter().map(|round| {
+            let next = self.through_fit(round[at]);
+            let Op::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            } = self.reading.definitions.op(next)?
+            else {
+                return None;
             };
-            let Ok(offset) = i32::try_from(affine.offset.cast_signed().wrapping_add(offset)) else {
-                return;
+            let by = match (left == index, right == index) {
+                (true, false) => right,
+                (false, true) => left,
+                _ => return None,
             };
-            let group = slots.entry(affine.base).or_default();
-            let matched = if store {
-                &mut group.stores
-            } else {
-                &mut group.loads
-            };
-            matched.insert(
-                access,
-                Slot {
-                    displacement: offset,
-                    address_offset: affine.offset,
-                },
-            );
-        };
-        for &load in &self.loads {
-            record(load, false);
-        }
-        for &store in &self.stores {
-            record(store, true);
-        }
+            (fits(next) && self.reading.uses[round[at].index()] == 1)
+                .then(|| source.constant_value(by))?
+        });
+        let step = steps.next()??;
+        (fits(index) && steps.all(|other| other == Some(step))).then_some(step)
     }
 
-    fn affine(
-        &self,
-        value: ValueId,
-        index: ValueId,
-        times: u64,
-        out: &mut Affine,
-        depth: u8,
-    ) -> bool {
+    /// The addresses that reach memory from `index`, all at one base and
+    /// stride.
+    fn reached(&self, index: ValueId) -> Option<(Base, u64, Map<ValueId, u64>)> {
+        let mut shared = None;
+        let mut reached = Map::default();
+        for &address in &self.addresses {
+            let mut sum = Sum::default();
+            if !self.affine(address, index, 1, &mut sum, 8) || sum.stride == 0 {
+                continue;
+            }
+            reached.insert(address, sum.offset);
+            let found = (sum.base, sum.stride);
+            match &shared {
+                None => shared = Some(found),
+                Some(shared) if *shared != found => return None,
+                Some(_) => {}
+            }
+        }
+        let (base, stride) = shared?;
+        (!base.0.is_empty()).then_some((base, stride, reached))
+    }
+
+    fn affine(&self, value: ValueId, index: ValueId, times: u64, out: &mut Sum, depth: u8) -> bool {
         if value == index {
-            out.base.stride = out.base.stride.wrapping_add(times);
+            out.stride = out.stride.wrapping_add(times);
             return true;
         }
         if let Some(number) = self.reading.source.constant_value(value) {
@@ -423,7 +252,7 @@ impl<'a> LoopRead<'a> {
             return true;
         }
         let class = self.reading.source.class(value);
-        if !self.local.contains(&value) || self.invariant.contains(&value) {
+        if !self.local.contains(&value) || self.steady.contains(&value) {
             if !matches!(class, Class::Address)
                 && !class.fits(Class::Word, self.reading.source.word())
             {
@@ -445,7 +274,7 @@ impl<'a> LoopRead<'a> {
         value: ValueId,
         index: ValueId,
         times: u64,
-        out: &mut Affine,
+        out: &mut Sum,
         depth: u8,
     ) -> bool {
         let Some(op) = self.reading.definitions.op(value) else {
@@ -500,65 +329,27 @@ impl<'a> LoopRead<'a> {
             .is_some_and(|(from, to)| from <= to)
     }
 
-    // Several bases share one index. Move their invariant terms outside
-    // the loop and keep the index for all of them, including its exit test.
-    fn indexed(&self, mut groups: Map<Base, Slots>) -> Vec<Cursor> {
-        groups.retain(|base, _| base.terms.len() > 1);
-        let mut cursors: Vec<_> = groups
-            .into_iter()
-            .map(|(base, slots)| Cursor {
-                at: 0,
-                dead: self.obsolete(&slots).1,
-                base,
-                slots,
-                step: Step::Indexed,
-            })
-            .collect();
-        cursors.sort_by(|a, b| (&a.base.terms, a.base.stride).cmp(&(&b.base.terms, b.base.stride)));
-        cursors
-    }
-
-    fn obsolete(&self, slots: &Slots) -> (Map<ValueId, usize>, Set<ValueId>) {
+    /// How often the addresses `reached` read each value, and the values only
+    /// they do.
+    fn read_by(&self, reached: &Map<ValueId, u64>) -> (Map<ValueId, usize>, Set<ValueId>) {
         let mut reads = Map::<ValueId, usize>::default();
         let mut dead = Set::default();
-        for (accesses, group) in [(&self.loads, &slots.loads), (&self.stores, &slots.stores)] {
-            for access in accesses {
-                if group.contains_key(access) {
-                    self.forget(access.address, &mut reads, &mut dead);
-                }
+        let mut open: Vec<_> = self.addresses.clone();
+        open.retain(|address| reached.contains_key(address));
+        while let Some(value) = open.pop() {
+            let count = reads.entry(value).or_default();
+            *count += 1;
+            if *count != self.reading.uses[value.index()] || !self.local.contains(&value) {
+                continue;
+            }
+            if let Some(op @ (Op::Binary { .. } | Op::Shift { .. } | Op::Convert { .. })) =
+                self.reading.definitions.op(value)
+            {
+                dead.insert(value);
+                open.extend(self.reading.source.operands(&op));
             }
         }
         (reads, dead)
-    }
-
-    fn replaced(
-        &self,
-        at: usize,
-        index: ValueId,
-        base: &Base,
-        slots: &Slots,
-    ) -> Option<(Set<ValueId>, Step)> {
-        let (reads, mut dead) = self.obsolete(slots);
-        if self
-            .reading
-            .rounds
-            .iter()
-            .any(|round| self.reading.uses[round[at].index()] != 1)
-        {
-            return None;
-        }
-        let used = reads.get(&index).copied().unwrap_or(0) + self.reading.rounds.len();
-        let step = match self.reading.uses[index.index()].checked_sub(used)? {
-            0 => self.stride(at, index)?,
-            1 if self.reading.stepped(at, Binary::Add) == Some(1) => {
-                Step::Counted(self.end(index, base, slots)?)
-            }
-            _ => return None,
-        };
-        for round in &self.reading.rounds {
-            dead.extend([round[at], self.through_fit(round[at])]);
-        }
-        Some((dead, step))
     }
 
     /// What `value` passes on: the step it converts, where it is a
@@ -576,24 +367,20 @@ impl<'a> LoopRead<'a> {
         }
     }
 
-    /// Whether each round that goes on has read or written one of `slots`.
-    fn reads_each_round(&self, slots: &Slots) -> bool {
+    /// Whether each round that goes on has read or written at one of
+    /// `reached`.
+    fn reads_each_round(&self, reached: &Map<ValueId, u64>) -> bool {
         let source = self.reading.source;
-        let accesses = |op: &Op| match *op {
-            Op::Load {
-                address, offset, ..
-            } => slots.loads.contains_key(&Access { address, offset }),
-            Op::Store {
-                address, offset, ..
-            } => slots.stores.contains_key(&Access { address, offset }),
-            _ => false,
+        let reads = |op: &Op| {
+            matches!(op, Op::Load { address, .. } | Op::Store { address, .. }
+                if reached.contains_key(address))
         };
         let mut open = vec![self.reading.body];
         while let Some(region) = open.pop() {
             let mut read = false;
             for (op, _) in source.walk(region) {
                 // Every arm after one has read it.
-                read = accesses(op);
+                read = reads(op);
                 if read {
                     break;
                 }
@@ -617,51 +404,36 @@ impl<'a> LoopRead<'a> {
         true
     }
 
-    fn forget(&self, value: ValueId, reads: &mut Map<ValueId, usize>, dead: &mut Set<ValueId>) {
-        let count = reads.entry(value).or_default();
-        *count += 1;
-        if *count != self.reading.uses[value.index()] || !self.local.contains(&value) {
-            return;
-        }
-        let operands: &[ValueId] = match self.reading.definitions.op(value) {
-            Some(Op::Binary {
-                ref left,
-                ref right,
-                ..
-            }) => &[*left, *right],
-            Some(Op::Shift { ref value, .. } | Op::Convert { ref value }) => &[*value],
-            _ => return,
-        };
-        dead.insert(value);
-        for &operand in operands {
-            self.forget(operand, reads, dead);
-        }
-    }
-
     /// The test that ends the walk, asked of addresses instead: they are
     /// equal only where the indices are. An address that came around to the
     /// last one early would have stepped through every address there is, so
     /// a walk that reads one each round never does.
-    fn end(&self, index: ValueId, base: &Base, slots: &Slots) -> Option<End> {
+    fn end(&self, index: ValueId, stride: u64, reached: &Map<ValueId, u64>) -> Option<End> {
         let p = self.reading.source;
+        let (test, limit) = p
+            .walk(self.reading.body)
+            .find_map(|(op, results)| match *op {
+                Op::Compare {
+                    relation: Relation::Equal,
+                    left,
+                    right,
+                } if left == index => Some((results[0], right)),
+                Op::Compare {
+                    relation: Relation::Equal,
+                    left,
+                    right,
+                } if right == index => Some((results[0], left)),
+                _ => None,
+            })?;
         // Multiplication by the stride is injective modulo the word on this width.
-        let bits = p.word().bits() - u16::try_from(base.stride.trailing_zeros()).ok()?;
+        let bits = p.word().bits() - u16::try_from(stride.trailing_zeros()).ok()?;
         let fits = |value| {
             p.class(value).fits(Class::fixed(bits), p.word())
                 || (bits == p.word().bits() && p.class(value).fits(Class::Word, p.word()))
         };
-        let (test, limit) = self.tests.iter().find_map(|&(test, left, right)| {
-            match (left == index, right == index) {
-                (true, false) => Some((test, right)),
-                (false, true) => Some((test, left)),
-                _ => None,
-            }
-        })?;
         // An end address replaces the old limit's register.
-        ((fits(index) && fits(limit) || self.reads_each_round(slots))
-            && [index, limit]
-                .iter()
-                .all(|&value| p.class(value).fits(Class::Word, p.word()))
+        ((fits(index) && fits(limit) || self.reads_each_round(reached))
+            && p.class(limit).fits(Class::Word, p.word())
             && !self.local.contains(&limit)
             && self.reading.uses[limit.index()] == 1)
             .then_some(End { test, limit })
@@ -670,45 +442,48 @@ impl<'a> LoopRead<'a> {
 
 struct Carry {
     cursors: Map<RegionId, Vec<Cursor>>,
+    /// The cursors of the loop being written: it has no loop within.
     open: Vec<Open>,
 }
 
-enum Advance {
-    Indexed(u64),
-    Carried(ValueId),
-}
-
 struct Open {
-    at: usize,
-    slots: Slots,
-    dead: Set<ValueId>,
+    cursor: Cursor,
     address: ValueId,
-    end: Option<End>,
-    step: Advance,
-    addresses: Map<u64, ValueId>,
+    /// The address at the index's limit, where the loop tests for it.
+    end: Option<ValueId>,
 }
 
 impl Pass for Carry {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
-        if let Op::Loop { initial, body } = op {
-            self.loop_(rebuild, b, initial, body, results);
+        if let Op::Loop { initial, body } = op
+            && let Some(cursors) = self.cursors.remove(&body)
+        {
+            self.loop_(rebuild, b, cursors, (initial, body), results);
             return true;
         }
-        for open in &self.open {
-            if results
-                .first()
-                .is_some_and(|value| open.dead.contains(value))
-            {
+        let &[result] = results else {
+            return false;
+        };
+        for Open {
+            cursor,
+            address,
+            end,
+        } in &self.open
+        {
+            if let Some(&offset) = cursor.reached.get(&result) {
+                let offset = word_constant(b, offset);
+                let sum = past(b, *address, offset);
+                let sum = b.convert(rebuild.source().class(result), sum);
+                rebuild.stands_for(result, sum);
                 return true;
             }
-            if let Some(end) = &open.end
-                && results == [end.test]
-            {
-                let test = b.compare(Relation::Equal, open.address, end.limit);
-                rebuild.stands_for(results[0], test);
+            if cursor.dead.contains(&result) {
                 return true;
             }
-            if open.access(rebuild, b, op, results) {
+            if let (Some(asked), &Some(end)) = (&cursor.end, end)
+                && asked.test == result
+            {
+                rebuild.stands_for(result, b.compare(Relation::Equal, *address, end));
                 return true;
             }
         }
@@ -719,24 +494,16 @@ impl Pass for Carry {
         if self.open.is_empty() || terminator.exit != Exit::Continue {
             return false;
         }
-        let values: Vec<_> = rebuild
-            .source()
-            .values(terminator.values)
-            .iter()
-            .enumerate()
-            .map(|(i, &value)| {
-                self.open
-                    .iter()
-                    .find_map(|open| match open.step {
-                        Advance::Carried(step) if open.at == i => {
-                            Some(b.binary(Binary::Add, open.address, step))
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| rebuild.value(value))
-            })
-            .collect();
-        b.continue_(&values);
+        let source = rebuild.source();
+        for Open {
+            cursor, address, ..
+        } in &self.open
+        {
+            let by = word_constant(b, cursor.step.wrapping_mul(cursor.stride));
+            let next = b.binary(Binary::Add, *address, by);
+            rebuild.stands_for(source.values(terminator.values)[cursor.at], next);
+        }
+        rebuild.exit(b, terminator);
         true
     }
 }
@@ -746,127 +513,51 @@ impl Carry {
         &mut self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
-        initial: Range,
-        body: RegionId,
+        cursors: Vec<Cursor>,
+        (initial, body): (Range, RegionId),
         results: &[ValueId],
     ) {
-        let Some(cursors) = self.cursors.remove(&body) else {
-            rebuild.copy(b, Op::Loop { initial, body }, results, self);
-            return;
-        };
+        let source = rebuild.source();
+        let params = source.values(source.region(body).params);
         let before = started(rebuild, b, initial, body);
-        let original = rebuild
-            .source()
-            .values(rebuild.source().region(body).params);
         let entry = |value| {
-            original
+            params
                 .iter()
                 .position(|&param| param == value)
                 .map_or_else(|| rebuild.value(value), |at| before[at])
         };
         let mut initial = before.clone();
-        // Candidate loops have no nested loops, so only one can be open.
         for cursor in cursors {
-            let at = cursor.at;
-            let open = cursor.start(b, entry, before[at]);
-            if matches!(open.step, Advance::Carried(_)) {
-                initial[open.at] = open.address;
-            }
-            self.open.push(open);
+            let base = cursor.base.sum(b, entry);
+            let mut reach = |index| {
+                let offset = scale(b, index, cursor.stride);
+                past(b, base, offset)
+            };
+            initial[cursor.at] = reach(before[cursor.at]);
+            let end = cursor.end.as_ref().map(|end| reach(entry(end.limit)));
+            self.open.push(Open {
+                cursor,
+                address: base,
+                end,
+            });
         }
         let fresh = b.loop_(&initial, &rebuild.classes(results), |b, params| {
             for open in &mut self.open {
-                open.enter(b, params[open.at]);
+                open.address = params[open.cursor.at];
             }
             rebuild.region(b, body, params, self);
             self.open.clear();
         });
-        for (&was, now) in results.iter().zip(fresh) {
-            rebuild.stands_for(was, now);
-        }
+        rebuild.stand(results, &fresh);
     }
 }
 
-impl Cursor {
-    fn start(self, b: &mut Builder, entry: impl Fn(ValueId) -> ValueId, index: ValueId) -> Open {
-        let base = self.base.invariant(b, &entry);
-        let address = if matches!(self.step, Step::Indexed) {
-            base
-        } else {
-            self.base.address(b, base, index)
-        };
-        let (end, step) = match self.step {
-            Step::Counted(mut end) => {
-                end.limit = self.base.address(b, base, entry(end.limit));
-                (
-                    Some(end),
-                    Advance::Carried(b.constant(Class::Word, self.base.stride)),
-                )
-            }
-            Step::Indexed => (None, Advance::Indexed(self.base.stride)),
-            Step::By(by) => (
-                None,
-                Advance::Carried(scale(b, entry(by), self.base.stride)),
-            ),
-            Step::Fixed(by) => (
-                None,
-                Advance::Carried(b.constant(Class::Word, by.wrapping_mul(self.base.stride))),
-            ),
-        };
-        Open {
-            at: self.at,
-            slots: self.slots,
-            dead: self.dead,
-            address,
-            end,
-            step,
-            addresses: Map::default(),
-        }
-    }
-}
-
-impl Open {
-    fn enter(&mut self, b: &mut Builder, index: ValueId) {
-        self.address = match self.step {
-            Advance::Indexed(stride) => {
-                let offset = scale(b, index, stride);
-                b.binary(Binary::Add, self.address, offset)
-            }
-            Advance::Carried(_) => index,
-        };
-        self.addresses = self.slots.addresses(b, self.address);
-    }
-
-    fn access(&self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
-        match op {
-            Op::Load {
-                width,
-                address,
-                offset,
-            } => {
-                let Some(slot) = self.slots.loads.get(&Access { address, offset }) else {
-                    return false;
-                };
-                let class = rebuild.source().class(results[0]);
-                let address = self.addresses[&slot.address_offset];
-                let value = b.load_as(width, address, offset, class);
-                rebuild.stands_for(results[0], value);
-            }
-            Op::Store {
-                width,
-                address,
-                offset,
-                value,
-            } => {
-                let Some(slot) = self.slots.stores.get(&Access { address, offset }) else {
-                    return false;
-                };
-                let address = self.addresses[&slot.address_offset];
-                b.store(width, address, offset, rebuild.value(value));
-            }
-            _ => return false,
-        }
-        true
+/// `address + offset`.
+fn past(b: &mut Builder, address: ValueId, offset: ValueId) -> ValueId {
+    if b.known_number(offset) == Some(0) {
+        address
+    } else {
+        b.binary(Binary::Add, address, offset)
     }
 }
 
