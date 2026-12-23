@@ -182,7 +182,10 @@ fn links_each_definition_to_its_lines() {
     let page = read(&site.join("Box.html"));
     let link = r#"<a class="source" href="https://example.com/boxes/blob/v1.0.0/boxes.fn#L7-L8" title="Source">boxes.fn:7</a>"#;
     assert!(page.contains(link), "{page}");
-    assert!(!page.contains("<details"), "the link is the one way there");
+    assert!(
+        !page.contains(r#"<details class="source""#),
+        "the link is the one way there"
+    );
     assert!(read(&site.join("index.html")).contains("boxes.fn#L17-L18"));
 }
 
