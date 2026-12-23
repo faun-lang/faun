@@ -169,7 +169,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     slot_of(seed, index, slots, key) is Found(place, position) else return map
     mask = index_mask(index.size())
     at = U64.wrap(place)
-    shifted = closed(seed, index, slots, mask, at, (at + 1) & mask)
+    shifted = closed(index, mask, at, (at + 1) & mask)
     Map({seed: seed, slots: slots.set(position, Removed), index: shifted, size: size - 1})
   )
   expect Map.of_list([("a", 1), ("b", 2)]).remove("a").to_list() == [("b", 2)]
@@ -246,9 +246,32 @@ digest_of(seed, key) -> mixer_finish(key.hash_into(mixer_seeded(seed)))
 
 # The index starts at sixteen places and only doubles. A slot's position
 # plus one fits in the low bits even on the insertion that triggers growth.
-# Use the other bits for the digest to reject collisions before reading keys.
+# The other bits are the digest's, to reject collisions before reading keys.
 index_mask : Nat -> U64
 index_mask(room) -> U64.wrap(room - 1)
+
+# The entry for the slot at `position`.
+entry_of : (U64, U64, Nat) -> U64
+entry_of(digest, mask, position) -> (digest & !mask) | U64.wrap(position + 1)
+
+# The place that an entry's digest names: its high half as a fraction of the
+# index. An entry has those bits, so moving one reads no key.
+home_of : (U64, U64) -> U64
+home_of(entry, mask) -> (((entry & !mask) >> 32) * (mask + 1)) >> 32
+
+# Whatever the index's size, an entry names its digest's place, inside the
+# index, and gives up only a bit of the digest to one twice as large.
+expect [4, 32, 33, 59].all(|bits| (
+  mask = index_mask(2.pow(bits))
+  wide = index_mask(2.pow(bits + 1))
+  position = 2.pow(bits - 1)
+  [0, 1, 0x123456789abcdef0, 0xffffffffffffffff].all(|digest| (
+    entry = entry_of(digest, mask, position)
+    home_of(entry, mask) == home_of(digest, mask) &
+      home_of(entry, mask) <= mask &
+      (entry & (mask | !wide)) == entry_of(digest, wide, position)
+  ))
+))
 
 # Where a lookup of `key` stops.
 slot_of : (U64, List(U64), List(Slot(k, v)), k) -> Probe where Hashable(k)
@@ -257,7 +280,7 @@ slot_of(seed, index, slots, key) -> probed(index, slots, digest_of(seed, key), k
 probed : (List(U64), List(Slot(k, v)), U64, k) -> Probe where Equatable(k)
 probed(index, slots, digest, key) -> (
   mask = index_mask(index.size())
-  probed_from(index, mask, digest & mask, digest & !mask, slots, key)
+  probed_from(index, mask, home_of(digest, mask), digest & !mask, slots, key)
 )
 
 # A quarter of the index at least is free, so a walk reaches a free place.
@@ -284,36 +307,35 @@ expect (
 )
 
 # The index with the place at `hole` freed, and each place from `at` to the
-# next free one that a walk from its slot's own place would not reach past
+# next free one that a walk from its entry's own place would not reach past
 # the gap moved back into it.
-closed : (U64, List(U64), List(Slot(k, v)), U64, U64, U64) -> List(U64) where
-  k.hash_into : (k, Mixer) -> Mixer
-closed(seed, index, slots, mask, hole, at) -> (
+closed : (List(U64), U64, U64, U64) -> List(U64)
+closed(index, mask, hole, at) -> (
   entry = index.get(at.to_nat()).ok_or(0)
   if entry == 0 return index.set(hole.to_nat(), 0)
-  home = slots.get(((entry & mask) - 1).to_nat()) is (
-    Ok(Filled(key, _)) then digest_of(seed, key) & mask
-    _ then at
-  )
-  if ((at - home) & mask) < ((at - hole) & mask) return closed(seed, index, slots, mask, hole, (at + 1) & mask)
-  closed(seed, index.set(hole.to_nat(), entry), slots, mask, at, (at + 1) & mask)
+  home = home_of(entry, mask)
+  if ((at - home) & mask) < ((at - hole) & mask) return closed(index, mask, hole, (at + 1) & mask)
+  closed(index.set(hole.to_nat(), entry), mask, at, (at + 1) & mask)
 )
 
-# Whichever key leaves a run of places, every other key is still found. In
-# eight places, 0, 8 and 16 share a place, and 1 and 9 the one after them.
-expect (
-  keys = [0, 8, 16, 1, 9]
+# Whichever key leaves a run of places, every other key is still found, and all
+# are in an index twice as large. Each run goes past the last of eight places,
+# where a removal keeps the key at that place, or moves it back.
+expect [([1, 4, 9, 3, 10], [6, 7, 7, 0, 6]), ([1, 10, 4, 3, 17], [6, 6, 7, 0, 6])].all(|(keys, homes)| (
   slots = keys.map(|n| Filled(n, n))
-  index = indexed(slots, 0, List.repeat(0, 8), 8, 0)
-  List.range(5).all(|gone| (
-    shifted = slot_of(0, index, slots, keys.get(gone).ok_or(0)) is (
-      Found(place, _) then closed(0, index, slots, 7, U64.wrap(place), U64.wrap(place + 1) & 7)
-      Vacant(_) then []
-    )
-    left = slots.set(gone, Removed)
-    List.range(5).all(|n| (slot_of(0, shifted, left, keys.get(n).ok_or(0)) is Found(_, _)) == (n != gone))
-  ))
-)
+  index = indexed(slots, 0, List.repeat(0, 8), 7, 0)
+  wide = widened(index)
+  keys.map(|n| home_of(digest_of(0, n), 7)) == homes &
+    keys.all(|n| slot_of(0, wide, slots, n) is Found(_, _)) &
+    keys.with_index().all(|(gone, key)| (
+      shifted = slot_of(0, index, slots, key) is (
+        Found(place, _) then closed(index, 7, U64.wrap(place), U64.wrap(place + 1) & 7)
+        Vacant(_) then []
+      )
+      left = slots.set(gone, Removed)
+      keys.all(|other| (slot_of(0, shifted, left, other) is Found(_, _)) == (other != key))
+    ))
+))
 
 # The first free place from the one the key's hash names.
 free_from : (List(U64), U64, U64) -> Nat
@@ -362,7 +384,7 @@ filled(Removed) -> []
 added : (Map(k, v), Nat, U64, k, v) -> Map(k, v) where
   k.hash_into : (k, Mixer) -> Mixer
 added(Map({seed, slots, index, size}), place, digest, key, value) -> (
-  entry = (digest & !index_mask(index.size())) | U64.wrap(slots.size() + 1)
+  entry = entry_of(digest, index_mask(index.size()), slots.size())
   resized(Map({seed: seed, slots: slots.append(Filled(key, value)), index: index.set(place, entry), size: size + 1}))
 )
 
@@ -375,32 +397,40 @@ added(Map({seed, slots, index, size}), place, digest, key, value) -> (
 # holds rather than of everything it ever held. Either way a quarter of
 # the index at least is free afterwards, and a quarter of its places are
 # filled again before it is rebuilt. Where none was removed the slots stay
-# as they are, and the index is built by walking them, counting positions.
+# as they are, and the entries are placed again without reading a key.
 resized : Map(k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
 resized(Map({seed, slots, index, size})) if index.size() * 3 < slots.size() * 4 then (
-  live = if slots.size() == size then slots else slots.keep_if(is_filled)
+  if slots.size() == size return Map({seed: seed, slots: slots, index: widened(index), size: size})
+  live = slots.keep_if(is_filled)
   room = if size * 2 < index.size() then index.size() else index.size() * 2
-  Map({seed: seed, slots: live, index: indexed(live, 0, List.repeat(0, room), room, seed), size: size})
+  Map({seed: seed, slots: live, index: indexed(live, 0, List.repeat(0, room), index_mask(room), seed), size: size})
 )
 resized(map) -> map
+
+# The index with twice the places. Each entry gives one bit of its digest up to
+# the positions.
+widened : List(U64) -> List(U64)
+widened(index) -> (
+  room = index.size() * 2
+  mask = index_mask(room)
+  positions = index_mask(index.size())
+  index.fold(List.repeat(0, room), |wide, entry|
+    if entry == 0 then wide else placed(wide, mask, entry & (positions | !mask))
+  )
+)
 
 is_filled : Slot(k, v) -> Bool
 is_filled(Filled(_, _)) -> True
 is_filled(Removed) -> False
 
-# Each filled slot from `position` on placed in `index`, of `room` places.
-indexed : (List(Slot(k, v)), Nat, List(U64), Nat, U64) -> List(U64) where
+# Each filled slot from `position` on placed in `index`.
+indexed : (List(Slot(k, v)), Nat, List(U64), U64, U64) -> List(U64) where
   k.hash_into : (k, Mixer) -> Mixer
 indexed([], _, index, _, _) -> index
-indexed([Filled(key, _), *rest], position, index, room, seed) ->
-  indexed(rest, position + 1, placed(index, room, digest_of(seed, key), position), room, seed)
-indexed([Removed, *rest], position, index, room, seed) -> indexed(rest, position + 1, index, room, seed)
+indexed([Filled(key, _), *rest], position, index, mask, seed) ->
+  indexed(rest, position + 1, placed(index, mask, entry_of(digest_of(seed, key), mask, position)), mask, seed)
+indexed([Removed, *rest], position, index, mask, seed) -> indexed(rest, position + 1, index, mask, seed)
 
-# `index`, of `room` places, naming the slot at `position` at the first
-# free place from the one `digest` names.
-placed : (List(U64), Nat, U64, Nat) -> List(U64)
-placed(index, room, digest, position) -> (
-  mask = index_mask(room)
-  entry = (digest & !mask) | U64.wrap(position + 1)
-  index.set(free_from(index, mask, digest & mask), entry)
-)
+# `index` with `entry` at the first free place from its own.
+placed : (List(U64), U64, U64) -> List(U64)
+placed(index, mask, entry) -> index.set(free_from(index, mask, home_of(entry, mask)), entry)
