@@ -5,10 +5,8 @@ error: mismatched types
   |   ------------------------------- function defined here
 ...
 6 | main!(host) -> host.exit!(U8.wrap(Counter.count({count: 3})))
-  |                                   ------------- ^^^^^^^^^^ expected one type, found another
+  |                                   ------------- ^^^^^^^^^^ expected `Counter`, found `{count: _}`
   |                                   |
   |                                   this function needs another type
   |
-  = note: expected `Counter`
-             found `{count: _}`
   = help: wrap the record in `Counter`: `Counter({count: 3})`

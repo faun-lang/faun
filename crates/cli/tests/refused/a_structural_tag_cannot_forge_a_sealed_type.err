@@ -2,13 +2,10 @@ error: mismatched types
  --> a_structural_tag_cannot_forge_a_sealed_type/main.fn:3:42
   |
 3 | main!(host) -> host.exit!(U8.wrap(accept(NotFound)))
-  |                                   ------ ^^^^^^^^ expected one type, found another
+  |                                   ------ ^^^^^^^^ expected `Failure`, found `[NotFound, *]`
   |                                   |
   |                                   this function needs another type
  ::: a_structural_tag_cannot_forge_a_sealed_type/sealed.fn:8:1
   |
 8 | accept : Failure -> Nat
   | ----------------------- function defined here
-  |
-  = note: expected `Failure`
-             found `[NotFound, *]`

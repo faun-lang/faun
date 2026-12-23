@@ -7,7 +7,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub use code::{Class, Highlight, painted};
 
-use super::{Diagnostic, Location, Severity, TYPES_DIFFER, WIDTH};
+use super::{Diagnostic, Location, Severity, Types, WIDTH};
 
 mod code;
 
@@ -15,6 +15,9 @@ const DIAGNOSTIC_TAB: &str = "    ";
 
 /// The widest line shown whole, and what is shown of a wider one.
 const LONGEST: usize = 2 * WIDTH;
+
+/// The widest label that stays beside its mark however far right that is.
+const SHORT_LABEL: usize = 48;
 
 /// How much of a wide line is shown before its first mark.
 const BEFORE_MARK: usize = WIDTH / 2;
@@ -60,12 +63,13 @@ impl Location {
 }
 
 impl Diagnostic {
-    fn type_note(&self, gutter: &str) -> Option<String> {
+    fn types_below(&self, gutter: &str) -> Option<&Types> {
         let primary = self.labels.first()?;
         let types = primary.types.as_ref()?;
         let (column, width) = primary.location.display_marks();
         let wide = gutter.len() + 3 + column - 1 + width + 1 + cells(&primary.text);
-        (wide > WIDTH && primary.text == types.label()).then(|| types.note())
+        (wide > WIDTH && cells(&primary.text) > SHORT_LABEL && primary.text == types.label())
+            .then_some(types)
     }
 
     #[must_use]
@@ -81,11 +85,14 @@ impl Diagnostic {
         f: &mut fmt::Formatter<'_>,
         gutter: &str,
         paint: Paint,
-        short_label: bool,
+        types_below: Option<&Types>,
     ) -> fmt::Result {
         let bar = paint.with(GUTTER, " |");
-        for (index, FileLabels { path, mut labels }) in
-            self.group_labels(short_label).into_iter().enumerate()
+        let short_label = types_below.map(Types::short_label);
+        for (index, FileLabels { path, mut labels }) in self
+            .group_labels(short_label.as_deref())
+            .into_iter()
+            .enumerate()
         {
             labels.sort_by_key(|entry| (entry.location.line, entry.kind, entry.location.column));
             if index > 0 {
@@ -117,7 +124,7 @@ impl Diagnostic {
         Ok(())
     }
 
-    fn group_labels(&self, short_label: bool) -> Vec<FileLabels<'_>> {
+    fn group_labels<'a>(&'a self, short_label: Option<&'a str>) -> Vec<FileLabels<'a>> {
         let mut files: Vec<FileLabels<'_>> = Vec::new();
         for (index, label) in self.labels.iter().enumerate() {
             let path = label.location.path.as_path();
@@ -126,11 +133,9 @@ impl Diagnostic {
             } else {
                 LabelKind::Secondary
             };
-            let text = if short_label && kind == LabelKind::Primary {
-                TYPES_DIFFER
-            } else {
-                &label.text
-            };
+            let text = short_label
+                .filter(|_| kind == LabelKind::Primary)
+                .unwrap_or(&label.text);
             let label = SnippetLabel {
                 kind,
                 location: &label.location,
@@ -150,13 +155,15 @@ impl Diagnostic {
 
     fn write_footer(
         &self,
-        type_note: Option<&str>,
+        types_below: Option<&Types>,
         f: &mut fmt::Formatter<'_>,
         gutter: &str,
         paint: Paint,
     ) -> fmt::Result {
         let equals = paint.with(GUTTER, " =");
+        let type_note = types_below.map(Types::note);
         let notes = type_note
+            .as_deref()
             .into_iter()
             .chain(self.notes.iter().map(String::as_str))
             .map(|note| (note, "note", NOTE));
@@ -184,7 +191,7 @@ impl Diagnostic {
             .max();
         let gutter = " ".repeat(widest.unwrap_or(1));
         let bar = paint.with(GUTTER, " |");
-        let type_note = self.type_note(&gutter);
+        let types_below = self.types_below(&gutter);
         if let Some(at) = self.location() {
             write!(
                 f,
@@ -194,12 +201,12 @@ impl Diagnostic {
                 at.line,
                 at.column
             )?;
-            self.write_snippets(f, &gutter, paint, type_note.is_some())?;
-            if type_note.is_some() || !self.notes.is_empty() || !self.help.is_empty() {
+            self.write_snippets(f, &gutter, paint, types_below)?;
+            if types_below.is_some() || !self.notes.is_empty() || !self.help.is_empty() {
                 write!(f, "\n{gutter}{bar}")?;
             }
         }
-        self.write_footer(type_note.as_deref(), f, &gutter, paint)?;
+        self.write_footer(types_below, f, &gutter, paint)?;
         for also in &self.also {
             write!(f, "\n\n")?;
             also.render(f, paint)?;

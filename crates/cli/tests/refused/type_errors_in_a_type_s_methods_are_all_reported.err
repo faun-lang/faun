@@ -12,21 +12,16 @@ error: mismatched types
 5 |   deposit : (Account, Nat) -> Account
   |                               ------- expected because of this return type
 6 |   deposit(account, amount) -> account.balance + amount
-  |                               ^^^^^^^^^^^^^^^^^^^^^^^^ expected one type, found another
-  |
-  = note: expected `Account`
-             found `Nat`
+  |                               ^^^^^^^^^^^^^^^^^^^^^^^^ expected `Account`, found `Nat`
 
 error: mismatched types
  --> type_errors_in_a_type_s_methods_are_all_reported.fn:8:37
   |
 8 |   label(account) -> account.owner + account.balance
-  |                     -------------   ^^^^^^^^^^^^^^^ expected one type, found another
+  |                     -------------   ^^^^^^^^^^^^^^^ expected `Str`, found `Nat`
   |                     |
   |                     expected because this is `Str`
   |
-  = note: expected `Str`
-             found `Nat`
   = help: splice the value into a string: `"${account.balance}"`
 
 error: mismatched types

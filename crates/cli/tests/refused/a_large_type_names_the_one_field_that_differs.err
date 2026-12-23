@@ -1,0 +1,15 @@
+error: mismatched types
+ --> a_large_type_names_the_one_field_that_differs.fn:4:20
+  |
+3 | update : List(Config) -> List({retries: Nat, port: Nat, name: Str})
+  |                          ------------------------------------------ expected because of this return type
+4 | update(configs) -> configs.map(|config| {port: 1, *config})
+  |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `retries: Nat`, found `retries: Int`
+
+error: mismatched types
+ --> a_large_type_names_the_one_field_that_differs.fn:9:20
+  |
+8 | started : Server -> {config: {retries: Int, port: Str, name: Str}, address: Str}
+  |                     ------------------------------------------------------------ expected because of this return type
+9 | started(server) -> server
+  |                    ^^^^^^ expected `port: Str`, found `port: Nat`

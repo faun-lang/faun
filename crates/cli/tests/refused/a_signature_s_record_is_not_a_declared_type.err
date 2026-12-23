@@ -5,9 +5,6 @@ error: mismatched types
    | ------------------------- function defined here
 ...
 11 | main!(host) -> host.exit!(U8.wrap(x_of(Point.of(1, 2))))
-   |                                   ---- ^^^^^^^^^^^^^^ expected one type, found another
+   |                                   ---- ^^^^^^^^^^^^^^ expected `{x: Nat, *}`, found `Point`
    |                                   |
    |                                   this function needs another type
-   |
-   = note: expected `{x: Nat, *}`
-              found `Point`

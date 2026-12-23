@@ -13,9 +13,6 @@ error: mismatched types
    | -------------- function defined here
 ...
 10 | h(names) -> g(names.map(|name| "a".concat(name)))
-   |             - ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected one type, found another
+   |             - ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Str`, found `List(_)`
    |             |
    |             this function needs another type
-   |
-   = note: expected `Str`
-              found `List(_)`

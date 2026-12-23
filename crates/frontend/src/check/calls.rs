@@ -1,7 +1,7 @@
 use super::{
     BoundMember, BoundSite, Callee, Cause, Checker, ExpressionSite, HashSet, Mismatch, ModuleId,
     ModuleSite, PassError, Reach, Scheme, Symbol, Ty, TypePair, View, WrittenCall, callback_counts,
-    free_scheme, free_variables, h, n, show, show_pair,
+    free_scheme, free_variables, h, n, show, show_mismatch, show_pair,
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
@@ -570,12 +570,11 @@ impl Checker<'_> {
             return error.at(module, span);
         }
         let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
-        let TypePair { expected, found } =
-            show_pair(self.env.infer.resolve(expected), actual, &self.names);
+        let shown = show_mismatch(self.env.infer.resolve(expected), actual, &self.names);
         if let Some(error) = self.point_left_out(ModuleSite { module, span }, Some(types[1])) {
             return error;
         }
-        let error = types::mismatch(expected, found).at(module, span);
+        let error = types::mismatch(shown).at(module, span);
         if let Some(error) = self.unimported_in_mismatch(&error, module, types, reason) {
             return error;
         }

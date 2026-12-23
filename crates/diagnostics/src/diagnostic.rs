@@ -23,21 +23,70 @@ pub const WIDTH: usize = 80;
 pub struct Types {
     pub expected: String,
     pub found: String,
+    pub differing: Option<DifferingPart>,
+}
+
+/// A field or a tag in which two large types differ, such as `port: Nat`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DifferingPart {
+    pub expected: String,
+    pub found: String,
+    /// Whether the types differ in nothing else.
+    pub is_whole_difference: bool,
 }
 
 impl Types {
-    #[must_use]
-    pub fn label(&self) -> String {
-        format!("expected `{}`, found `{}`", self.expected, self.found)
+    fn new(expected: impl Into<String>, found: impl Into<String>) -> Self {
+        Self {
+            expected: expected.into(),
+            found: found.into(),
+            differing: None,
+        }
     }
 
-    #[must_use]
-    pub fn note(&self) -> String {
+    fn swapped(self) -> Self {
+        Self {
+            expected: self.found,
+            found: self.expected,
+            differing: self.differing.map(|part| DifferingPart {
+                expected: part.found,
+                found: part.expected,
+                ..part
+            }),
+        }
+    }
+
+    /// The label where nothing else shows the types.
+    fn label(&self) -> String {
+        match &self.differing {
+            Some(part) if part.is_whole_difference => part.label(),
+            _ => expected_found(&self.expected, &self.found),
+        }
+    }
+
+    /// The label above a note that shows the types.
+    fn short_label(&self) -> String {
+        self.differing
+            .as_ref()
+            .map_or_else(|| TYPES_DIFFER.to_owned(), DifferingPart::label)
+    }
+
+    fn note(&self) -> String {
         format!("expected `{}`\n   found `{}`", self.expected, self.found)
     }
 }
 
-pub const TYPES_DIFFER: &str = "expected one type, found another";
+impl DifferingPart {
+    fn label(&self) -> String {
+        expected_found(&self.expected, &self.found)
+    }
+}
+
+fn expected_found(expected: &str, found: &str) -> String {
+    format!("expected `{expected}`, found `{found}`")
+}
+
+const TYPES_DIFFER: &str = "expected one type, found another";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Advice {
@@ -58,11 +107,7 @@ pub trait Advised: Sized {
     }
 
     #[must_use]
-    fn expected_found(mut self, expected: impl Into<String>, found: impl Into<String>) -> Self {
-        let types = Types {
-            expected: expected.into(),
-            found: found.into(),
-        };
+    fn types(mut self, types: Types) -> Self {
         let advice = self.advice();
         advice.label = types.label();
         advice.types = Some(Box::new(types));
@@ -73,7 +118,7 @@ pub trait Advised: Sized {
     #[must_use]
     fn swapped(mut self) -> Self {
         match self.advice().types.take() {
-            Some(types) => self.expected_found(types.found, types.expected),
+            Some(types) => self.types(types.swapped()),
             None => self,
         }
     }
@@ -527,10 +572,7 @@ impl Diagnostic {
 
     #[must_use]
     pub fn expected_found(self, expected: impl Into<String>, found: impl Into<String>) -> Self {
-        let types = Types {
-            expected: expected.into(),
-            found: found.into(),
-        };
+        let types = Types::new(expected, found);
         let mut diagnostic = self.label(types.label());
         if let Some(primary) = diagnostic.labels.first_mut() {
             primary.types = Some(types);
@@ -718,14 +760,14 @@ mod tests {
              |                                    ^^^^ expected `Nat`, found `Str`"
         );
         assert_eq!(
-            mismatch("List(Nat) -> Nat").to_string(),
+            mismatch("List(Nat) -> List(Nat)").to_string(),
             "error: mismatched types\n \
              --> main.fn:1:36\n  \
              |\n\
              1 | x = parse(\"some long text\", 12345, name)\n  \
              |                                    ^^^^ expected one type, found another\n  \
              |\n  \
-             = note: expected `List(Nat) -> Nat`\n             \
+             = note: expected `List(Nat) -> List(Nat)`\n             \
              found `Str`"
         );
     }

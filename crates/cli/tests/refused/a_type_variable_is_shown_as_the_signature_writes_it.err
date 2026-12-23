@@ -20,7 +20,4 @@ error: mismatched types
 7 | firsts : List((key, Str)) -> List(key)
   |                              --------- expected because of this return type
 8 | firsts(pairs) -> pairs.map(|(_, name)| name)
-  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected one type, found another
-  |
-  = note: expected `List(key)`
-             found `List(Str)`
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `List(key)`, found `List(Str)`

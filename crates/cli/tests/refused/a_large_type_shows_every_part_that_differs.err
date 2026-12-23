@@ -5,7 +5,7 @@ error: mismatched types
   | ----------------------------------------------------------------- function defined here
 ...
 5 | f(people) -> count(people)
-  |              ----- ^^^^^^ expected one type, found another
+  |              ----- ^^^^^^ expected `name: Str`, found `name: Nat`
   |              |
   |              this function needs another type
   |

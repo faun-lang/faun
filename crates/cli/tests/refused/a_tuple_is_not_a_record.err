@@ -5,9 +5,6 @@ error: mismatched types
   | --------------------- function defined here
 ...
 6 | main!(host) -> host.exit!(U8.wrap(bad(pair)))
-  |                                   --- ^^^^ expected one type, found another
+  |                                   --- ^^^^ expected `{x: Nat}`, found `(_, _)`
   |                                   |
   |                                   this function needs another type
-  |
-  = note: expected `{x: Nat}`
-             found `(_, _)`

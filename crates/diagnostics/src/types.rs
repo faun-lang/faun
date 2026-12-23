@@ -1,14 +1,14 @@
 //! Types that differ, and why one was expected.
 
-use crate::diagnostic::{Advised, Message, ModuleSite, PassError, counted};
+use crate::diagnostic::{Advised, Message, ModuleSite, PassError, Types, counted};
 
 pub(crate) const MISMATCHED: &str = "mismatched types";
 
 const UNIT_BLOCK_NOTE: &str = "a block ending in a binding or an early-return line returns `{}`";
 
 #[must_use]
-pub fn mismatch(expected: String, found: String) -> Message {
-    Message::from(MISMATCHED).expected_found(expected, found)
+pub fn mismatch(types: Types) -> Message {
+    Message::from(MISMATCHED).types(types)
 }
 
 /// Why two types cannot be one.
