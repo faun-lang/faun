@@ -153,7 +153,8 @@ pub(super) fn analyze(program: &Program, recognised: &Recognised) -> Vec<Option<
         }
         if let Some(body) = function.body() {
             let level = program.params(FnId::at(at)).len();
-            analysis.search(body, level);
+            let mut scope = (0..level).map(own).collect();
+            analysis.search(body, &mut scope);
         }
     }
     let found = analysis.found.into_iter();
@@ -182,6 +183,11 @@ enum Finding {
     Seen(Option<SignedSum>),
 }
 
+/// What a name stands for where nothing is known of it: itself.
+fn own(level: usize) -> Value {
+    Some(Polynomial::local(level)).into()
+}
+
 struct Analysis<'a> {
     program: &'a Program,
     recognised: &'a Recognised,
@@ -192,15 +198,13 @@ struct Analysis<'a> {
 impl Analysis<'_> {
     /// Try each match of `body`, then those within the ones that are not a
     /// sum.
-    fn search(&mut self, body: Body, mut level: usize) {
+    fn search(&mut self, body: Body, scope: &mut Vec<Value>) {
         let program = self.program;
+        let outside = scope.len();
         let bindings = program.bindings(body.bindings);
         for &expr in bindings.iter().chain([&body.tail]) {
             if let Expr::Match(on, arms) = program.expr(expr) {
-                let scope: Vec<_> = (0..level)
-                    .map(|level| Value::from(Some(Polynomial::local(level))))
-                    .collect();
-                let sum = match self.matched(on, arms, &scope, &Ordered::new()) {
+                let sum = match self.matched(on, arms, scope, &Ordered::new()) {
                     Value::Integer(Integer {
                         value,
                         owner: Some(owner),
@@ -209,13 +213,18 @@ impl Analysis<'_> {
                 };
                 if sum.is_none() {
                     for arm in program.arms(arms) {
-                        self.search(arm.body, level + program.fields(arm.ctor).len());
+                        let level = scope.len();
+                        let fields = program.fields(arm.ctor).len();
+                        scope.extend((level..level + fields).map(own));
+                        self.search(arm.body, scope);
+                        scope.truncate(level);
                     }
                 }
                 self.record(expr, sum);
             }
-            level += 1;
+            scope.push(own(scope.len()));
         }
+        scope.truncate(outside);
     }
 
     fn record(&mut self, expr: ExprId, sum: Option<SignedSum>) {
@@ -227,14 +236,15 @@ impl Analysis<'_> {
         }
     }
 
-    fn body(&self, body: Body, mut scope: Vec<Value>, ordered: &Ordered) -> Value {
+    fn body(&self, body: Body, scope: &mut Vec<Value>, ordered: &Ordered) -> Value {
         for &expr in self.program.bindings(body.bindings) {
-            scope.push(self.expr(expr, &scope, ordered));
+            let value = self.expr(expr, scope, ordered);
+            scope.push(value);
         }
-        self.expr(body.tail, &scope, ordered)
+        self.expr(body.tail, scope, ordered)
     }
 
-    fn expr(&self, id: ExprId, scope: &[Value], ordered: &Ordered) -> Value {
+    fn expr(&self, id: ExprId, scope: &mut Vec<Value>, ordered: &Ordered) -> Value {
         let program = self.program;
         match program.expr(id) {
             Expr::Atom(atom) => scope[atom.0.index()].clone(),
@@ -309,11 +319,11 @@ impl Analysis<'_> {
         }
     }
 
-    fn matched(&self, on: Atom, arms: Range, scope: &[Value], ordered: &Ordered) -> Value {
-        let on = &scope[on.0.index()];
+    fn matched(&self, on: Atom, arms: Range, scope: &mut Vec<Value>, ordered: &Ordered) -> Value {
         let &[first, second] = self.program.arms(arms) else {
             return Value::Opaque;
         };
+        let on = &scope[on.0.index()].clone();
         let owner = self.program.ctor(first.ctor).owner;
         if self.signed[owner.index()] {
             return self.matched_sign(on, [first, second], scope, ordered);
@@ -329,7 +339,7 @@ impl Analysis<'_> {
         match on {
             Value::Integer(on) => {
                 let less = on.value.plus_constant(-1);
-                self.stepped(step, less, scope, ordered, || {
+                self.stepped(step, less, scope, ordered, |scope| {
                     (self.arm(zero, None, scope, ordered), Some(&on.value))
                 })
             }
@@ -342,7 +352,7 @@ impl Analysis<'_> {
                 let less = left
                     .minus(right)
                     .and_then(|difference| difference.plus_constant(-1));
-                self.stepped(step, less, scope, &within(right, left), || {
+                self.stepped(step, less, scope, &within(right, left), |scope| {
                     (self.arm(zero, None, scope, &within(left, right)), None)
                 })
             }
@@ -355,7 +365,7 @@ impl Analysis<'_> {
         &self,
         on: &Value,
         arms: [Arm; 2],
-        scope: &[Value],
+        scope: &mut Vec<Value>,
         ordered: &Ordered,
     ) -> Value {
         let Some(on) = on.polynomial() else {
@@ -378,22 +388,30 @@ impl Analysis<'_> {
         &self,
         step: Arm,
         less: Option<Polynomial>,
-        scope: &[Value],
+        scope: &mut Vec<Value>,
         ordered: &Ordered,
-        zero: impl FnOnce() -> (Value, Option<&'p Polynomial>),
+        zero: impl FnOnce(&mut Vec<Value>) -> (Value, Option<&'p Polynomial>),
     ) -> Value {
         let stepped = self.arm(step, Some(less.into()), scope, ordered);
         if matches!(stepped, Value::Opaque) {
             return stepped;
         }
-        let (zero, on) = zero();
+        let (zero, on) = zero(scope);
         joined([stepped, zero], on)
     }
 
-    fn arm(&self, arm: Arm, field: Option<Value>, scope: &[Value], ordered: &Ordered) -> Value {
-        let mut scope = scope.to_vec();
+    fn arm(
+        &self,
+        arm: Arm,
+        field: Option<Value>,
+        scope: &mut Vec<Value>,
+        ordered: &Ordered,
+    ) -> Value {
+        let outside = scope.len();
         scope.extend(field);
-        self.body(arm.body, scope, ordered)
+        let value = self.body(arm.body, scope, ordered);
+        scope.truncate(outside);
+        value
     }
 }
 
