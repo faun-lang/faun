@@ -133,7 +133,7 @@ impl Read {
 
 /// Whether a function's parameters may change: one with a body that no
 /// later tier finds by the order of its parameters, other than the entry.
-fn reshapable(source: &Program, id: FunctionId) -> bool {
+pub(super) fn reshapable(source: &Program, id: FunctionId) -> bool {
     let function = source.function(id);
     id != source.entry()
         && function.contract
