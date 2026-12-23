@@ -1129,7 +1129,13 @@ impl Assembler {
     /// # Errors
     /// Reports an unbound label or an instruction x86-64 does not have.
     pub(crate) fn finish(self) -> Result<Allocated, String> {
-        if let Some((label, _)) = self.code.labels().find(|(_, position)| position.is_none()) {
+        let unbound = self.code.insts().iter().find_map(|inst| match *inst {
+            Inst::Jump { target, .. } | Inst::Call { target } => {
+                self.code.position(target).is_none().then_some(target)
+            }
+            _ => None,
+        });
+        if let Some(label) = unbound {
             return Err(format!("x86 label l{} is not bound", label.index()));
         }
         let mut code = self.code;
