@@ -72,7 +72,7 @@ open_error(2) -> Denied
 open_error(19) -> NoSpace
 open_error(20) -> AlreadyExists
 open_error(31) -> IsADirectory
-open_error(44) -> NotFound
+open_error(44) -> Missing
 open_error(51) -> NoSpace
 open_error(54) -> NotADirectory
 open_error(58) -> Unsupported

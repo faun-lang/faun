@@ -27,6 +27,6 @@ bytes(End) -> []
 # Zero where it copied; otherwise what went wrong, as a status.
 status : Result(Nat, IoError) -> U8
 status(Ok(_)) -> 0
-status(Error(NotFound)) -> 2
+status(Error(Missing)) -> 2
 status(Error(Escapes)) -> 3
 status(Error(_)) -> 1

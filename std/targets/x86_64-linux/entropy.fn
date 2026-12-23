@@ -9,7 +9,7 @@ export {Entropy.*}
 # generator with a known seed.
 Entropy : [Entropy].(
   # Returns the requested number of random bytes, or
-  # `Error(EntropyUnavailable)` if the generator cannot supply them.
+  # `Error(NoEntropy)` if the generator cannot supply them.
   bytes! : (Entropy, Nat) => Result(List(U8), EntropyError)
   bytes!(_, count) -> drawn!([], count)
 )
@@ -22,6 +22,6 @@ drawn!(bytes, count) -> (
   (more, answer) = random!(bytes, count.min(longest_read))
   outcome(answer) is (
     Ok(drawn) if drawn > 0 then drawn!(more, count - drawn)
-    _ then Error(EntropyUnavailable)
+    _ then Error(NoEntropy)
   )
 )

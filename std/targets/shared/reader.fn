@@ -78,7 +78,7 @@ line_after!(input, {bytes, ended}, searched) -> part_line(bytes, searched) is (
 
 # The first line of `bytes`, without its ending, and what follows it, where
 # the first `searched` bytes contain no line's end.
-part_line : (List(U8), Nat) -> Result((List(U8), List(U8)), [NotFound])
+part_line : (List(U8), Nat) -> Result((List(U8), List(U8)), [Missing])
 part_line(bytes, searched) -> (
   end = searched + bytes.drop(searched).find_index(|byte| byte == '\n')?
   Ok((without_return(bytes.keep(end)), bytes.drop(end + 1)))

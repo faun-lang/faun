@@ -237,20 +237,20 @@ TcpStream : [TcpStream(Handle)].(
   # final state. An empty stream gives the initial state.
   #
   # Strips line endings as `Str.lines` does. Stops at the first read error
-  # or returns `Error(InvalidUtf8)` for a line with invalid UTF-8.
-  fold_lines! : (TcpStream, s, (s, Str) -> s) => Result(s, [Reset, TimedOut, Other(Nat), InvalidUtf8])
+  # or returns `Error(NotUtf8)` for a line with invalid UTF-8.
+  fold_lines! : (TcpStream, s, (s, Str) -> s) => Result(s, [Reset, TimedOut, Other(Nat), NotUtf8])
   fold_lines!(stream, state, step) -> without_writing(fold_every_line!(stream, state, step))
 
   # Calls an effectful function on each line in order, without its line
   # ending. Stops at the first read error or invalid UTF-8 line. Earlier
   # effects remain visible.
-  each_line! : (TcpStream, Str => {}) => Result({}, [Reset, TimedOut, Other(Nat), InvalidUtf8])
+  each_line! : (TcpStream, Str => {}) => Result({}, [Reset, TimedOut, Other(Nat), NotUtf8])
   each_line!(stream, step!) -> without_writing(run_every_line!(stream, step!))
 
   # Transforms each line without its ending and writes the result followed
   # by a newline. Writes pending lines before reading more input.
   #
-  # Returns `Error(InvalidUtf8)` for invalid text, `Error(Reading(error))` for a
+  # Returns `Error(NotUtf8)` for invalid text, `Error(Reading(error))` for a
   # read failure or `Error(Writing(error))` for a write failure.
   map_lines! : (TcpStream, w, Str -> Str) => Result({}, LinesError(ReceiveError, f)) where
     w.write! : (w, List(U8)) => Result({}, f)
@@ -286,9 +286,9 @@ finishing!(socket) -> outcome(socket.shut!(1)).map(|_| {}).map_error(send_error)
 
 # A read of lines that writes nothing fails only where reading does, or where
 # a line is not UTF-8.
-without_writing : Result(s, LinesError(ReceiveError, [])) -> Result(s, [Reset, TimedOut, Other(Nat), InvalidUtf8])
+without_writing : Result(s, LinesError(ReceiveError, [])) -> Result(s, [Reset, TimedOut, Other(Nat), NotUtf8])
 without_writing(Ok(state)) -> Ok(state)
-without_writing(Error(InvalidUtf8)) -> Error(InvalidUtf8)
+without_writing(Error(NotUtf8)) -> Error(NotUtf8)
 without_writing(Error(Reading(error))) -> Error(error)?
 without_writing(Error(Writing(never))) -> never
 

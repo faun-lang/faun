@@ -23,7 +23,7 @@ squares(words) -> words.to_list().flat_map(|first|
   else [])
 
 # The middle and last thirds, only when both cuts leave valid text.
-thirds : Str -> Result((Str, Str), [NotNineBytes, InvalidUtf8])
+thirds : Str -> Result((Str, Str), [NotNineBytes, NotUtf8])
 thirds(word) if word.size() != 9 then Error(NotNineBytes)
 thirds(word) -> (
   bytes = word.to_utf8()
@@ -40,4 +40,4 @@ expect squares(SortedSet.of_list(["abcdefghi", "defxyzjkl", "ghijklmno"])) == ["
 expect squares(SortedSet.of_list(["abcdefghi", "defxyzzzz", "ghijklmno"])) == []
 expect squares(SortedSet.of_list(["a"])) == []
 expect squares(SortedSet.of_list(["abcéxdé", "éxmnoghi", "déghijkl"])) == ["abcéxdé,éxmnoghi,déghijkl"]
-expect thirds("abécdefg") == Error(InvalidUtf8)
+expect thirds("abécdefg") == Error(NotUtf8)

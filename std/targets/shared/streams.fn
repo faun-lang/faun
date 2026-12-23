@@ -32,7 +32,7 @@ read_into!(input, read, room, chunk, meant) -> (
 )
 
 # Every byte to the end of what `input` reads, as text.
-read_everything_as_text! : r => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8]) where
+read_everything_as_text! : r => Result(Str, [IsADirectory, Other(Nat), NotUtf8]) where
   r.read_all! : r => Result(List(U8), ReadError)
 read_everything_as_text!(input) -> (
   bytes = input.read_all!()?
@@ -43,11 +43,11 @@ read_everything_as_text!(input) -> (
 # Every line of what `input` reads, without its ending, as `Str.lines`
 # parts text. Each is read a chunk at a time and checked as text, so a line
 # is a view of the chunk it was read in.
-read_every_line! : r => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8]) where
+read_every_line! : r => Result(List(Str), [IsADirectory, Other(Nat), NotUtf8]) where
   r.read_some! : (r, Nat) => Result(Chunk, ReadError)
 read_every_line!(input) -> lines_after!(input, {bytes: [], ended: False}, [])
 
-lines_after! : (r, Unread, List(Str)) => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8]) where
+lines_after! : (r, Unread, List(Str)) => Result(List(Str), [IsADirectory, Other(Nat), NotUtf8]) where
   r.read_some! : (r, Nat) => Result(Chunk, ReadError)
 lines_after!(input, unread, texts) -> (
   (rest, read) = line_of!(input, unread)

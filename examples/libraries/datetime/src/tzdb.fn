@@ -22888,7 +22888,7 @@ bundled_aliases = [
 # The zone `name` names, such as `America/Toronto`, an alias under its own
 # name: what `TimeZoneDatabase.get!` reads from the system's files, with
 # none read.
-bundled_zone : Str -> Result(TimeZone, [NotFound])
+bundled_zone : Str -> Result(TimeZone, [Missing])
 bundled_zone(name) -> (
   of = bundled_aliases.find(|(alias, _)| alias == name).map(|(_, zone)| zone).ok_or(name)
   found = bundled_zones.find(|zone| zone.name() == of)?

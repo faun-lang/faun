@@ -13,7 +13,7 @@ export {WaylandWindow, WindowError}
 # What opening a window can meet: no compositor, one the program may not reach
 # or that is not listening, one without a desktop's windows, or one that closed
 # the connection.
-WindowError = [NotFound, Denied, Refused, Unsupported, Disconnected, Other(Nat)]
+WindowError = [Missing, Denied, Refused, Unsupported, Disconnected, Other(Nat)]
 
 # A window. It never waits: a program has a watcher say when it may have events, as
 # the `poller` library does, reads them, and shows a picture each time one is `Draw`.
@@ -50,12 +50,12 @@ WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
   # in rows from the top. Each `Draw` is for one picture.
   present! : (WaylandWindow, List(U32)) => (WaylandWindow, Result({}, PresentError))
   present!(WaylandWindow(socket, memory, state), pixels)
-    if !is_drawable(state) then (WaylandWindow(socket, memory, state), Error(NotDue))
+    if !is_drawable(state) then (WaylandWindow(socket, memory, state), Error(NotReady))
     if pixels.size() != state.width * state.height then (WaylandWindow(socket, memory, state), Error(WrongSize))
   present!(WaylandWindow(socket, memory, state), pixels) -> (
     fitted = fitted(state)
     if !grown!(memory, fitted.pool, state.pool) return (WaylandWindow(socket, memory, state), Error(NoSpace))
-    fitted.buffers.find(|buffer| !buffer.is_busy) is Ok(buffer) else return (WaylandWindow(socket, memory, fitted), Error(NotDue))
+    fitted.buffers.find(|buffer| !buffer.is_busy) is Ok(buffer) else return (WaylandWindow(socket, memory, fitted), Error(NotReady))
     if memory.write!(buffer.offset, pixels).is_error() return (WaylandWindow(socket, memory, fitted), Error(NoSpace))
     (WaylandWindow(socket, memory, flushed!(socket, attached(fitted, buffer))), Ok({}))
   )
@@ -76,7 +76,7 @@ grown!(_, size, earlier) if size <= earlier then True
 grown!(memory, size, _) -> memory.resize!(size).is_ok()
 
 window_error : DisplayError -> WindowError
-window_error(NotFound) -> NotFound
+window_error(Missing) -> Missing
 window_error(Denied) -> Denied
 window_error(Refused) -> Refused
 window_error(Other(code)) -> Other(code)

@@ -72,7 +72,7 @@ rights(_) -> 438
 
 open_error : Nat -> OpenError
 open_error(1) -> Denied
-open_error(2) -> NotFound
+open_error(2) -> Missing
 open_error(9) -> Denied
 open_error(13) -> Denied
 open_error(17) -> AlreadyExists
@@ -86,8 +86,8 @@ open_error(code) -> Other(code)
 
 # What listing or inspecting a directory met: an entry or the directory
 # removed, or not the program's to read.
-directory_error : Nat -> [NotFound, Denied, Other(Nat)]
-directory_error(2) -> NotFound
+directory_error : Nat -> [Missing, Denied, Other(Nat)]
+directory_error(2) -> Missing
 directory_error(13) -> Denied
 directory_error(code) -> Other(code)
 

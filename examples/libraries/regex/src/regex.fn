@@ -129,14 +129,14 @@ Regex : {
   expect checked("^[0-9]+", |regex| regex.is_match("route 66")) == Ok(False)
 
   # The leftmost-longest match in `text`, with its text.
-  find : (Regex, Str) -> Result(Found, [NotFound])
+  find : (Regex, Str) -> Result(Found, [Missing])
   find(Regex(regex), text) -> (
     bytes = text.to_utf8()
     first(text_search(regex), bytes).map(|place| found(bytes, place))
   )
   expect checked("[a-z]+", |regex| regex.find("42 apples")) == Ok(Ok({start: 3, end: 9, text: "apples"}))
   expect checked("a|ab", |regex| regex.find("xab")) == Ok(Ok({start: 1, end: 3, text: "ab"}))
-  expect checked("z", |regex| regex.find("abc")) == Ok(Error(NotFound))
+  expect checked("z", |regex| regex.find("abc")) == Ok(Error(Missing))
 
   # Every match in `text`, in order, none overlapping, each with its text.
   find_all : (Regex, Str) -> List(Found)
@@ -180,7 +180,7 @@ Regex : {
   expect checked(",", |regex| regex.split("")) == Ok([""])
 
   # As `find`, over bytes read as UTF-8.
-  find_in : (Regex, List(U8)) -> Result(Match, [NotFound])
+  find_in : (Regex, List(U8)) -> Result(Match, [Missing])
   find_in(Regex({byte_search: regex, *}), bytes) -> first(regex, bytes)
   expect checked("b+", |regex| regex.find_in("abba".to_utf8())) == Ok(Ok({start: 1, end: 3}))
 
@@ -281,7 +281,7 @@ expect is_match("(ab", "ab").map(|_| 0) == Error(BadPattern({at: 0, problem: Unb
 find : (Str, Str) -> Result(Found, _)
 find(pattern, text) -> Regex.compile(pattern)?.find(text)
 expect find("[0-9]+\\.[0-9]+", "faun 0.4 ok") == Ok({start: 5, end: 8, text: "0.4"})
-expect find("z", "abc") == Error(NotFound)
+expect find("z", "abc") == Error(Missing)
 
 # Every match of `pattern` in `text`.
 find_all : (Str, Str) -> Result(List(Found), BadPattern)
@@ -342,10 +342,10 @@ folded(regex, bytes, state, f) -> (
 
 # The leftmost-longest match of `regex` in `bytes`: the longest from the
 # earliest start.
-first : (Search, List(U8)) -> Result(Match, [NotFound])
+first : (Search, List(U8)) -> Result(Match, [Missing])
 first(regex, bytes) -> (
   (_, starts) = started(regex.reverse, regex.alphabet, bytes, bytes.size(), start(regex.reverse), [], regex.starts_anchored)
-  starts.last() is Ok(earliest) else return Error(NotFound)
+  starts.last() is Ok(earliest) else return Error(Missing)
   at = position(earliest, bytes)
   (_, end) = longest(regex.forward, regex.alphabet, bytes, at, start(regex.forward), none(bytes))
   Ok({start: at, end})

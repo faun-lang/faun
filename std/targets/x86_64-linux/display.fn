@@ -10,7 +10,7 @@ import system {Handle.*, socket!, environment_byte!, memory_file!}
 export {Display.*, DisplaySocket.*, SharedMemory.*, DisplayError}
 
 # A failure to connect to the compositor or share memory with it.
-DisplayError = [NotFound, Denied, Refused, Other(Nat)]
+DisplayError = [Missing, Denied, Refused, Other(Nat)]
 
 # The capability to connect to the Wayland compositor and share memory
 # with it.
@@ -21,7 +21,7 @@ Display : [Display].(
   connect!(_) -> (
     runtime = variable!("XDG_RUNTIME_DIR=".to_utf8(), 0)
     name = variable!("WAYLAND_DISPLAY=".to_utf8(), 0).ok_or("wayland-0".to_utf8())
-    socket_path(runtime, name) is Ok(path) else return Error(NotFound)
+    socket_path(runtime, name) is Ok(path) else return Error(Missing)
     if path.size() > 107 return Error(Other(36))
     attached!(opened(socket!(1, 524289, 0)), [1, 0].concat(path).append(0))
   )
@@ -84,7 +84,7 @@ sized!(Ok(file), size) -> outcome(file.resize!(within(size))) is (
 )
 
 display_error : Nat -> DisplayError
-display_error(2) -> NotFound
+display_error(2) -> Missing
 display_error(13) -> Denied
 display_error(111) -> Refused
 display_error(code) -> Other(code)

@@ -31,19 +31,19 @@ Kind = [Regular, Folder, Link, Special]
 Info = {kind: Kind, size: Nat}
 
 # A failure to open a file or directory.
-OpenError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, Escapes, Malformed, NoSpace, Unsupported, Other(Nat)]
+OpenError = [Missing, Denied, AlreadyExists, NotADirectory, IsADirectory, Escapes, Malformed, NoSpace, Unsupported, Other(Nat)]
 
 # A failure to list a directory, including a name with invalid UTF-8.
-ListError = [NotFound, Denied, InvalidUtf8, Other(Nat)]
+ListError = [Missing, Denied, NotUtf8, Other(Nat)]
 
 # A failure to inspect a directory entry.
-InspectError = [NotFound, Denied, Escapes, Malformed, Other(Nat)]
+InspectError = [Missing, Denied, Escapes, Malformed, Other(Nat)]
 
 # A failure to read from a stream.
 ReadError = [IsADirectory, Other(Nat)]
 
 # A failure to decode a line, read from the input or write to the output.
-LinesError(e, f) = [InvalidUtf8, Reading(e), Writing(f)]
+LinesError(e, f) = [NotUtf8, Reading(e), Writing(f)]
 
 # A failure to write to a stream. `Stalled` is a stream that takes none of the
 # bytes it is offered.
@@ -53,11 +53,11 @@ WriteError = [BrokenPipe, NoSpace, Stalled, Other(Nat)]
 CloseError = [NoSpace, Other(Nat)]
 
 # A failure to obtain random bytes from the system.
-EntropyError = [EntropyUnavailable]
+EntropyError = [NoEntropy]
 
 # A common error type for file and stream operations. Use `?` to propagate
 # errors whose tags occur here.
-IoError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, BrokenPipe, NoSpace, Stalled, Unsupported, Other(Nat)]
+IoError = [Missing, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, BrokenPipe, NoSpace, Stalled, Unsupported, Other(Nat)]
 
 # A reading of the monotonic clock. Two readings in the same run give an
 # elapsed duration. The clock’s origin and whether it advances during
@@ -235,7 +235,7 @@ WindowEvent : [KeyDown(Nat), KeyUp(Nat), Text(Str), Pointer(Int, Int), ButtonDow
 # Why a window did not show a picture: it has not asked for one since the last
 # with `Draw`, the picture has another size than the latest `Draw`, or there is
 # no memory for it.
-PresentError = [NotDue, WrongSize, NoSpace]
+PresentError = [NotReady, WrongSize, NoSpace]
 
 # What `dbg(value)` is in a build without `--debug`: `value`, which must be one
 # a build with it could write.

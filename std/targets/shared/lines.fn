@@ -64,9 +64,9 @@ walk!(input, {bytes, ended}, searched, state, step!, settle!) -> next_line(bytes
       state = step!(state, text)?
       walk!(input, {bytes: rest, ended}, 0, state, step!, settle!)
     )
-    Error(InvalidUtf8) then (
+    Error(NotUtf8) then (
       _ = settle!(state)?
-      Error(InvalidUtf8)
+      Error(NotUtf8)
     )
   )
   Error(_) then (
@@ -81,9 +81,9 @@ walk!(input, {bytes, ended}, searched, state, step!, settle!) -> next_line(bytes
 
 # The first line of `bytes` and what follows it. The last line of a stream
 # that has ended needs no line's end.
-next_line : (List(U8), Bool, Nat) -> Result((List(U8), List(U8)), [NotFound])
+next_line : (List(U8), Bool, Nat) -> Result((List(U8), List(U8)), [Missing])
 next_line(bytes, ended, searched) -> part_line(bytes, searched) is (
   Ok(parted) then Ok(parted)
   Error(_) if ended & bytes != [] then Ok((bytes, []))
-  Error(_) then Error(NotFound)
+  Error(_) then Error(Missing)
 )

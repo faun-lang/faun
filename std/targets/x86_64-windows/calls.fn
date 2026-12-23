@@ -158,9 +158,9 @@ rights(_) -> 0x12019f
 # of Windows opens it. A file another program holds to itself is `Denied`.
 open_error : Nat -> OpenError
 open_error(34) -> Denied
-open_error(52) -> NotFound
+open_error(52) -> Missing
 open_error(53) -> AlreadyExists
-open_error(58) -> NotFound
+open_error(58) -> Missing
 open_error(67) -> Denied
 open_error(86) -> Denied
 open_error(127) -> NoSpace

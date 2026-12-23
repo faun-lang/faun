@@ -68,7 +68,7 @@ Window : [Window(Parts)].(
   # in rows from the top. Each `Draw` is for one picture.
   present! : (Window, List(U32)) => (Window, Result({}, PresentError))
   present!(Window(parts), pixels)
-    if !parts.is_offered then (Window(parts), Error(NotDue))
+    if !parts.is_offered then (Window(parts), Error(NotReady))
     if pixels.size() != parts.width * parts.height then (Window(parts), Error(WrongSize))
   present!(Window(parts), pixels) -> (
     image = draw!(parts.bitmap, pixels)

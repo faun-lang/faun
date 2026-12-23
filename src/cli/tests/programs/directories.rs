@@ -135,7 +135,7 @@ fn lists_and_inspects_without_following_links() {
              to-big: Ok({{kind: Link, size: 3}}) NotADirectory\n\
              folder: Ok({{kind: Folder, size: {folder}}}) 1\n\
              to-folder: Ok({{kind: Link, size: 6}}) NotADirectory\n\
-             missing: Error(NotFound) NotFound\n\
+             missing: Error(Missing) Missing\n\
              ..: Error(Escapes) Escapes\n\
              .: Error(Malformed) Malformed\n\
              : Error(Malformed) Malformed\n\
@@ -182,7 +182,7 @@ fn rejects_a_name_that_is_not_text() {
     fs::write(tree.join("fine"), b"").unwrap();
     let name = std::ffi::OsStr::from_bytes(b"not\xfftext");
     fs::write(tree.join(name), b"").unwrap();
-    assert_eq!(run(&probe, &[]), "same True\nInvalidUtf8\n");
+    assert_eq!(run(&probe, &[]), "same True\nNotUtf8\n");
 }
 
 /// An empty directory lists nothing, not `.` and `..`.

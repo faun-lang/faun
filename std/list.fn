@@ -245,24 +245,24 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect ["a", "b"].contains("b")
   expect !["a", "b"].contains("c")
 
-  # Returns the first element that passes the test, or `Error(NotFound)` when none
+  # Returns the first element that passes the test, or `Error(Missing)` when none
   # does.
   #
   # See also `find_index`, `any` and `contains`.
-  find : (List(a), a -> Bool) -> Result(a, [NotFound])
-  find([], _) -> Error(NotFound)
+  find : (List(a), a -> Bool) -> Result(a, [Missing])
+  find([], _) -> Error(Missing)
   find([head, *tail], test) -> if test(head) then Ok(head) else find(tail, test)
   expect [3, 8, 12].find(|n| n > 5) == Ok(8)
-  expect [3].find(|n| n > 5) == Error(NotFound)
+  expect [3].find(|n| n > 5) == Error(Missing)
 
   # Returns the index of the first element that passes the test, or
-  # `Error(NotFound)` when none does.
+  # `Error(Missing)` when none does.
   #
   # Indexes count from zero. See also `find` and `bisect`.
-  find_index : (List(a), a -> Bool) -> Result(Nat, [NotFound])
+  find_index : (List(a), a -> Bool) -> Result(Nat, [Missing])
   find_index(values, test) -> find_index_from(values, test, 0)
   expect ["a", "b"].find_index(|s| s == "b") == Ok(1)
-  expect ["a"].find_index(|s| s == "b") == Error(NotFound)
+  expect ["a"].find_index(|s| s == "b") == Error(Missing)
 
   # Returns whether some element passes the test.
   #
@@ -785,8 +785,8 @@ bisect_between(values, test, low, high) -> (
   bisect_between(values, test, middle + 1, high)
 )
 
-find_index_from : (List(a), a -> Bool, Nat) -> Result(Nat, [NotFound])
-find_index_from([], _, _) -> Error(NotFound)
+find_index_from : (List(a), a -> Bool, Nat) -> Result(Nat, [Missing])
+find_index_from([], _, _) -> Error(Missing)
 find_index_from([head, *tail], test, at)
   if test(head) then Ok(at)
   else find_index_from(tail, test, at + 1)
