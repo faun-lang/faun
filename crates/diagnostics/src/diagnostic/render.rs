@@ -5,7 +5,11 @@ use std::path::Path;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+pub use code::{Class, Highlight, painted};
+
 use super::{Diagnostic, Location, Severity, TYPES_DIFFER, WIDTH};
+
+mod code;
 
 const DIAGNOSTIC_TAB: &str = "    ";
 
@@ -65,8 +69,11 @@ impl Diagnostic {
     }
 
     #[must_use]
-    pub const fn colored(&self) -> Colored<'_> {
-        Colored(self)
+    pub const fn colored(&self, highlight: Highlight) -> Colored<'_> {
+        Colored {
+            diagnostic: self,
+            highlight,
+        }
     }
 
     fn write_snippets(
@@ -103,7 +110,7 @@ impl Diagnostic {
                 let width = gutter.len();
                 let number = paint.with(GUTTER, format_args!("{:<width$} |", at.line));
                 let text = at.shown_text().replace('\t', DIAGNOSTIC_TAB);
-                write!(f, "\n{number} {}", cut(text, line))?;
+                write!(f, "\n{number} {}", cut(&text, line).painted(&text, paint))?;
                 write_marks(f, gutter, line, paint)?;
             }
         }
@@ -202,18 +209,21 @@ impl Diagnostic {
 }
 
 #[derive(Debug)]
-pub struct Colored<'a>(&'a Diagnostic);
+pub struct Colored<'a> {
+    diagnostic: &'a Diagnostic,
+    highlight: Highlight,
+}
 
 impl fmt::Display for Colored<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.render(f, Paint::Ansi)
+        self.diagnostic.render(f, Paint::Ansi(self.highlight))
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Paint {
     Plain,
-    Ansi,
+    Ansi(Highlight),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -232,9 +242,14 @@ struct SnippetLabel<'a> {
 
 /// Cuts a very wide line, such as one of data, to the part around its marks,
 /// and moves the marks with it. A mark outside that part is put at its edge.
-fn cut(text: String, labels: &mut [SnippetLabel<'_>]) -> String {
-    if cells(&text) <= LONGEST {
-        return text;
+fn cut(text: &str, labels: &mut [SnippetLabel<'_>]) -> Cut {
+    if cells(text) <= LONGEST {
+        return Cut {
+            skipped: 0,
+            kept: text.chars().count(),
+            before: "",
+            after: "",
+        };
     }
     let columns = || labels.iter().map(|label| label.marks.0);
     let main = labels
@@ -247,27 +262,49 @@ fn cut(text: String, labels: &mut [SnippetLabel<'_>]) -> String {
         .min()
         .unwrap_or(main);
     let skipped = first.saturating_sub(1 + BEFORE_MARK);
-    let mut shown = String::new();
-    let mut start = None;
+    let mut first_kept = None;
+    let mut kept = 0;
+    let mut kept_cells = 0;
     let mut at = 0;
-    for character in text.chars() {
+    for (index, character) in text.chars().enumerate() {
         let end = at + character.width().unwrap_or(0);
         if at >= skipped && end <= skipped + LONGEST {
-            start.get_or_insert(at);
-            shown.push(character);
+            first_kept.get_or_insert((index, at));
+            kept += 1;
+            kept_cells += end - at;
         }
         at = end;
     }
-    let start = start.unwrap_or(skipped);
+    let (first_kept, start) = first_kept.unwrap_or((0, skipped));
     let before = if start > 0 { "…" } else { "" };
     let after = if at > skipped + LONGEST { "…" } else { "" };
-    let end = cells(before) + cells(&shown) + 1;
+    let end = cells(before) + kept_cells + 1;
     for label in labels {
         let (column, width) = label.marks;
         let column = (column + cells(before)).saturating_sub(start).clamp(1, end);
         label.marks = (column, width.min(end - column).max(1));
     }
-    format!("{before}{shown}{after}")
+    Cut {
+        skipped: first_kept,
+        kept,
+        before,
+        after,
+    }
+}
+
+/// The part of a line that is shown, in characters.
+struct Cut {
+    skipped: usize,
+    kept: usize,
+    before: &'static str,
+    after: &'static str,
+}
+
+impl Cut {
+    fn painted(&self, line: &str, paint: Paint) -> String {
+        let code = painted(line, self.skipped, self.kept, paint);
+        format!("{}{code}{}", self.before, self.after)
+    }
 }
 
 struct FileLabels<'a> {
@@ -279,7 +316,7 @@ impl Paint {
     pub fn with(self, style: &str, text: impl fmt::Display) -> String {
         let text = visible(&text.to_string());
         match self {
-            Self::Ansi => format!("\x1b[{style}m{text}\x1b[0m"),
+            Self::Ansi(_) => format!("\x1b[{style}m{text}\x1b[0m"),
             Self::Plain => text,
         }
     }

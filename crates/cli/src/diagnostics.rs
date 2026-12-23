@@ -5,6 +5,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::Output;
 
+use faun_frontend::highlight::highlight;
 use faun_frontend::{Diagnostic, Failure, TestResults, Tests, WithWarnings};
 
 use crate::args::{Color, OnWarnings, Reports};
@@ -16,7 +17,7 @@ pub(crate) fn report_diagnostic(diagnostic: Diagnostic, color: Color) {
         None => diagnostic,
     };
     if colors_stderr(color) {
-        report_line(diagnostic.colored());
+        report_line(diagnostic.colored(highlight));
     } else {
         report_line(diagnostic);
     }

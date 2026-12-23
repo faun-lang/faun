@@ -8,9 +8,8 @@ use std::path::{Path, PathBuf};
 
 mod render;
 
-pub use render::{Paint, cells, shown, visible};
+pub use render::{Class, Colored, Highlight, Paint, cells, painted, shown, visible};
 mod rewrite;
-pub use render::Colored;
 pub use rewrite::{Piece, Rewrite};
 
 use crate::source::BYTE_ORDER_MARK;
@@ -590,7 +589,7 @@ mod tests {
             .note("more information")
             .help("try again");
         let plain = report.to_string();
-        let colored = report.colored().to_string();
+        let colored = report.colored(|code| vec![(None, code)]).to_string();
         for output in [plain, colored] {
             assert!(output.contains(TYPES_DIFFER));
             assert!(output.contains("called here"));
