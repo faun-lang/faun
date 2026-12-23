@@ -127,6 +127,7 @@ pub(super) struct Pass<'a> {
     pub(super) blocks: RefCell<HashMap<Site, Block>>,
     /// What is known of each cell's tag where the code being written runs.
     pub(super) tags: RefCell<KnownTags>,
+    pub(super) numbers: RefCell<KnownNumbers>,
 }
 
 /// The tag of each cell known where the code being written runs: one built
@@ -142,6 +143,15 @@ pub(super) struct KnownTags {
     tests: HashMap<ValueId, (ValueId, u32)>,
     /// Each tag read, as the address holds it, where it holds one.
     codes: HashMap<ValueId, CodeTag>,
+}
+
+/// The number of each natural that a branch being written found below an
+/// immediate, and what would tell a branch so.
+#[derive(Default)]
+pub(super) struct KnownNumbers {
+    of_natural: HashMap<ValueId, ValueId>,
+    /// The natural each comparison asks of, and its number if it holds.
+    tests: HashMap<ValueId, (ValueId, ValueId)>,
 }
 
 impl KnownTags {
@@ -208,7 +218,12 @@ impl Pass<'_> {
     }
 
     /// A comparison of two naturals.
-    fn natural_comparison(&self, b: &mut Builder, compared: Comparison) -> ValueId {
+    fn natural_comparison(
+        &self,
+        b: &mut Builder,
+        compared: Comparison,
+        result: ValueId,
+    ) -> ValueId {
         let Comparison {
             relation,
             left,
@@ -216,8 +231,14 @@ impl Pass<'_> {
         } = compared;
         let (x, y) = (self.value(left), self.value(right));
         if let Some(immediate) = self.immediate(left, right) {
-            self.library
-                .compare_with_immediate(b, relation, x, y, immediate)
+            let (answer, number) = self
+                .library
+                .compare_with_immediate(b, relation, x, y, immediate);
+            if let Some(number) = number {
+                let mut numbers = self.numbers.borrow_mut();
+                numbers.tests.insert(result, (left, number));
+            }
+            answer
         } else {
             self.library.compare(b, relation, x, y)
         }
@@ -1691,6 +1712,28 @@ impl Pass<'_> {
         b.compare(relation, self.value(left), self.value(right))
     }
 
+    /// Write `region`, which `condition` holding chose, knowing the number of
+    /// a natural the condition found small and what `known` says of a tag.
+    fn region_below(
+        &self,
+        b: &mut Builder,
+        region: RegionId,
+        condition: ValueId,
+        known: Option<(ValueId, u32)>,
+    ) {
+        let below = self.numbers.borrow().tests.get(&condition).copied();
+        let Some((natural, number)) = below else {
+            return self.region_knowing(b, region, known);
+        };
+        let before = self.numbers.borrow_mut().of_natural.insert(natural, number);
+        self.region_knowing(b, region, known);
+        let mut numbers = self.numbers.borrow_mut();
+        match before {
+            Some(number) => numbers.of_natural.insert(natural, number),
+            None => numbers.of_natural.remove(&natural),
+        };
+    }
+
     /// Write `region`, knowing the tag of a cell where `known` says.
     fn region_knowing(&self, b: &mut Builder, region: RegionId, known: Option<(ValueId, u32)>) {
         let Some((cell, tag)) = known else {
@@ -1986,7 +2029,7 @@ impl Pass<'_> {
         let mut fresh = b.if_(
             self.value(condition),
             &classes,
-            |b| self.region_knowing(b, arms[0], tested),
+            |b| self.region_below(b, arms[0], condition, tested),
             |b| self.region_knowing(b, arms[1], otherwise),
         );
         let heads = fresh.split_off(results.len());
@@ -2021,7 +2064,8 @@ impl Pass<'_> {
                 if self.source.fitted.contains(&result)
                     && always_small(class, self.word_bits()) =>
             {
-                let number = natural::unwrapped(b, self.value(value));
+                let known = self.numbers.borrow().of_natural.get(&value).copied();
+                let number = known.unwrap_or_else(|| natural::unwrapped(b, self.value(value)));
                 b.fit_word(class, number)
             }
             _ if self.source.fitted.contains(&result) => b.fit_word(class, self.value(value)),
@@ -2473,6 +2517,7 @@ impl Pass<'_> {
                     left,
                     right,
                 },
+                results[0],
             ),
             Op::Compare {
                 relation,

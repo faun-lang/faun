@@ -696,6 +696,9 @@ impl Library {
     /// `relation` of `a` and `c`, of which those `immediate` names are never
     /// objects. An object is more than every immediate and equal to none,
     /// so nothing is called.
+    ///
+    /// Beside the answer of whether another is below an immediate is what it
+    /// was read as, which is its number where it is.
     pub(super) fn compare_with_immediate(
         &self,
         b: &mut Builder<'_>,
@@ -703,32 +706,35 @@ impl Library {
         a: ValueId,
         c: ValueId,
         immediate: Immediate,
-    ) -> ValueId {
-        let words = |b: &mut Builder<'_>| {
+    ) -> (ValueId, Option<ValueId>) {
+        if relation == Relation::Equal || matches!(immediate, Immediate::Both) {
             let x = b.convert(W, a);
             let y = b.convert(W, c);
-            b.compare(relation, x, y)
-        };
-        let (other, beyond) = match immediate {
-            _ if relation == Relation::Equal => return words(b),
-            Immediate::Both => return words(b),
-            _ if self.small_paths == SmallPaths::Call => return self.compare(b, relation, a, c),
-            Immediate::Left => (c, 1),
-            Immediate::Right => (a, 0),
-        };
-        let small = is_small(b, other);
-        b.if_(
-            small,
-            &[W],
-            |b| {
-                let result = words(b);
-                b.yield_(&[result]);
-            },
-            |b| {
-                let result = number(b, beyond);
-                b.yield_(&[result]);
-            },
-        )[0]
+            return (b.compare(relation, x, y), None);
+        }
+        if self.small_paths == SmallPaths::Call {
+            return (self.compare(b, relation, a, c), None);
+        }
+        match immediate {
+            Immediate::Left => {
+                let (x, y) = (unwrapped(b, a), self.rotated(b, c));
+                (b.compare(relation, x, y), None)
+            }
+            Immediate::Right | Immediate::Both => {
+                let (x, y) = (self.rotated(b, a), unwrapped(b, c));
+                (b.compare(relation, x, y), Some(x))
+            }
+        }
+    }
+
+    /// `value` with its tag moved to the top bit: an immediate's number, and
+    /// more than any immediate's for an object.
+    fn rotated(&self, b: &mut Builder<'_>, value: ValueId) -> ValueId {
+        let encoded = b.convert(W, value);
+        let number = b.shift(W, Direction::Down, encoded, 1);
+        let top = u16::try_from(self.half.ilog2()).expect("a word's bits fit u16");
+        let tag = b.shift(W, Direction::Up, encoded, top);
+        b.binary(Binary::Or, number, tag)
     }
 
     /// Division by zero gives a zero quotient and the original dividend as
