@@ -69,3 +69,39 @@ fn checked_index_reaches_the_replacement_inside_update() {
         assert_eq!(run.status, Some(expected), "{}", run.stderr);
     }
 }
+
+/// Two lists joined where only the length is read: one more than each
+/// target can hold, on a 16-bit, a 32-bit and a 64-bit word, and one that
+/// fits them all.
+#[test]
+fn stops_where_an_unbuilt_join_is_too_long() {
+    let joined = |half: &str| {
+        Package::new(
+            "unbuilt-join",
+            &format!(
+                r#"
+                main!(host) -> (
+                  n = host.args!().size()
+                  half = List.repeat(n, n * 2.pow({half}))
+                  host.println!("${{half.concat(half).size()}}")
+                  host.exit!(0)
+                )
+                "#
+            ),
+        )
+    };
+    let targets = ["mos6502-sim65", "wasm32-wasi", "x86_64-linux"];
+    for (half, longest) in [("8", "512"), ("15", "65536"), ("31", "4294967296")] {
+        let package = joined(half);
+        for (target, word) in targets.into_iter().zip([16, 32, 64]) {
+            let ran = faun(&["run", "--target", target], &package.entry(), &[], b"");
+            let fits = half.parse::<u32>().unwrap() + 1 < word;
+            let expected = if fits {
+                (Some(0), format!("{longest}\n"))
+            } else {
+                (Some(2), String::new())
+            };
+            assert_eq!((ran.status, ran.stdout), expected, "2^{half} on {target}");
+        }
+    }
+}

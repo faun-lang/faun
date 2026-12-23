@@ -622,7 +622,7 @@ fn declare(
 }
 
 /// Use the same exit status as an oversized allocation.
-fn out_of_room(machine: &mut Program) -> FunctionId {
+pub(super) fn out_of_room(machine: &mut Program) -> FunctionId {
     let exit = machine.external("exit!", &[Class::Word], super::Returns::Never);
     let fail = machine.declare_never("seq.too_long", &[]);
     machine.define(fail, |b, _| {

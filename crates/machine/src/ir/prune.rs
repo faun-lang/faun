@@ -371,7 +371,7 @@ struct RegionResults<'a> {
     breaks: &'a [ValueId],
 }
 
-struct Read {
+pub(super) struct Read {
     values: Vec<bool>,
     regions: Vec<bool>,
     address_of: Vec<Option<DataId>>,
@@ -398,7 +398,7 @@ impl Usage {
 impl Read {
     /// Begin with every result and addressed global live. Removing a use can
     /// make more instructions dead, but the sets of uses only shrink.
-    fn of(source: &Program) -> Self {
+    pub(super) fn of(source: &Program) -> Self {
         let mut address_of = vec![None; source.values_count()];
         let mut globals = vec![false; source.spans.len()];
         for (op, &results) in source.ops.iter().zip(&source.results) {
@@ -435,7 +435,11 @@ impl Read {
         }
     }
 
-    fn is_needed(&self, source: &Program, op: &Op, results: &[ValueId]) -> bool {
+    pub(super) fn reaches(&self, region: RegionId) -> bool {
+        self.regions[region.index()]
+    }
+
+    pub(super) fn is_needed(&self, source: &Program, op: &Op, results: &[ValueId]) -> bool {
         match *op {
             Op::Call { function, .. }
                 if source.function(function).contract.effects == Effects::Inert =>
