@@ -1,0 +1,23 @@
+a : List(Nat) -> Nat
+a(xs) -> xs.len()
+
+b : Str -> Nat
+b(text) -> text.length()
+
+c : List(Nat) -> List(Nat)
+c(xs) -> xs.push(4)
+
+h : List(Nat) -> List(Nat)
+h(xs) -> xs.filter(|x| x > 1)
+
+d : List(Nat) -> Nat
+d(xs) -> xs.reduce(0, |sum, x| sum + x)
+
+e : List(Nat) -> Bool
+e(xs) -> xs.isEmpty()
+
+f : Nat -> Str
+f(n) -> n.toString()
+
+g : Str -> Str
+g(text) -> text.toUpperCase()

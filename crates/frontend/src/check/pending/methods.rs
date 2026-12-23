@@ -422,11 +422,21 @@ impl Checker<'_> {
         {
             return None;
         }
+        let has_receiver = |method: &MethodImpl| {
+            match method.scheme.ty.view() {
+            View::Function(parameters, _) => parameters.first().is_some_and(|parameter| {
+                !matches!(parameter.view(), View::Named(taken, _) if taken != method.owner)
+            }),
+            _ => false,
+        }
+        };
         let members: Vec<Symbol> = match receiver.view() {
             View::Record(fields, _) => fields.iter().map(|(name, _)| *name).collect(),
             View::Named(owner, _) => {
                 let methods = self.env.methods.iter().filter(|(_, implementations)| {
-                    implementations.iter().any(|method| method.owner == owner)
+                    implementations
+                        .iter()
+                        .any(|method| method.owner == owner && has_receiver(method))
                 });
                 let fields = self
                     .env
@@ -440,8 +450,10 @@ impl Checker<'_> {
             }
             _ => return None,
         };
-        let texts = members.iter().map(|member| self.symbols.text(*member));
-        let similar = closest(self.symbols.text(pending.name), texts)?;
+        let written = self.symbols.text(pending.name);
+        let texts = || members.iter().map(|member| self.symbols.text(*member));
+        let similar =
+            spelling::familiar(written, &texts()).or_else(|| closest(written, texts()))?;
         let member = *members
             .iter()
             .find(|member| self.symbols.text(**member) == similar)?;
