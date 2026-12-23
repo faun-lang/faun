@@ -67,6 +67,7 @@ pub(super) fn add_hint(mut error: PassError, program: &n::Program, text: &str) -
         // numeral, does not apply to an operand the author did not mean.
         error.advice.help.clear();
         error = error
+            .unrewritten()
             .note(format!("`{looser}` binds looser than `{tighter}`"))
             .help(format!("group the `{looser}`: `{fix}`"));
     }

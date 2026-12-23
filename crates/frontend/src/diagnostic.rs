@@ -7,7 +7,9 @@
 use std::path::{Path, PathBuf};
 
 mod render;
+mod rewrite;
 pub use render::Colored;
+pub(crate) use rewrite::{Piece, Rewrite};
 
 use crate::ast::Span;
 use crate::source::Source;
@@ -147,7 +149,7 @@ impl Unplaced {
             at: ModuleSite { module, span },
             advice: self.advice,
             secondary: Vec::new(),
-            completion: None,
+            rewrite: None,
         }
     }
 
@@ -191,16 +193,8 @@ pub(crate) struct PassError {
     /// Boxing keeps the result small on the success path.
     pub advice: Box<Advice>,
     pub secondary: Vec<SiteLabel>,
-    /// A help that writes the marked code with something added to it.
-    pub completion: Option<Box<Completion>>,
-}
-
-/// A help that ends in the marked code as written, followed by `suffix`, so
-/// a pass with no source text can show the reader's own code fixed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Completion {
-    pub help: String,
-    pub suffix: String,
+    /// A help that writes the reader's own code fixed.
+    pub rewrite: Option<Box<Rewrite>>,
 }
 
 impl PassError {
@@ -225,11 +219,27 @@ impl PassError {
     /// Add a help that writes the marked code as the reader wrote it, with
     /// `suffix` after it.
     #[must_use]
-    pub(crate) fn complete(mut self, help: impl Into<String>, suffix: impl Into<String>) -> Self {
-        self.completion = Some(Box::new(Completion {
-            help: help.into(),
-            suffix: suffix.into(),
-        }));
+    pub(crate) fn complete(self, help: impl Into<String>, suffix: impl Into<String>) -> Self {
+        let code = vec![Piece::Source(self.at.span), Piece::Text(suffix.into())];
+        self.rewrite(help, code)
+    }
+
+    /// Add a help that ends in `code`. It replaces an earlier one.
+    #[must_use]
+    pub(crate) fn rewrite(self, help: impl Into<String>, code: Vec<Piece>) -> Self {
+        let help = help.into();
+        self.rewritten(Rewrite { help, code })
+    }
+
+    #[must_use]
+    pub(crate) fn rewritten(mut self, rewrite: Rewrite) -> Self {
+        self.rewrite = Some(Box::new(rewrite));
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn unrewritten(mut self) -> Self {
+        self.rewrite = None;
         self
     }
 
@@ -245,15 +255,10 @@ impl PassError {
     ) -> Diagnostic {
         let ModuleSite { module, span } = self.at;
         let mut advice = *self.advice;
-        if let Some(completion) = self.completion {
-            let text = source(module).text();
-            let start = usize::try_from(span.start).map_or(text.len(), |at| at.min(text.len()));
-            let end = usize::try_from(span.end).map_or(start, |at| at.clamp(start, text.len()));
-            let Completion { help, suffix } = *completion;
-            advice
-                .help
-                .push(format!("{help}: `{}{suffix}`", &text[start..end]));
-        }
+        let help = self
+            .rewrite
+            .map(|rewrite| rewrite.written(source(module).text()));
+        advice.help.extend(help);
         let diagnostic = Diagnostic::new(self.message).at(source(module), span);
         let mut diagnostic = diagnostic.advised(advice);
         for SiteLabel {
