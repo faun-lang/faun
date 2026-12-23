@@ -159,6 +159,7 @@ impl Checker<'_> {
     ) -> PassError {
         let reason = Mismatch::Conflict(types::Conflict::Incompatible);
         let error = self.mismatch(decimal.module, integer.span, &integer.ty, &float, &reason);
+        let error = types::between(error, types::Alike::Operands);
         types::because_of_value(error, decimal, Some(&show(float, &self.names)))
     }
 

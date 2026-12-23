@@ -1,4 +1,4 @@
-error: `scaled` returns the wrong type
+error: these operands have different types
  --> a_decimal_needs_a_float_beside_it.fn:2:20
   |
 1 | scaled : Nat -> F64
@@ -10,7 +10,7 @@ error: `scaled` returns the wrong type
   |
   = help: round it to an `F64`: `F64.round_of_nat(n)`
 
-error: `shifted` returns the wrong type
+error: these operands have different types
  --> a_decimal_needs_a_float_beside_it.fn:5:18
   |
 4 | shifted : (Nat, Nat) -> F64
