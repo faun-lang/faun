@@ -72,7 +72,12 @@ pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError>
     })
 }
 
-pub(crate) fn parse_module(file: &Source) -> Result<Module, Diagnostic> {
+/// Parses a file, giving what is wrong with it as the compiler reports it.
+///
+/// # Errors
+///
+/// Reports syntax errors as [`parse`] does.
+pub fn parse_module(file: &Source) -> Result<Module, Diagnostic> {
     parse_in(file.text(), file.id()).map_err(|error| error.into_diagnostic(file))
 }
 

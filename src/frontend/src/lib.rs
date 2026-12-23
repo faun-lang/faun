@@ -73,7 +73,7 @@ pub use diagram::Failure;
 pub use expectations::{Reporting, Selection};
 pub use faun_syntax::highlight;
 pub use modules::ModuleId;
-pub use parse::{ParseError, parse, parse_in};
+pub use parse::{ParseError, parse, parse_in, parse_module};
 pub use platform::Platform;
 pub use source::{Source, SourceId, Sources};
 pub use symbol::{Symbol, Symbols};
