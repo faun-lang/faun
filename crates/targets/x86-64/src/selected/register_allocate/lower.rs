@@ -769,8 +769,14 @@ impl<'a> Lowering<'a> {
                 let plus = i32::try_from(plus).map_err(|_| "x86 local is out of reach")?;
                 self.out.asm.add3(result()?, Reg::Rsp, None, plus);
             }
-            (Opcode::Target(Extra::ScaledAdd), Immediate::Shift { by, .. }) => {
-                self.out.asm.scaled_add(result()?, reg(0)?, reg(1)?, by);
+            (Opcode::Target(Extra::ScaledAdd), Immediate::Sum { scale, plus, bits }) => {
+                let address = IndexedAddress {
+                    base: reg(0)?,
+                    index: reg(1)?,
+                    scale,
+                };
+                let width = RegisterWidth::of(bits);
+                self.out.asm.scaled_add(result()?, address, plus, width);
             }
             (Opcode::Add, Immediate::Bits(bits)) if bits > 32 => {
                 let source = self.selected.operands[inst.operands.range()][1];

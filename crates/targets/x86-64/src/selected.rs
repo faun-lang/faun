@@ -924,7 +924,13 @@ mod tests {
             let code = allocated.instructions();
             assert_eq!(
                 code.iter()
-                    .filter(|inst| matches!(inst, crate::machine::Inst::ScaledAdd { scale: 2, .. }))
+                    .filter(|inst| matches!(
+                        inst,
+                        crate::machine::Inst::ScaledAdd {
+                            address: crate::machine::IndexedAddress { scale: 2, .. },
+                            ..
+                        }
+                    ))
                     .count(),
                 usize::from(!shared)
             );
@@ -934,6 +940,43 @@ mod tests {
                     .count(),
                 usize::from(shared)
             );
+        }
+    }
+
+    /// The address of an element past a header is one sum, unless what it
+    /// adds is read again.
+    #[test]
+    fn a_scaled_add_takes_a_header_only_it_reads() {
+        for shared in [false, true] {
+            let (mut program, main) = Program::new("main");
+            let data = program.intern(&[7, 5]);
+            program.define(main, |b, _| {
+                let address = b.address_of(data);
+                let base = b.load_as(Width::Byte, address, Offset::Bytes(0), Class::fixed(8));
+                let index = b.load_as(Width::Byte, address, Offset::Bytes(1), Class::fixed(8));
+                let [base, index] = [base, index].map(|value| b.convert(Class::Word, value));
+                let scaled = b.shift(Class::Word, faun_machine::ir::Direction::Up, index, 3);
+                let header = b.constant(Class::Word, 24);
+                let past = b.binary(Binary::Add, header, scaled);
+                let sum = b.binary(Binary::Add, base, past);
+                let answer = if shared {
+                    b.binary(Binary::Xor, sum, past)
+                } else {
+                    sum
+                };
+                b.ret(&[answer]);
+            });
+            let allocated = select_and_allocate(&program).unwrap();
+            let plus: Vec<_> = allocated
+                .instructions()
+                .iter()
+                .filter_map(|inst| match *inst {
+                    crate::machine::Inst::ScaledAdd { plus, width, .. } => Some((plus, width)),
+                    _ => None,
+                })
+                .collect();
+            let expected = [(24, crate::machine::RegisterWidth::Word)];
+            assert_eq!(plus, expected[usize::from(shared)..]);
         }
     }
 

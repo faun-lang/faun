@@ -541,11 +541,12 @@ pub(crate) enum Inst {
         plus: i32,
         width: RegisterWidth,
     },
+    /// `Add3` with an index that is scaled.
     ScaledAdd {
         dst: Reg,
-        base: Reg,
-        index: Reg,
-        scale: u8,
+        address: IndexedAddress,
+        plus: i32,
+        width: RegisterWidth,
     },
     /// This divides `rdx` and `rax` by `divisor`, with the quotient in `rax`
     /// and the remainder in `rdx`.
@@ -857,9 +858,8 @@ impl Inst {
             Self::Scale { dst, src, .. } => !dst.is_xmm() && !src.is_xmm() && src != Reg::Rsp,
             Self::ScaledAdd {
                 dst,
-                base,
-                index,
-                scale,
+                address: IndexedAddress { base, index, scale },
+                ..
             } => {
                 !dst.is_xmm()
                     && !base.is_xmm()
@@ -1750,12 +1750,18 @@ impl Assembler {
         });
     }
 
-    pub(crate) fn scaled_add(&mut self, dst: Reg, base: Reg, index: Reg, scale: u8) {
+    pub(crate) fn scaled_add(
+        &mut self,
+        dst: Reg,
+        address: IndexedAddress,
+        plus: i32,
+        width: RegisterWidth,
+    ) {
         self.push(Inst::ScaledAdd {
             dst,
-            base,
-            index,
-            scale,
+            address,
+            plus,
+            width,
         });
     }
 

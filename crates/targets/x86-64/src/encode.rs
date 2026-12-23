@@ -146,18 +146,12 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
             } => asm.scale(dst, src, times, plus, bits),
             Inst::ScaledAdd {
                 dst,
-                base,
-                index,
-                scale,
+                address,
+                plus,
+                width,
             } => {
                 asm.step();
-                asm.emit_indexed(
-                    &[0x8D],
-                    RegisterWidth::Low32,
-                    dst,
-                    IndexedAddress { base, index, scale },
-                    0,
-                );
+                asm.emit_indexed(&[0x8D], width, dst, address, plus);
             }
             Inst::Add3 {
                 dst,
