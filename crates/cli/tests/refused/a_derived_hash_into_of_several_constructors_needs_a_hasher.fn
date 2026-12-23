@@ -1,0 +1,4 @@
+Target : [Bot(Nat), Output(Nat)].(
+  equals : (Target, Target) -> Bool
+  hash_into : (Target, h) -> h
+)

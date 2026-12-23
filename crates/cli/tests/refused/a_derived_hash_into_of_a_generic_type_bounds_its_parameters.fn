@@ -1,0 +1,3 @@
+Marker(a) : [Marker(a), Missing].(
+  hash_into : (Marker(a), Mixer) -> Mixer
+)

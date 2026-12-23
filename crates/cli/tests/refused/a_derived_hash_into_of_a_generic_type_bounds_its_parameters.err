@@ -1,0 +1,8 @@
+error: the compiler cannot derive `hash_into` with this type
+ --> a_derived_hash_into_of_a_generic_type_bounds_its_parameters.fn:2:3
+  |
+2 |   hash_into : (Marker(a), Mixer) -> Mixer
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: a member without clauses is derived
+  = help: write its clauses, or change its type: `hash_into : (Marker(a), h) -> h where Hasher(h) & a.hash_into : (a, h) -> h`
