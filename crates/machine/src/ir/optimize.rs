@@ -125,7 +125,12 @@ fn branches(pruned: Program, word: Option<u16>, watch: Watch<'_>) -> Program {
     // leaves the answers unread. Taking one can put another right after
     // what decides it, so this is done again, a few times at most.
     let pruned = match word {
-        Some(word_bits) => prune(&super::merge_ifs(&pruned, usize::MAX, word_bits)),
+        Some(word_bits) => {
+            // What only one arm reads no longer stands between two branches.
+            let mut pruned = pruned;
+            super::sink::sink(&mut pruned);
+            prune(&super::merge_ifs(&pruned, usize::MAX, word_bits))
+        }
         None => pruned,
     };
     watch("join-ifs", &pruned);
