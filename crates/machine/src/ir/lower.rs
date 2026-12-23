@@ -11,7 +11,7 @@ mod demand;
 pub(super) use demand::Demand;
 use demand::field_carried;
 mod loops;
-use barb::flow::{calls_of, reachable, reached, tail_calls, tails, unbounded_callers};
+use barb::flow::{calls_of, reachable, tail_calls, tails, unbounded_callers};
 use loops::float_detected;
 use loops::float_here;
 use loops::is_intrinsic;

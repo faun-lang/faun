@@ -134,7 +134,7 @@ fn annotates_types_and_functions_in_optimized_barb() {
         annotated.contains("# pure\n  # tree builder"),
         "{annotated}"
     );
-    assert!(annotated.contains("# result: tag 1"), "{annotated}");
+    assert!(annotated.contains("# result: tag 0..1"), "{annotated}");
     assert!(!annotated.contains("tree reader"), "{annotated}");
     assert!(annotated.contains("Leaf  # tag 0"), "{annotated}");
     assert!(annotated.contains("Nat.div(v0, 2)"), "{annotated}");

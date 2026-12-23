@@ -40,11 +40,6 @@ Three rewrites exist for ranges:
   its result into the fields it read, so one interval for every `Int` in the
   program bounded nothing.
 
-### Signed numbers
-
-A constructor that nothing in the program builds takes no arm, no tag and no
-place in the layout, so an `Int` that is never negative is stored as a `Nat`.
-
 ### Why this analysis
 
 - **Why pentagons,** intervals and `x < y`? A walk's bound relates two
