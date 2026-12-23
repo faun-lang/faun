@@ -12,6 +12,40 @@ fn branches(p: &Program) -> usize {
         .count()
 }
 
+/// How many branches `p`'s entry, or the function it calls, holds once
+/// merged on a machine with room for code and on a small one. On both it
+/// returns `expected`.
+fn merged_branches(p: &Program, expected: u8) -> [usize; 2] {
+    [64, 16].map(|word_bits| {
+        let merged = merge_ifs(p, usize::MAX, word_bits);
+        validate(&merged).unwrap();
+        assert_eq!(returned(&merged, merged.entry()), [expected.into()]);
+        merged
+            .bodies()
+            .flat_map(|body| merged.every(body))
+            .filter(|op| matches!(op, Op::If { .. }))
+            .count()
+    })
+}
+
+/// A program returning what `define` does with `argument`, which it cannot
+/// tell beforehand.
+fn applied(argument: u64, define: impl FnOnce(&mut Builder, ValueId) -> ValueId) -> Program {
+    let (mut p, main) = Program::new("main");
+    let applied = p.declare("applied", &[Class::Word], &[Class::Word]);
+    p.define(applied, |b, args| {
+        let answer = define(b, args[0]);
+        b.ret(&[answer]);
+    });
+    p.define(main, |b, _| {
+        let argument = b.constant(Class::Word, argument);
+        let answer = b.call_one(applied, &[argument]);
+        b.ret(&[answer]);
+    });
+    validate(&p).unwrap();
+    p
+}
+
 /// Two branches on one condition, the second reading what the first
 /// answered, are one branch answering the same.
 #[test]
@@ -169,12 +203,8 @@ fn merges_branches_past_a_calculation_the_second_does_not_read() {
 }
 
 #[test]
-fn keeps_branches_apart_where_the_second_reads_what_is_between() {
-    let p = branches_around_a_sum(true);
-    let merged = merge_ifs(&p, usize::MAX, 64);
-    validate(&merged).unwrap();
-    assert_eq!(branches(&merged), 2);
-    assert_eq!(returned(&merged, merged.entry()), [17u8.into()]);
+fn takes_what_the_second_branch_reads_into_the_arms() {
+    assert_eq!(merged_branches(&branches_around_a_sum(true), 17), [1, 2]);
 }
 
 /// Three branches on `below`, a sum after the first, the third reading the
@@ -215,17 +245,17 @@ fn merges_a_third_branch_reading_nothing_between() {
 }
 
 #[test]
-fn keeps_apart_a_third_branch_reading_what_is_between_earlier_ones() {
-    let p = branches_past_an_earlier_sum(true);
-    let merged = merge_ifs(&p, usize::MAX, 64);
-    validate(&merged).unwrap();
-    assert_eq!(branches(&merged), 2);
-    assert_eq!(returned(&merged, merged.entry()), [14u8.into()]);
+fn takes_what_a_third_branch_reads_into_the_arms() {
+    assert_eq!(
+        merged_branches(&branches_past_an_earlier_sum(true), 14),
+        [1, 2]
+    );
 }
 
-/// What a call does must stay before the second branch.
+/// What a call does stays before the second branch, in each arm. A small
+/// machine cannot spare writing it twice.
 #[test]
-fn keeps_branches_apart_around_a_call() {
+fn takes_a_call_between_branches_into_the_arms() {
     let (mut p, main) = Program::new("main");
     let other = p.declare("other", &[], &[Class::Word]);
     p.define(other, |b, _| {
@@ -254,10 +284,7 @@ fn keeps_branches_apart_around_a_call() {
         b.ret(&[sum]);
     });
     validate(&p).unwrap();
-    let merged = merge_ifs(&p, usize::MAX, 64);
-    validate(&merged).unwrap();
-    assert_eq!(branches(&merged), 2);
-    assert_eq!(returned(&merged, merged.entry()), [8u8.into()]);
+    assert_eq!(merged_branches(&p, 8), [1, 2]);
 }
 
 /// Two branches on one condition with a natural converted between them,
@@ -307,17 +334,17 @@ fn merges_branches_past_a_conversion_of_a_natural_neither_reads() {
 }
 
 #[test]
-fn keeps_branches_apart_where_the_second_reads_a_natural_converted_between() {
-    let merged = merge_ifs(&branches_around_a_conversion(true), usize::MAX, 64);
-    validate(&merged).unwrap();
-    assert_eq!(branches(&merged), 2);
-    assert_eq!(returned(&merged, merged.entry()), [11u8.into()]);
+fn takes_a_conversion_of_a_natural_the_second_reads_into_the_arms() {
+    assert_eq!(
+        merged_branches(&branches_around_a_conversion(true), 11),
+        [1, 2]
+    );
 }
 
 /// A word may be too large for a natural held in place, and making room
-/// for it can stop the program.
+/// for it can stop the program, so it stays between the branches.
 #[test]
-fn keeps_branches_apart_around_a_natural_that_may_be_allocated() {
+fn takes_a_natural_that_may_be_allocated_into_the_arms() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let three = b.constant(Class::Word, 3);
@@ -341,10 +368,165 @@ fn keeps_branches_apart_around_a_natural_that_may_be_allocated() {
         b.ret(&[sum]);
     });
     validate(&p).unwrap();
-    let merged = merge_ifs(&p, usize::MAX, 64);
-    validate(&merged).unwrap();
-    assert_eq!(branches(&merged), 2);
-    assert_eq!(returned(&merged, merged.entry()), [7u8.into()]);
+    assert_eq!(merged_branches(&p, 7), [1, 2]);
+}
+
+/// Two branches on `three < four` with what `between` writes between them,
+/// which the second reads.
+fn branches_around(between: impl FnOnce(&mut Builder, ValueId) -> ValueId) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let three = b.constant(Class::Word, 3);
+        let four = b.constant(Class::Word, 4);
+        let below = b.compare(Relation::Less, three, four);
+        let choose = |b: &mut Builder, yes, no| {
+            b.if_(
+                below,
+                &[Class::Word],
+                |b| b.yield_(&[yes]),
+                |b| b.yield_(&[no]),
+            )[0]
+        };
+        let first = choose(b, three, four);
+        let between = between(b, first);
+        let second = choose(b, between, four);
+        b.ret(&[second]);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+#[test]
+fn takes_no_more_into_the_arms_than_a_test_is_worth() {
+    let sums = |count| {
+        branches_around(|b, first| {
+            (0..count).fold(first, |sum, _| b.binary(Binary::Add, sum, first))
+        })
+    };
+    assert_eq!(merged_branches(&sums(24), 75), [1, 2]);
+    assert_eq!(merged_branches(&sums(25), 78), [2, 2]);
+}
+
+/// The third branch counted is the loop's own.
+#[test]
+fn keeps_branches_apart_around_a_loop() {
+    let p = branches_around(|b, first| {
+        b.loop_(&[first], &[Class::Word], |b, args| {
+            let ten = b.constant(Class::Word, 10);
+            let done = b.compare(Relation::Equal, args[0], ten);
+            b.exit_if(done, |b| b.break_(&[args[0]]));
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, args[0], one);
+            b.continue_(&[next]);
+        })[0]
+    });
+    assert_eq!(merged_branches(&p, 10), [3, 3]);
+}
+
+/// Whether nothing is left of `limit` less `index` is whether `index` is
+/// no less than it: the second branch asks what the first did, the other
+/// way round. Of `index` less `limit`, it asks something else.
+#[test]
+fn a_difference_of_nothing_asks_which_is_less() {
+    for (index, limit) in [(3, 4), (4, 4), (5, 4)] {
+        for swapped in [false, true] {
+            let (mut p, main) = Program::new("main");
+            p.define(main, |b, _| {
+                let index = b.constant(Class::Word, index);
+                let limit = b.constant(Class::Word, limit);
+                let zero = b.constant(Class::Word, 0);
+                let below = b.compare(Relation::Less, index, limit);
+                let (from, less) = if swapped {
+                    (index, limit)
+                } else {
+                    (limit, index)
+                };
+                let left = b.binary(Binary::Monus, from, less);
+                let none = b.compare(Relation::Equal, left, zero);
+                let choose = |b: &mut Builder, condition, yes, no| {
+                    b.if_(
+                        condition,
+                        &[Class::Word],
+                        |b| b.yield_(&[yes]),
+                        |b| b.yield_(&[no]),
+                    )[0]
+                };
+                let first = choose(b, below, index, zero);
+                let second = choose(b, none, limit, first);
+                let sum = b.binary(Binary::Add, first, second);
+                b.ret(&[sum]);
+            });
+            validate(&p).unwrap();
+            let expected = match (index < limit, swapped) {
+                (true, false) => 6,
+                (true, true) => 7,
+                (false, _) if !swapped || index == limit => 4,
+                _ => 0,
+            };
+            let merged = if swapped { 2 } else { 1 };
+            assert_eq!(merged_branches(&p, expected), [merged; 2]);
+        }
+    }
+}
+
+/// Whether `number` is less than ten, asked again of what converting it to
+/// `kept` bits leaves.
+fn asked_again_of(number: u64, kept: u16) -> Program {
+    applied(number, |b, number| {
+        let ten = b.constant(Class::Word, 10);
+        let number = b.convert(Class::fixed(12), number);
+        let kept = b.convert(Class::fixed(kept), number);
+        let [first, second] = [number, kept].map(|value| {
+            let value = b.convert(Class::Word, value);
+            let below = b.compare(Relation::Less, value, ten);
+            b.if_(
+                below,
+                &[Class::Word],
+                |b| {
+                    let one = b.constant(Class::Word, 1);
+                    b.yield_(&[one]);
+                },
+                |b| {
+                    let two = b.constant(Class::Word, 2);
+                    b.yield_(&[two]);
+                },
+            )[0]
+        });
+        let shifted = b.binary(Binary::Mul, first, ten);
+        b.binary(Binary::Add, shifted, second)
+    })
+}
+
+/// A conversion that may cut a number asks about another number.
+#[test]
+fn looks_through_a_conversion_that_keeps_the_number() {
+    assert_eq!(merged_branches(&asked_again_of(259, 12), 22), [1; 2]);
+    assert_eq!(merged_branches(&asked_again_of(259, 16), 22), [1; 2]);
+    assert_eq!(merged_branches(&asked_again_of(259, 8), 21), [2; 2]);
+    assert_eq!(merged_branches(&asked_again_of(3, 8), 11), [2; 2]);
+}
+
+/// A tag is read again for each branch on it.
+#[test]
+fn merges_branches_on_two_reads_of_one_tag() {
+    let p = applied(6, |b, number| {
+        let zero = b.constant(Class::Word, 0);
+        let answers = [0, 1].map(|_| {
+            let tag = b.convert(Class::fixed(1), number);
+            let clear = b.compare(Relation::Equal, tag, zero);
+            b.if_(
+                clear,
+                &[Class::Word],
+                |b| {
+                    let half = b.shift(Class::Word, super::Direction::Down, number, 1);
+                    b.yield_(&[half]);
+                },
+                |b| b.yield_(&[zero]),
+            )[0]
+        });
+        b.binary(Binary::Add, answers[0], answers[1])
+    });
+    assert_eq!(merged_branches(&p, 6), [1; 2]);
 }
 
 /// How many branches `p`'s entry holds outside any other branch.
