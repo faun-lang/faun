@@ -1,4 +1,4 @@
-error: mismatched types
+error: these operands have different types
  --> a_number_of_another_type_is_converted.fn:2:20
   |
 2 | exact(n, i) -> n + i
@@ -8,7 +8,7 @@ error: mismatched types
   |
   = help: convert it: `n.to_int()`
 
-error: mismatched types
+error: these operands have different types
  --> a_number_of_another_type_is_converted.fn:5:21
   |
 5 | narrow(a, b) -> a + b
@@ -18,7 +18,7 @@ error: mismatched types
   |
   = help: convert it: `U16.of_u8(a)`
 
-error: mismatched types
+error: these operands have different types
  --> a_number_of_another_type_is_converted.fn:8:22
   |
 8 | rounded(n, x) -> n * x
@@ -28,7 +28,7 @@ error: mismatched types
   |
   = help: round it to an `F64`: `F64.round_of_nat(n)`
 
-error: mismatched types
+error: `wrapped` returns the wrong type
   --> a_number_of_another_type_is_converted.fn:11:15
    |
 10 | wrapped : Nat -> U8
@@ -38,7 +38,7 @@ error: mismatched types
    |
    = help: keep its low 8 bits: `U8.wrap(n + 1)`
 
-error: mismatched types
+error: `magnitude` returns the wrong type
   --> a_number_of_another_type_is_converted.fn:14:17
    |
 13 | magnitude : Int -> Nat
@@ -48,7 +48,7 @@ error: mismatched types
    |
    = help: take its absolute value: `i.abs()`
 
-error: mismatched types
+error: `whole` returns the wrong type
   --> a_number_of_another_type_is_converted.fn:17:13
    |
 16 | whole : F64 -> Nat
@@ -58,7 +58,7 @@ error: mismatched types
    |
    = help: take its integer part, an `Int` in a `Result`: `x.integer_part()`
 
-error: mismatched types
+error: `each` returns the wrong type
   --> a_number_of_another_type_is_converted.fn:20:16
    |
 19 | each : List(U8) -> List(Nat)

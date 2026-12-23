@@ -1,4 +1,4 @@
-error: mismatched types
+error: `f` returns the wrong type
  --> a_list_is_marked_at_the_copied_list_that_differs.fn:2:20
   |
 1 | f : List(Str) -> List(Nat)

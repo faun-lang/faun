@@ -16,7 +16,7 @@ use faun_diagnostics::methods::{
     self, ComparedRecord, Derived, Given, MemberKind, MissingBound, NatOrigin, RecordOrder,
     TypeMemberKind, Uncompared, Unknown,
 };
-use faun_diagnostics::types::{self, Rest};
+use faun_diagnostics::types::{self, Alike, Rest};
 use faun_diagnostics::{numerals, operators, records};
 
 /// How many method calls a numeral's types are followed through.
@@ -1259,15 +1259,20 @@ impl Checker<'_> {
         }
         let actual = pending.arguments[at - 1];
         let error = self.mismatch(module, argument, &actual, &parameter, &reason);
-        let Some(member) = places.member else {
+        let Some(_) = places.member else {
             let receiver = TypedSpan {
                 span: places.receiver,
                 ty: pending.receiver,
             };
-            return self.explain(error, module, Cause::Equal(receiver), Some(parameter));
+            return self.explain(
+                error,
+                module,
+                Cause::Equal(Alike::Operands, receiver),
+                Some(parameter),
+            );
         };
         let passed = PassedArguments {
-            callee: Callee::method(member, target),
+            callee: Callee::method(pending.name, target),
             spans: &places.arguments,
             types: &pending.arguments,
             parameters,

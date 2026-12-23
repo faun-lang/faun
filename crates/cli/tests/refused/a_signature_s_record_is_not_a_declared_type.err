@@ -1,10 +1,10 @@
-error: mismatched types
+error: the argument of `x_of` has the wrong type
   --> a_signature_s_record_is_not_a_declared_type.fn:11:40
    |
 8  | x_of : {x: Nat, *} -> Nat
    | ------------------------- function defined here
 ...
 11 | main!(host) -> host.exit!(U8.wrap(x_of(Point.of(1, 2))))
-   |                                   ---- ^^^^^^^^^^^^^^ expected `{x: Nat, *}`, found `Point`
-   |                                   |
-   |                                   this function needs another type
+   |                                        ^^^^^^^^^^^^^^ expected `{x: Nat, *}`, found `Point`
+   |
+   = note: a `Point` contains a record, but it is a type of its own

@@ -1,4 +1,4 @@
-error: mismatched types
+error: `f` returns the wrong type
  --> a_value_with_no_text_is_not_spliced.fn:4:12
   |
 3 | f : Host -> Str
@@ -6,13 +6,11 @@ error: mismatched types
 4 | f(host) -> host
   |            ^^^^ expected `Str`, found `Host`
 
-error: mismatched types
+error: the argument of `g` has the wrong type
   --> a_value_with_no_text_is_not_spliced.fn:10:15
    |
 6  | g : Str -> Str
    | -------------- function defined here
 ...
 10 | h(names) -> g(names.map(|name| "a".concat(name)))
-   |             - ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Str`, found `List(_)`
-   |             |
-   |             this function needs another type
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Str`, found `List(_)`

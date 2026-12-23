@@ -1,10 +1,8 @@
-error: mismatched types
+error: the argument of `try_map` has the wrong type
    --> a_function_type_elides_the_result_that_agrees.fn:7:31
     |
 7   | parse(bytes) -> bytes.try_map(parse_cmd)
-    |                       ------- ^^^^^^^^^ expected `U8 -> …`, found `Str -> …`
-    |                       |
-    |                       this method needs another type
+    |                               ^^^^^^^^^ expected `U8 -> …`, found `Str -> …`
    ::: std/list.fn:101:3
     |
 101 |   try_map : (List(a), a -> Result(b, e)) -> Result(List(b), e)

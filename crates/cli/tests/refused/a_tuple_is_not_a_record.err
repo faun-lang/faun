@@ -1,10 +1,8 @@
-error: mismatched types
+error: the argument of `bad` has the wrong type
  --> a_tuple_is_not_a_record.fn:6:39
   |
 3 | bad : {x: Nat} -> Nat
   | --------------------- function defined here
 ...
 6 | main!(host) -> host.exit!(U8.wrap(bad(pair)))
-  |                                   --- ^^^^ expected `{x: Nat}`, found `(_, _)`
-  |                                   |
-  |                                   this function needs another type
+  |                                       ^^^^ expected `{x: Nat}`, found `(_, _)`

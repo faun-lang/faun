@@ -1,4 +1,4 @@
-error: mismatched types
+error: these operands have different types
  --> arithmetic_requires_operands_of_the_same_type.fn:7:32
   |
 7 | total(price, count) -> price * count

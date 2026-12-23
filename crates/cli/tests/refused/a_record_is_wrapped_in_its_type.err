@@ -1,23 +1,19 @@
-error: mismatched types
+error: the argument of `f` has the wrong type
  --> a_record_is_wrapped_in_its_type.fn:6:7
   |
 3 | f : S -> Str
   | ------------ function defined here
 ...
 6 | g = f({name: "a", age: 3})
-  |     - ^^^^^^^^^^^^^^^^^^^ expected `S`, found `{age: _, name: Str}`
-  |     |
-  |     this function needs another type
+  |       ^^^^^^^^^^^^^^^^^^^ expected `S`, found `{age: _, name: Str}`
   |
   = help: wrap the record in `S`: `S({name: "a", age: 3})`
 
-error: mismatched types
+error: the argument of `f` has the wrong type
  --> a_record_is_wrapped_in_its_type.fn:8:7
   |
 3 | f : S -> Str
   | ------------ function defined here
 ...
 8 | h = f({name: "a"})
-  |     - ^^^^^^^^^^^ expected `S`, found `{name: Str}`
-  |     |
-  |     this function needs another type
+  |       ^^^^^^^^^^^ expected `S`, found `{name: Str}`

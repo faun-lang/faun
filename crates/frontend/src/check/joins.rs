@@ -8,12 +8,12 @@ use super::render::rigid_rest;
 use super::unify::Mismatch;
 use super::{Cause, Checker, Marks, ModuleSite};
 use super::{Ty, View};
-use crate::ModuleId;
 use crate::ast::Span;
 use crate::diagnostic::PassError;
 use crate::hir as h;
+use crate::{ModuleId, Symbol};
 use faun_diagnostics::returns;
-use faun_diagnostics::types::{self, Choice, Conflict, Expectation, WrittenType};
+use faun_diagnostics::types::{self, Choice, Conflict, Expectation, Signed};
 
 #[derive(Clone, Debug)]
 pub(super) struct Join {
@@ -47,13 +47,20 @@ enum JoinPhase {
 pub(super) enum JoinKind {
     Branches,
     Arms,
-    /// The span is the type a signature gives a value with no parameters.
-    Value(Span),
-    /// Include the result type's span for a signed clause.
-    Returns(Option<Span>),
+    /// The value of a signed definition with no parameters.
+    Value(WrittenResult),
+    /// What a clause returns, which its signature may say.
+    Returns(Option<WrittenResult>),
     /// The span covers the parameters too.
     Lambda(Span),
     Expect,
+}
+
+/// The result type in the signature of the definition `name`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WrittenResult {
+    name: Symbol,
+    span: Span,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -130,16 +137,22 @@ impl Checker<'_> {
     }
 
     pub(super) fn return_kind(&self) -> JoinKind {
-        match self.work.signature {
-            Some(signature) if signature.result != h::Type::Hole => match signature.source {
-                h::SignatureSource::Written { result, .. } if signature.parameters.is_empty() => {
+        let Some(signature) = self.work.signature else {
+            return JoinKind::Returns(None);
+        };
+        match signature.source {
+            _ if signature.result == h::Type::Hole => JoinKind::Returns(None),
+            h::SignatureSource::Written { result: span, .. } => {
+                let name = signature.name;
+                let result = WrittenResult { name, span };
+                if signature.parameters.is_empty() {
                     JoinKind::Value(result)
+                } else {
+                    JoinKind::Returns(Some(result))
                 }
-                h::SignatureSource::Written { result, .. } => JoinKind::Returns(Some(result)),
-                h::SignatureSource::Expect => JoinKind::Expect,
-                h::SignatureSource::Implied => JoinKind::Returns(None),
-            },
-            _ => JoinKind::Returns(None),
+            }
+            h::SignatureSource::Expect => JoinKind::Expect,
+            h::SignatureSource::Implied => JoinKind::Returns(None),
         }
     }
 
@@ -234,6 +247,9 @@ impl Checker<'_> {
             decided_by,
             ..
         } = self.work.joins[join];
+        if self.gives_no_value(join) {
+            return types::because(error, Expectation::NoValue);
+        }
         let is_missing_tag = matches!(reason, Mismatch::NotAmong { .. })
             || !error.advice.help.is_empty()
             || self.missing_constructor(module, &ty, result_ty).is_some();
@@ -271,6 +287,15 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether the join is that of an `if` or an `is` that is a whole line.
+    fn gives_no_value(&self, join: usize) -> bool {
+        let module = self.work.joins[join].module;
+        let cause = self
+            .outer_span(join)
+            .and_then(|span| self.work.causes.get(&ModuleSite { module, span }));
+        matches!(cause, Some(Cause::Language(Expectation::NoValue)))
+    }
+
     /// The expression whose own cause explains a join that no input decided.
     pub(super) fn outer_span(&self, join: usize) -> Option<Span> {
         match self.work.joins[join].kind {
@@ -288,13 +313,18 @@ impl Checker<'_> {
             tried,
             ..
         } = self.work.joins[join];
+        if self.gives_no_value(join) {
+            return types::because(error, Expectation::NoValue);
+        }
         match (kind, decided_by, self.outer_span(join)) {
             (JoinKind::Expect, ..) => types::because(error, Expectation::Expect),
-            (JoinKind::Value(span), ..) => {
-                types::because_of_type(error, ModuleSite { module, span }, WrittenType::Value)
+            (JoinKind::Value(WrittenResult { name, span }), ..) => {
+                let signed = Signed::Value(self.symbols.spelling(name));
+                types::because_of_type(error, ModuleSite { module, span }, signed)
             }
-            (JoinKind::Returns(Some(span)), ..) => {
-                types::because_of_type(error, ModuleSite { module, span }, WrittenType::Return)
+            (JoinKind::Returns(Some(WrittenResult { name, span })), ..) => {
+                let signed = Signed::Result(self.symbols.spelling(name));
+                types::because_of_type(error, ModuleSite { module, span }, signed)
             }
             (_, Some(span), _) => types::because_of_value(error, ModuleSite { module, span }, None),
             (_, None, _) if let Some(span) = tried => {

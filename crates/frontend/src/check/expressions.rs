@@ -12,7 +12,7 @@ use crate::ast::Span;
 use crate::diagnostic::defect;
 use faun_diagnostics::operators::Prefix;
 use faun_diagnostics::records::{self, WrapperCopy};
-use faun_diagnostics::types::Expectation;
+use faun_diagnostics::types::{Alike, Expectation};
 use faun_diagnostics::{patterns, returns};
 
 struct Update<'e> {
@@ -43,7 +43,9 @@ impl Checker<'_> {
         let mut decided_by = None;
         for expression in elements {
             let ty = self.expr(module, expression, locals)?;
-            let cause = decided_by.map_or(Cause::Within(span), Cause::Equal);
+            let cause = decided_by.map_or(Cause::Within(span), |decided_by| {
+                Cause::Equal(Alike::Elements, decided_by)
+            });
             if matches!(self.env.infer.resolve(ty).view(), View::Var(_)) {
                 unknown.push(expression);
             } else if decided_by.is_none() {
@@ -60,7 +62,11 @@ impl Checker<'_> {
         }
         if let Some(decided_by) = decided_by {
             for expression in unknown {
-                self.set_cause(module, expression, Cause::Equal(decided_by));
+                self.set_cause(
+                    module,
+                    expression,
+                    Cause::Equal(Alike::Elements, decided_by),
+                );
             }
         }
         let list = self.list_type(element);

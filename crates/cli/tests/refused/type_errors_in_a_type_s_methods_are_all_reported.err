@@ -1,12 +1,10 @@
-error: mismatched types
+error: the argument of `Account` has the wrong type
  --> type_errors_in_a_type_s_methods_are_all_reported.fn:3:43
   |
 3 |   open(owner) -> Account({owner, balance: "none"})
-  |                  -------                  ^^^^^^ expected `Nat`, found `Str`
-  |                  |
-  |                  this constructor needs another type
+  |                                           ^^^^^^ expected `Nat`, found `Str`
 
-error: mismatched types
+error: `Account.deposit` returns the wrong type
  --> type_errors_in_a_type_s_methods_are_all_reported.fn:6:31
   |
 5 |   deposit : (Account, Nat) -> Account
@@ -14,7 +12,7 @@ error: mismatched types
 6 |   deposit(account, amount) -> account.balance + amount
   |                               ^^^^^^^^^^^^^^^^^^^^^^^^ expected `Account`, found `Nat`
 
-error: mismatched types
+error: these operands have different types
  --> type_errors_in_a_type_s_methods_are_all_reported.fn:8:37
   |
 8 |   label(account) -> account.owner + account.balance
@@ -24,7 +22,7 @@ error: mismatched types
   |
   = help: splice the value into a string: `"${account.balance}"`
 
-error: mismatched types
+error: `empty` returns the wrong type
   --> type_errors_in_a_type_s_methods_are_all_reported.fn:17:19
    |
 16 | empty : Account -> Str

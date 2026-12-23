@@ -92,11 +92,14 @@ impl Checker<'_> {
             // arms can still exit the clause.
             let binds_nothing =
                 matches!(&binding.pattern, h::Pattern::Record(fields, false) if fields.is_empty());
-            let is_standalone =
-                binds_nothing && matches!(binding.value.kind, h::ExprKind::Match(..));
+            let is_standalone = binding.pattern_span == binding.value.span
+                && matches!(
+                    binding.value.kind,
+                    h::ExprKind::Match(..) | h::ExprKind::If(..)
+                );
             let is_try = binds_nothing && matches!(binding.value.kind, h::ExprKind::Try(_));
             if is_standalone {
-                let cause = Cause::Language(Expectation::StandaloneMatch);
+                let cause = Cause::Language(Expectation::NoValue);
                 self.set_cause(module, &binding.value, cause);
             }
             let value = self.expr(module, &binding.value, locals)?;

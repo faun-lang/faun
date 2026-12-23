@@ -1,10 +1,8 @@
-error: mismatched types
+error: the argument of `accept` has the wrong type
  --> a_structural_tag_cannot_forge_a_sealed_type/main.fn:3:42
   |
 3 | main!(host) -> host.exit!(U8.wrap(accept(NotFound)))
-  |                                   ------ ^^^^^^^^ expected `Failure`, found `[NotFound, *]`
-  |                                   |
-  |                                   this function needs another type
+  |                                          ^^^^^^^^ expected `Failure`, found `[NotFound, *]`
  ::: a_structural_tag_cannot_forge_a_sealed_type/sealed.fn:8:1
   |
 8 | accept : Failure -> Nat

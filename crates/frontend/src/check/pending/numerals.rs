@@ -111,7 +111,7 @@ impl Checker<'_> {
             module,
             span: decimal.span,
         };
-        let Some(Cause::Equal(other)) = self.work.causes.get(&at) else {
+        let Some(Cause::Equal(_, other)) = self.work.causes.get(&at) else {
             return None;
         };
         let integer =
