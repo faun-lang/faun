@@ -1366,8 +1366,8 @@ fn truncation(
 ) -> ValueId {
     let bits = Class::fixed(format.bits());
     let pattern = met(b, pattern, bits);
-    let sign = b.constant(bits, format.sign() - 1);
-    let magnitude = b.binary(Binary::And, pattern, sign);
+    let unsigned = b.constant(bits, format.sign() - 1);
+    let magnitude = b.binary_at(bits, Binary::And, pattern, unsigned);
     let limit = b.constant(bits, format.power_of_two(63));
     let small = b.compare(Relation::Less, magnitude, limit);
     b.if_(
