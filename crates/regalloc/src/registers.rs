@@ -442,7 +442,11 @@ impl LiveValues {
         let at = self.insert(result);
         let late = self.save(entries);
         self.values.remove(at);
-        self.saved = None;
+        // Without its greatest value, a slice is the start of the one saved.
+        self.saved = (at == self.values.len()).then(|| LiveSpan {
+            end: late.end - 1,
+            ..late
+        });
         late
     }
 }
@@ -3193,6 +3197,18 @@ mod tests {
         assert_eq!(defined.start, span(points[2].early).start);
         assert_eq!(live.live(points[2].late).len(), 0);
         assert_eq!(live.live, [VReg::at(0)]);
+    }
+
+    #[test]
+    fn values_defined_in_order_share_one_slice() {
+        let code = under_pressure(8);
+        let live = Liveness::build(&code, &Flow::new(&code)).unwrap();
+        // Each of the eight reads ends one value. The definitions add none.
+        assert_eq!(live.live.len(), (1..=8).sum());
+        for (at, points) in live.blocks[0].instructions[..8].iter().enumerate() {
+            let defined: Vec<_> = live.live(points.late).iter().collect();
+            assert_eq!(defined, (0..=at).map(VReg::at).collect::<Vec<_>>());
+        }
     }
 
     fn under_pressure(count: usize) -> Code<Two> {

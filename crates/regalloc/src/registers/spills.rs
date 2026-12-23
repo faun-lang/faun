@@ -70,13 +70,6 @@ impl Words {
             *word |= other;
         }
     }
-
-    pub(super) fn meets(&self, other: &Self) -> bool {
-        self.0
-            .iter()
-            .zip(&other.0)
-            .any(|(word, other)| word & other != 0)
-    }
 }
 
 /// Where one value goes from a register into its slot.
