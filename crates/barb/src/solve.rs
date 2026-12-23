@@ -641,7 +641,7 @@ impl Plan {
                 }
             })
             .collect();
-        let layouts = numeric
+        let mut layouts: Vec<_> = numeric
             .functions
             .iter()
             .enumerate()
@@ -664,6 +664,11 @@ impl Plan {
                 _ => Layout::default(),
             })
             .collect();
+        if let Some(length) = numeric.length {
+            for &(at, param) in &numeric.sequence_params {
+                layouts[at].lists.push((param, length));
+            }
+        }
         for each in &mut callers {
             each.sort_unstable();
             each.dedup();
@@ -1942,6 +1947,11 @@ fn started(layout: &Layout, entry: &Entry) -> Option<InitialState> {
     for sum in &entry.sums {
         if let Some(limit) = sum.limit(Bounds::NOTHING) {
             values[sum.total] = values[sum.total].and(limit);
+        }
+    }
+    for &(param, length) in &layout.lists {
+        if !values[param].is_nothing() {
+            values[param] = values[param].and(length);
         }
     }
     let params = values.len();

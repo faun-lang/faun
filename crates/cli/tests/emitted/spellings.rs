@@ -5,6 +5,7 @@
 use crate::support::assert_gap;
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use faun_machine::ir::Binary;
+use faun_machine::ir::block::Match;
 
 /// A blur of each element of a grid `n` across.
 struct Blur {
@@ -156,6 +157,68 @@ fn gap_a_blur_reading_by_coordinates_is_not_batched() {
     assert_gap(BYTES.batches(COORDINATES, chosen, indices), &chosen);
 }
 
+/// Whether `made`, a list of bytes made from `from`, `onto` and `k`, is
+/// worked out several at a time. Nothing says how long the lists are but
+/// that memory holds them.
+fn maps(made: &str) -> bool {
+    let emitted = Emitted::of_level(
+        Stage::Target,
+        "x86-64-v3",
+        &format!(
+            "
+        made : (List(U8), List(U8), U8) -> List(U8)
+        made(from, onto, k) -> {made}
+
+        main!(host) -> (
+          from = host.stdin.read_all!().ok_or([])
+          k = U8.wrap(host.args!().size())
+          (result, _) = 9.times((from, from), |(a, b)| (made(a, b, k), a))
+          host.exit!(if result == from then 1 else 0)
+        )
+        "
+        ),
+    );
+    emitted.batches() > 0
+}
+
+#[test]
+fn a_map_of_bytes_batches_whatever_it_makes_of_each() {
+    for each in [
+        "p + 9",
+        "255 - p",
+        "p ^ k",
+        "p & 90",
+        "p >> 3",
+        "if p < 100 then 0 else 255",
+        "if k <= p then p else k",
+    ] {
+        assert!(maps(&format!("from.map(|p| {each})")), "{each}");
+    }
+}
+
+#[test]
+fn an_average_of_two_lists_batches_however_they_are_read() {
+    for made in [
+        "from.map2(onto, |p, q| U8.wrap((p.to_nat() + q.to_nat()) / 2))",
+        "from.with_index().map(|(i, p)| U8.wrap((p.to_nat() + onto.get(i).ok_or(0).to_nat()) / 2))",
+    ] {
+        assert!(maps(made), "{made}");
+    }
+}
+
+/// A lane of 16 bits does not hold the first product. It holds the second,
+/// but only products by a number are batched.
+#[test]
+fn a_map_of_products_lanes_cannot_make_is_not_batched() {
+    for each in [
+        "U8.wrap(p.to_nat() * 300 / 7)",
+        "U8.wrap(p.to_nat() * p.to_nat() / 256)",
+    ] {
+        let made = format!("from.map(|p| {each})");
+        assert!(!maps(&made), "{each}");
+    }
+}
+
 /// A count of the bytes of a list that `step` keeps.
 fn counted(step: &str) -> Emitted {
     Emitted::of(
@@ -166,7 +229,7 @@ fn counted(step: &str) -> Emitted {
         kept(bytes) -> bytes.fold(0, |total, byte| {step})
 
         main!(host) -> (
-          bytes = List.range(host.args!().size() + 90).map(|n| U8.wrap(n * 7))
+          bytes = host.stdin.read_all!().ok_or([])
           host.exit!(U8.wrap(kept(bytes)))
         )
         "
@@ -192,6 +255,37 @@ fn a_count_fits_a_word_however_its_step_is_chosen() {
 fn a_total_one_arm_doubles_is_a_natural_of_any_size() {
     let emitted = counted("if byte > 9 then total + total else total + 1");
     assert_ne!(emitted.count(Pattern::CallPrefix("nat.add")), 0);
+}
+
+/// How many searches skip to the next byte that is counted.
+fn searches(step: &str) -> usize {
+    counted(step).count(Pattern::Find(Match::Equal))
+}
+
+#[test]
+fn a_count_of_one_byte_searches_for_it_however_it_is_written() {
+    for step in [
+        "if byte == 10 then total + 1 else total",
+        "if 10 == byte then total + 1 else total",
+        "if byte != 10 then total else 1 + total",
+        "total + (if byte == 10 then 1 else 0)",
+        "(if byte == 10 then 1 else 0) + total",
+        "if byte == 10 then total else total + 1",
+    ] {
+        assert_eq!(searches(step), 1, "{step}");
+    }
+}
+
+/// Skipping bytes would lose what each adds.
+#[test]
+fn a_count_does_not_skip_bytes_that_each_change_it_otherwise() {
+    for step in [
+        "if byte == 10 then total else total + 2",
+        "total + (if byte == 10 then 1 else 3)",
+        "if byte < 10 then total + 1 else total",
+    ] {
+        assert_eq!(searches(step), 0, "{step}");
+    }
 }
 
 /// Splits each number of a list by a divisor and puts it back together.

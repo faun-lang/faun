@@ -304,14 +304,36 @@ pub(crate) enum Packed {
     Float(barb::float::Float, Reg),
     LoadWide(IndexedAddress, i32),
     StoreWide(IndexedAddress, i32),
-    AddWide,
     ShiftWide(faun_machine::ir::Direction, u8),
     Zero,
     Extend,
-    Add,
+    /// An operation on lanes of 16 bits, over sixteen lanes where wide and
+    /// otherwise eight.
+    Words {
+        op: Words,
+        wide: bool,
+    },
+    /// The low 16 bits of a word in each lane.
+    BroadcastWords {
+        wide: bool,
+    },
     Shift(faun_machine::ir::Direction, u8),
     Pack,
 }
+/// What each lane of 16 bits becomes, of itself and the source's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Words {
+    Copy,
+    Add,
+    Sub,
+    Mul,
+    And,
+    Or,
+    Xor,
+    /// All ones where it is more, as signed numbers, and otherwise zero.
+    More,
+}
+
 /// How many bytes a vector of bytes holds: 16 in an `xmm` register with
 /// SSE2's encodings, which every level has, or 32 in a `ymm` register with
 /// AVX2's.
@@ -752,7 +774,7 @@ impl Inst {
                     && a.index != Reg::Rsp
             }
             Self::Packed {
-                op: Packed::Broadcast(_),
+                op: Packed::Broadcast(_) | Packed::BroadcastWords { .. },
                 dst,
                 src,
             } => dst.is_xmm() && !src.is_xmm(),

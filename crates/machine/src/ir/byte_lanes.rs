@@ -4,6 +4,7 @@
 //! For byte maps each word holds even and odd bytes in separate groups of four lanes.
 //! Leave the tail and any unsafe overlap to the original scalar loop.
 
+mod bytes;
 mod clamps;
 mod floats;
 mod rows;
@@ -141,6 +142,10 @@ enum Kind {
 #[derive(Clone, Copy)]
 enum Lane {
     Plain(Op),
+    /// The low bits of a value, as many as the bound has.
+    Wrapped(ValueId, u64),
+    /// One of the last two, as the test of the first two says.
+    Chosen(Relation, [ValueId; 4]),
     Positive(ValueId, usize),
     Expand(ValueId, Pairing),
 }
@@ -298,40 +303,6 @@ fn carried(p: &Program, done: RegionId, again: RegionId, step: ValueId) -> Optio
         .then_some(state)
 }
 
-impl Kind {
-    fn of(op: Op, offset: Offset, get: impl Fn(ValueId) -> Self) -> Option<Self> {
-        match op {
-            Op::Constant { .. } => Some(Self::Scalar),
-            Op::Convert { value } => Some(get(value)),
-            Op::Binary { op, left, right } => match (op, get(left), get(right)) {
-                (Binary::Add | Binary::Sub, Self::Index, Self::Scalar)
-                | (Binary::Add, Self::Scalar, Self::Index) => Some(Self::Index),
-                (Binary::Add, Self::Bytes(a), Self::Bytes(b)) => Some(Self::Bytes(a + b)),
-                _ => None,
-            },
-            Op::Load {
-                width: Width::Byte,
-                address,
-                offset: o,
-            } if o == offset && matches!(get(address), Self::Index) => Some(Self::Bytes(255)),
-            Op::Shift {
-                direction,
-                value,
-                by,
-            } if by < 16 => {
-                let Self::Bytes(max) = get(value) else {
-                    return None;
-                };
-                Some(Self::Bytes(match direction {
-                    Direction::Up => max << by,
-                    Direction::Down => max >> by,
-                }))
-            }
-            _ => None,
-        }
-    }
-}
-
 impl Map {
     fn read(p: &Program, defs: &Definitions<'_>, body: RegionId, batch: Batch) -> Option<Self> {
         let walk = Walk::read(p, defs, body)?;
@@ -362,14 +333,9 @@ impl Map {
             paired: false,
             expands: false,
         };
-        let row = !indices.is_empty();
         for (&op, outs) in ops {
             let [out] = *outs else { return None };
-            if row {
-                map.stencil_op(p, &mut kind, op, out)?;
-            } else {
-                map.record(p, &mut kind, op, out)?;
-            }
+            map.stencil_op(p, &mut kind, op, out)?;
         }
         let arithmetic = |(op, _): &(Lane, ValueId)| {
             matches!(op, Lane::Plain(Op::Float { .. }) | Lane::Positive(..))
@@ -426,7 +392,7 @@ impl Map {
     ) -> Option<()> {
         let get = |v| kind.get(&v).copied().unwrap_or(Kind::Scalar);
         let k = match self.walk.format {
-            None => Kind::of(op, self.walk.offset, get)?,
+            None => bytes::classify(p, op, self.walk.offset, get)?,
             Some(f) => floats::classify(p, op, out, f, self.walk.offset, get)?,
         };
         if let Op::Load { address, .. } = op {
@@ -438,11 +404,20 @@ impl Map {
                 return Some(());
             }
         }
-        match k {
-            Kind::Bytes(n) if n > 65535 || n > word_limit(p.class(out)) => return None,
-            Kind::Bytes(_) | Kind::Float => self.lanes.push((Lane::Plain(op), out)),
-            _ => self.addresses.push((op, out)),
-        }
+        let k = match k {
+            Kind::Bytes(most) => {
+                Kind::Bytes(self.bytes(kind, op, most, word_limit(p.class(out)), out)?)
+            }
+            Kind::Float => {
+                self.lanes.push((Lane::Plain(op), out));
+                k
+            }
+            Kind::Test(..) => k,
+            _ => {
+                self.addresses.push((op, out));
+                k
+            }
+        };
         kind.insert(out, k);
         Some(())
     }
@@ -642,44 +617,6 @@ impl Chunk {
             self.word(b, high);
         }
     }
-
-    fn word(&self, b: &mut Builder, i: ValueId) {
-        let mut data: Vec<[ValueId; 2]> = Vec::with_capacity(self.steps.len());
-        let mask = b.constant(W, EVEN);
-        for &op in &self.steps {
-            let pair = match op {
-                Step::Expand(..) | Step::Positive(_) | Step::Float(..) | Step::Broadcast(_) => {
-                    unreachable!()
-                }
-                Step::Load(address) => {
-                    let base = b.convert(W, address);
-                    let ptr = b.binary(Binary::Add, base, i);
-                    let ptr = b.convert(Class::Address, ptr);
-                    let word = b.load(Width::Word, ptr, self.offset);
-                    let hi = b.shift(W, Direction::Down, word, 8);
-                    [word, hi].map(|v| b.binary(Binary::And, v, mask))
-                }
-                Step::Add(left, right) => {
-                    [0, 1].map(|j| b.binary(Binary::Add, data[left][j], data[right][j]))
-                }
-                Step::Shift(direction, value, by) => data[value].map(|v| {
-                    let shifted = b.shift(W, direction, v, by);
-                    if direction == Direction::Up {
-                        return shifted;
-                    }
-                    let m = b.constant(W, 0x0001_0001_0001_0001 * (0xffff >> by));
-                    b.binary(Binary::And, shifted, m)
-                }),
-            };
-            data.push(pair);
-        }
-        let [lo, hi] = data[self.stored];
-        let hi = b.shift(W, Direction::Up, hi, 8);
-        let combined = b.binary(Binary::Or, lo, hi);
-        let dest = b.binary(Binary::Add, self.dest, i);
-        let dest = b.convert(Class::Address, dest);
-        b.store(Width::Word, dest, self.offset, combined);
-    }
 }
 
 /// Four output pixels from two consecutive input centers. Offsets
@@ -707,7 +644,13 @@ pub enum Step {
     Broadcast(ValueId),
     Float(Float, usize, usize),
     Load(ValueId),
-    Add(usize, usize),
+    /// The same number in each lane of bytes.
+    Constant(u16),
+    /// An operation on two lanes of 16 bits, neither carrying nor borrowing.
+    Binary(Binary, usize, usize),
+    /// All ones where the first is less than the second, both below 2^15,
+    /// and otherwise zero.
+    Less(usize, usize),
     Shift(Direction, usize, u16),
 }
 
@@ -749,56 +692,76 @@ impl Map {
     }
 
     fn steps(&self, r: &Rebuild<'_>) -> (Vec<Step>, usize) {
-        let mut steps = vec![];
-        let mut ids = HashMap::default();
+        let mut steps = Steps {
+            rebuild: r,
+            bytes: self.walk.format.is_none(),
+            written: vec![],
+            ids: HashMap::default(),
+        };
         for &(lane, out) in &self.lanes {
-            let op = match lane {
-                Lane::Plain(op) => op,
+            let id = match lane {
+                Lane::Plain(op) => steps.plain(op),
                 Lane::Expand(address, pattern) => {
-                    ids.insert(out, steps.len());
-                    steps.push(Step::Expand(r.value(address), pattern));
-                    continue;
+                    steps.push(Step::Expand(r.value(address), pattern))
                 }
                 Lane::Positive(v, squares) => {
-                    floats::positive_steps(&mut steps, self.walk.format.unwrap(), ids[&v], squares);
-                    ids.insert(out, steps.len() - 1);
-                    continue;
+                    let input = steps.ids[&v];
+                    let format = self.walk.format.unwrap();
+                    floats::positive_steps(&mut steps.written, format, input, squares);
+                    steps.written.len() - 1
                 }
+                Lane::Wrapped(value, limit) => steps.wrapped(value, limit),
+                Lane::Chosen(relation, values) => steps.chosen(relation, values),
             };
-            let step = match op {
-                Op::Load { address, .. } => Step::Load(r.value(address)),
-                Op::Float { float, operands } => {
-                    let args = r.source().values(operands);
-                    let mut input = |v| broadcast(&mut steps, &ids, r, v);
-                    Step::Float(float, input(args[0]), input(args[1]))
-                }
-                Op::Binary { left, right, .. } => Step::Add(ids[&left], ids[&right]),
-                Op::Shift {
-                    direction,
-                    value,
-                    by,
-                } => Step::Shift(direction, ids[&value], by),
-                Op::Convert { value } => {
-                    ids.insert(out, ids[&value]);
-                    continue;
-                }
-                _ => unreachable!(),
-            };
-            ids.insert(out, steps.len());
-            steps.push(step);
+            steps.ids.insert(out, id);
         }
-        (steps, ids[&self.walk.stored])
+        let stored = steps.ids[&self.walk.stored];
+        (steps.written, stored)
     }
 }
 
-fn broadcast(
-    steps: &mut Vec<Step>,
-    ids: &HashMap<ValueId, usize>,
-    r: &Rebuild<'_>,
-    v: ValueId,
-) -> usize {
-    ids.get(&v).copied().unwrap_or_else(|| {
-        steps.push(Step::Broadcast(r.value(v)));
-        steps.len() - 1
-    })
+/// The steps of a batch being written, and the one that gives each value.
+struct Steps<'a> {
+    rebuild: &'a Rebuild<'a>,
+    bytes: bool,
+    written: Vec<Step>,
+    ids: HashMap<ValueId, usize>,
+}
+
+impl Steps<'_> {
+    fn push(&mut self, step: Step) -> usize {
+        self.written.push(step);
+        self.written.len() - 1
+    }
+
+    fn plain(&mut self, op: Op) -> usize {
+        let step = match op {
+            Op::Load { address, .. } => Step::Load(self.rebuild.value(address)),
+            Op::Float { float, operands } => {
+                let args = self.rebuild.source().values(operands);
+                Step::Float(float, self.input(args[0]), self.input(args[1]))
+            }
+            Op::Binary { op, left, right } => Step::Binary(op, self.input(left), self.input(right)),
+            Op::Shift {
+                direction,
+                value,
+                by,
+            } => Step::Shift(direction, self.ids[&value], by),
+            Op::Convert { value } => return self.ids[&value],
+            _ => unreachable!(),
+        };
+        self.push(step)
+    }
+
+    /// The lanes of `v`, each the same where the loop does not change it.
+    fn input(&mut self, v: ValueId) -> usize {
+        if let Some(&id) = self.ids.get(&v) {
+            return id;
+        }
+        let constant = self.rebuild.source().constant_value(v);
+        match constant.filter(|_| self.bytes) {
+            Some(value) => self.constant(value),
+            None => self.push(Step::Broadcast(self.rebuild.value(v))),
+        }
+    }
 }

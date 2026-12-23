@@ -107,13 +107,15 @@ struct Gone {
 }
 
 impl Gone {
-    /// What never changes between the two: where the kept one ends, or how
-    /// far ahead of it the other is, from what the loop starts them with.
-    fn fixed(self, b: &mut Builder, before: &[ValueId]) -> ValueId {
+    /// What never changes between the two, where they differ: where the kept
+    /// one ends, or how far ahead of it the other is, from what the loop
+    /// starts them with.
+    fn fixed(self, b: &mut Builder, before: &[ValueId]) -> Option<ValueId> {
         let (gone, kept) = (before[self.at], before[self.kept]);
         match self.role {
-            Role::Left => ending(b, kept, gone),
-            Role::Ahead => b.binary_at(Class::Word, Binary::Sub, gone, kept),
+            Role::Left => Some(ending(b, kept, gone)),
+            Role::Ahead => Some(b.binary_at(Class::Word, Binary::Sub, gone, kept)),
+            Role::Same => None,
         }
     }
 }
@@ -124,6 +126,8 @@ enum Role {
     Left,
     /// Counts up with the kept one, always as far ahead of it.
     Ahead,
+    /// Always holds what the kept one does.
+    Same,
 }
 
 /// One loop being read for counters.
@@ -156,6 +160,16 @@ impl Reading<'_> {
             {
                 (Role::Ahead, step)
             } else {
+                let twin = (0..params.len()).find(|&k| {
+                    k != at && gone.iter().all(|other| other.at != k) && self.alike(at, k, &up)
+                });
+                if let Some(kept) = twin {
+                    gone.push(Gone {
+                        at,
+                        kept,
+                        role: Role::Same,
+                    });
+                }
                 continue;
             };
             // A narrower counter keeps what is known of its bounds.
@@ -168,6 +182,17 @@ impl Reading<'_> {
             }
         }
         gone
+    }
+
+    /// Whether the word at `at` starts and steps as the number at `kept`
+    /// does, so that both always hold the same.
+    fn alike(&self, at: usize, kept: usize, up: &[Option<u64>]) -> bool {
+        let (a, b) = (self.initial[at], self.initial[kept]);
+        let known = |value| self.source.constant_value(value);
+        up[at].is_some()
+            && up[at] == up[kept]
+            && self.source.class(self.params()[at]) == Class::Word
+            && (a == b || known(a).is_some() && known(a) == known(b))
     }
 
     fn params(&self) -> &[ValueId] {
@@ -341,7 +366,7 @@ impl Counters {
         let dropped: Vec<bool> = (0..params.len())
             .map(|at| gone.iter().any(|gone| gone.at == at))
             .collect();
-        let fixed: Vec<ValueId> = gone.iter().map(|gone| gone.fixed(b, &before)).collect();
+        let fixed: Vec<_> = gone.iter().map(|gone| gone.fixed(b, &before)).collect();
         self.loops.push(Some(dropped.clone()));
         let fresh = b.loop_(
             &kept(&before, &dropped),
@@ -350,13 +375,16 @@ impl Counters {
                 let mut own = within(&before, &dropped, now);
                 for (&Gone { at, kept, role }, &fixed) in gone.iter().zip(&fixed) {
                     let done = own[kept];
-                    match role {
-                        Role::Left => {
-                            self.ending.insert(params[at], Ending { done, end: fixed });
+                    match (role, fixed) {
+                        (Role::Left, Some(end)) => {
+                            self.ending.insert(params[at], Ending { done, end });
                         }
-                        Role::Ahead => {
-                            own[at] = b.binary_at(Class::Word, Binary::Add, done, fixed);
+                        (Role::Ahead, Some(ahead)) => {
+                            own[at] = b.binary_at(Class::Word, Binary::Add, done, ahead);
                         }
+                        // Read as it is: a conversion would come before the
+                        // test of a loop, which then is not rotated.
+                        _ => own[at] = done,
                     }
                 }
                 rebuild.region(b, body, &own, self);
