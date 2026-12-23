@@ -16,7 +16,7 @@ use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Exit, Op, Program, RegionId, Relation, ValueId};
 use crate::ir::{Direction, Offset, Width};
 use barb::float::{Float, Format};
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 
 const W: Class = Class::Word;
 const EVEN: u64 = 0x00ff_00ff_00ff_00ff;
@@ -441,20 +441,27 @@ impl Map {
         let lanes = self.lanes();
         let mask = b.constant(W, !(lanes - 1));
         let len = b.binary(Binary::And, last, mask);
-        let mut bad = b.compare(Relation::Less, end, start);
-        let empty = b.compare(Relation::Equal, end, start);
-        bad = b.binary(Binary::Or, bad, empty);
+        let mut refused = vec![
+            b.compare(Relation::Less, end, start),
+            b.compare(Relation::Equal, end, start),
+            b.compare(Relation::Equal, len, zero),
+        ];
         // A zip may compare a narrow index to a word length.
         if !b.class(end).fits(class, r.source().word()) {
             let cap = b.constant(W, word_limit(class));
-            let wraps = b.compare(Relation::Less, cap, end);
-            bad = b.binary(Binary::Or, bad, wraps);
+            refused.push(b.compare(Relation::Less, cap, end));
         }
-        let (bad, dest, _) = self.guard(r, b, bad, last, one);
-        let fail = b.convert(Class::fixed(1), bad);
-        let n = b.select(fail, zero, len);
-        let skip = b.compare(Relation::Equal, n, zero);
-        b.unless(skip, |b| self.batches(r, b, chunks, dest, zero, n));
+        let (dest, _) = self.guard(r, b, &mut refused, last, one);
+        let refused = any(b, refused);
+        let n = b.if_(
+            refused,
+            &[W],
+            |b| b.yield_(&[zero]),
+            |b| {
+                self.batches(r, b, chunks, dest, zero, len);
+                b.yield_(&[len]);
+            },
+        )[0];
         let n = b.convert(class, n);
         b.binary_at(class, Binary::Add, start, n)
     }
@@ -492,9 +499,9 @@ impl Map {
         &self,
         r: &Rebuild<'_>,
         b: &mut Builder,
-        bad: ValueId,
+        refused: &mut Vec<ValueId>,
         last: ValueId,
-    ) -> (ValueId, ValueId) {
+    ) -> ValueId {
         for &(op, out) in &self.addresses {
             if let Op::Select {
                 condition,
@@ -512,15 +519,19 @@ impl Map {
             }
             r.plain(b, op, &[out]);
         }
-        let (mut bad, last) = self.limit_run(r, b, bad, last);
+        let last = self.limit_run(r, b, refused, last);
         let inputs = self.inputs(b, last);
+        let mut asked = FxHashSet::default();
         for &(out, paired) in &self.narrow {
-            let max = b.constant(W, word_limit(r.source().class(out)));
+            let max = word_limit(r.source().class(out));
+            if !asked.insert((r.value(out), max, paired)) {
+                continue;
+            }
+            let max = b.constant(W, max);
             let space = b.binary(Binary::Sub, max, r.value(out));
-            let wrap = b.compare(Relation::Less, space, if paired { inputs } else { last });
-            bad = b.binary(Binary::Or, bad, wrap);
+            refused.push(b.compare(Relation::Less, space, if paired { inputs } else { last }));
         }
-        (bad, last)
+        last
     }
 
     // The address of each access must advance without a narrow wrap.
@@ -530,35 +541,51 @@ impl Map {
         &self,
         r: &Rebuild<'_>,
         b: &mut Builder,
-        bad: ValueId,
+        refused: &mut Vec<ValueId>,
         last: ValueId,
         one: ValueId,
-    ) -> (ValueId, ValueId, ValueId) {
-        let (mut bad, last) = self.replay(r, b, bad, last);
+    ) -> (ValueId, ValueId) {
+        let last = self.replay(r, b, refused, last);
         let inputs = self.inputs(b, last);
         for &(at, end) in &self.bounds {
             let at = r.value(at);
             let end = r.value(end);
-            let past = b.compare(Relation::Less, end, at);
+            if self.sums_fit(r, b.class(at)) {
+                let last = b.binary_at(W, Binary::Add, at, inputs);
+                refused.push(b.compare(Relation::Less, end, last));
+                continue;
+            }
+            refused.push(b.compare(Relation::Less, end, at));
             let room = b.binary_at(W, Binary::Sub, end, at);
-            let short = b.compare(Relation::Less, room, inputs);
-            bad = b.binary(Binary::Or, bad, past);
-            bad = b.binary(Binary::Or, bad, short);
+            refused.push(b.compare(Relation::Less, room, inputs));
         }
         let dest = b.convert(W, r.value(self.walk.dest));
-        bad = self.overlap(r, b, bad, dest, inputs, one);
-        (bad, dest, last)
+        self.overlap(r, b, refused, dest, inputs, one);
+        (dest, last)
+    }
+
+    /// Whether a word holds an index of `class` with every element read
+    /// added, in a run no narrow index refuses: one longer than an index can
+    /// go is refused.
+    fn sums_fit(&self, r: &Rebuild<'_>, class: Class) -> bool {
+        let limit = |class| u128::from(word_limit(class));
+        let longest = self
+            .narrow
+            .iter()
+            .map(|&(index, _)| limit(r.source().class(index)))
+            .min();
+        longest.is_some_and(|longest| (limit(class) + 2 * longest) >> r.source().word().bits() == 0)
     }
 
     fn overlap(
         &self,
         r: &Rebuild<'_>,
         b: &mut Builder,
-        mut bad: ValueId,
+        refused: &mut Vec<ValueId>,
         dest: ValueId,
         inputs: ValueId,
         one: ValueId,
-    ) -> ValueId {
+    ) {
         let span = self
             .walk
             .format
@@ -590,11 +617,17 @@ impl Map {
                 Some(offset) => b.binary(Binary::Add, distance, offset),
                 None => b.binary(Binary::Sub, distance, one),
             };
-            let conflict = b.compare(Relation::Less, shifted, limit);
-            bad = b.binary(Binary::Or, bad, conflict);
+            refused.push(b.compare(Relation::Less, shifted, limit));
         }
-        bad
     }
+}
+
+/// Whether any of `answers` is not zero.
+fn any(b: &mut Builder, answers: Vec<ValueId>) -> ValueId {
+    answers
+        .into_iter()
+        .reduce(|any, answer| b.binary(Binary::Or, any, answer))
+        .unwrap_or_else(|| b.constant(W, 0))
 }
 
 impl Chunk {

@@ -53,14 +53,13 @@ impl Row {
         count = b.binary(Binary::Monus, count, one);
         let mask = b.constant(W, !(self.map.lanes() - 1));
         let n = b.binary(Binary::And, count, mask);
-        let mut bad = b.compare(Relation::Equal, n, zero);
+        let mut refused = vec![b.compare(Relation::Equal, n, zero)];
         // The end may have one more bit than the loop parameter.
         if !b.class(end).fits(b.class(index), r.source().word()) {
             let max = b.constant(W, super::word_limit(b.class(index)));
-            let wrap = b.compare(Relation::Less, max, end);
-            bad = b.binary(Binary::Or, bad, wrap);
+            refused.push(b.compare(Relation::Less, max, end));
         }
-        (bad, n)
+        (super::any(b, refused), n)
     }
 
     pub(super) fn emit(&self, r: &Rebuild<'_>, b: &mut Builder, chunks: &mut Vec<Chunk>) {
@@ -68,12 +67,14 @@ impl Row {
 
         let zero = b.constant(W, 0);
         let one = b.constant(W, 1);
-        let (bad, n) = self.run_length(r, b, zero, one);
+        let (refused, n) = self.run_length(r, b, zero, one);
         // Avoid checking every source address on each scalar tail pixel.
-        b.unless(bad, |b| {
-            let (bad, dest, n) = self.map.guard(r, b, zero, n, one);
+        b.unless(refused, |b| {
+            let mut refused = Vec::new();
+            let (dest, n) = self.map.guard(r, b, &mut refused, n, one);
+            let refused = super::any(b, refused);
             b.if_(
-                bad,
+                refused,
                 &[],
                 |b| b.yield_(&[]),
                 |b| {
