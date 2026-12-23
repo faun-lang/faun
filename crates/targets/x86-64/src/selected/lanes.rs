@@ -7,6 +7,9 @@ use faun_machine::ir::byte_lanes::{Chunk, Step};
 use super::VECTORS;
 use crate::machine::{Packed, Reg, Words};
 
+/// Zero for a batch that widens bytes, and what makes its lanes positive.
+pub(in crate::selected) const ZERO: Reg = Reg::Xmm10;
+
 /// The steps an instruction reads, the one it overwrites first.
 pub(in crate::selected) struct Operands {
     pub(in crate::selected) left: usize,

@@ -1523,13 +1523,7 @@ impl RawEncoder {
             | Packed::LoadFloats(addr, disp)
             | Packed::StoreFloats(addr, disp)
             | Packed::LoadWide(addr, disp) => self.packed_memory(op, dst, src, addr, disp),
-            Packed::Broadcast(format) => {
-                // vmovq the original bits, then broadcast the low lane.
-                self.emit(&[0xc4, prefix, 0xf9, 0x6e, modrm(dst, src)]);
-                let rex = if dst.is_extended() { 0xa0 } else { 0 };
-                let opcode = if format.bits() == 64 { 0x19 } else { 0x18 };
-                self.emit(&[0xc4, 0xe2 ^ rex, 0x7d, opcode, modrm(dst, dst)]);
-            }
+            Packed::Broadcast(format) => self.broadcast_float(format, dst, src),
             Packed::Positive(format) => self.positive(format, dst),
             Packed::Float(float, left) => {
                 let pp = 4 | u8::from(float.format.bits() == 64);
@@ -1553,6 +1547,20 @@ impl RawEncoder {
             Packed::Extend => self.packed_binary(0x60, dst, src),
             Packed::Pack => self.packed_binary(0x67, dst, src),
         }
+    }
+
+    fn broadcast_float(&mut self, format: barb::float::Format, dst: Reg, src: Reg) {
+        let high = |r: Reg| u8::from(r.is_extended());
+        let mut from = src;
+        if !src.is_xmm() {
+            // vmovq the original bits, then broadcast the low lane.
+            let prefix = 0xe1 ^ (high(dst) << 7) ^ (high(src) << 5);
+            self.emit(&[0xc4, prefix, 0xf9, 0x6e, modrm(dst, src)]);
+            from = dst;
+        }
+        let prefix = 0xe2 ^ (high(dst) << 7) ^ (high(from) << 5);
+        let opcode = if format.bits() == 64 { 0x19 } else { 0x18 };
+        self.emit(&[0xc4, prefix, 0x7d, opcode, modrm(dst, from)]);
     }
 
     fn words(&mut self, op: Words, wide: bool, dst: Reg, src: Reg) {
@@ -2039,6 +2047,8 @@ mod tests {
         let bytes = encoded(|a| {
             a.packed(Packed::LoadFloats(addr, 24), left, left);
             a.packed(Packed::Broadcast(Binary64), right, Reg::R10);
+            a.packed(Packed::Broadcast(Binary64), left, Reg::Xmm1);
+            a.packed(Packed::Broadcast(Binary32), Reg::Xmm1, right);
             for (operation, format) in [(Sub, Binary64), (Div, Binary32)] {
                 a.packed(
                     Packed::Float(Float { operation, format }, left),
@@ -2052,8 +2062,9 @@ mod tests {
             bytes,
             [
                 0xc4, 1, 0x7c, 0x10, 0x44, 0xcc, 0x18, 0xc4, 0x41, 0xf9, 0x6e, 0xca, 0xc4, 0x42,
-                0x7d, 0x19, 0xc9, 0xc4, 0x41, 0x3d, 0x5c, 0xc1, 0xc4, 0x41, 0x3c, 0x5e, 0xc1, 0xc4,
-                1, 0x7c, 0x11, 0x44, 0xcc, 0x18, 0xc5, 0xf8, 0x77,
+                0x7d, 0x19, 0xc9, 0xc4, 0x62, 0x7d, 0x19, 0xc1, 0xc4, 0xc2, 0x7d, 0x18, 0xc9, 0xc4,
+                0x41, 0x3d, 0x5c, 0xc1, 0xc4, 0x41, 0x3c, 0x5e, 0xc1, 0xc4, 1, 0x7c, 0x11, 0x44,
+                0xcc, 0x18, 0xc5, 0xf8, 0x77,
             ]
         );
     }

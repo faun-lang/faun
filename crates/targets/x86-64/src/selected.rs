@@ -97,7 +97,7 @@ pub(crate) enum Extra {
     FloatOfWhole,
     VexBits(Bitwise),
     ScaledAdd,
-    ByteMap(usize),
+    ByteMap(Lanes),
     RotateImmediate,
     FloatBinary,
     /// BMI2's `mulx`: the high word of the product of `rdx` and any
@@ -106,6 +106,18 @@ pub(crate) enum Extra {
     /// BMI2's `shlx` and `shrx`: a shift that reads its number and its count
     /// from any registers and writes any register.
     ShiftAnywhere(ShiftDirection),
+}
+
+/// A batch of lanes worked out at once, and what registers it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Lanes {
+    /// Which of the program's chunks it is.
+    chunk: usize,
+    /// The vector registers its steps write.
+    written: RegSet,
+    /// Which operands are floats to fill lanes with, a bit for each, so may
+    /// be in a vector register.
+    floats: u16,
 }
 
 pub(crate) type Opcode = selection::Opcode<Extra>;
@@ -141,24 +153,37 @@ impl Machine for X86 {
         {
             return false;
         }
-        let inputs = |step: &Step| match *step {
-            Step::Expand(v, _) | Step::Load(v) | Step::Broadcast(v) => Some(v),
-            _ => None,
-        };
-        let args: Vec<_> = [chunk.index, chunk.dest]
-            .into_iter()
-            .chain(chunk.steps.iter().filter_map(inputs))
-            .collect();
+        let mut args = vec![chunk.index, chunk.dest];
+        let mut floats = 0;
+        for step in &chunk.steps {
+            match *step {
+                Step::Expand(v, _) | Step::Load(v) => args.push(v),
+                Step::Broadcast(v) => {
+                    if chunk.format.is_some() && args.len() < 16 {
+                        floats |= 1 << args.len();
+                    }
+                    args.push(v);
+                }
+                _ => {}
+            }
+        }
         // Expand the batch as one instruction so 128- and 256-bit temporaries
         // cannot be spilled into word slots. Fall back to scalar operations
         // where there are too few registers.
         let crowded = chunk.format.is_some() && args.len() > VECTORS.len() + 2;
-        if crowded || lanes::registers(chunk).is_none() {
+        let registers = lanes::registers(chunk).filter(|_| !crowded);
+        let Some(mut written) = registers else {
             return false;
-        }
+        };
+        written.push(lanes::ZERO);
+        let lanes = Lanes {
+            chunk: id,
+            written: RegSet::of(&written),
+            floats,
+        };
         s.emit(
             block,
-            Opcode::Target(Extra::ByteMap(id)),
+            Opcode::Target(Extra::ByteMap(lanes)),
             None,
             &args,
             Immediate::None,
@@ -267,7 +292,7 @@ impl Described for Opcode {
         match self {
             Self::Divide => RegSet::of(&[Reg::Rdx]),
             Self::Modulo | Self::MultiplyHigh => RegSet::of(&[Reg::Rax]),
-            Self::Target(Extra::ByteMap(_)) => XMMS,
+            Self::Target(Extra::ByteMap(lanes)) => lanes.written,
             Self::Digits => RegSet::of(&DIGIT_CLOBBERS),
             Self::Block => RegSet::of(&BLOCK_CLOBBERS),
             Self::Call | Self::Target(Extra::Raw(Raw::Call)) => RegSet::of(&CALL_CLOBBERS),
@@ -290,7 +315,7 @@ impl Described for Opcode {
             // `rbp` holds where the stack was while the last operands are
             // written to it.
             Self::Target(Extra::Raw(Raw::Import { .. })) => RegSet::of(&[Reg::Rbp]),
-            Self::Target(Extra::ByteMap(_)) => XMMS,
+            Self::Target(Extra::ByteMap(lanes)) => lanes.written,
             Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
             Self::Block => {
                 let words = [Reg::R8, Reg::R9, Reg::R10, Reg::R11];
@@ -484,6 +509,7 @@ impl Placed for Inst {
             {
                 SCALARS
             }
+            Opcode::Target(Extra::ByteMap(lanes)) if lanes.floats >> use_at & 1 == 1 => SCALARS,
             Opcode::LoadIncoming
             | Opcode::LoadOutgoing
             | Opcode::StoreIncoming
