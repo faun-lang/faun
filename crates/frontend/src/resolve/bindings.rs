@@ -717,21 +717,7 @@ impl ClauseResolver<'_> {
     /// bound to it.
     fn no_effects(&self, pattern: s::PatternId, lambda: s::ExprId) -> Result<(), PassError> {
         let tree = self.tree;
-        let mut effectful = false;
-        let mut pending = vec![lambda];
-        while let Some(expression) = pending.pop() {
-            effectful |= match tree[expression].kind {
-                s::ExprKind::Name(name) | s::ExprKind::Method { name, .. } => {
-                    name.text(self.source).ends_with('!')
-                }
-                _ => false,
-            };
-            let _ = tree.try_for_each_child(expression, |child| {
-                pending.push(child);
-                Ok::<(), ()>(())
-            });
-        }
-        if !effectful {
+        if self.effect_in(lambda).is_none() {
             return Ok(());
         }
         let name = tree[pattern].span().text(self.source).to_owned();

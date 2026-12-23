@@ -125,8 +125,11 @@ impl ClauseResolver<'_> {
                                 .to_vec(),
                         )),
                         s::StringPart::Splice(spliced) => {
-                            let value = self.expr(spliced)?;
                             let expression = &tree[spliced];
+                            let outer = self.splice.replace(expression.span);
+                            let value = self.expr(spliced);
+                            self.splice = outer;
+                            let value = value?;
                             let inspect = self.symbols.intern("inspect");
                             let text = self.sites.expr(
                                 expression.span,
@@ -265,7 +268,12 @@ impl ClauseResolver<'_> {
                 if let Some(found) = self.static_member(head, member) {
                     self.value_or(expression.span, found?)
                 } else if let Some(variable) = self.type_variable(head) {
-                    self.associated(variable, member)
+                    if self.is_no_variable(variable) {
+                        let unknown = self.unknown_head(variable, member, MemberUse::Read);
+                        self.report_unknown(variable, unknown)
+                    } else {
+                        self.associated(variable, member)
+                    }
                 } else {
                     h::ExprKind::Member(
                         Box::new(self.expr(head)?),
@@ -297,14 +305,19 @@ impl ClauseResolver<'_> {
                     )
                 } else if let Some(variable) = self.type_variable(head) {
                     let arguments = self.parts(tree[arguments].iter().copied())?;
-                    h::ExprKind::Call(
-                        Box::new(h::Expr {
-                            site: self.sites.fresh(),
-                            span: tree[head].span.through(member.0),
-                            kind: self.associated(variable, member),
-                        }),
-                        arguments,
-                    )
+                    if self.is_no_variable(variable) {
+                        let unknown = self.unknown_head(variable, member, MemberUse::Called);
+                        self.report_unknown(variable, unknown)
+                    } else {
+                        h::ExprKind::Call(
+                            Box::new(h::Expr {
+                                site: self.sites.fresh(),
+                                span: tree[head].span.through(member.0),
+                                kind: self.associated(variable, member),
+                            }),
+                            arguments,
+                        )
+                    }
                 } else {
                     if self.bound_lambda(head).is_some() {
                         self.expr(head)?;
@@ -498,11 +511,23 @@ impl ClauseResolver<'_> {
         } else {
             self.unknown_name(name)
         };
-        // Nothing follows from an empty tuple in a clause that is rejected.
+        Ok(self.report_unknown(name, problem))
+    }
+
+    /// Nothing follows from an empty tuple in a clause that is rejected.
+    fn report_unknown(&mut self, name: s::Name, problem: PassError) -> h::ExprKind {
+        let spelling = self.symbols.intern(name.text(self.source));
         if self.unknown.insert(spelling) {
             self.errors.add(problem);
         }
-        Ok(h::ExprKind::Tuple(Vec::new()))
+        h::ExprKind::Tuple(Vec::new())
+    }
+
+    /// Whether `name`, which names no value, can be no type variable either.
+    /// One letter may be meant as one.
+    fn is_no_variable(&self, name: s::Name) -> bool {
+        let text = name.text(self.source);
+        text.len() > 1 && !self.type_variables.contains(text)
     }
 
     /// A bare name in a type's block that names both a member of the type

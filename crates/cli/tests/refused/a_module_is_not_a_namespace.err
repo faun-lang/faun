@@ -5,4 +5,4 @@ error: `combinatorics` is a module, not a value
   |           ^^^^^^^^^^^^^ this module cannot be used as a value
   |
   = note: a module's names are imported one by one
-  = help: write `import std.combinatorics {permutations}` and call `permutations`
+  = help: write `import std.combinatorics {permutations}`, and call `permutations`

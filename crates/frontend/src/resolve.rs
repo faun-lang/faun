@@ -11,7 +11,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::ast as s;
-use super::diagnostic::{Diagnostic, Message, PassError};
+use super::diagnostic::{Diagnostic, PassError};
 use super::examples::{Example, examples};
 use super::hir as h;
 use super::literal;
@@ -54,6 +54,7 @@ struct ModuleScope<'a> {
     values: &'a Values,
     /// Every loaded module, by ID.
     modules: &'a [LoadedModule],
+    package: &'a [ModuleId],
 }
 
 struct ResolutionIds<'a> {
@@ -149,6 +150,7 @@ impl Resolution {
                     scope,
                     values: &self.values,
                     modules,
+                    package,
                 },
                 ResolutionIds {
                     symbols,
@@ -1319,6 +1321,7 @@ fn resolve_branch(
         scope,
         values,
         modules,
+        package,
     }: ModuleScope<'_>,
     methods: Option<&TypeBinding>,
     ResolutionIds {
@@ -1343,6 +1346,7 @@ fn resolve_branch(
         scope,
         values,
         modules,
+        package,
         methods,
         symbols,
         sites,
@@ -1359,6 +1363,7 @@ fn resolve_branch(
         tested: Vec::new(),
         hidden_in_arguments: Vec::new(),
         named_call: None,
+        splice: None,
         conditional: 0,
         binding_context: BindingContext::Outside,
         nested: 0,
@@ -1515,6 +1520,7 @@ struct ClauseResolver<'a> {
     scope: &'a Scope,
     values: &'a Values,
     modules: &'a [LoadedModule],
+    package: &'a [ModuleId],
     methods: Option<&'a TypeBinding>,
     /// The type variables of the definition's written signature, which no
     /// local may be named.
@@ -1539,6 +1545,8 @@ struct ClauseResolver<'a> {
     hidden_in_arguments: Vec<Symbol>,
     /// The call whose function is being resolved.
     named_call: Option<NamedCall>,
+    /// The innermost `${…}` being resolved.
+    splice: Option<s::Span>,
     compared: Option<Vec<Compared>>,
     alternatives: PatternAlternatives,
     /// Assignments are rejected inside conditions and the short-circuit
@@ -1642,7 +1650,7 @@ fn repeated(module: ModuleId, span: s::Span, field: &str) -> PassError {
 }
 
 fn error(module: ModuleId, span: s::Span, problem: NameError) -> PassError {
-    Message::from(problem).at(module, span)
+    problem.at(module, span)
 }
 
 #[cfg(test)]

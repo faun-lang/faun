@@ -102,6 +102,36 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
     }
 }
 
+/// What a function or a value is for in the languages that have it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Purpose {
+    Null,
+    Panic,
+    Assert,
+    Range,
+    /// Reads a number of this type from text.
+    Parse(&'static str),
+    Text,
+    Open,
+    Input,
+}
+
+pub(crate) fn foreign_purpose(name: &str) -> Option<Purpose> {
+    Some(match name {
+        "null" | "nil" | "none" | "undefined" => Purpose::Null,
+        "panic" | "raise" | "throw" | "abort" | "die" => Purpose::Panic,
+        "assert" | "assert_eq" | "assert_equal" | "assertEquals" => Purpose::Assert,
+        "range" => Purpose::Range,
+        "int" | "atoi" | "parse_int" | "parseInt" => Purpose::Parse("Int"),
+        "float" | "double" | "parse_float" | "parseFloat" => Purpose::Parse("F64"),
+        "string" | "repr" => Purpose::Text,
+        "open" | "read_file" | "readFile" => Purpose::Open,
+        "input" | "gets" | "read_line" | "readline" => Purpose::Input,
+        _ if converts_to_text(name) => Purpose::Text,
+        _ => return None,
+    })
+}
+
 /// Whether other languages turn a value into text by `name`.
 pub(crate) fn converts_to_text(name: &str) -> bool {
     matches!(name, "to_str" | "to_string" | "toString" | "str")

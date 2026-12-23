@@ -1,8 +1,8 @@
 //! What can be wrong with a name, and with the patterns, records and types
 //! it is written in.
 
-use crate::Span;
-use crate::diagnostic::{Advised, Message, Piece, Rewrite, counted, given};
+use crate::diagnostic::{Advised, Message, PassError, Piece, Rewrite, counted, given};
+use crate::{ModuleId, Span};
 
 #[derive(Clone, Debug)]
 pub enum NameError {
@@ -18,11 +18,27 @@ pub enum NameError {
     },
     /// `not x`, for which Faun has `!x`.
     Not,
-    /// A module imported whole exports the name, and `import` names it.
+    /// Another module exports the name, and `import` names it.
     UnimportedName {
         name: String,
         import: String,
     },
+    /// `module.member`, where the module exists but no import names it.
+    UnimportedModule {
+        module: String,
+        member: String,
+        used: MemberUse,
+        import: String,
+    },
+    /// `name!` is called, and `defined`, without its `!`, calls `effect`.
+    UnmarkedEffect {
+        name: String,
+        defined: String,
+        at: Span,
+        effect: String,
+    },
+    /// `host`, in a function that does not take it.
+    Host,
     ModuleAsValue {
         module: String,
     },
@@ -298,6 +314,25 @@ impl From<NameError> for Message {
             E::Not => Self::from("unknown name `not`").help("negate a `Bool` with `!`: `!done`"),
             E::UnimportedName { name, import } => Self::from(format!("unknown name `{name}`"))
                 .help(format!("import it by name: `{import}`")),
+            E::UnimportedModule {
+                module,
+                member,
+                used,
+                import,
+            } => Self::from(format!("unknown name `{module}`"))
+                .note(format!("`{module}` is a module, and its names are imported one by one"))
+                .help(use_import(&import, &member, used)),
+            E::UnmarkedEffect {
+                name,
+                defined,
+                effect,
+                ..
+            } => Self::from(format!("unknown name `{name}`")).help(format!(
+                "rename `{defined}` to `{name}` where it is defined, since it calls `{effect}`"
+            )),
+            E::Host => Self::from("unknown name `host`")
+                .note("only `main!` receives the host, so any other function needs it as a parameter")
+                .help("add `host` to this function's parameters, and pass it in each call"),
             E::ModuleAsValue { module } => {
                 Self::from(format!("`{module}` is a module, not a value"))
                     .label("this module cannot be used as a value")
@@ -332,14 +367,9 @@ impl From<NameError> for Message {
                 let error = Self::from(format!("`{module}` is a module, not a value"))
                     .label("this module cannot be used as a value")
                     .note("a module's names are imported one by one");
-                match (import, used) {
-                    (Some(import), MemberUse::Read) => {
-                        error.help(format!("write `{import}` and use `{member}`"))
-                    }
-                    (Some(import), MemberUse::Called) => {
-                        error.help(format!("write `{import}` and call `{member}`"))
-                    }
-                    (None, _) => error,
+                match import {
+                    Some(import) => error.help(use_import(&import, &member, used)),
+                    None => error,
                 }
             }
             E::MissingMember {
@@ -608,6 +638,119 @@ impl From<NameError> for Message {
     }
 }
 
+impl NameError {
+    #[must_use]
+    pub fn at(self, module: ModuleId, span: Span) -> PassError {
+        let second = match &self {
+            Self::UnmarkedEffect { defined, at, .. } => {
+                Some((*at, format!("`{defined}` is defined here")))
+            }
+            _ => None,
+        };
+        let error = Message::from(self).at(module, span);
+        match second {
+            Some((span, label)) => error.also(module, span, label),
+            None => error,
+        }
+    }
+}
+
+fn use_import(import: &str, member: &str, used: MemberUse) -> String {
+    match used {
+        MemberUse::Read => format!("write `{import}`, and use `{member}`"),
+        MemberUse::Called => format!("write `{import}`, and call `{member}`"),
+    }
+}
+
+/// A name that other languages have for what Faun writes in another way. A
+/// span is the only argument of its call.
+#[derive(Clone, Copy, Debug)]
+pub enum Foreign {
+    /// `null`
+    Null,
+    /// `panic("no")`
+    Panic,
+    /// `assert(x == 1)`
+    Assert,
+    Range {
+        count: Option<Span>,
+    },
+    /// `int("42")`, which Faun writes `Int.from_str("42")`.
+    Parse {
+        /// The number's type.
+        ty: &'static str,
+        text: Option<Span>,
+    },
+    /// `str(x)`, where a string can be written.
+    Text {
+        value: Span,
+    },
+    /// `str(x)`, alone in a splice.
+    SplicedText {
+        value: Span,
+    },
+    /// `open("a.txt")`
+    Open {
+        path: Option<Span>,
+    },
+    /// `input()`
+    Input,
+}
+
+/// Adds how Faun writes `foreign`. It is a help only where the rest of the
+/// call shows that it fits.
+#[must_use]
+pub fn written_otherwise(error: PassError, foreign: Foreign) -> PassError {
+    let around = |before: &str, code: Piece, after: &str| {
+        vec![Piece::text(before), code, Piece::text(after)]
+    };
+    match foreign {
+        Foreign::Null => {
+            error.help("return a `Result` where a value can be missing: `Ok(…)` or `Error(Missing)`")
+        }
+        Foreign::Panic => error
+            .note("a function returns `Error(…)` to report a failure, and `host.exit!(1)` ends the program"),
+        Foreign::Assert => error.note(
+            "a test is a line of its own, outside any function: `expect 1 + 2 == 3`",
+        ),
+        Foreign::Range { count: Some(count) } => {
+            error.rewrite("call it on `List`", around("List.range(", Piece::Source(count), ")"))
+        }
+        Foreign::Range { count: None } => {
+            error.note("`List.range(3)` is `[0, 1, 2]`, and a range always starts at 0")
+        }
+        Foreign::Parse {
+            ty,
+            text: Some(text),
+        } => error.rewrite(
+            "read the number as a `Result`",
+            around(&format!("{ty}.from_str("), Piece::Source(text), ")"),
+        ),
+        Foreign::Parse {
+            ty,
+            text: None,
+        } => error.note(format!("`{ty}.from_str` reads a number from a `Str`")),
+        Foreign::Text { value } => error.rewrite(
+            "splice the value into a string",
+            around("\"${", Piece::Splice(value), "}\""),
+        ),
+        Foreign::SplicedText { value } => error.rewrite(
+            "remove the call, since a splice writes a value as text",
+            around("${", Piece::Splice(value), "}"),
+        ),
+        Foreign::Open { path: Some(path) } => error.rewrite(
+            "open it through the host",
+            around("host.files.open!(", Piece::Source(path), ")"),
+        ),
+        Foreign::Open { path: None } => {
+            error.note("`host.files.open!(\"a.txt\")` opens a file, where `host` is what `main!` receives")
+        }
+        Foreign::Input => {
+            error.note("`host.stdin.read_text!()` reads the input, where `host` is what `main!` receives")
+        }
+    }
+}
+
 fn uneven(name: &str) -> String {
     format!("this `|` binds `{name}` in only some alternatives")
 }
@@ -621,11 +764,15 @@ pub fn conversion_method(value: Span, method: &str) -> Rewrite {
     }
 }
 
-/// `println!(…)` as `host.println!(…)`.
+/// `println!(…)` as `host.println!(…)`, where `host` may be in scope.
 #[must_use]
-pub fn host_effect(effect: &str, arguments: Span) -> Rewrite {
+pub fn host_effect(effect: &str, arguments: Span, has_host: bool) -> Rewrite {
     Rewrite {
-        help: "call it on the host".to_owned(),
+        help: if has_host {
+            "call it on the host".to_owned()
+        } else {
+            "add the parameter `host`, and call it on that".to_owned()
+        },
         code: vec![
             Piece::Text(format!("host.{effect}")),
             Piece::Source(arguments),

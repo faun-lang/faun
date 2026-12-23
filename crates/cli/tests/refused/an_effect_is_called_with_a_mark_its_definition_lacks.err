@@ -1,0 +1,18 @@
+error: unknown name `greet!`
+ --> an_effect_is_called_with_a_mark_its_definition_lacks.fn:6:3
+  |
+1 | greet(host) -> host.println!("hi")
+  | ----- `greet` is defined here
+...
+6 |   greet!(host)
+  |   ^^^^^^
+  |
+  = help: rename `greet` to `greet!` where it is defined, since it calls `println!`
+
+error: unknown name `double!`
+ --> an_effect_is_called_with_a_mark_its_definition_lacks.fn:7:7
+  |
+7 |   n = double!(2)
+  |       ^^^^^^^
+  |
+  = help: did you mean `double`?
