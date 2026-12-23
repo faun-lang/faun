@@ -2,7 +2,7 @@
 
 use crate::Span;
 use crate::diagnostic::{Advised, Message, ModuleSite, PassError, Piece, Rewrite, with_article};
-use crate::methods::{add_bound, type_variable};
+use crate::methods::{add_bound, any_type};
 use crate::types::MISMATCHED;
 
 pub const NUMERAL_NOTE: &str = "a number is a `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`";
@@ -122,16 +122,23 @@ pub fn integer_on_variable(variable: Option<&str>, value: Option<usize>) -> Mess
         "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
     ];
     let example = value.and_then(|value| WORDS.get(value).copied());
-    let error = Message::from(format!("{} cannot be a number", type_variable(variable)))
-        .note("a number can only be `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`");
+    let error = beyond_variable("number", variable).note(NUMERAL_NOTE);
     take_as_parameter(error, variable, example.unwrap_or("value"))
 }
 
 #[must_use]
 pub fn decimal_on_variable(variable: Option<&str>) -> Message {
-    let error = Message::from(format!("{} cannot be a decimal", type_variable(variable)))
-        .note("a decimal can only be `F32` or `F64`");
+    let error = beyond_variable("number", variable).note(DECIMAL_NOTE);
     take_as_parameter(error, variable, "half")
+}
+
+/// The code is a `noun` where a type variable's type is needed.
+fn beyond_variable(noun: &str, variable: Option<&str>) -> Message {
+    let error = Message::from(variable.map_or_else(
+        || format!("this {noun} cannot have a type that the caller chooses"),
+        |variable| format!("this {noun} cannot have the type `{variable}`"),
+    ));
+    any_type(error, variable)
 }
 
 fn take_as_parameter(error: Message, variable: Option<&str>, example: &str) -> Message {
@@ -143,10 +150,7 @@ fn take_as_parameter(error: Message, variable: Option<&str>, example: &str) -> M
 
 #[must_use]
 pub fn negative_on_variable(variable: Option<&str>) -> Message {
-    let error = Message::from(format!(
-        "{} cannot be a negative number",
-        type_variable(variable)
-    ));
+    let error = beyond_variable("negative number", variable);
     let variable = variable.unwrap_or("a");
     let error = error.label(format!("negating this number needs `{variable}.neg`"));
     add_bound(error, &format!("{variable}.neg : {variable} -> {variable}"))

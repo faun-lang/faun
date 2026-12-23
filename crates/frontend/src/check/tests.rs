@@ -349,7 +349,7 @@ fn infers_bound_for_unique_method() {
 fn an_undecided_receiver_takes_no_visible_type_s_method() {
     assert_eq!(
         checked_message("anything(n) -> anything(n)\nchoose(n) -> anything(n).not()\n"),
-        Err("the compiler cannot infer which `not` this calls".to_owned())
+        Err("`not` is called on a value of unknown type".to_owned())
     );
 }
 
@@ -771,7 +771,7 @@ fn refuses_a_hidden_field_and_calls_the_getter_in_its_help() {
     assert_eq!(
         refused_with_counter(GETTER_COUNTER, main),
         (
-            "field `count` is private to `Counter`'s module".to_owned(),
+            "field `count` is private to `counter`".to_owned(),
             vec!["call the method: `p.count()`".to_owned()],
         )
     );
@@ -784,10 +784,10 @@ fn refuses_a_hidden_field_with_no_getter_and_names_the_export() {
         step : Counter -> Nat\n\
         step(p) -> p.step\n";
     let (message, help) = refused_with_counter(&counter, main);
-    assert_eq!(message, "field `step` is private to `Counter`'s module");
+    assert_eq!(message, "field `step` is private to `counter`");
     assert_eq!(
         help,
-        ["use a method of `Counter`, or export the constructors: `export {Counter.*}`"]
+        ["use a method of `Counter`, or export its constructors: `export {Counter.*}`"]
     );
 }
 

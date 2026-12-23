@@ -19,6 +19,12 @@ impl Checker<'_> {
         code.to_owned()
     }
 
+    /// The code at the span before `end`, if it ends so.
+    pub(super) fn span_before(&self, module: ModuleId, span: Span, end: &str) -> Option<Span> {
+        let kept = span.text(self.source_text(module)).strip_suffix(end)?;
+        (!kept.is_empty()).then(|| part(span, 0, kept))
+    }
+
     /// Mark `word` alone, if the marked code writes it once.
     pub(super) fn mark_word(&self, mut error: PassError, word: &str) -> PassError {
         error.at.span = self.word_within(error.at, word);

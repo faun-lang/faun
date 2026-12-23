@@ -53,7 +53,7 @@ error: `Nat` has no method `toString`
    |         ^^^^^^^^^^^^
    |
    = note: `inspect` writes a value as source does, a `Str` in quotes
-   = help: call `inspect()`, or splice the value into a string to insert its text: `"${…}"`
+   = help: call `inspect()`, or splice the value into a string: `"${n}"`
 
 error: `Str` has no method `toUpperCase`
   --> other_languages_names_of_methods.fn:23:12

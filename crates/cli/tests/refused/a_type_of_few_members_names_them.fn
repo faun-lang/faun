@@ -1,0 +1,38 @@
+import std.host {Host, InputFile}
+
+Lamp : {watts: Nat, on: Bool}.(
+  toggle : Lamp -> Lamp
+  toggle(lamp) -> lamp
+
+  none : Lamp
+  none = Lamp({watts: 0, on: False})
+)
+
+Count : [Zero, One]
+
+dimmed : Lamp -> Lamp
+dimmed(lamp) -> lamp.dim()
+
+colour : Lamp -> Nat
+colour(lamp) -> lamp.colour
+
+next : Count -> Count
+next(count) -> count.next()
+
+# A `List` has too many methods to name.
+tallied : List(Nat) -> Nat
+tallied(numbers) -> numbers.tally()
+
+read! : (Host, Str) => Nat
+read!(host, path) -> host.read_file!(path)
+
+opened! : (Host, Str) => Nat
+opened!(host, path) -> host.open!(path)
+
+whole! : InputFile => Nat
+whole!(file) -> file.read!()
+
+Desk : {lamp: Lamp, width: Nat}
+
+lit : Desk -> Lamp
+lit(desk) -> desk.toggle()

@@ -6,6 +6,5 @@ error: this number cannot be a `Bool`
   |                 |
   |                 expected because this is `Bool`
   |
-  = note: a number is a `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`
   = note: `|` binds looser than `==`
   = help: group the `|`: `0 == (flags | 8)`

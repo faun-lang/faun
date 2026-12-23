@@ -4,5 +4,4 @@ error: this number cannot be a `{}`
 4 |     0 then 5
   |            ^ expected `{}`, found a number
   |
-  = note: a number is a `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`
   = note: each arm in a standalone match either returns early or produces `{}`

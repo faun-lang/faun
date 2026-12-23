@@ -6,4 +6,4 @@ error: `Nat` has no method `neg`
   |
   = note: this operator calls `neg`
   = note: `Int` has a method `neg`
-  = help: convert it to an `Int`: `Int.of_nat(…)`
+  = help: convert the number to an `Int`: `Int.of_nat(count(n))`

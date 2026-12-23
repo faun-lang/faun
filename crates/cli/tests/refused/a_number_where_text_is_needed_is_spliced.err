@@ -25,12 +25,13 @@ error: mismatched types
    = help: splice the value into a string: `"${n}"`
 
 error: `Str` has no method `mul`
-  --> a_number_where_text_is_needed_is_spliced.fn:13:15
+  --> a_number_where_text_is_needed_is_spliced.fn:13:21
    |
+4  | twice(n) -> n * 2
+   |             ----- `twice` needs `mul` here
+...
 13 | called = show(twice(5))
-   |               ^^^^^
-   |
-   = note: `twice` needs `mul`
+   |                     ^ this is a `Str`
 
 error: mismatched types
   --> a_number_where_text_is_needed_is_spliced.fn:16:16

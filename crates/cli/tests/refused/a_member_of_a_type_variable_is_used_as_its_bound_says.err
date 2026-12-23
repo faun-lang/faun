@@ -1,4 +1,4 @@
-error: type variable `a` has no member `none`
+error: type `a` has no member `none`
  --> a_member_of_a_type_variable_is_used_as_its_bound_says.fn:2:9
   |
 2 | empty = a.none
