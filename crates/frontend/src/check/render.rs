@@ -141,8 +141,9 @@ fn differing_part(expected: Ty, found: Ty) -> Option<DifferingField> {
     }
     let is_alike = match (expected.view(), found.view()) {
         (View::Named(a, xs), View::Named(b, ys)) => a == b && xs.len() == ys.len(),
-        (View::Tuple(xs), View::Tuple(ys)) => xs.len() == ys.len(),
-        (View::Function(xs, _), View::Function(ys, _)) => xs.len() == ys.len(),
+        (View::Tuple(xs), View::Tuple(ys)) | (View::Function(xs, _), View::Function(ys, _)) => {
+            xs.len() == ys.len()
+        }
         _ => false,
     };
     if !is_alike {
