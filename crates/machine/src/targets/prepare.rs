@@ -5,7 +5,7 @@ use crate::ir::natural::{ReferenceCounts, WordAccess};
 use crate::ir::{Layout, Program, RegisterShifts, Watch};
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 22] = [
+pub const PREPARATION_PASSES: [&str; 23] = [
     "shifts",
     "split",
     "fit",
@@ -28,6 +28,7 @@ pub const PREPARATION_PASSES: [&str; 22] = [
     "bases",
     "rotate",
     "byte-lanes",
+    "late-steps",
 ];
 
 pub(crate) fn prepare_watching<T: Target + ?Sized>(
@@ -61,6 +62,13 @@ pub(crate) fn prepare_watching<T: Target + ?Sized>(
         prepared
     };
     watch("byte-lanes", &prepared);
+    // The 6502 has no registers to hold a word's step and what it steps.
+    let prepared = if target.word() >= 32 {
+        crate::ir::late_steps(prepared)
+    } else {
+        prepared
+    };
+    watch("late-steps", &prepared);
     crate::ir::validate(&prepared).map_err(|error| format!("after preparing loops: {error}"))?;
     target.accepts(&prepared)?;
     Ok(prepared)
