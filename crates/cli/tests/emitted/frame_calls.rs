@@ -38,7 +38,7 @@ shown(ledger) -> "${ledger.a.size()} ${ledger.b.size()} ${count(ledger.c, ledger
 
 main!(host) -> (
   args = host.args!()
-  start = {a: List.range(args.size() % 2), b: List.range(args.size() + 2), c: [], d: [], total: args.size()}
+  start = {a: [1], b: List.range(args.size() + 2), c: [], d: [], total: args.size()}
   host.println!("${shown(fill(start, 9))} ${shown(undo(start, 9, 1))} ${shown(undo(start, 4, 2))}")
   host.exit!(0)
 )
