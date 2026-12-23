@@ -2131,7 +2131,7 @@ impl Parser<'_> {
                 if minus.is_none() {
                     self.note("`_`");
                 }
-                self.note("the range's last numeral");
+                self.note("the range's last number");
                 Err(self.fail())
             }
         }

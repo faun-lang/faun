@@ -531,7 +531,7 @@ fn rejects_negative_nat() {
         context: mut cx,
     } = fixture.load("bad : Nat\nbad = -1\n");
     let failure = crate::checked(program, &mut cx).unwrap_err();
-    assert!(failure.message.contains("negative numeral"));
+    assert!(failure.message.contains("negative number"));
 }
 
 /// Whether the checker accepts `source`, with its message where not.

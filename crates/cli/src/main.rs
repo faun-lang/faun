@@ -224,7 +224,7 @@ fn test(
     )?;
     let mut tests = report_warnings(checked, reports)?;
     if tests.expectations.is_empty() {
-        return print_line("no expectations");
+        return print_line(faun_diagnostics::commands::no_expectations());
     }
     let barb = std::mem::take(&mut tests.barb);
     let image = faun_driver::compile_barb(barb, target, SymbolTable::Omitted)?;

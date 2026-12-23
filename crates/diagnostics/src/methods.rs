@@ -446,7 +446,7 @@ pub enum Given {
 #[must_use]
 pub fn because_of_given(error: PassError, given: Given, name: &str) -> PassError {
     error.note(match given {
-        Given::Receiver => format!("this is the receiver of `{name}`"),
+        Given::Receiver => format!("`{name}` is called on this value"),
         Given::Argument(position) => format!("this is argument {position} of `{name}`"),
     })
 }

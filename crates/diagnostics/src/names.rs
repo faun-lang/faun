@@ -251,7 +251,7 @@ impl NameKind {
             Self::Type => "type",
             Self::Method => "method",
             Self::Constructor => "constructor",
-            Self::ConstraintAlias => "constraint alias",
+            Self::ConstraintAlias => "set of bounds",
         }
     }
 }
@@ -282,7 +282,7 @@ impl OwnerKind {
         match self {
             Self::Type => "type",
             Self::Alias => "alias",
-            Self::ConstraintAlias => "constraint alias",
+            Self::ConstraintAlias => "set of bounds",
         }
     }
 }
@@ -469,7 +469,7 @@ impl From<NameError> for Message {
             E::ExpectWithoutBool => Self::new("`expect` needs `Bool`, but it is not in scope"),
             E::StoredLambda { name } => {
                 Self::new(format!("`{name}` is a lambda, which can only be called or passed"))
-                    .note("a function is never stored, so no closure exists at run time")
+                    .note("a function is never stored")
                     .help(format!("call it, `{name}(…)`, or pass it to a call, `xs.map({name})`"))
             }
             E::EffectfulBoundLambda { name } => {
@@ -534,7 +534,7 @@ impl From<NameError> for Message {
             }
             E::EqualityInBinding { written, .. } => {
                 Self::new(format!("this pattern cannot contain `{written}`"))
-                    .note("a comparison can fail, and this pattern must always match")
+                    .note("a comparison can fail, and nothing here says what to do then")
             }
             E::EqualityWithWhole { name, value } => {
                 Self::new(format!("`=={name}` cannot compare the whole value"))
@@ -605,8 +605,7 @@ impl From<NameError> for Message {
                 owner.noun()
             ))
             .help(format!(
-                "add `{variable}` to the {}'s parameters, or write a type in its place",
-                owner.noun()
+                "add `{variable}` to its parameters, or write a type in its place"
             )),
             E::UnusedParameter { alias, parameter } => Self::new(format!(
                 "alias `{alias}` does not use its parameter `{parameter}`"
@@ -640,31 +639,31 @@ impl From<NameError> for Message {
             )),
 
             E::ConstraintAliasAsType { alias, parameters } => {
-                Self::new(format!("`{alias}` is a constraint alias, not a type")).help(format!(
+                Self::new(format!("`{alias}` is a set of bounds, not a type")).help(format!(
                     "write a type variable here, and bound it after the signature: `where {alias}({})`",
                     parameters.join(", ")
                 ))
             }
             E::NotConstraintAlias { name } => {
-                Self::new(format!("`{name}` is a type, not a constraint alias"))
+                Self::new(format!("`{name}` is a type, not a set of bounds"))
             }
             E::ConstraintAliasArguments {
                 alias,
                 expected,
                 given: count,
             } => Self::new(format!(
-                "constraint alias `{alias}` takes {}, but {} given",
+                "set of bounds `{alias}` takes {}, but {} given",
                 counted(expected, "argument"),
                 given(count)
             )),
             E::RecursiveConstraintAlias { alias } => {
-                Self::new(format!("constraint alias `{alias}` contains itself"))
+                Self::new(format!("set of bounds `{alias}` contains itself"))
             }
             E::OversizedConstraintAlias { alias, limit } => Self::new(format!(
-                "constraint alias `{alias}` expands to more than {limit} aliases"
+                "set of bounds `{alias}` expands to more than {limit} others"
             )),
             E::BoundOnType { alias, parameter } => Self::new(format!(
-                "constraint alias `{alias}` needs a type variable for `{parameter}`"
+                "set of bounds `{alias}` needs a type variable for `{parameter}`"
             ))
             .note(format!("it bounds `{parameter}`, and a bound applies only to a type variable")),
             E::ConflictingBounds { variable, member } => Self::new(format!(

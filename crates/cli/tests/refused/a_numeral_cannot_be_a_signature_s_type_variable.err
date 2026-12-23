@@ -6,4 +6,4 @@ error: this number cannot have the type `a`
   |
   = note: `a` can be any type
   = note: a number is a `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`
-  = help: take the value as a parameter, or require a member such as `a.three : a`
+  = help: take the value as a parameter, or bound its type with a member, such as `a.three : a`

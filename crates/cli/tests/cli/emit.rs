@@ -151,7 +151,7 @@ fn avoids_applying_facts_to_another_program() {
         assert!(
             result
                 .stderr
-                .contains("--facts requires final optimized Barb")
+                .contains("`--facts` needs the Barb that the last pass returns")
         );
     }
     let result = emitted(&["barb", "--facts", "--only", "cubes"]);

@@ -719,7 +719,7 @@ mod tests {
             .at(&source, at("True"))
             .label("expected `Nat`, found `Bool`")
             .secondary(&source, at("Nat"), "expected because of this")
-            .note("a numeral is a `Nat`");
+            .note("a number is a `Nat`");
         assert_eq!(
             diagnostic.to_string(),
             "error: mismatched types\n  \
@@ -731,7 +731,7 @@ mod tests {
              10 | x = f(True)\n   \
              |       ^^^^ expected `Nat`, found `Bool`\n   \
              |\n   \
-             = note: a numeral is a `Nat`"
+             = note: a number is a `Nat`"
         );
     }
 

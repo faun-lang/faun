@@ -1,4 +1,4 @@
-error: constraint alias `Nought` needs a type variable for `a`
+error: set of bounds `Nought` needs a type variable for `a`
  --> a_constraint_alias_bounds_type_variables.fn:6:25
   |
 6 | pick : Nat -> Nat where Nought(Nat)

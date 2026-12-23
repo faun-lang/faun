@@ -355,7 +355,7 @@ fn gone_in_lambda(resource: &Resource, function: &str, by: &GoneBy) -> Message {
             "leave it open, since `{function}` uses it after the lambda returns"
         )),
         _ => error.help(format!(
-            "return what you read from it, since `{function}` uses it after the lambda returns"
+            "return what is read from it, since `{function}` uses it after the lambda returns"
         )),
     }
 }

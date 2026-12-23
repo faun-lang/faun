@@ -383,7 +383,7 @@ pub fn built_field(
     ))
     .label(format!("expected `{expected}`"))
     .note(format!(
-        "`{function}` is passed each field, so each must be {}",
+        "`{function}` is passed each field, so each needs to be {}",
         with_article(expected)
     ))
 }

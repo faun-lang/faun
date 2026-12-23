@@ -131,17 +131,17 @@ shows them, so the message is clear to someone who has never met the word:
 | clause, arm     | show one: `f(0) -> …`, `Ok(x) then …`                     |
 | `{}`, `[]`      | "nothing" and "never returns", with the type in backticks |
 | numeral, splice | "number", `${…}`                                          |
+| constraint alias | "set of bounds" |
 
 Never used: structural tag, receiver, closure, unify, lowering, and any other
 word for how the compiler or its types work.
 
-## What a test checks
+## What is checked
 
-Tests of `crates/diagnostics` and of the programs above check what a machine
-can: person, capitals, full stops, length and the words no message uses. The
-constructor of a message checks them too in a debug build, so a message no
-program covers still follows the guide. The rest is for whoever reads the
-diff.
+What makes a message from text is private to `crates/diagnostics`, and in a
+debug build it stops at one that breaks a rule a machine can check: person,
+capitals, full stops, length and the words no message uses. The tests of the
+programs above run a debug build. The rest is for whoever reads the diff.
 
 A broken rule of the compiler's own is reported as "this code triggers a
 compiler bug", with the rule as its note.

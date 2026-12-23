@@ -36,10 +36,10 @@ impl From<&LiteralElaborationError> for Message {
         use LiteralElaborationError as E;
         match error {
             E::NegativeNat => {
-                Self::new("this negative numeral cannot be a `Nat`").help(NEGATIVE_NUMBERS)
+                Self::new("this negative number cannot be a `Nat`").help(NEGATIVE_NUMBERS)
             }
             E::Negative(name) => Self::new(format!(
-                "this negative numeral cannot be {}",
+                "this negative number cannot be {}",
                 with_article(name)
             ))
             .help(NEGATIVE_NUMBERS),
@@ -98,8 +98,8 @@ pub enum NumeralForm {
 #[must_use]
 pub fn not_numeric(name: Option<&str>, form: NumeralForm) -> Message {
     let error = name.map_or_else(
-        || Message::new("this numeral cannot have the type it is used at"),
-        |name| Message::new(format!("this numeral cannot be {}", with_article(name))),
+        || Message::new("this number cannot have the type it is used at"),
+        |name| Message::new(format!("this number cannot be {}", with_article(name))),
     );
     error.note(match form {
         NumeralForm::Whole => NUMERAL_NOTE,
@@ -107,7 +107,7 @@ pub fn not_numeric(name: Option<&str>, form: NumeralForm) -> Message {
     })
 }
 
-const EVALUATED_CONVERSION: &str = "the compiler evaluates it to read the numeral";
+const EVALUATED_CONVERSION: &str = "the compiler evaluates it to read the number";
 
 /// Each `conversion` below is a type's own, as `Percent.from_nat`.
 #[must_use]
@@ -129,14 +129,14 @@ pub fn conversion_takes_too_long(conversion: &str, written: &str) -> Message {
 #[must_use]
 pub fn unreadable_conversion(conversion: &str, written: &str) -> Message {
     Message::new(format!(
-        "`{conversion}({written})` returns a value the compiler cannot represent as a numeral"
+        "`{conversion}({written})` returns a value the compiler cannot write as a number"
     ))
 }
 
 #[must_use]
 pub fn conversion_of_own_numeral(conversion: &str) -> Message {
     Message::new(format!(
-        "`{conversion}` cannot use a numeral of its own type"
+        "`{conversion}` cannot use a number of its own type"
     ))
     .note(format!("the compiler runs `{conversion}` to read one"))
 }

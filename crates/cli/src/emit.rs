@@ -117,7 +117,7 @@ pub(crate) fn emit(command: &EmitCommand) -> Result<(), Diagnostic> {
         return emit_storage(command);
     }
     if command.facts && (stage != Stage::Barb || after.is_some_and(|pass| pass != "for-target")) {
-        return Err(commands::facts_of_unfinished_barb());
+        return Err(commands::facts_of_unfinished_barb(&command.source));
     }
     let passes = stage.passes();
     let pass = after.unwrap_or_else(|| passes.last().expect("each stage has passes"));
@@ -156,7 +156,7 @@ fn emit_storage(command: &EmitCommand) -> Result<(), Diagnostic> {
     if let Some(name) = command.only.as_deref() {
         report = report
             .only(name)
-            .ok_or_else(|| commands::unknown_storage(name))?;
+            .ok_or_else(|| commands::unknown_storage(name, &command.source))?;
     }
     print(format_args!("Target {}\n{report}", command.target.name()))
 }

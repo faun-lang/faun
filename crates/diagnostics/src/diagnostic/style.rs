@@ -7,21 +7,27 @@ pub(super) const MESSAGE: usize = 80;
 pub(super) const DETAIL: usize = 120;
 
 /// Words that no message has a use for.
-const UNUSED_WORDS: [&str; 18] = [
+const UNUSED_WORDS: [&str; 24] = [
     "answers",
     "asks",
+    "closure",
     "consume",
     "consumes",
+    "expects",
     "goes on",
     "hands",
     "holds",
     "illegal",
     "invalid",
     "is not allowed",
-    "must not",
+    "must",
+    "numeral",
     "parted",
+    "receiver",
     "refused",
+    "requires",
     "takes apart",
+    "unify",
     "uses up",
     "wanted",
     "wants",
@@ -50,7 +56,7 @@ fn broken_rule(sentence: &str, longest: usize) -> Option<String> {
         Some("starts with a capital".to_owned())
     } else if sentence.ends_with('.') {
         Some("ends with a full stop".to_owned())
-    } else if prose.chars().count() > longest {
+    } else if prose.replace('`', "").chars().count() > longest {
         Some(format!("has more than {longest} characters"))
     } else if !sentence.starts_with("did you mean `")
         && ["I", "we", "us", "our", "you", "your"].into_iter().any(has)

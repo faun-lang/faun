@@ -26,7 +26,7 @@ pub fn missing_argument(command: &str, missing: MissingArgument, usage: &str) ->
         MissingArgument::Stage => "a stage to print: barb, machine, claims, target or storage",
     };
     format!(
-        "error: faun {command} needs {needed}\n\n{usage}\n\nFor more, try `faun {command} --help`"
+        "error: `faun {command}` needs {needed}\n\n{usage}\n\nFor more, try `faun {command} --help`"
     )
 }
 
@@ -63,7 +63,7 @@ pub const fn no_native_target() -> &'static str {
 #[must_use]
 pub fn no_levels(target: &str, leveled: &[&str]) -> String {
     format!(
-        "{target} has no levels; `--level` applies to {}",
+        "{target} has no levels, and `--level` is for {}",
         leveled.join(" and ")
     )
 }
@@ -97,14 +97,6 @@ pub fn cannot_create(path: &Path, error: &io::Error) -> Diagnostic {
 #[must_use]
 pub fn cannot_write(path: &Path, error: &io::Error) -> Diagnostic {
     Diagnostic::new(format!("cannot write `{}`: {error}", path.display()))
-}
-
-#[must_use]
-pub fn cannot_write_into(directory: &Path, error: &io::Error) -> Diagnostic {
-    Diagnostic::new(format!(
-        "cannot write into `{}`: {error}",
-        directory.display()
-    ))
 }
 
 #[must_use]
@@ -153,6 +145,12 @@ pub fn unexplained_failures(error: Diagnostic) -> Diagnostic {
     error.note("so no values are shown")
 }
 
+/// What `faun test` prints for a program that has nothing to test.
+#[must_use]
+pub const fn no_expectations() -> &'static str {
+    "no expectations: write one on a line of its own, such as `expect add(1, 2) == 3`"
+}
+
 /// `running` is the expectation that was evaluated last, where that is known.
 #[must_use]
 pub fn stopped_expectations(running: Option<Location>, status: ExitStatus) -> Diagnostic {
@@ -174,15 +172,15 @@ pub fn failed_expectations(failures: usize, count: usize) -> Diagnostic {
 }
 
 #[must_use]
-pub fn facts_of_unfinished_barb() -> Diagnostic {
-    Diagnostic::new("--facts requires final optimized Barb")
-        .help("use faun emit barb PATH --facts without --after")
+pub fn facts_of_unfinished_barb(source: &Path) -> Diagnostic {
+    Diagnostic::new("`--facts` needs the Barb that the last pass returns")
+        .help(format!("run `faun emit barb {} --facts`", source.display()))
 }
 
 #[must_use]
 pub fn unknown_pass(pass: &str, stage: &str, passes: &[&str]) -> Diagnostic {
     Diagnostic::new(format!("no pass named `{pass}` in {stage}"))
-        .help(format!("choose from {}", passes.join(", ")))
+        .help(format!("choose from `{}`", passes.join("`, `")))
 }
 
 #[must_use]
@@ -194,13 +192,16 @@ pub fn unknown_definition(name: &str, defined: &[&str]) -> Diagnostic {
 
 #[must_use]
 pub fn storage_of_one_pass() -> Diagnostic {
-    Diagnostic::new("storage describes the whole compilation, so it takes no --facts or --after")
+    Diagnostic::new("`faun emit storage` cannot use `--facts` or `--after`")
+        .note("it describes the whole compilation, not one pass")
 }
 
 #[must_use]
-pub fn unknown_storage(name: &str) -> Diagnostic {
-    Diagnostic::new(format!("no type or function named `{name}`"))
-        .help("run faun emit storage without --only to list all names")
+pub fn unknown_storage(name: &str, source: &Path) -> Diagnostic {
+    Diagnostic::new(format!("no type or function named `{name}`")).help(format!(
+        "list every name: `faun emit storage {}`",
+        source.display()
+    ))
 }
 
 #[must_use]
@@ -325,7 +326,7 @@ pub fn packages_too_large() -> Diagnostic {
 
 #[must_use]
 pub fn no_census() -> Diagnostic {
-    Diagnostic::new("census requires x86_64-linux")
+    Diagnostic::new("`faun census` runs only on x86_64-linux")
 }
 
 /// The system words what it could not set up for a census.
@@ -334,5 +335,5 @@ pub fn cannot_count(error: impl Display) -> Diagnostic {
 }
 
 pub fn cannot_write_census(error: impl Display) -> Diagnostic {
-    Diagnostic::new(format!("writing census: {error}"))
+    Diagnostic::new(format!("cannot write the census: {error}"))
 }

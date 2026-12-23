@@ -1,4 +1,4 @@
-error: bounds `Number` need a parameter
+error: set of bounds `Number` needs a parameter
  --> a_constraint_alias_needs_a_parameter.fn:1:1
   |
 1 | Number = where a.zero : a

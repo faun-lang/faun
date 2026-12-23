@@ -187,7 +187,7 @@ pub fn type_with_open_tags(name: &str) -> Message {
 #[must_use]
 pub fn named_bounds_need_parameter(name: &str, bounded: &str, bounds: Option<&str>) -> Message {
     let bounds = bounds.unwrap_or("where …");
-    Message::new(format!("bounds `{name}` need a parameter")).help(format!(
+    Message::new(format!("set of bounds `{name}` needs a parameter")).help(format!(
         "name what they bound: `{name}({bounded}) = {bounds}`"
     ))
 }
