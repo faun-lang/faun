@@ -21,6 +21,8 @@ pub(super) struct Join {
     pub(super) result_ty: Ty,
     /// The first input whose type was known explains a later mismatch.
     decided_by: Option<Span>,
+    /// The first `?` that returns to it early.
+    tried: Option<Span>,
     /// A signature or a returning input can determine the result.
     result: JoinResult,
     waiting: usize,
@@ -117,6 +119,7 @@ impl Checker<'_> {
             kind,
             result_ty,
             decided_by: None,
+            tried: None,
             result,
             waiting: 0,
             phase: JoinPhase::Collecting,
@@ -144,8 +147,9 @@ impl Checker<'_> {
 
     /// An early `Error` counts as a returning input even though `?` continues
     /// with the success value.
-    pub(super) fn record_return_input(&mut self, join: usize) {
+    pub(super) fn record_try(&mut self, join: usize, span: Span) {
         self.work.joins[join].result = JoinResult::Constrained;
+        self.work.joins[join].tried.get_or_insert(span);
     }
 
     /// Skip a diverging input and defer one that may still diverge.
@@ -282,6 +286,7 @@ impl Checker<'_> {
             module,
             kind,
             decided_by,
+            tried,
             ..
         } = self.work.joins[join];
         match (kind, decided_by, self.outer_span(join)) {
@@ -293,6 +298,15 @@ impl Checker<'_> {
                 error.also(module, written, "expected because of this return type")
             }
             (_, Some(input), _) => error.also(module, input, "expected because of this"),
+            (_, None, _) if let Some(tried) = tried => {
+                if error.at.span == tried {
+                    error
+                        .unrewritten()
+                        .help("remove the `?` to return the `Result` itself")
+                } else {
+                    error.also(module, tried, "this `?` can return an `Error`")
+                }
+            }
             (_, None, Some(span)) => {
                 self.explain_recorded(error, ModuleSite { module, span }, None)
             }

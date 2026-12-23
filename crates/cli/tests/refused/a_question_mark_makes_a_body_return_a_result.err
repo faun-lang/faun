@@ -1,0 +1,9 @@
+error: mismatched types
+ --> a_question_mark_makes_a_body_return_a_result.fn:3:3
+  |
+2 |   n = Nat.from_str(text)?
+  |       ------------------- this `?` can return an `Error`
+3 |   n + 1
+  |   ^^^^^ expected `Result(_, [Malformed, *])`, found `Nat`
+  |
+  = help: wrap it in `Ok`: `Ok(n + 1)`

@@ -545,7 +545,7 @@ impl Checker<'_> {
             );
         };
         // An early `Error` counts as a result input.
-        self.record_return_input(join);
+        self.record_try(join, span);
         let join_ty = self.join_type(join);
         let returned_error = self.env.infer.fresh();
         let unknown = self.env.infer.fresh();
