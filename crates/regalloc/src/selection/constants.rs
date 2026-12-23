@@ -136,7 +136,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
     }
 
     fn sink_in(&mut self, block: BlockId, reads: &[usize]) {
-        let mut original = self.blocks[block].instructions.clone();
+        let original = self.blocks[block].instructions.clone();
         let operands: HashSet<VReg> = original
             .iter()
             .flat_map(|&inst| &self.operands[self.instructions[inst].operands.range()])
@@ -157,7 +157,6 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         if read_here.is_empty() {
             return;
         }
-        self.delay_steps(&mut original, reads, &read_here);
         let moved: HashSet<InstId> = read_here.values().copied().collect();
         let mut instructions = Vec::with_capacity(original.len());
         for inst in original {
@@ -172,37 +171,6 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
             instructions.push(inst);
         }
         self.blocks[block].instructions = instructions;
-    }
-
-    fn delay_steps(
-        &self,
-        order: &mut [InstId],
-        reads: &[usize],
-        constants: &HashMap<VReg, InstId>,
-    ) {
-        // A step can overwrite its input if the next instruction reads it
-        // first. The constant will follow the step when we place writes.
-        for at in 1..order.len() {
-            let step = self.instructions[order[at - 1]];
-            if !matches!(step.opcode, Opcode::Add | Opcode::Subtract) {
-                continue;
-            }
-            let [old, amount] = self.operands[step.operands.range()] else {
-                continue;
-            };
-            let next = self.instructions[order[at]];
-            let args = &self.operands[next.operands.range()];
-            if matches!(
-                next.opcode,
-                Opcode::Add | Opcode::Subtract | Opcode::Multiply
-            ) && reads[old.index()] == 2
-                && constants.contains_key(&amount)
-                && args.contains(&old)
-                && step.result.is_some_and(|result| !args.contains(&result))
-            {
-                order.swap(at - 1, at);
-            }
-        }
     }
 
     /// Stores of a call's arguments or a return's results must stay just

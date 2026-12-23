@@ -156,6 +156,9 @@ pub struct Selected<X, R: 'static> {
     pub blocks: Pool<BlockId, Block<R>>,
     /// This list is indexed by block.
     pub rounds: Vec<Rounds>,
+    /// The block before the innermost loop each block is in, by block. A
+    /// block past its end is in none.
+    pub loop_preheaders: Vec<Option<BlockId>>,
     pub functions: Vec<Function>,
 }
 
@@ -810,6 +813,7 @@ impl<M: Machine> Selector<'_, M> {
             block_param_specs,
             blocks,
             rounds,
+            loop_preheaders: self.loop_preheaders,
             functions: self.draft.functions,
         };
         Ok(Selection {

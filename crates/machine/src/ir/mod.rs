@@ -94,6 +94,7 @@ mod index_sums;
 mod joined_loads;
 mod late_fields;
 mod late_release;
+mod late_steps;
 mod layout;
 mod legalize;
 mod lower;
@@ -153,6 +154,7 @@ pub(crate) use frame_calls::pass_in_frames;
 pub use high_products::expand_high_products;
 pub(crate) use joined_loads::join_loads;
 pub(crate) use late_release::late_releases;
+pub(crate) use late_steps::late_steps;
 pub use layout::Layout;
 pub use legalize::legalize;
 pub(crate) use legalize::legalize_reporting;
@@ -230,6 +232,8 @@ mod hoist_tests;
 mod interpreter_tests;
 #[cfg(test)]
 mod late_fields_tests;
+#[cfg(test)]
+mod late_steps_tests;
 #[cfg(test)]
 mod legalize_tests;
 #[cfg(test)]

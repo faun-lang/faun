@@ -5,7 +5,7 @@
 
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
 use crate::Options;
-use crate::emitter::{Emitter, Known, materialize};
+use crate::emitter::{Emitter, Known, Runs, materialize};
 use crate::machine::{
     Address, Allocated, Alu, Condition, FrameSlot, IndexedAddress, Label, MemoryWidth, Packed, Reg,
     RegisterWidth, ScanDirection, ShiftDirection,
@@ -234,6 +234,12 @@ impl<'a> Lowering<'a> {
         for (at, &id) in self.order.iter().enumerate() {
             let layout = &self.liveness.blocks[id.index()];
             let block = self.selected.blocks[layout.block];
+            let looped = self.selected.loop_preheaders.get(layout.block.index());
+            self.out.runs = if block.owner == entry && looped.is_none_or(Option::is_none) {
+                Runs::Once
+            } else {
+                Runs::Repeatedly
+            };
             let next = self.order.get(at + 1).copied();
             self.out.asm.write_at(Line::default());
             self.out.asm.bind(self.block_labels[layout.block.index()]);
@@ -270,6 +276,7 @@ impl<'a> Lowering<'a> {
         if let Some(epilogue) = self.exit_epilogue {
             self.out.asm.write_at(Line::default());
             self.out.asm.bind(epilogue);
+            self.out.runs = Runs::Once;
             self.out.forget_all();
             self.system.exit(&mut self.out);
         }
@@ -718,7 +725,7 @@ impl<'a> Lowering<'a> {
                 if alone {
                     let dst = result()?;
                     if self.out.known[dst.index()] != Some(Known::Integer(value)) {
-                        materialize(&mut self.out.asm, dst, value);
+                        materialize(&mut self.out.asm, dst, value, self.out.runs);
                         self.out.known[dst.index()] = Some(Known::Integer(value));
                     }
                 } else {

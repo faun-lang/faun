@@ -194,7 +194,7 @@ const EXAMPLES: [&str; 10] = [
 const SIZES: &[(&str, [usize; 3])] = &[
     // Targets with ample code space build the argument list with a buffer
     // begun for its first element, managed queue compaction and inline append.
-    ("reading the count", [6008, 3591, 4894]),
+    ("reading the count", [6088, 3591, 4894]),
     ("an empty write", [185, 64, 203]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
@@ -209,7 +209,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("the count under a guard", [0, 27, 26]),
     ("the count and more", [0, 29, 29]),
     ("a shared intermediate", [0, 37, 41]),
-    ("a count down", [8, 67, 97]),
+    ("a count down", [32, 67, 95]),
     ("a greeting", [178, 51, 137]),
     // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),
@@ -223,8 +223,8 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("a computed length", [236, 108, 152]),
     ("eight bits", [133, 41, 104]),
     ("a flag", [205, 90, 124]),
-    ("a carried total", [147, 75, 152]),
-    ("a step first", [199, 79, 165]),
+    ("a carried total", [149, 75, 152]),
+    ("a step first", [203, 79, 165]),
     // On x86-64 each of the forty additions of one carries its byte rather
     // than reading a register that already holds the number.
     ("a long arm", [300, 559, 237]),
@@ -238,7 +238,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("width", [6, 35, 15]),
     ("argc", [7, 41, 28]),
     ("expressions", [10, 39, 21]),
-    ("hello", [230, 201, 311]),
+    ("hello", [232, 201, 311]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
     ("runtime Mul", [167, 209, 142]),
