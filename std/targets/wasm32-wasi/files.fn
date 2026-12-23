@@ -25,7 +25,7 @@ Files : [Files].(
   open_output! : (Files, Str, OutputMode) => Result(OutputFile, OpenError)
   open_output!(_, name, mode) -> opening!(path(name)?, Writing(mode), 8).map(OutputFile)
 
-  # Opens a file to read and write at places in it.
+  # Opens a file for reading and writing at specified byte offsets.
   open_edit! : (Files, Str, EditMode) => Result(EditFile, OpenError)
   open_edit!(_, name, mode) -> opening!(path(name)?, Editing(mode), 8).map(EditFile)
 )
@@ -95,13 +95,15 @@ InputFile : [InputFile(Handle)].(
     w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(file, output, step) -> flat_map_every_line!(file, output, step)
 
-  # Reads up to the requested number of bytes from a place, counted in bytes
-  # from the start, or returns `Ok(End)` at or past the end of the file. A
-  # request for zero returns `Ok(Data([]))` without reading. Does not
-  # change where the other reads go on.
+  # Reads up to `count` bytes at byte offset `offset` from the start of the file.
+  #
+  # A zero count returns `Ok(Data([]))` without reading. For a positive count,
+  # a valid offset at or beyond the end returns `Ok(End)`. An offset outside
+  # the system's range can fail.
+  # Leaves the sequential read position unchanged.
   read_at! : (InputFile, Nat, Nat) => Result(Chunk, ReadError)
   read_at!(_, _, 0) -> Ok(Data([]))
-  read_at!(InputFile(handle), place, count) -> read_from!(handle, place, count)
+  read_at!(InputFile(handle), offset, count) -> read_from!(handle, offset, count)
 
   # Returns the size in bytes reported by the system. It can change between
   # reads. Files such as those in `/proc` can report zero even when they
@@ -143,20 +145,22 @@ OutputFile : [OutputFile(Handle)].(
   close!(OutputFile(handle)) -> closing!(handle)
 )
 
-# A file open to be read and written at places in it. Call `close!` when
-# finished.
+# A file open for reading and writing at specified byte offsets. Call
+# `close!` when finished.
 EditFile : [EditFile(Handle)].(
-  # Reads up to the requested number of bytes from a place, counted in bytes
-  # from the start, or returns `Ok(End)` at or past the end of the file. A
-  # request for zero returns `Ok(Data([]))` without reading.
+  # Reads up to `count` bytes at byte offset `offset` from the start of the file.
+  #
+  # A zero count returns `Ok(Data([]))` without reading. For a positive count,
+  # a valid offset at or beyond the end returns `Ok(End)`. An offset outside
+  # the system's range can fail.
   read_at! : (EditFile, Nat, Nat) => Result(Chunk, ReadError)
   read_at!(_, _, 0) -> Ok(Data([]))
-  read_at!(EditFile(handle), place, count) -> read_from!(handle, place, count)
+  read_at!(EditFile(handle), offset, count) -> read_from!(handle, offset, count)
 
-  # Writes all of the bytes from a place, counted in bytes from the start. A
-  # file that ends before the place is filled with zeros up to it.
+  # Writes all the bytes at byte offset `offset` from the start of the file.
+  # Fills any gap between the end of the file and the first byte with zeros.
   write_at! : (EditFile, Nat, List(U8)) => Result({}, WriteError)
-  write_at!(EditFile(handle), place, bytes) -> write_from!(handle, place, bytes)
+  write_at!(EditFile(handle), offset, bytes) -> write_from!(handle, offset, bytes)
 
   # Returns the size in bytes reported by the system. It can change between
   # reads. Files such as those in `/proc` can report zero even when they
@@ -171,22 +175,22 @@ EditFile : [EditFile(Handle)].(
 )
 
 read_from! : (Handle, Nat, Nat) => Result(Chunk, ReadError)
-read_from!(handle, place, count) -> (
-  (bytes, answer) = handle.read_at!(system_place(place), [], count.min(longest_read))
+read_from!(handle, offset, count) -> (
+  (bytes, answer) = handle.read_at!(system_offset(offset), [], count.min(longest_read))
   filled(bytes, outcome(answer).map_error(read_error))
 )
 
 write_from! : (Handle, Nat, List(U8)) => Result({}, WriteError)
 write_from!(_, _, []) -> Ok({})
-write_from!(handle, place, bytes) -> (
-  went = outcome(handle.write_at!(bytes, system_place(place))).map_error(write_error)?
-  if went == 0 then Error(Stalled) else write_from!(handle, place + went, bytes.drop(went))
+write_from!(handle, offset, bytes) -> (
+  went = outcome(handle.write_at!(bytes, system_offset(offset))).map_error(write_error)?
+  if went == 0 then Error(Stalled) else write_from!(handle, offset + went, bytes.drop(went))
 )
 
-# A place as the system reads it. No file has one past 64 bits, and the system
+# A byte offset as the system reads it. No file has one past 64 bits, and the system
 # rejects the last of those.
-system_place : Nat -> U64
-system_place(place) -> U64.from_nat(place).ok_or(U64.wrap(18446744073709551615))
+system_offset : Nat -> U64
+system_offset(offset) -> U64.from_nat(offset).ok_or(U64.wrap(18446744073709551615))
 
 closing! : Handle => Result({}, CloseError)
 closing!(handle) -> outcome(handle.close!()).map(|_| {}).map_error(close_error)
