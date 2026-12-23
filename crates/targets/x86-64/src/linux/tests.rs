@@ -78,13 +78,13 @@ fn ladder_code_size_ratchets() {
         sizes,
         [
             ("a constant", 7),
-            ("the count", 7),
-            ("the count and a constant", 7),
-            ("the low bits of a sum", 7),
-            ("the count under a guard", 32),
-            ("the count and more", 32),
-            ("a shared intermediate", 32),
-            ("a count down", 32),
+            ("the count", 0),
+            ("the count and a constant", 3),
+            ("the low bits of a sum", 2),
+            ("the count under a guard", 29),
+            ("the count and more", 29),
+            ("a shared intermediate", 29),
+            ("a count down", 31),
             ("a greeting", 45),
         ]
     );
@@ -175,7 +175,14 @@ fn division_case(
         let first = builder.compare(Relation::Equal, pair[0], quotient);
         let second = builder.compare(Relation::Equal, pair[1], remainder);
         let both = builder.binary(Binary::And, first, second);
-        builder.ret(&[both]);
+        // Another call, or neither operand would be passed.
+        let [two, one] = [(left, 2), (right, 1)].map(|(class, n)| builder.constant(class, n));
+        let halves = builder.call(divide, &[two, one]);
+        let by = if constant_divisor { denominator } else { 1 };
+        let quotient = builder.constant(Class::Word, 2_u64.checked_div(by).unwrap_or(0));
+        let third = builder.compare(Relation::Equal, halves[0], quotient);
+        let all = builder.binary(Binary::And, both, third);
+        builder.ret(&[all]);
     });
     program
 }
@@ -571,8 +578,10 @@ fn sum_then_its_operand(
     program.define(main, |b, _| {
         let three = b.constant(operand, 3);
         let four = b.constant(operand, 4);
-        let result = b.call(mixed, &[three, four]);
-        b.ret(&result);
+        let once = b.call_one(mixed, &[three, four]);
+        let again = b.call_one(mixed, &[four, three]);
+        let result = b.binary(Binary::Xor, once, again);
+        b.ret(&[result]);
     });
     program
 }
@@ -629,6 +638,8 @@ fn stored_at_an_index() -> faun_machine::ir::Program {
         let buffer = b.address_of(memory);
         let at = b.constant(Class::Word, 4);
         let value = b.constant(Class::Word, 0x1234_5678_9ABC);
+        let zero = b.constant(Class::Word, 0);
+        b.call(put, &[buffer, zero, at]);
         b.call(put, &[buffer, at, value]);
         let stored = b.load(Width::Word, buffer, Offset::Bytes(12));
         let byte = b.load(Width::Byte, buffer, Offset::Bytes(20));
@@ -636,7 +647,6 @@ fn stored_at_an_index() -> faun_machine::ir::Program {
         let shifted = b.binary(Binary::Xor, byte, seven);
         let wrong = b.binary(Binary::Xor, stored, value);
         let either = b.binary(Binary::Or, wrong, shifted);
-        let zero = b.constant(Class::Word, 0);
         let good = b.compare(Relation::Equal, either, zero);
         let one = b.constant(Class::fixed(1), 1);
         let bad = b.binary(Binary::Xor, good, one);
@@ -665,8 +675,10 @@ fn kept_condition_is_not_retested() {
     source.define(main, |b, _| {
         let three = b.constant(Class::Word, 3);
         let four = b.constant(Class::Word, 4);
-        let result = b.call(chosen, &[three, four]);
-        b.ret(&result);
+        let once = b.call_one(chosen, &[three, four]);
+        let again = b.call_one(chosen, &[four, three]);
+        let result = b.binary(Binary::Xor, once, again);
+        b.ret(&[result]);
     });
     let program = TARGET.prepare(&source).unwrap();
     let allocated = allocate(&program).unwrap();
@@ -786,8 +798,10 @@ fn low_bit_branch_tests_the_value_where_it_is() {
     source.define(main, |b, _| {
         let three = b.constant(Class::Word, 3);
         let four = b.constant(Class::Word, 4);
-        let result = b.call(odd, &[three, four]);
-        b.ret(&result);
+        let once = b.call_one(odd, &[three, four]);
+        let again = b.call_one(odd, &[four, three]);
+        let result = b.binary(Binary::Xor, once, again);
+        b.ret(&[result]);
     });
     let program = TARGET.prepare(&source).unwrap();
     let allocated = allocate(&program).unwrap();
@@ -880,11 +894,12 @@ fn swapped_at_a_scaled_index() -> faun_machine::ir::Program {
         let buffer = b.address_of(memory);
         let at = b.constant(Class::Word, 2);
         let value = b.constant(Class::Word, 0x1234_5678_9ABC);
+        let zero = b.constant(Class::Word, 0);
+        b.call(swap, &[buffer, zero, at]);
         let old = b.call(swap, &[buffer, at, value]);
         let stored = b.load(Width::Word, buffer, Offset::Bytes(24));
         let wrong = b.binary(Binary::Xor, stored, value);
         let either = b.binary(Binary::Or, wrong, old[0]);
-        let zero = b.constant(Class::Word, 0);
         let good = b.compare(Relation::Equal, either, zero);
         let one = b.constant(Class::fixed(1), 1);
         let bad = b.binary(Binary::Xor, good, one);

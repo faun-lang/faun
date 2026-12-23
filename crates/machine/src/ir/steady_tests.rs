@@ -98,38 +98,6 @@ fn both_branches_must_forward_the_same_loop_state() {
 }
 
 #[test]
-fn only_constants_repeated_on_every_back_edge_leave_the_loop() {
-    let (mut p, main) = Program::new("main");
-    p.define(main, |b, _| {
-        let zero = b.constant(Class::Word, 0);
-        let tag = b.constant(Class::Word, 7);
-        let result = b.loop_(&[zero, tag, tag], &[Class::Word], |b, now| {
-            let [count, fixed, changing] = [now[0], now[1], now[2]];
-            let two = b.constant(Class::Word, 2);
-            let done = b.compare(Relation::Equal, count, two);
-            b.exit_if(done, |b| {
-                let sum = b.binary(Binary::Add, fixed, changing);
-                b.break_(&[sum]);
-            });
-            let one = b.constant(Class::Word, 1);
-            let next = b.binary(Binary::Add, count, one);
-            let first = b.compare(Relation::Equal, count, zero);
-            b.exit_if(first, |b| {
-                let seven = b.constant(Class::Word, 7);
-                b.continue_(&[next, seven, seven]);
-            });
-            let eight = b.constant(Class::Word, 8);
-            b.continue_(&[next, fixed, eight]);
-        });
-        b.ret(&result);
-    });
-    let rewritten = steady(&p);
-    validate(&rewritten).unwrap();
-    assert_eq!(carried(&rewritten), [2]);
-    assert_eq!(returned(&rewritten, main), [15u8.into()]);
-}
-
-#[test]
 fn drops_a_changing_parameter_only_when_the_body_never_reads_it() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -226,66 +194,5 @@ fn keeps_one_of_two_counts_that_start_and_step_alike() {
         validate(&value).unwrap();
         assert_eq!(carried(&value), [kept]);
         assert_eq!(returned(&value, value.entry()), [sum.into()]);
-    }
-}
-
-/// Two rounds, each adding what an inner loop returns: 7 where its test
-/// holds, and `other` or 7 where it does not.
-fn adding_inner_results(other: u64) -> Program {
-    let (mut p, main) = Program::new("main");
-    p.define(main, |b, _| {
-        let zero = b.constant(Class::Word, 0);
-        let result = b.loop_(&[zero, zero], &[Class::Word], |b, now| {
-            let [count, sum] = [now[0], now[1]];
-            let two = b.constant(Class::Word, 2);
-            let done = b.compare(Relation::Equal, count, two);
-            b.exit_if(done, |b| b.break_(&[sum]));
-            let inner = b.loop_(&[count], &[Class::Word], |b, state| {
-                let test = b.compare(Relation::Equal, state[0], zero);
-                let chosen = b.if_(
-                    test,
-                    &[Class::Word],
-                    |b| {
-                        let seven = b.constant(Class::Word, 7);
-                        b.yield_(&[seven]);
-                    },
-                    |b| {
-                        let other = b.constant(Class::Word, other);
-                        b.yield_(&[other]);
-                    },
-                );
-                b.break_(&chosen);
-            })[0];
-            let one = b.constant(Class::Word, 1);
-            let next = b.binary(Binary::Add, count, one);
-            let sum = b.binary(Binary::Add, sum, inner);
-            b.continue_(&[next, sum]);
-        });
-        b.ret(&result);
-    });
-    p
-}
-
-#[test]
-fn reads_a_result_that_is_one_constant_every_way() {
-    let added = |p: &Program| {
-        let reads = |value| p.constant_value(value).is_some_and(|number| number == 7);
-        p.ops
-            .iter()
-            .filter(|op| {
-                matches!(op, Op::Binary { op: Binary::Add, left, right }
-                    if reads(*left) || reads(*right))
-            })
-            .count()
-    };
-    for (other, constant) in [(7, 1), (8, 0)] {
-        let p = adding_inner_results(other);
-        let rewritten = super::steady_if_needed(&p).unwrap_or_else(|| p.clone());
-        validate(&rewritten).unwrap();
-        assert_eq!(added(&rewritten), constant, "{other}");
-        assert_eq!(
-            returned(&rewritten, rewritten.entry()),
-            returned(&p, p.entry())
-        );
     }
 }
