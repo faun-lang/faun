@@ -15,20 +15,20 @@ U32 : Nat.(
   zero = U32(0)
   expect U32.zero == 0
 
-  # Parses decimal text with an optional leading `+`. Returns `Error(Malformed)`
-  # unless the rest is one or more ASCII digits, or `Error(TooBig)` for a valid
-  # number above 4294967295.
+  # Parses an unsigned decimal number. Returns `Error(TooBig)` for a valid
+  # number above 4294967295 or `Error(Malformed)` for invalid text.
   #
-  # Accepts leading zeros. See also `from_utf8`.
+  # Accepts an optional `+` followed by one or more ASCII digits, including
+  # leading zeros. See also `from_utf8`.
   from_str : Str -> Result(U32, [Malformed, TooBig])
   from_str(text) -> from_utf8(text.to_utf8())
-  expect [0, 1, 4294967295].all(|value| U32.from_str(value.inspect()) == Ok(value))
-  expect [0, 1, 4294967295].all(|value| U32.from_utf8(value.inspect().to_utf8()) == Ok(value))
   expect U32.from_str("4294967295") == Ok(4294967295)
   expect U32.from_str("4294967296") == Error(TooBig)
+  expect U32.from_str("-1") == Error(Malformed)
+
+  expect [0, 1, 4294967295].all(|value| U32.from_str(value.inspect()) == Ok(value))
   expect U32.from_str("+7") == Ok(7)
   expect U32.from_str("+-1") == Error(Malformed)
-  expect U32.from_str("-1") == Error(Malformed)
 
   # Parses a decimal number from bytes. Returns `Error(Malformed)` for invalid
   # input or `Error(TooBig)` for a valid number above 4294967295.
@@ -39,10 +39,13 @@ U32 : Nat.(
   from_utf8 : List(U8) -> Result(U32, [Malformed, TooBig])
   from_utf8(['+', *digits]) -> u32_unsigned(digits)
   from_utf8(digits) -> u32_unsigned(digits)
-  expect U32.from_utf8("4294967295".to_utf8()) == Ok(4294967295)
-  expect U32.from_utf8("4294967296".to_utf8()) == Error(TooBig)
-  expect U32.from_utf8([]) == Error(Malformed)
   expect U32.from_utf8("+4294967295".to_utf8()) == Ok(4294967295)
+  expect U32.from_utf8("4294967296".to_utf8()) == Error(TooBig)
+  expect U32.from_utf8("4294967296x".to_utf8()) == Error(Malformed)
+
+  expect [0, 1, 4294967295].all(|value| U32.from_utf8(value.inspect().to_utf8()) == Ok(value))
+  expect U32.from_utf8("4294967295".to_utf8()) == Ok(4294967295)
+  expect U32.from_utf8([]) == Error(Malformed)
   expect U32.from_utf8("+".to_utf8()) == Error(Malformed)
   expect U32.from_utf8("++1".to_utf8()) == Error(Malformed)
   expect U32.from_utf8("1x".to_utf8()) == Error(Malformed)
@@ -50,7 +53,6 @@ U32 : Nat.(
   expect U32.from_utf8("999999999".to_utf8()) == Ok(999999999)
   expect U32.from_utf8("0004294967295".to_utf8()) == Ok(4294967295)
   expect U32.from_utf8("42949672950".to_utf8()) == Error(TooBig)
-  expect U32.from_utf8("4294967296x".to_utf8()) == Error(Malformed)
   expect U32.from_utf8("x".to_utf8()) == Error(Malformed)
   expect U32.from_utf8("99999999x".to_utf8()) == Error(Malformed)
 
@@ -72,9 +74,10 @@ U32 : Nat.(
   wrap : a -> U32 where a.to_int : a -> Int
   wrap(value) -> U32(residue(value.to_int()))
   expect U32.wrap(4294967300) == 4
-  expect U32.wrap(U64.wrap(0x1122334455667788)) == 0x55667788
   expect U32.wrap(4294967296) == 0
   expect U32.wrap(-1) == 0xffffffff
+
+  expect U32.wrap(U64.wrap(0x1122334455667788)) == 0x55667788
   expect U32.wrap(-4294967297) == 0xffffffff
 
   # Widens a `U8` to a `U32`, keeping its value.
@@ -241,30 +244,33 @@ U32 : Nat.(
     bytes = (nibbles + nibbles.shift_right(4)) & 0x0f0f0f0f
     (bytes * 0x01010101).shift_right(24).to_nat()
   )
-  expect U32.wrap(0).count_ones() == 0
-  expect U32.wrap(0x80000000).count_ones() == 1
-  expect U32.wrap(0xffffffff).count_ones() == 32
   expect U32.wrap(0x00058000).count_ones() == 3
+  expect U32.wrap(0).count_ones() == 0
+  expect U32.wrap(0xffffffff).count_ones() == 32
+
+  expect U32.wrap(0x80000000).count_ones() == 1
 
   # Counts the clear bits.
   #
   # It is the count of set bits in the complement. See also `count_ones`.
   count_zeros : U32 -> Nat
   count_zeros(word) -> count_ones(!word)
-  expect U32.wrap(0).count_zeros() == 32
-  expect U32.wrap(0x80000000).count_zeros() == 31
-  expect U32.wrap(0xffffffff).count_zeros() == 0
   expect U32.wrap(0x00058000).count_zeros() == 29
+  expect U32.wrap(0).count_zeros() == 32
+  expect U32.wrap(0xffffffff).count_zeros() == 0
+
+  expect U32.wrap(0x80000000).count_zeros() == 31
 
   # Counts the set bits above the highest clear bit.
   #
   # It is the leading zeros of the complement, so a word of all ones gives 32.
   leading_ones : U32 -> Nat
   leading_ones(word) -> leading_zeros(!word)
-  expect U32.wrap(0).leading_ones() == 0
-  expect U32.wrap(0x80000000).leading_ones() == 1
-  expect U32.wrap(0xffffffff).leading_ones() == 32
   expect U32.wrap(0xfffffff8).leading_ones() == 29
+  expect U32.wrap(0).leading_ones() == 0
+  expect U32.wrap(0xffffffff).leading_ones() == 32
+
+  expect U32.wrap(0x80000000).leading_ones() == 1
 
   # Counts the clear bits above the highest set bit.
   #
@@ -277,21 +283,23 @@ U32 : Nat.(
     shorts = bytes | bytes.shift_right(8)
     32 - count_ones(shorts | shorts.shift_right(16))
   )
+  expect U32.wrap(0x00058000).leading_zeros() == 13
   expect U32.wrap(0).leading_zeros() == 32
+  expect U32.wrap(0xffffffff).leading_zeros() == 0
+
   expect U32.wrap(1).leading_zeros() == 31
   expect U32.wrap(0x80000000).leading_zeros() == 0
-  expect U32.wrap(0xffffffff).leading_zeros() == 0
-  expect U32.wrap(0x00058000).leading_zeros() == 13
 
   # Counts the set bits below the lowest clear bit.
   #
   # It is the trailing zeros of the complement, so a word of all ones gives 32.
   trailing_ones : U32 -> Nat
   trailing_ones(word) -> trailing_zeros(!word)
-  expect U32.wrap(0).trailing_ones() == 0
-  expect U32.wrap(1).trailing_ones() == 1
-  expect U32.wrap(0xffffffff).trailing_ones() == 32
   expect U32.wrap(0x1fffffff).trailing_ones() == 29
+  expect U32.wrap(0).trailing_ones() == 0
+  expect U32.wrap(0xffffffff).trailing_ones() == 32
+
+  expect U32.wrap(1).trailing_ones() == 1
 
   # Counts the clear bits below the lowest set bit, which is that bit's index.
   #
@@ -300,11 +308,12 @@ U32 : Nat.(
   # counted.
   trailing_zeros : U32 -> Nat
   trailing_zeros(word) -> count_ones(!word & (word - 1))
+  expect U32.wrap(0x00058000).trailing_zeros() == 15
   expect U32.wrap(0).trailing_zeros() == 32
+  expect U32.wrap(0xffffffff).trailing_zeros() == 0
+
   expect U32.wrap(1).trailing_zeros() == 0
   expect U32.wrap(0x80000000).trailing_zeros() == 31
-  expect U32.wrap(0xffffffff).trailing_zeros() == 0
-  expect U32.wrap(0x00058000).trailing_zeros() == 15
 
   # Combines bytes, least significant first, into a word.
   #

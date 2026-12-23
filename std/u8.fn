@@ -15,20 +15,20 @@ U8 : Nat.(
   zero = U8(0)
   expect U8.zero == 0
 
-  # Parses decimal text with an optional leading `+`. Returns `Error(Malformed)`
-  # unless the rest is one or more ASCII digits, or `Error(TooBig)` for a valid
-  # number above 255.
+  # Parses an unsigned decimal number. Returns `Error(TooBig)` for a valid
+  # number above 255 or `Error(Malformed)` for invalid text.
   #
-  # Accepts leading zeros. See also `from_utf8`.
+  # Accepts an optional `+` followed by one or more ASCII digits, including
+  # leading zeros. See also `from_utf8`.
   from_str : Str -> Result(U8, [Malformed, TooBig])
   from_str(text) -> from_utf8(text.to_utf8())
-  expect [0, 1, 255].all(|value| U8.from_str(value.inspect()) == Ok(value))
-  expect [0, 1, 255].all(|value| U8.from_utf8(value.inspect().to_utf8()) == Ok(value))
   expect U8.from_str("255") == Ok(255)
   expect U8.from_str("256") == Error(TooBig)
+  expect U8.from_str("-1") == Error(Malformed)
+
+  expect [0, 1, 255].all(|value| U8.from_str(value.inspect()) == Ok(value))
   expect U8.from_str("+7") == Ok(7)
   expect U8.from_str("+-1") == Error(Malformed)
-  expect U8.from_str("-1") == Error(Malformed)
 
   # Parses a decimal number from bytes. Returns `Error(Malformed)` for invalid
   # input or `Error(TooBig)` for a valid number above 255.
@@ -39,10 +39,13 @@ U8 : Nat.(
   from_utf8 : List(U8) -> Result(U8, [Malformed, TooBig])
   from_utf8(['+', *digits]) -> u8_unsigned(digits)
   from_utf8(digits) -> u8_unsigned(digits)
-  expect U8.from_utf8("255".to_utf8()) == Ok(255)
-  expect U8.from_utf8("256".to_utf8()) == Error(TooBig)
-  expect U8.from_utf8([]) == Error(Malformed)
   expect U8.from_utf8("+255".to_utf8()) == Ok(255)
+  expect U8.from_utf8("256".to_utf8()) == Error(TooBig)
+  expect U8.from_utf8("256x".to_utf8()) == Error(Malformed)
+
+  expect [0, 1, 255].all(|value| U8.from_utf8(value.inspect().to_utf8()) == Ok(value))
+  expect U8.from_utf8("255".to_utf8()) == Ok(255)
+  expect U8.from_utf8([]) == Error(Malformed)
   expect U8.from_utf8("+".to_utf8()) == Error(Malformed)
   expect U8.from_utf8("++1".to_utf8()) == Error(Malformed)
   expect U8.from_utf8("1x".to_utf8()) == Error(Malformed)
@@ -50,7 +53,6 @@ U8 : Nat.(
   expect U8.from_utf8("99".to_utf8()) == Ok(99)
   expect U8.from_utf8("000255".to_utf8()) == Ok(255)
   expect U8.from_utf8("2550".to_utf8()) == Error(TooBig)
-  expect U8.from_utf8("256x".to_utf8()) == Error(Malformed)
   expect U8.from_utf8("x".to_utf8()) == Error(Malformed)
   expect U8.from_utf8("9x".to_utf8()) == Error(Malformed)
 
@@ -72,12 +74,13 @@ U8 : Nat.(
   wrap : a -> U8 where a.to_int : a -> Int
   wrap(value) -> U8(residue(value.to_int()))
   expect U8.wrap(300) == 44
-  expect U8.wrap(U64.wrap(0x1ff)) == 0xff
   expect U8.wrap(256) == 0
+  expect U8.wrap(-1) == 255
+
+  expect U8.wrap(U64.wrap(0x1ff)) == 0xff
   expect U8.wrap(U16.wrap(0x1234)) == 0x34
   expect U8.wrap(U32.wrap(0x12345678)) == 0x78
   expect U8.wrap(True) == 1 & U8.wrap(False) == 0
-  expect U8.wrap(-1) == 255
   expect U8.wrap(-256) == 0 & U8.wrap(-257) == 255
 
   # Returns the word's value as a natural.
@@ -230,30 +233,33 @@ U8 : Nat.(
     nibbles = (pairs & 0x33) + (pairs.shift_right(2) & 0x33)
     ((nibbles + nibbles.shift_right(4)) & 0x0f).to_nat()
   )
-  expect U8.wrap(0).count_ones() == 0
-  expect U8.wrap(0x80).count_ones() == 1
-  expect U8.wrap(0xff).count_ones() == 8
   expect U8.wrap(0x58).count_ones() == 3
+  expect U8.wrap(0).count_ones() == 0
+  expect U8.wrap(0xff).count_ones() == 8
+
+  expect U8.wrap(0x80).count_ones() == 1
 
   # Counts the clear bits.
   #
   # It is the count of set bits in the complement. See also `count_ones`.
   count_zeros : U8 -> Nat
   count_zeros(word) -> count_ones(!word)
-  expect U8.wrap(0).count_zeros() == 8
-  expect U8.wrap(0x80).count_zeros() == 7
-  expect U8.wrap(0xff).count_zeros() == 0
   expect U8.wrap(0x58).count_zeros() == 5
+  expect U8.wrap(0).count_zeros() == 8
+  expect U8.wrap(0xff).count_zeros() == 0
+
+  expect U8.wrap(0x80).count_zeros() == 7
 
   # Counts the set bits above the highest clear bit.
   #
   # It is the leading zeros of the complement, so a word of all ones gives 8.
   leading_ones : U8 -> Nat
   leading_ones(word) -> leading_zeros(!word)
-  expect U8.wrap(0).leading_ones() == 0
-  expect U8.wrap(0x80).leading_ones() == 1
-  expect U8.wrap(0xff).leading_ones() == 8
   expect U8.wrap(0xf8).leading_ones() == 5
+  expect U8.wrap(0).leading_ones() == 0
+  expect U8.wrap(0xff).leading_ones() == 8
+
+  expect U8.wrap(0x80).leading_ones() == 1
 
   # Counts the clear bits above the highest set bit.
   #
@@ -264,21 +270,23 @@ U8 : Nat.(
     nibbles = pairs | pairs.shift_right(2)
     8 - count_ones(nibbles | nibbles.shift_right(4))
   )
+  expect U8.wrap(0x58).leading_zeros() == 1
   expect U8.wrap(0).leading_zeros() == 8
+  expect U8.wrap(0xff).leading_zeros() == 0
+
   expect U8.wrap(1).leading_zeros() == 7
   expect U8.wrap(0x80).leading_zeros() == 0
-  expect U8.wrap(0xff).leading_zeros() == 0
-  expect U8.wrap(0x58).leading_zeros() == 1
 
   # Counts the set bits below the lowest clear bit.
   #
   # It is the trailing zeros of the complement, so a word of all ones gives 8.
   trailing_ones : U8 -> Nat
   trailing_ones(word) -> trailing_zeros(!word)
-  expect U8.wrap(0).trailing_ones() == 0
-  expect U8.wrap(1).trailing_ones() == 1
-  expect U8.wrap(0xff).trailing_ones() == 8
   expect U8.wrap(0x1f).trailing_ones() == 5
+  expect U8.wrap(0).trailing_ones() == 0
+  expect U8.wrap(0xff).trailing_ones() == 8
+
+  expect U8.wrap(1).trailing_ones() == 1
 
   # Counts the clear bits below the lowest set bit, which is that bit's index.
   #
@@ -287,11 +295,12 @@ U8 : Nat.(
   # counted.
   trailing_zeros : U8 -> Nat
   trailing_zeros(word) -> count_ones(!word & (word - 1))
+  expect U8.wrap(0x58).trailing_zeros() == 3
   expect U8.wrap(0).trailing_zeros() == 8
+  expect U8.wrap(0xff).trailing_zeros() == 0
+
   expect U8.wrap(1).trailing_zeros() == 0
   expect U8.wrap(0x80).trailing_zeros() == 7
-  expect U8.wrap(0xff).trailing_zeros() == 0
-  expect U8.wrap(0x58).trailing_zeros() == 3
 
   # Returns whether the byte is an ASCII digit, `'0'` to `'9'`.
   is_ascii_digit : U8 -> Bool

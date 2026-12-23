@@ -15,20 +15,20 @@ U64 : Nat.(
   zero = U64(0)
   expect U64.zero == 0
 
-  # Parses decimal text with an optional leading `+`. Returns `Error(Malformed)`
-  # unless the rest is one or more ASCII digits, or `Error(TooBig)` for a valid
-  # number above 18446744073709551615.
+  # Parses an unsigned decimal number. Returns `Error(TooBig)` for a valid
+  # number above 18446744073709551615 or `Error(Malformed)` for invalid text.
   #
-  # Accepts leading zeros. See also `from_utf8`.
+  # Accepts an optional `+` followed by one or more ASCII digits, including
+  # leading zeros. See also `from_utf8`.
   from_str : Str -> Result(U64, [Malformed, TooBig])
   from_str(text) -> from_utf8(text.to_utf8())
-  expect [0, 1, 18446744073709551615].all(|value| U64.from_str(value.inspect()) == Ok(value))
-  expect [0, 1, 18446744073709551615].all(|value| U64.from_utf8(value.inspect().to_utf8()) == Ok(value))
   expect U64.from_str("18446744073709551615") == Ok(18446744073709551615)
   expect U64.from_str("18446744073709551616") == Error(TooBig)
+  expect U64.from_str("-1") == Error(Malformed)
+
+  expect [0, 1, 18446744073709551615].all(|value| U64.from_str(value.inspect()) == Ok(value))
   expect U64.from_str("+7") == Ok(7)
   expect U64.from_str("+-1") == Error(Malformed)
-  expect U64.from_str("-1") == Error(Malformed)
 
   # Parses a decimal number from bytes. Returns `Error(Malformed)` for invalid
   # input or `Error(TooBig)` for a valid number above 18446744073709551615.
@@ -39,10 +39,13 @@ U64 : Nat.(
   from_utf8 : List(U8) -> Result(U64, [Malformed, TooBig])
   from_utf8(['+', *digits]) -> u64_unsigned(digits)
   from_utf8(digits) -> u64_unsigned(digits)
-  expect U64.from_utf8("18446744073709551615".to_utf8()) == Ok(18446744073709551615)
-  expect U64.from_utf8("18446744073709551616".to_utf8()) == Error(TooBig)
-  expect U64.from_utf8([]) == Error(Malformed)
   expect U64.from_utf8("+18446744073709551615".to_utf8()) == Ok(18446744073709551615)
+  expect U64.from_utf8("18446744073709551616".to_utf8()) == Error(TooBig)
+  expect U64.from_utf8("18446744073709551616x".to_utf8()) == Error(Malformed)
+
+  expect [0, 1, 18446744073709551615].all(|value| U64.from_utf8(value.inspect().to_utf8()) == Ok(value))
+  expect U64.from_utf8("18446744073709551615".to_utf8()) == Ok(18446744073709551615)
+  expect U64.from_utf8([]) == Error(Malformed)
   expect U64.from_utf8("+".to_utf8()) == Error(Malformed)
   expect U64.from_utf8("++1".to_utf8()) == Error(Malformed)
   expect U64.from_utf8("1x".to_utf8()) == Error(Malformed)
@@ -50,7 +53,6 @@ U64 : Nat.(
   expect U64.from_utf8("9999999999999999999".to_utf8()) == Ok(9999999999999999999)
   expect U64.from_utf8("00018446744073709551615".to_utf8()) == Ok(18446744073709551615)
   expect U64.from_utf8("184467440737095516150".to_utf8()) == Error(TooBig)
-  expect U64.from_utf8("18446744073709551616x".to_utf8()) == Error(Malformed)
   expect U64.from_utf8("x".to_utf8()) == Error(Malformed)
   expect U64.from_utf8("999999999999999999x".to_utf8()) == Error(Malformed)
 
@@ -74,6 +76,7 @@ U64 : Nat.(
   expect U64.wrap(18446744073709551617) == 1
   expect U64.wrap(18446744073709551616) == 0
   expect U64.wrap(-1) == 0xffffffffffffffff
+
   expect U64.wrap(Int.of_nat(2.pow(64)).neg()) == 0
 
   # Widens a `U8` to a `U64`, keeping its value.
@@ -247,30 +250,33 @@ U64 : Nat.(
     bytes = (nibbles + nibbles.shift_right(4)) & 0x0f0f0f0f0f0f0f0f
     (bytes * 0x0101010101010101).shift_right(56).to_nat()
   )
-  expect U64.wrap(0).count_ones() == 0
-  expect U64.wrap(0x8000000000000000).count_ones() == 1
-  expect U64.wrap(0xffffffffffffffff).count_ones() == 64
   expect U64.wrap(0x0000000580000000).count_ones() == 3
+  expect U64.wrap(0).count_ones() == 0
+  expect U64.wrap(0xffffffffffffffff).count_ones() == 64
+
+  expect U64.wrap(0x8000000000000000).count_ones() == 1
 
   # Counts the clear bits.
   #
   # It is the count of set bits in the complement. See also `count_ones`.
   count_zeros : U64 -> Nat
   count_zeros(word) -> count_ones(!word)
-  expect U64.wrap(0).count_zeros() == 64
-  expect U64.wrap(0x8000000000000000).count_zeros() == 63
-  expect U64.wrap(0xffffffffffffffff).count_zeros() == 0
   expect U64.wrap(0x0000000580000000).count_zeros() == 61
+  expect U64.wrap(0).count_zeros() == 64
+  expect U64.wrap(0xffffffffffffffff).count_zeros() == 0
+
+  expect U64.wrap(0x8000000000000000).count_zeros() == 63
 
   # Counts the set bits above the highest clear bit.
   #
   # It is the leading zeros of the complement, so a word of all ones gives 64.
   leading_ones : U64 -> Nat
   leading_ones(word) -> leading_zeros(!word)
-  expect U64.wrap(0).leading_ones() == 0
-  expect U64.wrap(0x8000000000000000).leading_ones() == 1
-  expect U64.wrap(0xffffffffffffffff).leading_ones() == 64
   expect U64.wrap(0xfffffffffffffff8).leading_ones() == 61
+  expect U64.wrap(0).leading_ones() == 0
+  expect U64.wrap(0xffffffffffffffff).leading_ones() == 64
+
+  expect U64.wrap(0x8000000000000000).leading_ones() == 1
 
   # Counts the clear bits above the highest set bit.
   #
@@ -284,21 +290,23 @@ U64 : Nat.(
     halves = shorts | shorts.shift_right(16)
     64 - count_ones(halves | halves.shift_right(32))
   )
+  expect U64.wrap(0x0000000580000000).leading_zeros() == 29
   expect U64.wrap(0).leading_zeros() == 64
+  expect U64.wrap(0xffffffffffffffff).leading_zeros() == 0
+
   expect U64.wrap(1).leading_zeros() == 63
   expect U64.wrap(0x8000000000000000).leading_zeros() == 0
-  expect U64.wrap(0xffffffffffffffff).leading_zeros() == 0
-  expect U64.wrap(0x0000000580000000).leading_zeros() == 29
 
   # Counts the set bits below the lowest clear bit.
   #
   # It is the trailing zeros of the complement, so a word of all ones gives 64.
   trailing_ones : U64 -> Nat
   trailing_ones(word) -> trailing_zeros(!word)
-  expect U64.wrap(0).trailing_ones() == 0
-  expect U64.wrap(1).trailing_ones() == 1
-  expect U64.wrap(0xffffffffffffffff).trailing_ones() == 64
   expect U64.wrap(0x1fffffffffffffff).trailing_ones() == 61
+  expect U64.wrap(0).trailing_ones() == 0
+  expect U64.wrap(0xffffffffffffffff).trailing_ones() == 64
+
+  expect U64.wrap(1).trailing_ones() == 1
 
   # Counts the clear bits below the lowest set bit, which is that bit's index.
   #
@@ -307,11 +315,12 @@ U64 : Nat.(
   # counted.
   trailing_zeros : U64 -> Nat
   trailing_zeros(word) -> count_ones(!word & (word - 1))
+  expect U64.wrap(0x0000000580000000).trailing_zeros() == 31
   expect U64.wrap(0).trailing_zeros() == 64
+  expect U64.wrap(0xffffffffffffffff).trailing_zeros() == 0
+
   expect U64.wrap(1).trailing_zeros() == 0
   expect U64.wrap(0x8000000000000000).trailing_zeros() == 63
-  expect U64.wrap(0xffffffffffffffff).trailing_zeros() == 0
-  expect U64.wrap(0x0000000580000000).trailing_zeros() == 31
 
   # Combines bytes, least significant first, into a word.
   #

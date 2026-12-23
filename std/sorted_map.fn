@@ -114,12 +114,15 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   update(map, key, change) -> get(map, key).map(|value| insert(map, key, change(value))).ok_or(map)
   expect SortedMap.of_list([(1, 10)]).update(1, |n| n + 1).update(2, |n| n + 1).to_list() == [(1, 11)]
 
-  # Returns the map with the key bound to the result of applying the
-  # function to its current value or, if absent, to the default.
+  # Returns the map with `key` bound to `change(value)` if the key exists
+  # or to `change(missing)` if it is absent.
   #
   # See also `update`.
   update_or : (SortedMap(k, v), k, v, v -> v) -> SortedMap(k, v) where Ordered(k)
   update_or(map, key, missing, change) -> insert(map, key, change(get(map, key).ok_or(missing)))
+  expect SortedMap.of_list([("a", 2)]).update_or("a", 10, |n| n + 1).get("a") == Ok(3)
+  expect SortedMap.empty.update_or("a", 10, |n| n + 1).get("a") == Ok(11)
+
   expect SortedMap.of_list([(2, [1])]).update_or(1, [], |xs| [0, *xs]).update_or(2, [], |xs| [0, *xs]).to_list() == [(1, [0]), (2, [0, 1])]
   expect SortedMap.empty.update_or("a", 0, |n| n + 1).get("a") == Ok(1)
 

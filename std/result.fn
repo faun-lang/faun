@@ -39,10 +39,12 @@ Result(a, e) : [Ok(a), Error(e)].(
   try_map : (Result(a, e), a -> Result(b, e)) -> Result(b, e)
   try_map(Ok(value), f) -> f(value)
   try_map(Error(error), _) -> Error(error)
-  expect Ok("4").try_map(Nat.from_str) == Ok(4)
-  expect Ok("x").try_map(Nat.from_str) == Error(Malformed)
+  expect Nat.from_str("7").try_map(|n| n.checked_sub(5)) == Ok(2)
   expect Nat.from_str("4").try_map(|n| n.checked_sub(5)) == Error(Negative)
   expect Nat.from_str("x").try_map(|n| n.checked_sub(5)) == Error(Malformed)
+
+  expect Ok("4").try_map(Nat.from_str) == Ok(4)
+  expect Ok("x").try_map(Nat.from_str) == Error(Malformed)
 
   # Applies a function to the values of two `Ok`s, or returns the first error.
   #

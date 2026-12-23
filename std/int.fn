@@ -21,13 +21,14 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   # Accepts leading zeros and treats `-0` as zero. See also `from_utf8`.
   from_str : Str -> Result(Int, [Malformed])
   from_str(text) -> from_utf8(text.to_utf8())
-  expect [0, 1, -1, -9223372036854775808, -18446744073709551616, Int.of_nat(2.pow(200)), Int.of_nat(2.pow(200)).neg()].all(|n| Int.from_str(n.inspect()) == Ok(n))
   expect Int.from_str("-42") == Ok(-42)
+  expect Int.from_str("-0") == Ok(0)
+  expect Int.from_str("+-1") == Error(Malformed)
+
+  expect [0, 1, -1, -9223372036854775808, -18446744073709551616, Int.of_nat(2.pow(200)), Int.of_nat(2.pow(200)).neg()].all(|n| Int.from_str(n.inspect()) == Ok(n))
   expect Int.from_str("--1") == Error(Malformed)
   expect Int.from_str("+42") == Ok(42)
-  expect Int.from_str("+-1") == Error(Malformed)
   expect Int.from_str("-+1") == Error(Malformed)
-  expect Int.from_str("-0") == Ok(0)
 
   # Parses a decimal integer from bytes. Returns `Error(Malformed)` unless the
   # input contains only an optional `+` or `-` followed by one or more ASCII
@@ -38,6 +39,10 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   from_utf8(['-', '+', *_]) -> Error(Malformed)
   from_utf8(['-', *digits]) -> Nat.from_utf8(digits).map(|n| Int.of_nat(n).neg())
   from_utf8(digits) -> Nat.from_utf8(digits).map(Int.of_nat)
+  expect Int.from_utf8(['-', '4', '2']) == Ok(-42)
+  expect Int.from_utf8(['-', '0']) == Ok(0)
+  expect Int.from_utf8(['-', 0xff]) == Error(Malformed)
+
   expect Int.from_utf8([45, 52, 50]) == Ok(-42)
   expect Int.from_utf8([45, 48]) == Ok(0)
   expect Int.from_utf8([43, 52, 50]) == Ok(42)
@@ -168,10 +173,11 @@ Int : [Pos(Nat), NegSucc(Nat)].(
     if exponent % 2 == 0 then Pos(magnitude) else neg(Pos(magnitude))
   )
   expect (-3).pow(3) == -27
-  expect (-3).pow(0) == 1
   expect (-2).pow(4) == 16
-  expect Int.of_nat(3).pow(3) == 27
   expect Int.zero.pow(0) == 1
+
+  expect (-3).pow(0) == 1
+  expect Int.of_nat(3).pow(3) == 27
   expect (-1).pow(1000001) == -1
 
   # Compares two integers in the order of the number line.

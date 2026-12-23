@@ -24,9 +24,10 @@ export {
 permutations : (List(a), Nat) -> List(List(a))
 permutations(xs, k) -> generate(xs, k, Once, AnyOrder)
 expect permutations([1, 2, 3], 2) == [[1, 2], [1, 3], [2, 1], [2, 3], [3, 1], [3, 2]]
-expect permutations(["a", "b", "c"], 3).size() == 6
 expect permutations([1, 2], 3) == []
 expect permutations([1, 2], 0) == [[]]
+
+expect permutations(["a", "b", "c"], 3).size() == 6
 
 # Returns every ordered pair of elements at two different positions of the
 # list.
@@ -48,9 +49,11 @@ expect permutations2([1]) == []
 combinations : (List(a), Nat) -> List(List(a))
 combinations(xs, k) -> generate(xs, k, Once, InOrder)
 expect combinations([1, 2, 3, 4], 2) == [[1, 2], [1, 3], [1, 4], [2, 3], [2, 4], [3, 4]]
-expect combinations([1, 2, 3, 4], 3).size() == 4
+expect combinations([2, 1, 1], 2) == [[2, 1], [2, 1], [1, 1]]
 expect combinations([1, 2], 3) == []
 expect combinations([1, 2], 0) == [[]]
+
+expect combinations([1, 2, 3, 4], 3).size() == 4
 
 # Returns every unordered pair of elements at two different positions of the
 # list, in the list's order.
@@ -60,9 +63,10 @@ expect combinations([1, 2], 0) == [[]]
 combinations2 : List(a) -> List((a, a))
 combinations2(xs) -> pairs_onto(xs, [])
 expect combinations2([1, 2, 3]) == [(1, 2), (1, 3), (2, 3)]
-expect combinations2([1, 2, 3, 4]).count(|(a, b)| a + b == 5) == 2
 expect combinations2([1]) == []
 expect combinations2([1, 1]) == [(1, 1)]
+
+expect combinations2([1, 2, 3, 4]).count(|(a, b)| a + b == 5) == 2
 
 # Returns every unordered triple of elements at three different positions of
 # the list, in the list's order.
@@ -95,9 +99,11 @@ expect combinations_with_replacement([1], 3) == [[1, 1, 1]]
 product : (List(a), Nat) -> List(List(a))
 product(xs, k) -> generate(xs, k, Reused, AnyOrder)
 expect product([0, 1], 2) == [[0, 0], [0, 1], [1, 0], [1, 1]]
+expect product([], 2) == []
+expect product([0, 1], 0) == [[]]
+
 expect product([0, 1], 3).size() == 8
 expect product(['L', 'R'], 1) == [['L'], ['R']]
-expect product([0, 1], 0) == [[]]
 
 # Pairs each element of the first list with each element of the second.
 #

@@ -54,8 +54,9 @@ Str : List(U8).(
   pad_start : (Str, Nat) -> Str
   pad_start(text, width) -> " ".repeat(width - scalars(text)).concat(text)
   expect "7".pad_start(3) == "  7"
-  expect "abcde".pad_start(3) == "abcde"
   expect "é".pad_start(2) == " é"
+  expect "e\u{301}".pad_start(2) == "e\u{301}"
+  expect "abcde".pad_start(3) == "abcde"
 
   # Pads the end of the text with spaces to a width in Unicode scalars.
   #
@@ -65,8 +66,10 @@ Str : List(U8).(
   pad_end(text, width) -> text.concat(" ".repeat(width - scalars(text)))
   expect "ab".pad_end(4) == "ab  "
   expect "é".pad_end(2) == "é "
-  expect "🦌".pad_end(2) == "🦌 "
+  expect "e\u{301}".pad_end(2) == "e\u{301}"
   expect "abc".pad_end(2) == "abc"
+
+  expect "🦌".pad_end(2) == "🦌 "
 
   # Cutting and matching below go byte by byte, and are sound for text
   # anyway: no byte continuing a character equals a byte beginning one, so
@@ -88,6 +91,9 @@ Str : List(U8).(
   ends_with : (Str, Str) -> Bool
   ends_with(Str(bytes), Str(suffix)) -> bytes.drop(bytes.size() - suffix.size()) == suffix
   expect "file.txt".ends_with(".txt")
+  expect !"file.txt".ends_with("file")
+  expect "file".ends_with("")
+
   expect "file".ends_with("") & "".ends_with("")
   expect !"".ends_with("é") & !"é".ends_with("bé")
   expect "café🦌".ends_with("é🦌")
@@ -113,12 +119,13 @@ Str : List(U8).(
   drop_suffix(text, _) -> text
   expect "file.txt".drop_suffix(".txt") == "file"
   expect "file".drop_suffix(".txt") == "file"
+  expect "a..".drop_suffix(".") == "a."
+
   expect "".drop_suffix("é") == "" & "".drop_suffix("") == ""
   expect "é".drop_suffix("") == "é" & "é".drop_suffix("bé") == "é"
   expect "café🦌".drop_suffix("é🦌") == "caf"
   expect "é🦌".drop_suffix("é🦌") == ""
   expect "café".drop_suffix("è") == "café"
-  expect "a..".drop_suffix(".") == "a."
 
   # Returns the text without the white space at either end.
   #
@@ -128,33 +135,38 @@ Str : List(U8).(
   trim : Str -> Str
   trim(Str(bytes)) -> Str(trim_end(bytes.drop_while(space)))
   expect "  hi \n".trim() == "hi"
-  expect "\u{a0}hi".trim() == "\u{a0}hi"
   expect "   ".trim() == ""
+  expect "\u{a0}hi".trim() == "\u{a0}hi"
+
   expect "".trim() == ""
   expect " \t\n\r\u{b}\u{c}é \t🦌\u{c}\u{b}\r\n\t ".trim() == "é \t🦌"
   expect " \u{a0}é\u{a0} ".trim() == "\u{a0}é\u{a0}"
 
   # Splits the text at each separator, keeping empty pieces.
   #
-  # There is always one more piece than separators, so empty text gives `[""]`
-  # and a separator at an end gives an empty piece there. An empty separator
-  # leaves the text whole. Separators are matched from the start, without
-  # overlapping.
+  # Matches separators from left to right without overlap. Each match adds
+  # a piece, even at the start or end. Empty text gives `[""]`. An empty
+  # separator leaves the text whole. See also `split_once`.
   split : (Str, Str) -> List(Str)
   split(text, Str([])) -> [text]
   split(Str(bytes), Str([first, *more])) -> split_into(bytes, first, more, [], [])
   expect "a,b,c".split(",") == ["a", "b", "c"]
-  expect "a,,b".split(",") == ["a", "", "b"]
+  expect "a,,b,".split(",") == ["a", "", "b", ""]
   expect "abc".split("") == ["abc"]
+  expect "aaa".split("aa") == ["", "a"]
+
+  expect "a,,b".split(",") == ["a", "", "b"]
   expect "one::two::".split("::") == ["one", "two", ""]
   expect "".split(",") == [""]
   expect ",a,".split(",") == ["", "a", ""]
   expect "x".split(",") == ["x"]
-  expect "aaa".split("aa") == ["", "a"]
   expect "a:b::c:".split("::") == ["a:b", "c:"]
 
   # Splits the text at the first occurrence of the separator.
   # Returns `Error(NotFound)` when the separator is absent or empty.
+  #
+  # The `after` field keeps any later occurrences. Use `split` to separate
+  # all the pieces.
   split_once : (Str, Str) -> Result({before: Str, after: Str}, [NotFound])
   split_once(_, Str([])) -> Error(NotFound)
   split_once(Str(bytes), Str([first, *more])) -> (
@@ -165,21 +177,23 @@ Str : List(U8).(
   expect "a=".split_once("=") == Ok({before: "a", after: ""})
   expect "a".split_once("=") == Error(NotFound)
   expect "a".split_once("") == Error(NotFound)
+
   expect "é🦌x🦌".split_once("🦌") == Ok({before: "é", after: "x🦌"})
   expect "===".split_once("==") == Ok({before: "", after: "="})
   expect "".split_once("=") == Error(NotFound)
   expect "aaab".split_once("aab") == Ok({before: "a", after: ""})
 
-  # Splits the text into lines, each without its line end, `\n` or `\r\n`.
+  # Splits the text into lines and removes each line ending, `\n` or `\r\n`.
   #
-  # A final line end ends the last line rather than beginning an empty one, so
-  # empty text has no lines. A `\r` anywhere else is kept.
+  # A final line ending adds no extra line. Empty text gives `[]`.
+  # A lone `\r` remains part of the line.
   lines : Str -> List(Str)
   lines(Str(bytes)) -> lines_of(bytes)
   expect "one\ntwo\r\nthree\n".lines() == ["one", "two", "three"]
-  expect "".lines() == []
   expect "a\n\n".lines() == ["a", ""]
+  expect "".lines() == []
   expect "a\rb".lines() == ["a\rb"]
+
   expect "a\r".lines() == ["a\r"] & "a\r\r\n".lines() == ["a\r"]
   expect "\n".lines() == [""] & "no end".lines() == ["no end"]
 

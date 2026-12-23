@@ -19,12 +19,13 @@ Nat : [Zero, Succ(Nat)].(
   # Accepts leading zeros. See also `from_utf8`.
   from_str : Str -> Result(Nat, [Malformed])
   from_str(text) -> from_utf8(text.to_utf8())
-  expect [0, 1, 18446744073709551616, 2.pow(200)].all(|n| Nat.from_str(n.inspect()) == Ok(n))
   expect Nat.from_str("007") == Ok(7)
   expect Nat.from_str("+7") == Ok(7)
+  expect Nat.from_str("-1") == Error(Malformed)
+
+  expect [0, 1, 18446744073709551616, 2.pow(200)].all(|n| Nat.from_str(n.inspect()) == Ok(n))
   expect Nat.from_str("+") == Error(Malformed)
   expect Nat.from_str("++7") == Error(Malformed)
-  expect Nat.from_str("-1") == Error(Malformed)
   expect Nat.from_str(" 1") == Error(Malformed)
 
   # Parses a decimal natural from bytes. Returns `Error(Malformed)` unless the
@@ -34,13 +35,15 @@ Nat : [Zero, Succ(Nat)].(
   from_utf8 : List(U8) -> Result(Nat, [Malformed])
   from_utf8(['+', *digits]) -> nat_unsigned(digits)
   from_utf8(digits) -> nat_unsigned(digits)
+  expect Nat.from_utf8(['0', '7']) == Ok(7)
+  expect Nat.from_utf8([]) == Error(Malformed)
+  expect Nat.from_utf8("１２".to_utf8()) == Error(Malformed)
+
   expect [0, 1, 18446744073709551616, 2.pow(200)].all(|n| Nat.from_utf8(n.inspect().to_utf8()) == Ok(n))
   expect Nat.from_utf8([48, 55]) == Ok(7)
   expect Nat.from_utf8([43, 55]) == Ok(7)
   expect Nat.from_utf8([43]) == Error(Malformed)
-  expect Nat.from_utf8([]) == Error(Malformed)
   expect Nat.from_utf8([49, 255]) == Error(Malformed)
-  expect Nat.from_utf8("１２".to_utf8()) == Error(Malformed)
 
   # Returns the natural in `Ok`. This conversion always succeeds.
   #
