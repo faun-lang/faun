@@ -3,37 +3,37 @@
 
 use std::fmt::Write;
 
-use faun_frontend::lex::{self, Kind};
+use faun_frontend::highlight::{self, Class};
 
 use super::Links;
 
 /// `code` as HTML spans. `root` leads from the page to the site's root.
 pub(crate) fn highlight(code: &str, links: &Links, root: &str) -> String {
-    let Ok(tokens) = lex::lex(code) else {
-        return escape(code);
-    };
     let mut html = String::new();
-    let mut at = 0;
-    for token in tokens {
-        let (start, end) = (offset(token.start), offset(token.end));
-        if start < at || start == end {
-            continue;
-        }
-        html.push_str(&gap(&code[at..start]));
-        let text = &code[start..end];
-        match (class(token.kind), links.get(text)) {
-            (Some("type"), Some(href)) => {
+    for (class, text) in highlight::highlight(code) {
+        match (class, links.get(text)) {
+            (Some(Class::Type), Some(href)) => {
                 let _ = write!(html, r#"<a class="type" href="{root}{href}">{text}</a>"#);
             }
             (Some(class), _) => {
+                let class = name(class);
                 let _ = write!(html, r#"<span class="{class}">{}</span>"#, escape(text));
             }
             (None, _) => html.push_str(&escape(text)),
         }
-        at = end;
     }
-    html.push_str(&gap(&code[at..]));
     html
+}
+
+const fn name(class: Class) -> &'static str {
+    match class {
+        Class::Keyword => "keyword",
+        Class::Type => "type",
+        Class::Effect => "effect",
+        Class::Number => "number",
+        Class::String => "string",
+        Class::Comment => "comment",
+    }
 }
 
 /// Escapes text for an HTML element or a quoted attribute.
@@ -49,50 +49,6 @@ pub(crate) fn escape(text: &str) -> String {
         }
     }
     escaped
-}
-
-/// Space between tokens, where a comment runs from `#` to the line's end.
-fn gap(text: &str) -> String {
-    let mut html = String::new();
-    let mut rest = text;
-    while let Some(hash) = rest.find('#') {
-        let end = rest[hash..]
-            .find('\n')
-            .map_or(rest.len(), |length| hash + length);
-        let _ = write!(
-            html,
-            r#"{}<span class="comment">{}</span>"#,
-            escape(&rest[..hash]),
-            escape(&rest[hash..end])
-        );
-        rest = &rest[end..];
-    }
-    html.push_str(&escape(rest));
-    html
-}
-
-const fn class(kind: Kind) -> Option<&'static str> {
-    match kind {
-        Kind::KwIf
-        | Kind::KwThen
-        | Kind::KwElse
-        | Kind::KwIs
-        | Kind::KwReturn
-        | Kind::KwPackage
-        | Kind::KwImport
-        | Kind::KwExport
-        | Kind::KwWhere
-        | Kind::KwExpect => Some("keyword"),
-        Kind::TypeIdent => Some("type"),
-        Kind::EffectIdent => Some("effect"),
-        Kind::Number | Kind::Decimal => Some("number"),
-        Kind::Char | Kind::StrStart | Kind::StrText | Kind::StrEnd => Some("string"),
-        _ => None,
-    }
-}
-
-fn offset(at: u32) -> usize {
-    usize::try_from(at).expect("u32 fits usize")
 }
 
 #[cfg(test)]
