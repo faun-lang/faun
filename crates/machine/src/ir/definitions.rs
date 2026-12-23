@@ -23,7 +23,7 @@ impl InstructionId {
 }
 
 pub(super) struct Definitions<'a> {
-    source: &'a Program,
+    pub(super) source: &'a Program,
     writers: Vec<Option<InstructionId>>,
 }
 
