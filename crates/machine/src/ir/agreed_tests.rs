@@ -169,7 +169,7 @@ fn a_parameter_that_is_one_constant_is_not_passed() {
 struct Rows {
     row: TypeId,
     words: ShapeId,
-    rows: ShapeId,
+    held: ShapeId,
 }
 
 impl Rows {
@@ -177,10 +177,10 @@ impl Rows {
     fn holding(&self, b: &mut Builder<'_>, ty: TypeId, start: u64) -> [ValueId; 2] {
         let [zero, two, start] = [0, 2, start].map(|number| b.constant(Class::Word, number));
         let row = b.buffer_repeat(self.row, two, &[two], self.words);
-        let none = b.buffer_empty(ty, self.rows);
+        let none = b.buffer_empty(ty, self.held);
         b.buffer_append(
             BufferSlice::new(none, zero, zero),
-            self.rows,
+            self.held,
             &[row, start, two],
         )
     }
@@ -189,7 +189,7 @@ impl Rows {
     fn first_start(&self, b: &mut Builder<'_>, [buffer, start]: [ValueId; 2]) -> ValueId {
         b.buffer_field(
             Class::Word,
-            self.rows,
+            self.held,
             BufferPosition::new(buffer, start),
             1,
         )
@@ -208,7 +208,7 @@ fn known_of(build: impl Fn(&mut Builder<'_>, &Rows, [TypeId; 3]) -> ValueId) -> 
         let lists = Rows {
             row,
             words: b.shape(&[Class::Word]),
-            rows: b.shape(&[Class::Buffer(row), Class::Word, Class::Word]),
+            held: b.shape(&[Class::Buffer(row), Class::Word, Class::Word]),
         };
         let answer = build(b, &lists, [rows, others, either]);
         answered = Some(answer);
@@ -280,8 +280,8 @@ fn a_held_list_grown_at_its_end_still_starts_at_zero() {
                 b.buffer_push(row, lists.words, &[two])
             };
             let three = b.constant(Class::Word, 3);
-            let none = BufferSlice::new(b.buffer_empty(rows, lists.rows), zero, zero);
-            let list = b.buffer_append(none, lists.rows, &[row, start, three]);
+            let none = BufferSlice::new(b.buffer_empty(rows, lists.held), zero, zero);
+            let list = b.buffer_append(none, lists.held, &[row, start, three]);
             lists.first_start(b, list)
         });
         assert_eq!(start, known, "{at_end}");

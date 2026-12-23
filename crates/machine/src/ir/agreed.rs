@@ -286,59 +286,55 @@ impl<'a> Facts<'a> {
     /// Follow what `op` reads of a list's elements, or writes to them.
     /// Whether that is all it answers.
     fn list(&mut self, op: &Op, results: &[ValueId]) -> bool {
-        let source = self.source;
-        // One that grows or changes a list in place leaves its start alone,
-        // and one that copies it first starts the copy at zero.
-        let kept_start = |facts: &mut Self, start: ValueId| {
-            facts.reach(results[1], Known::Always(0));
-            facts.reach(results[1], facts.values[start.index()]);
-            true
-        };
-        match *op {
+        let (operands, before_fields, keeps_start) = match *op {
             Op::BufferField {
                 buffer,
                 index,
                 shape,
                 ..
             } => {
-                let index = index as usize;
-                let held = self.held_as(buffer);
-                let written = held.iter().map(|&ty| self.fields.get(&(ty, index)));
-                let known = written
-                    .chain([self.statics.get(&(shape, index))])
-                    .flatten()
-                    .fold(Known::Open, |all, &known| all.meet(known));
-                self.reach(results[0], known);
-                true
-            }
-            Op::BufferPush { operands, .. } => {
-                self.write(results[0], &source.values(operands)[3..]);
-                false
-            }
-            Op::BufferAppend { operands, .. } => {
-                let operands = source.values(operands);
-                self.write(results[0], &operands[3..]);
-                kept_start(self, operands[1])
-            }
-            Op::BufferReplace { operands, .. } => {
-                let operands = source.values(operands);
-                self.write(results[0], &operands[4..]);
-                kept_start(self, operands[1])
-            }
-            Op::BufferReserve { operands, .. } => kept_start(self, source.values(operands)[1]),
-            Op::BufferRepeat { operands, .. } => {
-                self.write(results[0], &source.values(operands)[1..]);
-                false
+                self.reach(results[0], self.field(buffer, shape, index));
+                return true;
             }
             // What is written through an address says nothing of itself.
             Op::BufferAt { buffer, shape, .. } => {
-                for at in 0..source.shaped(shape).len() {
+                for at in 0..self.source.shaped(shape).len() {
                     self.write_field(buffer, at, Known::Varies);
                 }
-                false
+                return false;
             }
-            _ => false,
+            Op::BufferRepeat { operands, .. } => (operands, 1, false),
+            Op::BufferPush { operands, .. } => (operands, 3, false),
+            Op::BufferAppend { operands, .. } => (operands, 3, true),
+            Op::BufferReplace { operands, .. } | Op::BufferReserve { operands, .. } => {
+                (operands, 4, true)
+            }
+            _ => return false,
+        };
+        let operands = self.source.values(operands);
+        self.write(results[0], &operands[before_fields..]);
+        if keeps_start {
+            self.keep_start(results[1], operands[1]);
         }
+        keeps_start
+    }
+
+    /// A list grown or changed in place starts where it did, and one copied
+    /// first starts at zero.
+    fn keep_start(&mut self, result: ValueId, start: ValueId) {
+        self.reach(result, Known::Always(0));
+        self.reach(result, self.values[start.index()]);
+    }
+
+    /// What is written to the field `index` of `buffer`'s elements.
+    fn field(&self, buffer: ValueId, shape: ShapeId, index: u32) -> Known {
+        let index = usize::try_from(index).expect("a field of a shape");
+        let held = self.held_as(buffer);
+        let written = held.iter().map(|&ty| self.fields.get(&(ty, index)));
+        written
+            .chain([self.statics.get(&(shape, index))])
+            .flatten()
+            .fold(Known::Open, |all, &known| all.meet(known))
     }
 
     /// The types `buffer` may have been built as.
