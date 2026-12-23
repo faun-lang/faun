@@ -172,7 +172,10 @@ impl<'a> Checker<'a> {
         self.close_parameters(functions, &monotypes)?;
         self.check_results(functions, &monotypes)?;
         let bounds = self.component_bounds(functions, marks)?;
-        let fixed = self.fixed(&names);
+        // What waits on a top-level value is decided by its uses, not by each
+        // call.
+        let mut fixed = self.fixed(&names);
+        fixed.extend(self.held_variables(self.work.pending_methods.len()));
         self.generalize_component(functions, methods, &monotypes, bounds, &fixed);
         Ok(())
     }
