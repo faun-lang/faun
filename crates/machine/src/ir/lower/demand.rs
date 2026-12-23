@@ -1,5 +1,5 @@
 use crate::ir::data_layout::{Aggregate, Cause, aggregate, by_value_sum, flat_product, represent};
-use barb::flow::reached;
+use barb::flow::reachable;
 
 use super::tagged_text::{DenseTag, DenseTags, Fields, TextSlot, ordered_leaves};
 use super::typing::{Declared, Typing};
@@ -504,7 +504,11 @@ impl<'a> Demand<'a> {
         let SumSlots { scalars, slots } =
             self.sum_slots(ctors, if text == 0 { &[] } else { &layouts })?;
         by_value_sum(1 + scalars.len() + slots.iter().map(Vec::len).sum::<usize>() + 3 * text)?;
-        let mut leaves = vec![Class::Bounded(tag_bounds(self.program, self.facts, ctors))];
+        let most = u64::try_from(ctors.len() - 1).expect("a sane constructor count");
+        let mut leaves = vec![Class::Bounded(barb::Bounds {
+            low: 0,
+            high: Some(most),
+        })];
         leaves.extend(scalars);
         for carried in slots.iter().flatten() {
             leaves.push(match carried[0] {
@@ -541,9 +545,6 @@ impl<'a> Demand<'a> {
         // claim.
         let mut joined = SumSlots::default();
         for (arm, &ctor) in ctors.iter().enumerate() {
-            if layouts.is_empty() && !self.facts.is_built(ctor) {
-                continue;
-            }
             let mut next = ArmSlots {
                 joined: &mut joined,
                 scalar: 0,
@@ -620,7 +621,7 @@ impl<'a> Demand<'a> {
                 barb::Expr::Match(scrutinee, arms) => {
                     mark_parameter(scrutinee, found);
                     let mut returns = false;
-                    for arm in reached(self.program, self.facts, expr, arms) {
+                    for arm in reachable(self.program, arms, self.facts.scrutinee_bounds(expr)) {
                         returns |= self.demanded_parameters(arm.body, takes, found);
                     }
                     if !returns {
@@ -658,7 +659,7 @@ impl<'a> Demand<'a> {
             }
             barb::Expr::Match(_, arms) => {
                 let mut returns = false;
-                for arm in reached(self.program, self.facts, expr, arms) {
+                for arm in reachable(self.program, arms, self.facts.scrutinee_bounds(expr)) {
                     for &ty in self.program.fields(arm.ctor) {
                         self.type_(ty)?;
                     }
@@ -675,23 +676,6 @@ impl<'a> Demand<'a> {
 fn mark_parameter(atom: barb::Atom, found: &mut [bool]) {
     if let Some(used) = found.get_mut(atom.0.index()) {
         *used = true;
-    }
-}
-
-/// The tags of the constructors the program builds.
-fn tag_bounds(
-    program: &barb::Program,
-    facts: &barb::Facts,
-    ctors: &[barb::CtorId],
-) -> barb::Bounds {
-    let mut built = ctors
-        .iter()
-        .filter(|&&ctor| facts.is_built(ctor))
-        .map(|&ctor| u64::from(program.tag(ctor)));
-    let low = built.next().unwrap_or(0);
-    barb::Bounds {
-        low,
-        high: Some(built.next_back().unwrap_or(low)),
     }
 }
 

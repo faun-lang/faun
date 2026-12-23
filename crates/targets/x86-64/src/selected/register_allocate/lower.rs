@@ -19,7 +19,7 @@ use faun_machine::ir::byte_lanes::{Chunk, Step};
 use faun_machine::ir::{Direction, Line, Offset, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::parallel_copy::{self, CopySource, MovePlan};
-use faun_regalloc::registers::{SpillSlot, successors};
+use faun_regalloc::registers::SpillSlot;
 use faun_regalloc::selection::{Lends, Machine as _};
 use faun_regalloc::{FrameOrder, FunctionId};
 
@@ -241,7 +241,6 @@ impl<'a> Lowering<'a> {
         for function in self.selected.functions.iter().rev() {
             starts[function.entry.index()] = Some(*function);
         }
-        let continues = self.continues();
         for (at, &id) in self.order.iter().enumerate() {
             let layout = &self.liveness.blocks[id.index()];
             let block = self.selected.blocks[layout.block];
@@ -253,10 +252,8 @@ impl<'a> Lowering<'a> {
             };
             let next = self.order.get(at + 1).copied();
             self.out.asm.write_at(Line::default());
-            if !continues[layout.block.index()] {
-                self.out.asm.bind(self.block_labels[layout.block.index()]);
-                self.out.forget_all();
-            }
+            self.out.asm.bind(self.block_labels[layout.block.index()]);
+            self.out.forget_all();
             self.pending_condition = None;
             if let Some(function) = starts[layout.block.index()] {
                 let label = self.block_labels[layout.block.index()];
@@ -294,32 +291,6 @@ impl<'a> Lowering<'a> {
             self.system.exit(&mut self.out);
         }
         self.out.asm.finish()
-    }
-
-    /// Whether each block only continues the one written before it, whose
-    /// jump is the one way in, so what is known at its end still holds.
-    fn continues(&self) -> Vec<bool> {
-        let mut entered = vec![0_usize; self.selected.blocks.len()];
-        for function in &self.selected.functions {
-            entered[function.entry.index()] += 1;
-        }
-        for &id in self.order {
-            for target in successors(self.selected.blocks[id].terminator)
-                .into_iter()
-                .flatten()
-            {
-                entered[target.index()] += 1;
-            }
-        }
-        let mut continues = vec![false; entered.len()];
-        for pair in self.order.windows(2) {
-            if let Terminator::Jump { target, .. } = self.selected.blocks[pair[0]].terminator
-                && target == pair[1]
-            {
-                continues[target.index()] = entered[target.index()] == 1;
-            }
-        }
-        continues
     }
 
     /// Whether a block written selects `raw`.

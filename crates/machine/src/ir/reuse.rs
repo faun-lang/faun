@@ -473,7 +473,7 @@ impl<'a> Wanted<'a> {
 }
 
 /// The regions an instruction holds.
-pub(super) fn regions(op: &Op) -> impl Iterator<Item = RegionId> {
+fn regions(op: &Op) -> impl Iterator<Item = RegionId> {
     let held = match *op {
         Op::If {
             then_region,

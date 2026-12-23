@@ -331,96 +331,11 @@ fn chooses_limits_after_a_guarded_read_without_speculating_the_load() {
     }
 }
 
-/// Two bits read from a table, and whether a branch on the first returns the
-/// second, or `other` of it, with a branch left to test the result or not.
-fn matched(other: fn(&mut Builder, ValueId) -> ValueId, then_tested: bool) -> Program {
-    let bit = Class::fixed(1);
-    let (mut p, main) = Program::new_with_params("main", &[("a", Class::Word), ("b", Class::Word)]);
-    let table = p.global(&every_byte());
-    p.define(main, |b, args| {
-        let result = looped(b, Class::Word, |b| {
-            let [first, second] = [args[0], args[1]].map(|at| {
-                let byte = loaded(b, table, at);
-                b.convert(bit, byte)
-            });
-            let zero = b.constant(bit, 0);
-            let is_zero = b.compare(Relation::Equal, first, zero);
-            let chosen = b.if_(
-                is_zero,
-                &[bit],
-                |b| {
-                    let other = other(b, second);
-                    b.yield_(&[other]);
-                },
-                |b| b.yield_(&[second]),
-            )[0];
-            if !then_tested {
-                return b.convert(Class::Word, chosen);
-            }
-            let is_zero = b.compare(Relation::Equal, chosen, zero);
-            b.if_(
-                is_zero,
-                &[Class::Word],
-                |b| {
-                    let five = b.constant(Class::Word, 5);
-                    b.yield_(&[five]);
-                },
-                |b| b.yield_(&[args[1]]),
-            )[0]
-        });
-        b.ret(&[result]);
-    });
-    p
-}
-
-fn opposite(b: &mut Builder, value: ValueId) -> ValueId {
-    let one = b.constant(Class::fixed(1), 1);
-    let is_one = b.compare(Relation::Equal, value, one);
-    b.if_(
-        is_one,
-        &[Class::fixed(1)],
-        |b| {
-            let zero = b.constant(Class::fixed(1), 0);
-            b.yield_(&[zero]);
-        },
-        |b| {
-            let one = b.constant(Class::fixed(1), 1);
-            b.yield_(&[one]);
-        },
-    )[0]
-}
-
 fn branches(p: &Program) -> usize {
     p.bodies()
         .flat_map(|body| p.walk_within(body))
         .filter(|(op, _)| matches!(op, Op::If { .. }))
         .count()
-}
-
-/// A branch on the result is then on numbers that were loaded, so it is
-/// chosen too.
-#[test]
-fn compares_two_bits_without_a_branch() {
-    for tested in [false, true] {
-        let p = matched(opposite, tested);
-        let chosen = choose(&p);
-        validate(&chosen).unwrap();
-        assert_eq!(branches(&chosen), 0, "{tested}");
-        for (first, second) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-            assert_eq!(
-                returned(&chosen, &[first, second]),
-                returned(&p, &[first, second])
-            );
-        }
-    }
-}
-
-/// Where an arm returns a constant, the branch reaches what tests the result
-/// without the second bit.
-#[test]
-fn keeps_a_branch_a_later_branch_follows() {
-    let p = matched(|b, _| b.constant(Class::fixed(1), 0), true);
-    assert_eq!(branches(&choose(&p)), 2);
 }
 
 /// Loads the byte at the program's argument and answers what `body` makes

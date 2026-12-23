@@ -83,6 +83,29 @@ struct Dividend {
 }
 
 impl Simplify<'_> {
+    // Adding the same offset preserves order if neither sum can wrap.
+    pub(super) fn offset_sum(&self, value: ValueId) -> Option<(ValueId, u64)> {
+        let (
+            Op::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            },
+            class,
+        ) = self.wrote.typed(value)?
+        else {
+            return None;
+        };
+        let (base, by) = if let Some(by) = self.number(right) {
+            (left, by)
+        } else {
+            (right, self.number(left)?)
+        };
+        let bits = class.width()?;
+        (self.wrote.source.class(base).width()? < bits && by <= 1 << (bits - 1))
+            .then_some((base, by))
+    }
+
     /// A number known before the program runs, converted: the number the
     /// conversion keeps, known for whatever reads it, and written as a
     /// constant where it is read as a word.

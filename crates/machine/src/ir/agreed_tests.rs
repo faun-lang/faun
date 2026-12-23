@@ -1,8 +1,8 @@
-use super::agreed::{Constant, agreed, agreed_fields, agreed_params};
+use super::agreed::{agreed, agreed_fields};
 use super::test_support::returned;
 use super::{
-    Binary, BufferPosition, BufferSlice, Builder, Class, Holds, Known, KnownLeaves, ListForm, Op,
-    Program, Relation, ShapeId, TypeId, ValueId, settle_constants, validate,
+    Binary, BufferPosition, BufferSlice, Builder, Class, Holds, ListForm, Op, Program, Relation,
+    ShapeId, TypeId, ValueId, settle_constants, validate,
 };
 
 /// How many sums in `p` read the constant `number`.
@@ -215,10 +215,7 @@ fn known_of(build: impl Fn(&mut Builder<'_>, &Rows, [TypeId; 3]) -> ValueId) -> 
         b.ret(&[answer]);
     });
     validate(&p).unwrap();
-    agreed_fields(&p)[answered.unwrap().index()].map(|constant| match constant {
-        Constant::Number(number) => number,
-        Constant::Object(_) => panic!("a start is a number"),
-    })
+    agreed_fields(&p)[answered.unwrap().index()]
 }
 
 #[test]
@@ -288,132 +285,5 @@ fn a_held_list_grown_at_its_end_still_starts_at_zero() {
             lists.first_start(b, list)
         });
         assert_eq!(start, known, "{at_end}");
-    }
-}
-
-/// Two calls of a function that reads a list at its start and adds the
-/// list's length and a number. Both pass 3 as the length, 0 as the start and
-/// one table, the second `table` instead, and it passes `last` as the number.
-fn reading_a_table(table: u64, last: u64) -> Program {
-    let (mut p, main) = Program::new("main");
-    let row = p.declare_type("Row", Holds::Elements(ListForm::Slice));
-    let shape = p.shape(&[Class::Word]);
-    let word = Class::Word;
-    let read = p.declare("read", &[Class::Buffer(row), word, word, word], &[word]);
-    p.define(read, |b, given| {
-        let first = BufferPosition::new(given[0], given[1]);
-        let first = b.buffer_field(word, shape, first, 0);
-        let sum = b.binary(Binary::Add, first, given[2]);
-        let sum = b.binary(Binary::Add, sum, given[3]);
-        b.ret(&[sum]);
-    });
-    p.define(main, |b, _| {
-        let answers = [(5, 7), (table, last)].map(|(held, number)| {
-            let table = Known {
-                tag: None,
-                shape,
-                count: 3,
-                leaves: KnownLeaves::numbers(&[held, 0, 0]),
-            };
-            let table = b.known(table, row);
-            let [zero, three, number] = [0, 3, number].map(|number| b.constant(word, number));
-            b.call_one(read, &[table, zero, three, number])
-        });
-        let sum = b.binary(Binary::Add, answers[0], answers[1]);
-        b.ret(&[sum]);
-    });
-    validate(&p).unwrap();
-    p
-}
-
-/// A list's start and length stay with its buffer, where legalization looks
-/// for them.
-#[test]
-fn a_parameter_every_call_passes_one_constant_is_read_as_it() {
-    for (table, last, read) in [
-        (5, 7, [true; 4]),
-        (5, 8, [true, true, true, false]),
-        (6, 7, [false, false, false, true]),
-    ] {
-        let source = reading_a_table(table, last);
-        let settled = agreed_params(&source).unwrap();
-        validate(&settled).unwrap();
-        assert_eq!(
-            returned(&settled, settled.entry()),
-            returned(&source, source.entry())
-        );
-        let body = settled.functions[super::FunctionId::at(1)].body().unwrap();
-        let uses = settled.use_counts();
-        let params = settled.values(settled.region(body).params);
-        let unread: Vec<_> = params.iter().map(|at| uses[at.index()] == 0).collect();
-        assert_eq!(unread, read, "{table} {last}");
-    }
-}
-
-/// A function answering one table, its start and `length`, and the sum of
-/// that length and a first element read from what it answers.
-fn answering_a_table(length: u64, recursive: bool) -> Program {
-    let (mut p, main) = Program::new("main");
-    let row = p.declare_type("Row", Holds::Elements(ListForm::Slice));
-    let shape = p.shape(&[Class::Word]);
-    let word = Class::Word;
-    let list = [Class::Buffer(row), word, word];
-    let answer = p.declare("answer", &[word], &list);
-    p.define(answer, |b, given| {
-        let [zero, one, three, length] = [0, 1, 3, length].map(|number| b.constant(word, number));
-        let table = Known {
-            tag: None,
-            shape,
-            count: 3,
-            leaves: KnownLeaves::numbers(&[5, 0, 0]),
-        };
-        let table = b.known(table, row);
-        let done = b.compare(Relation::Equal, given[0], zero);
-        b.exit_if(done, |b| b.ret(&[table, zero, three]));
-        if recursive {
-            let less = b.binary(Binary::Sub, given[0], one);
-            let answered = b.call(answer, &[less]);
-            b.ret(&answered);
-        } else {
-            b.ret(&[table, zero, length]);
-        }
-    });
-    p.define(main, |b, _| {
-        let sums = [0, 2].map(|given| {
-            let given = b.constant(word, given);
-            let answered = b.call(answer, &[given]);
-            let first = BufferPosition::new(answered[0], answered[1]);
-            let first = b.buffer_field(word, shape, first, 0);
-            b.binary(Binary::Add, first, answered[2])
-        });
-        let sum = b.binary(Binary::Add, sums[0], sums[1]);
-        b.ret(&[sum]);
-    });
-    validate(&p).unwrap();
-    p
-}
-
-#[test]
-fn a_result_every_return_answers_with_one_constant_is_read_as_it() {
-    for (length, recursive, expected) in [
-        (3, false, [false; 3]),
-        (3, true, [false; 3]),
-        (2, false, [false, false, true]),
-    ] {
-        let source = answering_a_table(length, recursive);
-        let settled = agreed_params(&source).unwrap();
-        validate(&settled).unwrap();
-        assert_eq!(
-            returned(&settled, settled.entry()),
-            returned(&source, source.entry())
-        );
-        let uses = settled.use_counts();
-        let main = settled.functions[settled.entry()].body().unwrap();
-        for (op, results) in settled.walk(main) {
-            if matches!(op, Op::Call { .. }) {
-                let reads: Vec<_> = results.iter().map(|at| uses[at.index()] > 0).collect();
-                assert_eq!(reads, expected, "{length} {recursive}");
-            }
-        }
     }
 }

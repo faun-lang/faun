@@ -1922,33 +1922,30 @@ fn a_positive_difference_keeps_its_bounded_subtraction() {
         high: Some(16),
     });
     let (mut p, main) = test_support::program("main");
-    let past = p.declare("past", &[Class::Word; 2], &[Class::Word]);
-    p.define(past, |b, sides| {
+    let sides = p.declare("sides", &[], &[Class::Word; 2]);
+    p.define(sides, |b, _| {
+        let left = b.constant(Class::Word, 1016);
+        let right = b.constant(Class::Word, 1000);
+        b.ret(&[left, right]);
+    });
+    p.define(main, |b, _| {
+        let sides = b.call(sides, &[]);
         let result = b.binary_at(class, Binary::Monus, sides[0], sides[1]);
         let result = b.convert(Class::Word, result);
         b.ret(&[result]);
     });
-    p.define(main, |b, _| {
-        let results = [[1016, 1000], [1003, 1001]].map(|sides| {
-            let sides = sides.map(|side| b.constant(Class::Word, side));
-            b.call_one(past, &sides)
-        });
-        let sum = b.binary(Binary::Add, results[0], results[1]);
-        b.ret(&[sum]);
-    });
     let held = super::optimize_lowered(&p, 64);
-    let body = held.function(past).body().unwrap();
-    let kept = held.walk(body).any(|(op, results)| {
-        matches!(
+    assert_eq!(
+        count_at(&held, |op, result| matches!(
             op,
             Op::Binary {
                 op: Binary::Monus,
                 ..
             }
-        ) && held.class(results[0]) == class
-    });
-    assert!(kept);
-    assert_eq!(returns(&held), BigUint::from(18u8));
+        ) && result == class),
+        1
+    );
+    assert_eq!(returns(&held), BigUint::from(16u8));
 }
 
 /// A shift and a sum of numbers no bits wide are the constant zero, which
@@ -2521,81 +2518,6 @@ fn cancels_matching_offsets_only_when_both_sums_fit() {
                 }
             )),
             adds
-        );
-    }
-}
-
-/// `x + 1 < 2` where `x` is at most `high`: past 254 the sum may wrap.
-#[test]
-fn compares_past_a_constant_only_where_the_sum_fits() {
-    for (high, adds) in [(127, 0), (255, 1)] {
-        let (mut p, main) = test_support::program("main");
-        p.define(main, |b, _| {
-            let byte = Class::fixed(8);
-            let bounds = Bounds {
-                low: 0,
-                high: Some(high),
-            };
-            let x = unknown(b, Class::Bounded(bounds), 1);
-            let [one, two] = [1, 2].map(|number| b.constant(byte, number));
-            let sum = b.binary_at(byte, Binary::Add, x, one);
-            let less = b.compare(Relation::Less, sum, two);
-            b.ret(&[less]);
-        });
-        assert_eq!(count_op(&settled(&p), Binary::Add), adds, "{high}");
-    }
-}
-
-/// `(x + 3 * y) - 2 * y` is `x + y` at a width no sum before it wraps
-/// sooner than.
-#[test]
-fn drops_the_terms_two_sums_share() {
-    for (inner, differences) in [(Class::fixed(8), 0), (Class::fixed(4), 1)] {
-        let (mut p, main) = test_support::program("main");
-        p.define(main, |b, _| {
-            let byte = Class::fixed(8);
-            let x = unknown(b, Class::fixed(2), 1);
-            let y = unknown(b, Class::fixed(2), 2);
-            let [two, three] = [2, 3].map(|number| b.constant(inner, number));
-            let more = b.binary_at(inner, Binary::Mul, y, three);
-            let less = b.binary_at(inner, Binary::Mul, y, two);
-            let sum = b.binary_at(inner, Binary::Add, x, more);
-            let difference = b.binary_at(byte, Binary::Sub, sum, less);
-            b.ret(&[difference]);
-        });
-        assert_eq!(count_op(&settled(&p), Binary::Sub), differences);
-    }
-}
-
-/// An element of a list written in the program is that number, where which
-/// element is known too.
-#[test]
-fn reads_a_known_element_of_a_static_list() {
-    use super::test_support::BUFFERS;
-    for (at, reads) in [(Some(2), 0), (None, 1)] {
-        let (mut p, main) = test_support::program("main");
-        p.define(main, |b, _| {
-            let shape = b.shape(&[Class::Word]);
-            let list = b.known(
-                super::Known {
-                    tag: None,
-                    shape,
-                    count: 3,
-                    leaves: super::KnownLeaves::numbers(&[3, 1, 4]),
-                },
-                BUFFERS,
-            );
-            let at = match at {
-                Some(at) => b.constant(Class::Word, at),
-                None => opaque(b, 2),
-            };
-            let element =
-                b.buffer_field(Class::Word, shape, super::BufferPosition::new(list, at), 0);
-            b.ret(&[element]);
-        });
-        assert_eq!(
-            count(&settled(&p), |op| matches!(op, Op::BufferField { .. })),
-            reads
         );
     }
 }
@@ -3330,163 +3252,6 @@ fn a_length_less_a_number_is_below_the_length() {
     }
 }
 
-/// The number a remainder by `size` is taken by.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Divisor {
-    Size,
-    LowBits,
-    Another,
-}
-
-/// Whether `at` modulo a divisor is below `size`, asked as `asked` does.
-fn remainder_within(asked: Relation, at: u64, size: u64, by: Divisor) -> Program {
-    let (mut p, main) = test_support::program("main");
-    p.define(main, |b, _| {
-        let whole = unknown(b, Class::Word, size);
-        let divisor = match by {
-            Divisor::Size => b.fit_word(Class::fixed(12), whole),
-            Divisor::LowBits => b.convert(Class::fixed(8), whole),
-            Divisor::Another => unknown(b, Class::fixed(12), size),
-        };
-        let at = unknown(b, Class::fixed(12), at);
-        let at = b.binary_at(Class::fixed(12), Binary::Mod, at, divisor);
-        let answer = if asked == Relation::Less {
-            b.compare(Relation::Less, at, whole)
-        } else {
-            let left = b.binary_at(Class::Word, Binary::Monus, whole, at);
-            let zero = b.constant(Class::Word, 0);
-            b.compare(Relation::Equal, left, zero)
-        };
-        b.ret(&[answer]);
-    });
-    p
-}
-
-/// A remainder is below its divisor but where that is 0, so whether it is
-/// asks nothing of the remainder. A size cut to its low bits, as 256 is to
-/// 0, is another divisor.
-#[test]
-fn a_remainder_is_below_its_divisor_unless_that_is_zero() {
-    for asked in [Relation::Less, Relation::Equal] {
-        for (at, size) in [(7, 0), (7, 5), (3, 5), (0, 1), (300, 256), (3, 256)] {
-            for by in [Divisor::Size, Divisor::LowBits, Divisor::Another] {
-                let source = remainder_within(asked, at, size, by);
-                let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
-                let held = super::prune::prune(&held);
-                assert_eq!(returns(&held), returns(&source), "{at} {size} {by:?}");
-                let divides = count(&held, |op| {
-                    matches!(
-                        op,
-                        Op::Binary {
-                            op: Binary::Mod,
-                            ..
-                        }
-                    )
-                });
-                assert_eq!(
-                    divides,
-                    usize::from(by != Divisor::Size),
-                    "{at} {size} {by:?}"
-                );
-            }
-        }
-    }
-}
-
-/// The word `asked` answers where `guard` holds, and seven where not.
-fn under(
-    b: &mut super::Builder,
-    guard: ValueId,
-    asked: impl FnOnce(&mut super::Builder) -> ValueId,
-) -> ValueId {
-    b.if_(
-        guard,
-        &[Class::Word],
-        |b| {
-            let answer = asked(b);
-            let answer = b.convert(Class::Word, answer);
-            b.yield_(&[answer]);
-        },
-        |b| {
-            let missed = b.constant(Class::Word, 7);
-            b.yield_(&[missed]);
-        },
-    )[0]
-}
-
-/// Under `at + by < len`, whether `from + by` is below it too, where a
-/// branch found `from < at` or, for `ordered` false, `from < len`.
-fn sum_from_before(from: u64, at: u64, ordered: bool) -> Program {
-    let (mut p, main) = test_support::program("main");
-    p.define(main, |b, _| {
-        let [from, at, by, len] = [from, at, 2, 10].map(|number| unknown(b, SMALL, number));
-        let before = b.compare(Relation::Less, from, if ordered { at } else { len });
-        let result = under(b, before, |b| {
-            let reach = b.binary_at(SUMMED, Binary::Add, at, by);
-            let within = b.compare(Relation::Less, reach, len);
-            under(b, within, |b| {
-                let reach = b.binary_at(SUMMED, Binary::Add, from, by);
-                b.compare(Relation::Less, reach, len)
-            })
-        });
-        b.ret(&[result]);
-    });
-    p
-}
-
-/// Under `at + 4 < len`, whether the low bits of `at`, as many as `len`
-/// has for `held` of its class, are below `len`.
-fn low_bits_of_a_guarded_number(at: u64, held: Class) -> Program {
-    let wide = Class::Bounded(Bounds {
-        low: 0,
-        high: Some(4000),
-    });
-    let (mut p, main) = test_support::program("main");
-    p.define(main, |b, _| {
-        let (at, len) = (unknown(b, wide, at), unknown(b, held, 900));
-        let four = b.constant(wide, 4);
-        let reach = b.binary_at(Class::fixed(13), Binary::Add, at, four);
-        let within = b.compare(Relation::Less, reach, len);
-        let result = under(b, within, |b| {
-            let low = b.convert(SMALL, at);
-            b.compare(Relation::Less, low, len)
-        });
-        b.ret(&[result]);
-    });
-    p
-}
-
-/// How many comparisons of `source` a branch above answers.
-fn answered(source: &Program) -> usize {
-    let held = super::simplify::simplify(source, super::Optimization::Unspecified);
-    let held = super::prune::prune(&held);
-    assert_eq!(returns(&held), returns(source));
-    let compares = |p: &Program| count(p, |op| matches!(op, Op::Compare { .. }));
-    compares(source) - compares(&held)
-}
-
-#[test]
-fn a_sum_from_before_a_guarded_one_is_within_too() {
-    for (from, at) in [(3, 7), (3, 8), (7, 3), (9, 8), (0, 1)] {
-        let ordered = answered(&sum_from_before(from, at, true));
-        let apart = answered(&sum_from_before(from, at, false));
-        assert_eq!(ordered, apart + 1, "{from} {at}");
-    }
-}
-
-#[test]
-fn the_low_bits_of_a_number_a_guard_found_to_fit_are_the_number() {
-    let wide = Class::Bounded(Bounds {
-        low: 0,
-        high: Some(4000),
-    });
-    for at in [0, 895, 896, 1500, 3000] {
-        let fits = answered(&low_bits_of_a_guarded_number(at, SMALL));
-        let may_not = answered(&low_bits_of_a_guarded_number(at, wide));
-        assert_eq!(fits, may_not + 1, "{at}");
-    }
-}
-
 /// Under `at + by < 10`, whether a sum worked out there is below ten too:
 /// `at + by` again where `repeated`, and `at + 6` where not.
 fn sum_worked_out_again(at: u64, by: u64, repeated: bool) -> Program {
@@ -3518,8 +3283,14 @@ fn sum_worked_out_again(at: u64, by: u64, repeated: bool) -> Program {
 #[test]
 fn a_sum_worked_out_again_is_the_sum_a_guard_compared() {
     for (at, by) in [(3, 4), (6, 2), (6, 4), (50, 50)] {
-        let again = answered(&sum_worked_out_again(at, by, true));
-        let other = answered(&sum_worked_out_again(at, by, false));
-        assert_eq!(again, other + 1, "{at} {by}");
+        let answered = |repeated| {
+            let source = sum_worked_out_again(at, by, repeated);
+            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+            let held = super::prune::prune(&held);
+            assert_eq!(returns(&held), returns(&source), "{at} {by}");
+            count(&source, |op| matches!(op, Op::Compare { .. }))
+                - count(&held, |op| matches!(op, Op::Compare { .. }))
+        };
+        assert_eq!(answered(true), answered(false) + 1, "{at} {by}");
     }
 }

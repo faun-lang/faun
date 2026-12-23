@@ -9,19 +9,13 @@
 //! The test may have narrowed a number the arm it would now run without
 //! computes, so each is computed in a word, which wraps where it does not
 //! fit. Only the number chosen has to be right, and that one fits.
-//!
-//! A branch between a bit and its opposite needs no choice: see [`bits`].
 
 use barb::Bounds;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use bits::Bit;
-
 use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Exit, Op, Program, RegionId, Relation, ValueId, WordWidth};
-
-mod bits;
 
 /// The most operations an arm may compute, besides constants and
 /// conversions, and still be run on a path that would not have run it.
@@ -47,16 +41,13 @@ fn choose_innermost(program: &Program) -> Option<Program> {
     let defined = program.definitions();
     let tested = tested(program, &defined);
     let looped = looped(program);
-    let bits = bits::bits(program, &defined, &looped, &tested);
     let chosen = chosen(program, &defined, &looped, &tested);
-    if chosen.is_empty() && bits.is_empty() {
+    if chosen.is_empty() {
         return None;
     }
-    let kept: HashSet<ValueId> = bits.values().flat_map(|bit| bit.reads()).collect();
     let reads = program.use_counts();
     let moved = chosen
         .iter()
-        .filter(|condition| !kept.contains(condition))
         .filter_map(|&condition| {
             let op @ Op::Compare { .. } = defined.op(condition)? else {
                 return None;
@@ -68,15 +59,8 @@ fn choose_innermost(program: &Program) -> Option<Program> {
         defined,
         moved,
         chosen,
-        bits,
     };
-    let chosen = rewrite::rebuild(program, &mut pass);
-    // The matches a bit was read through may have no other reader.
-    Some(if pass.bits.is_empty() {
-        chosen
-    } else {
-        super::prune(&chosen)
-    })
+    Some(rewrite::rebuild(program, &mut pass))
 }
 
 /// The conditions of the `If`s to choose: in a loop, testing what was
@@ -277,8 +261,6 @@ struct Choices<'a> {
     moved: HashMap<ValueId, Op>,
     /// The conditions of the `If`s to choose.
     chosen: HashSet<ValueId>,
-    /// The results of the `If`s that are bits.
-    bits: HashMap<ValueId, Bit>,
 }
 
 impl Pass for Choices<'_> {
@@ -296,14 +278,6 @@ impl Pass for Choices<'_> {
         else {
             return false;
         };
-        let source = rebuild.source();
-        if let &[result] = results
-            && let Some(&bit) = self.bits.get(&result)
-        {
-            let written = bit.write(rebuild, b, source.class(result));
-            rebuild.stands_for(result, written);
-            return true;
-        }
         if !self.chosen.contains(&condition) {
             return false;
         }
