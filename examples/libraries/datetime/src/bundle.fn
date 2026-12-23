@@ -36,6 +36,8 @@ header(release, zones, aliases) -> "# The IANA time zone database, release ${rel
 # Written by `tools/tzdb.fn`; written again for each release, never by
 # hand.
 
+# fmt: off
+
 import time_zone {TimeZone.*, Tzif}
 
 "
