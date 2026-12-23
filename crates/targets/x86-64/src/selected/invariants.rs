@@ -431,6 +431,11 @@ fn uncounted(draft: &Draft<Extra, Reg>, literals: &[Option<Literal>]) -> Vec<boo
                 inst.opcode,
                 Opcode::Target(Extra::FloatConstant | Extra::FloatBinary | Extra::VexBits(_))
             );
+        if inst.opcode == Opcode::Target(Extra::FloatOfWhole)
+            && let Some(result) = inst.result
+        {
+            uncounted[result.index()] = true;
+        }
         if vector {
             for &value in draft.operands[inst.operands.range()]
                 .iter()

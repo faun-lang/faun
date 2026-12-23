@@ -197,6 +197,14 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
                 asm.rex(RegisterWidth::Word, Some(dst), src);
                 asm.emit(&[0x0F, 0x2C, modrm(dst, src)]);
             }
+            Inst::FloatOfWhole { dst, src, bits } => {
+                // F3 or F2, REX.W, 0F 2A: the vector register is the ModRM
+                // reg field and the general register the rm field.
+                asm.step();
+                asm.emit(&[if bits == 64 { 0xF2 } else { 0xF3 }]);
+                asm.rex(RegisterWidth::Word, Some(dst), src);
+                asm.emit(&[0x0F, 0x2A, modrm(dst, src)]);
+            }
             Inst::Packed { op, dst, src } => asm.packed(op, dst, src),
             Inst::Bytes { op, lanes } => asm.byte_vector(op, lanes),
             Inst::FloatBits {
@@ -2494,6 +2502,18 @@ mod tests {
         #[rustfmt::skip]
         assert_eq!(encoded(|a| a.mov_imm64(Reg::Rdx, 0x7FFF_FFFF_FFFF_FFFF)),
             [0x48, 0xBA, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F]);
+    }
+
+    #[test]
+    fn a_conversion_clears_its_register_and_reads_a_whole_one() {
+        assert_eq!(
+            encoded(|a| a.float_of_whole(64, Reg::Xmm9, Reg::R13)),
+            [0x45, 0x0F, 0x57, 0xC9, 0xF2, 0x4D, 0x0F, 0x2A, 0xCD]
+        );
+        assert_eq!(
+            encoded(|a| a.float_of_whole(32, Reg::Xmm2, Reg::Rdx)),
+            [0x0F, 0x57, 0xD2, 0xF3, 0x48, 0x0F, 0x2A, 0xD2]
+        );
     }
 
     #[test]

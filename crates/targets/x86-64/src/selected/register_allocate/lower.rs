@@ -802,6 +802,9 @@ impl<'a> Lowering<'a> {
             (Opcode::Target(Extra::FloatBits(op) | Extra::VexBits(op)), Immediate::Bits(_)) => {
                 self.out.asm.float_bits(op, result()?, reg(0)?, reg(1)?);
             }
+            (Opcode::Target(Extra::FloatOfWhole), Immediate::Bits(bits)) => {
+                self.out.asm.float_of_whole(bits, result()?, reg(0)?);
+            }
             (Opcode::Select, Immediate::None) => {
                 let (condition, then, otherwise) = (reg(0)?, reg(1)?, reg(2)?);
                 let dst = result()?;

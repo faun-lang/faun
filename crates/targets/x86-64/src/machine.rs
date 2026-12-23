@@ -641,6 +641,13 @@ pub(crate) enum Inst {
         src: Reg,
         bits: u16,
     },
+    /// `cvtsi2ss` or `cvtsi2sd` from a whole register, into the low lane of
+    /// `dst`.
+    FloatOfWhole {
+        dst: Reg,
+        src: Reg,
+        bits: u16,
+    },
     /// `andps`, `orps` or `xorps`, which give the bits the integer operation
     /// would across the whole vector register.
     FloatBits {
@@ -828,6 +835,9 @@ impl Inst {
             } => left.is_xmm() && address.has_valid_banks() && matches!(bits, 32 | 64),
             Self::Truncate { dst, src, bits } => {
                 !dst.is_xmm() && src.is_xmm() && matches!(bits, 32 | 64)
+            }
+            Self::FloatOfWhole { dst, src, bits } => {
+                dst.is_xmm() && !src.is_xmm() && matches!(bits, 32 | 64)
             }
             Self::Float {
                 float,
@@ -1530,6 +1540,13 @@ impl Assembler {
 
     pub(crate) fn truncate(&mut self, bits: u16, dst: Reg, src: Reg) {
         self.push(Inst::Truncate { dst, src, bits });
+    }
+
+    /// Clear the register first: the conversion keeps the lanes above, and
+    /// would wait for whatever wrote them last.
+    pub(crate) fn float_of_whole(&mut self, bits: u16, dst: Reg, src: Reg) {
+        self.float_bits(Bitwise::Xor, dst, dst, dst);
+        self.push(Inst::FloatOfWhole { dst, src, bits });
     }
 
     pub(crate) fn float_bits(&mut self, op: Bitwise, dst: Reg, left: Reg, right: Reg) {
