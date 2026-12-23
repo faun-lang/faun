@@ -15,7 +15,8 @@ instead. The words of every message are in `src/cli/tests/refused`,
   leading `_`. `--deny-warnings` fails on them. Only the package's own
   modules get them, since a reader cannot fix a dependency.
 - **A lint:** one spelling is better than another. That is taste, so the
-  compiler says nothing. No linter is built.
+  compiler says nothing, and the linter in
+  [faun-tools](https://github.com/faun-lang/faun-tools) does.
 
 ## The parts
 
