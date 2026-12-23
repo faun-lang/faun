@@ -26,7 +26,6 @@ error: `two` takes 2 arguments, but 1 was given
   --> a_tuple_is_one_argument.fn:16:5
    |
 16 | i = two(("a", 2))
-   |     ^^^---------- an argument of type `Nat` is missing
+   |     ^^^
    |
-   = help: provide the argument: `two(…, …)`
-   = help: write a lambda to pass the rest later: `|x| two(…, x)`
+   = help: pass the tuple's parts: `two("a", 2)`

@@ -17,10 +17,18 @@ struct PathUpdate<'a> {
 impl ClauseResolver<'_> {
     pub(super) fn expr(&mut self, expression: s::ExprId) -> Result<h::Expr, PassError> {
         let tree = self.tree;
-        // Keep the outer span for a parenthesized value.
+        // Keep the outer span for a parenthesized value, unless an error would
+        // mark no more of it than a `(` at a line's end.
         if let s::ExprKind::Paren(inner) = tree[expression].kind {
             let mut grouped = self.expr(inner)?;
-            grouped.span = tree[expression].span;
+            let outer = tree[expression].span;
+            let opening = s::Span {
+                end: tree[inner].span.start,
+                ..outer
+            };
+            if !opening.text(self.source).contains('\n') {
+                grouped.span = outer;
+            }
             return Ok(grouped);
         }
         // A standalone test's bindings do not escape it.

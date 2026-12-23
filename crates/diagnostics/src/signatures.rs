@@ -83,7 +83,7 @@ pub fn unnamed_variable(variable: &str) -> Message {
 pub fn open_declaration(name: &str) -> Message {
     Message::from(format!("type `{name}` cannot contain `*`"))
         .note("a declared type lists all of its fields and tags")
-        .help("write the `*` in the signatures that take more")
+        .help("remove the `*`, and write it in the signature of a function that takes other fields or tags")
 }
 
 #[must_use]

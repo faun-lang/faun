@@ -4,6 +4,6 @@ error: type `Shape` has no constructor `Shape`
 3 | size : Shape -> Nat
   |        ----- expected because of this parameter type
 4 | size(Shape(n)) -> n
-  |      ^^^^^^^^
+  |      ^^^^^
   |
   = note: its constructors are `Circle` and `Square`

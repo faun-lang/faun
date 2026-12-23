@@ -5,4 +5,4 @@ error: this update copies a `Box` without naming the type it builds
   |                                                        ^^^ this is a `Box`
   |
   = note: braces alone build a record, and a wrapper is copied only inside its own constructor
-  = help: wrap the update in `Box(…)`: `Box({n: …, *…})`
+  = help: name the type it builds: `Box({n: box.n + x, *box})`

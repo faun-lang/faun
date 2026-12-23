@@ -12,8 +12,8 @@ use crate::ast::Span;
 use crate::diagnostic::PassError;
 use crate::hir as h;
 use crate::{ModuleId, Symbol};
-use faun_diagnostics::returns;
 use faun_diagnostics::types::{self, Choice, Conflict, Expectation, Signed};
+use faun_diagnostics::{programs, returns};
 
 #[derive(Clone, Debug)]
 pub(super) struct Join {
@@ -53,6 +53,8 @@ pub(super) enum JoinKind {
     Returns(Option<WrittenResult>),
     /// The span covers the parameters too.
     Lambda(Span),
+    /// A `main!`, whose type the host gives.
+    Main,
     Expect,
 }
 
@@ -152,7 +154,7 @@ impl Checker<'_> {
                 }
             }
             h::SignatureSource::Expect => JoinKind::Expect,
-            h::SignatureSource::Implied => JoinKind::Returns(None),
+            h::SignatureSource::Implied => JoinKind::Main,
         }
     }
 
@@ -250,15 +252,20 @@ impl Checker<'_> {
         if self.gives_no_value(join) {
             return types::because(error, Expectation::NoValue);
         }
+        if matches!(kind, JoinKind::Main) {
+            return programs::main_returns(error.at);
+        }
         let is_missing_tag = matches!(reason, Mismatch::NotAmong { .. })
             || !error.advice.help.is_empty()
             || self.missing_constructor(module, &ty, result_ty).is_some();
         let choice = match kind {
             JoinKind::Branches => Some(Choice::If),
             JoinKind::Arms => Some(Choice::Is),
-            JoinKind::Value(_) | JoinKind::Returns(_) | JoinKind::Lambda(_) | JoinKind::Expect => {
-                None
-            }
+            JoinKind::Value(_)
+            | JoinKind::Returns(_)
+            | JoinKind::Lambda(_)
+            | JoinKind::Main
+            | JoinKind::Expect => None,
         };
         let error = match choice {
             Some(_) if is_missing_tag => return error,
@@ -301,7 +308,7 @@ impl Checker<'_> {
         match self.work.joins[join].kind {
             JoinKind::Branches | JoinKind::Arms => Some(self.work.joins[join].span),
             JoinKind::Lambda(span) => Some(span),
-            JoinKind::Value(_) | JoinKind::Returns(_) | JoinKind::Expect => None,
+            JoinKind::Value(_) | JoinKind::Returns(_) | JoinKind::Main | JoinKind::Expect => None,
         }
     }
 
@@ -317,6 +324,7 @@ impl Checker<'_> {
             return types::because(error, Expectation::NoValue);
         }
         match (kind, decided_by, self.outer_span(join)) {
+            (JoinKind::Main, ..) => programs::main_returns(error.at),
             (JoinKind::Expect, ..) => types::because(error, Expectation::Expect),
             (JoinKind::Value(WrittenResult { name, span }), ..) => {
                 let signed = Signed::Value(self.symbols.spelling(name));
