@@ -59,7 +59,8 @@ pub(crate) fn join(directory: &Path, path: &str) -> PathBuf {
 
 /// The text of the built-in module a diagnostic shows as `name`: its path
 /// under `std` rather than the root.
-pub(crate) fn shown(name: &Path) -> Option<&'static str> {
+#[must_use]
+pub fn built_in_shown(name: &Path) -> Option<&'static str> {
     built_in(&Path::new(BUILT_IN).join(name.strip_prefix("std").ok()?))
 }
 

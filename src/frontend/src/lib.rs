@@ -79,6 +79,7 @@ pub use parse::{ParseError, parse, parse_in, parse_module};
 pub use platform::Platform;
 pub use resolve::uses;
 pub use source::{Source, SourceId, Sources};
+pub use standard::built_in_shown;
 pub use symbol::{Symbol, Symbols};
 
 /// `FAUN_STD` can override the root of the built-in standard package.
