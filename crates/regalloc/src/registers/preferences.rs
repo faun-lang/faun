@@ -145,8 +145,16 @@ fn clobbers<R: Register>(code: &Code<R>, live: &Liveness, mut links: Vec<Link>) 
     hazards
 }
 
-/// Where uses disagree, keep the defining bank and transfer at the uses.
-pub(super) fn preferred_sets<R: Register>(code: &Code<R>) -> Vec<RegSet> {
+/// The registers each value is to be in.
+pub(super) struct Banks {
+    /// Where it is kept. Where uses disagree, keep the defining bank and
+    /// transfer at the uses.
+    pub(super) homes: Vec<RegSet>,
+    /// Those every instruction reading it takes.
+    pub(super) uses: Vec<RegSet>,
+}
+
+pub(super) fn preferred_banks<R: Register>(code: &Code<R>) -> Banks {
     let file = RegSet::of(&code.registers);
     let mut homes = vec![file; code.values];
     let mut uses = vec![file; code.values];
@@ -177,13 +185,13 @@ pub(super) fn preferred_sets<R: Register>(code: &Code<R>) -> Vec<RegSet> {
             uses[condition.index()].0 &= allowed.0;
         }
     }
-    for (home, used) in homes.iter_mut().zip(uses) {
+    for (home, used) in homes.iter_mut().zip(&uses) {
         if home.0 & used.0 != 0 {
             home.0 &= used.0;
         }
     }
     narrow_ties(code, &mut ties, &mut homes);
-    homes
+    Banks { homes, uses }
 }
 
 /// A value read once, by an instruction that writes its result over it, or

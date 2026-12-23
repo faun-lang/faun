@@ -20,7 +20,7 @@ mod spills;
 mod written;
 
 use distance::Distances;
-use preferences::preferred_sets;
+use preferences::{Banks, preferred_banks};
 
 use super::parallel_copy::{
     self, Copy as ParallelCopy, CopySource, Move as CopyMove, Place, TransitionCost,
@@ -190,9 +190,9 @@ fn allocate_recording<R: Register>(code: &Code<R>) -> Result<Recorded<R>, String
     verify_register_sets(code)?;
     let flow = Flow::new(code);
     let liveness = Liveness::build(code, &flow)?;
-    let homes = preferred_sets(code);
+    let banks = preferred_banks(code);
     let PlacedAllocation { allocation, states } =
-        Allocator::new(code, &liveness, &homes, &flow)?.run(flow)?;
+        Allocator::new(code, &liveness, &banks, &flow)?.run(flow)?;
     allocation.verify(code, &liveness)?;
     Ok(Recorded {
         liveness,
@@ -766,6 +766,7 @@ struct Allocator<'a, R: 'static> {
     /// Definitions bound each value's bank, and uses that agree narrow it. A
     /// use can still request another bank.
     homes: &'a [RegSet],
+    uses: &'a [RegSet],
     passed_to: Vec<Vec<PassedAs>>,
     loop_heads: Vec<bool>,
     placed: Placed<R>,
@@ -859,7 +860,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     fn new(
         code: &'a Code<R>,
         liveness: &'a Liveness,
-        homes: &'a [RegSet],
+        banks: &'a Banks,
         flow: &Flow,
     ) -> Result<Self, String> {
         if code.values > usize::try_from(u32::MAX).expect("u32 fits usize") {
@@ -872,7 +873,8 @@ impl<'a, R: Register> Allocator<'a, R> {
             states: States::new(liveness),
             placement: Placement::new(code.values),
             preferred: preferences.registers,
-            homes,
+            homes: &banks.homes,
+            uses: &banks.uses,
             passed_to: preferences.passed,
             loop_heads: distance::loop_heads(code, &flow.traversal),
             placed: Placed::new(code),
@@ -1225,10 +1227,23 @@ impl<'a, R: Register> Allocator<'a, R> {
             disturbed,
             fixed_reads,
         } = self.disturbed_in_loop(layout, last);
+        let params = self.code.blocks[layout.block].params;
+        let params = &self.code.block_params[params.range()];
         for value in self.liveness.live(layout.entry).iter() {
             let Some(Location::Register(current)) = self.placement.get(value) else {
                 continue;
             };
+            // Read where it is not kept, it would cross over on every round.
+            // A parameter crosses over on the edges instead.
+            if !params.contains(&value)
+                && !self.uses[value.index()].contains(current)
+                && !self.is_unread_in_loop(layout, value)
+                && let Some(free) =
+                    self.free_register(RegSet(!self.uses[value.index()].0 | disturbed.0))
+            {
+                self.placement.set(value, Location::Register(free));
+                continue;
+            }
             if !disturbed.contains(current)
                 || fixed_reads.contains(&FixedRead {
                     value,
@@ -3329,8 +3344,8 @@ mod tests {
         let code = defines_then_reads(2, &[0, 1]);
         let flow = Flow::new(&code);
         let live = Liveness::build(&code, &flow).unwrap();
-        let homes = preferred_sets(&code);
-        let mut allocator = Allocator::new(&code, &live, &homes, &flow).unwrap();
+        let banks = preferred_banks(&code);
+        let mut allocator = Allocator::new(&code, &live, &banks, &flow).unwrap();
         let a = Location::Register(Two::A);
         let b = Location::Register(Two::B);
         allocator.placed.sources.copy_from_slice(&[a, b]);
@@ -4068,8 +4083,8 @@ mod tests {
         let code = two_calls_on_arms(&[], true);
         let flow = Flow::new(&code);
         let liveness = Liveness::build(&code, &flow).unwrap();
-        let homes = preferred_sets(&code);
-        let mut allocator = Allocator::new(&code, &liveness, &homes, &flow).unwrap();
+        let banks = preferred_banks(&code);
+        let mut allocator = Allocator::new(&code, &liveness, &banks, &flow).unwrap();
         allocator.allocate_blocks(&flow).unwrap();
         let spills = allocator.place_spills(&flow);
         allocator.plan_edges(&spills).unwrap();
