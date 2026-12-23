@@ -430,6 +430,35 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1].split_at(5) == ([1], [])
   expect [1, 2].split_at(0) == ([], [1, 2])
 
+  # Moves the given number of elements from the front of the list to the end.
+  #
+  # Only the amount modulo the length counts, so rotating by the length gives
+  # the list unchanged. See also `rotate_right`.
+  rotate_left : (List(a), Nat) -> List(a)
+  rotate_left(values, amount) -> (
+    (front, rest) = values.split_at(amount % values.size())
+    rest.concat(front)
+  )
+  expect [1, 2, 3, 4].rotate_left(1) == [2, 3, 4, 1]
+  expect [1, 2, 3, 4].rotate_left(5) == [2, 3, 4, 1]
+
+  expect [1, 2].rotate_left(0) == [1, 2]
+  expect [1, 2].rotate_left(2) == [1, 2]
+  expect [].rotate_left(3) == []
+
+  # Moves the given number of elements from the end of the list to the front.
+  #
+  # Only the amount modulo the length counts, so rotating by the length gives
+  # the list unchanged. See also `rotate_left`.
+  rotate_right : (List(a), Nat) -> List(a)
+  rotate_right(values, amount) -> rotate_left(values, values.size() - amount % values.size())
+  expect [1, 2, 3, 4].rotate_right(1) == [4, 1, 2, 3]
+  expect [1, 2, 3, 4].rotate_right(5) == [4, 1, 2, 3]
+
+  expect [1, 2].rotate_right(0) == [1, 2]
+  expect [1, 2].rotate_right(2) == [1, 2]
+  expect [].rotate_right(3) == []
+
   # Splits the list into consecutive blocks of the given size and a remainder.
   #
   # `complete` contains the full blocks in order. `remainder` contains the

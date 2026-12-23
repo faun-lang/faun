@@ -90,6 +90,7 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
         "sorted" => &["sort"],
         "min_by" | "min_by_key" | "minimum_by" => &["min_on"],
         "max_by" | "max_by_key" | "maximum_by" => &["max_on"],
+        "rotate" => &["rotate_left"],
         "has" | "includes" | "contains_key" | "has_key" | "elem" => &["contains"],
         "index_of" | "position" => &["find_index"],
         "foreach!" | "for_each!" => &["each!"],
