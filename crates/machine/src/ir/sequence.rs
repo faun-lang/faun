@@ -227,10 +227,11 @@ pub(super) enum Placed {
 }
 
 impl Placed {
-    /// Only a sequence grown after itself is copied to the start of its
-    /// room, so the other routines of a layout share one move.
-    fn of(growth: Growth) -> Self {
-        if growth == Growth::Extend {
+    /// Only a sequence put before another needs its room there. A copy that
+    /// always starts its buffer leaves its start a constant to whatever
+    /// reads it.
+    const fn of(growth: Growth) -> Self {
+        if matches!(growth, Growth::Extend | Growth::Replace) {
             Self::AtStart
         } else {
             Self::AtEnd
@@ -438,7 +439,8 @@ impl Library {
     }
 
     /// Where the sequence starts in `owned`, the buffer written, and where
-    /// its element `index` lies.
+    /// its element `index` lies: as it was in the buffer it was, and from
+    /// the start of a copy.
     fn replaced_at(
         &self,
         b: &mut Builder<'_>,
@@ -448,7 +450,15 @@ impl Library {
         index: ValueId,
     ) -> [ValueId; 3] {
         let zero = number(b, 0);
-        let front = self.started(b, element, sequence, owned, zero);
+        let was = b.convert(W, sequence.buffer);
+        let is = b.convert(W, owned);
+        let same = b.compare(Relation::Equal, was, is);
+        let front = b.if_(
+            same,
+            &[W],
+            |b| b.yield_(&[sequence.start]),
+            |b| b.yield_(&[zero]),
+        )[0];
         let at = b.binary(Binary::Add, front, index);
         let written = element.address(b, owned, at, self.word_bits);
         [owned, front, written]
@@ -590,7 +600,7 @@ impl Library {
         element: Element<'_>,
         BufferSlice { buffer, start, len }: BufferSlice,
     ) -> [ValueId; 2] {
-        let grow = self.grows[&(Placed::AtEnd, key(element))];
+        let grow = self.grows[&(Placed::AtStart, key(element))];
         let refs = b.load(Width::Word, buffer, Offset::Words(1));
         let one = number(b, 1);
         let alone = b.compare(Relation::Equal, refs, one);
@@ -605,8 +615,7 @@ impl Library {
                 let rounded = b.binary(Binary::Add, len, one);
                 let half = b.shift(W, super::Direction::Down, rounded, 1);
                 let fresh = b.call_one(grow, &[buffer, start, len, half]);
-                let capacity = element.header().capacity(b, fresh, self.word_bits);
-                let front = b.binary(Binary::Sub, capacity, len);
+                let front = number(b, 0);
                 b.yield_(&[fresh, front]);
             },
         );
@@ -2119,7 +2128,7 @@ fn define_growth(
         }
         (ListForm::Slice, Growth::Replace) => {
             let id = program.declare(&format!("seq.own.{n}"), &[A, W, W, W], &[A]);
-            define_own(program, id, layout, runtime, grow);
+            define_own(program, id, layout, grow);
             id
         }
         (ListForm::Slice, Growth::Join) => {

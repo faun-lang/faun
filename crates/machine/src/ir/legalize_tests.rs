@@ -2637,6 +2637,61 @@ fn growing_an_unknown_empty_list_copies_nothing() {
     }
 }
 
+/// A list of one element, 4, replaced with 9 where the list is `shared`
+/// with a later read or not. In decimal digits: whether the list begins its
+/// buffer before and whether it does after, whether it begins at the same
+/// place, and the element after and before.
+fn replacing(shared: bool) -> (Program, FunctionId) {
+    let word = Class::Word;
+    let (mut p, main) = test_support::program("main");
+    let shape = p.shape(&[word]);
+    let pair = [Class::Buffer(BUFFERS), word];
+    let replace = p.declare("replace", &pair, &pair);
+    p.define(replace, |b, args| {
+        let [zero, one, nine] = [0, 1, 9].map(|number| b.constant(word, number));
+        let list = BufferSlice::new(args[0], args[1], one);
+        let written = b.buffer_replace(list, zero, shape, &[nine]);
+        b.ret(&written);
+    });
+    p.define(main, |b, _| {
+        let [zero, four, ten] = [0, 4, 10].map(|number| b.constant(word, number));
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let list = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[four]);
+        let written = b.call(replace, &list);
+        let new = b.buffer_field(word, shape, [written[0], written[1]].into(), 0);
+        let old = if shared {
+            b.buffer_field(word, shape, list.into(), 0)
+        } else {
+            four
+        };
+        let begun = b.compare(Relation::Equal, list[1], zero);
+        let begins = b.compare(Relation::Equal, written[1], zero);
+        let stayed = b.compare(Relation::Equal, list[1], written[1]);
+        let mut digits = begun;
+        for next in [begins, stayed, new, old] {
+            let shifted = b.binary(Binary::Mul, digits, ten);
+            digits = b.binary(Binary::Add, shifted, next);
+        }
+        b.ret(&[digits]);
+    });
+    (p, main)
+}
+
+/// A list copied to replace an element in begins its buffer, wherever the
+/// list it copies begins, and one replaced where it lies begins where it
+/// did.
+#[test]
+fn a_list_copied_to_replace_in_begins_its_buffer() {
+    for (shared, digits) in [(true, 1094_u16), (false, 194)] {
+        let (p, main) = replacing(shared);
+        let config = fixed_heap(64, 1024);
+        let legalized = legalize(&p, config).unwrap();
+        let evaluation = run(&legalized, main, &[], 64);
+        no_live_objects(&legalized, &evaluation, config);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(digits)]);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Rows {
     Fixed,

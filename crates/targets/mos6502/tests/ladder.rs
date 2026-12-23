@@ -503,7 +503,7 @@ main!(host) -> (
 
 /// Counts of 100 bytes' low three bits in an eight-element list, mixed into one byte.
 ///
-/// By hand: 2471 cycles and 48 bytes. Faun: 7224 and 784, 3 times the
+/// By hand: 2471 cycles and 48 bytes. Faun: 7120 and 703, 3 times the
 /// cycles and 16 times the bytes. The main cost: as rung 6 for the walk,
 /// and each update of the counts reaches the list through a pointer and a
 /// 16-bit index where the hand version increments `counts,x`.
@@ -521,8 +521,8 @@ fn histogram() {
 ",
         &sequence(100),
         152,
-        7_224,
-        784,
+        7_120,
+        703,
     );
 }
 
