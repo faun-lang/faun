@@ -12,10 +12,16 @@
 //! y = if tag == 0 then x else d
 //! ```
 //!
-//! Only a second branch that writes nothing but constants, addresses and
-//! its own tests is taken this way, so no instruction is written twice and
-//! nothing is computed where it was not. An arm of the first that answers
-//! what a branch at its end answered is decided in that branch's arms.
+//! An arm of the second that writes anything but constants, addresses and
+//! tests of the tags, or that ends a round or the function, is taken this
+//! way only where one arm of the first reaches it, so no instruction is
+//! written twice and nothing is computed where it was not. An arm of the
+//! first that answers what a branch at its end answered is decided in that
+//! branch's arms.
+//!
+//! An arm of the second may leave: a loop that goes on while several tests
+//! hold then tests each and leaves, which is what later passes look for.
+//! Whether a value is within a range is not taken apart so: it is one test.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -32,7 +38,12 @@ pub(super) fn thread(source: &Program) -> Option<Program> {
     if plans.threaded.is_empty() {
         return None;
     }
-    Some(rewrite::rebuild(source, &mut Thread { plans, inner: None }))
+    let mut pass = Thread {
+        plans,
+        yielded: false,
+        inner: None,
+    };
+    Some(rewrite::rebuild(source, &mut pass))
 }
 
 /// A test of a tag between two branches: its result, and what it compares.
@@ -140,6 +151,15 @@ struct Tally {
     branches: HashSet<RegionId>,
 }
 
+/// What the arms of an earlier branch reach in a later one.
+#[derive(Default)]
+struct Reached {
+    /// How many of them reach each arm.
+    times: HashMap<RegionId, usize>,
+    /// Whether any goes on to what follows the later branch.
+    comes_back: bool,
+}
+
 impl Tally {
     fn read(&mut self, value: ValueId) {
         *self.reads.entry(value).or_default() += 1;
@@ -195,7 +215,7 @@ impl Plans {
         else {
             return;
         };
-        if self.claimed(later_then) {
+        if self.claimed(later_then) || reader.leaves_a_range(ops[at].0, [later_then, later_else]) {
             return;
         }
         let later = Plan {
@@ -268,11 +288,15 @@ impl Plans {
         if tally
             .heavy
             .iter()
-            .any(|region| reached.get(region).copied().unwrap_or(0) > 1)
+            .any(|region| reached.times.get(region).copied().unwrap_or(0) > 1)
         {
             return None;
         }
-        Some((taken, arms))
+        // Where the later branch comes back, so must the earlier one.
+        let comes_back = [taken.then_region, taken.else_region]
+            .iter()
+            .any(|&arm| yields(reader.source, arm));
+        (comes_back == reached.comes_back).then_some((taken, arms))
     }
 
     /// Whether another plan takes, threads or decides `region`.
@@ -291,15 +315,10 @@ impl Plans {
             || arms.iter().any(|found| self.arms.contains_key(&found.key))
     }
 
-    /// How many arms of the earlier branch reach each arm of the later
-    /// branch that decides `taken`, if every one decides it.
-    fn reached(
-        &self,
-        source: &Program,
-        taken: &Plan,
-        arms: &[Found],
-    ) -> Option<HashMap<RegionId, usize>> {
-        let mut reached: HashMap<RegionId, usize> = HashMap::default();
+    /// What the arms of the earlier branch reach in the later one, if every
+    /// one decides it.
+    fn reached(&self, source: &Program, taken: &Plan, arms: &[Found]) -> Option<Reached> {
+        let mut reached = Reached::default();
         for found in arms
             .iter()
             .filter(|found| matches!(found.arm, Arm::Decided(_)))
@@ -312,8 +331,10 @@ impl Plans {
             {
                 return None;
             }
-            for region in self.path(source, taken, known)? {
-                *reached.entry(region).or_default() += 1;
+            let path = self.path(source, taken, known)?;
+            reached.comes_back |= path.iter().all(|&region| yields(source, region));
+            for region in path {
+                *reached.times.entry(region).or_default() += 1;
             }
         }
         Some(reached)
@@ -349,6 +370,12 @@ impl Plans {
     }
 }
 
+/// Whether `region` goes on to what follows its branch.
+fn yields(source: &Program, region: RegionId) -> bool {
+    let end = source.region(region).terminator;
+    end.is_some_and(|end| end.exit == Exit::Yield)
+}
+
 /// The tests of `answered` and constants from `next` on, and where they end.
 fn between(
     definitions: &Definitions<'_>,
@@ -373,6 +400,24 @@ fn between(
 }
 
 impl Reader<'_> {
+    /// Whether `first` asks if a value is within a range, and one of `later`
+    /// leaves. Both sides of a range are one test, and as two that leave
+    /// they are never joined.
+    fn leaves_a_range(&self, first: &Op, later: [RegionId; 2]) -> bool {
+        let &Op::If {
+            condition,
+            then_region,
+            else_region,
+        } = first
+        else {
+            return false;
+        };
+        later.iter().any(|&arm| !yields(self.source, arm))
+            && (self.definitions)
+                .interval(condition, [then_region, else_region])
+                .is_some()
+    }
+
     /// What the tests and the arms of `later` decide and read, if every
     /// arm decides on the tags `answered` and tests of them.
     fn tally(&self, later: &Plan, tests: &[ValueId], answered: &HashSet<ValueId>) -> Option<Tally> {
@@ -428,8 +473,8 @@ impl Reader<'_> {
             .collect()
     }
 
-    /// Whether `region`, an arm of the later branch, writes only constants,
-    /// addresses, tests of tags and branches on them, counting what it reads.
+    /// Whether `region`, an arm of the later branch, can be written where an
+    /// earlier arm answers, counting what it decides, reads and writes.
     fn decides(&self, region: RegionId, answered: &HashSet<ValueId>, tally: &mut Tally) -> bool {
         for (op, results) in self.source.walk(region) {
             match *op {
@@ -462,10 +507,11 @@ impl Reader<'_> {
             }
         }
         let Some(terminator) = self.source.region(region).terminator else {
-            return false;
+            tally.heavy.insert(region);
+            return true;
         };
-        if terminator.exit != Exit::Yield {
-            return false;
+        if !matches!(terminator.exit, Exit::Yield | Exit::Break) {
+            tally.heavy.insert(region);
         }
         for &value in self.source.values(terminator.values) {
             tally.read(value);
@@ -799,14 +845,21 @@ fn is_test(definitions: &Definitions<'_>, op: &Op, answered: &HashSet<ValueId>) 
     (answered.contains(&left) && constant(right)) || (answered.contains(&right) && constant(left))
 }
 
+/// How an arm ends and what it hands on, or nothing where a branch in it
+/// that never comes back ends it.
+type End = Option<(Exit, Vec<ValueId>)>;
+
 struct Thread {
     plans: Plans,
-    /// What the threaded branch just written at the end of an arm answered.
+    /// Whether an arm of the threaded branch being written has yielded.
+    yielded: bool,
+    /// What the threaded branch just written at the end of an arm answered,
+    /// where it comes back.
     inner: Option<Vec<ValueId>>,
 }
 
 impl Thread {
-    /// What the later branch of `plan` answers where the earlier answered
+    /// How the later branch of `plan` ends where the earlier answered
     /// `yielded`, written here.
     fn answer(
         &mut self,
@@ -815,7 +868,7 @@ impl Thread {
         plan: usize,
         yielded: &[ValueId],
         facts: &[Fact],
-    ) -> Vec<ValueId> {
+    ) -> End {
         let (mut known, region) = {
             let plans = &self.plans;
             let plan = &plans.list[plan];
@@ -840,7 +893,7 @@ impl Thread {
         self.decided(rebuild, b, plan, &mut known, region)
     }
 
-    /// What `region`, an arm of a later branch, yields, its tests decided by
+    /// How `region`, an arm of a later branch, ends, its tests decided by
     /// `known`.
     fn decided(
         &mut self,
@@ -849,7 +902,7 @@ impl Thread {
         plan: usize,
         known: &mut Known,
         region: RegionId,
-    ) -> Vec<ValueId> {
+    ) -> End {
         let source = rebuild.source();
         for (op, results) in source.walk(region) {
             let decided = &self.plans.list[plan].decided;
@@ -873,8 +926,10 @@ impl Thread {
                     let chosen = known
                         .choose(&self.plans.constants, condition, then_region, else_region)
                         .expect("a decided branch");
-                    let values = self.decided(rebuild, b, plan, known, chosen);
-                    rebuild.stand(results, &values);
+                    match self.decided(rebuild, b, plan, known, chosen) {
+                        Some((Exit::Yield, values)) => rebuild.stand(results, &values),
+                        left => return left,
+                    }
                 }
                 _ => {
                     if !self.op(rebuild, b, *op, results) {
@@ -883,11 +938,8 @@ impl Thread {
                 }
             }
         }
-        let terminator = source
-            .region(region)
-            .terminator
-            .expect("an arm that yields");
-        rebuild.args(terminator.values)
+        let end = source.region(region).terminator?;
+        Some((end.exit, rebuild.args(end.values)))
     }
 
     /// `then_region` and `else_region` written as a branch on `condition`,
@@ -915,6 +967,7 @@ impl Thread {
         let later = self.plans.list[plan].results.clone();
         let classes = rebuild.classes(&later);
         let condition = rebuild.value(condition);
+        let outer = std::mem::take(&mut self.yielded);
         let fresh = {
             let pass = std::cell::RefCell::new(&mut *self);
             b.if_(
@@ -924,12 +977,13 @@ impl Thread {
                 |b| rebuild.region(b, else_region, &[], &mut **pass.borrow_mut()),
             )
         };
+        let comes_back = std::mem::replace(&mut self.yielded, outer);
         // The first branch stands for the later one; one at the end
         // of an arm is what that arm yields.
         if self.plans.tops.contains(&then_region) {
             rebuild.stand(&later, &fresh);
         } else {
-            self.inner = Some(fresh);
+            self.inner = comes_back.then_some(fresh);
         }
         true
     }
@@ -960,21 +1014,20 @@ impl Pass for Thread {
         if terminator.exit != Exit::Yield || terminator.values.is_empty() {
             return false;
         }
-        match self.plans.arms.get(&key(terminator.values)) {
+        let key = key(terminator.values);
+        let end = match self.plans.arms.get(&key) {
             Some(&Arm::Decided(plan)) => {
-                let key = key(terminator.values);
                 let yielded = rebuild.source().values(terminator.values).to_vec();
                 let facts = self.plans.facts.get(&key).cloned().unwrap_or_default();
-                let values = self.answer(rebuild, b, plan, &yielded, &facts);
-                b.leave(Exit::Yield, &values);
-                true
+                self.answer(rebuild, b, plan, &yielded, &facts)
             }
-            Some(Arm::Inner) => {
-                let values = self.inner.take().expect("the branch at the arm's end");
-                b.leave(Exit::Yield, &values);
-                true
-            }
-            None => false,
+            Some(Arm::Inner) => self.inner.take().map(|values| (Exit::Yield, values)),
+            None => return false,
+        };
+        if let Some((exit, values)) = end {
+            self.yielded |= exit == Exit::Yield;
+            b.leave(exit, &values);
         }
+        true
     }
 }

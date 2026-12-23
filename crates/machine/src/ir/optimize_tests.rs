@@ -253,6 +253,134 @@ fn asks_a_chain_of_counts_as_its_last() {
     assert_eq!(returns(&held), BigUint::from(8u8));
 }
 
+/// How a loop asks two questions of its count before it goes on.
+#[derive(Clone, Copy)]
+enum Questions {
+    /// It goes on where both hold.
+    Both,
+    /// It goes on where either holds.
+    Either,
+}
+
+/// A count from 0 that goes on while the `questions` hold of its being below
+/// 9 and below `most`, which one branch asks and another tests the answer of.
+fn counted_while(questions: Questions, most: u64) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let most = opaque(b, most);
+        let first = b.loop_(&[zero], &[Class::Word], |b, state| {
+            let nine = b.constant(Class::Word, 9);
+            let below = b.compare(Relation::Less, state[0], nine);
+            let ask = |b: &mut super::Builder| {
+                let below = b.compare(Relation::Less, state[0], most);
+                arms_answering(b, below, [1, 0]);
+            };
+            let answer = |number| {
+                move |b: &mut super::Builder| {
+                    let held = b.constant(BIT, number);
+                    b.yield_(&[held]);
+                }
+            };
+            let goes_on = match questions {
+                Questions::Both => b.if_(below, &[BIT], ask, answer(0)),
+                Questions::Either => b.if_(below, &[BIT], answer(1), ask),
+            }[0];
+            go_on_where(b, goes_on, state[0]);
+        });
+        b.ret(&first);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+/// End a round by counting on from `count` where the tag `goes_on` is 1, and
+/// by leaving with `count` where it is 0.
+fn go_on_where(b: &mut super::Builder, goes_on: ValueId, count: ValueId) {
+    let zero = b.constant(BIT, 0);
+    let ended = b.compare(Relation::Equal, goes_on, zero);
+    let found = b.if_(
+        ended,
+        &[Class::Word],
+        |b| b.yield_(&[count]),
+        |b| {
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, count, one);
+            b.continue_(&[next]);
+        },
+    );
+    b.break_(&found);
+}
+
+/// End an arm with a branch on `condition` that answers `answers`.
+fn arms_answering(b: &mut super::Builder, condition: ValueId, answers: [u64; 2]) {
+    let [then, otherwise] = answers;
+    let answer = b.if_(
+        condition,
+        &[BIT],
+        |b| {
+            let held = b.constant(BIT, then);
+            b.yield_(&[held]);
+        },
+        |b| {
+            let held = b.constant(BIT, otherwise);
+            b.yield_(&[held]);
+        },
+    );
+    b.yield_(&answer);
+}
+
+#[test]
+fn leaves_a_loop_where_the_first_of_several_tests_fails() {
+    for most in [4, 20] {
+        let p = counted_while(Questions::Both, most);
+        let threaded = super::thread::thread(&p).expect("a branch each arm decides");
+        validate(&threaded).unwrap();
+        assert_eq!(count(&threaded, is_if), 2, "a branch for each question");
+        assert_eq!(returns(&threaded), BigUint::from(most.min(9)));
+    }
+}
+
+/// Both ends of a range are one test, and two branches that leave are not
+/// joined into it again.
+#[test]
+fn asks_a_loop_once_whether_its_count_is_in_a_range() {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let start = opaque(b, 3);
+        let first = b.loop_(&[start], &[Class::Word], |b, state| {
+            let two = b.constant(Class::Word, 2);
+            let below = b.compare(Relation::Less, state[0], two);
+            let within = b.if_(
+                below,
+                &[BIT],
+                |b| {
+                    let out = b.constant(BIT, 0);
+                    b.yield_(&[out]);
+                },
+                |b| {
+                    let nine = b.constant(Class::Word, 9);
+                    let above = b.compare(Relation::Less, nine, state[0]);
+                    arms_answering(b, above, [0, 1]);
+                },
+            )[0];
+            go_on_where(b, within, state[0]);
+        });
+        b.ret(&first);
+    });
+    validate(&p).unwrap();
+    assert!(super::thread::thread(&p).is_none());
+    assert_eq!(returns(&settled(&p)), BigUint::from(10u8));
+}
+
+/// The round that goes on would be written for each question that holds.
+#[test]
+fn keeps_what_is_asked_where_two_answers_go_on() {
+    let p = counted_while(Questions::Either, 4);
+    assert!(super::thread::thread(&p).is_none());
+    assert_eq!(returns(&settled(&p)), BigUint::from(9u8));
+}
+
 /// Another user of the tag still needs it after the branch rewrite.
 #[test]
 fn keeps_comparison_tag_with_other_uses() {

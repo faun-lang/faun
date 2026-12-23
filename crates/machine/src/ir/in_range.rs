@@ -202,17 +202,20 @@ impl<'a> Walked<'a> {
         let (tests, _) = tests(self.source, self.body);
         tests.into_iter().find_map(|test| {
             let Some(Op::Compare {
-                relation: Relation::Equal,
+                relation,
                 left,
                 right,
             }) = self.definitions.op(test.condition)
             else {
                 return None;
             };
-            if !test.leaves_first {
-                return None;
-            }
-            let (rounds, most) = self.ends(left, right).or_else(|| self.ends(right, left))?;
+            let (rounds, most) = match (relation, test.leaves_first) {
+                (Relation::Equal, true) => {
+                    self.ends(left, right).or_else(|| self.ends(right, left))
+                }
+                (Relation::Less, false) => self.ends(left, right),
+                _ => None,
+            }?;
             Some((rounds, most, test.staying))
         })
     }
