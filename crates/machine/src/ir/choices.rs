@@ -80,8 +80,7 @@ fn chosen(
                 then_region,
                 else_region,
             } if !results.iter().any(|result| tested.contains(result))
-                && (is_unpredictable(defined, condition, 0)
-                    || follows_choice(program, defined, condition, [then_region, else_region])) =>
+                && is_unpredictable(program, defined, condition, 0) =>
             {
                 Leaving::of(program, [then_region, else_region], results).map(|_| condition)
             }
@@ -114,9 +113,10 @@ fn looped(program: &Program) -> Vec<RegionId> {
     looped
 }
 
-/// Values an `If` tests, directly or compared with another. A branch whose
-/// arms yield what a later branch tests is one the selector threads into
-/// that branch, which a choice would undo.
+/// Values an `If` tests, directly or compared with a constant. A branch
+/// whose arms yield what a later branch tests is one the selector threads
+/// into that branch, which a choice would undo. Two numbers compared with
+/// each other say nothing in an arm that yields one of them.
 fn tested(program: &Program, defined: &Definitions<'_>) -> HashSet<ValueId> {
     let mut tested = HashSet::default();
     for op in &program.ops {
@@ -142,7 +142,11 @@ fn tested(program: &Program, defined: &Definitions<'_>) -> HashSet<ValueId> {
             {
                 continue;
             }
-            tested.extend([left, right]);
+            for (value, other) in [(left, right), (right, left)] {
+                if program.constant_value(other).is_some() {
+                    tested.insert(value);
+                }
+            }
         }
     }
     include_yields(program, tested)
@@ -178,52 +182,6 @@ fn include_yields(program: &Program, mut tested: HashSet<ValueId>) -> HashSet<Va
     }
 }
 
-/// A bound applied to a data-dependent choice can be just as
-/// unpredictable as the choice itself.
-fn follows_choice(
-    program: &Program,
-    defined: &Definitions<'_>,
-    condition: ValueId,
-    arms: [RegionId; 2],
-) -> bool {
-    let Some(Op::Compare {
-        left,
-        right,
-        relation: Relation::Less,
-    }) = defined.op(condition)
-    else {
-        return false;
-    };
-    picks_operands(program, arms, left, right)
-        && [left, right]
-            .into_iter()
-            .any(|value| loaded_choice(program, defined, value, 0))
-}
-
-// A predictable bounds check may still yield unpredictable data.
-// Follow the selected field through one more choice for chained min/max.
-fn loaded_choice(program: &Program, defined: &Definitions<'_>, value: ValueId, depth: u8) -> bool {
-    let Some((op, at)) = defined.result(value) else {
-        return false;
-    };
-    let Op::If {
-        condition,
-        then_region,
-        else_region,
-    } = op
-    else {
-        return false;
-    };
-    is_unpredictable(defined, condition, 0)
-        || [then_region, else_region].into_iter().any(|arm| {
-            program.yielded(arm).is_some_and(|values| {
-                let input = values[at];
-                is_unpredictable(defined, input, 0)
-                    || (depth == 0 && loaded_choice(program, defined, input, depth + 1))
-            })
-        })
-}
-
 fn picks_operands(program: &Program, arms: [RegionId; 2], left: ValueId, right: ValueId) -> bool {
     let yields = arms.map(|arm| {
         let &[value] = program.yielded(arm)? else {
@@ -237,18 +195,38 @@ fn picks_operands(program: &Program, arms: [RegionId; 2], left: ValueId, right: 
 /// Whether `value` is computed from what a load just read, which a
 /// processor cannot predict as it can a count or an index: choosing pays
 /// only where a branch would often be mispredicted, as on the flags a sieve
-/// counts.
-fn is_unpredictable(defined: &Definitions<'_>, value: ValueId, depth: u32) -> bool {
+/// counts. What a branch yields is, if an arm yields it or the branch tests
+/// it: the check around a load may be predictable, and what it loads not.
+fn is_unpredictable(
+    program: &Program,
+    defined: &Definitions<'_>,
+    value: ValueId,
+    depth: u32,
+) -> bool {
     if depth > 6 {
         return false;
     }
-    let read = |value| is_unpredictable(defined, value, depth + 1);
-    match defined.op(value) {
-        Some(Op::Load { .. }) => true,
-        Some(Op::Compare { left, right, .. } | Op::Binary { left, right, .. }) => {
+    let read = |value| is_unpredictable(program, defined, value, depth + 1);
+    let Some((op, at)) = defined.result(value) else {
+        return false;
+    };
+    match op {
+        Op::Load { .. } => true,
+        Op::Compare { left, right, .. } | Op::Binary { left, right, .. } => {
             read(left) || read(right)
         }
-        Some(Op::Convert { value } | Op::Shift { value, .. }) => read(value),
+        Op::Convert { value } | Op::Shift { value, .. } => read(value),
+        Op::If {
+            condition,
+            then_region,
+            else_region,
+        } => {
+            read(condition)
+                || [then_region, else_region]
+                    .into_iter()
+                    .filter_map(|arm| program.yielded(arm))
+                    .any(|values| read(values[at]))
+        }
         _ => false,
     }
 }

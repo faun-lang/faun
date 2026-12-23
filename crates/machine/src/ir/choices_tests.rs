@@ -331,6 +331,72 @@ fn chooses_limits_after_a_guarded_read_without_speculating_the_load() {
     }
 }
 
+/// The distance of the loaded byte `x` from 100, by a branch.
+fn distance(b: &mut Builder, x: ValueId) -> ValueId {
+    let byte = Class::fixed(8);
+    let middle = b.constant(byte, 100);
+    let above = b.compare(Relation::Less, middle, x);
+    let from = |b: &mut Builder, more, less| {
+        let distance = b.binary_at(byte, Binary::Monus, more, less);
+        b.yield_(&[distance]);
+    };
+    b.if_(
+        above,
+        &[byte],
+        |b| from(b, x, middle),
+        |b| from(b, middle, x),
+    )[0]
+}
+
+/// The distance of each of two loaded bytes from 100, and then a branch on
+/// the first compared with the second, or with the constant 28.
+fn nearer(with_constant: bool) -> Program {
+    let byte = Class::fixed(8);
+    let (mut p, main) = Program::new_with_params("main", &[("x", Class::Word), ("y", Class::Word)]);
+    let table = p.global(&every_byte());
+    p.define(main, |b, args| {
+        let result = looped(b, byte, |b| {
+            let [first, second] = [args[0], args[1]].map(|at| {
+                let x = loaded(b, table, at);
+                distance(b, x)
+            });
+            let limit = if with_constant {
+                b.constant(byte, 28)
+            } else {
+                second
+            };
+            let is_nearer = b.compare(Relation::Less, first, limit);
+            // A division keeps this branch.
+            b.if_(
+                is_nearer,
+                &[byte],
+                |b| {
+                    let seven = b.constant(byte, 7);
+                    let part = b.binary_at(byte, Binary::Div, first, seven);
+                    b.yield_(&[part]);
+                },
+                |b| b.yield_(&[second]),
+            )[0]
+        });
+        let result = b.convert(Class::Word, result);
+        b.ret(&[result]);
+    });
+    p
+}
+
+#[test]
+fn chooses_a_number_later_compared_with_another() {
+    for (with_constant, choices) in [(false, 2), (true, 1)] {
+        let p = nearer(with_constant);
+        let chosen = choose(&p);
+        validate(&chosen).unwrap();
+        assert_eq!(selects(&chosen), choices);
+        for args in [[0, 0], [90, 105], [105, 90], [127, 128], [255, 3]] {
+            assert_eq!(returned(&chosen, &args), returned(&p, &args));
+        }
+    }
+}
+
 fn branches(p: &Program) -> usize {
     p.bodies()
         .flat_map(|body| p.walk_within(body))
