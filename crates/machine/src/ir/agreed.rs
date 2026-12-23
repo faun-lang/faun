@@ -10,9 +10,7 @@
 //! found reaching it too.
 //!
 //! [`agreed`] runs once the program is legalized, when where a list starts
-//! is a word like any other. [`agreed_params`] runs before any loop is
-//! written out, so that one going through a table every call passes is one
-//! of a few known rounds.
+//! is a word like any other.
 //!
 //! A list held in another list has its start in memory, where legalization
 //! leaves nothing to tell what was written there. So legalization asks
@@ -22,21 +20,12 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::reuse::tail_loop;
 use super::rewrite::{self, Pass, Rebuild};
 use super::unread_params::reshapable;
 use super::{
-    Builder, Class, Exit, FunctionId, KnownId, KnownLeaf, Op, Program, RegionId, ShapeId,
-    Terminator, TypeId, ValueId,
+    Builder, Exit, FunctionId, KnownLeaf, Op, Program, RegionId, ShapeId, Terminator, TypeId,
+    ValueId,
 };
-
-/// What is the same whenever the program runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Constant {
-    Number(u64),
-    /// An object laid out in the image.
-    Object(KnownId),
-}
 
 /// What a value is known to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,12 +33,12 @@ enum Known {
     /// Nothing found yet: nothing reaching it has been seen.
     Open,
     /// This constant, whatever reaches it.
-    Always(Constant),
+    Always(u64),
     Varies,
 }
 
 impl Known {
-    fn meet(self, other: Self) -> Self {
+    const fn meet(self, other: Self) -> Self {
         match (self, other) {
             (Self::Open, known) | (known, Self::Open) => known,
             (Self::Always(a), Self::Always(b)) if a == b => self,
@@ -62,79 +51,17 @@ impl Known {
 /// `None` where there is none.
 #[must_use]
 pub(crate) fn agreed(source: &Program) -> Option<Program> {
-    let constants = agreed_fields(source);
+    let constants = Facts::of(source).constants();
     constants
         .iter()
         .any(Option::is_some)
         .then(|| rewrite::rebuild(source, &mut Agreed { constants }))
-}
-
-/// `source` with each parameter every call passes one constant read as it,
-/// and each result every return answers with one, or `None` where there is
-/// none.
-///
-/// Legalization finds the start and the length of a list a loop grows beside
-/// its buffer. So what a loop carries stays, and so do the start and the
-/// length of a list passed in a buffer that is not one constant. It knows a
-/// recursive map or builder by its parameters all starting its loop, so
-/// those stay too.
-#[must_use]
-pub(super) fn agreed_params(source: &Program) -> Option<Program> {
-    let agreed = agreed_fields(source);
-    let mut constants = vec![None; agreed.len()];
-    for (id, function) in source.functions.iter_enumerated() {
-        if let Some(body) = function.body()
-            && !loops_over_itself(source, id, body)
-        {
-            let params = source.values(source.region(body).params);
-            settle(source, &agreed, params, &mut constants);
-        }
-    }
-    for (op, &results) in source.ops.iter().zip(&source.results) {
-        if matches!(op, Op::Call { .. }) {
-            settle(source, &agreed, source.values(results), &mut constants);
-        }
-    }
-    constants
-        .iter()
-        .any(Option::is_some)
-        .then(|| rewrite::rebuild(source, &mut Agreed { constants }))
-}
-
-/// Whether the function `id` only starts a loop with its parameters, and
-/// calls itself in it.
-fn loops_over_itself(source: &Program, id: FunctionId, body: RegionId) -> bool {
-    tail_loop(source, body).is_some()
-        && source
-            .walk_within(body)
-            .any(|(op, _)| matches!(*op, Op::Call { function, .. } if function == id))
-}
-
-/// Take what `values`, passed or answered together, are `agreed` to be into
-/// `constants`, but for the start and the length of a list that varies.
-fn settle(
-    source: &Program,
-    agreed: &[Option<Constant>],
-    values: &[ValueId],
-    constants: &mut [Option<Constant>],
-) {
-    let mut kept = 0_u32;
-    for &value in values {
-        let constant = agreed[value.index()];
-        if matches!(source.class(value), Class::Buffer(_)) {
-            kept = if constant.is_none() { 2 } else { 0 };
-        } else if kept > 0 {
-            kept -= 1;
-            continue;
-        }
-        constants[value.index()] = constant;
-    }
 }
 
 /// The constant each read of a field of a list's elements reads, by the value
 /// read, where whatever wrote that field wrote one constant.
 #[must_use]
-pub(super) fn agreed_fields(source: &Program) -> Vec<Option<Constant>> {
+pub(super) fn agreed_fields(source: &Program) -> Vec<Option<u64>> {
     if takes_objects(source) {
         return vec![None; source.values_count()];
     }
@@ -184,9 +111,8 @@ fn static_fields(source: &Program) -> HashMap<(ShapeId, usize), Known> {
         let width = source.shaped(object.shape).len();
         for (at, leaf) in object.leaves.iter().enumerate() {
             let known = match leaf {
-                KnownLeaf::Number(number) => Known::Always(Constant::Number(number)),
-                KnownLeaf::Object(id) => Known::Always(Constant::Object(id)),
-                KnownLeaf::Natural(_) => Known::Varies,
+                KnownLeaf::Number(number) => Known::Always(number),
+                KnownLeaf::Natural(_) | KnownLeaf::Object(_) => Known::Varies,
             };
             let field = fields
                 .entry((object.shape, at % width))
@@ -244,13 +170,13 @@ impl<'a> Facts<'a> {
 
     /// The constant each parameter, result and field read is, where it is
     /// always one.
-    fn constants(mut self) -> Vec<Option<Constant>> {
+    fn constants(mut self) -> Vec<Option<u64>> {
         while self.sweep() {}
         self.values
             .iter()
             .zip(&self.reached)
             .map(|(&known, &reached)| match known {
-                Known::Always(constant) if reached => Some(constant),
+                Known::Always(number) if reached => Some(number),
                 _ => None,
             })
             .collect()
@@ -321,12 +247,7 @@ impl<'a> Facts<'a> {
 
     fn op(&mut self, op: &Op, results: &'a [ValueId], leaving: Leaving<'a>) {
         match *op {
-            Op::Constant { value } => {
-                self.values[results[0].index()] = Known::Always(Constant::Number(value));
-            }
-            Op::Known(id) => {
-                self.values[results[0].index()] = Known::Always(Constant::Object(id));
-            }
+            Op::Constant { value } => self.values[results[0].index()] = Known::Always(value),
             Op::If {
                 then_region,
                 else_region,
@@ -393,7 +314,6 @@ impl<'a> Facts<'a> {
         let operands = self.source.values(operands);
         self.write(results[0], &operands[before_fields..]);
         if keeps_start {
-            self.values[results[0].index()] = Known::Varies;
             self.keep_start(results[1], operands[1]);
         }
         keeps_start
@@ -402,7 +322,7 @@ impl<'a> Facts<'a> {
     /// A list grown or changed in place starts where it did, and one copied
     /// first starts at zero.
     fn keep_start(&mut self, result: ValueId, start: ValueId) {
-        self.reach(result, Known::Always(Constant::Number(0)));
+        self.reach(result, Known::Always(0));
         self.reach(result, self.values[start.index()]);
     }
 
@@ -464,7 +384,7 @@ impl<'a> Facts<'a> {
 /// The rewrite: what reads such a parameter or result reads a constant,
 /// and pruning takes out what nothing reads any more.
 struct Agreed {
-    constants: Vec<Option<Constant>>,
+    constants: Vec<Option<u64>>,
 }
 
 impl Agreed {
@@ -479,14 +399,9 @@ impl Agreed {
         old.iter()
             .zip(new)
             .map(|(&was, &now)| {
-                let class = source.class(was);
-                match self.constants[was.index()] {
-                    Some(Constant::Number(number)) if !class.is_object() => {
-                        b.constant(class, number)
-                    }
-                    Some(Constant::Object(id)) => b.push_known(id, class),
-                    _ => now,
-                }
+                self.constants[was.index()]
+                    .filter(|_| !source.class(was).is_object())
+                    .map_or(now, |number| b.constant(source.class(was), number))
             })
             .collect()
     }

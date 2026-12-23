@@ -13,8 +13,6 @@
 //! written the runtime: its offsets are arithmetic on sizes known before the
 //! program runs, which only then is at a width the program says.
 
-use std::borrow::Cow;
-
 use super::{Program, Watch, common, prune, simplify};
 
 /// The most times branches are threaded through what decides them.
@@ -70,16 +68,11 @@ pub(crate) fn optimize_lowering(
     watch("unbuilt-joins", program);
     let fronted = super::fronts::fronts(program, word, sequence_limit);
     watch("fronts", &fronted);
-    let wide = word.is_some_and(|word_bits| word_bits >= UNROLLING_WORD);
-    let fronted = wide
-        .then(|| super::agreed::agreed_params(&fronted))
-        .flatten()
-        .map_or(fronted, Cow::Owned);
-    watch("agreed-params", &fronted);
     let reduced = reduce(&fronted, word, optimization, &mut *watch);
     // A loop is weighed as it will run, without what reducing it removes.
     // Rounds written out cost their size, which a small machine cannot
     // spare.
+    let wide = word.is_some_and(|word_bits| word_bits >= UNROLLING_WORD);
     let ranged = wide.then(|| super::in_range::in_range(&reduced)).flatten();
     watch("in-range", ranged.as_ref().unwrap_or(&reduced));
     let written = wide
@@ -180,11 +173,6 @@ fn branches(pruned: Program, word: Option<u16>, watch: Watch<'_>) -> Program {
     let pruned =
         super::select_compare::select_compares(&pruned).map_or(pruned, |folded| prune(&folded));
     watch("select-compares", &pruned);
-    // What only some paths read of an element is read on those.
-    let pruned = word
-        .and_then(|word_bits| super::late_fields::late_fields(&pruned, word_bits))
-        .unwrap_or(pruned);
-    watch("late-fields", &pruned);
     pruned
 }
 

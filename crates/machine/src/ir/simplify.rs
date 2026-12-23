@@ -231,24 +231,6 @@ impl rewrite::Pass for Simplify<'_> {
             rebuild.stands_for(results[0], b.constant(Class::Word, result));
             return true;
         }
-        if let Op::Compare {
-            relation,
-            left,
-            right,
-        } = op
-            && self.without_shared_constant(rebuild, b, relation, [left, right], results[0])
-        {
-            return true;
-        }
-        if let Op::Binary {
-            op: Binary::Sub,
-            left,
-            right,
-        } = op
-            && self.without_shared_terms(rebuild, b, [left, right], results[0])
-        {
-            return true;
-        }
         match op {
             Op::Float { float, operands } if float.operation == Operation::Mul => {
                 let two = match float.format {
@@ -295,20 +277,6 @@ impl rewrite::Pass for Simplify<'_> {
                 true
             }
             Op::BufferPrepend { .. } => self.join_elements(rebuild, b, op, results),
-            Op::BufferField {
-                buffer,
-                start,
-                index,
-                shape,
-            } => {
-                let source = rebuild.source();
-                let Some(number) = self.known_field(source, buffer, start, (index, shape)) else {
-                    return false;
-                };
-                self.folded[results[0].index()] = Some(number);
-                rebuild.stands_for(results[0], b.constant(source.class(results[0]), number));
-                true
-            }
             Op::BufferExtend { operands, shape } => {
                 self.append_piece(rebuild, b, operands, shape, results)
                     || self.join_elements(rebuild, b, op, results)
@@ -487,19 +455,28 @@ impl rewrite::Pass for Simplify<'_> {
                 true
             }
             Op::Compare {
+                relation: Relation::Less,
+                left,
+                right,
+            } => {
+                if let Some((a, k)) = self.offset_sum(left)
+                    && let Some((c, j)) = self.offset_sum(right)
+                    && k == j
+                {
+                    let less = b.compare(Relation::Less, rebuild.value(a), rebuild.value(c));
+                    rebuild.stands_for(results[0], less);
+                    return true;
+                }
+                false
+            }
+            Op::Compare {
                 relation: Relation::Equal,
                 left,
                 right,
             } => {
                 self.divisible(rebuild, b, left, right, results[0])
-                    || self.past_remainder(rebuild, b, left, right, results[0])
                     || self.equal_before_difference(rebuild, b, left, right, results[0])
             }
-            Op::Compare {
-                relation: Relation::Less,
-                left,
-                right,
-            } => self.remainder_below(rebuild, b, left, right, results[0]),
             _ => false,
         }
     }
@@ -708,30 +685,6 @@ impl Simplify<'_> {
             rebuild.stands_for(was, now);
         }
         true
-    }
-
-    /// The number in a field of a list written in the program, at an
-    /// element known too.
-    fn known_field(
-        &self,
-        source: &Program,
-        buffer: ValueId,
-        start: ValueId,
-        (index, shape): (u32, ShapeId),
-    ) -> Option<u64> {
-        let Op::Known(id) = self.wrote.op(buffer)? else {
-            return None;
-        };
-        let known = source.known(id);
-        let start = usize::try_from(self.number(start)?).ok()?;
-        if known.shape != shape || start >= usize::try_from(known.count).ok()? {
-            return None;
-        }
-        let at = start * source.shaped(shape).len() + usize::try_from(index).ok()?;
-        match known.leaves.iter().nth(at)? {
-            crate::ir::KnownLeaf::Number(number) => Some(number),
-            _ => None,
-        }
     }
 
     fn stepped(&self, left: ValueId, right: ValueId, class: Class) -> Option<Step> {

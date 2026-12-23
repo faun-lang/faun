@@ -693,9 +693,6 @@ impl Library {
     /// `relation` of `a` and `c`, of which those `immediate` names are never
     /// objects. An object is more than every immediate and equal to none,
     /// so nothing is called.
-    ///
-    /// Beside the answer of whether another is below an immediate is what it
-    /// was read as, which is its number where it is.
     pub(super) fn compare_with_immediate(
         &self,
         b: &mut Builder<'_>,
@@ -703,23 +700,23 @@ impl Library {
         a: ValueId,
         c: ValueId,
         immediate: Immediate,
-    ) -> (ValueId, Option<ValueId>) {
+    ) -> ValueId {
         if relation == Relation::Equal || matches!(immediate, Immediate::Both) {
             let x = b.convert(W, a);
             let y = b.convert(W, c);
-            return (b.compare(relation, x, y), None);
+            return b.compare(relation, x, y);
         }
         if self.small_paths == SmallPaths::Call {
-            return (self.compare(b, relation, a, c), None);
+            return self.compare(b, relation, a, c);
         }
         match immediate {
             Immediate::Left => {
                 let (x, y) = (unwrapped(b, a), self.rotated(b, c));
-                (b.compare(relation, x, y), None)
+                b.compare(relation, x, y)
             }
             Immediate::Right | Immediate::Both => {
                 let (x, y) = (self.rotated(b, a), unwrapped(b, c));
-                (b.compare(relation, x, y), Some(x))
+                b.compare(relation, x, y)
             }
         }
     }

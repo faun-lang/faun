@@ -3,13 +3,20 @@
 //! also writes the location, expression and value to standard error.
 //!
 //! After name resolution, [`locate`] inserts the source location and
-//! expression text as the first argument. See `docs/language/effects.md`.
+//! expression text as the first argument. With `--debug` it also adds an empty
+//! list as the last, which elaboration fills with the [`small_locals`] that
+//! the expression reads, as only then are types known. See
+//! `docs/language/effects.md`.
 
+use rustc_hash::FxHashSet as HashSet;
+
+use crate::check::Ty;
 use crate::context::Context;
 use crate::diagnostic::ModuleSite;
-use crate::hir as h;
+use crate::hir::{self as h, LocalId};
 use crate::modules::{Interface, LoadedProgram};
 use crate::platform::DebugMode;
+use crate::typed as t;
 use crate::{ModuleId, Symbol};
 use faun_diagnostics::warnings::Warning;
 
@@ -107,5 +114,72 @@ fn expr(expression: &mut h::Expr, module: ModuleId, written: DebugBinding, cx: &
         span: value.span,
         kind: h::ExprKind::String(vec![h::StringPart::Text(header.into_bytes())]),
     };
+    let locals = (written.mode == DebugMode::Enabled).then(|| h::Expr {
+        site: cx.sites.fresh(),
+        span: value.span,
+        kind: h::ExprKind::List(Vec::new(), None),
+    });
     arguments.insert(0, header);
+    arguments.extend(locals);
+}
+
+/// A local that a `dbg` reads, and its name there.
+pub(crate) struct ReadLocal<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) local: LocalId,
+    pub(crate) ty: Ty,
+}
+
+/// The locals that `value` reads and does not bind, in the order it reads
+/// them. A `dbg` of a local alone already names it.
+pub(crate) fn small_locals<'a>(
+    value: &t::Expr,
+    source: &'a str,
+    is_small: impl Fn(Ty) -> bool,
+) -> Vec<ReadLocal<'a>> {
+    if matches!(value.kind, t::ExprKind::Local(_)) {
+        return Vec::new();
+    }
+    let mut known = HashSet::default();
+    value.for_each_within(&mut |inner| match &inner.kind {
+        t::ExprKind::Lambda(patterns, _) => bind(patterns, &mut known),
+        t::ExprKind::Is(_, pattern) => bind([pattern], &mut known),
+        t::ExprKind::Match(_, arms) => bind(arms.iter().map(|arm| &arm.pattern), &mut known),
+        t::ExprKind::Block(body) => {
+            bind(
+                body.bindings.iter().map(|binding| &binding.pattern),
+                &mut known,
+            );
+        }
+        _ => {}
+    });
+    let mut read = Vec::new();
+    value.for_each_within(&mut |inner| {
+        let t::ExprKind::Local(local) = inner.kind else {
+            return;
+        };
+        let name = inner.span.text(source);
+        // Desugaring may read a local where the source has no name.
+        let is_named = |name: &str| {
+            name.starts_with(|first: char| first.is_ascii_lowercase())
+                && (name.chars()).all(|part| part.is_ascii_alphanumeric() || part == '_')
+        };
+        if is_small(inner.ty) && is_named(name) && known.insert(local) {
+            read.push(ReadLocal {
+                name,
+                local,
+                ty: inner.ty,
+            });
+        }
+    });
+    read
+}
+
+fn bind<'a>(patterns: impl IntoIterator<Item = &'a h::Pattern>, bound: &mut HashSet<LocalId>) {
+    for pattern in patterns {
+        if let h::Pattern::Bind(local) | h::Pattern::As(local, _) = pattern {
+            bound.insert(*local);
+        }
+        bind(pattern.parts(), bound);
+    }
 }

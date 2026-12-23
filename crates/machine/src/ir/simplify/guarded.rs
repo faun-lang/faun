@@ -27,10 +27,6 @@
 //! where only one path through them answers what the arm was chosen by,
 //! the conditions along it are found too.
 //!
-//! A bound found of a sum of two values bounds a sum of one of them and a
-//! value found no more than the other: where `at + n < len` and `from < at`
-//! hold, `from + n < len` does.
-//!
 //! Two calculations of one number are one value here, where the first has
 //! always run by the second: a guard of `at + n < len` and a read at `at +
 //! n` each work the sum out.
@@ -269,33 +265,9 @@ impl Walk<'_> {
         };
         let (from, to) = (self.program.class(value), self.program.class(result));
         to == Class::Natural
-            || bits(from).zip(bits(to)).is_some_and(|(from, to)| {
-                from <= to
-                    || self
-                        .most(value)
-                        .is_some_and(|most| most.checked_shr(to.into()).unwrap_or(0) == 0)
-            })
-    }
-
-    /// The most `value` can be where the branches above found it, or it and
-    /// a number more, no more than a value whose class has a bound.
-    fn most(&self, value: ValueId) -> Option<u64> {
-        let value = self.same[value.index()];
-        self.found
-            .iter()
-            .filter_map(|found| {
-                let (less, big, by) = match (found.relation, found.holds) {
-                    (Relation::Less, true) => (found.left, found.right, 1),
-                    (Relation::Less, false) => (found.right, found.left, 0),
-                    _ => return None,
-                };
-                let (base, more) = self.offset(less);
-                let Class::Bounded(Bounds { high, .. }) = self.program.class(big) else {
-                    return None;
-                };
-                (base == value).then(|| high?.checked_sub(more)?.checked_sub(by))?
-            })
-            .min()
+            || bits(from)
+                .zip(bits(to))
+                .is_some_and(|(from, to)| from <= to)
     }
 
     /// Note `result` as the low bits of `value`, where both are numbers.
@@ -337,20 +309,9 @@ impl Walk<'_> {
 
     /// Whether `big` is at least `small` and `by` more: `small` is `big`
     /// less a number, or a branch above found it so, where each found bound
-    /// and `small` are sums of one value and a number, or of one value and
-    /// two others so ordered, exact at their classes.
+    /// and `small` are sums of one value and a number, exact at their
+    /// classes.
     fn at_least(&self, big: ValueId, small: ValueId, by: u64) -> bool {
-        self.at_least_offset(big, small, by)
-            || self.bounds(big).any(|(bound, more)| {
-                self.sums(bound).into_iter().flatten().any(|(rest, added)| {
-                    self.sums(small).into_iter().flatten().any(|(less, other)| {
-                        added == other && self.at_least_offset(rest, less, by.saturating_sub(more))
-                    })
-                })
-            })
-    }
-
-    fn at_least_offset(&self, big: ValueId, small: ValueId, by: u64) -> bool {
         if self.takes_off(small, big, by) {
             return true;
         }
@@ -358,39 +319,18 @@ impl Walk<'_> {
         let Some(wanted) = offset.checked_add(by) else {
             return false;
         };
-        self.bounds(big).any(|(bound, more)| {
+        self.found.iter().any(|found| {
+            // `big < x` failing: `big` is at least `x`. `x < big` holding:
+            // `big` is at least `x + 1`. What holds of `big`'s low bits
+            // holds of `big`, which is no less.
+            let (bound, more) = match (found.relation, found.holds) {
+                (Relation::Less, false) if self.below(found.left, big) => (found.right, 0),
+                (Relation::Less, true) if self.below(found.right, big) => (found.left, 1),
+                _ => return false,
+            };
             let (from, added) = self.offset(bound);
             from == base && added.checked_add(more).is_some_and(|least| least >= wanted)
         })
-    }
-
-    /// What the branches above found `big` to be at least: a value, and a
-    /// number more. What holds of `big`'s low bits holds of `big`, which is
-    /// no less.
-    fn bounds(&self, big: ValueId) -> impl Iterator<Item = (ValueId, u64)> {
-        self.found
-            .iter()
-            .filter_map(move |found| match (found.relation, found.holds) {
-                (Relation::Less, false) if self.below(found.left, big) => Some((found.right, 0)),
-                (Relation::Less, true) if self.below(found.right, big) => Some((found.left, 1)),
-                _ => None,
-            })
-    }
-
-    /// An exact sum as each of its values and the other.
-    fn sums(&self, value: ValueId) -> [Option<(ValueId, ValueId)>; 2] {
-        let class = self.program.class(value);
-        match self.wrote.op(value) {
-            Some(Op::Binary {
-                op: Binary::Add,
-                left,
-                right,
-            }) if matches!(class, Class::Bounded(_)) && !class.wraps() => {
-                let (left, right) = (self.same[left.index()], self.same[right.index()]);
-                [Some((left, right)), Some((right, left))]
-            }
-            _ => [None, None],
-        }
     }
 
     /// Whether `small` is a number no more than `big` less at least `by`,

@@ -364,7 +364,6 @@ fn restores_local_scope_after_nonreturning_binding() {
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
         onward: std::cell::RefCell::default(),
-        signed_words: std::cell::RefCell::default(),
         word_bytes: 8,
     };
     let body = source.function(entry).body().unwrap();

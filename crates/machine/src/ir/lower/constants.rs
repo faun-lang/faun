@@ -566,9 +566,6 @@ impl Lowering<'_> {
             let result = self.float_comparison(b, comparison, locals);
             return ReturnValue::Value(LoweredValue::One(b.convert(self.width(expr), result)));
         }
-        if let Some(sum) = self.signed_sum(b, expr, locals) {
-            return ReturnValue::Value(sum);
-        }
         match self.barb.expr(expr) {
             barb::Expr::Atom(atom) => {
                 let lowered = locals[atom.0.index()].clone();
@@ -597,33 +594,12 @@ impl Lowering<'_> {
             barb::Expr::Con(ctor, args) => self.construct(b, expr, ctor, args, locals).into(),
             barb::Expr::Call(function, args) => self.call(b, expr, function, args, locals, statics),
             barb::Expr::Match(scrutinee, arms) => {
-                self.lower_match(b, expr, (scrutinee, arms), locals, statics)
-            }
-        }
-    }
-
-    fn lower_match(
-        &self,
-        b: &mut Builder,
-        expr: barb::ExprId,
-        (scrutinee, arms): (barb::Atom, barb::Range),
-        locals: &mut Vec<Option<LoweredValue>>,
-        statics: &mut Vec<Option<Fact>>,
-    ) -> ReturnValue<LoweredValue> {
-        // The single inhabitant needs no machine value.
-        let on = locals[scrutinee.0.index()].clone();
-        let bounds = self.facts.scrutinee_bounds(expr);
-        if self.facts.signed_sum(expr).is_some() {
-            let (mut inner, mut inner_statics) = (locals.clone(), statics.clone());
-            let sum = self.small_signed_sum(b, expr, locals, |b| {
-                let (locals, statics) = (&mut inner, &mut inner_statics);
+                // The single inhabitant needs no machine value.
+                let on = locals[scrutinee.0.index()].clone();
+                let bounds = self.facts.scrutinee_bounds(expr);
                 self.branch(b, on.as_ref(), arms, locals, statics, bounds)
-            });
-            if let Some(sum) = sum {
-                return ReturnValue::Value(sum);
             }
         }
-        self.branch(b, on.as_ref(), arms, locals, statics, bounds)
     }
 
     pub(super) fn lower_static_value(

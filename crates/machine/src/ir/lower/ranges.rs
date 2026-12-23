@@ -231,7 +231,7 @@ impl ReadDecision<'_, '_> {
         // Demand skips an arm the facts rule out, so a search, which
         // lowers every arm it reaches by value, must not take it in.
         let bounds = self.lower.facts.scrutinee_bounds(body.tail);
-        if reachable(self.lower.barb, self.lower.facts, arms, bounds).count() < 2 {
+        if reachable(self.lower.barb, arms, bounds).count() < 2 {
             return None;
         }
         let arms = self.arms(arms)?;

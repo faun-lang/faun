@@ -40,18 +40,6 @@ Three rewrites exist for ranges:
   its result into the fields it read, so one interval for every `Int` in the
   program bounded nothing.
 
-### Signed numbers
-
-An `Int` is a sign and a `Nat`, so a sum of two compares and branches. Barb
-finds a match whose every arm computes one sum of products of the numbers it
-reads (`Facts::signed_sum`), whatever the type is called. Where a word holds
-the result, machine IR computes that sum in two's complement with no branch.
-Where nothing bounds the numbers, it tests that both are small, and runs the
-arms if not. A product of numbers without a bound stays as written.
-
-A constructor that nothing in the program builds takes no arm, no tag and no
-place in the layout, so an `Int` that is never negative is stored as a `Nat`.
-
 ### Why this analysis
 
 - **Why pentagons,** intervals and `x < y`? A walk's bound relates two

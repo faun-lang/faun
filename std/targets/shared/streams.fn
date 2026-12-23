@@ -4,7 +4,7 @@
 import types {Chunk, ReadError, WriteError}
 import reader {Unread, line_of!}
 
-export {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!, finish!, try_finish!, serve_stdin!, try_serve_stdin!}
+export {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!, finish!, try_finish!, serve_stdin!, try_serve_stdin!, beside}
 
 # What a read returns, from the bytes the target filled and what it said:
 # none is the end, since a read asked for none never reaches the target.
@@ -142,3 +142,16 @@ report! : (w, e) => U8 where
 report!(errors, error) -> (
   if errors.write!("error: ${error}\n".to_utf8()).is_ok() then 1 else 2
 )
+
+# What a `dbg` writes after its value: the name and text of each local that it
+# reads. A text over 40 bytes would hide the value, so it is left out.
+beside : List((Str, Str)) -> Str
+beside(locals) -> (
+  short = locals.keep_if(|(_, text)| text.size() <= 40)
+  if short.is_empty() return ""
+  written = short.map(|(name, text)| "${name} = ${text}").join(", ")
+  "  (${written})"
+)
+
+expect beside([]) == ""
+expect beside([("n", "1"), ("text", "x".repeat(41)), ("b", "True")]) == "  (n = 1, b = True)"

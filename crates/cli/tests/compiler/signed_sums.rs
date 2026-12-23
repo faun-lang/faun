@@ -1,9 +1,6 @@
-//! Sums of signed numbers, computed in a word where every magnitude fits one
-//! and with naturals where one does not.
+//! Sums of signed numbers whose magnitudes fit a word, and of some that do not.
 
-use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{MACHINES, Package, Ran, faun};
-use faun_machine::ir::Binary;
 
 /// `near` adds numbers with a bound, `far` numbers without one. The sums at
 /// the end lie on both sides of where a magnitude stops fitting a word.
@@ -105,32 +102,4 @@ fn a_sum_reads_a_type_whose_arms_hold_different_numbers() {
             faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(stdout, format!("{total}\n"), "{target}: {stderr}");
     }
-}
-
-/// How many times one step flips the bits of a magnitude to read or write it
-/// as two's complement, where a walk carries `next` from `last`.
-fn flips(next: &str) -> usize {
-    let source = format!(
-        r#"
-        walk : (List(Nat), Int, Int) -> Int
-        walk([], _, last) -> last
-        walk([x, *rest], read, last) -> walk(rest, read, {next})
-
-        main!(host) -> (
-          args = host.args!()
-          read = args.get(1).try_map(Int.from_utf8).ok_or(-3)
-          host.println!("${{walk(List.range(args.size() + 40), read, 0)}}")
-          host.exit!(0)
-        )
-        "#
-    );
-    Emitted::of(Stage::Claims, &source).count(Pattern::Binary(Binary::Xor))
-}
-
-#[test]
-fn a_sum_is_computed_in_a_word_and_an_unbounded_product_is_not() {
-    let small = "Int.of_nat(x % 7) - Int.of_nat(x % 5)";
-    assert!(flips(&format!("last.max(-9).min(9) + ({small})")) > 0);
-    assert!(flips(&format!("last + ({small})")) > 0);
-    assert_eq!(flips("last * last + read"), 0);
 }

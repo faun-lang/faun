@@ -487,7 +487,7 @@ fn retains_constructor_payload() {
     assert_eq!(
         program.signature(unwrap.params),
         [
-            Class::Bounded(barb::Bounds::at(1)),
+            Class::fixed(1),
             Class::Bounded(barb::Bounds {
                 low: 0,
                 high: Some(511)
