@@ -67,6 +67,7 @@ mod bounds;
 mod branch_bounds;
 mod builder;
 pub mod byte_lanes;
+mod called_loops;
 mod cell;
 pub mod census;
 mod chain;
@@ -199,6 +200,8 @@ mod block_tests;
 mod bounds_tests;
 #[cfg(test)]
 mod builder_tests;
+#[cfg(test)]
+mod called_loops_tests;
 #[cfg(test)]
 mod choices_tests;
 #[cfg(test)]
