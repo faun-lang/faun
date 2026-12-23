@@ -7,13 +7,14 @@ package {
   },
 }
 
-import std.host {Host, Address, Ip, WatchedTcpStream}
+import std.host {Host, Address, Ip.*, WatchedTcpStream}
 import poller {Poller, Source.*, Event.*, Next.*}
 
 main!(host) -> (
   shown!(host, "timers", timers!)
   shown!(host, "unused", unused!)
   shown!(host, "refused", refused!)
+  shown!(host, "failing", failing!)
   shown!(host, "datagrams", datagrams!)
   shown!(host, "ended", |known, poller| connected!(known, poller, ended!))
   shown!(host, "silent", |known, poller| connected!(known, poller, silent!))
@@ -130,6 +131,29 @@ refused!(host, poller) -> (
   address = listener.address!().ok_or(anywhere)
   _ = listener.close!()
   next!((poller.add!(Connect(host.connections, address, second, "nobody")), ""))
+)
+
+# A source that fails as it starts, and is started again each time, does not
+# keep a timer waiting.
+failing! : (Host, Scene) => (Scene, Str)
+failing!(host, poller) -> failed!(host, connecting!(host, poller.add!(After(Duration.of_milliseconds(1), "timer"))), 1000000)
+
+connecting! : (Host, Scene) => Scene
+connecting!(host, poller) -> poller.add!(Connect(host.connections, {ip: V4(0xffffffff), port: 9}, second, "broadcast"))
+
+failed! : (Host, Scene, Nat) => (Scene, Str)
+failed!(_, poller, 0) -> (
+  (next, _) = next!((poller, ""))
+  (next, "the timer waited")
+)
+failed!(host, poller, left) -> poller.wait!() is (
+  Fired(next, Connected(Error(_), _)) then failed!(host, connecting!(host, next), left - 1)
+  Fired(next, event) then (
+    said = described!(event)
+    (last, _) = next!((next, ""))
+    (last, said)
+  )
+  Empty(next) then (next, "nothing")
 )
 
 datagrams! : (Host, Scene) => (Scene, Str)
