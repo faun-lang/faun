@@ -1,45 +1,68 @@
-name: Release binaries
+# Publishes a release when a version is tagged, as `git tag v0.1.0`: a compiler
+# for each platform it runs on, once every one of them has built and run.
+name: Release
 
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v*"]
 
 jobs:
   binary:
-    permissions:
-      contents: write
     strategy:
       matrix:
         include:
-          - runner: ubuntu-24.04
+          # Linked with musl, so that it runs on a Linux of any age.
+          - runner: ubuntu-latest
             platform: x86_64-linux
+            target: x86_64-unknown-linux-musl
           - runner: macos-15
             platform: aarch64-macos
+            target: aarch64-apple-darwin
           - runner: windows-latest
             platform: x86_64-windows
+            target: x86_64-pc-windows-msvc
             extension: .exe
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
         shell: bash
+    env:
+      BINARY: faun${{ matrix.extension }}
+      PLATFORM: ${{ matrix.platform }}
+      TARGET: ${{ matrix.target }}
     steps:
+      # Faun reads a line's end as one byte.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: cargo build --locked --release
-      - name: Test the standalone compiler and package it
-        env:
-          BINARY: faun${{ matrix.extension }}
-          PLATFORM: ${{ matrix.platform }}
+      - name: Check that the tag is the compiler's version
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup target add "$TARGET"
+      - run: cargo build --locked --release --target "$TARGET" -p faun
+      - name: Test the compiler on its own and package it
         run: |
           mkdir dist
-          cp "target/release/$BINARY" LICENSE dist/
+          cp "target/$TARGET/release/$BINARY" LICENSE dist/
           "dist/$BINARY" run examples/hello.fn
           "dist/$BINARY" test examples/squares.fn
           tar -czf "faun-$PLATFORM.tar.gz" -C dist "$BINARY" LICENSE
-      - name: Attach the archive to the published release
-        env:
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: faun-*.tar.gz
+
+  release:
+    needs: binary
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" faun-*.tar.gz --repo "$GITHUB_REPOSITORY"
+        run: gh release create "$GITHUB_REF_NAME" faun-*.tar.gz --repo "$GITHUB_REPOSITORY" --verify-tag --title "Faun ${GITHUB_REF_NAME#v}" --generate-notes
