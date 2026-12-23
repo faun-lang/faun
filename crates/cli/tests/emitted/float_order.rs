@@ -376,24 +376,36 @@ const CLAMPS: &str = "
 
 #[test]
 fn shared_float_clamps_read_patterns_only_where_one_test_decides() {
+    use barb::float::Format::{Binary32, Binary64};
+    use faun_machine::ir::Relation::FloatNotAbove;
+
     let wide = CLAMPS.replace("F32", "F64").replace("U32", "U64");
-    for (source, upper, negative) in [
+    for (source, format, upper, negative) in [
         (
             CLAMPS,
+            Binary32,
             255.0_f32.to_bits().into(),
             f32::INFINITY.to_bits().into(),
         ),
-        (wide.as_str(), 255.0_f64.to_bits(), f64::INFINITY.to_bits()),
+        (
+            wide.as_str(),
+            Binary64,
+            255.0_f64.to_bits(),
+            f64::INFINITY.to_bits(),
+        ),
     ] {
         let emitted = Emitted::of(Stage::Target, source);
         let main = emitted.function("main!");
         // All four upper bounds read a pattern the lower bound proved
-        // nonnegative or NaN. The three lower bounds at `0.0` ask whether
+        // nonnegative or NaN: as a word where `x` is one, and as a float
+        // where it is a sum. The three lower bounds at `0.0` ask whether
         // the float is above it, one comparison of floats. The one at
         // `-0.0` asks whether it is below `0.0`, the interval of negative
         // patterns.
         assert_eq!(main.count(Pattern::Uses(upper + 1)), 4, "{main:?}");
         assert_eq!(main.count(Pattern::Uses(negative + 1)), 1, "{main:?}");
+        let floats = Pattern::Compare(FloatNotAbove(format));
+        assert_eq!(main.count(floats), 3 + 2, "{main:?}");
     }
 }
 
