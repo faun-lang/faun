@@ -227,7 +227,7 @@ fn rejects_concrete_polymorphic_body() {
         context: mut cx,
     } = fixture.load("constant : a -> a\nconstant(_) -> 1\n");
     let failure = crate::checked(program, &mut cx).unwrap_err();
-    assert!(failure.message.contains("numeral") || failure.message.contains("mismatch"));
+    assert!(failure.message.contains("number") || failure.message.contains("mismatch"));
 }
 
 #[test]

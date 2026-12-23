@@ -27,13 +27,13 @@ error: `Str` has no method `add`
   = note: this operator calls `add`
   = help: join them with `concat`: `n.concat("one")`
 
-error: `is_small` needs a numeral type, not a `Str`
+error: `is_small` needs a number, not a `Str`
   --> independent_type_errors_are_all_reported.fn:11:8
    |
 9  | is_small(n) -> n < 10
-   |                    -- this numeral would be a `Str`
+   |                    -- this number would be a `Str`
 ...
 11 | expect is_small("three")
    |        ^^^^^^^^
    |
-   = note: a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`
+   = note: a number is a `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`

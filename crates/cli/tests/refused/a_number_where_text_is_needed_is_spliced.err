@@ -1,11 +1,11 @@
-error: this numeral cannot be a `Str`
+error: this number cannot be a `Str`
  --> a_number_where_text_is_needed_is_spliced.fn:6:16
   |
 1 | show : Str -> Str
   | ----------------- function defined here
 ...
 6 | written = show(42)
-  |           ---- ^^ expected `Str`, found a numeral
+  |           ---- ^^ expected `Str`, found a number
   |           |
   |           this function needs another type
   |
@@ -55,10 +55,10 @@ error: mismatched types
    |
    = help: splice the value into a string: `"${n}"`
 
-error: this numeral cannot be a `Str`
+error: this number cannot be a `Str`
   --> a_number_where_text_is_needed_is_spliced.fn:23:11
    |
 23 | listed = [1, 2].join(",")
-   |           ^ expected `Str`, found a numeral
+   |           ^ expected `Str`, found a number
    |
    = help: write a string: `"1"`

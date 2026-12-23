@@ -5,10 +5,10 @@ use crate::diagnostic::{Advised, Message, ModuleSite, PassError, Piece, Rewrite,
 use crate::methods::{add_bound, type_variable};
 use crate::types::MISMATCHED;
 
-pub const NUMERAL_NOTE: &str = "a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`";
+pub const NUMERAL_NOTE: &str = "a number is a `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`";
 
 pub const DECIMAL_NOTE: &str =
-    "a numeral with a decimal point or an exponent is an `F32` or an `F64`";
+    "a number with a decimal point or an exponent is an `F32` or an `F64`";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Literal {
@@ -20,7 +20,7 @@ pub enum Literal {
 pub fn cannot_be(literal: Literal, ty: &str) -> Message {
     let ty = with_article(ty);
     Message::from(match literal {
-        Literal::Numeral => format!("this numeral cannot be {ty}"),
+        Literal::Numeral => format!("this number cannot be {ty}"),
         Literal::Character => format!("this character cannot be {ty}"),
     })
 }
@@ -28,7 +28,7 @@ pub fn cannot_be(literal: Literal, ty: &str) -> Message {
 #[must_use]
 pub fn mismatch(literal: Literal, expected: &str) -> Message {
     cannot_be(literal, expected).label(match literal {
-        Literal::Numeral => format!("expected `{expected}`, found a numeral"),
+        Literal::Numeral => format!("expected `{expected}`, found a number"),
         Literal::Character => format!("expected `{expected}`, found a character"),
     })
 }
@@ -53,7 +53,7 @@ pub fn decimal_cannot_be(ty: &str) -> Message {
 #[must_use]
 pub fn needs_numeral_type(definition: &str, ty: &str) -> Message {
     Message::from(format!(
-        "`{definition}` needs a numeral type, not {}",
+        "`{definition}` needs a number, not {}",
         with_article(ty)
     ))
     .note(NUMERAL_NOTE)
@@ -62,14 +62,14 @@ pub fn needs_numeral_type(definition: &str, ty: &str) -> Message {
 #[must_use]
 pub fn needs_point(numeral: &str, float: &str) -> Message {
     Message::from(format!(
-        "this numeral needs a decimal point or an exponent to be an `{float}`"
+        "this number needs a decimal point or an exponent to be an `{float}`"
     ))
     .help(format!("write a decimal point: `{numeral}.0`"))
 }
 
 #[must_use]
 pub fn would_be(error: PassError, ModuleSite { module, span }: ModuleSite, ty: &str) -> PassError {
-    let label = format!("this numeral would be {}", with_article(ty));
+    let label = format!("this number would be {}", with_article(ty));
     error.also(module, span, label)
 }
 
@@ -79,7 +79,7 @@ pub fn defaults_to(
     ModuleSite { module, span }: ModuleSite,
     ty: &str,
 ) -> PassError {
-    error.also(module, span, format!("this numeral defaults to `{ty}`"))
+    error.also(module, span, format!("this number defaults to `{ty}`"))
 }
 
 #[must_use]
@@ -122,8 +122,8 @@ pub fn integer_on_variable(variable: Option<&str>, value: Option<usize>) -> Mess
         "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
     ];
     let example = value.and_then(|value| WORDS.get(value).copied());
-    let error = Message::from(format!("{} cannot be a numeral", type_variable(variable)))
-        .note("a numeral can only be `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`");
+    let error = Message::from(format!("{} cannot be a number", type_variable(variable)))
+        .note("a number can only be `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`");
     take_as_parameter(error, variable, example.unwrap_or("value"))
 }
 
@@ -144,10 +144,10 @@ fn take_as_parameter(error: Message, variable: Option<&str>, example: &str) -> M
 #[must_use]
 pub fn negative_on_variable(variable: Option<&str>) -> Message {
     let error = Message::from(format!(
-        "{} cannot be a negative numeral",
+        "{} cannot be a negative number",
         type_variable(variable)
     ));
     let variable = variable.unwrap_or("a");
-    let error = error.label(format!("negating this numeral needs `{variable}.neg`"));
+    let error = error.label(format!("negating this number needs `{variable}.neg`"));
     add_bound(error, &format!("{variable}.neg : {variable} -> {variable}"))
 }

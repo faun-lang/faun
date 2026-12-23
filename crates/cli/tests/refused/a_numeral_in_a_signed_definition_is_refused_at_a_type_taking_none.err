@@ -4,4 +4,4 @@ error: this numeral cannot be a `Money`
 13 | bumped(x) -> x + 3
    |                  ^
    |
-   = note: a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`
+   = note: a number is a `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`

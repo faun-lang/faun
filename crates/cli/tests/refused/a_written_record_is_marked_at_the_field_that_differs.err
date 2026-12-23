@@ -9,4 +9,4 @@ error: mismatched types
   |        |
   |        this function needs another type
   |
-  = help: write a numeral: `3`
+  = help: write a number: `3`
