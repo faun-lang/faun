@@ -165,13 +165,15 @@ pub(super) fn summaries(
                 .collect(),
             equal: vec![None; function.counts.len()],
         };
-        let result = if recursive[at] {
+        let result = if !recursive[at] {
+            proof.block(body, Proof::value)
+        } else if proof.returns(body) {
             loops[at]
                 .as_ref()
                 .and_then(|stepping| proof.counted(body, stepping))
                 .or_else(|| proof.preserves(body))
         } else {
-            proof.block(body, Proof::value)
+            None
         };
         summaries[at] = result;
     }
@@ -198,6 +200,21 @@ impl Proof<'_> {
             }
         }
         None
+    }
+
+    /// Whether a path returns without a call of the definition itself.
+    /// Without one, every hypothesis would verify.
+    fn returns(&self, block: &Block) -> bool {
+        block
+            .statements
+            .iter()
+            .map(|statement| &statement.term)
+            .chain([&block.tail])
+            .all(|term| match &term.kind {
+                Kind::Call(call) => call.callee != self.id && !self.diverges(term),
+                Kind::Match { arms, .. } => arms.iter().any(|arm| self.returns(&arm.body)),
+                Kind::Copy(_) | Kind::Const { .. } | Kind::Build { .. } => true,
+            })
     }
 
     fn diverges(&self, term: &Term) -> bool {
