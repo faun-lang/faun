@@ -2522,48 +2522,6 @@ fn cancels_matching_offsets_only_when_both_sums_fit() {
     }
 }
 
-/// `x + 1 < 2` where `x` is at most `high`: past 254 the sum may wrap.
-#[test]
-fn compares_past_a_constant_only_where_the_sum_fits() {
-    for (high, adds) in [(127, 0), (255, 1)] {
-        let (mut p, main) = test_support::program("main");
-        p.define(main, |b, _| {
-            let byte = Class::fixed(8);
-            let bounds = Bounds {
-                low: 0,
-                high: Some(high),
-            };
-            let x = unknown(b, Class::Bounded(bounds), 1);
-            let [one, two] = [1, 2].map(|number| b.constant(byte, number));
-            let sum = b.binary_at(byte, Binary::Add, x, one);
-            let less = b.compare(Relation::Less, sum, two);
-            b.ret(&[less]);
-        });
-        assert_eq!(count_op(&settled(&p), Binary::Add), adds, "{high}");
-    }
-}
-
-/// `(x + 3 * y) - 2 * y` is `x + y` at a width no sum before it wraps
-/// sooner than.
-#[test]
-fn drops_the_terms_two_sums_share() {
-    for (inner, differences) in [(Class::fixed(8), 0), (Class::fixed(4), 1)] {
-        let (mut p, main) = test_support::program("main");
-        p.define(main, |b, _| {
-            let byte = Class::fixed(8);
-            let x = unknown(b, Class::fixed(2), 1);
-            let y = unknown(b, Class::fixed(2), 2);
-            let [two, three] = [2, 3].map(|number| b.constant(inner, number));
-            let more = b.binary_at(inner, Binary::Mul, y, three);
-            let less = b.binary_at(inner, Binary::Mul, y, two);
-            let sum = b.binary_at(inner, Binary::Add, x, more);
-            let difference = b.binary_at(byte, Binary::Sub, sum, less);
-            b.ret(&[difference]);
-        });
-        assert_eq!(count_op(&settled(&p), Binary::Sub), differences);
-    }
-}
-
 /// An element of a list written in the program is that number, where which
 /// element is known too.
 #[test]

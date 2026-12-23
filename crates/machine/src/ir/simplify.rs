@@ -231,24 +231,6 @@ impl rewrite::Pass for Simplify<'_> {
             rebuild.stands_for(results[0], b.constant(Class::Word, result));
             return true;
         }
-        if let Op::Compare {
-            relation,
-            left,
-            right,
-        } = op
-            && self.without_shared_constant(rebuild, b, relation, [left, right], results[0])
-        {
-            return true;
-        }
-        if let Op::Binary {
-            op: Binary::Sub,
-            left,
-            right,
-        } = op
-            && self.without_shared_terms(rebuild, b, [left, right], results[0])
-        {
-            return true;
-        }
         match op {
             Op::Float { float, operands } if float.operation == Operation::Mul => {
                 let two = match float.format {
