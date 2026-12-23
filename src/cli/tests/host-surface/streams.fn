@@ -2,6 +2,7 @@
 # out. Every target checks this, so a host whose method drifts from the
 # others' fails here, rather than in a program that ran on the others.
 
+import std {close_after!}
 import std.host {Host, Stdin, Stdout, Stderr, Files, InputFile, OutputFile, Reader, Line, Chunk, OutputMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError}
 
 host_exit! : (Host, U8) => []
@@ -166,7 +167,7 @@ output_write!(file, bytes) -> file.write!(bytes)
 output_modes : List(OutputMode)
 output_modes = [Overwrite, Append, CreateNew]
 
-io_error : IoError -> Str
-io_error(_) -> "an error"
+read_file! : (Files, Str) => Result(Str, IoError)
+read_file!(files, path) -> close_after!(files.open!(path)?, |file| file.read_text!())
 
 main!(host) -> host.exit!(0)

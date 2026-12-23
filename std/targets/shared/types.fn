@@ -55,9 +55,9 @@ CloseError = [NoSpace, Other(Nat)]
 # A failure to obtain random bytes from the system.
 EntropyError = [NoEntropy]
 
-# A common error type for file and stream operations. Use `?` to propagate
-# errors whose tags occur here.
-IoError = [Missing, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, BrokenPipe, NoSpace, Stalled, Unsupported, Other(Nat)]
+# A common error type for opening, reading, decoding and writing files
+# and streams. Includes `NotUtf8` for text that cannot be decoded.
+IoError = [Missing, Denied, AlreadyExists, NotADirectory, IsADirectory, Escapes, Malformed, NotUtf8, BrokenPipe, NoSpace, Stalled, Unsupported, Other(Nat)]
 
 # A reading of the monotonic clock. Two readings in the same run give an
 # elapsed duration. The clock’s origin and whether it advances during
