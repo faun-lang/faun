@@ -17,6 +17,7 @@ topic has one note, which says what is true today and why.
 | [Effects](language/effects.md)         | `!`, `Host`, resources, `dbg`                           |
 | [Host API](language/host.md)           | why each host contract has its shape, and what is next  |
 | [Syntax](../crates/syntax/README.md)   | commas, lines and what keeps the grammar small          |
+| [Known warts](language/warts.md)       | what surprises, and has no good answer yet              |
 
 | The compiler                             | Owns                                                  |
 | ---------------------------------------- | ----------------------------------------------------- |
