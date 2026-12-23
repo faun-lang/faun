@@ -77,7 +77,6 @@ mod rules;
 mod scoped;
 mod seed;
 mod sequence;
-mod signed;
 mod slice;
 mod solve;
 mod specialize;
@@ -100,7 +99,6 @@ pub use affine::{Affine, AffineTerm};
 pub use bounds::{BitwiseMerge, Bounds};
 pub(crate) use budget::FoldLimits;
 pub use const_eval::{ConstEvalError, ConstEvaluator, EvaluatedConstant};
-pub use signed::{SignedSum, SignedTerm};
 
 pub use budget::LimitExceeded;
 pub use builder::Builder;

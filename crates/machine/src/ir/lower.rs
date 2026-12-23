@@ -39,7 +39,6 @@ mod fused;
 mod host_calls;
 mod matches;
 mod ranges;
-mod signed;
 mod stored;
 mod tagged_text;
 mod typing;
@@ -237,7 +236,6 @@ fn lowering<'a>(
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
         onward: std::cell::RefCell::default(),
-        signed_words: std::cell::RefCell::default(),
     }
 }
 
@@ -1065,8 +1063,6 @@ struct Lowering<'a> {
     looping: std::cell::RefCell<Vec<barb::ExprId>>,
     round: std::cell::RefCell<Vec<Round>>,
     onward: std::cell::RefCell<Vec<barb::ExprId>>,
-    /// The word each signed sum was computed in, by its magnitude.
-    signed_words: std::cell::RefCell<rustc_hash::FxHashMap<ValueId, ValueId>>,
 }
 
 /// Local values, one entry per source local: `None` where it carries nothing.
