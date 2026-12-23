@@ -1,5 +1,6 @@
-/* The palette and type are those of faun-lang.org and the benchmarks: a plain
-   sans for reading, and the monospace for code. */
+/* The colours, type, header and code frames keep the values of the base.css
+   that faun-lang.org shares with the benchmarks' site, in
+   faun-lang/benchmarks' site/static. Change them there too. */
 
 @font-face { font-family: "iA Writer Mono"; font-weight: 400; font-display: swap; src: url(fonts/iAWriterMonoS-Regular.woff2) format("woff2"); }
 @font-face { font-family: "iA Writer Mono"; font-weight: 700; font-display: swap; src: url(fonts/iAWriterMonoS-Bold.woff2) format("woff2"); }
@@ -19,16 +20,18 @@
   --code-function: light-dark(#1f5fb0, #8bbcf2);
   --code-type: light-dark(#755000, #d9bd6a);
   --mono: "iA Writer Mono", ui-monospace, Menlo, Consolas, monospace;
-  /* How much of the header stays in view, and the space at the page's sides. */
-  --bar-height: 3.75rem;
-  --gutter: 1.5rem;
+  /* How much of the header stays in view, the row above it on a narrow
+     screen, and the space at the page's sides. */
+  --bar-height: 3.5rem;
+  --site-height: 3.5rem;
+  --gutter: 1.25rem;
 }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
-/* Keeps a linked definition below the header, their rules in one place. */
-html { scroll-padding-top: calc(var(--bar-height) - 1px); -webkit-text-size-adjust: 100%; }
+/* Keeps a linked definition below the header. */
+html { scroll-padding-top: calc(var(--bar-height) + 0.5rem); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
   max-width: 66rem; margin: 0 auto; padding: 0 var(--gutter);
   background: var(--paper); color: var(--ink);
@@ -50,7 +53,7 @@ header {
 .home { color: var(--muted); }
 .home::after { content: "/"; padding-left: 0.5rem; color: var(--muted); }
 .package { font-weight: 700; }
-.theme { order: 1; padding: 0.5rem; margin-right: -0.5rem; color: var(--muted); }
+.theme { order: 1; padding: 0.75rem; margin-right: -0.75rem; color: var(--muted); }
 .theme:hover { color: var(--ink); }
 /* The theme: an icon for the one in force, system, light or dark. */
 .theme svg { display: none; width: 1.2rem; fill: none; stroke: currentColor; stroke-width: 2; }
@@ -80,49 +83,65 @@ header {
 #results code { overflow: hidden; color: var(--muted); font-size: 0.8125rem; text-overflow: ellipsis; white-space: nowrap; }
 #results :is(.chosen a, a:hover) { background: var(--wash); }
 
+/* Every page on the left and what this one defines on the right, or both on
+   the left where there is no room for a third column. */
 .layout { display: grid; grid-template-columns: 11rem minmax(0, 1fr); align-items: start; gap: 0 2rem; }
-nav {
-  position: sticky; top: var(--bar-height);
-  display: block; width: auto; height: auto; max-height: calc(100dvh - var(--bar-height)); margin: 0; padding: 1.25rem 0; overflow-y: auto;
-  border: 0; background: none; color: var(--muted);
-  font-size: 0.875rem;
-}
-nav h2 { margin: 1.25rem 0 0.25rem; color: var(--ink); font-size: inherit; }
-nav h2:first-child { margin-top: 0; }
+nav { display: block; width: auto; height: auto; margin: 0; border: 0; background: none; color: var(--muted); }
+nav { position: sticky; top: var(--bar-height); max-height: calc(100dvh - var(--bar-height)); padding: 2.25rem 0; overflow-y: auto; }
+nav :is(h2, summary) { margin: 0 0 0.25rem; color: var(--ink); font-size: 1rem; font-weight: 700; }
+nav summary { cursor: pointer; }
+nav h3 { margin: 0.9rem 0 0.15rem; font-size: 0.8125rem; font-weight: 400; }
 nav ul { margin: 0; padding: 0; list-style: none; }
 nav a { display: block; padding: 0.1rem 0; overflow-wrap: anywhere; text-decoration: none; }
 nav a:hover, nav [aria-current] { color: var(--ink); }
 nav [aria-current] { font-weight: 700; }
+.within { padding-left: 1rem; }
+.pages + .here { margin-top: 1.25rem; }
+.here a { font: 0.9375rem/1.5 var(--mono); }
+.here a:hover { text-decoration: underline; }
+.here .constant { color: var(--code-constant); }
+.here .function { color: var(--code-function); }
+.here .method { color: var(--ink); }
+.here ul a:hover { color: inherit; }
+@media (width >= 72rem) {
+  body:has(.pages) { max-width: 82rem; }
+  .layout:has(.pages) { grid-template-columns: 11rem minmax(0, 1fr) 13rem; }
+  nav:has(.pages) { display: contents; }
+  .pages, .pages + .here { position: sticky; top: var(--bar-height); max-height: calc(100dvh - var(--bar-height)); margin: 0; padding: 2.25rem 0; overflow-y: auto; }
+  .pages summary { list-style: none; pointer-events: none; }
+  .pages summary::-webkit-details-marker { display: none; }
+  .pages + .here { grid-area: 1 / 3; }
+}
 
-main { min-width: 0; padding: 1.25rem 0 3rem; }
+main { min-width: 0; padding: 2rem 0 4rem; }
 h1 { margin: 0 0 0.5rem; font-size: 1.75rem; line-height: 1.25; }
 h1 small { color: var(--muted); font-size: 1rem; font-weight: 400; }
 main h2 { margin: 2rem 0 0.5rem; font-size: 1.3rem; }
 p, main ul { margin: 0 0 0.5rem; }
 main ul { padding-left: 1.25rem; }
-code { overflow-wrap: anywhere; font: 0.9em var(--mono); }
+code { overflow-wrap: anywhere; font: 0.9em var(--mono); font-variant-ligatures: none; }
 
 /* A long line wraps between words, and what follows the break is indented, so
    the end of a signature or an example is never out of sight. */
-pre { margin: 0; font: 0.8125rem/1.6 var(--mono); white-space: pre-wrap; text-indent: 2ch hanging each-line; }
+pre { margin: 0; font: 0.8125rem/1.6 var(--mono); font-variant-ligatures: none; white-space: pre-wrap; text-indent: 2ch hanging each-line; }
 pre code { font: inherit; }
 pre a { text-decoration-color: var(--rule); }
-.declaration, .examples, .source pre { padding: 0.5rem 0.75rem; border: 1px solid var(--rule); border-radius: 8px; background: var(--code-paper); }
-.declaration { margin-bottom: 0.75rem; }
+.declaration, .examples, .source pre { padding: 0.75rem 1rem; border: 1px solid var(--rule); border-radius: 8px; background: var(--code-paper); }
+.declaration { margin-bottom: 1rem; }
 
 .children { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: 0.35rem 1.5rem; margin: 0; }
 .children dt { overflow-wrap: anywhere; }
 .children dd { margin: 0; }
 .children p { margin: 0; }
 
-.definition { padding: 1rem 0; border-top: 1px solid var(--rule); }
-.definition > :last-child, .definition > .prose:last-child > :last-child { margin-bottom: 0; }
-/* The signature, then where its source is: beside it where both fit, and
-   otherwise beneath. */
-.head { display: flex; flex-wrap: wrap; align-items: baseline; margin-bottom: 0.5rem; }
-.signature { font-size: 0.875rem; }
+.definition { margin-top: 2rem; }
+h2 + .definition { margin-top: 1rem; }
+/* A definition begins with its signature on a band of its own, then where its
+   source is: beside it where both fit, and otherwise beneath. */
+.head { display: flex; flex-wrap: wrap; align-items: baseline; margin-bottom: 0.6rem; padding: 0.5rem 1rem; border-radius: 8px; background: var(--wash); }
+.signature { font-size: 1rem; line-height: 1.5; }
 .name { font-weight: 700; }
-:target > .head { background: var(--wash); box-shadow: 0 0 0 0.35rem var(--wash); border-radius: 2px; }
+:target > .head { box-shadow: inset 0 0 0 1px var(--bar); }
 .source { margin-left: auto; padding-left: 1rem; color: var(--muted); font: 0.8125rem/1.6 var(--mono); text-decoration: none; }
 
 .keyword { color: var(--code-keyword); }
@@ -131,6 +150,7 @@ pre a { text-decoration-color: var(--rule); }
 .number { color: var(--code-constant); }
 .string { color: var(--code-string); }
 .comment { color: var(--muted); }
+.arrow { white-space: nowrap; }
 
 /* Without a link, the source is folded here instead, and opens beneath the
    signature: its parts lie in the head's own row. */
@@ -141,10 +161,19 @@ details.source { max-width: 100%; }
 .source[open]::details-content { flex-basis: 100%; min-width: 0; }
 .source pre { margin-top: 0.35rem; overflow-x: auto; color: var(--ink); white-space: pre; }
 
+/* On a phone the frame reaches the screen's edges, its code in line with the
+   text. */
+@media (width < 48rem) {
+  :root { --site-height: 3rem; --gutter: 1rem; }
+  /* The header hides what passes beneath it, from edge to edge. */
+  header { box-shadow: calc(-1 * var(--gutter)) 0 var(--paper), var(--gutter) 0 var(--paper); }
+  .declaration, .examples, .source pre { margin-inline: calc(-1 * var(--gutter)); padding: 0.625rem var(--gutter); border-inline: 0; border-radius: 0; font-size: 0.6875rem; }
+  .head { margin-inline: calc(-1 * var(--gutter)); padding: 0.5rem var(--gutter) 0.25rem; border-radius: 0; }
+}
+
 /* A narrow screen has no sidebar: the header's button opens it as a panel.
    The search takes a line of its own, which stays in view. */
 @media (width < 56rem) {
-  :root { --bar-height: 3.5rem; --gutter: 1rem; --site-height: 2.75rem; }
   header {
     top: calc(-1 * var(--site-height));
     grid-template: var(--site-height) minmax(0, 1fr) / auto minmax(0, 1fr); gap: 0 1rem;
@@ -161,11 +190,11 @@ details.source { max-width: 100%; }
   #results a { grid-template-columns: minmax(0, 1fr); padding: 0.4rem 0.5rem; }
   .layout { display: block; }
   nav:not(:popover-open) { display: none; }
-  nav a { padding: 0.55rem 0; }
+  nav :is(a, summary) { padding: 0.55rem 0; }
   .children { display: block; }
   .children dd { margin-bottom: 0.75rem; }
   /* A tap reaches past the line, into the space beneath it. */
-  a.source, .source summary { margin-bottom: -0.4rem; padding-block: 0.35rem 0.6rem; }
+  a.source, .source summary { margin-block: -0.25rem -0.4rem; padding-block: 0.25rem 0.6rem; }
 }
 nav:popover-open {
   position: fixed; inset: 0 auto 0 0;

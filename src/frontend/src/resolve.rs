@@ -97,6 +97,9 @@ struct ExpandedAliases<'a> {
 impl Resolution {
     /// Resolve new modules in the scope of those already resolved.
     ///
+    /// Given `recorders`, adds one for each module resolved, whose errors
+    /// leave holes in the program.
+    ///
     /// # Errors
     /// Reports every module's unknown or duplicate names at their source spans.
     ///
@@ -109,6 +112,7 @@ impl Resolution {
         prelude: &Interface,
         sites: &mut h::Sites,
         warnings: &mut Warnings,
+        recorders: Option<&mut Vec<Recorder>>,
     ) -> Result<h::Program, Diagnostic> {
         let LoadedSources {
             modules,
@@ -135,7 +139,12 @@ impl Resolution {
                     .expect("loaded module has source");
                 name_clash(clash, symbols, source, &module.syntax)
             })?;
-            scopes.push(Scope::new(scope, importable_types(module, modules)));
+            let scope = Scope::new(scope, importable_types(module, modules));
+            scopes.push(if recorders.is_some() {
+                scope.recording()
+            } else {
+                scope
+            });
         }
         values(part, &scopes, sources, symbols, &mut self.values);
         let mut errors = PassErrors::default();
@@ -172,15 +181,24 @@ impl Resolution {
         let new_constraints: Vec<Symbol> = constraint_aliases.keys().copied().collect();
         self.aliases.extend(aliases);
         self.constraint_aliases.extend(constraint_aliases);
-        self.expand_aliases(
+        let expanded = self.expand_aliases(
             &mut resolved,
             AliasNames {
                 fresh: &new_aliases,
                 fresh_constraints: &new_constraints,
             },
             symbols,
-        )
-        .map_err(to_diagnostic)?;
+        );
+        match recorders {
+            Some(recorders) => {
+                // An alias left in a type cannot be checked.
+                if expanded.is_err() {
+                    resolved.clear();
+                }
+                recorders.extend(scopes.into_iter().filter_map(Scope::into_recorder));
+            }
+            None => expanded.map_err(to_diagnostic)?,
+        }
         self.resolved_modules = modules.len();
         Ok(h::Program { modules: resolved })
     }
@@ -298,7 +316,9 @@ fn resolve_module(
     for step in in_order(&module.syntax.items, tree) {
         errors.collect(resolver.step(step));
     }
-    errors.finish()?;
+    if !names.scope.is_recorded() {
+        errors.finish()?;
+    }
     let ModuleResolver {
         mut items,
         expectations,
@@ -1348,6 +1368,7 @@ fn resolve_branch(
         effects: Vec::new(),
         errors: PassErrors::default(),
     };
+    scope.record(Recorder::start_clause);
     let outcome = resolver.clause(written, name);
     let mut errors = resolver.errors;
     errors.collect(outcome).ok_or(errors)
@@ -1388,8 +1409,10 @@ impl ClauseResolver<'_> {
         std::mem::take(&mut self.errors).finish()?;
         self.warn_of_unused(branch.result);
         let effects = std::mem::take(&mut self.effects);
+        let site = self.sites.fresh();
+        self.scope.record(|recorder| recorder.end_clause(site));
         Ok(h::Clause {
-            site: self.sites.fresh(),
+            site,
             span: clause.name.0.through(body.result.span),
             name,
             patterns,
@@ -1562,8 +1585,10 @@ mod expressions;
 mod patterns;
 mod scope;
 use scope::Scope;
+use uses::Recorder;
 mod signed;
 mod suggestions;
+pub mod uses;
 use suggestions::{NamedCall, importable_types};
 
 fn capitalised(word: &str) -> bool {

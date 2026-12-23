@@ -266,6 +266,7 @@ dependencies = [
  "faun-barb",
  "faun-diagnostics",
  "faun-driver",
+ "faun-fetch",
  "faun-frontend",
  "faun-machine",
  "faun-mos6502",
@@ -278,7 +279,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tar",
- "ureq",
  "zstd",
 ]
 
@@ -333,6 +333,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "faun-fetch"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "faun-diagnostics",
+ "faun-frontend",
+ "tar",
+ "ureq",
+ "zstd",
+]
+
+[[package]]
 name = "faun-frontend"
 version = "0.1.0"
 dependencies = [
@@ -378,6 +390,17 @@ dependencies = [
  "faun-driver",
  "faun-machine",
  "rustc-hash",
+]
+
+[[package]]
+name = "faun-playground"
+version = "0.1.0"
+dependencies = [
+ "faun-diagnostics",
+ "faun-driver",
+ "faun-frontend",
+ "faun-machine",
+ "faun-wasm32",
 ]
 
 [[package]]

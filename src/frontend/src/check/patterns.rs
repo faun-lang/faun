@@ -223,6 +223,26 @@ impl Checker<'_> {
         locals: &mut [Option<Scheme>],
         span: crate::ast::Span,
     ) -> Result<(), PassError> {
+        let matched = self.match_pattern(module, pattern, expected, locals, span);
+        if matched.is_err() && self.survey.is_some() {
+            self.bind_the_rest(pattern, locals);
+            return Ok(());
+        }
+        matched
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "predates the limit on parameters"
+    )]
+    fn match_pattern(
+        &mut self,
+        module: ModuleId,
+        pattern: &h::Pattern,
+        expected: &Ty,
+        locals: &mut [Option<Scheme>],
+        span: crate::ast::Span,
+    ) -> Result<(), PassError> {
         match pattern {
             h::Pattern::Wild => Ok(()),
             h::Pattern::String(_) => {
@@ -243,6 +263,7 @@ impl Checker<'_> {
                     variables: Vec::new(),
                     ty: *expected,
                 });
+                self.observe_local(*local, *expected);
                 Ok(())
             }
             h::Pattern::Or(alternatives) => {

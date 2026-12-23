@@ -65,7 +65,7 @@ impl<'de> Deserialize<'de> for Sources {
         let names = Vec::<PathBuf>::deserialize(deserializer)?;
         let mut sources = Self::default();
         for name in names {
-            let text = crate::standard::shown(&name).ok_or_else(|| {
+            let text = crate::standard::built_in_shown(&name).ok_or_else(|| {
                 serde::de::Error::custom(format!("`{}` is not built in", name.display()))
             })?;
             sources.add(name, text);

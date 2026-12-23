@@ -22,7 +22,6 @@ mod census {
 mod diagnostics;
 mod docs;
 mod emit;
-mod fetch;
 mod output;
 mod runner;
 mod stack;
@@ -35,11 +34,12 @@ use args::{Command, Invocation, Reports};
 use diagnostics::{report_diagnostic, report_tests, report_warnings};
 use faun_diagnostics::Diagnostic;
 use faun_diagnostics::commands::mistyped_file;
+use faun_driver::Ran;
+use faun_fetch::Fetcher;
 use faun_frontend::packages::Packages;
 use faun_frontend::platform::{DebugMode, Platform};
 use faun_frontend::{Package, Reporting, Selection};
 use faun_machine::targets::{SymbolTable, Target};
-use fetch::Fetcher;
 use output::print_line;
 use runner::Runner;
 
@@ -222,21 +222,17 @@ fn test(
         only,
         Reporting::Each,
     )?;
-    let mut tests = report_warnings(checked, reports)?;
-    if tests.expectations.is_empty() {
-        return print_line(faun_diagnostics::commands::no_expectations());
-    }
-    let barb = std::mem::take(&mut tests.barb);
-    let image = faun_driver::compile_barb(barb, target, SymbolTable::Omitted)?;
-    let output = runner.output(source, &image)?;
-    report_tests(tests, &output, reports.color, |tests, failed| {
-        let mut explained = tests.explain(failed, &platform)?;
-        let barb = std::mem::take(&mut explained.barb);
-        let image = faun_driver::compile_barb(barb, target, SymbolTable::Omitted)?;
-        // An `inspect` may stop the program, so read what there is.
-        let output = runner.output(source, &image)?;
-        Ok(explained.read(&output.stdout))
-    })
+    let tests = report_warnings(checked, reports)?;
+    let report = faun_driver::test(tests, &platform, target, |image| {
+        let output = runner.output(source, image)?;
+        let failed = !output.status.success();
+        Ok(Ran {
+            stdout: output.stdout,
+            stderr: output.stderr,
+            failed_with: failed.then(|| output.status.to_string()),
+        })
+    })?;
+    report_tests(report, reports.color)
 }
 
 fn resolve_packages(source: &Path) -> Result<Packages, Diagnostic> {

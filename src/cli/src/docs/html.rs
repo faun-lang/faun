@@ -103,21 +103,37 @@ impl<'a> Site<'a> {
         format!("const searchIndex = [\n{}\n];\n", rows.join(",\n"))
     }
 
+    /// The package's pages, then what this one defines. Both lists are open in
+    /// the page as written, and `menu.js` folds the first where the two share a
+    /// column.
     fn navigation(&self, page: &Page, root: &str) -> String {
         let mut html = String::new();
+        if self.pages.len() > 1 {
+            self.list_pages(page, root, &mut html);
+        }
         if !page.definitions.is_empty() {
-            let _ = write!(html, "<h2>{}</h2><ul>", escape(&page.title));
-            for definition in &page.definitions {
-                let name = escape(&definition.name);
-                let _ = write!(html, r##"<li><a href="#{name}">{name}</a></li>"##);
-            }
-            html.push_str("</ul>");
+            self.list_definitions(page, &mut html);
         }
-        if self.pages.len() == 1 {
-            return html;
-        }
-        html.push_str("<h2>Contents</h2><ul>");
+        html
+    }
+
+    /// The package's pages. What a module holds is listed only on its own.
+    fn list_pages(&self, page: &Page, root: &str, html: &mut String) {
+        let _ = write!(
+            html,
+            r#"<details class="pages" open><summary>All of {}</summary><ul>"#,
+            escape(self.package)
+        );
         for other in self.pages {
+            let module = module_directory(other);
+            if !page.path.starts_with(module) {
+                continue;
+            }
+            let within = if module.is_empty() {
+                ""
+            } else {
+                r#" class="within""#
+            };
             let current = if other.path == page.path {
                 r#" aria-current="page""#
             } else {
@@ -125,13 +141,27 @@ impl<'a> Site<'a> {
             };
             let _ = write!(
                 html,
-                r#"<li><a href="{root}{}"{current}>{}</a></li>"#,
+                r#"<li{within}><a href="{root}{}"{current}>{}</a></li>"#,
                 other.path,
                 escape(&self.title_of(other))
             );
         }
-        html.push_str("</ul>");
-        html
+        html.push_str("</ul></details>");
+    }
+
+    fn list_definitions(&self, page: &Page, html: &mut String) {
+        let title = escape(&self.title_of(page));
+        let _ = write!(html, r#"<div class="here"><h2>{title}</h2>"#);
+        for (kind, definitions) in by_kind(page) {
+            let (heading, class) = (kind.heading(), kind.class());
+            let _ = write!(html, r#"<h3>{heading}</h3><ul class="{class}">"#);
+            for definition in definitions {
+                let name = escape(&definition.name);
+                let _ = write!(html, r##"<li><a href="#{name}">{name}</a></li>"##);
+            }
+            html.push_str("</ul>");
+        }
+        html.push_str("</div>");
     }
 
     fn main(&self, page: &Page, root: &str) -> String {
@@ -152,15 +182,11 @@ impl<'a> Site<'a> {
         }
         html.push_str(&self.prose(&page.comment, root, &qualified_prefix(page), &[]));
         self.children(page, root, &mut html);
-        if !page.definitions.is_empty() {
-            let heading = match page.kind {
-                PageKind::Module => "Functions",
-                PageKind::Type => "Methods",
-            };
-            let _ = write!(html, "<h2>{heading}</h2>");
-        }
-        for definition in &page.definitions {
-            html.push_str(&self.definition(definition, root, &qualified_prefix(page)));
+        for (kind, definitions) in by_kind(page) {
+            let _ = write!(html, "<h2>{}</h2>", kind.heading());
+            for definition in definitions {
+                html.push_str(&self.definition(definition, root, &qualified_prefix(page)));
+            }
         }
         html
     }
@@ -185,26 +211,16 @@ impl<'a> Site<'a> {
         }
     }
 
-    /// A definition: the comment's first paragraph, the signature with the way
-    /// to its source, the rest of the comment, then the examples, as the
-    /// source orders them.
+    /// A definition: the signature with the way to its source, the comment,
+    /// then the examples.
     fn definition(&self, definition: &Definition, root: &str, prefix: &str) -> String {
-        let name = escape(&definition.name);
-        let (summary, detail) = definition
-            .comment
-            .split_once("\n\n")
-            .unwrap_or((&definition.comment, ""));
-        let mut html = format!(r#"<section class="definition" id="{name}">"#);
-        html.push_str(&self.prose(summary, root, prefix, &definition.parameters));
-        let _ = write!(
-            html,
-            r#"<div class="head">{}{}</div>"#,
+        let mut html = format!(
+            r#"<section class="definition" id="{}"><div class="head">{}{}</div>"#,
+            escape(&definition.name),
             self.signature(definition, root),
             self.source(definition, root)
         );
-        if !detail.trim().is_empty() {
-            html.push_str(&self.prose(detail, root, prefix, &definition.parameters));
-        }
+        html.push_str(&self.prose(&definition.comment, root, prefix, &definition.parameters));
         if !definition.examples.is_empty() {
             let _ = write!(
                 html,
@@ -315,12 +331,106 @@ impl<'a> Site<'a> {
     }
 }
 
+/// The directory of the module that lists `page`: `host/` for `host/Reader.html`,
+/// and the root for `host/index.html`.
+fn module_directory(page: &Page) -> &str {
+    let own = page.path.strip_suffix("index.html").unwrap_or(&page.path);
+    let own = own.strip_suffix('/').unwrap_or(own);
+    own.rfind('/').map_or("", |slash| &own[..=slash])
+}
+
 /// How a definition on `page` is named from outside it: `List.` for a method.
 fn qualified_prefix(page: &Page) -> String {
     match page.kind {
         PageKind::Type => format!("{}.", page.title),
         PageKind::Module => String::new(),
     }
+}
+
+/// How a definition is used: by its name, by a call, or by a call on a value of
+/// the page's type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DefinitionKind {
+    Constant,
+    Function,
+    Method,
+}
+
+impl DefinitionKind {
+    const ALL: [Self; 3] = [Self::Constant, Self::Function, Self::Method];
+
+    /// The kind that a type as a signature writes it gives a definition on the
+    /// page of the type `owner`, or on a module's page.
+    fn of_type(ty: &str, owner: Option<&str>) -> Self {
+        let arrow = |rest: &str| rest.starts_with("->") || rest.starts_with("=>");
+        let ty =
+            &ty[..outside_brackets(ty, |rest| rest.starts_with(" where ")).unwrap_or(ty.len())];
+        let Some(end) = outside_brackets(ty, arrow) else {
+            return Self::Constant;
+        };
+        let parameters = ty[..end].trim();
+        let parameters = parameters
+            .strip_prefix('(')
+            .and_then(|inner| inner.strip_suffix(')'))
+            .unwrap_or(parameters);
+        let first = outside_brackets(parameters, |rest| rest.starts_with(','))
+            .map_or(parameters, |comma| &parameters[..comma]);
+        let is_owner = owner
+            .and_then(|owner| first.strip_prefix(owner))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('('));
+        if is_owner && outside_brackets(first, arrow).is_none() {
+            Self::Method
+        } else {
+            Self::Function
+        }
+    }
+
+    const fn heading(self) -> &'static str {
+        match self {
+            Self::Constant => "Constants",
+            Self::Function => "Functions",
+            Self::Method => "Methods",
+        }
+    }
+
+    const fn class(self) -> &'static str {
+        match self {
+            Self::Constant => "constant",
+            Self::Function => "function",
+            Self::Method => "method",
+        }
+    }
+}
+
+/// Where the rest of `text` first satisfies `found`, outside any brackets.
+fn outside_brackets(text: &str, found: impl Fn(&str) -> bool) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (at, character) in text.char_indices() {
+        if depth == 0 && found(&text[at..]) {
+            return Some(at);
+        }
+        match character {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The page's definitions of each kind it has, in source order.
+fn by_kind(page: &Page) -> Vec<(DefinitionKind, Vec<&Definition>)> {
+    let owner = (page.kind == PageKind::Type).then_some(page.title.as_str());
+    DefinitionKind::ALL
+        .into_iter()
+        .map(|kind| {
+            let of_kind = page.definitions.iter().filter(|definition| {
+                DefinitionKind::of_type(&signature_type(definition), owner) == kind
+            });
+            (kind, of_kind.collect::<Vec<_>>())
+        })
+        .filter(|(_, definitions)| !definitions.is_empty())
+        .collect()
 }
 
 /// A signature without the name before it, which the result already shows.
@@ -350,4 +460,29 @@ fn json_string(text: &str) -> String {
     }
     json.push('"');
     json
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DefinitionKind::{self, Constant, Function, Method};
+
+    #[test]
+    fn tells_constants_functions_and_methods_apart() {
+        for (ty, kind) in [
+            ("List(a)", Constant),
+            ("[Nil, Cons(a, a -> b)]", Constant),
+            ("a where a.zero : a & a.add : (a, a) -> a", Constant),
+            ("Nat -> List(Nat)", Function),
+            ("(a, List(a)) -> List(a)", Function),
+            ("(List(a) -> b) -> b", Function),
+            ("(List(a) -> b, a) -> b", Function),
+            ("ListView(a) -> List(a)", Function),
+            ("List(a) -> Nat", Method),
+            ("(List(a), a -> b) -> List(b)", Method),
+            ("(List(a), a => b) => {}", Method),
+        ] {
+            assert_eq!(DefinitionKind::of_type(ty, Some("List")), kind, "{ty}");
+        }
+        assert_eq!(DefinitionKind::of_type("List(a) -> Nat", None), Function);
+    }
 }

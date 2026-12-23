@@ -82,6 +82,8 @@ impl Loader {
         let built_in = crate::standard::built_in(written);
         let path = match built_in {
             Some(_) => written.to_path_buf(),
+            // A buffer may be of a file not saved yet.
+            None if self.fetched.open_text(written).is_some() => written.to_path_buf(),
             None => written
                 .canonicalize()
                 .map_err(|error| cannot_read(written, error))?,
@@ -336,7 +338,10 @@ impl Loader {
             syntax.source = file.id();
             return Ok(ParsedModule { file, syntax });
         }
-        let text = read_source(path, built_in)?;
+        let text = match self.fetched.open_text(path) {
+            Some(open) => open.to_owned(),
+            None => read_source(path, built_in)?,
+        };
         let file = self.sources.insert(name, text);
         let syntax = crate::parse::parse_module(&file)?;
         Ok(ParsedModule { file, syntax })

@@ -20,13 +20,14 @@ use crate::{ModuleId, Symbol};
 use faun_diagnostics::{PassErrors, function_values, signatures};
 
 impl<'a> Checker<'a> {
-    /// Fails if any declaration does, since every definition may depend on it.
+    /// An error leaves out its declaration, which every definition may depend
+    /// on.
     pub(super) fn declare_program(
         environment: Environment,
         program: &'a n::Program,
         earlier: &'a HashMap<Symbol, n::Data>,
         cx: &'a Context,
-    ) -> Result<Self, PassErrors> {
+    ) -> (Self, PassErrors) {
         let mut checker = Self {
             program,
             earlier,
@@ -39,6 +40,7 @@ impl<'a> Checker<'a> {
             untyped: Untyped::default(),
             names: TypeNames::new(&cx.symbols),
             work: InferenceWork::default(),
+            survey: None,
         };
         let mut errors = PassErrors::default();
         for data in program.data.values() {
@@ -47,9 +49,7 @@ impl<'a> Checker<'a> {
         for function in &program.functions {
             errors.collect(checker.declare(function));
         }
-        errors.finish()?;
-        checker.validate_literal_protocols(program)?;
-        Ok(checker)
+        (checker, errors)
     }
 
     fn declare(&mut self, function: &n::Function) -> Result<(), PassError> {
@@ -462,7 +462,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn validate_literal_protocols(&self, program: &n::Program) -> Result<(), PassError> {
+    pub(super) fn validate_literal_protocols(&self, program: &n::Program) -> Result<(), PassError> {
         let Some(module) = program.functions.first().map(|function| function.module) else {
             return Ok(());
         };

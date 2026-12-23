@@ -535,6 +535,7 @@ impl Expr {
             | ExprKind::Constructor(_)
             | ExprKind::Tag(_)
             | ExprKind::Associated(..)
+            | ExprKind::Hole
             | ExprKind::Number(_)
             | ExprKind::Character(_)
             | ExprKind::Decimal(..) => Ok(()),
@@ -592,6 +593,7 @@ impl Expr {
             | ExprKind::Constructor(_)
             | ExprKind::Tag(_)
             | ExprKind::Associated(..)
+            | ExprKind::Hole
             | ExprKind::Number(_)
             | ExprKind::Character(_)
             | ExprKind::Decimal(..) => {}
@@ -680,6 +682,8 @@ pub enum ExprKind {
     Constructor(Symbol),
     Tag(Symbol),
     Associated(Box<AssociatedMember>),
+    /// An expression in error, of any type, which only a survey keeps.
+    Hole,
     Number(BigUint),
     Character(char),
     Decimal(BigUint, u32),

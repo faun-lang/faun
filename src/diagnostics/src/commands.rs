@@ -4,7 +4,6 @@
 use std::fmt::Display;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
 
 use crate::Diagnostic;
 use crate::diagnostic::{Location, counted};
@@ -153,12 +152,18 @@ pub const fn no_expectations() -> &'static str {
 
 /// `running` is the expectation that was evaluated last, where that is known.
 #[must_use]
-pub fn stopped_expectations(running: Option<Location>, status: ExitStatus) -> Diagnostic {
+pub fn stopped_expectations(running: Option<Location>, status: &str) -> Diagnostic {
     let error = running.map_or_else(
         || Diagnostic::new("the expectations stop the program"),
         |location| Diagnostic::new("this expectation stops the program").at_location(location),
     );
     error.note(format!("the program ended with {status}"))
+}
+
+#[must_use]
+pub fn passed_expectations(count: usize) -> String {
+    let verb = if count == 1 { "passes" } else { "pass" };
+    format!("{} {verb}", counted(count, "expectation"))
 }
 
 #[must_use]
@@ -241,6 +246,18 @@ pub fn no_cache_directory() -> Diagnostic {
             "neither `XDG_CACHE_HOME` nor `HOME` is set"
         })
         .help("set `FAUN_CACHE` to a directory")
+}
+
+/// The package at `url`, where nothing may be downloaded.
+#[must_use]
+pub fn not_downloaded(url: &str) -> Diagnostic {
+    Diagnostic::new(format!("package `{url}` is not downloaded"))
+        .help("run `faun fetch` to download it")
+}
+
+#[must_use]
+pub fn no_network_in_playground(url: &str) -> Diagnostic {
+    Diagnostic::new(format!("cannot download `{url}`")).note("the playground has no network")
 }
 
 #[derive(Debug)]

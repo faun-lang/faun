@@ -54,7 +54,11 @@ pub(crate) struct TypeDefinition {
 /// The comment at the top of a module, where a blank line separates it from
 /// what follows.
 pub(crate) fn module_comment(source: &str) -> String {
-    let lines: Vec<&str> = source.lines().collect();
+    let lines: Vec<&str> = source
+        .lines()
+        .filter(|line| !is_layout_marker(line))
+        .skip_while(|line| line.trim().is_empty())
+        .collect();
     let length = lines
         .iter()
         .take_while(|line| line.trim_start().starts_with('#'))
@@ -99,7 +103,7 @@ fn data_definition(
     data: &DataDecl,
     examples: &[Example],
 ) -> TypeDefinition {
-    let written = lines_of(source, data.span);
+    let written = unmarked_lines_of(source, data.span);
     let declaration = written
         .find(".(")
         .map_or(written.as_str(), |at| &written[..at])
@@ -127,7 +131,7 @@ fn data_definition(
 }
 
 fn plain_type(source: &str, span: Span) -> TypeDefinition {
-    let written = lines_of(source, span);
+    let written = unmarked_lines_of(source, span);
     TypeDefinition {
         comment: comment_above(source, span.start),
         declaration: written.clone(),
@@ -198,7 +202,7 @@ fn group(parts: impl Iterator<Item = Part>, tree: &Tree, source: &str) -> Vec<De
                 done.extend(open.take().map(|open| close(open, source)));
                 open = Some(start(source, signature.name.0, signature.span));
                 if let Some(open) = &mut open {
-                    open.definition.signature = Some(lines_of(source, signature.span));
+                    open.definition.signature = Some(unmarked_lines_of(source, signature.span));
                 }
             }
             Part::Clause(clause) => {
@@ -218,7 +222,8 @@ fn group(parts: impl Iterator<Item = Part>, tree: &Tree, source: &str) -> Vec<De
                 if let Some(current) = &mut open
                     && current.definition.name == of.text(source)
                 {
-                    current.definition.examples.push(lines_of(source, span));
+                    let example = unmarked_lines_of(source, span);
+                    current.definition.examples.push(example);
                 }
             }
             Part::Other => done.extend(open.take().map(|open| close(open, source))),
@@ -271,9 +276,28 @@ fn lines_of(source: &str, span: Span) -> String {
     dedented.join("\n")
 }
 
+/// The whole lines `span` touches, without the formatter's markers.
+fn unmarked_lines_of(source: &str, span: Span) -> String {
+    let lines = lines_of(source, span);
+    let unmarked: Vec<&str> = lines
+        .lines()
+        .filter(|line| !is_layout_marker(line))
+        .collect();
+    unmarked.join("\n")
+}
+
+/// Whether a line tells `faun-fmt` where to leave the layout as it is, which
+/// says nothing about the definitions beside it.
+fn is_layout_marker(line: &str) -> bool {
+    matches!(line.trim(), "# fmt: off" | "# fmt: on")
+}
+
 /// The comment lines directly above the line that `at` is on.
 fn comment_above(source: &str, at: u32) -> String {
-    let above: Vec<&str> = source[..line_start(source, offset(at))].lines().collect();
+    let above: Vec<&str> = source[..line_start(source, offset(at))]
+        .lines()
+        .filter(|line| !is_layout_marker(line))
+        .collect();
     let length = above
         .iter()
         .rev()
@@ -345,6 +369,23 @@ mod tests {
         assert_eq!(module_comment(source), "The module.");
         assert_eq!(found[0].comment, "");
         assert!(found[0].examples.is_empty());
+    }
+
+    #[test]
+    fn leaves_out_the_formatters_markers() {
+        let source = "# fmt: off\n# The module.\n\n# Ranks.\n# fmt: off\nRank : [\n  \
+                      # fmt: off\n  A, B,\n  # fmt: on\n].(\n  # The first.\n  # fmt: on\n  \
+                      first : Rank\n  first = A\n)\n# fmt: on\n# A row.\nrow : {\n  \
+                      # fmt: off\n  a: Nat,\n  # fmt: on\n}\nrow = {a: 1}\n";
+        let module = parsed(source);
+        assert_eq!(module_comment(source), "The module.");
+        let rank = type_definition(&module, source, "Rank").unwrap();
+        assert_eq!(rank.comment, "Ranks.");
+        assert_eq!(rank.declaration, "Rank : [\n  A, B,\n]");
+        assert_eq!(rank.methods[0].comment, "The first.");
+        let row = &definitions(&module, source)[0];
+        assert_eq!(row.comment, "A row.");
+        assert_eq!(row.signature.as_deref(), Some("row : {\n  a: Nat,\n}"));
     }
 
     #[test]

@@ -9,7 +9,7 @@ copy! : Files => Result({}, IoError)
 copy!(files) -> (
   pieces = close_after!(files.open!("input.txt")?, read_pieces!)?
   target = files.open_output!("output.txt", Overwrite)?
-  close_after!(target, |file| file.write_pieces!(pieces))
+  close_after!(target, .write_pieces!(pieces))
 )
 
 read_pieces! : InputFile => Result(List(List(U8)), IoError)

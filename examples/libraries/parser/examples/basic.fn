@@ -8,7 +8,7 @@ package {
 
 import parser {Input}
 
-pairs(text) -> Input.from_str(text)
+pairs(text) -> Input.of_str(text)
   .lines()
   .nat()?
   .skip_byte('x')?

@@ -68,6 +68,23 @@
               mainProgram = "faun";
             };
           };
+          # The compiler that faun-lang.org/play downloads. It is compressed
+          # here, because not every server compresses WebAssembly.
+          playground = pkgs.rustPlatform.buildRustPackage {
+            pname = "faun-playground";
+            version = workspace.workspace.package.version;
+            src = ./.;
+            cargoLock.lockFile = ./Cargo.lock;
+            nativeBuildInputs = [ pkgs.lld ];
+            buildPhase = ''
+              cargo build --offline --profile playground -p faun-playground \
+                --target wasm32-unknown-unknown -j $NIX_BUILD_CORES
+            '';
+            installPhase = ''
+              gzip -9 --no-name -c target/wasm32-unknown-unknown/playground/faun_playground.wasm > $out
+            '';
+            doCheck = false;
+          };
         }
       );
 

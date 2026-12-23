@@ -51,6 +51,13 @@ fn documents_standard_library() {
         "Hashable(a) = where a.equals : (a, a) -> Bool & a.hash_into : (a, Mixer) -> Mixer"
     ));
     assert!(list.contains(r#"popovertarget="navigation""#));
+    let within_host = r#"<li class="within"><a href="../host/Reader.html">Reader</a></li>"#;
+    assert!(list.contains(r#"<li><a href="host/index.html">host</a></li>"#));
+    assert!(!list.contains(r#"<li class="within">"#));
+    assert!(read(&site.join("host/Host.html")).contains(within_host));
+    assert!(list.contains(r##"<h3>Constants</h3><ul class="constant"><li><a href="#empty">"##));
+    assert!(list.contains(r##"<h3>Functions</h3><ul class="function"><li><a href="#range">"##));
+    assert!(list.contains(r##"<h3>Methods</h3><ul class="method"><li><a href="#size">"##));
     assert!(index.contains(r#"["Host.try_run_stdin!","host/Host.html#try_run_stdin!","#));
     assert!(read(&site.join("host/index.html")).contains("x86-64 Linux"));
     assert!(
@@ -161,7 +168,7 @@ fn folds_the_source_where_it_has_no_link() {
     let page = read(&site.join("Box.html"));
     let fold = r#"<details class="source"><summary title="Source">boxes.fn:7</summary>"#;
     assert!(page.contains(fold), "{page}");
-    assert!(page.contains("twice(box) -&gt; box.get()"));
+    assert!(page.contains(r#"twice(box) <span class="arrow">-&gt;</span> box.get()"#));
     assert!(!page.contains(r#"<a class="source""#));
 }
 
@@ -175,7 +182,10 @@ fn links_each_definition_to_its_lines() {
     let page = read(&site.join("Box.html"));
     let link = r#"<a class="source" href="https://example.com/boxes/blob/v1.0.0/boxes.fn#L7-L8" title="Source">boxes.fn:7</a>"#;
     assert!(page.contains(link), "{page}");
-    assert!(!page.contains("<details"), "the link is the one way there");
+    assert!(
+        !page.contains(r#"<details class="source""#),
+        "the link is the one way there"
+    );
     assert!(read(&site.join("index.html")).contains("boxes.fn#L17-L18"));
 }
 
@@ -213,13 +223,13 @@ fn shows_the_inferred_type_of_a_definition_without_a_signature() {
     let index = read(&site.join("index.html"));
     assert!(
         index.contains(
-            r##"<code><a class="name" href="#twice">twice</a> : (a -&gt; a, a) -&gt; a</code>"##
+            r##"<code><a class="name" href="#twice">twice</a> : (a <span class="arrow">-&gt;</span> a, a) <span class="arrow">-&gt;</span> a</code>"##
         ),
         "{index}"
     );
     assert!(
         index.contains(
-            r#"largest</a> : (a, a) -&gt; a <span class="keyword">where</span> a.compare : (a, a) -&gt; <span class="type">Order</span>"#
+            r#"largest</a> : (a, a) <span class="arrow">-&gt;</span> a <span class="keyword">where</span> a.compare : (a, a) <span class="arrow">-&gt;</span> <span class="type">Order</span>"#
         ),
         "{index}"
     );

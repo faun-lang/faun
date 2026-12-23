@@ -7,9 +7,9 @@ import std.host {Files, Stdout, Chunk, IoError, OutputMode.*}
 
 copy! : (Files, Stdout) => Result(Nat, IoError)
 copy!(files, output) -> (
-  chunk = close_after!(files.open!("input.txt")?, |source| source.read_some!(4096))?
+  chunk = close_after!(files.open!("input.txt")?, .read_some!(4096))?
   target = files.open_output!("output.txt", Overwrite)?
-  close_after!(target, |file| file.write!(bytes(chunk)))?
+  close_after!(target, .write!(bytes(chunk)))?
   output.write!("copied\n".to_utf8())?
   Ok(0)
 )

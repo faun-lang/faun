@@ -3,12 +3,11 @@
 use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
-use std::process::Output;
 
-use faun_diagnostics::diagnostic::counted;
 use faun_diagnostics::{Diagnostic, commands};
+use faun_driver::Report;
 use faun_frontend::highlight::highlight;
-use faun_frontend::{Failure, TestResults, Tests, WithWarnings};
+use faun_frontend::{Failure, WithWarnings};
 
 use crate::args::{Color, OnWarnings, Reports};
 use crate::output::{print_line, report_line};
@@ -95,58 +94,17 @@ pub(crate) fn report_warnings<T>(
     Ok(output)
 }
 
-/// Reports each false expectation, with what `explain` finds its parts to be,
-/// then how many there are.
-pub(crate) fn report_tests(
-    tests: Tests,
-    output: &Output,
-    color: Color,
-    explain: impl FnOnce(Tests, Vec<usize>) -> Result<Vec<Failure>, Diagnostic>,
-) -> Result<(), Diagnostic> {
-    // Standard output carries the expectations' records, so what the `dbg`s
-    // wrote is on standard error, passed on unchanged.
-    io::stderr().write_all(&output.stderr).ok();
-    let TestResults { completed, failed } = tests.parse_output(&output.stdout)?;
-    let count = tests.expectations.len();
-    let failures = failed.len();
-    // Each record is printed as its expectation ends, so the one after the
-    // last record is the one that stopped.
-    let running = tests.expectations.get(completed).cloned();
-    if !failed.is_empty() {
-        let expectations = tests.expectations.clone();
-        let unexplained = failed.clone();
-        let (failures, error) = match explain(tests, failed) {
-            Ok(failures) => (failures, None),
-            Err(error) => {
-                let failures = unexplained
-                    .into_iter()
-                    .map(|index| Failure::of(expectations[index].clone()))
-                    .collect();
-                (failures, Some(error))
-            }
-        };
-        for failure in failures {
-            report_failure(failure, color);
-        }
-        if let Some(error) = error {
-            report_diagnostic(commands::unexplained_failures(error), color);
-            report_line("");
-        }
+/// Reports each false expectation, then how many there are.
+pub(crate) fn report_tests(report: Report, color: Color) -> Result<(), Diagnostic> {
+    io::stderr().write_all(&report.stderr).ok();
+    for failure in report.failures {
+        report_failure(failure, color);
     }
-    if !output.status.success() {
-        let running = running.map(|running| running.location);
-        return Err(commands::stopped_expectations(running, output.status));
+    if let Some(error) = report.unexplained {
+        report_diagnostic(error, color);
+        report_line("");
     }
-    report_summary(failures, count)
-}
-
-fn report_summary(failures: usize, count: usize) -> Result<(), Diagnostic> {
-    if failures > 0 {
-        return Err(commands::failed_expectations(failures, count));
-    }
-    let expectations = counted(count, "expectation");
-    let verb = if count == 1 { "passes" } else { "pass" };
-    print_line(format_args!("{expectations} {verb}"))
+    print_line(report.summary?)
 }
 
 #[cfg(test)]

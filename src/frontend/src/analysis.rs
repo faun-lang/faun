@@ -95,7 +95,7 @@ pub(crate) fn resolve_loaded(
     let ResolvedProgram {
         program,
         mut context,
-    } = crate::resolve_after(loaded, names, debug)?;
+    } = crate::resolve_after(loaded, names, debug, None)?;
     unused_definitions::warn(&program, &entrances, &mut context);
     let program = host::sign_main(program, &context, main.as_ref());
     Ok(ResolvedPackage {

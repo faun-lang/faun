@@ -1,5 +1,5 @@
 # The Faun source of a module of time zones: each zone's TZif bytes read
-# as `TimeZone.of_tzif` reads them, and written out as the values they
+# as `TimeZone.from_tzif` reads them, and written out as the values they
 # are, so a program naming a zone holds it with nothing to read or parse,
 # and holds no zone it does not name. `tools/tzdb.fn` writes the library's
 # own `tzdb` module with it, from the database Jiff bundles.

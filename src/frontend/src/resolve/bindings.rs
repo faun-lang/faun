@@ -24,7 +24,7 @@ impl ClauseResolver<'_> {
         self.conditional += 1;
         let resolved = self.resolve_condition(expression);
         self.conditional -= 1;
-        resolved
+        self.or_hole(self.tree[expression].span, resolved)
     }
 
     /// See [`Self::condition`].
@@ -193,11 +193,18 @@ impl ClauseResolver<'_> {
     /// A parameter or a name in a test documents a shape, so only the names of
     /// a line's `=` are recorded. A leading `_` marks a name as unused.
     pub(super) fn record_binding(&mut self, binding: WrittenBinding) {
+        self.scope
+            .record(|recorder| recorder.bind(binding.local, binding.span));
         if self.binding_context == BindingContext::Binding
             && !self.symbols.text(binding.name).starts_with('_')
         {
             self.bound.push(binding);
         }
+    }
+
+    pub(super) fn read_local(&mut self, local: h::LocalId, span: s::Span) {
+        self.read.insert(local);
+        self.scope.record(|recorder| recorder.read(local, span));
     }
 
     fn bound_whole(&mut self, local: h::LocalId, value: s::ExprId) {
@@ -659,7 +666,7 @@ impl ClauseResolver<'_> {
         let Some(local) = self.bound_lambda(part) else {
             return self.expr(part);
         };
-        self.read.insert(local);
+        self.read_local(local, self.tree[self.tree.bare(part)].span);
         let lambda = &self.lambdas[&local];
         let (written, scope) = (lambda.lambda, lambda.scope.clone());
         let outer = std::mem::replace(&mut self.locals, scope);
@@ -682,7 +689,7 @@ impl ClauseResolver<'_> {
         arguments: s::Run<s::ExprId>,
     ) -> Result<h::ExprKind, PassError> {
         let tree = self.tree;
-        self.read.insert(local);
+        self.read_local(local, tree[tree.bare(head)].span);
         let lambda = &self.lambdas[&local];
         let (written, scope) = (lambda.lambda, lambda.scope.clone());
         let s::ExprKind::Lambda(parameters, body) = tree[written].kind else {
@@ -785,6 +792,9 @@ impl ClauseResolver<'_> {
     /// A call of a name without `!` runs no effect, so neither may the lambda
     /// bound to it.
     fn no_effects(&self, pattern: s::PatternId, lambda: s::ExprId) -> Result<(), PassError> {
+        if self.scope.is_recorded() {
+            return Ok(());
+        }
         let tree = self.tree;
         if self.effect_in(lambda).is_none() {
             return Ok(());

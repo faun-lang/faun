@@ -334,7 +334,8 @@ impl Checker<'_> {
         locals: &mut Vec<Option<Scheme>>,
     ) -> Result<Ty, PassError> {
         let children = self.work.expression_types.len();
-        let ty = self.infer_expr(module, expression, locals)?;
+        let inferred = self.infer_expr(module, expression, locals);
+        let ty = self.or_fresh(inferred)?;
         self.record_function_inputs(module, expression, &ty, children);
         self.work.expression_types.push(TypedSite {
             site: expression.site,
@@ -401,6 +402,7 @@ impl Checker<'_> {
                 self.bindings(module, &body.bindings, locals)?;
                 self.expr(module, &body.result, locals)
             }
+            h::ExprKind::Hole => Ok(self.env.infer.fresh()),
             h::ExprKind::Local(local) => {
                 let Some(scheme) = locals[local.index()].as_ref() else {
                     return Err(defect("a local has no inferred type").at(ModuleSite {

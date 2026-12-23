@@ -96,6 +96,7 @@ pub(super) fn may_diverge(expression: &h::Expr) -> bool {
         h::ExprKind::Method(..)
         | h::ExprKind::Member(..)
         | h::ExprKind::Associated(..)
+        | h::ExprKind::Hole
         | h::ExprKind::Try(_)
         | h::ExprKind::If(..)
         | h::ExprKind::Match(..) => true,

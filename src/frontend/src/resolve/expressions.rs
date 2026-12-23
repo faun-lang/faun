@@ -1,4 +1,5 @@
 use super::suggestions::{NamedCall, unknown_type};
+use super::uses::Meaning;
 use super::{
     Alone, ClauseResolver, HashMap, HiddenPlace, MemberUse, NameError, Nesting, Outside, PassError,
     QualifiedWord, Symbol, UnimportedMember, capitalised, error, h, literal, reject_repeated_field,
@@ -16,6 +17,27 @@ struct PathUpdate<'a> {
 
 impl ClauseResolver<'_> {
     pub(super) fn expr(&mut self, expression: s::ExprId) -> Result<h::Expr, PassError> {
+        let resolved = self.expr_or_error(expression);
+        let resolved = self.or_hole(self.tree[expression].span, resolved)?;
+        let written = &self.tree[expression];
+        self.scope
+            .record(|recorder| recorder.expression(written, &resolved));
+        Ok(resolved)
+    }
+
+    /// A hole in place of an expression in error, where uses are recorded.
+    pub(super) fn or_hole(
+        &mut self,
+        span: s::Span,
+        resolved: Result<h::Expr, PassError>,
+    ) -> Result<h::Expr, PassError> {
+        match resolved {
+            Err(_) if self.scope.is_recorded() => Ok(self.sites.expr(span, h::ExprKind::Hole)),
+            resolved => resolved,
+        }
+    }
+
+    fn expr_or_error(&mut self, expression: s::ExprId) -> Result<h::Expr, PassError> {
         let tree = self.tree;
         // Keep the outer span for a parenthesized value, unless an error would
         // mark no more of it than a `(` at a line's end.
@@ -451,7 +473,7 @@ impl ClauseResolver<'_> {
         let spelling = self.symbols.intern(name.text(self.source));
         if let Some(&local) = self.locals.get(&spelling) {
             if self.lambdas.contains_key(&local) {
-                self.read.insert(local);
+                self.read_local(local, name.0);
                 let written = name.text(self.source).to_owned();
                 return Err(error(
                     self.module,
@@ -459,10 +481,10 @@ impl ClauseResolver<'_> {
                     NameError::StoredLambda { name: written },
                 ));
             }
-            self.read.insert(local);
+            self.read_local(local, name.0);
             return Ok(h::ExprKind::Local(local));
         }
-        if let Some(global) = self.scope.use_value(spelling) {
+        if let Some(global) = self.scope.use_value(name, spelling) {
             if let Some(methods) = self.methods
                 && methods.methods.contains_key(&spelling)
             {
@@ -473,16 +495,18 @@ impl ClauseResolver<'_> {
         if let Some(methods) = self.methods
             && let Some(&method) = methods.methods.get(&spelling)
         {
+            self.scope
+                .record(|recorder| recorder.name(name, Meaning::Value(method)));
             return Ok(self.value_or(name.0, h::ExprKind::Global(method)));
         }
         if let Some(candidates) = self.scope.use_constructors(spelling) {
             return Ok(h::ExprKind::Constructor(
-                self.owned(name.0, spelling, candidates)?,
+                self.owned(name, spelling, candidates)?,
             ));
         }
         // An alias names a structural type, whose row may hold a tag of the
         // alias's own name.
-        if let Some(binding) = self.scope.use_type(spelling)
+        if let Some(binding) = self.scope.use_type(name, spelling)
             && !binding.is_alias()
         {
             let mut constructors: Vec<_> = binding
@@ -532,9 +556,14 @@ impl ClauseResolver<'_> {
         Ok(self.report_unknown(name, problem))
     }
 
-    /// Nothing follows from an empty tuple in a clause that is rejected.
     fn report_unknown(&mut self, name: s::Name, problem: PassError) -> h::ExprKind {
+        if self.scope.is_recorded() {
+            self.scope
+                .record(|recorder| recorder.unknown(name, &self.locals));
+            return h::ExprKind::Hole;
+        }
         let spelling = self.symbols.intern(name.text(self.source));
+        // Nothing follows from an empty tuple in a clause that is rejected.
         if self.unknown.insert(spelling) {
             self.errors.add(problem);
         }
@@ -818,18 +847,21 @@ impl ClauseResolver<'_> {
     /// scope that owns it.
     pub(super) fn owned(
         &self,
-        span: s::Span,
+        name: s::Name,
         spelling: Symbol,
         candidates: &[Symbol],
     ) -> Result<Symbol, PassError> {
         let home = self
             .methods
-            .and_then(|binding| binding.constructors.get(&spelling).copied());
-        if let Some(constructor) = home {
+            .and_then(|binding| binding.constructors.get(&spelling));
+        let only = match candidates {
+            [constructor] => Some(constructor),
+            _ => None,
+        };
+        if let Some(&constructor) = home.or(only) {
+            self.scope
+                .record(|recorder| recorder.name(name, Meaning::Constructor(constructor)));
             return Ok(constructor);
-        }
-        if let [constructor] = candidates {
-            return Ok(*constructor);
         }
         let mut owners: Vec<_> = self
             .scope
@@ -847,7 +879,7 @@ impl ClauseResolver<'_> {
         owners.sort_unstable();
         Err(error(
             self.module,
-            span,
+            name.0,
             NameError::SharedWord {
                 word: self.symbols.text(spelling).to_owned(),
                 owners,
@@ -864,16 +896,18 @@ impl ClauseResolver<'_> {
             return None;
         };
         let owner_spelling = self.symbols.intern(owner.text(self.source));
-        let binding = self.scope.use_type(owner_spelling)?;
+        let binding = self.scope.use_type(owner, owner_spelling)?;
         if capitalised(member.text(self.source)) {
             return Some(self.qualified(owner, member).map(h::ExprKind::Constructor));
         }
         let member_spelling = self.symbols.intern(member.text(self.source));
+        let method = binding.methods.get(&member_spelling).copied();
+        if let Some(method) = method {
+            self.scope
+                .record(|recorder| recorder.name(member, Meaning::Value(method)));
+        }
         Some(
-            binding
-                .methods
-                .get(&member_spelling)
-                .copied()
+            method
                 .map(h::ExprKind::Global)
                 .ok_or_else(|| self.missing_method(owner, member, binding)),
         )
@@ -888,33 +922,34 @@ impl ClauseResolver<'_> {
     ) -> Result<Symbol, PassError> {
         let owner_spelling = self.symbols.intern(owner.text(self.source));
         let member_spelling = self.symbols.intern(member.text(self.source));
-        let binding = self.scope.use_type(owner_spelling).ok_or_else(|| {
+        let binding = self.scope.use_type(owner, owner_spelling).ok_or_else(|| {
             unknown_type(self.module, owner, self.source, self.scope, self.symbols)
         })?;
-        binding
-            .constructors
-            .get(&member_spelling)
-            .copied()
-            .ok_or_else(|| {
-                let unimported = UnimportedMember::find(
-                    QualifiedWord {
-                        ty: binding.canonical,
-                        owner: owner_spelling,
-                        member: member_spelling,
-                    },
-                    &self.modules[self.module.index()],
-                    self.modules,
-                    self.symbols,
-                );
-                if let Some(unimported) = unimported {
-                    let problem = NameError::UnimportedConstructor {
-                        owner: owner.text(self.source).to_owned(),
-                        constructor: member.text(self.source).to_owned(),
-                    };
-                    return unimported.advise(error(self.module, member.0, problem));
-                }
-                self.private_constructor(owner, member, binding)
-                    .unwrap_or_else(|| self.missing_constructor(owner, member, binding))
-            })
+        let constructor = binding.constructors.get(&member_spelling).copied();
+        if let Some(constructor) = constructor {
+            self.scope
+                .record(|recorder| recorder.name(member, Meaning::Constructor(constructor)));
+        }
+        constructor.ok_or_else(|| {
+            let unimported = UnimportedMember::find(
+                QualifiedWord {
+                    ty: binding.canonical,
+                    owner: owner_spelling,
+                    member: member_spelling,
+                },
+                &self.modules[self.module.index()],
+                self.modules,
+                self.symbols,
+            );
+            if let Some(unimported) = unimported {
+                let problem = NameError::UnimportedConstructor {
+                    owner: owner.text(self.source).to_owned(),
+                    constructor: member.text(self.source).to_owned(),
+                };
+                return unimported.advise(error(self.module, member.0, problem));
+            }
+            self.private_constructor(owner, member, binding)
+                .unwrap_or_else(|| self.missing_constructor(owner, member, binding))
+        })
     }
 }

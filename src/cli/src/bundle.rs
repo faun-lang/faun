@@ -10,12 +10,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use faun_diagnostics::{Diagnostic, commands};
+use faun_fetch::Fetcher;
 use faun_frontend::ast::{HeaderValue, Item, Module};
 use faun_frontend::modules::LoadedProgram;
 use faun_frontend::packages::{self, DependencySpec, PackageUrl};
 use faun_machine::targets::Target;
-
-use crate::fetch::Fetcher;
 
 /// The highest zstd level short of its slowest ones.
 const COMPRESSION_LEVEL: i32 = 19;

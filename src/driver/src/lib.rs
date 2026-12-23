@@ -9,8 +9,11 @@
 //! see source. This crate depends on no target, so the command chooses the
 //! targets and back ends, and a target's own tests can run the whole pipeline.
 
+mod expectations;
 #[cfg(feature = "test-support")]
 pub mod test_support;
+
+pub use expectations::{Ran, Report, test};
 
 use faun_diagnostics::Diagnostic;
 use faun_diagnostics::commands::refused_by_target;

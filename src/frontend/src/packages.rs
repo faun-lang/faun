@@ -244,8 +244,13 @@ pub trait Fetch {
     fn fetch(&mut self, url: &PackageUrl) -> Result<PathBuf, Diagnostic>;
 }
 
+/// Text to read in place of files, by their canonical paths, as an editor's
+/// unsaved buffers.
+pub type OpenFiles = HashMap<PathBuf, String>;
+
 #[derive(Clone, Debug, Default)]
 pub struct Packages {
+    open: OpenFiles,
     /// Map each written URL to the chosen version's root module.
     urls: HashMap<String, PathBuf>,
     roots: HashMap<PathBuf, ParsedRoot>,
@@ -262,17 +267,33 @@ pub(crate) struct ParsedRoot {
 impl ParsedRoot {
     fn read(path: &Path) -> Result<Self, Diagnostic> {
         let text = std::fs::read_to_string(path).map_err(|error| cannot_read(path, error))?;
+        Ok(Self::parse(path, text))
+    }
+
+    fn parse(path: &Path, text: String) -> Self {
         let syntax = crate::parse(&text);
-        Ok(Self {
+        Self {
             file: Source::detached(path, text),
             syntax,
-        })
+        }
     }
 }
 
 impl Packages {
     pub(crate) fn take_root(&mut self, path: &Path) -> Option<ParsedRoot> {
         self.roots.remove(path)
+    }
+
+    /// The open files alone, for a package that names no URL.
+    pub(crate) fn only_open(&self) -> Self {
+        Self {
+            open: self.open.clone(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn open_text(&self, path: &Path) -> Option<&str> {
+        self.open.get(path).map(String::as_str)
     }
 
     #[must_use]
@@ -313,11 +334,25 @@ const ROUNDS: usize = 64;
 /// Reports invalid headers or URLs, fetch failures, version conflicts,
 /// duplicate bundles, or nonconvergence.
 pub fn resolve(entry: &Path, fetch: &mut dyn Fetch) -> Result<Packages, Diagnostic> {
+    resolve_open(entry, fetch, OpenFiles::default())
+}
+
+/// [`resolve`], reading `open` in place of the files it names. So does what
+/// is given the packages.
+///
+/// # Errors
+/// Reports what [`resolve`] does.
+pub fn resolve_open(
+    entry: &Path,
+    fetch: &mut dyn Fetch,
+    open: OpenFiles,
+) -> Result<Packages, Diagnostic> {
     let mut chosen: BTreeMap<Group, PackageUrl> = BTreeMap::new();
     let mut roots = HashMap::default();
     for _ in 0..ROUNDS {
         let mut walk = Walk {
             fetch: &mut *fetch,
+            open: &open,
             roots: &mut roots,
             chosen: &chosen,
             mentions: BTreeMap::new(),
@@ -339,7 +374,12 @@ pub fn resolve(entry: &Path, fetch: &mut dyn Fetch) -> Result<Packages, Diagnost
         } = walk;
         let next = choose(mentions)?;
         if next == chosen {
-            return Ok(Packages { urls, roots, tree });
+            return Ok(Packages {
+                open,
+                urls,
+                roots,
+                tree,
+            });
         }
         chosen = next;
     }
@@ -426,6 +466,7 @@ enum PackagePosition {
 }
 
 struct Walk<'a> {
+    open: &'a OpenFiles,
     roots: &'a mut HashMap<PathBuf, ParsedRoot>,
     fetch: &'a mut dyn Fetch,
     chosen: &'a BTreeMap<Group, PackageUrl>,
@@ -438,10 +479,15 @@ struct Walk<'a> {
 impl Walk<'_> {
     fn dependencies(&mut self, root: &Path) -> Result<Vec<DependencySpec>, Diagnostic> {
         let path = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+        let open = self.open.get(&path);
         let parsed = match self.roots.entry(path) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(ParsedRoot::read(root)?)
+                let read = open.map_or_else(
+                    || ParsedRoot::read(root),
+                    |text| Ok(ParsedRoot::parse(root, text.clone())),
+                );
+                entry.insert(read?)
             }
         };
         // The loader reports the syntax errors of reachable roots.
