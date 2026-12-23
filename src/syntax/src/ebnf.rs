@@ -490,7 +490,7 @@ fn repository_programs() -> Vec<SourceFile> {
     }
     let mut found = Vec::new();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for directory in ["crates", "std", "examples", "eval"] {
+    for directory in ["src", "std", "examples", "eval"] {
         gather(&root.join(directory), &mut found);
     }
     assert!(found.len() > 20, "the repository's programs are found");
@@ -927,8 +927,6 @@ fn only_late_checks_reject_what_the_grammar_reads() {
     }
 }
 
-const TREE_SITTER: &str = include_str!("../../../editors/tree-sitter-faun/src/grammar.json");
-
 /// The grammar's spellings between quotes, each once, without the quotes.
 fn spellings() -> Vec<&'static str> {
     let mut spellings: Vec<&str> = words(GRAMMAR)
@@ -993,27 +991,6 @@ fn grammar_is_no_larger_than_pinned() {
         alternatives <= 148,
         "{alternatives} alternatives: {INVARIANT}"
     );
-}
-
-/// Lines of `grammar.json` between the line `"key": open` and the next line
-/// at that depth.
-fn tree_sitter_section(key: &str) -> impl Iterator<Item = &'static str> {
-    TREE_SITTER
-        .lines()
-        .skip_while(move |line| !line.starts_with(&format!("  \"{key}\": ")))
-        .skip(1)
-        .take_while(|line| line.starts_with("   "))
-}
-
-#[test]
-fn tree_sitter_declares_one_conflict() {
-    let conflicts = tree_sitter_section("conflicts").filter(|line| *line == "    [");
-    assert_eq!(conflicts.count(), 1, "{INVARIANT}");
-    let rules = tree_sitter_section("rules")
-        .filter(|line| line.starts_with("    \"") && line.ends_with(": {"))
-        .count();
-    assert!(rules <= 81, "{rules} tree-sitter rules: {INVARIANT}");
-    assert!(rules > 40, "the rules of `grammar.json` are found");
 }
 
 /// Commas, operators and words stand between operands within a line, so a

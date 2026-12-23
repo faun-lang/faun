@@ -246,13 +246,13 @@ const SIZES: &[(&str, [isize; 3])] = &[
     ("runtime Mod", [176, 245, 148]),
 ];
 
-/// The `crates` directory, found from whichever crate includes this file:
+/// The `src` directory, found from whichever crate includes this file:
 /// `machine` itself, or a target under `src/targets`.
 fn crates() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .find(|dir| dir.join("machine/tests/support").is_dir())
-        .expect("a crate inside the crates directory")
+        .expect("a crate inside the src directory")
         .to_path_buf()
 }
 

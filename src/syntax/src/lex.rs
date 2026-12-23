@@ -416,7 +416,7 @@ impl Lexer<'_> {
         }
     }
 
-    /// Reads a `u{...}` escape as the tree-sitter grammar does.
+    /// Returns where a `u{...}` escape ends, if one is next.
     fn unicode_escape_end(&self) -> Option<usize> {
         let rest = self.bytes.get(self.at..)?;
         let digits = rest.strip_prefix(b"u{")?;

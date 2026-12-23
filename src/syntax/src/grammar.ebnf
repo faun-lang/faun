@@ -2,7 +2,8 @@
 
    Each choice is made by the next token alone: the grammar is LL(1), and the
    `ebnf` tests check that it is, and that it reads what the parser reads.
-   Editors read by its port in `editors/tree-sitter-faun`: change both.
+   Editors read by its port, https://github.com/faun-lang/tree-sitter-faun:
+   change both.
 
    Terminals are token kinds: quoted, as spelled, or named in capitals.
    Space means nothing, and a line break is a space: a line ends where the
