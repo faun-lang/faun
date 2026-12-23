@@ -2388,47 +2388,41 @@ fn reversals_are_eliminated_independently_for_each_empty_seed() {
     }
 }
 
+/// The second element of a list of two, in a list, and otherwise none.
+fn second_of_two(b: &mut Builder<'_>, w: &Walks, list: Atom) -> Atom {
+    b.match_(list, w.list, |b, c, one| {
+        if c == w.nil {
+            return b.con(w.nil, &[]);
+        }
+        b.match_(one[1], w.list, |b, c, two| {
+            if c == w.nil {
+                return b.con(w.nil, &[]);
+            }
+            b.match_(two[1], w.list, |b, c, _| {
+                let empty = b.con(w.nil, &[]);
+                if c == w.nil {
+                    b.con(w.cons, &[two[0], empty])
+                } else {
+                    empty
+                }
+            })
+        })
+    })
+}
+
 /// Two readers of one walk, of two elements and of one. The second returns
 /// what follows its element where `rest` says so, which needs the list.
 #[test]
 fn each_reader_of_a_few_exact_lengths_gets_only_those_elements() {
     for rest in [false, true] {
         let (mut p, w) = walks();
-        let build = p.declare("build", &[w.list; 2], w.list);
-        p.define(build, |b, args| {
-            b.match_(args[0], w.list, |b, c, f| {
-                if c == w.nil {
-                    let empty = b.con(w.nil, &[]);
-                    return b.call(w.reverse, &[args[1], empty]);
-                }
-                let built = b.con(w.cons, &[f[0], args[1]]);
-                b.call(build, &[f[1], built])
-            })
-        });
         let entry = p.declare("start", &[w.list; 2], w.list);
         p.define(entry, |b, x| {
             let empty = b.con(w.nil, &[]);
-            let pair = b.call(build, &[x[0], empty]);
-            let first = b.match_(pair, w.list, |b, c, one| {
-                if c == w.nil {
-                    return b.con(w.nil, &[]);
-                }
-                b.match_(one[1], w.list, |b, c, two| {
-                    if c == w.nil {
-                        return b.con(w.nil, &[]);
-                    }
-                    b.match_(two[1], w.list, |b, c, _| {
-                        let empty = b.con(w.nil, &[]);
-                        if c == w.nil {
-                            b.con(w.cons, &[two[0], empty])
-                        } else {
-                            empty
-                        }
-                    })
-                })
-            });
+            let pair = b.call(w.bump, &[x[0], empty]);
+            let first = second_of_two(b, &w, pair);
             let empty = b.con(w.nil, &[]);
-            let single = b.call(build, &[x[1], empty]);
+            let single = b.call(w.bump, &[x[1], empty]);
             b.match_(single, w.list, |b, c, one| {
                 if c == w.nil {
                     return first;
@@ -2448,7 +2442,7 @@ fn each_reader_of_a_few_exact_lengths_gets_only_those_elements() {
         let original = p.clone();
         crate::reversed::unreversed(&mut p);
         validate(&p).unwrap();
-        assert_eq!(super::calls_to(&p, entry, build), usize::from(rest));
+        assert_eq!(super::calls_to(&p, entry, w.bump), usize::from(rest));
         let lists = [&[][..], &[7], &[7, 8], &[7, 8, 9], &[7, 8, 9, 6]];
         for (pair, single) in lists.iter().flat_map(|a| lists.iter().map(move |b| (a, b))) {
             let input = vec![w.list_of(&p, pair), w.list_of(&p, single)];
