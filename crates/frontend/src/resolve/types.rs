@@ -281,7 +281,9 @@ pub(super) fn resolve_constraint(
     } = constraint
         && written.arrow != Arrow::of_name(member.text(source))
     {
-        return Err(crate::check::wrong_arrow(member.text(source)).at(module, written.span));
+        return Err(
+            faun_diagnostics::effects::wrong_arrow(member.text(source)).at(module, written.span)
+        );
     }
     Ok(match constraint {
         s::Constraint::Member {

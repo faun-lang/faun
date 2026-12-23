@@ -19,14 +19,15 @@ use serde::{Deserialize, Serialize};
 
 use super::blessed::{self, LiteralExpr, PreludeIds};
 use super::context::Context;
-use super::diagnostic::{Advised, Diagnostic, Message, PassError, counted, given};
+use super::diagnostic::{Diagnostic, PassError};
 use super::hir as h;
 use super::{ModuleId, Symbol, Symbols};
 use crate::declarations as n;
 use crate::diagnostic::ModuleSite;
 use faun_diagnostics::PassErrors;
+use faun_diagnostics::operators::Prefix;
+use faun_diagnostics::patterns::Tested;
 
-pub(crate) use effects::{CALLBACK_HELP, CALLBACK_NOTE, wrong_arrow};
 pub(crate) use equations::{Equations, Instance};
 pub use ty::{Ty, TypeVariable, View};
 
@@ -47,27 +48,7 @@ pub struct InferredBound {
     pub numeral: Option<NumeralOperation>,
 }
 
-pub(crate) const FUNCTION_USE_NOTE: &str = "a function can only be called or passed as an argument";
-
 const UNDECLARED_CONSTRUCTOR: &str = "a constructor has no declared type";
-
-pub(crate) const NUMERAL_NOTE: &str = "a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`";
-
-pub(crate) const DECIMAL_NOTE: &str =
-    "a numeral with a decimal point or an exponent is an `F32` or an `F64`";
-
-/// A name a reader may expect for `inspect`, so a call or a declaration of it is pointed there.
-pub(crate) const TO_STR: &str = "to_str";
-
-pub(crate) const TO_STR_NOTE: &str = "`inspect` writes a value as source does, a `Str` in quotes";
-
-pub(crate) const TO_STR_HELP: &str =
-    "call `inspect()`, or splice the value into a string to insert its text: `\"${…}\"`";
-
-const NEVER_RETURNS_HELP: &str =
-    "end the body with a call that never returns, such as `host.exit!(0)`";
-
-const UNIT_BLOCK_NOTE: &str = "a block ending in a binding or an early-return line returns `{}`";
 
 /// Dense site IDs allow a vector in place of a hash table.
 #[derive(Debug)]
@@ -162,7 +143,7 @@ mod ty;
 mod unify;
 mod unimported;
 
-use cause::{Callee, Cause, Collection, TypedSpan};
+use cause::{Callee, Cause, TypedSpan};
 use circular::Untyped;
 use component_bounds::{ComponentUse, RequiredBound};
 use components::{RequiredMembers, binary_member, components, names_used, unary_member};
@@ -541,11 +522,6 @@ struct WrittenCall<'a> {
     argument_types: &'a [Ty],
 }
 
-struct SuppliedArguments<'a> {
-    name: Option<&'a str>,
-    argument_count: usize,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct Requirement {
     definition: Symbol,
@@ -577,39 +553,6 @@ fn callback_counts(expected_type: &Ty, given: &Ty) -> Option<CallbackCounts> {
         }
         _ => None,
     }
-}
-
-fn miscounted_callback(
-    module: ModuleId,
-    span: super::ast::Span,
-    CallbackCounts {
-        argument_count,
-        parameter_count,
-    }: CallbackCounts,
-) -> PassError {
-    let names = ["a", "b", "c", "d", "e", "f"];
-    let shape = names
-        .iter()
-        .take(argument_count)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(", ");
-    let error = PassError::at(
-        module,
-        span,
-        format!(
-            "this callback takes {}, but the call passes {}",
-            counted(parameter_count, "parameter"),
-            counted(argument_count, "argument")
-        ),
-    );
-    if argument_count == 0 || argument_count > names.len() {
-        return error;
-    }
-    error.help(format!(
-        "write a lambda with {}: `|{shape}| …`",
-        counted(argument_count, "parameter")
-    ))
 }
 
 enum CallMismatch {
@@ -809,7 +752,7 @@ struct InferenceWork<'a> {
     block: Option<Symbol>,
     causes: HashMap<ModuleSite, Cause>,
     clause_marks: Option<Marks>,
-    prefixes: HashMap<h::SiteId, precedence::Prefix>,
+    prefixes: HashMap<h::SiteId, Prefix>,
     expression_types: Vec<TypedSite>,
     function_inputs: Vec<FunctionInputs>,
     component_uses: Vec<ComponentUse>,
@@ -931,96 +874,18 @@ fn collect_pattern_locals(pattern: &h::Pattern, output: &mut Vec<h::LocalId>) {
     }
 }
 
-/// The test a pattern makes that only a clause can, `range`, `string` or
-/// `list's end`, wherever in it one is.
-fn test_in(pattern: &h::Pattern) -> Option<&'static str> {
+/// The test a pattern makes that only a clause can, wherever in it one is.
+fn test_in(pattern: &h::Pattern) -> Option<Tested> {
     match pattern {
-        h::Pattern::Range(..) => Some("range"),
-        h::Pattern::String(_) => Some("string"),
-        h::Pattern::Ending(..) => Some("list's end"),
+        h::Pattern::Range(..) => Some(Tested::Range),
+        h::Pattern::String(_) => Some(Tested::String),
+        h::Pattern::Ending(..) => Some(Tested::ListEnd),
         _ => pattern.parts().find_map(test_in),
     }
 }
 
 fn component_name_set(monotypes: &HashMap<Symbol, Ty>) -> HashSet<Symbol> {
     monotypes.keys().copied().collect()
-}
-
-/// A call of `name` passed `handed` arguments, where those `missing`,
-/// of these types, are wanted too: its argument list, where it is written,
-/// says which, and the help writes the call with them, as rustc does.
-fn missing_arguments(
-    error: PassError,
-    module: ModuleId,
-    parenthesized: Option<super::ast::Span>,
-    SuppliedArguments {
-        name,
-        argument_count,
-    }: SuppliedArguments<'_>,
-    missing: &[String],
-) -> PassError {
-    let types: Vec<String> = missing.iter().map(|ty| format!("`{ty}`")).collect();
-    let label = match &types[..] {
-        [one] => format!("an argument of type {one} is missing"),
-        [init @ .., last] => format!(
-            "{} arguments of types {} and {last} are missing",
-            missing.len(),
-            init.join(", ")
-        ),
-        [] => unreachable!("an argument is missing"),
-    };
-    let error = match parenthesized {
-        Some(span) => error.also(module, span, label),
-        None => error.label(label),
-    };
-    let Some(name) = name else {
-        return error;
-    };
-    let written = vec!["…"; usize::from(argument_count > 0) + missing.len()];
-    let them = if missing.len() == 1 {
-        "the argument"
-    } else {
-        "the arguments"
-    };
-    error.help(format!("provide {them}: `{name}({})`", written.join(", ")))
-}
-
-/// A call passed arguments beyond those it takes, these at their places
-/// and of their types: each is pointed at.
-pub(crate) fn extra_arguments(
-    error: PassError,
-    module: ModuleId,
-    extra: &[(super::ast::Span, String)],
-) -> PassError {
-    let error = extra.iter().fold(error, |error, (span, ty)| {
-        // A type not yet known, as a numeral's, says nothing.
-        let label = if ty == "_" {
-            "unexpected argument".to_owned()
-        } else {
-            format!("unexpected argument of type `{ty}`")
-        };
-        error.also(module, *span, label)
-    });
-    error.help(if extra.len() == 1 {
-        "remove the extra argument"
-    } else {
-        "remove the extra arguments"
-    })
-}
-
-fn miscounted_fields(constructor: &str, expected: usize, written: usize) -> Message {
-    let error = Message::from(format!(
-        "constructor `{constructor}` takes {}, but {} given",
-        counted(expected, "field"),
-        given(written)
-    ));
-    match expected {
-        0 => error.help(format!("remove the parentheses: `{constructor}`")),
-        _ => error.help(format!(
-            "write a pattern for each field: `{constructor}({})`",
-            vec!["_"; expected].join(", ")
-        )),
-    }
 }
 
 #[cfg(test)]

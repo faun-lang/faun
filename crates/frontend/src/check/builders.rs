@@ -4,8 +4,8 @@
 //! checked as any others. A field that does not fit, or a function that does
 //! not take three arguments, is reported here as the builder's.
 
-use super::{Advised, Checker, ModuleId, PassError, Symbol, Ty, View, counted, h, show};
-use crate::diagnostic::with_article;
+use super::{Checker, ModuleId, PassError, Symbol, Ty, View, h, show};
+use faun_diagnostics::calls::{self, BuiltField};
 
 impl Checker<'_> {
     /// A builder's field that does not fit the parameter its function
@@ -20,27 +20,20 @@ impl Checker<'_> {
     ) -> PassError {
         let found = show(self.env.infer.resolve(found), &self.names);
         let field = self.symbols.text(field);
-        let (expected, called) = match head.kind {
+        let (expected, function) = match head.kind {
             h::ExprKind::Global(function) => (
                 self.paired_shape(function, parameter),
-                self.symbols.spelling(function),
+                Some(self.symbols.spelling(function)),
             ),
-            _ => (
-                show(self.env.infer.resolve(parameter), &self.names),
-                "the function",
-            ),
+            _ => (show(self.env.infer.resolve(parameter), &self.names), None),
         };
-        let message = format!(
-            "field `{field}` is {}, not {}",
-            with_article(&found),
-            with_article(&expected)
-        );
-        PassError::at(module, argument.span, message)
-            .label(format!("expected `{expected}`"))
-            .note(format!(
-                "`{called}` is passed each field, so each must be {}",
-                with_article(&expected)
-            ))
+        calls::built_field(BuiltField {
+            field,
+            found: &found,
+            expected: &expected,
+            function,
+        })
+        .at(module, argument.span)
     }
 
     /// A builder's function that does not take the record so far, a field
@@ -51,17 +44,11 @@ impl Checker<'_> {
         head: &h::Expr,
         parameters: usize,
     ) -> PassError {
-        let called = match head.kind {
-            h::ExprKind::Global(function) => format!("`{}`", self.symbols.spelling(function)),
-            _ => "this function".to_owned(),
+        let function = match head.kind {
+            h::ExprKind::Global(function) => Some(self.symbols.spelling(function)),
+            _ => None,
         };
-        let message = format!(
-            "{called} takes {}, and a builder passes three",
-            counted(parameters, "argument")
-        );
-        PassError::at(module, head.span, message)
-            .note("a builder passes its function two values and a function that combines them, as `Result.map2(a, b, |x, y| …)`")
-            .help("name a function of three parameters before `.{`, such as `Result.map2`")
+        calls::miscounted_builder(function, parameters).at(module, head.span)
     }
 
     /// The shape a builder's function takes, as `Result(_, e)`: what varies

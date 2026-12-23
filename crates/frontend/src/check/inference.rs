@@ -2,13 +2,13 @@ use super::circular::Postponed;
 use super::component_bounds::divide;
 use super::failures::Failures;
 use super::{
-    Advised, Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, CoverageRow,
-    FUNCTION_USE_NOTE, Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, Marks,
-    PassError, RequiredBound, RequiredMembers, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod,
-    Untyped, View, component_name_set, components, free_variables, n, parameter_counts,
+    Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, CoverageRow, Facts,
+    Finish, HashMap, HashSet, InferredBound, InferredScheme, Marks, PassError, RequiredBound,
+    RequiredMembers, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod, Untyped, View,
+    component_name_set, components, free_variables, n, parameter_counts,
 };
 use crate::ast::Arrow;
-use faun_diagnostics::PassErrors;
+use faun_diagnostics::{PassErrors, function_values};
 
 type Methods = HashMap<Symbol, Vec<UnsignedMethod>>;
 type Monotypes = HashMap<Symbol, Ty>;
@@ -265,7 +265,7 @@ impl<'a> Checker<'a> {
                     .collect();
                 let (module, clause) = (function.module, &clauses[0]);
                 self.close_rows(parameter, rows)
-                    .map_err(|message| PassError::at(module, clause.span, message))?;
+                    .map_err(|message| message.at(module, clause.span))?;
             }
         }
         Ok(())
@@ -283,10 +283,7 @@ impl<'a> Checker<'a> {
             {
                 let (module, clause) = (function.module, &function.clauses[0]);
                 let name = self.symbols.spelling(*name);
-                let message = format!("`{name}` cannot return a function");
-                return Err(
-                    PassError::at(module, clause.body.result.span, message).note(FUNCTION_USE_NOTE)
-                );
+                return Err(function_values::returned(name).at(module, clause.body.result.span));
             }
         }
         Ok(())

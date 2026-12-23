@@ -4,14 +4,16 @@
 //! also has type `[]`. Delay inputs whose types may resolve to `[]`. At
 //! defaulting, constrain remaining unknowns to the join type.
 
-use super::render::rests_tags;
-use super::unify::{Mismatch, NO_REST, OTHER_REST};
+use super::render::rigid_rest;
+use super::unify::Mismatch;
 use super::{Cause, Checker, Marks, ModuleSite};
 use super::{Ty, View};
 use crate::ModuleId;
 use crate::ast::Span;
-use crate::diagnostic::{Advised, PassError};
+use crate::diagnostic::PassError;
 use crate::hir as h;
+use faun_diagnostics::returns;
+use faun_diagnostics::types::{self, Choice, Conflict, Expectation, WrittenType};
 
 #[derive(Clone, Debug)]
 pub(super) struct Join {
@@ -235,16 +237,16 @@ impl Checker<'_> {
         let is_missing_tag = matches!(reason, Mismatch::NotAmong { .. })
             || !error.advice.help.is_empty()
             || self.missing_constructor(module, &ty, result_ty).is_some();
-        let title = match kind {
-            JoinKind::Branches => Some("these `if` branches have incompatible types"),
-            JoinKind::Arms => Some("these `is` arms have incompatible types"),
+        let choice = match kind {
+            JoinKind::Branches => Some(Choice::If),
+            JoinKind::Arms => Some(Choice::Is),
             JoinKind::Value(_) | JoinKind::Returns(_) | JoinKind::Lambda(_) | JoinKind::Expect => {
                 None
             }
         };
-        let error = match title {
+        let error = match choice {
             Some(_) if is_missing_tag => return error,
-            Some(title) if decided_by.is_some() => error.retitled(title),
+            Some(choice) if decided_by.is_some() => types::between_branches(error, choice),
             _ => error,
         };
         let error = self.explain(error, module, Cause::Join(join), None);
@@ -253,20 +255,17 @@ impl Checker<'_> {
             return error;
         }
         // A value with a parameter's `*` cannot be a written result.
-        let error = if written && matches!(reason, Mismatch::Reason(OTHER_REST | NO_REST)) {
-            let row = if rests_tags(self.env.infer.resolve(ty)) {
-                "row"
-            } else {
-                "record"
-            };
-            error.help(format!(
-                "write `_` as the return type to let the compiler infer the {row}'s rest"
-            ))
+        let met_rest = matches!(
+            reason,
+            Mismatch::Conflict(Conflict::OtherRest | Conflict::NoRest)
+        );
+        let error = if written && met_rest {
+            types::infer_rest(error, rigid_rest(self.env.infer.resolve(ty)))
         } else {
             error
         };
         if is_never(&self.env.infer.resolve(result_ty)) {
-            error.help(super::NEVER_RETURNS_HELP)
+            returns::end_without_returning(error)
         } else {
             error
         }
@@ -290,21 +289,19 @@ impl Checker<'_> {
             ..
         } = self.work.joins[join];
         match (kind, decided_by, self.outer_span(join)) {
-            (JoinKind::Expect, ..) => error.note("`expect` takes a `Bool`"),
-            (JoinKind::Value(written), ..) => {
-                error.also(module, written, "expected because of this type")
+            (JoinKind::Expect, ..) => types::because(error, Expectation::Expect),
+            (JoinKind::Value(span), ..) => {
+                types::because_of_type(error, ModuleSite { module, span }, WrittenType::Value)
             }
-            (JoinKind::Returns(Some(written)), ..) => {
-                error.also(module, written, "expected because of this return type")
+            (JoinKind::Returns(Some(span)), ..) => {
+                types::because_of_type(error, ModuleSite { module, span }, WrittenType::Return)
             }
-            (_, Some(input), _) => error.also(module, input, "expected because of this"),
-            (_, None, _) if let Some(tried) = tried => {
-                if error.at.span == tried {
-                    error
-                        .unrewritten()
-                        .help("remove the `?` to return the `Result` itself")
+            (_, Some(span), _) => types::because_of_value(error, ModuleSite { module, span }, None),
+            (_, None, _) if let Some(span) = tried => {
+                if error.at.span == span {
+                    returns::return_result_itself(error)
                 } else {
-                    error.also(module, tried, "this `?` can return an `Error`")
+                    returns::because_of_question_mark(error, ModuleSite { module, span })
                 }
             }
             (_, None, Some(span)) => {

@@ -1,0 +1,118 @@
+//! Effects used where only pure code can be.
+
+use crate::diagnostic::{Advised, Message, ModuleSite, PassError};
+
+pub const CALLBACK_NOTE: &str = "only a parameter whose type has `=>` takes an effect";
+pub const CALLBACK_HELP: &str =
+    "pass it to a definition with such a parameter, such as `List.each!`";
+
+/// The arrow in the type of `name` is not the one its name asks for.
+#[must_use]
+pub fn wrong_arrow(name: &str) -> Message {
+    if name.ends_with('!') {
+        Message::from(format!("the type of `{name}` needs `=>`, not `->`"))
+            .note(format!("`{name}` is an effect, since its name ends in `!`"))
+    } else {
+        Message::from(format!("the type of `{name}` needs `->`, not `=>`"))
+            .note(pure_by_name(name))
+            .help(format!("write `->`, or rename it to `{name}!`"))
+    }
+}
+
+fn pure_by_name(name: &str) -> String {
+    format!("`{name}` is pure, since its name does not end in `!`")
+}
+
+#[must_use]
+pub fn named_as_effect(error: PassError, ModuleSite { module, span }: ModuleSite) -> PassError {
+    error.also(module, span, "named as an effect here")
+}
+
+/// What makes a parameter an effectful callback.
+#[derive(Clone, Copy, Debug)]
+pub enum CallbackMark<'a> {
+    Type,
+    /// Another clause names the parameter so.
+    Name(&'a str),
+}
+
+#[must_use]
+pub fn unmarked_callback(at: ModuleSite, mark: CallbackMark<'_>, marked: ModuleSite) -> PassError {
+    let (help, label) = match mark {
+        CallbackMark::Type => (
+            "end its name in `!`, or name it `_` if it is unused".to_owned(),
+            "its type has `=>`".to_owned(),
+        ),
+        CallbackMark::Name(name) => (
+            format!("name it `{name}`, or name it `_` if it is unused"),
+            format!("another clause names it `{name}`"),
+        ),
+    };
+    Message::from("this callback needs a `!` in its name")
+        .help(help)
+        .at(at.module, at.span)
+        .also(marked.module, marked.span, label)
+}
+
+#[must_use]
+pub fn effect_as_value(effect: &str) -> Message {
+    Message::from(format!("`{effect}` is an effect, not a value"))
+        .help(format!("call it: `{effect}(…)`"))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum EffectUse {
+    Call,
+    Pass,
+}
+
+impl EffectUse {
+    const fn verb(self) -> &'static str {
+        match self {
+            Self::Call => "call",
+            Self::Pass => "pass",
+        }
+    }
+}
+
+/// Code that cannot use an effect.
+#[derive(Clone, Copy, Debug)]
+pub enum PureCode<'a> {
+    Function(&'a str),
+    Value(&'a str),
+    Expectation,
+    Lambda,
+}
+
+#[must_use]
+pub fn in_pure_code(effect: &str, by: EffectUse, code: PureCode<'_>) -> Message {
+    let verb = by.verb();
+    match code {
+        PureCode::Function(name) => {
+            Message::from(format!("`{name}` cannot {verb} the effect `{effect}`"))
+                .note(pure_by_name(name))
+                .help(format!(
+                    "rename it to `{name}!`, here and where it is called"
+                ))
+        }
+        PureCode::Value(name) => {
+            Message::from(format!("`{name}` cannot {verb} the effect `{effect}`"))
+                .note(format!("`{name}` is a value, and a value is pure"))
+                .help(format!(
+                    "{verb} `{effect}` in an effect, and pass the result to what uses `{name}`"
+                ))
+        }
+        PureCode::Expectation => Message::from(format!(
+            "this expectation cannot {verb} the effect `{effect}`"
+        ))
+        .note("an expectation is a value, and a value is pure")
+        .help(format!(
+            "move what `{effect}` computes into a pure definition, and test that"
+        )),
+        PureCode::Lambda => {
+            Message::from(format!("this lambda cannot {verb} the effect `{effect}`"))
+                .note(CALLBACK_NOTE)
+                .help(CALLBACK_HELP)
+        }
+    }
+}

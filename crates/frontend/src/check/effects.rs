@@ -11,14 +11,10 @@
 
 use crate::ast::{Arrow, Span};
 use crate::declarations as n;
-use crate::diagnostic::{Message, PassError};
+use crate::diagnostic::{ModuleSite, PassError};
 use crate::hir as h;
 use crate::{ModuleId, Symbol, Symbols};
-
-mod errors;
-
-pub(crate) use errors::{CALLBACK_HELP, CALLBACK_NOTE, wrong_arrow};
-use errors::{EffectError, EffectUse, PureCode};
+use faun_diagnostics::effects::{self, CallbackMark, EffectUse, PureCode};
 
 /// Reject the first effect called where it may not be.
 ///
@@ -55,10 +51,7 @@ fn arrow_agrees(function: &n::Function, symbols: &Symbols) -> Result<(), PassErr
     if signature.parameters.is_empty() || signature.arrow == Arrow::of_name(name) {
         return Ok(());
     }
-    let error = EffectError::WrongArrow {
-        name: name.to_owned(),
-    };
-    Err(Message::from(error).at(function.module, arrow.unwrap_or(signature.span)))
+    Err(effects::wrong_arrow(name).at(function.module, arrow.unwrap_or(signature.span)))
 }
 
 /// Every clause names a parameter with a `!`, or leaves it unnamed, where its
@@ -86,22 +79,19 @@ fn callback_agrees(function: &n::Function, at: usize, symbols: &Symbols) -> Resu
             parameters.get(at).copied().unwrap_or(signature.span),
         ))
     });
-    let (expected, because) = match (declared, marked.next()) {
+    let (mark, span) = match (declared, marked.next()) {
         (Some((Arrow::Pure, span)), Some((clause, effect))) => {
-            let error = EffectError::WrongArrow {
-                name: source_name(symbols, effect.name).to_owned(),
-            };
-            return Err(Message::from(error).at(module, span).also(
+            let error = effects::wrong_arrow(source_name(symbols, effect.name)).at(module, span);
+            let named = ModuleSite {
                 module,
-                parameter_span(clause, at),
-                "named as an effect here",
-            ));
+                span: parameter_span(clause, at),
+            };
+            return Err(effects::named_as_effect(error, named));
         }
-        (Some((Arrow::Effect, span)), _) => (None, (span, "its type has `=>`".to_owned())),
+        (Some((Arrow::Effect, span)), _) => (CallbackMark::Type, span),
         (None, Some((clause, effect))) => {
-            let name = source_name(symbols, effect.name).to_owned();
-            let because = format!("another clause names it `{name}`");
-            (Some(name), (parameter_span(clause, at), because))
+            let mark = CallbackMark::Name(source_name(symbols, effect.name));
+            (mark, parameter_span(clause, at))
         }
         (Some((Arrow::Pure, _)) | None, None) => return Ok(()),
     };
@@ -112,10 +102,13 @@ fn callback_agrees(function: &n::Function, at: usize, symbols: &Symbols) -> Resu
     let Some(clause) = unmarked else {
         return Ok(());
     };
-    let (span, label) = because;
-    Err(Message::from(EffectError::UnmarkedCallback { expected })
-        .at(module, parameter_span(clause, at))
-        .also(module, span, label))
+    let marked = ModuleSite { module, span };
+    let span = parameter_span(clause, at);
+    Err(effects::unmarked_callback(
+        ModuleSite { module, span },
+        mark,
+        marked,
+    ))
 }
 
 /// The callback `clause` names with a `!` at `at`.
@@ -212,10 +205,7 @@ fn expr(
     };
     match &expression.kind {
         h::ExprKind::Global(name) if effect(*name) => {
-            let error = EffectError::EffectAsValue {
-                effect: source_name(symbols, *name).to_owned(),
-            };
-            Err(Message::from(error).at(module, expression.span))
+            Err(effects::effect_as_value(source_name(symbols, *name)).at(module, expression.span))
         }
         h::ExprKind::Call(head, arguments) => {
             match head.kind {
@@ -266,7 +256,7 @@ fn check_pure_code(
     let code = match owner {
         None => PureCode::Lambda,
         Some(clause) => {
-            let name = source_name(scope.symbols, clause.name).to_owned();
+            let name = source_name(scope.symbols, clause.name);
             if name.ends_with('!') {
                 return Ok(());
             }
@@ -279,12 +269,8 @@ fn check_pure_code(
             }
         }
     };
-    let error = EffectError::InPureCode {
-        effect: source_name(scope.symbols, effect).to_owned(),
-        by,
-        code,
-    };
-    Err(Message::from(error).at(scope.module, span))
+    let effect = source_name(scope.symbols, effect);
+    Err(effects::in_pure_code(effect, by, code).at(scope.module, span))
 }
 
 fn call(

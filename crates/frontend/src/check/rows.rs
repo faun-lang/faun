@@ -1,5 +1,6 @@
 use super::unify::contains;
 use super::{Checker, Coverage, CoverageRow, Mismatch, Symbol, Ty, View, h};
+use crate::diagnostic::Message;
 
 impl Checker<'_> {
     /// Report a pattern's tag that no value of `ty` can have.
@@ -65,7 +66,7 @@ impl Checker<'_> {
         &mut self,
         ty: &Ty,
         rows: Vec<CoverageRow<h::Pattern>>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Message> {
         let rows: Vec<_> = rows
             .into_iter()
             .flat_map(|CoverageRow { pattern, coverage }| {
@@ -110,7 +111,7 @@ impl Checker<'_> {
                         self.env
                             .infer
                             .unify(resolved, closed())
-                            .map_err(|reason| reason.describe(&self.names))?;
+                            .map_err(|reason| reason.message(&self.names))?;
                     }
                     _ => {}
                 }
@@ -149,7 +150,7 @@ impl Checker<'_> {
                     self.env
                         .infer
                         .unify(ty, result)
-                        .map_err(|reason| reason.describe(&self.names))?;
+                        .map_err(|reason| reason.message(&self.names))?;
                     let constructor_rows: Vec<_> = rows
                         .iter()
                         .filter_map(|CoverageRow { pattern, coverage }| match pattern {
@@ -211,7 +212,7 @@ impl Checker<'_> {
         &mut self,
         fields: &[Ty],
         constructor_rows: &[CoverageRow<Vec<h::Pattern>>],
-    ) -> Result<(), String> {
+    ) -> Result<(), Message> {
         for (at, field) in fields.iter().enumerate() {
             let column = constructor_rows
                 .iter()

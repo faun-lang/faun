@@ -17,7 +17,9 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::VecDeque;
 
 use crate::ast::Arrow;
-use crate::check::{CALLBACK_HELP, CALLBACK_NOTE, FUNCTION_USE_NOTE, Ty, View};
+use crate::check::{Ty, View};
+use faun_diagnostics::effects::{CALLBACK_HELP, CALLBACK_NOTE};
+use faun_diagnostics::function_values::FUNCTION_USE_NOTE;
 
 use crate::diagnostic::{Advised, PassError};
 use crate::hir::LocalId;

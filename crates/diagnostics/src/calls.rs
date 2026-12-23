@@ -1,0 +1,378 @@
+//! Calls whose arguments do not fit what is called.
+
+use crate::Span;
+use crate::diagnostic::{
+    Advised, Message, ModuleSite, PassError, Piece, Rewrite, counted, given, with_article,
+};
+use crate::types::MISMATCHED;
+
+/// What a call names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Called<'a> {
+    Named(&'a str),
+    Unnamed,
+    Constructor(&'a str),
+}
+
+#[must_use]
+pub fn miscounted(called: Called<'_>, expected: usize, written: usize) -> Message {
+    let written = given(written);
+    let arguments = || counted(expected, "argument");
+    Message::from(match called {
+        Called::Named(name) => format!("`{name}` takes {}, but {written} given", arguments()),
+        Called::Unnamed => format!("this function takes {}, but {written} given", arguments()),
+        Called::Constructor(name) => format!(
+            "constructor `{name}` takes {}, but {written} given",
+            counted(expected, "field")
+        ),
+    })
+}
+
+/// An argument beyond those that the callee takes.
+#[derive(Clone, Debug)]
+pub struct ExtraArgument {
+    pub at: ModuleSite,
+    /// It is `_` if it is not known, as a numeral's is not.
+    pub ty: String,
+}
+
+#[must_use]
+pub fn extra_arguments(error: PassError, extra: &[ExtraArgument]) -> PassError {
+    let error = extra.iter().fold(error, |error, ExtraArgument { at, ty }| {
+        let label = if ty == "_" {
+            "unexpected argument".to_owned()
+        } else {
+            format!("unexpected argument of type `{ty}`")
+        };
+        error.also(at.module, at.span, label)
+    });
+    remove_extra_arguments(error, extra.len())
+}
+
+#[must_use]
+pub fn remove_extra_arguments(error: PassError, count: usize) -> PassError {
+    error.help(if count == 1 {
+        "remove the extra argument"
+    } else {
+        "remove the extra arguments"
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MissingArguments<'a> {
+    /// Where the arguments are written, if they are.
+    pub list: Option<ModuleSite>,
+    pub callee: Option<&'a str>,
+    pub given: usize,
+    /// The types of the missing arguments, of which there is at least one.
+    pub types: &'a [String],
+}
+
+#[must_use]
+pub fn missing_arguments(
+    error: PassError,
+    MissingArguments {
+        list,
+        callee,
+        given,
+        types,
+    }: MissingArguments<'_>,
+) -> PassError {
+    let count = types.len();
+    let label = match types {
+        [one] => format!("an argument of type `{one}` is missing"),
+        [init @ .., last] => format!(
+            "{count} arguments of types `{}` and `{last}` are missing",
+            init.join("`, `")
+        ),
+        [] => unreachable!("an argument is missing"),
+    };
+    let error = match list {
+        Some(ModuleSite { module, span }) => error.also(module, span, label),
+        None => error.label(label),
+    };
+    let Some(callee) = callee else {
+        return error;
+    };
+    let written = vec!["…"; usize::from(given > 0) + count].join(", ");
+    error.help(if count == 1 {
+        format!("provide the argument: `{callee}({written})`")
+    } else {
+        format!("provide the arguments: `{callee}({written})`")
+    })
+}
+
+#[must_use]
+pub fn suggest_builder(error: PassError, function: &str) -> PassError {
+    error.help(format!(
+        "to build the record a field at a time, write `{function}.{{…}}`"
+    ))
+}
+
+#[must_use]
+pub fn pass_rest_later(error: PassError, function: &str, missing: usize) -> PassError {
+    let rest = parameter_names(missing);
+    error.help(format!(
+        "write a lambda to pass the rest later: `|{rest}| {function}(…, {rest})`"
+    ))
+}
+
+/// Names for the parameters of a suggested lambda.
+pub(crate) fn parameter_names(count: usize) -> String {
+    if count == 1 {
+        return "x".to_owned();
+    }
+    numbered(count)
+}
+
+fn numbered(count: usize) -> String {
+    let names: Vec<String> = (1..=count).map(|at| format!("x{at}")).collect();
+    names.join(", ")
+}
+
+/// `arguments` runs from the first argument to the last.
+#[must_use]
+pub fn one_tuple(callee: Span, arguments: Span) -> Rewrite {
+    Rewrite {
+        help: "pass one tuple".to_owned(),
+        code: vec![
+            Piece::Source(callee),
+            Piece::text("(("),
+            Piece::Source(arguments),
+            Piece::text("))"),
+        ],
+    }
+}
+
+#[must_use]
+pub fn tuple_parts(callee: Span, tuple: Span) -> Rewrite {
+    Rewrite {
+        help: "pass the tuple's parts".to_owned(),
+        code: vec![Piece::Source(callee), Piece::Source(tuple)],
+    }
+}
+
+#[must_use]
+pub fn destructured_tuple(tuple: Span, parts: usize) -> Rewrite {
+    Rewrite {
+        help: "destructure the tuple, then pass its parts".to_owned(),
+        code: vec![
+            Piece::Text(format!("({}) = ", numbered(parts))),
+            Piece::Source(tuple),
+        ],
+    }
+}
+
+#[must_use]
+pub fn not_a_function(ty: &str) -> Message {
+    Message::from(format!(
+        "this value is {}, not a function",
+        with_article(ty)
+    ))
+}
+
+#[must_use]
+pub fn miscounted_callback(parameters: usize, arguments: usize) -> Message {
+    const NAMES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+    let error = Message::from(format!(
+        "this callback takes {}, but the call passes {}",
+        counted(parameters, "parameter"),
+        counted(arguments, "argument")
+    ));
+    match NAMES.get(..arguments) {
+        None | Some([]) => error,
+        Some(names) => error.help(format!(
+            "write a lambda with {}: `|{}| …`",
+            counted(arguments, "parameter"),
+            names.join(", ")
+        )),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalleeKind {
+    Function,
+    Method,
+    Constructor,
+}
+
+impl CalleeKind {
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Function => "function",
+            Self::Method => "method",
+            Self::Constructor => "constructor",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Callee {
+    pub kind: CalleeKind,
+    pub at: ModuleSite,
+    pub defined: Option<ModuleSite>,
+}
+
+impl Callee {
+    fn mark(self, error: PassError, label: String) -> PassError {
+        let error = error.also(self.at.module, self.at.span, label);
+        match self.defined {
+            Some(ModuleSite { module, span }) => {
+                error.also(module, span, format!("{} defined here", self.kind.noun()))
+            }
+            None => error,
+        }
+    }
+}
+
+/// `position` counts from one, and is `None` for a sole argument.
+#[must_use]
+pub fn because_of_callee(error: PassError, callee: Callee, position: Option<usize>) -> PassError {
+    let noun = callee.kind.noun();
+    let label = position.map_or_else(
+        || format!("this {noun} needs another type"),
+        |position| format!("this {noun} needs another type for argument {position}"),
+    );
+    callee.mark(error, label)
+}
+
+#[derive(Clone, Debug)]
+pub struct WrongArgument {
+    /// Its position counts from one.
+    pub position: usize,
+    pub at: ModuleSite,
+    pub expected: String,
+    /// The type found, or `None` for a numeral.
+    pub found: Option<String>,
+}
+
+impl WrongArgument {
+    fn label(&self) -> String {
+        let expected = &self.expected;
+        self.found.as_ref().map_or_else(
+            || format!("expected `{expected}`, found a numeral"),
+            |found| format!("expected `{expected}`, found `{found}`"),
+        )
+    }
+}
+
+/// Several arguments of one call are wrong.
+#[must_use]
+pub fn wrong_arguments(callee: Callee, wrong: &[WrongArgument]) -> PassError {
+    let [before @ .., last] = wrong else {
+        unreachable!("an argument is wrong")
+    };
+    let first = &wrong[0];
+    let error = Message::from(MISMATCHED)
+        .label(first.label())
+        .at(first.at.module, first.at.span);
+    let error = wrong[1..].iter().fold(error, |error, other| {
+        error.also(other.at.module, other.at.span, other.label())
+    });
+    let positions: Vec<String> = before
+        .iter()
+        .map(|argument| argument.position.to_string())
+        .collect();
+    let label = format!(
+        "this {} needs other types for arguments {} and {}",
+        callee.kind.noun(),
+        positions.join(", "),
+        last.position
+    );
+    callee.mark(error, label)
+}
+
+/// An unsigned function that reads fields of a parameter is passed a value of
+/// a declared type there.
+#[derive(Clone, Copy, Debug)]
+pub struct FieldReader<'a> {
+    pub function: &'a str,
+    pub arrow: &'a str,
+    pub parameters: usize,
+    /// The position of the parameter, from zero.
+    pub at: usize,
+    pub passed: &'a str,
+}
+
+#[must_use]
+pub fn reads_fields(
+    error: PassError,
+    FieldReader {
+        function,
+        arrow,
+        parameters,
+        at,
+        passed,
+    }: FieldReader<'_>,
+) -> PassError {
+    let mut types = vec!["_"; parameters];
+    types[at] = passed;
+    let types = match types.as_slice() {
+        [one] => (*one).to_owned(),
+        all => format!("({})", all.join(", ")),
+    };
+    error
+        .note(format!(
+            "`{function}` reads fields of a record, and {} is not a record",
+            with_article(passed)
+        ))
+        .help(format!(
+            "give `{function}` a signature naming the type, `{function} : {types} {arrow} _`, or read the field where the type is known and pass it"
+        ))
+}
+
+/// A field of a record builder that its function does not take.
+#[derive(Clone, Copy, Debug)]
+pub struct BuiltField<'a> {
+    pub field: &'a str,
+    pub found: &'a str,
+    pub expected: &'a str,
+    pub function: Option<&'a str>,
+}
+
+#[must_use]
+pub fn built_field(
+    BuiltField {
+        field,
+        found,
+        expected,
+        function,
+    }: BuiltField<'_>,
+) -> Message {
+    let function = function.unwrap_or("the function");
+    Message::from(format!(
+        "field `{field}` is {}, not {}",
+        with_article(found),
+        with_article(expected)
+    ))
+    .label(format!("expected `{expected}`"))
+    .note(format!(
+        "`{function}` is passed each field, so each must be {}",
+        with_article(expected)
+    ))
+}
+
+#[must_use]
+pub fn miscounted_builder(function: Option<&str>, parameters: usize) -> Message {
+    let parameters = counted(parameters, "argument");
+    Message::from(function.map_or_else(
+        || format!("this function takes {parameters}, and a builder passes three"),
+        |function| format!("`{function}` takes {parameters}, and a builder passes three"),
+    ))
+    .note("a builder passes its function two values and a function that combines them, as `Result.map2(a, b, |x, y| …)`")
+    .help("name a function of three parameters before `.{`, such as `Result.map2`")
+}
+
+/// A member with no parameters is called.
+#[must_use]
+pub fn value_called(name: &str) -> Message {
+    Message::from(format!("`{name}` is a value, not a function"))
+        .help(format!("remove the parentheses: `{name}`"))
+}
+
+/// A member with parameters is used without a call.
+#[must_use]
+pub fn function_uncalled(name: &str) -> Message {
+    Message::from(format!("`{name}` is a function, not a value"))
+        .help(format!("call it: `{name}(…)`"))
+}

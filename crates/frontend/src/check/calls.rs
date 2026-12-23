@@ -1,14 +1,18 @@
 use super::{
-    Advised, BoundMember, BoundSite, Callee, Cause, Checker, ExpressionSite, HashSet, Mismatch,
-    ModuleId, ModuleSite, PassError, Reach, Scheme, SuppliedArguments, Symbol, Ty, TypePair,
-    UNIT_BLOCK_NOTE, View, WrittenCall, callback_counts, counted, extra_arguments, free_scheme,
-    free_variables, given, h, miscounted_callback, missing_arguments, n, show, show_pair,
+    BoundMember, BoundSite, Callee, Cause, Checker, ExpressionSite, HashSet, Mismatch, ModuleId,
+    ModuleSite, PassError, Reach, Scheme, Symbol, Ty, TypePair, View, WrittenCall, callback_counts,
+    free_scheme, free_variables, h, n, show, show_pair,
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
-use crate::diagnostic::{Piece, Rewrite, with_article};
+use crate::diagnostic::{Advised, Rewrite};
 use crate::spelling::closest;
 use crate::unimported::UnimportedConstructor;
+use faun_diagnostics::calls::{
+    self, Called, ExtraArgument, FieldReader, MissingArguments, WrongArgument,
+};
+use faun_diagnostics::types::Expectation;
+use faun_diagnostics::{constructors, methods, returns, types};
 
 #[derive(Clone, Copy)]
 pub(super) struct PassedArguments<'a> {
@@ -16,11 +20,6 @@ pub(super) struct PassedArguments<'a> {
     pub(super) spans: &'a [Span],
     pub(super) types: &'a [Ty],
     pub(super) parameters: &'a [Ty],
-}
-
-struct WrongArgument {
-    at: usize,
-    label: String,
 }
 
 /// Why a tag is not a constructor of the declared type expected of it.
@@ -57,14 +56,8 @@ impl Checker<'_> {
             )
         };
         let Some(owner) = self.names.variables.get(&variable).copied() else {
-            let message = format!("unknown name `{}`", self.symbols.text(variable));
-            let error = PassError::at(module, variable_span, message);
-            return Err(match similar {
-                Some(similar) => error.did_you_mean(Some(similar)),
-                None => error.note(
-                    "a type variable is in scope only where the signature's `where` bounds it",
-                ),
-            });
+            let error = methods::unknown_variable(self.symbols.text(variable), similar.as_deref());
+            return Err(error.at(module, variable_span));
         };
         let Some(bound) = self
             .work
@@ -77,10 +70,7 @@ impl Checker<'_> {
         else {
             let name = self.symbols.text(variable);
             let member = self.symbols.text(member);
-            let message = format!("type variable `{name}` has no member `{member}`");
-            return Err(PassError::at(module, span, message).help(format!(
-                "add a bound to the signature's `where`: `{name}.{member} : …`"
-            )));
+            return Err(methods::unbounded_member(name, member).at(module, span));
         };
         let View::Function(parameters, result) = bound.ty.view() else {
             unreachable!("a bound's member is a function")
@@ -88,31 +78,15 @@ impl Checker<'_> {
         let arguments = match arguments {
             None if parameters.is_empty() => &[][..],
             Some([]) if parameters.is_empty() => {
-                let spelled = spelled(self);
-                let message = format!("`{spelled}` is a value, not a function");
-                return Err(PassError::at(module, span, message)
-                    .help(format!("remove the parentheses: `{spelled}`")));
+                return Err(calls::value_called(&spelled(self)).at(module, span));
             }
-            None => {
-                let spelled = spelled(self);
-                let message = format!("`{spelled}` is a function, not a value");
-                return Err(
-                    PassError::at(module, span, message).help(format!("call it: `{spelled}(…)`"))
-                );
-            }
+            None => return Err(calls::function_uncalled(&spelled(self)).at(module, span)),
             Some(arguments) => arguments,
         };
         if parameters.len() != arguments.len() {
-            return Err(PassError::at(
-                module,
-                head.span,
-                format!(
-                    "`{}` takes {}, but {} given",
-                    spelled(self),
-                    counted(parameters.len(), "argument"),
-                    given(arguments.len())
-                ),
-            ));
+            let name = spelled(self);
+            let error = calls::miscounted(Called::Named(&name), parameters.len(), arguments.len());
+            return Err(error.at(module, head.span));
         }
         for (at, (argument, parameter)) in arguments.iter().zip(parameters).enumerate() {
             let given = self.expr(module, argument, locals)?;
@@ -197,8 +171,7 @@ impl Checker<'_> {
             }
             _ => {
                 let shown = show(resolved, &self.names);
-                let message = format!("this value is {}, not a function", with_article(&shown));
-                Err(PassError::at(module, head.span, message))
+                Err(calls::not_a_function(&shown).at(module, head.span))
             }
         }
     }
@@ -214,32 +187,13 @@ impl Checker<'_> {
     ) -> PassError {
         let PassedArguments { callee, spans, .. } = passed;
         let wrong: Vec<WrongArgument> = (0..spans.len())
-            .filter_map(|at| {
-                let label = self.wrong_argument(module, passed, at)?;
-                Some(WrongArgument { at, label })
-            })
+            .filter_map(|at| self.wrong_argument(module, passed, at))
             .collect();
-        let [before @ .., last] = &wrong[..] else {
-            return error;
-        };
-        let Some(first) = before.first() else {
-            return self.explain(error, module, callee.argument(at, spans.len()), None);
-        };
-        let error = PassError::at(module, spans[first.at], "mismatched types").label(&first.label);
-        let error = wrong[1..].iter().fold(error, |error, other| {
-            error.also(module, spans[other.at], &other.label)
-        });
-        let positions: Vec<_> = before
-            .iter()
-            .map(|argument| (argument.at + 1).to_string())
-            .collect();
-        let label = format!(
-            "this {} needs other types for arguments {} and {}",
-            callee.kind.noun(),
-            positions.join(", "),
-            last.at + 1
-        );
-        self.point_at_callee(error, module, callee, label)
+        match wrong.len() {
+            0 => error,
+            1 => self.explain(error, module, callee.argument(at, spans.len()), None),
+            _ => calls::wrong_arguments(self.written_callee(module, callee), &wrong),
+        }
     }
 
     /// A declared type passed where an unsigned definition's field reads
@@ -278,27 +232,15 @@ impl Checker<'_> {
         if !read.iter().all(|(name, _)| fields.contains(name)) {
             return error;
         }
-        let name = self.symbols.spelling(definition);
-        let owner = self.symbols.spelling(owner);
-        let written: Vec<&str> = (0..parameters.len())
-            .map(|other| if other == at { owner } else { "_" })
-            .collect();
-        let parameters = match written.as_slice() {
-            [one] => (*one).to_owned(),
-            all => format!("({})", all.join(", ")),
+        let function = self.symbols.spelling(definition);
+        let reader = FieldReader {
+            function,
+            arrow: Arrow::of_name(function).text(),
+            parameters: parameters.len(),
+            at,
+            passed: self.symbols.spelling(owner),
         };
-        let arrow = match Arrow::of_name(name) {
-            Arrow::Pure => "->",
-            Arrow::Effect => "=>",
-        };
-        error
-            .note(format!(
-                "`{name}` reads fields of a record, and {} is not a record",
-                with_article(owner)
-            ))
-            .help(format!(
-                "give `{name}` a signature naming the type, `{name} : {parameters} {arrow} _`, or read the field where the type is known and pass it"
-            ))
+        calls::reads_fields(error, reader)
     }
 
     pub(super) fn is_unsigned(&self, definition: Symbol) -> bool {
@@ -331,8 +273,15 @@ impl Checker<'_> {
             ..
         }: PassedArguments<'_>,
         at: usize,
-    ) -> Option<String> {
+    ) -> Option<WrongArgument> {
         let (span, actual, parameter) = (spans[at], types[at], parameters[at]);
+        let written = ModuleSite { module, span };
+        let wrong = |expected, found| WrongArgument {
+            position: at + 1,
+            at: written,
+            expected,
+            found,
+        };
         let fitted = self.env.infer.probe(|trial| {
             let fits = trial.unify(actual, parameter).is_ok();
             fits.then(|| trial.resolve(parameter))
@@ -341,12 +290,10 @@ impl Checker<'_> {
             let expected = self.env.infer.resolve(parameter);
             let TypePair { expected, found } =
                 show_pair(expected, self.env.infer.resolve(actual), &self.names);
-            return Some(format!("expected `{expected}`, found `{found}`"));
+            return Some(wrong(expected, Some(found)));
         };
-        (self.is_numeral(ModuleSite { module, span }) && !self.is_numeric(expected)).then(|| {
-            let expected = show(expected, &self.names);
-            format!("expected `{expected}`, found a numeral")
-        })
+        (self.is_numeral(written) && !self.is_numeric(expected))
+            .then(|| wrong(show(expected, &self.names), None))
     }
 
     pub(super) fn is_numeral(&self, ModuleSite { module, span }: ModuleSite) -> bool {
@@ -398,17 +345,13 @@ impl Checker<'_> {
             }
             _ => None,
         };
-        let (called, noun) = match (&head.kind, name) {
-            (h::ExprKind::Constructor(_), Some(name)) => (format!("constructor `{name}`"), "field"),
-            (_, Some(name)) => (format!("`{name}`"), "argument"),
-            (_, None) => ("this function".to_owned(), "argument"),
+        let called = match (&head.kind, name) {
+            (h::ExprKind::Constructor(_), Some(name)) => Called::Constructor(name),
+            (_, Some(name)) => Called::Named(name),
+            (_, None) => Called::Unnamed,
         };
-        let message = format!(
-            "{called} takes {}, but {} given",
-            counted(parameter_count, noun),
-            given(argument_count)
-        );
-        let error = PassError::at(module, head.span, message);
+        let error =
+            calls::miscounted(called, parameter_count, argument_count).at(module, head.span);
         if let Some(regrouped) = self.regrouped(head, arguments, argument_types, parameters) {
             return error.rewritten(regrouped);
         }
@@ -416,11 +359,15 @@ impl Checker<'_> {
             let extra: Vec<_> = arguments[parameter_count..]
                 .iter()
                 .zip(&argument_types[parameter_count..])
-                .map(|(argument, ty)| {
-                    (argument.span, show(self.env.infer.resolve(ty), &self.names))
+                .map(|(argument, ty)| ExtraArgument {
+                    at: ModuleSite {
+                        module,
+                        span: argument.span,
+                    },
+                    ty: show(self.env.infer.resolve(ty), &self.names),
                 })
                 .collect();
-            return extra_arguments(error, module, &extra);
+            return calls::extra_arguments(error, &extra);
         }
         let names = &self.names;
         let missing: Vec<String> = self.env.infer.probe(|trial| {
@@ -436,15 +383,17 @@ impl Checker<'_> {
             start: head.span.end,
             end: span.end,
         };
-        let error = missing_arguments(
+        let error = calls::missing_arguments(
             error,
-            module,
-            Some(parenthesized),
-            SuppliedArguments {
-                name,
-                argument_count,
+            MissingArguments {
+                list: Some(ModuleSite {
+                    module,
+                    span: parenthesized,
+                }),
+                callee: name,
+                given: argument_count,
+                types: &missing,
             },
-            &missing,
         );
         let Some(name) = name.filter(|_| argument_count > 0) else {
             return error;
@@ -452,18 +401,9 @@ impl Checker<'_> {
         if let ([argument], 3) = (arguments, parameter_count)
             && matches!(&argument.kind, h::ExprKind::Record(fields) if fields.len() > 1)
         {
-            return error.help(format!(
-                "to build the record a field at a time, write `{name}.{{…}}`"
-            ));
+            return calls::suggest_builder(error, name);
         }
-        let rest: Vec<String> = if missing.len() == 1 {
-            vec!["x".to_owned()]
-        } else {
-            (1..=missing.len()).map(|at| format!("x{at}")).collect()
-        };
-        let rest = rest.join(", ");
-        let lambda = format!("|{rest}| {name}(…, {rest})");
-        error.help(format!("write a lambda to pass the rest later: `{lambda}`"))
+        calls::pass_rest_later(error, name, missing.len())
     }
 
     /// The call with its arguments as one tuple, or with a tuple's parts as
@@ -487,15 +427,7 @@ impl Checker<'_> {
             && fits(argument_types, members)
         {
             let (first, last) = (arguments.first()?, arguments.last()?);
-            return Some(Rewrite {
-                help: "pass one tuple".to_owned(),
-                code: vec![
-                    Piece::Source(head.span),
-                    Piece::text("(("),
-                    Piece::Source(first.span.through(last.span)),
-                    Piece::text("))"),
-                ],
-            });
+            return Some(calls::one_tuple(head.span, first.span.through(last.span)));
         }
         let ([argument], [given]) = (arguments, argument_types) else {
             return None;
@@ -507,19 +439,9 @@ impl Checker<'_> {
             return None;
         }
         if matches!(argument.kind, h::ExprKind::Tuple(_)) {
-            return Some(Rewrite {
-                help: "pass the tuple's parts".to_owned(),
-                code: vec![Piece::Source(head.span), Piece::Source(argument.span)],
-            });
+            return Some(calls::tuple_parts(head.span, argument.span));
         }
-        let names: Vec<String> = (1..=members.len()).map(|at| format!("x{at}")).collect();
-        Some(Rewrite {
-            help: "destructure the tuple, then pass its parts".to_owned(),
-            code: vec![
-                Piece::Text(format!("({}) = ", names.join(", "))),
-                Piece::Source(argument.span),
-            ],
-        })
+        Some(calls::destructured_tuple(argument.span, members.len()))
     }
 
     /// Unwrap the success of a `Result` and add its failure to the enclosing
@@ -535,14 +457,12 @@ impl Checker<'_> {
         let operand_ty = self.expr(module, value, locals)?;
         let (ok, error) = (self.env.infer.fresh(), self.env.infer.fresh());
         let result = Ty::named(self.prelude.result, vec![ok, error]);
-        self.expect_type(module, value, &operand_ty, &result, Cause::QuestionMark)?;
+        let cause = Cause::Language(Expectation::QuestionMark);
+        self.expect_type(module, value, &operand_ty, &result, cause)?;
         // Settle the operand first so the join sees the producer's own row.
         self.settle(marks)?;
         let Some(Some(join)) = self.work.return_joins.last().copied() else {
-            return Err(
-                PassError::at(module, span, "this guard cannot return early with `?`")
-                    .help("match the `Result` in the clause's body"),
-            );
+            return Err(returns::guard_tries().at(module, span));
         };
         // An early `Error` counts as a result input.
         self.record_try(join, span);
@@ -554,24 +474,16 @@ impl Checker<'_> {
             .infer
             .unify(join_ty, early_return_ty)
             .map_err(|_| {
-                PassError::at(
-                    module,
-                    span,
-                    format!(
-                        "`?` can return an `Error` early, but this body returns `{}`",
-                        show(self.env.infer.resolve(join_ty), &self.names)
-                    ),
-                )
-                .help("return a `Result` from this body or match the value with `is`")
+                let returned = show(self.env.infer.resolve(join_ty), &self.names);
+                returns::body_without_result(&returned).at(module, span)
             })?;
         self.env
             .infer
             .subsume(error, returned_error)
             .map_err(|reason| {
                 let returned = Ty::named(self.prelude.result, vec![unknown, error]);
-                let error = self
-                    .mismatch(module, span, &returned, &join_ty, &reason)
-                    .note("`?` returns an `Error` early from this body");
+                let error = self.mismatch(module, span, &returned, &join_ty, &reason);
+                let error = returns::returns_error_early(error);
                 self.explain(error, module, Cause::Join(join), None)
             })?;
         Ok(ok)
@@ -585,7 +497,7 @@ impl Checker<'_> {
     ) -> Result<Symbol, PassError> {
         self.symbols
             .find(name)
-            .ok_or_else(|| PassError::at(module, span, format!("unknown method `{name}`")))
+            .ok_or_else(|| methods::unknown(name).at(module, span))
     }
 
     pub(super) fn unify_at(
@@ -622,46 +534,40 @@ impl Checker<'_> {
         reason: &Mismatch,
     ) -> PassError {
         // A missing tag or field explains the mismatch directly.
-        if let Mismatch::NotAmong { tags, row } = reason {
-            let error = PassError::at(module, span, reason.describe(&self.names));
-            if let [tag] = tags[..]
-                && let Some(similar) = self.similar_entry(tag, *row)
-            {
-                return error.did_you_mean(Some(similar));
+        let conflict = match reason {
+            Mismatch::Conflict(conflict) => *conflict,
+            Mismatch::NotAmong { tags, row } => {
+                let error = reason.message(&self.names).at(module, span);
+                if let [tag] = tags[..]
+                    && let Some(similar) = self.similar_entry(tag, *row)
+                {
+                    return error.did_you_mean(Some(similar));
+                }
+                if reason.written_rest() {
+                    let tags: Vec<_> = tags.iter().map(|tag| self.symbols.spelling(*tag)).collect();
+                    return types::tags_beyond_rest(error, &tags);
+                }
+                return error;
             }
-            if reason.written_rest() {
-                let tags: Vec<_> = tags
-                    .iter()
-                    .map(|tag| format!("`{}`", self.symbols.spelling(*tag)))
-                    .collect();
-                return error
-                    .note("the caller chooses the tags that `*` stands for")
-                    .help(format!(
-                        "add {} to the row, before the `*`",
-                        tags.join(" and ")
-                    ));
-            }
-            return error;
-        }
+        };
         match self.missing_constructor(module, actual, expected) {
             Some(MissingConstructor::Unimported(unimported)) => {
                 return self.not_imported(ModuleSite { module, span }, unimported);
             }
             Some(MissingConstructor::Undeclared { owner, tag }) => {
-                let message = format!(
-                    "type `{}` has no constructor `{}`",
-                    self.symbols.spelling(owner),
-                    self.symbols.text(tag)
-                );
-                return PassError::at(module, span, message)
-                    .did_you_mean(self.similar_constructor(module, owner, tag));
+                let error =
+                    constructors::unknown(self.symbols.spelling(owner), self.symbols.text(tag));
+                return error
+                    .did_you_mean(self.similar_constructor(module, owner, tag))
+                    .at(module, span);
             }
             None => {}
         }
         let actual = self.env.infer.resolve(actual);
         let types = [actual, self.env.infer.resolve(expected)];
         if let Some(counts) = callback_counts(&self.env.infer.resolve(expected), &actual) {
-            return miscounted_callback(module, span, counts);
+            let error = calls::miscounted_callback(counts.parameter_count, counts.argument_count);
+            return error.at(module, span);
         }
         let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
         let TypePair { expected, found } =
@@ -669,7 +575,7 @@ impl Checker<'_> {
         if let Some(error) = self.point_left_out(ModuleSite { module, span }, Some(types[1])) {
             return error;
         }
-        let error = PassError::at(module, span, "mismatched types").expected_found(expected, found);
+        let error = types::mismatch(expected, found).at(module, span);
         if let Some(error) = self.unimported_in_mismatch(&error, module, types, reason) {
             return error;
         }
@@ -678,7 +584,7 @@ impl Checker<'_> {
         }
         let error = self.owned_in_mismatch(error, module, types);
         let error = if nothing && self.ends_empty(ModuleSite { module, span }) {
-            error.note(UNIT_BLOCK_NOTE)
+            types::block_without_value(error)
         } else {
             error
         };
@@ -690,10 +596,7 @@ impl Checker<'_> {
             return error;
         }
         let error = self.convert(error, actual, expected);
-        match reason {
-            Mismatch::Reason("incompatible types") => error,
-            _ => error.note(reason.describe(&self.names)),
-        }
+        types::because_of_conflict(error, conflict)
     }
 
     /// Whether the marked code is a block that returns `{}` for want of a last
