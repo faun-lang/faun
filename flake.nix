@@ -1,15 +1,8 @@
 {
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-26.11";
-  # Zola 0.22 for the site: 0.23, in 26.11, drops the macros its templates
-  # use, as the benchmarks' site does too.
-  inputs.zola.url = "github:nixos/nixpkgs/nixos-26.05";
 
   outputs =
-    {
-      self,
-      nixpkgs,
-      zola,
-    }:
+    { nixpkgs, ... }:
     let
       supportedSystems = [
         "x86_64-linux"
@@ -121,22 +114,6 @@
               ];
             # Named rather than put on the path: this sim65 is not the tests'.
             SIM65 = "${sim65}/bin/sim65";
-          };
-          # What builds the site, and counts a compiler for its history: Zola,
-          # Python with tree-sitter and Faun's grammar to colour Faun, and
-          # Valgrind to count instructions.
-          site = pkgs.mkShell {
-            packages = tools ++ [
-              (pkgs.python3.withPackages (python: [ python.tree-sitter ]))
-              zola.legacyPackages.${system}.zola
-              pkgs.valgrind
-            ];
-            GRAMMARS = pkgs.linkFarm "grammars" {
-              faun = self.packages.${system}.tree-sitter-faun;
-            };
-            # The benchmarks' C tool that measures memory is built as they
-            # build it.
-            hardeningDisable = [ "all" ];
           };
           # What a cartridge is run in, by the tests that play one and by
           # `faun run --target mos6502-nes`: Mesen, a
