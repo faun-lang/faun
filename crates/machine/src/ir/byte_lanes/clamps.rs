@@ -324,9 +324,6 @@ impl Map {
         if self.paired || self.expands {
             // Both the input counter and the byte span must fit one word.
             let bits = super::floats::scale(self.walk.format.unwrap()) + 1;
-            if self.row_limit.is_some_and(|n| n <= u64::MAX >> bits) {
-                return bad;
-            }
             let max = b.constant(W, u64::MAX >> bits);
             let overflow = b.compare(Relation::Less, max, n);
             bad = b.binary(Binary::Or, bad, overflow);

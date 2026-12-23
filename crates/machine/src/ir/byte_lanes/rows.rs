@@ -6,8 +6,8 @@
 use rustc_hash::FxHashSet;
 
 use super::{
-    Batch, Binary, Builder, Chunk, Class, Definitions, Direction, Exit, HashMap, Map, Op, Program,
-    Rebuild, RegionId, Relation, ValueId, W, Walk,
+    Batch, Binary, Builder, Chunk, Class, Definitions, Exit, Map, Op, Program, Rebuild, RegionId,
+    Relation, ValueId, W, Walk,
 };
 
 pub(super) struct Row {
@@ -386,7 +386,7 @@ pub(super) fn read(
     let &[first] = p.walk(leaf).next()?.1 else {
         return None;
     };
-    let map = Map::scan(p, batch, walk, ops, &indices)?.bound_row(p, grid);
+    let map = Map::scan(p, batch, walk, ops, &indices)?;
     Some((first, Row { state, map, grid }))
 }
 
@@ -433,73 +433,6 @@ struct Late<'a> {
     store: Op,
     /// What the round writes between the tests and the store.
     address: Vec<Written<'a>>,
-}
-
-impl Map {
-    fn bound_row(mut self, p: &Program, grid: Grid) -> Self {
-        use super::{high, word_limit};
-        // The entry guard leaves the last column to the scalar loop.
-        // Clamps can only shorten the run. Invariant expressions never
-        // advance, so only the varying narrow coordinates need a check.
-        let last_column = high(p, grid.width).saturating_sub(1);
-        let n = last_column.min(high(p, self.walk.end));
-        self.row_limit = Some(n);
-        let columns = self.column_limits(p, grid.column, last_column);
-        self.group_reads(p, &columns);
-        self.narrow.retain(|&(out, paired)| {
-            let max = word_limit(p.class(out));
-            if columns.contains_key(&out) {
-                return false;
-            }
-            let room = max - high(p, out);
-            n > room >> u32::from(paired)
-        });
-        self
-    }
-
-    // Bound the untruncated coordinate at every lane by propagating
-    // column + n <= width - 1 through the actual replayed expressions.
-    // In particular a doubled column advances twice as fast, while a
-    // halved column and its neighbors advance only every other lane.
-    fn column_limits(&self, p: &Program, column: ValueId, last: u64) -> HashMap<ValueId, u64> {
-        let mut limits = HashMap::default();
-        if self.narrow.is_empty() {
-            return limits;
-        }
-        limits.insert(column, last);
-        for &(op, out) in &self.addresses {
-            let bound = match op {
-                Op::Convert { value }
-                | Op::Binary {
-                    op: Binary::Monus,
-                    left: value,
-                    ..
-                } => limits.get(&value).copied(),
-                Op::Shift {
-                    value,
-                    direction,
-                    by: 1,
-                } => limits.get(&value).and_then(|&n| match direction {
-                    Direction::Up => n.checked_mul(2),
-                    Direction::Down => Some(n / 2),
-                }),
-                Op::Binary {
-                    op: Binary::Add,
-                    left,
-                    right,
-                } => [(left, right), (right, left)]
-                    .into_iter()
-                    .find_map(|(base, by)| limits.get(&base)?.checked_add(p.constant_value(by)?)),
-                _ => None,
-            };
-            if let Some(n) = bound
-                && n <= super::word_limit(p.class(out))
-            {
-                limits.insert(out, n);
-            }
-        }
-        limits
-    }
 }
 
 impl<'a> Late<'a> {

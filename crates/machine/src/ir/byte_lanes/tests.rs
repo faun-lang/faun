@@ -856,121 +856,25 @@ fn expanding_pairs_keep_alternating_neighbors_and_decline_a_wider_gap() {
 }
 
 #[test]
-fn row_limit_discharges_only_proven_wrap_checks() {
-    // A five-bit coordinate bounded by 16 has room for a whole row.
-    // The three-bit coordinate actually wraps in the second batch.
-    for (kind, width, mask, guarded) in [
-        (Stencil::Narrow(16), 15, 31, false),
-        (Stencil::Narrow(7), 15, 7, true),
-        // A three-bit column can reach the last pixel of width eight.
-        (Stencil::Column, 8, 7, false),
-        // A zero-width grid never rolls over. Even a nonzero column
-        // must get an empty vector run.
-        (Stencil::Column, 0, 7, false),
-        (Stencil::Column, 15, 7, true),
-        (Stencil::DoubleColumn, 8, 15, false),
-        (Stencil::DoubleColumn, 15, 15, true),
+fn narrow_coordinates_and_near_writes_keep_every_element() {
+    // Three bits wrap in the second batch, and a grid of no width never
+    // rolls over. A store one batch ahead conflicts with the second read
+    // only.
+    for (kind, width) in [
+        (Stencil::Narrow(16), 15),
+        (Stencil::Narrow(7), 15),
+        (Stencil::Column, 8),
+        (Stencil::Column, 0),
+        (Stencil::Column, 15),
+        (Stencil::DoubleColumn, 8),
+        (Stencil::DoubleColumn, 15),
     ] {
-        let p = stencil(Format::Binary64, width, 15, 128, kind);
-        let expected = run(&p);
-        let wide = widen(p, Batch::Sixteen);
-        assert_eq!(wide.byte_chunks().len(), 1);
-        assert_eq!(
-            wide.ops.iter().any(|op| matches!(op,
-                Op::Binary {op: Binary::Sub, left, ..} if wide.constant_value(*left) == Some(mask)
-            )),
-            guarded
-        );
-        assert_eq!(run(&wide).globals, expected.globals);
-    }
-}
-
-#[test]
-fn adjacent_reads_share_only_nonwrapping_overlap_guards() {
-    // A store one batch ahead conflicts with the second read only.
-    for (high, limits) in [(16, vec![39]), (7, vec![31, 31])] {
         for dest in [0, 8, 32, 40, 128] {
-            let p = stencil(Format::Binary64, 15, 15, dest, Stencil::Narrow(high));
+            let p = stencil(Format::Binary64, width, 15, dest, kind);
             let expected = run(&p);
             let wide = widen(p, Batch::Sixteen);
             assert_eq!(wide.byte_chunks().len(), 1);
-            let guards: Vec<_> = wide
-                .ops
-                .iter()
-                .filter_map(|op| {
-                    let Op::Compare {
-                        relation: Relation::Less,
-                        right,
-                        ..
-                    } = op
-                    else {
-                        return None;
-                    };
-                    wide.constant_value(*right).filter(|n| matches!(n, 31 | 39))
-                })
-                .collect();
-            assert_eq!(guards, limits);
-            // Each exclusive endpoint is tested against the common length.
-            let checks = wide
-                .ops
-                .iter()
-                .filter(|op| {
-                    matches!(op,
-                        Op::Compare {relation: Relation::Less, left, ..}
-                        if wide.constant_value(*left) == Some(12)
-                    )
-                })
-                .count();
-            assert_eq!(checks, limits.len());
             assert_eq!(run(&wide).globals, expected.globals);
         }
-    }
-}
-
-#[test]
-fn different_strides_share_one_extended_overlap_interval() {
-    for (kind, format, extra) in [
-        (Stencil::Pairs, Format::Binary32, 4),
-        (Stencil::Pairs, Format::Binary64, 8),
-        (Stencil::Expand, Format::Binary64, 8),
-    ] {
-        let p = stencil(format, 15, 15, 128, kind);
-        let wide = widen(p, Batch::Sixteen);
-        let defs = wide.definitions();
-        let extended = wide
-            .ops
-            .iter()
-            .filter(|op| {
-                let Op::Compare {
-                    relation: Relation::Less,
-                    right,
-                    ..
-                } = op
-                else {
-                    return false;
-                };
-                matches!(defs.op(*right), Some(Op::Binary {op:Binary::Add,right,..})
-                if wide.constant_value(right)==Some(extra))
-            })
-            .count();
-        assert_eq!(extended, 1);
-    }
-}
-
-#[test]
-fn only_ordered_taps_share_the_upper_clamp() {
-    for (width, expected) in [(8, 1), (15, 2)] {
-        let p = stencil(Format::Binary64, width, 15, 128, Stencil::DoubleColumn);
-        let wide = widen(p, Batch::Sixteen);
-        let caps = wide
-            .ops
-            .iter()
-            .filter(|op| {
-                matches!(op,
-                    Op::Binary {op:Binary::Monus, left,..} if wide.constant_value(*left) == Some(13)
-                )
-            })
-            .count();
-        assert_eq!(caps, expected);
     }
 }
