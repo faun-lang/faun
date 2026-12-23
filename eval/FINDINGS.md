@@ -176,6 +176,11 @@ no longer computes those.
   list, and that nothing keeps it. Its first version missed the width and wrote
   past the buffer. Keeping the last large block released, in the allocator,
   gains the same with no proof and for every shape of loop.
+- **Writing a round that can only be the last without a loop.** Where a
+  definition calls itself only with a constructor whose arm never calls
+  back, that arm can be a definition of its own and the loop goes. It
+  matched as meant in richards, which ran 1.6% more instructions, and
+  moved nothing else.
 
 ## The 6502
 
