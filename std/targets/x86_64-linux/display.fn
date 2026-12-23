@@ -21,7 +21,7 @@ Display : [Display].(
   connect!(_) -> (
     runtime = variable!("XDG_RUNTIME_DIR=".to_utf8(), 0)
     name = variable!("WAYLAND_DISPLAY=".to_utf8(), 0).ok_or("wayland-0".to_utf8())
-    socket_path(runtime, name) is Ok(path) else return Error(Missing)
+    path = socket_path(runtime, name)?
     if path.size() > 107 return Error(Other(36))
     attached!(opened(socket!(1, 524289, 0)), [1, 0].concat(path).append(0))
   )
