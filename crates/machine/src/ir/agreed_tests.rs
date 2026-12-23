@@ -349,3 +349,71 @@ fn a_parameter_every_call_passes_one_constant_is_read_as_it() {
         assert_eq!(unread, read, "{table} {last}");
     }
 }
+
+/// A function answering one table, its start and `length`, and the sum of
+/// that length and a first element read from what it answers.
+fn answering_a_table(length: u64, recursive: bool) -> Program {
+    let (mut p, main) = Program::new("main");
+    let row = p.declare_type("Row", Holds::Elements(ListForm::Slice));
+    let shape = p.shape(&[Class::Word]);
+    let word = Class::Word;
+    let list = [Class::Buffer(row), word, word];
+    let answer = p.declare("answer", &[word], &list);
+    p.define(answer, |b, given| {
+        let [zero, one, three, length] = [0, 1, 3, length].map(|number| b.constant(word, number));
+        let table = Known {
+            tag: None,
+            shape,
+            count: 3,
+            leaves: KnownLeaves::numbers(&[5, 0, 0]),
+        };
+        let table = b.known(table, row);
+        let done = b.compare(Relation::Equal, given[0], zero);
+        b.exit_if(done, |b| b.ret(&[table, zero, three]));
+        if recursive {
+            let less = b.binary(Binary::Sub, given[0], one);
+            let answered = b.call(answer, &[less]);
+            b.ret(&answered);
+        } else {
+            b.ret(&[table, zero, length]);
+        }
+    });
+    p.define(main, |b, _| {
+        let sums = [0, 2].map(|given| {
+            let given = b.constant(word, given);
+            let answered = b.call(answer, &[given]);
+            let first = BufferPosition::new(answered[0], answered[1]);
+            let first = b.buffer_field(word, shape, first, 0);
+            b.binary(Binary::Add, first, answered[2])
+        });
+        let sum = b.binary(Binary::Add, sums[0], sums[1]);
+        b.ret(&[sum]);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+#[test]
+fn a_result_every_return_answers_with_one_constant_is_read_as_it() {
+    for (length, recursive, expected) in [
+        (3, false, [false; 3]),
+        (3, true, [false; 3]),
+        (2, false, [false, false, true]),
+    ] {
+        let source = answering_a_table(length, recursive);
+        let settled = agreed_params(&source).unwrap();
+        validate(&settled).unwrap();
+        assert_eq!(
+            returned(&settled, settled.entry()),
+            returned(&source, source.entry())
+        );
+        let uses = settled.use_counts();
+        let main = settled.functions[settled.entry()].body().unwrap();
+        for (op, results) in settled.walk(main) {
+            if matches!(op, Op::Call { .. }) {
+                let reads: Vec<_> = results.iter().map(|at| uses[at.index()] > 0).collect();
+                assert_eq!(reads, expected, "{length} {recursive}");
+            }
+        }
+    }
+}

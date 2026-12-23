@@ -68,8 +68,9 @@ pub(crate) fn agreed(source: &Program) -> Option<Program> {
         .then(|| rewrite::rebuild(source, &mut Agreed { constants }))
 }
 
-/// `source` with each parameter every call passes one constant read as it, or
-/// `None` where there is none.
+/// `source` with each parameter every call passes one constant read as it,
+/// and each result every return answers with one, or `None` where there is
+/// none.
 ///
 /// Legalization finds the start and the length of a list a loop grows beside
 /// its buffer. So what a loop carries stays, and so do the start and the
@@ -78,24 +79,40 @@ pub(crate) fn agreed(source: &Program) -> Option<Program> {
 pub(super) fn agreed_params(source: &Program) -> Option<Program> {
     let agreed = agreed_fields(source);
     let mut constants = vec![None; agreed.len()];
-    let bodies = source.functions.iter().filter_map(Function::body);
-    for body in bodies {
-        let mut kept = 0_u32;
-        for &param in source.values(source.region(body).params) {
-            let constant = agreed[param.index()];
-            if matches!(source.class(param), Class::Buffer(_)) {
-                kept = if constant.is_none() { 2 } else { 0 };
-            } else if kept > 0 {
-                kept -= 1;
-                continue;
-            }
-            constants[param.index()] = constant;
+    for body in source.functions.iter().filter_map(Function::body) {
+        let params = source.values(source.region(body).params);
+        settle(source, &agreed, params, &mut constants);
+    }
+    for (op, &results) in source.ops.iter().zip(&source.results) {
+        if matches!(op, Op::Call { .. }) {
+            settle(source, &agreed, source.values(results), &mut constants);
         }
     }
     constants
         .iter()
         .any(Option::is_some)
         .then(|| rewrite::rebuild(source, &mut Agreed { constants }))
+}
+
+/// Take what `values`, passed or answered together, are `agreed` to be into
+/// `constants`, but for the start and the length of a list that varies.
+fn settle(
+    source: &Program,
+    agreed: &[Option<Constant>],
+    values: &[ValueId],
+    constants: &mut [Option<Constant>],
+) {
+    let mut kept = 0_u32;
+    for &value in values {
+        let constant = agreed[value.index()];
+        if matches!(source.class(value), Class::Buffer(_)) {
+            kept = if constant.is_none() { 2 } else { 0 };
+        } else if kept > 0 {
+            kept -= 1;
+            continue;
+        }
+        constants[value.index()] = constant;
+    }
 }
 
 /// The constant each read of a field of a list's elements reads, by the value
