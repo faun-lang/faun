@@ -5,7 +5,7 @@ mod floats;
 mod invariants;
 mod register_allocate;
 
-use super::machine::Reg;
+use super::machine::{Reg, ShiftDirection};
 use crate::system::{Builder, Raw, Routines, System};
 use crate::{Options, WORD_BITS};
 use faun_machine::ir::block::BlockKind;
@@ -99,6 +99,9 @@ pub(crate) enum Extra {
     /// BMI2's `mulx`: the high word of the product of `rdx` and any
     /// register, written to any register, leaving the operands as they were.
     HighProduct,
+    /// BMI2's `shlx` and `shrx`: a shift that reads its number and its count
+    /// from any registers and writes any register.
+    ShiftAnywhere(ShiftDirection),
 }
 
 pub(crate) type Opcode = selection::Opcode<Extra>;
@@ -559,6 +562,10 @@ pub(crate) fn select(
                 }
                 (Opcode::Target(Extra::FloatBits(op)), _) => Opcode::Target(Extra::VexBits(op)),
                 (Opcode::MultiplyHigh, _) => Opcode::Target(Extra::HighProduct),
+                (Opcode::ShiftUp, _) => Opcode::Target(Extra::ShiftAnywhere(ShiftDirection::Left)),
+                (Opcode::ShiftDown, _) => {
+                    Opcode::Target(Extra::ShiftAnywhere(ShiftDirection::Right))
+                }
                 (opcode, _) => opcode,
             };
         }

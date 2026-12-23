@@ -508,6 +508,14 @@ pub(crate) enum Inst {
         direction: ShiftDirection,
         dst: Reg,
     },
+    /// BMI2's `shlx` or `shrx`, at word width, which leaves the flags as
+    /// they were.
+    ShiftAnywhere {
+        direction: ShiftDirection,
+        dst: Reg,
+        src: Reg,
+        count: Reg,
+    },
     /// The count is the immediate, or CL when there is none, and for byte
     /// and halfword rotates the input is already zero-extended to the full
     /// register.
@@ -885,6 +893,9 @@ impl Inst {
             | Self::MultiplyImmediate { dst, src, .. }
             | Self::MoveIf { dst, src, .. }
             | Self::Alu { dst, src, .. } => !dst.is_xmm() && !src.is_xmm(),
+            Self::ShiftAnywhere {
+                dst, src, count, ..
+            } => !dst.is_xmm() && !src.is_xmm() && !count.is_xmm(),
             // `rsp` cannot be a scaled index register.
             Self::Scale { dst, src, .. } => !dst.is_xmm() && !src.is_xmm() && src != Reg::Rsp,
             Self::ScaledAdd {
@@ -1383,6 +1394,21 @@ impl Assembler {
 
     pub(crate) fn shift_by_count(&mut self, direction: ShiftDirection, dst: Reg) {
         self.push(Inst::ShiftByCount { direction, dst });
+    }
+
+    pub(crate) fn shift_anywhere(
+        &mut self,
+        direction: ShiftDirection,
+        dst: Reg,
+        src: Reg,
+        count: Reg,
+    ) {
+        self.push(Inst::ShiftAnywhere {
+            direction,
+            dst,
+            src,
+            count,
+        });
     }
 
     pub(crate) fn bit_scan(
@@ -2174,6 +2200,7 @@ impl Assembler {
                 | Inst::Scale { dst, .. }
                 | Inst::Add3 { dst, .. }
                 | Inst::ScaledAdd { dst, .. }
+                | Inst::ShiftAnywhere { dst, .. }
                 | Inst::MoveIf { dst, .. }
                 | Inst::LoadConstant { dst, .. }
                 | Inst::Float { dst, .. }

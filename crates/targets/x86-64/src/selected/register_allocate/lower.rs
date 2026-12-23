@@ -925,6 +925,11 @@ impl<'a> Lowering<'a> {
                 };
                 self.out.asm.shift_by_count(direction, result()?);
             }
+            (Opcode::Target(Extra::ShiftAnywhere(direction)), Immediate::Bits(_)) => {
+                self.out
+                    .asm
+                    .shift_anywhere(direction, result()?, reg(0)?, reg(1)?);
+            }
             (
                 Opcode::RotateLeft | Opcode::Target(Extra::RotateImmediate),
                 Immediate::Rotate { bits, by },

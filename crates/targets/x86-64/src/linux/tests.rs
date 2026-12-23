@@ -1071,29 +1071,66 @@ fn selected_searches_run_at_every_level() {
             (level, blocks::searched_at_page_ends()),
         ]
     }) {
-        let target = TARGET.at(level);
-        let program = target.prepare(&program).unwrap();
-        let options = Options {
-            frame_pointers: FramePointers::Omitted,
-            level,
-        };
-        let code = crate::linux::allocate(&program, options).unwrap();
+        let (code, status) = run_at(level, &program);
         assert!(
             code.instructions()
                 .iter()
                 .any(|inst| matches!(inst, Inst::Bytes { lanes: used, .. } if *used == lanes)),
             "{level:?}"
         );
-        let dir = shared::scratch("faun-searches");
-        let path = target
-            .write(&target.emit(&program), &dir.join("program"))
-            .unwrap();
-        let status = shared::unless_busy(|| std::process::Command::new(&path).status()).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(
-            status.code(),
-            Some(0),
-            "{level:?}: the first case that failed"
-        );
+        assert_eq!(status, 0, "{level:?}: the first case that failed");
     }
+}
+
+/// A shift by a count nothing knows reads it from any register where BMI2
+/// is there, and from `cl` where it is not.
+#[test]
+fn a_shift_reads_its_count_where_the_level_lets_it() {
+    use crate::features::Level;
+    use crate::machine::Inst;
+    use faun_machine::ir::{Binary, Class::Word, Program};
+    let (mut source, main) = Program::new("main");
+    let shifts = source.declare("shifts", &[Word, Word, Word], &[Word]);
+    source.define(shifts, |b, params| {
+        let up = b.binary(Binary::ShiftUp, params[0], params[1]);
+        let down = b.binary(Binary::ShiftDown, params[0], params[2]);
+        let sum = b.binary(Binary::Add, up, down);
+        b.ret(&[sum]);
+    });
+    source.define(main, |b, _| {
+        let [first, second] = [[20, 2, 3], [9, 1, 0]].map(|args| {
+            let args = args.map(|arg| b.constant(Word, arg));
+            b.call_one(shifts, &args)
+        });
+        let sum = b.binary(Binary::Add, first, second);
+        b.ret(&[sum]);
+    });
+    for (level, by_count, anywhere) in [(Level::V1, 2, 0), (Level::V3, 0, 2)] {
+        let (code, status) = run_at(level, &source);
+        assert_eq!(status, 80 + 2 + 18 + 9);
+        let count = |is: fn(&Inst) -> bool| code.instructions().iter().filter(|i| is(i)).count();
+        let found = [
+            count(|inst| matches!(inst, Inst::ShiftByCount { .. })),
+            count(|inst| matches!(inst, Inst::ShiftAnywhere { .. })),
+        ];
+        assert_eq!(found, [by_count, anywhere], "{level:?}");
+    }
+}
+
+/// The code `source` is given at `level`, and the status it exits with.
+fn run_at(level: crate::features::Level, source: &faun_machine::ir::Program) -> (Allocated, i32) {
+    let target = TARGET.at(level);
+    let program = target.prepare(source).unwrap();
+    let options = Options {
+        frame_pointers: FramePointers::Omitted,
+        level,
+    };
+    let code = crate::linux::allocate(&program, options).unwrap();
+    let dir = shared::scratch("faun-level");
+    let path = target
+        .write(&target.emit(&program), &dir.join("program"))
+        .unwrap();
+    let status = shared::unless_busy(|| std::process::Command::new(&path).status()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    (code, status.code().unwrap())
 }
