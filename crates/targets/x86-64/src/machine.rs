@@ -174,6 +174,13 @@ pub(crate) enum RegisterWidth {
     Word,
 }
 
+impl RegisterWidth {
+    /// The narrower width that holds `bits`.
+    pub(crate) const fn of(bits: u16) -> Self {
+        if bits > 32 { Self::Word } else { Self::Low32 }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShiftDirection {
     Left,
@@ -525,19 +532,21 @@ pub(crate) enum Inst {
         plus: i32,
         bits: u16,
     },
-    /// The sum is computed at word width as an address that is never read, so
-    /// the flags are left unchanged and neither operand needs to be `dst`.
+    /// The sum is computed as an address that is never read, so the flags are
+    /// left unchanged and neither operand needs to be `dst`.
     Add3 {
         dst: Reg,
         base: Reg,
         index: Option<Reg>,
         plus: i32,
+        width: RegisterWidth,
     },
+    /// `Add3` with an index that is scaled.
     ScaledAdd {
         dst: Reg,
-        base: Reg,
-        index: Reg,
-        scale: u8,
+        address: IndexedAddress,
+        plus: i32,
+        width: RegisterWidth,
     },
     /// This divides `rdx` and `rax` by `divisor`, with the quotient in `rax`
     /// and the remainder in `rdx`.
@@ -849,9 +858,8 @@ impl Inst {
             Self::Scale { dst, src, .. } => !dst.is_xmm() && !src.is_xmm() && src != Reg::Rsp,
             Self::ScaledAdd {
                 dst,
-                base,
-                index,
-                scale,
+                address: IndexedAddress { base, index, scale },
+                ..
             } => {
                 !dst.is_xmm()
                     && !base.is_xmm()
@@ -1243,6 +1251,14 @@ impl Assembler {
             // A 32-bit result clears the high half. The low half is the same
             // even for an immediate sign-extended to 64 bits.
             *bits = 32;
+            return;
+        }
+        if !self.code.labelled_from(self.code.insts().len())
+            && bits == 32
+            && let Some(Inst::Add3 { dst, width, .. }) = self.code.insts_mut().last_mut()
+            && *dst == target
+        {
+            *width = RegisterWidth::Low32;
             return;
         }
         self.push(Inst::Narrow { dst: target, bits });
@@ -1715,50 +1731,37 @@ impl Assembler {
 
     /// The flags are unchanged.
     pub(crate) fn add3(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32) {
-        if base == Reg::Rsp && index.is_some_and(|index| index != Reg::Rsp) {
+        let (base, index) = match index {
             // `rsp` cannot be an index, so it must be the base.
-            self.push(Inst::Add3 {
-                dst,
-                base,
-                index,
-                plus,
-            });
-        } else if index == Some(Reg::Rsp) {
-            self.push(Inst::Add3 {
-                dst,
-                base: Reg::Rsp,
-                index: Some(base),
-                plus,
-            });
-        } else if let Some(other) = index
-            && plus == 0
-            && base.low() == 5
-            && other.low() != 5
-        {
+            Some(Reg::Rsp) => (Reg::Rsp, Some(base)),
             // `rbp` or `r13` as a base needs a displacement, even of zero.
             // The other register as the base needs none.
-            self.push(Inst::Add3 {
-                dst,
-                base: other,
-                index: Some(base),
-                plus,
-            });
-        } else {
-            self.push(Inst::Add3 {
-                dst,
-                base,
-                index,
-                plus,
-            });
-        }
-    }
-
-    pub(crate) fn scaled_add(&mut self, dst: Reg, base: Reg, index: Reg, scale: u8) {
-        self.push(Inst::ScaledAdd {
+            Some(other) if base != Reg::Rsp && plus == 0 && base.low() == 5 && other.low() != 5 => {
+                (other, Some(base))
+            }
+            _ => (base, index),
+        };
+        self.push(Inst::Add3 {
             dst,
             base,
             index,
-            scale,
+            plus,
+            width: RegisterWidth::Word,
+        });
+    }
+
+    pub(crate) fn scaled_add(
+        &mut self,
+        dst: Reg,
+        address: IndexedAddress,
+        plus: i32,
+        width: RegisterWidth,
+    ) {
+        self.push(Inst::ScaledAdd {
+            dst,
+            address,
+            plus,
+            width,
         });
     }
 
@@ -2238,6 +2241,7 @@ fn constant_added(inst: &Inst) -> Option<(Reg, i32)> {
             base,
             index: None,
             plus,
+            width: RegisterWidth::Word,
         } if dst == base => Some((dst, plus)),
         _ => None,
     }
@@ -2402,6 +2406,24 @@ mod tests {
     }
 
     #[test]
+    fn narrows_a_sum_only_where_it_was_just_made() {
+        let narrowed = |dst, bits, labelled: bool| {
+            let mut b = Assembler::default();
+            b.add3(Reg::Rax, Reg::Rcx, Some(Reg::Rdx), 0);
+            if labelled {
+                let label = b.label();
+                b.bind(label);
+            }
+            b.narrow(dst, bits);
+            b.finish().unwrap().instructions().len() == 1
+        };
+        assert!(narrowed(Reg::Rax, 32, false));
+        assert!(!narrowed(Reg::Rcx, 32, false));
+        assert!(!narrowed(Reg::Rax, 16, false));
+        assert!(!narrowed(Reg::Rax, 32, true));
+    }
+
+    #[test]
     fn omits_redundant_exit_narrow() {
         let mut builder = Assembler::default();
         builder.narrow(Reg::Rax, 8);
@@ -2534,6 +2556,7 @@ mod tests {
                 base: Reg::Rdx,
                 index: None,
                 plus: 8,
+                width: RegisterWidth::Word,
             });
             builder.alu(Alu::Test, Reg::Rax, Reg::Rax, 32);
             assert_eq!(builder.drop_zero_test(Reg::Rax, 32), dropped);

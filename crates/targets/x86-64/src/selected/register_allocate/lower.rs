@@ -769,8 +769,14 @@ impl<'a> Lowering<'a> {
                 let plus = i32::try_from(plus).map_err(|_| "x86 local is out of reach")?;
                 self.out.asm.add3(result()?, Reg::Rsp, None, plus);
             }
-            (Opcode::Target(Extra::ScaledAdd), Immediate::Shift { by, .. }) => {
-                self.out.asm.scaled_add(result()?, reg(0)?, reg(1)?, by);
+            (Opcode::Target(Extra::ScaledAdd), Immediate::Sum { scale, plus, bits }) => {
+                let address = IndexedAddress {
+                    base: reg(0)?,
+                    index: reg(1)?,
+                    scale,
+                };
+                let width = RegisterWidth::of(bits);
+                self.out.asm.scaled_add(result()?, address, plus, width);
             }
             (Opcode::Add, Immediate::Bits(bits)) if bits > 32 => {
                 let source = self.selected.operands[inst.operands.range()][1];
@@ -1324,11 +1330,7 @@ impl<'a> Lowering<'a> {
     /// A bit scan of zero sets the zero flag and leaves its destination
     /// undefined, so a jump skips the result for zero.
     fn count_bits(&mut self, count: barb::BitCount, dst: Reg, src: Reg) {
-        let width = if count.bits > 32 {
-            RegisterWidth::Word
-        } else {
-            RegisterWidth::Low32
-        };
+        let width = RegisterWidth::of(count.bits);
         let bits = u32::from(count.bits);
         match count.count {
             barb::Count::Ones => self.out.asm.pop_count(dst, src, width),
@@ -1407,11 +1409,7 @@ impl<'a> Lowering<'a> {
         let bits = self
             .significant_bits(dividend)
             .max(self.significant_bits(divisor));
-        let width = if bits <= 32 {
-            RegisterWidth::Low32
-        } else {
-            RegisterWidth::Word
-        };
+        let width = RegisterWidth::of(bits);
         let may_be_zero = !nonzero && self.constant(divisor).is_none_or(|number| number == 0);
         match division {
             Division::Quotient if may_be_zero => {
