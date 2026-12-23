@@ -525,7 +525,6 @@ impl Checker<'_> {
             block: None,
             defaulted: None,
             places: None,
-            shown: None,
         });
         if numeral.sign.is_negative() {
             let neg = self.method_symbol(numeral.module, numeral.span, "neg")?;
@@ -546,7 +545,6 @@ impl Checker<'_> {
                 block: None,
                 defaulted: None,
                 places: None,
-                shown: None,
             });
         }
         if let Some(site) = numeral.site {

@@ -1,5 +1,4 @@
 use super::cause::entry;
-use super::comparison::Compared;
 use super::precedence::Prefix;
 use super::render::differ;
 use super::{
@@ -592,27 +591,11 @@ impl Checker<'_> {
                 Ok(Ty::record(inferred, None))
             }
             h::ExprKind::Tuple(members) => {
-                let marks = self.marks();
                 let mut inferred = Vec::with_capacity(members.len());
                 for member in members {
                     let ty = self.expr(module, member, locals)?;
                     self.record_cause(module, member, &ty, Cause::Within(expression.span));
                     inferred.push(ty);
-                }
-                if self.sites.is_compared(expression.site)
-                    && let ([left, right], [left_type, right_type]) =
-                        (members.as_slice(), inferred.as_slice())
-                {
-                    self.settle(marks)?;
-                    let left = Compared {
-                        expression: left,
-                        ty: *left_type,
-                    };
-                    let right = Compared {
-                        expression: right,
-                        ty: *right_type,
-                    };
-                    self.check_comparison(module, left, right)?;
                 }
                 Ok(Ty::tuple(inferred))
             }

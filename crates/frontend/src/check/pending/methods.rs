@@ -140,13 +140,6 @@ impl Checker<'_> {
                         self.work.pending_methods[index].resolved = true;
                         progress = true;
                     }
-                    // Report the side's type when an expectation cannot display
-                    // its value.
-                    [] if let Some(root) = pending.shown => {
-                        self.unshow(root, &pending);
-                        self.work.pending_methods[index].resolved = true;
-                        progress = true;
-                    }
                     [] => {
                         let receiver = self.env.infer.resolve(pending.receiver);
                         let error = match receiver.view() {
@@ -187,14 +180,7 @@ impl Checker<'_> {
                         unresolved = next;
                         continue;
                     }
-                    let Some(root) = pending.shown else {
-                        return Err(self.undecided(&pending));
-                    };
-                    self.unshow(root, &pending);
-                    self.work.pending_methods[index].resolved = true;
-                    next.retain(|&waiting| waiting != index);
-                    unresolved = next;
-                    continue;
+                    return Err(self.undecided(&pending));
                 }
                 return Ok(());
             }
@@ -560,14 +546,6 @@ impl Checker<'_> {
             .iter()
             .any(|(name, _)| *name == field)
             .then(|| self.symbols.spelling(only.name))
-    }
-
-    pub(in crate::check) fn unshow(&mut self, root: usize, pending: &PendingMethod) {
-        let site = self.work.pending_methods[root]
-            .site
-            .expect("a shown side is a written call");
-        let receiver = show(self.env.infer.resolve(pending.receiver), &self.names);
-        self.work.checked.unshown.entry(site).or_insert(receiver);
     }
 
     pub(in crate::check) fn derivable(&self, member: Symbol, receiver: &Ty) -> Option<String> {
@@ -1164,7 +1142,6 @@ impl Checker<'_> {
                 block: pending.block,
                 defaulted: pending.defaulted,
                 places: None,
-                shown: pending.shown,
             });
         }
         if let Some(site) = pending.site {
