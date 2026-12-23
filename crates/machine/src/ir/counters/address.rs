@@ -11,6 +11,7 @@
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
 use super::Reading;
+use super::bases::{parts, word_bits};
 use crate::ir::rewrite::{self, Pass, Rebuild};
 use crate::ir::steady::started;
 use crate::ir::{
@@ -242,91 +243,28 @@ impl<'a> Accesses<'a> {
         (!base.0.is_empty()).then_some((base, stride, reached))
     }
 
+    /// Add `value`, taken `times`, to `out`, and whether it could be: each
+    /// sum and multiple a word holds, down to what is known before the loop.
     fn affine(&self, value: ValueId, index: ValueId, times: u64, out: &mut Sum, depth: u8) -> bool {
+        let source = self.reading.source;
         if value == index {
             out.stride = out.stride.wrapping_add(times);
-            return true;
-        }
-        if let Some(number) = self.reading.source.constant_value(value) {
+        } else if let Some(number) = source.constant_value(value) {
             out.offset = out.offset.wrapping_add(number.wrapping_mul(times));
-            return true;
-        }
-        let class = self.reading.source.class(value);
-        if !self.local.contains(&value) || self.steady.contains(&value) {
-            if !matches!(class, Class::Address)
-                && !class.fits(Class::Word, self.reading.source.word())
-            {
+        } else if !self.local.contains(&value) || self.steady.contains(&value) {
+            if word_bits(source, value).is_none() {
                 return false;
             }
             out.base.add(value, times);
-            return true;
+        } else {
+            return depth > 0
+                && parts(source, self.reading.definitions, value).is_some_and(|parts| {
+                    parts.into_iter().all(|(part, by)| {
+                        self.affine(part, index, times.wrapping_mul(by), out, depth - 1)
+                    })
+                });
         }
-        if depth == 0
-            || !(class == Class::Address || class.fits(Class::Word, self.reading.source.word()))
-        {
-            return false;
-        }
-        self.operation(value, index, times, out, depth - 1)
-    }
-
-    fn operation(
-        &self,
-        value: ValueId,
-        index: ValueId,
-        times: u64,
-        out: &mut Sum,
-        depth: u8,
-    ) -> bool {
-        let Some(op) = self.reading.definitions.op(value) else {
-            return false;
-        };
-        let mut add = |value, times| self.affine(value, index, times, out, depth);
-        match op {
-            Op::Binary {
-                op: Binary::Add,
-                left,
-                right,
-            } => add(left, times) && add(right, times),
-            Op::Binary {
-                op: Binary::Sub,
-                left,
-                right,
-            } => add(left, times) && add(right, times.wrapping_neg()),
-            Op::Binary {
-                op: Binary::Mul,
-                left,
-                right,
-            } => [left, right]
-                .into_iter()
-                .zip([right, left])
-                .find_map(|(value, factor)| {
-                    self.reading
-                        .source
-                        .constant_value(factor)
-                        .map(|factor| (value, factor))
-                })
-                .is_some_and(|(value, factor)| add(value, times.wrapping_mul(factor))),
-            Op::Shift {
-                direction: Direction::Up,
-                value,
-                by,
-            } => 1u64
-                .checked_shl(u32::from(by))
-                .is_some_and(|factor| add(value, times.wrapping_mul(factor))),
-            Op::Convert { value: original } if self.keeps(original, value) => add(original, times),
-            _ => false,
-        }
-    }
-
-    fn keeps(&self, from: ValueId, to: ValueId) -> bool {
-        let p = self.reading.source;
-        let bits = |value| match p.class(value) {
-            Class::Address | Class::Word => Some(p.word().bits()),
-            class => class.width(),
-        };
-        bits(from)
-            .zip(bits(to))
-            .is_some_and(|(from, to)| from <= to)
+        true
     }
 
     /// How often the addresses `reached` read each value, and the values only
