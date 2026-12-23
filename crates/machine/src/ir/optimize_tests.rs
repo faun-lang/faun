@@ -629,7 +629,7 @@ fn float_quotient(
     p.define(main, |b, _| {
         let dividend = unknown(b, class, dividend);
         let by = if known {
-            b.constant(class, by)
+            b.constant(Class::Bounded(Bounds::at(by)), by)
         } else {
             unknown(b, class, by)
         };
@@ -660,12 +660,14 @@ fn multiplies_for_float_quotient_by_exact_reciprocal() {
     for (format, operands, products) in [
         (Binary64, [3.0, 8.0].map(wide), 1),
         (Binary64, [0.1, -0.25].map(wide), 1),
+        (Binary64, [4.5, 0.25].map(wide), 1),
         (Binary64, [f64::from_bits(1), 2f64.powi(53)].map(wide), 1),
         (Binary64, [3.0, 10.0].map(wide), 0),
         (Binary64, [3.0, 0.0].map(wide), 0),
         (Binary64, [3.0, 2f64.powi(1023)].map(wide), 0),
         (Binary64, [3.0, f64::from_bits(1)].map(wide), 0),
         (Binary32, [3.0, 16.0].map(narrow), 1),
+        (Binary32, [4.5, 0.5].map(narrow), 1),
         (Binary32, [3.0, 3.0].map(narrow), 0),
         (Binary32, [3.0, 2f32.powi(127)].map(narrow), 0),
     ] {
