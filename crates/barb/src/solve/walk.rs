@@ -737,8 +737,16 @@ impl FunctionWalk<'_> {
     /// strictly ordered.
     fn order_strictly(&mut self, a: Var, b: Var) -> bool {
         [(a, b), (b, a)].into_iter().all(|(less, more)| {
-            self.difference(less, more) > 0
-                || self.constrain(Constraint::difference(less, more, -1))
+            if self.difference(less, more) > 0 {
+                return true;
+            }
+            let below = Constraint::difference(less, more, -1);
+            if self.plan.extents.coordinates(self.id)
+                && let Some(shift) = self.shift(below)
+            {
+                self.state.keep_shift(shift);
+            }
+            self.constrain(below)
         })
     }
 
@@ -1541,19 +1549,25 @@ impl FunctionWalk<'_> {
                     let Said::Holds(constraint) = said[at] else {
                         continue;
                     };
-                    let Constraint {
-                        x: left, y: right, ..
-                    } = constraint;
-                    let (a, more) = self.added_offset(left);
-                    let (b, less) = self.added_offset(right);
-                    let bound = constraint.bound - Bound::from(more) + Bound::from(less);
-                    if bound < -1 && (a != left || b != right) {
-                        said.push(Said::Shift(Constraint::difference(a, b, bound)));
-                    }
+                    said.extend(self.shift(constraint).map(Said::Shift));
                 }
             }
         }
         implications
+    }
+
+    /// What `x < y` says of the values they are known numbers past or, for
+    /// `y`, before: a number below `n monus k` is more than `k` below `n`.
+    fn shift(&self, Constraint { x, y, bound }: Constraint) -> Option<Constraint> {
+        let (a, more) = self.added_offset(x);
+        let (b, past) = self.added_offset(y);
+        let (b, before) = if bound < 0 && past == 0 {
+            self.less_constant(b)
+        } else {
+            (b, 0)
+        };
+        let bound = bound - Bound::from(more) + Bound::from(past) - Bound::from(before);
+        (bound < -1 && (a != x || b != y)).then_some(Constraint::difference(a, b, bound))
     }
 
     fn grid_result(
