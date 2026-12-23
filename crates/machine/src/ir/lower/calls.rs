@@ -39,8 +39,8 @@ impl Lowering<'_> {
         binding: barb::ExprId,
         mut later: impl Iterator<Item = barb::ExprId>,
         modular: Option<[barb::Atom; 3]>,
-        locals: &Locals,
-        statics: &[Option<Fact>],
+        locals: &mut Vec<Option<LoweredValue>>,
+        statics: &mut Vec<Option<Fact>>,
     ) -> ReturnValue<LoweredValue> {
         if let Some(result) = self.byte_order_as_equality(b, binding, &mut later, locals) {
             return ReturnValue::Value(result);

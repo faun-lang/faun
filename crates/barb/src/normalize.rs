@@ -5,9 +5,11 @@
 //! Match composition requires each downstream arm to be reached from at most
 //! one upstream arm, so composition never duplicates a body.
 
+mod locals;
 mod matches;
 mod semantic;
 
+use self::locals::{Locals, Mark};
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
@@ -281,14 +283,13 @@ fn rewrite(
             ..limits
         });
         let count = rewrite.program.params(id).len();
-        let locals: Vec<_> = (0..count).map(|at| Atom(Local::at(at))).collect();
         rewrite.written.clear();
         rewrite.calls.clear();
         if rewrite.rules.reads_through() {
             rewrite.sole_readers = super::walk::sole_readers(rewrite.program, body, count);
             rewrite.sole_readers.sort_unstable();
         }
-        let body = rewrite.body(body, locals, count);
+        let body = rewrite.body(body, &mut Locals::themselves(count), count);
         remaining -= allowance - rewrite.budget.remaining;
         if rewrite.inlining.is_some() {
             bodies.push(FunctionBody::new(id, body));
@@ -385,7 +386,8 @@ struct Rewrite<'a> {
     shadowed: Vec<(usize, ExprId)>,
 }
 
-struct Rest(Body, usize, Vec<Atom>);
+/// What is left of a body from a binding on, with the locals it reads.
+struct Rest(Body, usize, Mark);
 
 #[derive(Clone, Copy)]
 enum Evaluated {
@@ -422,14 +424,13 @@ impl Called {
 
 type Step = rules::Step<Called, Atom>;
 
-pub(super) struct Matching<'l> {
+pub(super) struct Matching {
     id: ExprId,
     scrutinee: Atom,
     arms: Range,
-    locals: &'l [Atom],
 }
 
-type MatchStep<'l> = rules::Step<Matching<'l>, Atom>;
+type MatchStep = rules::Step<Matching, Atom>;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Call(FnId, Vec<Operand>);
@@ -493,7 +494,7 @@ impl<'a> Rewrite<'a> {
 }
 
 impl Rewrite<'_> {
-    fn body(&mut self, body: Body, locals: Vec<Atom>, level: usize) -> Body {
+    fn body(&mut self, body: Body, locals: &mut Locals, level: usize) -> Body {
         self.body_with(level, |rewrite, scope| rewrite.into(body, locals, scope))
     }
 
@@ -521,16 +522,37 @@ impl Rewrite<'_> {
         };
         self.program.terms.store_body(&scope.bindings, tail)
     }
-    fn into(&mut self, body: Body, locals: Vec<Atom>, scope: &mut Scope) -> Atom {
+
+    fn into(&mut self, body: Body, locals: &mut Locals, scope: &mut Scope) -> Atom {
+        let outer = locals.mark();
         let from = body.bindings.range().start;
-        self.rest_of(body, from, locals, scope, Vec::new())
+        let value = self.rest_of(body, from, locals, scope, Vec::new());
+        locals.restore(outer);
+        value
     }
 
+    /// [`Self::into`], for an arm whose fields stand for `fields`.
+    fn arm_into(
+        &mut self,
+        body: Body,
+        locals: &mut Locals,
+        fields: Vec<Atom>,
+        scope: &mut Scope,
+    ) -> Atom {
+        let outer = locals.mark();
+        locals.extend(fields);
+        let value = self.into(body, locals, scope);
+        locals.restore(outer);
+        value
+    }
+
+    /// Write `body` from the binding at `from`, then each of `then`, the last
+    /// first. Leaves `locals` for [`Self::into`] to restore.
     fn rest_of(
         &mut self,
         body: Body,
         from: usize,
-        mut locals: Vec<Atom>,
+        locals: &mut Locals,
         scope: &mut Scope,
         mut then: Vec<Rest>,
     ) -> Atom {
@@ -544,45 +566,52 @@ impl Rewrite<'_> {
                 second,
             }) = cased
                 && at + 1 == last
-                && !self.decided(locals[scrutinee.0.index()])
+                && !self.decided(locals.read(scrutinee))
             {
-                let value = self.merged(scrutinee, first, second, &locals, scope);
-                return self.then(value, scope, then);
+                let value = self.merged(scrutinee, first, second, locals, scope);
+                return self.then(value, locals, scope, then);
             }
             let binding = self.program.terms.binding(at);
-            if let Some(arm) = self.floats(binding, &locals) {
-                then.push(Rest(body, at + 1, locals.clone()));
-                return self.floated(binding, arm, &locals, then, scope);
+            if let Some(arm) = self.floats(binding, locals) {
+                then.push(Rest(body, at + 1, locals.mark()));
+                return self.floated(binding, arm, locals, then, scope);
             }
-            let value = self.expr(binding, &locals, scope);
-            self.read_checked(&mut locals, value);
+            let value = self.expr(binding, locals, scope);
+            self.read_checked(locals, value);
             locals.push(value);
         }
         if !then.is_empty()
-            && let Some(arm) = self.floats(body.tail, &locals)
+            && let Some(arm) = self.floats(body.tail, locals)
         {
-            return self.floated(body.tail, arm, &locals, then, scope);
+            return self.floated(body.tail, arm, locals, then, scope);
         }
-        let value = self.expr(body.tail, &locals, scope);
-        self.then(value, scope, then)
+        let value = self.expr(body.tail, locals, scope);
+        self.then(value, locals, scope, then)
     }
 
-    fn then(&mut self, value: Atom, scope: &mut Scope, mut then: Vec<Rest>) -> Atom {
-        let Some(Rest(body, from, mut locals)) = then.pop() else {
+    fn then(
+        &mut self,
+        value: Atom,
+        locals: &mut Locals,
+        scope: &mut Scope,
+        mut then: Vec<Rest>,
+    ) -> Atom {
+        let Some(Rest(body, from, before)) = then.pop() else {
             return value;
         };
+        locals.restore(before);
         locals.push(value);
         self.rest_of(body, from, locals, scope, then)
     }
 
-    fn floats(&self, binding: ExprId, locals: &[Atom]) -> Option<Arm> {
+    fn floats(&self, binding: ExprId, locals: &Locals) -> Option<Arm> {
         let Expr::Match(value, arms) = self.program.expr(binding) else {
             return None;
         };
         let &[arm] = self.program.arms(arms) else {
             return None;
         };
-        (!self.decided(locals[value.0.index()])).then_some(arm)
+        (!self.decided(locals.read(value))).then_some(arm)
     }
 
     fn decided(&self, atom: Atom) -> bool {
@@ -598,14 +627,14 @@ impl Rewrite<'_> {
         &mut self,
         binding: ExprId,
         arm: Arm,
-        locals: &[Atom],
+        locals: &mut Locals,
         then: Vec<Rest>,
         scope: &mut Scope,
     ) -> Atom {
         let Expr::Match(value, _) = self.program.expr(binding) else {
             unreachable!("a floated binding is a match");
         };
-        let scrutinee = locals[value.0.index()];
+        let scrutinee = locals.read(value);
         let fields = self.program.fields(arm.ctor).len();
         let taken: Vec<_> = (0..fields)
             .map(|at| Atom(Local::at(scope.level + at)))
@@ -613,10 +642,9 @@ impl Rewrite<'_> {
         self.written.truncate(scope.level);
         let rest = self.known_as(scrutinee, arm.ctor, &taken, |rewrite| {
             rewrite.body_with(scope.level + fields, |rewrite, arm_scope| {
-                let mut inner = locals.to_vec();
-                inner.extend(&taken);
+                locals.extend(taken.iter().copied());
                 let from = arm.body.bindings.range().start;
-                rewrite.rest_of(arm.body, from, inner, arm_scope, then)
+                rewrite.rest_of(arm.body, from, locals, arm_scope, then)
             })
         });
         self.written.truncate(scope.level);
@@ -627,7 +655,7 @@ impl Rewrite<'_> {
         self.push(Expr::Match(scrutinee, arms), scope)
     }
 
-    fn expr(&mut self, id: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
+    fn expr(&mut self, id: ExprId, locals: &mut Locals, scope: &mut Scope) -> Atom {
         let line = self.program.terms.line(id);
         let outer = self.program.terms.write_at(line);
         let value = self.located(id, locals, scope);
@@ -635,9 +663,9 @@ impl Rewrite<'_> {
         value
     }
 
-    fn located(&mut self, id: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
+    fn located(&mut self, id: ExprId, locals: &mut Locals, scope: &mut Scope) -> Atom {
         let expr = match self.program.expr(id) {
-            Expr::Atom(a) => return locals[a.0.index()],
+            Expr::Atom(a) => return locals.read(a),
             value @ Expr::Static(..) => value,
             Expr::Con(ctor, fields) => {
                 let fields = self.args(fields, locals);
@@ -755,7 +783,7 @@ impl Rewrite<'_> {
         let (called, args) = site.parts();
         let body = self.callee(called, args)?;
         self.inline_depth += 1;
-        let result = self.into(body, args.to_vec(), scope);
+        let result = self.into(body, &mut Locals::of(args.to_vec()), scope);
         self.inline_depth -= 1;
         Some(Done(result))
     }
@@ -884,7 +912,7 @@ impl Rewrite<'_> {
 
     /// What follows a length check reads the checked length, which is the
     /// same number known to fit, so the number is not held unbounded past it.
-    fn read_checked(&self, locals: &mut [Atom], value: Atom) {
+    fn read_checked(&self, locals: &mut Locals, value: Atom) {
         let Some(Expr::Call(called, args)) = self.written_as(value) else {
             return;
         };
@@ -892,9 +920,7 @@ impl Rewrite<'_> {
             return;
         }
         let unchecked = self.program.atoms(args)[0];
-        for local in locals.iter_mut().filter(|local| **local == unchecked) {
-            *local = value;
-        }
+        locals.replace(unchecked, value);
     }
 
     fn is_checked_length(&self, atom: Atom) -> bool {
@@ -1289,16 +1315,12 @@ impl Rewrite<'_> {
 
     /// Evaluate a match on a known sequence as a whole to avoid copying all but
     /// the first element.
-    fn evaluated_match<'l>(
+    fn evaluated_match(
         &mut self,
         scope: &mut Scope,
-        &Matching {
-            id,
-            scrutinee,
-            locals,
-            ..
-        }: &Matching<'l>,
-    ) -> Option<MatchStep<'l>> {
+        locals: &Locals,
+        &Matching { id, scrutinee, .. }: &Matching,
+    ) -> Option<MatchStep> {
         if self.budget.remaining == 0 {
             return None;
         }
@@ -1314,7 +1336,7 @@ impl Rewrite<'_> {
         let known: Vec<_> = locals
             .iter()
             .zip(read)
-            .map(|(&atom, read)| self.known(atom).filter(|_| read))
+            .map(|(atom, read)| self.known(atom).filter(|_| read))
             .collect();
         let budget = &mut self.budget;
         let mut env = Vec::with_capacity(known.len());
@@ -1577,11 +1599,11 @@ impl Rewrite<'_> {
             .callee(self.program, called, self.inline_depth)
     }
 
-    fn args(&self, args: Range, locals: &[Atom]) -> Vec<Atom> {
+    fn args(&self, args: Range, locals: &Locals) -> Vec<Atom> {
         self.program
             .atoms(args)
             .iter()
-            .map(|a| locals[a.0.index()])
+            .map(|&a| locals.read(a))
             .collect()
     }
 }

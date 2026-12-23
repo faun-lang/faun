@@ -2,8 +2,8 @@
 
 use super::{
     Body, Clauses, Compiler, Decision, Definition, Expr, ExprKind, Function, FunctionKey, HashMap,
-    LiveLocal, LocalId, ModuleSite, Pattern, Row, RunOut, StepError, Subject, Type, Value,
-    branches_leave, d, defect, hoisted, irrefutable, live_in,
+    LiveLocal, LocalId, ModuleSite, Pattern, Row, RunOut, StepError, Subject, Symbol, Type, Value,
+    branches_leave, d, defect, free_in_rows, hoisted, irrefutable, live_in,
 };
 use crate::Symbols;
 use crate::specialize::{Instance, Signature};
@@ -50,15 +50,12 @@ impl Joins {
         LocalId((1 << 31) + index)
     }
 
-    fn key(&self, key: &FunctionKey, parameters: Vec<Type>) -> FunctionKey {
+    fn key(&self, name: Symbol, parameters: Vec<Type>, result: Type) -> FunctionKey {
         let index = self.next_join.get();
         self.next_join.set(index + 1);
         FunctionKey {
-            name: key.name,
-            signature: Signature {
-                parameters,
-                result: key.signature.result,
-            },
+            name,
+            signature: Signature { parameters, result },
             instance: Instance::Join(index),
         }
     }
@@ -178,7 +175,7 @@ impl Compiler<'_> {
         let live = live_in(&rest, local);
         let mut parameters = vec![value.ty];
         parameters.extend(live.iter().map(|entry| entry.ty));
-        let join = self.joins.key(key, parameters);
+        let join = self.joins.key(self.name, parameters, key.signature.result);
         let rest = self.joined(rest, key)?;
         let locals = std::iter::once(local)
             .chain(live.iter().map(|entry| entry.local))
@@ -274,8 +271,9 @@ impl Compiler<'_> {
         }
         let inputs = clauses.inputs(rest, subjects)?;
         let key = self.joins.key(
-            &clauses.function,
+            self.name,
             inputs.iter().map(|entry| entry.ty).collect(),
+            clauses.result,
         );
         let decision = self.fallthrough(clauses, rest, subjects, &inputs)?;
         let site = rest[0].body.result.site();
@@ -320,18 +318,83 @@ impl Compiler<'_> {
             || self.run_out.clone(),
             |subject| RunOut::Unreachable(subject.clone()),
         );
-        let joined = Clauses::of(&clauses.function);
-        joined.types.borrow_mut().extend(
-            inputs
-                .iter()
-                .map(|entry| (renumbered[&entry.value], entry.ty)),
-        );
         let planning = Compiler {
-            clauses: Some(&joined),
             run_out,
             ..self.clone()
         };
-        let mut next = u32::try_from(inputs.len()).expect("a sane arity");
-        planning.plan(&join_rows, &join_subjects, &mut next)
+        let parameters = inputs.iter().map(|entry| entry.ty).collect();
+        planning.plan_function(parameters, clauses.result, &join_rows, &join_subjects)
+    }
+
+    /// Plan the rows of a function, whose parameters take the first values.
+    pub(super) fn plan_function(
+        &self,
+        parameters: Vec<Type>,
+        result: Type,
+        rows: &[Row],
+        subjects: &[Subject],
+    ) -> Result<Decision, StepError> {
+        let mut next = u32::try_from(parameters.len()).expect("a sane arity");
+        let clauses = Clauses {
+            result,
+            types: RefCell::new((0..next).map(Value).zip(parameters).collect()),
+        };
+        let planning = Compiler {
+            clauses: Some(&clauses),
+            steps: None,
+            ..self.clone()
+        };
+        planning.plan(rows, subjects, &mut next)
+    }
+
+    /// A match in a body as a call of a function, which takes what it matches
+    /// and each local its rows read.
+    pub(super) fn outlined(
+        &self,
+        subject: Expr,
+        rows: &[Row],
+        result: Type,
+    ) -> Result<Expr, StepError> {
+        let live = free_in_rows(rows);
+        let site = subject.site();
+        let local = |entry: &LiveLocal| Expr {
+            module: site.module,
+            span: site.span,
+            ty: entry.ty,
+            kind: ExprKind::Local(entry.local),
+        };
+        let subjects = [Subject {
+            value: Value(0),
+            ty: subject.ty,
+        }];
+        let arguments: Vec<Expr> = std::iter::once(subject)
+            .chain(live.iter().map(local))
+            .collect();
+        let parameters: Vec<Type> = arguments.iter().map(|argument| argument.ty).collect();
+        let locals: HashMap<LocalId, Value> = live
+            .iter()
+            .map(|entry| entry.local)
+            .zip((1..).map(Value))
+            .collect();
+        let rows: Vec<Row> = rows
+            .iter()
+            .map(|row| Row {
+                locals: locals.clone(),
+                ..row.clone()
+            })
+            .collect();
+        let key = self.joins.key(self.name, parameters.clone(), result);
+        let planning = Compiler {
+            run_out: RunOut::NonExhaustive,
+            ..self.clone()
+        };
+        let decision = planning.plan_function(parameters, result, &rows, &subjects)?;
+        self.joins.define(key.clone(), site, decision);
+        Ok(Expr {
+            module: site.module,
+            span: site.span,
+            ty: result,
+            kind: ExprKind::DirectCall(key, arguments),
+        })
     }
 }

@@ -322,9 +322,9 @@ impl Writer<'_> {
             built: Atom(Local::at(arity)),
         };
         let body = self.program.function(id).body().expect("a walk has a body");
-        let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let mut locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
         let mut scope = Scope::at(arity + 1);
-        let result = self.write(&rewriting, body, locals, &mut scope, arity);
+        let result = self.write(&rewriting, body, &mut locals, &mut scope, arity);
         let written = copy::close(self.program, scope, result);
         self.program.replace_body(forward, written);
 
@@ -345,7 +345,7 @@ impl Writer<'_> {
         &mut self,
         rewriting: &Rewriting<'_>,
         body: Body,
-        mut locals: Vec<Atom>,
+        locals: &mut Vec<Atom>,
         scope: &mut Scope,
         base: usize,
     ) -> Atom {
@@ -357,7 +357,7 @@ impl Writer<'_> {
             Tail::Branch | Tail::Pass | Tail::Base => &bindings[..],
         };
         for &binding in kept {
-            let value = copy::expr(self.program, binding, &locals, scope, None);
+            let value = copy::expr(self.program, binding, locals, scope, None);
             locals.push(value);
         }
         let outer = self
@@ -367,20 +367,20 @@ impl Writer<'_> {
         let written = match tail {
             Tail::Branch => {
                 let level = base + bindings.len();
-                self.branch(rewriting, body.tail, &locals, level, scope)
+                self.branch(rewriting, body.tail, locals, level, scope)
             }
             // `walk(..)` is `walk'(.., built)`.
-            Tail::Pass => self.again(rewriting, body.tail, &locals, rewriting.built, scope),
+            Tail::Pass => self.again(rewriting, body.tail, locals, rewriting.built, scope),
             // `[x, *walk(..)]` is `walk'(.., built ++ [x])`.
             Tail::Step { element, .. } => {
                 let &call = bindings.last().expect("a step calls itself last");
                 let element = locals[element.0.index()];
                 let append = rewriting.helpers.append;
                 let built = self.call(scope, append, vec![rewriting.built, element]);
-                self.again(rewriting, call, &locals, built, scope)
+                self.again(rewriting, call, locals, built, scope)
             }
             Tail::Base => {
-                let result = copy::expr(self.program, body.tail, &locals, scope, None);
+                let result = copy::expr(self.program, body.tail, locals, scope, None);
                 self.finish(rewriting, result, scope)
             }
         };
@@ -394,7 +394,7 @@ impl Writer<'_> {
         &mut self,
         rewriting: &Rewriting<'_>,
         expr: super::ExprId,
-        locals: &[Atom],
+        locals: &mut Vec<Atom>,
         level: usize,
         scope: &mut Scope,
     ) -> Atom {
@@ -404,10 +404,10 @@ impl Writer<'_> {
         let mut rebuilt = Vec::new();
         for arm in self.program.arms(arms).to_vec() {
             let fields = self.program.fields(arm.ctor).len();
-            let mut inner = locals.to_vec();
-            inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
             let mut arm_scope = Scope::at(scope.level + fields);
-            let result = self.write(rewriting, arm.body, inner, &mut arm_scope, level + fields);
+            let result = copy::within_arm(locals, scope.level, fields, |locals| {
+                self.write(rewriting, arm.body, locals, &mut arm_scope, level + fields)
+            });
             rebuilt.push(Arm {
                 ctor: arm.ctor,
                 body: copy::close(self.program, arm_scope, result),

@@ -10,7 +10,7 @@
 
 use crate::literal::Sign;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use num_traits::ToPrimitive;
@@ -21,7 +21,7 @@ use crate::declarations::Data;
 use crate::diagnostic::{Defect, LocateDefect, ModuleSite, PassError, StepError, defect};
 use crate::first_order::{self as d, Expr, ExprKind};
 use crate::hir::LocalId;
-use crate::specialize::{Connective, FunctionKey, Pattern, Split, Type, TypeKind};
+use crate::specialize::{Connective, FunctionKey, Pattern, Signature, Split, Type, TypeKind};
 use crate::{Symbol, Symbols};
 
 #[derive(Clone, Debug)]
@@ -81,17 +81,19 @@ pub(crate) enum Unpack {
 /// Compile functions even when the entry does not reach them.
 pub(crate) fn compile(program: d::Program, cx: &Context) -> Result<Program, PassError> {
     let joins = Joins::default();
-    let compiler = Compiler {
-        data: &program.data,
-        prelude: &cx.prelude,
-        symbols: &cx.symbols,
-        run_out: RunOut::NonExhaustive,
-        joins: &joins,
-        clauses: None,
-    };
     let mut functions = Vec::with_capacity(program.functions.len());
     for function in program.functions {
         let site = function.site;
+        let compiler = Compiler {
+            data: &program.data,
+            prelude: &cx.prelude,
+            symbols: &cx.symbols,
+            run_out: RunOut::NonExhaustive,
+            joins: &joins,
+            name: function.key.name,
+            clauses: None,
+            steps: None,
+        };
         functions.push(compiler.function(function).or_defect_at(site)?);
     }
     functions.extend(joins.finish());
@@ -213,6 +215,11 @@ const PEELED_SUCCESSORS: u8 = 64;
 /// tests in. Later passes specialize and merge a few copies.
 const COPIED_ARMS: usize = 1_024;
 
+/// The most steps a match in a body is planned in, where a failed test copies
+/// the arms after it. Past that it becomes a function, whose clauses share
+/// them.
+const COPYING_STEPS: usize = 1_024;
+
 #[derive(Clone)]
 struct Compiler<'a> {
     data: &'a HashMap<Symbol, Data>,
@@ -220,21 +227,17 @@ struct Compiler<'a> {
     symbols: &'a Symbols,
     run_out: RunOut,
     joins: &'a Joins,
+    /// The name of the function being compiled, and of its joins.
+    name: Symbol,
     clauses: Option<&'a Clauses>,
+    /// How many of [`COPYING_STEPS`] are left.
+    steps: Option<&'a Cell<usize>>,
 }
 
+/// The rows of a function, which share those after a failed test in a join.
 struct Clauses {
-    function: FunctionKey,
+    result: Type,
     types: RefCell<HashMap<Value, Type>>,
-}
-
-impl Clauses {
-    fn of(function: &FunctionKey) -> Self {
-        Self {
-            function: function.clone(),
-            types: RefCell::new(HashMap::default()),
-        }
-    }
 }
 
 mod joins;
@@ -294,13 +297,8 @@ impl Compiler<'_> {
                 ty: *ty,
             })
             .collect();
-        let mut next = u32::try_from(subjects.len()).expect("a sane arity");
-        let clauses = Clauses::of(key);
-        let planning = Compiler {
-            clauses: Some(&clauses),
-            ..self.clone()
-        };
-        planning.plan(rows, &subjects, &mut next)
+        let Signature { parameters, result } = key.signature.clone();
+        self.plan_function(parameters, result, rows, &subjects)
     }
 
     fn normalize_tests(&self, body: d::Body) -> d::Body {
@@ -327,7 +325,7 @@ impl Compiler<'_> {
 
     fn body(&self, body: d::Body) -> Result<Body, StepError> {
         let body = self.normalize_tests(body);
-        self.compiled(hoisted(body, &mut 0, self.symbols))
+        self.compiled(self.joins.hoist(body, self.symbols))
     }
 
     fn test(
@@ -336,6 +334,7 @@ impl Compiler<'_> {
         alternatives: Vec<d::GuardedPattern>,
         yes: d::Body,
         no: d::Body,
+        result: Type,
     ) -> Result<Bound, StepError> {
         let yes = self.compiled(yes)?;
         let mut rows: Vec<Row> = alternatives
@@ -353,11 +352,11 @@ impl Compiler<'_> {
             body: self.compiled(no)?,
             locals: HashMap::default(),
         });
-        self.match_subject(subject, &rows)
+        self.match_subject(subject, &rows, result)
     }
 
     /// Arms are already known to cover the scrutinee.
-    fn arms(&self, subject: Expr, arms: Vec<d::Arm>) -> Result<Bound, StepError> {
+    fn arms(&self, subject: Expr, arms: Vec<d::Arm>, result: Type) -> Result<Bound, StepError> {
         let mut rows = Vec::new();
         for arm in arms {
             let ExprKind::Block(body) = arm.body.kind else {
@@ -373,18 +372,29 @@ impl Compiler<'_> {
                 });
             }
         }
-        self.match_subject(subject, &rows)
+        self.match_subject(subject, &rows, result)
     }
 
-    fn match_subject(&self, subject: Expr, rows: &[Row]) -> Result<Bound, StepError> {
+    fn match_subject(&self, subject: Expr, rows: &[Row], result: Type) -> Result<Bound, StepError> {
         let subjects = [Subject {
             value: Value(0),
             ty: subject.ty,
         }];
-        let decision = self.plan(rows, &subjects, &mut 1)?;
+        let steps = Cell::new(COPYING_STEPS);
+        // A match in a clause's guard has values and rows of its own.
+        let copying = Compiler {
+            run_out: RunOut::NonExhaustive,
+            clauses: None,
+            steps: Some(&steps),
+            ..self.clone()
+        };
+        let planned = copying.plan(rows, &subjects, &mut 1);
+        if steps.get() == 0 {
+            return Ok(Bound::Value(self.outlined(subject, rows, result)?));
+        }
         Ok(Bound::Match {
             subject,
-            decision: Box::new(decision),
+            decision: Box::new(planned?),
         })
     }
 
@@ -393,7 +403,7 @@ impl Compiler<'_> {
             .bindings
             .into_iter()
             .map(|binding| {
-                let site = binding.value.site();
+                let (site, ty) = (binding.value.site(), binding.value.ty);
                 if self
                     .names_one_of_several(&binding.pattern, binding.value.ty)
                     .or_defect_at(site)?
@@ -411,7 +421,7 @@ impl Compiler<'_> {
                         };
                         match condition.kind {
                             ExprKind::Is(subject, alternatives) => self
-                                .test(*subject, alternatives, *yes, *no)
+                                .test(*subject, alternatives, *yes, *no, ty)
                                 .or_defect_at(site)?,
                             _ => Bound::If {
                                 condition: *condition,
@@ -421,7 +431,7 @@ impl Compiler<'_> {
                         }
                     }
                     ExprKind::Match(subject, arms) => {
-                        self.arms(*subject, arms).or_defect_at(site)?
+                        self.arms(*subject, arms, ty).or_defect_at(site)?
                     }
                     _ => Bound::Value(binding.value),
                 };
@@ -518,7 +528,7 @@ impl Compiler<'_> {
             },
             locals: HashMap::default(),
         };
-        let value = self.match_subject(value, &[row]).or_defect_at(site)?;
+        let value = self.match_subject(value, &[row], ty).or_defect_at(site)?;
         Ok(Binding { unpack, value })
     }
 
@@ -610,6 +620,10 @@ impl Compiler<'_> {
         subjects: &[Subject],
         next: &mut u32,
     ) -> Result<Decision, StepError> {
+        if let Some(steps) = self.steps {
+            let left = steps.get().checked_sub(1);
+            steps.set(left.ok_or_else(|| defect("a match took too many steps to plan"))?);
+        }
         if let Some(clauses) = self.clauses {
             let mut types = clauses.types.borrow_mut();
             for subject in subjects {
@@ -1193,7 +1207,9 @@ impl Compiler<'_> {
 }
 
 mod scrutinees;
-use scrutinees::{binds, branches_leave, exported, guard_tests, hoisted, live_in, tested};
+use scrutinees::{
+    binds, branches_leave, exported, free_in_rows, guard_tests, hoisted, live_in, tested,
+};
 
 fn fresh_values(next: &mut u32, count: usize) -> Vec<Value> {
     let values = (0..count).map(|_| {

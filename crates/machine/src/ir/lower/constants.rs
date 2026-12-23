@@ -400,8 +400,8 @@ impl Lowering<'_> {
         expr: barb::ExprId,
         inputs: &[barb::Atom],
         deferred: &mut BTreeMap<usize, barb::ExprId>,
-        locals: &mut [Option<LoweredValue>],
-        statics: &[Option<Fact>],
+        locals: &mut Vec<Option<LoweredValue>>,
+        statics: &mut Vec<Option<Fact>>,
     ) {
         let mut read: Vec<usize> = inputs.iter().map(|atom| atom.0.index()).collect();
         self.reads(expr, &mut read);
@@ -457,8 +457,8 @@ impl Lowering<'_> {
         b: &mut Builder,
         expr: barb::ExprId,
         modular: Option<[barb::Atom; 3]>,
-        locals: &Locals,
-        statics: &[Option<Fact>],
+        locals: &mut Vec<Option<LoweredValue>>,
+        statics: &mut Vec<Option<Fact>>,
     ) -> ReturnValue<LoweredValue> {
         if let Some(inputs) = modular {
             let [base, exp, modulus] = inputs.map(|atom| Self::scalar(locals, atom));
@@ -543,8 +543,8 @@ impl Lowering<'_> {
         &self,
         b: &mut Builder,
         expr: barb::ExprId,
-        locals: &Locals,
-        statics: &[Option<Fact>],
+        locals: &mut Vec<Option<LoweredValue>>,
+        statics: &mut Vec<Option<Fact>>,
     ) -> ReturnValue<LoweredValue> {
         let line = self.barb.expression_path(expr).map(|(file, line)| {
             b.site(file, u32::try_from(line).expect("a line number in 32 bits"))
@@ -559,8 +559,8 @@ impl Lowering<'_> {
         &self,
         b: &mut Builder,
         expr: barb::ExprId,
-        locals: &Locals,
-        statics: &[Option<Fact>],
+        locals: &mut Vec<Option<LoweredValue>>,
+        statics: &mut Vec<Option<Fact>>,
     ) -> ReturnValue<LoweredValue> {
         if let Some(comparison) = self.facts.float_comparison(expr) {
             let result = self.float_comparison(b, comparison, locals);
@@ -607,22 +607,23 @@ impl Lowering<'_> {
         b: &mut Builder,
         expr: barb::ExprId,
         (scrutinee, arms): (barb::Atom, barb::Range),
-        locals: &Locals,
-        statics: &[Option<Fact>],
+        locals: &mut Vec<Option<LoweredValue>>,
+        statics: &mut Vec<Option<Fact>>,
     ) -> ReturnValue<LoweredValue> {
-        let branch = |b: &mut Builder| {
-            self.branch(
-                b,
-                // The single inhabitant needs no machine value.
-                locals[scrutinee.0.index()].as_ref(),
-                arms,
-                locals,
-                statics,
-                self.facts.scrutinee_bounds(expr),
-            )
-        };
-        let sum = self.small_signed_sum(b, expr, locals, branch);
-        sum.map_or_else(|| branch(b), ReturnValue::Value)
+        // The single inhabitant needs no machine value.
+        let on = locals[scrutinee.0.index()].clone();
+        let bounds = self.facts.scrutinee_bounds(expr);
+        if self.facts.signed_sum(expr).is_some() {
+            let (mut inner, mut inner_statics) = (locals.clone(), statics.clone());
+            let sum = self.small_signed_sum(b, expr, locals, |b| {
+                let (locals, statics) = (&mut inner, &mut inner_statics);
+                self.branch(b, on.as_ref(), arms, locals, statics, bounds)
+            });
+            if let Some(sum) = sum {
+                return ReturnValue::Value(sum);
+            }
+        }
+        self.branch(b, on.as_ref(), arms, locals, statics, bounds)
     }
 
     pub(super) fn lower_static_value(
