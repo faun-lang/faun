@@ -98,12 +98,12 @@ Duration : [Duration(Int)].(
   expect Duration.of_milliseconds(1500).to_text() == "1.5s"
   expect Duration.of_milliseconds(250).to_text() == "250ms"
   expect Duration.of_nanoseconds(-3250).to_text() == "-3.25µs"
+  expect Duration.of_nanoseconds(1000000001).to_text() == "1.000000001s"
   expect Duration.zero.to_text() == "0s"
 
   expect Duration.of_nanoseconds(3250).to_text() == "3.25µs"
   expect Duration.of_nanoseconds(12).to_text() == "12ns"
   expect Duration.of_seconds(-2).to_text() == "-2s"
-  expect Duration.of_nanoseconds(1000000001).to_text() == "1.000000001s"
 
   # Compares two lengths, shorter before longer.
   #
