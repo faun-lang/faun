@@ -11,7 +11,7 @@
 //! it mostly runs one store, and a path that does not mostly runs none. Where
 //! that block is the one defining it, it is written at its definition.
 
-use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use rustc_hash::FxHashSet as HashSet;
 
 use super::{
     Allocator, BlockId, Flow, Location, Predecessor, Register, Transition, VReg, edges,
@@ -314,9 +314,8 @@ impl<R: Register> Allocator<'_, R> {
         outside
     }
 
-    /// The blocks from which every path `value` lives along reaches a place
-    /// where it is in memory, and which a path enters from one where that is
-    /// not so with `value` in a register.
+    /// The first blocks from which every path spills `value`: in one of
+    /// `written`, or on an edge into a block that starts with it in memory.
     fn first_spilling(
         &self,
         value: VReg,
@@ -324,49 +323,21 @@ impl<R: Register> Allocator<'_, R> {
         written: &[BlockId],
     ) -> Vec<BlockId> {
         let slot = self.value_spills[value.index()].map(Location::Spill);
-        let order = self.blocks_living(value, definition);
-        let index: HashMap<BlockId, usize> = order
-            .iter()
-            .enumerate()
-            .map(|(at, &block)| (block, at))
-            .collect();
         let entered_in_memory = |block: BlockId| {
             let entry = self.liveness.blocks[block.index()].entry;
             block != definition && self.state(entry).and_then(|state| state.location(value)) == slot
         };
-        let mut covered: Vec<bool> = order
-            .iter()
-            .map(|&block| written.contains(&block) || entered_in_memory(block))
-            .collect();
-        let targets = |at: usize| {
-            successors(self.code.blocks[order[at]].terminator)
-                .into_iter()
-                .flatten()
-        };
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for at in (0..order.len()).rev() {
-                let mut targets = targets(at).peekable();
-                if !covered[at]
-                    && targets.peek().is_some()
-                    && targets.all(|target| {
-                        target != definition
-                            && index.get(&target).is_some_and(|&other| covered[other])
-                    })
-                {
-                    covered[at] = true;
-                    changed = true;
-                }
-            }
-        }
-        if covered[0] {
+        let living = self.blocks_living(value, definition);
+        let spilling = self.always_spilling(&living, |block| {
+            written.contains(&block) || entered_in_memory(block)
+        });
+        if spilling.contains(&definition) {
             return vec![definition];
         }
         let mut first = Vec::new();
-        for at in (0..order.len()).filter(|&at| !covered[at]) {
-            for target in targets(at) {
-                if index.get(&target).is_some_and(|&other| covered[other])
+        for &block in living.iter().filter(|block| !spilling.contains(block)) {
+            for target in self.targets(block) {
+                if spilling.contains(&target)
                     && !entered_in_memory(target)
                     && !first.contains(&target)
                 {
@@ -377,6 +348,38 @@ impl<R: Register> Allocator<'_, R> {
         first
     }
 
+    /// Those of `living`, the blocks one value is live in with its definition
+    /// first, from which every path reaches a block that `spills`.
+    fn always_spilling(
+        &self,
+        living: &[BlockId],
+        spills: impl Fn(BlockId) -> bool,
+    ) -> HashSet<BlockId> {
+        let mut found: HashSet<BlockId> = (living.iter().copied())
+            .filter(|&block| spills(block))
+            .collect();
+        loop {
+            let before = found.len();
+            for &block in living.iter().rev() {
+                let mut targets = self.targets(block).peekable();
+                if targets.peek().is_some()
+                    && targets.all(|target| target != living[0] && found.contains(&target))
+                {
+                    found.insert(block);
+                }
+            }
+            if found.len() == before {
+                return found;
+            }
+        }
+    }
+
+    fn targets(&self, block: BlockId) -> impl Iterator<Item = BlockId> + use<R> {
+        successors(self.code.blocks[block].terminator)
+            .into_iter()
+            .flatten()
+    }
+
     /// `definition` first, then every block it reaches with `value` live.
     fn blocks_living(&self, value: VReg, definition: BlockId) -> Vec<BlockId> {
         let mut order = vec![definition];
@@ -384,10 +387,7 @@ impl<R: Register> Allocator<'_, R> {
         let mut at = 0;
         while let Some(&block) = order.get(at) {
             at += 1;
-            for target in successors(self.code.blocks[block].terminator)
-                .into_iter()
-                .flatten()
-            {
+            for target in self.targets(block) {
                 let entry = self.liveness.blocks[target.index()].entry;
                 if self.liveness.live(entry).contains(value) && seen.insert(target) {
                     order.push(target);
