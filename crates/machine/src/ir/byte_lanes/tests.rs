@@ -1004,3 +1004,136 @@ fn narrow_coordinates_and_near_writes_keep_every_element() {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Folded {
+    /// Each term over the round's number, both ways round.
+    Ramp {
+        start: f64,
+        total_first: bool,
+    },
+    /// Each term over a number the loop keeps.
+    Steady,
+    /// What a batch cannot work out apart: a term that reads the total, a
+    /// count that skips numbers, and a sum with nothing to wait for.
+    ReadsTotal,
+    Skips,
+    Undivided,
+}
+
+/// A fold of `count` floats in memory in a loop over an index, the round's
+/// number as a float and the total.
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the full scalar loop in execution order"
+)]
+fn float_fold(count: u64, kind: Folded) -> Program {
+    use barb::float::Operation::{Add, Div, Mul};
+    let number = Class::fixed(64);
+    let floats: Vec<u8> = (0..=count)
+        .flat_map(|at| {
+            let value = (f64::from(u32::try_from(at * 7 % 13).unwrap()) - 5.0) / 10.0;
+            value.to_bits().to_le_bytes()
+        })
+        .collect();
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let data = p.global(&floats);
+    p.define(main, |b, _| {
+        let base = b.address_of(data);
+        let base = b.convert(W, base);
+        let zero = b.constant(W, 0);
+        let end = b.constant(W, count);
+        let float = |b: &mut Builder, operation, left, right| {
+            let format = Format::Binary64;
+            b.float(Float { format, operation }, &[left, right])
+        };
+        let start = match kind {
+            Folded::Ramp { start, .. } => start,
+            _ => 1.0,
+        };
+        let start = b.constant(number, start.to_bits());
+        let none = b.constant(number, 0);
+        let total = b.loop_(&[zero, start, none], &[number], |b, args| {
+            let &[index, round, total] = args else {
+                unreachable!("three parameters")
+            };
+            let one = b.constant(W, 1);
+            let next = b.binary(Binary::Add, index, one);
+            let bytes = b.shift(W, Direction::Up, index, 3);
+            let at = b.binary(Binary::Add, base, bytes);
+            let at = b.convert(Class::Address, at);
+            let read = b.load_as(Width::Word, at, Offset::Bytes(8), number);
+            let term = match kind {
+                Folded::Steady => float(b, Div, read, start),
+                Folded::ReadsTotal => float(b, Div, read, total),
+                Folded::Undivided => float(b, Mul, read, round),
+                Folded::Ramp { .. } | Folded::Skips => {
+                    // The round's number is read twice.
+                    let square = float(b, Mul, round, round);
+                    let under = float(b, Add, square, round);
+                    float(b, Div, read, under)
+                }
+            };
+            let step = if kind == Folded::Skips { 2.0_f64 } else { 1.0 };
+            let step = b.constant(number, step.to_bits());
+            let after = float(b, Add, round, step);
+            let sum = match kind {
+                Folded::Ramp {
+                    total_first: false, ..
+                } => float(b, Add, term, total),
+                _ => float(b, Add, total, term),
+            };
+            let done = b.compare(Relation::Equal, next, end);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[sum]),
+                |b| b.continue_(&[next, after, sum]),
+            );
+        });
+        let total = b.convert(W, total[0]);
+        b.ret(&[total]);
+    });
+    p
+}
+
+#[test]
+fn folds_terms_worked_out_in_lanes_in_their_order() {
+    let kinds = [
+        Folded::Ramp {
+            start: 1.0,
+            total_first: true,
+        },
+        Folded::Ramp {
+            start: 4096.0,
+            total_first: false,
+        },
+        Folded::Steady,
+    ];
+    for kind in kinds {
+        for count in [1, 32, 33, 34, 64, 65, 100] {
+            let p = float_fold(count, kind);
+            let expected = run(&p);
+            let wide = widen(p, Batch::Sixteen);
+            assert_eq!(wide.byte_chunks().len(), 1);
+            assert_eq!(
+                run(&wide).returned(),
+                expected.returned(),
+                "{kind:?} {count}"
+            );
+        }
+    }
+}
+
+#[test]
+fn leaves_folds_whose_terms_wait_for_one_another_or_for_nothing() {
+    let uneven = Folded::Ramp {
+        start: 0.5,
+        total_first: true,
+    };
+    for kind in [Folded::ReadsTotal, Folded::Skips, Folded::Undivided, uneven] {
+        let wide = widen(float_fold(100, kind), Batch::Sixteen);
+        assert!(wide.byte_chunks().is_empty(), "{kind:?}");
+    }
+}
