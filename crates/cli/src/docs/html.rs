@@ -7,11 +7,21 @@ use super::highlight::{escape, highlight};
 use super::{Links, Page, PageKind};
 
 /// The files every page shares, each by its path from the site's root.
-pub(crate) const SHARED: [(&str, &[u8]); 4] = [
+pub(crate) const SHARED: [(&str, &[u8]); 8] = [
     ("style.css", include_bytes!("style.css")),
+    ("theme.js", include_bytes!("theme.js")),
     ("search.js", include_bytes!("search.js")),
     ("menu.js", include_bytes!("menu.js")),
     ("favicon.svg", include_bytes!("favicon.svg")),
+    (
+        "fonts/iAWriterMonoS-Regular.woff2",
+        include_bytes!("fonts/iAWriterMonoS-Regular.woff2"),
+    ),
+    (
+        "fonts/iAWriterMonoS-Bold.woff2",
+        include_bytes!("fonts/iAWriterMonoS-Bold.woff2"),
+    ),
+    ("fonts/LICENSE.md", include_bytes!("fonts/LICENSE.md")),
 ];
 
 /// What every page shares: the package's name, the pages, what links to
@@ -126,11 +136,11 @@ impl<'a> Site<'a> {
 
     fn main(&self, page: &Page, root: &str) -> String {
         let kind = match page.kind {
-            PageKind::Module => "Module",
-            PageKind::Type => "Type",
+            PageKind::Module => "module",
+            PageKind::Type => "type",
         };
         let mut html = format!(
-            r#"<p class="kind">{kind}</p><h1>{}</h1>"#,
+            "<h1>{} <small>{kind}</small></h1>",
             escape(&self.title_of(page))
         );
         if let Some(declaration) = &page.declaration {

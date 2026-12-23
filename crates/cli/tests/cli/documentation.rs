@@ -50,9 +50,7 @@ fn documents_standard_library() {
     assert!(index.contains(
         "Hashable(a) = where a.equals : (a, a) -> Bool & a.hash_into : (a, Mixer) -> Mixer"
     ));
-    assert!(list.contains(r#"aria-controls="navigation""#));
-    assert!(read(&site.join("menu.js")).contains("aria-expanded"));
-    assert!(read(&site.join("favicon.svg")).starts_with("<svg"));
+    assert!(list.contains(r#"popovertarget="navigation""#));
     assert!(index.contains(r#"["Host.try_run_stdin!","host/Host.html#try_run_stdin!","#));
     assert!(read(&site.join("host/index.html")).contains("x86-64 Linux"));
     assert!(
@@ -126,6 +124,32 @@ fn shows_only_what_the_package_exports() {
         "a sealed type hides its constructors"
     );
     assert!(page.contains(r#"<a href="Box.html#get"><code>get</code></a>"#));
+}
+
+#[test]
+fn writes_every_file_its_pages_load() {
+    let scratch = Package::empty("shared-docs");
+    let entry = scratch.write("boxes.fn", BOXES);
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    let page = read(&site.join("index.html"));
+    let style = read(&site.join("style.css"));
+    let loaded: Vec<&str> = page
+        .split("src=\"")
+        .skip(1)
+        .chain(page.split("rel=\"stylesheet\" href=\"").skip(1))
+        .chain(style.split("url(").skip(1))
+        .filter_map(|rest| rest.split(['"', ')']).next())
+        .collect();
+    assert!(loaded.contains(&"theme.js"), "{loaded:?}");
+    assert!(
+        loaded.contains(&"fonts/iAWriterMonoS-Regular.woff2"),
+        "{loaded:?}"
+    );
+    for path in loaded {
+        assert!(site.join(path).is_file(), "{path}");
+    }
+    assert!(read(&site.join("fonts/LICENSE.md")).contains("SIL Open Font License"));
 }
 
 #[test]

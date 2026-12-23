@@ -5,7 +5,8 @@
 //! their module's page. Each definition shows its signature as written, the
 //! comment directly above it and its examples, as `faun test` associates
 //! them. Its source is a link where it has an address online, and otherwise
-//! folded on the page. The site needs no server: search reads a script.
+//! folded on the page. The site needs no server and loads nothing from
+//! elsewhere: search reads a script, and the fonts are written beside it.
 
 mod definitions;
 mod highlight;
