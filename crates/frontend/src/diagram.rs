@@ -6,6 +6,8 @@
 //!        6         False
 //! ```
 
+mod difference;
+
 use std::fmt;
 use std::ops::Range;
 use std::path::Path;
@@ -17,6 +19,7 @@ use crate::diagnostic::{Paint, WIDTH, cells, shown, visible};
 use crate::expectations::UNIT;
 use crate::highlight::{Class, highlight};
 use crate::observe::{Mark, MarkKind};
+use difference::{Change, Difference, differences};
 
 const TAB: &str = "    ";
 
@@ -28,6 +31,12 @@ const COMPARED: usize = WIDTH / 2;
 
 /// How much that both sides share is shown before they differ.
 const SHARED: usize = WIDTH / 4;
+
+/// Paths up to this wide have what differs in one column.
+const ALIGNED: usize = WIDTH / 3;
+
+/// More differences than this are counted.
+const LISTED: usize = 10;
 
 const NOT_EVALUATED: &str = "(not evaluated)";
 
@@ -289,47 +298,129 @@ impl Line {
     }
 }
 
-/// Two long values are hard to tell apart in place, so show them from just
-/// before their first difference.
+/// Two long values are hard to tell apart in place, so list the parts that
+/// differ, or show both from just before their first difference.
 fn write_difference(
     f: &mut fmt::Formatter<'_>,
     left: &str,
     right: &str,
     paint: Paint,
 ) -> fmt::Result {
-    if left == right || cells(left).max(cells(right)) <= COMPARED {
+    if left == right {
+        return write!(f, "\n\nBoth sides print the same.");
+    }
+    if cells(left).max(cells(right)) <= COMPARED {
         return Ok(());
     }
-    let shared = left
-        .chars()
-        .zip(right.chars())
-        .take_while(|(left, right)| left == right)
-        .count();
-    let room = WIDTH - "right: ".len();
+    let found = differences(left, right).unwrap_or_default();
+    let is_whole = |difference: &Difference<'_>| {
+        difference.path.is_empty() && matches!(difference.change, Change::Changed { .. })
+    };
+    if found.is_empty() || found.iter().any(is_whole) {
+        writeln!(f)?;
+        return write_windows(f, left, right, "", paint);
+    }
+    write!(f, "\n\n{}", paint.with(DIM, "left → right"))?;
+    let listed = &found[..found.len().min(LISTED)];
+    let column = (listed.iter())
+        .map(|difference| cells(&difference.path) + 2)
+        .filter(|&width| width <= ALIGNED)
+        .max()
+        .unwrap_or(0);
+    for difference in listed {
+        write_part(f, difference, column, paint)?;
+    }
+    match found.len() - listed.len() {
+        0 => Ok(()),
+        1 => write!(f, "\n{}", paint.with(DIM, "and 1 more")),
+        more => write!(f, "\n{}", paint.with(DIM, format!("and {more} more"))),
+    }
+}
+
+/// What differs begins at `column`, unless the path to it is longer.
+fn write_part(
+    f: &mut fmt::Formatter<'_>,
+    difference: &Difference<'_>,
+    column: usize,
+    paint: Paint,
+) -> fmt::Result {
+    let path = &difference.path;
+    let label = if path.is_empty() {
+        String::new()
+    } else {
+        format!("{path}: ")
+    };
+    let used = cells(&label).max(column);
+    let space = " ".repeat(used - cells(&label));
+    let (value, remark) = match difference.change {
+        Change::Changed { left, right } => {
+            if used + cells(left) + cells(" → ") + cells(right) > WIDTH {
+                write!(f, "\n{path}:")?;
+                return write_windows(f, left, right, "  ", paint);
+            }
+            let (left, right) = (highlighted(left, paint), highlighted(right, paint));
+            let arrow = paint.with(DIM, "→");
+            return write!(f, "\n{label}{space}{left} {arrow} {right}");
+        }
+        Change::OnlyLeft(value) => (value, "(only on the left)"),
+        Change::OnlyRight(value) => (value, "(only on the right)"),
+    };
+    let room = WIDTH.saturating_sub(used + 1 + remark.len()).max(SHARED);
+    let value = highlighted(&cut(value, room), paint);
+    let remark = paint.with(DIM, remark);
+    write!(f, "\n{label}{space}{value} {remark}")
+}
+
+/// Both values, from just before their first difference.
+fn write_windows(
+    f: &mut fmt::Formatter<'_>,
+    left: &str,
+    right: &str,
+    indent: &str,
+    paint: Paint,
+) -> fmt::Result {
+    let pairs = left.chars().zip(right.chars());
+    let shared = pairs.take_while(|(left, right)| left == right).count();
+    let room = WIDTH - "right: ".len() - indent.len();
     // A shared start that fits with what follows is shown whole.
     let skipped = if cells(left).max(cells(right)) <= room {
         0
     } else {
         shared.saturating_sub(SHARED)
     };
-    let window = |text: &str| {
-        let before = if skipped > 0 { "…" } else { "" };
-        let rest: String = text.chars().skip(skipped).collect();
-        cut(&format!("{before}{rest}"), room)
-    };
-    let (left, right) = (window(left), window(right));
-    let same: String = left
-        .chars()
-        .take(shared - skipped + usize::from(skipped > 0))
-        .collect();
+    let before = if skipped > 0 { "…" } else { "" };
+    let same: String = left.chars().skip(skipped).take(shared - skipped).collect();
+    let left = highlighted_from(left, skipped, room - cells(before), paint);
+    let right = highlighted_from(right, skipped, room - cells(before), paint);
     write!(
         f,
-        "\n\nleft:  {}\nright: {}\n       {}{}",
-        highlighted(&left, paint),
-        highlighted(&right, paint),
-        " ".repeat(cells(&same)),
+        "\n{indent}left:  {before}{left}\n{indent}right: {before}{right}\n{indent}       {}{}",
+        " ".repeat(cells(before) + cells(&same)),
         paint.with(FAIL, "^"),
     )
+}
+
+/// `code` without its first characters, cut to `width`, in the colours it has
+/// as a whole.
+fn highlighted_from(code: &str, mut skipped: usize, width: usize, paint: Paint) -> String {
+    let rest: String = code.chars().skip(skipped).collect();
+    let fitting = cut(&rest, width);
+    let is_cut = fitting != rest;
+    let mut left = fitting.chars().count() - usize::from(is_cut);
+    let mut shown = String::new();
+    for (class, text) in highlight(code) {
+        let length = text.chars().count();
+        let text: String = text.chars().skip(skipped).take(left).collect();
+        skipped = skipped.saturating_sub(length);
+        left -= text.chars().count();
+        if !text.is_empty() {
+            shown.push_str(&painted(class, &text, paint));
+        }
+    }
+    if is_cut {
+        shown.push('…');
+    }
+    shown
 }
 
 /// `text`, or as much of it as fits before an ellipsis.
@@ -360,10 +451,12 @@ const DIM: &str = "90";
 fn highlighted(code: &str, paint: Paint) -> String {
     highlight(code)
         .into_iter()
-        .map(|(class, text)| {
-            class.map_or_else(|| text.to_owned(), |class| paint.with(style(class), text))
-        })
+        .map(|(class, text)| painted(class, text, paint))
         .collect()
+}
+
+fn painted(class: Option<Class>, text: &str, paint: Paint) -> String {
+    class.map_or_else(|| text.to_owned(), |class| paint.with(style(class), text))
 }
 
 const fn style(class: Class) -> &'static str {
