@@ -3,6 +3,7 @@
 //! (2010). See docs/ranges.md.
 
 use crate::Bounds;
+use crate::packs::PACK;
 
 /// Use a signed type wide enough for differences of naturals below `2^64`.
 pub(super) type Bound = i128;
@@ -27,52 +28,110 @@ impl Constraint {
     }
 }
 
-/// An interval for each value, and for each two which is the smaller,
-/// held as differences with a variable that is always zero.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Of the most `x - y` can be, for two values, only the sign is kept: -1
+/// where `x` is the smaller, 0 where the two may be equal, and this where
+/// neither is known.
+const UNORDERED: i8 = 1;
+
+/// An interval for each value, and for each two which is the smaller. The
+/// intervals are differences with a variable that is always zero, which is
+/// variable 0 in here, before the values.
+#[derive(Clone, Debug)]
 pub(super) struct Orders {
-    side: usize,
-    entries: Vec<Bound>,
+    /// By value: the most that zero minus the value can be.
+    below: Vec<Bound>,
+    /// By value: the most the value can be.
+    above: Vec<Bound>,
+    /// By two values, the first's row at a time.
+    signs: Vec<i8>,
     empty: bool,
+    /// The values whose interval may have changed since [`Self::settle`],
+    /// which says nothing of what holds.
+    moved: u128,
+}
+
+const _: () = assert!(PACK <= 128, "`moved` has a bit for each value of a pack");
+
+impl PartialEq for Orders {
+    fn eq(&self, other: &Self) -> bool {
+        self.empty == other.empty
+            && self.below == other.below
+            && self.above == other.above
+            && self.signs == other.signs
+    }
+}
+
+impl Eq for Orders {}
+
+fn sign(bound: Bound) -> i8 {
+    i8::from(bound > 0) - i8::from(bound < 0)
+}
+
+fn widest(sign: i8) -> Bound {
+    if sign >= UNORDERED {
+        INFINITE
+    } else {
+        Bound::from(sign)
+    }
 }
 
 impl Orders {
+    /// How many variables there are, zero among them.
+    const fn side(&self) -> usize {
+        self.below.len() + 1
+    }
+
+    const fn place(&self, x: usize, y: usize) -> usize {
+        x * self.below.len() + y
+    }
+
     fn between(&self, from: usize, to: usize) -> Bound {
-        self.entries[from * self.side + to]
-    }
-
-    fn put(&mut self, from: usize, to: usize, bound: Bound) {
-        self.entries[from * self.side + to] = bound;
-    }
-
-    const fn order(bound: Bound) -> Bound {
-        match bound.signum() {
-            -1 => -1,
-            0 => 0,
-            _ => INFINITE,
+        match (from, to) {
+            _ if from == to => 0,
+            (0, value) => self.below[value - 1],
+            (value, 0) => self.above[value - 1],
+            (x, y) => widest(self.signs[self.place(x - 1, y - 1)]),
         }
     }
 
-    const fn accepted(from: usize, to: usize, bound: Bound) -> Bound {
-        if from != 0 && to != 0 && from != to {
-            Self::order(bound)
-        } else {
-            bound
+    /// Hold that `value` is `-bound` or more.
+    fn raise(&mut self, value: usize, bound: Bound) {
+        if bound < self.below[value] {
+            self.below[value] = bound;
+            self.moved |= Self::bit(value);
         }
     }
 
-    fn project(&mut self) {
-        for from in 1..self.side {
-            for to in 1..self.side {
-                if from != to {
-                    self.put(from, to, Self::order(self.between(from, to)));
-                }
-            }
+    /// Hold that `value` is `bound` or less.
+    fn lower(&mut self, value: usize, bound: Bound) {
+        if bound < self.above[value] {
+            self.above[value] = bound;
+            self.moved |= Self::bit(value);
         }
     }
 
-    fn feasible(&self) -> bool {
-        (0..self.side).all(|at| self.between(at, at) >= 0)
+    /// The bit of `value` in `moved`, which only a pack needs.
+    fn bit(value: usize) -> u128 {
+        let place = u32::try_from(value).ok();
+        place.and_then(|at| 1_u128.checked_shl(at)).unwrap_or(0)
+    }
+
+    /// The values whose interval may have changed, in order.
+    pub(super) fn moved(&self) -> impl Iterator<Item = usize> + use<> {
+        let mut left = self.moved;
+        std::iter::from_fn(move || {
+            let value = left.trailing_zeros();
+            left &= left.wrapping_sub(1);
+            (value < u128::BITS).then(|| usize::try_from(value).expect("a place in a pack"))
+        })
+    }
+
+    pub(super) const fn is_settled(&self) -> bool {
+        self.moved == 0
+    }
+
+    pub(super) const fn settle(&mut self) {
+        self.moved = 0;
     }
 
     fn sharpen(&mut self, from: usize, to: usize, bound: Bound) -> bool {
@@ -87,78 +146,70 @@ impl Orders {
             self.empty = true;
             return false;
         }
-        // No path from `to` back to itself is shorter than none, so its own
-        // row stays as it is read here.
-        let mut reach = Vec::with_capacity(self.side);
-        self.reach(to, &mut reach);
-        for (source, row) in self.entries.chunks_exact_mut(self.side).enumerate() {
-            if row[from] >= INFINITE {
+        // No path from `to` back to itself is shorter than none, so what it
+        // reaches stays as it is read here.
+        let last_zero = self.between(to, 0);
+        let count = self.below.len();
+        let reached: Vec<(usize, Bound)> = (0..count)
+            .map(|value| (value, self.between(to, value + 1)))
+            .filter(|&(_, last)| last < INFINITE)
+            .collect();
+        let first = self.between(0, from);
+        if first < INFINITE {
+            for &(value, last) in &reached {
+                self.raise(value, first + bound + last);
+            }
+        }
+        for source in 0..count {
+            let first = self.between(source + 1, from);
+            if first >= INFINITE {
                 continue;
             }
-            let first = row[from] + bound;
-            for &(destination, last) in &reach {
-                let found = Self::accepted(source, destination, first + last);
-                row[destination] = row[destination].min(found);
+            if last_zero < INFINITE {
+                self.lower(source, first + bound + last_zero);
+            }
+            let row = &mut self.signs[source * count..][..count];
+            for &(value, last) in &reached {
+                if value != source {
+                    row[value] = row[value].min(sign(first + bound + last));
+                }
             }
         }
         true
     }
 
-    /// Replace `reach` with each value a bound relates `from` to, and it.
-    fn reach(&self, from: usize, reach: &mut Vec<(usize, Bound)>) {
-        let row = &self.entries[from * self.side..][..self.side];
-        reach.clear();
-        reach.extend(
-            row.iter()
-                .copied()
-                .enumerate()
-                .filter(|&(_, last)| last < INFINITE),
-        );
-    }
-
     /// Hold a value related to nothing yet, and what its bounds say of the
     /// others.
-    pub(super) fn introduce(&mut self, variable: usize, bounds: Bounds) {
-        let at = variable + 1;
-        self.put(0, at, -Bound::from(bounds.low));
+    pub(super) fn introduce(&mut self, value: usize, bounds: Bounds) {
+        self.below[value] = -Bound::from(bounds.low);
         if let Some(high) = bounds.high {
-            self.put(at, 0, Bound::from(high));
+            self.above[value] = Bound::from(high);
         }
-        for other in 1..self.side {
-            if other == at {
+        self.moved |= Self::bit(value);
+        for other in 0..self.below.len() {
+            if other == value {
                 continue;
             }
-            let lower = self.between(0, other);
-            if lower < INFINITE
+            if self.below[other] < INFINITE
                 && let Some(high) = bounds.high
             {
-                self.put(
-                    at,
-                    other,
-                    Self::accepted(at, other, lower + Bound::from(high)),
-                );
+                let at = self.place(value, other);
+                self.signs[at] = sign(self.below[other] + Bound::from(high));
             }
-            let upper = self.between(other, 0);
-            if upper < INFINITE {
-                self.put(
-                    other,
-                    at,
-                    Self::accepted(other, at, upper - Bound::from(bounds.low)),
-                );
+            if self.above[other] < INFINITE {
+                let at = self.place(other, value);
+                self.signs[at] = sign(self.above[other] - Bound::from(bounds.low));
             }
         }
     }
 
-    pub(super) fn top(variables: usize) -> Self {
-        let side = variables + 1;
-        let mut entries = vec![INFINITE; side * side];
-        for at in 0..side {
-            entries[at * side + at] = 0;
-        }
+    pub(super) fn top(values: usize) -> Self {
         Self {
-            side,
-            entries,
+            below: vec![INFINITE; values],
+            above: vec![INFINITE; values],
+            signs: vec![UNORDERED; values * values],
             empty: false,
+            moved: 0,
         }
     }
 
@@ -167,10 +218,8 @@ impl Orders {
         self.between(x + 1, y + 1)
     }
 
-    pub(super) fn bounds(&self, variable: usize) -> Bounds {
-        let at = variable + 1;
-        let lo = self.between(0, at);
-        let hi = self.between(at, 0);
+    pub(super) fn bounds(&self, value: usize) -> Bounds {
+        let (lo, hi) = (self.below[value], self.above[value]);
         let low = u64::try_from((-lo).max(0)).unwrap_or(u64::MAX);
         if hi < 0 || hi < Bound::from(low) {
             return Bounds::NOTHING;
@@ -181,12 +230,12 @@ impl Orders {
         }
     }
 
-    pub(super) fn forget(&mut self, variable: usize) {
-        let at = variable + 1;
-        for other in 0..self.side {
-            if at != other {
-                self.put(other, at, INFINITE);
-                self.put(at, other, INFINITE);
+    pub(super) fn forget(&mut self, value: usize) {
+        self.below[value] = INFINITE;
+        self.above[value] = INFINITE;
+        for other in 0..self.below.len() {
+            for at in [self.place(value, other), self.place(other, value)] {
+                self.signs[at] = UNORDERED;
             }
         }
     }
@@ -203,7 +252,7 @@ impl Orders {
             && most.abs() == 1
         {
             // Use the shift once to transfer order (x < y gives x + 1 <= y).
-            // Only the projected facts are retained in the matrix.
+            // Only the projected facts are kept.
             return self.sharpen(fresh + 1, from + 1, most)
                 && self.sharpen(from + 1, fresh + 1, -least);
         }
@@ -212,7 +261,7 @@ impl Orders {
     }
 
     pub(super) fn add(&mut self, Constraint { x, y, bound }: Constraint) -> bool {
-        self.sharpen(x + 1, y + 1, Self::order(bound))
+        self.sharpen(x + 1, y + 1, widest(sign(bound)))
     }
 
     pub(super) fn narrow(&mut self, variable: usize, bounds: Bounds) -> bool {
@@ -227,44 +276,115 @@ impl Orders {
         constraints.iter().all(|&constraint| self.add(constraint))
     }
 
+    /// Hold a relation without what follows from it, which
+    /// [`Self::close`] finds.
     pub(super) fn assume(&mut self, Constraint { x, y, bound }: Constraint) {
-        let bound = Self::order(bound);
-        if bound < self.get(x, y) {
-            self.put(x + 1, y + 1, bound);
-        }
+        let at = self.place(x, y);
+        self.signs[at] = self.signs[at].min(sign(bound));
     }
 
+    /// Find all that follows from what is held. Differences between values
+    /// count in full on the way, and are only then projected to orders.
     pub(super) fn close(&mut self) -> bool {
-        let mut reach = Vec::with_capacity(self.side);
-        for via in 0..self.side {
-            self.reach(via, &mut reach);
-            for row in self.entries.chunks_exact_mut(self.side) {
+        let side = self.side();
+        let mut entries: Vec<Bound> = (0..side * side)
+            .map(|at| self.between(at / side, at % side))
+            .collect();
+        let mut reached = Vec::with_capacity(side);
+        for via in 0..side {
+            reached.clear();
+            let row = entries[via * side..][..side].iter().copied().enumerate();
+            reached.extend(row.filter(|&(_, last)| last < INFINITE));
+            for row in entries.chunks_exact_mut(side) {
                 let first = row[via];
                 if first < INFINITE {
-                    for &(to, last) in &reach {
+                    for &(to, last) in &reached {
                         row[to] = row[to].min(first + last);
                     }
                 }
             }
-            if !self.feasible() {
+            if (0..side).any(|at| entries[at * side + at] < 0) {
                 self.empty = true;
                 return false;
             }
         }
-        self.project();
+        for value in 0..self.below.len() {
+            self.raise(value, entries[value + 1]);
+            let row = &entries[(value + 1) * side..][..side];
+            self.lower(value, row[0]);
+            for (other, &bound) in row[1..].iter().enumerate() {
+                if other != value {
+                    let at = self.place(value, other);
+                    self.signs[at] = self.signs[at].min(sign(bound));
+                }
+            }
+        }
         true
     }
 
     pub(super) fn join(&mut self, other: &Self) {
-        if self.empty {
-            self.clone_from(other);
+        if self.empty || other.empty {
+            if self.empty {
+                self.clone_from(other);
+            }
+            self.moved = u128::MAX;
             return;
         }
-        if other.empty {
-            return;
-        }
-        for (stored, other) in self.entries.iter_mut().zip(&other.entries) {
+        self.moved |= other.moved;
+        let widen = |stored: &mut [Bound], other: &[Bound]| {
+            for (stored, other) in stored.iter_mut().zip(other) {
+                *stored = (*stored).max(*other);
+            }
+        };
+        widen(&mut self.below, &other.below);
+        widen(&mut self.above, &other.above);
+        for (stored, other) in self.signs.iter_mut().zip(&other.signs) {
             *stored = (*stored).max(*other);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Constraint, INFINITE, Orders};
+    use crate::Bounds;
+
+    /// Three values of which the first two are below ten, as nothing has
+    /// changed yet.
+    fn settled() -> Orders {
+        let mut orders = Orders::top(3);
+        for (value, high) in [(0, Some(9)), (1, Some(9)), (2, None)] {
+            orders.introduce(value, Bounds { low: 0, high });
+        }
+        orders.settle();
+        orders
+    }
+
+    #[test]
+    fn names_only_the_values_whose_bounds_moved() {
+        let mut orders = settled();
+        assert!(orders.add(Constraint::difference(2, 0, 0)));
+        assert_eq!(orders.moved().collect::<Vec<_>>(), [2]);
+        assert_eq!(orders.bounds(2).high, Some(9));
+        orders.settle();
+        assert!(orders.add(Constraint::difference(0, 1, -1)));
+        assert_eq!(orders.moved().collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(orders.get(2, 1), -1);
+        assert_eq!(orders.get(1, 2), INFINITE);
+    }
+
+    #[test]
+    fn names_every_value_after_joining_what_cannot_be() {
+        let (mut orders, mut never) = (settled(), settled());
+        assert!(!never.narrow(
+            0,
+            Bounds {
+                low: 10,
+                high: None
+            }
+        ));
+        orders.join(&never);
+        assert_eq!(orders.moved().take(3).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(orders, settled());
     }
 }

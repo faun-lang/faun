@@ -11,7 +11,7 @@ use super::numeric::{
 };
 
 /// Larger packs would make relational closure too expensive.
-const PACK: usize = 96;
+pub(super) const PACK: usize = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PackPosition {
