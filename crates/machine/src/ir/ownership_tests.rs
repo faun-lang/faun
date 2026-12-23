@@ -2,7 +2,8 @@
 use num_bigint::BigUint;
 
 use super::evaluate::{Evaluation, Host, HostResult, Memory};
-use super::test_support::{no_live_objects, word};
+use super::ownership::owned_parameters;
+use super::test_support::{CELLS, no_live_objects, program, settled, word};
 use super::*;
 use crate::{ir, targets};
 
@@ -178,4 +179,106 @@ fn balances_claims_across_packed_boundaries() {
             }
         }
     }
+}
+
+/// Return the tag of a new cell that stores `cell`, which consumes it.
+fn store(b: &mut Builder, cell: ValueId) {
+    let holding = b.shape(&[Class::Cell(CELLS)]);
+    let stored = b.cell(CELLS, 1, holding, &[cell]);
+    let tag = b.cell_tag(stored);
+    b.ret(&[tag]);
+}
+
+/// Return the tag of `cell`, which borrows it.
+fn read(b: &mut Builder, cell: ValueId) {
+    let tag = b.cell_tag(cell);
+    b.ret(&[tag]);
+}
+
+/// Every caller is declared before the function it calls, so a sweep in
+/// declaration order would learn of one owned parameter at a time.
+#[test]
+fn ownership_reaches_the_first_caller_of_a_deep_chain() {
+    let cell = Class::Cell(CELLS);
+    for owns in [false, true] {
+        let (mut p, main) = program("main");
+        let chain: Vec<_> = (0..64)
+            .map(|at| p.declare(&format!("link{at}"), &[cell], &[Class::Word]))
+            .collect();
+        p.define(main, |b, _| {
+            let nothing = b.shape(&[]);
+            let cell = b.cell(CELLS, 0, nothing, &[]);
+            let result = b.call(chain[0], &[cell]);
+            b.ret(&result);
+        });
+        for callers in chain.windows(2) {
+            p.define(callers[0], |b, args| {
+                let result = b.call(callers[1], args);
+                b.ret(&result);
+            });
+        }
+        p.define(chain[63], |b, args| {
+            if owns {
+                store(b, args[0]);
+            } else {
+                read(b, args[0]);
+            }
+        });
+        let owned = owned_parameters(&p);
+        assert!(chain.iter().all(|link| owned[link.index()] == [owns]));
+        assert_eq!(settled(&p, |_| {}), [u8::from(owns).into()]);
+    }
+}
+
+/// `function` passes its cells to `next` until its count runs out, adding
+/// one each time, and then returns what `end` makes of them.
+fn count_down(
+    p: &mut Program,
+    function: FunctionId,
+    next: FunctionId,
+    end: impl FnOnce(&mut Builder, &[ValueId]) -> ValueId,
+) {
+    p.define(function, |b, args| {
+        let zero = b.constant(Class::Word, 0);
+        let done = b.compare(Relation::Equal, args[2], zero);
+        b.exit_if(done, |b| {
+            let result = end(b, &args[..2]);
+            b.ret(&[result]);
+        });
+        let one = b.constant(Class::Word, 1);
+        let less = b.binary(Binary::Sub, args[2], one);
+        let result = b.call_one(next, &[args[0], args[1], less]);
+        let result = b.binary(Binary::Add, result, one);
+        b.ret(&[result]);
+    });
+}
+
+/// `first`, `second` and `third` call each other in turn, none in tail
+/// position, and only `third` passes a cell on to be stored. All of them own
+/// that cell, and none the other, which they only read.
+#[test]
+fn ownership_goes_round_functions_calling_each_other() {
+    let cell = Class::Cell(CELLS);
+    let (mut p, main) = program("main");
+    let [first, second, third] = ["first", "second", "third"]
+        .map(|name| p.declare(name, &[cell, cell, Class::Word], &[Class::Word]));
+    let storing = p.declare("storing", &[cell], &[Class::Word]);
+    p.define(storing, |b, args| store(b, args[0]));
+    count_down(&mut p, first, second, |b, cells| b.cell_tag(cells[1]));
+    count_down(&mut p, second, third, |b, cells| b.cell_tag(cells[1]));
+    count_down(&mut p, third, first, |b, cells| {
+        b.call_one(storing, &cells[..1])
+    });
+    p.define(main, |b, _| {
+        let nothing = b.shape(&[]);
+        let cells = [0, 1].map(|tag| b.cell(CELLS, tag, nothing, &[]));
+        let steps = b.constant(Class::Word, 5);
+        let result = b.call(first, &[cells[0], cells[1], steps]);
+        b.ret(&result);
+    });
+    let owned = owned_parameters(&p);
+    for function in [first, second, third] {
+        assert_eq!(owned[function.index()], [true, false, false]);
+    }
+    assert_eq!(settled(&p, |_| {}), [6u8.into()]);
 }
