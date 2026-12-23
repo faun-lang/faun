@@ -23,26 +23,24 @@ pub(super) fn hoisted(body: d::Body, fresh: &mut u32, symbols: &Symbols) -> d::B
 /// Export branch assignments read by later bindings. An `if` or match that
 /// always continues returns its value and its live assignments together.
 pub(super) fn exported(mut body: d::Body) -> d::Body {
-    let mut read = HashSet::default();
-    let reads = |expression: &Expr, read: &mut HashSet<LocalId>| {
+    let read_by = |expression: &Expr| {
+        let mut read = Vec::new();
         expression.for_each_within(&mut |inner| {
             if let ExprKind::Local(local) = inner.kind {
-                read.insert(local);
+                read.push(local);
             }
         });
+        read
     };
-    reads(&body.result, &mut read);
-    let mut after = vec![HashSet::default(); body.bindings.len()];
-    for (at, binding) in body.bindings.iter().enumerate().rev() {
-        after[at].clone_from(&read);
-        reads(&binding.value, &mut read);
+    let mut after: HashSet<LocalId> = read_by(&body.result).into_iter().collect();
+    let mut bindings = Vec::with_capacity(body.bindings.len());
+    for binding in body.bindings.into_iter().rev() {
+        let read = read_by(&binding.value);
+        bindings.push(export_binding(binding, &after));
+        after.extend(read);
     }
-    body.bindings = body
-        .bindings
-        .into_iter()
-        .zip(after)
-        .map(|(binding, after)| export_binding(binding, &after))
-        .collect();
+    bindings.reverse();
+    body.bindings = bindings;
     body
 }
 
