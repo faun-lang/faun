@@ -554,6 +554,10 @@ impl Checker<'_> {
             .infer
             .unify(join_ty, early_return_ty)
             .map_err(|_| {
+                if self.is_expectation(join) {
+                    return PassError::at(module, span, "`?` cannot return early from an `expect`")
+                        .help("compare the whole `Result`: `result.map(f) == Ok(value)`");
+                }
                 PassError::at(
                     module,
                     span,

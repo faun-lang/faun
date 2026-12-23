@@ -370,11 +370,17 @@ impl Checker<'_> {
             return (!self.is_float(to) && self.has_method(from, "integer_part"))
                 .then(|| Conversion::method(help, "integer_part()", Fit::Partial));
         }
+        // `abs` would fit the types and hide a mistake: a position below zero
+        // would name another element.
         if to == self.prelude.nat {
-            let help = "take its absolute value";
-            return self
-                .has_method(from, "abs")
-                .then(|| Conversion::method(help, "abs()", Fit::Lossy));
+            return self.has_method(to, &format!("from_{suffix}")).then(|| {
+                let function = format!("{target}.from_{suffix}");
+                Conversion::call(
+                    "convert it, which returns a `Result`",
+                    &function,
+                    Fit::Partial,
+                )
+            });
         }
         let bits = target.trim_start_matches(char::is_alphabetic);
         let help = format!("keep its low {bits} bits");

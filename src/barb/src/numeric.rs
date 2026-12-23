@@ -452,7 +452,8 @@ impl Numeric {
     }
 }
 
-fn counts(program: &Program, ty: TypeId) -> bool {
+/// Whether `ty` is one number, however many constructors wrap it.
+pub(super) fn counts(program: &Program, ty: TypeId) -> bool {
     matches!(shape(program, unwrapped(program, ty)), Shape::Spine { .. })
 }
 

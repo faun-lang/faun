@@ -7,7 +7,8 @@
 
 package {
   uses: {
-    heap: "../../heap/src/heap"
+    heap: "../../heap/src/heap",
+    unionfind: "../../unionfind/src/unionfind"
   }
 }
 

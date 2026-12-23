@@ -1,0 +1,5 @@
+inserted : List(Nat) -> List(Nat)
+inserted(xs) -> xs.insert(0, 3)
+
+misspelled : List(Nat) -> Bool
+misspelled(xs) -> xs.contain(3)
