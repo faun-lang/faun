@@ -12,7 +12,9 @@ macro_rules! __index {
         $vis struct $name($at u32);
 
         impl $crate::index::Id for $name {
+            #[inline]
             fn at(index: usize) -> Self { Self::at(index) }
+            #[inline]
             fn index(self) -> usize { self.index() }
         }
 
@@ -20,11 +22,13 @@ macro_rules! __index {
             /// # Panics
             ///
             /// If the program outgrew the four billion of these it may have.
+            #[inline]
             #[must_use]
             $at fn at(index: usize) -> Self {
                 Self(u32::try_from(index).expect("a program within 4G of these"))
             }
 
+            #[inline]
             #[must_use]
             $vis fn index(self) -> usize {
                 usize::try_from(self.0).expect("an index that fits a pointer")
@@ -36,7 +40,9 @@ macro_rules! __index {
         $vis struct $name($vis u32);
 
         impl $crate::index::Id for $name {
+            #[inline]
             fn at(index: usize) -> Self { Self::at(index) }
+            #[inline]
             fn index(self) -> usize { self.index() }
         }
 
@@ -44,11 +50,13 @@ macro_rules! __index {
             /// # Panics
             ///
             /// If the program outgrew the four billion of these it may have.
+            #[inline]
             #[must_use]
             $vis fn at(index: usize) -> Self {
                 Self(u32::try_from(index).expect("a program within 4G of these"))
             }
 
+            #[inline]
             #[must_use]
             $vis fn index(self) -> usize {
                 usize::try_from(self.0).expect("an index that fits a pointer")
