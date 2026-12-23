@@ -80,13 +80,12 @@ pub(crate) fn write(
     }
     let site = html::Site::new(&package, &pages, home);
     for page in &pages {
-        write_file(&directory.join(&page.path), &site.render(page))?;
+        write_file(&directory.join(&page.path), site.render(page))?;
     }
-    write_file(&directory.join("search-index.js"), &site.search_index())?;
-    write_file(&directory.join("style.css"), html::STYLE)?;
-    write_file(&directory.join("search.js"), html::SEARCH)?;
-    write_file(&directory.join("menu.js"), html::MENU)?;
-    write_file(&directory.join("favicon.svg"), html::ICON)?;
+    write_file(&directory.join("search-index.js"), site.search_index())?;
+    for (path, contents) in html::SHARED {
+        write_file(&directory.join(path), contents)?;
+    }
     Ok(builder.warnings.into_inner())
 }
 
@@ -300,12 +299,12 @@ fn summary(name: &str, page: &Page) -> Child {
     }
 }
 
-fn write_file(path: &Path, text: &str) -> Result<(), Diagnostic> {
+fn write_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), Diagnostic> {
     if let Some(directory) = path.parent() {
         fs::create_dir_all(directory).map_err(|error| {
             Diagnostic::new(format!("cannot create `{}`: {error}", directory.display()))
         })?;
     }
-    fs::write(path, text)
+    fs::write(path, contents)
         .map_err(|error| Diagnostic::new(format!("cannot write `{}`: {error}", path.display())))
 }

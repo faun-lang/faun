@@ -6,10 +6,13 @@ use super::definitions::Definition;
 use super::highlight::{escape, highlight};
 use super::{Links, Page, PageKind};
 
-pub(crate) const STYLE: &str = include_str!("style.css");
-pub(crate) const SEARCH: &str = include_str!("search.js");
-pub(crate) const MENU: &str = include_str!("menu.js");
-pub(crate) const ICON: &str = include_str!("favicon.svg");
+/// The files every page shares, each by its path from the site's root.
+pub(crate) const SHARED: [(&str, &[u8]); 4] = [
+    ("style.css", include_bytes!("style.css")),
+    ("search.js", include_bytes!("search.js")),
+    ("menu.js", include_bytes!("menu.js")),
+    ("favicon.svg", include_bytes!("favicon.svg")),
+];
 
 /// What every page shares: the package's name, the pages, what links to
 /// each name, and the site the header leads back to, if any.
