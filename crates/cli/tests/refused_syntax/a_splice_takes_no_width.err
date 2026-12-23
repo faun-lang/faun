@@ -1,4 +1,4 @@
-error: a splice takes no width
+error: this `${…}` cannot have a width
  --> a_splice_takes_no_width.fn:5:28
   |
 5 | row(name, count) -> "${name:<12}${count}"

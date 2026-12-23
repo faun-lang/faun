@@ -159,9 +159,10 @@ impl Unexpected<'_> {
         let token = self.tokens[self.at];
         match token.kind {
             Kind::Error => self.unreadable(token),
-            Kind::MissingExponentDigits => {
-                SyntaxError::new(token.span(), literals::numeral_needs_exponent())
-            }
+            Kind::MissingExponentDigits => SyntaxError::new(
+                token.span(),
+                literals::number_needs_exponent(token.text(self.source)),
+            ),
             // A splice ends at its first `}` and contains no quote, so that a
             // string is read without reading the code inside it.
             Kind::Nested => SyntaxError::new(
@@ -239,7 +240,7 @@ impl Unexpected<'_> {
         let message = match text.chars().next() {
             None => return self.unterminated_string(),
             Some('\'') => return self.unreadable_character(token),
-            Some('0'..='9') => unreadable_numeral(text),
+            Some('0'..='9') => unreadable_number(text),
             Some(';') if self.ends_line_after(0) => tokens::semicolon_after_line(),
             Some(';') => tokens::semicolon_between_lines(),
             Some('`') => self.backtick(),
@@ -305,7 +306,7 @@ impl Unexpected<'_> {
         let message = if text.is_empty() {
             literals::empty_character()
         } else {
-            literals::several_characters(text)
+            literals::several_characters(text, &escaped_for_string(text))
         };
         SyntaxError::new(span, message)
     }
@@ -343,7 +344,7 @@ impl Unexpected<'_> {
         }
         let digits = self.text(-2);
         let message = if has_radix(digits) {
-            literals::decimal_in_another_base()
+            literals::decimal_in_another_base(decimal_of(digits, "").as_deref())
         } else {
             literals::decimal_needs_fraction(digits, "")
         };
@@ -358,7 +359,13 @@ impl Unexpected<'_> {
             && self.touches(-1)
             && self.text(0).starts_with(|c: char| c.is_ascii_digit())
             && has_radix(self.text(-2));
-        is_decimal.then(|| SyntaxError::new(self.span(-2, 0), literals::decimal_in_another_base()))
+        is_decimal.then(|| {
+            let decimal = decimal_of(self.text(-2), self.text(0));
+            SyntaxError::new(
+                self.span(-2, 0),
+                literals::decimal_in_another_base(decimal.as_deref()),
+            )
+        })
     }
 
     fn misplaced_section(&self) -> SyntaxError {
@@ -457,11 +464,53 @@ pub(crate) fn unclosed(open: Token, source: &str) -> SyntaxError {
     SyntaxError::new(open.span(), tokens::unclosed(open.text(source), close))
 }
 
+/// A character literal's text, written for between double quotes.
+fn escaped_for_string(text: &str) -> String {
+    let mut written = String::with_capacity(text.len());
+    let mut is_escaped = false;
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        let splices = character == '$' && characters.peek() == Some(&'{');
+        if !is_escaped && (character == '"' || splices) {
+            written.push('\\');
+        }
+        is_escaped = character == '\\' && !is_escaped;
+        written.push(character);
+    }
+    written
+}
+
+/// `1.5` for `0b1` and `1`, or `12.0` for `0x1` and `8p3`: a number in base 16
+/// or 2, whose fraction can have an exponent of 2.
+fn decimal_of(whole: &str, fraction: &str) -> Option<String> {
+    let radix = if whole.starts_with("0x") { 16 } else { 2 };
+    let (fraction, exponent) = match fraction.split_once(['p', 'P']) {
+        Some((fraction, exponent)) => (fraction, exponent.parse::<i32>().ok()?),
+        None => (fraction, 0),
+    };
+    let digits = format!("{}{fraction}", &whole[2..]);
+    // An `f64` has every number of this many digits.
+    if digits.len() > 12 {
+        return None;
+    }
+    let places = i32::try_from(fraction.len()).ok()?;
+    let digits = u32::try_from(u64::from_str_radix(&digits, radix).ok()?).ok()?;
+    let base = if radix == 16 { 16.0 } else { 2.0 };
+    let value = f64::from(digits) / f64::powi(base, places) * f64::powi(2.0, exponent);
+    value.is_finite().then(|| format!("{value:?}"))
+}
+
 fn has_radix(numeral: &str) -> bool {
     numeral.starts_with("0x") || numeral.starts_with("0b")
 }
 
-fn unreadable_numeral(text: &str) -> Message {
+fn unreadable_number(text: &str) -> Message {
+    if let Some(decimal) = octal(text) {
+        return literals::octal_number(&decimal);
+    }
+    if let Some((number, suffix)) = typed_number(text) {
+        return literals::number_with_type(number, suffix);
+    }
     let radix = match text.get(..2) {
         Some("0x") => 16,
         Some("0b") => 2,
@@ -478,13 +527,42 @@ fn unreadable_numeral(text: &str) -> Message {
         c => !c.is_digit(radix),
     };
     let Some(wrong) = digits.chars().find(is_wrong) else {
-        return literals::numeral_needs_digits(prefix);
+        return literals::number_needs_digits(prefix);
     };
     let plain = digits.replace('_', "");
     if digits.contains('_') && plain.chars().all(|c| c.is_digit(radix)) {
-        return literals::numeral_with_underscore(&format!("{prefix}{plain}"));
+        return literals::number_with_underscore(&format!("{prefix}{plain}"));
     }
-    literals::numeral_with_character(wrong)
+    literals::number_with_character(wrong)
+}
+
+/// `15` for `0o17`.
+fn octal(text: &str) -> Option<String> {
+    let digits = text.strip_prefix("0o")?;
+    let value = u64::from_str_radix(digits, 8).ok()?;
+    Some(value.to_string())
+}
+
+/// The types other languages write after a number. `f`, `L`, `u` and `n` are
+/// C's and JavaScript's.
+const NUMBER_TYPES: [&str; 20] = [
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32",
+    "f64", "f", "F", "L", "u", "U", "n",
+];
+
+/// `5` and `u8` for `5u8`, and `1.5` and `f` for `1.5f`.
+fn typed_number(text: &str) -> Option<(&str, &str)> {
+    NUMBER_TYPES
+        .into_iter()
+        .filter_map(|suffix| text.strip_suffix(suffix))
+        .map(|number| (number, &text[number.len()..]))
+        .find(|(number, _)| {
+            let ends_in_digit = number.ends_with(|c: char| c.is_ascii_digit());
+            ends_in_digit
+                && number
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'.')
+        })
 }
 
 fn index(offset: u32) -> usize {

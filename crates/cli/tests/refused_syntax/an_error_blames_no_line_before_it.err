@@ -1,10 +1,10 @@
-error: this numeral needs digits after its `e`
+error: this number needs digits after its `e`
  --> an_error_blames_no_line_before_it.fn:1:68
   |
 1 | exponent(b) -> (c = b (d, e) = (c, c) d * e) expect exponent(1) == 1expect True
   |                                                                    ^^
   |
-  = help: write the exponent: `1e2`
+  = help: write the exponent: `1e…`
 
 error: expected an expression, found `=`
  --> an_error_blames_no_line_before_it.fn:2:50

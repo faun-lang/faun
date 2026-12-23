@@ -1,4 +1,4 @@
-error: this numeral cannot contain `_`
+error: this number cannot contain `_`
  --> numerals_of_other_languages.fn:1:11
   |
 1 | grouped = 1_000
@@ -6,35 +6,36 @@ error: this numeral cannot contain `_`
   |
   = help: write the digits together: `1000`
 
-error: this numeral cannot contain `o`
+error: this number cannot be in base 8
  --> numerals_of_other_languages.fn:2:9
   |
 2 | octal = 0o17
   |         ^^^^
   |
-  = note: a numeral is written in base 10, in base 16 after `0x`, or in base 2 after `0b`
+  = help: write it in base 10: `15`
 
-error: this numeral cannot contain `G`
+error: this number cannot contain `G`
  --> numerals_of_other_languages.fn:3:15
   |
 3 | hexadecimal = 0xFG
   |               ^^^^
   |
-  = note: a numeral is written in base 10, in base 16 after `0x`, or in base 2 after `0b`
+  = note: a number is written in base 10, in base 16 after `0x`, or in base 2 after `0b`
 
-error: this numeral needs digits after `0x`
+error: this number needs digits after its `0x`
  --> numerals_of_other_languages.fn:4:10
   |
 4 | prefix = 0x
   |          ^^
 
-error: this numeral cannot contain `u`
+error: this number cannot have a type after it, `u8`
  --> numerals_of_other_languages.fn:5:12
   |
 5 | suffixed = 5u8
   |            ^^^
   |
-  = note: a numeral is written in base 10, in base 16 after `0x`, or in base 2 after `0b`
+  = note: a signature or the number's use decides its type
+  = help: remove the `u8`: `5`
 
 error: this decimal needs a digit before its `.`
  --> numerals_of_other_languages.fn:6:12
@@ -44,13 +45,14 @@ error: this decimal needs a digit before its `.`
   |
   = help: write `0.5`
 
-error: this numeral cannot contain `f`
+error: this number cannot have a type after it, `f`
  --> numerals_of_other_languages.fn:7:9
   |
 7 | float = 1.5f
   |         ^^^^
   |
-  = note: a numeral is written in base 10, in base 16 after `0x`, or in base 2 after `0b`
+  = note: a signature or the number's use decides its type
+  = help: remove the `f`: `1.5`
 
 error: this decimal needs a digit after its `.`
  --> numerals_of_other_languages.fn:8:9
