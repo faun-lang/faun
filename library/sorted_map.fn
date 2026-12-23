@@ -30,8 +30,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
 
   # Returns a map of the list's key and value pairs.
   #
-  # For a repeated key, the last occurrence determines its value. See also
-  # `insert`.
+  # When keys compare equal, the last occurrence supplies both the stored
+  # key and its value. See also `insert`.
   of_list : List((k, v)) -> SortedMap(k, v) where Ordered(k)
   of_list(entries) -> entries.fold(Tip, |built, (key, value)| insert(built, key, value))
   expect SortedMap.of_list([(2, "b"), (1, "a"), (2, "c")]).to_list()
@@ -100,10 +100,10 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   expect SortedMap.of_list([(2, "b"), (1, "a"), (3, "c")]).first() == Ok((1, "a"))
   expect SortedMap.empty.first().is_error()
 
-  # Returns the map with the key bound to the value, replacing any earlier
-  # value.
+  # Returns the map with the key bound to the value.
   #
-  # See also `update` and `update_or`.
+  # If the key compares equal to a stored key, replaces both that key and
+  # its value. See also `update` and `update_or`.
   insert : (SortedMap(k, v), k, v) -> SortedMap(k, v) where Ordered(k)
   insert(Tip, key, value) -> Bin(Tip, key, value, Tip, 1)
   insert(Bin(left, found, existing, right, depth), key, value) ->
@@ -114,8 +114,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
 
   # Returns the map with a function applied to the value bound to the key.
   #
-  # A missing key leaves the map unchanged. Use `update_or` to bind a
-  # missing key.
+  # On a match, stores the supplied key in place of the old one. A missing
+  # key leaves the map unchanged. Use `update_or` to bind a missing key.
   update : (SortedMap(k, v), k, v -> v) -> SortedMap(k, v) where Ordered(k)
   update(Tip, _, _) -> Tip
   update(Bin(left, found, value, right, depth), key, change) -> key.compare(found) is (
@@ -138,7 +138,7 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # Returns the map with `key` bound to `change(value)` if the key exists
   # or to `change(missing)` if it is absent.
   #
-  # See also `update`.
+  # In either case, the entry stores the supplied key. See also `update`.
   update_or : (SortedMap(k, v), k, v, v -> v) -> SortedMap(k, v) where Ordered(k)
   update_or(map, key, missing, change) ->
     if contains(map, key) then update(map, key, change)
