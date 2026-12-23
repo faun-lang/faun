@@ -42,6 +42,7 @@ impl<'a> Checker<'a> {
             untyped: Untyped::default(),
             names: TypeNames::new(symbols),
             work: InferenceWork::default(),
+            survey: None,
         };
         let mut errors = PassErrors::default();
         for data in program.data.values() {

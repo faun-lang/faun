@@ -316,7 +316,7 @@ pub(super) fn resolve_constraint(
             name, arguments, ..
         } => {
             let spelling = symbols.intern(name.text(source));
-            let binding = scope.use_type(spelling).ok_or_else(|| {
+            let binding = scope.use_type(*name, spelling).ok_or_else(|| {
                 error(
                     module,
                     name.0,
@@ -472,7 +472,7 @@ fn resolve_type(
                     ))
                 }
             } else {
-                let binding = scope.use_type(spelling).ok_or_else(|| {
+                let binding = scope.use_type(name, spelling).ok_or_else(|| {
                     super::suggestions::unknown_type(module, name, source, scope, symbols)
                 })?;
                 // A constraint alias is no type at all, which expansion reports.

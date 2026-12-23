@@ -14,6 +14,7 @@ pub use library::{standard_snapshot, use_standard_snapshot};
 use modules::LoadedProgram;
 use packages::Packages;
 use platform::DebugMode;
+use resolve::uses::Recorder;
 use warnings::Warnings;
 
 mod analysis;
@@ -59,6 +60,7 @@ pub mod source;
 mod specialize;
 mod spelling;
 mod standard;
+pub mod survey;
 pub mod symbol;
 pub mod typed;
 mod unimported;
@@ -75,6 +77,7 @@ pub use faun_syntax::highlight;
 pub use modules::ModuleId;
 pub use parse::{ParseError, parse, parse_in, parse_module};
 pub use platform::Platform;
+pub use resolve::uses;
 pub use source::{Source, SourceId, Sources};
 pub use symbol::{Symbol, Symbols};
 
@@ -369,13 +372,14 @@ pub struct ResolvedProgram {
 /// # Errors
 /// Reports missing declarations, duplicate declarations or unresolved names.
 pub fn resolve(loaded: LoadedProgram) -> Result<ResolvedProgram, Diagnostic> {
-    resolve_after(loaded, Names::default(), DebugMode::Disabled)
+    resolve_after(loaded, Names::default(), DebugMode::Disabled, None)
 }
 
 fn resolve_after(
     mut loaded: LoadedProgram,
     mut names: Names,
     debug: DebugMode,
+    recorders: Option<&mut Vec<Recorder>>,
 ) -> Result<ResolvedProgram, Diagnostic> {
     let prelude = match names.prelude {
         Some(prelude) => prelude,
@@ -395,6 +399,7 @@ fn resolve_after(
         &implicit,
         &mut names.sites,
         &mut warnings,
+        recorders,
     )?;
     let mut cx = Context {
         sources: loaded.sources,

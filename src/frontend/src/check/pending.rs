@@ -341,6 +341,10 @@ impl Checker<'_> {
         finish: Finish<'_>,
     ) -> Result<(), PassError> {
         let finished = self.settle_pending(marks, finish);
+        if self.survey.is_some() {
+            self.settle_rest(marks, finish, finished);
+            return Ok(());
+        }
         self.stored_function(marks.function_inputs)?;
         finished
     }
@@ -373,7 +377,11 @@ impl Checker<'_> {
     }
 
     /// [`Self::finish_pending`]'s settling, before what it built is looked at.
-    fn settle_pending(&mut self, marks: Marks, finish: Finish<'_>) -> Result<(), PassError> {
+    pub(super) fn settle_pending(
+        &mut self,
+        marks: Marks,
+        finish: Finish<'_>,
+    ) -> Result<(), PassError> {
         let (pass, open) = match finish {
             Finish::Binding => (Pass::Waiting, HashSet::default()),
             Finish::Signed => (Pass::Choosing, HashSet::default()),

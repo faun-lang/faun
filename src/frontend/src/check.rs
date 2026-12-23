@@ -158,6 +158,7 @@ mod pending;
 mod precedence;
 mod private_fields;
 mod render;
+mod survey;
 mod ty;
 mod unify;
 mod unimported;
@@ -168,6 +169,9 @@ use component_bounds::{ComponentUse, RequiredBound};
 use components::{RequiredMembers, binary_member, components, names_used, unary_member};
 use joins::{Join, JoinConstraint, JoinKind, PendingJoinInput};
 use render::{TypeNames, TypePair, show, show_pair};
+use survey::Survey;
+pub use survey::{Member, Surveyed};
+pub(crate) use survey::{Selected, survey};
 
 /// `ty` as a program writes it.
 pub(crate) fn written(ty: Ty, symbols: &Symbols) -> String {
@@ -778,6 +782,8 @@ struct Checker<'a> {
     untyped: Untyped,
     names: TypeNames<'a>,
     work: InferenceWork<'a>,
+    /// Present only in a survey, which errors do not stop.
+    survey: Option<Survey>,
 }
 
 #[derive(Default)]

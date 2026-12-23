@@ -13,7 +13,7 @@ use crate::pass_errors::PassErrors;
 type Methods = HashMap<Symbol, Vec<UnsignedMethod>>;
 type Monotypes = HashMap<Symbol, Ty>;
 
-struct Definitions<'a> {
+pub(super) struct Definitions<'a> {
     by_name: HashMap<Symbol, &'a n::Function>,
     unsigned: HashSet<Symbol>,
     methods: Methods,
@@ -27,7 +27,7 @@ impl<'a> Checker<'a> {
         Ok((self.env, facts))
     }
 
-    fn check_definitions(
+    pub(super) fn check_definitions(
         &mut self,
         definitions: &Definitions<'a>,
     ) -> Result<(), PassErrors> {
@@ -41,7 +41,7 @@ impl<'a> Checker<'a> {
         failures.finish()
     }
 
-    fn definitions(&self) -> Definitions<'a> {
+    pub(super) fn definitions(&self) -> Definitions<'a> {
         let definitions: HashMap<_, _> = self
             .program
             .functions
@@ -82,7 +82,7 @@ impl<'a> Checker<'a> {
         self.untyped = Untyped::new(methods);
         for component in components(by_name, unsigned, methods, &required, self.symbols) {
             let functions: Vec<_> = component.iter().map(|name| by_name[name]).collect();
-            if functions.iter().any(|it| failures.uses_broken(it)) {
+            if self.survey.is_none() && functions.iter().any(|it| failures.uses_broken(it)) {
                 failures.add_broken(&component);
                 continue;
             }
@@ -140,7 +140,8 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let site = self.env.defined[&function.name];
-            if failures.has_signature(site) || failures.uses_broken(function) {
+            let is_explained = failures.has_signature(site) || failures.uses_broken(function);
+            if self.survey.is_none() && is_explained {
                 continue;
             }
             let start = self.work.pending_methods.len();
@@ -159,6 +160,7 @@ impl<'a> Checker<'a> {
     }
 
     fn reset_work(&mut self) {
+        self.observe_types();
         self.work = super::InferenceWork::default();
         self.names.variables.clear();
     }
@@ -412,6 +414,7 @@ impl<'a> Checker<'a> {
                     .collect()
             })
             .unwrap_or_default();
+        self.observe_signature();
         self.work.signature = function.signature.as_ref();
         self.work.block = function.owner;
         for clause in &function.clauses {

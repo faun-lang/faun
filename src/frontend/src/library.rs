@@ -155,6 +155,7 @@ impl Library {
             implicit,
             &mut names.sites,
             &mut Warnings::default(),
+            None,
         )?;
         let module_sources = modules.iter().map(|module| module.source).collect();
         let package = modules.iter().map(|module| module.id).collect();
@@ -233,7 +234,8 @@ mod tests {
         let crate::ResolvedProgram {
             program,
             context: mut cx,
-        } = crate::resolve_after(loaded, names, crate::platform::DebugMode::Disabled).unwrap();
+        } = crate::resolve_after(loaded, names, crate::platform::DebugMode::Disabled, None)
+            .unwrap();
         let types = crate::analysis::check_program(program, &mut cx, types).unwrap();
         let whole = &types.typed;
         let functions = checked.functions.len();
