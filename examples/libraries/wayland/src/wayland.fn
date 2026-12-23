@@ -366,12 +366,23 @@ configured(state, serial) -> (
   }
 )
 
-# The pointer and the keyboard, asked for once the seat says it has them.
+# The pointer and the keyboard, asked for once the seat says it has them, and
+# again where it has them after they were unplugged.
 with_devices : (State, Nat) -> State
-with_devices(state, capabilities) -> (
-  pointed = if (capabilities & 1) != 0 & state.ids.pointer == 0 then with_cursor(device(state, 0, |ids, id| {pointer: id, *ids})) else state
-  if (capabilities & 2) != 0 & pointed.ids.keyboard == 0 then device(pointed, 1, |ids, id| {keyboard: id, *ids}) else pointed
+with_devices(state, capabilities) -> with_keyboard(with_pointer(state, (capabilities & 1) != 0), (capabilities & 2) != 0)
+
+with_pointer : (State, Bool) -> State
+with_pointer(state, False) -> {ids: {pointer: 0, cursor: 0, *state.ids}, *state}
+with_pointer(state, True) if state.ids.pointer != 0 then state
+with_pointer(state, True) -> with_cursor(device(state, 0, |ids, id| {pointer: id, *ids}))
+
+with_keyboard : (State, Bool) -> State
+with_keyboard(state, False) -> (
+  released = with_keys_released(state)
+  {ids: {keyboard: 0, *released.ids}, *released}
 )
+with_keyboard(state, True) if state.ids.keyboard != 0 then state
+with_keyboard(state, True) -> device(state, 1, |ids, id| {keyboard: id, *ids})
 
 device : (State, Nat, (Ids, Nat) -> Ids) -> State
 device(state, opcode, named) -> (
@@ -403,9 +414,12 @@ from_pointer(state, _, _) -> state
 # The compositor reports no key while another window has the keyboard, so a
 # window that loses it reports each held key as released.
 from_keyboard : (State, Nat, List(U8)) -> State
-from_keyboard(state, 2, _) -> {held_keys: [], *state.held_keys.fold(state, |released, key| reported(released, KeyUp(key)))}
+from_keyboard(state, 2, _) -> with_keys_released(state)
 from_keyboard(state, 3, arguments) -> with_key(state, usage(word(arguments, 8)), word(arguments, 12) == 1)
 from_keyboard(state, _, _) -> state
+
+with_keys_released : State -> State
+with_keys_released(state) -> {held_keys: [], *state.held_keys.fold(state, |released, key| reported(released, KeyUp(key)))}
 
 with_key : (State, Nat, Bool) -> State
 with_key(state, key, True) -> {held_keys: state.held_keys.append(key), *reported(state, KeyDown(key))}
@@ -524,6 +538,9 @@ size_after(messages) -> (
 # Losing the keyboard releases the keys held, whose own release is never heard.
 expect keys_after([key(30, 1), key(42, 1), key(30, 0), left]) == [KeyDown(4), KeyDown(225), KeyUp(4), KeyUp(225)]
 expect keys_after([key(30, 1), left, key(30, 0)]) == [KeyDown(4), KeyUp(4)]
+
+expect keys_after([key(30, 1), {object: 9, opcode: 0, arguments: uint(1)}]) == [KeyDown(4), KeyUp(4)]
+expect [0, 3].map(|devices| {object: 9, opcode: 0, arguments: uint(devices)}).fold(listening, handled).ids.keyboard == 5
 
 keys_after : List(Message) -> List(WindowEvent)
 keys_after(messages) -> messages.fold(listening, handled).events
