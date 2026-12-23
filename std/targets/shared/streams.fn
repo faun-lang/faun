@@ -4,7 +4,7 @@
 import types {Chunk, ReadError, WriteError}
 import reader {Unread, line_of!}
 
-export {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!, finish!, serve_stdin!}
+export {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!, finish!, try_finish!, serve_stdin!, try_serve_stdin!}
 
 # What a read returns, from the bytes the target filled and what it said:
 # none is the end, since a read asked for none never reaches the target.
@@ -106,14 +106,39 @@ finish!(output, value) -> (
   if output.write!("${value}\n".to_utf8()).is_ok() then 0 else 1
 )
 
+# Print what an app returned in `Ok` as `finish!` does, or report its error.
+try_finish! : (o, w, Result(a, e)) => U8 where
+  o.write! : (o, List(U8)) => Result({}, WriteError) &
+  w.write! : (w, List(U8)) => Result({}, WriteError) &
+  Printable(a) &
+  Printable(e)
+try_finish!(output, _, Ok(value)) -> finish!(output, value)
+try_finish!(_, errors, Error(error)) -> report!(errors, error)
+
 # Run `app` on the arguments and what standard input held, as `finish!` does.
-# Input that could not be read is reported on `errors`, and the app is not run:
-# one, or two where even that could not be written.
+# Input that could not be read is reported on `errors`, and the app is not run.
 serve_stdin! : (o, w, Result(List(U8), ReadError), List(List(U8)), {args: List(List(U8)), stdin: List(U8)} -> a) => U8 where
   o.write! : (o, List(U8)) => Result({}, WriteError) &
   w.write! : (w, List(U8)) => Result({}, WriteError) &
   Printable(a)
 serve_stdin!(output, _, Ok(input), args, app) -> finish!(output, app({args: args, stdin: input}))
-serve_stdin!(_, errors, Error(error), _, _) -> (
+serve_stdin!(_, errors, Error(error), _, _) -> report!(errors, error)
+
+# Run `app` as `serve_stdin!` does, and finish as `try_finish!` does.
+try_serve_stdin! : (o, w, Result(List(U8), ReadError), List(List(U8)), {args: List(List(U8)), stdin: List(U8)} -> Result(a, e)) => U8 where
+  o.write! : (o, List(U8)) => Result({}, WriteError) &
+  w.write! : (w, List(U8)) => Result({}, WriteError) &
+  Printable(a) &
+  Printable(e)
+try_serve_stdin!(output, errors, Ok(input), args, app) ->
+  try_finish!(output, errors, app({args: args, stdin: input}))
+try_serve_stdin!(_, errors, Error(error), _, _) -> report!(errors, error)
+
+# Write why a program failed: the status to finish with, one, or two where even
+# that could not be written.
+report! : (w, e) => U8 where
+  w.write! : (w, List(U8)) => Result({}, WriteError) &
+  Printable(e)
+report!(errors, error) -> (
   if errors.write!("error: ${error}\n".to_utf8()).is_ok() then 1 else 2
 )
