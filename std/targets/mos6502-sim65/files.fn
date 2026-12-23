@@ -12,10 +12,9 @@ export {Files.*, InputFile, OutputFile}
 
 # The capability to open files under the working directory.
 #
-# A name uses `/` to separate path components. An absolute path or a path that
-# escapes the working directory through `..` or a link returns
-# `Error(Escapes)`. Windows rejects all links. On macOS 15 the error may be
-# `Error(Denied)`.
+# Separate path components with `/`. A zero byte or a name longer than
+# 1023 bytes returns `Error(Malformed)`. Absolute paths and `..` components
+# return `Error(Escapes)`. The simulator follows links without checking them.
 Files : [Files].(
   # Opens a file to read.
   open! : (Files, Str) => Result(InputFile, OpenError)

@@ -98,17 +98,14 @@ longest_append = 1024
 is_passing : Nat -> Bool
 is_passing(_) -> False
 
-# A name as cc65 reads it, ended by a zero byte, so none may be in it, and none
-# reaching above where the program runs. sim65 copies a name, and the zero byte
-# after it, into 1024 bytes of its own without counting, so a longer one is
-# rejected here, as Linux rejects one too long: error 36.
+# sim65 copies the name and its final zero byte into a 1024-byte buffer
+# without checking the length.
 path : Str -> Result(List(U8), OpenError)
 path(name) -> checked(name.to_utf8())
 
 checked : List(U8) -> Result(List(U8), OpenError)
 checked(name)
-  if name.contains(0) then Error(Other(22))
-  if name.size() > 1023 then Error(Other(36))
+  if name.contains(0) | name.size() > 1023 then Error(Malformed)
   if escapes(name) then Error(Escapes)
   else Ok(name.append(0))
 

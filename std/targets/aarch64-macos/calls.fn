@@ -45,7 +45,7 @@ longest_append = 2147479552
 
 # A name as the system reads it, ended by a zero byte, so none may be in it.
 path : Str -> Result(List(U8), OpenError)
-path(name) -> if name.to_utf8().contains(0) then Error(Other(22)) else Ok(name.to_utf8().append(0))
+path(name) -> if name.to_utf8().contains(0) then Error(Malformed) else Ok(name.to_utf8().append(0))
 
 # Whether an error says only to ask again: a signal came first, or the name was
 # moving.

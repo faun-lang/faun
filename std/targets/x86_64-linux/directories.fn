@@ -14,7 +14,8 @@ Directories : [Directories].(
   # separate path components.
   #
   # Returns `Error(Escapes)` for absolute paths or paths that escape through
-  # `..` or a link, and `Error(NotADirectory)` for a file.
+  # `..` or a link, `Error(NotADirectory)` for a file and `Error(Malformed)`
+  # for a zero byte.
   open! : (Directories, Str) => Result(Directory, OpenError)
   open!(_, name) -> (
     path = path(name)?
