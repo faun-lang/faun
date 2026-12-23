@@ -1,0 +1,24 @@
+import std.host {Host}
+
+# An `if` on a line of its own may choose between effects.
+report! : (Host, Nat) => {}
+report!(host, n) -> (
+  if n == 0 then host.println!("none") else host.println!("some")
+  if n > 5 then (
+    host.print!("many")
+    host.println!("!")
+  ) else {}
+  if n < 3 then (if n == 1 then host.println!("one") else host.println!("few")) else (
+    m = n + 1
+    host.println!("${m}")
+  )
+  host.println!("done")
+)
+
+main!(host) -> (
+  n = host.args!().get(1).ok_or([]).size()
+  report!(host, n - 1)
+  report!(host, n)
+  report!(host, n + 6)
+  host.exit!(0)
+)

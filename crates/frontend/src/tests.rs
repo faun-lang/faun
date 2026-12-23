@@ -1098,7 +1098,7 @@ fn parses_arm_values_and_returns() {
     let alone = "f(x) -> (\n  x is (\n    0 return 1\n    _ then {}\n  )\n  0\n)\n";
     let (tree, written) = body(alone);
     assert!(
-        matches!(lines(&tree, written)[0], Statement::Value(arms) if tree.is_unit_valued(arms)),
+        matches!(lines(&tree, written)[0], Statement::Value(arms) if tree.is_unit_valued(arms, alone)),
         "arms on a line of their own go on with nothing"
     );
     let error = parse("f(r) -> g(r is (\n  Ok(v) then v\n  Error(_) return 0\n))\n").unwrap_err();

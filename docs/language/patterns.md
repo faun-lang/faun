@@ -65,7 +65,8 @@ expect describe(Ok(3)) == "few"
 
 A block is lines in parentheses, and may stand wherever an expression may.
 Its value is its last line, or `{}` after a binding. Any other line is a
-binding, an [effect](effects.md) or an early return.
+binding, an [effect](effects.md), an early return, or an `is` or `if` whose
+every branch is `{}` or an effect returning it.
 
 **Leaving early** is a line of its own, or an arm's whole result:
 

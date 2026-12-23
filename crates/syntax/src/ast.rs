@@ -791,7 +791,7 @@ impl Tree {
     /// line does something.
     #[must_use]
     pub fn may_stand_alone(&self, value: ExprId, source: &str) -> bool {
-        self.is_unit_valued(value)
+        self.is_unit_valued(value, source)
             || self.is_effect_call(value, source)
             || matches!(self[self.bare(value)].kind, ExprKind::Try(_))
     }
@@ -799,15 +799,19 @@ impl Tree {
     /// Whether a value on a line of its own continues with `{}` rather than
     /// being evaluated for its effect.
     #[must_use]
-    pub fn is_unit_valued(&self, value: ExprId) -> bool {
+    pub fn is_unit_valued(&self, value: ExprId, source: &str) -> bool {
         match self[self.bare(value)].kind {
             ExprKind::Match(..) => true,
-            ExprKind::If { yes, no, .. } => self.is_unit_branch(yes) && self.is_unit_branch(no),
+            ExprKind::If { yes, no, .. } => {
+                self.is_unit_branch(yes, source) && self.is_unit_branch(no, source)
+            }
             _ => false,
         }
     }
 
-    fn is_unit_branch(&self, branch: ExprId) -> bool {
+    /// Whether a branch may be `{}`. The checker rejects an effect that returns
+    /// anything else.
+    fn is_unit_branch(&self, branch: ExprId, source: &str) -> bool {
         let branch = self.bare(branch);
         match self[branch].kind {
             ExprKind::Record(fields) => fields.is_empty(),
@@ -818,11 +822,11 @@ impl Tree {
                     return false;
                 }
                 match lines.last() {
-                    Some(&Statement::Value(result)) => self.is_unit_branch(result),
+                    Some(&Statement::Value(result)) => self.is_unit_branch(result, source),
                     _ => true,
                 }
             }
-            _ => self.is_unit_valued(branch),
+            _ => self.may_stand_alone(branch, source),
         }
     }
 
