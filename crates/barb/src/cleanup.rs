@@ -39,8 +39,8 @@ pub(super) fn cleanup(program: &mut Program) {
         } else {
             let count = program.params(id).len();
             let plan = plan_body(program, &mut inert, body, &mut Reads::at(count));
-            let locals = (0..count).map(|at| Some(Atom(Local::at(at)))).collect();
-            rewrite.body(plan, locals, count)
+            let mut locals = (0..count).map(|at| Some(Atom(Local::at(at)))).collect();
+            rewrite.body(plan, &mut locals, count)
         };
         bodies.push(FunctionBody::new(id, body));
     }
@@ -732,37 +732,48 @@ struct Rewrite<'a> {
 }
 
 impl Rewrite<'_> {
+    /// Write a body whose locals follow `locals`, which it leaves as they
+    /// were.
     fn body(
         &mut self,
         mut plan: PlannedBody,
-        mut locals: Vec<Option<Atom>>,
+        locals: &mut Vec<Option<Atom>>,
         mut level: usize,
     ) -> Body {
+        let start = locals.len();
+        let sunk = plan.sunk.iter().map(|&(local, _)| local);
+        let emptied = plan.emptied.iter().map(|empty| empty.sequence.0.index());
+        let replaced: Vec<_> = sunk
+            .chain(emptied)
+            .filter(|&local| local < start)
+            .map(|local| (local, locals[local]))
+            .collect();
         let mut bindings = vec![];
         // Preserve the relative order of bindings sunk from the enclosing body.
         for (local, sunk) in plan.sunk.into_iter().rev() {
-            let value = self.binding(sunk, &locals, local, &mut bindings, &mut level);
+            let value = self.binding(sunk, locals, local, &mut bindings, &mut level);
             locals[local] = Some(value);
         }
-        level = self.empty(&plan.emptied, None, &mut locals, &mut bindings, level);
-        let start = locals.len();
-        locals.resize(start + plan.bindings.len(), None);
+        level = self.empty(&plan.emptied, None, locals, &mut bindings, level);
         for index in plan.order {
             let binding = plan.bindings[index]
                 .take()
                 .expect("an ordered binding is kept");
-            let value = self.binding(binding, &locals, start + index, &mut bindings, &mut level);
-            locals[start + index] = Some(value);
-            level = self.empty(
-                &plan.emptied,
-                Some(index),
-                &mut locals,
-                &mut bindings,
-                level,
-            );
+            let local = start + index;
+            if locals.len() <= local {
+                locals.resize(local + 1, None);
+            }
+            let value = self.binding(binding, locals, local, &mut bindings, &mut level);
+            locals[local] = Some(value);
+            level = self.empty(&plan.emptied, Some(index), locals, &mut bindings, level);
         }
         let tail_line = self.source.terms.line(plan.tail.id);
-        let expr = self.expr(plan.tail, &locals, level);
+        locals.resize(start + plan.bindings.len(), None);
+        let expr = self.expr(plan.tail, locals, start + plan.bindings.len(), level);
+        locals.truncate(start);
+        for (local, before) in replaced {
+            locals[local] = before;
+        }
         let tail = match expr {
             Expr::Atom(result) if result.0.index() + 1 == level && !bindings.is_empty() => {
                 bindings.pop().expect("the last binding")
@@ -775,7 +786,7 @@ impl Rewrite<'_> {
     fn binding(
         &mut self,
         plan: PlannedExpr,
-        locals: &[Option<Atom>],
+        locals: &mut Vec<Option<Atom>>,
         visible: usize,
         bindings: &mut Vec<ExprId>,
         level: &mut usize,
@@ -784,7 +795,7 @@ impl Rewrite<'_> {
             return local(locals, atom);
         }
         let line = self.source.terms.line(plan.id);
-        let expr = self.expr(plan, &locals[..visible], *level);
+        let expr = self.expr(plan, locals, visible, *level);
         bindings.push(self.terms.push_at(expr, line));
         let atom = Atom(Local::at(*level));
         *level += 1;
@@ -817,23 +828,32 @@ impl Rewrite<'_> {
         level
     }
 
-    fn expr(&mut self, plan: PlannedExpr, locals: &[Option<Atom>], level: usize) -> Expr {
+    /// Write an expression that reads the first `visible` of `locals`.
+    fn expr(
+        &mut self,
+        plan: PlannedExpr,
+        locals: &mut Vec<Option<Atom>>,
+        visible: usize,
+        level: usize,
+    ) -> Expr {
         match self.source.expr(plan.id) {
             Expr::Atom(a) => Expr::Atom(local(locals, a)),
             value @ Expr::Static(..) => value,
             Expr::Con(ctor, args) => Expr::Con(ctor, self.args(args, locals)),
             Expr::Call(called, args) => Expr::Call(called, self.args(args, locals)),
             Expr::Match(value, arms) => {
+                let later = locals.split_off(visible);
                 let mut found = vec![];
                 for (arm, body) in self.source.arms(arms).iter().zip(plan.arms) {
                     let fields = self.source.fields(arm.ctor).len();
-                    let mut inner = locals.to_vec();
-                    inner.extend((0..fields).map(|at| Some(Atom(Local::at(level + at)))));
+                    locals.extend((0..fields).map(|at| Some(Atom(Local::at(level + at)))));
                     found.push(Arm {
                         ctor: arm.ctor,
-                        body: self.body(body, inner, level + fields),
+                        body: self.body(body, locals, level + fields),
                     });
+                    locals.truncate(visible);
                 }
+                locals.extend(later);
                 Expr::Match(local(locals, value), self.terms.store_arms(&found))
             }
         }
