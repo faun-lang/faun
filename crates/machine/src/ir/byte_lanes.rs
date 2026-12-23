@@ -821,6 +821,7 @@ impl Map {
             bytes: self.walk.format.is_none(),
             written: vec![],
             ids: HashMap::default(),
+            numbers: HashMap::default(),
         };
         for &(lane, out) in &self.lanes {
             let id = match lane {
@@ -856,6 +857,8 @@ struct Steps<'a> {
     bytes: bool,
     written: Vec<Step>,
     ids: HashMap<ValueId, usize>,
+    /// The step that fills lanes with each constant.
+    numbers: HashMap<u64, usize>,
 }
 
 impl Steps<'_> {
@@ -894,7 +897,12 @@ impl Steps<'_> {
         }
         let value = self.rebuild.value(v);
         let same = |step: &Step| matches!(*step, Step::Broadcast(other) if other == value);
-        let written = self.written.iter().position(same);
-        written.unwrap_or_else(|| self.push(Step::Broadcast(value)))
+        let shared = constant.and_then(|number| self.numbers.get(&number).copied());
+        let written = shared.or_else(|| self.written.iter().position(same));
+        let written = written.unwrap_or_else(|| self.push(Step::Broadcast(value)));
+        if let Some(number) = constant {
+            self.numbers.insert(number, written);
+        }
+        written
     }
 }
