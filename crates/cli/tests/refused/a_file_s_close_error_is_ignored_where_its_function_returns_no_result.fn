@@ -1,0 +1,13 @@
+import std.host {Files}
+
+ignored! : Files => Nat
+ignored!(files) -> (
+  files.open!("a.txt") is Ok(file) else return 0
+  text = file.read_all!()
+  if text is Ok(bytes) then bytes.size() else 0
+)
+
+main!(host) -> (
+  _ = ignored!(host.files)
+  host.exit!(0)
+)

@@ -29,7 +29,9 @@ pub enum UrlError {
         /// What the URL has in place of a bundle's name.
         last: String,
     },
-    TwoVersions,
+    TwoVersions {
+        versions: [String; 2],
+    },
     PlainHttp,
     OtherScheme {
         scheme: String,
@@ -86,9 +88,13 @@ fn url_error(dependency: &str, error: UrlError) -> Message {
         ))
         .note(format!("`{last}` is not a hash followed by `.tar.zst`"))
         .help("end the URL with the file name that `faun bundle` writes"),
-        UrlError::TwoVersions => Message::from(format!(
+        UrlError::TwoVersions {
+            versions: [first, second],
+        } => Message::from(format!(
             "dependency `{dependency}` has two versions in its URL"
-        )),
+        ))
+        .note(format!("they are `{first}` and `{second}`"))
+        .help("use a URL that contains only the package's version"),
         UrlError::PlainHttp => needs_https().note("only `localhost` can use `http`"),
         UrlError::OtherScheme { scheme } => needs_https().note(format!("this one uses `{scheme}`")),
     }

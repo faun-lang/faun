@@ -5,3 +5,5 @@ error: value `limit` is defined twice
   | ----- first written here
 2 | limit = 2
   | ^^^^^ defined again here
+  |
+  = help: rename or remove one of them

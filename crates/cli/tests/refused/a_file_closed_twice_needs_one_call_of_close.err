@@ -1,0 +1,9 @@
+error: this `InputFile` is already closed
+ --> a_file_closed_twice_needs_one_call_of_close.fn:7:3
+  |
+6 |   file.close!()?
+  |   ---- closed here
+7 |   file.close!()?
+  |   ^^^^ closed again here
+  |
+  = help: remove one of the calls

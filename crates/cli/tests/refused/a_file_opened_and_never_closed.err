@@ -1,9 +1,9 @@
-error: `program!` does not consume or return the `InputFile` from `Files.open!` on every path
+error: this `InputFile` is never closed
   --> a_file_opened_and_never_closed.fn:13:10
    |
 13 |   file = files.open!("a.txt")?
-   |          ^^^^^^^^^^^^^^^^^^^^ this `InputFile` is created here
+   |          ^^^^^^^^^^^^^^^^^^^^
 14 |   Ok(0)
-   |   ----- not consumed before `program!` returns
+   |   ----- `program!` returns here
    |
-   = help: consume it, as `close!` does, or return it
+   = help: close it or return it: `file.close!()?`
