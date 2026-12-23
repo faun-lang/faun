@@ -494,6 +494,37 @@ fn multiplies_small_immediates_without_the_helper() {
     }
 }
 
+/// An immediate times a constant is worked out in place up to the most that
+/// stays an immediate, and the helper takes one more, and any object.
+#[test]
+fn multiplies_an_immediate_by_a_constant_while_it_fits() {
+    for (bits, factor) in [(16u16, 10), (32, 10), (64, 10), (64, 7)] {
+        let half = natural::half(bits);
+        let (mut p, main) = test_support::program_with_params("main", &[("x", Class::Word)]);
+        p.define(main, |b, args| {
+            let x = b.convert(Class::Natural, args[0]);
+            let by = b.constant(Class::Natural, factor);
+            let product = b.binary(Binary::Mul, x, by);
+            let below = b.compare(Relation::Less, product, x);
+            b.ret(&[below]);
+        });
+        let config = fixed_heap(bits, 512);
+        let scalar = legalize(&p, config).unwrap();
+        let most = (half - 1) / factor;
+        for x in [0, 1, most, most + 1, half - 1, half, half + 1] {
+            let args = [BigUint::from(x)];
+            let actual = run(&scalar, main, &args, bits);
+            assert_eq!(actual.outcome, run(&p, main, &args, bits).outcome);
+            assert_eq!(
+                actual.counts.calls_to(&scalar, "nat.mul"),
+                u64::from(x > most),
+                "{bits} {x}"
+            );
+            no_live_objects(&scalar, &actual, config);
+        }
+    }
+}
+
 /// A call that does not come back ends its region, so nothing follows it,
 /// and the function it calls owns the cell it reads: the caller's release
 /// after the call would never run, and the cell would still be claimed when
@@ -2429,7 +2460,9 @@ fn share_sum_cleanup_only_when_both_claims_end() {
             (half, half, 4),
             (0, half - 1, 4),
             (half - 1, 1, 4),
-            (half / 2, 0, 1),
+            (half / 2, 0, 4),
+            (half / 2 - 1, 0, 0),
+            (0, half / 2 - 1, 3),
         ] {
             let args = [BigUint::from(x), BigUint::from(y)];
             let actual = run(&scalar, test, &args, bits);
