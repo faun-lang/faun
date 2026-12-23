@@ -8,6 +8,7 @@
 //! what it calls, so a caller meets its callees' answers.
 
 use super::facts::Recognised;
+use super::index::Id;
 use super::model::{Body, Expr, FnId};
 use super::program::Program;
 
@@ -158,16 +159,14 @@ fn recursive_rounds(calls: &[Vec<FnId>], components: &[Vec<FnId>]) -> Vec<bool> 
     recursive
 }
 
-/// The rounds a program's calls make: every definition in one reaches every
-/// other in it, and comes back.
+/// The rounds that calls make, each after every round it calls into, given
+/// the functions each function calls.
 ///
-/// Which is what a strongly connected component is, so it is found the way
-/// one is: a single walk that gives every definition a number as it is
-/// first reached, and closes a round when it finds one that reaches no
-/// further back than itself. Asking instead whether each definition reaches
-/// each other was a search per pair, and the pairs are the square of the
-/// program.
-pub(super) fn rounds(calls: &[Vec<FnId>]) -> Vec<Vec<FnId>> {
+/// A round is a strongly connected component: each function in it reaches
+/// every other through calls. A function in no cycle of calls is a round
+/// alone. Finding them all takes one walk over the calls.
+#[must_use]
+pub fn rounds<I: Id>(calls: &[Vec<I>]) -> Vec<Vec<I>> {
     let mut state = Rounds {
         calls,
         reached: vec![usize::MAX; calls.len()],
@@ -179,29 +178,29 @@ pub(super) fn rounds(calls: &[Vec<FnId>]) -> Vec<Vec<FnId>> {
     };
     for at in 0..calls.len() {
         if state.reached[at] == usize::MAX {
-            state.walk(FnId::at(at));
+            state.walk(I::at(at));
         }
     }
     state.components
 }
 
-/// The walk that finds them, with its own stack rather than the machine's:
-/// a program may call deeper than there is room to recurse.
-struct Rounds<'a> {
-    calls: &'a [Vec<FnId>],
-    /// When each definition was first reached, and the earliest anything it
+/// Tarjan's walk, with its own stack rather than the machine's: a program
+/// may call deeper than there is room to recurse.
+struct Rounds<'a, I> {
+    calls: &'a [Vec<I>],
+    /// When each function was first reached, and the earliest anything it
     /// reaches was.
     reached: Vec<usize>,
     lowest: Vec<usize>,
     /// Which are on the stack, since only those can close a round.
     within: Vec<bool>,
-    stack: Vec<FnId>,
+    stack: Vec<I>,
     next: usize,
-    components: Vec<Vec<FnId>>,
+    components: Vec<Vec<I>>,
 }
 
-impl Rounds<'_> {
-    fn walk(&mut self, from: FnId) {
+impl<I: Id> Rounds<'_, I> {
+    fn walk(&mut self, from: I) {
         // Where the walk is, and which call out of it comes next.
         let mut going = vec![(from, 0)];
         self.enter(from);
@@ -227,7 +226,7 @@ impl Rounds<'_> {
         }
     }
 
-    fn enter(&mut self, at: FnId) {
+    fn enter(&mut self, at: I) {
         self.reached[at.index()] = self.next;
         self.lowest[at.index()] = self.next;
         self.next += 1;
@@ -235,9 +234,9 @@ impl Rounds<'_> {
         self.stack.push(at);
     }
 
-    /// A definition reaching no further back than itself is where a round
+    /// A function reaching no further back than itself is where a round
     /// ends, and everything above it on the stack is in that round.
-    fn close(&mut self, at: FnId) {
+    fn close(&mut self, at: I) {
         if self.lowest[at.index()] != self.reached[at.index()] {
             return;
         }
@@ -245,7 +244,7 @@ impl Rounds<'_> {
         while let Some(member) = self.stack.pop() {
             self.within[member.index()] = false;
             round.push(member);
-            if member == at {
+            if member.index() == at.index() {
                 break;
             }
         }
