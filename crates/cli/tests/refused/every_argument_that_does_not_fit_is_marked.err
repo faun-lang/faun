@@ -7,4 +7,4 @@ error: arguments 1 and 2 of `greet` have the wrong types
 4 | expect greet(1, "a") == "a"
   |              ^  --- expected `Nat`, found `Str`
   |              |
-  |              expected `Str`, found a numeral
+  |              expected `Str`, found a number

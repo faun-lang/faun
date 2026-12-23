@@ -1,0 +1,12 @@
+scaled : Nat -> F64
+scaled(n) -> 2.5 * n
+
+shifted : (Nat, Nat) -> F64
+shifted(n, m) -> n * m + 0.5
+
+# The product is a `Nat`, whatever it is made of.
+whole : Nat -> F64
+whole(n) -> n * 3
+
+rounded : Nat -> Nat
+rounded(n) -> 2.5 * n

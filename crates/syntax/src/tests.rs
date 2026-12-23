@@ -113,7 +113,7 @@ fn stops_after_the_error_limit() {
     let (_, errors) = parse_lenient(&source);
     assert_eq!(errors.len(), super::ERRORS_SHOWN);
     assert_eq!(
-        errors[0].message.advice.notes,
+        errors[0].message.advice.notes(),
         [format!(
             "the compiler stops reading a file after {} errors",
             super::ERRORS_SHOWN

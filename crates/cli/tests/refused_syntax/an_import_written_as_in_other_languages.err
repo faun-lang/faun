@@ -1,26 +1,26 @@
-error: expected a name, found `{`
+error: this import needs its module before the braces
  --> an_import_written_as_in_other_languages.fn:1:8
   |
 1 | import {permutations} from std.combinatorics
   |        ^
   |
-  = help: write the module before the braces: `import module {a, b}`
+  = help: write `import std.combinatorics {permutations}`
 
-error: expected a name, found `{`
+error: this import cannot have a `.` before its braces
  --> an_import_written_as_in_other_languages.fn:2:26
   |
 2 | import std.combinatorics.{permutations}
   |                          ^
   |
-  = help: write a space in place of the `.`: `import std.combinatorics {…}`
+  = help: write a space: `import std.combinatorics {permutations}`
 
-error: expected a new line, found `(`
+error: this import needs its names in braces
  --> an_import_written_as_in_other_languages.fn:3:26
   |
 3 | import std.combinatorics (permutations)
   |                          ^
   |
-  = help: write the names in braces: `import module {a, b}`
+  = help: write `import std.combinatorics {permutations}`
 
 error: unknown operator `::`
  --> an_import_written_as_in_other_languages.fn:4:11
@@ -30,10 +30,42 @@ error: unknown operator `::`
   |
   = help: write `.`: `std.combinatorics`
 
-error: expected `{`, found `double`
+error: this export needs its names in braces
  --> an_import_written_as_in_other_languages.fn:5:8
   |
 5 | export double
   |        ^^^^^^
   |
-  = help: write the names in braces: `export {a, b}`
+  = help: write `export {double}`
+
+error: this import needs its module before the braces
+ --> an_import_written_as_in_other_languages.fn:6:8
+  |
+6 | import {readFile} from "std.fs"
+  |        ^
+  |
+  = help: write `import std.fs {readFile}`
+
+error: this import cannot have an `as`
+ --> an_import_written_as_in_other_languages.fn:7:26
+  |
+7 | import std.combinatorics as combinatorics
+  |                          ^^
+  |
+  = help: remove it: the module is already named `combinatorics`
+
+error: this import cannot have an `as`
+ --> an_import_written_as_in_other_languages.fn:8:26
+  |
+8 | import std.combinatorics as c
+  |                          ^^
+  |
+  = help: remove it, and write `combinatorics` where the module is used
+
+error: this name cannot be changed with `as`
+ --> an_import_written_as_in_other_languages.fn:9:40
+  |
+9 | import std.combinatorics {permutations as p}
+  |                                        ^^
+  |
+  = help: write `:` for the `as`: `permutations: p`

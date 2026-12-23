@@ -4,4 +4,4 @@ error: type `Box` has no parameter `b`
 1 | Box(a) : [Box(b)]
   |               ^
   |
-  = help: add `b` to the type's parameters, or write a type in its place
+  = help: add `b` to its parameters, or write a type in its place

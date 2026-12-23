@@ -16,3 +16,4 @@ arrow(a) => a
 mapped(xs) -> xs.map(x => x + 1)
 summed(xs) -> xs.fold(0, (total, x) -> total + x)
 lambda(xs) -> xs.map(\x -> x + 1)
+staged(xs) -> xs |> List.map(double) |> List.sum

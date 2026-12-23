@@ -390,22 +390,17 @@ fn resolve_after(
         &mut names.sites,
         &mut warnings,
     )?;
-    let discarded = loaded.modules.iter().zip(0..).flat_map(|(module, index)| {
-        let lines = module.syntax.discarded.iter();
-        lines.map(move |line| line.message.clone().at(ModuleId::new(index), line.span))
-    });
-    let discarded = discarded.collect();
     let mut cx = Context {
         sources: loaded.sources,
         symbols: loaded.symbols,
         sites: names.sites,
         module_sources: loaded.modules.iter().map(|module| module.source).collect(),
+        discarded: discarded_lines(&loaded.modules),
         package: loaded.package,
         target: loaded.target,
         prelude,
         host: Some(host),
         warnings,
-        discarded,
     };
     if let Some(dbg) = dbg {
         debug::locate(&mut program, dbg, debug, &mut cx);
@@ -414,6 +409,15 @@ fn resolve_after(
         program,
         context: cx,
     })
+}
+
+/// The errors of lines whose value is not used, which are reported last.
+fn discarded_lines(modules: &[modules::LoadedModule]) -> Vec<diagnostic::PassError> {
+    let lines = modules.iter().zip(0..).flat_map(|(module, index)| {
+        let lines = module.syntax.discarded.iter();
+        lines.map(move |line| line.message.clone().at(ModuleId::new(index), line.span))
+    });
+    lines.collect()
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use crate::diagnostic::{Advised, Message, ModuleSite, PassError};
 /// `reads` are the values that lead from `name` back to it, itself the last.
 #[must_use]
 pub fn circular_value(name: &str, reads: &[&str]) -> Message {
-    let error = Message::from(format!("value `{name}` needs itself"));
+    let error = Message::new(format!("value `{name}` needs itself"));
     if reads.len() == 1 {
         error.note("a value cannot contain itself, since it is evaluated before anything reads it")
     } else {
@@ -18,7 +18,7 @@ pub fn circular_value(name: &str, reads: &[&str]) -> Message {
 /// `expected` is a type `member` could be derived with.
 #[must_use]
 pub fn underivable(member: &str, expected: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "the compiler cannot derive `{member}` with this type"
     ))
     .note("a member without clauses is derived")
@@ -29,7 +29,7 @@ pub fn underivable(member: &str, expected: &str) -> Message {
 
 #[must_use]
 pub fn equals_and_compare(type_name: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "`{type_name}` declares both `equals` and `compare`"
     ))
     .note("two values are equal when `compare` returns `Eq`")
@@ -38,7 +38,7 @@ pub fn equals_and_compare(type_name: &str) -> Message {
 
 #[must_use]
 pub fn growing_recursion(name: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "this recursive call uses `{name}` at a larger type"
     ))
     .note("the compiler builds a definition for each type, without end")
@@ -47,7 +47,7 @@ pub fn growing_recursion(name: &str) -> Message {
 
 #[must_use]
 pub fn undetermined_bound(name: &str, member: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "`{name}` bounds `{member}` with a type that no call determines"
     ))
     .help("name each of the bound's types in a parameter or the result")
@@ -55,7 +55,7 @@ pub fn undetermined_bound(name: &str, member: &str) -> Message {
 
 #[must_use]
 pub fn needs_signature(name: &str) -> Message {
-    Message::from(format!("`{name}` needs a signature"))
+    Message::new(format!("`{name}` needs a signature"))
         .label("the compiler cannot infer a type here")
         .help(format!("write one above the definition: `{name} : … -> …`"))
 }

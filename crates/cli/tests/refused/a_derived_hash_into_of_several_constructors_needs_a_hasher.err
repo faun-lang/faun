@@ -1,4 +1,4 @@
-error: type variable `h` has no method `write_u64`
+error: type `h` has no method `write_u64`
  --> a_derived_hash_into_of_several_constructors_needs_a_hasher.fn:3:3
   |
 3 |   hash_into : (Target, h) -> h

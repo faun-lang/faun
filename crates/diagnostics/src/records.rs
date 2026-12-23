@@ -6,13 +6,13 @@ use crate::diagnostic::{Advised, Message, ModuleSite, PassError, Piece, with_art
 
 #[must_use]
 pub fn private_field(field: &str, sealed: Sealed<'_>) -> Message {
-    Message::from(format!("field `{field}` is private to {}", sealed.home()))
+    Message::new(format!("field `{field}` is private to {}", sealed.home()))
 }
 
 /// An update copies a value of the type, whose fields are private.
 #[must_use]
 pub fn private_copy(sealed: Sealed<'_>) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "the fields of `{}` are private to {}",
         sealed.owner,
         sealed.home()
@@ -51,7 +51,7 @@ pub fn unnamed_wrapper(copy: WrapperCopy<'_>, update: Span) -> PassError {
         copied,
     } = copy;
     let owner = with_article(owner);
-    Message::from(format!(
+    Message::new(format!(
         "this update copies {owner} without naming the type it builds"
     ))
     .label(format!("this is {owner}"))
@@ -76,7 +76,7 @@ pub fn other_wrapper(copy: WrapperCopy<'_>, built: &str) -> PassError {
         copied,
     } = copy;
     let owner = with_article(owner);
-    Message::from(format!(
+    Message::new(format!(
         "this update builds {}, but copies {owner}",
         with_article(built)
     ))
@@ -94,7 +94,7 @@ pub fn other_wrapper(copy: WrapperCopy<'_>, built: &str) -> PassError {
 /// An update writes a path such as `a.b` through a field that is no record.
 #[must_use]
 pub fn path_through(field: &str, ty: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "field `{field}` is {}, not a record",
         with_article(ty)
     ))
@@ -104,7 +104,7 @@ pub fn path_through(field: &str, ty: &str) -> Message {
 /// record.
 #[must_use]
 pub fn path_through_wrapper(field: &str, ty: &str, constructor: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "a path cannot go through field `{field}`, which is {}",
         with_article(ty)
     ))

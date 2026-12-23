@@ -266,7 +266,7 @@ impl ResourceError {
             | Self::GoneInGuard { resource, .. }
             | Self::NamedWhole { resource } => (resource, "it copies or drops the value"),
         };
-        Message::from(format!(
+        Message::new(format!(
             "`{callee}` cannot take {}",
             resource.with_article()
         ))
@@ -279,7 +279,7 @@ impl ResourceError {
     fn worded(&self) -> Message {
         match self {
             Self::GoneInGuard { resource, callee } => {
-                Message::from(format!("a guard cannot close or return the {resource}"))
+                Message::new(format!("a guard cannot close or return the {resource}"))
                     .label(format!("{callee} closes or returns it"))
                     .help(format!("call {callee} in the clause's body"))
             }
@@ -313,7 +313,7 @@ impl ResourceError {
                 let error = if *is_in_part {
                     part_used_again(resource, by)
                 } else if *is_closed_twice {
-                    Message::from(format!("this {resource} is already closed"))
+                    Message::new(format!("this {resource} is already closed"))
                         .help("remove one of the calls")
                 } else {
                     used_again(resource, by)
@@ -327,7 +327,7 @@ impl ResourceError {
             Self::NeverClosed {
                 resource, extent, ..
             } => never_closed(resource, *extent),
-            Self::NamedWhole { resource } => Message::from(format!(
+            Self::NamedWhole { resource } => Message::new(format!(
                 "this pattern names and destructures a value that contains {}",
                 resource.with_article()
             ))
@@ -346,7 +346,7 @@ fn point_at_end(error: PassError, end: PathEnd, function: &Owner) -> PassError {
 }
 
 fn gone_in_lambda(resource: &Resource, function: &str, by: &GoneBy) -> Message {
-    let error = Message::from(format!(
+    let error = Message::new(format!(
         "this lambda cannot {} the {resource} that `{function}` passes it",
         by.verb()
     ))
@@ -356,13 +356,13 @@ fn gone_in_lambda(resource: &Resource, function: &str, by: &GoneBy) -> Message {
             "leave it open, since `{function}` uses it after the lambda returns"
         )),
         _ => error.help(format!(
-            "return what the lambda reads from it, since `{function}` uses it after the lambda returns"
+            "return what is read from it, since `{function}` uses it after the lambda returns"
         )),
     }
 }
 
 fn captured(resource: &Resource, by: &GoneBy) -> Message {
-    let error = Message::from(format!(
+    let error = Message::new(format!(
         "this lambda cannot {} the {resource} it captures",
         by.verb()
     ))
@@ -381,17 +381,17 @@ fn uneven_parameter(
     kind: Disagreement,
 ) -> Message {
     match kind {
-        Disagreement::PartialParameter => Message::from(format!(
+        Disagreement::PartialParameter => Message::new(format!(
             "{function} closes or returns only part of its {ordinal} parameter"
         ))
         .help(format!(
             "close or return every {resource} in it, or leave them all to the caller"
         )),
-        Disagreement::BetweenPaths => Message::from(format!(
+        Disagreement::BetweenPaths => Message::new(format!(
             "{function} closes or returns the {resource} in its {ordinal} parameter on only some paths"
         ))
         .help("close or return it on every path, or on none and leave it to the caller"),
-        Disagreement::Dropped => Message::from(format!(
+        Disagreement::Dropped => Message::new(format!(
             "{function} moves the {resource} in its {ordinal} parameter and never closes it"
         ))
         .help("close it, or return the value it moves into"),
@@ -401,7 +401,7 @@ fn uneven_parameter(
 fn uneven_branches(resource: &Resource, kind: JoinKind, by: &GoneBy) -> Message {
     let is_closed = matches!(by, GoneBy::Closing | GoneBy::Pattern);
     match (kind, is_closed) {
-        (JoinKind::Condition, _) => Message::from(format!(
+        (JoinKind::Condition, _) => Message::new(format!(
             "this condition {} the {resource} on only some paths",
             if is_closed { "closes" } else { "moves" }
         ))
@@ -409,19 +409,19 @@ fn uneven_branches(resource: &Resource, kind: JoinKind, by: &GoneBy) -> Message 
             "use the {resource} before the condition or after it"
         )),
         (JoinKind::Arms, true) => {
-            Message::from(format!("only some arms of this `is` close the {resource}"))
+            Message::new(format!("only some arms of this `is` close the {resource}"))
                 .help("close it in every arm, or in none")
         }
         (JoinKind::Arms, false) => {
-            Message::from(format!("only some arms of this `is` move the {resource}"))
+            Message::new(format!("only some arms of this `is` move the {resource}"))
                 .help("close it in the other arms")
         }
-        (JoinKind::Branches, true) => Message::from(format!(
+        (JoinKind::Branches, true) => Message::new(format!(
             "only one branch of this `if` closes the {resource}"
         ))
         .help("close it in both branches, or in neither"),
         (JoinKind::Branches, false) => {
-            Message::from(format!("only one branch of this `if` moves the {resource}"))
+            Message::new(format!("only one branch of this `if` moves the {resource}"))
                 .help("close it in the other branch")
         }
     }
@@ -440,17 +440,17 @@ const fn other_branch(kind: JoinKind, by: &GoneBy) -> &'static str {
 
 fn used_again(resource: &Resource, by: &GoneBy) -> Message {
     match by {
-        GoneBy::Closing => Message::from(format!("this {resource} is already closed"))
+        GoneBy::Closing => Message::new(format!("this {resource} is already closed"))
             .help("use it before closing it"),
         GoneBy::Passing { callee } => {
-            Message::from(format!("this {resource} is already passed to `{callee}`"))
+            Message::new(format!("this {resource} is already passed to `{callee}`"))
                 .note("a resource is closed or returned once")
         }
         GoneBy::Moving | GoneBy::Return => {
-            Message::from(format!("this {resource} is already moved"))
+            Message::new(format!("this {resource} is already moved"))
                 .help("use the name or value it moved into")
         }
-        GoneBy::Pattern => Message::from("this value is already destructured")
+        GoneBy::Pattern => Message::new("this value is already destructured")
             .help("use the names that the pattern binds"),
     }
 }
@@ -463,11 +463,11 @@ fn part_used_again(resource: &Resource, by: &GoneBy) -> Message {
             format!("this value contained {resource} that is already moved")
         }
     };
-    Message::from(gone).help("use its other fields one by one")
+    Message::new(gone).help("use its other fields one by one")
 }
 
 fn never_closed(resource: &Resource, extent: Extent) -> Message {
-    Message::from(match extent {
+    Message::new(match extent {
         Extent::EveryPath => format!("this {resource} is never closed"),
         Extent::SomePaths => format!("this {resource} is not closed on every path"),
         Extent::PartOfValue => format!(

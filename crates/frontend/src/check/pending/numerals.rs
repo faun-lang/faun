@@ -3,10 +3,10 @@ use super::{
     NumeralType, PassError, PendingMethod, PendingNumeral, Reach, Symbol, Ty, View, blessed,
     free_variables, is_never, show,
 };
-use crate::check::Cause;
+use crate::check::{Cause, Mismatch, TypedSpan};
 use crate::warnings::VisibleOwner;
 use faun_diagnostics::numerals::{self, Literal};
-use faun_diagnostics::returns;
+use faun_diagnostics::{returns, types};
 
 /// The character that `numeral` writes, if a string can contain it as it is.
 fn plain_character(numeral: &PendingNumeral) -> Option<char> {
@@ -87,8 +87,9 @@ impl Checker<'_> {
         })
     }
 
-    /// The integer numeral in the marked code whose missing decimal point
-    /// makes the decimal beside it an integer, as `1` does in `1 + 1.5`.
+    /// The integer in the marked code that makes the decimal beside it an
+    /// integer too, as `1` does in `1 + 1.5`, and `n` in `n * 1.5`. One that is
+    /// written there lacks its decimal point.
     pub(in crate::check) fn point_left_out(
         &self,
         ModuleSite { module, span }: ModuleSite,
@@ -111,17 +112,55 @@ impl Checker<'_> {
             module,
             span: decimal.span,
         };
-        let Some(Cause::Equal(_, other)) = self.work.causes.get(&at) else {
-            return None;
+        let other = match self.work.causes.get(&at) {
+            Some(Cause::Equal(_, other)) => *other,
+            _ => self.right_operand(at)?,
         };
-        let integer =
-            numerals().find(|numeral| numeral.scale.is_none() && numeral.span == other.span)?;
         let floats = &self.prelude.floats;
-        let float = floats
+        let needed = floats
             .iter()
-            .find(|float| expected == Some(Ty::named(float.ty, Vec::new())))
-            .or_else(|| floats.first())?;
-        Some(without_point(integer, &float.name))
+            .find(|float| expected == Some(Ty::named(float.ty, Vec::new())));
+        let integer =
+            numerals().find(|numeral| numeral.scale.is_none() && numeral.span == other.span);
+        match integer {
+            Some(integer) => {
+                let float = needed.or_else(|| floats.first())?;
+                Some(without_point(integer, &float.name))
+            }
+            None if is_integer(other.ty) => {
+                let float = Ty::named(needed?.ty, Vec::new());
+                Some(self.integer_beside_decimal(other, at, float))
+            }
+            None => None,
+        }
+    }
+
+    /// The right operand of the operator whose left one is at the site.
+    fn right_operand(&self, left: ModuleSite) -> Option<TypedSpan> {
+        self.work.pending_methods.iter().find_map(|pending| {
+            let places = pending.places.as_ref()?;
+            let written = ModuleSite {
+                module: pending.module,
+                span: places.receiver,
+            };
+            (places.same_operands && written == left).then(|| TypedSpan {
+                span: places.arguments[0],
+                ty: pending.arguments[0],
+            })
+        })
+    }
+
+    /// `integer` is the other operand of an operator on `decimal`, a `float`.
+    fn integer_beside_decimal(
+        &self,
+        integer: TypedSpan,
+        decimal: ModuleSite,
+        float: Ty,
+    ) -> PassError {
+        let reason = Mismatch::Conflict(types::Conflict::Incompatible);
+        let error = self.mismatch(decimal.module, integer.span, &integer.ty, &float, &reason);
+        let error = types::between(error, types::Alike::Operands);
+        types::because_of_value(error, decimal, Some(&show(float, &self.names)))
     }
 
     /// A numeral of a type that is not a number's. Where the numeral reaches
@@ -235,8 +274,10 @@ impl Checker<'_> {
                 }
                 let error = if is_never(&ty) {
                     numerals::no_value_has_type(error)
-                } else {
+                } else if self.is_own_type(ty) {
                     numerals::because_of_numeral_types(error)
+                } else {
+                    error
                 };
                 let error = self.explain_recorded(error, at, Some(ty));
                 let converts = matches!(ty.view(), View::Named(owner, _)
@@ -244,7 +285,7 @@ impl Checker<'_> {
                         .is_some_and(|owned| owned.iter().any(|method| method.owner == owner)));
                 return Err(if converts && !numeral.sign.is_negative() {
                     numerals::build_from_nat(error, &shown, &numeral.magnitude.to_string())
-                } else if is_never(&ty) && error.advice.help.is_empty() {
+                } else if is_never(&ty) && error.advice.help().is_empty() {
                     returns::end_without_returning(error)
                 } else {
                     error
@@ -292,6 +333,15 @@ impl Checker<'_> {
             self.work.checked.literals.insert(site, value);
         }
         Ok(())
+    }
+
+    /// Whether the package declares the type `ty`.
+    fn is_own_type(&self, ty: Ty) -> bool {
+        let View::Named(owner, _) = ty.view() else {
+            return false;
+        };
+        let declared = self.declaration(owner);
+        declared.is_some_and(|data| self.package.contains(&data.module))
     }
 
     /// Leave pending work that later bindings in the definition can resolve.

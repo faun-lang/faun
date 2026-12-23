@@ -1,0 +1,59 @@
+error: `Lamp` has no method `dim`
+  --> a_type_of_few_members_names_them.fn:14:17
+   |
+14 | dimmed(lamp) -> lamp.dim()
+   |                 ^^^^^^^^^^
+   |
+   = note: `Lamp` has the method `toggle`, and the fields `on` and `watts`
+
+error: `Lamp` has no field `colour`
+  --> a_type_of_few_members_names_them.fn:17:17
+   |
+17 | colour(lamp) -> lamp.colour
+   |                 ^^^^^^^^^^^
+   |
+   = note: `Lamp` has the method `toggle`, and the fields `on` and `watts`
+
+error: `Count` has no method `next`
+  --> a_type_of_few_members_names_them.fn:20:16
+   |
+20 | next(count) -> count.next()
+   |                ^^^^^^^^^^^^
+
+error: `List(Nat)` has no method `tally`
+  --> a_type_of_few_members_names_them.fn:24:21
+   |
+24 | tallied(numbers) -> numbers.tally()
+   |                     ^^^^^^^^^^^^^^^
+
+error: `Host` has no method `read_file!`
+  --> a_type_of_few_members_names_them.fn:27:22
+   |
+27 | read!(host, path) -> host.read_file!(path)
+   |                      ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: field `files` has the methods `open!`, `open_edit!` and `open_output!`
+
+error: `Host` has no method `open!`
+  --> a_type_of_few_members_names_them.fn:30:24
+   |
+30 | opened!(host, path) -> host.open!(path)
+   |                        ^^^^^^^^^^^^^^^^
+   |
+   = note: the fields `datagrams`, `directories`, `files` and `listeners` have a method `open!`
+
+error: `InputFile` has no method `read!`
+  --> a_type_of_few_members_names_them.fn:33:17
+   |
+33 | whole!(file) -> file.read!()
+   |                 ^^^^^^^^^^^^
+   |
+   = note: `InputFile` has the methods `close!`, `each_line!`, `flat_map_lines!`, `fold_lines!`, `map_lines!`, `read_all!`, `read_at!`, `read_lines!`, `read_some!`, `read_text!` and `size!`
+
+error: `Desk` has no method `toggle`
+  --> a_type_of_few_members_names_them.fn:38:14
+   |
+38 | lit(desk) -> desk.toggle()
+   |              ^^^^^^^^^^^^^
+   |
+   = help: call the method of its field `lamp`: `desk.lamp.toggle()`

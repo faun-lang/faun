@@ -8,6 +8,7 @@ use super::error::SyntaxError;
 use super::grammar::{can_begin_expr, is_name};
 use super::lex::{BYTE_ORDER_MARK, Kind, Token};
 use super::literal::decode_text;
+use super::nearby::is_short;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::expressions::{self, Member};
 use faun_diagnostics::syntax::{blocks, fixes, literals, patterns, tokens};
@@ -31,7 +32,7 @@ impl Unexpected<'_> {
     /// token would be named.
     pub(crate) fn mistake(&self) -> Option<SyntaxError> {
         self.known_mistake()
-            .or_else(|| self.likely_fix().map(|_| self.in_faun()))
+            .or_else(|| self.likely_mistake().map(|_| self.in_faun()))
     }
 
     /// Reports a mistake that says more than which token was expected.
@@ -101,7 +102,15 @@ impl Unexpected<'_> {
         let is_block = self.tokens[open].kind == Kind::LBrace
             && self.begins_body(open)
             && !self.begins_record(open + 1);
-        is_block.then(|| SyntaxError::new(self.tokens[open].span(), blocks::block_in_braces()))
+        is_block.then(|| {
+            let line = self
+                .closing_of(open)
+                .and_then(|close| self.value_between(open, close));
+            SyntaxError::new(
+                self.tokens[open].span(),
+                blocks::block_in_braces(line.as_deref()),
+            )
+        })
     }
 
     /// Whether what is at `at` is the body of a function or a lambda, or what
@@ -159,9 +168,10 @@ impl Unexpected<'_> {
         let token = self.tokens[self.at];
         match token.kind {
             Kind::Error => self.unreadable(token),
-            Kind::MissingExponentDigits => {
-                SyntaxError::new(token.span(), literals::numeral_needs_exponent())
-            }
+            Kind::MissingExponentDigits => SyntaxError::new(
+                token.span(),
+                literals::number_needs_exponent(token.text(self.source)),
+            ),
             // A splice ends at its first `}` and contains no quote, so that a
             // string is read without reading the code inside it.
             Kind::Nested => SyntaxError::new(
@@ -177,6 +187,9 @@ impl Unexpected<'_> {
             }
             Kind::RBrace if self.is_unopened() => {
                 SyntaxError::new(token.span(), tokens::unopened("}", "{"))
+            }
+            kind if kind.is_closing() && self.follows_operand() && self.is_mismatched() => {
+                self.mismatched(token)
             }
             Kind::Eof => self.end_of_file(token),
             _ if self.ends_line_before(token) => {
@@ -198,6 +211,37 @@ impl Unexpected<'_> {
             (_, Some(Kind::Bar)) => self.other(token),
             _ => SyntaxError::new(token.span(), expressions::lambda_outside_call()),
         }
+    }
+
+    /// Whether the token closes another bracket than the one still open.
+    fn is_mismatched(&self) -> bool {
+        self.opener()
+            .is_some_and(|open| partner(self.tokens[open]) != self.text(0))
+    }
+
+    /// The token closes a bracket outside the innermost one, `[f(a]`, or it
+    /// was meant to be the innermost one's partner, `(a, b]`.
+    fn mismatched(&self, token: Token) -> SyntaxError {
+        let innermost = self.opener().unwrap_or(self.at);
+        let open = self.tokens[innermost];
+        let outside = Unexpected {
+            at: innermost,
+            ..*self
+        };
+        let closes_another = outside
+            .opener()
+            .is_some_and(|outer| partner(self.tokens[outer]) == self.text(0));
+        if closes_another {
+            return unclosed(open, self.source);
+        }
+        SyntaxError::new(
+            token.span(),
+            tokens::mismatched(
+                open.text(self.source),
+                token.text(self.source),
+                partner(open),
+            ),
+        )
     }
 
     fn is_unopened(&self) -> bool {
@@ -225,12 +269,13 @@ impl Unexpected<'_> {
         );
         let is_mistaken_name =
             is_item_keyword && (self.expects("an expression") || self.expects("a name"));
-        let message = if is_mistaken_name {
-            tokens::unexpected_keyword(self.expected, text)
-        } else {
-            tokens::unexpected_token(self.expected, text, self.likely_fix())
-        };
-        SyntaxError::new(token.span(), message)
+        if is_mistaken_name {
+            let message = tokens::unexpected_keyword(self.expected, text);
+            return SyntaxError::new(token.span(), message);
+        }
+        self.likely_mistake().unwrap_or_else(|| {
+            SyntaxError::new(token.span(), tokens::unexpected_token(self.expected, text))
+        })
     }
 
     /// The lexer does not say why it could not read a token.
@@ -239,12 +284,14 @@ impl Unexpected<'_> {
         let message = match text.chars().next() {
             None => return self.unterminated_string(),
             Some('\'') => return self.unreadable_character(token),
-            Some('0'..='9') => unreadable_numeral(text),
+            Some('0'..='9') => unreadable_number(text),
             Some(';') if self.ends_line_after(0) => tokens::semicolon_after_line(),
             Some(';') => tokens::semicolon_between_lines(),
             Some('`') => self.backtick(),
-            Some('\\') if self.kind(1) == Some(Kind::Ident) => {
-                tokens::backslash_before_name(self.text(1))
+            Some('\\') if self.kind(1) == Some(Kind::Ident) => self.backslash(),
+            Some('~') if self.begins_operand(1) => {
+                let negated = self.negated(self.at + 1);
+                tokens::tilde(fixes::write_not(negated.as_deref()))
             }
             Some(character) => tokens::unknown_character(character),
         };
@@ -253,12 +300,54 @@ impl Unexpected<'_> {
 
     /// A quote of a template string, or of a function between its operands.
     fn backtick(&self) -> Message {
-        tokens::backtick(match (self.follows_operand(), self.text(1), self.text(2)) {
-            (true, "mod" | "rem", "`") => fixes::write_remainder(),
-            (true, "div", "`") => fixes::write_division(),
-            (true, function, "`") => fixes::call_function(function),
-            _ => fixes::write_double_quotes(),
+        if !self.follows_operand() || self.text(2) != "`" {
+            return tokens::backtick(fixes::write_double_quotes(self.template()));
+        }
+        let function = self.text(1);
+        let sides = || {
+            let last = self.at.checked_sub(1)?;
+            let right = self.at + 3;
+            Some([
+                self.code(self.operand_start(last)?, last)?,
+                self.code(right, self.operand_end(right)?)?,
+            ])
+        };
+        let [left, right] = sides().unwrap_or(["a", "b"]);
+        tokens::backtick(match function {
+            "mod" | "rem" => fixes::write_remainder(Some(&format!("{left} % {right}"))),
+            "div" => fixes::write_division(Some(&format!("{left} / {right}"))),
+            "elem" => fixes::call_method(&format!("{right}.contains({left})")),
+            _ if METHODS.contains(&function) && !self.defines(function) => {
+                fixes::call_method(&format!("{left}.{function}({right})"))
+            }
+            _ => fixes::call_function(&format!("{function}({left}, {right})")),
         })
+    }
+
+    /// The text between the token, a backtick, and the next one, where a
+    /// string can contain it.
+    fn template(&self) -> Option<&str> {
+        let start = self.token(0)?.end;
+        let after = self.source.get(index(start)..)?;
+        let (text, _) = after.split_once('`')?;
+        (is_short(text) && !text.contains(['"', '\\'])).then_some(text)
+    }
+
+    /// `\x y -> body`.
+    fn backslash(&self) -> Message {
+        let first = self.at + 1;
+        let end = (first..self.row_end(first))
+            .find(|&at| !matches!(self.kind_at(at), Kind::Ident | Kind::Wild | Kind::Comma))
+            .unwrap_or(first + 1);
+        let parameters: Vec<&str> = (first..end)
+            .filter(|&at| self.kind_at(at) != Kind::Comma)
+            .map(|at| self.text_at(at))
+            .collect();
+        let body = (self.kind_at(end) == Kind::Arrow)
+            .then(|| self.expression_end(end + 1))
+            .flatten()
+            .and_then(|last| self.translated(end + 1, last));
+        tokens::backslash_before_name(&parameters.join(", "), body.as_deref())
     }
 
     fn unterminated_string(&self) -> SyntaxError {
@@ -305,7 +394,7 @@ impl Unexpected<'_> {
         let message = if text.is_empty() {
             literals::empty_character()
         } else {
-            literals::several_characters(text)
+            literals::several_characters(text, &escaped_for_string(text))
         };
         SyntaxError::new(span, message)
     }
@@ -343,7 +432,7 @@ impl Unexpected<'_> {
         }
         let digits = self.text(-2);
         let message = if has_radix(digits) {
-            literals::decimal_in_another_base()
+            literals::decimal_in_another_base(decimal_of(digits, "").as_deref())
         } else {
             literals::decimal_needs_fraction(digits, "")
         };
@@ -358,7 +447,13 @@ impl Unexpected<'_> {
             && self.touches(-1)
             && self.text(0).starts_with(|c: char| c.is_ascii_digit())
             && has_radix(self.text(-2));
-        is_decimal.then(|| SyntaxError::new(self.span(-2, 0), literals::decimal_in_another_base()))
+        is_decimal.then(|| {
+            let decimal = decimal_of(self.text(-2), self.text(0));
+            SyntaxError::new(
+                self.span(-2, 0),
+                literals::decimal_in_another_base(decimal.as_deref()),
+            )
+        })
     }
 
     fn misplaced_section(&self) -> SyntaxError {
@@ -449,19 +544,71 @@ impl Unexpected<'_> {
 }
 
 pub(crate) fn unclosed(open: Token, source: &str) -> SyntaxError {
-    let close = match open.kind {
+    SyntaxError::new(
+        open.span(),
+        tokens::unclosed(open.text(source), partner(open)),
+    )
+}
+
+const fn partner(open: Token) -> &'static str {
+    match open.kind {
         Kind::LBracket => "]",
         Kind::LBrace => "}",
         _ => ")",
+    }
+}
+
+/// The functions other languages write between their operands that are
+/// methods here.
+const METHODS: [&str; 5] = ["max", "min", "pow", "compare", "concat"];
+
+/// A character literal's text, written for between double quotes.
+fn escaped_for_string(text: &str) -> String {
+    let mut written = String::with_capacity(text.len());
+    let mut is_escaped = false;
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        let splices = character == '$' && characters.peek() == Some(&'{');
+        if !is_escaped && (character == '"' || splices) {
+            written.push('\\');
+        }
+        is_escaped = character == '\\' && !is_escaped;
+        written.push(character);
+    }
+    written
+}
+
+/// `1.5` for `0b1` and `1`, or `12.0` for `0x1` and `8p3`: a number in base 16
+/// or 2, whose fraction can have an exponent of 2.
+fn decimal_of(whole: &str, fraction: &str) -> Option<String> {
+    let radix = if whole.starts_with("0x") { 16 } else { 2 };
+    let (fraction, exponent) = match fraction.split_once(['p', 'P']) {
+        Some((fraction, exponent)) => (fraction, exponent.parse::<i32>().ok()?),
+        None => (fraction, 0),
     };
-    SyntaxError::new(open.span(), tokens::unclosed(open.text(source), close))
+    let digits = format!("{}{fraction}", &whole[2..]);
+    // An `f64` has every number of this many digits.
+    if digits.len() > 12 {
+        return None;
+    }
+    let places = i32::try_from(fraction.len()).ok()?;
+    let digits = u32::try_from(u64::from_str_radix(&digits, radix).ok()?).ok()?;
+    let base = if radix == 16 { 16.0 } else { 2.0 };
+    let value = f64::from(digits) / f64::powi(base, places) * f64::powi(2.0, exponent);
+    value.is_finite().then(|| format!("{value:?}"))
 }
 
 fn has_radix(numeral: &str) -> bool {
     numeral.starts_with("0x") || numeral.starts_with("0b")
 }
 
-fn unreadable_numeral(text: &str) -> Message {
+fn unreadable_number(text: &str) -> Message {
+    if let Some(decimal) = octal(text) {
+        return literals::octal_number(&decimal);
+    }
+    if let Some((number, suffix)) = typed_number(text) {
+        return literals::number_with_type(number, suffix);
+    }
     let radix = match text.get(..2) {
         Some("0x") => 16,
         Some("0b") => 2,
@@ -478,13 +625,42 @@ fn unreadable_numeral(text: &str) -> Message {
         c => !c.is_digit(radix),
     };
     let Some(wrong) = digits.chars().find(is_wrong) else {
-        return literals::numeral_needs_digits(prefix);
+        return literals::number_needs_digits(prefix);
     };
     let plain = digits.replace('_', "");
     if digits.contains('_') && plain.chars().all(|c| c.is_digit(radix)) {
-        return literals::numeral_with_underscore(&format!("{prefix}{plain}"));
+        return literals::number_with_underscore(&format!("{prefix}{plain}"));
     }
-    literals::numeral_with_character(wrong)
+    literals::number_with_character(wrong)
+}
+
+/// `15` for `0o17`.
+fn octal(text: &str) -> Option<String> {
+    let digits = text.strip_prefix("0o")?;
+    let value = u64::from_str_radix(digits, 8).ok()?;
+    Some(value.to_string())
+}
+
+/// The types other languages write after a number. `f`, `L`, `u` and `n` are
+/// C's and JavaScript's.
+const NUMBER_TYPES: [&str; 20] = [
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32",
+    "f64", "f", "F", "L", "u", "U", "n",
+];
+
+/// `5` and `u8` for `5u8`, and `1.5` and `f` for `1.5f`.
+fn typed_number(text: &str) -> Option<(&str, &str)> {
+    NUMBER_TYPES
+        .into_iter()
+        .filter_map(|suffix| text.strip_suffix(suffix))
+        .map(|number| (number, &text[number.len()..]))
+        .find(|(number, _)| {
+            let ends_in_digit = number.ends_with(|c: char| c.is_ascii_digit());
+            ends_in_digit
+                && number
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'.')
+        })
 }
 
 fn index(offset: u32) -> usize {

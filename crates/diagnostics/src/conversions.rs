@@ -210,7 +210,7 @@ pub fn concatenation(left: Operand, right: Operand) -> Rewrite {
 #[must_use]
 pub fn unquoted_numeral(digits: &str) -> Rewrite {
     Rewrite {
-        help: "write a numeral".to_owned(),
+        help: "write a number".to_owned(),
         code: vec![Piece::text(digits)],
     }
 }

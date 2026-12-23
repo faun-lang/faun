@@ -227,7 +227,7 @@ fn rejects_concrete_polymorphic_body() {
         context: mut cx,
     } = fixture.load("constant : a -> a\nconstant(_) -> 1\n");
     let failure = crate::checked(program, &mut cx).unwrap_err();
-    assert!(failure.message.contains("numeral") || failure.message.contains("mismatch"));
+    assert!(failure.message.contains("number") || failure.message.contains("mismatch"));
 }
 
 #[test]
@@ -349,7 +349,7 @@ fn infers_bound_for_unique_method() {
 fn an_undecided_receiver_takes_no_visible_type_s_method() {
     assert_eq!(
         checked_message("anything(n) -> anything(n)\nchoose(n) -> anything(n).not()\n"),
-        Err("the compiler cannot infer which `not` this calls".to_owned())
+        Err("`not` is called on a value of unknown type".to_owned())
     );
 }
 
@@ -531,7 +531,7 @@ fn rejects_negative_nat() {
         context: mut cx,
     } = fixture.load("bad : Nat\nbad = -1\n");
     let failure = crate::checked(program, &mut cx).unwrap_err();
-    assert!(failure.message.contains("negative numeral"));
+    assert!(failure.message.contains("negative number"));
 }
 
 /// Whether the checker accepts `source`, with its message where not.

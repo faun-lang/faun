@@ -1,10 +1,10 @@
-error: this numeral cannot be a `Level`
+error: this number cannot be a `Level`
  --> a_numeral_converts_where_its_type_says_how.fn:7:11
   |
 6 | top : Nat -> Level
   |              ----- expected because of this return type
 7 | top(_) -> 9
-  |           ^ expected `Level`, found a numeral
+  |           ^ expected `Level`, found a number
   |
-  = note: a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`
+  = note: a number is a `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`
   = help: build one from a `Nat`: `Level.of_nat(9)`

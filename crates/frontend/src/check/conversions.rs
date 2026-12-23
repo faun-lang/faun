@@ -224,12 +224,23 @@ impl Checker<'_> {
     /// is `target`.
     pub(super) fn conversion_to(&self, from: Ty, target: &str) -> Option<Conversion> {
         let prelude = self.prelude;
+        let target = match target {
+            "float" | "double" => "f64",
+            "integer" => "int",
+            exact => exact,
+        };
         let to = [prelude.nat, prelude.int]
             .into_iter()
             .chain(prelude.words.iter().map(|word| word.ty))
             .chain(prelude.floats.iter().map(|float| float.ty))
             .find(|name| self.symbols.spelling(*name).to_lowercase() == target)?;
-        self.number_to_number([self.env.infer.resolve(from), Ty::named(to, Vec::new())])
+        let from = self.env.infer.resolve(from);
+        if self.is_text(from) {
+            return self
+                .has_method(to, "from_str")
+                .then(|| Conversion::Parsing(self.symbols.spelling(to).to_owned()));
+        }
+        self.number_to_number([from, Ty::named(to, Vec::new())])
     }
 
     fn number_to_number(&self, types: [Ty; 2]) -> Option<Conversion> {
@@ -357,7 +368,7 @@ impl Checker<'_> {
         matches!(ty.view(), View::Named(name, []) if name == self.prelude.str_)
     }
 
-    fn is_bytes(&self, ty: Ty) -> bool {
+    pub(super) fn is_bytes(&self, ty: Ty) -> bool {
         matches!(ty.view(), View::Named(name, &[element]) if name == self.prelude.list
             && matches!(element.view(), View::Named(byte, []) if byte == self.prelude.u8_))
     }

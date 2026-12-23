@@ -18,7 +18,7 @@ pub enum Called<'a> {
 pub fn miscounted(called: Called<'_>, expected: usize, written: usize) -> Message {
     let written = given(written);
     let arguments = || counted(expected, "argument");
-    Message::from(match called {
+    Message::new(match called {
         Called::Named(name) => format!("`{name}` takes {}, but {written} given", arguments()),
         Called::Unnamed => format!("this function takes {}, but {written} given", arguments()),
         Called::Constructor(name) => format!(
@@ -195,7 +195,7 @@ pub fn destructured_tuple(tuple: Span, parts: usize) -> Rewrite {
 
 #[must_use]
 pub fn not_a_function(ty: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "this value is {}, not a function",
         with_article(ty)
     ))
@@ -204,7 +204,7 @@ pub fn not_a_function(ty: &str) -> Message {
 #[must_use]
 pub fn miscounted_callback(parameters: usize, arguments: usize) -> Message {
     const NAMES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
-    let error = Message::from(format!(
+    let error = Message::new(format!(
         "this callback takes {}, but the call passes {}",
         counted(parameters, "parameter"),
         counted(arguments, "argument")
@@ -287,7 +287,7 @@ impl WrongArgument {
     fn label(&self) -> String {
         let expected = &self.expected;
         self.found.as_ref().map_or_else(
-            || format!("expected `{expected}`, found a numeral"),
+            || format!("expected `{expected}`, found a number"),
             |found| format!("expected `{expected}`, found `{found}`"),
         )
     }
@@ -312,7 +312,7 @@ pub fn wrong_arguments(callee: Callee<'_>, wrong: &[WrongArgument]) -> PassError
         last.position
     );
     let first = &wrong[0];
-    let error = Message::from(title)
+    let error = Message::new(title)
         .label(first.label())
         .at(first.at.module, first.at.span);
     let error = wrong[1..].iter().fold(error, |error, other| {
@@ -376,14 +376,14 @@ pub fn built_field(
     }: BuiltField<'_>,
 ) -> Message {
     let function = function.unwrap_or("the function");
-    Message::from(format!(
+    Message::new(format!(
         "field `{field}` is {}, not {}",
         with_article(found),
         with_article(expected)
     ))
     .label(format!("expected `{expected}`"))
     .note(format!(
-        "`{function}` is passed each field, so each must be {}",
+        "`{function}` is passed each field, so each needs to be {}",
         with_article(expected)
     ))
 }
@@ -391,7 +391,7 @@ pub fn built_field(
 #[must_use]
 pub fn miscounted_builder(function: Option<&str>, parameters: usize) -> Message {
     let parameters = counted(parameters, "argument");
-    Message::from(function.map_or_else(
+    Message::new(function.map_or_else(
         || format!("this function takes {parameters}, and a builder passes three"),
         |function| format!("`{function}` takes {parameters}, and a builder passes three"),
     ))
@@ -402,13 +402,13 @@ pub fn miscounted_builder(function: Option<&str>, parameters: usize) -> Message 
 /// A member with no parameters is called.
 #[must_use]
 pub fn value_called(name: &str) -> Message {
-    Message::from(format!("`{name}` is a value, not a function"))
+    Message::new(format!("`{name}` is a value, not a function"))
         .help(format!("remove the parentheses: `{name}`"))
 }
 
 /// A member with parameters is used without a call.
 #[must_use]
 pub fn function_uncalled(name: &str) -> Message {
-    Message::from(format!("`{name}` is a function, not a value"))
+    Message::new(format!("`{name}` is a function, not a value"))
         .help(format!("call it: `{name}(…)`"))
 }

@@ -5,4 +5,4 @@ error: `Nat` has no method `to_str`
   |             ^^^^^^^^^^
   |
   = note: `inspect` writes a value as source does, a `Str` in quotes
-  = help: call `inspect()`, or splice the value into a string to insert its text: `"${…}"`
+  = help: call `inspect()`, or splice the value into a string: `"${n}"`

@@ -768,7 +768,7 @@ impl Tree {
 
     /// Whether a branch may be `{}`. The checker rejects an effect that returns
     /// anything else.
-    fn is_unit_branch(&self, branch: ExprId, source: &str) -> bool {
+    pub(crate) fn is_unit_branch(&self, branch: ExprId, source: &str) -> bool {
         let branch = self.bare(branch);
         match self[branch].kind {
             ExprKind::Record(fields) => fields.is_empty(),

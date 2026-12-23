@@ -12,7 +12,7 @@ error: this `==` needs parentheses around the test before it
 2 | equal(x, y) -> x is 3 == y
   |                       ^^
   |
-  = help: group the test: `(x is pattern) == y`
+  = help: group the test: `(x is 3) == y`
 
 error: this `if` needs parentheses
  --> an_operand_that_needs_parentheses.fn:3:19
@@ -20,4 +20,4 @@ error: this `if` needs parentheses
 3 | operand(a) -> 1 + if a then 1 else 2
   |                   ^^
   |
-  = help: group it: `(if a then b else c)`
+  = help: group it: `(if a then 1 else 2)`

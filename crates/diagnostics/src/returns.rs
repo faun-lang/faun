@@ -5,19 +5,19 @@ use crate::diagnostic::{Advised, Message, ModuleSite, PassError, Piece, Rewrite,
 
 #[must_use]
 pub fn guard_returns() -> Message {
-    Message::from("this guard cannot return early").help("return in the clause's body")
+    Message::new("this guard cannot return early").help("return in the clause's body")
 }
 
 #[must_use]
 pub fn guard_tries() -> Message {
-    Message::from("this guard cannot return early with `?`")
+    Message::new("this guard cannot return early with `?`")
         .help("match the `Result` in the clause's body")
 }
 
 /// A body with a `?` returns `returned`, which is no `Result`.
 #[must_use]
 pub fn body_without_result(returned: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "`?` can return an `Error` early, but this body returns `{returned}`"
     ))
     .help("return a `Result` from this body or match the value with `is`")
@@ -26,7 +26,7 @@ pub fn body_without_result(returned: &str) -> Message {
 /// A `?` follows a value of the type `ty`.
 #[must_use]
 pub fn not_a_result(ty: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "this value is {}, not a `Result`",
         with_article(ty)
     ))
@@ -36,7 +36,7 @@ pub fn not_a_result(ty: &str) -> Message {
 /// A `?` returns an `Error` of another type than the body does.
 #[must_use]
 pub fn returns_other_error(found: &str, expected: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "this `?` returns {} error, not {} error",
         with_article(found),
         with_article(expected)

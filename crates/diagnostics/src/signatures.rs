@@ -5,7 +5,7 @@ use crate::methods::INSPECT_NOTE;
 
 #[must_use]
 pub fn miscounted_parameters(name: &str, expected: usize, written: usize) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "`{name}` takes {}, but this clause has {written}",
         counted(expected, "parameter")
     ))
@@ -48,7 +48,7 @@ pub fn needs_clause(name: &str, member: &str, parameters: usize) -> Message {
         0 => format!("{member} = …"),
         _ => format!("{member}({}) -> …", vec!["_"; parameters].join(", ")),
     };
-    let error = Message::from(format!("`{name}` needs a clause"))
+    let error = Message::new(format!("`{name}` needs a clause"))
         .help(format!("write a clause: `{clause}`"));
     if name == member {
         return error;
@@ -59,14 +59,14 @@ pub fn needs_clause(name: &str, member: &str, parameters: usize) -> Message {
 /// The definition `name` is `T.to_str`.
 #[must_use]
 pub fn to_str_needs_clause(name: &str) -> Message {
-    Message::from(format!("`{name}` needs a clause"))
+    Message::new(format!("`{name}` needs a clause"))
         .note(INSPECT_NOTE)
         .help("rename it `inspect`, which the compiler derives")
 }
 
 #[must_use]
 pub fn hole_with_where() -> Message {
-    Message::from("this signature cannot have both `_` and `where`")
+    Message::new("this signature cannot have both `_` and `where`")
         .note("the compiler infers the bounds of a signature with `_`")
         .help("write a type in place of `_`, or remove the `where`")
 }
@@ -74,7 +74,7 @@ pub fn hole_with_where() -> Message {
 /// Only the `where` names `variable`.
 #[must_use]
 pub fn unnamed_variable(variable: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "`where` bounds `{variable}`, but no parameter or result names it"
     ))
     .help(format!(
@@ -84,14 +84,14 @@ pub fn unnamed_variable(variable: &str) -> Message {
 
 #[must_use]
 pub fn open_declaration(name: &str) -> Message {
-    Message::from(format!("type `{name}` cannot contain `*`"))
+    Message::new(format!("type `{name}` cannot contain `*`"))
         .note("a declared type lists all of its fields and tags")
         .help("remove the `*`, and write it in the signature of a function that takes other fields or tags")
 }
 
 #[must_use]
 pub fn growing_type(name: &str, parameters: &[&str]) -> Message {
-    Message::from(format!("type `{name}` contains itself at a larger type"))
+    Message::new(format!("type `{name}` contains itself at a larger type"))
         .note("each level would be a larger type, without end")
         .help(format!(
             "write the inner type as it is declared: `{name}({})`",
@@ -101,7 +101,7 @@ pub fn growing_type(name: &str, parameters: &[&str]) -> Message {
 
 #[must_use]
 pub fn uninhabited_type(name: &str) -> Message {
-    Message::from(format!("type `{name}` has no values"))
+    Message::new(format!("type `{name}` has no values"))
         .note(format!(
             "{} would contain recursive values without end",
             with_article(name)

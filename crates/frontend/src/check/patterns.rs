@@ -3,7 +3,7 @@ use super::{
     JoinConstraint, Marks, ModuleId, ModuleSite, PassError, PendingClosing, PendingNumeral, Scheme,
     Ty, TypedSpan, UNDECLARED_CONSTRUCTOR, View, collect_pattern_locals, h, show,
 };
-use crate::diagnostic::{Advised, defect};
+use crate::diagnostic::{HasAdvice, defect};
 use faun_diagnostics::types::Expectation;
 use faun_diagnostics::{function_values, patterns, returns, types};
 
@@ -305,7 +305,14 @@ impl Checker<'_> {
                 Ok(())
             }
             h::Pattern::Range(start, end) => {
-                for bound in start.iter().chain(end) {
+                let whole = ModuleSite { module, span };
+                let [before, after] = self.range_ends(whole);
+                let starts = start.iter().map(|bound| (bound, before));
+                let ends = end.iter().map(|bound| (bound, after));
+                for (bound, span) in starts.chain(ends) {
+                    if let Some(&cause) = self.work.causes.get(&whole) {
+                        self.work.causes.insert(ModuleSite { module, span }, cause);
+                    }
                     self.work.pending_numerals.push(PendingNumeral {
                         site: None,
                         module,

@@ -88,7 +88,7 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
         "push" | "push_back" | "add" => &["append", "insert"],
         "cons" | "push_front" | "unshift" => &["prepend"],
         "extend" | "append" | "plus" => &["concat"],
-        "put" => &["insert"],
+        "put" | "set" => &["insert"],
         "delete" | "erase" => &["remove"],
         "filter" | "select" => &["keep_if"],
         "reject" => &["drop_if"],
@@ -105,7 +105,7 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
         "sorted" => &["sort"],
         "has" | "includes" | "contains_key" | "has_key" | "elem" => &["contains"],
         "index_of" | "position" => &["find_index"],
-        "foreach!" | "for_each!" => &["each!"],
+        "foreach!" | "for_each!" | "foreach" | "for_each" | "each" => &["each!"],
         "strip" => &["trim"],
         "nth" | "at" => &["get"],
         "unwrap" | "unwrap_or" | "with_default" | "get_or" => &["ok_or"],
@@ -115,8 +115,21 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
         "new" | "create" | "init" | "make" => &["empty"],
         "parse" | "of_string" | "from_string" => &["from_str"],
         "write!" | "puts!" | "echo!" => &["println!"],
+        "argv" | "argv!" => &["args!"],
+        "lines!" | "readlines!" => &["read_lines!"],
+        "read_to_string!" | "text!" => &["read_text!"],
+        "bytes" | "encode" => &["to_utf8"],
         _ => &[],
     }
+}
+
+/// Whether a word of the method `name` is the field, as `readFile!` has
+/// `files`.
+pub(crate) fn mentions(name: &str, field: &str) -> bool {
+    snake_case(name)
+        .trim_end_matches('!')
+        .split('_')
+        .any(|word| word == field || field.strip_suffix('s') == Some(word))
 }
 
 /// What a function or a value is for in the languages that have it.

@@ -258,17 +258,7 @@ fn cut(text: &str, labels: &mut [SnippetLabel<'_>]) -> Cut {
             after: "",
         };
     }
-    let columns = || labels.iter().map(|label| label.marks.0);
-    let main = labels
-        .iter()
-        .find(|label| label.kind == LabelKind::Primary)
-        .map_or_else(|| columns().min(), |label| Some(label.marks.0))
-        .unwrap_or(1);
-    let first = columns()
-        .filter(|column| column + LONGEST / 2 >= main)
-        .min()
-        .unwrap_or(main);
-    let skipped = first.saturating_sub(1 + BEFORE_MARK);
+    let skipped = cells_before_marks(labels);
     let mut first_kept = None;
     let mut kept = 0;
     let mut kept_cells = 0;
@@ -297,6 +287,22 @@ fn cut(text: &str, labels: &mut [SnippetLabel<'_>]) -> Cut {
         before,
         after,
     }
+}
+
+/// The cells of a wide line left out before its marks: as many marks as fit
+/// before the primary one are shown.
+fn cells_before_marks(labels: &[SnippetLabel<'_>]) -> usize {
+    let columns = || labels.iter().map(|label| label.marks.0);
+    let main = labels
+        .iter()
+        .find(|label| label.kind == LabelKind::Primary)
+        .map_or_else(|| columns().min(), |label| Some(label.marks.0))
+        .unwrap_or(1);
+    let first = columns()
+        .filter(|column| column + LONGEST / 2 >= main)
+        .min()
+        .unwrap_or(main);
+    first.saturating_sub(1 + BEFORE_MARK)
 }
 
 /// The part of a line that is shown, in characters.

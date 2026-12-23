@@ -7,13 +7,12 @@ use crate::diagnostic::{Advised, Diagnostic, Message, ModuleSite, PassError};
 /// `ty` is the type the host's `start!` takes.
 #[must_use]
 pub fn main_signature(ty: &str) -> Message {
-    Message::from(format!("`main!` needs the signature `main! : {ty}`"))
+    Message::new(format!("`main!` needs the signature `main! : {ty}`"))
 }
 
 #[must_use]
 pub fn main_without_clause() -> Message {
-    Message::from("`main!` needs a clause in this module")
-        .help("write a clause: `main!(host) -> …`")
+    Message::new("`main!` needs a clause in this module").help("write a clause: `main!(host) -> …`")
 }
 
 /// The first program a reader writes, which `examples/hello.fn` is.
@@ -37,21 +36,21 @@ fn with_program<E: Advised>(error: E, help: &str) -> E {
 /// A file with nothing but comments, if that.
 #[must_use]
 pub fn empty_file() -> Message {
-    let error = Message::from("this file has no definitions");
+    let error = Message::new("this file has no definitions");
     with_program(error, "write a program, which starts at `main!`")
 }
 
 /// A program to run or build has only other definitions.
 #[must_use]
 pub fn library_without_main(path: &Path) -> Diagnostic {
-    let error = Message::from(format!("`{}` has no `main!`", path.display()));
+    let error = Message::new(format!("`{}` has no `main!`", path.display()));
     with_program(error, "add one, where the program starts").without_place()
 }
 
 /// The last line of `main!` returns, and nothing is left to run.
 #[must_use]
 pub fn main_returns(ModuleSite { module, span }: ModuleSite) -> PassError {
-    Message::from("`main!` ends without an exit")
+    Message::new("`main!` ends without an exit")
         .label("nothing runs after this")
         .help(format!(
             "end the program with its exit status, `0` for success:\n{PROGRAM_SHAPE}"

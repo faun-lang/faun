@@ -6,7 +6,7 @@ use super::{
 use crate::ast::Arrow;
 use crate::ast::Span;
 use crate::check::unimported::constructor_names;
-use crate::diagnostic::{Advised, Message, Rewrite};
+use crate::diagnostic::{HasAdvice, Message, Rewrite};
 use crate::spelling::{self, closest};
 use crate::unimported::UnimportedConstructor;
 use faun_diagnostics::calls::{
@@ -409,7 +409,7 @@ impl Checker<'_> {
             start: head.span.end,
             end: span.end,
         };
-        let callee = match head.kind {
+        let written = match head.kind {
             h::ExprKind::Global(_)
             | h::ExprKind::Constructor(_)
             | h::ExprKind::Local(_)
@@ -428,21 +428,21 @@ impl Checker<'_> {
                     module,
                     span: parenthesized,
                 }),
-                callee: callee.as_deref(),
+                callee: written.as_deref(),
                 given: &given,
                 types: &missing,
             },
         );
-        let Some(callee) = callee.filter(|_| argument_count > 0) else {
+        let Some(name) = written.filter(|_| argument_count > 0) else {
             return error;
         };
         if let ([argument], 3) = (arguments, parameter_count)
             && matches!(&argument.kind, h::ExprKind::Record(fields) if fields.len() > 1)
         {
-            return calls::suggest_builder(error, &callee);
+            return calls::suggest_builder(error, &name);
         }
         if self.is_passed(ModuleSite { module, span }) {
-            return calls::pass_rest_later(error, &callee, &given, missing.len());
+            return calls::pass_rest_later(error, &name, &given, missing.len());
         }
         error
     }

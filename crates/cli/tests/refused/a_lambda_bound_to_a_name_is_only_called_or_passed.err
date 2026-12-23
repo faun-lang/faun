@@ -4,7 +4,7 @@ error: `add` is a lambda, which can only be called or passed
 4 |   copy = add
   |          ^^^
   |
-  = note: a function is never stored, so no closure exists at run time
+  = note: a function is never stored
   = help: call it, `add(…)`, or pass it to a call, `xs.map(add)`
 
 error: `add` is a lambda, which can only be called or passed
@@ -13,7 +13,7 @@ error: `add` is a lambda, which can only be called or passed
 11 |   add.size()
    |   ^^^
    |
-   = note: a function is never stored, so no closure exists at run time
+   = note: a function is never stored
    = help: call it, `add(…)`, or pass it to a call, `xs.map(add)`
 
 error: `add` takes 1 argument, but this call passes 2 arguments

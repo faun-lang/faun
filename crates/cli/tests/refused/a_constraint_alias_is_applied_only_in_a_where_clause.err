@@ -1,4 +1,4 @@
-error: `Nought` is a constraint alias, not a type
+error: `Nought` is a set of bounds, not a type
  --> a_constraint_alias_is_applied_only_in_a_where_clause.fn:6:8
   |
 6 | pick : Nought -> Nat

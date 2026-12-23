@@ -4,5 +4,5 @@ error: `limit` needs parameters before its `->`
 1 | limit -> 10
   | ^^^^^
   |
-  = help: define a value: `limit = …`
-  = help: define a function: `limit(x) -> …`
+  = help: define a value: `limit = 10`
+  = help: define a function: `limit(x) -> 10`

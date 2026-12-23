@@ -1,4 +1,4 @@
-error: this numeral needs a decimal point or an exponent to be an `F64`
+error: this number needs a decimal point or an exponent to be an `F64`
  --> a_number_beside_a_decimal_needs_its_point.fn:1:9
   |
 1 | f(_) -> 7 / 2.0
@@ -6,7 +6,7 @@ error: this numeral needs a decimal point or an exponent to be an `F64`
   |
   = help: write a decimal point: `7.0`
 
-error: this numeral needs a decimal point or an exponent to be an `F64`
+error: this number needs a decimal point or an exponent to be an `F64`
  --> a_number_beside_a_decimal_needs_its_point.fn:3:9
   |
 3 | g(_) -> 1 + 1.5
@@ -14,7 +14,7 @@ error: this numeral needs a decimal point or an exponent to be an `F64`
   |
   = help: write a decimal point: `1.0`
 
-error: this numeral cannot be a `Nat`
+error: this number cannot be a `Nat`
  --> a_number_beside_a_decimal_needs_its_point.fn:6:13
   |
 6 | h(n) -> n + 1.5
@@ -22,4 +22,4 @@ error: this numeral cannot be a `Nat`
   |         |
   |         expected because this is `Nat`
   |
-  = note: a numeral with a decimal point or an exponent is an `F32` or an `F64`
+  = note: a number with a decimal point or an exponent is an `F32` or an `F64`

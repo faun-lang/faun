@@ -12,16 +12,16 @@ pub enum Case {
 }
 
 impl Case {
-    /// What to write where a condition's result would be a `return`.
-    const fn early_return_help(self) -> &'static str {
+    /// What to write where a condition's result would be a `return`, which
+    /// `line` does.
+    fn early_return_help(self, line: &str) -> String {
         match self {
-            Self::Clause => "write `then`: a clause's result is the function's",
+            Self::Clause => "write `then`: the result is already the function's".to_owned(),
             Self::Arm => {
-                "write a block after `then`, and return early on a line of it: \
-                 `if condition return …`"
+                format!("write a block after `then`, and return early on a line of it: `{line}`")
             }
             Self::Value => {
-                "return early on a line of its own, above this one: `if condition return …`"
+                format!("return early on a line of its own, above this one: `{line}`")
             }
         }
     }
@@ -37,140 +37,177 @@ pub enum NestedIf {
     AfterArmThen,
 }
 
+/// `written` is the whole `if`, where it is short enough to show.
 #[must_use]
-pub fn if_needs_parentheses(place: NestedIf) -> Message {
-    Message::from("this `if` needs parentheses").help(match place {
-        NestedIf::Operand => "group it: `(if a then b else c)`",
-        NestedIf::AfterThen => "group it: `then (if a then b else c)`",
-        NestedIf::AfterReturn => "group it: `return (if a then b else c)`",
-        NestedIf::AfterArmThen => "write it before `then` instead: `pattern if a then b else c`",
-    })
+pub fn if_needs_parentheses(place: NestedIf, written: Option<&str>) -> Message {
+    let written = written.unwrap_or("if a then b else c");
+    let error = Message::new("this `if` needs parentheses");
+    match place {
+        NestedIf::Operand => error.help(format!("group it: `({written})`")),
+        NestedIf::AfterThen => error.help(format!("group it: `then ({written})`")),
+        NestedIf::AfterReturn => error.help(format!("group it: `return ({written})`")),
+        NestedIf::AfterArmThen => Message::new("this `if` cannot follow an arm's `then`")
+            .help(format!("remove the `then`: `pattern {written}`")),
+    }
 }
 
+/// What the `then` of an `if` with no `else` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnlyBranch {
+    /// It calls an effect for what it does, so nothing is the other branch.
+    Effect,
+    Value,
+}
+
+/// `written` is the `if` up to where its `else` would be.
 #[must_use]
-pub fn if_needs_else() -> Message {
-    Message::from("this `if` needs an `else`")
-        .help("write the value for a false condition: `if a then b else c`")
+pub fn if_needs_else(branch: OnlyBranch, written: Option<&str>) -> Message {
+    let error = Message::new("this `if` needs an `else`");
+    match (branch, written) {
+        (OnlyBranch::Effect, Some(written)) => error.help(format!(
+            "do nothing where the condition is false: `{written} else {{}}`"
+        )),
+        (OnlyBranch::Effect, None) => {
+            error.help("do nothing where the condition is false: write `else {}` after it")
+        }
+        (OnlyBranch::Value, written) => {
+            let written = written.unwrap_or("if a then b");
+            error.help(format!(
+                "write the value for a false condition: `{written} else …`"
+            ))
+        }
+    }
 }
 
 /// An `if` with no `else` above a line `if … return …`.
 #[must_use]
-pub fn if_needs_else_before_return() -> Message {
-    if_needs_else().help("to return early, write `if condition return …` on a line above this `if`")
+pub fn if_needs_else_before_return(branch: OnlyBranch, written: Option<&str>) -> Message {
+    if_needs_else(branch, written)
+        .help("to return early, write `if condition return …` on a line above this `if`")
 }
 
 #[must_use]
 pub fn if_after_else() -> Message {
-    Message::from("this `if` cannot follow `else`")
+    Message::new("this `if` cannot follow `else`")
         .help("remove the `else`: conditions are tried in order")
 }
 
 #[must_use]
-pub fn if_with_second_else() -> Message {
-    Message::from("this `if` has a second `else`").help(
-        "group the `if` to return early where it is false: \
-         `(if a then b else c) else return …`",
-    )
+pub fn if_with_second_else(written: Option<&str>) -> Message {
+    let written = written.unwrap_or("if a then b else c");
+    Message::new("this `if` has a second `else`").help(format!(
+        "group the `if` to return early where it is false: `({written}) else return …`"
+    ))
 }
 
 #[must_use]
 pub fn if_as_pattern() -> Message {
-    Message::from("this `if` is a value, not a pattern")
+    Message::new("this `if` is a value, not a pattern")
 }
 
+/// `if condition return result`, which `written` is.
 #[must_use]
-pub fn condition_with_return(case: Case) -> Message {
-    Message::from("this condition needs `then`, not `return`").help(case.early_return_help())
+pub fn condition_with_return(case: Case, written: Option<&str>) -> Message {
+    let line = written.unwrap_or("if condition return …");
+    Message::new("this condition needs `then`, not `return`").help(case.early_return_help(line))
 }
 
+/// `if condition -> result`, as `written` with a `then`.
 #[must_use]
-pub fn condition_with_arrow() -> Message {
-    Message::from("this condition needs `then`, not `->`")
-        .help("write `then` before its result: `if condition then …`")
+pub fn condition_with_arrow(written: Option<&str>) -> Message {
+    let written = written.unwrap_or("if condition then …");
+    Message::new("this condition needs `then`, not `->`").help(format!("write `{written}`"))
 }
 
 #[must_use]
 pub fn condition_after_result() -> Message {
-    Message::from("this condition is after the clause's result")
+    Message::new("this condition is after the function's result")
         .help("write the result that needs no condition last, after `else`")
 }
 
+/// `if condition then value else return result`, as `written` in a line that
+/// returns early, `condition else return result`.
 #[must_use]
-pub fn else_with_return(case: Case) -> Message {
-    Message::from("this `else` cannot have a `return`").help(match case {
-        Case::Clause => "remove `return`: a clause's result is the function's",
-        Case::Arm | Case::Value => case.early_return_help(),
-    })
+pub fn else_with_return(case: Case, written: Option<&str>) -> Message {
+    let error = Message::new("this `else` cannot have a `return`");
+    match case {
+        Case::Clause => error.help("remove `return`: the result is already the function's"),
+        Case::Arm | Case::Value => {
+            error.help(case.early_return_help(written.unwrap_or("condition else return …")))
+        }
+    }
 }
 
 #[must_use]
 pub fn early_return_with_else() -> Message {
-    Message::from("this early return cannot have an `else`")
+    Message::new("this early return cannot have an `else`")
         .help("remove the `else`: the lines below run where the condition is false")
 }
 
 #[must_use]
-pub fn early_return_without_return() -> Message {
-    Message::from("this early return needs `return` and a value")
-}
-
-#[must_use]
 pub fn return_needs_condition() -> Message {
-    Message::from("this `return` needs a condition")
+    Message::new("this `return` needs a condition")
         .help("return early on a line of its own: `if condition return …`")
 }
 
 /// A `return` before what a body returns without it.
 #[must_use]
 pub fn return_of_last_value() -> Message {
-    Message::from("this `return` needs a condition")
+    Message::new("this `return` has no condition")
         .help("remove `return`: a body returns its last value")
 }
 
+/// `pattern -> result`, `pattern => result` or `pattern: result`, as `written`
+/// with a `then`.
 #[must_use]
-pub fn arm_with_arrow() -> Message {
-    Message::from("this arm needs `then`, not `->`")
-        .help("write `then` before an arm's result: `pattern then …`")
+pub fn arm_without_then(found: &str, written: Option<&str>) -> Message {
+    let written = written.unwrap_or("pattern then …");
+    Message::new(format!("this arm needs `then`, not `{found}`")).help(format!("write `{written}`"))
 }
 
 #[must_use]
 pub fn arm_needs_pattern() -> Message {
-    Message::from("this condition needs a pattern before it")
+    Message::new("this condition needs a pattern before it")
         .help("write the pattern on the same line: `pattern if condition then …`")
 }
 
+/// `else result` as an arm, with the result that `_` would have.
 #[must_use]
-pub fn else_as_arm() -> Message {
-    Message::from("this `else` needs a condition before it")
-        .help("match what the other arms leave with `_`: `_ then …`")
+pub fn else_as_arm(result: Option<&str>) -> Message {
+    let result = result.unwrap_or("…");
+    Message::new("this `else` needs a condition before it").help(format!(
+        "match what the other arms leave with `_`: `_ then {result}`"
+    ))
 }
 
 #[must_use]
 pub fn arms_need_value() -> Message {
-    Message::from("these arms need a value to match")
+    Message::new("these arms need a value to match")
         .help("write the value and `is` before them: `value is (pattern then result …)`")
 }
 
 #[must_use]
 pub fn arm_returns_inside_expression() -> Message {
-    Message::from("this arm cannot return early from inside an expression")
+    Message::new("this arm cannot return early from inside an expression")
         .help("bind the result of the `is` on its own line, and use its name here")
 }
 
 /// `a is P is Q`.
 #[must_use]
 pub fn test_of_test() -> Message {
-    Message::from("this `is` cannot test the result of another `is`")
+    Message::new("this `is` cannot test the result of another `is`")
         .help("join two tests with `&`: `a is P & b is Q`")
 }
 
-/// An operator that binds tighter than the `is` before it.
+/// An operator that binds tighter than the `is` before it, with the test and
+/// the operand on each side of it.
 #[must_use]
-pub fn test_needs_parentheses(operator: &str) -> Message {
-    Message::from(format!(
+pub fn test_needs_parentheses(operator: &str, sides: Option<[&str; 2]>) -> Message {
+    let [test, operand] = sides.unwrap_or(["x is pattern", "y"]);
+    Message::new(format!(
         "this `{operator}` needs parentheses around the test before it"
     ))
-    .help(format!("group the test: `(x is pattern) {operator} y`"))
+    .help(format!("group the test: `({test}) {operator} {operand}`"))
 }
 
 /// A test as written, `value is pattern`.
@@ -183,7 +220,7 @@ pub struct Test<'a> {
 /// `value is pattern | alternative`.
 #[must_use]
 pub fn ungrouped_alternative(test: Option<Test<'_>>, alternative: &str) -> Message {
-    let error = Message::from("this alternative is outside the `is` before it")
+    let error = Message::new("this alternative is outside the `is` before it")
         .label("this is read as a condition");
     match test {
         Some(Test { value, pattern }) => error.help(format!(
@@ -223,7 +260,7 @@ pub fn skipped_try(place: Skipped) -> Message {
         Skipped::RightSide => "`?` cannot return early from the right side of `&` or `|`",
         Skipped::ClauseGuard | Skipped::ArmGuard => "this guard cannot return early with `?`",
     };
-    Message::from(message).note(place.why()).help(match place {
+    Message::new(message).note(place.why()).help(match place {
         Skipped::RightSide => "bind the value with `?` on the line above, and use its name here",
         Skipped::ClauseGuard => "match the `Result` in the clause's body",
         Skipped::ArmGuard => "bind the value with `?` above the `is`, and use its name here",
@@ -241,7 +278,7 @@ pub fn skipped_effect(effect: &str, place: Skipped) -> Message {
             format!("effect `{effect}` cannot run in a guard")
         }
     };
-    Message::from(message).note(place.why()).help(match place {
+    Message::new(message).note(place.why()).help(match place {
         Skipped::RightSide => "call it on the line above, and use its result here",
         Skipped::ClauseGuard => "call it in the clause's body, and test its result there",
         Skipped::ArmGuard => "call it above the `is`, and use its result here",

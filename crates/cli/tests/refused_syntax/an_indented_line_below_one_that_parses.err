@@ -1,10 +1,10 @@
-error: expected a new line, found `2`
+error: this call needs parentheses
  --> an_indented_line_below_one_that_parses.fn:1:17
   |
 1 | double(n) -> (n 2)
   |                 ^
   |
-  = help: write a call's arguments in parentheses: `n(2)`
+  = help: write `n(2)`
 
 error: expected `->`, `:` or `=`, found `4`
  --> an_indented_line_below_one_that_parses.fn:4:5

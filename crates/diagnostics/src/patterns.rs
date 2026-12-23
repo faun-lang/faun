@@ -18,7 +18,7 @@ pub fn miscounted_fields(constructor: &str, expected: usize, written: usize) -> 
 /// The alternatives of a `|` bind a name to types `one` and `other`.
 #[must_use]
 pub fn one_name_two_types(one: &str, other: &str) -> Message {
-    Message::from("this `|` binds one name to two types").label(format!(
+    Message::new("this `|` binds one name to two types").label(format!(
         "one alternative binds {}, and another {}",
         with_article(one),
         with_article(other)

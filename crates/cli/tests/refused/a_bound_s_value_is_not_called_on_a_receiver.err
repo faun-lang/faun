@@ -4,4 +4,4 @@ error: `a.empty` is a value, not a method
 2 | f(b) -> b.empty()
   |         ^^^^^^^^^
   |
-  = help: write it without a receiver: `a.empty`
+  = help: read it from the type: `a.empty`

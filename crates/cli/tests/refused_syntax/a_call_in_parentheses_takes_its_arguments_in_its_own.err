@@ -1,7 +1,7 @@
-error: expected a new line, found `4`
+error: this call needs parentheses
  --> a_call_in_parentheses_takes_its_arguments_in_its_own.fn:4:15
   |
 4 |   x = (double 4)
   |               ^
   |
-  = help: write a call's arguments in parentheses: `double(4)`
+  = help: write `double(4)`

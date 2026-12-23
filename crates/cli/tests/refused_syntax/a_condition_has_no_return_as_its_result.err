@@ -4,7 +4,7 @@ error: this condition needs `then`, not `return`
 2 |   left = if stock == 0 return "none" else stock
   |                        ^^^^^^
   |
-  = help: return early on a line of its own, above this one: `if condition return …`
+  = help: return early on a line of its own, above this one: `if stock == 0 return "none"`
 
 error: this `else` cannot have a `return`
  --> a_condition_has_no_return_as_its_result.fn:7:39
@@ -12,7 +12,7 @@ error: this `else` cannot have a `return`
 7 |   left = if stock > 0 then stock else return "none"
   |                                       ^^^^^^
   |
-  = help: return early on a line of its own, above this one: `if condition return …`
+  = help: return early on a line of its own, above this one: `stock > 0 else return "none"`
 
 error: this `if` needs an `else`
   --> a_condition_has_no_return_as_its_result.fn:13:5
@@ -20,7 +20,7 @@ error: this `if` needs an `else`
 13 |     if stock > 100 then price / 2
    |     ^^
    |
-   = help: write the value for a false condition: `if a then b else c`
+   = help: write the value for a false condition: `if a then b else …`
    = help: to return early, write `if condition return …` on a line above this `if`
 
 error: this condition needs `then`, not `return`
@@ -29,7 +29,7 @@ error: this condition needs `then`, not `return`
 19 | argument(n) -> double(if n > 1 return 5 else 2)
    |                                ^^^^^^
    |
-   = help: return early on a line of its own, above this one: `if condition return …`
+   = help: return early on a line of its own, above this one: `if n > 1 return 5`
 
 error: this early return cannot have an `else`
   --> a_condition_has_no_return_as_its_result.fn:23:3
@@ -45,7 +45,7 @@ error: this condition needs `then`, not `return`
 28 |     Kelvin(k) if k < 273 return 0
    |                          ^^^^^^
    |
-   = help: write a block after `then`, and return early on a line of it: `if condition return …`
+   = help: write a block after `then`, and return early on a line of it: `if k < 273 return 0`
 
 error: this `else` cannot have a `return`
   --> a_condition_has_no_return_as_its_result.fn:36:45
@@ -53,4 +53,4 @@ error: this `else` cannot have a `return`
 36 |     Kelvin(k) if k >= 273 then k - 273 else return 0
    |                                             ^^^^^^
    |
-   = help: write a block after `then`, and return early on a line of it: `if condition return …`
+   = help: write a block after `then`, and return early on a line of it: `k >= 273 else return 0`

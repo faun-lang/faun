@@ -8,4 +8,4 @@ error: this lambda cannot return the `InputFile` that `close_after!` passes it
 14 |   closed = resource.close!()
    |            -------- `close_after!` uses it again here
    |
-   = help: return what the lambda reads from it, since `close_after!` uses it after the lambda returns
+   = help: return what is read from it, since `close_after!` uses it after the lambda returns
