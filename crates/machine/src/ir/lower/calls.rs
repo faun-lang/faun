@@ -211,11 +211,14 @@ impl Lowering<'_> {
             }
             Callee::Float(float) => {
                 let args = self.call_arguments(function, arguments, locals);
+                let args = patterns(b, float.format, &args);
                 let result = b.float(*float, &args);
                 return self.float_result(b, expr, result);
             }
             &Callee::Detected { float, fallback } => {
+                let pattern = Class::fixed(float.format.bits());
                 let args = self.call_arguments(function, arguments, locals);
+                let args = patterns(b, float.format, &args);
                 let split =
                     self.splits
                         .exact_split(expr)
@@ -223,7 +226,7 @@ impl Lowering<'_> {
                             super::fused::Split::Proven {
                                 product: split.product.and_then(|local| {
                                     match locals[local.index()].as_ref()?.values() {
-                                        &[product] => Some(product),
+                                        &[product] => Some(met(b, product, pattern)),
                                         _ => None,
                                     }
                                 }),
@@ -238,7 +241,11 @@ impl Lowering<'_> {
                 return ReturnValue::Value(LoweredValue::One(result));
             }
             &Callee::WideFloat(routine) => {
-                let args = self.call_arguments(function, arguments, locals);
+                let mut args = self.call_arguments(function, arguments, locals);
+                for (at, arg) in args.iter_mut().enumerate() {
+                    let required = b.parameter_classes(routine)[at];
+                    *arg = met(b, *arg, required);
+                }
                 let result = b.call(routine, &args)[0];
                 return self.float_result(b, expr, result);
             }
@@ -1338,6 +1345,13 @@ fn converted_tag(
         },
     )[0];
     met(b, tag, class)
+}
+
+/// `args` at the class of a `format` pattern. Range analysis bounds nothing
+/// in code it proves unreachable, which leaves a pattern there a natural.
+fn patterns(b: &mut Builder, format: barb::float::Format, args: &[ValueId]) -> Vec<ValueId> {
+    let class = Class::fixed(format.bits());
+    args.iter().map(|&arg| met(b, arg, class)).collect()
 }
 
 /// The magnitude of the integer part of `pattern`, a pattern of `format`:
