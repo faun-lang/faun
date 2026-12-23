@@ -56,21 +56,21 @@ and red, so they still stand out most.
 An error with neither a note nor a help is right only where the message makes
 the fix obvious, as in "this row names `Red` twice".
 
-| Problem           | Message                                      |
-| ----------------- | -------------------------------------------- |
-| nothing found     | unknown _kind_ `x`                           |
-| no such part      | _subject_ has no _kind_ `x`                  |
-| not visible       | _subject_ is private to `module`             |
-| not allowed       | _subject_ cannot _verb_ …                    |
-| something missing | _subject_ needs …                            |
-| wrong kind        | _subject_ is a …, not a …                    |
-| wrong type        | _subject_ has the wrong type                 |
-| wrong count       | _subject_ takes 2 _things_, but 1 was given  |
-| written twice     | _subject_ names `x` twice                    |
-| cases left out    | _subject_ does not handle …                  |
-| wrong token       | expected `->`, `:` or `=`, found `x`         |
-| system failure    | cannot read `main.fn`: _the system's words_  |
-| any other fault   | _subject_ _verb_ …, in the present tense     |
+| Problem           | Message                                     |
+| ----------------- | ------------------------------------------- |
+| nothing found     | unknown _kind_ `x`                          |
+| no such part      | _subject_ has no _kind_ `x`                 |
+| not visible       | _subject_ is private to `module`            |
+| not allowed       | _subject_ cannot _verb_ …                   |
+| something missing | _subject_ needs …                           |
+| wrong kind        | _subject_ is a …, not a …                   |
+| wrong type        | _subject_ has the wrong type                |
+| wrong count       | _subject_ takes 2 _things_, but 1 was given |
+| written twice     | _subject_ names `x` twice                   |
+| cases left out    | _subject_ does not handle …                 |
+| wrong token       | expected `->`, `:` or `=`, found `x`        |
+| system failure    | cannot read `main.fn`: _the system's words_ |
+| any other fault   | _subject_ _verb_ …, in the present tense    |
 
 The subject is the reader's code, `` type `Color` `` or "this binding",
 never the language in general: "this splice has a width", not "a splice takes
@@ -110,7 +110,7 @@ more trust than none.
 7. **Mark the least code that is wrong.** A second label marks the code that
    explains it, such as the first of two definitions.
 8. **Of two large types, name the part that differs** in the label:
-   ``expected `retries: Int`, found `retries: Nat` ``. Where more than one
+   `` expected `retries: Int`, found `retries: Nat` ``. Where more than one
    part does, a note shows them all, with `…` for the rest.
 9. **Short.** A message fits in 80 characters and a note or help in 120,
    without its code. Each word is read by someone who is already stuck.
