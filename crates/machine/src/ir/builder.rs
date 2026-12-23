@@ -563,17 +563,8 @@ impl Builder<'_> {
 
     /// A sequence operation, whose buffer is of its first operand's type.
     fn two(&mut self, op: Op) -> [ValueId; 2] {
-        let first = self.program.operands[match op {
-            Op::BufferPush { operands, .. }
-            | Op::BufferAppend { operands, .. }
-            | Op::BufferReplace { operands, .. }
-            | Op::BufferMove { operands, .. }
-            | Op::BufferPrepend { operands, .. }
-            | Op::BufferExtend { operands, .. }
-            | Op::BufferReserve { operands, .. } => operands.range().start,
-            _ => unreachable!("only a sequence operation returns a buffer and a start"),
-        }];
-        let buffer = self.program.class(first);
+        let sequence = op.extends().expect("an operation on a sequence");
+        let buffer = self.class(self.values(sequence)[0]);
         let [buffer, start] = self.push(op, &[buffer, Class::Word])[..] else {
             unreachable!("a sequence must return a buffer and start offset")
         };
@@ -1041,7 +1032,7 @@ impl Builder<'_> {
         build: impl FnOnce(&mut Builder, &[ValueId]),
     ) -> RegionId {
         self.open();
-        let entry = self.program.mint(params);
+        let entry = self.program.mint(params.iter().copied());
         let params: Vec<_> = self.program.values(entry).to_vec();
 
         let mut builder = Builder {
@@ -1067,6 +1058,25 @@ impl Builder<'_> {
         values
     }
 
+    /// Write `op`, whose results are of `classes`.
+    pub(super) fn write(&mut self, op: Op, classes: impl Iterator<Item = Class>) -> Range {
+        self.open();
+        let results = self.program.mint(classes);
+        self.ops.push(op);
+        self.results.push(results);
+        results
+    }
+
+    pub(super) fn store_operands(&mut self, values: impl Iterator<Item = ValueId>) -> Range {
+        let start = self.program.operands.len();
+        self.program.operands.extend(values);
+        Range::of(start, self.program.operands.len() - start)
+    }
+
+    pub(super) fn values(&self, run: Range) -> &[ValueId] {
+        self.program.values(run)
+    }
+
     /// Avoid allocating a result vector for a single value.
     fn push_one(&mut self, op: Op, class: Class) -> ValueId {
         self.open();
@@ -1077,12 +1087,8 @@ impl Builder<'_> {
     }
 
     fn push(&mut self, op: Op, classes: &[Class]) -> Vec<ValueId> {
-        self.open();
-        let results = self.program.mint(classes);
-        let values = self.program.values(results).to_vec();
-        self.ops.push(op);
-        self.results.push(results);
-        values
+        let results = self.write(op, classes.iter().copied());
+        self.values(results).to_vec()
     }
 
     fn finish(self) -> Region {

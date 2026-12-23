@@ -684,6 +684,97 @@ pub enum Op {
     },
 }
 
+/// Where an instruction names the values it reads, in order.
+pub(super) enum Reads<'a> {
+    Inline([Option<&'a mut ValueId>; 3]),
+    /// A run of the program's operand pool.
+    Run(&'a mut Range),
+}
+
+impl Op {
+    /// The operands of an instruction whose first result is a buffer of the
+    /// type its first operand is of.
+    pub(super) const fn extends(&self) -> Option<Range> {
+        match *self {
+            Self::BufferPush { operands, .. }
+            | Self::BufferAppend { operands, .. }
+            | Self::BufferReplace { operands, .. }
+            | Self::BufferMove { operands, .. }
+            | Self::BufferPrepend { operands, .. }
+            | Self::BufferExtend { operands, .. }
+            | Self::BufferReserve { operands, .. }
+            | Self::BufferConcat { operands, .. } => Some(operands),
+            _ => None,
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one line for each instruction, by how it holds what it reads"
+    )]
+    pub(super) const fn reads(&mut self) -> Reads<'_> {
+        match self {
+            Self::Constant { .. }
+            | Self::NaturalConstant(_)
+            | Self::AddressOf(_)
+            | Self::Frame { .. }
+            | Self::BufferEmpty { .. }
+            | Self::Known(_) => Reads::Inline([None, None, None]),
+            Self::CellTag { cell: value }
+            | Self::CellField { cell: value, .. }
+            | Self::BufferRoom { count: value, .. }
+            | Self::Keep { value }
+            | Self::Claim { value }
+            | Self::Release { value }
+            | Self::Load { address: value, .. }
+            | Self::Convert { value }
+            | Self::Shift { value, .. }
+            | Self::Count { value, .. }
+            | Self::Truncate { value, .. }
+            | Self::If {
+                condition: value, ..
+            } => Reads::Inline([Some(value), None, None]),
+            Self::Binary { left, right, .. }
+            | Self::Compare { left, right, .. }
+            | Self::BufferField {
+                buffer: left,
+                start: right,
+                ..
+            }
+            | Self::BufferAt {
+                buffer: left,
+                start: right,
+                ..
+            }
+            | Self::Store {
+                address: left,
+                value: right,
+                ..
+            } => Reads::Inline([Some(left), Some(right), None]),
+            Self::Select {
+                condition,
+                then,
+                otherwise,
+            } => Reads::Inline([Some(condition), Some(then), Some(otherwise)]),
+            Self::Cell { fields: run, .. }
+            | Self::BufferPush { operands: run, .. }
+            | Self::BufferAppend { operands: run, .. }
+            | Self::BufferReplace { operands: run, .. }
+            | Self::BufferMove { operands: run, .. }
+            | Self::BufferPrepend { operands: run, .. }
+            | Self::BufferExtend { operands: run, .. }
+            | Self::BufferConcat { operands: run, .. }
+            | Self::BufferReserve { operands: run, .. }
+            | Self::BufferDifference { operands: run, .. }
+            | Self::BufferRepeat { operands: run, .. }
+            | Self::Call { args: run, .. }
+            | Self::Block { operands: run, .. }
+            | Self::Float { operands: run, .. }
+            | Self::Loop { initial: run, .. } => Reads::Run(run),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
     Yield,
