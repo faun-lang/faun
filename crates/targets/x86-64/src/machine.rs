@@ -174,6 +174,13 @@ pub(crate) enum RegisterWidth {
     Word,
 }
 
+impl RegisterWidth {
+    /// The narrower width that holds `bits`.
+    pub(crate) const fn of(bits: u16) -> Self {
+        if bits > 32 { Self::Word } else { Self::Low32 }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShiftDirection {
     Left,

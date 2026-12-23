@@ -1324,11 +1324,7 @@ impl<'a> Lowering<'a> {
     /// A bit scan of zero sets the zero flag and leaves its destination
     /// undefined, so a jump skips the result for zero.
     fn count_bits(&mut self, count: barb::BitCount, dst: Reg, src: Reg) {
-        let width = if count.bits > 32 {
-            RegisterWidth::Word
-        } else {
-            RegisterWidth::Low32
-        };
+        let width = RegisterWidth::of(count.bits);
         let bits = u32::from(count.bits);
         match count.count {
             barb::Count::Ones => self.out.asm.pop_count(dst, src, width),
@@ -1407,11 +1403,7 @@ impl<'a> Lowering<'a> {
         let bits = self
             .significant_bits(dividend)
             .max(self.significant_bits(divisor));
-        let width = if bits <= 32 {
-            RegisterWidth::Low32
-        } else {
-            RegisterWidth::Word
-        };
+        let width = RegisterWidth::of(bits);
         let may_be_zero = !nonzero && self.constant(divisor).is_none_or(|number| number == 0);
         match division {
             Division::Quotient if may_be_zero => {

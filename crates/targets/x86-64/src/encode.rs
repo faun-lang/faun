@@ -978,7 +978,7 @@ impl RawEncoder {
             ShiftDirection::Left => 4,
             ShiftDirection::Right => 5,
         };
-        self.rex(register_width(bits), None, dst);
+        self.rex(RegisterWidth::of(bits), None, dst);
         let operand = 0xC0 | (extension << 3) | dst.low();
         if by == 1 {
             self.emit(&[0xD1, operand]);
@@ -1032,12 +1032,7 @@ impl RawEncoder {
         if bits == 8 {
             self.rex_byte(None, dst);
         } else {
-            let width = if bits == 64 {
-                RegisterWidth::Word
-            } else {
-                RegisterWidth::Low32
-            };
-            self.rex(width, None, dst);
+            self.rex(RegisterWidth::of(bits), None, dst);
         }
         let opcode = match by {
             Some(1) => 0xD0,
@@ -1079,7 +1074,7 @@ impl RawEncoder {
 
     fn multiply_immediate(&mut self, dst: Reg, src: Reg, immediate: i32, bits: u16) {
         self.step();
-        self.rex(register_width(bits), Some(dst), src);
+        self.rex(RegisterWidth::of(bits), Some(dst), src);
         if let Ok(immediate) = i8::try_from(immediate) {
             self.emit(&[0x6B, modrm(dst, src), immediate.cast_unsigned()]);
         } else {
@@ -1359,7 +1354,7 @@ impl RawEncoder {
     /// set above the result, and it is shorter than the 64-bit form.
     fn alu_sized(&mut self, opcode: u8, dst: Reg, src: Reg, bits: u16) {
         self.step();
-        self.rex(register_width(bits), Some(src), dst);
+        self.rex(RegisterWidth::of(bits), Some(src), dst);
         self.emit(&[opcode, modrm(src, dst)]);
     }
 
@@ -1376,7 +1371,7 @@ impl RawEncoder {
             Alu::Compare => 7,
             Alu::Test => panic!("no immediate form requested for {op:?}"),
         };
-        self.rex(register_width(bits), None, dst);
+        self.rex(RegisterWidth::of(bits), None, dst);
         let operand = 0xC0 | (extension << 3) | dst.low();
         if let Ok(immediate) = i8::try_from(immediate) {
             self.emit(&[0x83, operand, immediate.cast_unsigned()]);
@@ -1794,14 +1789,6 @@ impl ImmediateStore {
                 bytes: 4,
             },
         }
-    }
-}
-
-const fn register_width(bits: u16) -> RegisterWidth {
-    if bits > 32 {
-        RegisterWidth::Word
-    } else {
-        RegisterWidth::Low32
     }
 }
 
