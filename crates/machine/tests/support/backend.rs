@@ -2,7 +2,7 @@
 //! baselines; every test here still runs independently against every emitter.
 
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
@@ -319,7 +319,7 @@ fn execute_cases(program: &Program, cases: &[(u16, &[u8])]) -> Vec<(i32, String)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            let mut child = command.spawn().expect("a machine to run it");
+            let mut child = unless_busy(|| command.spawn()).expect("a machine to run it");
             child
                 .stdin
                 .take()
@@ -374,11 +374,8 @@ fn execute_among(program: &Program, files: &Directory) -> (i32, Directory) {
             command
         },
     );
-    let output = command
-        .current_dir(&work)
-        .stdin(Stdio::null())
-        .output()
-        .expect("a machine to run it");
+    command.current_dir(&work).stdin(Stdio::null());
+    let output = unless_busy(|| command.output()).expect("a machine to run it");
     let code = output.status.code().expect("a program that exits");
     let left = fs::read_dir(&work)
         .expect("the files it left")
@@ -392,6 +389,25 @@ fn execute_among(program: &Program, files: &Directory) -> (i32, Directory) {
         .collect();
     fs::remove_dir_all(&dir).expect("the scratch directory to go");
     (code, left)
+}
+
+/// Runs a program just written, again while the kernel still counts its file
+/// as open for writing.
+///
+/// Tests run beside each other, and a process forked by one of them holds
+/// every file the others had open at that moment. The exec of a file so
+/// held is rejected until that process is on its way, which is a race
+/// between tests rather than anything a program did.
+pub(super) fn unless_busy<T>(mut run: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 0..64 {
+        match run() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    run()
 }
 
 /// A directory of its own, made, named for this process and the moment.

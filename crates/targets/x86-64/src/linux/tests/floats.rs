@@ -1,4 +1,4 @@
-use super::shared::status;
+use super::shared::{status, unless_busy};
 use crate::machine::{Allocated, Assembler, Inst, MemoryWidth, Reg, RegisterWidth};
 use barb::float::{Float, Format, Operation};
 use faun_machine::ir::{
@@ -661,20 +661,8 @@ fn execute(mut program: Allocated) -> Vec<u8> {
     );
     write_image(&path, "", &image, true).unwrap();
     let mut command = std::process::Command::new(&path);
-    let mut output = command.output();
-    // A concurrent fork can briefly inherit the executable's writable fd.
-    for _ in 0..64 {
-        if !output
-            .as_ref()
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::ExecutableFileBusy)
-        {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        output = command.output();
-    }
+    let output = unless_busy(|| command.output()).unwrap();
     std::fs::remove_file(path).unwrap();
-    let output = output.unwrap();
     assert!(output.status.success(), "{:?}", output.status);
     output.stdout
 }
