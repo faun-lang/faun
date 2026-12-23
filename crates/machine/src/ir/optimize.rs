@@ -62,6 +62,10 @@ pub(crate) fn optimize_lowering(
     let optimization = word.map_or(Optimization::Unspecified, |word_bits| {
         Optimization::Lowered { word_bits }
     });
+    let limited =
+        sequence_limit.and_then(|most| super::unbuilt_joins::limit_lengths(program, most));
+    let program = limited.as_ref().unwrap_or(program);
+    watch("unbuilt-joins", program);
     let fronted = super::fronts::fronts(program, word, sequence_limit);
     watch("fronts", &fronted);
     let reduced = reduce(&fronted, word, optimization, &mut *watch);

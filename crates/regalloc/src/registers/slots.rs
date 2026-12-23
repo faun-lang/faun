@@ -116,21 +116,18 @@ impl<R: Register> Allocator<'_, R> {
         let conflicts = self.conflicts(function, count);
         let related = self.related(function, count);
         let mut renamed = vec![0; count];
-        let mut members: Vec<Words> = Vec::new();
         for slot in 1..count {
-            let fits = |shared: usize| !conflicts[slot].meets(&members[shared]);
-            let preferred = related[slot]
-                .iter()
-                .map(|&other| renamed[other])
-                .find(|&shared| shared > 0 && fits(index(shared) - 1))
-                .map(|shared| index(shared) - 1);
-            let fitting = preferred.or_else(|| (0..members.len()).find(|&shared| fits(shared)));
-            let shared = fitting.unwrap_or_else(|| {
-                members.push(Words::empty(count));
-                members.len() - 1
-            });
-            members[shared].add(slot);
-            renamed[slot] = u32::try_from(shared + 1).expect("fewer slots than before");
+            let mut taken = Words::empty(count);
+            taken.add(0);
+            for other in (1..slot).filter(|&other| conflicts[slot].has(other)) {
+                taken.add(index(renamed[other]));
+            }
+            let mut preferred = related[slot].iter().map(|&other| index(renamed[other]));
+            let shared = preferred
+                .find(|&shared| !taken.has(shared))
+                .or_else(|| (1..count).find(|&shared| !taken.has(shared)))
+                .expect("fewer slots are taken than there are");
+            renamed[slot] = u32::try_from(shared).expect("fewer slots than before");
         }
         renamed
     }

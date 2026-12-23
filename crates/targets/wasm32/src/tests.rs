@@ -69,6 +69,27 @@ fn compile_accepts_multivalue_abis() {
     }
 }
 
+/// No engine loads a function with more locals, though the module is valid.
+#[test]
+fn refuses_a_function_with_more_locals_than_engines_load() {
+    use faun_machine::ir::{Binary, Class, Program};
+    let holding = |count: usize| {
+        let (mut p, main) = Program::new("main");
+        p.define(main, |b, _| {
+            let one = b.constant(Class::Word, 1);
+            let sum = (0..count).fold(one, |sum, _| b.binary(Binary::Add, sum, sum));
+            b.ret(&[sum]);
+        });
+        p
+    };
+    TARGET.limits(&holding(49_990)).expect("few enough locals");
+    let error = TARGET.limits(&holding(50_010)).unwrap_err();
+    assert_eq!(
+        error,
+        "`main` holds 50009 values, and a WebAssembly function has at most 50000"
+    );
+}
+
 /// Each bit count is one instruction at any width up to the word's width.
 /// A 64-bit word is counted one half at a time.
 #[test]

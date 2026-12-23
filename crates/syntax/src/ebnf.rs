@@ -845,6 +845,8 @@ const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::Literal, "f(x) -> '\\u{110000}'\n"),
     (LateCheck::Literal, "f(x) -> 1.5e99999\n"),
     (LateCheck::Literal, "f(x) -> 1.e5\n"),
+    (LateCheck::ReorderedText, "f(x) -> \"\u{202e}\"\n"),
+    (LateCheck::ReorderedText, "f(x) -> x # \u{2066}\n"),
 ];
 
 fn first_error(source: &str) -> Option<super::ErrorDetails> {
@@ -856,7 +858,7 @@ fn first_error(source: &str) -> Option<super::ErrorDetails> {
 }
 
 #[test]
-fn late_checks_are_the_listed_sixteen() {
+fn late_checks_are_the_listed_seventeen() {
     let names: Vec<String> = LateCheck::ALL
         .iter()
         .map(|check| format!("{check:?}"))
@@ -880,6 +882,7 @@ fn late_checks_are_the_listed_sixteen() {
             "TypeHead",
             "MethodBlockLine",
             "Literal",
+            "ReorderedText",
         ],
         "{INVARIANT}"
     );
