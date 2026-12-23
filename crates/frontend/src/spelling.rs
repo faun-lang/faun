@@ -95,6 +95,7 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
         "index_of" | "position" => &["find_index"],
         "foreach!" | "for_each!" => &["each!"],
         "strip" => &["trim"],
+        "split_whitespace" => &["words"],
         "nth" | "at" => &["get"],
         "unwrap" | "unwrap_or" | "with_default" | "get_or" => &["ok_or"],
         "is_err" => &["is_error"],
