@@ -107,7 +107,7 @@ argument_byte! : (Nat, Nat) => U8
 environment_byte! : (U32, U32) => U8
 
 # What these take is an address, or is read past its end where it is short, so
-# only `calls` and `display` call them.
+# only `calls` and `local` call them.
 socket! : (Nat, Nat, Nat) => Nat
 option! : (Handle, Nat, Nat, List(U8)) => Nat
 accept_from! : (Handle, Nat, Nat, Nat) => Nat

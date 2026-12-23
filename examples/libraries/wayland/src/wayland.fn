@@ -4,9 +4,7 @@
 
 package {}
 
-import faun.host {
-  Display, DisplaySocket, SharedMemory, PresentError, WatchError, Watcher, WindowEvent.*
-}
+import std.host {Display, LocalSocket, SharedMemory, LocalError, PresentError, WatchError, Watcher, WindowEvent.*}
 import wire {Message, request, uint, int, string, split, word, fixed, text}
 import keys {usage, button}
 
@@ -20,7 +18,7 @@ WindowError = [
 
 # A window. It never waits: a program has a watcher say when it may have events, as
 # the `poller` library does, reads them, and shows a picture each time one is `Draw`.
-WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
+WaylandWindow : [WaylandWindow(LocalSocket, SharedMemory, State)].(
   # A window with a title, which asks to be a size in pixels. It shows
   # nothing until the first picture is presented.
   open! : (Display, Str, Nat, Nat) => Result(WaylandWindow, WindowError)
@@ -79,6 +77,12 @@ grown! : (SharedMemory, Nat, Nat) => Bool
 grown!(_, size, earlier) if size <= earlier then True
 grown!(memory, size, _) -> memory.resize!(size).is_ok()
 
+window_error : LocalError -> WindowError
+window_error(NotFound) -> NotFound
+window_error(Denied) -> Denied
+window_error(Refused) -> Refused
+window_error(Other(code)) -> Other(code)
+
 # Whether the compositor has said when to draw next.
 Callback : [Done, Pending(Nat)]
 
@@ -127,8 +131,7 @@ display = 1
 registry : Nat
 registry = 2
 
-introduced! :
-  (Display, DisplaySocket, Str, Nat, Nat) => Result(WaylandWindow, WindowError)
+introduced! : (Display, LocalSocket, Str, Nat, Nat) => Result(WaylandWindow, WindowError)
 introduced!(display, socket, title, width, height) -> (
   greeted = answered!(socket, greeting(width, height))
   if greeted.is_lost return (
@@ -240,8 +243,7 @@ binding(offered, id) -> request(registry, 0, [
 
 # The pool of shared memory both buffers lie in, created by passing the memory
 # beside the request.
-pooled! :
-  (DisplaySocket, SharedMemory, State, Nat) => Result(WaylandWindow, WindowError)
+pooled! : (LocalSocket, SharedMemory, State, Nat) => Result(WaylandWindow, WindowError)
 pooled!(socket, memory, state, size) -> (
   (next, pool) = allocated(state)
   pooling = sent({ids: {pool, *next.ids}, pool: size, *next}, request(next.ids.shm, 0, [uint(pool), int(Int.of_nat(size))]))
@@ -279,7 +281,7 @@ offered(state) -> state
 
 # Waits for the compositor until it has done what the state's callback is for, or is
 # gone.
-answered! : (DisplaySocket, State) => State
+answered! : (LocalSocket, State) => State
 answered!(socket, state) -> (
   flushed = flushed!(socket, state)
   if flushed.is_lost | flushed.callback is Done return flushed
@@ -293,7 +295,7 @@ answered!(socket, state) -> (
 )
 
 # Sends what the state has to send, or as much as the compositor has room for.
-flushed! : (DisplaySocket, State) => State
+flushed! : (LocalSocket, State) => State
 flushed!(_, state) if state.outgoing.is_empty() then state
 flushed!(socket, state) -> socket.write_some!(state.outgoing) is (
   Ok(count) then flushed!(socket, {outgoing: state.outgoing.drop(count), *state})
@@ -302,7 +304,7 @@ flushed!(socket, state) -> socket.write_some!(state.outgoing) is (
 )
 
 # Handles all that the compositor has sent.
-received! : (DisplaySocket, State) => State
+received! : (LocalSocket, State) => State
 received!(_, state) if state.is_lost then state
 received!(socket, state) -> read!(socket, state) is (
   Ok(next) then received!(socket, next)
@@ -310,7 +312,7 @@ received!(socket, state) -> read!(socket, state) is (
 )
 
 # Handles some of what the compositor has sent, or fails where there is nothing yet.
-read! : (DisplaySocket, State) => Result(State, [Empty])
+read! : (LocalSocket, State) => Result(State, [Empty])
 read!(socket, state) -> socket.read_some!(4096) is (
   Ok(Data(bytes)) then (
     split(state.incoming.concat(bytes)) is (
