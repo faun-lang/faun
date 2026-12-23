@@ -574,7 +574,7 @@ fn keeps_unused_call_given_a_claim() {
     });
     for bits in [16, 32, 64] {
         let config = fixed_heap(bits, 256);
-        let pruned = prune(&legalize(&p, config).unwrap());
+        let pruned = prune(legalize(&p, config).unwrap());
         let calls = |callee| {
             let body = pruned.function(main).body().unwrap();
             pruned

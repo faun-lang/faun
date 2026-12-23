@@ -57,7 +57,7 @@ pub(super) fn simplify_orders(source: &Program, optimization: Optimization) -> O
     }
     let (program, rewritten) = simplified(source, optimization);
     Some(if rewritten {
-        simplify(&super::prune(&program), optimization)
+        simplify(&super::prune(program), optimization)
     } else {
         program
     })

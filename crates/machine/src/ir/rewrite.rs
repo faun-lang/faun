@@ -482,56 +482,78 @@ impl Replacements {
         if self.0.is_empty() {
             return;
         }
+        let names = self.names(program);
+        let renamed =
+            |run: &Range| matches!(program.values(*run), &[value] if names[value.index()] != value);
+        let dropped: Vec<_> = program.results.iter().map(renamed).collect();
+        compact(program, &dropped);
+        rename(program, &names);
+    }
+
+    /// Apply these after taking out each instruction that `dropped` marks,
+    /// and no other.
+    pub(super) fn apply_without(self, program: &mut Program, dropped: &[bool]) {
+        if dropped.contains(&true) {
+            compact(program, dropped);
+        }
+        if !self.0.is_empty() {
+            let names = self.names(program);
+            rename(program, &names);
+        }
+    }
+
+    /// What each value is called now. One kept in place of another may have
+    /// been replaced itself, earlier.
+    fn names(self, program: &Program) -> Vec<ValueId> {
         let mut names: Vec<_> = (0..program.values_count()).map(ValueId::at).collect();
         for (old, kept) in self.0 {
             debug_assert_eq!(
                 program.class(old).whole_width(),
                 program.class(kept).whole_width()
             );
-            names[old.index()] = kept;
+            names[old.index()] = names[kept.index()];
         }
-        compact(program, &names);
-        // The pool contains arguments (including terminators), parameters
-        // and results. Only the removed instructions defined renamed values.
-        for value in &mut program.operands {
-            *value = names[value.index()];
-        }
-        for entry in &mut program.convertible {
-            if let Some(super::program::Convertible::Converted(value)) = entry {
-                *value = names[value.index()];
-            }
-        }
-        program
-            .fitted
-            .retain(|value| names[value.index()] == *value);
+        names
     }
 }
 
-/// Region IDs need not be in storage order. Translate both ends of each
-/// instruction run using the number of survivors before each old position.
-fn compact(program: &mut Program, names: &[ValueId]) {
-    // A vector alternative refers to the original operands and instruction order.
-    program.chunks.clear();
-    let mut starts = Vec::with_capacity(program.ops.len() + 1);
-    let mut write = 0;
-    for read in 0..program.ops.len() {
-        starts.push(write);
-        let results = program.results[read];
-        if let &[value] = program.values(results)
-            && names[value.index()] != value
-        {
-            continue;
-        }
-        let mut op = program.ops[read];
-        // Operand runs are renamed together in the program's flat pool.
+fn rename(program: &mut Program, names: &[ValueId]) {
+    for op in &mut program.ops {
         if let Reads::Inline(values) = op.reads() {
             for value in values.into_iter().flatten() {
                 *value = names[value.index()];
             }
         }
-        program.ops[write] = op;
-        program.results[write] = results;
-        write += 1;
+    }
+    // The pool contains arguments (including terminators), parameters
+    // and results. Only the removed instructions defined renamed values.
+    for value in &mut program.operands {
+        *value = names[value.index()];
+    }
+    for entry in &mut program.convertible {
+        if let Some(super::program::Convertible::Converted(value)) = entry {
+            *value = names[value.index()];
+        }
+    }
+    program
+        .fitted
+        .retain(|value| names[value.index()] == *value);
+}
+
+/// Region IDs need not be in storage order. Translate both ends of each
+/// instruction run using the number of survivors before each old position.
+fn compact(program: &mut Program, dropped: &[bool]) {
+    // A vector alternative refers to the original operands and instruction order.
+    program.chunks.clear();
+    let mut starts = Vec::with_capacity(program.ops.len() + 1);
+    let mut write = 0;
+    for (read, &dropped) in dropped.iter().enumerate() {
+        starts.push(write);
+        if !dropped {
+            program.ops[write] = program.ops[read];
+            program.results[write] = program.results[read];
+            write += 1;
+        }
     }
     starts.push(write);
     program.ops.truncate(write);

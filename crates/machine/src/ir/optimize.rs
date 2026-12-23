@@ -109,24 +109,23 @@ fn reduce(
     let shared = word
         .filter(|&word_bits| word_bits >= UNROLLING_WORD)
         .and_then(|word_bits| super::hoist::hoist(&shared, word_bits))
-        .map_or(shared, |hoisted| common::common(prune(&hoisted)));
+        .map_or(shared, |hoisted| common::common(prune(hoisted)));
     watch("hoist", &shared);
     let shared = super::counters::prefix::remove(&shared).unwrap_or(shared);
     // What a call hands back unchanged is read from what was passed.
     let shared = super::echoes::forward_echoes(&shared).unwrap_or(shared);
     watch("echoes", &shared);
-    let pruned = prune(&shared);
+    let pruned = prune(shared);
     watch("prune", &pruned);
     // What a function or a loop passes only to itself goes.
-    let pruned = super::unread_params::unread_params(&pruned).map_or(pruned, |cut| prune(&cut));
+    let pruned = super::unread_params::unread_params(&pruned).map_or(pruned, prune);
     watch("unread-params", &pruned);
     // What an arm builds only to be appended goes straight after the list.
-    let pruned = super::append_arms::append_arms(&pruned).map_or(pruned, |onto| prune(&onto));
+    let pruned = super::append_arms::append_arms(&pruned).map_or(pruned, prune);
     watch("append-arms", &pruned);
     // Simplifying first lays bare a float's order for this to read, and
     // the thresholds it becomes bound what a branch answers.
-    let pruned =
-        simplify::simplify_orders(&pruned, optimization).map_or(pruned, |ordered| prune(&ordered));
+    let pruned = simplify::simplify_orders(&pruned, optimization).map_or(pruned, prune);
     watch("orders", &pruned);
     branches(pruned, word, &mut *watch)
 }
@@ -142,7 +141,7 @@ fn branches(pruned: Program, word: Option<u16>, watch: Watch<'_>) -> Program {
             // What only one arm reads no longer stands between two branches.
             let mut pruned = pruned;
             super::sink::sink(&mut pruned);
-            prune(&super::merge_ifs(&pruned, usize::MAX, word_bits))
+            prune(super::merge_ifs(&pruned, usize::MAX, word_bits))
         }
         None => pruned,
     };
@@ -152,26 +151,25 @@ fn branches(pruned: Program, word: Option<u16>, watch: Watch<'_>) -> Program {
         let Some(threaded) = super::thread::thread(&pruned) else {
             break;
         };
-        pruned = prune(&threaded);
+        pruned = prune(threaded);
     }
     watch("thread", &pruned);
     // A natural a branch found small is a number in the arm it took.
     let pruned = match word {
-        Some(word_bits) => super::guarded_naturals::guarded_naturals(&pruned, word_bits)
-            .map_or(pruned, |narrowed| prune(&narrowed)),
+        Some(word_bits) => {
+            super::guarded_naturals::guarded_naturals(&pruned, word_bits).map_or(pruned, prune)
+        }
         _ => pruned,
     };
     watch("guarded-naturals", &pruned);
     // A branch's results are held as narrow as what its arms answer.
-    let pruned = super::branch_bounds::narrow_branches(&pruned, word)
-        .map_or(pruned, |narrowed| prune(&narrowed));
+    let pruned = super::branch_bounds::narrow_branches(&pruned, word).map_or(pruned, prune);
     watch("branch-bounds", &pruned);
     // A chain of tests of one value is asked as one test.
-    let pruned = super::chain::chains(&pruned).map_or(pruned, |chained| prune(&chained));
+    let pruned = super::chain::chains(&pruned).map_or(pruned, prune);
     watch("chains", &pruned);
     // A test of a clamp against a number it cannot answer is of the value.
-    let pruned =
-        super::select_compare::select_compares(&pruned).map_or(pruned, |folded| prune(&folded));
+    let pruned = super::select_compare::select_compares(&pruned).map_or(pruned, prune);
     watch("select-compares", &pruned);
     pruned
 }
@@ -196,7 +194,7 @@ pub(crate) fn settle_constants(program: Program) -> Program {
     let Some(agreed) = super::agreed(&program) else {
         return program;
     };
-    let agreed = prune(&agreed);
+    let agreed = prune(agreed);
     super::unread_params::unread_params(&agreed).unwrap_or(agreed)
 }
 
@@ -233,7 +231,7 @@ pub(crate) fn optimize_runtime(
     merged
 }
 
-pub(crate) fn prune_runtime(merged: &Program, watch: Watch<'_>) -> Program {
+pub(crate) fn prune_runtime(merged: Program, watch: Watch<'_>) -> Program {
     let pruned = prune(merged);
     watch("final-prune", &pruned);
     report_unused(&pruned);

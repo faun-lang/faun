@@ -104,7 +104,7 @@ fn fit<T: Target + ?Sized>(
     watch("fit", &program);
     // Splitting and fitting leave work on naturals that nothing reads, which
     // legalizing would write as calls that stay.
-    let program = crate::ir::prune(&program);
+    let program = crate::ir::prune(program);
     watch("fit-prune", &program);
     Ok(program)
 }
@@ -184,7 +184,7 @@ fn optimize(target: &(impl Target + ?Sized), program: &Program, watch: Watch<'_>
     watch("joined-loads", &merged);
     let merged = crate::ir::late_releases(&merged).unwrap_or(merged);
     watch("late-releases", &merged);
-    finalize(target, crate::ir::prune_runtime(&merged, watch), watch)
+    finalize(target, crate::ir::prune_runtime(merged, watch), watch)
 }
 
 fn finalize(target: &(impl Target + ?Sized), prepared: Program, watch: Watch<'_>) -> Program {
@@ -214,7 +214,7 @@ fn finalize(target: &(impl Target + ?Sized), prepared: Program, watch: Watch<'_>
     watch("counters", &prepared);
     // What is left of an address in a loop is as little as its terms allow.
     let prepared = if target.word() >= 32 {
-        crate::ir::hoist_bases(&prepared).map_or(prepared, |hoisted| crate::ir::prune(&hoisted))
+        crate::ir::hoist_bases(&prepared).map_or(prepared, crate::ir::prune)
     } else {
         prepared
     };
