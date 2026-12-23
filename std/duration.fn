@@ -21,6 +21,8 @@ Duration : [Duration(Int)].(
   of_seconds : Int -> Duration
   of_seconds(count) -> Duration(count * 1000000000)
   expect Duration.of_seconds(2) == Duration.of_milliseconds(2000)
+  expect Duration.of_seconds(-3) < Duration.zero
+
   expect Duration.of_microseconds(-3) < Duration.zero
 
   # Returns a duration from a count of milliseconds.
@@ -84,22 +86,24 @@ Duration : [Duration(Int)].(
   to_nanoseconds(Duration(count)) -> count
   expect Duration.of_milliseconds(3).to_nanoseconds() == 3000000
 
-  # Returns the length as text in the largest unit it reaches: `s`, `ms`, `µs`
-  # or `ns`.
+  # Formats the duration in the largest unit its magnitude reaches, using
+  # `s`, `ms`, `µs` or `ns`.
   #
-  # It has as many decimals as it needs and no more, a negative length has a `-`
-  # before it, and zero is `0s`.
+  # Keeps only the fractional digits needed to express the duration exactly.
+  # Negative durations start with `-`. Zero is `0s`.
   to_text : Duration -> Str
   to_text(Duration(count))
     if count.is_negative() then "-".concat(written(count.abs()))
     else written(count.abs())
   expect Duration.of_milliseconds(1500).to_text() == "1.5s"
   expect Duration.of_milliseconds(250).to_text() == "250ms"
+  expect Duration.of_nanoseconds(-3250).to_text() == "-3.25µs"
+  expect Duration.of_nanoseconds(1000000001).to_text() == "1.000000001s"
+  expect Duration.zero.to_text() == "0s"
+
   expect Duration.of_nanoseconds(3250).to_text() == "3.25µs"
   expect Duration.of_nanoseconds(12).to_text() == "12ns"
   expect Duration.of_seconds(-2).to_text() == "-2s"
-  expect Duration.zero.to_text() == "0s"
-  expect Duration.of_nanoseconds(1000000001).to_text() == "1.000000001s"
 
   # Compares two lengths, shorter before longer.
   #

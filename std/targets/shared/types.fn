@@ -76,11 +76,14 @@ Instant : [Instant(U64)].(
 
   # Returns the instant shifted by the given duration.
   #
-  # A negative duration moves the instant back. A shift past the start of
-  # the clock gives its first instant. A shift past the end gives its last
-  # instant, about 584 years after the first.
+  # For a deadline, use `now = host.monotonic_clock.now!()` followed by
+  # `now.shift(Duration.of_milliseconds(250))`.
+  #
+  # A negative duration moves the instant back. Shifts beyond the clock's
+  # range stop at its first or last instant, about 584 years apart.
   shift : (Instant, Duration) -> Instant
   shift(Instant(at), duration) -> Instant(clamped(Int.of_nat(at.to_nat()) + duration.to_nanoseconds()))
+
   expect Instant(U64.wrap(5)).shift(Duration.of_nanoseconds(3)) == Instant(U64.wrap(8))
   expect Instant(U64.wrap(5)).shift(-Duration.of_nanoseconds(3)) == Instant(U64.wrap(2))
   expect Instant(U64.wrap(5)).shift(Duration.zero) == Instant(U64.wrap(5))
@@ -106,6 +109,7 @@ Ip : [V4(U32), V6(U64, U64)].(
   to_text(V4(word)) -> [24, 16, 8, 0].map(|at| ((word >> at) & 255).inspect()).join(".")
   to_text(V6(high, low)) -> [high, low].flat_map(|word| [48, 32, 16, 0].map(|at| hex16(U64.wrap(word >> at) & 65535))).join(":")
   expect V4(0x7f000001).to_text() == "127.0.0.1"
+  expect V6(0, 1).to_text() == "0:0:0:0:0:0:0:1"
 
   # The IPv4 address for all interfaces, `0.0.0.0`.
   any : Ip
@@ -115,14 +119,19 @@ Ip : [V4(U32), V6(U64, U64)].(
   loopback : Ip
   loopback = V4(0x7f000001)
 
-  # Parses four dot-separated decimal numbers from 0 through 255. Returns
-  # `Error(Malformed)` for other input, including IPv6 addresses.
+  # Parses an IPv4 address in dotted decimal. Returns `Error(Malformed)`
+  # for other input, including IPv6 addresses.
   #
-  # Each part accepts leading zeros and an optional `+` as `Nat.from_str` does.
+  # Each of the four parts ranges from 0 through 255 and accepts leading
+  # zeros and an optional `+` as `Nat.from_str` does.
   from_str : Str -> Result(Ip, [Malformed])
   from_str(text) -> v4(text.split("."), U32.zero, 0)
-  expect Ip.from_str("127.0.0.1") == Ok(V4(0x7f000001))
+  expect Ip.from_str("127.0.0.1") == Ok(Ip.loopback)
+  expect Ip.from_str("+127.00.0.1") == Ok(Ip.loopback)
   expect Ip.from_str("256.0.0.1") == Error(Malformed)
+  expect Ip.from_str("::1") == Error(Malformed)
+
+  expect Ip.from_str("127.0.0.1") == Ok(V4(0x7f000001))
   expect Ip.from_str("1.2.3") == Error(Malformed)
 )
 

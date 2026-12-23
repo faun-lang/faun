@@ -76,25 +76,32 @@ F32 : U32.(
   # Parses decimal text, rounding to the nearest `F32` with ties to even.
   # Returns `Error(Malformed)` for invalid text.
   #
-  # Accepts an optional sign, ASCII digits with an optional decimal point, and
-  # an optional exponent (`e` or `E`, optional sign and digits). Digits on
-  # just one side of the point suffice. Spaces are invalid.
+  # Accepts an optional sign, ASCII digits and an optional decimal point.
+  # Digits on either side of the point suffice, as in `.5` and `5.`.
+  # An exponent starts with `e` or `E` followed by an optional sign and
+  # one or more digits. Spaces are invalid.
   #
-  # Also accepts `NaN` and `Infinity`, with an optional sign on `Infinity`
-  # only. Overflow gives an infinity. See also `from_utf8`.
+  # Also accepts `NaN`, `Infinity`, `+Infinity` and `-Infinity`. Overflow
+  # gives an infinity with the sign of the input. See also `from_utf8`.
   from_str : Str -> Result(F32, [Malformed])
   from_str(text) -> from_utf8(text.to_utf8())
   expect F32.from_str("1.5") == Ok(1.5)
-  expect F32.from_str("x") == Error(Malformed)
   expect F32.from_str("2.5E+2") == Ok(250.0)
-  expect F32.from_str(".5") == Ok(0.5)
-  expect F32.from_str("1e3") == Ok(1000.0)
+  expect F32.from_str("NaN") == Ok(F32.nan)
   expect F32.from_str("-Infinity") == Ok(F32.infinity.neg())
   expect F32.from_str(" 1.0") == Error(Malformed)
+
+  expect F32.from_str("x") == Error(Malformed)
+  expect F32.from_str(".5") == Ok(0.5)
+  expect F32.from_str("5.") == Ok(5.0)
+  expect F32.from_str("-NaN") == Error(Malformed)
+  expect F32.from_str("1e3") == Ok(1000.0)
   expect F32.from_str("+1.5") == Ok(1.5)
   expect F32.from_str("+Infinity") == Ok(F32.infinity)
   expect F32.from_str("+-1.5") == Error(Malformed)
   expect F32.from_str("+") == Error(Malformed)
+
+  # Rounding near precision boundaries.
   expect F32.from_str("23.75") == Ok(23.75)
   expect F32.from_str("16777215e10") == Ok(16777215.0e10)
   expect F32.from_str("16777215e-10") == Ok(16777215.0e-10)
@@ -102,6 +109,8 @@ F32 : U32.(
   expect F32.from_str("1e11") == Ok(1.0e11)
   expect F32.from_str("1000000000000000000") == Ok(1.0e18)
   expect F32.from_str("0.100000001490116119384765625") == Ok(0.1)
+
+  # Round trips preserve the sign of zero and the bits of finite values.
   expect F32.from_str(F32.inspect(-0.0)).map(.to_bits()) == Ok(F32.to_bits(-0.0))
   expect F32.from_str(F32.inspect(0.1)).map(.to_bits()) == Ok(F32.to_bits(0.1))
   expect F32.from_str(F32.inspect(F32.epsilon)).map(.to_bits()) == Ok(F32.to_bits(F32.epsilon))
@@ -109,17 +118,18 @@ F32 : U32.(
   expect F32.from_str(F32.inspect(F32.largest)).map(.to_bits()) == Ok(F32.to_bits(F32.largest))
   expect F32.from_str(F32.nan.inspect()).map(.is_nan()) == Ok(True)
 
-  # Parses the same numbers as `from_str` from bytes, rounding to the nearest
-  # `F32` with ties to even. Returns `Error(Malformed)` for invalid input.
+  # Parses an `F32` from UTF-8 bytes using the same rules as `from_str`.
+  # Returns `Error(Malformed)` for invalid input, including invalid UTF-8.
   #
-  # Accepts decimal numbers, `NaN` and optionally signed `Infinity`. Overflow
-  # gives an infinity.
+  # Rounds to the nearest value with ties to even. Overflow gives an infinity.
   from_utf8 : List(U8) -> Result(F32, [Malformed])
   from_utf8(bytes) -> parse(bytes).map(nearest32)
   expect F32.from_utf8("1.5".to_utf8()) == Ok(1.5)
+  expect F32.from_utf8("1e400".to_utf8()) == Ok(F32.infinity)
+  expect F32.from_utf8([49, 255]) == Error(Malformed)
+
   expect F32.from_utf8("+1.5".to_utf8()) == Ok(1.5)
   expect F32.from_utf8([]) == Error(Malformed)
-  expect F32.from_utf8([49, 255]) == Error(Malformed)
   expect F32.from_utf8(F32.inspect(-0.0).to_utf8()).map(.to_bits()) == Ok(F32.to_bits(-0.0))
   expect F32.from_utf8(F32.inspect(0.1).to_utf8()).map(.to_bits()) == Ok(F32.to_bits(0.1))
   expect F32.from_utf8(F32.inspect(F32.largest).to_utf8()).map(.to_bits()) == Ok(F32.to_bits(F32.largest))
@@ -136,10 +146,11 @@ F32 : U32.(
   round_of_decimal : (Nat, Nat) -> F32
   round_of_decimal(digits, scale) -> wrap32(from_decimal(binary32, False, digits, scale, False, 0))
   expect F32.round_of_decimal(15, 1) == 1.5
-  expect F32.round_of_decimal(1, 1) == 0.1
-  expect F32.round_of_decimal(25, 4) == 2.5e-3
   expect F32.round_of_decimal(16777217, 0) == 16777216.0
   expect F32.round_of_decimal(1, 400) == 0.0
+
+  expect F32.round_of_decimal(1, 1) == 0.1
+  expect F32.round_of_decimal(25, 4) == 2.5e-3
 
   # Converts the natural exactly, or returns `Error(Inexact)` when no `F32` equals
   # it.
@@ -156,9 +167,10 @@ F32 : U32.(
   # Converts the natural to the nearest value, rounding ties to even.
   #
   # Every natural up to `2^24` converts exactly. A natural too large for the
-  # format becomes `infinity`. A numeral without a point is never a float, so
-  # this is how a natural becomes one. See also `from_nat`, which rejects what
-  # it would round.
+  # format becomes `infinity`. Use `from_nat` for an exact conversion.
+  #
+  # A numeral with a decimal point or an exponent, such as `3.0` or `3e0`,
+  # is already a float.
   round_of_nat : Nat -> F32
   round_of_nat(n)
     if n < 0x800000 then sub(wrap32(n + 0x4b000000), two_to_23)
@@ -168,14 +180,15 @@ F32 : U32.(
       sub(wrap32(n % 0x10000 + 0x4b000000), two_to_23),
     )
     else wrap32(round_pack(binary32, False, n, 450))
-  expect F32.round_of_nat(3) == 3.0
-  expect F32.round_of_nat(8388609) == 8388609.0
+  expect F32.round_of_nat(3) == 3e0
   expect F32.round_of_nat(16777217) == 16777216.0
   expect F32.round_of_nat(16777219) == 16777220.0
+  expect F32.round_of_nat(2.pow(128)) == F32.infinity
+
+  expect F32.round_of_nat(8388609) == 8388609.0
   expect F32.round_of_nat(4294967295) == 4294967296.0
   expect F32.round_of_nat(4294967167) == 4294967040.0
   expect F32.round_of_nat(4294967296) == 4294967296.0
-  expect F32.round_of_nat(2.pow(128)) == F32.infinity
 
   # Converts the integer exactly, or returns `Error(Inexact)` when no `F32` equals
   # it.
@@ -184,6 +197,7 @@ F32 : U32.(
   from_int : Int -> Result(F32, [Inexact])
   from_int(i) -> exact_int32(round_of_int(i), i)
   expect F32.from_int(-3) == Ok(-3.0)
+  expect F32.from_int(-16777217) == Error(Inexact)
 
   # Converts the integer to the nearest value, rounding ties to even.
   #
@@ -236,6 +250,7 @@ F32 : U32.(
   expect F32.from_f64(1.5) == Ok(1.5)
   expect F32.from_f64(0.1) == Error(Inexact)
   expect F32.from_f64(F64.of_f32(0.1)) == Ok(0.1)
+
   expect F32.from_f64(1.0e300) == Error(Inexact)
   expect F32.from_f64(F64.of_bits(0x3690000000000000)) == Error(Inexact)
   expect F32.from_f64(-0.0) == Ok(-0.0)
@@ -252,6 +267,9 @@ F32 : U32.(
   round_of_f64(x) ->
     wrap32(convert(binary64, binary32, unpack(binary64, U64.to_nat(F64.to_bits(x)))))
   expect F32.round_of_f64(1.5) == 1.5
+  expect F32.round_of_f64(16777217.0) == 16777216.0
+  expect F32.round_of_f64(F64.largest) == F32.infinity
+
   expect F32.round_of_f64(0.1).to_bits() == 0x3dcccccd
   expect F32.round_of_f64(F64.of_bits(0x3ff0000010000000)) == 1.0                       # a tie, to even
   expect F32.round_of_f64(F64.of_bits(0x3ff0000030000000)).to_bits() == 0x3f800002      # a tie, to even
@@ -325,8 +343,10 @@ F32 : U32.(
   # The NaN's sign reads as positive, and `-0.0`'s as negative.
   copy_sign : (F32, F32) -> F32
   copy_sign(F32(x), y) -> F32(x.and(0x7fffffff).or(y.sign_bit().select(0x80000000, 0)))
+  expect F32.copy_sign(1.5, -2.0) == -1.5
   expect F32.copy_sign(1.5, -0.0) == -1.5
   expect F32.copy_sign(-1.5, F32.nan) == 1.5
+
   expect F32.copy_sign(1.5, F32.of_bits(0xffc00001)) == 1.5
   expect F32.copy_sign(1.5, F32.nan.neg()) == 1.5
 
@@ -365,15 +385,17 @@ F32 : U32.(
 
   # Computes the square root, rounding to nearest, ties to even.
   #
-  # A negative number returns the NaN, and `-0.0` returns `-0.0`.
+  # Returns `NaN` for a negative number and preserves the sign of zero.
   sqrt : F32 -> F32
   sqrt(x) -> wrap32(sqrt_unpacked(binary32, unpack32(x)))
   expect F32.sqrt(2.25) == 1.5
+  expect F32.sqrt(-1.0) == F32.nan
+  expect F32.sqrt(-0.0) == -0.0
 
   # Multiplies the first two numbers and adds the third, rounding once.
   #
-  # The result is the exact product plus the third number, rounded to nearest,
-  # ties to even, where a multiplication and then an addition round twice.
+  # Rounds the final sum to the nearest value with ties to even. The result
+  # can be finite even when rounding the product first would overflow.
   fma : (F32, F32, F32) -> F32
   fma(x, y, z)
     if is_zero(x) | is_zero(y) | !is_finite(x) | !is_finite(y) then x * y + z
@@ -381,6 +403,8 @@ F32 : U32.(
     if !is_finite(z) then z
     else fused32(x, y, z)
   expect F32.fma(1.5, 2.0, 0.5) == 3.5
+  expect F32.largest * 2.0 - F32.largest == F32.infinity
+  expect F32.largest.fma(2.0, F32.largest.neg()) == F32.largest
 
   # Compares two numbers in the total order used by `==` and `<`.
   #
@@ -424,6 +448,7 @@ F32 : U32.(
   min(a, b) -> (a <= b).select(a, b)
   expect F32.min(1.5, 2.0) == 1.5
   expect F32.min(0.0, -0.0) == -0.0
+  expect F32.nan.min(1.5) == 1.5
 
   # Returns the larger of two numbers in the total order.
   #
@@ -432,6 +457,8 @@ F32 : U32.(
   max : (F32, F32) -> F32
   max(a, b) -> (a <= b).select(b, a)
   expect F32.max(1.5, 2.0) == 2.0
+  expect F32.max(0.0, -0.0) == 0.0
+  expect F32.nan.max(1.5) == F32.nan
 
   # Returns the integer part, rounded toward zero, or `Error(NotFinite)` when the
   # number is the NaN or an infinity.
@@ -476,14 +503,18 @@ F32 : U32.(
   round : F32 -> F32
   round(x) -> integral32(x, Away)
   expect F32.round(2.5) == 3.0
+  expect F32.round(-2.5) == -3.0
+  expect F32.round(3.5) == 4.0
 
   # Rounds the number to the nearest integer value, ties to even.
   #
-  # It is the standard's roundToIntegralTiesToEven, and the rounding every
-  # other operation here uses. See also `round`.
+  # Halfway between two integers, chooses the even one. See also `round`,
+  # which breaks ties away from zero.
   round_even : F32 -> F32
   round_even(x) -> integral32(x, Even)
   expect F32.round_even(2.5) == 2.0
+  expect F32.round_even(-2.5) == -2.0
+  expect F32.round_even(3.5) == 4.0
 
   # Returns the float with the given bit pattern.
   #
@@ -512,8 +543,9 @@ F32 : U32.(
   to_fixed(x, places) -> Str.from_ascii(fixed(binary32, unpack32(x), places)).ok_or("")
   expect F32.to_fixed(1.5, 2) == "1.50"
   expect F32.to_fixed(0.125, 2) == "0.12"
-  expect F32.to_fixed(2.5, 0) == "2"
   expect F32.to_fixed(-0.001, 2) == "-0.00"
+
+  expect F32.to_fixed(2.5, 0) == "2"
 
   # Formats the number in scientific notation with the given number of digits
   # after the point.
@@ -555,9 +587,10 @@ F32 : U32.(
   inspect : F32 -> Str
   inspect(x) -> Str.from_ascii(text(binary32, unpack32(x))).ok_or("")
   expect F32.inspect(1.5) == "1.5"
-  expect F32.inspect(0.1) == "0.1"
   expect F32.inspect(-0.0) == "-0.0"
   expect F32.inspect(0.00001) == "1.0e-5"
+
+  expect F32.inspect(0.1) == "0.1"
   expect F32.inspect(1.0e16) == "1.0e16"
   expect F32.nan.inspect() == "NaN"
   expect F32.infinity.neg().inspect() == "-Infinity"

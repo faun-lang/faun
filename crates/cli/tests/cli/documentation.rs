@@ -45,7 +45,12 @@ fn documents_standard_library() {
     assert!(list.contains(r#"<pre class="examples">"#));
     assert!(list.contains("<summary>Source</summary>"));
     assert!(read(&site.join("combinatorics/index.html")).contains(r#"href="../style.css""#));
-    assert!(read(&site.join("search-index.js")).contains(r#"["List.map","List.html#map","#));
+    let index = read(&site.join("search-index.js"));
+    assert!(index.contains(r#"["List.map","List.html#map","#));
+    assert!(index.contains("List(a) -> a where a.zero : a & a.add : (a, a) -> a"));
+    assert!(index.contains(
+        "Hashable(a) = where a.equals : (a, a) -> Bool & a.hash_into : (a, Mixer) -> Mixer"
+    ));
     assert!(list.contains(r#"aria-controls="navigation""#));
     assert!(read(&site.join("menu.js")).contains("aria-expanded"));
     assert!(read(&site.join("favicon.svg")).starts_with("<svg"));
@@ -53,6 +58,34 @@ fn documents_standard_library() {
         !list.contains(r#"class="home""#),
         "no home link unless asked"
     );
+}
+
+#[test]
+fn parameters_shadow_bare_links_but_not_qualified_ones() {
+    let scratch = Package::empty("parameter-docs");
+    let entry = scratch.write(
+        "boxes.fn",
+        "export {Box}
+Box : [Box(Nat)].(
+  # The number in the box.
+  count : Box -> Nat
+  count(Box(n)) -> n
+
+  # Adds `count` to the number.
+  #
+  # See `count` and `Box.count`.
+  add : (Box, Nat) -> Nat
+  add(Box(n), count) -> n + count
+)
+",
+    );
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    let page = read(&site.join("Box.html"));
+    assert!(page.contains("Adds <code>count</code>"));
+    assert!(page.contains(
+        r#"See <code>count</code> and <a href="Box.html#count"><code>Box.count</code></a>"#
+    ));
 }
 
 #[test]

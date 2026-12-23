@@ -206,7 +206,7 @@ seated(state) -> global(state, "wl_seat") is (
 )
 
 global : (State, Str) -> Result(Global, [Unsupported])
-global(state, interface) -> state.globals.find(|offered| offered.interface == interface).map_error(|_| Unsupported)
+global(state, interface) -> state.globals.find(|offered| offered.interface == interface).set_error(Unsupported)
 
 # A global bound at version one, which has every request and event a window
 # uses.

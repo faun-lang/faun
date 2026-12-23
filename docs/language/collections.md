@@ -57,6 +57,15 @@ expect Ok("x").try_map(Nat.from_str) == Error(Malformed)
 expect Ok("4").try_map(Nat.from_str) == Ok(4)
 ```
 
+To change an `Error`, use `map_error` to transform its reason or
+`set_error` to supply a fixed reason. Both leave `Ok` unchanged.
+
+```ruby
+byte = U8.from_str("256")
+expect byte.map_error(|reason| InvalidByte(reason)) == Error(InvalidByte(TooBig))
+expect byte.set_error(BadInput) == Error(BadInput)
+```
+
 ### Keeping and dropping elements
 
 `keep` and `drop` work from the start of the list. Add `_if` to test every
@@ -99,7 +108,9 @@ all its parts support equality and hashing.
 Two maps are equal if they have the same entries in any order.
 
 **A `SortedMap` is ordered by the key's `compare`.** Its `to_list()`
-returns entries in ascending key order.
+returns entries in ascending key order. Both `SortedMap` and `SortedSet`
+include the lower bound in `range_from(low)` and `range(low, high)`. The
+second form stops before `high`.
 
 The container builds itself from a list: `Map.of_list(entries)`,
 `SortedMap.counted(words)`, `Map.grouped(xs, key)`. The choice of container

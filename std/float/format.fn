@@ -742,7 +742,7 @@ parse_magnitude(bytes, negative) -> parse_digits(bytes, negative, 0, 0, False, F
 # the bytes after the digits from it counts the digits after the point. The
 # digits stop at `word_digits` so that a short number's digits fit a word.
 parse_digits : (List(U8), Bool, Nat, Nat, Bool, Bool) -> Result(Spelled, [Malformed])
-parse_digits([b, *rest], negative, n, mark, _, point) if n < word_digits & b.is_digit() then
+parse_digits([b, *rest], negative, n, mark, _, point) if n < word_digits & b.is_ascii_digit() then
   parse_digits(rest, negative, n * 10 + (b.to_nat() - '0'), mark, True, point)
 parse_digits(['.', *rest], negative, n, _, seen, False) -> parse_digits(rest, negative, n, rest.size(), seen, True)
 parse_digits(bytes, negative, n, mark, True, point) -> parse_long_digits(bytes, negative, n, mark, point)
@@ -753,7 +753,7 @@ word_digits : Nat
 word_digits = 1000000000000000000
 
 parse_long_digits : (List(U8), Bool, Nat, Nat, Bool) -> Result(Spelled, [Malformed])
-parse_long_digits([b, *rest], negative, n, mark, point) if b.is_digit() then
+parse_long_digits([b, *rest], negative, n, mark, point) if b.is_ascii_digit() then
   parse_long_digits(rest, negative, n * 10 + (b.to_nat() - '0'), mark, point)
 parse_long_digits(['.', *rest], negative, n, _, False) -> parse_long_digits(rest, negative, n, rest.size(), True)
 parse_long_digits(bytes, negative, n, mark, _) -> parse_scale(bytes, negative, n, mark - bytes.size())
@@ -770,7 +770,7 @@ parse_exponent(['+', *rest], negative, n, after) -> parse_exponent_digits(rest, 
 parse_exponent(bytes, negative, n, after) -> parse_exponent_digits(bytes, negative, n, after, False, 0, False)
 
 parse_exponent_digits : (List(U8), Bool, Nat, Nat, Bool, Nat, Bool) -> Result(Spelled, [Malformed])
-parse_exponent_digits([b, *rest], negative, n, after, minus, e, _) if b.is_digit() then
+parse_exponent_digits([b, *rest], negative, n, after, minus, e, _) if b.is_ascii_digit() then
   parse_exponent_digits(rest, negative, n, after, minus, e * 10 + (b.to_nat() - '0'), True)
 parse_exponent_digits([], negative, n, after, True, e, True) -> Ok(Over(negative, n, after + e))
 parse_exponent_digits([], negative, n, after, False, e, True) -> Ok(raised(negative, n, after, e))

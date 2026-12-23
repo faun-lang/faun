@@ -137,8 +137,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     before.get("a") == Ok([1]) & after.get("a") == Ok([1, 2])
   )
 
-  # Returns the map with the key bound to the result of applying the
-  # function to its current value or, if absent, to the default.
+  # Returns the map with `key` bound to `change(value)` if the key exists
+  # or to `change(missing)` if it is absent.
   #
   # A missing key goes at the end. See also `update`.
   update_or : (Map(k, v), k, v, v -> v) -> Map(k, v) where Hashable(k)
@@ -149,6 +149,9 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
       Vacant(place) then added(Map({seed: seed, slots: slots, index: index, size: size}), place, digest, key, change(missing))
     )
   )
+  expect Map.of_list([("a", 2)]).update_or("a", 10, |n| n + 1).get("a") == Ok(3)
+  expect Map.empty.update_or("a", 10, |n| n + 1).get("a") == Ok(11)
+
   expect Map.of_list([("a", 1)]).update_or("a", 0, |n| n + 1).update_or("b", 0, |n| n + 1).to_list() == [("a", 2), ("b", 1)]
   expect (
     before = Map.of_list([("a", [1])])
@@ -171,6 +174,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   )
   expect Map.of_list([("a", 1), ("b", 2)]).remove("a").to_list() == [("b", 2)]
   expect Map.of_list([("a", 1)]).remove("b").to_list() == [("a", 1)]
+  expect Map.of_list([("a", 1), ("b", 2)]).remove("a").insert("a", 3).keys() == ["b", "a"]
+
   expect List.range(20).fold(Map.empty, |map, n| map.insert(n, n).remove(n)).insert(5, 1).to_list() == [(5, 1)]
 
   # Keys coming and going leave the index the size of what is held.

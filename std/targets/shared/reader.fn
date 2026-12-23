@@ -33,8 +33,8 @@ Reader(r) : {input: r, unread: Unread}.(
   # Returns the updated reader and all buffered bytes, even if there are
   # more than requested. With an empty buffer, the count limits the next
   # read. After the stream ends, subsequent calls return `Ok(End)`.
-  # Otherwise a zero count on `Stdin` or `File` with an empty buffer gives
-  # `Ok(Data([]))` without reading.
+  # Before the stream ends, a zero count with an empty buffer on `Stdin`
+  # or `InputFile` returns `Ok(Data([]))` without reading.
   next_chunk! : (Reader(r), Nat) => (Reader(r), Result(Chunk, e)) where
     r.read_some! : (r, Nat) => Result(Chunk, e)
   next_chunk!(Reader({input, unread: {bytes: [], ended: True}}), _) -> (Reader({input, unread: {bytes: [], ended: True}}), Ok(End))

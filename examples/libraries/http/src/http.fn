@@ -236,7 +236,7 @@ hex(_) -> Error(Bad)
 
 # The body its `Content-Length` says, once that much has come.
 with_body : (List(U8), Request) -> Parsed
-with_body(rest, request) -> sized(rest, request, header(request, "content-length").try_map(|text| Nat.from_str(text).map_error(|_| Missing)), header(request, "transfer-encoding"))
+with_body(rest, request) -> sized(rest, request, header(request, "content-length").try_map(|text| Nat.from_str(text).set_error(Missing)), header(request, "transfer-encoding"))
 
 sized : (List(U8), Request, Result(Nat, [Missing]), Result(Str, [Missing])) -> Parsed
 sized(_, _, _, Ok(_)) -> Malformed
@@ -247,12 +247,12 @@ sized(rest, request, Ok(length), _)
 
 # The value of the first header named `name`, in lowercase.
 header : (Request, Str) -> Result(Str, [Missing])
-header(request, name) -> request.headers.find(|(key, _)| key == name).map(|(_, value)| value).map_error(|_| Missing)
+header(request, name) -> request.headers.find(|(key, _)| key == name).map(|(_, value)| value).set_error(Missing)
 
 # The value of the query's parameter `name`, the first where it is given
 # more than once.
 param : (Request, Str) -> Result(Str, [Missing])
-param(request, name) -> request.query.find(|(key, _)| key == name).map(|(_, value)| value).map_error(|_| Missing)
+param(request, name) -> request.query.find(|(key, _)| key == name).map(|(_, value)| value).set_error(Missing)
 
 # The fields of a form sent as `application/x-www-form-urlencoded`, read
 # from the body as a query's pairs are; none where the body is not UTF-8.

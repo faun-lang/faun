@@ -59,18 +59,18 @@ expect digits("20".to_utf8(), 4) == Error(Malformed)
 
 digits_into : (List(U8), Nat, Nat) -> Result((Nat, List(U8)), [Malformed])
 digits_into(bytes, 0, value) -> Ok((value, bytes))
-digits_into([b, *rest], count, value) if b.is_digit() then
+digits_into([b, *rest], count, value) if b.is_ascii_digit() then
   digits_into(rest, count - 1, value * 10 + (b - '0').to_nat())
 digits_into(_, _, _) -> Error(Malformed)
 
 # One decimal digit or more, as many as there are, as a number.
 some_digits : List(U8) -> Result((Nat, List(U8)), [Malformed])
-some_digits([b, *rest]) if b.is_digit() then Ok(more_digits(rest, (b - '0').to_nat()))
+some_digits([b, *rest]) if b.is_ascii_digit() then Ok(more_digits(rest, (b - '0').to_nat()))
 some_digits(_) -> Error(Malformed)
 expect some_digits("12a".to_utf8()) == Ok((12, ['a']))
 
 more_digits : (List(U8), Nat) -> (Nat, List(U8))
-more_digits([b, *rest], value) if b.is_digit() then more_digits(rest, value * 10 + (b - '0').to_nat())
+more_digits([b, *rest], value) if b.is_ascii_digit() then more_digits(rest, value * 10 + (b - '0').to_nat())
 more_digits(bytes, value) -> (value, bytes)
 
 # The bytes after `wanted`, where they begin with it.
@@ -104,8 +104,8 @@ expect fraction_nanoseconds(".1234567891".to_utf8()) == Error(Malformed)
 
 decimals : (List(U8), Nat, Nat) -> Result((Nat, List(U8)), [Malformed])
 decimals([b, *rest], count, value)
-  if b.is_digit() & count < 9 then decimals(rest, count + 1, value * 10 + (b - '0').to_nat())
-  if b.is_digit() then Error(Malformed)
+  if b.is_ascii_digit() & count < 9 then decimals(rest, count + 1, value * 10 + (b - '0').to_nat())
+  if b.is_ascii_digit() then Error(Malformed)
 decimals(_, 0, _) -> Error(Malformed)
 decimals(bytes, count, value) -> Ok((value * 10.pow(9 - count), bytes))
 
