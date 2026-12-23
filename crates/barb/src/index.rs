@@ -439,6 +439,7 @@ impl Range {
     ///
     /// If the program outgrew the four billion entries a pool may hold.
     #[must_use]
+    #[inline]
     pub fn of(start: usize, len: usize) -> Self {
         Self {
             start: u32::try_from(start).expect("a pool within 4G"),
@@ -450,6 +451,7 @@ impl Range {
     ///
     /// Never, on any machine whose pointers reach 32 bits.
     #[must_use]
+    #[inline]
     pub fn len(self) -> usize {
         usize::try_from(self.len).expect("a length that fits a pointer")
     }
@@ -468,6 +470,7 @@ impl Range {
     ///
     /// Never, on any machine whose pointers reach 32 bits.
     #[must_use]
+    #[inline]
     pub fn range(self) -> std::ops::Range<usize> {
         let start = usize::try_from(self.start).expect("an index that fits a pointer");
         start..start + self.len()
