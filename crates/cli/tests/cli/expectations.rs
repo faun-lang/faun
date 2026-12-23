@@ -795,26 +795,93 @@ expect [level] == []
 
 /// The drawing cuts a long value, so the sides are repeated from just before
 /// their first difference.
-#[test]
-fn long_sides_show_where_they_differ() {
-    let drawn = drawings(
-        "drawn-difference",
-        "upto : Nat -> List(Nat)
-         upto(n) -> List.range(n)
+/// What each failure says below its drawing.
+fn differences(name: &str, source: &str) -> Vec<String> {
+    let drawn = drawings(name, source);
+    let below = drawn.iter().map(|drawn| drawn.split_once("\n\n"));
+    below
+        .map(|parts| parts.expect("a difference").1.to_owned())
+        .collect()
+}
 
-expect upto(40) == upto(39).append(4)",
+#[test]
+fn long_sides_list_the_parts_that_differ() {
+    let found = differences(
+        "drawn-parts",
+        "user : (Str, Nat) -> {name: Str, age: Nat, bio: Str}
+         user(name, age) -> {name: name, age: age, bio: \"${name} has written a rather long biography for all of us to read one day, which has ${age} words.\"}
+         squares = List.range(40).map(|n| n * n)
+
+expect [user(\"Ann\", 30), user(\"Bo\", 41), user(\"Cy\", 52)] == [user(\"Bo\", 41), user(\"Cy\", 53)]
+expect Map.of_list([(\"apples\", 3), (\"pears\", 4), (\"plums\", 9)]) == Map.of_list([(\"pears\", 5), (\"apples\", 3)])
+expect squares == squares.map(|n| if n % 3 == 0 then n + 1 else n)",
     );
-    let [drawn] = drawn.as_slice() else {
-        panic!("one expectation is false");
-    };
-    let (_, difference) = drawn.split_once("\n\n").expect("a difference");
-    assert_eq!(
-        difference,
+    let expected = [
         "\
-left:  …34, 35, 36, 37, 38, 39]
-right: …34, 35, 36, 37, 38, 4]
-                            ^"
+left → right
+[0]:     {age: 30, bio: \"Ann has written a rather long biogr… (only on the left)
+[2].age: 52 → 53
+[2].bio:
+  left:  …one day, which has 52 words.\"
+  right: …one day, which has 53 words.\"
+                              ^",
+        "\
+left → right
+[\"pears\"]: 4 → 5
+[\"plums\"]: 9 (only on the left)",
+        "\
+left → right
+[0]:  0 → 1
+[3]:  9 → 10
+[6]:  36 → 37
+[9]:  81 → 82
+[12]: 144 → 145
+[15]: 225 → 226
+[18]: 324 → 325
+[21]: 441 → 442
+[24]: 576 → 577
+[27]: 729 → 730
+and 4 more",
+    ];
+    assert_eq!(found, expected);
+}
+
+/// Neither text has parts, or one has parts that the other does not.
+#[test]
+fn long_sides_without_shared_parts_are_shown_whole() {
+    let found = differences(
+        "drawn-whole",
+        "text = \"a long line of text that goes on and on, to the very end\"
+
+expect text == \"a long line of text that goes on and off, to the very end\"
+expect Ok(List.range(30)) == Error(text)",
     );
+    let expected = [
+        "\
+left:  \"a long line of text that goes on and on, to the very end\"
+right: \"a long line of text that goes on and off, to the very end\"
+                                              ^",
+        "\
+left:  Ok([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19…
+right: Error(\"a long line of text that goes on and on, to the very end\")
+       ^",
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn unequal_sides_may_print_the_same() {
+    let found = differences(
+        "drawn-same",
+        "Odd : [Odd(Nat)].(
+           equals : (Odd, Odd) -> Bool
+           equals(_, _) -> False
+           inspect : Odd -> Str
+         )
+
+expect [Odd(1)] == [Odd(1)].reverse()",
+    );
+    assert_eq!(found, ["Both sides print the same."]);
 }
 
 /// The rewrite of an expectation evaluates every kind of expression, and any
