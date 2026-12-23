@@ -22,6 +22,9 @@ use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, Range, SequenceOperation,
 };
 
+/// The longest shape of a match worth looking up.
+const MOST_SHARED: usize = 4096;
+
 const LONG_REST: usize = 1024;
 
 #[derive(Clone, Copy)]
@@ -703,6 +706,8 @@ impl Rewrite<'_> {
     }
 
     fn shaped(&self, expr: Expr, base: usize, shape: &mut Vec<usize>) -> Option<()> {
+        // Matches nested to any depth would each be written out whole.
+        (shape.len() <= MOST_SHARED).then_some(())?;
         let local = |atom: Atom| {
             let level = atom.0.index();
             level
