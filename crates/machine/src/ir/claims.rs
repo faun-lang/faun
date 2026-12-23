@@ -18,7 +18,7 @@ use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, 
 mod lent;
 use lent::Lent;
 
-/// Insert claims, then remove those that need no runtime work.
+/// Insert claims.
 /// `walks_borrow` says whether the target gives up a chain of cells in no
 /// stack, which a loop walking down cells it borrows relies on.
 pub(crate) fn insert(
@@ -33,9 +33,7 @@ pub(crate) fn insert(
     let source = &source;
     let placed = place(source, word_bits, heap);
     watch("place", &placed);
-    let elided = elide(&placed, word_bits);
-    watch("elide", &elided);
-    elided
+    placed
 }
 
 /// Make ownership transfers explicit before legalizing managed values.
@@ -690,28 +688,6 @@ fn numbers(source: &Program, word_bits: u16) -> Vec<bool> {
         .map(ValueId::at)
         .map(|value| source.class(value) == Class::Natural && inert(value))
         .collect()
-}
-
-/// Operations on immediate naturals do not need ownership changes.
-#[must_use]
-pub fn elide(source: &Program, word_bits: u16) -> Program {
-    let mut pass = Elide {
-        drop: numbers(source, word_bits),
-    };
-    super::rewrite::rebuild(source, &mut pass)
-}
-
-struct Elide {
-    drop: Vec<bool>,
-}
-
-impl super::rewrite::Pass for Elide {
-    fn op(&mut self, _: &Rebuild<'_>, _: &mut Builder, op: Op, _: &[ValueId]) -> bool {
-        match op {
-            Op::Claim { value } | Op::Release { value } => self.drop[value.index()],
-            _ => false,
-        }
-    }
 }
 
 fn binary_bits(op: Binary, l: Option<u32>, r: Option<u32>) -> Option<u32> {

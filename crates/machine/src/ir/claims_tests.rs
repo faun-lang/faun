@@ -76,10 +76,9 @@ fn skips_claim_for_word_sized_natural() {
         64,
         super::natural::Heap::Requested { first_bytes: 1024 },
     );
-    let elided = super::claims::elide(&placed, 64);
-    validate(&elided).unwrap();
-    assert_eq!(counted(&elided), (0, 0));
-    assert_eq!(returned(&elided, elided.entry()), returned(&p, p.entry()));
+    validate(&placed).unwrap();
+    assert_eq!(counted(&placed), (0, 0));
+    assert_eq!(returned(&placed, placed.entry()), returned(&p, p.entry()));
 }
 
 /// A loop reading a buffer it forwards as it came, round after round,
@@ -336,7 +335,7 @@ fn counts_a_remainder_by_a_divisor_that_may_be_zero() {
             64,
             super::natural::Heap::Requested { first_bytes: 1024 },
         );
-        counted(&super::claims::elide(&placed, 64)).1
+        counted(&placed).1
     };
     assert_eq!(releases(None), releases(Some(3)) + 1);
 }

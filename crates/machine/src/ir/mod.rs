@@ -137,7 +137,7 @@ pub use builder::Builder;
 pub use choices::choose;
 pub(crate) use choices::choose_if_needed;
 pub(crate) use claims::insert as insert_claims;
-pub use claims::{elide as elide_claims, place as place_claims};
+pub use claims::place as place_claims;
 pub use contract::{Contract, Effects, Frequency, Passing};
 pub(crate) use counters::bases::hoist_bases;
 pub use counters::counters;
