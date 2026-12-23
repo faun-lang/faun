@@ -22,16 +22,23 @@ struct Definitions<'a> {
 impl<'a> Checker<'a> {
     pub(super) fn infer(mut self) -> Result<(super::Environment, Facts), PassErrors> {
         let definitions = self.definitions();
+        self.check_definitions(&definitions)?;
+        let facts = self.resolve_types(&definitions.methods);
+        Ok((self.env, facts))
+    }
+
+    fn check_definitions(
+        &mut self,
+        definitions: &Definitions<'a>,
+    ) -> Result<(), PassErrors> {
         let mut failures = Failures::new(&definitions.by_name, &definitions.methods, self.symbols);
-        let postponed = self.infer_unsigned(&definitions, &mut failures);
-        self.check_requirements(&definitions, postponed, &mut failures);
+        let postponed = self.infer_unsigned(definitions, &mut failures);
+        self.check_requirements(definitions, postponed, &mut failures);
         self.check_signatures(&definitions.unsigned, &mut failures);
         if let Err(error) = self.settle_held() {
             failures.add(error, &[], &[]);
         }
-        failures.finish()?;
-        let facts = self.resolve_types(&definitions.methods);
-        Ok((self.env, facts))
+        failures.finish()
     }
 
     fn definitions(&self) -> Definitions<'a> {

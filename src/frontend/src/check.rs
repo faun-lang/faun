@@ -333,7 +333,7 @@ pub(crate) fn type_check_after(
     let dbg_shown = cx.host.as_ref().and_then(|host| host.dbg_shown);
     cx.report(effects::check(&program, &cx.symbols, dbg_shown))?;
 
-    let checker = cx.report(Checker::declare_program(
+    let (checker, errors) = Checker::declare_program(
         environment,
         &program,
         earlier,
@@ -341,7 +341,9 @@ pub(crate) fn type_check_after(
         &cx.prelude,
         &cx.sites,
         &cx.package,
-    ))?;
+    );
+    cx.report(errors.finish())?;
+    cx.report(checker.validate_literal_protocols(&program))?;
     let inferred = checker.infer().map_err(|errors| {
         errors.map(|error| {
             let text = cx.source(error.at.module).text();
