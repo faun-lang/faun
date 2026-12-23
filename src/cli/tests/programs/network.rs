@@ -57,6 +57,46 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip}
            (watching, Error(_)) then watching
          )";
 
+/// Waits for a connection and for standard input, and receives on no stream.
+const CONNECTION_OR_INPUT: &str = "import std.host {Host, Ip}
+         import poller {Poller, Source.*, Event.*, Next.*}
+
+         main!(host) -> (
+           host.listeners.open!({ip: Ip.loopback, port: 0}) is Ok(opened) else return host.exit!(1)
+           Poller.open!(host.watchers, host.monotonic_clock) is Ok(poller) else return (
+             _ = opened.close!()
+             host.exit!(2)
+           )
+           (first, listener) = poller.watch!(opened)
+           (second, input) = first.watch!(host.stdin)
+           accepting = listener is (
+             Ok(watched) then second.add!(Accept(watched, {}))
+             Error(_) then second
+           )
+           waiting = input is (
+             Ok(watched) then accepting.add!(ReadInput(watched, [], 9, {}))
+             Error(_) then accepting
+           )
+           said = waiting.wait!() is (
+             Fired(next, InputRead(ended, bytes, _, _)) then (
+               ended.close!()
+               _ = next.close!()
+               \"${bytes}\"
+             )
+             Fired(next, event) then (
+               event.close!()
+               _ = next.close!()
+               \"another event\"
+             )
+             Empty(next) then (
+               _ = next.close!()
+               \"nothing\"
+             )
+           )
+           host.println!(said)
+           host.exit!(0)
+         )";
+
 const MAP_CONNECTION: &str = r#"import std.host {TcpListener, TcpStream, AcceptError, Reader, Ip}
 
         main!(host) -> (
@@ -108,11 +148,15 @@ impl Server {
     }
 
     fn interrupt(&self) {
-        let interrupted = Command::new("kill")
-            .args(["-INT", &self.0.id().to_string()])
+        self.signal("-INT");
+    }
+
+    fn signal(&self, name: &str) {
+        let sent = Command::new("kill")
+            .args([name, &self.0.id().to_string()])
             .status()
             .unwrap();
-        assert!(interrupted.success());
+        assert!(sent.success());
     }
 }
 
@@ -209,6 +253,13 @@ fn poller_waits_for_each_source() {
         "{}",
         ran.stderr
     );
+}
+
+#[test]
+fn poller_waits_for_connection_or_input() {
+    let package = with_poller("connection-or-input", CONNECTION_OR_INPUT);
+    let ran = support::faun(&["run"], &package.entry(), &[], b"hey");
+    assert_eq!(ran.stdout, "[104, 101, 121]\n", "{}", ran.stderr);
 }
 
 /// A connection is answered line by line: a greeting through a reader, then
@@ -334,6 +385,26 @@ fn busy_clients_starve_nothing() {
     let started = Instant::now();
     assert_eq!(echo.server.0.wait().unwrap().code(), Some(0));
     assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+/// A read stops at what a client marked as urgent, so what was sent after it is
+/// read though the system says nothing more. macOS does not report urgent data.
+#[cfg(target_os = "linux")]
+#[test]
+fn echo_reads_past_urgent_data() {
+    use rustix::net::SendFlags;
+
+    let echo = start_echo(256);
+    let mut client = connect(echo.port);
+    assert_echoes(&mut client, "first");
+    echo.server.signal("-STOP");
+    client.write_all(b"before").unwrap();
+    rustix::net::send(&client, b"!", SendFlags::OOB).unwrap();
+    client.write_all(b"after").unwrap();
+    echo.server.signal("-CONT");
+    let mut echoed = [0; 11];
+    client.read_exact(&mut echoed).unwrap();
+    assert_eq!(&echoed, b"beforeafter");
 }
 
 /// A server with no descriptors left accepts again once some are closed.

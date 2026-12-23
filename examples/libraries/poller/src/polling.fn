@@ -246,7 +246,7 @@ changed(state, change) -> (
     Ok((_, payload)) then notified(state, WindowDone(Ok({}), payload))
     Error(_) then state
   )
-  else marked_ready(state, key, change.is_readable.select(readable, 0) + change.is_writable.select(writable, 0) + change.is_ended.select(read_short, 0))
+  else marked_ready(state, key, change.is_readable.select(readable, 0) + change.is_writable.select(writable, 0) + (change.is_ended | change.is_urgent).select(read_short, 0))
 )
 
 marked_ready : (Polling(c), Nat, Nat) -> Polling(c)
@@ -335,7 +335,7 @@ steps(state, count) -> (
 )
 
 change : (Nat, Nat) -> Change
-change(key, ways) -> {key: U64.wrap(key), is_readable: (ways & readable) != 0, is_writable: (ways & writable) != 0, is_ended: (ways & read_short) != 0}
+change(key, ways) -> {key: U64.wrap(key), is_readable: (ways & readable) != 0, is_writable: (ways & writable) != 0, is_ended: (ways & read_short) != 0, is_urgent: False}
 
 # What a poller waits for once something was started.
 after : ((Polling(Str), Started)) -> Polling(Str)

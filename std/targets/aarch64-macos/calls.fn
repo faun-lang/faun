@@ -294,7 +294,7 @@ changes!(BesideWindows(kqueue, waker, keys), nanoseconds) -> (
 )
 
 window_change : U64 -> Change
-window_change(key) -> {key, is_readable: True, is_writable: False, is_ended: False}
+window_change(key) -> {key, is_readable: True, is_writable: False, is_ended: False, is_urgent: False}
 
 kqueue_changes! : (Handle, Nat) => List(Change)
 kqueue_changes!(kqueue, nanoseconds) -> (
@@ -308,8 +308,8 @@ changes_from(events, at, found)
   if at + 32 > events.size() then found
   else changes_from(events, at + 32, found.append(change(number_at(events, at + 8, 2), number_at(events, at + 10, 2), U64.wrap(number_at(events, at + 24, 4) + (number_at(events, at + 28, 4) << 32)))))
 expect changes_from(kevent(5, reading, 5).concat(kevent(6, writing, 6 << 40)), 0, []) == [
-  {key: 5, is_readable: True, is_writable: False, is_ended: False},
-  {key: 6 << 40, is_readable: False, is_writable: True, is_ended: False},
+  {key: 5, is_readable: True, is_writable: False, is_ended: False, is_urgent: False},
+  {key: 6 << 40, is_readable: False, is_writable: True, is_ended: False, is_urgent: False},
 ]
 expect changes_from(kevent(2, signal, 9), 0, []) == [window_change(9)]
 expect changes_from(timer_kevent(9, 5), 0, []) == [window_change(9)]
@@ -319,10 +319,10 @@ expect changes_from(timer_kevent(9, 5), 0, []) == [window_change(9)]
 change : (Nat, Nat, U64) -> Change
 change(filter, flags, key) -> (
   is_over = (flags & 32768) != 0
-  {key, is_readable: filter != writing, is_writable: filter == writing, is_ended: is_over & filter == reading}
+  {key, is_readable: filter != writing, is_writable: filter == writing, is_ended: is_over & filter == reading, is_urgent: False}
 )
-expect change(reading, 32768 + 33, 5) == {key: 5, is_readable: True, is_writable: False, is_ended: True}
-expect change(writing, 32768 + 33, 5) == {key: 5, is_readable: False, is_writable: True, is_ended: False}
+expect change(reading, 32768 + 33, 5) == {key: 5, is_readable: True, is_writable: False, is_ended: True, is_urgent: False}
+expect change(writing, 32768 + 33, 5) == {key: 5, is_readable: False, is_writable: True, is_ended: False, is_urgent: False}
 
 # The little-endian number of `count` bytes at `at`, four at most.
 number_at : (List(U8), Nat, Nat) -> Nat

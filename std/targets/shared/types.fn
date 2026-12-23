@@ -293,8 +293,10 @@ WatchError = [Other(Nat)]
 
 # What changed about something a watcher watches, by the key it was given.
 # `is_ended` says that nothing more will come to read after what is ready, and
-# a failure sets all three. What is not a stream sets only `is_readable`.
-Change = {key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool}
+# a failure sets all three. `is_urgent` says that a read may return less than
+# is ready, since one stops at what the peer marked as urgent. macOS does not
+# report that. What is not a stream sets only `is_readable`.
+Change = {key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool, is_urgent: Bool}
 
 # An input, close request or drawing event from a window.
 # Key numbers are USB HID usage codes for physical keys. `Text` carries

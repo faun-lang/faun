@@ -229,9 +229,9 @@ open_watcher!(_) -> (
   opened(poller!(524288))
 )
 
-# `EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
+# `EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
 either_way : Nat
-either_way = 2147491845
+either_way = 2147491847
 
 # `EPOLLIN | EPOLLET`.
 to_read : Nat
@@ -277,15 +277,15 @@ changes_from(events, at, found)
   if at + 12 > events.size() then found
   else changes_from(events, at + 12, found.append(change(word_at(events, at), U64.wrap(word_at(events, at + 4) + (word_at(events, at + 8) << 32)))))
 expect changes_from(epoll_event(1, 5).concat(epoll_event(4, 6 << 40)), 0, []) == [
-  {key: 5, is_readable: True, is_writable: False, is_ended: False},
-  {key: 6 << 40, is_readable: False, is_writable: True, is_ended: False},
+  {key: 5, is_readable: True, is_writable: False, is_ended: False, is_urgent: False},
+  {key: 6 << 40, is_readable: False, is_writable: True, is_ended: False, is_urgent: False},
 ]
 
 # Something to read, or the peer finished, or an error; and room, or an error.
 change : (Nat, U64) -> Change
-change(bits, key) -> {key, is_readable: (bits & 8217) != 0, is_writable: (bits & 28) != 0, is_ended: (bits & 8216) != 0}
-expect change(8193, 5) == {key: 5, is_readable: True, is_writable: False, is_ended: True}
-expect change(8, 5) == {key: 5, is_readable: True, is_writable: True, is_ended: True}
+change(bits, key) -> {key, is_readable: (bits & 8217) != 0, is_writable: (bits & 28) != 0, is_ended: (bits & 8216) != 0, is_urgent: (bits & 2) != 0}
+expect change(8193, 5) == {key: 5, is_readable: True, is_writable: False, is_ended: True, is_urgent: False}
+expect change(8, 5) == {key: 5, is_readable: True, is_writable: True, is_ended: True, is_urgent: False}
 
 # The little-endian word of four bytes at `at`.
 word_at : (List(U8), Nat) -> Nat
