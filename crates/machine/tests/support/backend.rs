@@ -191,10 +191,10 @@ const EXAMPLES: [&str; 10] = [
 /// and leaves with zero. The examples that work on a count nothing knows
 /// read it from an empty write, and each is recorded past "an empty write",
 /// which leaves with that count.
-const SIZES: &[(&str, [usize; 3])] = &[
+const SIZES: &[(&str, [isize; 3])] = &[
     // Targets with ample code space build the argument list with a buffer
     // begun for its first element, managed queue compaction and inline append.
-    ("reading the count", [6088, 3591, 4894]),
+    ("reading the count", [6472, 3592, 4901]),
     ("an empty write", [185, 64, 203]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
@@ -209,7 +209,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("the count under a guard", [0, 27, 26]),
     ("the count and more", [0, 29, 29]),
     ("a shared intermediate", [0, 37, 41]),
-    ("a count down", [32, 67, 95]),
+    ("a count down", [8, 67, 95]),
     ("a greeting", [178, 51, 137]),
     // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),
@@ -222,7 +222,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("a global", [224, 109, 132]),
     ("a computed length", [236, 108, 152]),
     ("eight bits", [133, 41, 104]),
-    ("a flag", [205, 90, 124]),
+    ("a flag", [203, 90, 124]),
     ("a carried total", [149, 75, 152]),
     ("a step first", [203, 79, 165]),
     // On x86-64 each of the forty additions of one carries its byte rather

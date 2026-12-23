@@ -66,7 +66,7 @@ const EMPTY: &str = "main!(host) -> host.exit!(0)
 fn baseline() {
     let input = [3, 30, 12];
     let (cycles, bytes) = measure(&baseline_for(255), &input, Some((1, &[])));
-    compare("baseline", (cycles, bytes), (1_286, 1_324));
+    compare("baseline", (cycles, bytes), (1_286, 1_325));
 }
 
 /// Rung 1: leave with a constant.
@@ -206,7 +206,7 @@ fn sum_a_list() {
 
 /// Rung 7: reverse 100 bytes and write them out.
 ///
-/// By hand: 1618 cycles and 26 bytes. Faun: 3791 and 1243, 2 times the
+/// By hand: 1618 cycles and 26 bytes. Faun: 3790 and 1243, 2 times the
 /// cycles and 48 times the bytes. The main cost: the list is read into a
 /// buffer, turned round where it lies at 57 cycles a pair against the hand
 /// version's 32, and written through the stream routines. The pair's
@@ -227,7 +227,7 @@ fn reverse_a_list() {
 ",
         &sequence(100),
         &reversed(sequence(100)),
-        3_791,
+        3_790,
         1_243,
     );
 }
@@ -370,7 +370,7 @@ main!(host) -> (
 
 /// Rung 13: functions of two and four arguments, each called twice.
 ///
-/// By hand: 73 cycles and 62 bytes. Faun: 163 and 167, 2 times the cycles
+/// By hand: 73 cycles and 62 bytes. Faun: 164 and 167, 2 times the cycles
 /// and 3 times the bytes. The main cost: every call is inlined, as by hand;
 /// the cost is the read of rung 2, for six elements.
 #[test]
@@ -390,7 +390,7 @@ main!(host) -> (
 ",
         &[1, 50, 40, 20, 3, 90],
         176,
-        163,
+        164,
         167,
     );
 }
@@ -423,7 +423,7 @@ main!(host) -> (
 
 /// Rung 15: count the bytes above the first with a lambda that captures it.
 ///
-/// By hand: 1249 cycles and 24 bytes. Faun: 2406 and 149, 2 times the
+/// By hand: 1249 cycles and 24 bytes. Faun: 2407 and 149, 2 times the
 /// cycles and 6 times the bytes. The main cost: 24 cycles a byte against
 /// 12.5: the lambda is inlined, `byte > limit` is one comparison, and the
 /// turns left are kept in `X` and the index in `Y`, but the list is reached
@@ -441,7 +441,7 @@ fn closure() {
 ",
         &above(99),
         47,
-        2_406,
+        2_407,
         149,
     );
 }
@@ -528,7 +528,7 @@ fn histogram() {
 
 /// The tile at a position in a constant 8 by 8 map.
 ///
-/// By hand: 27 cycles and 86 bytes. Faun: 101 and 166, 4 times the cycles
+/// By hand: 27 cycles and 86 bytes. Faun: 102 and 166, 4 times the cycles
 /// and 2 times the bytes. The main cost: as rung 2; the hand version shifts
 /// the row into the index and reads `map,x`.
 #[test]
@@ -554,7 +554,7 @@ main!(host) -> (
 ",
         &[5, 4],
         5,
-        101,
+        102,
         166,
     );
 }

@@ -4,8 +4,8 @@
 //! frame slots, and data references become bytes only here.
 
 use super::machine::{
-    Address, Allocated, Alu, Bitwise, ByteVector, Condition, IndexedAddress, Inst, Lanes,
-    MemoryWidth, Narrowing, Reg, RegisterWidth, ScanDirection, ShiftDirection, SlotOffset,
+    Address, Against, Allocated, Alu, Bitwise, ByteVector, Condition, IndexedAddress, Inst, Lanes,
+    Memory, MemoryWidth, Narrowing, Reg, RegisterWidth, ScanDirection, ShiftDirection, SlotOffset,
     StringMove,
 };
 use super::{Code, Reloc, Run};
@@ -242,21 +242,11 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
             Inst::RepeatString(StringMove::Copy) => asm.fixed(&[0xF3, 0xA4]),
             Inst::RepeatString(StringMove::Fill) => asm.fixed(&[0xF3, 0xAA]),
             Inst::Halt => asm.fixed(&[0xF4]),
-            Inst::CompareWordLoad {
-                left,
-                base,
-                displacement,
-            } => {
-                asm.step();
-                asm.emit_memory(&[0x3B], left, base, displacement);
-            }
-            Inst::CompareWordImmediate {
-                base,
-                displacement,
-                immediate,
-            } => {
-                asm.compare_word_immediate(base, displacement, immediate);
-            }
+            Inst::CompareMemory {
+                width,
+                memory,
+                against,
+            } => asm.compare_memory(width, memory, against),
             Inst::LoadFrame { dst, slot } => asm.slot(0x8B, dst, slot.offset()),
             Inst::StoreFrame { src, slot } => asm.slot(0x89, src, slot.offset()),
             Inst::OpenFrame { slots } => asm.adjust_rsp(0xEC, frame_bytes(slots)),
@@ -886,15 +876,51 @@ impl RawEncoder {
         self.emit_address(opcode, reg, base, disp);
     }
 
-    fn compare_word_immediate(&mut self, base: Reg, disp: i32, immediate: i32) {
+    fn compare_memory(&mut self, width: MemoryWidth, memory: Memory, against: Against) {
         self.step();
-        // The reg field is the opcode extension /7.
-        if let Ok(short) = i8::try_from(immediate) {
-            self.emit_memory(&[0x83], Reg::Rdi, base, disp);
-            self.emit(&[short.cast_unsigned()]);
+        if width == MemoryWidth::Bits16 {
+            self.emit(&[0x66]);
+        }
+        let wide = u8::from(width != MemoryWidth::Byte);
+        let (opcode, reg) = match against {
+            Against::Left(reg) => (0x3A | wide, reg),
+            Against::Right(reg) => (0x38 | wide, reg),
+            // The register field is the opcode extension /7.
+            Against::Immediate(immediate) => {
+                let short = wide == 1 && i8::try_from(immediate).is_ok();
+                (0x80 | wide | (u8::from(short) << 1), Reg::Rdi)
+            }
+        };
+        // Without a prefix `sil` and the byte registers like it name others.
+        let named_byte = wide == 0 && !matches!(against, Against::Immediate(_));
+        let prefix = if width == MemoryWidth::Word || named_byte {
+            RegisterWidth::Word
         } else {
-            self.emit_memory(&[0x81], Reg::Rdi, base, disp);
-            self.emit(&immediate.to_le_bytes());
+            RegisterWidth::Low32
+        };
+        self.memory_operand(opcode, prefix, reg, memory);
+        if let Against::Immediate(immediate) = against {
+            let bytes = if opcode == 0x81 { 4 } else { 1 };
+            self.emit(&immediate.to_le_bytes()[..bytes]);
+        }
+    }
+
+    fn memory_operand(&mut self, opcode: u8, width: RegisterWidth, reg: Reg, memory: Memory) {
+        let (base, index, scale, displacement) = match memory {
+            Memory::At(address, displacement) => {
+                (address.base, address.index, address.scale, displacement)
+            }
+            Memory::Frame(slot) => {
+                let offset = i32::try_from(slot.offset()).expect("a checked frame");
+                (Reg::Rsp, None, 0, offset)
+            }
+        };
+        if let Some(index) = index {
+            let address = IndexedAddress { base, index, scale };
+            self.emit_indexed(&[opcode], width, reg, address, displacement);
+        } else {
+            self.rex(width, Some(reg), base);
+            self.emit_address(&[opcode], reg, base, displacement);
         }
     }
 
@@ -2493,6 +2519,63 @@ mod tests {
         assert_eq!(
             encoded(|a| a.float_compare_load(Reg::Xmm12, cell, 0, 32)),
             [0x46, 0x0F, 0x2E, 0x24, 0x90] // ucomiss (%rax,%r10,4), %xmm12
+        );
+    }
+
+    #[test]
+    fn comparisons_read_memory_on_either_side() {
+        let compare =
+            |width, memory, against| encoded(|a| a.compare_memory(width, memory, against));
+        let element = Memory::At(at(Reg::Rax, Some(Reg::R14), 3), 24);
+        assert_eq!(
+            compare(MemoryWidth::Word, element, Against::Left(Reg::R13)),
+            [0x4E, 0x3B, 0x6C, 0xF0, 0x18] // cmp 24(%rax,%r14,8), %r13
+        );
+        assert_eq!(
+            compare(MemoryWidth::Word, element, Against::Right(Reg::R13)),
+            [0x4E, 0x39, 0x6C, 0xF0, 0x18] // cmp %r13, 24(%rax,%r14,8)
+        );
+        let field = Memory::At(at(Reg::Rcx, None, 0), 4);
+        assert_eq!(
+            compare(MemoryWidth::Bits32, field, Against::Right(Reg::Rdi)),
+            [0x39, 0x79, 0x04] // cmp %edi, 4(%rcx)
+        );
+        assert_eq!(
+            compare(MemoryWidth::Bits16, field, Against::Left(Reg::Rdi)),
+            [0x66, 0x3B, 0x79, 0x04] // cmp 4(%rcx), %di
+        );
+        assert_eq!(
+            compare(MemoryWidth::Byte, field, Against::Right(Reg::Rdi)),
+            [0x48, 0x38, 0x79, 0x04] // cmp %dil, 4(%rcx)
+        );
+        let slot = Memory::Frame(crate::machine::FrameSlot::at(2));
+        assert_eq!(
+            compare(MemoryWidth::Word, slot, Against::Left(Reg::Rax)),
+            [0x48, 0x3B, 0x44, 0x24, 0x10] // cmp 16(%rsp), %rax
+        );
+    }
+
+    #[test]
+    fn comparisons_of_memory_with_a_constant_are_as_short_as_it_allows() {
+        let compare = |width, immediate| {
+            let first = Memory::At(at(Reg::R13, None, 0), 0);
+            encoded(|a| a.compare_memory(width, first, Against::Immediate(immediate)))
+        };
+        assert_eq!(
+            compare(MemoryWidth::Byte, 0x80),
+            [0x41, 0x80, 0x7D, 0, 0x80] // cmpb $0x80, (%r13)
+        );
+        assert_eq!(
+            compare(MemoryWidth::Bits16, 1),
+            [0x66, 0x41, 0x83, 0x7D, 0, 1] // cmpw $1, (%r13)
+        );
+        assert_eq!(
+            compare(MemoryWidth::Bits32, 0x80),
+            [0x41, 0x81, 0x7D, 0, 0x80, 0, 0, 0] // cmpl $0x80, (%r13)
+        );
+        assert_eq!(
+            compare(MemoryWidth::Word, -1),
+            [0x49, 0x83, 0x7D, 0, 0xFF] // cmpq $-1, (%r13)
         );
     }
 

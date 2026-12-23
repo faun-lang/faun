@@ -346,6 +346,29 @@ fn unshared_sorted_map_is_updated_in_place() {
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
+#[test]
+fn unshared_sorted_map_updates_its_values_in_place() {
+    for update in [
+        "map.update(left % 8, .append(left))",
+        "map.update_or(left % 8, [], .append(left))",
+    ] {
+        let cost = StepCost::of(&format!(
+            "
+            fill : (SortedMap(Nat, List(Nat)), Nat) -> SortedMap(Nat, List(Nat))
+            fill(map, 0) -> map
+            fill(map, left) -> fill({update}, left - 1)
+
+            app : {{stdin: List(U8), *}} -> Str
+            app(input) -> (
+              start = List.range(8).fold(SortedMap.empty, |map, key| map.insert(key, []))
+              fill(start, input.stdin.size()).fold(0, |total, _, values| total + values.size()).inspect()
+            )
+            "
+        ));
+        assert!(cost.allocations() < STEPS / 2, "{update}: {cost:?}");
+    }
+}
+
 /// A count is the second word of a buffer, `Words(1)`.
 const COUNT: Pattern = Pattern::At(Offset::Words(1));
 

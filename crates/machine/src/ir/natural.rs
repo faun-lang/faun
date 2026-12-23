@@ -17,6 +17,7 @@
 mod runs;
 
 mod heap;
+mod kept;
 mod large;
 #[cfg(any(test, feature = "test-support"))]
 pub use heap::live_objects;

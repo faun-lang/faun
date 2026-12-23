@@ -274,10 +274,7 @@ impl Carry {
         if from_zero {
             start.extend([b.constant(class, 0); 2]);
         } else {
-            let quotient = b.binary_at(class, Binary::Div, from, divisor);
-            let whole = b.binary_at(class, Binary::Mul, quotient, divisor);
-            let remainder = b.binary_at(class, Binary::Sub, from, whole);
-            start.extend([remainder, quotient]);
+            start.extend(split(b, class, from, divisor));
         }
         let fresh = b.loop_(&start, &rebuild.classes(results), |b, values| {
             self.active = Some(Round {
@@ -293,6 +290,20 @@ impl Carry {
         }
         true
     }
+}
+
+/// The remainder and quotient of `from`, which are at most `from`, whose
+/// class is `class`. The divisor can be more than that class holds.
+fn split(b: &mut Builder, class: Class, from: ValueId, divisor: ValueId) -> [ValueId; 2] {
+    let held = if b.class(divisor).fits(class, b.word()) {
+        class
+    } else {
+        Class::Word
+    };
+    let quotient = b.binary_at(held, Binary::Div, from, divisor);
+    let whole = b.binary_at(held, Binary::Mul, quotient, divisor);
+    let remainder = b.binary_at(held, Binary::Sub, from, whole);
+    [remainder, quotient].map(|part| b.convert(class, part))
 }
 
 impl Round {

@@ -26,8 +26,8 @@ use crate::Bounds;
 use crate::domain::{Bound, INFINITE};
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
-    ArithmeticRecognition, Block, Built, Call, CallRecognition, Evaluation, Field, Kind, Numeric,
-    Term, Test,
+    ArithmeticRecognition, Arm, Block, Built, Call, CallRecognition, Evaluation, Field, Kind,
+    Numeric, Term, Test,
 };
 
 mod pairs;
@@ -93,14 +93,14 @@ pub(super) fn stepped(
     let mut scan = Scan {
         at,
         numeric,
-        moved: (0..params)
+        chosen: (0..params)
             .map(|param| {
-                Some(Moved {
+                vec![Some(Moved {
                     param,
                     by: 0,
                     limit: OffsetLimit::Exact,
                     cap: None,
-                })
+                })]
             })
             .collect(),
         exact: vec![None; params],
@@ -374,36 +374,76 @@ struct FieldMove {
 struct Scan<'a> {
     at: usize,
     numeric: &'a Numeric,
-    moved: Vec<Option<Moved>>,
     exact: Vec<Option<u128>>,
     fields: Vec<Vec<FieldMove>>,
+    /// What each local can be, by the arms of the match it names.
+    chosen: Vec<Vec<Option<Moved>>>,
     calls: Vec<Vec<Option<Moved>>>,
 }
 
+/// The most ways the matches a call passes are told apart.
+const MOST_CHOICES: usize = 8;
+
+/// What a local is however it is chosen, where that is one thing.
+const fn single(chosen: &[Option<Moved>]) -> Option<Moved> {
+    match *chosen {
+        [moved] => moved,
+        _ => None,
+    }
+}
+
 impl Scan<'_> {
-    fn block(&mut self, block: &Block) {
-        let level = self.moved.len();
+    fn moved(&self, var: usize) -> Option<Moved> {
+        single(&self.chosen[var])
+    }
+
+    /// What `block` gives, by each way through the matches that choose it.
+    fn block(&mut self, block: &Block) -> Vec<Option<Moved>> {
+        let level = self.chosen.len();
         for statement in &block.statements {
-            let moved = self.term(&statement.term);
+            let chosen = self.choices(&statement.term);
             let exact = match statement.term.kind {
                 Kind::Const { exact, .. } => exact,
                 Kind::Copy(from) => self.exact[from],
                 _ => None,
             };
             self.fields.push(self.result_fields(&statement.term));
-            self.moved.push(moved);
             self.exact.push(exact);
+            self.chosen.push(chosen);
         }
-        self.term(&block.tail);
-        self.moved.truncate(level);
+        let result = self.choices(&block.tail);
+        self.leave(level);
+        result
+    }
+
+    fn choices(&mut self, term: &Term) -> Vec<Option<Moved>> {
+        match &term.kind {
+            Kind::Copy(from) => self.chosen[*from].clone(),
+            Kind::Match { on, arms, .. } => {
+                let mut chosen = Vec::new();
+                for arm in arms {
+                    for moved in self.arm(*on, arm) {
+                        if !chosen.contains(&moved) {
+                            chosen.push(moved);
+                        }
+                    }
+                }
+                chosen
+            }
+            _ => vec![self.term(term)],
+        }
+    }
+
+    fn leave(&mut self, level: usize) {
         self.exact.truncate(level);
         self.fields.truncate(level);
+        self.chosen.truncate(level);
     }
 
     /// A value moved down keeps its cap; one moved up has the cap of what
     /// moved it, if any.
     fn shifted(&self, var: usize, by: Bound, cap: Option<Cap>) -> Option<Moved> {
-        let moved = self.moved[var]?;
+        let moved = self.moved(var)?;
         Some(Moved {
             by: moved.by.checked_add(by)?,
             cap: if by < 0 { moved.cap } else { cap },
@@ -413,21 +453,16 @@ impl Scan<'_> {
 
     fn term(&mut self, term: &Term) -> Option<Moved> {
         match &term.kind {
-            Kind::Copy(from) => self.moved[*from],
+            Kind::Copy(from) => self.moved(*from),
             Kind::Build { args, built, .. } => match *built {
-                Built::Wrap => args.first().and_then(|&arg| self.moved[arg]),
+                Built::Wrap => args.first().and_then(|&arg| self.moved(arg)),
                 Built::Step(rest) => self.shifted(args[rest], 1, None),
                 Built::Push(rest) => self.shifted(args[rest], 1, Some(Cap::Pushed)),
                 Built::Empty => Some(Moved::constant(0)),
                 Built::Tag(_) => None,
             },
             Kind::Call(call) => self.call(call),
-            Kind::Match { on, arms, .. } => {
-                for arm in arms {
-                    self.arm(*on, arm);
-                }
-                None
-            }
+            Kind::Match { .. } => single(&self.choices(term)),
             Kind::Const { value, .. } if value.high == Some(value.low) => {
                 Some(Moved::constant(value.low))
             }
@@ -435,12 +470,12 @@ impl Scan<'_> {
         }
     }
 
-    fn arm(&mut self, on: usize, arm: &crate::numeric::Arm) {
-        let level = self.moved.len();
+    fn arm(&mut self, on: usize, arm: &Arm) -> Vec<Option<Moved>> {
+        let level = self.chosen.len();
         for (index, binding) in arm.fields.iter().enumerate() {
             let moved = match (arm.test, binding.field) {
                 (Test::Step(_), Field::Rest) => self.shifted(on, -1, None),
-                (_, Field::Whole) => self.moved[on],
+                (_, Field::Whole) => self.moved(on),
                 _ => self.fields[on]
                     .iter()
                     .find(|field| {
@@ -449,13 +484,12 @@ impl Scan<'_> {
                     .map(|field| field.moved),
             };
             self.fields.push(Vec::new());
-            self.moved.push(moved);
             self.exact.push(None);
+            self.chosen.push(vec![moved]);
         }
-        self.block(&arm.body);
-        self.moved.truncate(level);
-        self.exact.truncate(level);
-        self.fields.truncate(level);
+        let result = self.block(&arm.body);
+        self.leave(level);
+        result
     }
 
     fn constant(&self, var: usize) -> Option<Bound> {
@@ -463,7 +497,8 @@ impl Scan<'_> {
     }
 
     /// A call to itself is recorded whatever it is recognized as: the
-    /// solver passes it what it passes all the same.
+    /// solver passes it what it passes all the same. One passing what a
+    /// match gives is a call from each of its arms.
     fn call(&mut self, call: &Call) -> Option<Moved> {
         let Call {
             callee,
@@ -472,8 +507,22 @@ impl Scan<'_> {
             ..
         } = call;
         if *callee == self.at {
-            let moves = args.iter().map(|&arg| self.moved[arg]).collect();
-            self.calls.push(moves);
+            let mut calls = vec![Vec::with_capacity(args.len())];
+            for &arg in args {
+                let chosen = &self.chosen[arg];
+                if chosen.is_empty() || calls.len() * chosen.len() > MOST_CHOICES {
+                    let moved = self.moved(arg);
+                    for call in &mut calls {
+                        call.push(moved);
+                    }
+                } else {
+                    calls = calls
+                        .iter()
+                        .flat_map(|call| chosen.iter().map(|&moved| [&call[..], &[moved]].concat()))
+                        .collect();
+                }
+            }
+            self.calls.append(&mut calls);
             return None;
         }
         self.called(*callee, args, recognition)
@@ -511,13 +560,13 @@ impl Scan<'_> {
             CallRecognition {
                 arithmetic: None,
                 sequence: Some(SequenceOperation::Length | SequenceOperation::Replace),
-            } => self.moved[args[0]],
+            } => self.moved(args[0]),
             _ if matches!(
                 self.numeric.functions[callee].evaluation,
                 Evaluation::Capped(_)
             ) =>
             {
-                self.moved[args[0]]
+                self.moved(args[0])
             }
             _ => self
                 .slice_moves(callee, args)
@@ -526,11 +575,13 @@ impl Scan<'_> {
     }
 
     fn growing_concat(&self, base: usize, added: usize) -> Option<Moved> {
-        let start = self.moved[base]?;
+        let start = self.moved(base)?;
         if start.param == CONSTANT || start.limit == OffsetLimit::AtMost {
             return None;
         }
-        let count = self.moved[added].filter(|added| added.param == CONSTANT && added.is_exact());
+        let count = self
+            .moved(added)
+            .filter(|added| added.param == CONSTANT && added.is_exact());
         let moved = self.shifted(base, count.map_or(0, |count| count.by), Some(Cap::Length))?;
         Some(Moved {
             limit: if count.is_some() {
@@ -553,7 +604,7 @@ impl Scan<'_> {
             .into_iter()
             .flatten()
             .filter_map(|piece| {
-                let moved = self.moved[args[piece.parameter]]?;
+                let moved = self.moved(args[piece.parameter])?;
                 if moved.limit == OffsetLimit::AtLeast {
                     return None;
                 }
