@@ -2111,13 +2111,46 @@ fn after_releases(released: [u64; 2], bytes: u64) -> (Vec<BigUint>, usize, Optio
     )
 }
 
-#[test]
-fn the_mapping_released_last_is_taken_again() {
+/// `rounds` times, allocate blocks of `times` twice `LARGE_BYTES` and
+/// release them all, in order. Returns where the blocks of each round lay, and
+/// how many times that the mappings left hold, the least first.
+fn rounds<const N: usize>(rounds: usize, times: [u64; N]) -> (Vec<Vec<BigUint>>, Vec<u64>) {
+    let (mut p, lib, allocate) = allocating(mapped_heap());
     let large = 2 * natural::LARGE_BYTES;
-    let (at, mapped, live) = after_releases([large, large], large);
-    assert_ne!(at[0], at[1]);
-    assert_eq!(at[2], at[1]);
-    assert_eq!((mapped, live), (1, Some(1)));
+    let check = p.declare("check", &[], &vec![WORD; rounds * N]);
+    p.define(check, |b, _| {
+        let mut at = Vec::new();
+        for _ in 0..rounds {
+            let blocks = times.map(|times| block_of(b, allocate, times * large / 8, 8));
+            at.extend(blocks.map(|block| b.convert(WORD, block)));
+            for block in blocks {
+                b.call(lib.release, &[block]);
+            }
+        }
+        b.ret(&at);
+    });
+    let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
+    assert_eq!(natural::live_objects(&p, &evaluation), Some(0));
+    let at = evaluation.returned().unwrap();
+    let left = evaluation.mappings.values();
+    let mut left: Vec<_> = left
+        .map(|bytes| u64::try_from(bytes.len()).unwrap() / large)
+        .collect();
+    left.sort_unstable();
+    (at.chunks(N).map(<[_]>::to_vec).collect(), left)
+}
+
+#[test]
+fn blocks_of_a_round_take_the_pages_of_the_round_before() {
+    let (at, left) = rounds(2, [1, 3, 2, 1]);
+    assert_eq!(at[0], at[1]);
+    assert_eq!(left, [1, 1, 2, 3]);
+}
+
+#[test]
+fn the_shortest_run_gives_way_where_every_slot_is_taken() {
+    let (_, left) = rounds(1, [2, 1, 3, 4, 5]);
+    assert_eq!(left, [2, 3, 4, 5]);
 }
 
 #[test]
@@ -2128,7 +2161,7 @@ fn a_block_holds_no_more_of_the_kept_pages_than_it_needs() {
         assert_eq!(at[2], at[1]);
         assert!(at[3] >= BigUint::from(bytes));
         assert!(at[3] <= BigUint::from(bytes + natural::PAGE));
-        assert_eq!((mapped, live), (1, Some(1)), "{bytes} bytes");
+        assert_eq!((mapped, live), (2, Some(1)), "{bytes} bytes");
     }
 }
 
@@ -2138,6 +2171,31 @@ fn a_request_for_more_than_the_kept_pages_replaces_them() {
     let (at, mapped, live) = after_releases([large, large], 4 * large);
     assert_ne!(at[2], at[1]);
     assert_eq!((mapped, live), (1, Some(1)));
+}
+
+/// Blocks used six times `large` bytes at once, so where one now uses five,
+/// one may be kept.
+#[test]
+fn no_more_is_mapped_than_was_in_use_at_once() {
+    let large = 2 * natural::LARGE_BYTES;
+    let (mut p, lib, allocate) = allocating(mapped_heap());
+    let check = p.declare("check", &[], &[]);
+    p.define(check, |b, _| {
+        let blocks = [2, 4].map(|times| block_of(b, allocate, times * large / 8, 8));
+        for block in blocks {
+            b.call(lib.release, &[block]);
+        }
+        block_of(b, allocate, 5 * large / 8, 8);
+        b.ret(&[]);
+    });
+    let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
+    let mut mapped: Vec<_> = evaluation.mappings.values().map(Vec::len).collect();
+    mapped.sort_unstable();
+    assert_eq!(
+        mapped,
+        [1, 5].map(|times| times * usize::try_from(large).unwrap())
+    );
+    assert_eq!(natural::live_objects(&p, &evaluation), Some(1));
 }
 
 /// Release a block of four times `LARGE_BYTES`, allocate one of
@@ -2194,12 +2252,14 @@ fn a_released_block_joins_the_kept_pages_after_it() {
 }
 
 #[test]
-fn the_heap_unmaps_the_kept_mapping_before_it_grows() {
+fn the_heap_unmaps_the_kept_pages_before_it_grows() {
     let (mut p, lib, allocate) = allocating(mapped_heap());
     let check = p.declare("check", &[], &[WORD]);
     p.define(check, |b, _| {
-        let large = block_of(b, allocate, natural::LARGE_BYTES / 8, 8);
-        b.call(lib.release, &[large]);
+        let large = [1, 2].map(|times| block_of(b, allocate, times * natural::LARGE_BYTES / 8, 8));
+        for block in large {
+            b.call(lib.release, &[block]);
+        }
         let small = block_of(b, allocate, natural::LARGE_BYTES / 16, 8);
         let size = word_0(b, small);
         b.ret(&[size]);
