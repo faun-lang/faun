@@ -480,7 +480,7 @@ impl FunctionWalk<'_> {
         if narrowed == stored {
             return true;
         }
-        self.state.values[level] = narrowed;
+        self.state.values.set(level, narrowed);
         self.state.narrowed.push(level);
         let Some(PackPosition { pack, slot: at }) = self.scope.place(level) else {
             return true;
@@ -493,8 +493,8 @@ impl FunctionWalk<'_> {
         if x == y {
             return bound >= 0;
         }
-        self.state.fresh[x] = false;
-        self.state.fresh[y] = false;
+        self.state.fresh.set(x, false);
+        self.state.fresh.set(y, false);
         let (first, second) = (self.state.values[x], self.state.values[y]);
         if first.is_nothing() || second.is_nothing() {
             return false;
@@ -538,15 +538,15 @@ impl FunctionWalk<'_> {
         }
         // A fresh value has no relations to preserve, so assigning it from an
         // existing one can use the fast path.
-        if self.state.fresh.get(x).copied().unwrap_or(false) {
-            self.state.fresh[x] = false;
+        if self.state.fresh.get(x).unwrap_or(false) {
+            self.state.fresh.set(x, false);
             if self.state.pack(pack).assign(at, other, least, most) {
                 self.state.sync(pack, &self.scope);
             }
             return;
         }
-        self.state.fresh[x] = false;
-        self.state.fresh[y] = false;
+        self.state.fresh.set(x, false);
+        self.state.fresh.set(y, false);
         let mut said = Vec::with_capacity(2);
         if let Some(most) = most {
             said.push(Constraint::difference(at, other, most));
@@ -697,8 +697,8 @@ impl FunctionWalk<'_> {
                 Said::Holds(constraint) => {
                     let Constraint { x, y, .. } = constraint;
                     if let Some(pair) = self.constraint_pack(x, y) {
-                        self.state.fresh[x] = false;
-                        self.state.fresh[y] = false;
+                        self.state.fresh.set(x, false);
+                        self.state.fresh.set(y, false);
                         packed[pair.pack].push(constraint.renamed(pair.first, pair.second));
                         true
                     } else {
@@ -753,9 +753,10 @@ impl FunctionWalk<'_> {
     }
 
     fn said_since(&self, outer: &State, level: usize) -> Vec<Said> {
-        let mut said: Vec<Said> = (0..level)
-            .filter(|&at| self.state.values[at] != outer.values[at])
-            .map(|at| Said::Within(at, self.state.values[at]))
+        let values = &self.state.values;
+        let mut said: Vec<Said> = values
+            .changed(&outer.values, level)
+            .map(|at| Said::Within(at, values[at]))
             .collect();
         said.extend(self.state.shifts.iter().filter_map(|&shift| {
             (shift.x < level && shift.y < level && !outer.shifts.contains(&shift))
@@ -1276,7 +1277,7 @@ impl FunctionWalk<'_> {
             counts_down: self.counts_down,
             entries: self.entries,
             site: 0,
-            context: Some(state.values.clone()),
+            context: Some(state.values.to_vec()),
             budget: self.budget,
             results: self.results,
             fields: self.fields,
@@ -1296,7 +1297,7 @@ impl FunctionWalk<'_> {
             scope,
             state,
         };
-        let mut taken = walk.state.values.clone();
+        let mut taken = walk.state.values.to_vec();
         self.plan
             .bound_ordered_parameters(callee, &entry, &mut taken);
         let WalkResult { computed, found } = walk.finish(body);

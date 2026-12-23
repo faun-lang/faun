@@ -19,6 +19,7 @@ use crate::Bounds;
 mod counted_result;
 mod extents;
 mod radix;
+mod shared;
 mod state;
 mod steps;
 #[cfg(test)]
@@ -332,12 +333,12 @@ fn summaries(
         .iter()
         .enumerate()
         .map(|(at, entry)| {
-            let InitialState::Reachable { mut state, .. } = started(&plan.layouts[at], entry)?
-            else {
+            let InitialState::Reachable { state, .. } = started(&plan.layouts[at], entry)? else {
                 return None;
             };
-            plan.bound_ordered_parameters(at, entry, &mut state.values);
-            Some(state.values)
+            let mut values = state.values.to_vec();
+            plan.bound_ordered_parameters(at, entry, &mut values);
+            Some(values)
         })
         .collect();
     let mut result_bounds = stored.results.clone();
@@ -1918,7 +1919,7 @@ fn starts_alike(layout: &Layout, first: &Entry, second: &Entry) -> bool {
             Some(InitialState::Reachable { state: first, .. }),
             Some(InitialState::Reachable { state: second, .. }),
         ) => {
-            first.values == second.values
+            first.values.to_vec() == second.values.to_vec()
                 && first
                     .packs
                     .iter()
@@ -1968,11 +1969,10 @@ fn started(layout: &Layout, entry: &Entry) -> Option<InitialState> {
         empty |= !domain.close();
         packs.push(Rc::new(domain));
     }
-    let fresh = vec![false; values.len()];
     let mut state = State {
-        values,
+        fresh: values.iter().map(|_| false).collect(),
+        values: values.into_iter().collect(),
         packs,
-        fresh,
         narrowed: Vec::new(),
         shifts: Vec::new(),
     };
