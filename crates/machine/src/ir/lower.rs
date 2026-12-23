@@ -1059,7 +1059,7 @@ struct Lowering<'a> {
     /// error.
     error: std::cell::RefCell<Option<String>>,
     /// Cache results of constant calls that produced a value.
-    formed_calls: std::cell::RefCell<std::collections::HashMap<barb::FnId, Option<Rc<Formed>>>>,
+    formed_calls: std::cell::RefCell<rustc_hash::FxHashMap<barb::FnId, Option<Rc<Formed>>>>,
     looping: std::cell::RefCell<Vec<barb::ExprId>>,
     round: std::cell::RefCell<Vec<Round>>,
     onward: std::cell::RefCell<Vec<barb::ExprId>>,

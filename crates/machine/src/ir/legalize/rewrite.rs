@@ -99,7 +99,7 @@ pub(super) struct Pass<'a> {
     pub(super) immortal: std::cell::OnceCell<Vec<bool>>,
     /// The claims a replacement keeps from the element it replaces, each
     /// by where the program would take it, so none is taken there.
-    pub(super) kept_claims: std::cell::OnceCell<std::collections::HashSet<(RegionId, usize)>>,
+    pub(super) kept_claims: std::cell::OnceCell<rustc_hash::FxHashSet<(RegionId, usize)>>,
     pub(super) digits: Option<crate::ir::fronts::DecimalAppends>,
     pub(super) take_sum: Option<FunctionId>,
     pub(super) cells: Option<CellLibrary>,

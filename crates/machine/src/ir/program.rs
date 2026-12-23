@@ -135,7 +135,7 @@ pub(super) enum Convertible {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Knowns {
     pub(super) pool: Pool<super::KnownId, super::Known>,
-    ids: std::collections::HashMap<super::Known, super::KnownId>,
+    ids: rustc_hash::FxHashMap<super::Known, super::KnownId>,
 }
 
 impl Program {
