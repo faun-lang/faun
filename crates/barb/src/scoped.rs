@@ -5,7 +5,7 @@
 //! keeps the origin of every local in scope as it goes.
 
 use super::facts::Recognised;
-use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range};
+use super::{Arm, Atom, Body, ConstantView, CtorId, Expr, ExprId, FnId, Program, Range};
 
 /// Where a local in scope came from.
 #[derive(Clone, Copy)]
@@ -57,6 +57,17 @@ pub(super) fn enter(program: &Program, origins: &mut Vec<Origin>, matched: ExprI
         ctor: arm.ctor,
         at,
     }));
+}
+
+/// The number `expr` writes out, where it is one that fits.
+pub(super) fn literal(program: &Program, expr: ExprId) -> Option<u64> {
+    let Expr::Static(value) = program.expr(expr) else {
+        return None;
+    };
+    let ConstantView::Natural(number) = program.constant(value).view() else {
+        return None;
+    };
+    number.try_u64().ok()
 }
 
 /// Whether two locals are one, or bound to one constant.

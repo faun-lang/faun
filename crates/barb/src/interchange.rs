@@ -1,10 +1,23 @@
 //! A counted repetition of a pure pointwise map can finish one element
-//! before starting the next. Do this while map still builds constructors,
-//! so ordinary forwarding and fusion see the new walk.
+//! before starting the next, which reads and writes each once rather than
+//! once a round. Do this while map still builds constructors, so ordinary
+//! forwarding and fusion see the new walk.
+//!
+//! A list of numbers of a fixed size is left as it is, unless every count
+//! is known and at most [`ROUNDS_WRITTEN`]. A loop of more rounds stays one,
+//! in which each round waits for the last, where a map works on several
+//! numbers at once: finishing each first took up to twelve times as long.
+//! A natural has no such size, and is often bounded or summed across its
+//! rounds.
 
 use crate::{
-    Atom, Expr, ExprId, FnId, Local, Program, TypeShape, calls, sequence, type_shape, walk,
+    Atom, Expr, ExprId, FnId, Local, Program, TypeShape, calls, numeric,
+    scoped::{self, Origin},
+    sequence, type_shape, walk,
 };
+
+/// The most known rounds machine IR writes out one after another.
+pub const ROUNDS_WRITTEN: usize = 16;
 
 pub(super) fn interchange(program: &mut Program) {
     let recognised = program.recognised().clone();
@@ -57,7 +70,35 @@ fn repeated_map(p: &Program, id: FnId) -> Option<FnId> {
         return None;
     }
     let map = call(p, apply, &[local(1)])?;
-    mapped_item(p, map, seq)
+    let step = mapped_item(p, map, seq)?;
+    let item = p.fields(seq.push)[1 - seq.recursive];
+    let natural = matches!(type_shape(p, item), TypeShape::Natural { .. });
+    (natural || !numeric::counts(p, item) || rounds_written(p, id)).then_some(step)
+}
+
+/// Whether every call of `repeat` from elsewhere is for a known count of
+/// rounds that will be written out.
+fn rounds_written(p: &Program, repeat: FnId) -> bool {
+    let mut counts = Vec::new();
+    for id in p.function_ids().filter(|&id| id != repeat) {
+        let Some(body) = p.function(id).body() else {
+            continue;
+        };
+        scoped::visit(p, body, &mut scoped::parameters(p, id), &mut |e, scope| {
+            if let Expr::Call(called, args) = p.expr(e)
+                && called == repeat
+            {
+                counts.push(match scope[p.atoms(args)[0].0.index()] {
+                    Origin::Binding(count) => scoped::literal(p, count),
+                    _ => None,
+                });
+            }
+        });
+    }
+    let written = |count: &Option<u64>| {
+        count.is_some_and(|count| usize::try_from(count).is_ok_and(|count| count <= ROUNDS_WRITTEN))
+    };
+    !counts.is_empty() && counts.iter().all(written)
 }
 
 fn mapped_item(p: &Program, mut map: FnId, seq: sequence::SequenceConstructors) -> Option<FnId> {
