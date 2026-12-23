@@ -4,4 +4,4 @@ error: `blocks` takes 1 argument, but 0 were given
 2 | halves(values) -> values.reverse().blocks().complete
   |                                    ^^^^^^-- an argument of type `Nat` is missing
   |
-  = help: provide the argument: `blocks(/* Nat */)`
+  = help: provide the argument: `blocks(…)`

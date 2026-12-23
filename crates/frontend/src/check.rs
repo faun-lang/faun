@@ -975,11 +975,7 @@ fn missing_arguments(
     let Some(name) = name else {
         return error;
     };
-    let written: Vec<String> = (argument_count > 0)
-        .then(|| "…".to_owned())
-        .into_iter()
-        .chain(missing.iter().map(|ty| format!("/* {ty} */")))
-        .collect();
+    let written = vec!["…"; usize::from(argument_count > 0) + missing.len()];
     let them = if missing.len() == 1 {
         "the argument"
     } else {
