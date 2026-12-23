@@ -1206,11 +1206,7 @@ impl FunctionWalk<'_> {
                 entries: self.entries,
             },
         );
-        // The last walk needs fresh call arguments even if the result is
-        // cached.
-        if self.arguments.is_none()
-            && let Some(kept) = self.plan.kept(callee, &entry, &read)
-        {
+        if let Some(kept) = self.plan.kept(callee, &entry, &read) {
             return Some(self.record_specialization(&kept));
         }
         // Only a cache miss consumes budget.
