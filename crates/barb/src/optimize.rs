@@ -173,7 +173,6 @@ const RECOGNITION: &[Pass] = &[
 ];
 
 const SIMPLIFICATION: &[Pass] = &[
-    ("lift", super::lift::lift),
     ("once", super::once::once),
     ("inline", |program| {
         super::normalize::inline_with_identities(program, InlineLimits::for_program(program));

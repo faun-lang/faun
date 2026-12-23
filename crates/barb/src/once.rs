@@ -36,6 +36,11 @@
 //! does not: that is the price of working it out once, as in a strict
 //! language's top-level bindings. It is pure, so it does nothing else; one
 //! that would not come back hangs the program before the work that read it.
+//!
+//! Only a definition the source names may hang a program so. A computation
+//! lifted out of a body may stand in a branch never taken, so it is handed
+//! down only where working it out here, within [`FINISHING`], shows that it
+//! comes back. Any other is called where it stood.
 
 use super::program::FunctionBody;
 use crate::parameter;
@@ -46,10 +51,12 @@ use super::copy::{self, Scope};
 use super::evaluate::Evaluator;
 use super::{Atom, Expr, ExprId, FnId, Local, Program};
 
-/// Settle every constant the entry reaches: fold it, leave it to be
-/// inlined where it runs once, or work it out in the entry and hand it
-/// down.
+/// Lift closed computations into constants, then settle every constant the
+/// entry reaches: fold it, leave it to be inlined where it runs once, or
+/// work it out in the entry and hand it down.
 pub(super) fn once(program: &mut Program) {
+    let named = program.functions().len();
+    super::lift::lift(program);
     let entry = program.entry();
     let reached = super::sweep::reached(program, entry).functions;
     let candidates = constants(program, entry, &reached);
@@ -58,6 +65,8 @@ pub(super) fn once(program: &mut Program) {
     }
     let left = fold(program, candidates);
     let mut hoisted = repeated(program, entry, &reached, &left);
+    let mut remaining = FINISHING.work;
+    hoisted.retain(|id| id.index() < named || finishes(program, *id, &mut remaining));
     loop {
         if hoisted.is_empty() {
             return;
@@ -149,6 +158,32 @@ fn fold(program: &mut Program, candidates: Vec<FnId>) -> Vec<FnId> {
         }
     }
     left
+}
+
+/// What finding out which constants come back may take in all, about half a
+/// second. Their values are not kept, so only the work bounds their size.
+const FINISHING: FoldLimits = FoldLimits {
+    work: 64_000_000,
+    work_per_function: 64_000_000,
+    max_bytes: usize::MAX,
+    max_depth: 1024,
+};
+
+/// Whether the constant `id` is known to come back, found by working it out
+/// with what is left of `remaining`.
+fn finishes(program: &Program, id: FnId, remaining: &mut u64) -> bool {
+    let mut budget = Budget::new(FoldLimits {
+        work: *remaining,
+        ..FINISHING
+    });
+    let evaluator = Evaluator {
+        program,
+        operations: &program.recognition().operations,
+    };
+    let body = program.function(id).body().expect("a constant has a body");
+    let result = evaluator.body(body, Vec::new(), &mut budget);
+    *remaining = budget.remaining;
+    result.is_ok()
 }
 
 /// Which of `constants` may be evaluated more than once: named at more
