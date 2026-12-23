@@ -176,6 +176,27 @@ no longer computes those.
   list, and that nothing keeps it. Its first version missed the width and wrote
   past the buffer. Keeping the last large block released, in the allocator,
   gains the same with no proof and for every shape of loop.
+- **Turning a map's digest by the size of its index,** so that its high bits
+  name the place under the same mask. The turn varies, and took 7% more
+  instructions over the programs that hash most. The high half times the
+  number of places, shifted down by 32, gives the same place for less.
+- **Mixing every word of a key fully before the next.** 6% more instructions
+  over the same programs than turning the product by half a word, which already
+  spreads every pattern of keys tried.
+- **Copying a new key of a map out of the input it is a slice of.** It should
+  have let the input go, but word-frequency reads its input whole and
+  access-log had little to let go: no less memory, and no time gained.
+- **A read onto a list the program passes, as an operation of the hosts.** The
+  compiler already reads onto the list that the bytes are joined to, so it only
+  added 1% to 2.5% instructions.
+- **Room to spare for a list that starts with a few elements.** Once a list
+  grew by as much as is copied, conjugate-gradient grew 2.4 times as many
+  lists. That was one more element than fits, not the start: 0.3% fewer
+  instructions there, and 0.6% more in access-log.
+- **Nine lists of free blocks past the exact sizes, each for twice the size of
+  the last.** They took concordance from 1.54x C to between 1.08x and 1.20x,
+  but save-load from 1.38x to 1.58x, since its blocks no longer came in the
+  order of their addresses, and conjugate-gradient's peak from 277 to 323 MB.
 
 ## The 6502
 
