@@ -72,6 +72,7 @@ mod repeat;
 mod repeated;
 mod returned_lengths;
 mod reversed;
+mod rewritten;
 mod rotation;
 mod rules;
 mod scoped;
