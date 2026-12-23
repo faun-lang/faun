@@ -3,11 +3,17 @@
 use std::fmt;
 use std::path::Path;
 
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{Diagnostic, Location, Severity, TYPES_DIFFER, WIDTH};
 
 const DIAGNOSTIC_TAB: &str = "    ";
+
+/// The widest line shown whole, and what is shown of a wider one.
+const LONGEST: usize = 2 * WIDTH;
+
+/// How much of a wide line is shown before its first mark.
+const BEFORE_MARK: usize = WIDTH / 2;
 
 // Locations count characters, but snippets use display cells.
 fn cells(text: &str) -> usize {
@@ -87,7 +93,7 @@ impl Diagnostic {
             }
             write!(f, "\n{gutter}{bar}")?;
             let mut previous: Option<usize> = None;
-            for line in labels.chunk_by(|a, b| a.location.line == b.location.line) {
+            for line in labels.chunk_by_mut(|a, b| a.location.line == b.location.line) {
                 let at = line[0].location;
                 if previous.is_some_and(|number| at.line > number + 1) {
                     write!(f, "\n{}", paint.with(GUTTER, "..."))?;
@@ -95,11 +101,8 @@ impl Diagnostic {
                 previous = Some(at.line);
                 let width = gutter.len();
                 let number = paint.with(GUTTER, format_args!("{:<width$} |", at.line));
-                write!(
-                    f,
-                    "\n{number} {}",
-                    at.shown_text().replace('\t', DIAGNOSTIC_TAB)
-                )?;
+                let text = at.shown_text().replace('\t', DIAGNOSTIC_TAB);
+                write!(f, "\n{number} {}", cut(text, line))?;
                 write_marks(f, gutter, line, paint)?;
             }
         }
@@ -224,6 +227,46 @@ struct SnippetLabel<'a> {
     location: &'a Location,
     text: &'a str,
     marks: (usize, usize),
+}
+
+/// Cuts a very wide line, such as one of data, to the part around its marks,
+/// and moves the marks with it. A mark outside that part is put at its edge.
+fn cut(text: String, labels: &mut [SnippetLabel<'_>]) -> String {
+    if cells(&text) <= LONGEST {
+        return text;
+    }
+    let columns = || labels.iter().map(|label| label.marks.0);
+    let main = labels
+        .iter()
+        .find(|label| label.kind == LabelKind::Primary)
+        .map_or_else(|| columns().min(), |label| Some(label.marks.0))
+        .unwrap_or(1);
+    let first = columns()
+        .filter(|column| column + LONGEST / 2 >= main)
+        .min()
+        .unwrap_or(main);
+    let skipped = first.saturating_sub(1 + BEFORE_MARK);
+    let mut shown = String::new();
+    let mut start = None;
+    let mut at = 0;
+    for character in text.chars() {
+        let end = at + character.width().unwrap_or(0);
+        if at >= skipped && end <= skipped + LONGEST {
+            start.get_or_insert(at);
+            shown.push(character);
+        }
+        at = end;
+    }
+    let start = start.unwrap_or(skipped);
+    let before = if start > 0 { "…" } else { "" };
+    let after = if at > skipped + LONGEST { "…" } else { "" };
+    let end = cells(before) + cells(&shown) + 1;
+    for label in labels {
+        let (column, width) = label.marks;
+        let column = (column + cells(before)).saturating_sub(start).clamp(1, end);
+        label.marks = (column, width.min(end - column).max(1));
+    }
+    format!("{before}{shown}{after}")
 }
 
 struct FileLabels<'a> {
