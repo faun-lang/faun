@@ -5,3 +5,5 @@ error: mismatched types
   |         ----- ^ expected `Str`, found `Nat`
   |         |
   |         this constructor needs another type for argument 1
+  |
+  = help: splice the value into a string: `"${n}"`

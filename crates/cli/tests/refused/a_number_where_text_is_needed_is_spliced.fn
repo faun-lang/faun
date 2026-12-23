@@ -1,0 +1,23 @@
+show : Str -> Str
+show(text) -> text
+
+twice(n) -> n * 2
+
+written = show(42)
+
+bound = (
+  n = 42
+  show(n)
+)
+
+called = show(twice(5))
+
+computed : Nat -> Str
+computed(n) -> n + 1
+
+summed = (
+  n = 3 + 4
+  show(n)
+)
+
+listed = [1, 2].join(",")

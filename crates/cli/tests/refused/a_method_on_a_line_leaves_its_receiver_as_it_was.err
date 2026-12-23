@@ -1,0 +1,8 @@
+error: this expression's result is discarded
+ --> a_method_on_a_line_leaves_its_receiver_as_it_was.fn:3:3
+  |
+3 |   xs.append(4)
+  |   ^^^^^^^^^^^^ unused
+  |
+  = note: the call returns a new value, and `xs` stays as it was
+  = help: bind the result: `xs = xs.append(…)`

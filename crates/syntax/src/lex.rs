@@ -173,7 +173,9 @@ impl Token {
 
     /// Whether only space stands before this token on its line.
     pub(crate) fn begins_line(self, src: &str) -> bool {
-        src[..usize::try_from(self.start).expect("u32 fits usize")]
+        let before = &src[..usize::try_from(self.start).expect("u32 fits usize")];
+        before
+            .trim_start_matches(BYTE_ORDER_MARK)
             .bytes()
             .rev()
             .take_while(|&byte| byte != b'\n')
@@ -192,6 +194,10 @@ impl std::fmt::Display for SourceTooLarge {
 
 impl std::error::Error for SourceTooLarge {}
 
+/// Some editors begin a UTF-8 file with it. It is space there, and an error
+/// anywhere else.
+pub const BYTE_ORDER_MARK: char = '\u{feff}';
+
 /// Splits source text into tokens, an invalid character into [`Kind::Error`].
 ///
 /// # Errors
@@ -204,7 +210,11 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SourceTooLarge> {
     Ok(Lexer {
         src,
         bytes: src.as_bytes(),
-        at: 0,
+        at: if src.starts_with(BYTE_ORDER_MARK) {
+            BYTE_ORDER_MARK.len_utf8()
+        } else {
+            0
+        },
         // A token is two bytes or more in all but the densest text.
         out: Vec::with_capacity(src.len() / 2 + 1),
         in_splice: false,
@@ -439,6 +449,7 @@ impl Lexer<'_> {
                 self.at += 1;
             }
             if self.at == digits {
+                self.eat_word_chars();
                 return Kind::Error;
             }
         } else {
@@ -745,6 +756,18 @@ mod tests {
         assert_eq!(kinds("0x1e5")[..2], [Kind::Number, Kind::Eof]);
         assert_eq!(kinds("0xffTrue")[0], Kind::Error);
         assert_eq!(kinds("0x")[0], Kind::Error);
+        assert_eq!(kinds("0b2")[..2], [Kind::Error, Kind::Eof]);
+    }
+
+    #[test]
+    fn skips_a_byte_order_mark_at_the_start() {
+        let source = "\u{feff}x = 1";
+        let tokens = lex(source).unwrap();
+        assert_eq!(tokens[0].text(source), "x");
+        assert!(tokens[0].begins_line(source));
+        assert_eq!(kinds(source)[..2], [Kind::Ident, Kind::Eq]);
+        assert_eq!(kinds("x\u{feff} = 1")[1], Kind::Error);
+        assert_eq!(kinds("\u{feff}\u{feff}x")[0], Kind::Error);
     }
 
     #[test]

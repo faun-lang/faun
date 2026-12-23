@@ -1,0 +1,3 @@
+first(x :: rest) -> x
+extended(x, xs) -> x :: xs
+color = Color::Red

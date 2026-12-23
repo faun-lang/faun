@@ -1,0 +1,37 @@
+error: this character cannot be a `Str`
+ --> a_character_is_no_string.fn:2:20
+  |
+2 | f(text) -> text == 'a'
+  |            ----    ^^^ expected `Str`, found a character
+  |            |
+  |            expected because this is `Str`
+  |
+  = help: write a string: `"a"`
+
+error: mismatched types
+ --> a_character_is_no_string.fn:5:20
+  |
+5 | g(byte) -> byte == "a"
+  |            ----    ^^^ expected `U8`, found `Str`
+  |            |
+  |            expected because this is `U8`
+  |
+  = help: write a character: `'a'`
+
+error: mismatched types
+ --> a_character_is_no_string.fn:8:14
+  |
+8 | h(n) -> n == "12"
+  |         -    ^^^^ expected `Nat`, found `Str`
+  |         |
+  |         expected because this is `Nat`
+  |
+  = help: write a numeral: `12`
+
+error: mismatched types
+  --> a_character_is_no_string.fn:11:20
+   |
+11 | i(byte) -> byte == "ab"
+   |            ----    ^^^^ expected `U8`, found `Str`
+   |            |
+   |            expected because this is `U8`

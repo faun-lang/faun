@@ -6,7 +6,8 @@
 use super::ast::Span;
 use super::error::{Advised, SyntaxError};
 use super::grammar::{can_begin_expr, is_name};
-use super::lex::{Kind, Token};
+use super::lex::{BYTE_ORDER_MARK, Kind, Token};
+use super::literal::decode_text;
 
 pub(crate) struct Unexpected<'a> {
     pub(crate) tokens: &'a [Token],
@@ -33,8 +34,11 @@ impl Unexpected<'_> {
     /// Reports a mistake that says more than which token was expected.
     pub(crate) fn known_mistake(&self) -> Option<SyntaxError> {
         self.unfinished_line()
+            .or_else(|| self.braced_block())
+            .or_else(|| self.continued_arm())
             .or_else(|| self.foreign())
             .or_else(|| self.misplaced_dot())
+            .or_else(|| self.decimal_in_another_base())
             .or_else(|| self.unfinished_decimal())
     }
 
@@ -69,8 +73,96 @@ impl Unexpected<'_> {
         })
     }
 
+    /// An arm whose pattern begins `-1` or `==name`, which the result above
+    /// takes as an operator and its operand.
+    fn continued_arm(&self) -> Option<SyntaxError> {
+        if self.kind(0) != Some(Kind::KwThen) || !self.expects("a new line") {
+            return None;
+        }
+        let first = (self.line..self.at)
+            .rev()
+            .find(|&at| self.is_first_on_line(self.tokens[at]))?;
+        let operator = self.tokens[first];
+        if first == self.line || !matches!(operator.kind, Kind::Minus | Kind::EqEq) {
+            return None;
+        }
+        let first = isize::try_from(first).ok()? - isize::try_from(self.at).ok()?;
+        let error = SyntaxError::new(self.span(first, -1), "this pattern cannot begin a line")
+            .note(format!(
+                "a line that begins with `{}` continues the one above",
+                self.text(first)
+            ));
+        Some(if operator.kind == Kind::Minus {
+            error.help(format!(
+                "group it: `({}) then …`",
+                self.span(first, -1).text(self.source)
+            ))
+        } else {
+            let compared = self.span(first + 1, -1).text(self.source);
+            error.help(format!("compare in a guard: `x if x == {compared} then …`"))
+        })
+    }
+
+    /// Braces around a block's lines, which are read as a record's fields.
+    fn braced_block(&self) -> Option<SyntaxError> {
+        let open = self.opener()?;
+        let is_block = self.tokens[open].kind == Kind::LBrace
+            && self.begins_body(open)
+            && !self.begins_record(open + 1);
+        is_block.then(|| {
+            SyntaxError::new(
+                self.tokens[open].span(),
+                "this block needs parentheses, not braces",
+            )
+            .help("write its lines in parentheses: `( … )`")
+        })
+    }
+
+    /// Whether what is at `at` is the body of a function or a lambda, or what
+    /// a condition chooses.
+    fn begins_body(&self, at: usize) -> bool {
+        let Some(before) = at.checked_sub(1).filter(|&before| before >= self.line) else {
+            return false;
+        };
+        match self.tokens[before].kind {
+            Kind::Arrow | Kind::KwThen | Kind::KwElse => true,
+            Kind::Bar => (self.line..before)
+                .rev()
+                .find(|&at| self.tokens[at].kind == Kind::Bar)
+                .and_then(|open| self.tokens.get(open.checked_sub(1)?))
+                .is_some_and(|before| {
+                    matches!(before.kind, Kind::CallParen | Kind::Comma | Kind::Eq)
+                }),
+            _ => false,
+        }
+    }
+
+    /// Whether the tokens after a `{` are more likely fields than lines.
+    fn begins_record(&self, first: usize) -> bool {
+        let kind = |at: usize| self.tokens.get(at).map_or(Kind::Eof, |token| token.kind);
+        match kind(first) {
+            Kind::Ident => {}
+            // In other languages a string is a key, and `{...r}` copies a record.
+            Kind::RBrace | Kind::Star | Kind::Wild | Kind::StrStart | Kind::Dot | Kind::Eof => {
+                return true;
+            }
+            _ => return false,
+        }
+        let mut after = first + 1;
+        while kind(after) == Kind::Dot && kind(after + 1) == Kind::Ident {
+            after += 2;
+        }
+        match kind(after) {
+            Kind::Colon | Kind::Comma | Kind::RBrace | Kind::Ident | Kind::Eof => true,
+            // `{r | x = 1}` updates a record in other languages.
+            Kind::Bar => matches!(kind(after + 2), Kind::Eq | Kind::Colon),
+            _ => false,
+        }
+    }
+
     pub(crate) fn column(&self, token: usize) -> usize {
         self.source[..index(self.tokens[token].start)]
+            .trim_start_matches(BYTE_ORDER_MARK)
             .bytes()
             .rev()
             .take_while(|&byte| byte != b'\n')
@@ -173,8 +265,12 @@ impl Unexpected<'_> {
                     error.help("write what follows it on the next line")
                 }
             }
-            Some('`') => SyntaxError::new(token.span(), "unknown character `` ` ``")
-                .help("write a string in double quotes: `\"text\"`"),
+            Some('`') => self.backtick(token),
+            Some('~') => SyntaxError::new(token.span(), "unknown character `~`")
+                .help("write `!` before the value: `!x`"),
+            Some(character) if !character.is_ascii_graphic() => {
+                unknown_character(token.span(), character)
+            }
             Some(character) => {
                 let message = format!("unknown character `{character}`");
                 let error = SyntaxError::new(token.span(), message);
@@ -187,6 +283,17 @@ impl Unexpected<'_> {
                     error
                 }
             }
+        }
+    }
+
+    /// A quote of a template string, or of a function between its operands.
+    fn backtick(&self, token: Token) -> SyntaxError {
+        let error = SyntaxError::new(token.span(), "unknown character `` ` ``");
+        match (self.follows_operand(), self.text(1), self.text(2)) {
+            (true, "mod" | "rem", "`") => error.help("write `%`: `a % b`"),
+            (true, "div", "`") => error.help("write `/`: `a / b`"),
+            (true, function, "`") => error.help(format!("call the function: `{function}(a, b)`")),
+            _ => error.help("write a string in double quotes: `\"text\"`"),
         }
     }
 
@@ -222,6 +329,17 @@ impl Unexpected<'_> {
         };
         let text = &line[1..=length];
         let span = Span::new(index(start), index(start) + length + 2);
+        if text == "\\" {
+            return SyntaxError::new(token.span(), "this character needs a closing `'`")
+                .note(r"`\'` is a quote, not a backslash")
+                .help(r"write a backslash as `'\\'`");
+        }
+        if let Err(mut error) = decode_text(text) {
+            error.span.start += start + 1;
+            error.span.end += start + 1;
+            error.late = None;
+            return error;
+        }
         if text.is_empty() {
             return SyntaxError::new(span, "this character is empty")
                 .help("write an empty string in double quotes: `\"\"`");
@@ -267,6 +385,9 @@ impl Unexpected<'_> {
             return None;
         }
         let digits = self.text(-2);
+        if has_radix(digits) {
+            return Some(based_decimal(self.span(-2, -1)));
+        }
         Some(
             SyntaxError::new(
                 self.span(-2, -1),
@@ -274,6 +395,17 @@ impl Unexpected<'_> {
             )
             .help(format!("write `{digits}.0`")),
         )
+    }
+
+    /// `0x1.8p3`, whose digits after the point are no member.
+    fn decimal_in_another_base(&self) -> Option<SyntaxError> {
+        let is_decimal = self.kind(-2) == Some(Kind::Number)
+            && self.kind(-1) == Some(Kind::Dot)
+            && self.touches(-2)
+            && self.touches(-1)
+            && self.text(0).starts_with(|c: char| c.is_ascii_digit())
+            && has_radix(self.text(-2));
+        is_decimal.then(|| based_decimal(self.span(-2, 0)))
     }
 
     fn misplaced_section(&self) -> SyntaxError {
@@ -388,6 +520,64 @@ pub(crate) fn unclosed(open: Token, source: &str) -> SyntaxError {
         open.span(),
         format!("this `{}` needs a closing `{close}`", open.text(source)),
     )
+}
+
+/// A character with no ASCII meaning, which may look like one that has it or
+/// not be seen at all.
+fn unknown_character(span: Span, character: char) -> SyntaxError {
+    let code = format!("U+{:04X}", u32::from(character));
+    if character.is_whitespace() {
+        return SyntaxError::new(span, format!("unknown character {code}"))
+            .help("write a space instead");
+    }
+    if character.is_control() || is_invisible(character) {
+        return SyntaxError::new(span, format!("unknown character {code}")).help("remove it");
+    }
+    let error = SyntaxError::new(span, format!("unknown character `{character}` ({code})"));
+    match character {
+        '“' | '”' | '„' | '«' | '»' => error.help("write a straight quote: `\"`"),
+        '‘' | '’' => error.help("write a straight quote: `'`"),
+        '‐'..='―' | '−' => error.help("write a hyphen: `-`"),
+        '！'..='～' => match char::from_u32(u32::from(character) - FULL_WIDTH) {
+            Some(narrow) => error.help(format!("write `{narrow}`")),
+            None => error,
+        },
+        _ if character.is_alphanumeric() => {
+            error.note("a name contains only ASCII letters, digits and `_`")
+        }
+        _ => error,
+    }
+}
+
+/// The distance from an ASCII character to its full-width form.
+const FULL_WIDTH: u32 = 0xFEE0;
+
+const fn is_invisible(character: char) -> bool {
+    matches!(
+        character,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{180b}'..='\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
+fn has_radix(numeral: &str) -> bool {
+    numeral.starts_with("0x") || numeral.starts_with("0b")
+}
+
+fn based_decimal(span: Span) -> SyntaxError {
+    SyntaxError::new(span, "this numeral cannot contain `.`")
+        .help("write a decimal in base 10: `1.5`")
 }
 
 fn unreadable_numeral(span: Span, text: &str) -> SyntaxError {

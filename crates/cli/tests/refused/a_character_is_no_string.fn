@@ -1,0 +1,11 @@
+f : Str -> Bool
+f(text) -> text == 'a'
+
+g : U8 -> Bool
+g(byte) -> byte == "a"
+
+h : Nat -> Bool
+h(n) -> n == "12"
+
+i : U8 -> Bool
+i(byte) -> byte == "ab"

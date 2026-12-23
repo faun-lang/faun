@@ -162,6 +162,7 @@ impl<'a> Checker<'a> {
         functions: &[&'a n::Function],
         methods: &Methods,
     ) -> Result<(), PassError> {
+        self.begin_component();
         let marks = self.marks();
         let monotypes = self.provisional_types(functions, methods)?;
         self.check_bodies(functions, &monotypes)?;
@@ -172,7 +173,10 @@ impl<'a> Checker<'a> {
         self.close_parameters(functions, &monotypes)?;
         self.check_results(functions, &monotypes)?;
         let bounds = self.component_bounds(functions, marks)?;
-        let fixed = self.fixed(&names);
+        // What waits on a top-level value is decided by its uses, not by each
+        // call.
+        let mut fixed = self.fixed(&names);
+        fixed.extend(self.held_variables(self.work.pending_methods.len()));
         self.generalize_component(functions, methods, &monotypes, bounds, &fixed);
         Ok(())
     }
@@ -364,6 +368,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_signed(&mut self, function: &'a n::Function) -> Result<(), PassError> {
+        self.begin_component();
         let name = &function.name;
         let scheme = self.env.values[name].clone();
         let module = function.module;

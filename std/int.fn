@@ -162,10 +162,17 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   #
   # Any integer to the power 0 is 1, including zero.
   pow : (Int, Nat) -> Int
-  pow(_, 0) -> of_nat(1)
-  pow(base, Succ(rest)) -> base * pow(base, rest)
+  pow(Pos(base), exponent) -> Pos(base.pow(exponent))
+  pow(NegSucc(base), exponent) -> (
+    magnitude = (base + 1).pow(exponent)
+    if exponent % 2 == 0 then Pos(magnitude) else neg(Pos(magnitude))
+  )
   expect (-3).pow(3) == -27
   expect (-3).pow(0) == 1
+  expect (-2).pow(4) == 16
+  expect Int.of_nat(3).pow(3) == 27
+  expect Int.zero.pow(0) == 1
+  expect (-1).pow(1000001) == -1
 
   # Compares two integers in the order of the number line.
   #

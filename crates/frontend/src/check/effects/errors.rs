@@ -34,6 +34,7 @@ pub(super) enum EffectUse {
 pub(super) enum PureCode {
     Function(String),
     Value(String),
+    Expectation,
     Lambda,
 }
 
@@ -94,6 +95,13 @@ fn in_pure_code(effect: &str, by: EffectUse, code: &PureCode) -> Unplaced {
                     "{verb} `{effect}` in an effect, and pass the result to what uses `{name}`"
                 ))
         }
+        PureCode::Expectation => Unplaced::from(format!(
+            "this expectation cannot {verb} the effect `{effect}`"
+        ))
+        .note("an expectation is a value, and a value is pure")
+        .help(format!(
+            "move what `{effect}` computes into a pure definition, and test that"
+        )),
         PureCode::Lambda => {
             Unplaced::from(format!("this lambda cannot {verb} the effect `{effect}`"))
                 .note(CALLBACK_NOTE)

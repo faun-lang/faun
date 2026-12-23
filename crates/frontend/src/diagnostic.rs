@@ -7,9 +7,12 @@
 use std::path::{Path, PathBuf};
 
 mod render;
+mod rewrite;
 pub use render::Colored;
+pub(crate) use rewrite::{Piece, Rewrite};
 
 use crate::ast::Span;
+use crate::lex::BYTE_ORDER_MARK;
 use crate::source::Source;
 
 /// The width matches the default terminal width used by rustc and Elm.
@@ -103,6 +106,16 @@ pub(crate) fn counted(count: usize, noun: &str) -> String {
     }
 }
 
+/// `ty` in backticks after `a` or `an`, as it is read aloud.
+pub(crate) fn with_article(ty: &str) -> String {
+    let article = if ty.starts_with(['A', 'E', 'I', 'O']) || matches!(ty, "F32" | "F64") {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} `{ty}`")
+}
+
 pub(crate) fn given(count: usize) -> String {
     if count == 1 {
         "1 was".to_owned()
@@ -137,7 +150,7 @@ impl Unplaced {
             at: ModuleSite { module, span },
             advice: self.advice,
             secondary: Vec::new(),
-            completion: None,
+            rewrite: None,
         }
     }
 
@@ -181,16 +194,8 @@ pub(crate) struct PassError {
     /// Boxing keeps the result small on the success path.
     pub advice: Box<Advice>,
     pub secondary: Vec<SiteLabel>,
-    /// A help that writes the marked code with something added to it.
-    pub completion: Option<Box<Completion>>,
-}
-
-/// A help that ends in the marked code as written, followed by `suffix`, so
-/// a pass with no source text can show the reader's own code fixed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Completion {
-    pub help: String,
-    pub suffix: String,
+    /// A help that writes the reader's own code fixed.
+    pub rewrite: Option<Box<Rewrite>>,
 }
 
 impl PassError {
@@ -215,11 +220,27 @@ impl PassError {
     /// Add a help that writes the marked code as the reader wrote it, with
     /// `suffix` after it.
     #[must_use]
-    pub(crate) fn complete(mut self, help: impl Into<String>, suffix: impl Into<String>) -> Self {
-        self.completion = Some(Box::new(Completion {
-            help: help.into(),
-            suffix: suffix.into(),
-        }));
+    pub(crate) fn complete(self, help: impl Into<String>, suffix: impl Into<String>) -> Self {
+        let code = vec![Piece::Source(self.at.span), Piece::Text(suffix.into())];
+        self.rewrite(help, code)
+    }
+
+    /// Add a help that ends in `code`. It replaces an earlier one.
+    #[must_use]
+    pub(crate) fn rewrite(self, help: impl Into<String>, code: Vec<Piece>) -> Self {
+        let help = help.into();
+        self.rewritten(Rewrite { help, code })
+    }
+
+    #[must_use]
+    pub(crate) fn rewritten(mut self, rewrite: Rewrite) -> Self {
+        self.rewrite = Some(Box::new(rewrite));
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn unrewritten(mut self) -> Self {
+        self.rewrite = None;
         self
     }
 
@@ -235,15 +256,10 @@ impl PassError {
     ) -> Diagnostic {
         let ModuleSite { module, span } = self.at;
         let mut advice = *self.advice;
-        if let Some(completion) = self.completion {
-            let text = source(module).text();
-            let start = usize::try_from(span.start).map_or(text.len(), |at| at.min(text.len()));
-            let end = usize::try_from(span.end).map_or(start, |at| at.clamp(start, text.len()));
-            let Completion { help, suffix } = *completion;
-            advice
-                .help
-                .push(format!("{help}: `{}{suffix}`", &text[start..end]));
-        }
+        let help = self
+            .rewrite
+            .map(|rewrite| rewrite.written(source(module).text()));
+        advice.help.extend(help);
         let diagnostic = Diagnostic::new(self.message).at(source(module), span);
         let mut diagnostic = diagnostic.advised(advice);
         for SiteLabel {
@@ -340,13 +356,14 @@ impl Location {
         let end = usize::try_from(span.end).map_or(start, |at| at.clamp(start, text.len()));
         let line_start = text[..start].rfind('\n').map_or(0, |at| at + 1);
         let line_end = text[start..].find('\n').map_or(text.len(), |at| start + at);
-        let before = &text[line_start..start];
+        let shown = |line: &str| line.trim_start_matches(BYTE_ORDER_MARK).to_owned();
+        let before = shown(&text[line_start..start]);
         let covered = &text[start..end.min(line_end)];
         Self {
             path: source.name().to_path_buf(),
             line: text[..start].matches('\n').count() + 1,
             column: before.chars().count() + 1,
-            text: text[line_start..line_end].to_owned(),
+            text: shown(&text[line_start..line_end]),
             width: covered.chars().count().max(1),
         }
     }
@@ -573,6 +590,21 @@ mod tests {
             );
             assert!(output.contains("try again"));
         }
+    }
+
+    #[test]
+    fn source_controls_no_terminal() {
+        let mut sources = Sources::default();
+        let id = sources.add("main.fn", "x = \"\x1b[31m\u{202e}\" 1\r\ny = 2");
+        let source = sources.get(id).unwrap();
+        let report = Diagnostic::new("found `\x1b`")
+            .at(source, Span::new(15, 16))
+            .note("one\ntwo\x07")
+            .to_string();
+        let shown = "error: found `␛`\n --> main.fn:1:14\n  |\n\
+                     1 | x = \"␛[31m\u{fffd}\" 1\n  |              ^\n  |\n  \
+                     = note: one\n          two␇";
+        assert_eq!(report, shown);
     }
 
     #[test]

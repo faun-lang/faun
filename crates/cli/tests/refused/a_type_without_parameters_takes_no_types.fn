@@ -1,0 +1,4 @@
+first : Nat(Nat) -> Nat
+first(_) -> 0
+
+export {first}

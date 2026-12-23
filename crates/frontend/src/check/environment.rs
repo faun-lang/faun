@@ -28,6 +28,7 @@ impl<'a> Checker<'a> {
         symbols: &'a Symbols,
         prelude: &'a PreludeIds,
         sites: &'a h::Sites,
+        package: &'a [ModuleId],
     ) -> Result<Self, PassErrors> {
         let mut checker = Self {
             program,
@@ -35,6 +36,7 @@ impl<'a> Checker<'a> {
             symbols,
             prelude,
             sites,
+            package,
             env: environment,
             untyped: Untyped::default(),
             names: TypeNames::new(symbols),

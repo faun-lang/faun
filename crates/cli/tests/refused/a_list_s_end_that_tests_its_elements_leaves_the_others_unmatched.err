@@ -2,6 +2,6 @@ error: `last_zero` does not handle every list
  --> a_list_s_end_that_tests_its_elements_leaves_the_others_unmatched.fn:2:1
   |
 2 | last_zero([*, 0]) -> 1
-  | ^^^^^^^^^ no clause matches lists of one or more, `[*_, _]`
+  | ^^^^^^^^^ no clause matches lists of one or more, `[_, *_]`
   |
   = help: add a clause for it, or a catch-all: `last_zero(_) -> …`

@@ -1,0 +1,4 @@
+next(text) -> (
+  n = Nat.from_str(text)?
+  n + 1
+)

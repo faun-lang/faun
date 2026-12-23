@@ -1,0 +1,16 @@
+two : (Nat, Nat) -> Nat
+two(a, b) -> a + b
+
+pair : ((Nat, Nat)) -> Nat
+pair((a, b)) -> a + b
+
+f = two((1, 2))
+
+g = (
+  p = (1, 2)
+  two(p)
+)
+
+h = pair(1, 2)
+
+i = two(("a", 2))

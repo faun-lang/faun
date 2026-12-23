@@ -1,0 +1,10 @@
+status : Nat -> [Done, Failed]
+status(n) -> if n == 0 then Done else Failed
+
+in_a_list(n) -> [Late, Dnoe] == [Done, status(n)]
+
+in_a_tuple(n) -> (Late, Dnoe) == (Done, status(n))
+
+in_a_tag(n) -> Error((Late, Dnoe)) == Error((Done, status(n)))
+
+beyond_a_rest(n) -> [Done, Dnoe] == [Done, *[status(n)]]

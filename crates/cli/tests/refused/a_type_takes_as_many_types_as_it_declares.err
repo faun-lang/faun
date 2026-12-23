@@ -1,0 +1,15 @@
+error: type `List` takes 1 type, but 0 were given
+ --> a_type_takes_as_many_types_as_it_declares.fn:1:9
+  |
+1 | sizes : List -> Nat
+  |         ^^^^
+  |
+  = help: write `List(a)`
+
+error: type `Map` takes 2 types, but 1 was given
+ --> a_type_takes_as_many_types_as_it_declares.fn:4:9
+  |
+4 | first : Map(Nat) -> Nat
+  |         ^^^^^^^^
+  |
+  = help: write `Map(k, v)`

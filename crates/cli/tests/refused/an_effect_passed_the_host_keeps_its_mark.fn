@@ -1,0 +1,6 @@
+greet!(host) -> host.println!("hi")
+
+main!(host) -> (
+  greet(host)
+  host.exit!(0)
+)

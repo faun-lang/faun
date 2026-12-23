@@ -146,6 +146,7 @@ mod circular;
 mod comparison;
 mod component_bounds;
 mod components;
+mod conversions;
 mod declared;
 mod effects;
 mod elaborate;
@@ -340,6 +341,7 @@ pub(crate) fn type_check_after(
         &cx.symbols,
         &cx.prelude,
         &cx.sites,
+        &cx.package,
     ))?;
     let inferred = checker.infer().map_err(|errors| {
         errors.map(|error| {
@@ -771,6 +773,8 @@ struct Checker<'a> {
     symbols: &'a Symbols,
     prelude: &'a PreludeIds,
     sites: &'a h::Sites,
+    /// The modules of the package that is being checked.
+    package: &'a [ModuleId],
     env: Environment,
     untyped: Untyped,
     names: TypeNames<'a>,
@@ -782,6 +786,12 @@ struct InferenceWork<'a> {
     pending_methods: Vec<PendingMethod>,
     resolving_requirement: Option<usize>,
     pending_numerals: Vec<PendingNumeral>,
+    /// Where the methods and the numerals of the component being checked
+    /// begin.
+    component_methods: usize,
+    component_numerals: usize,
+    /// Numerals of earlier components that a top-level value's uses decide.
+    held_numerals: Vec<usize>,
     pending_updates: Vec<PendingUpdate>,
     /// Updates written as a constructor's sole argument, by their sites,
     /// with the constructor.
@@ -969,11 +979,7 @@ fn missing_arguments(
     let Some(name) = name else {
         return error;
     };
-    let written: Vec<String> = (argument_count > 0)
-        .then(|| "…".to_owned())
-        .into_iter()
-        .chain(missing.iter().map(|ty| format!("/* {ty} */")))
-        .collect();
+    let written = vec!["…"; usize::from(argument_count > 0) + missing.len()];
     let them = if missing.len() == 1 {
         "the argument"
     } else {

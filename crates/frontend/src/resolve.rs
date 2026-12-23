@@ -54,7 +54,11 @@ struct ResolutionIds<'a> {
     symbols: &'a mut Symbols,
     sites: &'a mut h::Sites,
     warnings: &'a mut Warnings,
+    callers: &'a mut Callers,
 }
+
+/// The module's `_call`s, by how many arguments each passes.
+type Callers = std::collections::BTreeMap<usize, Symbol>;
 
 impl ResolutionIds<'_> {
     const fn reborrow(&mut self) -> ResolutionIds<'_> {
@@ -62,6 +66,7 @@ impl ResolutionIds<'_> {
             symbols: self.symbols,
             sites: self.sites,
             warnings: self.warnings,
+            callers: self.callers,
         }
     }
 }
@@ -122,7 +127,7 @@ impl Resolution {
                     .expect("loaded module has source");
                 name_clash(clash, symbols, source, &module.syntax)
             })?;
-            scopes.push(Scope::new(scope));
+            scopes.push(Scope::new(scope, importable_types(module, modules)));
         }
         values(part, &scopes, sources, symbols, &mut self.values);
         let mut errors = PassErrors::default();
@@ -143,6 +148,7 @@ impl Resolution {
                     symbols,
                     sites,
                     warnings,
+                    callers: &mut Callers::default(),
                 },
                 NewAliases {
                     aliases: &mut aliases,
@@ -285,12 +291,23 @@ fn resolve_module(
     }
     errors.finish()?;
     let ModuleResolver {
-        items,
+        mut items,
         expectations,
         examples,
-        ids: ResolutionIds { symbols, .. },
+        ids:
+            ResolutionIds {
+                symbols,
+                sites,
+                callers,
+                ..
+            },
         ..
     } = resolver;
+    items.extend(
+        callers
+            .iter()
+            .map(|(&arguments, &name)| h::Item::Clause(caller(name, arguments, sites))),
+    );
     let mut visible_methods: Vec<_> = scope
         .types
         .values()
@@ -311,6 +328,33 @@ fn resolve_module(
         expectations,
         examples,
     })
+}
+
+/// `_call(f, a, b) -> f(a, b)`, so that a `return` in the lambda passed as `f`
+/// leaves the lambda alone.
+fn caller(name: Symbol, arguments: usize, sites: &mut h::Sites) -> h::Clause {
+    let nowhere = s::Span::new(0, 0);
+    let count = u32::try_from(arguments).expect("a call's arguments fit u32");
+    let mut read = |local| sites.expr(nowhere, h::ExprKind::Local(h::LocalId(local)));
+    let function = read(0);
+    let passed = (1..=count).map(&mut read).collect();
+    let result = sites.expr(nowhere, h::ExprKind::Call(Box::new(function), passed));
+    h::Clause {
+        site: sites.fresh(),
+        span: nowhere,
+        name,
+        patterns: (0..=count)
+            .map(|local| h::Pattern::Bind(h::LocalId(local)))
+            .collect(),
+        pattern_spans: Vec::new(),
+        guard: None,
+        body: h::Body {
+            bindings: Vec::new(),
+            result,
+        },
+        locals: count + 1,
+        effects: Vec::new(),
+    }
 }
 
 struct ModuleResolver<'a> {
@@ -467,22 +511,18 @@ impl ModuleResolver<'_> {
         let scope = self.names.scope;
         let local = symbols.intern(alias.name.text(source));
         let canonical = scope.names.types[&local].canonical;
-        let mut parameters = Vec::with_capacity(alias.parameters.len());
-        for parameter in &tree[alias.parameters] {
-            let parameter = symbols.intern(parameter.text(source));
-            if parameters.contains(&parameter) {
-                return Err(error(
-                    self.module.id,
-                    alias.span,
-                    ResolveError::RepeatedParameter {
-                        alias: AliasKind::Constraint,
-                        name: alias.name.text(source).to_owned(),
-                        parameter: symbols.text(parameter).to_owned(),
-                    },
-                ));
-            }
-            parameters.push(parameter);
-        }
+        let owner = ParameterOwner {
+            kind: OwnerKind::ConstraintAlias,
+            name: alias.name,
+        };
+        let parameters = declared_parameters(
+            self.module.id,
+            owner,
+            &tree[alias.parameters],
+            &[],
+            self.syntax,
+            symbols,
+        )?;
         let constraints = tree[alias.constraints]
             .iter()
             .map(|constraint| {
@@ -512,34 +552,21 @@ fn alias_parameters(
     symbols: &mut Symbols,
 ) -> Result<Vec<Symbol>, PassError> {
     let name = alias.name.text(source);
-    let mut parameters = Vec::with_capacity(alias.params.len());
-    for parameter in &tree[alias.params] {
-        let parameter = symbols.intern(parameter.text(source));
-        if parameters.contains(&parameter) {
-            return Err(error(
-                module,
-                alias.span,
-                ResolveError::RepeatedParameter {
-                    alias: AliasKind::Type,
-                    name: name.to_owned(),
-                    parameter: symbols.text(parameter).to_owned(),
-                },
-            ));
-        }
-        parameters.push(parameter);
-    }
+    let owner = ParameterOwner {
+        kind: OwnerKind::Alias,
+        name: alias.name,
+    };
+    let syntax = ModuleSyntax { source, tree };
+    let parameters = declared_parameters(
+        module,
+        owner,
+        &tree[alias.params],
+        &[alias.ty],
+        syntax,
+        symbols,
+    )?;
     let mut named = Vec::new();
     variables(ty, &mut named);
-    if let Some(stray) = named.iter().find(|variable| !parameters.contains(variable)) {
-        return Err(error(
-            module,
-            alias.span,
-            ResolveError::UndeclaredParameter {
-                alias: name.to_owned(),
-                variable: symbols.text(*stray).to_owned(),
-            },
-        ));
-    }
     if let Some(unused) = parameters
         .iter()
         .find(|parameter| !named.contains(parameter))
@@ -554,6 +581,95 @@ fn alias_parameters(
         ));
     }
     Ok(parameters)
+}
+
+/// What declares type parameters.
+#[derive(Clone, Copy)]
+struct ParameterOwner {
+    kind: OwnerKind,
+    name: s::Name,
+}
+
+/// The parameters `owner` declares, each once, and every type variable
+/// `written` in its definition among them.
+fn declared_parameters(
+    module: ModuleId,
+    owner: ParameterOwner,
+    parameters: &[s::Name],
+    written: &[s::TypeId],
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
+    symbols: &mut Symbols,
+) -> Result<Vec<Symbol>, PassError> {
+    let name = || owner.name.text(source).to_owned();
+    if let Some(repeated) = twice(parameters.iter().copied(), source) {
+        return Err(error(
+            module,
+            repeated.0,
+            ResolveError::RepeatedParameter {
+                owner: owner.kind,
+                name: name(),
+                parameter: repeated.text(source).to_owned(),
+            },
+        ));
+    }
+    let is_declared = |variable: &str| {
+        parameters
+            .iter()
+            .any(|parameter| parameter.text(source) == variable)
+    };
+    let undeclared = written
+        .iter()
+        .find_map(|&ty| undeclared_variable(tree, source, &is_declared, ty));
+    if let Some(variable) = undeclared {
+        return Err(error(
+            module,
+            variable.0,
+            ResolveError::UndeclaredParameter {
+                owner: owner.kind,
+                name: name(),
+                variable: variable.text(source).to_owned(),
+            },
+        ));
+    }
+    Ok(parameters
+        .iter()
+        .map(|parameter| symbols.intern(parameter.text(source)))
+        .collect())
+}
+
+fn undeclared_variable(
+    tree: &s::Tree,
+    source: &str,
+    is_declared: &impl Fn(&str) -> bool,
+    ty: s::TypeId,
+) -> Option<s::Name> {
+    let each = |types: s::Run<s::TypeId>| {
+        tree[types]
+            .iter()
+            .find_map(|&ty| undeclared_variable(tree, source, is_declared, ty))
+    };
+    match tree[ty] {
+        s::Type::Hole { .. } => None,
+        s::Type::Named {
+            name, arguments, ..
+        } => {
+            let text = name.text(source);
+            if text.starts_with(|first: char| first.is_ascii_lowercase()) && !is_declared(text) {
+                return Some(name);
+            }
+            each(arguments)
+        }
+        s::Type::Tuple { members, .. } => each(members),
+        s::Type::Function {
+            parameters, result, ..
+        } => each(parameters).or_else(|| undeclared_variable(tree, source, is_declared, result)),
+        s::Type::Variants { constructors, .. } => tree[constructors]
+            .iter()
+            .find_map(|constructor| each(constructor.fields)),
+        s::Type::Record { fields, .. } => tree[fields]
+            .iter()
+            .find_map(|field| undeclared_variable(tree, source, is_declared, field.ty)),
+    }
 }
 
 fn variables(ty: &h::Type, found: &mut Vec<Symbol>) {
@@ -1085,13 +1201,6 @@ fn expand(
     Ok(match ty {
         h::Type::Named(name, arguments) if aliases.contains_key(name) => {
             let alias = &aliases[name];
-            if arguments.len() != alias.parameters.len() {
-                return Err(ResolveError::AliasArguments {
-                    alias: spelled(*name),
-                    expected: alias.parameters.len(),
-                    given: arguments.len(),
-                });
-            }
             if expanding.contains(name) {
                 return Err(ResolveError::RecursiveAlias {
                     alias: spelled(*name),
@@ -1202,6 +1311,7 @@ fn resolve_branch(
         symbols,
         sites,
         warnings,
+        callers,
     }: ResolutionIds<'_>,
 ) -> Result<h::Clause, PassErrors> {
     let type_variables = signed::signature_variables(
@@ -1223,6 +1333,7 @@ fn resolve_branch(
         symbols,
         sites,
         warnings,
+        callers,
         locals: HashMap::default(),
         next_local: 0,
         alternative: None,
@@ -1233,6 +1344,7 @@ fn resolve_branch(
         hidden: HashSet::default(),
         tested: Vec::new(),
         hidden_in_arguments: Vec::new(),
+        named_call: None,
         conditional: 0,
         binding_context: BindingContext::Outside,
         nested: 0,
@@ -1396,6 +1508,7 @@ struct ClauseResolver<'a> {
     symbols: &'a mut Symbols,
     sites: &'a mut h::Sites,
     warnings: &'a mut Warnings,
+    callers: &'a mut Callers,
     locals: HashMap<Symbol, h::LocalId>,
     next_local: u32,
     /// Later pattern alternatives reuse the first alternative's local IDs.
@@ -1410,6 +1523,8 @@ struct ClauseResolver<'a> {
     tested: Vec<Symbol>,
     /// A test in one argument cannot introduce a local into another argument.
     hidden_in_arguments: Vec<Symbol>,
+    /// The call whose function is being resolved.
+    named_call: Option<NamedCall>,
     compared: Option<Vec<Compared>>,
     alternatives: PatternAlternatives,
     /// Assignments are rejected inside conditions and the short-circuit
@@ -1433,12 +1548,14 @@ mod bindings;
 mod builders;
 mod certain_expectation;
 mod errors;
-use errors::{AliasKind, Comparison, HiddenPlace, MemberKind, NameKind, Outside, ResolveError};
+use errors::{Comparison, HiddenPlace, MemberKind, NameKind, Outside, OwnerKind, ResolveError};
 mod expressions;
 mod patterns;
 mod scope;
 use scope::Scope;
 mod signed;
+mod suggestions;
+use suggestions::{NamedCall, importable_types};
 
 fn capitalised(word: &str) -> bool {
     word.starts_with(|character: char| character.is_ascii_uppercase())

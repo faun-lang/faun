@@ -100,10 +100,10 @@ pub(super) fn analyze(program: &Program, operations: &[Option<Operation>]) -> Ve
         let Some(body) = program.function(id).body() else {
             continue;
         };
-        let scope = (0..program.params(id).len())
+        let mut scope = (0..program.params(id).len())
             .map(|at| Affine::atom(Atom(Local::at(at))))
             .collect();
-        analysis.body(body, scope);
+        analysis.body(body, &mut scope);
     }
     analysis
         .found
@@ -128,16 +128,16 @@ struct Analysis<'a> {
 }
 
 impl Analysis<'_> {
-    fn body(&mut self, body: super::Body, mut scope: Vec<Affine>) -> Option<Affine> {
+    fn body(&mut self, body: super::Body, scope: &mut Vec<Affine>) {
         for &binding in self.program.bindings(body.bindings) {
-            let stored = self.expr(binding, &scope);
+            let stored = self.expr(binding, scope);
             let local = Atom(Local::at(scope.len()));
             scope.push(stored.unwrap_or_else(|| Affine::atom(local)));
         }
-        self.expr(body.tail, &scope)
+        self.expr(body.tail, scope);
     }
 
-    fn expr(&mut self, id: ExprId, scope: &[Affine]) -> Option<Affine> {
+    fn expr(&mut self, id: ExprId, scope: &mut Vec<Affine>) -> Option<Affine> {
         let stored = match self.program.expr(id) {
             Expr::Atom(atom) => Some(scope[atom.0.index()].clone()),
             Expr::Static(value) => match self.program.constant(value).view() {
@@ -147,12 +147,13 @@ impl Analysis<'_> {
             Expr::Call(called, args) => self.call(called, args, scope),
             Expr::Match(_, arms) => {
                 for arm in self.program.arms(arms) {
-                    let mut inner = scope.to_vec();
-                    inner.extend(
-                        (0..self.program.fields(arm.ctor).len())
-                            .map(|at| Affine::atom(Atom(Local::at(scope.len() + at)))),
+                    let outside = scope.len();
+                    let fields = self.program.fields(arm.ctor).len();
+                    scope.extend(
+                        (outside..outside + fields).map(|at| Affine::atom(Atom(Local::at(at)))),
                     );
-                    self.body(arm.body, inner);
+                    self.body(arm.body, scope);
+                    scope.truncate(outside);
                 }
                 None
             }

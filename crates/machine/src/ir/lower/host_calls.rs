@@ -178,7 +178,7 @@ impl Lowering<'_> {
         statics: &[Option<Fact>],
     ) -> Option<BufferSlice> {
         let known = statics[atom.0.index()].as_ref().and_then(Fact::bytes);
-        if known.is_some_and(|Known { value, .. }| self.bytes(value).is_empty()) {
+        if known.is_some_and(|Known { value, .. }| self.constant_length(value) == 0) {
             return None;
         }
         let lowered = locals[atom.0.index()]
@@ -336,6 +336,15 @@ impl Lowering<'_> {
             |b| b.yield_(&[result]),
         )[0];
         [result, got]
+    }
+
+    /// How many elements a compile-time list of numbers has, of any width.
+    pub(super) fn constant_length(&self, literal: barb::ConstId) -> u64 {
+        let value = barb::single_field_constant(self.barb, self.barb.constant(literal));
+        let barb::ConstantView::Spine(list) = value.view() else {
+            unreachable!("a list of numbers is spine encoded");
+        };
+        u64::try_from(list.length()).expect("a length fits 64 bits")
     }
 
     /// Read a compile-time byte string's encoding.

@@ -211,11 +211,14 @@ impl Lowering<'_> {
             }
             Callee::Float(float) => {
                 let args = self.call_arguments(function, arguments, locals);
+                let args = patterns(b, float.format, &args);
                 let result = b.float(*float, &args);
                 return self.float_result(b, expr, result);
             }
             &Callee::Detected { float, fallback } => {
+                let pattern = Class::fixed(float.format.bits());
                 let args = self.call_arguments(function, arguments, locals);
+                let args = patterns(b, float.format, &args);
                 let split =
                     self.splits
                         .exact_split(expr)
@@ -223,7 +226,7 @@ impl Lowering<'_> {
                             super::fused::Split::Proven {
                                 product: split.product.and_then(|local| {
                                     match locals[local.index()].as_ref()?.values() {
-                                        &[product] => Some(product),
+                                        &[product] => Some(met(b, product, pattern)),
                                         _ => None,
                                     }
                                 }),
@@ -238,7 +241,11 @@ impl Lowering<'_> {
                 return ReturnValue::Value(LoweredValue::One(result));
             }
             &Callee::WideFloat(routine) => {
-                let args = self.call_arguments(function, arguments, locals);
+                let mut args = self.call_arguments(function, arguments, locals);
+                for (at, arg) in args.iter_mut().enumerate() {
+                    let required = b.parameter_classes(routine)[at];
+                    *arg = met(b, *arg, required);
+                }
                 let result = b.call(routine, &args)[0];
                 return self.float_result(b, expr, result);
             }
@@ -816,7 +823,7 @@ impl Lowering<'_> {
         let len = if let Some(Known { value, skip }) =
             statics[sequence.0.index()].as_ref().and_then(Fact::bytes)
         {
-            let known = u64::try_from(self.bytes(value).len()).expect("a length fits 64 bits");
+            let known = self.constant_length(value);
             let total = b.constant(Class::Word, known);
             skip.map_or(total, |count| {
                 let skipped = Self::skipped(b, Self::scalar(locals, count), total, Some(known));
@@ -1340,6 +1347,13 @@ fn converted_tag(
     met(b, tag, class)
 }
 
+/// `args` at the class of a `format` pattern. Range analysis bounds nothing
+/// in code it proves unreachable, which leaves a pattern there a natural.
+fn patterns(b: &mut Builder, format: barb::float::Format, args: &[ValueId]) -> Vec<ValueId> {
+    let class = Class::fixed(format.bits());
+    args.iter().map(|&arg| met(b, arg, class)).collect()
+}
+
 /// The magnitude of the integer part of `pattern`, a pattern of `format`:
 /// the instruction's where that is below 2^63, which leaves out every
 /// infinity and NaN, and otherwise what the definition `fallback` answers.
@@ -1352,8 +1366,8 @@ fn truncation(
 ) -> ValueId {
     let bits = Class::fixed(format.bits());
     let pattern = met(b, pattern, bits);
-    let sign = b.constant(bits, format.sign() - 1);
-    let magnitude = b.binary(Binary::And, pattern, sign);
+    let unsigned = b.constant(bits, format.sign() - 1);
+    let magnitude = b.binary_at(bits, Binary::And, pattern, unsigned);
     let limit = b.constant(bits, format.power_of_two(63));
     let small = b.compare(Relation::Less, magnitude, limit);
     b.if_(

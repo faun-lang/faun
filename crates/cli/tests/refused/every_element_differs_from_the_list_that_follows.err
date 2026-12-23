@@ -5,3 +5,5 @@ error: mismatched types
   |             -----          ^^^^ expected `List(Str)`, found `List(Nat)`
   |             |
   |             expected because this is `Str`
+  |
+  = help: convert each element: `rest.map(|x| "${x}")`

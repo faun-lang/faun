@@ -49,7 +49,16 @@ pub struct TypeBinding {
     pub constructors: HashMap<Symbol, Symbol>,
     #[serde(serialize_with = "crate::sorted::map")]
     pub methods: HashMap<Symbol, Symbol>,
-    pub alias: bool,
+    /// The type parameters, as declared.
+    pub parameters: Vec<Symbol>,
+    pub kind: TypeKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TypeKind {
+    Data,
+    Alias,
+    Constraints,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +74,14 @@ pub struct Interface {
     /// values' namespace, so neither can shadow the other.
     #[serde(serialize_with = "crate::sorted::map")]
     pub modules: HashMap<Symbol, ModuleId>,
+}
+
+impl TypeBinding {
+    /// An alias of either kind has no constructors or methods of its own.
+    #[must_use]
+    pub fn is_alias(&self) -> bool {
+        self.kind != TypeKind::Data
+    }
 }
 
 impl Interface {
@@ -145,8 +162,8 @@ pub struct LoadedModule {
     pub import_sources: Vec<ImportSource>,
 }
 
-/// A module that another can certainly import from: one it already does, or
-/// `std`.
+/// A module that another can certainly import from: one it already does,
+/// `std`, or `std.host`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ImportSource {
     /// As an import writes it: `std.combinatorics`.
@@ -814,8 +831,14 @@ fn declarations(
             }
             // A constraint alias shares the types' namespace, so that it is
             // exported and imported as one is, and owns as little as an alias.
-            Item::Alias(AliasDecl { name, .. })
-            | Item::Constraints(ConstraintAliasDecl { name, .. }) => {
+            Item::Alias(AliasDecl {
+                name,
+                params: parameters,
+                ..
+            })
+            | Item::Constraints(ConstraintAliasDecl {
+                name, parameters, ..
+            }) => {
                 let local = symbols.intern(name.text(source));
                 if own.types.contains_key(&local) {
                     return Err(repeated_type(module, *name, file));
@@ -827,7 +850,12 @@ fn declarations(
                         canonical,
                         constructors: HashMap::default(),
                         methods: HashMap::default(),
-                        alias: true,
+                        parameters: parameter_names(&module.tree[*parameters], source, symbols),
+                        kind: if matches!(item, Item::Alias(_)) {
+                            TypeKind::Alias
+                        } else {
+                            TypeKind::Constraints
+                        },
                     },
                 );
             }
@@ -842,7 +870,53 @@ fn declarations(
             Item::Error(_) => unreachable!("a module that did not parse is not loaded"),
         }
     }
+    let written = module.items.iter().filter_map(|item| match item {
+        Item::Signature(signature) => Some(Written::Signature(signature.name)),
+        Item::Clause(clause) if clause.patterns.is_empty() => Some(Written::Value(clause.name)),
+        _ => None,
+    });
+    reject_repeated(written, file)?;
     Ok(own)
+}
+
+/// What a module or a type's block writes once for each name.
+#[derive(Clone, Copy)]
+enum Written {
+    Signature(Name),
+    Value(Name),
+}
+
+fn reject_repeated(
+    written: impl Iterator<Item = Written>,
+    file: &Source,
+) -> Result<(), Diagnostic> {
+    let mut signatures = HashMap::default();
+    let mut values = HashMap::default();
+    for written in written {
+        let (name, seen) = match written {
+            Written::Signature(name) => (name, &mut signatures),
+            Written::Value(name) => (name, &mut values),
+        };
+        let spelling = name.text(file.text());
+        if let Some(first) = seen.insert(spelling, name) {
+            let name_text = spelling.to_owned();
+            let error = match written {
+                Written::Signature(_) => LoadError::RepeatedSignature { name: name_text },
+                Written::Value(_) => LoadError::RepeatedValue { name: name_text },
+            };
+            return Err(error
+                .at(file, name.0)
+                .secondary(file, first.0, "first written here"));
+        }
+    }
+    Ok(())
+}
+
+fn parameter_names(parameters: &[Name], source: &str, symbols: &mut Symbols) -> Vec<Symbol> {
+    parameters
+        .iter()
+        .map(|parameter| symbols.intern(parameter.text(source)))
+        .collect()
 }
 
 fn declare_data(
@@ -864,7 +938,8 @@ fn declare_data(
         canonical,
         constructors: HashMap::default(),
         methods: HashMap::default(),
-        alias: false,
+        parameters: parameter_names(&tree[data.params], source, symbols),
+        kind: TypeKind::Data,
     };
     match &data.representation {
         DataRepresentation::Sum(constructors) => {
@@ -902,6 +977,14 @@ fn declare_data(
             claim(&mut own.constructors, local, canonical);
         }
     }
+    let written = tree[data.methods].iter().filter_map(|method| match method {
+        MethodItem::Signature(signature) => Some(Written::Signature(signature.name)),
+        MethodItem::Clause(clause) if clause.patterns.is_empty() => {
+            Some(Written::Value(clause.name))
+        }
+        _ => None,
+    });
+    reject_repeated(written, file)?;
     for method in &tree[data.methods] {
         let method_name = match method {
             MethodItem::Signature(signature) => signature.name,
@@ -1021,13 +1104,13 @@ fn exports(
             public.values.insert(local, canonical);
         }
         if let Some(binding) = scope.types.get(&local) {
-            if binding.alias && export.constructors {
+            if binding.is_alias() && export.constructors {
                 return Err(LoadError::ExportedAliasConstructors {
                     name: export.name.text(source).to_owned(),
                 }
                 .at(file, export.name.0));
             }
-            if export.constructors && !binding.alias && binding.constructors.is_empty() {
+            if export.constructors && !binding.is_alias() && binding.constructors.is_empty() {
                 return Err(LoadError::SealedConstructors {
                     name: export.name.text(source).to_owned(),
                     module: None,
@@ -1308,7 +1391,7 @@ fn expose_import(
             {
                 return Err(imported_twice(Namespace::Type));
             }
-            if exposure.constructors && !imported.alias && imported.constructors.is_empty() {
+            if exposure.constructors && !imported.is_alias() && imported.constructors.is_empty() {
                 return Err(LoadError::SealedConstructors {
                     name: exposure.exported.text(source).to_owned(),
                     module: Some(module_path()),

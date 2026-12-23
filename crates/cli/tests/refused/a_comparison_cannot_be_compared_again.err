@@ -6,10 +6,10 @@ error: `==` beside `==` needs parentheses
   |
   = help: write `(a == b) == True` or `a == (b == True)`
 
-error: `<` beside `<=` needs parentheses
+error: `<=` cannot compare the result of `<`
  --> a_comparison_cannot_be_compared_again.fn:3:27
   |
 3 | ordered(a, b, c) -> a < b <= c
   |                           ^^
   |
-  = help: write `(a < b) <= c` or `a < (b <= c)`
+  = help: write `a < b & b <= c`

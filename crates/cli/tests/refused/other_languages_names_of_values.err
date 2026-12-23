@@ -1,0 +1,23 @@
+error: unknown name `true`
+ --> other_languages_names_of_values.fn:1:5
+  |
+1 | f = true
+  |     ^^^^
+  |
+  = help: did you mean `True`?
+
+error: unknown name `false`
+ --> other_languages_names_of_values.fn:3:5
+  |
+3 | g = false
+  |     ^^^^^
+  |
+  = help: did you mean `False`?
+
+error: unknown name `not`
+ --> other_languages_names_of_values.fn:5:12
+  |
+5 | h(done) -> not(done)
+  |            ^^^
+  |
+  = help: negate a `Bool` with `!`: `!done`

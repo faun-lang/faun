@@ -195,6 +195,33 @@ fn distinguishes_float_operand_order() {
     assert_eq!(count(&optimized, |op| matches!(op, Op::Float { .. })), 2);
 }
 
+/// How many of `3 * 5 - n` for each `n` of `subtracted` stay after sharing.
+fn fused_products(subtracted: [f64; 2]) -> usize {
+    use barb::float::{Float, Format, Operation};
+    let fused = Float {
+        format: Format::Binary64,
+        operation: Operation::MulSub,
+    };
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let [left, right] = [3.0f64, 5.0].map(|n| b.constant(Class::fixed(64), n.to_bits()));
+        let [first, second] = subtracted.map(|n| {
+            let subtracted = b.constant(Class::fixed(64), n.to_bits());
+            b.float(fused, &[left, right, subtracted])
+        });
+        let both = b.binary(Binary::Xor, first, second);
+        let both = b.convert(Class::Word, both);
+        b.ret(&[both]);
+    });
+    count(&checked(&p), |op| matches!(op, Op::Float { .. }))
+}
+
+#[test]
+fn shares_a_fused_product_only_with_an_equal_third_operand() {
+    assert_eq!(fused_products([1.0, 1.0]), 1);
+    assert_eq!(fused_products([1.0, 2.0]), 2);
+}
+
 /// `first = value OP value`, a branch whose first arm computes the same
 /// again, then the same once more after the branch.
 fn repeated_around_a_branch(op: Binary) -> Program {

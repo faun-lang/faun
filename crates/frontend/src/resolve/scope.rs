@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use super::{HashSet, Interface, LoadedModule, Symbol, Symbols, Warning, Warnings, s};
+use super::{HashMap, HashSet, Interface, LoadedModule, Symbol, Symbols, Warning, Warnings, s};
 use crate::ModuleId;
 use crate::diagnostic::ModuleSite;
 use crate::modules::TypeBinding;
@@ -9,13 +9,16 @@ use crate::modules::TypeBinding;
 pub(super) struct Scope {
     /// Read directly, these do not count as a use.
     pub(super) names: Interface,
+    /// The types that the module could import, with where each is.
+    pub(super) importable_types: HashMap<Symbol, String>,
     used: RefCell<HashSet<Symbol>>,
 }
 
 impl Scope {
-    pub(super) fn new(names: Interface) -> Self {
+    pub(super) fn new(names: Interface, importable_types: HashMap<Symbol, String>) -> Self {
         Self {
             names,
+            importable_types,
             used: RefCell::default(),
         }
     }

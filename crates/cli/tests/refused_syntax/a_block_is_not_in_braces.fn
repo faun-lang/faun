@@ -1,0 +1,12 @@
+main!(host) -> {
+  host.println!("hi")
+  host.exit!(0)
+}
+double(x) -> { x * 2 }
+increment(xs) -> xs.map(|x| { x + 1 })
+absolute(n) -> if n < 0 then { -n } else n
+largest(a, b) {
+  if a > b then a else b
+}
+point(x, y) -> {x: x y: y}
+moved(p) -> {x: 1, y = 2, *p}

@@ -1,5 +1,11 @@
 //! Dispatch Faun commands and handle their inputs and outputs.
 
+#![warn(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "`println!` panics where nothing reads it: use `output`"
+)]
+
 mod args;
 mod bundle;
 #[cfg(target_os = "linux")]
@@ -19,11 +25,12 @@ mod diagnostics;
 mod docs;
 mod emit;
 mod fetch;
+mod output;
 mod runner;
 mod stack;
 mod targets;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use args::{Command, Invocation, Reports};
@@ -34,6 +41,7 @@ use faun_frontend::platform::{DebugMode, Platform};
 use faun_frontend::{Package, Reporting};
 use faun_machine::targets::{SymbolTable, Target};
 use fetch::Fetcher;
+use output::print_line;
 use runner::Runner;
 
 /// mimalloc takes a seventh fewer instructions than the system's allocator
@@ -78,7 +86,7 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             source,
             debug,
         } => test(&source, target, debug, reports)?,
-        Command::ListPasses => emit::list_passes(),
+        Command::ListPasses => emit::list_passes()?,
         Command::Emit(command) => emit::emit(&command)?,
         Command::Bundle {
             target,
@@ -93,8 +101,7 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
 
 fn write_bundle(source: &Path, output: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
     let written = bundle::bundle(source, output, target)?;
-    println!("wrote {}", written.display());
-    Ok(())
+    print_line(format_args!("wrote {}", written.display()))
 }
 
 fn write_docs(command: &args::DocsCommand, reports: Reports) -> Result<(), Diagnostic> {
@@ -133,8 +140,10 @@ fn write_docs(command: &args::DocsCommand, reports: Reports) -> Result<(), Diagn
         },
         reports,
     )?;
-    println!("wrote {}", output.join("index.html").display());
-    Ok(())
+    print_line(format_args!(
+        "wrote {}",
+        output.join("index.html").display()
+    ))
 }
 
 fn check_package(
@@ -149,8 +158,7 @@ fn check_package(
 
 fn check(source: &Path, target: &dyn Target, reports: Reports) -> Result<(), Diagnostic> {
     check_package(source, &faun_driver::platform(target), reports)?;
-    println!("checked {}", source.display());
-    Ok(())
+    print_line(format_args!("checked {}", source.display()))
 }
 
 fn build(
@@ -161,6 +169,7 @@ fn build(
     symbols: SymbolTable,
     reports: Reports,
 ) -> Result<(), Diagnostic> {
+    runner::keep_sources(source, output)?;
     let platform = faun_driver::platform(target).with_debug(debug);
     // The debug information a target writes with symbols says where source
     // defines each function.
@@ -170,16 +179,14 @@ fn build(
     };
     let package = check_package(source, &platform, reports)?;
     let Package::Application(barb) = package else {
-        println!(
+        return print_line(format_args!(
             "checked {}, a library with no `main!` to build",
             source.display()
-        );
-        return Ok(());
+        ));
     };
     let image = faun_driver::compile_barb(*barb, target, symbols)?;
     let written = runner::write(target, &image, output)?;
-    println!("wrote {}", written.display());
-    Ok(())
+    print_line(format_args!("wrote {}", written.display()))
 }
 
 fn run(
@@ -211,8 +218,7 @@ fn test(
         faun_frontend::lower_tests_to_barb_using(source, &platform, packages, Reporting::Each)?;
     let mut tests = report_warnings(checked, reports)?;
     if tests.expectations.is_empty() {
-        println!("no expectations");
-        return Ok(());
+        return print_line("no expectations");
     }
     let barb = std::mem::take(&mut tests.barb);
     let image = faun_driver::compile_barb(barb, target, SymbolTable::Omitted)?;
@@ -221,13 +227,26 @@ fn test(
 }
 
 fn resolve_packages(source: &Path) -> Result<Packages, Diagnostic> {
-    Fetcher::new()?.resolve(source)
+    Fetcher::new()?
+        .resolve(source)
+        .map_err(|error| match file_with_suffix(source) {
+            Some(file) => error.help(format!("did you mean `{}`?", file.display())),
+            None => error,
+        })
+}
+
+/// `hello.fn` where the path given is `hello` and only the file is there.
+fn file_with_suffix(source: &Path) -> Option<PathBuf> {
+    let mut path = source.as_os_str().to_owned();
+    path.push(".fn");
+    let file = PathBuf::from(path);
+    (!source.exists() && file.is_file()).then_some(file)
 }
 
 fn fetch(source: &Path) -> Result<(), Diagnostic> {
     let mut fetcher = Fetcher::new()?;
     let packages = fetcher.resolve(source)?;
-    println!("{}", source.display());
+    print_line(source.display())?;
     for used in &packages.tree {
         let indent = "  ".repeat(used.depth + 1);
         let chosen = used
@@ -235,8 +254,10 @@ fn fetch(source: &Path) -> Result<(), Diagnostic> {
             .map(|version| format!(" (uses {version})"))
             .unwrap_or_default();
         let shown = if used.shown { " (shown above)" } else { "" };
-        println!("{indent}{}: {}{chosen}{shown}", used.name, used.written);
+        print_line(format_args!(
+            "{indent}{}: {}{chosen}{shown}",
+            used.name, used.written
+        ))?;
     }
-    println!("{} downloaded", fetcher.downloaded);
-    Ok(())
+    print_line(format_args!("{} downloaded", fetcher.downloaded))
 }

@@ -1,0 +1,21 @@
+assigned(n) -> if n = 1 then 2 else 3
+chosen(n) -> 1 if n > 0 else 2
+bound(n) -> (
+  m = 1 if n > 0 else 2
+  m
+)
+several(n) ->
+  if n == 0 then 1
+  elif n == 1 then 2
+  else 3
+clause(n)
+  if n == 0 then 1
+  elif n == 1 then 2
+  else 3
+other(n) -> n is (
+  1 then 2
+  else 3
+)
+bare(n) -> n is
+  1 then 2
+  _ then 3

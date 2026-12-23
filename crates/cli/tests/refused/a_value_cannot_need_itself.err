@@ -1,0 +1,8 @@
+error: value `ones` needs itself
+ --> a_value_cannot_need_itself.fn:1:13
+  |
+1 | ones = [1, *ones]
+  |             ^^^^
+  |
+  = note: a value is evaluated before anything can read it
+  = help: give it a parameter, since a function can call itself

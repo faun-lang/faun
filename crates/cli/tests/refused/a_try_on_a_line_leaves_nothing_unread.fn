@@ -1,0 +1,7 @@
+port : Result(Nat, [Closed]) -> Result(Nat, [Closed])
+port(opened) -> (
+  opened?
+  Ok(80)
+)
+
+main!(host) -> host.exit!(U8.wrap(port(Ok(1)).ok_or(0)))

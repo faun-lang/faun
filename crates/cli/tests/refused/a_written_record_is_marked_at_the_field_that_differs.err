@@ -8,3 +8,5 @@ error: mismatched types
   |        -----                  ^^^ expected `Nat`, found `Str`
   |        |
   |        this function needs another type
+  |
+  = help: write a numeral: `3`

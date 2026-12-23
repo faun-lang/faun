@@ -128,6 +128,27 @@ fn integer_parts_are_exact_at_every_edge() {
     );
 }
 
+/// Range analysis bounds the pattern of a small float below the mask that
+/// takes its sign off, which the pattern's own class cannot hold.
+#[test]
+fn converts_a_float_with_a_bounded_pattern() {
+    let package = Package::new(
+        "truncated-bounded-float",
+        "
+        main!(host) -> (
+          small = host.args!().size() % 3
+          host.println!(\"${F32.from_nat(small)}\")
+          host.exit!(0)
+        )
+        ",
+    );
+    for run in support::runs_with_baseline(&["x86_64-linux"]) {
+        let ran = support::faun(&run, &package.entry(), &[], b"");
+        assert_eq!(ran.status, Some(0), "{run:?}: {}", ran.stderr);
+        assert_eq!(ran.stdout, "Ok(1.0)\n");
+    }
+}
+
 /// A target without the instruction runs the definition.
 #[test]
 fn targets_without_the_instruction_run_the_definition() {

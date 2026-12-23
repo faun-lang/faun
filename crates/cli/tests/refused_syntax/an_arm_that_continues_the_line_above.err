@@ -1,0 +1,17 @@
+error: this pattern cannot begin a line
+ --> an_arm_that_continues_the_line_above.fn:3:3
+  |
+3 |   -1 then 1
+  |   ^^
+  |
+  = note: a line that begins with `-` continues the one above
+  = help: group it: `(-1) then …`
+
+error: this pattern cannot begin a line
+ --> an_arm_that_continues_the_line_above.fn:8:3
+  |
+8 |   ==m then 1
+  |   ^^^
+  |
+  = note: a line that begins with `==` continues the one above
+  = help: compare in a guard: `x if x == m then …`

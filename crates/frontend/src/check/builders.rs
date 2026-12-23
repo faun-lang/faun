@@ -5,6 +5,7 @@
 //! not take three arguments, is reported here as the builder's.
 
 use super::{Advised, Checker, ModuleId, PassError, Symbol, Ty, View, counted, h, show};
+use crate::diagnostic::with_article;
 
 impl Checker<'_> {
     /// A builder's field that does not fit the parameter its function
@@ -29,11 +30,16 @@ impl Checker<'_> {
                 "the function",
             ),
         };
-        let message = format!("field `{field}` is a `{found}`, not a `{expected}`");
+        let message = format!(
+            "field `{field}` is {}, not {}",
+            with_article(&found),
+            with_article(&expected)
+        );
         PassError::at(module, argument.span, message)
             .label(format!("expected `{expected}`"))
             .note(format!(
-                "`{called}` is passed each field, so each must be a `{expected}`"
+                "`{called}` is passed each field, so each must be {}",
+                with_article(&expected)
             ))
     }
 

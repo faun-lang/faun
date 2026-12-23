@@ -1,0 +1,3 @@
+ones = [1, *ones]
+
+export {ones}

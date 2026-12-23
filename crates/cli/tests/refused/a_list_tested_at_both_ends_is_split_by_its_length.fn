@@ -1,0 +1,9 @@
+# `[False]` alone is left out: its one element is both first and last.
+ends : List(Bool) -> Nat
+ends([]) -> 0
+ends([True, *]) -> 1
+ends([_, *, False]) -> 2
+ends([False, _, *]) -> 3
+ends([True]) -> 4
+
+main!(host) -> host.exit!(U8.wrap(ends([])))

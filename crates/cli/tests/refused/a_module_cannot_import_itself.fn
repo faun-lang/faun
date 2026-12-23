@@ -1,0 +1,3 @@
+import a_module_cannot_import_itself {f}
+
+f(x) -> x

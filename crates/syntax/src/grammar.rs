@@ -16,10 +16,12 @@ use super::ast::{
     HeaderValue, ImportDecl, Imported, Name, Numeral, NumeralKind, Pooled, Results, Run, Span,
     StringPart, Tree, Type, TypeField, TypeId, UnaryOp, WrittenArrow,
 };
+use super::block_line::{BlockLine, arrow_parameters};
+use super::discarded::discarded;
 use super::error::{Advised, LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
 use super::lines::{self, Grouped, Grouping, Line, MethodBlock, Read, Typed, WhereList, Written};
-use super::unexpected::{Unexpected, unclosed};
+use super::unexpected::Unexpected;
 
 type Parsed<T> = Result<T, SyntaxError>;
 
@@ -509,6 +511,9 @@ impl Parser<'_> {
                 .and_then(|line| self.line_end(enclosing).map(|()| line))
             {
                 Ok(line) => {
+                    if !follows_failure {
+                        failed_column = None;
+                    }
                     let span = self.written_since(start);
                     each(self, Some(line), span);
                 }
@@ -516,7 +521,11 @@ impl Parser<'_> {
                     failures += 1;
                     if !follows_failure {
                         failed_column = Some(self.row_column(start));
-                        self.errors.push(self.mistake_on_row(error));
+                        // The lines of an unclosed block are read again as
+                        // the file's own.
+                        self.errors.retain(|earlier| earlier.span != error.span);
+                        let mistake = self.mistake_on_row(error);
+                        self.errors.push(mistake);
                     }
                     self.recover(start, marks, failures, enclosing);
                     let span = self.written_since(start);
@@ -626,13 +635,16 @@ impl Parser<'_> {
         match self.peek() {
             Kind::Colon => {
                 self.bump();
-                Ok(Line::Typed(head, self.typed()?))
+                let typed = self.typed()?;
+                self.no_value_after(head)?;
+                Ok(Line::Typed(head, typed))
             }
             Kind::KwIf | Kind::Arrow => self.clause(head),
             Kind::Eq => {
                 self.bump();
                 let value = self.expr()?;
                 self.no_binding_after()?;
+                self.no_arrow_after(head, value)?;
                 Ok(Line::Value { head, value })
             }
             // `a.add : …` on its own line is a constraint after a line that
@@ -746,11 +758,13 @@ impl Parser<'_> {
             self.expect(Kind::Arrow, "`->`")?;
             let body = self.expr()?;
             if self.peek() == Kind::KwIf {
-                return Err(SyntaxError::new(
-                    self.current.span(),
-                    "this condition is after the clause's result",
-                )
-                .help("write the result that needs no condition last, after `else`"));
+                return Err(self.unexpected().known_mistake().unwrap_or_else(|| {
+                    SyntaxError::new(
+                        self.current.span(),
+                        "this condition is after the clause's result",
+                    )
+                    .help("write the result that needs no condition last, after `else`")
+                }));
             }
             Results::unguarded(body)
         };
@@ -851,6 +865,36 @@ impl Parser<'_> {
             }));
         }
         Ok(())
+    }
+
+    /// A value written `(a, b) -> …`, as another language's lambda.
+    fn no_arrow_after(&self, head: ExprId, value: ExprId) -> Parsed<()> {
+        if self.peek() != Kind::Arrow || !matches!(self.tree[head].kind, ExprKind::Name(_)) {
+            return Ok(());
+        }
+        let Some(parameters) = arrow_parameters(&self.tree, value, self.source) else {
+            return Ok(());
+        };
+        let name = self.tree[head].span.text(self.source);
+        Err(SyntaxError::new(
+            self.tree[value].span,
+            format!("function `{name}` needs its parameters beside its name"),
+        )
+        .help(format!("write `{name}({parameters}) -> …`")))
+    }
+
+    fn no_value_after(&self, head: ExprId) -> Parsed<()> {
+        if self.peek() != Kind::Eq || !matches!(self.tree[head].kind, ExprKind::Name(_)) {
+            return Ok(());
+        }
+        let name = self.tree[head].span.text(self.source);
+        Err(SyntaxError::new(
+            self.current.span(),
+            format!("signature `{name}` cannot have a value"),
+        )
+        .help(format!(
+            "write the value on its own line, below the signature: `{name} = …`"
+        )))
     }
 
     /// After a leading `if` and its condition, `return` makes the line an
@@ -1588,6 +1632,15 @@ impl Parser<'_> {
         let short = written.iter().all(|text| !text.contains('\n'))
             && written.iter().map(|text| text.len()).sum::<usize>() <= 48;
         let [a, b, c] = if short { written } else { ["a", "b", "c"] };
+        if is_ordering(before) && is_ordering(op) {
+            // A `Bool` has no order, so neither grouping could be meant.
+            return SyntaxError::late(
+                LateCheck::Unordered,
+                token.span(),
+                format!("`{second}` cannot compare the result of `{first}`"),
+            )
+            .help(format!("write `{a} {first} {b} & {b} {second} {c}`"));
+        }
         let grouped = format!("`({a} {first} {b}) {second} {c}`");
         // A shift takes one operand on its right, so a run of one shift
         // groups one way.
@@ -1705,6 +1758,7 @@ impl Parser<'_> {
             _ => {}
         }
         let member = self.any_name()?;
+        self.not_an_exponent(before, value, member)?;
         let start = self.tree[value].span;
         if self.peek() != Kind::CallParen {
             return Ok(self.add(
@@ -1724,6 +1778,29 @@ impl Parser<'_> {
                 arguments,
             },
         ))
+    }
+
+    /// `1.e5` reads the member `e5` of `1`, which no numeral has.
+    fn not_an_exponent(&self, before: Kind, value: ExprId, member: Token) -> Parsed<()> {
+        let digits = member.text(self.source).strip_prefix(['e', 'E']);
+        let is_exponent = digits
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+        let Expr { span, kind } = self.tree[value];
+        if !is_exponent
+            || before != Kind::Number
+            || !matches!(kind, ExprKind::Number(_))
+            || span.end + 1 != member.start
+        {
+            return Ok(());
+        }
+        let whole = span.text(self.source);
+        let exponent = member.text(self.source);
+        Err(SyntaxError::late(
+            LateCheck::Literal,
+            span.through(member.span()),
+            "this decimal needs a digit after its `.`",
+        )
+        .help(format!("write `{whole}.0{exponent}`")))
     }
 
     /// The record after `.` is checked to be one without a base once the
@@ -1918,7 +1995,9 @@ impl Parser<'_> {
         if next != Kind::KwElse
             && (next.is_closing() || matches!(next, Kind::Eof | Kind::Comma) || self.breaks_line())
         {
-            return Err(needs_else(first));
+            self.note("`else`");
+            let foreign = self.unexpected().known_mistake();
+            return Err(foreign.unwrap_or_else(|| needs_else(first)));
         }
         let otherwise = self.expect(Kind::KwElse, "`else`")?;
         let no = self.last_result(otherwise, Case::Value)?;
@@ -1961,7 +2040,11 @@ impl Parser<'_> {
     fn parenthesized(&mut self) -> Parsed<ExprId> {
         let is_match = self.at > 0 && self.tokens[self.at - 1].kind == Kind::KwIs;
         let open = self.bump();
+        let begins_block = !is_match && self.breaks_line();
         let first = self.statement()?;
+        if begins_block {
+            self.not_a_definition(open, first)?;
+        }
         match self.peek() {
             Kind::Comma => {
                 let first = value_of(&self.tree, first, "this tuple")
@@ -1971,15 +2054,7 @@ impl Parser<'_> {
             // `->` is here so that the arm can say it needs `then`. Only
             // `is` takes arms with guards: elsewhere an `if` begins a line.
             Kind::KwThen | Kind::KwReturn | Kind::Arrow => {
-                // A line beginning `return` goes on with the one before.
-                if self.peek() == Kind::KwReturn && self.breaks_line() {
-                    return Err(SyntaxError::late(
-                        LateCheck::LineAsMember,
-                        self.current.span(),
-                        "this `return` needs a condition",
-                    )
-                    .help("remove `return`: a body returns its last value"));
-                }
+                self.not_a_bare_return()?;
                 let first = value_of(&self.tree, first, "this arm's pattern")?;
                 self.arms(open, first)
             }
@@ -2001,6 +2076,19 @@ impl Parser<'_> {
         }
     }
 
+    /// A line beginning `return` goes on with the one before.
+    fn not_a_bare_return(&self) -> Parsed<()> {
+        if self.peek() != Kind::KwReturn || !self.breaks_line() {
+            return Ok(());
+        }
+        Err(SyntaxError::late(
+            LateCheck::LineAsMember,
+            self.current.span(),
+            "this `return` needs a condition",
+        )
+        .help("remove `return`: a body returns its last value"))
+    }
+
     fn arms(&mut self, open: Token, first: ExprId) -> Parsed<ExprId> {
         let mark = self.stacks.arms.len();
         let arm = self.arm(first)?;
@@ -2012,6 +2100,13 @@ impl Parser<'_> {
                     "this condition needs a pattern before it",
                 )
                 .help("write the pattern on the same line: `pattern if condition then …`"));
+            }
+            if self.peek() == Kind::KwElse {
+                return Err(SyntaxError::new(
+                    self.current.span(),
+                    "this `else` needs a condition before it",
+                )
+                .help("match what the other arms leave with `_`: `_ then …`"));
             }
             let pattern = self.expr()?;
             let arm = self.arm(pattern)?;
@@ -2072,15 +2167,19 @@ impl Parser<'_> {
         Ok(self.add(span, ExprKind::Tuple(members)))
     }
 
-    /// A name alone does nothing on a line before the last. With a line after
-    /// it on its row it is most likely another language's keyword or call,
-    /// `let x = 1`, so it is reported here, whatever else fails in the file.
+    /// A name or a member alone does nothing on a line before the last. With a
+    /// line after it on its row it is most likely another language's keyword or
+    /// call, `let x = 1`, so it is reported here, whatever else fails in the
+    /// file.
     fn no_name_before_line(&self) -> Parsed<()> {
         match self.stacks.statements.last() {
             Some(&Written::Value(value))
-                if matches!(self.tree[value].kind, ExprKind::Name(_)) && !self.breaks_line() =>
+                if matches!(
+                    self.tree[value].kind,
+                    ExprKind::Name(_) | ExprKind::Member(..)
+                ) && !self.breaks_line() =>
             {
-                Err(lines::discarded(&self.tree, value, self.source))
+                Err(discarded(&self.tree, value, self.source))
             }
             _ => Ok(()),
         }
@@ -2091,6 +2190,8 @@ impl Parser<'_> {
         self.stacks.statements.push(first);
         while self.next_line() {
             self.no_name_before_line()?;
+            let last = *self.stacks.statements.last().expect("a block has a line");
+            self.not_a_definition(open, last)?;
             let start = self.at;
             let statement = self.statement()?;
             if !matches!(statement, Written::Value(_)) {
@@ -2098,17 +2199,27 @@ impl Parser<'_> {
             }
             self.stacks.statements.push(statement);
         }
-        // A clause's `->` and a signature's `:` never appear inside a block,
-        // so this block was never closed and ran into the next item.
-        if matches!(self.peek(), Kind::Arrow | Kind::Colon) {
-            return Err(unclosed(open, self.source));
-        }
+        let last = *self.stacks.statements.last().expect("a block has a line");
+        self.not_a_definition(open, last)?;
         self.note("a new line");
         let close = self.expect(Kind::RParen, "`)`")?;
         let lines =
             lines::statements(&mut self.tree, &self.stacks.statements[mark..], self.source)?;
         self.stacks.statements.truncate(mark);
         Ok(self.add(open.span().through(close.span()), ExprKind::Block(lines)))
+    }
+
+    /// Only a file or a type contains definitions, so one read as a block's
+    /// line is reported as itself.
+    fn not_a_definition(&self, open: Token, read: Written) -> Parsed<()> {
+        let line = BlockLine {
+            tree: &self.tree,
+            source: self.source,
+            open,
+            read,
+            rest: &self.tokens[self.at..],
+        };
+        line.definition().map_or(Ok(()), Err)
     }
 
     fn string(&mut self) -> Parsed<ExprId> {
@@ -2444,16 +2555,14 @@ enum Operand {
 
 /// A binding and an early-return line may appear only as a block's lines.
 fn value_of(tree: &Tree, line: Written, what: &str) -> Parsed<ExprId> {
-    let (span, found) = match line {
+    let found = match line {
         Written::Value(value) => return Ok(value),
-        Written::Binding { pattern, value } => {
-            (tree[pattern].span.through(tree[value].span), "a binding")
-        }
-        Written::Else { span, .. } | Written::If { span, .. } => (span, "an early return"),
+        Written::Binding { .. } => "a binding",
+        Written::Else { .. } | Written::If { .. } => "an early return",
     };
     Err(SyntaxError::late(
         LateCheck::LineAsMember,
-        span,
+        line.span(tree),
         format!("{what} cannot contain {found}"),
     ))
 }
@@ -2553,6 +2662,13 @@ const fn combines_values(op: BinaryOp) -> bool {
             | BinaryOp::LessEqual
             | BinaryOp::Greater
             | BinaryOp::GreaterEqual
+    )
+}
+
+const fn is_ordering(op: BinaryOp) -> bool {
+    matches!(
+        op,
+        BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual
     )
 }
 

@@ -8,7 +8,9 @@ use crate::library::{LoadedWithLibrary, Types};
 use crate::packages::Packages;
 use crate::platform::DebugMode;
 use crate::{Diagnostic, Platform, ResolvedProgram, WithWarnings};
-use crate::{check, declarations, derive, exhaustive, hir, host, typed, unused_definitions};
+use crate::{
+    check, circular_values, declarations, derive, exhaustive, hir, host, typed, unused_definitions,
+};
 
 /// Typed definitions and the source and symbol tables needed to inspect them.
 #[derive(Debug)]
@@ -137,6 +139,7 @@ pub(crate) fn check_program(
     types: Types,
 ) -> Result<Types, Diagnostic> {
     let declarations = declarations::normalize(program);
+    cx.report(circular_values::check(&declarations, &cx.symbols))?;
     let derived = derive::requested(declarations, cx)?;
     let Types {
         environment,
@@ -175,6 +178,27 @@ mod tests {
         let lowered = crate::lower_checked(checked, &platform).unwrap();
         assert!(matches!(lowered.output, crate::Package::Application(_)));
         assert!(lowered.warnings.is_empty());
+    }
+
+    /// A search that split every column would not end.
+    #[test]
+    fn covers_many_columns_whose_rows_each_test_one() {
+        const COLUMNS: usize = 40;
+        let row = |tested: Option<usize>| {
+            let patterns: Vec<_> = (0..COLUMNS)
+                .map(|column| match tested {
+                    Some(tested) if tested == column => "True",
+                    Some(_) => "_",
+                    None => "False",
+                })
+                .collect();
+            format!("any({}) -> 1\n", patterns.join(", "))
+        };
+        let rows: String = (0..COLUMNS).map(Some).chain([None]).map(row).collect();
+        let types = ["Bool"; COLUMNS].join(", ");
+        let files = Scratch::new("columns");
+        let entry = files.write("lib.fn", &format!("any : ({types}) -> Nat\n{rows}"));
+        analyze_package(&entry, &crate::test_platform(), Packages::default()).unwrap();
     }
 
     #[test]

@@ -1,0 +1,7 @@
+error: this module cannot import itself
+ --> a_module_cannot_import_itself.fn:1:1
+  |
+1 | import a_module_cannot_import_itself {f}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: remove this import

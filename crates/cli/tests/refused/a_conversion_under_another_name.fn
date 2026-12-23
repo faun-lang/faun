@@ -1,0 +1,8 @@
+f : Int -> Nat
+f(i) -> i.to_nat()
+
+g : Nat -> F64
+g(n) -> n.to_f64()
+
+h : List(Nat) -> Nat
+h(xs) -> xs.to_nat()

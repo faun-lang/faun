@@ -1,0 +1,31 @@
+error: this block cannot contain a signature
+ --> a_block_contains_no_signature.fn:2:3
+  |
+2 |   m : Nat
+  |   ^
+  |
+  = help: remove it: the types of a block's names are inferred
+
+error: this binding cannot have a type
+ --> a_block_contains_no_signature.fn:8:5
+  |
+8 |   k : Nat = m * 2
+  |     ^^^^^
+  |
+  = help: remove the type: `k = …`
+
+error: this block cannot contain a type's definition
+  --> a_block_contains_no_signature.fn:13:3
+   |
+13 |   Color : [Red, Green]
+   |   ^^^^^
+   |
+   = help: define the type outside the block
+
+error: signature `limit` cannot have a value
+  --> a_block_contains_no_signature.fn:16:13
+   |
+16 | limit : Nat = 5
+   |             ^
+   |
+   = help: write the value on its own line, below the signature: `limit = …`

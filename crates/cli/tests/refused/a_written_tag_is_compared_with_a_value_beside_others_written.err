@@ -1,0 +1,31 @@
+error: `[Done, Failed]` has no tag `Dnoe`
+ --> a_written_tag_is_compared_with_a_value_beside_others_written.fn:4:24
+  |
+4 | in_a_list(n) -> [Late, Dnoe] == [Done, status(n)]
+  |                        ^^^^
+  |
+  = help: did you mean `Done`?
+
+error: `[Done, Failed]` has no tag `Dnoe`
+ --> a_written_tag_is_compared_with_a_value_beside_others_written.fn:6:25
+  |
+6 | in_a_tuple(n) -> (Late, Dnoe) == (Done, status(n))
+  |                         ^^^^
+  |
+  = help: did you mean `Done`?
+
+error: `[Done, Failed]` has no tag `Dnoe`
+ --> a_written_tag_is_compared_with_a_value_beside_others_written.fn:8:29
+  |
+8 | in_a_tag(n) -> Error((Late, Dnoe)) == Error((Done, status(n)))
+  |                             ^^^^
+  |
+  = help: did you mean `Done`?
+
+error: `[Done, Failed]` has no tag `Dnoe`
+  --> a_written_tag_is_compared_with_a_value_beside_others_written.fn:10:28
+   |
+10 | beyond_a_rest(n) -> [Done, Dnoe] == [Done, *[status(n)]]
+   |                            ^^^^
+   |
+   = help: did you mean `Done`?
