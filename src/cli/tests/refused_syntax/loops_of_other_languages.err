@@ -22,4 +22,20 @@ error: unknown keyword `for`
 13 | doubled(xs) -> [x * 2 for x in xs]
    |                       ^^^
    |
-   = help: call a list's method: `xs.map(|x| …)`
+   = help: call a list's method: `xs.map(|x| x * 2)`
+
+error: unknown keyword `for`
+  --> loops_of_other_languages.fn:14:21
+   |
+14 | large(xs) -> [x * 2 for x in xs if x > 2]
+   |                     ^^^
+   |
+   = help: call a list's method: `xs.keep_if(|x| x > 2).map(|x| x * 2)`
+
+error: unknown keyword `for`
+  --> loops_of_other_languages.fn:15:22
+   |
+15 | counted(n) -> [i + 1 for i in range(n)]
+   |                      ^^^
+   |
+   = help: call a list's method: `List.range(n).map(|i| i + 1)`

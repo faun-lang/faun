@@ -550,7 +550,11 @@ impl Unexpected<'_> {
         let open = self
             .opener()
             .filter(|&open| self.kind_at(open) == Kind::LBracket)?;
-        let element = self.value_between(open, self.at)?;
+        let last = self.at - 1;
+        // The `for` is a name to `expression_end`, which reads past it.
+        let element = (self.expression_end(open + 1)? > last)
+            .then(|| self.translated(open + 1, last))
+            .flatten()?;
         let Loop { item, list } = self.loop_after(self.at + 1)?;
         let end = self.operand_end(self.at + 3)? + 1;
         let close = self.closing_of(open)?;
