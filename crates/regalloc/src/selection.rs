@@ -5,6 +5,7 @@
 mod addresses;
 mod constants;
 mod float_bits;
+mod in_turn;
 mod room;
 mod rounds;
 mod select;
