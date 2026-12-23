@@ -39,7 +39,7 @@ Step = [Enter(Nat), Leave(Nat)]
 leaving_order : g -> List(Nat) where Walkable(g, e)
 leaving_order(graph) -> (
   nodes = List.range(graph.node_count())
-  (_, left) = stepping(graph, nodes.map(|node| Enter(node)), unseen(graph), [])
+  (_, left) = stepping(graph, nodes.map(Enter), unseen(graph), [])
   left
 )
 
@@ -51,6 +51,6 @@ stepping(_, [], seen, left) -> (seen, left)
 stepping(graph, [Leave(node), *steps], seen, left) -> stepping(graph, steps, seen, left.append(node))
 stepping(graph, [Enter(node), *steps], seen, left) if seen.get(node).ok_or(True) then stepping(graph, steps, seen, left)
 stepping(graph, [Enter(node), *steps], seen, left) -> (
-  entering = targets(graph.edges_from(node)).map(|target| Enter(target))
+  entering = targets(graph.edges_from(node)).map(Enter)
   stepping(graph, entering.concat([Leave(node), *steps]), seen.set(node, True), left)
 )

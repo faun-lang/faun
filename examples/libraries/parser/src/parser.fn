@@ -33,8 +33,8 @@ Input : List(U8).(
   from(bytes) -> Input(bytes)
 
   # Starts a cursor over the string’s UTF-8 bytes.
-  from_str : Str -> Input
-  from_str(text) -> Input(text.to_utf8())
+  of_str : Str -> Input
+  of_str(text) -> Input(text.to_utf8())
 
   # Splits on a byte delimiter, retaining empty chunks.
   split : (Input, U8) -> Inputs
@@ -195,7 +195,7 @@ parser_example_pair(input) -> (
 )
 
 parser_example_rows : Str -> Result(List({left: Nat, middle: Nat, right: Nat}), ParserError)
-parser_example_rows(text) -> Input.from_str(text)
+parser_example_rows(text) -> Input.of_str(text)
   .lines()
   .nat()?
   .skip_byte('x')?

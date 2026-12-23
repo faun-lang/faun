@@ -286,6 +286,14 @@ impl Packages {
         self.roots.remove(path)
     }
 
+    /// The open files alone, for a package that names no URL.
+    pub(crate) fn only_open(&self) -> Self {
+        Self {
+            open: self.open.clone(),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn open_text(&self, path: &Path) -> Option<&str> {
         self.open.get(path).map(String::as_str)
     }

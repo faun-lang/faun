@@ -4,6 +4,7 @@ use super::{
 };
 use crate::ast::Arrow;
 
+use crate::check::Finish;
 use crate::check::component_bounds::RequiredBound;
 
 impl Checker<'_> {
@@ -83,7 +84,12 @@ impl Checker<'_> {
     /// Iterate methods, updates, and joins together because each can
     /// constrain the others.
     pub(in crate::check) fn settle(&mut self, marks: Marks) -> Result<(), PassError> {
-        self.settle_by(marks, Pass::Waiting, &HashSet::default())
+        let settled = self.settle_by(marks, Pass::Waiting, &HashSet::default());
+        if self.survey.is_some() {
+            self.settle_rest(marks, Finish::Binding, settled);
+            return Ok(());
+        }
+        settled
     }
 
     pub(in crate::check) fn settle_by(

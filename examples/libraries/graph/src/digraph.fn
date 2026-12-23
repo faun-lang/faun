@@ -13,13 +13,13 @@ export {DiGraph}
 DiGraph(e) : {outgoing: List(List(Edge(e))), incoming: List(List(Edge(e))), edges: Nat}.(
   # The graph of `pairs`, each `(source, target)`, over `count` nodes, or
   # more where an edge names one past them. Its edges weigh nothing.
-  from_edges : (Nat, List((Nat, Nat))) -> DiGraph(Unweighted)
-  from_edges(count, pairs) -> from_weighted_edges(count, pairs.map(unweighted))
+  of_edges : (Nat, List((Nat, Nat))) -> DiGraph(Unweighted)
+  of_edges(count, pairs) -> of_weighted_edges(count, pairs.map(unweighted))
 
   # The graph of `edges`, each `(source, target, weight)`, over `count`
   # nodes, or more where an edge names one past them.
-  from_weighted_edges : (Nat, List((Nat, Nat, e))) -> DiGraph(e)
-  from_weighted_edges(count, edges) -> (
+  of_weighted_edges : (Nat, List((Nat, Nat, e))) -> DiGraph(e)
+  of_weighted_edges(count, edges) -> (
     nodes = node_bound(count, edges)
     turned = edges.map(turned_round)
     outgoing = adjacency_of(edges, nodes)
@@ -53,5 +53,5 @@ DiGraph(e) : {outgoing: List(List(Edge(e))), incoming: List(List(Edge(e))), edge
 
   # The graph with every edge followed either way.
   undirected : DiGraph(e) -> UnGraph(e)
-  undirected(DiGraph({outgoing, *})) -> UnGraph.from_weighted_edges(outgoing.size(), arcs(outgoing))
+  undirected(DiGraph({outgoing, *})) -> UnGraph.of_weighted_edges(outgoing.size(), arcs(outgoing))
 )

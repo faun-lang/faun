@@ -13,7 +13,7 @@ use crate::pass_errors::PassErrors;
 type Methods = HashMap<Symbol, Vec<UnsignedMethod>>;
 type Monotypes = HashMap<Symbol, Ty>;
 
-struct Definitions<'a> {
+pub(super) struct Definitions<'a> {
     by_name: HashMap<Symbol, &'a n::Function>,
     unsigned: HashSet<Symbol>,
     methods: Methods,
@@ -22,19 +22,26 @@ struct Definitions<'a> {
 impl<'a> Checker<'a> {
     pub(super) fn infer(mut self) -> Result<(super::Environment, Facts), PassErrors> {
         let definitions = self.definitions();
-        let mut failures = Failures::new(&definitions.by_name, &definitions.methods, self.symbols);
-        let postponed = self.infer_unsigned(&definitions, &mut failures);
-        self.check_requirements(&definitions, postponed, &mut failures);
-        self.check_signatures(&definitions.unsigned, &mut failures);
-        if let Err(error) = self.settle_held() {
-            failures.add(error, &[], &[]);
-        }
-        failures.finish()?;
+        self.check_definitions(&definitions)?;
         let facts = self.resolve_types(&definitions.methods);
         Ok((self.env, facts))
     }
 
-    fn definitions(&self) -> Definitions<'a> {
+    pub(super) fn check_definitions(
+        &mut self,
+        definitions: &Definitions<'a>,
+    ) -> Result<(), PassErrors> {
+        let mut failures = Failures::new(&definitions.by_name, &definitions.methods, self.symbols);
+        let postponed = self.infer_unsigned(definitions, &mut failures);
+        self.check_requirements(definitions, postponed, &mut failures);
+        self.check_signatures(&definitions.unsigned, &mut failures);
+        if let Err(error) = self.settle_held() {
+            failures.add(error, &[], &[]);
+        }
+        failures.finish()
+    }
+
+    pub(super) fn definitions(&self) -> Definitions<'a> {
         let definitions: HashMap<_, _> = self
             .program
             .functions
@@ -75,7 +82,7 @@ impl<'a> Checker<'a> {
         self.untyped = Untyped::new(methods);
         for component in components(by_name, unsigned, methods, &required, self.symbols) {
             let functions: Vec<_> = component.iter().map(|name| by_name[name]).collect();
-            if functions.iter().any(|it| failures.uses_broken(it)) {
+            if self.survey.is_none() && functions.iter().any(|it| failures.uses_broken(it)) {
                 failures.add_broken(&component);
                 continue;
             }
@@ -133,7 +140,8 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let site = self.env.defined[&function.name];
-            if failures.has_signature(site) || failures.uses_broken(function) {
+            let is_explained = failures.has_signature(site) || failures.uses_broken(function);
+            if self.survey.is_none() && is_explained {
                 continue;
             }
             let start = self.work.pending_methods.len();
@@ -152,6 +160,7 @@ impl<'a> Checker<'a> {
     }
 
     fn reset_work(&mut self) {
+        self.observe_types();
         self.work = super::InferenceWork::default();
         self.names.variables.clear();
     }
@@ -405,6 +414,7 @@ impl<'a> Checker<'a> {
                     .collect()
             })
             .unwrap_or_default();
+        self.observe_signature();
         self.work.signature = function.signature.as_ref();
         self.work.block = function.owner;
         for clause in &function.clauses {

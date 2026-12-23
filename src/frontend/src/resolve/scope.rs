@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 
+use super::uses::{Meaning, Recorder};
 use super::{HashMap, HashSet, Interface, LoadedModule, Symbol, Symbols, Warning, Warnings, s};
 use crate::ModuleId;
 use crate::diagnostic::ModuleSite;
@@ -12,6 +13,8 @@ pub(super) struct Scope {
     /// The types that the module could import, with where each is.
     pub(super) importable_types: HashMap<Symbol, String>,
     used: RefCell<HashSet<Symbol>>,
+    /// Present only where an editor asks what names mean.
+    recorder: Option<RefCell<Recorder>>,
 }
 
 impl Scope {
@@ -20,17 +23,41 @@ impl Scope {
             names,
             importable_types,
             used: RefCell::default(),
+            recorder: None,
         }
     }
 
-    pub(super) fn use_value(&self, spelling: Symbol) -> Option<Symbol> {
-        self.used.borrow_mut().insert(spelling);
-        self.names.values.get(&spelling).copied()
+    pub(super) fn recording(mut self) -> Self {
+        self.recorder = Some(RefCell::default());
+        self
     }
 
-    pub(super) fn use_type(&self, spelling: Symbol) -> Option<&TypeBinding> {
+    pub(super) const fn is_recorded(&self) -> bool {
+        self.recorder.is_some()
+    }
+
+    pub(super) fn record(&self, add: impl FnOnce(&mut Recorder)) {
+        if let Some(recorder) = &self.recorder {
+            add(&mut recorder.borrow_mut());
+        }
+    }
+
+    pub(super) fn into_recorder(self) -> Option<Recorder> {
+        self.recorder.map(RefCell::into_inner)
+    }
+
+    pub(super) fn use_value(&self, name: s::Name, spelling: Symbol) -> Option<Symbol> {
         self.used.borrow_mut().insert(spelling);
-        self.names.types.get(&spelling)
+        let value = self.names.values.get(&spelling).copied()?;
+        self.record(|recorder| recorder.name(name, Meaning::Value(value)));
+        Some(value)
+    }
+
+    pub(super) fn use_type(&self, name: s::Name, spelling: Symbol) -> Option<&TypeBinding> {
+        self.used.borrow_mut().insert(spelling);
+        let binding = self.names.types.get(&spelling)?;
+        self.record(|recorder| recorder.name(name, Meaning::Type(binding.canonical)));
+        Some(binding)
     }
 
     pub(super) fn use_constructors(&self, spelling: Symbol) -> Option<&[Symbol]> {

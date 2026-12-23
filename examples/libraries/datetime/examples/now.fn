@@ -22,7 +22,7 @@ main!(host) -> (
     host.exit!(2)
   )
   names = args.drop_if(.starts_with("--dir="))
-  dirs = args.keep_if(|arg| arg.starts_with("--dir=")).map(|arg| arg.drop_prefix("--dir="))
+  dirs = args.keep_if(.starts_with("--dir=")).map(.drop_prefix("--dir="))
   found = opened!(host, dirs)
   status = shown!(host, found, host.wall_clock.now!(), names)
   host.exit!(status)
@@ -49,6 +49,6 @@ shown!(host, Ok(db), now, names) -> (
 described : (Result(TimeZone, _), Timestamp, Str) -> Str
 described(Ok(tz), now, _) -> Zoned.new(now, tz)
   .set_error(MissingField("%Y"))
-  .try_map(|zoned| zoned.format("%Y-%m-%d %H:%M:%S %Z (%:z)  ").map(|text| text.concat(zoned.to_rfc9557())))
+  .try_map(|zoned| zoned.format("%Y-%m-%d %H:%M:%S %Z (%:z)  ").map(.concat(zoned.to_rfc9557())))
   .ok_or("out of range")
 described(Error(error), _, name) -> "${name}: ${error}"

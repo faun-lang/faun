@@ -11,10 +11,19 @@ impl ClauseResolver<'_> {
         &mut self,
         pattern: s::PatternId,
     ) -> Result<h::Pattern, PassError> {
-        if let Some(span) = named_whole(self.tree, pattern) {
-            return Err(error(self.module, span, ResolveError::BindingNamesWhole));
+        let resolved = match named_whole(self.tree, pattern) {
+            Some(span) => Err(error(self.module, span, ResolveError::BindingNamesWhole)),
+            None => self.total_pattern(pattern),
+        };
+        self.or_wild(resolved)
+    }
+
+    /// `_` in place of a pattern in error, where uses are recorded.
+    fn or_wild(&self, resolved: Result<h::Pattern, PassError>) -> Result<h::Pattern, PassError> {
+        match resolved {
+            Err(_) if self.scope.is_recorded() => Ok(h::Pattern::Wild),
+            resolved => resolved,
         }
-        self.total_pattern(pattern)
     }
 
     /// Bindings and lambda parameters must always match, so they cannot use
@@ -34,7 +43,8 @@ impl ClauseResolver<'_> {
 
     pub(super) fn pattern(&mut self, pattern: s::PatternId) -> Result<h::Pattern, PassError> {
         let tree = self.tree;
-        self.pattern_written(&tree[pattern])
+        let resolved = self.pattern_written(&tree[pattern]);
+        self.or_wild(resolved)
     }
 
     /// See [`Self::pattern`].
@@ -138,7 +148,7 @@ impl ClauseResolver<'_> {
                 // A word no constructor owns is structural.
                 Ok(match self.scope.use_constructors(spelling) {
                     Some(candidates) => {
-                        h::Pattern::Constructor(self.owned(name.0, spelling, candidates)?, fields)
+                        h::Pattern::Constructor(self.owned(*name, spelling, candidates)?, fields)
                     }
                     None if capitalised(name.text(self.source)) => {
                         h::Pattern::Tag(spelling, fields)

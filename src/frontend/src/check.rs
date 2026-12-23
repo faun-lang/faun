@@ -158,6 +158,7 @@ mod pending;
 mod precedence;
 mod private_fields;
 mod render;
+mod survey;
 mod ty;
 mod unify;
 mod unimported;
@@ -168,6 +169,9 @@ use component_bounds::{ComponentUse, RequiredBound};
 use components::{RequiredMembers, binary_member, components, names_used, unary_member};
 use joins::{Join, JoinConstraint, JoinKind, PendingJoinInput};
 use render::{TypeNames, TypePair, show, show_pair};
+use survey::Survey;
+pub use survey::{Member, Surveyed};
+pub(crate) use survey::{Selected, survey};
 
 /// `ty` as a program writes it.
 pub(crate) fn written(ty: Ty, symbols: &Symbols) -> String {
@@ -333,7 +337,7 @@ pub(crate) fn type_check_after(
     let dbg_shown = cx.host.as_ref().and_then(|host| host.dbg_shown);
     cx.report(effects::check(&program, &cx.symbols, dbg_shown))?;
 
-    let checker = cx.report(Checker::declare_program(
+    let (checker, errors) = Checker::declare_program(
         environment,
         &program,
         earlier,
@@ -341,7 +345,9 @@ pub(crate) fn type_check_after(
         &cx.prelude,
         &cx.sites,
         &cx.package,
-    ))?;
+    );
+    cx.report(errors.finish())?;
+    cx.report(checker.validate_literal_protocols(&program))?;
     let inferred = checker.infer().map_err(|errors| {
         errors.map(|error| {
             let text = cx.source(error.at.module).text();
@@ -776,6 +782,8 @@ struct Checker<'a> {
     untyped: Untyped,
     names: TypeNames<'a>,
     work: InferenceWork<'a>,
+    /// Present only in a survey, which errors do not stop.
+    survey: Option<Survey>,
 }
 
 #[derive(Default)]

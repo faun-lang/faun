@@ -37,7 +37,7 @@ opening!(files, [name, *names]) -> (
 writing! : List((Str, OutputFile)) => Nat
 writing!([]) -> 0
 writing!([(name, file), *opened]) -> (
-  wrote = close_after!(file, |output| output.write!("${name}\n".to_utf8()))
+  wrote = close_after!(file, .write!("${name}\n".to_utf8()))
   others = writing!(opened)
   if wrote.is_ok() then others + 1 else others
 )
@@ -53,6 +53,6 @@ echoed!(host, [name, *names]) -> (
 # What `name` holds, or nothing where it cannot be opened or read.
 read_back! : (Files, Str) => List(U8)
 read_back!(files, name) -> files.open!(name) is (
-  Ok(file) then close_after!(file, |input| input.read_all!()).ok_or([])
+  Ok(file) then close_after!(file, .read_all!()).ok_or([])
   Error(_) then []
 )

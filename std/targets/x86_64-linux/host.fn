@@ -107,7 +107,7 @@ Host : {
   run! : (Host, {args: List(List(U8))} -> a) => [] where Printable(a)
   run!(host, app) -> (
     args = host.args!()
-    host.exit!(finish!(host.stdout, app({args: args})))
+    host.exit!(finish!(host.stdout, app({args})))
   )
 
   # Runs the app with the command-line arguments, prints the value in its `Ok`
@@ -120,7 +120,7 @@ Host : {
     Printable(e)
   try_run!(host, app) -> (
     args = host.args!()
-    host.exit!(try_finish!(host.stdout, host.stderr, app({args: args})))
+    host.exit!(try_finish!(host.stdout, host.stderr, app({args})))
   )
 
   # Reads standard input to the end and passes the bytes and command-line

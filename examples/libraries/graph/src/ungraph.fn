@@ -10,13 +10,13 @@ export {UnGraph}
 UnGraph(e) : {adjacency: List(List(Edge(e))), given: List((Nat, Nat, e))}.(
   # The graph of `pairs`, each `(one end, other end)`, over `count` nodes, or
   # more where an edge names one past them. Its edges weigh nothing.
-  from_edges : (Nat, List((Nat, Nat))) -> UnGraph(Unweighted)
-  from_edges(count, pairs) -> from_weighted_edges(count, pairs.map(unweighted))
+  of_edges : (Nat, List((Nat, Nat))) -> UnGraph(Unweighted)
+  of_edges(count, pairs) -> of_weighted_edges(count, pairs.map(unweighted))
 
   # The graph of `edges`, each `(one end, other end, weight)`, over `count`
   # nodes, or more where an edge names one past them.
-  from_weighted_edges : (Nat, List((Nat, Nat, e))) -> UnGraph(e)
-  from_weighted_edges(count, edges) -> (
+  of_weighted_edges : (Nat, List((Nat, Nat, e))) -> UnGraph(e)
+  of_weighted_edges(count, edges) -> (
     nodes = node_bound(count, edges)
     ends = edges.flat_map(both_ways)
     adjacency = adjacency_of(ends, nodes)

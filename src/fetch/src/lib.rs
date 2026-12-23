@@ -25,14 +25,20 @@ const REDIRECTS: usize = 3;
 /// left.
 const STALE: Duration = Duration::from_hours(24);
 
-pub(crate) struct Fetcher {
+#[derive(Debug)]
+pub struct Fetcher {
     root: PathBuf,
     agent: ureq::Agent,
     unpacked: u64,
-    pub(crate) downloaded: usize,
+    /// How many packages were not in the cache already.
+    pub downloaded: usize,
 }
 
-fn cache_directory() -> Option<PathBuf> {
+/// The folder this user's packages are downloaded to.
+///
+/// # Errors
+/// Reports that the environment names no folder for a cache.
+pub fn cache_directory() -> Result<PathBuf, Diagnostic> {
     let directory = |name: &str| {
         std::env::var_os(name)
             .filter(|value| !value.is_empty())
@@ -46,20 +52,56 @@ fn cache_directory() -> Option<PathBuf> {
             .or_else(|| directory("HOME").map(|home| home.join(".cache")))
             .map(|cache| cache.join("faun"))
     };
-    directory("FAUN_CACHE").or_else(user_cache)
+    directory("FAUN_CACHE").or_else(user_cache).ok_or_else(|| {
+        Diagnostic::new("unknown cache directory")
+            .note(if cfg!(windows) {
+                "`LOCALAPPDATA` is not set"
+            } else {
+                "neither `XDG_CACHE_HOME` nor `HOME` is set"
+            })
+            .help("set `FAUN_CACHE` to a directory")
+    })
+}
+
+/// The packages downloaded already. An editor opens folders its user may not
+/// trust, and asks again at each edit, so it downloads nothing.
+#[derive(Debug)]
+pub struct Downloaded {
+    root: PathBuf,
+}
+
+impl Downloaded {
+    /// Those under a [`cache_directory`].
+    #[must_use]
+    pub const fn under(root: PathBuf) -> Self {
+        Self { root }
+    }
+}
+
+impl Fetch for Downloaded {
+    fn fetch(&mut self, url: &PackageUrl) -> Result<PathBuf, Diagnostic> {
+        downloaded(&self.root, url).ok_or_else(|| {
+            Diagnostic::new(format!("package `{}` is not downloaded", url.written))
+                .help("run `faun fetch` to download it")
+        })
+    }
+}
+
+/// Where the package at `url` is in the cache at `root`.
+fn cached(root: &Path, url: &PackageUrl) -> PathBuf {
+    root.join("packages").join(url.hash_text())
+}
+
+fn downloaded(root: &Path, url: &PackageUrl) -> Option<PathBuf> {
+    let directory = cached(root, url);
+    directory.join("main.fn").is_file().then_some(directory)
 }
 
 impl Fetcher {
-    pub(crate) fn new() -> Result<Self, Diagnostic> {
-        let root = cache_directory().ok_or_else(|| {
-            Diagnostic::new("unknown cache directory")
-                .note(if cfg!(windows) {
-                    "`LOCALAPPDATA` is not set"
-                } else {
-                    "neither `XDG_CACHE_HOME` nor `HOME` is set"
-                })
-                .help("set `FAUN_CACHE` to a directory")
-        })?;
+    /// # Errors
+    /// Reports that the environment names no folder for a cache.
+    pub fn new() -> Result<Self, Diagnostic> {
+        let root = cache_directory()?;
         let agent = ureq::Agent::config_builder()
             .max_redirects(0)
             .http_status_as_error(false)
@@ -73,7 +115,11 @@ impl Fetcher {
         })
     }
 
-    pub(crate) fn resolve(&mut self, source: &Path) -> Result<Packages, Diagnostic> {
+    /// Fetches what the package at `source` depends on.
+    ///
+    /// # Errors
+    /// Reports a package that cannot be read, downloaded or unpacked.
+    pub fn resolve(&mut self, source: &Path) -> Result<Packages, Diagnostic> {
         packages::resolve(source, self)
     }
 
@@ -205,8 +251,7 @@ fn extract(bundle: &[u8], staging: &Path) -> Result<u64, String> {
 
 impl Fetch for Fetcher {
     fn fetch(&mut self, url: &PackageUrl) -> Result<PathBuf, Diagnostic> {
-        let directory = self.root.join("packages").join(url.hash_text());
-        if directory.join("main.fn").is_file() {
+        if let Some(directory) = downloaded(&self.root, url) {
             return Ok(directory);
         }
         let bytes = self.download(&url.written)?;
@@ -221,6 +266,7 @@ impl Fetch for Fetcher {
                 packages::base58(hash.as_bytes())
             )));
         }
+        let directory = cached(&self.root, url);
         self.unpack(&bytes, &directory, &url.written)?;
         self.downloaded += 1;
         Ok(directory)
@@ -306,5 +352,22 @@ mod tests {
         assert!(is_allowed_redirect("http://localhost:8000/y"));
         assert!(!is_allowed_redirect("http://example.com/y"));
         assert!(is_allowed_redirect("https://example.com/y"));
+    }
+
+    #[test]
+    fn finds_only_what_is_downloaded() {
+        let root = std::env::temp_dir().join(format!("faun-fetch-{}", std::process::id()));
+        let hash = packages::base58(blake3::hash(b"shapes").as_bytes());
+        let url = format!("https://example.com/shapes/1.0.0/{hash}.tar.zst");
+        let url = PackageUrl::parse(&url).unwrap();
+        let mut packages = Downloaded::under(root.clone());
+        let error = packages.fetch(&url).unwrap_err();
+        assert!(error.message.ends_with("is not downloaded"), "{error}");
+
+        let directory = root.join("packages").join(hash);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("main.fn"), "package {}\n").unwrap();
+        assert_eq!(packages.fetch(&url).unwrap(), directory);
+        fs::remove_dir_all(root).unwrap();
     }
 }

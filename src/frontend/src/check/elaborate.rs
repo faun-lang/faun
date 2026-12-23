@@ -241,6 +241,7 @@ impl Elaborator<'_> {
                 h::ExprKind::Associated(..) => {
                     t::ExprKind::Method(self.target(site, MemberAccess::Call), Vec::new())
                 }
+                h::ExprKind::Hole => unreachable!("a survey is not elaborated"),
                 h::ExprKind::Number(_) | h::ExprKind::Character(_) | h::ExprKind::Decimal(..) => {
                     unreachable!("every numeral was elaborated or deferred")
                 }

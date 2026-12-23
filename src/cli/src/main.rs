@@ -24,7 +24,6 @@ mod census {
 mod diagnostics;
 mod docs;
 mod emit;
-mod fetch;
 mod output;
 mod runner;
 mod stack;
@@ -36,12 +35,12 @@ use std::process::ExitCode;
 use args::{Command, Invocation, Reports};
 use diagnostics::{report_diagnostic, report_tests, report_warnings};
 use faun_driver::Ran;
+use faun_fetch::Fetcher;
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::packages::Packages;
 use faun_frontend::platform::{DebugMode, Platform};
 use faun_frontend::{Package, Reporting, Selection};
 use faun_machine::targets::{SymbolTable, Target};
-use fetch::Fetcher;
 use output::print_line;
 use runner::Runner;
 

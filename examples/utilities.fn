@@ -2,7 +2,7 @@ increment : Nat -> Nat
 increment(n) -> n + 1
 
 mapped : List(Nat)
-mapped = [1, 2, 3].map(|n| increment(n))
+mapped = [1, 2, 3].map(increment)
 
 combined : Result(Nat, Str)
 combined = Ok(20).map(|n| n + 22)

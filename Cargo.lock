@@ -265,6 +265,7 @@ dependencies = [
  "faun-armv6m",
  "faun-barb",
  "faun-driver",
+ "faun-fetch",
  "faun-frontend",
  "faun-machine",
  "faun-mos6502",
@@ -277,7 +278,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tar",
- "ureq",
  "zstd",
 ]
 
@@ -320,6 +320,17 @@ dependencies = [
  "faun-frontend",
  "faun-machine",
  "faun-syntax",
+]
+
+[[package]]
+name = "faun-fetch"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "faun-frontend",
+ "tar",
+ "ureq",
+ "zstd",
 ]
 
 [[package]]

@@ -181,12 +181,10 @@ duplicate!(handle) -> opened(control!(handle, 67, 0))
 # The next connection, whose operations wait. Darwin gives it its listener's
 # flags, which Linux does not.
 accept! : Handle => Result(Handle, Nat)
-accept!(socket) -> kept!(opened(accept_from!(socket, 0, 0, 0))) is (
-  Ok(accepted) then (
-    wait_again!(accepted)
-    Ok(accepted)
-  )
-  Error(code) then Error(code)
+accept!(socket) -> (
+  accepted = kept!(opened(accept_from!(socket, 0, 0, 0)))?
+  wait_again!(accepted)
+  Ok(accepted)
 )
 
 # Whether an error says only that an operation would wait.

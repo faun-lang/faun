@@ -17,7 +17,7 @@ which of them consume their arguments.
 | `load_program`        | parses each module as imports lead to it, and links them                     |
 | `resolve`             | gives names their identities, expands aliases, desugars                      |
 | `checked`             | infers types, and checks that patterns cover their values                    |
-| `analyze_package`     | the stages so far, with the host. A linter would stop here                   |
+| `analyze_package`     | the stages so far, with the host. The linter stops here                      |
 | `check_package_using` | specializes calls, lowers callbacks, checks resources, compiles patterns     |
 | `barb_lower`          | discovers the types and helpers needed, declares them all, then defines them |
 
