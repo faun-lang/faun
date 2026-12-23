@@ -6,4 +6,4 @@ error: this arm cannot run
 4 |   0 then 2
   |   ^ earlier arms match all of these values
   |
-  = help: remove this arm, or move it up
+  = help: move this arm above the one that matches them, or remove it

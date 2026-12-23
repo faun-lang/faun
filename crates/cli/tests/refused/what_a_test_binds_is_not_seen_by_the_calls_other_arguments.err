@@ -4,5 +4,4 @@ error: `v` is not in scope here
 5 | first(r) -> pick(r is Ok(v), v)
   |                              ^ the test that binds `v` might not succeed here
   |
-  = note: a test binds its names along `&`, in `then`, below its `else` line, and in its clause or arm; an `|` keeps only the names both sides bind
   = help: join the test and its use with `&`: `r is Ok(v) & v < 100`

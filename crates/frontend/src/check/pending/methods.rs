@@ -11,7 +11,7 @@ use crate::check::{Callee, Cause, FieldUse, Mismatch, TypedSpan};
 use crate::diagnostic::{Advised, Rewrite};
 use crate::spelling::{self, closest};
 use faun_diagnostics::calls::{self, Called, ExtraArgument, MissingArguments};
-use faun_diagnostics::conversions::{Conversion, Operand, concatenation};
+use faun_diagnostics::conversions::{Conversion, Operand, OperandKind, concatenation};
 use faun_diagnostics::methods::{
     self, ComparedRecord, Derived, Given, MemberKind, MissingBound, NatOrigin, RecordOrder,
     TypeMemberKind, Uncompared, Unknown,
@@ -273,7 +273,9 @@ impl Checker<'_> {
             }
         }
         if let Some(data) = self.record_to_order(pending.name, receiver) {
-            return methods::wrapped_record_has_no_order(error, self.uncompared(data));
+            return self.uncompared(data, |uncompared| {
+                methods::wrapped_record_has_no_order(error, uncompared)
+            });
         }
         if let Some(Derivable { member, data }) = self.derivable(pending.name, receiver) {
             let owner = self.symbols.spelling(data.name);
@@ -541,11 +543,26 @@ impl Checker<'_> {
                 .find_expression(pending.module, string)
                 .is_some()
         };
-        let operand = |span| Operand {
-            span,
-            is_spliced: has_number && !is_string(span),
-        };
+        let operand = |span| self.operand(pending.module, span, !has_number || is_string(span));
         Some(concatenation(operand(places.receiver), operand(argument)))
+    }
+
+    pub(in crate::check) fn operand(&self, module: ModuleId, span: Span, is_text: bool) -> Operand {
+        let is_numeral = |written: &h::Expr| {
+            let number = matches!(
+                written.kind,
+                h::ExprKind::Number(_) | h::ExprKind::Decimal(..)
+            );
+            written.span == span && number
+        };
+        let written = if is_text {
+            OperandKind::Text
+        } else if self.program.find_expression(module, is_numeral).is_some() {
+            OperandKind::Numeral
+        } else {
+            OperandKind::Value
+        };
+        Operand { span, written }
     }
 
     /// What to write for `to_nat`, `to_f64` and the like on a number that has
@@ -719,7 +736,9 @@ impl Checker<'_> {
         }
         let record = show(receiver, &self.names);
         if let Some(data) = self.deriving(pending) {
-            let message = methods::compare_not_derivable(self.uncompared(data), &record);
+            let message = self.uncompared(data, |uncompared| {
+                methods::compare_not_derivable(uncompared, &record)
+            });
             return Some(message.at(pending.module, pending.span));
         }
         let error = methods::lacks(
@@ -785,23 +804,29 @@ impl Checker<'_> {
         fields.iter().find_map(|field| match field.view() {
             View::Record(fields, None) => Some(ConstructorRecord {
                 constructor,
-                first: self.named(fields).first().copied(),
+                fields: self.named(fields),
             }),
             _ => None,
         })
     }
 
-    fn uncompared(&self, data: &n::Data) -> Uncompared<'_> {
-        let record = self.wrapped_record(data).and_then(|record| {
-            Some(ComparedRecord {
-                constructor: self.symbols.spelling(record.constructor),
-                field: self.symbols.spelling(record.first?),
-            })
-        });
-        Uncompared {
+    /// Words an error about `data`, which needs a `compare` of its own.
+    fn uncompared<T>(&self, data: &n::Data, written: impl FnOnce(Uncompared<'_>) -> T) -> T {
+        let record = self
+            .wrapped_record(data)
+            .filter(|record| !record.fields.is_empty());
+        let fields = record.as_ref().map_or(&[][..], |record| &record.fields);
+        let fields: Vec<_> = fields
+            .iter()
+            .map(|field| self.symbols.spelling(*field))
+            .collect();
+        written(Uncompared {
             owner: self.symbols.spelling(data.name),
-            record,
-        }
+            record: record.map(|record| ComparedRecord {
+                constructor: self.symbols.spelling(record.constructor),
+                fields: &fields,
+            }),
+        })
     }
 
     /// A type only consumed by comparison or display can default to `[]`: no

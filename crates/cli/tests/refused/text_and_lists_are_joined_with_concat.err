@@ -14,7 +14,7 @@ error: `Str` has no method `add`
   |         ^^^^^^^^^^
   |
   = note: this operator calls `add`
-  = help: join them with `concat`: `"n = ".concat("${1}")`
+  = help: join them with `concat`: `"n = ".concat("1")`
 
 error: these operands have different types
  --> text_and_lists_are_joined_with_concat.fn:7:22

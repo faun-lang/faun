@@ -739,6 +739,25 @@ fn module_path(root: &Path, parts: &[String]) -> Result<PathBuf, ModuleFileError
     module_base(root, &joined)
 }
 
+/// Whether a file of `package` beside its root is the module `name`, and
+/// `importer` is another module of the package.
+pub(crate) fn is_module_of(
+    package: &[ModuleId],
+    modules: &[LoadedModule],
+    importer: ModuleId,
+    name: &str,
+) -> bool {
+    // A package's root is the first of its modules to load.
+    let Some(root) = package.first() else {
+        return false;
+    };
+    let directory = modules[root.index()].path.parent();
+    package.contains(&importer)
+        && directory
+            .and_then(|directory| module_path(directory, &[name.to_owned()]).ok())
+            .is_some_and(|path| path != modules[importer.index()].path)
+}
+
 /// The scheme of `written` where it is a URL, as `https` of
 /// `https://example.com/foo`: letters, then letters, digits, `+`, `-` or
 /// `.`, before `://`.

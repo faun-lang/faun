@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::Span;
-use crate::diagnostic::{Advised, Message, ModuleSite, PassError};
+use crate::diagnostic::{Advised, Message, ModuleSite, PassError, Piece};
 
 /// One of several patterns tried in order.
 #[derive(Clone, Copy, Debug)]
@@ -33,17 +33,77 @@ impl fmt::Display for Branch {
 /// What has one pattern, with no other to match what it leaves out.
 #[derive(Clone, Copy, Debug)]
 pub enum Alone {
-    Binding,
-    Lambda,
+    Binding {
+        pattern: Span,
+        value: Span,
+        /// The pattern is `A | B`, without parentheses.
+        is_bare: bool,
+    },
+    /// A lambda with one parameter.
+    Lambda {
+        pattern: Span,
+        body: Span,
+        name: ParameterName,
+    },
+    /// A lambda with several.
+    Parameters,
+}
+
+/// What to call the value that a lambda's pattern matches.
+#[derive(Clone, Copy, Debug)]
+pub enum ParameterName {
+    /// The pattern names it, as in `shape is Circle(r)`.
+    Written(Span),
+    /// No name in the lambda is this one.
+    Free(&'static str),
 }
 
 impl Alone {
-    const fn help(self) -> &'static str {
+    /// Adds the test that replaces the pattern.
+    pub(crate) fn advise(self, error: PassError) -> PassError {
         match self {
-            Self::Binding => "test the value: `value is … else return …`",
-            Self::Lambda => {
-                "name the argument and test it on a line of its body: `value is P else return …`, or match it: `value is (… then …)`"
+            Self::Binding {
+                pattern,
+                value,
+                is_bare,
+            } => {
+                let (is, or_else) = if is_bare {
+                    (" is (", ") else return …")
+                } else {
+                    (" is ", " else return …")
+                };
+                let code = vec![
+                    Piece::Receiver(value),
+                    Piece::text(is),
+                    Piece::Source(pattern),
+                    Piece::text(or_else),
+                ];
+                error.rewrite("test the value", code)
             }
+            Self::Lambda {
+                pattern,
+                body,
+                name,
+            } => {
+                let mut code = match name {
+                    ParameterName::Written(name) => {
+                        vec![Piece::text("|"), Piece::Source(name), Piece::text("| if ")]
+                    }
+                    ParameterName::Free(name) => {
+                        vec![Piece::Text(format!("|{name}| if {name} is "))]
+                    }
+                };
+                code.extend([
+                    Piece::Source(pattern),
+                    Piece::text(" then "),
+                    Piece::Source(body),
+                    Piece::text(" else …"),
+                ]);
+                error.rewrite("test the argument in the lambda's body", code)
+            }
+            Self::Parameters => error.help(
+                "name the argument, and test it in the lambda's body: `if x is … then … else …`",
+            ),
         }
     }
 }
@@ -51,8 +111,8 @@ impl Alone {
 impl fmt::Display for Alone {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Binding => "binding",
-            Self::Lambda => "lambda",
+            Self::Binding { .. } => "binding",
+            Self::Lambda { .. } | Self::Parameters => "lambda",
         })
     }
 }
@@ -294,17 +354,18 @@ pub fn uncovered_is(gap: &Gap) -> Message {
 #[must_use]
 pub fn uncovered_alone(
     alone: Alone,
+    ModuleSite { module, span }: ModuleSite,
     whole: &Whole,
     matched: &Matched,
     missing: &Missing,
-) -> Message {
+) -> PassError {
     let error =
         Message::from(format!("this {alone} does not handle {whole}")).label(matched.to_string());
     let error = match missing.note() {
         Some(note) => error.note(note),
         None => error,
     };
-    error.help(alone.help())
+    alone.advise(error.at(module, span))
 }
 
 /// A part of a value that a binding's pattern cannot take apart.
@@ -316,13 +377,30 @@ pub enum BoundPart {
 
 /// A pattern that always matches, but that no binding destructures.
 #[must_use]
-pub fn destructuring_binding(part: BoundPart) -> Message {
-    Message::from(match part {
+pub fn destructuring_binding(
+    part: BoundPart,
+    binding: Alone,
+    ModuleSite { module, span }: ModuleSite,
+) -> PassError {
+    let error = Message::from(match part {
         BoundPart::Tag => "this binding cannot destructure a tag",
         BoundPart::List => "this binding cannot destructure a list",
     })
-    .note("a binding destructures only records, tuples and a type's one constructor")
-    .help(Alone::Binding.help())
+    .note("a binding destructures only records, tuples and a type's one constructor");
+    binding.advise(error.at(module, span))
+}
+
+/// How the values that a clause or an arm matches compare to those of the
+/// earlier ones, which match all of them.
+#[derive(Clone, Copy, Debug)]
+pub enum Overlap {
+    /// One earlier clause matches the same values.
+    Same,
+    /// One earlier clause matches these and more.
+    Narrower,
+    /// It matches all that an earlier one does, which could not run after it.
+    Wider,
+    Partial,
 }
 
 /// The one earlier clause or arm that matches all that a later one does.
@@ -338,6 +416,7 @@ pub fn unreachable(
     branch: Branch,
     ModuleSite { module, span }: ModuleSite,
     earlier: Option<Earlier>,
+    overlap: Overlap,
 ) -> PassError {
     let error = Message::from(format!("this {branch} cannot run"))
         .label(format!("earlier {branch}s match all of these values"))
@@ -353,7 +432,14 @@ pub fn unreachable(
                 constructor.to_lowercase()
             ))
             .help(format!("match the constructor: `{constructor}`")),
-        None => error.help(format!("remove this {branch}, or move it up")),
+        None => error.help(match overlap {
+            Overlap::Same => format!("remove one of the two {branch}s"),
+            Overlap::Narrower => {
+                format!("move this {branch} above the one that matches them, or remove it")
+            }
+            Overlap::Wider => format!("remove this {branch}"),
+            Overlap::Partial => format!("remove this {branch}, or move it up"),
+        }),
     }
 }
 

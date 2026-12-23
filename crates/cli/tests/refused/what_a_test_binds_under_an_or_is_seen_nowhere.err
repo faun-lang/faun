@@ -4,4 +4,4 @@ error: `v` is not in scope here
 2 | either(r, ready) -> if r is Ok(v) | ready then v else 0
   |                                                ^ the test that binds `v` might not succeed here
   |
-  = note: a test binds its names along `&`, in `then`, below its `else` line, and in its clause or arm; an `|` keeps only the names both sides bind
+  = note: `|` keeps only the names that both sides bind

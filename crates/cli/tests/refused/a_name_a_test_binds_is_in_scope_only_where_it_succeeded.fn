@@ -1,0 +1,23 @@
+in_else(r) -> if r is Ok(v) then v else v
+
+in_an_arm(r) -> r is (
+  Ok(v) then v
+  Error(_) then v
+)
+
+in_its_return(r) -> (
+  r is Ok(v) else return v
+  v
+)
+
+below_an_if(r) -> (
+  if r is Ok(v) return v
+  v
+)
+
+after_a_test(r) -> (
+  is_ok = r is Ok(v)
+  (is_ok, v)
+)
+
+on_one_side(r, s) -> if r is Ok(v) | s then v else 0

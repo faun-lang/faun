@@ -6,4 +6,4 @@ error: this clause cannot run
 3 | f(0) -> 2
   |   ^ earlier clauses match all of these values
   |
-  = help: remove this clause, or move it up
+  = help: remove one of the two clauses

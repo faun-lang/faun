@@ -1,0 +1,37 @@
+error: `Int` is a type, not a value
+ --> a_type_is_not_called_to_convert_a_value.fn:1:7
+  |
+1 | age = Int("42")
+  |       ^^^
+  |
+  = help: read the number as a `Result`: `Int.from_str("42")`
+
+error: `Str` is a type, not a value
+ --> a_type_is_not_called_to_convert_a_value.fn:3:13
+  |
+3 | label(n) -> Str(n + 1)
+  |             ^^^
+  |
+  = help: splice the value into a string: `"${n + 1}"`
+
+error: type `Int` has no method `parse`
+ --> a_type_is_not_called_to_convert_a_value.fn:5:12
+  |
+5 | size = Int.parse("42")
+  |            ^^^^^
+  |
+  = help: read the number as a `Result`: `Int.from_str("42")`
+
+error: `Int` is a type, not a value
+ --> a_type_is_not_called_to_convert_a_value.fn:7:16
+  |
+7 | width(text) -> Int(text)
+  |                ^^^
+
+error: `Str` is a type, not a value
+ --> a_type_is_not_called_to_convert_a_value.fn:9:16
+  |
+9 | shown(n) -> "${Str(n)}"
+  |                ^^^
+  |
+  = help: remove the call, since a splice writes a value as text: `${n}`

@@ -12,5 +12,6 @@ warning: this binding of `total` is unused
 5 |     total = total + x
   |     ^^^^^ bound again here
   |
-  = help: bind the branch result to keep the new value: `total = if … then … else total`
+  = note: a lambda cannot change `total` outside itself
+  = help: carry the value between elements: `total = xs.fold(total, |total, x| …)`
 

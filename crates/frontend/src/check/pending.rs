@@ -41,8 +41,8 @@ struct DefaultCandidate {
 /// A record a declared type holds in a constructor's fields.
 struct ConstructorRecord {
     constructor: Symbol,
-    /// Its first field, in the order of their names.
-    first: Option<Symbol>,
+    /// In the order of their names.
+    fields: Vec<Symbol>,
 }
 
 /// How far a pass over pending methods goes with one whose receiver is

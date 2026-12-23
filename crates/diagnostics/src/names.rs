@@ -1,8 +1,9 @@
 //! What can be wrong with a name, and with the patterns, records and types
 //! it is written in.
 
-use crate::Span;
-use crate::diagnostic::{Advised, Message, Piece, Rewrite, counted, given};
+use crate::coverage::Alone;
+use crate::diagnostic::{Advised, Message, PassError, Piece, Rewrite, counted, given};
+use crate::{ModuleId, Span};
 
 #[derive(Clone, Debug)]
 pub enum NameError {
@@ -18,16 +19,31 @@ pub enum NameError {
     },
     /// `not x`, for which Faun has `!x`.
     Not,
-    /// A module imported whole exports the name, and `import` names it.
+    /// Another module exports the name, and `import` names it.
     UnimportedName {
         name: String,
         import: String,
     },
+    /// `module.member`, where the module exists but no import names it.
+    UnimportedModule {
+        module: String,
+        member: String,
+        used: MemberUse,
+        import: String,
+    },
+    /// `name!` is called, and `defined`, without its `!`, calls `effect`.
+    UnmarkedEffect {
+        name: String,
+        defined: String,
+        at: Span,
+        effect: String,
+    },
+    /// `host`, in a function that does not take it.
+    Host,
     ModuleAsValue {
         module: String,
     },
-    /// A declared type's name, which is never a structural tag. `constructor`
-    /// is one of its visible constructors.
+    /// `constructor` is one of the type's visible constructors.
     TypeAsValue {
         name: String,
         constructor: Option<String>,
@@ -91,15 +107,20 @@ pub enum NameError {
     },
 
     BindingNamesWhole,
-    BindingWithAlternatives,
+    BindingWithAlternatives {
+        within: Alone,
+    },
     RepeatedName {
         name: String,
+        first: Span,
         comparison: Comparison,
     },
     RepeatedInAlternative {
         name: String,
+        first: Span,
     },
-    ConditionalAssignment {
+    /// A line within a condition binds a name that the lines above it do too.
+    BoundAgainInCondition {
         name: String,
     },
     UnevenAlternatives {
@@ -118,6 +139,7 @@ pub enum NameError {
     },
     EqualityInBinding {
         written: String,
+        within: Alone,
     },
     EqualityWithWhole {
         name: String,
@@ -126,9 +148,11 @@ pub enum NameError {
 
     RepeatedField {
         field: String,
+        first: Span,
     },
     RepeatedTag {
         tag: String,
+        first: Span,
     },
     NestedFieldOutsideUpdate,
     OverlappingUpdate {
@@ -154,6 +178,7 @@ pub enum NameError {
         owner: OwnerKind,
         name: String,
         parameter: String,
+        first: Span,
     },
     UndeclaredParameter {
         owner: OwnerKind,
@@ -180,6 +205,7 @@ pub enum NameError {
 
     ConstraintAliasAsType {
         alias: String,
+        parameters: Vec<String>,
     },
     NotConstraintAlias {
         name: String,
@@ -275,8 +301,42 @@ pub enum Outside {
 
 #[derive(Clone, Copy, Debug)]
 pub enum HiddenPlace {
-    Elsewhere,
+    /// The name is in another argument than its test.
     Arguments,
+    Arm,
+    /// The condition of an `if … then … else …`.
+    If,
+    /// `condition else return …`
+    ElseLine,
+    /// `if condition return …`
+    IfLine,
+    /// A test that is a value of its own.
+    Test,
+    /// One side of `|`.
+    Alternative,
+}
+
+impl HiddenPlace {
+    fn explain(self, error: Message) -> Message {
+        match self {
+            Self::Arguments => {
+                error.help("join the test and its use with `&`: `r is Ok(v) & v < 100`")
+            }
+            Self::Arm => error.note("the names in an arm's pattern are in scope only in that arm"),
+            Self::If => {
+                error.note("the names that an `if` tests for are in scope only in its `then`")
+            }
+            Self::ElseLine => error.note(
+                "the names that an `else` line tests for are in scope only on the lines below it",
+            ),
+            Self::IfLine => {
+                error.note("the names that this `if` tests for are in scope only in its `return`")
+            }
+            Self::Test => error
+                .note("the names in a test are in scope along `&`, and in the `then` of its `if`"),
+            Self::Alternative => error.note("`|` keeps only the names that both sides bind"),
+        }
+    }
 }
 
 impl From<NameError> for Message {
@@ -298,13 +358,31 @@ impl From<NameError> for Message {
             E::Not => Self::from("unknown name `not`").help("negate a `Bool` with `!`: `!done`"),
             E::UnimportedName { name, import } => Self::from(format!("unknown name `{name}`"))
                 .help(format!("import it by name: `{import}`")),
+            E::UnimportedModule {
+                module,
+                member,
+                used,
+                import,
+            } => Self::from(format!("unknown name `{module}`"))
+                .note(format!("`{module}` is a module, and its names are imported one by one"))
+                .help(use_import(&import, &member, used)),
+            E::UnmarkedEffect {
+                name,
+                defined,
+                effect,
+                ..
+            } => Self::from(format!("unknown name `{name}`")).help(format!(
+                "rename `{defined}` to `{name}` where it is defined, since it calls `{effect}`"
+            )),
+            E::Host => Self::from("unknown name `host`")
+                .note("only `main!` receives the host, so any other function needs it as a parameter")
+                .help("add `host` to this function's parameters, and pass it in each call"),
             E::ModuleAsValue { module } => {
                 Self::from(format!("`{module}` is a module, not a value"))
-                    .label("this module cannot be used as a value")
+                    .note("a module's names are imported one by one")
             }
             E::TypeAsValue { name, constructor } => {
-                let error = Self::from(format!("`{name}` is a type, not a value"))
-                    .note("a type's name is never a structural tag");
+                let error = Self::from(format!("`{name}` is a type, not a value"));
                 match constructor {
                     Some(constructor) => error.help(format!(
                         "build a value with a constructor: `{name}.{constructor}`"
@@ -330,16 +408,10 @@ impl From<NameError> for Message {
                 import,
             } => {
                 let error = Self::from(format!("`{module}` is a module, not a value"))
-                    .label("this module cannot be used as a value")
                     .note("a module's names are imported one by one");
-                match (import, used) {
-                    (Some(import), MemberUse::Read) => {
-                        error.help(format!("write `{import}` and use `{member}`"))
-                    }
-                    (Some(import), MemberUse::Called) => {
-                        error.help(format!("write `{import}` and call `{member}`"))
-                    }
-                    (None, _) => error,
+                match import {
+                    Some(import) => error.help(use_import(&import, &member, used)),
+                    None => error,
                 }
             }
             E::MissingMember {
@@ -354,9 +426,7 @@ impl From<NameError> for Message {
                 member,
                 kind: MemberKind::Constructor,
                 similar,
-            } => Self::from(format!(
-                "type `{owner}` has no visible constructor `{member}`"
-            ))
+            } => Self::from(format!("type `{owner}` has no constructor `{member}`"))
             .did_you_mean(similar.as_deref()),
             E::UnimportedConstructor { owner, constructor } => Self::from(format!(
                 "constructor `{owner}.{constructor}` is not imported"
@@ -370,14 +440,8 @@ impl From<NameError> for Message {
             }
             E::UntestedName { name, place } => {
                 let error = Self::from(format!("`{name}` is not in scope here"))
-                    .label(format!("the test that binds `{name}` might not succeed here"))
-                    .note("a test binds its names along `&`, in `then`, below its `else` line, and in its clause or arm; an `|` keeps only the names both sides bind");
-                match place {
-                    HiddenPlace::Elsewhere => error,
-                    HiddenPlace::Arguments => {
-                        error.help("join the test and its use with `&`: `r is Ok(v) & v < 100`")
-                    }
-                }
+                    .label(format!("the test that binds `{name}` might not succeed here"));
+                place.explain(error)
             }
             E::CalledValue { written } => {
                 Self::from(format!("`{written}` is a value, not a function"))
@@ -427,26 +491,29 @@ impl From<NameError> for Message {
                 Self::from("this binding names the value and destructures it")
                     .help("bind the name on its own line, then destructure it on the next")
             }
-            E::BindingWithAlternatives => Self::from("this binding cannot contain alternatives")
-                .help("test the value: `value is (A(x) | B(x)) else return …`"),
-            E::RepeatedName { name, comparison } => {
+            E::BindingWithAlternatives { within } => Self::from(match within {
+                Alone::Binding { .. } => "this binding cannot contain alternatives",
+                Alone::Lambda { .. } | Alone::Parameters => {
+                    "a lambda's parameter cannot contain alternatives"
+                }
+            }),
+            E::RepeatedName {
+                name, comparison, ..
+            } => {
                 let help = match comparison {
                     Comparison::Allowed => format!("write `=={name}` to compare the two"),
                     Comparison::Rejected => "give each part its own name".to_owned(),
                 };
                 Self::from(format!("this pattern names `{name}` twice"))
-                    .label("named again here")
                     .help(help)
             }
-            E::RepeatedInAlternative { name } => {
+            E::RepeatedInAlternative { name, .. } => {
                 Self::from(format!("this alternative names `{name}` twice"))
-                    .label("named again here")
                     .help("give each part its own name, and compare them in a guard")
             }
-            E::ConditionalAssignment { name } => {
-                Self::from(format!("this assignment to `{name}` might not execute"))
-                    .label("this is in a condition, or the right of `&` or `|`")
-                    .help(format!("assign `{name}` on its own line"))
+            E::BoundAgainInCondition { name } => {
+                Self::from(format!("a condition cannot bind `{name}` again"))
+                    .help("give the new value another name")
             }
             E::UnevenAlternatives { name } => Self::from(uneven(&name)),
             E::UngroupedAlternatives {
@@ -465,10 +532,9 @@ impl From<NameError> for Message {
                     .note("the comparison guards the whole pattern, not one alternative")
                     .help("test each alternative on its own: `r is Ok(==n) | r is Error(_)`")
             }
-            E::EqualityInBinding { written } => {
+            E::EqualityInBinding { written, .. } => {
                 Self::from(format!("this pattern cannot contain `{written}`"))
                     .note("a comparison can fail, and this pattern must always match")
-                    .help("test the value: `value is pattern else return …`")
             }
             E::EqualityWithWhole { name, value } => {
                 Self::from(format!("`=={name}` cannot compare the whole value"))
@@ -476,12 +542,10 @@ impl From<NameError> for Message {
                     .help(format!("compare the values directly: `{value} == {name}`"))
             }
 
-            E::RepeatedField { field } => {
-                Self::from(format!("this record names `{field}` twice")).label("named again here")
+            E::RepeatedField { field, .. } => {
+                Self::from(format!("this record names `{field}` twice"))
             }
-            E::RepeatedTag { tag } => {
-                Self::from(format!("this row names `{tag}` twice")).label("named again here")
-            }
+            E::RepeatedTag { tag, .. } => Self::from(format!("this row names `{tag}` twice")),
             E::NestedFieldOutsideUpdate => {
                 Self::from("this record cannot set a field of a field")
                     .help("update a record that has the field: `{a.b: value, *base}`")
@@ -527,11 +591,11 @@ impl From<NameError> for Message {
                 owner,
                 name,
                 parameter,
+                ..
             } => Self::from(format!(
                 "{} `{name}` names `{parameter}` twice",
                 owner.noun()
-            ))
-            .label("named again here"),
+            )),
             E::UndeclaredParameter {
                 owner,
                 name,
@@ -575,9 +639,11 @@ impl From<NameError> for Message {
                 "alias `{alias}` expands to more than {limit} parts"
             )),
 
-            E::ConstraintAliasAsType { alias } => {
-                Self::from(format!("`{alias}` is a constraint alias, not a type"))
-                    .help("apply it in a `where` clause")
+            E::ConstraintAliasAsType { alias, parameters } => {
+                Self::from(format!("`{alias}` is a constraint alias, not a type")).help(format!(
+                    "write a type variable here, and bound it after the signature: `where {alias}({})`",
+                    parameters.join(", ")
+                ))
             }
             E::NotConstraintAlias { name } => {
                 Self::from(format!("`{name}` is a type, not a constraint alias"))
@@ -608,6 +674,133 @@ impl From<NameError> for Message {
     }
 }
 
+impl NameError {
+    #[must_use]
+    pub fn at(self, module: ModuleId, span: Span) -> PassError {
+        match self {
+            Self::UnmarkedEffect {
+                ref defined, at, ..
+            } => {
+                let label = format!("`{defined}` is defined here");
+                Message::from(self).at(module, span).also(module, at, label)
+            }
+            Self::RepeatedName { first, .. }
+            | Self::RepeatedInAlternative { first, .. }
+            | Self::RepeatedField { first, .. }
+            | Self::RepeatedTag { first, .. }
+            | Self::RepeatedParameter { first, .. } => Message::from(self)
+                .label("named again here")
+                .at(module, span)
+                .also(module, first, "first named here"),
+            Self::BindingWithAlternatives { within } | Self::EqualityInBinding { within, .. } => {
+                within.advise(Message::from(self).at(module, span))
+            }
+            _ => Message::from(self).at(module, span),
+        }
+    }
+}
+
+fn use_import(import: &str, member: &str, used: MemberUse) -> String {
+    match used {
+        MemberUse::Read => format!("write `{import}`, and use `{member}`"),
+        MemberUse::Called => format!("write `{import}`, and call `{member}`"),
+    }
+}
+
+/// A name that other languages have for what Faun writes in another way. A
+/// span is the only argument of its call.
+#[derive(Clone, Copy, Debug)]
+pub enum Foreign<'a> {
+    /// `null`
+    Null,
+    /// `panic("no")`
+    Panic,
+    /// `assert(x == 1)`
+    Assert,
+    Range {
+        count: Option<Span>,
+    },
+    /// `int("42")`, which Faun writes `Int.from_str("42")`.
+    Parse {
+        /// The number's type.
+        ty: &'a str,
+        text: Option<Span>,
+    },
+    /// `Map.new()` or `Map`, for which Faun has `Map.empty`.
+    Empty {
+        owner: &'a str,
+    },
+    /// `str(x)`, where a string can be written.
+    Text {
+        value: Span,
+    },
+    /// `str(x)`, alone in a splice.
+    SplicedText {
+        value: Span,
+    },
+    /// `open("a.txt")`
+    Open {
+        path: Option<Span>,
+    },
+    /// `input()`
+    Input,
+}
+
+/// Adds how Faun writes `foreign`. It is a help only where the rest of the
+/// call shows that it fits.
+#[must_use]
+pub fn written_otherwise(error: PassError, foreign: Foreign<'_>) -> PassError {
+    let around = |before: &str, code: Piece, after: &str| {
+        vec![Piece::text(before), code, Piece::text(after)]
+    };
+    match foreign {
+        Foreign::Null => {
+            error.help("return a `Result` where a value can be missing: `Ok(…)` or `Error(Missing)`")
+        }
+        Foreign::Panic => error
+            .note("a function returns `Error(…)` to report a failure, and `host.exit!(1)` ends the program"),
+        Foreign::Assert => error.note(
+            "a test is a line of its own, outside any function: `expect 1 + 2 == 3`",
+        ),
+        Foreign::Range { count: Some(count) } => {
+            error.rewrite("call it on `List`", around("List.range(", Piece::Source(count), ")"))
+        }
+        Foreign::Range { count: None } => {
+            error.note("`List.range(3)` is `[0, 1, 2]`, and a range always starts at 0")
+        }
+        Foreign::Parse {
+            ty,
+            text: Some(text),
+        } => error.rewrite(
+            "read the number as a `Result`",
+            around(&format!("{ty}.from_str("), Piece::Source(text), ")"),
+        ),
+        Foreign::Parse {
+            ty,
+            text: None,
+        } => error.note(format!("`{ty}.from_str` reads a number from a `Str`")),
+        Foreign::Empty { owner } => error.help(format!("start with the empty one: `{owner}.empty`")),
+        Foreign::Text { value } => error.rewrite(
+            "splice the value into a string",
+            around("\"${", Piece::Splice(value), "}\""),
+        ),
+        Foreign::SplicedText { value } => error.rewrite(
+            "remove the call, since a splice writes a value as text",
+            around("${", Piece::Splice(value), "}"),
+        ),
+        Foreign::Open { path: Some(path) } => error.rewrite(
+            "open it through the host",
+            around("host.files.open!(", Piece::Source(path), ")"),
+        ),
+        Foreign::Open { path: None } => {
+            error.note("`host.files.open!(\"a.txt\")` opens a file, where `host` is what `main!` receives")
+        }
+        Foreign::Input => {
+            error.note("`host.stdin.read_text!()` reads the input, where `host` is what `main!` receives")
+        }
+    }
+}
+
 fn uneven(name: &str) -> String {
     format!("this `|` binds `{name}` in only some alternatives")
 }
@@ -621,11 +814,15 @@ pub fn conversion_method(value: Span, method: &str) -> Rewrite {
     }
 }
 
-/// `println!(…)` as `host.println!(…)`.
+/// `println!(…)` as `host.println!(…)`, where `host` may be in scope.
 #[must_use]
-pub fn host_effect(effect: &str, arguments: Span) -> Rewrite {
+pub fn host_effect(effect: &str, arguments: Span, has_host: bool) -> Rewrite {
     Rewrite {
-        help: "call it on the host".to_owned(),
+        help: if has_host {
+            "call it on the host".to_owned()
+        } else {
+            "add the parameter `host`, and call it on that".to_owned()
+        },
         code: vec![
             Piece::Text(format!("host.{effect}")),
             Piece::Source(arguments),

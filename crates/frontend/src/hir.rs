@@ -100,6 +100,7 @@ pub enum SignatureSource {
         /// None where an alias gives the whole type.
         arrow: Option<Span>,
         result: Span,
+        constraints: Vec<Span>,
     },
     /// An `expect` line returns a `Bool`.
     Expect,

@@ -1,7 +1,7 @@
 use super::{
     ModuleId, ModuleScope, ModuleSyntax, NameError, NameKind, OwnerKind, ParameterOwner, PassError,
-    PassErrors, ResolutionIds, Scope, Symbol, Symbols, TypeBinding, declared_parameters, error, h,
-    method_name, repeated, resolve_clause, s, similar, twice,
+    PassErrors, Repeated, ResolutionIds, Scope, Symbol, Symbols, TypeBinding, declared_parameters,
+    error, h, method_name, reject_repeated_field, resolve_clause, s, similar, twice,
 };
 use crate::ast::Arrow;
 use crate::modules::TypeKind;
@@ -251,6 +251,10 @@ pub(super) fn resolve_signature(
             parameters: parameters.iter().map(|&ty| tree[ty].span()).collect(),
             arrow: signature.arrow.map(|written| written.span),
             result: tree[signature.result].span(),
+            constraints: tree[signature.constraints]
+                .iter()
+                .map(s::Constraint::span)
+                .collect(),
         },
         constraints: tree[signature.constraints]
             .iter()
@@ -329,6 +333,19 @@ pub(super) fn resolve_constraint(
                     },
                 )
             })?;
+            let written = || name.text(source).to_owned();
+            if binding.kind != TypeKind::Constraints {
+                let problem = NameError::NotConstraintAlias { name: written() };
+                return Err(error(module, name.0, problem));
+            }
+            if binding.parameters.len() != arguments.len() {
+                let problem = NameError::ConstraintAliasArguments {
+                    alias: written(),
+                    expected: binding.parameters.len(),
+                    given: arguments.len(),
+                };
+                return Err(error(module, constraint.span(), problem));
+            }
             h::Constraint::Alias {
                 name: binding.canonical,
                 arguments: tree[*arguments]
@@ -477,21 +494,27 @@ fn resolve_type(
                 let binding = scope.use_type(spelling).ok_or_else(|| {
                     super::suggestions::unknown_type(module, name, source, scope, symbols)
                 })?;
-                // A constraint alias is no type at all, which expansion reports.
-                if binding.kind != TypeKind::Constraints
-                    && arguments.len() != binding.parameters.len()
-                {
+                let parameters = || {
+                    let parameters = binding.parameters.iter();
+                    parameters
+                        .map(|&parameter| symbols.text(parameter).to_owned())
+                        .collect()
+                };
+                if binding.kind == TypeKind::Constraints {
+                    let problem = NameError::ConstraintAliasAsType {
+                        alias: name.text(source).to_owned(),
+                        parameters: parameters(),
+                    };
+                    return Err(error(module, span, problem));
+                }
+                if arguments.len() != binding.parameters.len() {
                     return Err(error(
                         module,
                         span,
                         NameError::TypeArguments {
                             owner: binding.kind.into(),
                             name: name.text(source).to_owned(),
-                            parameters: binding
-                                .parameters
-                                .iter()
-                                .map(|&parameter| symbols.text(parameter).to_owned())
-                                .collect(),
+                            parameters: parameters(),
                             given: arguments.len(),
                         },
                     ));
@@ -532,13 +555,12 @@ fn resolve_type(
             let tags = tree[constructors]
                 .iter()
                 .map(|constructor| constructor.name);
-            if let Some(tag) = twice(tags, source) {
-                let tag_name = tag.text(source).to_owned();
-                return Err(error(
-                    module,
-                    tag.0,
-                    NameError::RepeatedTag { tag: tag_name },
-                ));
+            if let Some(Repeated { first, again }) = twice(tags, source) {
+                let problem = NameError::RepeatedTag {
+                    tag: again.text(source).to_owned(),
+                    first: first.0,
+                };
+                return Err(error(module, again.0, problem));
             }
             Ok(h::Type::Variants(
                 tree[constructors]
@@ -594,9 +616,8 @@ fn resolve_type(
                     ))
                 })
                 .collect::<Result<Vec<_>, PassError>>()?;
-            if let Some(written) = twice(tree[fields].iter().map(|field| field.name), source) {
-                return Err(repeated(module, written.0, written.text(source)));
-            }
+            let names = tree[fields].iter().map(|field| field.name);
+            reject_repeated_field(module, names, source)?;
             resolved.sort_by_key(|(name, _)| *name);
             Ok(h::Type::Record(resolved, open))
         }

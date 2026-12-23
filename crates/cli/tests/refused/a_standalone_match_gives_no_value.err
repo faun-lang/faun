@@ -1,7 +1,8 @@
-error: this number cannot be a `{}`
+error: this branch's result is discarded
  --> a_standalone_match_gives_no_value.fn:4:12
   |
 4 |     0 then 5
-  |            ^ expected `{}`, found a number
+  |            ^ unused
   |
-  = note: each arm in a standalone match either returns early or produces `{}`
+  = note: nothing reads the value of an `if` or an `is` on a line of its own
+  = help: bind it to `_`: `(_ = 5)`

@@ -37,7 +37,7 @@ mod gaps;
 mod numbers;
 
 use certain_tests::CertainTest;
-use faun_diagnostics::coverage::Branch;
+use faun_diagnostics::coverage::{Branch, Overlap};
 use gaps::{destructured, unreachable_head};
 
 type Column = Option<Ty>;
@@ -236,6 +236,7 @@ struct Unreachable {
     span: Span,
     /// The one earlier clause or arm that matches all it does.
     covered_by: Option<Span>,
+    overlap: Overlap,
 }
 
 fn spanning(spans: &[Span]) -> Option<Span> {
@@ -549,9 +550,26 @@ impl Coverage<'_> {
                     .zip(&covering)
                     .find(|(row, _)| is_covered(std::slice::from_ref(*row)))
                     .map(|(_, span)| *span);
+                let covers =
+                    |other: &Vec<Pattern>| !head.guarded && !self.is_useful(&rows, other, columns);
+                let is_wider = covering
+                    .chunk_by(|one, other| one == other)
+                    .scan(0, |start, clause| {
+                        let from = *start;
+                        *start += clause.len();
+                        Some(&earlier[from..*start])
+                    })
+                    .any(|clause| clause.iter().all(covers));
+                let overlap = match (covered_by.is_some(), is_wider) {
+                    (true, true) => Overlap::Same,
+                    (true, false) => Overlap::Narrower,
+                    (false, true) => Overlap::Wider,
+                    (false, false) => Overlap::Partial,
+                };
                 return Some(Unreachable {
                     span: head.span,
                     covered_by,
+                    overlap,
                 });
             }
             if !head.guarded {

@@ -5,4 +5,4 @@ error: this binding does not handle every list
   |   ^^^^^^ only lists of exactly two match
   |
   = note: the missing cases are `[]`, `[_]`, and lists of three or more, `[_, _, _, *_]`
-  = help: test the value: `value is … else return …`
+  = help: test the value: `pair is [a, b] else return …`

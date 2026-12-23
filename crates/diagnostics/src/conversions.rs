@@ -172,19 +172,29 @@ impl Conversion {
 #[derive(Clone, Copy, Debug)]
 pub struct Operand {
     pub span: Span,
-    /// Whether the operand is no string, and is spliced into one.
-    pub is_spliced: bool,
+    pub written: OperandKind,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum OperandKind {
+    Text,
+    /// Its digits can be written in a string.
+    Numeral,
+    /// Any other value, which is spliced into a string.
+    Value,
 }
 
 /// `left + right` written with `concat`.
 #[must_use]
 pub fn concatenation(left: Operand, right: Operand) -> Rewrite {
-    let written = |operand: Operand, whole: fn(Span) -> Piece| {
-        if operand.is_spliced {
-            Conversion::Splice.code(operand.span)
-        } else {
-            vec![whole(operand.span)]
-        }
+    let written = |operand: Operand, whole: fn(Span) -> Piece| match operand.written {
+        OperandKind::Text => vec![whole(operand.span)],
+        OperandKind::Numeral => vec![
+            Piece::text("\""),
+            Piece::Source(operand.span),
+            Piece::text("\""),
+        ],
+        OperandKind::Value => Conversion::Splice.code(operand.span),
     };
     let mut code = written(left, Piece::Receiver);
     code.push(Piece::text(".concat("));

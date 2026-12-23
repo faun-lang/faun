@@ -2,8 +2,6 @@ error: this number cannot be a `Str`
  --> a_numeral_is_not_what_a_method_takes.fn:2:23
   |
 2 | f(s) -> s.starts_with(1)
-  |           ----------- ^ expected `Str`, found a number
-  |           |
-  |           this method needs another type
+  |                       ^ expected `Str`, found a number
   |
   = help: write a string: `"1"`

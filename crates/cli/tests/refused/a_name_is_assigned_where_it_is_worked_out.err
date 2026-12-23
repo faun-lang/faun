@@ -1,7 +1,7 @@
-error: this assignment to `n` might not execute
+error: a condition cannot bind `n` again
  --> a_name_is_assigned_where_it_is_worked_out.fn:3:3
   |
 3 |   n = n + 1
-  |   ^ this is in a condition, or the right of `&` or `|`
+  |   ^
   |
-  = help: assign `n` on its own line
+  = help: give the new value another name

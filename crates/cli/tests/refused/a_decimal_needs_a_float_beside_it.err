@@ -1,4 +1,4 @@
-error: mismatched types
+error: `scaled` returns the wrong type
  --> a_decimal_needs_a_float_beside_it.fn:2:20
   |
 1 | scaled : Nat -> F64
@@ -10,7 +10,7 @@ error: mismatched types
   |
   = help: round it to an `F64`: `F64.round_of_nat(n)`
 
-error: mismatched types
+error: `shifted` returns the wrong type
  --> a_decimal_needs_a_float_beside_it.fn:5:18
   |
 4 | shifted : (Nat, Nat) -> F64
@@ -22,7 +22,7 @@ error: mismatched types
   |
   = help: round it to an `F64`: `F64.round_of_nat(n * m)`
 
-error: mismatched types
+error: `whole` returns the wrong type
  --> a_decimal_needs_a_float_beside_it.fn:9:13
   |
 8 | whole : Nat -> F64

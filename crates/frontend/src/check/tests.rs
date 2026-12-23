@@ -490,7 +490,7 @@ fn suggests_explicit_record_comparison() {
     assert_eq!(
         failure.help,
         [
-            "write a `compare` clause in the block of `Item`: `compare(Item(a), Item(b)) -> a.id.compare(b.id)`"
+            "write a `compare` clause in the block of `Item`: `compare(Item(a), Item(b)) -> (a.id, a.score).compare((b.id, b.score))`"
         ]
     );
 }
@@ -504,7 +504,7 @@ fn rejects_derived_record_comparison() {
         (
             "Item : {score: Nat, id: Nat}.(\n  compare : (Item, Item) -> Order\n)\n",
             "the compiler cannot derive `compare` for `Item`",
-            "write a `compare` clause in the block of `Item`: `compare(Item(a), Item(b)) -> a.id.compare(b.id)`",
+            "write a `compare` clause in the block of `Item`: `compare(Item(a), Item(b)) -> (a.id, a.score).compare((b.id, b.score))`",
         ),
         (
             "Shape : [Dot, Box({w: Nat})].(\n  compare : (Shape, Shape) -> Order\n)\n",

@@ -1,0 +1,71 @@
+error: unknown name `null`
+ --> a_name_of_another_language_shows_faun_s.fn:1:13
+  |
+1 | find(xs) -> null
+  |             ^^^^
+  |
+  = help: return a `Result` where a value can be missing: `Ok(…)` or `Error(Missing)`
+
+error: unknown name `int`
+ --> a_name_of_another_language_shows_faun_s.fn:3:14
+  |
+3 | age(text) -> int("42")
+  |              ^^^
+  |
+  = help: read the number as a `Result`: `Int.from_str("42")`
+
+error: unknown name `float`
+ --> a_name_of_another_language_shows_faun_s.fn:5:16
+  |
+5 | price(text) -> float("4.5")
+  |                ^^^^^
+  |
+  = help: read the number as a `Result`: `F64.from_str("4.5")`
+
+error: unknown name `str`
+ --> a_name_of_another_language_shows_faun_s.fn:7:13
+  |
+7 | label(n) -> str(n + 1)
+  |             ^^^
+  |
+  = help: splice the value into a string: `"${n + 1}"`
+
+error: unknown name `str`
+ --> a_name_of_another_language_shows_faun_s.fn:9:25
+  |
+9 | greeting(n) -> "Hello ${str(n)}"
+  |                         ^^^
+  |
+  = help: remove the call, since a splice writes a value as text: `${n}`
+
+error: unknown name `assert`
+  --> a_name_of_another_language_shows_faun_s.fn:11:13
+   |
+11 | check(n) -> assert(n == 1)
+   |             ^^^^^^
+   |
+   = note: a test is a line of its own, outside any function: `expect 1 + 2 == 3`
+
+error: unknown name `panic`
+  --> a_name_of_another_language_shows_faun_s.fn:13:12
+   |
+13 | fail(n) -> panic("no")
+   |            ^^^^^
+   |
+   = note: a function returns `Error(…)` to report a failure, and `host.exit!(1)` ends the program
+
+error: unknown name `range`
+  --> a_name_of_another_language_shows_faun_s.fn:15:14
+   |
+15 | counts(n) -> range(n + 1)
+   |              ^^^^^
+   |
+   = help: call it on `List`: `List.range(n + 1)`
+
+error: unknown name `open`
+  --> a_name_of_another_language_shows_faun_s.fn:18:10
+   |
+18 |   file = open("a.txt")
+   |          ^^^^
+   |
+   = help: open it through the host: `host.files.open!("a.txt")`

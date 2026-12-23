@@ -5,4 +5,4 @@ error: this binding does not handle every constructor of `Result`
   |   ^^^^^^^^ only this pattern matches
   |
   = note: the missing case is `Error(_)`
-  = help: test the value: `value is … else return …`
+  = help: test the value: `[4, 5, 6].get(2) is Ok(item) else return …`

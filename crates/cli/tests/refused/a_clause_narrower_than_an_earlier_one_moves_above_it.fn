@@ -1,0 +1,4 @@
+size : List(Nat) -> Nat
+size([_, *_]) -> 1
+size([_, _]) -> 2
+size([]) -> 0

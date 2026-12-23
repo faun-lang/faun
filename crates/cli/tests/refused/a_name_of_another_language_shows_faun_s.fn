@@ -1,0 +1,20 @@
+find(xs) -> null
+
+age(text) -> int("42")
+
+price(text) -> float("4.5")
+
+label(n) -> str(n + 1)
+
+greeting(n) -> "Hello ${str(n)}"
+
+check(n) -> assert(n == 1)
+
+fail(n) -> panic("no")
+
+counts(n) -> range(n + 1)
+
+main!(host) -> (
+  file = open("a.txt")
+  host.exit!(0)
+)

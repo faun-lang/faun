@@ -1,7 +1,7 @@
 error: `Nought` is a constraint alias, not a type
- --> a_constraint_alias_is_applied_only_in_a_where_clause.fn:6:1
+ --> a_constraint_alias_is_applied_only_in_a_where_clause.fn:6:8
   |
 6 | pick : Nought -> Nat
-  | ^^^^^^^^^^^^^^^^^^^^
+  |        ^^^^^^
   |
-  = help: apply it in a `where` clause
+  = help: write a type variable here, and bound it after the signature: `where Nought(a)`

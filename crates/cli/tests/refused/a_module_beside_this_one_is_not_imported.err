@@ -1,0 +1,23 @@
+error: unknown name `maths`
+ --> a_module_beside_this_one_is_not_imported/main.fn:1:30
+  |
+1 | quadruple(n) -> maths.double(maths.double(n))
+  |                              ^^^^^
+  |
+  = note: `maths` is a module, and its names are imported one by one
+  = help: write `import maths {double}`, and call `double`
+
+error: unknown name `combinatorics`
+ --> a_module_beside_this_one_is_not_imported/main.fn:3:14
+  |
+3 | pairs(xs) -> combinatorics.combinations(xs, 2)
+  |              ^^^^^^^^^^^^^
+  |
+  = note: `combinatorics` is a module, and its names are imported one by one
+  = help: write `import std.combinatorics {combinations}`, and call `combinations`
+
+error: unknown name `math`
+ --> a_module_beside_this_one_is_not_imported/main.fn:5:14
+  |
+5 | triple(n) -> math.triple(n)
+  |              ^^^^

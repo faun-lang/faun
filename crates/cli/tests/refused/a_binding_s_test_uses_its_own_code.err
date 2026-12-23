@@ -1,0 +1,23 @@
+error: this binding cannot contain alternatives
+ --> a_binding_s_test_uses_its_own_code.fn:2:3
+  |
+2 |   Ok(n) | Error(n) = result
+  |   ^^^^^^^^^^^^^^^^
+  |
+  = help: test the value: `result is (Ok(n) | Error(n)) else return …`
+
+error: this binding cannot contain alternatives
+ --> a_binding_s_test_uses_its_own_code.fn:7:3
+  |
+7 |   (_, Ok(n) | Error(n)) = pairs.first().ok_or((0, Ok(0)))
+  |   ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: test the value: `pairs.first().ok_or((0, Ok(0))) is (_, Ok(n) | Error(n)) else return …`
+
+error: a lambda's parameter cannot contain alternatives
+  --> a_binding_s_test_uses_its_own_code.fn:11:37
+   |
+11 | largest(x, results) -> results.map(|(Ok(n) | Error(n))| n + x)
+   |                                     ^^^^^^^^^^^^^^^^^^
+   |
+   = help: test the argument in the lambda's body: `|value| if value is (Ok(n) | Error(n)) then n + x else …`

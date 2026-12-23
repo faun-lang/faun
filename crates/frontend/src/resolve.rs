@@ -11,7 +11,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::ast as s;
-use super::diagnostic::{Diagnostic, Message, PassError};
+use super::diagnostic::{Diagnostic, PassError};
 use super::examples::{Example, examples};
 use super::hir as h;
 use super::literal;
@@ -23,10 +23,11 @@ use super::unimported::{QualifiedWord, UnimportedConstructor, UnimportedMember};
 use super::warnings::Warnings;
 use super::{Sources, Symbol, Symbols};
 use faun_diagnostics::PassErrors;
+use faun_diagnostics::coverage::Alone;
 use faun_diagnostics::names::{
     Comparison, HiddenPlace, MemberKind, MemberUse, NameError, NameKind, Outside, OwnerKind,
 };
-use faun_diagnostics::warnings::{UnusedBinding, Warning};
+use faun_diagnostics::warnings::{PassedOver, UnusedBinding, Warning};
 
 /// Incremental resolution reuses globals and aliases from earlier modules.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -54,6 +55,7 @@ struct ModuleScope<'a> {
     values: &'a Values,
     /// Every loaded module, by ID.
     modules: &'a [LoadedModule],
+    package: &'a [ModuleId],
 }
 
 struct ResolutionIds<'a> {
@@ -149,6 +151,7 @@ impl Resolution {
                     scope,
                     values: &self.values,
                     modules,
+                    package,
                 },
                 ResolutionIds {
                     symbols,
@@ -617,16 +620,14 @@ fn declared_parameters(
     symbols: &mut Symbols,
 ) -> Result<Vec<Symbol>, PassError> {
     let name = || owner.name.text(source).to_owned();
-    if let Some(repeated) = twice(parameters.iter().copied(), source) {
-        return Err(error(
-            module,
-            repeated.0,
-            NameError::RepeatedParameter {
-                owner: owner.kind,
-                name: name(),
-                parameter: repeated.text(source).to_owned(),
-            },
-        ));
+    if let Some(Repeated { first, again }) = twice(parameters.iter().copied(), source) {
+        let problem = NameError::RepeatedParameter {
+            owner: owner.kind,
+            name: name(),
+            parameter: again.text(source).to_owned(),
+            first: first.0,
+        };
+        return Err(error(module, again.0, problem));
     }
     let is_declared = |variable: &str| {
         parameters
@@ -738,7 +739,7 @@ impl Resolution {
                     .collect(),
             };
             expand_constraints(&[applied], constraint_aliases, symbols)
-                .map_err(|problem| error(alias.module, alias.span, problem))?;
+                .map_err(|(_, problem)| error(alias.module, alias.span, problem))?;
         }
         // Expand unused aliases too, so a recursive alias fails at its
         // declaration.
@@ -782,7 +783,6 @@ impl Resolution {
                             .chain(data.wrapper.iter_mut().map(|wrapper| &mut wrapper.field));
                         for field in fields {
                             let field_type = expand(field, expanded, symbols, &mut Vec::new())
-                                .and_then(|field| typed(field, constraint_aliases, symbols))
                                 .map_err(|problem| error(id, span, problem));
                             if let Some(field_type) = errors.collect(field_type) {
                                 *field = field_type;
@@ -831,9 +831,14 @@ fn expand_signature(
     }: ExpandedAliases<'_>,
     symbols: &mut Symbols,
 ) -> Result<(), (s::Span, NameError)> {
-    let whole = |problem| (signature.span, problem);
-    let constraints =
-        expand_constraints(&signature.constraints, constraint_aliases, symbols).map_err(whole)?;
+    let constraints = expand_constraints(&signature.constraints, constraint_aliases, symbols)
+        .map_err(|(at, problem)| {
+            let spans = match &signature.source {
+                h::SignatureSource::Written { constraints, .. } => constraints.as_slice(),
+                h::SignatureSource::Expect | h::SignatureSource::Implied => &[],
+            };
+            (spans.get(at).copied().unwrap_or(signature.span), problem)
+        })?;
     signature.constraints = constraints;
     if let Some(found) = handed_out_through_alias(signature, aliases, symbols) {
         return Err(found);
@@ -853,7 +858,6 @@ fn expand_signature(
         );
     for ty in written {
         *ty = expand(ty, aliases, symbols, &mut Vec::new())
-            .and_then(|ty| typed(ty, constraint_aliases, symbols))
             .map_err(|problem| (signature.span, problem))?;
     }
     if signature.parameters.is_empty()
@@ -948,34 +952,14 @@ fn handed_out_rest(
     }
 }
 
-fn typed(
-    ty: h::Type,
-    constraint_aliases: &ConstraintAliases,
-    symbols: &Symbols,
-) -> Result<h::Type, NameError> {
-    fn named(ty: &h::Type, constraint_aliases: &ConstraintAliases) -> Option<Symbol> {
-        match ty {
-            h::Type::Named(name, _) if constraint_aliases.contains_key(name) => Some(*name),
-            _ => ty
-                .children()
-                .into_iter()
-                .find_map(|ty| named(ty, constraint_aliases)),
-        }
-    }
-    named(&ty, constraint_aliases).map_or(Ok(ty), |alias| {
-        Err(NameError::ConstraintAliasAsType {
-            alias: symbols.spelling(alias).to_owned(),
-        })
-    })
-}
-
 /// Repeated applications of an alias with the same arguments share the same
-/// fresh variables. Conflicting requirements for one member are rejected.
+/// fresh variables. Conflicting requirements for one member are rejected. An
+/// error has the position in `written` of the constraint it is about.
 fn expand_constraints(
     written: &[h::Constraint],
     aliases: &ConstraintAliases,
     symbols: &mut Symbols,
-) -> Result<Vec<h::Constraint>, NameError> {
+) -> Result<Vec<h::Constraint>, (usize, NameError)> {
     let mut expansion = Expansion {
         aliases,
         applications: Vec::new(),
@@ -984,8 +968,9 @@ fn expand_constraints(
         through: None,
         members: Vec::new(),
     };
-    for constraint in written {
-        expansion.add(constraint.clone(), symbols)?;
+    for (at, constraint) in written.iter().enumerate() {
+        let added = expansion.add(constraint.clone(), symbols);
+        added.map_err(|problem| (at, problem))?;
     }
     Ok(expansion.members)
 }
@@ -1063,18 +1048,7 @@ impl Expansion<'_> {
     ) -> Result<(), NameError> {
         let aliases = self.aliases;
         let spelled = symbols.spelling(name).to_owned();
-        let alias = aliases
-            .get(&name)
-            .ok_or_else(|| NameError::NotConstraintAlias {
-                name: spelled.clone(),
-            })?;
-        if alias.parameters.len() != arguments.len() {
-            return Err(NameError::ConstraintAliasArguments {
-                alias: spelled,
-                expected: alias.parameters.len(),
-                given: arguments.len(),
-            });
-        }
+        let alias = &aliases[&name];
         if self.expanding.contains(&name) {
             return Err(NameError::RecursiveConstraintAlias { alias: spelled });
         }
@@ -1319,6 +1293,7 @@ fn resolve_branch(
         scope,
         values,
         modules,
+        package,
     }: ModuleScope<'_>,
     methods: Option<&TypeBinding>,
     ResolutionIds {
@@ -1343,6 +1318,7 @@ fn resolve_branch(
         scope,
         values,
         modules,
+        package,
         methods,
         symbols,
         sites,
@@ -1355,13 +1331,16 @@ fn resolve_branch(
         compared: Some(Vec::new()),
         alternatives: PatternAlternatives::Outside,
         pattern_context: PatternContext::Ordinary,
-        hidden: HashSet::default(),
+        hidden: HashMap::default(),
         tested: Vec::new(),
         hidden_in_arguments: Vec::new(),
         named_call: None,
+        splice: None,
         conditional: 0,
         binding_context: BindingContext::Outside,
-        nested: 0,
+        nesting: Nesting::Clause,
+        within: Alone::Parameters,
+        bound_at: HashMap::default(),
         bound: Vec::new(),
         read: HashSet::default(),
         lambdas: HashMap::default(),
@@ -1407,7 +1386,7 @@ impl ClauseResolver<'_> {
         let body = self.clause_body(branch.result)?;
         // An unknown name may be a misspelled read of a local.
         std::mem::take(&mut self.errors).finish()?;
-        self.warn_of_unused();
+        self.warn_of_unused(branch.result);
         let effects = std::mem::take(&mut self.effects);
         Ok(h::Clause {
             site: self.sites.fresh(),
@@ -1503,6 +1482,17 @@ enum BindingContext {
     Binding,
 }
 
+/// What a name goes out of scope with, where a line binds it again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Nesting {
+    Clause,
+    /// Of an `if` or of an `is`.
+    Branch,
+    Lambda,
+    /// A block that is a part of an expression.
+    Block,
+}
+
 struct Alternatives {
     left: h::Expr,
     right: h::Expr,
@@ -1515,6 +1505,7 @@ struct ClauseResolver<'a> {
     scope: &'a Scope,
     values: &'a Values,
     modules: &'a [LoadedModule],
+    package: &'a [ModuleId],
     methods: Option<&'a TypeBinding>,
     /// The type variables of the definition's written signature, which no
     /// local may be named.
@@ -1530,22 +1521,28 @@ struct ClauseResolver<'a> {
     /// A pattern may shadow a local from its outer scope but cannot bind it
     /// twice in the same binding.
     shadowing: Option<HashSet<Symbol>>,
-    /// A match test may bind a name again in a condition, where an assignment
-    /// is rejected.
+    /// A match test may bind a name again in a condition, where a line may not.
     pattern_context: PatternContext,
-    hidden: HashSet<Symbol>,
+    /// The names that a test bound, and what they went out of scope with.
+    hidden: HashMap<Symbol, HiddenPlace>,
     tested: Vec<Symbol>,
     /// A test in one argument cannot introduce a local into another argument.
     hidden_in_arguments: Vec<Symbol>,
     /// The call whose function is being resolved.
     named_call: Option<NamedCall>,
+    /// The innermost `${…}` being resolved.
+    splice: Option<s::Span>,
     compared: Option<Vec<Compared>>,
     alternatives: PatternAlternatives,
-    /// Assignments are rejected inside conditions and the short-circuit
-    /// operands of `&` and `|`.
+    /// A line within a condition, or within an operand of `&` or `|`, cannot
+    /// bind a name again.
     conditional: u32,
     binding_context: BindingContext,
-    nested: u32,
+    nesting: Nesting,
+    /// What the pattern of a line or of a lambda's parameter is written in.
+    within: Alone,
+    /// Where each name was bound last.
+    bound_at: HashMap<Symbol, s::Span>,
     /// The names that lines bind, with `=`.
     bound: Vec<WrittenBinding>,
     read: HashSet<h::LocalId>,
@@ -1624,25 +1621,36 @@ fn similar<'a>(
     closest(name, spelled).map(str::to_owned)
 }
 
-fn twice(names: impl Iterator<Item = s::Name>, source: &str) -> Option<s::Name> {
-    let mut seen = HashSet::default();
-    names
-        .into_iter()
-        .find(|name| !seen.insert(name.text(source)))
+/// Two names that are spelled alike.
+struct Repeated {
+    first: s::Name,
+    again: s::Name,
 }
 
-fn repeated(module: ModuleId, span: s::Span, field: &str) -> PassError {
-    error(
-        module,
-        span,
-        NameError::RepeatedField {
-            field: field.to_owned(),
-        },
-    )
+fn twice(names: impl IntoIterator<Item = s::Name>, source: &str) -> Option<Repeated> {
+    let mut seen = HashMap::default();
+    names.into_iter().find_map(|again| {
+        let first = seen.insert(again.text(source), again)?;
+        Some(Repeated { first, again })
+    })
+}
+
+fn reject_repeated_field(
+    module: ModuleId,
+    fields: impl IntoIterator<Item = s::Name>,
+    source: &str,
+) -> Result<(), PassError> {
+    twice(fields, source).map_or(Ok(()), |Repeated { first, again }| {
+        let problem = NameError::RepeatedField {
+            field: again.text(source).to_owned(),
+            first: first.0,
+        };
+        Err(error(module, again.0, problem))
+    })
 }
 
 fn error(module: ModuleId, span: s::Span, problem: NameError) -> PassError {
-    Message::from(problem).at(module, span)
+    problem.at(module, span)
 }
 
 #[cfg(test)]

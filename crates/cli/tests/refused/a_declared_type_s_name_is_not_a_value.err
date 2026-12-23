@@ -4,5 +4,4 @@ error: `Shape` is a type, not a value
 4 | shape = Shape
   |         ^^^^^
   |
-  = note: a type's name is never a structural tag
   = help: build a value with a constructor: `Shape.Circle`

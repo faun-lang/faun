@@ -11,8 +11,11 @@ pub enum Warning {
         name: String,
         kind: UnusedBinding,
     },
-    /// A line is a `Result` alone.
-    IgnoredResult,
+    /// A line is a `Result` alone, `value` as written.
+    IgnoredResult {
+        value: String,
+        around: Around,
+    },
     /// A line is `x = x`.
     SelfBinding {
         name: String,
@@ -37,16 +40,30 @@ pub enum Warning {
     SilentDbg,
 }
 
+/// What a line can do with an error, by the function that it is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Around {
+    /// It returns a `Result`, so `?` returns the error.
+    Result,
+    /// `main!`, which takes the host by this name.
+    Main {
+        host: String,
+    },
+    Other,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InsteadOfTest {
     Nothing,
     /// The line that binds the pattern's names, `(a, _) = pair`.
     Binding(String),
     /// The pattern binds names, and has alternatives, as no binding can.
-    Unknown,
+    Arms {
+        value: String,
+    },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnusedBinding {
     /// The name is all the line binds.
     Whole,
@@ -56,16 +73,43 @@ pub enum UnusedBinding {
     /// The name is also the field's, as in `{x, *} = point`.
     Field,
     Again,
-    /// The branch or lambda that binds the name again ends, and the new value
-    /// with it.
+    /// The branch that binds the name again ends, and the new value with it.
     AgainInBranch,
+    /// `list` is what the lambda is called for each element of.
+    AgainInLambda {
+        list: Option<PassedOver>,
+    },
+    /// A block within an expression.
+    AgainInBlock,
+    /// A string in the same definition contains `{name}`.
+    InBraces,
+}
+
+/// `list.method(|element| …)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassedOver {
+    pub list: String,
+    pub element: String,
 }
 
 impl From<Warning> for Message {
     fn from(warning: Warning) -> Self {
         match warning {
-            Warning::IgnoredResult => Self::from("this `Result` is ignored")
-                .help("pass its error on with `?`, or discard it: `_ = …`"),
+            Warning::IgnoredResult { value, around } => {
+                let warning = Self::from("this `Result` is ignored");
+                let value = shortened(&value);
+                warning.help(match around {
+                    Around::Result => {
+                        format!("return its error with `?`, or discard it: `_ = {value}`")
+                    }
+                    Around::Main { host } => format!(
+                        "test it, `{value} is Ok(_) else return {host}.exit!(1)`, or discard it: `_ = {value}`"
+                    ),
+                    Around::Other => format!(
+                        "test it, `{value} is Ok(_) else return …`, or discard it: `_ = {value}`"
+                    ),
+                })
+            }
             Warning::SelfBinding { name } => {
                 Self::from(format!("this line binds `{name}` to itself")).help("remove the line")
             }
@@ -83,7 +127,10 @@ impl From<Warning> for Message {
                     InsteadOfTest::Binding(line) => {
                         warning.help(format!("write a binding on its own line: `{line}`"))
                     }
-                    InsteadOfTest::Unknown => warning,
+                    InsteadOfTest::Arms { value } => warning.help(format!(
+                        "match each alternative in an arm of its own: `{} is ( … )`",
+                        shortened(&value)
+                    )),
                 }
             }
             Warning::SelfComparison => Self::from("this expectation compares a value with itself")
@@ -92,12 +139,22 @@ impl From<Warning> for Message {
                 .help("remove the `True`, or the expectation"),
             Warning::SilentDbg => Self::from("this `dbg` writes nothing without `--debug`")
                 .help("remove it, or pass `--debug`"),
-            Warning::UnusedBinding { name, kind } => unused_binding(&name, kind),
+            Warning::UnusedBinding { name, kind } => unused_binding(&name, &kind),
         }
     }
 }
 
-fn unused_binding(name: &str, kind: UnusedBinding) -> Message {
+/// Code for a help, unless it is long.
+fn shortened(code: &str) -> &str {
+    const LONGEST: usize = 40;
+    if code.contains('\n') || code.chars().count() > LONGEST {
+        "…"
+    } else {
+        code
+    }
+}
+
+fn unused_binding(name: &str, kind: &UnusedBinding) -> Message {
     let warning = Message::from(format!("this binding of `{name}` is unused"));
     match kind {
         UnusedBinding::Whole => warning.help(format!("remove the line, or name it `_{name}`")),
@@ -111,6 +168,24 @@ fn unused_binding(name: &str, kind: UnusedBinding) -> Message {
         UnusedBinding::AgainInBranch => warning.label("bound again here").help(format!(
             "bind the branch result to keep the new value: `{name} = if … then … else {name}`"
         )),
+        UnusedBinding::AgainInLambda { list } => {
+            let warning = warning
+                .label("bound again here")
+                .note(format!("a lambda cannot change `{name}` outside itself"));
+            match list {
+                Some(PassedOver { list, element }) => warning.help(format!(
+                    "carry the value between elements: `{name} = {}.fold({name}, |{name}, {element}| …)`",
+                    shortened(list)
+                )),
+                None => warning,
+            }
+        }
+        UnusedBinding::AgainInBlock => warning
+            .label("bound again here")
+            .note(format!("the new value of `{name}` ends with this block")),
+        UnusedBinding::InBraces => warning
+            .note(format!("`{{{name}}}` in a string is only text"))
+            .help(format!("splice the value into the string: `${{{name}}}`")),
     }
 }
 
