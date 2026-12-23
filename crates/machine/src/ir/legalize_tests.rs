@@ -2637,6 +2637,61 @@ fn growing_an_unknown_empty_list_copies_nothing() {
     }
 }
 
+/// A list of one element, 4, replaced with 9 where the list is `shared`
+/// with a later read or not. In decimal digits: whether the list begins its
+/// buffer before and whether it does after, whether it begins at the same
+/// place, and the element after and before.
+fn replacing(shared: bool) -> (Program, FunctionId) {
+    let word = Class::Word;
+    let (mut p, main) = test_support::program("main");
+    let shape = p.shape(&[word]);
+    let pair = [Class::Buffer(BUFFERS), word];
+    let replace = p.declare("replace", &pair, &pair);
+    p.define(replace, |b, args| {
+        let [zero, one, nine] = [0, 1, 9].map(|number| b.constant(word, number));
+        let list = BufferSlice::new(args[0], args[1], one);
+        let written = b.buffer_replace(list, zero, shape, &[nine]);
+        b.ret(&written);
+    });
+    p.define(main, |b, _| {
+        let [zero, four, ten] = [0, 4, 10].map(|number| b.constant(word, number));
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let list = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[four]);
+        let written = b.call(replace, &list);
+        let new = b.buffer_field(word, shape, [written[0], written[1]].into(), 0);
+        let old = if shared {
+            b.buffer_field(word, shape, list.into(), 0)
+        } else {
+            four
+        };
+        let begun = b.compare(Relation::Equal, list[1], zero);
+        let begins = b.compare(Relation::Equal, written[1], zero);
+        let stayed = b.compare(Relation::Equal, list[1], written[1]);
+        let mut digits = begun;
+        for next in [begins, stayed, new, old] {
+            let shifted = b.binary(Binary::Mul, digits, ten);
+            digits = b.binary(Binary::Add, shifted, next);
+        }
+        b.ret(&[digits]);
+    });
+    (p, main)
+}
+
+/// A list copied to replace an element in begins its buffer, wherever the
+/// list it copies begins, and one replaced where it lies begins where it
+/// did.
+#[test]
+fn a_list_copied_to_replace_in_begins_its_buffer() {
+    for (shared, digits) in [(true, 1094_u16), (false, 194)] {
+        let (p, main) = replacing(shared);
+        let config = fixed_heap(64, 1024);
+        let legalized = legalize(&p, config).unwrap();
+        let evaluation = run(&legalized, main, &[], 64);
+        no_live_objects(&legalized, &evaluation, config);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(digits)]);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Rows {
     Fixed,
@@ -2749,12 +2804,117 @@ fn nested_reservation_requires_a_stable_inner_count() {
     }
 }
 
+/// A row whose elements read the list has room for itself alone.
 #[test]
 fn nested_reservation_rejects_a_branch_reading_the_output() {
     let (p, _) = nested_builder(Rows::ReadsOutput);
     let plans = reserved::reserved(&p, |_| true);
-    assert!(plans.loops.is_empty());
-    assert!(plans.written.is_empty());
+    let widths: Vec<_> = plans.loops.values().map(|plan| plan.width).collect();
+    assert_eq!(widths, [None]);
+}
+
+/// How a loop writing a list works out each element.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Element {
+    /// One more than the list's last.
+    ReadsList,
+    /// The rounds left, counted by a loop.
+    Counts,
+    /// One more than the list's last, which a call reads.
+    PassesList,
+}
+
+/// Adds four elements to the list of 5 alone and answers the last.
+fn building(element: Element) -> (Program, FunctionId) {
+    let word = Class::Word;
+    let list = [Class::Buffer(BUFFERS), word, word];
+    let (mut p, main) = test_support::program("main");
+    let shape = p.shape(&[word]);
+    let last_of = p.declare("last_of", &list, &[word]);
+    p.define(last_of, |b, params| {
+        let answer = last(b, shape, params);
+        b.ret(&[answer]);
+    });
+    p.define(main, |b, _| {
+        let [zero, one, four, five] = [0, 1, 4, 5].map(|number| b.constant(word, number));
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let [buffer, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[five]);
+        let built = b.loop_(&[four, buffer, start, one], &list, |b, now| {
+            let zero = b.constant(word, 0);
+            let done = b.compare(Relation::Equal, now[0], zero);
+            let built = b.if_(
+                done,
+                &list,
+                |b| b.yield_(&now[1..]),
+                |b| {
+                    let value = match element {
+                        Element::ReadsList => last(b, shape, &now[1..]),
+                        Element::PassesList => b.call_one(last_of, &now[1..]),
+                        Element::Counts => counted_to(b, now[0]),
+                    };
+                    let next = one_more(b, shape, now, value);
+                    b.continue_(&next);
+                },
+            );
+            b.break_(&built);
+        });
+        let answer = last(b, shape, &built);
+        b.ret(&[answer]);
+    });
+    (p, main)
+}
+
+/// The rounds left and the list once one more than `value` is added to it.
+fn one_more(b: &mut Builder, shape: ShapeId, now: &[ValueId], value: ValueId) -> [ValueId; 4] {
+    let one = b.constant(Class::Word, 1);
+    let value = b.binary(Binary::Add, value, one);
+    let slice = BufferSlice::new(now[1], now[2], now[3]);
+    let [buffer, start] = b.buffer_append(slice, shape, &[value]);
+    let left = b.binary(Binary::Sub, now[0], one);
+    let len = b.binary(Binary::Add, now[3], one);
+    [left, buffer, start, len]
+}
+
+/// The last element of a list of words.
+fn last(b: &mut Builder, shape: ShapeId, list: &[ValueId]) -> ValueId {
+    let one = b.constant(Class::Word, 1);
+    let end = b.binary(Binary::Add, list[1], list[2]);
+    let at = b.binary(Binary::Sub, end, one);
+    b.buffer_field(Class::Word, shape, [list[0], at].into(), 0)
+}
+
+/// `number`, counted up to from zero.
+fn counted_to(b: &mut Builder, number: ValueId) -> ValueId {
+    let zero = b.constant(Class::Word, 0);
+    b.loop_(&[zero], &[Class::Word], |b, now| {
+        let done = b.compare(Relation::Equal, now[0], number);
+        b.exit_if(done, |b| b.break_(now));
+        let one = b.constant(Class::Word, 1);
+        let next = b.binary(Binary::Add, now[0], one);
+        b.continue_(&[next]);
+    })[0]
+}
+
+/// Working out an element may read the list or loop over numbers, and may
+/// not give the list to anything else.
+#[test]
+fn a_counted_loop_may_read_the_list_it_writes() {
+    for (element, reserves, answer) in [
+        (Element::ReadsList, true, 9_u8),
+        (Element::Counts, true, 2),
+        (Element::PassesList, false, 9),
+    ] {
+        let (p, main) = building(element);
+        let plans = reserved::reserved(&p, |_| true);
+        assert_eq!(!plans.loops.is_empty(), reserves);
+        for bits in [16, 32, 64] {
+            let config = fixed_heap(bits, 1024);
+            let legalized = legalize(&p, config).unwrap();
+            let evaluation = run(&legalized, main, &[], bits);
+            no_live_objects(&legalized, &evaluation, config);
+            assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(answer)]);
+        }
+    }
 }
 
 /// How the element `bump` writes back is held and read.

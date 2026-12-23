@@ -382,7 +382,7 @@ fn natural_sum_overflowing_takes_back_what_was_added() {
 
 /// The 6502 holds a natural in 16-bit words. Splitting `bits` into them
 /// leaves divisions nothing reads, which are dropped before they become
-/// calls: what is left divides by 256 alone.
+/// calls: what is left divides by 256 alone, which it is not passed.
 #[test]
 fn natural_split_into_words_leaves_no_division_unread() {
     let emitted = Emitted::of_target(
@@ -417,7 +417,8 @@ fn natural_split_into_words_leaves_no_division_unread() {
         1,
         "{main:?}"
     );
-    assert_eq!(main.count(Pattern::LastArgument(256)), 1, "{main:?}");
+    let divided = emitted.function("nat.div_word");
+    assert_eq!(divided.params().len(), 1, "{divided:?}");
 }
 
 fn machine_divisors(target: &str, ty: &str) -> Emitted {

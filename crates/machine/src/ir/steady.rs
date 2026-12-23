@@ -16,15 +16,13 @@
 //! is what holds the claim.
 //!
 //! A parameter goes where every `Continue` of its loop hands it either
-//! itself or what started it. A tag or an unused field of a sum may be the
-//! same constant written afresh on each edge. A branch or a loop within may
-//! choose between them, as an append does that grows its buffer or not and
-//! starts at nought in both. Removing one parameter can
-//! expose another, so repeat until nothing changes. A parameter with no readers
-//! can also go, even if its value changes, and so can one read only by the
-//! arithmetic making its next value, as a count left behind once a loop
-//! tests an index instead. One that starts and steps as an earlier one does
-//! is read from that one, as where a walk numbers items and counts them too.
+//! itself or what started it. A branch or a loop within may choose between
+//! them. Removing one parameter can expose another, so repeat until nothing
+//! changes. A parameter with no readers can also go, even if its value
+//! changes, and so can one read only by the arithmetic making its next
+//! value, as a count left behind once a loop tests an index instead. One
+//! that starts and steps as an earlier one does is read from that one, as
+//! where a walk numbers items and counts them too.
 //! Its incoming computations stay in place until pruning decides which ones
 //! are safe to remove.
 
@@ -45,7 +43,6 @@ pub(crate) fn steady_if_needed(source: &Program) -> Option<Program> {
         return None;
     }
     let mut pass = Steady {
-        constants: found.constant_results(source),
         dropped: found.dropped,
         loops: Vec::new(),
     };
@@ -75,8 +72,6 @@ struct Found {
     same: Vec<Option<ValueId>>,
     /// The values each result of a branch or a loop is chosen from.
     choices: HashMap<ValueId, Vec<ValueId>>,
-    /// The values each parameter of a loop is chosen from, over the rounds.
-    rounds: HashMap<ValueId, Vec<ValueId>>,
 }
 
 /// The most values followed to where one came from.
@@ -88,7 +83,6 @@ impl Found {
             dropped: HashMap::default(),
             same: vec![None; source.values_count()],
             choices: HashMap::default(),
-            rounds: HashMap::default(),
         };
         let loops: Vec<LoopEntry> = roots
             .flat_map(|body| source.walk_within(body))
@@ -98,14 +92,6 @@ impl Found {
             .iter()
             .map(|entry| source.exits(entry.body, Exit::Continue))
             .collect();
-        for (entry, rounds) in loops.iter().zip(&rounds) {
-            let params = source.values(source.region(entry.body).params);
-            for (at, &param) in params.iter().enumerate() {
-                let passed = rounds.iter().map(|values| values[at]);
-                let chosen = passed.chain([entry.initial[at]]).collect();
-                found.rounds.insert(param, chosen);
-            }
-        }
         let reads = Reads::of(source);
         while loops
             .iter()
@@ -162,15 +148,8 @@ impl Found {
     }
 
     /// Whether every value `value` can be is one `accepts` does, following
-    /// the branches and loops it was chosen by. A parameter of a loop can be
-    /// what an instruction computed in an earlier round, so it is followed
-    /// only where `constant` says that every value accepted is a constant.
-    fn always(
-        &self,
-        value: ValueId,
-        constant: bool,
-        mut accepts: impl FnMut(ValueId) -> bool,
-    ) -> bool {
+    /// the branches and loops it was chosen by.
+    fn always(&self, value: ValueId, accepts: impl Fn(ValueId) -> bool) -> bool {
         let mut followed = vec![self.canonical(value)];
         let mut at = 0;
         while let Some(&value) = followed.get(at) {
@@ -178,8 +157,7 @@ impl Found {
             if accepts(value) {
                 continue;
             }
-            let over_rounds = || self.rounds.get(&value).filter(|_| constant);
-            let Some(choices) = self.choices.get(&value).or_else(over_rounds) else {
+            let Some(choices) = self.choices.get(&value) else {
                 return false;
             };
             for &choice in choices {
@@ -193,25 +171,6 @@ impl Found {
             }
         }
         true
-    }
-
-    /// The results of branches and loops that are one constant whichever
-    /// way they are left, now that parameters read what started them.
-    fn constant_results(&self, source: &Program) -> HashMap<ValueId, u64> {
-        let results = source.results.iter().flat_map(|&run| source.values(run));
-        results
-            .filter(|result| self.choices.contains_key(result))
-            .filter(|&&result| !source.class(result).is_object())
-            .filter_map(|&result| {
-                let mut only = None;
-                let constant = self.always(result, true, |value| {
-                    source
-                        .constant_value(value)
-                        .is_some_and(|number| *only.get_or_insert(number) == number)
-                });
-                Some((result, only.filter(|_| constant)?))
-            })
-            .collect()
     }
 
     /// Drop every parameter of the loop of `body`, started with `initial`
@@ -231,14 +190,9 @@ impl Found {
                 continue;
             }
             let start = self.canonical(start);
-            let constant = source.constant_value(start);
-            let steady = rounds.iter().all(|values| {
-                self.always(values[at], constant.is_some(), |passed| {
-                    passed == param
-                        || passed == start
-                        || (constant.is_some() && constant == source.constant_value(passed))
-                })
-            });
+            let steady = rounds
+                .iter()
+                .all(|values| self.always(values[at], |passed| passed == param || passed == start));
             let read = if steady || reads.only_by_itself(param, at, rounds) {
                 self.same[param.index()] = Some(start);
                 Read::Start
@@ -373,38 +327,19 @@ fn steps(source: &Program, wanted: impl Fn(Binary) -> bool) -> Vec<Option<[Value
 /// its body reads from before it.
 struct Steady {
     dropped: HashMap<RegionId, Vec<Read>>,
-    /// The results that are one constant.
-    constants: HashMap<ValueId, u64>,
     /// What each loop being written keeps, innermost last.
     loops: Vec<Option<Vec<bool>>>,
-}
-
-impl Steady {
-    fn read_constants(&self, rebuild: &Rebuild<'_>, b: &mut Builder, results: &[ValueId]) {
-        for result in results {
-            if let Some(&number) = self.constants.get(result) {
-                let constant = b.constant(rebuild.source().class(*result), number);
-                rebuild.stands_for(*result, constant);
-            }
-        }
-    }
 }
 
 impl Pass for Steady {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         let Op::Loop { initial, body } = op else {
-            if !matches!(op, Op::If { .. }) {
-                return false;
-            }
-            rebuild.copy(b, op, results, self);
-            self.read_constants(rebuild, b, results);
-            return true;
+            return false;
         };
         let Some(reads) = self.dropped.get(&body).cloned() else {
             self.loops.push(None);
             rebuild.copy(b, op, results, self);
             self.loops.pop();
-            self.read_constants(rebuild, b, results);
             return true;
         };
         let before = started(rebuild, b, initial, body);
@@ -424,7 +359,6 @@ impl Pass for Steady {
         for (&was, now) in results.iter().zip(fresh) {
             rebuild.stands_for(was, now);
         }
-        self.read_constants(rebuild, b, results);
         true
     }
 

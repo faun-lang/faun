@@ -60,6 +60,7 @@
 //! layout is not part of the public API.
 
 mod accumulate;
+mod agreed;
 mod append_arms;
 mod arithmetic;
 pub mod block;
@@ -137,6 +138,7 @@ mod words;
 
 pub use accumulate::accumulate;
 pub(crate) use accumulate::accumulate_if_needed;
+pub(crate) use agreed::agreed;
 pub use bounds::{conversions_taking_nothing, nonzero_divisors};
 pub use builder::Builder;
 pub use choices::choose;
@@ -193,6 +195,8 @@ pub(crate) use validate::validate_between_passes;
 /// Receives the name of each pass and the program it produced.
 pub type Watch<'a> = &'a mut dyn FnMut(&'static str, &Program);
 
+#[cfg(test)]
+mod agreed_tests;
 #[cfg(test)]
 mod append_arms_tests;
 #[cfg(test)]

@@ -307,10 +307,14 @@ impl Walk<'_> {
         }
     }
 
-    /// Whether a branch above found `big` at least `small` and `by` more,
-    /// where each found bound and `small` are sums of one value and a
-    /// number, exact at their classes.
+    /// Whether `big` is at least `small` and `by` more: `small` is `big`
+    /// less a number, or a branch above found it so, where each found bound
+    /// and `small` are sums of one value and a number, exact at their
+    /// classes.
     fn at_least(&self, big: ValueId, small: ValueId, by: u64) -> bool {
+        if self.takes_off(small, big, by) {
+            return true;
+        }
         let (base, offset) = self.offset(small);
         let Some(wanted) = offset.checked_add(by) else {
             return false;
@@ -327,6 +331,20 @@ impl Walk<'_> {
             let (from, added) = self.offset(bound);
             from == base && added.checked_add(more).is_some_and(|least| least >= wanted)
         })
+    }
+
+    /// Whether `small` is a number no more than `big` less at least `by`,
+    /// exact at its class: a list is longer than its length less 16.
+    fn takes_off(&self, small: ValueId, big: ValueId, by: u64) -> bool {
+        let class = self.program.class(small);
+        matches!(self.wrote.op(small), Some(Op::Binary {
+            op: Binary::Sub,
+            left,
+            right,
+        }) if matches!(class, Class::Bounded(_))
+            && !class.wraps()
+            && self.below(self.same[left.index()], big)
+            && self.constants[right.index()].is_some_and(|taken| taken >= by))
     }
 
     /// `value` as a value and the number added to it: `x + 4` is `x` and
