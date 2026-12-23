@@ -1,0 +1,8 @@
+error: `ends` does not handle every list
+ --> a_list_tested_at_both_ends_names_what_it_misses.fn:2:1
+  |
+2 | ends([]) -> 0
+  | ^^^^ no clause matches the 3 cases below
+  |
+  = note: the missing cases are `[_]`, `[False, _]`, and `[False, _, *_, True]`
+  = help: add clauses for them, or a catch-all: `ends(_) -> …`

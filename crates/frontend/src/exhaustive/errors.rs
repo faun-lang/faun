@@ -4,15 +4,15 @@
 //! marks the code that leaves them out and says what to write.
 
 use super::{
-    Alone, Coverage, ENUMERATED, ListEnd, NAMED, Pattern, Unreachable, ending, is_irrefutable,
-    is_open, spanning, unwrapped,
+    Alone, Coverage, ENUMERATED, NAMED, Pattern, Unreachable, is_irrefutable, is_open,
+    matches_everything, spanning, unwrapped,
 };
 use crate::ast::Span;
 use crate::check::{Ty, View};
 use crate::diagnostic::{Advised, PassError};
 use crate::literal::Notation;
 use crate::typed as t;
-use crate::{ModuleId, Symbol, Symbols};
+use crate::{ModuleId, Symbols};
 
 pub(super) fn unreachable_head(module: ModuleId, what: &str, found: &Unreachable) -> PassError {
     let error = PassError::at(module, found.span, format!("this {what} cannot run"))
@@ -59,7 +59,6 @@ impl Coverage<'_> {
         module: ModuleId,
         written: &Alone<'_>,
         missing: &[Vec<Pattern>],
-        ends: &[bool],
         text: &str,
     ) -> PassError {
         let patterns = written.patterns();
@@ -74,10 +73,10 @@ impl Coverage<'_> {
             format!("this {noun} does not handle {headline}"),
         );
         let error = match patterns {
-            [pattern] => error.label(Self::matched(pattern)),
+            [pattern] => error.label(self.matched(pattern)),
             _ => error.label("only arguments like these match"),
         };
-        let error = match self.cases(module, missing, ends, patterns.len()).note() {
+        let error = match self.cases(module, missing, patterns.len()).note() {
             Some(note) => error.note(note),
             None => error,
         };
@@ -89,7 +88,6 @@ impl Coverage<'_> {
         function: &t::Function,
         clauses: &[t::Clause],
         missing: &[Vec<Pattern>],
-        ends: &[bool],
         text: &str,
     ) -> PassError {
         let first = &clauses[0];
@@ -101,11 +99,11 @@ impl Coverage<'_> {
             _ => "every case".to_owned(),
         };
         let message = format!("`{spelled}` does not handle {headline}");
-        let cases = self.cases(function.module, missing, ends, parameters);
+        let cases = self.cases(function.module, missing, parameters);
         let catch = format!("`{spelled}({}) -> …`", vec!["_"; parameters].join(", "));
         let spans = (first.pattern_spans.len() == parameters).then_some(&first.pattern_spans);
         let (span, label, named) = if let ([only], Some(spans)) = (clauses, spans) {
-            let (span, label) = Self::narrowest(only, spans);
+            let (span, label) = self.narrowest(only, spans);
             (span.unwrap_or(first.span), label, false)
         } else {
             let name = spans
@@ -146,10 +144,9 @@ impl Coverage<'_> {
         value: &t::Expr,
         arms: &[t::Arm],
         missing: &[Vec<Pattern>],
-        ends: &[bool],
     ) -> PassError {
         let message = format!("this `is` does not handle {}", self.every(value.ty));
-        let cases = self.cases(module, missing, ends, 1);
+        let cases = self.cases(module, missing, 1);
         let mut error = PassError::at(module, value.span, message).label(cases.label("arm"));
         if matches!(cases, Missing::Several(..))
             && let Some(note) = cases.note()
@@ -190,13 +187,7 @@ impl Coverage<'_> {
         }
     }
 
-    fn cases(
-        &self,
-        module: ModuleId,
-        missing: &[Vec<Pattern>],
-        ends: &[bool],
-        parameters: usize,
-    ) -> Missing {
+    fn cases(&self, module: ModuleId, missing: &[Vec<Pattern>], parameters: usize) -> Missing {
         let is_complete = missing.len() < ENUMERATED;
         let missing = &self.writable_rows(module, missing)[..];
         if let [only] = missing
@@ -208,9 +199,9 @@ impl Coverage<'_> {
             if row.iter().all(|pattern| matches!(pattern, Pattern::Wild)) {
                 return "every other value".to_owned();
             }
-            let written = self.render_row(row, ends, self.symbols);
+            let written = self.render_all(row, self.symbols);
             match row.as_slice() {
-                [pattern] => open_length(pattern, self.prelude.list_cons).map_or_else(
+                [pattern] => open_length(pattern).map_or_else(
                     || format!("`{written}`"),
                     |count| format!("lists of {} or more, `{written}`", words(count)),
                 ),
@@ -231,7 +222,7 @@ impl Coverage<'_> {
         Missing::Several(missing[..shown].iter().map(case).collect(), more)
     }
 
-    fn narrowest(clause: &t::Clause, spans: &[Span]) -> (Option<Span>, String) {
+    fn narrowest(&self, clause: &t::Clause, spans: &[Span]) -> (Option<Span>, String) {
         if clause.guard.is_some() {
             let label = if compares_in_head(clause) {
                 "only equal values match"
@@ -247,7 +238,7 @@ impl Coverage<'_> {
             .filter(|(pattern, _)| !is_irrefutable(pattern))
             .collect();
         match narrow.as_slice() {
-            [(pattern, span)] => (Some(**span), Self::matched(pattern)),
+            [(pattern, span)] => (Some(**span), self.matched(pattern)),
             [] => (
                 spanning(spans),
                 "only arguments like these match".to_owned(),
@@ -259,31 +250,22 @@ impl Coverage<'_> {
         }
     }
 
-    fn matched(pattern: &t::Pattern) -> String {
+    fn matched(&self, pattern: &t::Pattern) -> String {
         let pattern = unwrapped(pattern);
-        if let Some(ListEnd {
-            prefix: first,
-            rest: front,
-            suffix: last,
-        }) = ending(pattern)
-        {
-            if first.iter().chain(last).all(is_irrefutable) && is_irrefutable(front) {
-                return format!(
-                    "only lists of {} or more match",
-                    words(first.len() + last.len())
-                );
-            }
-            return "only some lists match".to_owned();
-        }
         match pattern {
-            t::Pattern::List(elements, rest) if elements.iter().all(is_irrefutable) => match rest {
-                None if elements.is_empty() => "only the empty list matches".to_owned(),
-                None => format!("only lists of exactly {} match", words(elements.len())),
-                Some(rest) if is_irrefutable(rest) => {
-                    format!("only lists of {} or more match", words(elements.len()))
+            t::Pattern::List(..) | t::Pattern::Ending(..) if !pattern.has_alternatives() => {
+                let list = self.pattern(pattern);
+                match (&list, open_length(&list)) {
+                    (_, Some(length)) => format!("only lists of {} or more match", words(length)),
+                    (Pattern::List(elements), _) if elements.is_empty() => {
+                        "only the empty list matches".to_owned()
+                    }
+                    (Pattern::List(elements), _) if matches_everything(elements) => {
+                        format!("only lists of exactly {} match", words(elements.len()))
+                    }
+                    _ => "only some lists match".to_owned(),
                 }
-                Some(_) => "only some lists match".to_owned(),
-            },
+            }
             t::Pattern::List(..) | t::Pattern::Ending(..) => "only some lists match".to_owned(),
             t::Pattern::Number {
                 magnitude,
@@ -308,43 +290,6 @@ impl Coverage<'_> {
         }
     }
 
-    fn render_row(&self, patterns: &[Pattern], ends: &[bool], symbols: &Symbols) -> String {
-        patterns
-            .iter()
-            .zip(ends)
-            .map(|(pattern, &end)| {
-                if end {
-                    self.render_turned(pattern, symbols)
-                } else {
-                    self.render(pattern, symbols)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-
-    fn render_turned(&self, mut pattern: &Pattern, symbols: &Symbols) -> String {
-        let mut elements = Vec::new();
-        let open = loop {
-            match pattern {
-                Pattern::Constructor(name, fields) if *name == self.prelude.list_cons => {
-                    let [head, tail] = fields.as_slice() else {
-                        unreachable!("a list's cons takes a head and a tail")
-                    };
-                    elements.push(self.render(head, symbols));
-                    pattern = tail;
-                }
-                Pattern::Constructor(name, _) if *name == self.prelude.list_nil => break false,
-                _ => break true,
-            }
-        };
-        elements.reverse();
-        if open {
-            elements.insert(0, "*_".to_owned());
-        }
-        format!("[{}]", elements.join(", "))
-    }
-
     fn render_all(&self, patterns: &[Pattern], symbols: &Symbols) -> String {
         patterns
             .iter()
@@ -353,40 +298,12 @@ impl Coverage<'_> {
             .join(", ")
     }
 
-    fn render_list(&self, mut pattern: &Pattern, symbols: &Symbols) -> String {
-        let mut elements = Vec::new();
-        let rest = loop {
-            match pattern {
-                Pattern::Constructor(name, fields) if *name == self.prelude.list_cons => {
-                    let [head, tail] = fields.as_slice() else {
-                        unreachable!("a list's cons takes a head and a tail")
-                    };
-                    elements.push(self.render(head, symbols));
-                    pattern = tail;
-                }
-                Pattern::Constructor(name, _) if *name == self.prelude.list_nil => break None,
-                rest => break Some(self.render(rest, symbols)),
-            }
-        };
-        if let Some(rest) = rest {
-            elements.push(format!("*{rest}"));
-        }
-        format!("[{}]", elements.join(", "))
-    }
-
     fn render(&self, pattern: &Pattern, symbols: &Symbols) -> String {
         match pattern {
             Pattern::Wild | Pattern::Range | Pattern::Text(_) | Pattern::Number(..) => {
                 "_".to_owned()
             }
             _ if let Some(number) = self.number(pattern) => number.to_string(),
-            Pattern::Constructor(name, fields) if *name == self.prelude.list_nil => {
-                debug_assert!(fields.is_empty());
-                "[]".to_owned()
-            }
-            Pattern::Constructor(name, _) if *name == self.prelude.list_cons => {
-                self.render_list(pattern, symbols)
-            }
             Pattern::Constructor(name, fields) | Pattern::Tag(name, fields)
                 if fields.is_empty() =>
             {
@@ -398,6 +315,19 @@ impl Coverage<'_> {
                 self.render_all(fields, symbols)
             ),
             Pattern::Tuple(members) => format!("({})", self.render_all(members, symbols)),
+            Pattern::List(elements) => format!("[{}]", self.render_all(elements, symbols)),
+            Pattern::Open(first, last) => {
+                let elements = |patterns: &[Pattern]| -> Vec<String> {
+                    patterns
+                        .iter()
+                        .map(|pattern| self.render(pattern, symbols))
+                        .collect()
+                };
+                let mut written = elements(first);
+                written.push("*_".to_owned());
+                written.extend(elements(last));
+                format!("[{}]", written.join(", "))
+            }
             Pattern::Record(fields) => format!(
                 "{{{}}}",
                 fields
@@ -517,20 +447,13 @@ fn unsupported_part(pattern: &t::Pattern) -> Option<&'static str> {
     }
 }
 
-fn open_length(mut pattern: &Pattern, cons: Symbol) -> Option<usize> {
-    let mut count = 0;
-    loop {
-        match pattern {
-            Pattern::Constructor(name, fields) if *name == cons => {
-                let [Pattern::Wild, tail] = fields.as_slice() else {
-                    return None;
-                };
-                count += 1;
-                pattern = tail;
-            }
-            Pattern::Wild if count > 0 => return Some(count),
-            _ => return None,
+/// How long the lists are, where the pattern says no more of them.
+fn open_length(pattern: &Pattern) -> Option<usize> {
+    match pattern {
+        Pattern::Open(first, last) if matches_everything(first) && matches_everything(last) => {
+            Some(first.len() + last.len())
         }
+        _ => None,
     }
 }
 

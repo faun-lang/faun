@@ -1,0 +1,20 @@
+# Each list matches a clause, which only its length and both ends together
+# show.
+ends : List(Bool) -> Str
+ends([]) -> "empty"
+ends([True, *]) -> "begins with True"
+ends([*, False]) -> "ends with False"
+ends([False, *, True]) -> "False to True"
+
+bits : Nat -> List(Bool)
+bits(0) -> []
+bits(n) -> [n % 2 == 1, *bits(n / 2)]
+
+main!(host) -> (
+  seed = host.args!().size().min(1)
+  [0, 1, 2, 3, 4].each!(|n| (
+    list = bits(n * seed)
+    host.println!("${ends(list)}, ${ends(list.append(False))}")
+  ))
+  host.exit!(0)
+)

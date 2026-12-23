@@ -4,6 +4,10 @@
 //! checked. It uses Maranget's usefulness algorithm. A guard or scalar test
 //! cannot cover a constructor completely.
 //!
+//! A list is split by its length, so that its first and last elements are
+//! separate columns. Lists too long for an exact pattern to match, and long
+//! enough that no pattern's ends meet, are all covered alike.
+//!
 //! The same algorithm finds a clause or arm that earlier ones leave nothing
 //! to match.
 
@@ -87,12 +91,11 @@ fn covered(
             .filter(|clause| clause.guard.is_none())
             .flat_map(|clause| t::Pattern::rows(&clause.patterns))
             .collect();
-        let ends = from_the_end(&rows, columns.len());
-        let rows: Vec<_> = rows.iter().map(|row| checker.row(row, &ends)).collect();
+        let rows: Vec<_> = rows.iter().map(|row| checker.row(row)).collect();
         let missing = checker.missing(&rows, &columns, ENUMERATED);
         if !missing.is_empty() {
             let text = cx.source(function.module).text();
-            return Err(checker.uncovered_function(function, clauses, &missing, &ends, text));
+            return Err(checker.uncovered_function(function, clauses, &missing, text));
         }
         let heads: Vec<_> = clauses.iter().map(Head::of_clause).collect();
         // The compiler writes a derived member's clauses, so none is a mistake.
@@ -128,12 +131,11 @@ fn covered(
                 .filter(|arm| arm.guard.is_none())
                 .flat_map(|arm| t::Pattern::rows(std::slice::from_ref(&arm.pattern)))
                 .collect();
-            let ends = from_the_end(&rows, 1);
-            let rows: Vec<_> = rows.iter().map(|row| checker.row(row, &ends)).collect();
+            let rows: Vec<_> = rows.iter().map(|row| checker.row(row)).collect();
             let column = [Some(value.ty)];
             let missing = checker.missing(&rows, &column, ENUMERATED);
             if !missing.is_empty() {
-                return Err(checker.uncovered_match(function.module, value, arms, &missing, &ends));
+                return Err(checker.uncovered_match(function.module, value, arms, &missing));
             }
             let heads: Vec<_> = arms.iter().map(Head::of_arm).collect();
             if let Some(found) = checker.unreachable(&heads, &column) {
@@ -238,66 +240,10 @@ struct Declaration<'a> {
     fields: HashMap<Symbol, &'a [h::Type]>,
 }
 
-struct ListEnd<'a> {
-    prefix: &'a [t::Pattern],
-    rest: &'a t::Pattern,
-    suffix: &'a [t::Pattern],
-}
-
-/// Inspect a list column from the end only when every pattern can be reversed
-/// without changing coverage.
-fn from_the_end(rows: &[Vec<t::Pattern>], columns: usize) -> Vec<bool> {
-    (0..columns)
-        .map(|at| {
-            let column = || rows.iter().filter_map(|row| row.get(at));
-            column().any(|pattern| {
-                ending(unwrapped(pattern)).is_some_and(|end| !end.suffix.iter().all(is_irrefutable))
-            }) && column().all(|pattern| reversible(unwrapped(pattern)))
-        })
-        .collect()
-}
-
 fn unwrapped(pattern: &t::Pattern) -> &t::Pattern {
     match pattern {
         t::Pattern::As(_, pattern) => unwrapped(pattern),
         pattern => pattern,
-    }
-}
-
-fn ending(pattern: &t::Pattern) -> Option<ListEnd<'_>> {
-    match pattern {
-        t::Pattern::Ending(front, last) => Some(ListEnd {
-            prefix: &[],
-            rest: front,
-            suffix: last,
-        }),
-        t::Pattern::List(first, Some(rest)) => match unwrapped(rest) {
-            t::Pattern::Ending(front, last) => Some(ListEnd {
-                prefix: first,
-                rest: front,
-                suffix: last,
-            }),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn reversible(pattern: &t::Pattern) -> bool {
-    if let Some(ListEnd {
-        prefix: first,
-        rest: front,
-        ..
-    }) = ending(pattern)
-    {
-        return first.iter().all(is_irrefutable) && is_irrefutable(front);
-    }
-    match pattern {
-        t::Pattern::Wild | t::Pattern::Bind(_) | t::Pattern::List(_, None) => true,
-        t::Pattern::List(elements, Some(rest)) => {
-            elements.iter().all(is_irrefutable) && is_irrefutable(rest)
-        }
-        _ => false,
     }
 }
 
@@ -327,6 +273,31 @@ enum Pattern {
     /// The fields are ordered by name. Omitted fields match any value.
     Record(Vec<(Symbol, Self)>),
     Tuple(Vec<Self>),
+    /// A list of exactly these elements.
+    List(Vec<Self>),
+    /// A list that begins with the first elements and ends with the others.
+    Open(Vec<Self>, Vec<Self>),
+}
+
+impl Pattern {
+    /// The list pattern `[first, *middle, last]`.
+    fn around(mut first: Vec<Self>, middle: Self, mut last: Vec<Self>) -> Self {
+        match middle {
+            Self::Wild if first.is_empty() && last.is_empty() => Self::Wild,
+            Self::Wild => Self::Open(first, last),
+            Self::List(elements) => {
+                first.extend(elements);
+                first.append(&mut last);
+                Self::List(first)
+            }
+            Self::Open(more, mut end) => {
+                first.extend(more);
+                end.append(&mut last);
+                Self::Open(first, end)
+            }
+            _ => Self::Range,
+        }
+    }
 }
 
 struct Coverage<'a> {
@@ -422,41 +393,32 @@ impl<'a> Coverage<'a> {
             } => Pattern::Number(magnitude.clone(), *sign),
             t::Pattern::Range(_, _) => Pattern::Range,
             t::Pattern::String(bytes) => Pattern::Text(bytes.clone()),
-            t::Pattern::List(elements, rest) => {
-                let mut tail = rest.as_ref().map_or_else(
-                    || Pattern::Constructor(self.prelude.list_nil, Vec::new()),
-                    |rest| self.pattern(rest),
-                );
-                for element in elements.iter().rev() {
-                    tail = Pattern::Constructor(
-                        self.prelude.list_cons,
-                        vec![self.pattern(element), tail],
-                    );
-                }
-                tail
+            t::Pattern::List(first, rest) => {
+                let rest = rest
+                    .as_ref()
+                    .map_or_else(|| Pattern::List(Vec::new()), |rest| self.pattern(rest));
+                Pattern::around(self.row(first), rest, Vec::new())
             }
-            // A suffix with only irrefutable patterns matches any list long
-            // enough.
             t::Pattern::Ending(front, last) => {
-                if !is_irrefutable(front) || !last.iter().all(is_irrefutable) {
-                    return Pattern::Range;
-                }
-                let mut tail = Pattern::Wild;
-                for _ in last {
-                    tail = Pattern::Constructor(self.prelude.list_cons, vec![Pattern::Wild, tail]);
-                }
-                tail
+                Pattern::around(Vec::new(), self.pattern(front), self.row(last))
             }
             t::Pattern::Record(fields, _) => {
                 let mut fields: Vec<_> = fields
                     .iter()
                     .map(|(name, field)| (*name, self.pattern(field)))
                     .collect();
+                if fields.iter().all(|(_, field)| *field == Pattern::Wild) {
+                    return Pattern::Wild;
+                }
                 fields.sort_by_key(|(name, _)| *name);
                 Pattern::Record(fields)
             }
             t::Pattern::Tuple(members) => {
-                Pattern::Tuple(members.iter().map(|member| self.pattern(member)).collect())
+                let members = self.row(members);
+                if matches_everything(&members) {
+                    return Pattern::Wild;
+                }
+                Pattern::Tuple(members)
             }
         }
     }
@@ -477,7 +439,8 @@ impl<'a> Coverage<'a> {
         if is_empty_row(column) {
             return Vec::new();
         }
-        let shapes = self.shapes(rows.iter().map(|row| &row[0]), column);
+        let heads: Vec<_> = rows.iter().map(|row| &row[0]).collect();
+        let shapes = self.shapes(&heads, column);
         if shapes.is_empty() {
             let is_of_unknown_type = rows
                 .iter()
@@ -498,6 +461,9 @@ impl<'a> Coverage<'a> {
                 row.extend(rest);
                 row
             }));
+        }
+        if matches!(shapes.last(), Some(Shape::Open { .. })) && found.len() < budget {
+            join_lengths(&mut found);
         }
         // Only a wildcard can cover tags from an open row tail.
         if is_open(column) {
@@ -551,62 +517,20 @@ impl<'a> Coverage<'a> {
         None
     }
 
-    fn row(&self, row: &[t::Pattern], ends: &[bool]) -> Vec<Pattern> {
-        row.iter()
-            .zip(ends)
-            .map(|(pattern, &end)| {
-                if end {
-                    self.turned(unwrapped(pattern))
-                } else {
-                    self.pattern(pattern)
-                }
-            })
-            .collect()
-    }
-
-    /// The caller must confirm that the pattern is reversible.
-    fn turned(&self, pattern: &t::Pattern) -> Pattern {
-        let cons = |head, tail| Pattern::Constructor(self.prelude.list_cons, vec![head, tail]);
-        if let Some(ListEnd {
-            prefix: first,
-            suffix: last,
-            ..
-        }) = ending(pattern)
-        {
-            let longer = first
-                .iter()
-                .fold(Pattern::Wild, |tail, _| cons(Pattern::Wild, tail));
-            return last
-                .iter()
-                .fold(longer, |tail, element| cons(self.pattern(element), tail));
-        }
-        match pattern {
-            t::Pattern::List(elements, None) => elements.iter().fold(
-                Pattern::Constructor(self.prelude.list_nil, Vec::new()),
-                |tail, element| cons(self.pattern(element), tail),
-            ),
-            t::Pattern::List(elements, Some(_)) => elements
-                .iter()
-                .fold(Pattern::Wild, |tail, _| cons(Pattern::Wild, tail)),
-            _ => Pattern::Wild,
-        }
+    fn row(&self, row: &[t::Pattern]) -> Vec<Pattern> {
+        row.iter().map(|pattern| self.pattern(pattern)).collect()
     }
 }
 
 impl Coverage<'_> {
     /// The first head that earlier unguarded ones leave nothing to match.
     fn unreachable(&self, heads: &[Head<'_>], columns: &[Column]) -> Option<Unreachable> {
-        let written: Vec<_> = heads
-            .iter()
-            .flat_map(|head| t::Pattern::rows(head.patterns))
-            .collect();
-        let ends = from_the_end(&written, columns.len());
         let mut covering: Vec<Span> = Vec::new();
         let mut earlier: Vec<Vec<Pattern>> = Vec::new();
         for head in heads {
             let rows: Vec<_> = t::Pattern::rows(head.patterns)
                 .iter()
-                .map(|row| self.row(row, &ends))
+                .map(|row| self.row(row))
                 .collect();
             let is_covered = |before: &[Vec<Pattern>]| {
                 !rows.iter().any(|row| self.is_useful(before, row, columns))
@@ -650,8 +574,8 @@ impl Coverage<'_> {
             });
             return self.is_useful(&rest, &row[1..], &columns[1..]);
         }
-        let heads = earlier.iter().map(|row| &row[0]).chain([head]);
-        let shapes = self.shapes(heads, &columns[0]);
+        let heads: Vec<_> = earlier.iter().map(|row| &row[0]).chain([head]).collect();
+        let shapes = self.shapes(&heads, &columns[0]);
         if shapes.is_empty() || (*head == Pattern::Wild && is_open(&columns[0])) {
             let rest = after(earlier, |found| matches!(found, Pattern::Wild));
             if self.is_useful(&rest, &row[1..], &columns[1..]) {
@@ -667,13 +591,9 @@ impl Coverage<'_> {
     }
 
     /// The shapes a value of the column can have, where `heads` look inside it.
-    fn shapes<'p>(
-        &self,
-        heads: impl Iterator<Item = &'p Pattern> + Clone,
-        column: &Column,
-    ) -> Vec<Shape> {
+    fn shapes(&self, heads: &[&Pattern], column: &Column) -> Vec<Shape> {
         heads
-            .clone()
+            .iter()
             .find_map(|head| match head {
                 Pattern::Constructor(name, _) => {
                     let owner = self.owners.get(name)?;
@@ -702,9 +622,8 @@ impl Coverage<'_> {
                     _ => None,
                 },
                 Pattern::Tuple(members) => Some(vec![Shape::Tuple(members.len())]),
-                Pattern::Record(_) => {
-                    Some(vec![Shape::Record(self.field_names(heads.clone(), column))])
-                }
+                Pattern::Record(_) => Some(vec![Shape::Record(self.field_names(heads, column))]),
+                Pattern::List(_) | Pattern::Open(..) => Some(list_shapes(heads)),
                 Pattern::Wild | Pattern::Number(..) | Pattern::Range | Pattern::Text(_) => None,
             })
             .unwrap_or_default()
@@ -712,14 +631,11 @@ impl Coverage<'_> {
 
     /// Use the type's fields when known, because an omitted field matches any
     /// value.
-    fn field_names<'p>(
-        &self,
-        heads: impl Iterator<Item = &'p Pattern>,
-        column: &Column,
-    ) -> Vec<Symbol> {
+    fn field_names(&self, heads: &[&Pattern], column: &Column) -> Vec<Symbol> {
         let mut names: Vec<_> = match column.map(Ty::view) {
             Some(View::Record(fields, _)) => fields.iter().map(|(name, _)| *name).collect(),
             _ => heads
+                .iter()
                 .filter_map(|head| match head {
                     Pattern::Record(fields) => Some(fields.iter().map(|(name, _)| *name)),
                     _ => None,
@@ -755,6 +671,15 @@ impl Coverage<'_> {
                     written.map_or(Pattern::Wild, |(_, field)| field.clone())
                 })
                 .collect(),
+            (Pattern::List(elements), Shape::List(length)) => {
+                (elements.len() == *length).then_some(elements)?
+            }
+            (Pattern::Open(mut first, last), Shape::List(_) | Shape::Open { .. }) => {
+                let between = shape.arity().checked_sub(first.len() + last.len())?;
+                first.extend(vec![Pattern::Wild; between]);
+                first.extend(last);
+                first
+            }
             (Pattern::Wild, shape) => vec![Pattern::Wild; shape.arity()],
             _ => return None,
         };
@@ -784,6 +709,9 @@ impl Coverage<'_> {
                 .iter()
                 .find(|(found, _)| found == label)
                 .map(|(_, fields)| fields.iter().copied().map(Some).collect()),
+            (Shape::List(_) | Shape::Open { .. }, Some(View::Named(_, elements))) => elements
+                .first()
+                .map(|element| vec![Some(*element); shape.arity()]),
             (Shape::Tuple(_), Some(View::Tuple(members))) => {
                 Some(members.iter().copied().map(Some).collect())
             }
@@ -809,25 +737,114 @@ enum Shape {
     Tag(Symbol, usize),
     Tuple(usize),
     Record(Vec<Symbol>),
+    /// A list of this length.
+    List(usize),
+    /// A list of at least `first + last` elements.
+    Open {
+        first: usize,
+        last: usize,
+    },
 }
 
 impl Shape {
     const fn arity(&self) -> usize {
         match self {
-            Self::Constructor(_, arity) | Self::Tag(_, arity) | Self::Tuple(arity) => *arity,
+            Self::Constructor(_, arity)
+            | Self::Tag(_, arity)
+            | Self::Tuple(arity)
+            | Self::List(arity) => *arity,
+            Self::Open { first, last } => *first + *last,
             Self::Record(names) => names.len(),
         }
     }
 
     /// The pattern of this shape with `fields` inside it.
-    fn of(&self, fields: Vec<Pattern>) -> Pattern {
+    fn of(&self, mut fields: Vec<Pattern>) -> Pattern {
         match self {
             Self::Constructor(name, _) => Pattern::Constructor(*name, fields),
             Self::Tag(label, _) => Pattern::Tag(*label, fields),
             Self::Tuple(_) => Pattern::Tuple(fields),
             Self::Record(names) => Pattern::Record(names.iter().copied().zip(fields).collect()),
+            Self::List(_) => Pattern::List(fields),
+            Self::Open { first, .. } => {
+                let last = if matches_everything(&fields[*first..]) {
+                    Vec::new()
+                } else {
+                    fields.split_off(*first)
+                };
+                Pattern::Open(fields, last)
+            }
         }
     }
+}
+
+fn list_shapes(heads: &[&Pattern]) -> Vec<Shape> {
+    let (mut exact, mut first, mut last) = (0, 0, 0);
+    for head in heads {
+        match head {
+            Pattern::List(elements) => exact = exact.max(elements.len() + 1),
+            Pattern::Open(start, end) => {
+                first = first.max(start.len());
+                last = last.max(end.len());
+            }
+            _ => {}
+        }
+    }
+    let length = exact.max(first + last);
+    let open = Shape::Open {
+        first: length - last,
+        last,
+    };
+    (0..length).map(Shape::List).chain([open]).collect()
+}
+
+/// Joins a missing list onto the longer ones it differs from by one element
+/// that can be anything: `[_]` and `[_, _, *_]` are `[_, *_]`. The empty list
+/// stays apart.
+fn join_lengths(missing: &mut Vec<Vec<Pattern>>) {
+    let mut at = 0;
+    while at < missing.len() {
+        let joined = shortened(&missing[at][0])
+            .into_iter()
+            .find_map(|(list, open)| {
+                let shorter = missing
+                    .iter()
+                    .position(|row| row[0] == list && row[1..] == missing[at][1..])?;
+                Some((shorter, open))
+            });
+        match joined {
+            Some((shorter, open)) => {
+                missing[at][0] = open;
+                missing.remove(shorter);
+                at -= usize::from(shorter < at);
+            }
+            None => at += 1,
+        }
+    }
+}
+
+/// The list one shorter than an open one matches, and the open list that
+/// matches both, for each element beside the gap that can be anything.
+fn shortened(pattern: &Pattern) -> Vec<(Pattern, Pattern)> {
+    let Pattern::Open(first, last) = pattern else {
+        return Vec::new();
+    };
+    if first.len() + last.len() < 2 {
+        return Vec::new();
+    }
+    let without = |first: &[Pattern], last: &[Pattern]| {
+        let shorter = Pattern::List([first, last].concat());
+        (shorter, Pattern::Open(first.to_vec(), last.to_vec()))
+    };
+    let from_last = match last.as_slice() {
+        [Pattern::Wild, last @ ..] => Some(without(first, last)),
+        _ => None,
+    };
+    let from_first = match first.as_slice() {
+        [first @ .., Pattern::Wild] => Some(without(first, last)),
+        _ => None,
+    };
+    from_last.into_iter().chain(from_first).collect()
 }
 
 fn after(rows: &[Vec<Pattern>], keep: impl Fn(&Pattern) -> bool) -> Vec<Vec<Pattern>> {
@@ -859,8 +876,7 @@ impl Coverage<'_> {
         }
         let columns = written.columns();
         let rows = [patterns.to_vec()];
-        let ends = from_the_end(&rows, columns.len());
-        let rows: Vec<_> = rows.iter().map(|row| self.row(row, &ends)).collect();
+        let rows: Vec<_> = rows.iter().map(|row| self.row(row)).collect();
         let missing = self.missing(&rows, &columns, ENUMERATED);
         if missing.is_empty() {
             return match written {
@@ -868,7 +884,7 @@ impl Coverage<'_> {
                 Alone::Lambda { .. } => Ok(()),
             };
         }
-        Err(self.uncovered_alone(module, written, &missing, &ends, text))
+        Err(self.uncovered_alone(module, written, &missing, text))
     }
 }
 
@@ -899,3 +915,6 @@ fn written(ty: &h::Type, bound: &HashMap<Symbol, Ty>) -> Column {
         h::Type::Tuple(members) => Ty::tuple(all(members)?),
     })
 }
+
+#[cfg(test)]
+mod tests;
