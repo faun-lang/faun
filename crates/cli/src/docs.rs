@@ -3,8 +3,10 @@
 //! The pages follow the root module's export list. A type gets a page with
 //! its methods, an exported module gets a directory, and functions stand on
 //! their module's page. Each definition shows its signature as written, the
-//! comment directly above it, its examples and its source, as `faun test`
-//! associates them. The site needs no server: search reads a script.
+//! comment directly above it and its examples, as `faun test` associates
+//! them. Its source is a link where it has an address online, and otherwise
+//! folded on the page. The site needs no server and loads nothing from
+//! elsewhere: search reads a script, and the fonts are written beside it.
 
 mod definitions;
 mod highlight;
@@ -24,7 +26,7 @@ use faun_frontend::check::written_scheme;
 use faun_frontend::modules::{LoadedModule, LoadedProgram};
 use faun_frontend::{CheckedProgram, ModuleId, Symbol};
 
-use definitions::{Definition, TypeDefinition};
+use definitions::{Definition, Origin, TypeDefinition};
 pub(crate) use source_links::SourceLinks;
 
 /// What a name in code or a comment links to, from the site's root.
@@ -82,13 +84,12 @@ pub(crate) fn write(
     }
     let site = html::Site::new(&package, &pages, home);
     for page in &pages {
-        write_file(&directory.join(&page.path), &site.render(page))?;
+        write_file(&directory.join(&page.path), site.render(page))?;
     }
-    write_file(&directory.join("search-index.js"), &site.search_index())?;
-    write_file(&directory.join("style.css"), html::STYLE)?;
-    write_file(&directory.join("search.js"), html::SEARCH)?;
-    write_file(&directory.join("menu.js"), html::MENU)?;
-    write_file(&directory.join("favicon.svg"), html::ICON)?;
+    write_file(&directory.join("search-index.js"), site.search_index())?;
+    for (path, contents) in html::SHARED {
+        write_file(&directory.join(path), contents)?;
+    }
     Ok(builder.warnings.into_inner())
 }
 
@@ -227,9 +228,14 @@ impl Pages<'_> {
             (definition.signature.clone()).or_else(|| self.inferred_signature(id, &definition));
         Definition {
             signature,
-            link: self
-                .sources
-                .and_then(|sources| sources.link(file, definition.lines)),
+            origin: Origin {
+                file: file
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                link: self
+                    .sources
+                    .and_then(|sources| sources.link(file, definition.lines)),
+            },
             ..definition
         }
     }
@@ -301,9 +307,9 @@ fn summary(name: &str, page: &Page) -> Child {
     }
 }
 
-fn write_file(path: &Path, text: &str) -> Result<(), Diagnostic> {
+fn write_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), Diagnostic> {
     if let Some(directory) = path.parent() {
         fs::create_dir_all(directory).map_err(|error| cannot_create(directory, &error))?;
     }
-    fs::write(path, text).map_err(|error| cannot_write(path, &error))
+    fs::write(path, contents).map_err(|error| cannot_write(path, &error))
 }
