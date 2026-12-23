@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use bpaf::{
     Args, Doc, OptionParser, ParseFailure, Parser, choice, construct, long, positional, short,
 };
+use faun_frontend::Selection;
 use faun_frontend::platform::DebugMode;
 use faun_machine::targets::{SymbolTable, Target};
 
@@ -56,6 +57,7 @@ pub(crate) enum Command {
     Test {
         target: &'static dyn Target,
         source: PathBuf,
+        only: Option<Selection>,
         debug: DebugMode,
     },
     ListPasses,
@@ -346,14 +348,39 @@ fn test() -> impl Parser<Invocation> {
     let target = target();
     let debug = debug();
     let source = positional::<PathBuf>("PATH").help("The source file whose package to test");
+    let only = long("only")
+        .help("Run only this module's expectations, or only the one at `MODULE:LINE`, as a failure shows it")
+        .argument::<PathBuf>("MODULE")
+        .map(selection)
+        .optional();
     with_reports(construct!(Command::Test {
         target,
         debug,
+        only,
         source
     }))
     .to_options()
     .descr("Run the expectations in a program's package")
     .command("test")
+}
+
+/// Reads `MODULE`, `MODULE:LINE` or `MODULE:LINE:COLUMN`.
+fn selection(given: PathBuf) -> Selection {
+    fn numbered(text: &str) -> Option<(&str, usize)> {
+        let (before, number) = text.rsplit_once(':')?;
+        Some((before, number.parse().ok()?))
+    }
+    let Some((before, last)) = given.to_str().and_then(numbered) else {
+        return Selection {
+            module: given,
+            line: None,
+        };
+    };
+    let (module, line) = numbered(before).unwrap_or((before, last));
+    Selection {
+        module: PathBuf::from(module),
+        line: Some(line),
+    }
 }
 
 fn emit() -> impl Parser<Invocation> {

@@ -38,7 +38,7 @@ use diagnostics::{report_diagnostic, report_tests, report_warnings};
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::packages::Packages;
 use faun_frontend::platform::{DebugMode, Platform};
-use faun_frontend::{Package, Reporting};
+use faun_frontend::{Package, Reporting, Selection};
 use faun_machine::targets::{SymbolTable, Target};
 use fetch::Fetcher;
 use output::print_line;
@@ -84,8 +84,9 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
         Command::Test {
             target,
             source,
+            only,
             debug,
-        } => test(&source, target, debug, reports)?,
+        } => test(&source, only.as_ref(), target, debug, reports)?,
         Command::ListPasses => emit::list_passes()?,
         Command::Emit(command) => emit::emit(&command)?,
         Command::Bundle {
@@ -207,6 +208,7 @@ fn run(
 
 fn test(
     source: &Path,
+    only: Option<&Selection>,
     target: &dyn Target,
     debug: DebugMode,
     reports: Reports,
@@ -214,8 +216,13 @@ fn test(
     let runner = Runner::for_target(target)?;
     let platform = faun_driver::platform(target).with_debug(debug);
     let packages = resolve_packages(source)?;
-    let checked =
-        faun_frontend::lower_tests_to_barb_using(source, &platform, packages, Reporting::Each)?;
+    let checked = faun_frontend::lower_tests_to_barb_using(
+        source,
+        &platform,
+        packages,
+        only,
+        Reporting::Each,
+    )?;
     let mut tests = report_warnings(checked, reports)?;
     if tests.expectations.is_empty() {
         return print_line("no expectations");

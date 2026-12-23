@@ -523,6 +523,7 @@ fn evaluate_expectations(
         entry,
         &faun_driver::platform(&X86_64_LINUX),
         packages(entry),
+        None,
         reporting,
     )
     .unwrap_or_else(|error| panic!("{}", error.message));
