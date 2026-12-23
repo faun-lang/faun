@@ -24,9 +24,10 @@ pub(crate) fn schedule(code: &mut Code<Inst>, incoming: &[usize], sites: &[usize
         };
 
         // Entry keeps its label and executes setup. Only this branch
-        // skips it. Labels follow their instructions through reorder.
+        // skips it. Labels follow their instructions through reorder, so
+        // with no setup to hold the label, entry must fall through.
         runs.push(next..start + invariants);
-        let first = if invariants == 0 {
+        let first = if invariants == 0 && incoming[start] > 1 {
             runs.push(start..end - 3);
             start
         } else {
@@ -35,14 +36,12 @@ pub(crate) fn schedule(code: &mut Code<Inst>, incoming: &[usize], sites: &[usize
         // Increment, compare and branch before clearing the upper halves.
         runs.extend([end - 2..end + 1, end - 3..end - 2]);
         next = end + 1;
-        if first != start {
-            let target = code.label_at(first);
-            bodies.push((target, end - 3));
-            code.insts_mut()[end] = Inst::Jump {
-                condition: Some(condition),
-                target,
-            };
-        }
+        let target = code.label_at(first);
+        bodies.push((target, end - 3));
+        code.insts_mut()[end] = Inst::Jump {
+            condition: Some(condition),
+            target,
+        };
     }
     if !runs.is_empty() {
         runs.push(next..code.insts().len());
@@ -221,6 +220,10 @@ mod tests {
     use barb::float::{Float, Format::Binary64, Operation::Sub};
 
     fn counted_loop(source: Reg, result: Reg, side_entry: bool) -> Vec<Inst> {
+        scheduled(source, result, side_entry, Some(1.0))
+    }
+
+    fn scheduled(source: Reg, result: Reg, side_entry: bool, setup: Option<f64>) -> Vec<Inst> {
         let mut a = Assembler::default();
         let head = a.label();
         let load = a.label();
@@ -231,9 +234,12 @@ mod tests {
         };
         if side_entry {
             a.jump_if(Condition::Below, load);
+            a.mov_imm64(Reg::Rcx, 1);
         }
         a.bind(head);
-        a.mov_imm64(Reg::Rdx, 1.0f64.to_bits());
+        if let Some(setup) = setup {
+            a.mov_imm64(Reg::Rdx, setup.to_bits());
+        }
         a.bind(load);
         a.packed(Packed::LoadFloats(address, 24), Reg::Xmm0, Reg::Xmm0);
         a.packed(Packed::Broadcast(Binary64), Reg::Xmm1, source);
@@ -302,6 +308,18 @@ mod tests {
                 }
             ]
         ));
+    }
+
+    #[test]
+    fn a_loop_without_setup_moves_its_broadcast_unless_jumped_to() {
+        for jumped_to in [false, true] {
+            let body = scheduled(Reg::Rdx, Reg::Xmm0, jumped_to, None);
+            let broadcasts = |inst: &Inst| {
+                let op = Packed::Broadcast(Binary64);
+                matches!(inst, Inst::Packed { op: found, .. } if *found == op)
+            };
+            assert_eq!(body.iter().any(broadcasts), jumped_to);
+        }
     }
 
     #[test]
