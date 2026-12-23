@@ -212,8 +212,11 @@ pub(crate) fn optimize_runtime(
     let steadied = super::steady_if_needed(agreed);
     let steadied = steadied.as_ref().unwrap_or(agreed);
     watch("steady", steadied);
+    let read = super::unread_params::unread_params(steadied);
+    let read = read.as_ref().unwrap_or(steadied);
+    watch("late-unread", read);
     // Legalization has already lowered the buffer operations fronts matches.
-    let simplified = simplify::simplify(steadied, optimization);
+    let simplified = simplify::simplify(read, optimization);
     watch("final-simplify", &simplified);
     let shared = common::common(simplified);
     watch("final-common", &shared);
