@@ -24,6 +24,7 @@ source ─ syntax ──── tokens and a tree, as written
 | `targets`  | [a crate per machine](targets.md): x86-64, AArch64, wasm32, Armv6-M, the 6502     |
 | `driver`   | runs the line, and holds the standard library, checked in advance                 |
 | `cli`      | the `faun` command, and the tests of whole programs                               |
+| `playground` | the compiler for [a web page](https://faun-lang.org/play/), as WebAssembly     |
 | `fuzz`     | random programs, run every way the compiler can ([README](../src/fuzz/README.md)) |
 
 | Folder     | Holds                                                                    |
