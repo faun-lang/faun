@@ -206,8 +206,8 @@ fn sum_a_list() {
 
 /// Rung 7: reverse 100 bytes and write them out.
 ///
-/// By hand: 1618 cycles and 26 bytes. Faun: 3790 and 1068, 2 times the
-/// cycles and 48 times the bytes. The main cost: the list is read into a
+/// By hand: 1618 cycles and 26 bytes. Faun: 3790 and 1058, 2 times the
+/// cycles and 41 times the bytes. The main cost: the list is read into a
 /// buffer, turned round where it lies at 57 cycles a pair against the hand
 /// version's 32, and written through the stream routines. The pair's
 /// exchange sets Y to zero once, for its four indirect accesses. The two
@@ -228,7 +228,7 @@ fn reverse_a_list() {
         &sequence(100),
         &reversed(sequence(100)),
         3_790,
-        1_068,
+        1_058,
     );
 }
 
@@ -503,8 +503,8 @@ main!(host) -> (
 
 /// Counts of 100 bytes' low three bits in an eight-element list, mixed into one byte.
 ///
-/// By hand: 2471 cycles and 48 bytes. Faun: 7027 and 635, 3 times the
-/// cycles and 16 times the bytes. The main cost: as rung 6 for the walk,
+/// By hand: 2471 cycles and 48 bytes. Faun: 6953 and 582, 3 times the
+/// cycles and 12 times the bytes. The main cost: as rung 6 for the walk,
 /// and each update of the counts reaches the list through a pointer and a
 /// 16-bit index where the hand version increments `counts,x`.
 #[test]
@@ -521,8 +521,8 @@ fn histogram() {
 ",
         &sequence(100),
         152,
-        7_027,
-        635,
+        6_953,
+        582,
     );
 }
 
