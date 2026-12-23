@@ -79,12 +79,12 @@ fn ladder_code_size_ratchets() {
         [
             ("a constant", 7),
             ("the count", 0),
-            ("the count and a constant", 32),
-            ("the low bits of a sum", 32),
-            ("the count under a guard", 32),
-            ("the count and more", 32),
-            ("a shared intermediate", 32),
-            ("a count down", 32),
+            ("the count and a constant", 0),
+            ("the low bits of a sum", 0),
+            ("the count under a guard", 39),
+            ("the count and more", 39),
+            ("a shared intermediate", 39),
+            ("a count down", 39),
             ("a greeting", 45),
         ]
     );
@@ -682,6 +682,46 @@ fn kept_condition_is_not_retested() {
         )),
         "{code:?}"
     );
+}
+
+/// A number loaded for a comparison alone is compared where it lies, and
+/// one read again after the comparison is loaded.
+#[test]
+fn a_comparison_reads_memory_only_where_it_alone_reads_the_number() {
+    use crate::machine::Inst;
+    use faun_machine::ir::{Class, Offset, Program, Relation, Width};
+    for read_again in [false, true] {
+        let (mut source, main) = Program::new("main");
+        let held = source.global(&[7, 0, 0, 0, 0, 0, 0, 0]);
+        let smaller = source.declare("smaller", &[Class::Address, Class::Word], &[Class::Word]);
+        source.define(smaller, |b, params| {
+            let loaded = b.load(Width::Word, params[0], Offset::Words(0));
+            let below = b.compare(Relation::Less, loaded, params[1]);
+            let chosen = b.if_(
+                below,
+                &[Class::Word],
+                |b| {
+                    let nine = b.constant(Class::Word, 9);
+                    b.yield_(&[if read_again { loaded } else { nine }]);
+                },
+                |b| b.yield_(&[params[1]]),
+            );
+            b.ret(&chosen);
+        });
+        source.define(main, |b, _| {
+            let at = b.address_of(held);
+            let eight = b.constant(Class::Word, 8);
+            let result = b.call(smaller, &[at, eight]);
+            b.ret(&result);
+        });
+        assert_eq!(shared::status(&source), if read_again { 7 } else { 9 });
+        let allocated = allocate(&TARGET.prepare(&source).unwrap()).unwrap();
+        let folded = allocated
+            .instructions()
+            .iter()
+            .any(|inst| matches!(inst, Inst::CompareMemory { .. }));
+        assert_eq!(folded, !read_again, "{:?}", allocated.instructions());
+    }
 }
 
 /// A choice of zero writes its zero between the comparison and the move.

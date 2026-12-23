@@ -58,7 +58,10 @@ fn copy_loop_tests(code: &mut Code<Inst>) -> bool {
 fn loop_test(code: &Code<Inst>, label: Label, at: usize) -> Option<Range<usize>> {
     let start = code.position(label)?;
     let insts = code.insts();
-    compared_registers(*insts.get(start)?)?;
+    let test = *insts.get(start)?;
+    if !matches!(test, Inst::CompareMemory { .. }) {
+        compared_registers(test)?;
+    }
     let Inst::Jump {
         condition: Some(_),
         target,
