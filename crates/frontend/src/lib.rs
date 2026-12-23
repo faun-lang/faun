@@ -70,7 +70,7 @@ pub use analysis::{
 };
 pub use diagnostic::Diagnostic;
 pub use diagram::Failure;
-pub use expectations::Reporting;
+pub use expectations::{Reporting, Selection};
 pub use faun_syntax::highlight;
 pub use modules::ModuleId;
 pub use parse::{ParseError, parse, parse_in};
@@ -190,6 +190,13 @@ pub struct Expectation {
     pub example_of: Option<String>,
 }
 
+impl Expectation {
+    fn lines(&self) -> std::ops::Range<usize> {
+        let first = self.location.line;
+        first..first + self.source.lines().count()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestResults {
     /// With [`Reporting::Each`], this counts completed expectations.
@@ -289,24 +296,26 @@ impl Explained {
 pub fn lower_tests_to_barb(source: &Path, platform: &Platform) -> Result<Tests, Diagnostic> {
     let packages = Packages::default();
     let reporting = Reporting::Failures;
-    Ok(lower_tests_to_barb_using(source, platform, packages, reporting)?.output)
+    Ok(lower_tests_to_barb_using(source, platform, packages, None, reporting)?.output)
 }
 
-/// Builds the runner with resolved URL dependencies and a reporting mode, and
-/// gives the package's warnings.
+/// Builds the runner with resolved URL dependencies, for `only` the selected
+/// expectations or else all of them, and gives the package's warnings.
 ///
 /// # Errors
-/// Reports loading, resolution, checking or lowering errors.
+/// Reports a selection of nothing, and loading, resolution, checking or
+/// lowering errors.
 pub fn lower_tests_to_barb_using(
     source: &Path,
     platform: &Platform,
     packages: Packages,
+    only: Option<&Selection>,
     reporting: Reporting,
 ) -> Result<WithWarnings<Tests>, Diagnostic> {
     let mut package = load_package(source, platform, packages)?;
     let runner = expectations::main(&mut package.loaded);
     let resolved = analysis::resolve_loaded(package, platform.debug())?;
-    let (tests, indexed) = expectations::add_runner(resolved, runner, reporting);
+    let (tests, indexed) = expectations::add_runner(resolved, runner, only, reporting)?;
     let checked = check_resolved(tests)?;
     let prepared = lower::prepare(checked.clone(), platform)?;
     let (symbols, expectations) = (indexed.into_iter())

@@ -40,7 +40,9 @@ there is no `pub`.
 
 `expect` and a `Bool` is a test, in the module it tests, so it sees private
 definitions. It is type-checked with the module, and `faun test PATH` runs
-those of the whole package. It is pure: a test of effects is a program.
+those of the whole package. With `--only=MODULE` it runs one module's, and with
+`--only=MODULE:LINE` the one there, written as a failure shows its place. It is
+pure: a test of effects is a program.
 
 **A failure shows each value beneath the code it came from,** and which code
 did not run:
