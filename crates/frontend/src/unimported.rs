@@ -5,24 +5,22 @@
 
 use rustc_hash::FxHashSet as HashSet;
 
-use crate::diagnostic::Advised;
+use crate::diagnostic::Message;
 use crate::modules::{ImportSource, Interface, LoadedModule};
 use crate::{Symbol, Symbols};
+use faun_diagnostics::constructors::{self, MissingImport};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnimportedConstructor {
     pub constructor: Symbol,
     pub spelling: Symbol,
-    /// `import std {Succ}`
-    import: String,
-    literal: Option<&'static str>,
+    pub(crate) missing: MissingImport,
 }
 
 /// A constructor written after the name of a type that has none in scope.
 pub(crate) struct UnimportedMember {
-    /// `import std {Nat}`
-    import: String,
-    literal: Option<&'static str>,
+    /// The import of its type, such as `import std {Nat}`.
+    missing: MissingImport,
 }
 
 /// `owner.member`, where `owner` names the type `ty`.
@@ -51,16 +49,14 @@ impl UnimportedConstructor {
                 unimported.extend(hidden.map(|&constructor| Self {
                     constructor,
                     spelling,
-                    import: format!("import {} {{{word}}}", source.path),
-                    literal: literal(source, word),
+                    missing: MissingImport {
+                        import: format!("import {} {{{word}}}", source.path),
+                        literal: literal(source, word),
+                    },
                 }));
             }
         }
         unimported
-    }
-
-    pub(crate) fn advise<E: Advised>(&self, error: E) -> E {
-        error.help(help("it", &self.import, self.literal))
     }
 }
 
@@ -79,13 +75,15 @@ impl UnimportedMember {
         };
         let source = module.import_sources.iter().find(exports_member)?;
         Some(Self {
-            import: format!("import {} {{{}}}", source.path, symbols.text(owner)),
-            literal: literal(source, symbols.text(member)),
+            missing: MissingImport {
+                import: format!("import {} {{{}}}", source.path, symbols.text(owner)),
+                literal: literal(source, symbols.text(member)),
+            },
         })
     }
 
-    pub(crate) fn advise<E: Advised>(&self, error: E) -> E {
-        error.help(help("the type", &self.import, self.literal))
+    pub(crate) fn advise(&self, error: Message) -> Message {
+        constructors::import_type(error, &self.missing)
     }
 }
 
@@ -96,13 +94,5 @@ fn literal(source: &ImportSource, constructor: &str) -> Option<&'static str> {
         ("std", "Nil") => Some("[]"),
         ("std", "Cons") => Some("[first, *rest]"),
         _ => None,
-    }
-}
-
-fn help(imported: &str, import: &str, literal: Option<&str>) -> String {
-    let import = format!("import {imported}: `{import}`");
-    match literal {
-        Some(literal) => format!("write `{literal}`, or {import}"),
-        None => import,
     }
 }

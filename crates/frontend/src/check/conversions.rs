@@ -1,112 +1,14 @@
 //! What to write where a value of one type is needed as another.
 //!
-//! A conversion is suggested only where the types have the method it calls,
-//! and the names of those methods follow `docs/STYLE.md`.
+//! A conversion is suggested only where the types have the method it calls.
 
 use super::render::differ;
 use super::{Checker, ModuleId, ModuleSite, PassError, Symbol, Ty, TypedSpan, View, h};
 use crate::ast::Span;
-use crate::diagnostic::{Advised, Piece, Rewrite};
+use crate::diagnostic::Rewrite;
 use crate::spelling;
-
-/// The code around a value that turns it into another type.
-pub(super) struct Conversion {
-    help: String,
-    before: String,
-    value: fn(Span) -> Piece,
-    after: String,
-    fit: Fit,
-}
-
-/// How well a conversion keeps a value, the best first.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Fit {
-    /// Every value keeps its meaning.
-    Exact,
-    Lossy,
-    /// The conversion returns a `Result`.
-    Partial,
-}
-
-impl Conversion {
-    fn call(help: impl Into<String>, function: &str, fit: Fit) -> Self {
-        Self {
-            help: help.into(),
-            before: format!("{function}("),
-            value: Piece::Source,
-            after: ")".to_owned(),
-            fit,
-        }
-    }
-
-    fn method(help: impl Into<String>, method: &str, fit: Fit) -> Self {
-        Self {
-            help: help.into(),
-            before: String::new(),
-            value: Piece::Receiver,
-            after: format!(".{method}"),
-            fit,
-        }
-    }
-
-    fn splice() -> Self {
-        Self {
-            help: "splice the value into a string".to_owned(),
-            before: "\"${".to_owned(),
-            value: Piece::Splice,
-            after: "}\"".to_owned(),
-            fit: Fit::Exact,
-        }
-    }
-
-    /// The conversion of a list whose elements need this one.
-    fn of_each(self) -> Option<Self> {
-        (self.fit != Fit::Partial).then(|| Self {
-            help: "convert each element".to_owned(),
-            before: String::new(),
-            value: Piece::Receiver,
-            after: format!(".map(|x| {}x{})", self.before, self.after),
-            fit: self.fit,
-        })
-    }
-
-    pub(super) fn of(self, span: Span) -> Rewrite {
-        Rewrite {
-            help: self.help,
-            code: vec![
-                Piece::Text(self.before),
-                (self.value)(span),
-                Piece::Text(self.after),
-            ],
-        }
-    }
-}
-
-/// An operand of a `+` that joins text.
-pub(super) struct Operand {
-    pub(super) span: Span,
-    /// Whether the operand is no string, and is spliced into one.
-    pub(super) is_spliced: bool,
-}
-
-/// `left + right` written with `concat`.
-pub(super) fn concatenation(left: Operand, right: Operand) -> Rewrite {
-    let written = |operand: Operand, whole: fn(Span) -> Piece| {
-        if operand.is_spliced {
-            Conversion::splice().of(operand.span).code
-        } else {
-            vec![whole(operand.span)]
-        }
-    };
-    let mut code = written(left, Piece::Receiver);
-    code.push(Piece::text(".concat("));
-    code.extend(written(right, Piece::Source));
-    code.push(Piece::text(")"));
-    Rewrite {
-        help: "join them with `concat`".to_owned(),
-        code,
-    }
-}
+use faun_diagnostics::conversions::{self, Conversion, Operand, concatenation};
+use faun_diagnostics::types;
 
 impl Checker<'_> {
     pub(super) fn is_sum(&self, operator: Symbol) -> bool {
@@ -122,7 +24,7 @@ impl Checker<'_> {
             && let Some(string) = self.string_at(error.at)
         {
             return match self.string_as_number(string, number) {
-                Some((help, code)) => error.rewrite(help, vec![Piece::Text(code)]),
+                Some(number) => error.rewritten(number),
                 None => error,
             };
         }
@@ -150,18 +52,14 @@ impl Checker<'_> {
     }
 
     /// The numeral or the character that a string stands for.
-    fn string_as_number(
-        &self,
-        string: &[h::StringPart],
-        number: Symbol,
-    ) -> Option<(&'static str, String)> {
+    fn string_as_number(&self, string: &[h::StringPart], number: Symbol) -> Option<Rewrite> {
         let [h::StringPart::Text(text)] = string else {
             return None;
         };
         let string = std::str::from_utf8(text).ok()?;
         let is_numeral = !string.is_empty() && string.bytes().all(|byte| byte.is_ascii_digit());
         if is_numeral && !self.is_float(number) {
-            return Some(("write a numeral", string.to_owned()));
+            return Some(conversions::unquoted_numeral(string));
         }
         let mut characters = string.chars();
         let is_byte = number == self.prelude.u8_;
@@ -171,7 +69,7 @@ impl Checker<'_> {
         characters
             .next()
             .is_none()
-            .then(|| ("write a character", format!("'{character}'")))
+            .then(|| conversions::unquoted_character(character))
     }
 
     /// Say how to write the operands of an operator that takes two values of
@@ -207,7 +105,7 @@ impl Checker<'_> {
         let to_left = self.conversion(module, [right_type, left_type]);
         let to_right = self.conversion(module, [left_type, right_type]);
         match to_right {
-            Some(to_right) if to_left.is_none_or(|to_left| to_right.fit < to_left.fit) => {
+            Some(to_right) if to_left.is_none_or(|to_left| to_right.fit() < to_left.fit()) => {
                 error.rewritten(to_right.of(left.span))
             }
             _ => error,
@@ -218,8 +116,7 @@ impl Checker<'_> {
     /// `f : int -> int`.
     pub(super) fn meant_as_type(&self, error: PassError, variable: &str) -> Option<PassError> {
         let ty = self.type_spelled(error.at.module, variable)?;
-        let error = error.note("a lowercase name in a signature is a type variable");
-        Some(error.did_you_mean(Some(ty)))
+        Some(types::variable_meant_as_type(error, ty))
     }
 
     fn type_spelled(&self, module: ModuleId, variable: &str) -> Option<&str> {
@@ -255,7 +152,7 @@ impl Checker<'_> {
     pub(super) fn splice_text(&self, error: PassError, expected: Ty) -> PassError {
         if self.is_text(expected) {
             let span = error.at.span;
-            error.rewritten(Conversion::splice().of(span))
+            error.rewritten(Conversion::Splice.of(span))
         } else {
             error
         }
@@ -348,38 +245,28 @@ impl Checker<'_> {
         let suffix = source.to_lowercase();
         let method = format!("to_{}", target.to_lowercase());
         if self.has_method(from, &method) {
-            return Some(Conversion::method(
-                "convert it",
-                &format!("{method}()"),
-                Fit::Exact,
-            ));
+            return Some(Conversion::Method(method));
         }
         let exact = format!("of_{suffix}");
         if self.has_method(to, &exact) {
-            let function = format!("{target}.{exact}");
-            return Some(Conversion::call("convert it", &function, Fit::Exact));
+            return Some(Conversion::Function(format!("{target}.{exact}")));
         }
-        let rounded = format!("round_of_{suffix}");
-        if self.has_method(to, &rounded) {
-            let help = format!("round it to an `{target}`");
-            let function = format!("{target}.{rounded}");
-            return Some(Conversion::call(help, &function, Fit::Lossy));
+        let number = target.to_owned();
+        let method = format!("round_of_{suffix}");
+        if self.has_method(to, &method) {
+            return Some(Conversion::Rounding { number, method });
         }
         if self.is_float(from) {
-            let help = "take its integer part, an `Int` in a `Result`";
             return (!self.is_float(to) && self.has_method(from, "integer_part"))
-                .then(|| Conversion::method(help, "integer_part()", Fit::Partial));
+                .then_some(Conversion::IntegerPart);
         }
         if to == self.prelude.nat {
-            let help = "take its absolute value";
             return self
                 .has_method(from, "abs")
-                .then(|| Conversion::method(help, "abs()", Fit::Lossy));
+                .then_some(Conversion::AbsoluteValue);
         }
-        let bits = target.trim_start_matches(char::is_alphabetic);
-        let help = format!("keep its low {bits} bits");
         self.has_method(to, "wrap")
-            .then(|| Conversion::call(help, &format!("{target}.wrap"), Fit::Lossy))
+            .then_some(Conversion::LowBits(number))
     }
 
     /// The value in a `Result`, where only the value is needed.
@@ -390,29 +277,21 @@ impl Checker<'_> {
     }
 
     pub(super) fn value_or_fallback(&self) -> Conversion {
-        let help = if self.returns_result() {
-            "take the value out with `?`, or give a fallback for an `Error`"
+        if self.returns_result() {
+            Conversion::TriedValue
         } else {
-            "take the value out, with a fallback for an `Error`"
-        };
-        Conversion::method(help, "ok_or(…)", Fit::Partial)
+            Conversion::ValueOrFallback
+        }
     }
 
     /// Text parsed as a number, or as its bytes.
     fn parsed(&self, [from, to]: [Ty; 2]) -> Option<Conversion> {
         if self.is_text(from) && self.is_bytes(to) {
-            let help = "take its UTF-8 bytes";
-            return Some(Conversion::method(help, "to_utf8()", Fit::Exact));
+            return Some(Conversion::Utf8Bytes);
         }
         let number = self.number(to).filter(|_| self.is_text(from))?;
-        self.has_method(number, "from_str").then(|| {
-            let function = format!("{}.from_str", self.symbols.spelling(number));
-            Conversion::call(
-                "parse it, which returns a `Result`",
-                &function,
-                Fit::Partial,
-            )
-        })
+        self.has_method(number, "from_str")
+            .then(|| Conversion::Parsing(self.symbols.spelling(number).to_owned()))
     }
 
     fn spliced(&self, [from, to]: [Ty; 2]) -> Option<Conversion> {
@@ -420,10 +299,9 @@ impl Checker<'_> {
             return None;
         }
         if self.is_bytes(from) {
-            let help = "decode it, which returns a `Result`";
-            return Some(Conversion::call(help, "Str.from_utf8", Fit::Partial));
+            return Some(Conversion::Decoding);
         }
-        self.is_printable(from).then(Conversion::splice)
+        self.is_printable(from).then_some(Conversion::Splice)
     }
 
     /// The value in the `Ok` or the wrapper that is needed.
@@ -434,8 +312,7 @@ impl Checker<'_> {
                 View::Record(fields, _) => !fields.is_empty(),
                 _ => self.success(from).is_none(),
             };
-            return (is_value && !differ(from, value))
-                .then(|| Conversion::call("wrap it in `Ok`", "Ok", Fit::Exact));
+            return (is_value && !differ(from, value)).then_some(Conversion::WrapInOk);
         }
         let View::Named(owner, _) = to.view() else {
             return None;
@@ -446,12 +323,8 @@ impl Checker<'_> {
             return None;
         };
         let is_visible = self.program.visible_constructors[&module].contains(&constructor);
-        (is_visible && matches!(from.view(), View::Record(..)) && !differ(from, record)).then(
-            || {
-                let name = self.symbols.spelling(constructor);
-                Conversion::call(format!("wrap the record in `{name}`"), name, Fit::Exact)
-            },
-        )
+        (is_visible && matches!(from.view(), View::Record(..)) && !differ(from, record))
+            .then(|| Conversion::WrapRecord(self.symbols.spelling(constructor).to_owned()))
     }
 
     /// The type of the value in an `Ok`, where `ty` is a `Result`.

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::diagnostic::with_article;
 
-use crate::check::{DECIMAL_NOTE, NUMERAL_NOTE};
+use faun_diagnostics::numerals::{DECIMAL_NOTE, NUMERAL_NOTE};
 
 impl Specializer<'_> {
     /// A numeral at its type here: elaborated by checking where that type

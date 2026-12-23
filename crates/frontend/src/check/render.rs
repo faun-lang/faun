@@ -6,6 +6,7 @@
 use super::ty::{Ty, View};
 use super::unify::{Tag, entries, tags};
 use crate::{Symbol, Symbols};
+use faun_diagnostics::types::Rest;
 use rustc_hash::FxHashMap as HashMap;
 
 /// Types up to this many characters are easier to read whole.
@@ -95,15 +96,20 @@ fn numbered_if_alike(
     pair(Some(&rests))
 }
 
-pub(super) fn rests_tags(ty: impl Into<Ty>) -> bool {
-    fn first(ty: Ty) -> Option<bool> {
+/// What the first `*` that a signature writes in `ty` stands for.
+pub(super) fn rigid_rest(ty: Ty) -> Rest {
+    fn first(ty: Ty) -> Option<Rest> {
         match ty.view() {
-            View::Variants(_, Some(tail)) if matches!(tail.view(), View::Rigid(_)) => Some(true),
-            View::Record(_, Some(tail)) if matches!(tail.view(), View::Rigid(_)) => Some(false),
+            View::Variants(_, Some(tail)) if matches!(tail.view(), View::Rigid(_)) => {
+                Some(Rest::Tags)
+            }
+            View::Record(_, Some(tail)) if matches!(tail.view(), View::Rigid(_)) => {
+                Some(Rest::Fields)
+            }
             _ => ty.parts().into_iter().find_map(first),
         }
     }
-    first(ty.into()).unwrap_or(false)
+    first(ty).unwrap_or(Rest::Fields)
 }
 
 fn rigid_rests(ty: Ty, rests: &mut Vec<u32>) {

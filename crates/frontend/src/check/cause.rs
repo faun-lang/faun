@@ -1,23 +1,19 @@
-//! Why a type was expected, and how each reason is worded.
+//! Why a type was expected.
 //!
 //! The code that expects a type passes its [`Cause`], and [`Checker::explain`]
 //! adds it to the error. A type that is still unknown can only fail later, so
 //! its cause is kept by the expression's place until then.
 
 use super::render::{differ, is_small, show};
-use super::unify::INCOMPATIBLE;
-use super::{Advised, Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View, h};
+use super::{Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View, h};
 use crate::ast::Span;
+use faun_diagnostics::calls::{self, CalleeKind};
+use faun_diagnostics::types::{self, Conflict, Expectation, WrittenType};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Cause {
-    IfCondition,
-    Guard,
-    QuestionMark,
-    /// A value that `*` copies into a list or a record.
-    Copied(Collection),
-    /// A match that is a whole line and gives no value.
-    StandaloneMatch,
+    /// Code whose type the language fixes.
+    Language(Expectation),
     Argument(Argument),
     /// A value that has the same type, as the other operand has.
     Equal(TypedSpan),
@@ -27,12 +23,6 @@ pub(super) enum Cause {
     Join(usize),
     /// Whatever expects the list, tuple or record at this span.
     Within(Span),
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Collection {
-    List,
-    Record,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -53,13 +43,6 @@ pub(super) struct Callee {
     pub(super) kind: CalleeKind,
     pub(super) span: Span,
     pub(super) definition: Option<Symbol>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) enum CalleeKind {
-    Function,
-    Method,
-    Constructor,
 }
 
 impl Callee {
@@ -89,16 +72,6 @@ impl Callee {
             kind,
             span: head.span,
             definition,
-        }
-    }
-}
-
-impl CalleeKind {
-    pub(super) const fn noun(self) -> &'static str {
-        match self {
-            Self::Function => "function",
-            Self::Method => "method",
-            Self::Constructor => "constructor",
         }
     }
 }
@@ -175,26 +148,10 @@ impl Checker<'_> {
             return error;
         }
         match cause {
-            Cause::IfCondition => error.note("an `if` condition is a `Bool`"),
-            Cause::Guard => error.note("a guard is a `Bool`"),
-            Cause::QuestionMark => error.unrewritten().note("`?` takes a `Result`"),
-            Cause::Copied(Collection::List) => {
-                error.note("`*` in a list copies the elements of another list")
-            }
-            Cause::Copied(Collection::Record) => {
-                error.note("`*` in a record copies the fields of another record")
-            }
-            Cause::StandaloneMatch => {
-                error.note("each arm in a standalone match either returns early or produces `{}`")
-            }
+            Cause::Language(expectation) => types::because(error, expectation),
             Cause::Argument(Argument { callee, at, count }) => {
-                let noun = callee.kind.noun();
-                let label = if count == 1 {
-                    format!("this {noun} needs another type")
-                } else {
-                    format!("this {noun} needs another type for argument {}", at + 1)
-                };
-                self.point_at_callee(error, module, callee, label)
+                let position = (count > 1).then_some(at + 1);
+                calls::because_of_callee(error, self.written_callee(module, callee), position)
             }
             Cause::Equal(value) => {
                 let is_equal = expected.is_none_or(|expected| {
@@ -208,7 +165,7 @@ impl Checker<'_> {
             }
             Cause::Containing(value) => self.point_at_value(error, module, value),
             Cause::ParameterType(span) => {
-                error.also(module, span, "expected because of this parameter type")
+                types::because_of_type(error, ModuleSite { module, span }, WrittenType::Parameter)
             }
             Cause::Join(join) => self.explain_join(error, join),
             Cause::Within(span) => self.explain_recorded(error, ModuleSite { module, span }, None),
@@ -222,30 +179,21 @@ impl Checker<'_> {
         TypedSpan { span, ty }: TypedSpan,
     ) -> PassError {
         let shown = show(self.env.infer.resolve(ty), &self.names);
-        let label = if is_small(&shown) {
-            format!("expected because this is `{shown}`")
-        } else {
-            "expected because of this".to_owned()
-        };
-        error.also(module, span, label)
+        let short = Some(shown.as_str()).filter(|shown| is_small(shown));
+        types::because_of_value(error, ModuleSite { module, span }, short)
     }
 
-    pub(super) fn point_at_callee(
-        &self,
-        error: PassError,
-        module: ModuleId,
-        callee: Callee,
-        label: String,
-    ) -> PassError {
-        let error = error.also(module, callee.span, label);
-        match callee
+    pub(super) fn written_callee(&self, module: ModuleId, callee: Callee) -> calls::Callee {
+        let defined = callee
             .definition
-            .and_then(|name| self.env.defined.get(&name))
-        {
-            Some(&ModuleSite { module, span }) => {
-                error.also(module, span, format!("{} defined here", callee.kind.noun()))
-            }
-            None => error,
+            .and_then(|name| self.env.defined.get(&name));
+        calls::Callee {
+            kind: callee.kind,
+            at: ModuleSite {
+                module,
+                span: callee.span,
+            },
+            defined: defined.copied(),
         }
     }
 
@@ -263,7 +211,7 @@ impl Checker<'_> {
             expected: self.env.infer.resolve(expected),
         };
         let mut actual = *actual;
-        if matches!(reason, Mismatch::Reason(INCOMPATIBLE)) {
+        if matches!(reason, Mismatch::Conflict(Conflict::Incompatible)) {
             while let Some(part) = self.only_wrong_part(module, wrong) {
                 wrong = part;
                 actual = self.type_of(part.expression);
@@ -277,16 +225,7 @@ impl Checker<'_> {
             reason,
         );
         match self.decided_elsewhere(wrong) {
-            Some(name) => {
-                let name = self.symbols.spelling(name);
-                error
-                    .note(format!(
-                        "`{name}` is a top-level value, so every use of it has one type"
-                    ))
-                    .help(format!(
-                        "give `{name}` a signature, or define a value for each type"
-                    ))
-            }
+            Some(name) => types::decided_elsewhere(error, self.symbols.spelling(name)),
             _ => error,
         }
     }

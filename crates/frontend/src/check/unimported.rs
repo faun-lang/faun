@@ -1,10 +1,11 @@
 //! Report a tag or a word that was meant as a constructor the module has not
 //! imported.
 
-use super::unify::CONTAINS_ITSELF;
-use super::{Advised, Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View};
+use super::{Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View};
 use crate::ast::Span;
 use crate::unimported::UnimportedConstructor;
+use faun_diagnostics::constructors;
+use faun_diagnostics::types::Conflict;
 
 /// A tag with the spelling of a constructor that its module could import.
 #[derive(Clone, Copy, Debug)]
@@ -67,13 +68,13 @@ impl Checker<'_> {
                     _ => return None,
                 };
                 let unimported = self.unimported_constructor(module, expected, word.spelling)?;
-                let message = format!(
-                    "constructor `{}.{}` is not imported",
+                let constructor = format!(
+                    "{}.{}",
                     self.symbols.spelling(expected),
                     self.symbols.text(word.spelling)
                 );
-                let error = PassError::at(word.at.module, word.at.span, message);
-                Some(unimported.advise(error))
+                let error = constructors::not_imported(&constructor, &unimported.missing);
+                Some(error.at(word.at.module, word.at.span))
             })
     }
 
@@ -104,8 +105,8 @@ impl Checker<'_> {
         at: ModuleSite,
         unimported: &UnimportedConstructor,
     ) -> PassError {
-        let message = self.not_imported_message(unimported);
-        unimported.advise(PassError::at(at.module, at.span, message))
+        let constructor = self.symbols.text(unimported.spelling);
+        constructors::not_imported(constructor, &unimported.missing).at(at.module, at.span)
     }
 
     pub(super) fn unimported_in_mismatch(
@@ -115,7 +116,7 @@ impl Checker<'_> {
         types: [Ty; 2],
         reason: &Mismatch,
     ) -> Option<PassError> {
-        if matches!(reason, Mismatch::Reason(CONTAINS_ITSELF)) {
+        if matches!(reason, Mismatch::Conflict(Conflict::ContainsItself)) {
             return self.unimported_recursive(types);
         }
         let TagsForType { owner, row } = TagsForType::find(types)?;
@@ -151,14 +152,12 @@ impl Checker<'_> {
         let Some(tag) = owned else {
             return error;
         };
-        let word = self.symbols.text(tag);
-        let owner_name = self.symbols.spelling(owner);
-        error
-            .note(format!(
-                "`{word}` is `{owner_name}.{word}` throughout this module, never a tag"
-            ))
-            .note(super::pending::OWNED_WORDS_NOTE)
-            .help(self.owned_word_help(module, tag, owner))
+        constructors::owned_word(
+            error,
+            self.symbols.text(tag),
+            self.symbols.spelling(owner),
+            self.ownership(module, owner),
+        )
     }
 
     /// `f(Succ(n)) -> f(n)` makes a tag contain its own type, which only a
@@ -238,13 +237,11 @@ impl Checker<'_> {
         }
         // A use of a generalized definition has a row of its own.
         let (_, unimported) = suspects().find(|(suspect, _)| suspect.at.module == module)?;
-        let note = self.not_imported_message(unimported);
-        Some(unimported.advise(error.clone().note(note)))
-    }
-
-    fn not_imported_message(&self, unimported: &UnimportedConstructor) -> String {
-        let spelled = self.symbols.text(unimported.spelling);
-        format!("constructor `{spelled}` is not imported")
+        Some(constructors::because_not_imported(
+            error.clone(),
+            self.symbols.text(unimported.spelling),
+            &unimported.missing,
+        ))
     }
 }
 

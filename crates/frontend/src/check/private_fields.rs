@@ -1,7 +1,8 @@
 //! A declared record's fields follow its constructor. Outside its module, a
 //! type exported without its constructors has no fields to read or copy.
 
-use super::{Advised, Checker, ModuleId, ModuleSite, PassError, Symbol, Ty, View, h, n};
+use super::{Checker, ModuleId, ModuleSite, PassError, Symbol, Ty, View, h, n};
+use faun_diagnostics::records;
 
 /// What the code does with a sealed type's fields.
 #[derive(Clone, Copy)]
@@ -31,23 +32,13 @@ impl Checker<'_> {
     ) -> PassError {
         let owner = self.symbols.spelling(data.name);
         let message = match used {
-            FieldUse::Read(field) => {
-                let field = self.symbols.text(field);
-                format!("field `{field}` is private to `{owner}`'s module")
-            }
-            FieldUse::Copy => format!("this update cannot copy the fields of type `{owner}`"),
+            FieldUse::Read(field) => records::private_field(self.symbols.text(field), owner),
+            FieldUse::Copy => records::private_copy(owner),
         };
-        PassError::at(at.module, at.span, message)
+        message.at(at.module, at.span)
     }
 
     pub(super) fn unseal(&self, error: PassError, data: &n::Data) -> PassError {
-        let owner = self.symbols.spelling(data.name);
-        error
-            .note(format!(
-                "the module of `{owner}` does not export its constructors, so its fields are private to that module"
-            ))
-            .help(format!(
-                "use a method of `{owner}`, or export the constructors: `export {{{owner}.*}}`"
-            ))
+        records::private_to_module(error, self.symbols.spelling(data.name))
     }
 }
