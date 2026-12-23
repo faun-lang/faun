@@ -1,4 +1,4 @@
-error: this binding is outside a block
+error: this body needs parentheses to contain a binding
  --> a_body_of_several_lines_is_in_parentheses.fn:2:5
   |
 2 |   m = n * 2

@@ -8,6 +8,7 @@ use super::error::SyntaxError;
 use super::grammar::{can_begin_expr, is_name};
 use super::lex::{BYTE_ORDER_MARK, Kind, Token};
 use super::literal::decode_text;
+use super::nearby::is_short;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::expressions::{self, Member};
 use faun_diagnostics::syntax::{blocks, fixes, literals, patterns, tokens};
@@ -31,7 +32,7 @@ impl Unexpected<'_> {
     /// token would be named.
     pub(crate) fn mistake(&self) -> Option<SyntaxError> {
         self.known_mistake()
-            .or_else(|| self.likely_fix().map(|_| self.in_faun()))
+            .or_else(|| self.likely_mistake().map(|_| self.in_faun()))
     }
 
     /// Reports a mistake that says more than which token was expected.
@@ -101,7 +102,15 @@ impl Unexpected<'_> {
         let is_block = self.tokens[open].kind == Kind::LBrace
             && self.begins_body(open)
             && !self.begins_record(open + 1);
-        is_block.then(|| SyntaxError::new(self.tokens[open].span(), blocks::block_in_braces()))
+        is_block.then(|| {
+            let line = self
+                .closing_of(open)
+                .and_then(|close| self.value_between(open, close));
+            SyntaxError::new(
+                self.tokens[open].span(),
+                blocks::block_in_braces(line.as_deref()),
+            )
+        })
     }
 
     /// Whether what is at `at` is the body of a function or a lambda, or what
@@ -179,6 +188,9 @@ impl Unexpected<'_> {
             Kind::RBrace if self.is_unopened() => {
                 SyntaxError::new(token.span(), tokens::unopened("}", "{"))
             }
+            kind if kind.is_closing() && self.follows_operand() && self.is_mismatched() => {
+                self.mismatched(token)
+            }
             Kind::Eof => self.end_of_file(token),
             _ if self.ends_line_before(token) => {
                 let end = self.tokens[self.at - 1].end;
@@ -199,6 +211,37 @@ impl Unexpected<'_> {
             (_, Some(Kind::Bar)) => self.other(token),
             _ => SyntaxError::new(token.span(), expressions::lambda_outside_call()),
         }
+    }
+
+    /// Whether the token closes another bracket than the one still open.
+    fn is_mismatched(&self) -> bool {
+        self.opener()
+            .is_some_and(|open| partner(self.tokens[open]) != self.text(0))
+    }
+
+    /// The token closes a bracket outside the innermost one, `[f(a]`, or it
+    /// was meant to be the innermost one's partner, `(a, b]`.
+    fn mismatched(&self, token: Token) -> SyntaxError {
+        let innermost = self.opener().unwrap_or(self.at);
+        let open = self.tokens[innermost];
+        let outside = Unexpected {
+            at: innermost,
+            ..*self
+        };
+        let closes_another = outside
+            .opener()
+            .is_some_and(|outer| partner(self.tokens[outer]) == self.text(0));
+        if closes_another {
+            return unclosed(open, self.source);
+        }
+        SyntaxError::new(
+            token.span(),
+            tokens::mismatched(
+                open.text(self.source),
+                token.text(self.source),
+                partner(open),
+            ),
+        )
     }
 
     fn is_unopened(&self) -> bool {
@@ -226,12 +269,13 @@ impl Unexpected<'_> {
         );
         let is_mistaken_name =
             is_item_keyword && (self.expects("an expression") || self.expects("a name"));
-        let message = if is_mistaken_name {
-            tokens::unexpected_keyword(self.expected, text)
-        } else {
-            tokens::unexpected_token(self.expected, text, self.likely_fix())
-        };
-        SyntaxError::new(token.span(), message)
+        if is_mistaken_name {
+            let message = tokens::unexpected_keyword(self.expected, text);
+            return SyntaxError::new(token.span(), message);
+        }
+        self.likely_mistake().unwrap_or_else(|| {
+            SyntaxError::new(token.span(), tokens::unexpected_token(self.expected, text))
+        })
     }
 
     /// The lexer does not say why it could not read a token.
@@ -244,8 +288,10 @@ impl Unexpected<'_> {
             Some(';') if self.ends_line_after(0) => tokens::semicolon_after_line(),
             Some(';') => tokens::semicolon_between_lines(),
             Some('`') => self.backtick(),
-            Some('\\') if self.kind(1) == Some(Kind::Ident) => {
-                tokens::backslash_before_name(self.text(1))
+            Some('\\') if self.kind(1) == Some(Kind::Ident) => self.backslash(),
+            Some('~') if self.begins_operand(1) => {
+                let negated = self.negated(self.at + 1);
+                tokens::tilde(fixes::write_not(negated.as_deref()))
             }
             Some(character) => tokens::unknown_character(character),
         };
@@ -254,12 +300,54 @@ impl Unexpected<'_> {
 
     /// A quote of a template string, or of a function between its operands.
     fn backtick(&self) -> Message {
-        tokens::backtick(match (self.follows_operand(), self.text(1), self.text(2)) {
-            (true, "mod" | "rem", "`") => fixes::write_remainder(),
-            (true, "div", "`") => fixes::write_division(),
-            (true, function, "`") => fixes::call_function(function),
-            _ => fixes::write_double_quotes(),
+        if !self.follows_operand() || self.text(2) != "`" {
+            return tokens::backtick(fixes::write_double_quotes(self.template()));
+        }
+        let function = self.text(1);
+        let sides = || {
+            let last = self.at.checked_sub(1)?;
+            let right = self.at + 3;
+            Some([
+                self.code(self.operand_start(last)?, last)?,
+                self.code(right, self.operand_end(right)?)?,
+            ])
+        };
+        let [left, right] = sides().unwrap_or(["a", "b"]);
+        tokens::backtick(match function {
+            "mod" | "rem" => fixes::write_remainder(Some(&format!("{left} % {right}"))),
+            "div" => fixes::write_division(Some(&format!("{left} / {right}"))),
+            "elem" => fixes::call_method(&format!("{right}.contains({left})")),
+            _ if METHODS.contains(&function) && !self.defines(function) => {
+                fixes::call_method(&format!("{left}.{function}({right})"))
+            }
+            _ => fixes::call_function(&format!("{function}({left}, {right})")),
         })
+    }
+
+    /// The text between the token, a backtick, and the next one, where a
+    /// string can contain it.
+    fn template(&self) -> Option<&str> {
+        let start = self.token(0)?.end;
+        let after = self.source.get(index(start)..)?;
+        let (text, _) = after.split_once('`')?;
+        (is_short(text) && !text.contains(['"', '\\'])).then_some(text)
+    }
+
+    /// `\x y -> body`.
+    fn backslash(&self) -> Message {
+        let first = self.at + 1;
+        let end = (first..self.row_end(first))
+            .find(|&at| !matches!(self.kind_at(at), Kind::Ident | Kind::Wild | Kind::Comma))
+            .unwrap_or(first + 1);
+        let parameters: Vec<&str> = (first..end)
+            .filter(|&at| self.kind_at(at) != Kind::Comma)
+            .map(|at| self.text_at(at))
+            .collect();
+        let body = (self.kind_at(end) == Kind::Arrow)
+            .then(|| self.expression_end(end + 1))
+            .flatten()
+            .and_then(|last| self.translated(end + 1, last));
+        tokens::backslash_before_name(&parameters.join(", "), body.as_deref())
     }
 
     fn unterminated_string(&self) -> SyntaxError {
@@ -456,13 +544,23 @@ impl Unexpected<'_> {
 }
 
 pub(crate) fn unclosed(open: Token, source: &str) -> SyntaxError {
-    let close = match open.kind {
+    SyntaxError::new(
+        open.span(),
+        tokens::unclosed(open.text(source), partner(open)),
+    )
+}
+
+const fn partner(open: Token) -> &'static str {
+    match open.kind {
         Kind::LBracket => "]",
         Kind::LBrace => "}",
         _ => ")",
-    };
-    SyntaxError::new(open.span(), tokens::unclosed(open.text(source), close))
+    }
 }
+
+/// The functions other languages write between their operands that are
+/// methods here.
+const METHODS: [&str; 5] = ["max", "min", "pow", "compare", "concat"];
 
 /// A character literal's text, written for between double quotes.
 fn escaped_for_string(text: &str) -> String {

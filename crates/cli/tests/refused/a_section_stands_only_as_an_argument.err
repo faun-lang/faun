@@ -1,8 +1,8 @@
-error: this section cannot be used outside a call's arguments
+error: `.cost` needs a value before its dot
  --> a_section_stands_only_as_an_argument.fn:3:8
   |
 3 | cost = .cost
   |        ^^^^^
   |
-  = note: `.cost` is a section, short for `|x| x.cost`
-  = help: write a value before the dot: `value.cost`
+  = note: it is short for `|x| x.cost` only as an argument of a call
+  = help: write the value: `value.cost`

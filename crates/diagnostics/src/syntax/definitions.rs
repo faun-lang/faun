@@ -1,7 +1,11 @@
 //! The lines of a file and of a type's method block: values, functions,
-//! signatures, types and constraints.
+//! signatures, types and bounds.
 
 use crate::diagnostic::{Advised, Message};
+
+/// The name another language gives the function a program starts at.
+const MAIN: &str = "main";
+const START: &str = "start the program in an effect: `main!(host) -> …`";
 
 /// A file's line that begins with no name.
 #[must_use]
@@ -19,7 +23,11 @@ pub fn indented_line_defines_nothing() -> Message {
 
 #[must_use]
 pub fn name_defines_nothing(name: &str) -> Message {
-    Message::from("this line defines nothing").help(format!("give it a value: `{name} = …`"))
+    let error = Message::from("this line defines nothing");
+    if name == MAIN {
+        return error.help(START);
+    }
+    error.help(format!("give it a value: `{name} = …`"))
 }
 
 #[must_use]
@@ -36,50 +44,60 @@ pub fn function_needs_parameter(name: &str) -> Message {
 
 /// `f!() -> …`.
 #[must_use]
-pub fn effect_needs_parameter(name: &str) -> Message {
+pub fn effect_needs_parameter(name: &str, body: Option<&str>) -> Message {
+    let body = body.unwrap_or("…");
     Message::from(format!("effect `{name}` needs a parameter"))
-        .help(format!("take the host: `{name}(host) -> …`"))
+        .help(format!("take the host: `{name}(host) -> {body}`"))
 }
 
 /// `f -> …`.
 #[must_use]
-pub fn arrow_needs_parameters(head: &str) -> Message {
-    Message::from(format!("`{head}` needs parameters before its `->`"))
-        .help(format!("define a value: `{head} = …`"))
-        .help(format!("define a function: `{head}(x) -> …`"))
+pub fn arrow_needs_parameters(head: &str, body: Option<&str>) -> Message {
+    let error = Message::from(format!("`{head}` needs parameters before its `->`"));
+    if head == MAIN {
+        return error.help(START);
+    }
+    let body = body.unwrap_or("…");
+    error
+        .help(format!("define a value: `{head} = {body}`"))
+        .help(format!("define a function: `{head}(x) -> {body}`"))
 }
 
 /// `f! -> …`.
 #[must_use]
-pub fn effect_arrow_needs_parameters(head: &str) -> Message {
+pub fn effect_arrow_needs_parameters(head: &str, body: Option<&str>) -> Message {
+    let body = body.unwrap_or("…");
     Message::from(format!("`{head}` needs parameters before its `->`"))
-        .help(format!("write its parameters: `{head}(host) -> …`"))
+        .help(format!("write its parameters: `{head}(host) -> {body}`"))
 }
 
 /// `f(x) = …`.
 #[must_use]
-pub fn function_with_equals(head: &str) -> Message {
+pub fn function_with_equals(head: &str, body: Option<&str>) -> Message {
+    let body = body.unwrap_or("…");
     Message::from(format!("function `{head}` needs `->`, not `=`"))
-        .help(format!("write `{head} -> …`"))
+        .help(format!("write `{head} -> {body}`"))
 }
 
 /// `name! = …`, where `pure` is the name without its `!`.
 #[must_use]
-pub fn effect_as_value(effect: &str, pure: &str) -> Message {
+pub fn effect_as_value(effect: &str, pure: &str, value: Option<&str>) -> Message {
+    let value = value.unwrap_or("…");
     Message::from(format!("value `{effect}` cannot be an effect"))
-        .help(format!("remove the `!`: `{pure} = …`"))
+        .help(format!("remove the `!`: `{pure} = {value}`"))
         .help(format!(
             "define an effect with parameters: `{effect}(host) -> …`"
         ))
 }
 
-/// `f = (a, b) -> …`.
+/// `f = (a, b) -> …` or `f = |a, b| …`.
 #[must_use]
-pub fn parameters_after_name(function: &str, parameters: &str) -> Message {
+pub fn parameters_after_name(function: &str, parameters: &str, body: Option<&str>) -> Message {
+    let body = body.unwrap_or("…");
     Message::from(format!(
         "function `{function}` needs its parameters beside its name"
     ))
-    .help(format!("write `{function}({parameters}) -> …`"))
+    .help(format!("write `{function}({parameters}) -> {body}`"))
 }
 
 #[must_use]
@@ -92,26 +110,30 @@ pub fn effect_passed_to_pure(function: &str, effect: &str) -> Message {
     ))
 }
 
-/// `Name(x) -> …`.
+/// `Name(x) -> …`, where `lowercase` is a name for the function.
 #[must_use]
-pub fn type_name_as_function(name: &str) -> Message {
-    Message::from(format!("`{name}` is a type's name, not a function's"))
-        .help("start a function's name with a lowercase letter")
+pub fn type_name_as_function(name: &str, lowercase: &str) -> Message {
+    Message::from(format!("`{name}` is a type's name, not a function's")).help(format!(
+        "start a function's name with a lowercase letter: `{lowercase}`"
+    ))
 }
 
 /// `name : Type = value`.
 #[must_use]
-pub fn signature_with_value(name: &str) -> Message {
+pub fn signature_with_value(name: &str, value: Option<&str>) -> Message {
+    let value = value.unwrap_or("…");
     Message::from(format!("signature `{name}` cannot have a value")).help(format!(
-        "write the value on its own line, below the signature: `{name} = …`"
+        "write the value on its own line, below the signature: `{name} = {value}`"
     ))
 }
 
-/// `name(x) : …`.
+/// `name(x) : types`.
 #[must_use]
-pub fn signature_with_parameters(name: &str) -> Message {
+pub fn signature_with_parameters(name: &str, types: Option<&str>, result: Option<&str>) -> Message {
+    let result = || format!("… -> {}", result.unwrap_or("…"));
+    let types = types.map_or_else(result, str::to_owned);
     Message::from(format!("signature `{name}` cannot name parameters"))
-        .help(format!("write only the types: `{name} : … -> …`"))
+        .help(format!("write only the types: `{name} : {types}`"))
 }
 
 #[must_use]
@@ -130,15 +152,19 @@ pub fn not_a_type_parameter(written: &str) -> Message {
         .help("write a lowercase name: `a`")
 }
 
+/// `Name : a -> b`, where `function` is the function's type.
 #[must_use]
-pub fn type_as_function(name: &str) -> Message {
-    Message::from(format!("type `{name}` cannot be a function"))
+pub fn type_as_function(name: &str, function: Option<&str>) -> Message {
+    let function = function.unwrap_or("… -> …");
+    Message::from(format!("type `{name}` cannot be a function")).help(format!(
+        "name a function's type with `=`: `{name} = {function}`"
+    ))
 }
 
 #[must_use]
-pub fn type_with_constraints(name: &str) -> Message {
-    Message::from(format!("type `{name}` cannot have `where` constraints"))
-        .help("move them to the signatures that need them")
+pub fn type_with_bounds(name: &str) -> Message {
+    Message::from(format!("type `{name}` cannot have a `where`"))
+        .help("move its bounds to the signatures that need them")
 }
 
 /// `Name : [A, *]`.
@@ -148,22 +174,24 @@ pub fn type_with_open_tags(name: &str) -> Message {
         .help("list every tag here, and write `*` in the signatures that take more")
 }
 
+/// `Name = where bounded.member : …`, where `bounds` is what follows the `=`.
 #[must_use]
-pub fn constraint_alias_needs_parameter(name: &str) -> Message {
-    Message::from(format!("constraint alias `{name}` needs a parameter"))
-        .help(format!("write `{name}(a) = where …`"))
+pub fn named_bounds_need_parameter(name: &str, bounded: &str, bounds: Option<&str>) -> Message {
+    let bounds = bounds.unwrap_or("where …");
+    Message::from(format!("bounds `{name}` need a parameter")).help(format!(
+        "name what they bound: `{name}({bounded}) = {bounds}`"
+    ))
 }
 
 #[must_use]
-pub fn constraints_with_comma() -> Message {
-    Message::from("constraints are joined by `&`").help("write `&` for the comma")
+pub fn bounds_with_comma() -> Message {
+    Message::from("these bounds need `&` between them, not a comma").help("write `&` for the comma")
 }
 
-/// A constraint on its own line, which no `&` joins to the one above.
+/// A bound on its own line, which no `&` joins to the one above.
 #[must_use]
-pub fn constraint_needs_ampersand() -> Message {
-    Message::from("this constraint needs `&` before it")
-        .help("write `&` at the end of the line above")
+pub fn bound_needs_ampersand() -> Message {
+    Message::from("this bound needs `&` before it").help("write `&` at the end of the line above")
 }
 
 /// What only a file may define.
@@ -174,7 +202,7 @@ pub enum FileItem {
     Export,
     Type,
     Alias,
-    ConstraintAlias,
+    Bounds,
 }
 
 impl FileItem {
@@ -185,7 +213,7 @@ impl FileItem {
             Self::Export => "an export",
             Self::Type => "a type",
             Self::Alias => "an alias",
-            Self::ConstraintAlias => "a constraint alias",
+            Self::Bounds => "a name for bounds",
         }
     }
 }

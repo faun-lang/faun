@@ -1,26 +1,26 @@
-error: expected `->`, `=>` or a new line, found `<`
+error: type `List` needs parentheses around its arguments
  --> a_type_written_as_in_other_languages.fn:1:11
   |
 1 | sum : List<Nat> -> Nat
   |           ^
   |
-  = help: write a type's arguments in parentheses: `List(…)`
+  = help: write `List(Nat)`
 
-error: expected `->`, `=>` or a new line, found `|`
+error: these alternatives need brackets, not `|`
  --> a_type_written_as_in_other_languages.fn:2:13
   |
 2 | Color = Red | Green
   |             ^
   |
-  = help: write alternatives as a row of tags: `[A, B]`
+  = help: write `[Red, Green]`
 
-error: expected `,` or `]`, found `|`
+error: these alternatives need brackets, not `|`
  --> a_type_written_as_in_other_languages.fn:3:14
   |
 3 | paint : [Red | Green] -> Nat
   |              ^
   |
-  = help: write alternatives as a row of tags: `[A, B]`
+  = help: write `[Red, Green]`
 
 error: this tag row cannot have tags after its `*`
  --> a_type_written_as_in_other_languages.fn:4:15
@@ -54,7 +54,7 @@ error: this record type cannot have a second `*`
   |
   = help: write `{x: Nat, *}` for these fields or any others
 
-error: constraints are joined by `&`
+error: these bounds need `&` between them, not a comma
  --> a_type_written_as_in_other_languages.fn:8:32
   |
 8 | fifth : a -> a where a.zero : a, Show(a)

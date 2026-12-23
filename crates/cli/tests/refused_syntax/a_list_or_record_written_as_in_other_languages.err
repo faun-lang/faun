@@ -1,42 +1,42 @@
-error: expected a new line, found `[`
+error: `xs[0]` does not read an element
  --> a_list_or_record_written_as_in_other_languages.fn:1:16
   |
 1 | first(xs) -> xs[0]
-  |                ^
+  |                ^^^
   |
-  = help: call `get` to read an element: `xs.get(…)`
+  = help: call `get`, which returns a `Result`: `xs.get(0)`
 
-error: expected `*`, `]` or an expression, found `.`
+error: this copy needs `*`, not `...`
  --> a_list_or_record_written_as_in_other_languages.fn:2:16
   |
 2 | copied(xs) -> [...xs]
-  |                ^
+  |                ^^^
   |
-  = help: write `*` to copy the rest: `[x, *list]`
+  = help: write `[*xs]`
 
-error: expected `*`, `}` or a name, found `.`
+error: this copy needs `*`, not `...`
  --> a_list_or_record_written_as_in_other_languages.fn:3:14
   |
 3 | moved(p) -> {...p}
-  |              ^
+  |              ^^^
   |
-  = help: write `*` to copy the rest: `{x: 1, *record}`
+  = help: write `{*p}`
 
-error: expected `,` or `}`, found `=`
+error: field `x` needs `:`, not `=`
  --> a_list_or_record_written_as_in_other_languages.fn:4:12
   |
 4 | point = {x = 1}
   |            ^
   |
-  = help: write a field's value after `:`: `x: …`
+  = help: write `x: 1`
 
-error: expected a name, found `0`
+error: `pair.0` does not read a member of a tuple
  --> a_list_or_record_written_as_in_other_languages.fn:5:24
   |
 5 | position(pair) -> pair.0
   |                        ^
   |
-  = help: destructure a tuple with a pattern: `(first, _) = …`
+  = help: name the members on the line above: `(first, _) = pair`
 
 error: field `asm.macros` needs a value
  --> a_list_or_record_written_as_in_other_languages.fn:6:23

@@ -14,7 +14,7 @@ error: unknown keyword `for`
   |   ^^^
   |
   = note: there are no loops in Faun
-  = help: call a list's method: `xs.map(|x| …)` or `xs.fold(start, |total, x| …)`
+  = help: call a list's method: `xs.map(|x| …)`, `xs.fold(start, |total, x| …)`, or `xs.each!(|x| …)` for an effect
 
 error: unknown keyword `for`
   --> loops_of_other_languages.fn:13:23

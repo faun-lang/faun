@@ -39,11 +39,8 @@ fn lines(tree: &Tree, body: ExprId) -> Vec<Statement> {
 #[test]
 fn requires_multiline_body_block() {
     for (source, said) in [
-        ("f(x) ->\n  y = x\n  y\n", "this binding is outside a block"),
-        (
-            "expect\n  y = 1\n  y == 1\n",
-            "this binding is outside a block",
-        ),
+        ("f(x) ->\n  y = x\n  y\n", "needs parentheses"),
+        ("expect\n  y = 1\n  y == 1\n", "needs parentheses"),
         ("f(x) -> x\n  x\n", "this line defines nothing"),
         (
             "f(x) -> (\n  y = x\n  y\ng(x) -> x\n",
@@ -163,11 +160,11 @@ fn joins_bounds_with_and() {
     for (source, said) in [
         (
             "f : a -> a where\n  a.zero : a\n  a.add : (a, a) -> a\n",
-            "this constraint needs `&` before it",
+            "this bound needs `&` before it",
         ),
         (
             "f : a -> a where a.zero : a, Show(a)\n",
-            "constraints are joined by `&`",
+            "these bounds need `&` between them",
         ),
         (
             "f : a -> a where\n  a.zero : a &\nf(x) -> x\n",
@@ -421,17 +418,16 @@ fn validates_tag_row_rest() {
 /// function alone, rather than read as a type's head.
 #[test]
 fn rejects_signature_parameter_names() {
-    let help = "write only the types: `parse : … -> …`";
     assert_errors(&[
         (
             "parse([a, b]) : Result(Nat, [Bad])\n",
             "signature `parse` cannot name parameters",
-            help,
+            "write only the types: `parse : … -> Result(Nat, [Bad])`",
         ),
         (
             "parse(text) : Str -> Nat\n",
             "signature `parse` cannot name parameters",
-            help,
+            "write only the types: `parse : Str -> Nat`",
         ),
     ]);
 }
@@ -563,8 +559,8 @@ fn rejects_invalid_guards() {
         ("f(x) if -> x\n", "expected an expression, found `->`"),
         ("f(x) if x\n", "expected `then`"),
         ("f(x) if x if y then x\n", "expected `then`, found `if`"),
-        ("f(x) if x = 1 then x\n", "expected `then`, found `=`"),
-        ("f(x) -> x if x\n", "after the clause's result"),
+        ("f(x) if x = 1 then x\n", "needs `==`, not `=`"),
+        ("f(x) -> x if x\n", "after the function's result"),
         ("f : Nat if x -> Nat\n", "found `if`"),
     ] {
         let error = parse(source).unwrap_err();
@@ -1043,7 +1039,7 @@ fn rejects_statements_in_value_positions() {
 fn validates_lambdas_and_list_rests() {
     let error = parse("f(n) -> (|x| x + 1)(n)\n").unwrap_err();
     assert!(
-        error.message.contains("outside a call's arguments"),
+        error.message.contains("neither an argument nor bound"),
         "{error}"
     );
     let error = parse("f(n) -> [n].map(|| 3)\n").unwrap_err();
@@ -1073,7 +1069,7 @@ fn continues_a_line_beginning_with_equality() {
 #[test]
 fn rejects_misplaced_returns() {
     let error = parse("f(n) -> return n").unwrap_err();
-    assert!(error.message.contains("needs a condition"), "{error}");
+    assert!(error.message.contains("has no condition"), "{error}");
     let error = parse("f(n) -> (\n  n > 0 else 0\n  n\n)").unwrap_err();
     assert!(error.message.contains("`return`"), "{error}");
     let error = parse("f(xs) -> (\n  for x in xs do (\n    x\n  )\n  0\n)").unwrap_err();

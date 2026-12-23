@@ -17,20 +17,16 @@ pub fn note_reading_stopped(first: &mut Message) {
     ));
 }
 
-/// `expected` holds what the grammar names each token that could follow.
+/// `expected` contains what the grammar names each token that could follow.
 #[must_use]
-pub fn unexpected_token(expected: &[&str], found: &str, fix: Option<Fix>) -> Message {
+pub fn unexpected_token(expected: &[&str], found: &str) -> Message {
     let expected = any_of(expected);
-    let error = Message::from(format!("expected {expected}, found `{found}`"));
-    match fix {
-        Some(fix) => fix.of(error),
-        None => error,
-    }
+    Message::from(format!("expected {expected}, found `{found}`"))
 }
 
 #[must_use]
 pub fn unexpected_keyword(expected: &[&str], keyword: &str) -> Message {
-    unexpected_token(expected, keyword, None)
+    unexpected_token(expected, keyword)
         .note(format!("`{keyword}` is a keyword, so it cannot be a name"))
 }
 
@@ -72,6 +68,13 @@ pub fn unclosed(open: &str, close: &str) -> Message {
     Message::from(format!("this `{open}` needs a closing `{close}`"))
 }
 
+/// `(a, b]`, whose `close` is no partner of its `open`.
+#[must_use]
+pub fn mismatched(open: &str, close: &str, partner: &str) -> Message {
+    Message::from(format!("this `{close}` cannot close a `{open}`"))
+        .help(format!("write `{partner}`"))
+}
+
 /// A `;` at a line's end.
 #[must_use]
 pub fn semicolon_after_line() -> Message {
@@ -84,10 +87,19 @@ pub fn semicolon_between_lines() -> Message {
     unknown_character(';').help("write what follows it on the next line")
 }
 
-/// `\parameter`.
+/// `\parameter -> body`.
 #[must_use]
-pub fn backslash_before_name(parameter: &str) -> Message {
-    unknown_character('\\').help(format!("write a lambda between bars: `|{parameter}| …`"))
+pub fn backslash_before_name(parameters: &str, body: Option<&str>) -> Message {
+    let body = body.unwrap_or("…");
+    unknown_character('\\').help(format!(
+        "write a lambda's parameters between bars: `|{parameters}| {body}`"
+    ))
+}
+
+/// `~value`.
+#[must_use]
+pub fn tilde(fix: Fix) -> Message {
+    fix.of(unknown_character('~'))
 }
 
 /// A quote of a template string, or of a function between its operands.
@@ -101,11 +113,7 @@ pub fn backtick(fix: Fix) -> Message {
 #[must_use]
 pub fn unknown_character(character: char) -> Message {
     if character.is_ascii_graphic() {
-        let error = Message::from(format!("unknown character `{character}`"));
-        return match character {
-            '~' => error.help("write `!` before the value: `!x`"),
-            _ => error,
-        };
+        return Message::from(format!("unknown character `{character}`"));
     }
     let code = format!("U+{:04X}", u32::from(character));
     if character.is_whitespace() {

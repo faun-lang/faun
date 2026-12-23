@@ -5,7 +5,7 @@ error: this `expect` cannot be inside a body
   |   ^^^^^^
   |
   = help: move it below the definition
-  = help: return early where a condition is false: `condition else return …`
+  = help: return early where a condition is false: `n > 0 else return …`
 
 error: this binding cannot have an `else`
  --> a_line_only_a_block_can_contain.fn:6:13
@@ -13,7 +13,7 @@ error: this binding cannot have an `else`
 6 |   Ok(n) = r else return 0
   |             ^^^^
   |
-  = help: test the value: `r is Ok(n) else return …`
+  = help: test the value: `r is Ok(n) else return 0`
 
 error: this binding cannot have an `else`
   --> a_line_only_a_block_can_contain.fn:10:9

@@ -3,11 +3,14 @@
 use super::fixes::Fix;
 use crate::diagnostic::{Advised, Message};
 
-/// Braces around a block's lines.
+/// Braces around a block's lines, or around the one that is `line`.
 #[must_use]
-pub fn block_in_braces() -> Message {
-    Message::from("this block needs parentheses, not braces")
-        .help("write its lines in parentheses: `( … )`")
+pub fn block_in_braces(line: Option<&str>) -> Message {
+    let error = Message::from("this block needs parentheses, not braces");
+    match line {
+        Some(line) => error.help(format!("write `({line})`")),
+        None => error.help("write its lines in parentheses: `( … )`"),
+    }
 }
 
 #[must_use]
@@ -29,14 +32,24 @@ pub fn discarded_method(name: &str, method: &str) -> Message {
 
 #[must_use]
 pub fn binding_outside_block() -> Message {
-    Message::from("this binding is outside a block")
+    Message::from("this body needs parentheses to contain a binding")
         .help("write a body of several lines in parentheses: `-> ( … )`")
+}
+
+/// `expect a = b`, as `written` with `==`.
+#[must_use]
+pub fn expect_with_equals(written: Option<&str>) -> Message {
+    let written = written.unwrap_or("a == b");
+    Message::from("this `expect` needs `==`, not `=`")
+        .help(format!("compare with `==`: `{written}`"))
 }
 
 /// `name : Type = value`.
 #[must_use]
-pub fn binding_with_type(name: &str) -> Message {
-    Message::from("this binding cannot have a type").help(format!("remove the type: `{name} = …`"))
+pub fn binding_with_type(name: &str, value: Option<&str>) -> Message {
+    let value = value.unwrap_or("…");
+    Message::from("this binding cannot have a type")
+        .help(format!("remove the type: `{name} = {value}`"))
 }
 
 /// `name = value else …`.
@@ -46,11 +59,21 @@ pub fn binding_with_else() -> Message {
         .help("bind the value on this line, and test it on the next")
 }
 
-/// `pattern = value else …`.
+/// `pattern = value else early_return`.
 #[must_use]
-pub fn pattern_with_else(pattern: &str, value: &str) -> Message {
+pub fn pattern_with_else(pattern: &str, value: &str, early_return: Option<&str>) -> Message {
+    let early_return = early_return.unwrap_or("return …");
     Message::from("this binding cannot have an `else`").help(format!(
-        "test the value: `{value} is {pattern} else return …`"
+        "test the value: `{value} is {pattern} else {early_return}`"
+    ))
+}
+
+/// `record.path = value`.
+#[must_use]
+pub fn field_bound_again(record: &str, path: &str, value: Option<&str>) -> Message {
+    let value = value.unwrap_or("…");
+    Message::from(format!("this binding cannot change `{record}.{path}`")).help(format!(
+        "bind a changed copy: `{record} = {{{path}: {value}, *{record}}}`"
     ))
 }
 
@@ -62,9 +85,10 @@ pub fn definition_in_block() -> Message {
 
 /// A function in a block that a lambda with the same parameters could be.
 #[must_use]
-pub fn lambda_as_definition(name: &str, parameters: &str) -> Message {
+pub fn lambda_as_definition(name: &str, parameters: &str, body: Option<&str>) -> Message {
+    let body = body.unwrap_or("…");
     Message::from("this block cannot contain a definition")
-        .help(format!("bind a lambda: `{name} = |{parameters}| …`"))
+        .help(format!("bind a lambda: `{name} = |{parameters}| {body}`"))
         .help("define the function outside the block")
 }
 
@@ -81,10 +105,20 @@ pub fn signature_in_block() -> Message {
 }
 
 #[must_use]
-pub fn expect_in_block() -> Message {
+pub fn expect_in_block(condition: Option<&str>) -> Message {
+    let condition = condition.unwrap_or("condition");
     Message::from("this `expect` cannot be inside a body")
         .help("move it below the definition")
-        .help("return early where a condition is false: `condition else return …`")
+        .help(format!(
+            "return early where a condition is false: `{condition} else return …`"
+        ))
+}
+
+/// `import name` or `export {…}` as a block's line.
+#[must_use]
+pub fn module_line_in_block(keyword: &str) -> Message {
+    Message::from(format!("this `{keyword}` cannot be inside a body"))
+        .help("move it to the top of the file")
 }
 
 /// A line of a block that is no value.

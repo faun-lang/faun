@@ -1,39 +1,39 @@
-error: expected `->`, `:` or `=`, found `(`
+error: this `(` cannot have a space before it
  --> a_call_touches_what_it_calls.fn:1:6
   |
 1 | head (n) -> n
   |      ^
   |
-  = help: write the `(` straight after the name: `head(…)`
+  = help: remove the space: `head(n)`
 
-error: expected `,` or `]`, found `(`
+error: this `(` cannot have a space before it
  --> a_call_touches_what_it_calls.fn:2:22
   |
 2 | argument(n) -> [half (n)]
   |                      ^
   |
-  = help: write the `(` straight after the name: `half(…)`
+  = help: remove the space: `half(n)`
 
-error: expected `,` or `]`, found `(`
+error: this `(` cannot have a space before it
  --> a_call_touches_what_it_calls.fn:3:21
   |
 3 | effect!(n) -> [log! (n)]
   |                     ^
   |
-  = help: write the `(` straight after the name: `log!(…)`
+  = help: remove the space: `log!(n)`
 
-error: expected `->`, `=>` or a new line, found `(`
+error: this `(` cannot have a space before it
  --> a_call_touches_what_it_calls.fn:4:15
   |
 4 | result : List (Nat) -> Nat
   |               ^
   |
-  = help: write the `(` straight after the name: `List(…)`
+  = help: remove the space: `List(Nat)`
 
-error: expected `}`, found `(`
+error: this `(` cannot have a space before it
  --> a_call_touches_what_it_calls.fn:5:22
   |
 5 | splice(n) -> "${half (n)}"
   |                      ^
   |
-  = help: write the `(` straight after the name: `half(…)`
+  = help: remove the space: `half(n)`

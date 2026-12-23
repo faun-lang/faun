@@ -1,10 +1,10 @@
-error: expected `then`, found `=`
+error: this condition needs `==`, not `=`
  --> conditions_of_other_languages.fn:1:21
   |
 1 | assigned(n) -> if n = 1 then 2 else 3
   |                     ^
   |
-  = help: compare with `==`: `a == b`
+  = help: compare with `==`: `n == 1`
 
 error: this condition is after its value
  --> conditions_of_other_languages.fn:2:16
@@ -12,7 +12,7 @@ error: this condition is after its value
 2 | chosen(n) -> 1 if n > 0 else 2
   |                ^^
   |
-  = help: write the condition first: `if condition then a else b`
+  = help: write the condition first: `if n > 0 then 1 else 2`
 
 error: this condition is after its value
  --> conditions_of_other_languages.fn:4:9
@@ -20,7 +20,7 @@ error: this condition is after its value
 4 |   m = 1 if n > 0 else 2
   |         ^^
   |
-  = help: write the condition first: `if condition then a else b`
+  = help: write the condition first: `if n > 0 then 1 else 2`
 
 error: unknown keyword `elif`
  --> conditions_of_other_languages.fn:9:3
@@ -44,12 +44,12 @@ error: this `else` needs a condition before it
 17 |   else 3
    |   ^^^^
    |
-   = help: match what the other arms leave with `_`: `_ then …`
+   = help: match what the other arms leave with `_`: `_ then 3`
 
-error: expected a new line, found `then`
+error: these arms need parentheses
   --> conditions_of_other_languages.fn:20:5
    |
 20 |   1 then 2
    |     ^^^^
    |
-   = help: write the arms after `is` in parentheses: `value is (pattern then result …)`
+   = help: write them after `is`: `n is (pattern then result …)`

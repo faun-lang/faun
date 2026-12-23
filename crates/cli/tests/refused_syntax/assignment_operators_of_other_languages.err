@@ -4,7 +4,7 @@ error: unknown operator `:=`
 1 | count := 1
   |       ^^
   |
-  = help: write `=`: `count = …`
+  = help: write `=`: `count = 1`
 
 error: unknown operator `::`
  --> assignment_operators_of_other_languages.fn:2:7
@@ -12,7 +12,7 @@ error: unknown operator `::`
 2 | count :: Nat
   |       ^^
   |
-  = help: write one `:`: `count : …`
+  = help: write one `:`: `count : Nat`
 
 error: unknown operator `::`
  --> assignment_operators_of_other_languages.fn:3:14
@@ -28,7 +28,7 @@ error: unknown operator `+=`
 5 |   n += 1
   |     ^^
   |
-  = help: bind the name again: `n = n + …`
+  = help: bind the name again: `n = n + 1`
 
 error: unknown operator `-=`
  --> assignment_operators_of_other_languages.fn:9:5
@@ -36,4 +36,4 @@ error: unknown operator `-=`
 9 |   n -= 1
   |     ^^
   |
-  = help: bind the name again: `n = n - …`
+  = help: bind the name again: `n = n - 1`

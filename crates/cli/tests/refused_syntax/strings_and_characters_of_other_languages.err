@@ -34,7 +34,7 @@ error: unknown character `` ` ``
 5 | template = `hello`
   |            ^
   |
-  = help: write a string in double quotes: `"text"`
+  = help: write a string in double quotes: `"hello"`
 
 error: unknown character `;`
  --> strings_and_characters_of_other_languages.fn:6:10
