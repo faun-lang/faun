@@ -31,7 +31,7 @@ impl Map {
                 direction: Direction::Up,
                 by: 1,
                 value,
-            } if matches!(kind(k, value), Kind::Index) => {
+            } if matches!(kind(k, value), Kind::Index) && self.walk.format.is_some() => {
                 self.paired = true;
                 self.addresses.push((op, out));
                 Kind::Pair
@@ -93,7 +93,7 @@ impl Map {
             {
                 Kind::Flipped(left)
             }
-            _ => return self.record(p, k, op, out, false),
+            _ => return self.record(p, k, op, out),
         };
         k.insert(out, result);
         Some(())
@@ -315,18 +315,15 @@ impl Map {
             ) {
                 return None;
             }
-            self.record(p, k, op, id, false)?;
+            self.record(p, k, op, id)?;
         }
-        self.record(p, k, *load, out, false)
+        self.record(p, k, *load, out)
     }
 
     fn check_span(&self, b: &mut Builder, mut bad: ValueId, n: ValueId) -> ValueId {
         if self.paired || self.expands {
             // Both the input counter and the byte span must fit one word.
             let bits = super::floats::scale(self.walk.format.unwrap()) + 1;
-            if self.row_limit.is_some_and(|n| n <= u64::MAX >> bits) {
-                return bad;
-            }
             let max = b.constant(W, u64::MAX >> bits);
             let overflow = b.compare(Relation::Less, max, n);
             bad = b.binary(Binary::Or, bad, overflow);
