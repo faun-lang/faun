@@ -156,9 +156,10 @@ F32 : U32.(
   # Converts the natural to the nearest value, rounding ties to even.
   #
   # Every natural up to `2^24` converts exactly. A natural too large for the
-  # format becomes `infinity`. A numeral without a point is never a float, so
-  # this is how a natural becomes one. See also `from_nat`, which rejects what
-  # it would round.
+  # format becomes `infinity`. Use `from_nat` for an exact conversion.
+  #
+  # A numeral with a decimal point or an exponent, such as `3.0` or `3e0`,
+  # is already a float.
   round_of_nat : Nat -> F32
   round_of_nat(n)
     if n < 0x800000 then sub(wrap32(n + 0x4b000000), two_to_23)
@@ -168,7 +169,7 @@ F32 : U32.(
       sub(wrap32(n % 0x10000 + 0x4b000000), two_to_23),
     )
     else wrap32(round_pack(binary32, False, n, 450))
-  expect F32.round_of_nat(3) == 3.0
+  expect F32.round_of_nat(3) == 3e0
   expect F32.round_of_nat(8388609) == 8388609.0
   expect F32.round_of_nat(16777217) == 16777216.0
   expect F32.round_of_nat(16777219) == 16777220.0

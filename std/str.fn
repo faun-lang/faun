@@ -21,6 +21,7 @@ Str : List(U8).(
   size : Str -> Nat
   size(Str(bytes)) -> bytes.size()
   expect "deer".size() == 4
+  expect "é".size() == 2
   expect "café".size() == 5
 
   # Returns whether the text is `""`.
@@ -47,26 +48,23 @@ Str : List(U8).(
   expect "ab".repeat(3) == "ababab"
   expect "ab".repeat(0) == ""
 
-  # Pads the text with spaces before it to a width in characters.
+  # Pads the start of the text with spaces to a width in Unicode scalars.
   #
-  # It counts characters as `pad_end` does. Text already that wide is
-  # returned unchanged, never cut.
+  # Leaves text at least that wide unchanged. See also `pad_end`.
   pad_start : (Str, Nat) -> Str
   pad_start(text, width) -> " ".repeat(width - scalars(text)).concat(text)
   expect "7".pad_start(3) == "  7"
   expect "abcde".pad_start(3) == "abcde"
-  expect "é".pad_start(3) == "  é"
+  expect "é".pad_start(2) == " é"
 
-  # Pads the text with spaces after it to a width in characters.
+  # Pads the end of the text with spaces to a width in Unicode scalars.
   #
-  # Text already that wide is returned unchanged, never cut. A character is a
-  # Unicode scalar: one a terminal shows two columns wide, or one joining its
-  # neighbour, still counts once. Any value pads through its text,
-  # `"${count}".pad_end(12)`. See also `pad_start`.
+  # Leaves text at least that wide unchanged. Each scalar counts once, even
+  # if it takes two columns or combines with its neighbour. See also `pad_start`.
   pad_end : (Str, Nat) -> Str
   pad_end(text, width) -> text.concat(" ".repeat(width - scalars(text)))
   expect "ab".pad_end(4) == "ab  "
-  expect "é".pad_end(3) == "é  "
+  expect "é".pad_end(2) == "é "
   expect "🦌".pad_end(2) == "🦌 "
   expect "abc".pad_end(2) == "abc"
 
@@ -194,8 +192,8 @@ Str : List(U8).(
   expect !Str.is_ascii("café".to_utf8())
   expect Str.is_ascii([])
 
-  # Converts bytes to a text, or returns `Error(NotAscii)` when a byte is 0x80 or
-  # above.
+  # Decodes ASCII bytes as text. Returns `Error(NotAscii)` if any byte is
+  # 0x80 or above.
   #
   # All ASCII text is valid UTF-8. See also `from_utf8`.
   from_ascii : List(U8) -> Result(Str, [NotAscii])
@@ -207,16 +205,17 @@ Str : List(U8).(
 
   # Returns whether the bytes are well-formed UTF-8.
   #
-  # It is the test `from_utf8` makes, without making a text. Overlong encodings,
-  # surrogates, scalars above U+10FFFF and cut-off sequences all fail it.
+  # Checks the same rules as `from_utf8` without building a string. Rejects
+  # overlong encodings, surrogates, values above U+10FFFF and incomplete
+  # sequences.
   is_utf8 : List(U8) -> Bool
   is_utf8(bytes) -> utf8(bytes, 0, 128, 191)
   expect Str.is_utf8([0xc3, 0xa9])
   expect !Str.is_utf8([0xc3])
   expect !Str.is_utf8([0xc0, 0x80]) & !Str.is_utf8([0xed, 0xa0, 0x80])
 
-  # Converts bytes to a text, or returns `Error(InvalidUtf8)` when they are not
-  # well-formed UTF-8.
+  # Decodes UTF-8 bytes as text. Returns `Error(InvalidUtf8)` for malformed
+  # input.
   #
   # No bytes give `""`. See `is_utf8` for what fails, and `to_utf8` for the
   # conversion back.

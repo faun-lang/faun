@@ -7,45 +7,39 @@ import hasher {Hasher}
 export {Order.*}
 
 Order : [Lt, Eq, Gt].(
-  # Returns whether the comparison found less.
-  #
-  # The `<` operator reads a comparison through it.
+  # Returns whether the order is `Lt`.
   lt : Order -> Bool
   lt(Lt) -> True
   lt(_) -> False
   expect Lt.lt() & !Eq.lt()
   expect 1.compare(2).lt() == (1 < 2)
 
-  # Returns whether the comparison found less or equal, which is anything but
-  # `Gt`.
+  # Returns whether the order is `Lt` or `Eq`.
   le : Order -> Bool
   le(Gt) -> False
   le(_) -> True
   expect Eq.le() & Lt.le() & !Gt.le()
 
-  # Returns whether the comparison found greater.
-  #
-  # The `>` operator reads a comparison through it.
+  # Returns whether the order is `Gt`.
   gt : Order -> Bool
   gt(Gt) -> True
   gt(_) -> False
   expect Gt.gt() & !Eq.gt()
   expect 2.compare(1).gt() == (2 > 1)
 
-  # Returns whether the comparison found greater or equal, which is anything
-  # but `Lt`.
+  # Returns whether the order is `Gt` or `Eq`.
   ge : Order -> Bool
   ge(Lt) -> False
   ge(_) -> True
   expect Eq.ge() & Gt.ge() & !Lt.ge()
 
-  # Returns whether the comparison found equal.
+  # Returns whether the order is `Eq`.
   eq : Order -> Bool
   eq(Eq) -> True
   eq(_) -> False
   expect Eq.eq() & !Lt.eq()
 
-  # Returns whether the comparison found anything but equal.
+  # Returns whether the order is `Lt` or `Gt`.
   ne : Order -> Bool
   ne(Eq) -> False
   ne(_) -> True

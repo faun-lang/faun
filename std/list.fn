@@ -107,7 +107,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   map2 : (List(a), List(b), (a, b) -> c) -> List(c)
   map2([head, *tail], [other, *rest], f) -> [f(head, other), *map2(tail, rest, f)]
   map2(_, _, _) -> []
-  expect [1, 2, 3].map2([10, 20], |a, b| a + b) == [11, 22]
+  expect ["a", "b", "c"].map2(["1", "2"], Str.concat) == ["a1", "b2"]
   expect [1, 2].map2([10, 20, 30], |a, b| a + b) == [11, 22]
   expect [1].map2([0].drop(1).map(|n| n * 2), |a, b| a + b) == []
 
@@ -459,7 +459,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   fold : (List(a), b, (b, a) -> b) -> b
   fold([], state, _) -> state
   fold([head, *tail], state, f) -> fold(tail, f(state, head), f)
-  expect [1, 2, 3].fold(0, |total, n| total + n) == 6
+  expect [1, 2, 3].fold(0, Int.sub) == -6
   expect ["a", "b", "c"].fold("", |text, piece| text.concat(piece)) == "abc"
   expect [].fold(7, |total, n| total + n) == 7
 
@@ -486,6 +486,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # The compiler walks a list reversed onto nothing and read once from its
   # end, so this builds no reversed copy, and a reversed range counts down.
   fold_right(values, state, f) -> fold_back(reverse_into(values, []), state, f)
+  expect [1, 2, 3].fold_right(0, Int.sub) == 2
   expect ["a", "b", "c"].fold_right("", |piece, text| text.concat(piece)) == "cba"
   expect [1, 2, 3].fold_right([], |n, built| built.append(n)) == [3, 2, 1]
   expect [0].drop(1).fold_right(7, |n, total| n + total) == 7

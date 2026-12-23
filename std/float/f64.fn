@@ -158,9 +158,10 @@ F64 : U64.(
   # Converts the natural to the nearest value, rounding ties to even.
   #
   # Every natural up to `2^53` converts exactly. A natural too large for the
-  # format becomes `infinity`. A numeral without a point is never a float, so
-  # this is how a natural becomes one. See also `from_nat`, which rejects what
-  # it would round.
+  # format becomes `infinity`. Use `from_nat` for an exact conversion.
+  #
+  # A numeral with a decimal point or an exponent, such as `3.0` or `3e0`,
+  # is already a float.
   round_of_nat : Nat -> F64
   round_of_nat(n)
     if n < 0x10000000000000 then sub(wrap64(n + 0x4330000000000000), two_to_52)
@@ -170,7 +171,7 @@ F64 : U64.(
       sub(wrap64(n % 0x100000000 + 0x4330000000000000), two_to_52),
     )
     else wrap64(round_pack(binary64, False, n, 3225))
-  expect F64.round_of_nat(3) == 3.0
+  expect F64.round_of_nat(3) == 3e0
   expect F64.round_of_nat(4503599627370497) == 4503599627370497.0
   expect F64.round_of_nat(9007199254740993) == 9007199254740992.0
   expect F64.round_of_nat(9007199254740995) == 9007199254740996.0
