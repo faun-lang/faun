@@ -28,7 +28,6 @@ fn main() {
         trials.push(trial);
     }
     trials.push(Trial::test("every_err_file_has_its_case", check_orphans));
-    trials.push(Trial::test("messages_follow_the_guide", check_grammar));
     trials.push(Trial::test(
         "color_always_paints_what_it_says",
         check_colors,
@@ -59,77 +58,6 @@ fn case_directories() -> [CaseDirectory; 3] {
         verdict,
     })
 }
-
-/// The rules of `docs/diagnostics.md` that need no judgement.
-fn check_grammar() -> Result<(), Failed> {
-    // The cases are rewriting the files this reads.
-    if is_blessing() {
-        return Ok(());
-    }
-    let mut broken = Vec::new();
-    for case in collect_cases() {
-        let output = fs::read_to_string(&case.golden)?;
-        for sentence in output.lines().filter_map(sentence) {
-            if let Some(rule) = broken_rule(sentence) {
-                broken.push(format!("{}: {rule}: {sentence}", case.name));
-            }
-        }
-    }
-    if broken.is_empty() {
-        Ok(())
-    } else {
-        Err(broken.join("\n").into())
-    }
-}
-
-fn sentence(line: &str) -> Option<&str> {
-    ["error: ", "warning: ", "= note: ", "= help: "]
-        .iter()
-        .find_map(|part| line.trim_start().strip_prefix(part))
-}
-
-fn broken_rule(sentence: &str) -> Option<String> {
-    let words: Vec<&str> = sentence
-        .split('`')
-        .step_by(2)
-        .flat_map(|prose| prose.split(|character: char| !character.is_alphabetic()))
-        .filter(|word| !word.is_empty())
-        .collect();
-    let prose = format!(" {} ", words.join(" "));
-    let has = |phrase: &str| prose.contains(&format!(" {phrase} "));
-    if sentence.starts_with(char::is_uppercase) {
-        Some("starts with a capital".to_owned())
-    } else if sentence.ends_with('.') {
-        Some("ends with a full stop".to_owned())
-    } else if !sentence.starts_with("did you mean `")
-        && ["I", "we", "us", "our", "you", "your"].into_iter().any(has)
-    {
-        Some("is not in the third person".to_owned())
-    } else {
-        let word = UNUSED_WORDS.into_iter().find(|word| has(word))?;
-        Some(format!("says \"{word}\""))
-    }
-}
-
-/// The words of the guide's "Not" column that no message has a use for.
-const UNUSED_WORDS: [&str; 16] = [
-    "answers",
-    "asks",
-    "goes on",
-    "hands",
-    "holds",
-    "illegal",
-    "invalid",
-    "is not allowed",
-    "must not",
-    "parted",
-    "refused",
-    "takes apart",
-    "uses up",
-    "wanted",
-    "wants",
-    "works out",
-];
 
 struct Case {
     name: String,

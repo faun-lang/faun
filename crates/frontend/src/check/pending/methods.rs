@@ -8,7 +8,7 @@ use crate::ModuleId;
 use crate::ast::{Arrow, Span};
 use crate::check::calls::PassedArguments;
 use crate::check::{Callee, Cause, FieldUse, Mismatch, TypedSpan};
-use crate::diagnostic::{Advised, Rewrite};
+use crate::diagnostic::{HasAdvice, Rewrite};
 use crate::spelling::{self, closest};
 use faun_diagnostics::calls::{self, Called, ExtraArgument, MissingArguments};
 use faun_diagnostics::conversions::{Conversion, Operand, OperandKind, concatenation};

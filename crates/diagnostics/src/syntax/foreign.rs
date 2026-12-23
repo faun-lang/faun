@@ -9,7 +9,7 @@ use crate::diagnostic::{Advised, Message};
 /// `//`, `/*` or `--`, where a comment begins.
 #[must_use]
 pub fn comment_mark(mark: &str) -> Message {
-    Message::from(format!("`{mark}` cannot start a comment")).help(if mark == "/*" {
+    Message::new(format!("`{mark}` cannot start a comment")).help(if mark == "/*" {
         "start each line of the comment with `#`"
     } else {
         "start the comment with `#`"
@@ -18,19 +18,19 @@ pub fn comment_mark(mark: &str) -> Message {
 
 #[must_use]
 pub fn unknown_keyword(word: &str, fix: Fix) -> Message {
-    fix.of(Message::from(format!("unknown keyword `{word}`")))
+    fix.of(Message::new(format!("unknown keyword `{word}`")))
 }
 
 /// `for` or `while`.
 #[must_use]
 pub fn unknown_loop(word: &str, fix: Fix) -> Message {
-    let error = Message::from(format!("unknown keyword `{word}`"));
+    let error = Message::new(format!("unknown keyword `{word}`"));
     fix.of(error.note("there are no loops in Faun"))
 }
 
 #[must_use]
 pub fn unknown_operator(operator: &str, fix: Option<Fix>) -> Message {
-    let error = Message::from(format!("unknown operator `{operator}`"));
+    let error = Message::new(format!("unknown operator `{operator}`"));
     match fix {
         Some(fix) => fix.of(error),
         None => error,
@@ -43,7 +43,7 @@ pub fn unknown_operator(operator: &str, fix: Option<Fix>) -> Message {
 #[must_use]
 pub fn condition_after_value(written: Option<&str>) -> Message {
     let written = written.unwrap_or("if condition then a else b");
-    Message::from("this condition is after its value")
+    Message::new("this condition is after its value")
         .help(format!("write the condition first: `{written}`"))
 }
 
@@ -51,7 +51,7 @@ pub fn condition_after_value(written: Option<&str>) -> Message {
 #[must_use]
 pub fn ternary(written: Option<&str>) -> Message {
     let written = written.unwrap_or("if condition then a else b");
-    Message::from("this `?` cannot choose between two values")
+    Message::new("this `?` cannot choose between two values")
         .help(format!("write an `if`: `{written}`"))
 }
 
@@ -68,7 +68,7 @@ pub enum Chosen<'a> {
 
 #[must_use]
 pub fn condition_without_then(found: &str, chosen: Chosen<'_>) -> Message {
-    let error = Message::from(format!("this condition needs `then`, not `{found}`"));
+    let error = Message::new(format!("this condition needs `then`, not `{found}`"));
     match chosen {
         Chosen::Value(written) => {
             let written = written.unwrap_or("if a then b else c");
@@ -76,7 +76,7 @@ pub fn condition_without_then(found: &str, chosen: Chosen<'_>) -> Message {
         }
         Chosen::Return(written) => {
             let written = written.unwrap_or("if a return b");
-            Message::from(format!("this condition needs `return`, not `{found}`"))
+            Message::new(format!("this condition needs `return`, not `{found}`"))
                 .help(format!("write `{written}`"))
         }
         Chosen::Either => {
@@ -89,14 +89,14 @@ pub fn condition_without_then(found: &str, chosen: Chosen<'_>) -> Message {
 #[must_use]
 pub fn condition_with_equals(written: Option<&str>) -> Message {
     let written = written.unwrap_or("a == b");
-    Message::from("this condition needs `==`, not `=`")
+    Message::new("this condition needs `==`, not `=`")
         .help(format!("compare with `==`: `{written}`"))
 }
 
 /// `value is pattern then result`, whose arms have no parentheses.
 #[must_use]
 pub fn arms_without_parentheses(test: Option<&str>) -> Message {
-    let error = Message::from("these arms need parentheses");
+    let error = Message::new("these arms need parentheses");
     match test {
         Some(value) => error.help(format!(
             "write them after `is`: `{value} is (pattern then result …)`"
@@ -114,7 +114,7 @@ pub enum ArmComma {
 
 #[must_use]
 pub fn arm_with_comma(comma: ArmComma) -> Message {
-    Message::from("this arm cannot end with a comma").help(match comma {
+    Message::new("this arm cannot end with a comma").help(match comma {
         ArmComma::EndsLine => "remove the comma",
         ArmComma::BeforeArm => "remove the comma, and write each arm on its own line",
     })
@@ -126,14 +126,14 @@ pub fn arm_with_comma(comma: ArmComma) -> Message {
 #[must_use]
 pub fn import_without_module(module: Option<&str>, names: Option<&str>) -> Message {
     let (module, names) = (module.unwrap_or("…"), names.unwrap_or("…"));
-    Message::from("this import needs its module before the braces")
+    Message::new("this import needs its module before the braces")
         .help(format!("write `import {module} {{{names}}}`"))
 }
 
 /// `import std.io as io`, whose module is `io` without its `as` too.
 #[must_use]
 pub fn import_with_as(name: &str, alias: &str) -> Message {
-    let error = Message::from("this import cannot have an `as`");
+    let error = Message::new("this import cannot have an `as`");
     if name == alias {
         error.help(format!("remove it: the module is already named `{name}`"))
     } else {
@@ -146,7 +146,7 @@ pub fn import_with_as(name: &str, alias: &str) -> Message {
 /// `import std.io {a as b}`.
 #[must_use]
 pub fn imported_name_with_as(name: &str, alias: &str) -> Message {
-    Message::from("this name cannot be changed with `as`")
+    Message::new("this name cannot be changed with `as`")
         .help(format!("write `:` for the `as`: `{name}: {alias}`"))
 }
 
@@ -154,7 +154,7 @@ pub fn imported_name_with_as(name: &str, alias: &str) -> Message {
 #[must_use]
 pub fn import_with_dot(module: &str, names: Option<&str>) -> Message {
     let names = names.unwrap_or("…");
-    Message::from("this import cannot have a `.` before its braces")
+    Message::new("this import cannot have a `.` before its braces")
         .help(format!("write a space: `import {module} {{{names}}}`"))
 }
 
@@ -162,7 +162,7 @@ pub fn import_with_dot(module: &str, names: Option<&str>) -> Message {
 #[must_use]
 pub fn import_in_parentheses(module: &str, names: Option<&str>) -> Message {
     let names = names.unwrap_or("…");
-    Message::from("this import needs its names in braces")
+    Message::new("this import needs its names in braces")
         .help(format!("write `import {module} {{{names}}}`"))
 }
 
@@ -170,7 +170,7 @@ pub fn import_in_parentheses(module: &str, names: Option<&str>) -> Message {
 #[must_use]
 pub fn export_without_braces(names: Option<&str>) -> Message {
     let names = names.unwrap_or("a, b");
-    Message::from("this export needs its names in braces")
+    Message::new("this export needs its names in braces")
         .help(format!("write `export {{{names}}}`"))
 }
 
@@ -180,7 +180,7 @@ pub fn export_without_braces(names: Option<&str>) -> Message {
 #[must_use]
 pub fn type_before_name(ty: &str, name: &str, value: Option<&str>) -> Message {
     let value = value.unwrap_or("…");
-    Message::from(format!("`{name}` cannot have a type before it"))
+    Message::new(format!("`{name}` cannot have a type before it"))
         .help(format!("remove `{ty}`: `{name} = {value}`"))
 }
 
@@ -188,13 +188,13 @@ pub fn type_before_name(ty: &str, name: &str, value: Option<&str>) -> Message {
 #[must_use]
 pub fn names_without_parentheses(grouped: &str, value: Option<&str>) -> Message {
     let value = value.unwrap_or("…");
-    Message::from("these names need parentheses").help(format!("write `{grouped} = {value}`"))
+    Message::new("these names need parentheses").help(format!("write `{grouped} = {value}`"))
 }
 
 /// `f(name: Type)`, with the signature that has the types.
 #[must_use]
 pub fn parameter_with_type(parameter: &str, signature: &str) -> Message {
-    Message::from(format!("parameter `{parameter}` cannot have a type")).help(format!(
+    Message::new(format!("parameter `{parameter}` cannot have a type")).help(format!(
         "move the types to a line of their own above: `{signature}`"
     ))
 }
@@ -202,7 +202,7 @@ pub fn parameter_with_type(parameter: &str, signature: &str) -> Message {
 /// `f(x) {`.
 #[must_use]
 pub fn function_in_braces(head: &str) -> Message {
-    Message::from("this function needs `->` and parentheses, not braces")
+    Message::new("this function needs `->` and parentheses, not braces")
         .help(format!("write `{head} -> ( … )`"))
 }
 
@@ -210,14 +210,14 @@ pub fn function_in_braces(head: &str) -> Message {
 #[must_use]
 pub fn function_with_fat_arrow(head: &str, body: Option<&str>) -> Message {
     let body = body.unwrap_or("…");
-    Message::from("this function needs `->`, not `=>`").help(format!("write `{head} -> {body}`"))
+    Message::new("this function needs `->`, not `=>`").help(format!("write `{head} -> {body}`"))
 }
 
 /// `name == …`, where a file defines a value.
 #[must_use]
 pub fn definition_with_two_equals(name: &str, value: Option<&str>) -> Message {
     let value = value.unwrap_or("…");
-    Message::from("this definition needs `=`, not `==`").help(format!("write `{name} = {value}`"))
+    Message::new("this definition needs `=`, not `==`").help(format!("write `{name} = {value}`"))
 }
 
 /// `f a b = …`.
@@ -229,7 +229,7 @@ pub fn parameters_without_parentheses(
 ) -> Message {
     let parameters = parameters.join(", ");
     let body = body.unwrap_or("…");
-    Message::from(format!(
+    Message::new(format!(
         "function `{function}` needs parentheses around its parameters"
     ))
     .help(format!("write `{function}({parameters}) -> {body}`"))
@@ -239,7 +239,7 @@ pub fn parameters_without_parentheses(
 #[must_use]
 pub fn parameter_types_without_parentheses(written: Option<&str>) -> Message {
     let written = written.unwrap_or("(a, b) -> c");
-    Message::from("this function's parameters need parentheses")
+    Message::new("this function's parameters need parentheses")
         .help(format!("group their types: `{written}`"))
 }
 
@@ -248,7 +248,7 @@ pub fn parameter_types_without_parentheses(written: Option<&str>) -> Message {
 /// `List<a>`, `List[a]` or `List a`.
 #[must_use]
 pub fn type_arguments_without_parentheses(name: &str, written: Option<&str>) -> Message {
-    let error = Message::from(format!(
+    let error = Message::new(format!(
         "type `{name}` needs parentheses around its arguments"
     ));
     match written {
@@ -261,7 +261,7 @@ pub fn type_arguments_without_parentheses(name: &str, written: Option<&str>) -> 
 #[must_use]
 pub fn alternatives_with_bars(written: Option<&str>) -> Message {
     let written = written.unwrap_or("[A, B]");
-    Message::from("these alternatives need brackets, not `|`").help(format!("write `{written}`"))
+    Message::new("these alternatives need brackets, not `|`").help(format!("write `{written}`"))
 }
 
 // Calls and lambdas.
@@ -270,14 +270,14 @@ pub fn alternatives_with_bars(written: Option<&str>) -> Message {
 #[must_use]
 pub fn assertion_outside_function(condition: Option<&str>) -> Message {
     let condition = condition.unwrap_or("…");
-    Message::from("this line defines nothing")
+    Message::new("this line defines nothing")
         .help(format!("write a test with `expect`: `expect {condition}`"))
 }
 
 /// `f (x)`.
 #[must_use]
 pub fn space_before_parenthesis(written: Option<&str>, name: &str) -> Message {
-    let error = Message::from("this `(` cannot have a space before it");
+    let error = Message::new("this `(` cannot have a space before it");
     match written {
         Some(written) => error.help(format!("remove the space: `{written}`")),
         None => error.help(format!("remove the space: `{name}(…)`")),
@@ -287,13 +287,13 @@ pub fn space_before_parenthesis(written: Option<&str>, name: &str) -> Message {
 /// `f x y`, written as a call.
 #[must_use]
 pub fn call_without_parentheses(call: &str) -> Message {
-    Message::from("this call needs parentheses").help(format!("write `{call}`"))
+    Message::new("this call needs parentheses").help(format!("write `{call}`"))
 }
 
 /// `println "text"`.
 #[must_use]
 pub fn print_without_parentheses(printed: &str) -> Message {
-    Message::from("this call needs parentheses").help(format!(
+    Message::new("this call needs parentheses").help(format!(
         "print a line with the host: `host.println!({printed})`"
     ))
 }
@@ -302,7 +302,7 @@ pub fn print_without_parentheses(printed: &str) -> Message {
 #[must_use]
 pub fn lambda_with_arrow(parameters: &str, body: Option<&str>) -> Message {
     let body = body.unwrap_or("…");
-    Message::from("this lambda needs its parameters between bars, without an arrow")
+    Message::new("this lambda needs its parameters between bars, without an arrow")
         .help(format!("write `|{parameters}| {body}`"))
 }
 
@@ -310,13 +310,13 @@ pub fn lambda_with_arrow(parameters: &str, body: Option<&str>) -> Message {
 #[must_use]
 pub fn lambda_in_braces(lambda: Option<&str>) -> Message {
     let lambda = lambda.unwrap_or("|x| …");
-    Message::from("this lambda cannot be in braces").help(format!("remove the braces: `{lambda}`"))
+    Message::new("this lambda cannot be in braces").help(format!("remove the braces: `{lambda}`"))
 }
 
 /// `=>` in a value.
 #[must_use]
 pub fn misplaced_fat_arrow() -> Message {
-    Message::from("this `=>` cannot be outside a type")
+    Message::new("this `=>` cannot be outside a type")
 }
 
 // Strings, lists, tuples and records.
@@ -324,7 +324,7 @@ pub fn misplaced_fat_arrow() -> Message {
 /// `f"text {name}"`, as `written` with Faun's `${name}`.
 #[must_use]
 pub fn string_with_prefix(written: Option<&str>) -> Message {
-    let error = Message::from("this string cannot have an `f` before it");
+    let error = Message::new("this string cannot have an `f` before it");
     match written {
         Some(written) => error.help(format!("write a value as `${{…}}`: `{written}`")),
         None => error.help("remove the `f`, and write a value as `${…}`"),
@@ -372,8 +372,8 @@ pub fn index_in_brackets(written: Option<&str>, value: Option<&str>, index: Inde
     };
     written
         .map_or_else(
-            || Message::from(format!("these brackets do not {verb} {part}")),
-            |written| Message::from(format!("`{written}` does not {verb} {part}")),
+            || Message::new(format!("these brackets do not {verb} {part}")),
+            |written| Message::new(format!("`{written}` does not {verb} {part}")),
         )
         .help(instead_of_brackets(value.unwrap_or("list"), index))
 }
@@ -421,8 +421,8 @@ fn instead_of_brackets(value: &str, index: Index<'_>) -> String {
 #[must_use]
 pub fn tuple_position(written: Option<&str>, tuple: Option<&str>, position: &str) -> Message {
     let error = written.map_or_else(
-        || Message::from("this number does not read a member of a tuple"),
-        |written| Message::from(format!("`{written}` does not read a member of a tuple")),
+        || Message::new("this number does not read a member of a tuple"),
+        |written| Message::new(format!("`{written}` does not read a member of a tuple")),
     );
     let (pattern, _) = position_pattern(position);
     let tuple = tuple.unwrap_or("…");
@@ -445,7 +445,7 @@ pub(super) fn position_pattern(position: &str) -> (&'static str, &'static str) {
 /// `[...xs]`, `[..xs]` or `{...record}`, as `written` with a `*`.
 #[must_use]
 pub fn copy_with_dots(dots: &str, written: Option<&str>) -> Message {
-    let error = Message::from(format!("this copy needs `*`, not `{dots}`"));
+    let error = Message::new(format!("this copy needs `*`, not `{dots}`"));
     match written {
         Some(written) => error.help(format!("write `{written}`")),
         None => error.help(format!("write `*` in place of `{dots}`")),
@@ -456,7 +456,7 @@ pub fn copy_with_dots(dots: &str, written: Option<&str>) -> Message {
 /// the keys, where they could be names.
 #[must_use]
 pub fn record_with_keys(key: &str, entries: Option<&str>, fields: Option<&str>) -> Message {
-    let error = Message::from(format!("this field cannot be named `{key}`"));
+    let error = Message::new(format!("this field cannot be named `{key}`"));
     let entries = entries.unwrap_or("(…, …)");
     match fields {
         Some(fields) => error.help(format!(
@@ -470,7 +470,7 @@ pub fn record_with_keys(key: &str, entries: Option<&str>, fields: Option<&str>) 
 #[must_use]
 pub fn field_with_equals(field: &str, value: Option<&str>) -> Message {
     let value = value.unwrap_or("…");
-    Message::from(format!("field `{field}` needs `:`, not `=`"))
+    Message::new(format!("field `{field}` needs `:`, not `=`"))
         .help(format!("write `{field}: {value}`"))
 }
 
@@ -478,7 +478,7 @@ pub fn field_with_equals(field: &str, value: Option<&str>) -> Message {
 #[must_use]
 pub fn update_with(separator: &str, record: &str, fields: Option<&str>) -> Message {
     let fields = fields.unwrap_or("…");
-    Message::from(format!("this record cannot be updated with `{separator}`")).help(format!(
+    Message::new(format!("this record cannot be updated with `{separator}`")).help(format!(
         "write the new fields, then the record: `{{{fields}, *{record}}}`"
     ))
 }
@@ -486,7 +486,7 @@ pub fn update_with(separator: &str, record: &str, fields: Option<&str>) -> Messa
 /// `+a`.
 #[must_use]
 pub fn plus_sign(number: Option<&str>) -> Message {
-    let error = Message::from("this `+` has no value before it");
+    let error = Message::new("this `+` has no value before it");
     match number {
         Some(number) => error.help(format!("remove the `+`: `{number}`")),
         None => error.help("remove the `+`"),

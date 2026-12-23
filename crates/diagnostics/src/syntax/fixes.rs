@@ -301,10 +301,6 @@ pub fn pass_as_argument(call: Option<&str>) -> Fix {
     Fix(format!("pass the value as an argument: `{call}`"))
 }
 
-pub fn print_a_line() -> Fix {
-    Fix::new("print a line with the host: `host.println!(…)`")
-}
-
 /// An effect's name on a line of its own.
 pub fn call_effect(effect: &str) -> Fix {
     Fix(format!("call the effect: `{effect}(…)`"))

@@ -1,8 +1,9 @@
 //! What can be wrong with a name, and with the patterns, records and types
 //! it is written in.
 
+use crate::calls::value_called;
 use crate::coverage::Alone;
-use crate::diagnostic::{Advised, Message, PassError, Piece, Rewrite, counted, given};
+use crate::diagnostic::{Advised, HasAdvice, Message, PassError, Piece, Rewrite, counted, given};
 use crate::{ModuleId, Span};
 
 #[derive(Clone, Debug)]
@@ -351,19 +352,19 @@ impl From<NameError> for Message {
                 kind,
                 name,
                 similar,
-            } => Self::from(format!("unknown {} `{name}`", kind.noun()))
+            } => Self::new(format!("unknown {} `{name}`", kind.noun()))
                 .did_you_mean(similar.as_deref()),
-            E::UnimportedType { name, import } => Self::from(format!("unknown type `{name}`"))
+            E::UnimportedType { name, import } => Self::new(format!("unknown type `{name}`"))
                 .help(format!("import it: `{import}`")),
-            E::Not => Self::from("unknown name `not`").help("negate a `Bool` with `!`: `!done`"),
-            E::UnimportedName { name, import } => Self::from(format!("unknown name `{name}`"))
+            E::Not => Self::new("unknown name `not`").help("negate a `Bool` with `!`: `!done`"),
+            E::UnimportedName { name, import } => Self::new(format!("unknown name `{name}`"))
                 .help(format!("import it by name: `{import}`")),
             E::UnimportedModule {
                 module,
                 member,
                 used,
                 import,
-            } => Self::from(format!("unknown name `{module}`"))
+            } => Self::new(format!("unknown name `{module}`"))
                 .note(format!("`{module}` is a module, and its names are imported one by one"))
                 .help(use_import(&import, &member, used)),
             E::UnmarkedEffect {
@@ -371,18 +372,18 @@ impl From<NameError> for Message {
                 defined,
                 effect,
                 ..
-            } => Self::from(format!("unknown name `{name}`")).help(format!(
+            } => Self::new(format!("unknown name `{name}`")).help(format!(
                 "rename `{defined}` to `{name}` where it is defined, since it calls `{effect}`"
             )),
-            E::Host => Self::from("unknown name `host`")
+            E::Host => Self::new("unknown name `host`")
                 .note("only `main!` receives the host, so any other function needs it as a parameter")
                 .help("add `host` to this function's parameters, and pass it in each call"),
             E::ModuleAsValue { module } => {
-                Self::from(format!("`{module}` is a module, not a value"))
+                Self::new(format!("`{module}` is a module, not a value"))
                     .note("a module's names are imported one by one")
             }
             E::TypeAsValue { name, constructor } => {
-                let error = Self::from(format!("`{name}` is a type, not a value"));
+                let error = Self::new(format!("`{name}` is a type, not a value"));
                 match constructor {
                     Some(constructor) => error.help(format!(
                         "build a value with a constructor: `{name}.{constructor}`"
@@ -396,7 +397,7 @@ impl From<NameError> for Message {
                     .map(|owner| format!("`{owner}.{word}`"))
                     .collect();
                 let readings = readings.join(" or ");
-                Self::from(format!("`{word}` could be {readings}"))
+                Self::new(format!("`{word}` could be {readings}"))
                     .label("more than one type here has this constructor")
                     .note("a word that several types in scope own needs its type's name")
                     .help(format!("write {readings}"))
@@ -407,7 +408,7 @@ impl From<NameError> for Message {
                 used,
                 import,
             } => {
-                let error = Self::from(format!("`{module}` is a module, not a value"))
+                let error = Self::new(format!("`{module}` is a module, not a value"))
                     .note("a module's names are imported one by one");
                 match import {
                     Some(import) => error.help(use_import(&import, &member, used)),
@@ -419,33 +420,32 @@ impl From<NameError> for Message {
                 member,
                 kind: MemberKind::Method,
                 similar,
-            } => Self::from(format!("type `{owner}` has no method `{member}`"))
+            } => Self::new(format!("type `{owner}` has no method `{member}`"))
                 .did_you_mean(similar.as_deref()),
             E::MissingMember {
                 owner,
                 member,
                 kind: MemberKind::Constructor,
                 similar,
-            } => Self::from(format!("type `{owner}` has no constructor `{member}`"))
+            } => Self::new(format!("type `{owner}` has no constructor `{member}`"))
             .did_you_mean(similar.as_deref()),
-            E::UnimportedConstructor { owner, constructor } => Self::from(format!(
+            E::UnimportedConstructor { owner, constructor } => Self::new(format!(
                 "constructor `{owner}.{constructor}` is not imported"
             )),
             E::LocalNamesTypeVariable { name } => {
-                Self::from(format!("this binding cannot be named `{name}`"))
+                Self::new(format!("this binding cannot be named `{name}`"))
                     .note(format!(
                         "the signature names a type variable `{name}`, and `{name}.member` reads its member"
                     ))
                     .help("rename the binding, or the type variable")
             }
             E::UntestedName { name, place } => {
-                let error = Self::from(format!("`{name}` is not in scope here"))
+                let error = Self::new(format!("`{name}` is not in scope here"))
                     .label(format!("the test that binds `{name}` might not succeed here"));
                 place.explain(error)
             }
             E::CalledValue { written } => {
-                Self::from(format!("`{written}` is a value, not a function"))
-                    .help(format!("remove the parentheses: `{written}`"))
+                value_called(&written)
             }
             E::SiblingAndGlobal {
                 name,
@@ -458,7 +458,7 @@ impl From<NameError> for Message {
                     Outside::TopLevel => "a top-level definition",
                     Outside::Imported => "an imported definition",
                 };
-                Self::from(format!(
+                Self::new(format!(
                     "`{name}` names both a member of `{owner}` and {outside}"
                 ))
                 .note("a bare name in a type's block could mean either")
@@ -466,14 +466,14 @@ impl From<NameError> for Message {
                     "write `{owner}.{name}{arguments}` for the member, or rename one of them"
                 ))
             }
-            E::ExpectWithoutBool => Self::from("`expect` needs `Bool`, but it is not in scope"),
+            E::ExpectWithoutBool => Self::new("`expect` needs `Bool`, but it is not in scope"),
             E::StoredLambda { name } => {
-                Self::from(format!("`{name}` is a lambda, which can only be called or passed"))
+                Self::new(format!("`{name}` is a lambda, which can only be called or passed"))
                     .note("a function is never stored, so no closure exists at run time")
                     .help(format!("call it, `{name}(…)`, or pass it to a call, `xs.map({name})`"))
             }
             E::EffectfulBoundLambda { name } => {
-                Self::from(format!("`{name}` is bound to a lambda that calls an effect"))
+                Self::new(format!("`{name}` is bound to a lambda that calls an effect"))
                     .note("a call of a name without `!` cannot run an effect")
                     .help("pass the lambda to the call directly: `xs.each!(|x| …)`")
             }
@@ -481,17 +481,17 @@ impl From<NameError> for Message {
                 name,
                 parameters,
                 arguments,
-            } => Self::from(format!(
+            } => Self::new(format!(
                 "`{name}` takes {}, but this call passes {}",
                 counted(parameters, "argument"),
                 counted(arguments, "argument"),
             )),
 
             E::BindingNamesWhole => {
-                Self::from("this binding names the value and destructures it")
+                Self::new("this binding names the value and destructures it")
                     .help("bind the name on its own line, then destructure it on the next")
             }
-            E::BindingWithAlternatives { within } => Self::from(match within {
+            E::BindingWithAlternatives { within } => Self::new(match within {
                 Alone::Binding { .. } => "this binding cannot contain alternatives",
                 Alone::Lambda { .. } | Alone::Parameters => {
                     "a lambda's parameter cannot contain alternatives"
@@ -504,23 +504,23 @@ impl From<NameError> for Message {
                     Comparison::Allowed => format!("write `=={name}` to compare the two"),
                     Comparison::Rejected => "give each part its own name".to_owned(),
                 };
-                Self::from(format!("this pattern names `{name}` twice"))
+                Self::new(format!("this pattern names `{name}` twice"))
                     .help(help)
             }
             E::RepeatedInAlternative { name, .. } => {
-                Self::from(format!("this alternative names `{name}` twice"))
+                Self::new(format!("this alternative names `{name}` twice"))
                     .help("give each part its own name, and compare them in a guard")
             }
             E::BoundAgainInCondition { name } => {
-                Self::from(format!("a condition cannot bind `{name}` again"))
+                Self::new(format!("a condition cannot bind `{name}` again"))
                     .help("give the new value another name")
             }
-            E::UnevenAlternatives { name } => Self::from(uneven(&name)),
+            E::UnevenAlternatives { name } => Self::new(uneven(&name)),
             E::UngroupedAlternatives {
                 name,
                 bound,
                 alternatives,
-            } => Self::from(uneven(&name))
+            } => Self::new(uneven(&name))
                 .label(format!("this binds `{name}` to `{bound}` alone"))
                 .help(format!(
                     "group the alternatives: `{name} is ({})`",
@@ -528,42 +528,42 @@ impl From<NameError> for Message {
                 )),
 
             E::EqualityInAlternative { written } => {
-                Self::from(format!("this alternative cannot contain `{written}`"))
+                Self::new(format!("this alternative cannot contain `{written}`"))
                     .note("the comparison guards the whole pattern, not one alternative")
                     .help("test each alternative on its own: `r is Ok(==n) | r is Error(_)`")
             }
             E::EqualityInBinding { written, .. } => {
-                Self::from(format!("this pattern cannot contain `{written}`"))
+                Self::new(format!("this pattern cannot contain `{written}`"))
                     .note("a comparison can fail, and this pattern must always match")
             }
             E::EqualityWithWhole { name, value } => {
-                Self::from(format!("`=={name}` cannot compare the whole value"))
+                Self::new(format!("`=={name}` cannot compare the whole value"))
                     .note("a pattern's `==` compares one part of the value")
                     .help(format!("compare the values directly: `{value} == {name}`"))
             }
 
             E::RepeatedField { field, .. } => {
-                Self::from(format!("this record names `{field}` twice"))
+                Self::new(format!("this record names `{field}` twice"))
             }
-            E::RepeatedTag { tag, .. } => Self::from(format!("this row names `{tag}` twice")),
+            E::RepeatedTag { tag, .. } => Self::new(format!("this row names `{tag}` twice")),
             E::NestedFieldOutsideUpdate => {
-                Self::from("this record cannot set a field of a field")
+                Self::new("this record cannot set a field of a field")
                     .help("update a record that has the field: `{a.b: value, *base}`")
             }
-            E::OverlappingUpdate { field } => Self::from(format!(
+            E::OverlappingUpdate { field } => Self::new(format!(
                 "this update replaces both `{field}` and a part of `{field}`"
             ))
             .help("replace the whole field or its parts, not both"),
-            E::BuilderFunction => Self::from("a builder calls a function, and this names none")
+            E::BuilderFunction => Self::new("a builder calls a function, and this names none")
                 .note("`f.{a: x, b: y}` calls `f` once for each field after the first")
                 .help("name the function before `.{`, as in `Result.map2.{a: x, b: y}`"),
-            E::WildField => Self::from("only a builder's record has a field named `_`")
+            E::WildField => Self::new("only a builder's record has a field named `_`")
                 .note("`f.{_: x, a: y}` passes `x` to `f` and leaves it out of the record")
                 .help("name the field, or remove it"),
-            E::BuilderBase => Self::from("a builder's record cannot have a base")
+            E::BuilderBase => Self::new("a builder's record cannot have a base")
                 .note("a builder builds its record from its fields alone")
                 .help("remove the `*` and its base"),
-            E::BuilderFields { count } => Self::from(format!(
+            E::BuilderFields { count } => Self::new(format!(
                 "a builder needs two fields or more, and this record has {}",
                 if count == 0 { "none" } else { "one" }
             ))
@@ -571,7 +571,7 @@ impl From<NameError> for Message {
             .help("add a field, or build the record from the one value without a builder"),
 
             E::HandedOutRest { alias } => {
-                let error = Self::from("`*` cannot be written in a value the definition gives out")
+                let error = Self::new("`*` cannot be written in a value the definition gives out")
                     .note("`*` stands for what the caller chooses, so it may be written only where the definition receives a value from its caller: a parameter, a callback's result, and so on");
                 match alias {
                     Some(alias) => error
@@ -580,10 +580,10 @@ impl From<NameError> for Message {
                     None => error.help("remove the `*`, or write `_` to let the compiler infer the type"),
                 }
             }
-            E::MisplacedHole => Self::from("`_` cannot be a type here").note(
+            E::MisplacedHole => Self::new("`_` cannot be a type here").note(
                 "`_` is a type only in a function's signature, where the compiler infers it from the clauses",
             ),
-            E::VariableWithArguments { variable } => Self::from(format!(
+            E::VariableWithArguments { variable } => Self::new(format!(
                 "type variable `{variable}` cannot take arguments"
             )),
 
@@ -592,7 +592,7 @@ impl From<NameError> for Message {
                 name,
                 parameter,
                 ..
-            } => Self::from(format!(
+            } => Self::new(format!(
                 "{} `{name}` names `{parameter}` twice",
                 owner.noun()
             )),
@@ -600,7 +600,7 @@ impl From<NameError> for Message {
                 owner,
                 name,
                 variable,
-            } => Self::from(format!(
+            } => Self::new(format!(
                 "{} `{name}` has no parameter `{variable}`",
                 owner.noun()
             ))
@@ -608,7 +608,7 @@ impl From<NameError> for Message {
                 "add `{variable}` to the {}'s parameters, or write a type in its place",
                 owner.noun()
             )),
-            E::UnusedParameter { alias, parameter } => Self::from(format!(
+            E::UnusedParameter { alias, parameter } => Self::new(format!(
                 "alias `{alias}` does not use its parameter `{parameter}`"
             ))
             .note(format!(
@@ -621,7 +621,7 @@ impl From<NameError> for Message {
                 parameters,
                 given: count,
             } => {
-                let error = Self::from(format!(
+                let error = Self::new(format!(
                     "{} `{name}` takes {}, but {} given",
                     owner.noun(),
                     counted(parameters.len(), "type"),
@@ -633,41 +633,41 @@ impl From<NameError> for Message {
                     error.help(format!("write `{name}({})`", parameters.join(", ")))
                 }
             }
-            E::RecursiveAlias { alias } => Self::from(format!("alias `{alias}` contains itself"))
+            E::RecursiveAlias { alias } => Self::new(format!("alias `{alias}` contains itself"))
                 .help("declare a recursive type with `:`"),
-            E::OversizedAlias { alias, limit } => Self::from(format!(
+            E::OversizedAlias { alias, limit } => Self::new(format!(
                 "alias `{alias}` expands to more than {limit} parts"
             )),
 
             E::ConstraintAliasAsType { alias, parameters } => {
-                Self::from(format!("`{alias}` is a constraint alias, not a type")).help(format!(
+                Self::new(format!("`{alias}` is a constraint alias, not a type")).help(format!(
                     "write a type variable here, and bound it after the signature: `where {alias}({})`",
                     parameters.join(", ")
                 ))
             }
             E::NotConstraintAlias { name } => {
-                Self::from(format!("`{name}` is a type, not a constraint alias"))
+                Self::new(format!("`{name}` is a type, not a constraint alias"))
             }
             E::ConstraintAliasArguments {
                 alias,
                 expected,
                 given: count,
-            } => Self::from(format!(
+            } => Self::new(format!(
                 "constraint alias `{alias}` takes {}, but {} given",
                 counted(expected, "argument"),
                 given(count)
             )),
             E::RecursiveConstraintAlias { alias } => {
-                Self::from(format!("constraint alias `{alias}` contains itself"))
+                Self::new(format!("constraint alias `{alias}` contains itself"))
             }
-            E::OversizedConstraintAlias { alias, limit } => Self::from(format!(
+            E::OversizedConstraintAlias { alias, limit } => Self::new(format!(
                 "constraint alias `{alias}` expands to more than {limit} aliases"
             )),
-            E::BoundOnType { alias, parameter } => Self::from(format!(
+            E::BoundOnType { alias, parameter } => Self::new(format!(
                 "constraint alias `{alias}` needs a type variable for `{parameter}`"
             ))
             .note(format!("it bounds `{parameter}`, and a bound applies only to a type variable")),
-            E::ConflictingBounds { variable, member } => Self::from(format!(
+            E::ConflictingBounds { variable, member } => Self::new(format!(
                 "these bounds give `{variable}.{member}` two different types"
             )),
         }

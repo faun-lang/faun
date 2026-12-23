@@ -1,6 +1,6 @@
 //! Constructors that a type or a module lacks.
 
-use crate::diagnostic::{Advised, Message, PassError, listed, with_article};
+use crate::diagnostic::{Advised, HasAdvice, Message, PassError, listed, with_article};
 
 /// What a module writes to use a constructor it has not imported.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,7 +13,7 @@ pub struct MissingImport {
 
 #[must_use]
 pub fn unknown(owner: &str, tag: &str) -> Message {
-    Message::from(format!("type `{owner}` has no constructor `{tag}`"))
+    Message::new(format!("type `{owner}` has no constructor `{tag}`"))
 }
 
 /// The most constructors that a note names.
@@ -80,7 +80,7 @@ impl Sealed<'_> {
 
 #[must_use]
 pub fn private(constructor: &str, sealed: Sealed<'_>) -> Message {
-    sealed.advise(Message::from(format!(
+    sealed.advise(Message::new(format!(
         "constructor `{constructor}` is private to {}",
         sealed.home()
     )))
@@ -94,7 +94,7 @@ pub fn name_no_constructor(error: Message, sealed: Sealed<'_>) -> Message {
 
 #[must_use]
 pub fn not_imported(constructor: &str, missing: &MissingImport) -> Message {
-    import_constructor(Message::from(not_imported_text(constructor)), missing)
+    import_constructor(Message::new(not_imported_text(constructor)), missing)
 }
 
 /// The constructor explains `error`, which is about something else.
@@ -124,7 +124,7 @@ fn import_constructor<E: Advised>(
 /// The constructor is written after the name of its type, which is imported
 /// from elsewhere.
 #[must_use]
-pub fn import_type<E: Advised>(error: E, MissingImport { import, literal }: &MissingImport) -> E {
+pub fn import_type<E: HasAdvice>(error: E, MissingImport { import, literal }: &MissingImport) -> E {
     error.help(literal.map_or_else(
         || format!("import the type: `{import}`"),
         |literal| format!("write `{literal}`, or import the type: `{import}`"),
@@ -162,7 +162,7 @@ pub fn owned_word(
         found,
     }: OwnedWord<'_>,
 ) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "`{word}` is a constructor of `{owner}`, not a tag of `{row}`"
     ))
     .label(format!("this is {}", with_article(found)))

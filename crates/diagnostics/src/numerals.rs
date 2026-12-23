@@ -19,7 +19,7 @@ pub enum Literal {
 #[must_use]
 pub fn cannot_be(literal: Literal, ty: &str) -> Message {
     let ty = with_article(ty);
-    Message::from(match literal {
+    Message::new(match literal {
         Literal::Numeral => format!("this number cannot be {ty}"),
         Literal::Character => format!("this character cannot be {ty}"),
     })
@@ -36,7 +36,7 @@ pub fn mismatch(literal: Literal, expected: &str) -> Message {
 /// The marked code has a numeral's type through a name or a generic function.
 #[must_use]
 pub fn carried_mismatch(expected: &str) -> Message {
-    Message::from(MISMATCHED).label(format!("expected `{expected}`, found a number"))
+    Message::new(MISMATCHED).label(format!("expected `{expected}`, found a number"))
 }
 
 #[must_use]
@@ -52,7 +52,7 @@ pub fn decimal_cannot_be(ty: &str) -> Message {
 /// `definition` is used at the type `ty`.
 #[must_use]
 pub fn needs_numeral_type(definition: &str, ty: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "`{definition}` needs a number, not {}",
         with_article(ty)
     ))
@@ -61,7 +61,7 @@ pub fn needs_numeral_type(definition: &str, ty: &str) -> Message {
 
 #[must_use]
 pub fn needs_point(numeral: &str, float: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "this number needs a decimal point or an exponent to be an `{float}`"
     ))
     .help(format!("write a decimal point: `{numeral}.0`"))
@@ -134,7 +134,7 @@ pub fn decimal_on_variable(variable: Option<&str>) -> Message {
 
 /// The code is a `noun` where a type variable's type is needed.
 fn beyond_variable(noun: &str, variable: Option<&str>) -> Message {
-    let error = Message::from(variable.map_or_else(
+    let error = Message::new(variable.map_or_else(
         || format!("this {noun} cannot have a type that the caller chooses"),
         |variable| format!("this {noun} cannot have the type `{variable}`"),
     ));

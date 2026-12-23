@@ -1,7 +1,8 @@
 //! Types that differ, and why one was expected.
 
 use crate::diagnostic::{
-    Advised, Message, ModuleSite, PassError, Piece, Rewrite, Types, counted, with_article,
+    Advised, HasAdvice, Message, ModuleSite, PassError, Piece, Rewrite, Types, counted,
+    with_article,
 };
 
 pub(crate) const MISMATCHED: &str = "mismatched types";
@@ -10,7 +11,7 @@ const UNIT_BLOCK_NOTE: &str = "a block ending in a binding or an early-return li
 
 #[must_use]
 pub fn mismatch(types: Types) -> Message {
-    Message::from(MISMATCHED).types(types)
+    Message::new(MISMATCHED).types(types)
 }
 
 /// Why two types cannot be one.
@@ -51,7 +52,7 @@ impl Conflict {
 
 #[must_use]
 pub fn conflict(conflict: Conflict) -> Message {
-    Message::from(conflict.text())
+    Message::new(conflict.text())
 }
 
 #[must_use]
@@ -66,7 +67,7 @@ pub fn because_of_conflict(error: PassError, conflict: Conflict) -> PassError {
 
 #[must_use]
 pub fn no_field(record: &str, fields: &[&str]) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "`{record}` has no field {}",
         quoted(fields).join(" or ")
     ))
@@ -74,7 +75,7 @@ pub fn no_field(record: &str, fields: &[&str]) -> Message {
 
 #[must_use]
 pub fn no_tag(row: &str, tags: &[&str]) -> Message {
-    Message::from(format!("`{row}` has no tag {}", quoted(tags).join(" or ")))
+    Message::new(format!("`{row}` has no tag {}", quoted(tags).join(" or ")))
 }
 
 fn quoted(names: &[&str]) -> Vec<String> {
@@ -150,7 +151,7 @@ pub fn because(error: PassError, expectation: Expectation) -> PassError {
                 help: "bind it to `_`".to_owned(),
                 code: vec![Piece::text("(_ = "), Piece::Source(span), Piece::text(")")],
             };
-            Message::from("this branch's result is discarded")
+            Message::new("this branch's result is discarded")
                 .label("unused")
                 .note("nothing reads the value of an `if` or an `is` on a line of its own")
                 .at(module, span)

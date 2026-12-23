@@ -7,10 +7,12 @@
 use std::path::{Path, PathBuf};
 
 mod render;
+mod rewrite;
+mod style;
 
 pub use render::{Class, Colored, Highlight, Paint, cells, painted, shown, visible};
-mod rewrite;
 pub use rewrite::{Piece, Rewrite};
+use style::{DETAIL, MESSAGE, checked};
 
 use crate::source::BYTE_ORDER_MARK;
 use crate::source::Source;
@@ -36,14 +38,6 @@ pub struct DifferingPart {
 }
 
 impl Types {
-    fn new(expected: impl Into<String>, found: impl Into<String>) -> Self {
-        Self {
-            expected: expected.into(),
-            found: found.into(),
-            differing: None,
-        }
-    }
-
     fn swapped(self) -> Self {
         Self {
             expected: self.found,
@@ -90,29 +84,28 @@ const TYPES_DIFFER: &str = "expected one type, found another";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Advice {
-    pub label: String,
+    pub(crate) label: String,
     /// The types are boxed to keep the common error representation small.
-    pub types: Option<Box<Types>>,
-    pub notes: Vec<String>,
-    pub help: Vec<String>,
+    pub(crate) types: Option<Box<Types>>,
+    pub(crate) notes: Vec<String>,
+    pub(crate) help: Vec<String>,
 }
 
-pub trait Advised: Sized {
+impl Advice {
+    #[must_use]
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
+    #[must_use]
+    pub fn help(&self) -> &[String] {
+        &self.help
+    }
+}
+
+/// An error that a pass can pass on for more advice.
+pub trait HasAdvice: Sized {
     fn advice(&mut self) -> &mut Advice;
-
-    #[must_use]
-    fn label(mut self, label: impl Into<String>) -> Self {
-        self.advice().label = label.into();
-        self
-    }
-
-    #[must_use]
-    fn types(mut self, types: Types) -> Self {
-        let advice = self.advice();
-        advice.label = types.label();
-        advice.types = Some(Box::new(types));
-        self
-    }
 
     /// Exchange the expected type and the one found.
     #[must_use]
@@ -124,18 +117,6 @@ pub trait Advised: Sized {
     }
 
     #[must_use]
-    fn note(mut self, note: impl Into<String>) -> Self {
-        self.advice().notes.push(note.into());
-        self
-    }
-
-    #[must_use]
-    fn help(mut self, help: impl Into<String>) -> Self {
-        self.advice().help.push(help.into());
-        self
-    }
-
-    #[must_use]
     fn did_you_mean(self, similar: Option<&str>) -> Self {
         match similar {
             Some(similar) => self.help(format!("did you mean `{similar}`?")),
@@ -143,6 +124,37 @@ pub trait Advised: Sized {
         }
     }
 }
+
+/// Words an error's advice, which only this crate does.
+pub(crate) trait Advised: HasAdvice {
+    #[must_use]
+    fn label(mut self, label: impl Into<String>) -> Self {
+        self.advice().label = checked(label, DETAIL);
+        self
+    }
+
+    #[must_use]
+    fn types(mut self, types: Types) -> Self {
+        let advice = self.advice();
+        advice.label = types.label();
+        advice.types = Some(Box::new(types));
+        self
+    }
+
+    #[must_use]
+    fn note(mut self, note: impl Into<String>) -> Self {
+        self.advice().notes.push(checked(note, DETAIL));
+        self
+    }
+
+    #[must_use]
+    fn help(mut self, help: impl Into<String>) -> Self {
+        self.advice().help.push(checked(help, DETAIL));
+        self
+    }
+}
+
+impl<T: HasAdvice> Advised for T {}
 
 #[must_use]
 pub fn counted(count: usize, noun: &str) -> String {
@@ -197,12 +209,20 @@ pub struct SiteLabel {
 
 /// What an error says, before its place is known.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Message {
     pub text: String,
     pub advice: Box<Advice>,
 }
 
 impl Message {
+    pub(crate) fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: checked(text, MESSAGE),
+            advice: Box::default(),
+        }
+    }
+
     #[must_use]
     pub fn at(self, module: crate::ModuleId, span: Span) -> PassError {
         PassError {
@@ -227,22 +247,7 @@ impl Message {
     }
 }
 
-impl From<String> for Message {
-    fn from(text: String) -> Self {
-        Self {
-            text,
-            advice: Box::default(),
-        }
-    }
-}
-
-impl From<&str> for Message {
-    fn from(text: &str) -> Self {
-        Self::from(text.to_owned())
-    }
-}
-
-impl Advised for Message {
+impl HasAdvice for Message {
     fn advice(&mut self) -> &mut Advice {
         &mut self.advice
     }
@@ -250,6 +255,7 @@ impl Advised for Message {
 
 /// Passes record module spans so they can report errors without source text.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PassError {
     pub message: String,
     pub at: ModuleSite,
@@ -261,15 +267,16 @@ pub struct PassError {
 }
 
 impl PassError {
-    pub fn at(module: crate::ModuleId, span: Span, message: impl Into<String>) -> Self {
-        Message::from(message.into()).at(module, span)
-    }
-
     #[must_use]
-    pub fn also(mut self, module: crate::ModuleId, span: Span, text: impl Into<String>) -> Self {
+    pub(crate) fn also(
+        mut self,
+        module: crate::ModuleId,
+        span: Span,
+        text: impl Into<String>,
+    ) -> Self {
         self.secondary.push(SiteLabel {
             site: ModuleSite { module, span },
-            text: text.into(),
+            text: checked(text, DETAIL),
         });
         self
     }
@@ -277,14 +284,14 @@ impl PassError {
     /// Add a help that writes the marked code as the reader wrote it, with
     /// `suffix` after it.
     #[must_use]
-    pub fn complete(self, help: impl Into<String>, suffix: impl Into<String>) -> Self {
+    pub(crate) fn complete(self, help: impl Into<String>, suffix: impl Into<String>) -> Self {
         let code = vec![Piece::Source(self.at.span), Piece::Text(suffix.into())];
         self.rewrite(help, code)
     }
 
     /// Add a help that ends in `code`. It replaces an earlier one.
     #[must_use]
-    pub fn rewrite(self, help: impl Into<String>, code: Vec<Piece>) -> Self {
+    pub(crate) fn rewrite(self, help: impl Into<String>, code: Vec<Piece>) -> Self {
         let help = help.into();
         self.rewritten(Rewrite { help, code })
     }
@@ -296,14 +303,14 @@ impl PassError {
     }
 
     #[must_use]
-    pub fn unrewritten(mut self) -> Self {
+    pub(crate) fn unrewritten(mut self) -> Self {
         self.rewrite = None;
         self
     }
 
     #[must_use]
-    pub fn retitled(mut self, message: impl Into<String>) -> Self {
-        self.message = message.into();
+    pub(crate) fn retitled(mut self, message: impl Into<String>) -> Self {
+        self.message = checked(message, MESSAGE);
         self
     }
 
@@ -312,7 +319,7 @@ impl PassError {
         let mut advice = *self.advice;
         let help = self
             .rewrite
-            .map(|rewrite| rewrite.written(source(module).text()));
+            .map(|rewrite| checked(rewrite.written(source(module).text()), DETAIL));
         advice.help.extend(help);
         let diagnostic = Diagnostic::new(self.message).at(source(module), span);
         let mut diagnostic = diagnostic.advised(advice);
@@ -327,7 +334,7 @@ impl PassError {
     }
 }
 
-impl Advised for PassError {
+impl HasAdvice for PassError {
     fn advice(&mut self) -> &mut Advice {
         &mut self.advice
     }
@@ -351,9 +358,9 @@ pub fn defect(rule: impl Into<String>) -> Defect {
 impl Defect {
     #[must_use]
     pub fn at(self, ModuleSite { module, span }: ModuleSite) -> PassError {
-        PassError::at(module, span, "this code triggers a compiler bug")
-            .note(self.rule)
-            .help(REPORT_BUG)
+        let mut error = Message::new("this code triggers a compiler bug").at(module, span);
+        error.advice.notes.push(self.rule);
+        error.help(REPORT_BUG)
     }
 }
 
@@ -448,6 +455,7 @@ pub enum Severity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Diagnostic {
     pub severity: Severity,
     pub message: String,
@@ -460,10 +468,10 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    pub fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self {
             severity: Severity::Error,
-            message: message.into(),
+            message: checked(message, MESSAGE),
             labels: Vec::new(),
             notes: Vec::new(),
             help: Vec::new(),
@@ -480,9 +488,9 @@ impl Diagnostic {
     /// Reports a broken rule of a stage that has no source locations.
     #[must_use]
     pub fn compiler_bug(rule: impl Into<String>) -> Self {
-        Self::new("this program triggers a compiler bug")
-            .note(rule)
-            .help(REPORT_BUG)
+        let mut diagnostic = Self::new("this program triggers a compiler bug");
+        diagnostic.notes.push(rule.into());
+        diagnostic.help(REPORT_BUG)
     }
 
     #[must_use]
@@ -523,15 +531,15 @@ impl Diagnostic {
 
     /// The label requires a primary location.
     #[must_use]
-    pub fn label(mut self, text: impl Into<String>) -> Self {
+    pub(crate) fn label(mut self, text: impl Into<String>) -> Self {
         if let Some(primary) = self.labels.first_mut() {
-            primary.text = text.into();
+            primary.text = checked(text, DETAIL);
         }
         self
     }
 
     #[must_use]
-    pub fn advised(self, advice: Advice) -> Self {
+    pub(crate) fn advised(self, advice: Advice) -> Self {
         let mut diagnostic = self.label(advice.label);
         if let (Some(types), Some(primary)) = (advice.types, diagnostic.labels.first_mut()) {
             primary.types = Some(*types);
@@ -542,16 +550,16 @@ impl Diagnostic {
     }
 
     #[must_use]
-    pub fn secondary(self, source: &Source, span: Span, text: impl Into<String>) -> Self {
+    pub(crate) fn secondary(self, source: &Source, span: Span, text: impl Into<String>) -> Self {
         let location = Location::of(source, span);
         self.secondary_at(location, text)
     }
 
     /// A secondary label requires a primary location.
     #[must_use]
-    pub fn secondary_at(mut self, location: Location, text: impl Into<String>) -> Self {
+    pub(crate) fn secondary_at(mut self, location: Location, text: impl Into<String>) -> Self {
         if !self.labels.is_empty() {
-            let text = text.into();
+            let text = checked(text, DETAIL);
             self.labels.push(Label {
                 location,
                 text,
@@ -581,24 +589,14 @@ impl Diagnostic {
     }
 
     #[must_use]
-    pub fn expected_found(self, expected: impl Into<String>, found: impl Into<String>) -> Self {
-        let types = Types::new(expected, found);
-        let mut diagnostic = self.label(types.label());
-        if let Some(primary) = diagnostic.labels.first_mut() {
-            primary.types = Some(types);
-        }
-        diagnostic
-    }
-
-    #[must_use]
-    pub fn note(mut self, note: impl Into<String>) -> Self {
-        self.notes.push(note.into());
+    pub(crate) fn note(mut self, note: impl Into<String>) -> Self {
+        self.notes.push(checked(note, DETAIL));
         self
     }
 
     #[must_use]
-    pub fn help(mut self, help: impl Into<String>) -> Self {
-        self.help.push(help.into());
+    pub(crate) fn help(mut self, help: impl Into<String>) -> Self {
+        self.help.push(checked(help, DETAIL));
         self
     }
 }
@@ -620,10 +618,18 @@ mod tests {
         Source::detached(Path::new("main.fn"), text.to_owned())
     }
 
+    fn mismatch(expected: &str, found: &str) -> Message {
+        Message::new("mismatched types").types(Types {
+            expected: expected.to_owned(),
+            found: found.to_owned(),
+            differing: None,
+        })
+    }
+
     #[test]
     fn a_message_is_reported_at_its_span() {
         let source = source("x = -1");
-        let error = Message::from("this number is negative")
+        let error = Message::new("this number is negative")
             .help("use `Int`")
             .at(ModuleId::new(0), Span::new(4, 6));
         let report = error.into_diagnostic(|_| &source);
@@ -634,9 +640,8 @@ mod tests {
     #[test]
     fn wide_labels_keep_secondary_text_and_note_order() {
         let source = source("x = f(True)");
-        let report = Diagnostic::new("mismatch")
-            .at(&source, Span::new(6, 10))
-            .expected_found("A".repeat(WIDTH), "Bool")
+        let report = mismatch(&"A".repeat(WIDTH), "Bool")
+            .at_source(&source, Span::new(6, 10))
             .secondary(&source, Span::new(4, 5), "called here")
             .note("more information")
             .help("try again");
@@ -756,11 +761,7 @@ mod tests {
         let source = source(text);
         let start = text.find("name").unwrap();
         let span = Span::new(start, start + "name".len());
-        let mismatch = |expected: &str| {
-            Diagnostic::new("mismatched types")
-                .at(&source, span)
-                .expected_found(expected, "Str")
-        };
+        let mismatch = |expected: &str| mismatch(expected, "Str").at_source(&source, span);
         assert_eq!(
             mismatch("Nat").to_string(),
             "error: mismatched types\n \

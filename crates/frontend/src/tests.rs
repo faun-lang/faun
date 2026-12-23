@@ -396,7 +396,7 @@ fn assert_errors(cases: &[(&str, &str, &str)]) {
     for &(source, message, help) in cases {
         let error = parse(source).unwrap_err();
         assert_eq!(error.message.text, message, "{source}");
-        assert_eq!(error.message.advice.help, [help], "{source}");
+        assert_eq!(error.message.advice.help(), [help], "{source}");
     }
 }
 
@@ -513,11 +513,11 @@ fn caps_parse_errors_at_twenty() {
         error
             .message
             .advice
-            .notes
+            .notes()
             .iter()
             .any(|note| note.contains("after 20 errors")),
         "{:?}",
-        error.message.advice.notes
+        error.message.advice.notes()
     );
 }
 
@@ -739,7 +739,7 @@ fn requires_grouped_xor() {
             "{source}"
         );
         assert_eq!(
-            error.message.advice.help,
+            error.message.advice.help(),
             [format!(
                 "write `(a {first} b) {second} c` or `a {first} (b {second} c)`"
             )],
@@ -762,12 +762,12 @@ fn requires_grouped_xor() {
 fn suggests_xor_groupings() {
     let error = parse("f(x, y) -> x == 1 ^ y < 2 ^ !x & y").unwrap_err();
     assert_eq!(
-        error.message.advice.help,
+        error.message.advice.help(),
         ["write `(x == 1 ^ y < 2 ^ !x) & y` or `x == 1 ^ y < 2 ^ (!x & y)`"]
     );
     let error = parse("f(a, b, c, d) -> a | b & c ^ d").unwrap_err();
     assert_eq!(
-        error.message.advice.help,
+        error.message.advice.help(),
         ["write `(b & c) ^ d` or `b & (c ^ d)`"]
     );
     let error = parse("f(a, b, c) -> a & b ^\n  c").unwrap_err();
@@ -883,7 +883,7 @@ fn requires_grouped_shift() {
                     "{source}"
                 );
                 assert_eq!(
-                    error.message.advice.help,
+                    error.message.advice.help(),
                     [format!(
                         "write `(a {first} b) {second} c` or `a {first} (b {second} c)`"
                     )],
@@ -914,7 +914,7 @@ fn rejects_chained_shifts() {
             "{source}"
         );
         assert_eq!(
-            error.message.advice.help,
+            error.message.advice.help(),
             [format!("write `(x {shift} a) {shift} b`")],
             "{source}"
         );
@@ -953,7 +953,7 @@ fn suggests_shift_groupings() {
         ),
     ] {
         let error = parse(source).unwrap_err();
-        assert_eq!(error.message.advice.help, [help], "{source}");
+        assert_eq!(error.message.advice.help(), [help], "{source}");
     }
     let error = parse("f(x, y) -> x <<\n  8 |\n  y").unwrap_err();
     assert!(

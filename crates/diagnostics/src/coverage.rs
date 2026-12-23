@@ -323,7 +323,7 @@ pub enum Marked {
 #[must_use]
 pub fn uncovered_function(name: &str, parameters: usize, marked: &Marked, gap: &Gap) -> Message {
     let missing = &gap.missing;
-    let error = Message::from(format!("`{name}` does not handle {}", gap.whole));
+    let error = Message::new(format!("`{name}` does not handle {}", gap.whole));
     let (error, is_listed_below) = match marked {
         Marked::Patterns(matched) => (error.label(matched.to_string()), true),
         Marked::Name => (
@@ -342,7 +342,7 @@ pub fn uncovered_function(name: &str, parameters: usize, marked: &Marked, gap: &
 #[must_use]
 pub fn uncovered_is(gap: &Gap) -> Message {
     let missing = &gap.missing;
-    let error = Message::from(format!("this `is` does not handle {}", gap.whole))
+    let error = Message::new(format!("this `is` does not handle {}", gap.whole))
         .label(missing.label(Branch::Arm));
     let error = match missing.note() {
         Some(note) if matches!(missing, Missing::Several { .. }) => error.note(note),
@@ -360,7 +360,7 @@ pub fn uncovered_alone(
     missing: &Missing,
 ) -> PassError {
     let error =
-        Message::from(format!("this {alone} does not handle {whole}")).label(matched.to_string());
+        Message::new(format!("this {alone} does not handle {whole}")).label(matched.to_string());
     let error = match missing.note() {
         Some(note) => error.note(note),
         None => error,
@@ -382,7 +382,7 @@ pub fn destructuring_binding(
     binding: Alone,
     ModuleSite { module, span }: ModuleSite,
 ) -> PassError {
-    let error = Message::from(match part {
+    let error = Message::new(match part {
         BoundPart::Tag => "this binding cannot destructure a tag",
         BoundPart::List => "this binding cannot destructure a list",
     })
@@ -418,7 +418,7 @@ pub fn unreachable(
     earlier: Option<Earlier>,
     overlap: Overlap,
 ) -> PassError {
-    let error = Message::from(format!("this {branch} cannot run"))
+    let error = Message::new(format!("this {branch} cannot run"))
         .label(format!("earlier {branch}s match all of these values"))
         .at(module, span);
     let error = match earlier {

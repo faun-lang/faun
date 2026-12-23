@@ -10,11 +10,11 @@ pub(crate) const CALLBACK_HELP: &str =
 #[must_use]
 pub fn wrong_arrow(name: &str) -> Message {
     if name.ends_with('!') {
-        Message::from(format!("the type of `{name}` needs `=>`, not `->`"))
+        Message::new(format!("the type of `{name}` needs `=>`, not `->`"))
             .note(format!("`{name}` is an effect, since its name ends in `!`"))
             .help("write `=>`, or remove the `!` from the name")
     } else {
-        Message::from(format!("the type of `{name}` needs `->`, not `=>`"))
+        Message::new(format!("the type of `{name}` needs `->`, not `=>`"))
             .note(pure_by_name(name))
             .help(format!("write `->`, or rename it to `{name}!`"))
     }
@@ -49,7 +49,7 @@ pub fn unmarked_callback(at: ModuleSite, mark: CallbackMark<'_>, marked: ModuleS
             format!("another clause names it `{name}`"),
         ),
     };
-    Message::from("this callback needs a `!` in its name")
+    Message::new("this callback needs a `!` in its name")
         .help(help)
         .at(at.module, at.span)
         .also(marked.module, marked.span, label)
@@ -57,7 +57,7 @@ pub fn unmarked_callback(at: ModuleSite, mark: CallbackMark<'_>, marked: ModuleS
 
 #[must_use]
 pub fn effect_as_value(effect: &str) -> Message {
-    Message::from(format!("`{effect}` is an effect, not a value"))
+    Message::new(format!("`{effect}` is an effect, not a value"))
         .help(format!("call it: `{effect}(…)`"))
 }
 
@@ -91,7 +91,7 @@ pub fn in_pure_code(effect: &str, by: EffectUse, code: PureCode<'_>) -> Message 
     let verb = by.verb();
     match code {
         PureCode::Function(name) => {
-            Message::from(format!("`{name}` cannot {verb} the effect `{effect}`"))
+            Message::new(format!("`{name}` cannot {verb} the effect `{effect}`"))
                 .note(pure_by_name(name))
                 .help(match by {
                     EffectUse::Call => {
@@ -104,13 +104,13 @@ pub fn in_pure_code(effect: &str, by: EffectUse, code: PureCode<'_>) -> Message 
                 })
         }
         PureCode::Value(name) => {
-            Message::from(format!("`{name}` cannot {verb} the effect `{effect}`"))
+            Message::new(format!("`{name}` cannot {verb} the effect `{effect}`"))
                 .note(format!("`{name}` is a value, and a value is pure"))
                 .help(format!(
                     "{verb} `{effect}` in an effect, and pass the result to what uses `{name}`"
                 ))
         }
-        PureCode::Expectation => Message::from(format!(
+        PureCode::Expectation => Message::new(format!(
             "this expectation cannot {verb} the effect `{effect}`"
         ))
         .note("an expectation is a value, and a value is pure")
@@ -118,7 +118,7 @@ pub fn in_pure_code(effect: &str, by: EffectUse, code: PureCode<'_>) -> Message 
             "move what `{effect}` computes into a pure definition, and test that"
         )),
         PureCode::Lambda(function) => {
-            let error = Message::from(format!("this lambda cannot {verb} the effect `{effect}`"))
+            let error = Message::new(format!("this lambda cannot {verb} the effect `{effect}`"))
                 .note(CALLBACK_NOTE);
             match function {
                 Some(name) => error.help(format!(

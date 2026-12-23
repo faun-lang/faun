@@ -58,7 +58,7 @@ pub fn because_of_grouping(
 /// `method`, which the operator calls, is declared with two different types.
 #[must_use]
 pub fn operands_differ(method: &str) -> Message {
-    Message::from("this operator takes two operands of one type")
+    Message::new("this operator takes two operands of one type")
         .note(format!("`{method}` takes two different types"))
 }
 

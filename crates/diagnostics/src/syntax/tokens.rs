@@ -7,7 +7,7 @@ use crate::diagnostic::{Advised, Message};
 
 #[must_use]
 pub fn source_too_large() -> Message {
-    Message::from("this file contains 4 GiB or more")
+    Message::new("this file contains 4 GiB or more")
 }
 
 /// Adds to the first error of a file that the rest of the file was not read.
@@ -21,7 +21,7 @@ pub fn note_reading_stopped(first: &mut Message) {
 #[must_use]
 pub fn unexpected_token(expected: &[&str], found: &str) -> Message {
     let expected = any_of(expected);
-    Message::from(format!("expected {expected}, found `{found}`"))
+    Message::new(format!("expected {expected}, found `{found}`"))
 }
 
 #[must_use]
@@ -33,13 +33,13 @@ pub fn unexpected_keyword(expected: &[&str], keyword: &str) -> Message {
 #[must_use]
 pub fn unexpected_end_of_line(expected: &[&str]) -> Message {
     let expected = any_of(expected);
-    Message::from(format!("expected {expected} before the end of the line"))
+    Message::new(format!("expected {expected} before the end of the line"))
 }
 
 #[must_use]
 pub fn unexpected_end_of_file(expected: &[&str]) -> Message {
     let expected = any_of(expected);
-    Message::from(format!("expected {expected} before the end of the file"))
+    Message::new(format!("expected {expected} before the end of the file"))
 }
 
 fn any_of(expected: &[&str]) -> String {
@@ -55,23 +55,23 @@ fn any_of(expected: &[&str]) -> String {
 /// A token at a line's end that needs an operand after it.
 #[must_use]
 pub fn unfinished_line(last: &str) -> Message {
-    Message::from(format!("this `{last}` has nothing after it"))
+    Message::new(format!("this `{last}` has nothing after it"))
 }
 
 #[must_use]
 pub fn unopened(close: &str, open: &str) -> Message {
-    Message::from(format!("this `{close}` has no opening `{open}`"))
+    Message::new(format!("this `{close}` has no opening `{open}`"))
 }
 
 #[must_use]
 pub fn unclosed(open: &str, close: &str) -> Message {
-    Message::from(format!("this `{open}` needs a closing `{close}`"))
+    Message::new(format!("this `{open}` needs a closing `{close}`"))
 }
 
 /// `(a, b]`, whose `close` is no partner of its `open`.
 #[must_use]
 pub fn mismatched(open: &str, close: &str, partner: &str) -> Message {
-    Message::from(format!("this `{close}` cannot close a `{open}`"))
+    Message::new(format!("this `{close}` cannot close a `{open}`"))
         .help(format!("write `{partner}`"))
 }
 
@@ -105,7 +105,7 @@ pub fn tilde(fix: Fix) -> Message {
 /// A quote of a template string, or of a function between its operands.
 #[must_use]
 pub fn backtick(fix: Fix) -> Message {
-    fix.of(Message::from("unknown character `` ` ``"))
+    fix.of(Message::new("unknown character `` ` ``"))
 }
 
 /// A character that begins no token. One with no ASCII meaning may look like
@@ -113,16 +113,16 @@ pub fn backtick(fix: Fix) -> Message {
 #[must_use]
 pub fn unknown_character(character: char) -> Message {
     if character.is_ascii_graphic() {
-        return Message::from(format!("unknown character `{character}`"));
+        return Message::new(format!("unknown character `{character}`"));
     }
     let code = format!("U+{:04X}", u32::from(character));
     if character.is_whitespace() {
-        return Message::from(format!("unknown character {code}")).help("write a space instead");
+        return Message::new(format!("unknown character {code}")).help("write a space instead");
     }
     if character.is_control() || is_invisible(character) {
-        return Message::from(format!("unknown character {code}")).help("remove it");
+        return Message::new(format!("unknown character {code}")).help("remove it");
     }
-    let error = Message::from(format!("unknown character `{character}` ({code})"));
+    let error = Message::new(format!("unknown character `{character}` ({code})"));
     match character {
         '“' | '”' | '„' | '«' | '»' => error.help("write a straight quote: `\"`"),
         '‘' | '’' => error.help("write a straight quote: `'`"),

@@ -3,7 +3,7 @@ use super::{
     JoinConstraint, Marks, ModuleId, ModuleSite, PassError, PendingClosing, PendingNumeral, Scheme,
     Ty, TypedSpan, UNDECLARED_CONSTRUCTOR, View, collect_pattern_locals, h, show,
 };
-use crate::diagnostic::{Advised, defect};
+use crate::diagnostic::{HasAdvice, defect};
 use faun_diagnostics::types::Expectation;
 use faun_diagnostics::{function_values, patterns, returns, types};
 

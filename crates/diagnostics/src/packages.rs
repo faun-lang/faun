@@ -50,7 +50,7 @@ impl From<PackageError> for Message {
             } => {
                 let chain: Vec<_> = chain.iter().map(|name| format!("`{name}`")).collect();
                 let needing = chain.last().expect("a package needs the dependency");
-                let error = Self::from(format!(
+                let error = Self::new(format!(
                     "dependency `{dependency}` is older than {needing} needs"
                 ));
                 let error = if chain.len() > 2 {
@@ -64,33 +64,33 @@ impl From<PackageError> for Message {
                 dependency,
                 version,
                 urls: [first, second],
-            } => Self::from(format!(
+            } => Self::new(format!(
                 "dependency `{dependency}` has two bundles of version {version}"
             ))
             .note(format!("one is `{first}`"))
             .note(format!("the other is `{second}`"))
             .help("use the same URL in every package"),
-            E::UnstableVersions => Self::from("these dependencies have no stable set of versions")
+            E::UnstableVersions => Self::new("these dependencies have no stable set of versions")
                 .note("each choice of versions adds a package that needs another choice"),
         }
     }
 }
 
 fn url_error(dependency: &str, error: UrlError) -> Message {
-    let needs_https = || Message::from(format!("dependency `{dependency}` needs an `https` URL"));
+    let needs_https = || Message::new(format!("dependency `{dependency}` needs an `https` URL"));
     match error {
-        UrlError::QueryOrFragment => Message::from(format!(
+        UrlError::QueryOrFragment => Message::new(format!(
             "dependency `{dependency}` has a query or fragment in its URL"
         ))
         .help("remove the `?` or `#` and what follows it"),
-        UrlError::NotBundle { last } => Message::from(format!(
+        UrlError::NotBundle { last } => Message::new(format!(
             "dependency `{dependency}` has no bundle at the end of its URL"
         ))
         .note(format!("`{last}` is not a hash followed by `.tar.zst`"))
         .help("end the URL with the file name that `faun bundle` writes"),
         UrlError::TwoVersions {
             versions: [first, second],
-        } => Message::from(format!(
+        } => Message::new(format!(
             "dependency `{dependency}` has two versions in its URL"
         ))
         .note(format!("they are `{first}` and `{second}`"))

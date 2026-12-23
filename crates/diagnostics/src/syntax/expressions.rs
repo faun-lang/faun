@@ -12,7 +12,7 @@ const LETTERS: [&str; 3] = ["a", "b", "c"];
 #[must_use]
 pub fn comparison_of_comparison(first: &str, second: &str, operands: Operands<'_>) -> Message {
     let [a, b, c] = operands.unwrap_or(LETTERS);
-    Message::from(format!("`{second}` cannot compare the result of `{first}`"))
+    Message::new(format!("`{second}` cannot compare the result of `{first}`"))
         .help(format!("write `{a} {first} {b} & {b} {second} {c}`"))
 }
 
@@ -20,7 +20,7 @@ pub fn comparison_of_comparison(first: &str, second: &str, operands: Operands<'_
 #[must_use]
 pub fn equality_of_equality(first: &str, second: &str, operands: Operands<'_>) -> Message {
     let [a, b, c] = operands.unwrap_or(LETTERS);
-    Message::from(format!("`{second}` cannot compare the result of `{first}`")).help(format!(
+    Message::new(format!("`{second}` cannot compare the result of `{first}`")).help(format!(
         "compare each pair: `{a} {first} {b} & {b} {second} {c}`, or group one: `({a} {first} {b}) {second} {c}`"
     ))
 }
@@ -41,7 +41,7 @@ pub fn ordering_beside_equality(
     operands: Operands<'_>,
 ) -> Message {
     let [a, b, c] = operands.unwrap_or(LETTERS);
-    Message::from(format!("`{first}` beside `{second}` needs parentheses")).help(match ordering {
+    Message::new(format!("`{first}` beside `{second}` needs parentheses")).help(match ordering {
         Ordering::First => format!("write `({a} {first} {b}) {second} {c}`"),
         Ordering::Second => format!("write `{a} {first} ({b} {second} {c})`"),
     })
@@ -50,7 +50,7 @@ pub fn ordering_beside_equality(
 #[must_use]
 pub fn operators_need_parentheses(first: &str, second: &str, operands: Operands<'_>) -> Message {
     let [a, b, c] = operands.unwrap_or(LETTERS);
-    Message::from(format!("`{first}` beside `{second}` needs parentheses")).help(format!(
+    Message::new(format!("`{first}` beside `{second}` needs parentheses")).help(format!(
         "write `({a} {first} {b}) {second} {c}` or `{a} {first} ({b} {second} {c})`"
     ))
 }
@@ -60,13 +60,13 @@ pub fn operators_need_parentheses(first: &str, second: &str, operands: Operands<
 #[must_use]
 pub fn repeated_shift(shift: &str, operands: Operands<'_>) -> Message {
     let [a, b, c] = operands.unwrap_or(LETTERS);
-    Message::from(format!("`{shift}` beside `{shift}` needs parentheses"))
+    Message::new(format!("`{shift}` beside `{shift}` needs parentheses"))
         .help(format!("write `({a} {shift} {b}) {shift} {c}`"))
 }
 
 #[must_use]
 pub fn lambda_needs_parameter() -> Message {
-    Message::from("this lambda needs a parameter")
+    Message::new("this lambda needs a parameter")
         .help("write `_` for a parameter it does not use: `|_| …`")
 }
 
@@ -74,13 +74,13 @@ pub fn lambda_needs_parameter() -> Message {
 #[must_use]
 pub fn lambda_needs_bars(name: &str, parameters: &str, body: Option<&str>) -> Message {
     let body = body.unwrap_or("…");
-    Message::from("this lambda needs its parameters between bars, without an arrow")
+    Message::new("this lambda needs its parameters between bars, without an arrow")
         .help(format!("write `{name} = |{parameters}| {body}`"))
 }
 
 #[must_use]
 pub fn lambda_outside_call() -> Message {
-    Message::from("this lambda is neither an argument nor bound to a name")
+    Message::new("this lambda is neither an argument nor bound to a name")
         .note("a lambda can only be passed to a call, or bound to a name in a block")
         .help("define a function, and call it here: `name(x) -> …`")
 }
@@ -98,7 +98,7 @@ pub fn section_outside_call(member: Member<'_>) -> Message {
         Member::Field(name) => (name, name.to_owned()),
         Member::Method(name) => (name, format!("{name}(…)")),
     };
-    Message::from(format!("`.{name}` needs a value before its dot"))
+    Message::new(format!("`.{name}` needs a value before its dot"))
         .note(format!(
             "it is short for `|x| x.{member}` only as an argument of a call"
         ))
@@ -109,7 +109,7 @@ pub fn section_outside_call(member: Member<'_>) -> Message {
 #[must_use]
 pub fn section_by_position(position: &str) -> Message {
     let (pattern, name) = position_pattern(position);
-    Message::from(format!("`.{position}` does not read a member of a tuple"))
+    Message::new(format!("`.{position}` does not read a member of a tuple"))
         .help(format!("name the member in a lambda: `|{pattern}| {name}`"))
 }
 
@@ -123,7 +123,7 @@ pub struct SectionLambda<'a> {
 
 #[must_use]
 pub fn section_with_operator(operator: &str, lambda: Option<SectionLambda<'_>>) -> Message {
-    let error = Message::from(format!("this short lambda cannot contain `{operator}`"));
+    let error = Message::new(format!("this short lambda cannot contain `{operator}`"));
     match lambda {
         Some(SectionLambda { parameter, section }) => error.help(format!(
             "write its parameter: `|{parameter}| {parameter}{section}`"
@@ -135,7 +135,7 @@ pub fn section_with_operator(operator: &str, lambda: Option<SectionLambda<'_>>) 
 /// `(a,)`, as a value or a type, where `alone` is `(a)`.
 #[must_use]
 pub fn tuple_of_one(alone: Option<&str>) -> Message {
-    let error = Message::from("this tuple has only one member");
+    let error = Message::new("this tuple has only one member");
     match alone {
         Some(alone) => error.help(format!("remove the comma: `{alone}`")),
         None => error.help("remove the comma"),
@@ -159,11 +159,9 @@ pub enum RangeEnd<'a> {
 pub fn range_of_values(end: RangeEnd<'_>, is_listed: bool) -> Message {
     let error = match end {
         RangeEnd::First { first, .. } => {
-            Message::from(format!("this range cannot start with `{first}`"))
+            Message::new(format!("this range cannot start with `{first}`"))
         }
-        RangeEnd::Last { last, .. } => {
-            Message::from(format!("this range cannot end with `{last}`"))
-        }
+        RangeEnd::Last { last, .. } => Message::new(format!("this range cannot end with `{last}`")),
     };
     let error = error.note("the ends of a range are numbers, characters or `_`");
     let (first, last) = match end {
@@ -191,7 +189,7 @@ pub fn range_of_values(end: RangeEnd<'_>, is_listed: bool) -> Message {
 
 #[must_use]
 pub fn field_needs_value(path: &str) -> Message {
-    Message::from(format!("field `{path}` needs a value"))
+    Message::new(format!("field `{path}` needs a value"))
         .help(format!("write its value after `:`: `{path}: …`"))
 }
 

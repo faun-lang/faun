@@ -256,7 +256,7 @@ impl Checker<'_> {
             return programs::main_returns(error.at);
         }
         let is_missing_tag = matches!(reason, Mismatch::NotAmong { .. })
-            || !error.advice.help.is_empty()
+            || !error.advice.help().is_empty()
             || self.missing_constructor(module, &ty, result_ty).is_some();
         let choice = match kind {
             JoinKind::Branches => Some(Choice::If),

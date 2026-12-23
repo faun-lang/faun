@@ -6,7 +6,7 @@ use super::{
 use crate::ast::Arrow;
 use crate::ast::Span;
 use crate::check::unimported::constructor_names;
-use crate::diagnostic::{Advised, Message, Rewrite};
+use crate::diagnostic::{HasAdvice, Message, Rewrite};
 use crate::spelling::{self, closest};
 use crate::unimported::UnimportedConstructor;
 use faun_diagnostics::calls::{

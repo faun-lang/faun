@@ -96,7 +96,7 @@ impl From<Warning> for Message {
     fn from(warning: Warning) -> Self {
         match warning {
             Warning::IgnoredResult { value, around } => {
-                let warning = Self::from("this `Result` is ignored");
+                let warning = Self::new("this `Result` is ignored");
                 let value = shortened(&value);
                 warning.help(match around {
                     Around::Result => {
@@ -111,17 +111,17 @@ impl From<Warning> for Message {
                 })
             }
             Warning::SelfBinding { name } => {
-                Self::from(format!("this line binds `{name}` to itself")).help("remove the line")
+                Self::new(format!("this line binds `{name}` to itself")).help("remove the line")
             }
             Warning::UnusedImport { name } => {
-                Self::from(format!("this import of `{name}` is unused")).help("remove it")
+                Self::new(format!("this import of `{name}` is unused")).help("remove it")
             }
             Warning::UnusedDefinition { name } => {
-                Self::from(format!("this definition of `{name}` is unused"))
+                Self::new(format!("this definition of `{name}` is unused"))
                     .help(format!("remove it, or name it `_{name}`"))
             }
             Warning::CertainTest { instead } => {
-                let warning = Self::from("this test is always true");
+                let warning = Self::new("this test is always true");
                 match instead {
                     InsteadOfTest::Nothing => warning.help("remove the test"),
                     InsteadOfTest::Binding(line) => {
@@ -133,11 +133,11 @@ impl From<Warning> for Message {
                     )),
                 }
             }
-            Warning::SelfComparison => Self::from("this expectation compares a value with itself")
+            Warning::SelfComparison => Self::new("this expectation compares a value with itself")
                 .help("compare it with the value it should be, or call `equals` to test that"),
-            Warning::CertainExpectation => Self::from("this expectation is always true")
+            Warning::CertainExpectation => Self::new("this expectation is always true")
                 .help("remove the `True`, or the expectation"),
-            Warning::SilentDbg => Self::from("this `dbg` writes nothing without `--debug`")
+            Warning::SilentDbg => Self::new("this `dbg` writes nothing without `--debug`")
                 .help("remove it, or pass `--debug`"),
             Warning::UnusedBinding { name, kind } => unused_binding(&name, &kind),
         }
@@ -155,7 +155,7 @@ fn shortened(code: &str) -> &str {
 }
 
 fn unused_binding(name: &str, kind: &UnusedBinding) -> Message {
-    let warning = Message::from(format!("this binding of `{name}` is unused"));
+    let warning = Message::new(format!("this binding of `{name}` is unused"));
     match kind {
         UnusedBinding::Whole => warning.help(format!("remove the line, or name it `_{name}`")),
         UnusedBinding::Part => warning.help(format!("name it `_{name}`")),
@@ -192,7 +192,7 @@ fn unused_binding(name: &str, kind: &UnusedBinding) -> Message {
 /// A public definition of `name` that the documentation has nothing to say of.
 #[must_use]
 pub fn undocumented(name: &str) -> Message {
-    Message::from(format!("`{name}` has no comment"))
+    Message::new(format!("`{name}` has no comment"))
         .help("write what it returns in a comment directly above it")
 }
 

@@ -3,14 +3,14 @@
 use crate::Span;
 use crate::calls::parameter_names;
 use crate::diagnostic::{
-    Advised, Message, ModuleSite, PassError, Piece, Rewrite, listed, with_article,
+    Advised, HasAdvice, Message, ModuleSite, PassError, Piece, Rewrite, listed, with_article,
 };
 
 pub(crate) const INSPECT_NOTE: &str = "`inspect` writes a value as source does, a `Str` in quotes";
 
 #[must_use]
 pub fn unknown(name: &str) -> Message {
-    Message::from(format!("unknown method `{name}`"))
+    Message::new(format!("unknown method `{name}`"))
 }
 
 /// How the code asks for a member.
@@ -36,7 +36,7 @@ impl MemberKind {
 
 #[must_use]
 pub fn lacks(receiver: &str, kind: MemberKind, name: &str) -> Message {
-    Message::from(format!("`{receiver}` has no {} `{name}`", kind.noun()))
+    Message::new(format!("`{receiver}` has no {} `{name}`", kind.noun()))
 }
 
 /// The members of the type `owner` that a value of it has.
@@ -322,7 +322,7 @@ pub fn wrapped_record_has_no_order(error: PassError, uncompared: Uncompared<'_>)
 #[must_use]
 pub fn compare_not_derivable(uncompared: Uncompared<'_>, record: &str) -> Message {
     let owner = uncompared.owner;
-    Message::from(format!(
+    Message::new(format!(
         "the compiler cannot derive `compare` for `{owner}`"
     ))
     .note(format!(
@@ -363,7 +363,7 @@ pub enum Unknown<'a> {
 
 #[must_use]
 pub fn undecided(name: &str, unknown: Unknown<'_>) -> Message {
-    let error = Message::from(match unknown {
+    let error = Message::new(match unknown {
         Unknown::Receiver => format!("`{name}` is called on a value of unknown type"),
         Unknown::Part { receiver, member } => format!(
             "`{member}` on {} needs the `{name}` of an unknown type",
@@ -375,7 +375,7 @@ pub fn undecided(name: &str, unknown: Unknown<'_>) -> Message {
 
 #[must_use]
 pub fn endless_requirement(name: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "this call needs `{name}` at larger and larger types"
     ))
     .note(format!("each `{name}` needs another, through its `where`"))
@@ -399,7 +399,7 @@ pub enum TypeMemberKind {
 /// The member is called as a method.
 #[must_use]
 pub fn no_method(TypeMember { owner, name, kind }: TypeMember<'_>) -> Message {
-    Message::from(match kind {
+    Message::new(match kind {
         TypeMemberKind::Value => format!("`{owner}.{name}` is a value, not a method"),
         TypeMemberKind::Function => format!("`{owner}.{name}` is a function, not a method"),
     })
@@ -453,7 +453,7 @@ pub fn because_of_given(error: PassError, given: Given, name: &str) -> PassError
 
 #[must_use]
 pub fn returns_other_type(name: &str, found: &str, expected: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "`{name}` returns `{found}`, but this call needs `{expected}`"
     ))
 }
@@ -465,7 +465,7 @@ fn type_variable(name: Option<&str>) -> String {
 
 #[must_use]
 pub fn variable_lacks(variable: Option<&str>, kind: MemberKind, name: &str) -> Message {
-    Message::from(format!(
+    Message::new(format!(
         "{} has no {} `{name}`",
         type_variable(variable),
         kind.noun()
@@ -483,7 +483,7 @@ pub fn unbounded_member(variable: &str, name: &str) -> Message {
 /// may misspell is `similar`.
 #[must_use]
 pub fn unknown_variable(variable: &str, similar: Option<&str>) -> Message {
-    let error = Message::from(format!("unknown name `{variable}`"));
+    let error = Message::new(format!("unknown name `{variable}`"));
     match similar {
         Some(similar) => error.did_you_mean(Some(similar)),
         None => {

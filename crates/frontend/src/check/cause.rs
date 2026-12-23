@@ -144,7 +144,7 @@ impl Checker<'_> {
         expected: Option<Ty>,
     ) -> PassError {
         // A help already says what to write, as for a misspelled constructor.
-        if !error.advice.help.is_empty() {
+        if !error.advice.help().is_empty() {
             return error;
         }
         match cause {

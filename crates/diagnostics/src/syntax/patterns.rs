@@ -8,9 +8,9 @@ const LONGEST_SHOWN: usize = 48;
 
 fn not_a_pattern(written: &str) -> Message {
     if written.contains('\n') || written.len() > LONGEST_SHOWN {
-        Message::from("this expression is not a pattern")
+        Message::new("this expression is not a pattern")
     } else {
-        Message::from(format!("`{written}` is not a pattern"))
+        Message::new(format!("`{written}` is not a pattern"))
     }
 }
 
@@ -33,7 +33,7 @@ pub fn empty_call_as_pattern(written: &str) -> Message {
 }
 
 fn pattern_as_value(written: &str) -> Message {
-    Message::from(format!("`{written}` is a pattern, not a value"))
+    Message::new(format!("`{written}` is a pattern, not a value"))
 }
 
 /// `_`, as a value.
@@ -57,7 +57,7 @@ pub fn range_as_value(written: &str, listed: Option<&str>) -> Message {
 /// `[first..last]`, as a value.
 #[must_use]
 pub fn range_in_list(written: &str, listed: &str) -> Message {
-    Message::from(format!("`{written}` cannot list the numbers of a range"))
+    Message::new(format!("`{written}` cannot list the numbers of a range"))
         .help(format!("call `List.range`: `{listed}`"))
 }
 
@@ -73,7 +73,7 @@ pub fn comparison_without_left(written: &str, compared: &str) -> Message {
 #[must_use]
 pub fn star_needs_list(written: Option<&str>) -> Message {
     let written = written.unwrap_or("[…, *list]");
-    Message::from("this `*` needs a list after it")
+    Message::new("this `*` needs a list after it")
         .help(format!("write the list to copy: `{written}`"))
 }
 
@@ -81,31 +81,31 @@ pub fn star_needs_list(written: Option<&str>) -> Message {
 #[must_use]
 pub fn star_needs_record(written: Option<&str>) -> Message {
     let written = written.unwrap_or("{…, *record}");
-    Message::from("this `*` needs a record after it")
+    Message::new("this `*` needs a record after it")
         .help(format!("write the record to copy: `{written}`"))
 }
 
 #[must_use]
 pub fn range_without_ends() -> Message {
-    Message::from("this range has no start and no end").help("write `_` to match every value")
+    Message::new("this range has no start and no end").help("write `_` to match every value")
 }
 
 #[must_use]
 pub fn reversed_range(first: &str, last: &str) -> Message {
-    Message::from(format!("range `{first}..{last}` is reversed"))
+    Message::new(format!("range `{first}..{last}` is reversed"))
         .label("this matches nothing")
         .help(format!("write the smaller end first: `{last}..{first}`"))
 }
 
 #[must_use]
 pub fn splice_in_pattern() -> Message {
-    Message::from("this string pattern cannot contain `${…}`")
+    Message::new("this string pattern cannot contain `${…}`")
         .help("name the string, and compare it in a guard")
 }
 
 #[must_use]
 pub fn second_star_in_pattern() -> Message {
-    Message::from("this list pattern cannot contain a second `*`")
+    Message::new("this list pattern cannot contain a second `*`")
         .note("which elements each `*` matches would be ambiguous")
 }
 
@@ -113,7 +113,7 @@ pub fn second_star_in_pattern() -> Message {
 #[must_use]
 pub fn named_record_rest(written: Option<&str>) -> Message {
     let written = written.unwrap_or("{x, *}");
-    Message::from("this record pattern cannot name its rest").help(format!(
+    Message::new("this record pattern cannot name its rest").help(format!(
         "write `*` alone to ignore the other fields: `{written}`"
     ))
 }
@@ -121,7 +121,7 @@ pub fn named_record_rest(written: Option<&str>) -> Message {
 /// `{_: pattern}`.
 #[must_use]
 pub fn wild_field_in_pattern() -> Message {
-    Message::from("this pattern cannot match a field named `_`")
+    Message::new("this pattern cannot match a field named `_`")
         .help("name the field, or match the fields not named with `*`")
 }
 
@@ -136,13 +136,13 @@ pub fn nested_field_in_pattern(path: &[&str], pattern: Option<&str>) -> Message 
         None => format!("{last}: …"),
     };
     let nested = names.fold(innermost, |inner, name| format!("{name}: {{{inner}, *}}"));
-    Message::from("this pattern cannot name a field of a field")
+    Message::new("this pattern cannot name a field of a field")
         .help(format!("write a pattern inside the pattern: `{nested}`"))
 }
 
 #[must_use]
 pub fn is_needs_name() -> Message {
-    Message::from("this pattern needs a name before `is`")
+    Message::new("this pattern needs a name before `is`")
         .help("write a name for the whole value: `name is pattern`")
 }
 
@@ -150,7 +150,7 @@ pub fn is_needs_name() -> Message {
 /// above.
 #[must_use]
 pub fn negative_begins_line(pattern: &str) -> Message {
-    Message::from("this pattern cannot begin a line")
+    Message::new("this pattern cannot begin a line")
         .note("a line that begins with `-` continues the one above")
         .help(format!("group it: `({pattern}) then …`"))
 }
@@ -158,7 +158,7 @@ pub fn negative_begins_line(pattern: &str) -> Message {
 /// An arm whose pattern is `==compared`, which continues the line above.
 #[must_use]
 pub fn comparison_begins_line(compared: &str) -> Message {
-    Message::from("this pattern cannot begin a line")
+    Message::new("this pattern cannot begin a line")
         .note("a line that begins with `==` continues the one above")
         .help(format!("compare in a guard: `x if x == {compared} then …`"))
 }
