@@ -162,19 +162,6 @@ clamped(nanoseconds)
 # An IPv4 or IPv6 address in network byte order, most significant byte
 # first.
 Ip : [V4(U32), V6(U64, U64)].(
-  # Returns whether the addresses have the same version and bits.
-  equals : (Ip, Ip) -> Bool
-
-  # Formats an IPv4 address in dotted decimal or an IPv6 address as eight
-  # hexadecimal groups separated by colons.
-  to_text : Ip -> Str
-  to_text(V4(word)) -> [24, 16, 8, 0].map(|at| ((word >> at) & 255).inspect()).join(".")
-  to_text(V6(high, low)) -> [high, low]
-    .flat_map(|word| [48, 32, 16, 0].map(|at| hex16(U64.wrap(word >> at) & 65535)))
-    .join(":")
-  expect V4(0x7f000001).to_text() == "127.0.0.1"
-  expect V6(0, 1).to_text() == "0:0:0:0:0:0:0:1"
-
   # The IPv4 address for all interfaces, `0.0.0.0`.
   any : Ip
   any = V4(U32.zero)
@@ -183,42 +170,119 @@ Ip : [V4(U32), V6(U64, U64)].(
   loopback : Ip
   loopback = V4(0x7f000001)
 
-  # Parses an IPv4 address in dotted decimal. Returns `Error(Malformed)`
-  # for other input, including IPv6 addresses.
+  # Parses an IPv4 address in dotted decimal or an IPv6 address in
+  # hexadecimal groups, where `::` stands for groups of zeros.
   #
-  # Each of the four parts ranges from 0 through 255 and accepts leading
-  # zeros and an optional `+` as `Nat.from_str` does.
+  # Returns `Error(Malformed)` for other input. That includes a decimal part
+  # with a leading zero, which some systems read as octal, and a zone after
+  # `%`.
   from_str : Str -> Result(Ip, [Malformed])
-  from_str(text) -> v4(text.split("."), U32.zero, 0)
+  from_str(text) -> if text.to_utf8().contains(58) then v6(text) else v4(text).map(V4)
   expect Ip.from_str("127.0.0.1") == Ok(Ip.loopback)
-  expect Ip.from_str("+127.00.0.1") == Ok(Ip.loopback)
-  expect Ip.from_str("256.0.0.1") == Error(Malformed)
-  expect Ip.from_str("::1") == Error(Malformed)
+  expect Ip.from_str("2001:db8::1") == Ok(V6(0x20010db800000000, 1))
+  expect Ip.from_str("127.0.0.01") == Error(Malformed)
 
-  expect Ip.from_str("127.0.0.1") == Ok(V4(0x7f000001))
-  expect Ip.from_str("1.2.3") == Error(Malformed)
+  # Formats an IPv4 address in dotted decimal or an IPv6 address as RFC 5952
+  # recommends, in lowercase and with `::` for the longest run of zero groups.
+  to_text : Ip -> Str
+  to_text(V4(word)) -> [24, 16, 8, 0].map(|at| ((word >> at) & 255).inspect()).join(".")
+  to_text(V6(high, low)) if high == U64.zero & (low >> 32) == U64.wrap(65535) then "::ffff:${V4(U32.wrap(low)).to_text()}"
+  to_text(V6(high, low)) -> v6_text([high, low].flat_map(|word| [48, 32, 16, 0].map(|at| ((word >> at) & 65535).to_nat())))
+  expect Ip.loopback.to_text() == "127.0.0.1"
+  expect V6(0x20010db800000000, 1).to_text() == "2001:db8::1"
+
+  # Returns whether the addresses have the same version and bits.
+  equals : (Ip, Ip) -> Bool
 )
 
-# The four parts `parts` write, after `word` holds `count` of them.
-v4 : (List(Str), U32, Nat) -> Result(Ip, [Malformed])
-v4([], word, 4) -> Ok(V4(word))
-v4([part, *rest], word, count) if count < 4 then
-  v4_part(rest, word, count, Nat.from_str(part))
-v4(_, _, _) -> Error(Malformed)
+v4 : Str -> Result(U32, [Malformed])
+v4(text) -> (
+  parts = text.split(".").try_map(decimal_byte)?
+  if parts.size() == 4 then Ok(parts.fold(U32.zero, |word, byte| (word << 8) | U32.wrap(byte))) else Error(Malformed)
+)
+expect ["1.2.3", "1.2.3.4.5", "256.0.0.1", "+1.2.3.4", "1..2.3", " 1.2.3.4", ""].all(|text| v4(text) == Error(Malformed))
+expect v4("255.0.10.9") == Ok(0xff000a09)
 
-v4_part : (List(Str), U32, Nat, Result(Nat, [Malformed])) -> Result(Ip, [Malformed])
-v4_part(rest, word, count, Ok(byte)) if byte < 256 then
-  v4(rest, (word << 8) | U32.wrap(byte), count + 1)
-v4_part(_, _, _, _) -> Error(Malformed)
+decimal_byte : Str -> Result(Nat, [Malformed])
+decimal_byte(text) -> Nat.from_str(text) is (
+  Ok(byte) if byte < 256 & byte.inspect() == text then Ok(byte) else Error(Malformed)
+  _ then Error(Malformed)
+)
+
+# `::` stands for one group of zeros or more, and is written once at most. Only
+# the end of an address may be in dotted decimal.
+v6 : Str -> Result(Ip, [Malformed])
+v6(text) -> text.split_once("::") is (
+  Ok({before, after}) then (
+    high = if before == "" then [] else before.split(":").try_map(hex_group)?
+    low = if after == "" then [] else last_groups(after.split(":"))?
+    if high.size() + low.size() > 7 then Error(Malformed)
+    else Ok(v6_of_groups(high.concat(List.repeat(0, 8 - high.size() - low.size())).concat(low)))
+  )
+  Error(_) then (
+    groups = last_groups(text.split(":"))?
+    if groups.size() == 8 then Ok(v6_of_groups(groups)) else Error(Malformed)
+  )
+)
+expect v6("::") == Ok(V6(0, 0))
+expect v6("1:2:3:4:5:6:7:8") == Ok(V6(0x0001000200030004, 0x0005000600070008))
+expect v6("1:2:3:4:5:6:7::") == Ok(V6(0x0001000200030004, 0x0005000600070000))
+expect v6("FE80::ABcd") == Ok(V6(0xfe80000000000000, 0xabcd))
+expect v6("::ffff:127.0.0.1") == Ok(V6(0, 0x0000ffff7f000001))
+expect v6("1:2:3:4:5:6:1.2.3.4") == Ok(V6(0x0001000200030004, 0x0005000601020304))
+expect ["", ":", ":::", "1::2::3", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4::5:6:7:8", "12345::", "g::", ":1::", "1:", "1.2.3.4::", "::1.2.3.4:5", "::1.2.3", "fe80::1%eth0"].all(|text| v6(text) == Error(Malformed))
+
+v6_of_groups : List(Nat) -> Ip
+v6_of_groups(groups) -> (
+  joined = |half| half.fold(U64.zero, |word, group| (word << 16) | U64.wrap(group))
+  V6(joined(groups.keep(4)), joined(groups.drop(4)))
+)
+
+last_groups : List(Str) -> Result(List(Nat), [Malformed])
+last_groups([]) -> Ok([])
+last_groups([last]) if last.to_utf8().contains(46) then v4(last).map(|word| [(word >> 16).to_nat(), (word & 65535).to_nat()])
+last_groups([first, *rest]) -> hex_group(first).try_map(|group| last_groups(rest).map(|groups| groups.prepend(group)))
+
+# Sixteen bits, in one to four hexadecimal digits.
+hex_group : Str -> Result(Nat, [Malformed])
+hex_group(text) -> (
+  digits = text.to_utf8()
+  if digits.is_empty() | digits.size() > 4 then Error(Malformed)
+  else digits.try_fold(0, |group, digit| hex_value(digit).map(|value| group * 16 + value))
+)
+
+hex_value : U8 -> Result(Nat, [Malformed])
+hex_value(digit)
+  if digit.is_ascii_digit() then Ok(digit.to_nat() - 48)
+  if digit >= 97 & digit <= 102 then Ok(digit.to_nat() - 87)
+  if digit >= 65 & digit <= 70 then Ok(digit.to_nat() - 55)
+  else Error(Malformed)
+
+v6_text : List(Nat) -> Str
+v6_text(groups) -> (
+  {start, count} = longest_zeros(groups)
+  written = |some| some.map(hex16).join(":")
+  if count < 2 then written(groups)
+  else "${written(groups.keep(start))}::${written(groups.drop(start + count))}"
+)
+expect ["::", "::1", "1::", "1:0:0:2::", "2001:db8::1:0:0:1", "1:0:2:3:4:5:6:7", "1:2:3:4:5:6:7:0", "::ffff:1.2.3.4", "fe80::abcd"].all(|text| Ip.from_str(text).map(Ip.to_text) == Ok(text))
+
+# The longest run of zeros, the first where two are as long.
+longest_zeros : List(Nat) -> {start: Nat, count: Nat}
+longest_zeros(groups) -> (
+  (_, longest) = groups.with_index().fold((0, {start: 0, count: 0}), |(run, longest), (at, group)| (
+    zeros = if group == 0 then run + 1 else 0
+    (zeros, if zeros > longest.count then {start: at + 1 - zeros, count: zeros} else longest)
+  ))
+  longest
+)
+expect longest_zeros([1, 0, 0, 2, 0, 0, 0, 3]) == {start: 4, count: 3}
 
 # Sixteen bits in hexadecimal, without leading zeros.
-hex16 : U64 -> Str
-hex16(value) -> hex_digits(value.to_nat(), [])
-
-hex_digits : (Nat, List(U8)) -> Str
-hex_digits(value, digits)
-  if value < 16 then Str.from_ascii(digits.prepend(hex_digit(value))).ok_or("")
-  else hex_digits(value / 16, digits.prepend(hex_digit(value % 16)))
+hex16 : Nat -> Str
+hex16(value)
+  if value < 16 then Str.from_ascii([hex_digit(value)]).ok_or("")
+  else "${hex16(value / 16)}${hex16(value % 16)}"
 
 hex_digit : Nat -> U8
 hex_digit(n) -> if n < 10 then U8.wrap(48 + n) else U8.wrap(87 + n)
