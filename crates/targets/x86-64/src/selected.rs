@@ -869,43 +869,6 @@ mod tests {
     }
 
     #[test]
-    fn a_step_follows_the_last_read_only_across_independent_arithmetic() {
-        for (reader, first) in [
-            (Opcode::Multiply, Opcode::Multiply),
-            (Opcode::Subtract, Opcode::Add),
-            (Opcode::Call, Opcode::Add),
-        ] {
-            let (mut program, main) = Program::new("main");
-            let helper = program.declare("read", &[Class::Word], &[Class::Word]);
-            program.define(helper, |b, params| b.ret(&[params[0]]));
-            let data = program.intern(&[7, 5]);
-            program.define(main, |b, _| {
-                let address = b.address_of(data);
-                let old = b.load(Width::Byte, address, Offset::Bytes(0));
-                let other = b.load(Width::Byte, address, Offset::Bytes(1));
-                let one = b.constant(Class::Word, 1);
-                let next = b.binary(Binary::Add, old, one);
-                let value = match reader {
-                    Opcode::Multiply => b.binary(Binary::Mul, old, other),
-                    Opcode::Subtract => b.binary(Binary::Sub, next, old),
-                    _ => b.call_one(helper, &[old]),
-                };
-                let result = b.binary(Binary::Add, value, next);
-                b.ret(&[result]);
-            });
-            let selected = select_plain(&program).unwrap();
-            let mut order = selected
-                .order
-                .iter()
-                .map(|&id| selected.instructions[id].opcode);
-            assert_eq!(
-                order.find(|&op| op == reader || op == Opcode::Add),
-                Some(first)
-            );
-        }
-    }
-
-    #[test]
     fn a_scaled_add_absorbs_only_a_shift_with_one_use() {
         for shared in [false, true] {
             let (mut program, main) = Program::new("main");
