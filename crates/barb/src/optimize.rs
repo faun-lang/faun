@@ -207,7 +207,6 @@ const CLEANUP: &[Pass] = &[
     ("products", super::unpack::products),
     ("cleanup", super::cleanup::cleanup),
     ("inline-loops", super::normalize::inline_loops),
-    ("inline-small", super::normalize::inline_small),
     ("rewritten", super::rewritten::rewritten),
     ("reread", super::normalize::reread),
     ("filled", super::filled::filled),
