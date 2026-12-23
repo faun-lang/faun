@@ -2259,64 +2259,141 @@ fn a_short_fold_can_choose_its_next_accumulator_in_two_arms() {
     }
 }
 
-fn repeated_transform(effect: bool) -> (Program, Walks, FnId) {
+/// What [`repeated_transform`] does to each item.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// Adds one to the first of `numbers` numbers.
+    Pure { numbers: usize },
+    /// Does so to a pair, after an effect.
+    Effect,
+}
+
+/// `repeat(count, items)`, which maps `step` over the items that often,
+/// and the list of a few items it is run on.
+fn repeated_transform(step: Change) -> (Program, Walks, FnId, Value) {
     let (mut p, w) = walks();
+    let numbers = match step {
+        Change::Pure { numbers } => numbers,
+        Change::Effect => 2,
+    };
+    let item = p.declare_type("Item");
+    p.define_type(item, &[constructor("Item", &vec![w.nat; numbers])]);
+    let items = p.declare_type("Items");
+    p.define_type(
+        items,
+        &[
+            constructor("None", &[]),
+            constructor("More", &[item, items]),
+        ],
+    );
+    let (made, none, more) = (p.ctor_at(item, 0), p.ctor_at(items, 0), p.ctor_at(items, 1));
+
     let tick = p.declare("tick!", &[], w.nat);
-    let step = p.declare("step", &[w.nat], w.nat);
-    p.define(step, |b, a| {
-        if effect {
+    let each = p.declare("step", &[item], item);
+    p.define(each, |b, a| {
+        if step == Change::Effect {
             b.call(tick, &[]);
         }
-        b.con(w.succ, &[a[0]])
+        b.match_(a[0], item, |b, c, fields| {
+            let mut fields = fields.to_vec();
+            fields[0] = b.con(w.succ, &[fields[0]]);
+            b.con(c, &fields)
+        })
     });
-    let map = p.declare("transform", &[w.list], w.list);
+    let repeat = repeat_map(&mut p, &w, items, each);
+    let given = [1, 2, 3].map(|n| Value(made, vec![crate::tests::nat(&p, w.nat, n); numbers]));
+    let given = given
+        .into_iter()
+        .fold(Value(none, vec![]), |rest, x| Value(more, vec![x, rest]));
+    (p, w, repeat, given)
+}
+
+fn repeat_map(p: &mut Program, w: &Walks, items: TypeId, each: FnId) -> FnId {
+    let none = p.ctor_at(items, 0);
+    let map = p.declare("transform", &[items], items);
     p.define(map, |b, a| {
-        b.match_(a[0], w.list, |b, c, fields| {
-            if c == w.nil {
+        b.match_(a[0], items, |b, c, fields| {
+            if c == none {
                 return b.con(c, &[]);
             }
-            let x = b.call(step, &[fields[0]]);
+            let x = b.call(each, &[fields[0]]);
             let xs = b.call(map, &[fields[1]]);
             b.con(c, &[x, xs])
         })
     });
-    let times = p.declare("repeat", &[w.nat, w.list], w.list);
-    p.define(times, |b, a| {
+    let repeat = p.declare("repeat", &[w.nat, items], items);
+    p.define(repeat, |b, a| {
         b.match_(a[0], w.nat, |b, c, fields| {
             if c == w.zero {
                 return a[1];
             }
             let xs = b.call(map, &[a[1]]);
-            b.call(times, &[fields[0], xs])
+            b.call(repeat, &[fields[0], xs])
         })
     });
-    p.set_entry(times);
-    (p, w, times)
+    p.set_entry(repeat);
+    repeat
 }
 
 #[test]
-fn finishes_one_element_at_a_time_only_for_a_pure_map() {
-    for effect in [false, true] {
-        let (mut p, w, times) = repeated_transform(effect);
+fn finishes_one_element_at_a_time_only_for_a_pure_map_of_records() {
+    let pair = Change::Pure { numbers: 2 };
+    for step in [pair, Change::Pure { numbers: 1 }, Change::Effect] {
+        let (mut p, w, repeat, given) = repeated_transform(step);
         let before = p.clone();
         crate::interchange::interchange(&mut p);
         validate(&p).unwrap();
         assert_eq!(
-            p.function(times).body() == before.function(times).body(),
-            effect
+            p.function(repeat).body() != before.function(repeat).body(),
+            step == pair
         );
+        let empty = Value(p.ctor_at(p.params(repeat)[1], 0), vec![]);
         for count in [0, 1, 4] {
-            for xs in [&[][..], &[1, 2, 3]] {
-                let args = vec![crate::tests::nat(&p, w.nat, count), w.list_of(&p, xs)];
+            for items in [&empty, &given] {
+                let args = vec![crate::tests::nat(&p, w.nat, count), items.clone()];
                 let mut a = vec![];
                 let mut b = vec![];
                 assert_eq!(
-                    run(&before, times, args.clone(), &mut a),
-                    run(&p, times, args, &mut b)
+                    run(&before, repeat, args.clone(), &mut a),
+                    run(&p, repeat, args, &mut b)
                 );
                 assert_eq!(a, b);
             }
         }
+    }
+}
+
+#[test]
+fn finishes_one_number_at_a_time_only_for_few_known_rounds() {
+    let most = u64::try_from(crate::ROUNDS_WRITTEN).unwrap();
+    for (counts, finishes) in [
+        (&[most][..], true),
+        (&[most + 1], false),
+        (&[2, most + 1], false),
+    ] {
+        let (mut p, w, repeat, given) = repeated_transform(Change::Pure { numbers: 1 });
+        let items = p.params(repeat)[1];
+        let calls: Vec<_> = (counts.iter().enumerate())
+            .map(|(at, &count)| {
+                let caller = p.declare(&format!("caller{at}"), &[items], items);
+                p.define(caller, |b, a| {
+                    let count = b.number(w.nat, count).unwrap();
+                    let count = b.known(count);
+                    b.call(repeat, &[count, a[0]])
+                });
+                caller
+            })
+            .collect();
+        crate::fixture::enter(&mut p, &calls);
+        let before = p.clone();
+        crate::interchange::interchange(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(
+            p.function(repeat).body() != before.function(repeat).body(),
+            finishes
+        );
+        let ran = |p| run(p, calls[0], vec![given.clone()], &mut vec![]);
+        assert_eq!(ran(&before), ran(&p));
     }
 }
 

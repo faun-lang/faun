@@ -120,6 +120,7 @@ pub use facts::{Facts, Operation, SequenceOperation};
 pub use filled::{HostRead, ReadApart, ReadPlace};
 pub use float_compare::FloatComparison;
 pub use float_ranges::{ExactSplit, FloatRanges};
+pub use interchange::ROUNDS_WRITTEN;
 pub use prefix::SequenceEquality;
 pub use repeat::Repeated;
 pub use rotation::Rotation;

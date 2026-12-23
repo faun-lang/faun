@@ -30,7 +30,7 @@ use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
 /// The most rounds written out, the last of which only leaves.
-pub(super) const MOST_ROUNDS: usize = 17;
+pub(super) const MOST_ROUNDS: usize = barb::ROUNDS_WRITTEN + 1;
 
 /// The most instructions the rounds of one loop may come to, without the
 /// constants and what is worked out from them.

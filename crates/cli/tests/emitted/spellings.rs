@@ -161,6 +161,15 @@ fn gap_a_blur_reading_by_coordinates_is_not_batched() {
 /// worked out several at a time. Nothing says how long the lists are but
 /// that memory holds them.
 fn maps(made: &str) -> bool {
+    repeats(
+        made,
+        "(result, _) = 9.times((from, from), |(a, b)| (made(a, b, k), a))",
+    )
+}
+
+/// As [`maps`], where `result` says how the program goes from one list to
+/// the next.
+fn repeats(made: &str, result: &str) -> bool {
     let emitted = Emitted::of_level(
         Stage::Target,
         "x86-64-v3",
@@ -172,13 +181,25 @@ fn maps(made: &str) -> bool {
         main!(host) -> (
           from = host.stdin.read_all!().ok_or([])
           k = U8.wrap(host.args!().size())
-          (result, _) = 9.times((from, from), |(a, b)| (made(a, b, k), a))
-          host.exit!(if result == from then 1 else 0)
+          {result}
+          host.exit!(if result.fold(0, |sum, p| sum + p.to_nat()) == 9 then 1 else 0)
         )
         "
         ),
     );
     emitted.batches() > 0
+}
+
+#[test]
+fn a_repeated_map_of_bytes_batches_whether_or_not_it_keeps_the_last() {
+    for result in [
+        "(result, _) = 9.times((from, from), |(a, b)| (made(a, b, k), a))",
+        "result = 9.times(from, |a| made(a, [], k))",
+        "result = 40.times(from, |a| made(a, [], k))",
+        "result = host.args!().size().times(from, |a| made(a, [], k))",
+    ] {
+        assert!(repeats("from.map(|p| p ^ 90)", result), "{result}");
+    }
 }
 
 #[test]
