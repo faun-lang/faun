@@ -1,4 +1,4 @@
-// What `crates/syntax/src/lex.rs` reads by looking past a token: whether a
+// What `src/syntax/src/lex.rs` reads by looking past a token: whether a
 // name's `!` is its own, and where a splice ends.
 //
 // A name's trailing `!` makes it an effect's, unless it begins `!=`.

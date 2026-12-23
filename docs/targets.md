@@ -66,7 +66,7 @@ From there, copy what the target can support from a target that has it.
   target's routines, so a thin module over them, such as `streams.fn`, is
   copied to each target. A test checks that the copies agree.
 - **What two hosts share has one type on both.**
-  `crates/cli/tests/host-surface` writes the shared types down, and a test
+  `src/cli/tests/host-surface` writes the shared types down, and a test
   checks each target against them. What only one host has is a type of its
   own, so a program using it elsewhere is rejected by that type's name.
 

@@ -61,7 +61,7 @@ expect divide(Position.start, 1).all(|(_, count)| count == 1)
 
 # The positions of the Chess Programming Wiki's perft results, and their
 # counts at depths small enough to ask here on the reference interpreter;
-# the tests in crates/cli/tests/programs/chess.rs ask the deeper ones of the
+# the tests in src/cli/tests/programs/chess.rs ask the deeper ones of the
 # example built for the machine.
 kiwipete : Str
 kiwipete = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"

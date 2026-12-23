@@ -344,7 +344,7 @@ fn typed_text_arrives_whole() {
     );
     let typed = Command::new("powershell")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(repository("crates/cli/tests/windows/type.ps1"))
+        .arg(repository("src/cli/tests/windows/type.ps1"))
         .arg(&program)
         .current_dir(package.entry().parent().unwrap())
         .creation_flags(CREATE_NEW_CONSOLE)

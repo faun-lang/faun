@@ -6,13 +6,11 @@ default:
 # Format everything
 fmt:
     cargo fmt --all
-    dprint fmt
     nixfmt flake.nix
 
 # Check formatting, lint and build API docs
 check:
     cargo fmt --all -- --check
-    dprint check
     nixfmt --check flake.nix
     cargo clippy --locked --workspace --all-targets -- -D warnings
     RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
@@ -30,7 +28,7 @@ bless:
     FAUN_BLESS=1 cargo nextest run --locked -p faun --test refused
     FAUN_BLESS=1 cargo nextest run --locked -p faun --test compiler barb_recognition::float_table_matches_standard
 
-# Compare random programs across targets (see crates/fuzz/README.md)
+# Compare random programs across targets (see src/fuzz/README.md)
 [positional-arguments]
 fuzz *args:
     cargo build --locked --release -q -p faun -p faun-fuzz

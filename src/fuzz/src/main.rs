@@ -170,7 +170,7 @@ fn check(mut options: Options, faun: &Path) -> Result<ExitCode, String> {
         known: Known::read(
             &options
                 .path("--known")
-                .unwrap_or_else(|| "crates/fuzz/known".into()),
+                .unwrap_or_else(|| "src/fuzz/known".into()),
         ),
     };
     options.finish()?;

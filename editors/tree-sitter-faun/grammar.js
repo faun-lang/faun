@@ -1,6 +1,6 @@
 /**
  * @file Faun's grammar for tree-sitter, ported from
- * `crates/syntax/src/grammar.ebnf`.
+ * `src/syntax/src/grammar.ebnf`.
  *
  * No token marks a line's end: a line ends where what follows cannot go on
  * with it. A call's `(` touches what it calls, and `src/scanner.c` says
