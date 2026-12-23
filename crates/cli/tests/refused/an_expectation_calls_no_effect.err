@@ -1,0 +1,8 @@
+error: this expectation cannot call the effect `g!`
+ --> an_expectation_calls_no_effect.fn:4:8
+  |
+4 | expect g!(3) == 3
+  |        ^^^^^
+  |
+  = note: an expectation is a value, and a value is pure
+  = help: move what `g!` computes into a pure definition, and test that

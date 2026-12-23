@@ -1,0 +1,4 @@
+g! : Nat => Nat
+g!(n) -> n
+
+expect g!(3) == 3
