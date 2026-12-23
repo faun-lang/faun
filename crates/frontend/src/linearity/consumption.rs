@@ -350,6 +350,19 @@ impl Walk<'_, '_> {
                 });
             }
         }
+        let dropped = self.sort_slots(&mut path);
+        self.settle_created(returned, &dropped);
+        for created in dropped {
+            let at = created.site;
+            let error = self.dropped(&created, end);
+            self.report(at, error);
+        }
+        self.paths.push(path);
+    }
+
+    /// Adds what became of each parameter's resources to `path`, and returns
+    /// the resources created on it that are still open.
+    fn sort_slots(&self, path: &mut Path) -> Vec<DroppedResource> {
         let mut dropped = Vec::new();
         for (at, slot) in self.slots.iter().enumerate() {
             for origin in &slot.origins {
@@ -373,13 +386,7 @@ impl Walk<'_, '_> {
                 }
             }
         }
-        self.settle_created(returned, &dropped);
-        for created in dropped {
-            let at = created.site;
-            let error = self.dropped(&created, end);
-            self.report(at, error);
-        }
-        self.paths.push(path);
+        dropped
     }
 
     /// Which of the resources created on this path it closes or returns.

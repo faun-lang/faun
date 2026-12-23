@@ -173,10 +173,10 @@ impl ClauseResolver<'_> {
         if similar.as_ref().is_some_and(is_same_word) {
             return unknown(similar);
         }
-        match self.foreign(written, call) {
-            Some(foreign) => written_otherwise(unknown(None), foreign),
-            None => unknown(similar),
-        }
+        self.foreign(written, call).map_or_else(
+            || unknown(similar),
+            |foreign| written_otherwise(unknown(None), foreign),
+        )
     }
 
     /// `module.member`, where `module` names nothing in scope.
