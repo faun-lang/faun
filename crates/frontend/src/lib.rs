@@ -3,14 +3,14 @@
 //! Start with [`check_package`] or [`lower_tests_to_barb`].
 //! To inspect intermediate results, use [`resolve_package`], [`check_resolved`]
 //! and [`lower_checked`] in order. For single-file tools, [`parse`] needs no package.
-//! The standard package never imports the host, so every target can share
-//! its checked state.
+//! The standard package and a target's host never import a program, so every
+//! program for the target can share their checked state.
 
 use std::path::{Path, PathBuf};
 
 use context::Context;
-use library::{LoadedWithLibrary, Names};
-pub use library::{standard_snapshot, use_standard_snapshot};
+use library::Names;
+pub use library::{Snapshot, snapshots, use_snapshots};
 use modules::LoadedProgram;
 use packages::Packages;
 use platform::DebugMode;
@@ -312,7 +312,7 @@ pub fn lower_tests_to_barb_using(
     only: Option<&Selection>,
     reporting: Reporting,
 ) -> Result<WithWarnings<Tests>, Diagnostic> {
-    let mut package = load_package(source, platform, packages)?;
+    let mut package = library::load_package(source, platform.name(), packages)?;
     let runner = expectations::main(&mut package.loaded);
     let resolved = analysis::resolve_loaded(package, platform.debug())?;
     let (tests, indexed) = expectations::add_runner(resolved, runner, only, reporting)?;
@@ -345,17 +345,9 @@ pub fn load_program(
     platform: &Platform,
     packages: Packages,
 ) -> Result<LoadedProgram, Diagnostic> {
-    let host = host_path(platform)?;
-    modules::load_program_using(source, standard_path(), &host, packages)
-}
-
-fn load_package(
-    source: &Path,
-    platform: &Platform,
-    packages: Packages,
-) -> Result<LoadedWithLibrary, Diagnostic> {
-    let host = host_path(platform)?;
-    library::load_package(source, &host, packages)
+    let standard = standard_path();
+    let host = host_path(standard, platform.name())?;
+    modules::load_program_using(source, standard, &host, packages)
 }
 
 #[derive(Debug)]
@@ -381,7 +373,6 @@ fn resolve_after(
         Some(prelude) => prelude,
         None => blessed::PreludeIds::find_in(&loaded)?,
     };
-    let host = host::HostIds::find_in(&loaded);
     let (implicit, dbg) = debug::prelude(&mut loaded, debug);
     let mut warnings = Warnings::default();
     let input = modules::LoadedSources {
@@ -396,6 +387,9 @@ fn resolve_after(
         &mut names.sites,
         &mut warnings,
     )?;
+    let host = names
+        .host
+        .unwrap_or_else(|| host::HostIds::resolved_in(&loaded, &program));
     let mut cx = Context {
         sources: loaded.sources,
         symbols: loaded.symbols,
@@ -418,7 +412,7 @@ fn resolve_after(
 
 #[cfg(test)]
 fn test_host() -> PathBuf {
-    standard_path().with_file_name("targets/x86_64-linux/host.fn")
+    standard::host(standard_path(), "x86_64-linux")
 }
 
 #[cfg(test)]
@@ -445,12 +439,11 @@ pub(crate) fn checked_for_test(entry: &Path) -> Checked {
     Checked { program, cx }
 }
 
-fn host_path(platform: &Platform) -> Result<PathBuf, Diagnostic> {
-    let path = standard_path().with_file_name(format!("targets/{}/host.fn", platform.name()));
+fn host_path(standard: &Path, target: &str) -> Result<PathBuf, Diagnostic> {
+    let path = standard::host(standard, target);
     if !standard::is_module(&path) {
         return Err(Diagnostic::new(format!(
-            "no Faun package for target `{}`",
-            platform.name()
+            "no Faun package for target `{target}`"
         )));
     }
     Ok(path)

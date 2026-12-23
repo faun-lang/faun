@@ -1,9 +1,10 @@
-//! The standard package never imports the host, so its checked state can
-//! be shared across programs and targets.
+//! The standard package never imports the host, and the host's package never
+//! imports a program, so what is checked of both serves every program for
+//! one target.
 //!
-//! [`Library::check`] checks it in isolation.
-//! The compiler build stores its result with [`Library::write`] so later
-//! compiles can use [`Library::read`] to skip checking it again.
+//! [`Library::check`] checks them in turn. The compiler build stores the
+//! result for each target with [`Library::write`] so later compiles can use
+//! [`Library::read`] to skip checking them again.
 
 use crate::standard;
 use rustc_hash::FxHashSet as HashSet;
@@ -11,12 +12,14 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::OnceLock;
 
+use crate::ResolvedProgram;
 use crate::Symbol;
 use crate::blessed::PreludeIds;
 use crate::check;
 use crate::context::Context;
 use crate::diagnostic::Diagnostic;
 use crate::hir as h;
+use crate::host::HostIds;
 use crate::modules::{LoadedProgram, Loader};
 use crate::packages::Packages;
 use crate::resolve::Resolution;
@@ -28,6 +31,8 @@ pub(crate) struct Names {
     pub(crate) sites: h::Sites,
     /// The prelude is available once the standard package has been checked.
     pub(crate) prelude: Option<PreludeIds>,
+    /// The host is available once its package has been resolved.
+    pub(crate) host: Option<HostIds>,
     pub(crate) resolution: Resolution,
 }
 
@@ -38,7 +43,7 @@ pub(crate) struct Types {
 }
 
 impl Types {
-    /// Only a test of the library itself runs the library's expectations.
+    /// Only a test of a package itself runs its expectations.
     fn forget(&mut self, forgotten: &HashSet<Symbol>) {
         self.typed
             .functions
@@ -60,72 +65,113 @@ pub(crate) struct LoadedWithLibrary {
     pub(crate) types: Types,
 }
 
-static SNAPSHOT: OnceLock<&'static [u8]> = OnceLock::new();
-
-/// Builds the snapshot from the built-in sources regardless of `FAUN_STD`.
-///
-/// # Errors
-/// Reports errors loading or checking the standard package.
-pub fn standard_snapshot() -> Result<Vec<u8>, Diagnostic> {
-    let modules = Loader::standard(&standard::built_in_root())?;
-    let library = Library::check(modules)?;
-    Ok(library.write())
+/// The checked library of one target, as [`snapshots`] writes it.
+#[derive(Clone, Copy, Debug)]
+pub struct Snapshot {
+    pub target: &'static str,
+    pub library: &'static [u8],
 }
 
-/// Uses [`standard_snapshot`]'s bytes unless `FAUN_STD` selects other sources.
-pub fn use_standard_snapshot(snapshot: &'static [u8]) {
-    let _ = SNAPSHOT.set(snapshot);
+static SNAPSHOTS: OnceLock<&'static [Snapshot]> = OnceLock::new();
+
+/// Checks the built-in standard package and each target's host, regardless
+/// of `FAUN_STD`. Returns each target's name and its snapshot.
+///
+/// # Errors
+/// Reports errors loading or checking either package.
+pub fn snapshots() -> Result<Vec<(&'static str, Vec<u8>)>, Diagnostic> {
+    let root = standard::built_in_root();
+    let standard = Library::check(Loader::standard(&root)?)?.write();
+    standard::targets()
+        .map(|target| {
+            let host = standard::host(&root, target);
+            let library = Library::read(&standard)?.check_host(&host)?;
+            Ok((target, library.write()))
+        })
+        .collect()
+}
+
+/// Uses what [`snapshots`] wrote unless `FAUN_STD` selects other sources.
+pub fn use_snapshots(snapshots: &'static [Snapshot]) {
+    let _ = SNAPSHOTS.set(snapshots);
 }
 
 pub(crate) fn load_package(
     entry: &Path,
-    host: &Path,
+    target: &str,
     packages: Packages,
 ) -> Result<LoadedWithLibrary, Diagnostic> {
-    let library = Library::load(crate::standard_path(), entry, SNAPSHOT.get().copied())?;
-    library.load_package(entry, host, packages)
+    let root = crate::standard_path();
+    let host = crate::host_path(root, target)?;
+    let mut snapshots = SNAPSHOTS.get().copied().unwrap_or_default().iter();
+    let snapshot = (root == standard::built_in_root())
+        .then(|| snapshots.find(|snapshot| snapshot.target == target))
+        .flatten();
+    let library = Library::load(root, &host, entry, snapshot.map(|found| found.library))?;
+    library.load_package(entry, &host, packages)
 }
 
 impl Library {
-    fn load(root: &Path, entry: &Path, snapshot: Option<&[u8]>) -> Result<Self, Diagnostic> {
-        if let Some(bytes) = snapshot
-            && root == standard::built_in_root()
-        {
-            let library = Self::read(bytes)?;
-            if !library.loader.contains(entry) {
-                return Ok(library);
-            }
+    fn load(
+        root: &Path,
+        host: &Path,
+        entry: &Path,
+        snapshot: Option<&[u8]>,
+    ) -> Result<Self, Diagnostic> {
+        let library = match snapshot {
+            Some(bytes) => Self::read(bytes)?,
+            None => Self::check(Loader::standard(root)?)?.check_host(host)?,
+        };
+        if !library.loader.contains(entry) {
+            return Ok(library);
         }
-        let loader = Loader::standard(root)?;
         // A package inside the library needs its own syntax and expectations.
-        if loader.contains(entry) {
-            return Ok(Self {
-                loader,
-                names: Names::default(),
-                types: Types::default(),
-            });
-        }
-        Self::check(loader)
+        Ok(Self {
+            loader: Loader::standard(root)?,
+            names: Names::default(),
+            types: Types::default(),
+        })
     }
 
-    fn check(mut loader: Loader) -> Result<Self, Diagnostic> {
-        let mut names = Names::default();
-        let crate::ResolvedProgram {
+    fn check(loader: Loader) -> Result<Self, Diagnostic> {
+        Self {
+            loader,
+            names: Names::default(),
+            types: Types::default(),
+        }
+        .check_loaded()
+    }
+
+    fn check_host(mut self, host: &Path) -> Result<Self, Diagnostic> {
+        self.loader.load_host(host)?;
+        self.check_loaded()
+    }
+
+    /// Checks the modules loaded since the last that were, which form one
+    /// package.
+    fn check_loaded(self) -> Result<Self, Diagnostic> {
+        let Self {
+            mut loader,
+            mut names,
+            types,
+        } = self;
+        let ResolvedProgram {
             program,
             context: mut cx,
-        } = Self::resolve_standard(&mut loader, &mut names)?;
+        } = Self::resolve_loaded(&mut loader, &mut names)?;
         let expectations: HashSet<Symbol> = program
             .modules
             .iter()
             .flat_map(|module| module.expectations.iter().copied())
             .collect();
-        let mut types = crate::analysis::check_program(program, &mut cx, Types::default())?;
+        let mut types = crate::analysis::check_program(program, &mut cx, types)?;
         types.forget(&expectations);
         loader.forget_syntax();
         loader.sources = cx.sources;
         loader.symbols = cx.symbols;
         names.sites = cx.sites;
         names.prelude = Some(cx.prelude);
+        names.host = cx.host;
         Ok(Self {
             loader,
             names,
@@ -133,16 +179,23 @@ impl Library {
         })
     }
 
-    fn resolve_standard(
+    fn resolve_loaded(
         loader: &mut Loader,
         names: &mut Names,
-    ) -> Result<crate::ResolvedProgram, Diagnostic> {
-        let prelude = PreludeIds::find_among(&loader.view())?;
+    ) -> Result<ResolvedProgram, Diagnostic> {
+        let prelude = match names.prelude.take() {
+            Some(prelude) => prelude,
+            None => PreludeIds::find_among(&loader.view())?,
+        };
+        let mut host = loader
+            .host()
+            .map(|host| HostIds::find_in(&loader.view(), host));
+        let target = loader.host().map(|host| loader.modules_beside(host));
         let prelude_module = loader.prelude();
         let input = loader.parts();
         let modules = input.modules;
         let implicit = &modules[prelude_module.index()].public;
-        // Only the library's own package reports its warnings.
+        // Only the library's own packages report their warnings.
         let program = names.resolution.resolve(
             input,
             &[],
@@ -150,6 +203,9 @@ impl Library {
             &mut names.sites,
             &mut Warnings::default(),
         )?;
+        if let Some(host) = &mut host {
+            host.note_start(&program);
+        }
         let module_sources = modules.iter().map(|module| module.source).collect();
         let package = modules.iter().map(|module| module.id).collect();
         let cx = Context {
@@ -158,12 +214,12 @@ impl Library {
             sites: std::mem::take(&mut names.sites),
             module_sources,
             package,
-            target: Vec::new(),
+            target: target.unwrap_or_default(),
             prelude,
-            host: None,
+            host,
             warnings: Warnings::default(),
         };
-        Ok(crate::ResolvedProgram {
+        Ok(ResolvedProgram {
             program,
             context: cx,
         })
@@ -209,9 +265,16 @@ impl Library {
 mod tests {
     use super::*;
 
+    /// The standard package and the host that tests use, from their text.
+    fn checked_library() -> Library {
+        Library::check(Loader::standard(crate::standard_path()).unwrap())
+            .and_then(|library| library.check_host(&crate::test_host()))
+            .unwrap()
+    }
+
     #[test]
     fn preserves_checked_library() {
-        let library = Library::check(Loader::standard(crate::standard_path()).unwrap()).unwrap();
+        let library = checked_library();
         let checked = library.types.typed.clone();
         let entry =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/nbody-untyped/main.fn");
@@ -222,7 +285,7 @@ mod tests {
         } = library
             .load_package(&entry, &crate::test_host(), Packages::default())
             .unwrap();
-        let crate::ResolvedProgram {
+        let ResolvedProgram {
             program,
             context: mut cx,
         } = crate::resolve_after(loaded, names, crate::platform::DebugMode::Disabled).unwrap();
@@ -244,7 +307,7 @@ mod tests {
 
     #[test]
     fn omits_library_expectations() {
-        let library = Library::check(Loader::standard(crate::standard_path()).unwrap()).unwrap();
+        let library = checked_library();
         let symbols = &library.loader.symbols;
         let expectations = (library.types.typed.functions.iter())
             .filter(|function| symbols.text(function.name).contains("$$expect "))
@@ -254,34 +317,44 @@ mod tests {
     }
 
     #[test]
-    fn only_the_built_in_library_reads_the_snapshot() {
-        let entry = Path::new("app.fn");
-        let invalid = Some([].as_slice());
-        let error = Library::load(&standard::built_in_root(), entry, invalid).unwrap_err();
-        assert!(error.to_string().contains("snapshot is unreadable"));
-
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std/std.fn");
-        let library = Library::load(&root, entry, invalid).unwrap();
-        assert!(library.names.prelude.is_some());
+    fn a_package_inside_the_library_is_checked_as_written() {
+        let root = crate::standard_path();
+        let host = crate::test_host();
+        let load = |entry: &Path| Library::load(root, &host, entry, None).unwrap();
+        assert!(load(Path::new("app.fn")).names.host.is_some());
+        assert!(load(&host).names.host.is_none());
+        assert!(load(root).names.prelude.is_none());
     }
 
     #[test]
-    fn round_trips_library_snapshot() {
-        let written = standard_snapshot().unwrap();
-        assert_eq!(Library::read(&written).unwrap().write(), written);
+    fn round_trips_library_snapshots() {
+        for (target, written) in snapshots().unwrap() {
+            assert_eq!(
+                Library::read(&written).unwrap().write(),
+                written,
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_an_unreadable_snapshot() {
+        let error = Library::read(&[]).unwrap_err();
+        assert!(error.to_string().contains("snapshot is unreadable"));
     }
 
     #[test]
     fn snapshot_preserves_compiler_output() {
-        let snapshot = standard_snapshot().unwrap();
+        let snapshot = checked_library().write();
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
         let mut entries = Vec::new();
         programs(&examples, &mut entries);
         entries.sort();
         let platform = crate::test_platform();
-        let host = crate::host_path(&platform).unwrap();
+        let host = crate::test_host();
         let root = standard::built_in_root();
-        let compile = |entry: &Path, bytes: Option<&[u8]>| match Library::load(&root, entry, bytes)
+        let load = |entry: &Path, bytes: Option<&[u8]>| Library::load(&root, &host, entry, bytes);
+        let compile = |entry: &Path, bytes: Option<&[u8]>| match load(entry, bytes)
             .and_then(|library| library.load_package(entry, &host, Packages::default()))
             .and_then(|package| crate::analysis::resolve_loaded(package, platform.debug()))
             .and_then(crate::check_resolved)

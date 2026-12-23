@@ -119,9 +119,9 @@ Use one `--target` throughout, since it decides ranges and what survives.
   registers, and the 6502 has three with fixed jobs. One instruction form
   would fit neither. Machine IR in and an image out is the whole contract.
 - **Why compile the whole program each time?** Specialization needs every
-  call. The standard library alone is checked when the compiler is built and
-  stored in it, which made an empty program's compile a fifth of the work.
-  `FAUN_STD` names a directory to read it from instead.
+  call. The standard library and each target's host packages are checked when
+  the compiler is built and stored in it, one snapshot for each target.
+  `FAUN_STD` names a directory to read them from instead.
 - **Why are floats recognized by a fingerprint?** No equation shows that
   code rounds as IEEE 754 does. So Barb knows the exact code of std's float
   routines ([floats](ranges.md#floats)).

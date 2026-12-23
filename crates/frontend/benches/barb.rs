@@ -1,7 +1,7 @@
 //! Time a source file through unoptimized Barb with the standard library
 //! snapshot loaded as in the CLI. Backend work and dropping Barb are excluded.
 
-use faun_frontend::{Platform, lower_to_barb, standard_snapshot, use_standard_snapshot};
+use faun_frontend::{Platform, Snapshot, lower_to_barb, snapshots, use_snapshots};
 use std::hint::black_box;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -23,8 +23,14 @@ fn main() {
         .skip(1)
         .find(|arg| !arg.starts_with('-'))
         .unwrap_or_default();
-    let snapshot = standard_snapshot().expect("the built-in standard library checks");
-    use_standard_snapshot(snapshot.leak());
+    let snapshots: Vec<_> = (snapshots().expect("the built-in standard library checks"))
+        .into_iter()
+        .map(|(target, library)| Snapshot {
+            target,
+            library: library.leak(),
+        })
+        .collect();
+    use_snapshots(snapshots.leak());
     let platform = Platform::new("x86_64-linux");
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     println!("{:36} median through Barb", "example");

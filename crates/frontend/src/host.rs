@@ -4,23 +4,27 @@
 //! is a matter of the host's types. The host's module is mounted at `std.host`.
 
 use rustc_hash::FxHashSet as HashSet;
+use serde::{Deserialize, Serialize};
 
 use crate::ast::{Arrow, ImportDecl, Imported, Item, Span};
 use crate::check::{InferredScheme, Ty, View};
 use crate::context::Context;
 use crate::diagnostic::Diagnostic;
 use crate::hir as h;
-use crate::modules::LoadedProgram;
+use crate::modules::{LoadedProgram, Modules};
 use crate::typed;
 use crate::{ModuleId, Symbol};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostIds {
     /// This runs a `main!`. A program cannot name it.
     pub start: Option<Symbol>,
+    /// The signature of `start!`, once the host is resolved.
+    start_signature: Option<h::SignatureDecl>,
     /// The pure definition that may write: `dbg`, in a build with `--debug`.
     pub dbg_shown: Option<Symbol>,
     /// The types the host exports without their constructors.
+    #[serde(serialize_with = "crate::sorted::set")]
     pub opaque: HashSet<Symbol>,
     /// What a program may call without looking at the `Result`: `dbg`, which
     /// returns its argument.
@@ -28,38 +32,51 @@ pub struct HostIds {
 }
 
 impl HostIds {
-    #[must_use]
-    pub fn find_in(program: &LoadedProgram) -> Self {
-        let types = &program.module(program.host).public.types;
-        let dbg = ["dbg_shown", "dbg_hidden"];
+    pub(crate) fn find_in(program: &Modules<'_>, host: ModuleId) -> Self {
+        let types = &program.module(host).public.types;
+        let find = |name| find_value(program, host, name);
         Self {
-            start: find_value(program, "start!"),
-            dbg_shown: find_value(program, "dbg_shown"),
+            start: find("start!"),
+            start_signature: None,
+            dbg_shown: find("dbg_shown"),
             opaque: types
                 .values()
                 .filter(|exported| exported.constructors.is_empty())
                 .map(|exported| exported.canonical)
                 .collect(),
-            ignorable: dbg
+            ignorable: ["dbg_shown", "dbg_hidden"]
                 .into_iter()
-                .filter_map(|name| find_value(program, name))
+                .filter_map(find)
                 .collect(),
         }
+    }
+
+    /// Those of the host `program` was resolved from `loaded` with.
+    pub(crate) fn resolved_in(loaded: &LoadedProgram, program: &h::Program) -> Self {
+        let mut host = Self::find_in(&loaded.view(), loaded.host);
+        host.note_start(program);
+        host
+    }
+
+    /// Keep what the resolved host says of `start!`.
+    pub(crate) fn note_start(&mut self, host: &h::Program) {
+        let mut items = host.modules.iter().flat_map(|module| &module.items);
+        self.start_signature = items.find_map(|item| match item {
+            h::Item::Signature(signature) if Some(signature.name) == self.start => {
+                Some(signature.clone())
+            }
+            _ => None,
+        });
     }
 
     /// The type `start!` takes a `main!` at, as a signature of `name`.
     pub(crate) fn main_signature(
         &self,
-        program: &h::Program,
         span: Span,
         name: Symbol,
         spelling: Symbol,
     ) -> Option<h::Item> {
-        let mut items = program.modules.iter().flat_map(|module| &module.items);
-        let start = items.find_map(|item| match item {
-            h::Item::Signature(signature) if Some(signature.name) == self.start => Some(signature),
-            _ => None,
-        })?;
+        let start = self.start_signature.as_ref()?;
         let [h::Type::Function(parameters, arrow, result)] = start.parameters.as_slice() else {
             return None;
         };
@@ -96,9 +113,7 @@ pub(crate) fn sign_main(mut program: h::Program, cx: &Context, main: Option<&Mai
     let (false, Some(span), Some(spelling)) = (signed, written, cx.symbols.find("main!")) else {
         return program;
     };
-    let signature = cx
-        .host()
-        .main_signature(&program, span, main.symbol, spelling);
+    let signature = cx.host().main_signature(span, main.symbol, spelling);
     if let Some(module) = program
         .modules
         .iter_mut()
@@ -243,11 +258,10 @@ impl Main {
     }
 }
 
-/// The definition the host's own module calls `name`.
-pub(crate) fn find_value(program: &LoadedProgram, name: &str) -> Option<Symbol> {
+/// The definition that `host`'s own module calls `name`.
+pub(crate) fn find_value(program: &Modules<'_>, host: ModuleId, name: &str) -> Option<Symbol> {
     let name = program.symbols.find(name)?;
-    let host = program.module(program.host);
-    host.scope.values.get(&name).copied()
+    program.module(host).scope.values.get(&name).copied()
 }
 
 #[cfg(test)]
