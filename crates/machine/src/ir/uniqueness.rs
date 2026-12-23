@@ -871,12 +871,15 @@ impl<'a> Walk<'a> {
     }
 
     /// The first instruction with no write to any buffer between it and
-    /// the one `at`. Taking and giving up a claim writes no buffer.
+    /// the one `at`. Taking and giving up a claim writes no buffer, and a
+    /// write in the other arm of a branch around `at` is not between them.
     fn unwritten_from(&self, at: usize) -> usize {
+        let path = self.ops[at].site.path;
         self.ops[..at]
             .iter()
             .rposition(|instruction| {
                 is_buffer_read_barrier(instruction.op)
+                    && !self.exclusive(instruction.site.path, path)
                     && !matches!(instruction.op, Op::Claim { .. } | Op::Release { .. })
             })
             .map_or(0, |previous| previous + 1)
@@ -1170,8 +1173,9 @@ impl<'a> Walk<'a> {
 }
 
 const fn is_buffer_read_barrier(op: Op) -> bool {
-    // The walk visits both arms, so a write in either is a barrier. A loop
-    // is a barrier even before its first instruction, which can run again.
+    // The walk visits both arms, so a write in either is a barrier past the
+    // branch. A loop is a barrier even before its first instruction, which
+    // can run again.
     !matches!(
         op,
         Op::Constant { .. }
