@@ -155,7 +155,7 @@ impl FunctionWalk<'_> {
 
     /// What `value` is a known number less than, and that number: `value`
     /// itself and nought where it is not such a difference.
-    fn less_constant(&self, value: Var) -> (Var, u64) {
+    pub(super) fn less_constant(&self, value: Var) -> (Var, u64) {
         let source = self.grid_source(value);
         if let Some(Defined::Operation(Operation::Monus, base, taken)) = self.defined[source]
             && let Some(less) = self.exact[taken].and_then(|n| u64::try_from(n).ok())
