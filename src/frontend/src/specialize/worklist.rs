@@ -391,8 +391,8 @@ mod tests {
             "error: this code triggers a compiler bug
  --> examples/utilities.fn:5:1
   |
-5 | mapped = [1, 2, 3].map(|n| increment(n))
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+5 | mapped = [1, 2, 3].map(increment)
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: a called definition is missing
   = help: report the bug with the program that triggers it"

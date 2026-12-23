@@ -278,7 +278,7 @@ first_change(tz, now, low, high) -> (
 
 # What an opened file holds, and the file closed.
 contents! : Result(InputFile, OpenError) => Result(List(U8), TzifError)
-contents!(Ok(file)) -> close_after!(file, |input| input.read_all!()).set_error(Unread)
+contents!(Ok(file)) -> close_after!(file, .read_all!()).set_error(Unread)
 contents!(Error(error)) -> Error(Unreadable(error))
 
 # Reading TZif ---------------------------------------------------------------
@@ -301,7 +301,7 @@ parse_tzif(bytes) -> (
 header : List(U8) -> Result((U8, Counts, List(U8)), [Malformed])
 header(['T', 'Z', 'i', 'f', version, *rest]) if version == 0 | version >= '2' then (
   after_unused = rest.drop(15)
-  counts = after_unused.keep(24).blocks(4).complete.map(|word| big_endian(word))
+  counts = after_unused.keep(24).blocks(4).complete.map(big_endian)
   counts is [isut, isstd, leap, time, kinds, chars] else return Error(Malformed)
   kinds >= 1 & (isut == 0 | isut == kinds) & (isstd == 0 | isstd == kinds) else return Error(Malformed)
   Ok((version, {isut, isstd, leap, time, kinds, chars}, after_unused.drop(24)))
@@ -316,7 +316,7 @@ block_size(c, width) -> c.time * width + c.time + c.kinds * 6 + c.chars + c.leap
 block : (List(U8), Counts, Nat) -> Result((Tzif, List(U8)), [Malformed])
 block(bytes, c, width) -> (
   bytes.size() >= block_size(c, width) else return Error(Malformed)
-  times = bytes.keep(c.time * width).blocks(width).complete.map(|word| signed(word))
+  times = bytes.keep(c.time * width).blocks(width).complete.map(signed)
   after_times = bytes.drop(c.time * width)
   indices = after_times.keep(c.time).map(U8.to_nat)
   after_indices = after_times.drop(c.time)

@@ -66,7 +66,7 @@ served!(files, name) -> (
 )
 
 contents! : (Files, Str) => Result(List(U8), IoError)
-contents!(files, name) -> close_after!(files.open!(name)?, |file| file.read_all!())
+contents!(files, name) -> close_after!(files.open!(name)?, .read_all!())
 
 found : (Str, Result(List(U8), IoError)) -> Response
 found(name, Ok(body)) -> bytes(200, content_type(name), body)

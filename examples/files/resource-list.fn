@@ -52,7 +52,7 @@ second!(Error(_), a) -> (
   1
 )
 second!(Ok(b), a) -> (
-  files = [a].concat([b]).reverse()
+  files = [a].append(b).reverse()
   remaining = close_head!(files.concat([]))
   length = remaining.size()
   inspect_all!(remaining)

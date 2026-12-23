@@ -935,7 +935,7 @@ corrected(start, end_date, time, end_nanoseconds, direction, correction, most) -
   middle = shifted(end_date, 0, direction.neg() * Int.of_nat(correction)).ok_or(end_date)
   moment = DateTime(middle, time).to_zoned(start.time_zone).map(Zoned.timestamp).ok_or(start.timestamp)
   rest = end_nanoseconds - moment.to_unix_nanoseconds()
-  passed = direction * (rest.is_negative().select(-1, (rest == 0).select(0, 1))) == -1
+  passed = direction * rest.is_negative().select(-1, (rest == 0).select(0, 1)) == -1
   if passed & correction < most then corrected(start, end_date, time, end_nanoseconds, direction, correction + 1, most)
   else (middle, rest)
 )
