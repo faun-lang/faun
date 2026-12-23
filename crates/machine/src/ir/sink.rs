@@ -26,7 +26,7 @@ struct Plan {
 /// moves it into the outermost arm that reads it.
 const ROUNDS: usize = 4;
 
-pub(super) fn sink(p: &mut Program) {
+pub(crate) fn sink(p: &mut Program) {
     let mut bodies: Vec<_> = p.bodies().collect();
     for _ in 0..ROUNDS {
         let mut plan = Plan {

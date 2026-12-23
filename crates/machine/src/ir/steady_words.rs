@@ -20,18 +20,13 @@ use super::{Builder, Class, Exit, Op, Program, RegionId, ValueId};
 /// from one conversion before the loop, for a target whose word is
 /// `word_bits` wide.
 #[must_use]
-pub(super) fn steady_words(source: Program, word_bits: u16) -> Program {
-    let found = Found::of(&source, word_bits);
+pub(super) fn steady_words(source: &Program, word_bits: u16) -> Option<Program> {
+    let found = Found::of(source, word_bits);
     if found.loops.is_empty() {
-        return source;
+        return None;
     }
-    rewrite::rebuild(
-        &source,
-        &mut SteadyWords {
-            found,
-            words: HashMap::default(),
-        },
-    )
+    let words = HashMap::default();
+    Some(rewrite::rebuild(source, &mut SteadyWords { found, words }))
 }
 
 #[derive(Default)]

@@ -107,9 +107,8 @@ fn programs_in(folder: &str) -> Vec<PathBuf> {
 fn counts_after_every_pass() {
     let counted = Counted::of(TOTAL);
     let passes: Vec<&str> = counted.0.iter().map(|(pass, _)| *pass).collect();
-    let expected = faun_machine::MACHINE_PASSES
-        .into_iter()
-        .chain(faun_machine::targets::PREPARATION_PASSES)
+    let expected = faun_machine::pass_names()
+        .chain(faun_machine::targets::pass_names())
         .collect::<Vec<_>>();
     assert_eq!(passes, expected);
     assert!(counted.after("lower", "instructions") > 0);

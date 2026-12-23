@@ -38,7 +38,7 @@ enum Expression {
     Truncate(barb::float::Format, ValueId),
 }
 
-pub(super) fn common(mut program: Program) -> Program {
+pub(crate) fn common(mut program: Program) -> Program {
     let mut pass = Common {
         canonical: (0..program.values_count()).map(ValueId::at).collect(),
         replacements: rewrite::Replacements::default(),

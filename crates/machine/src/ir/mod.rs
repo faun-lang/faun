@@ -145,6 +145,7 @@ pub use choices::choose;
 pub(crate) use choices::choose_if_needed;
 pub(crate) use claims::insert as insert_claims;
 pub use claims::place as place_claims;
+pub(crate) use common::common;
 pub use contract::{Contract, Effects, Frequency, Passing};
 pub(crate) use counters::bases::hoist_bases;
 pub use counters::counters;
@@ -174,7 +175,8 @@ pub use model::{
     Terminator, Type, TypeId, ValueId, Width, WordWidth,
 };
 pub(crate) use optimize::{
-    Optimization, optimize_lowering, optimize_runtime, prune_runtime, settle_constants,
+    Lowered, Optimization, Pass, optimize_lowering, pass_names, report_unused, rewritten, run,
+    settle_constants, swept,
 };
 pub use optimize::{optimize, optimize_lowered};
 pub use pretty::{Detail, Rendering};
@@ -187,10 +189,13 @@ pub use rotate::rotate;
 pub use selects::expand_selects;
 pub use shifts::RegisterShifts;
 pub(crate) use shifts::expand_shifts;
+pub(crate) use simplify::simplify;
+pub(crate) use sink::sink;
 pub use split::split;
 pub(crate) use split::split_owned;
 pub use steady::steady;
 pub(crate) use steady::steady_if_needed;
+pub(crate) use unread_params::unread_params;
 pub use validate::validate;
 pub(crate) use validate::validate_between_passes;
 

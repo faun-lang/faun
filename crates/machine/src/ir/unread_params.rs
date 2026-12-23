@@ -27,7 +27,7 @@ use super::{Builder, Class, FunctionId, Op, Program, RegionId, ValueId};
 
 /// `source` without the parameters nothing reads, if it has any.
 #[must_use]
-pub(super) fn unread_params(source: &Program) -> Option<Program> {
+pub(crate) fn unread_params(source: &Program) -> Option<Program> {
     let read = Read::of(source);
     let functions: HashMap<FunctionId, Vec<bool>> = source
         .functions

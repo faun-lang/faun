@@ -8,7 +8,7 @@ pub mod bytes;
 pub mod code;
 mod prepare;
 
-pub use prepare::PREPARATION_PASSES;
+pub use prepare::pass_names;
 pub(crate) use prepare::prepare_watching;
 
 use std::fmt;
@@ -293,7 +293,7 @@ pub trait Target: fmt::Debug {
         prepare_watching(self, program, None, None, None)
     }
 
-    /// [`Self::prepare`], passing each of [`PREPARATION_PASSES`] and the
+    /// [`Self::prepare`], passing the name of each of [`pass_names`] and the
     /// program it produced to `watch`. This materializes whole-program
     /// snapshots where normal preparation uses function-local buffers.
     ///
