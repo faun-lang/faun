@@ -5,9 +5,9 @@
 //! `<case>/` with entry `main.fn` for a case that needs more than one module.
 //! `<case>.err` contains its whole standard error, verbatim, so a diagnostic
 //! that loses its place, its caret or its help fails. The cases that are not
-//! Faun's syntax are in `tests/refused_syntax/`, since the tree-sitter grammar
-//! must parse every other program in the repository. Those in `tests/warned/`
-//! are accepted, with warnings.
+//! Faun's syntax are in `tests/refused_syntax/`, since faun-lang/tree-sitter-faun
+//! parses every other program here each night. Those in `tests/warned/` are
+//! accepted, with warnings.
 //!
 //! `just bless` rewrites every `.err` from the current output; review the
 //! diff, since that review is why they are kept. Each case is its own test,
