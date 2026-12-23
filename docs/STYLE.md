@@ -48,7 +48,9 @@ debugging call `dbg` stays short so it is easy to add and remove.
 unit clear at the call site. Use standard symbols in output, as in `250ms`.
 
 **Name related operations together.** Keep the same verb for the same
-choice and the same ending for the same rule.
+choice and the same ending for the same rule. Keep the shared part of a
+name visible, as in `range` and `range_from`, or `is_ascii_letter` and
+`is_ascii_digit`.
 
 | Rule                        | Keep               | Drop               |
 | --------------------------- | ------------------ | ------------------ |
@@ -220,13 +222,18 @@ order matters, such as `Str.concat`, to show which argument comes first.
 - **Name the error and when it occurs.** "Returns the first element, or
   `Error(Empty)` when the list is empty." Where possible, show both outcomes
   in adjacent `expect` lines.
-- **Name parameters by role,** since a signature shows only types.
+- **Name parameters by role,** since a signature shows only types. If a
+  parameter shares a name with a method, qualify the method in prose.
+  In the docs for `List.keep`, `count` is the parameter and `List.count`
+  links to the method.
 - **Say what is returned, not how.** No running time, algorithm or copying:
   the compiler chooses, so such a claim is often untrue. Keep what a program
   can observe, such as a stable sort.
-- **State the choices a caller cannot infer.** Give units, bounds,
-  tie-breaking and rounding rules. For callbacks, say in which order they
-  run, when they stop and what happens to errors.
+- **State the choices a caller cannot infer.** Give units in the summary
+  when related operations count different things, as `Str.size` and
+  `Str.pad_end` do. State bounds, tie-breaking and rounding rules. For
+  callbacks, say in which order they run, when they stop and what happens
+  to errors.
 - **A note for maintainers goes below the signature.**
 - **Stand alone.** Describe Faun as it is, not its history, nor by another
   language's name for a thing.
