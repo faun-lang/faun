@@ -209,7 +209,7 @@ const KERNELS: [Kernel; 8] = [
     kernel("glide", 4, 201_869),
     kernel("move", 83, 324_661),
     kernel("rand", 90, 420_969),
-    kernel("touch", 16, 128_425),
+    kernel("touch", 16, 128_842),
 ];
 
 #[derive(Debug, PartialEq, Eq)]
