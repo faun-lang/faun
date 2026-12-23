@@ -13,34 +13,56 @@ export {Mixer, mixer_seeded, mixer_finish}
 Mixer : U64.(
   # Returns the hasher with the word fed to it.
   write_u64 : (Mixer, U64) -> Mixer
-  write_u64(Mixer(state), word) -> Mixer(state.xor(word).mul(0x100000001b3))
+  write_u64(Mixer(state), word) -> Mixer((state ^ word) * odd)
 
   expect mixer_finish(mixer_seeded(0).write_u64(1).write_u64(2)) != mixer_finish(mixer_seeded(0).write_u64(2).write_u64(1))
 
-  # Returns the hasher with the byte string fed to it: its length, then its
-  # bytes.
+  # Returns the hasher with the byte string fed to it: its bytes, then how
+  # many there are.
   #
-  # Feeding the count first makes two byte strings written in sequence hash
-  # apart from one string holding both.
+  # Feeding the count makes two byte strings written in sequence hash apart
+  # from one string containing both.
   write_bytes : (Mixer, List(U8)) -> Mixer
-  write_bytes(mixer, bytes) ->
-    bytes.fold(
-      write_u64(mixer, U64.wrap(bytes.size())),
-      |fed, byte| write_u64(fed, U64.wrap(byte.to_nat())),
-    )
+  write_bytes(mixer, bytes) -> write_words(mixer, bytes).write_u64(U64.wrap(bytes.size()))
 
   expect mixer_finish(mixer_seeded(0).write_bytes([1]).write_bytes([2])) != mixer_finish(mixer_seeded(0).write_bytes([1, 2]))
 )
+
+# The multiplier of MurmurHash64A. A product's high bits depend on every bit of
+# the word, so they are what is folded into the next word and what a digest's
+# low bits are.
+odd : U64
+odd = 0xc6a4a7935bd1e995
+
+# Feeds the bytes eight at a time, and the last few as one word.
+write_words : (Mixer, List(U8)) -> Mixer
+write_words(mixer, bytes) if bytes.size() >= 8 then (
+  word = half(bytes) | (half(bytes.drop(4)) << 32)
+  write_words(folded(mixer.write_u64(word)), bytes.drop(8))
+)
+write_words(mixer, bytes) -> (
+  (first, last) = if bytes.size() >= 4 then (half(bytes), bytes.drop(4)) else (0, bytes)
+  folded(mixer.write_u64(last.fold(first, |word, byte| (word << 8) | U64.of_u8(byte))))
+)
+
+# The word of the first four bytes.
+half : List(U8) -> U64
+half(bytes) -> (
+  byte = |at| bytes.get(at).ok_or(0)
+  U64.of_u32(U32.of_le_bytes(byte(0), byte(1), byte(2), byte(3)))
+)
+
+folded : Mixer -> Mixer
+folded(Mixer(state)) -> Mixer(state ^ (state >> 32))
 
 # Returns the hasher that hashing under a seed begins from.
 #
 # An unseeded map's seed is 0.
 mixer_seeded : U64 -> Mixer
-mixer_seeded(seed) -> Mixer(seed.xor(0xcbf29ce484222325).mul(0x100000001b3))
+mixer_seeded(seed) -> Mixer((seed ^ 0xcbf29ce484222325) * odd)
 expect mixer_finish(mixer_seeded(0)) != mixer_finish(mixer_seeded(1))
 
-# Returns the hasher's digest, with the state's high bits folded into its low
-# bits.
+# Returns the hasher's digest, whose low bits are the state's high half.
 mixer_finish : Mixer -> U64
-mixer_finish(Mixer(state)) -> state.xor(state.shift_right(32))
-expect mixer_finish(Mixer(0x100000000)) == 0x100000001
+mixer_finish(Mixer(state)) -> state.rotate_left(32)
+expect mixer_finish(Mixer(0x100000000)) == 1
