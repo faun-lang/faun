@@ -14,274 +14,57 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const ECHO_ONCE: &str =
-    "import std.host {TcpListener, TcpStream, Ip, BindError, AcceptError, ReceiveError}
-
-         main!(host) -> (
-           args = host.args!()
-           port = Nat.from_utf8(args.get(1).ok_or([])).try_map(|n| U16.from_nat(n)).ok_or(0)
-           bound = host.listen.bind!({ip: Ip.loopback, port})
-           status = served!(bound)
-           host.exit!(status)
-         )
-
-         served! : Result(TcpListener, BindError) => U8
-         served!(Error(_)) -> 1
-         served!(Ok(listener)) -> (
-           accepted = listener.accept!()
-           echoed = echo!(accepted)
-           closed = listener.close!()
-           echoed
-         )
-
-         echo! : Result(TcpStream, AcceptError) => U8
-         echo!(Error(_)) -> 2
-         echo!(Ok(stream)) -> (
-           got = stream.read_some!(1024)
-           replied = reply!(stream, got)
-           closed = stream.close!()
-           replied
-         )
-
-         reply! : (TcpStream, Result([Data(List(U8)), End], ReceiveError)) => U8
-         reply!(stream, Ok(Data(bytes))) -> (
-           sent = stream.write!(bytes)
-           sent.is_ok().select(0, 3)
-         )
-         reply!(_, _) -> 4";
-
-const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError}
-         import poller {Poller, Source.*, Event.*, Next.*}
-
-         Step : [Listening, Reading, Echoing]
-
-         main!(host) -> (
-           args = host.args!()
-           port = Nat.from_utf8(args.get(1).ok_or([])).try_map(|n| U16.from_nat(n)).ok_or(0)
-           bound = host.listen.bind!({ip: Ip.loopback, port})
-           polling = Poller.open!(host)
-           status = start!(bound, polling)
-           host.exit!(status)
-         )
-
-         start! : (Result(TcpListener, BindError), Result(Poller(Step), WatchError)) => U8
-         start!(Ok(listener), Ok(poller)) -> (
-           watching = poller.add!(Accept(listener, Listening))
-           served = serve!(Running(watching))
-           served
-         )
-         start!(Ok(listener), Error(_)) -> (
-           closed = listener.close!()
-           1
-         )
-         start!(Error(_), Ok(poller)) -> (
-           closed = poller.close!()
-           1
-         )
-         start!(Error(_), Error(_)) -> 1
-
-         Turn : [Running(Poller(Step)), Stopped(U8)]
-
-         serve! : Turn => U8
-         serve!(Stopped(status)) -> status
-         serve!(Running(poller)) -> (
-           event = poller.wait!()
-           next = step!(event)
-           serve!(next)
-         )
-
-         within : Duration
-         within = Duration.of_seconds(1)
-
-         step! : Next(Step) => Turn
-         step!(Empty(poller)) -> (
-           closed = poller.close!()
-           Stopped(0)
-         )
-         step!(Fired(poller, Accepted(listener, Ok(stream), _))) -> (
-           again = poller.add!(Accept(listener, Listening))
-           reading = again.add!(Receive(stream, 4096, within, Reading))
-           Running(reading)
-         )
-         step!(Fired(poller, Accepted(listener, Error(_), _))) -> (
-           again = poller.add!(Accept(listener, Listening))
-           Running(again)
-         )
-         step!(Fired(poller, Received(stream, Ok(Data(bytes)), _))) -> (
-           echoing = poller.add!(Send(stream, bytes, within, Echoing))
-           Running(echoing)
-         )
-         step!(Fired(poller, Received(stream, _, _))) -> (
-           closed = stream.close!()
-           Running(poller)
-         )
-         step!(Fired(poller, Sent(stream, Ok(_), _))) -> (
-           reading = poller.add!(Receive(stream, 4096, within, Reading))
-           Running(reading)
-         )
-         step!(Fired(poller, Sent(stream, Error(_), _))) -> (
-           closed = stream.close!()
-           Running(poller)
-         )
-         step!(Fired(poller, Timer(_))) -> Running(poller)
-         step!(Fired(poller, WindowChanged(_))) -> Running(poller)
-         step!(Fired(poller, Interrupted(_, _))) -> Running(poller)";
-
-const TIMER: &str = "import std.host {Monotonic, Instant, WatchError, TcpStream, TcpListener}
-         import poller {Poller, Source.*, Event.*, Next.*}
-
-         main!(host) -> (
-           polling = Poller.open!(host)
-           status = timed!(host.monotonic, polling)
-           host.exit!(status)
-         )
-
-         timed! : (Monotonic, Result(Poller({}), WatchError)) => U8
-         timed!(_, Error(_)) -> 1
-         timed!(clock, Ok(poller)) -> (
-           start = clock.now!()
-           waiting = poller.add!(After(Duration.of_milliseconds(30), {}))
-           fired = waiting.wait!()
-           now = clock.now!()
-           emptied!(fired, now.since(start) >= Duration.of_milliseconds(30))
-         )
-
-         emptied! : (Next({}), Bool) => U8
-         emptied!(Fired(poller, Timer(_)), True) -> (
-           next = poller.wait!()
-           ended!(next)
-         )
-         emptied!(Fired(poller, event), _) -> (
-           dropped = dropped!(event)
-           closed = poller.close!()
-           2
-         )
-         emptied!(Empty(poller), _) -> (
-           closed = poller.close!()
-           3
-         )
-
-         ended! : Next({}) => U8
-         ended!(Empty(poller)) -> (
-           closed = poller.close!()
-           0
-         )
-         ended!(Fired(poller, event)) -> (
-           dropped = dropped!(event)
-           closed = poller.close!()
-           4
-         )
-
-         # Whatever an event no test expects holds, closed.
-         dropped! : Event({}) => {}
-         dropped!(Accepted(listener, Ok(stream), _)) -> (
-           a = stream.close!()
-           b = listener.close!()
-           {}
-         )
-         dropped!(Accepted(listener, Error(_), _)) -> (
-           a = listener.close!()
-           {}
-         )
-         dropped!(Received(stream, _, _)) -> (
-           a = stream.close!()
-           {}
-         )
-         dropped!(Sent(stream, _, _)) -> (
-           a = stream.close!()
-           {}
-         )
-         dropped!(Timer(_)) -> {}
-         dropped!(WindowChanged(_)) -> {}
-         dropped!(Interrupted(_, _)) -> {}";
-
 /// Accepts each connection without the poller, and then waits on it with the one
 /// poller.
-const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptError}
+const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip}
          import poller {Poller, Source.*, Event.*, Next.*}
 
          main!(host) -> (
-           args = host.args!()
-           port = Nat.from_utf8(args.get(1).ok_or([])).try_map(|n| U16.from_nat(n)).ok_or(0)
-           bound = host.listen.bind!({ip: Ip.loopback, port})
-           opened = Poller.open!(host)
-           ready!(host, bound, opened)
-         )
-
-         ready! : (Host, Result(TcpListener, b), Result(Poller({}), w)) => []
-         ready!(host, Ok(listener), Ok(poller)) -> (
-           served = serve!(listener, poller, 100)
-           _ = served.close!()
+           port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)
+           host.listeners.open!({ip: Ip.loopback, port}) is Ok(listener) else return host.exit!(1)
+           Poller.open!(host.watchers, host.monotonic_clock) is (
+             Ok(poller) then (
+               served = serve!(listener, poller, 100)
+               _ = served.close!()
+             )
+             Error(_) then {}
+           )
            _ = listener.close!()
            host.exit!(0)
          )
-         ready!(host, Ok(listener), Error(_)) -> (
-           _ = listener.close!()
-           host.exit!(1)
-         )
-         ready!(host, Error(_), Ok(poller)) -> (
-           _ = poller.close!()
-           host.exit!(1)
-         )
-         ready!(host, Error(_), Error(_)) -> host.exit!(1)
 
          serve! : (TcpListener, Poller({}), Nat) => Poller({})
          serve!(_, poller, 0) -> poller
-         serve!(listener, poller, left) -> (
-           accepted = listener.accept!()
-           next = taken!(poller, accepted)
-           serve!(listener, next, left - 1)
+         serve!(listener, poller, left) -> listener.accept!() is (
+           Ok(stream) then serve!(listener, echoed!(poller, stream), left - 1)
+           Error(_) then poller
          )
 
-         taken! : (Poller({}), Result(TcpStream, AcceptError)) => Poller({})
-         taken!(poller, Error(_)) -> poller
-         taken!(poller, Ok(stream)) -> (
-           waiting = poller.add!(Receive(stream, 64, Duration.of_seconds(5), {}))
-           next = waiting.wait!()
-           echoed!(next)
-         )
+         echoed! : (Poller({}), TcpStream) => Poller({})
+         echoed!(poller, stream) -> poller.watch!(stream) is (
+           (watching, Ok(watched)) then watching.add!(Receive(watched, [], 64, Duration.of_seconds(5), {})).wait!() is (
+             Fired(next, Received(received, bytes, _, _)) then (
+               _ = received.write_some!(bytes)
+               _ = received.close!()
+               next
+             )
+             Fired(next, event) then (
+               event.close!()
+               next
+             )
+             Empty(next) then next
+           )
+           (watching, Error(_)) then watching
+         )";
 
-         echoed! : Next({}) => Poller({})
-         echoed!(Fired(poller, Received(stream, Ok(Data(bytes)), _))) -> (
-           _ = stream.write!(bytes)
-           _ = stream.close!()
-           poller
-         )
-         echoed!(Fired(poller, Received(stream, _, _))) -> (
-           _ = stream.close!()
-           poller
-         )
-         echoed!(Fired(poller, Sent(stream, _, _))) -> (
-           _ = stream.close!()
-           poller
-         )
-         echoed!(Fired(poller, Accepted(listener, Ok(stream), _))) -> (
-           _ = listener.close!()
-           _ = stream.close!()
-           poller
-         )
-         echoed!(Fired(poller, Accepted(listener, Error(_), _))) -> (
-           _ = listener.close!()
-           poller
-         )
-         echoed!(Fired(poller, Timer(_))) -> poller
-         echoed!(Fired(poller, WindowChanged(_))) -> poller
-         echoed!(Fired(poller, Interrupted(_, _))) -> poller
-         echoed!(Empty(poller)) -> poller";
-
-const MAP_CONNECTION: &str = r#"import std.host {TcpListener, TcpStream, BindError, AcceptError, Reader, Ip}
+const MAP_CONNECTION: &str = r#"import std.host {TcpListener, TcpStream, AcceptError, Reader, Ip}
 
         main!(host) -> (
-          port = Nat.from_utf8(host.args!().get(1).ok_or([])).try_map(|n| U16.from_nat(n)).ok_or(0)
-          host.exit!(served!(host.listen.bind!({ip: Ip.loopback, port})))
-        )
-
-        served! : Result(TcpListener, BindError) => U8
-        served!(Error(_)) -> 1
-        served!(Ok(listener)) -> (
+          port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)
+          host.listeners.open!({ip: Ip.loopback, port}) is Ok(listener) else return host.exit!(1)
           status = answered!(listener.accept!())
           _ = listener.close!()
-          status
+          host.exit!(status)
         )
 
         answered! : Result(TcpStream, AcceptError) => U8
@@ -322,6 +105,14 @@ impl Server {
             std::thread::sleep(Duration::from_millis(10));
         }
         Self(child)
+    }
+
+    fn interrupt(&self) {
+        let interrupted = Command::new("kill")
+            .args(["-INT", &self.0.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(interrupted.success());
     }
 }
 
@@ -374,21 +165,48 @@ fn connect_once_listening(port: u16) -> TcpStream {
     panic!("the server listens");
 }
 
+fn run_program(name: &str, input: &[u8]) -> Ran {
+    let program = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/network")
+        .join(name);
+    support::faun(&["run"], &program, &[], input)
+}
+
 #[test]
-fn blocking_server_echoes() {
-    let package = support::Package::new("echo-once", ECHO_ONCE);
-    let program = build_program(&package);
-    let port = find_free_port();
-    let mut child = Command::new(&program)
-        .arg(port.to_string())
-        .spawn()
-        .unwrap();
-    let mut stream = connect_once_listening(port);
-    stream.write_all(b"hello, faun").unwrap();
-    let mut echoed = Vec::new();
-    stream.read_to_end(&mut echoed).unwrap();
-    assert_eq!(echoed, b"hello, faun");
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+fn blocking_sockets_exchange() {
+    let ran = run_program("loopback.fn", b"");
+    let has_version_six = TcpListener::bind("[::]:0").is_ok();
+    assert_eq!(
+        ran.stdout,
+        format!(
+            "streams Ok({{}}) Ok({{}}) Ok(\"one two;\") Ok({{}}) True Ok(End)\n\
+             refused Refused\n\
+             datagrams Ok({{}}) Ok({{}}) Ok([104, 101, 108, 108, 111]) True Ok([])\n\
+             version six {}\n",
+            if has_version_six { "True" } else { "none" }
+        ),
+        "{}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn poller_waits_for_each_source() {
+    let ran = run_program("polling.fn", b"hey");
+    assert_eq!(
+        ran.stdout,
+        "timers: never Error(Cancelled);soon Ok({});late Ok({}); True\n\
+         unused: nothing\n\
+         refused: nobody Refused;\n\
+         datagrams: Ok({}) self Ok([1, 2]);\n\
+         ended: Ok({}) [1, 2, 3] Ok({});then [1, 2, 3] Error(End);later Ok({});\n\
+         silent: receive [7] Error(TimedOut);\n\
+         cancelled: Error(Cancelled) Ok(1);again [7, 8] Ok({});\n\
+         both ways: [True, True]\n\
+         input: input [104, 101, 121] Error(End)\n",
+        "{}",
+        ran.stderr
+    );
 }
 
 /// A connection is answered line by line: a greeting through a reader, then
@@ -420,35 +238,124 @@ fn blocking_server_maps_lines() {
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
-#[test]
-fn poller_drops_idle_client() {
-    let package = with_poller("echo-many", ECHO_MANY);
-    let program = build_program(&package);
+struct Echo {
+    server: Server,
+    port: u16,
+    _built: support::BuiltExamples,
+}
+
+/// The poller's `echo` example, which may open `most` descriptors.
+fn start_echo(most: u32) -> Echo {
+    let built = support::BuiltExamples::new("poller", &["echo"]);
     let port = find_free_port();
-    let directory = program.parent().unwrap().to_owned();
-    let _server = Server::start(&program, &[port.to_string()], &directory, port);
-    let mut idle = connect(port);
-    let mut clients: Vec<_> = (0..20).map(|_| connect(port)).collect();
+    let limited = format!("ulimit -n {most}; exec \"$0\" \"$@\"");
+    let server = Server::start(
+        Path::new("/bin/sh"),
+        &[
+            "-c".to_owned(),
+            limited,
+            built.0.join("echo").display().to_string(),
+            port.to_string(),
+        ],
+        &std::env::temp_dir(),
+        port,
+    );
+    Echo {
+        server,
+        port,
+        _built: built,
+    }
+}
+
+fn assert_echoes(client: &mut TcpStream, sent: &str) {
+    client.write_all(sent.as_bytes()).unwrap();
+    let mut echoed = vec![0; sent.len()];
+    client.read_exact(&mut echoed).unwrap();
+    assert_eq!(echoed, sent.as_bytes());
+}
+
+#[test]
+fn echo_serves_many_clients() {
+    let echo = start_echo(256);
+    let mut clients: Vec<_> = (0..20).map(|_| connect(echo.port)).collect();
     for round in ["first", "second"] {
         for (at, client) in clients.iter_mut().enumerate() {
-            client
-                .write_all(format!("{round} {at}").as_bytes())
-                .unwrap();
-        }
-        for (at, client) in clients.iter_mut().enumerate() {
-            let mut answer = [0; 64];
-            let read = client.read(&mut answer).unwrap();
-            assert_eq!(&answer[..read], format!("{round} {at}").as_bytes());
+            assert_echoes(client, &format!("{round} {at}"));
         }
     }
+}
+
+/// A client that reads nothing at first leaves the server with writes that the
+/// system takes only part of.
+#[test]
+fn echo_sends_every_byte() {
+    let echo = start_echo(256);
+    let sent: Vec<u8> = (0..8_000_000_u32)
+        .map(|at| ((at / 251) ^ at).to_le_bytes()[0])
+        .collect();
+    let mut client = connect(echo.port);
+    let mut writer = client.try_clone().unwrap();
+    let written = sent.clone();
+    let writing = std::thread::spawn(move || {
+        writer.write_all(&written).unwrap();
+        writer.shutdown(std::net::Shutdown::Write).unwrap();
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let mut echoed = Vec::new();
+    client.read_to_end(&mut echoed).unwrap();
+    writing.join().unwrap();
+    assert!(echoed == sent, "{} bytes came back", echoed.len());
+}
+
+/// Clients whose sockets are always ready keep no other waiting, nor a request to
+/// stop.
+#[test]
+fn busy_clients_starve_nothing() {
+    let mut echo = start_echo(256);
+    for _ in 0..4 {
+        let mut writer = connect(echo.port);
+        let mut reader = writer.try_clone().unwrap();
+        std::thread::spawn(move || while writer.write_all(&[7; 4096]).is_ok() {});
+        std::thread::spawn(move || {
+            let mut bytes = vec![0; 1 << 16];
+            while reader.read(&mut bytes).is_ok_and(|count| count > 0) {}
+        });
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let mut quiet = connect(echo.port);
     let started = Instant::now();
-    let mut nothing = [0; 8];
-    assert_eq!(
-        idle.read(&mut nothing).unwrap(),
-        0,
-        "the idle connection is closed"
-    );
-    assert!(started.elapsed() < Duration::from_secs(3));
+    for _ in 0..10 {
+        assert_echoes(&mut quiet, "hi");
+    }
+    assert!(started.elapsed() < Duration::from_secs(2));
+    echo.server.interrupt();
+    let started = Instant::now();
+    assert_eq!(echo.server.0.wait().unwrap().code(), Some(0));
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+/// A server with no descriptors left accepts again once some are closed.
+#[test]
+fn echo_outlasts_its_descriptors() {
+    let echo = start_echo(16);
+    let mut held: Vec<_> = (0..30).map(|_| connect(echo.port)).collect();
+    assert_echoes(&mut held[0], "still served");
+    std::thread::sleep(Duration::from_millis(300));
+    for client in &mut held {
+        end_and_wait(client);
+    }
+    assert_echoes(&mut connect(echo.port), "served again");
+}
+
+/// Ends what `client` sends, and waits for the server to close its side, so that
+/// the server has the descriptor again. Linux keeps a connection waiting that a
+/// server has no descriptor for, but macOS closes it.
+fn end_and_wait(client: &mut TcpStream) {
+    let _ = client.shutdown(std::net::Shutdown::Write);
+    match client.read(&mut [0]) {
+        Ok(count) => assert_eq!(count, 0, "the server sends nothing more"),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
+    }
 }
 
 struct Response {
@@ -538,14 +445,6 @@ fn site_serves_and_counts() {
         String::from_utf8(counted).unwrap(),
         "{\"requests\": 6, \"paths\": {\"/\": 1, \"/..\": 1, \"/hello/Jürgen\": 1, \"/missing\": 1, \"/stats\": 1, \"/style.css\": 1}}"
     );
-}
-
-#[test]
-fn timer_fires_on_time() {
-    let package = with_poller("timer", TIMER);
-    let program = build_program(&package);
-    let status = Command::new(&program).status().unwrap();
-    assert_eq!(status.code(), Some(0));
 }
 
 /// A socket's id is used again once it is closed, so a poller must tell its watcher

@@ -1,0 +1,19 @@
+# Using what must be closed.
+
+export {close_after!}
+
+# Passes the resource to the function, then closes the resource, whatever the
+# function returned. Returns the function's `Error` if it failed, and otherwise
+# the one from closing if that failed.
+#
+# The function can return early with `?`. It cannot close or return the
+# resource itself.
+close_after! : (r, r => Result(a, e)) => Result(a, e) where
+  r.close! : r => Result({}, e)
+close_after!(resource, use!) -> (
+  used = use!(resource)
+  closed = resource.close!()
+  value = used?
+  _ = closed?
+  Ok(value)
+)

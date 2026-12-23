@@ -1,0 +1,4 @@
+exponent(b) -> (c = b (d, e) = (c, c) d * e) expect exponent(1) == 1expect True
+operator(b) -> (c = b (d, e) = (c, c) d * e) x = = 3
+character(b) -> (c = b (d, e) = (c, c) d * e) @
+call(n) -> (c = half (n) c + = 1)

@@ -1,13 +1,11 @@
 # The standard streams and files, over what the system provides.
 
-import std {Succ}
-import shared.types {Chunk, Mode, OpenError, ReadError, LinesError, WriteError, CloseError}
+import shared.types {Chunk, ReadError, LinesError, WriteError}
 import shared.streams {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!}
 import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
-import system {open!}
-import calls {Handle, input, output, errors, longest_read, longest_append, outcome, opened, read_error, write_error, path, flags, rights, is_passing, open_error, close_error}
+import calls {input, output, errors, longest_read, longest_append, outcome, read_error, write_error}
 
-export {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
+export {Stdin.*, Stdout.*, Stderr.*, dbg_shown, room, without_writing, read_count}
 
 # The standard input stream.
 Stdin : [Stdin].(
@@ -17,7 +15,7 @@ Stdin : [Stdin].(
   read_some! : (Stdin, Nat) => Result(Chunk, ReadError)
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(_, count) -> (
-    (bytes, answer) = input.read!([], longest_read - (longest_read - count))
+    (bytes, answer) = input.read!([], count.min(longest_read))
     filled(bytes, outcome(answer).map_error(read_error))
   )
 
@@ -75,7 +73,7 @@ Stdout : [Stdout].(
 
   # Writes all of `bytes`.
   write! : (Stdout, List(U8)) => Result({}, WriteError)
-  write!(output, bytes) -> write_everything!(output, bytes)
+  write!(output, bytes) -> write_everything!(output, bytes, Stalled)
 
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
@@ -86,7 +84,7 @@ Stdout : [Stdout].(
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (Stdout, List(List(U8))) => Result({}, WriteError)
-  write_pieces!(output, pieces) -> write_every_piece!(output, pieces)
+  write_pieces!(output, pieces) -> write_every_piece!(output, pieces, Stalled)
 )
 
 # The standard error stream.
@@ -99,7 +97,7 @@ Stderr : [Stderr].(
 
   # Writes all of `bytes`.
   write! : (Stderr, List(U8)) => Result({}, WriteError)
-  write!(output, bytes) -> write_everything!(output, bytes)
+  write!(output, bytes) -> write_everything!(output, bytes, Stalled)
 
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
@@ -110,122 +108,7 @@ Stderr : [Stderr].(
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (Stderr, List(List(U8))) => Result({}, WriteError)
-  write_pieces!(output, pieces) -> write_every_piece!(output, pieces)
-)
-
-# The capability to open files under the working directory.
-Files : [Files].(
-  # Opens a file in the given mode. Use `/` to separate path components.
-  #
-  # An absolute path or a path that escapes the working directory through
-  # `..` or a link returns `Error(Escapes)`. Windows rejects all links. On
-  # macOS 15 the error may be `Error(Denied)`.
-  open! : (Files, Str, Mode) => Result(File, OpenError)
-  open!(_, name, mode) -> (
-    path = path(name)?
-    opening!(path, mode, 8)
-  )
-)
-
-# Open `path`, asking again, up to `tries` times, where the error is passing.
-opening! : (List(U8), Mode, Nat) => Result(File, OpenError)
-opening!(path, mode, tries) -> (
-  opening_again!(path, mode, tries, opened(open!(path, flags(mode), rights(mode))))
-)
-
-opening_again! : (List(U8), Mode, Nat, Result(Handle, Nat)) => Result(File, OpenError)
-opening_again!(_, _, _, Ok(handle)) -> Ok(File(handle))
-opening_again!(path, mode, Succ(tries), Error(code)) if is_passing(code) then opening!(path, mode, tries)
-opening_again!(_, _, _, Error(code)) -> Error(open_error(code))
-
-# An open file. Call `close!` when finished.
-File : [File(Handle)].(
-  # Reads up to the requested number of bytes, or returns `Ok(End)` at the
-  # end of the stream. A request for zero returns `Ok(Data([]))` without
-  # reading.
-  read_some! : (File, Nat) => Result(Chunk, ReadError)
-  read_some!(_, 0) -> Ok(Data([]))
-  read_some!(File(handle), count) -> (
-    (bytes, answer) = handle.read!([], longest_read - (longest_read - count))
-    filled(bytes, outcome(answer).map_error(read_error))
-  )
-
-  # Returns the size in bytes reported by the system. It can change between
-  # reads. Files such as those in `/proc` can report zero even when they
-  # contain data.
-  size! : File => Result(Nat, [Other(Nat)])
-  size!(File(handle)) -> outcome(handle.size!()).map_error(Other)
-
-  # Writes a prefix of the bytes and returns the number written.
-  write_some! : (File, List(U8)) => Result(Nat, WriteError)
-  write_some!(File(handle), bytes) -> (
-    outcome(handle.write!(bytes)).map_error(write_error)
-  )
-
-  # Writes a prefix of the pieces in order and returns the total number of
-  # bytes written. The write may end partway through a piece.
-  write_some_pieces! : (File, List(List(U8))) => Result(Nat, WriteError)
-  write_some_pieces!(File(handle), pieces) -> (
-    outcome(handle.write_pieces!(pieces)).map_error(write_error)
-  )
-
-  # Closes the file and reports any error, including a delayed write error.
-  # The file is closed even on failure.
-  close! : File => Result({}, CloseError)
-  close!(File(handle)) -> (
-    outcome(handle.close!()).map(|_| {}).map_error(close_error)
-  )
-
-  # Reads all remaining bytes.
-  read_all! : File => Result(List(U8), ReadError)
-  read_all!(File(handle)) -> read_everything!(handle, room(handle.size!()), longest_read, read_count)
-
-  # Reads the remaining bytes as text, or returns `Error(InvalidUtf8)` for
-  # invalid UTF-8.
-  read_text! : File => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
-  read_text!(file) -> read_everything_as_text!(file)
-
-  # Reads the remaining text as lines without their endings, as `Str.lines`
-  # does. Returns `Error(InvalidUtf8)` for invalid UTF-8.
-  read_lines! : File => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
-  read_lines!(file) -> read_every_line!(file)
-
-  # Applies the step to the state and each line in order, returning the
-  # final state. An empty stream gives the initial state.
-  #
-  # Strips line endings as `Str.lines` does. Stops at the first read error
-  # or returns `Error(InvalidUtf8)` for a line with invalid UTF-8.
-  fold_lines! : (File, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), InvalidUtf8])
-  fold_lines!(file, state, step) -> without_writing(fold_every_line!(file, state, step))
-
-  # Calls an effectful function on each line in order, without its line
-  # ending. Stops at the first read error or invalid UTF-8 line. Earlier
-  # effects remain visible.
-  each_line! : (File, Str => {}) => Result({}, [IsADirectory, Other(Nat), InvalidUtf8])
-  each_line!(file, step!) -> without_writing(run_every_line!(file, step!))
-
-  # Transforms each line without its ending and writes the result followed
-  # by a newline. Writes pending lines before reading more input.
-  #
-  # Returns `Error(InvalidUtf8)` for invalid text, `Error(Reading(error))` for a
-  # read failure or `Error(Writing(error))` for a write failure.
-  map_lines! : (File, w, Str -> Str) => Result({}, LinesError(ReadError, f)) where
-    w.write! : (w, List(U8)) => Result({}, f)
-  map_lines!(file, output, step) -> map_every_line!(file, output, step)
-
-  # Writes zero or more lines for each input line, in order, with a newline
-  # after each output line. Handles buffering and errors as `map_lines!` does.
-  flat_map_lines! : (File, w, Str -> List(Str)) => Result({}, LinesError(ReadError, f)) where
-    w.write! : (w, List(U8)) => Result({}, f)
-  flat_map_lines!(file, output, step) -> flat_map_every_line!(file, output, step)
-
-  # Writes all of `bytes`.
-  write! : (File, List(U8)) => Result({}, WriteError)
-  write!(file, bytes) -> write_everything!(file, bytes)
-
-  # Writes all of the bytes of `pieces`, in order.
-  write_pieces! : (File, List(List(U8))) => Result({}, WriteError)
-  write_pieces!(file, pieces) -> write_every_piece!(file, pieces)
+  write_pieces!(output, pieces) -> write_every_piece!(output, pieces, Stalled)
 )
 
 # How much the first read to a stream's end asks for: the size the system
@@ -233,7 +116,7 @@ File : [File(Handle)].(
 room : Nat -> Nat
 room(size) -> outcome(size) is (
   Error(_) | Ok(0) then longest_read
-  Ok(held) then longest_append - (longest_append - (held + 1))
+  Ok(held) then (held + 1).min(longest_append)
 )
 
 # A read of lines that writes nothing fails only where reading does, or where

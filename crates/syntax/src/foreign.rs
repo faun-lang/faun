@@ -525,6 +525,7 @@ impl Unexpected<'_> {
                 };
                 Some(format!("write `*` to copy the rest: `{copied}`"))
             }
+            Kind::LParen => self.spaced_call(),
             _ => self.spaced_argument(),
         }
     }
@@ -539,6 +540,17 @@ impl Unexpected<'_> {
             format!(
                 "write the new fields, then the record: `{{{}: …, *{}}}`",
                 self.text(1),
+                self.text(-1)
+            )
+        })
+    }
+
+    /// Suggests `f(…)` for `f (`.
+    fn spaced_call(&self) -> Option<String> {
+        let follows_name = self.kind(-1).is_some_and(is_name) && !self.ends_line_after(-1);
+        follows_name.then(|| {
+            format!(
+                "write the `(` straight after the name: `{}(…)`",
                 self.text(-1)
             )
         })
@@ -627,7 +639,7 @@ impl Unexpected<'_> {
         })
     }
 
-    /// Suggests `f(x)` for `f x`, where `x` ends the line.
+    /// Suggests `f(x, y)` for `f x y`, where `y` ends the line.
     fn spaced_argument(&self) -> Option<String> {
         if !matches!(self.kind(-1), Some(Kind::Ident | Kind::EffectIdent))
             || !self.expects("a new line")
@@ -635,10 +647,9 @@ impl Unexpected<'_> {
             return None;
         }
         let function = self.text(-1);
-        let argument = match self.kind(0)? {
-            Kind::Ident | Kind::Number if self.ends_line_after(0) => self.text(0),
-            Kind::StrStart => self.whole_string()?,
-            _ => return None,
+        let arguments = match self.kind(0)? {
+            Kind::StrStart => self.whole_string()?.to_owned(),
+            _ => self.names_to_line_end()?.join(", "),
         };
         if self.kind(0) == Some(Kind::StrStart) && self.touches(-1) {
             return (function == "f")
@@ -657,8 +668,22 @@ impl Unexpected<'_> {
             .through(self.span(-1, -1))
             .text(self.source);
         Some(format!(
-            "write a call's arguments in parentheses: `{function}({argument})`"
+            "write a call's arguments in parentheses: `{function}({arguments})`"
         ))
+    }
+
+    /// The names and numerals from the token to the end of its line, where
+    /// nothing else is there.
+    fn names_to_line_end(&self) -> Option<Vec<&str>> {
+        let row = self.tokens[self.at..]
+            .iter()
+            .take_while(|token| token.kind != Kind::Eof && !self.is_first_on_line(**token));
+        let names = row
+            .map(|token| {
+                matches!(token.kind, Kind::Ident | Kind::Number).then(|| token.text(self.source))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (!names.is_empty()).then_some(names)
     }
 
     /// The string that begins at the token, where it is short and ends its

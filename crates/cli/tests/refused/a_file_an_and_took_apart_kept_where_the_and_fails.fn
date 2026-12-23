@@ -1,4 +1,4 @@
-import std.host {Files, Mode.*}
+import std.host {Files, OutputMode.*}
 
 main!(host) -> (
   ran = program!(host.files, True)
@@ -7,7 +7,7 @@ main!(host) -> (
 
 program! : (Files, Bool) => Nat
 program!(files, ready) -> (
-  opened = files.open!("a.tmp", Overwrite)
+  opened = files.open_output!("a.tmp", Overwrite)
   closed = if opened is Ok(file) & ready then file.close!() else Ok({})
   0
 )

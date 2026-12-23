@@ -1,10 +1,10 @@
-import std.host {Files, Mode.*}
+import std.host {Files, OutputMode.*}
 
 # The way the file is still held on returns at the last line, not at the
 # leaving line before it.
 opened! : Files => Nat
 opened!(files) -> (
-  answered = files.open!("a.txt", Overwrite)
+  answered = files.open_output!("a.txt", Overwrite)
   answered is Ok(file) else return 1
   kept = file
   0

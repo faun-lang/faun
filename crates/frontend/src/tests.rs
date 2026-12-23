@@ -37,12 +37,6 @@ fn lines(tree: &Tree, body: ExprId) -> Vec<Statement> {
 }
 
 #[test]
-fn requires_newline_between_items() {
-    let error = parse("main! : Host => [] main!(host) -> host.exit!(0)").unwrap_err();
-    assert!(error.message.contains("a new line"), "{}", error.message);
-}
-
-#[test]
 fn requires_multiline_body_block() {
     for (source, said) in [
         ("f(x) ->\n  y = x\n  y\n", "this binding is outside a block"),
@@ -505,7 +499,7 @@ fn caps_parse_errors_at_twenty() {
 #[test]
 fn recovers_after_bad_block_line() {
     let error = parse(
-        "f(x) -> (\n  y = x is (\n    0 then (\n      z = 1 1\n    )\n    _ then 2\n  )\n  y\n)\ng(y) -> y +\n",
+        "f(x) -> (\n  y = x is (\n    0 then (\n      z = 1 @\n    )\n    _ then 2\n  )\n  y\n)\ng(y) -> y +\n",
     )
     .unwrap_err();
     let messages: Vec<_> = std::iter::once(&error)

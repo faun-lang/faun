@@ -831,7 +831,7 @@ fn is_inner_module(path: &Path) -> bool {
 fn syntax_examples_pass() {
     let Checked { failed, count } = support::test_file(&example("syntax/main.fn"));
     assert_eq!(failed, Vec::<String>::new());
-    assert_eq!(count, 186);
+    assert_eq!(count, 204);
 }
 
 /// This runs as `faun test` does, since its floats are the machine's own.
@@ -990,7 +990,7 @@ fn rps_arena_matches_ori() {
 fn open_returns_error_kind() {
     let package = support::Package::new(
         "files",
-        "import std.host {Files, File, IoError, Mode.*}
+        "import std.host {CloseError, Files, InputFile, OutputFile, IoError, OutputMode.*}
 
          main!(host) -> (
            status = met!(host.files)
@@ -999,14 +999,14 @@ fn open_returns_error_kind() {
 
          met! : Files => Nat
          met!(files) -> (
-           missing = files.open!(\"missing.txt\", Read)
-           again = files.open!(\"here.txt\", CreateNew)
-           above = files.open!(\"../above.txt\", Read)
-           kept = files.open!(\"here.txt\", Append)
+           missing = files.open!(\"missing.txt\")
+           again = files.open_output!(\"here.txt\", CreateNew)
+           above = files.open!(\"../above.txt\")
+           kept = files.open_output!(\"here.txt\", Append)
            said!(missing, again, above, kept)
          )
 
-         said! : (Result(File, IoError), Result(File, IoError), Result(File, IoError), Result(File, IoError)) => Nat
+         said! : (Result(InputFile, IoError), Result(OutputFile, IoError), Result(InputFile, IoError), Result(OutputFile, IoError)) => Nat
          said!(Error(NotFound), Error(AlreadyExists), Error(Escapes), Ok(file)) -> (
            wrote = file.write!(\"!\".to_utf8())
            closed = file.close!()
@@ -1020,7 +1020,7 @@ fn open_returns_error_kind() {
            1
          )
 
-         close_any! : Result(File, IoError) => Nat
+         close_any! : Result(f, IoError) => Nat where f.close! : f => Result({}, CloseError)
          close_any!(Ok(file)) -> (
            closed = file.close!()
            0
@@ -1121,12 +1121,12 @@ fn entropy_seeds_differ() {
 fn monotonic_clock_never_decreases() {
     let package = support::Package::new(
         "monotonic",
-        "import std.host {Host, Monotonic}
+        "import std.host {Host, MonotonicClock}
 
          main!(host) -> (
-           first = host.monotonic.now!()
-           second = host.monotonic.now!()
-           third = host.monotonic.now!()
+           first = host.monotonic_clock.now!()
+           second = host.monotonic_clock.now!()
+           third = host.monotonic_clock.now!()
            ordered = first <= second & second <= third
            measured = second.since(first) >= Duration.zero & first.since(third) <= Duration.zero
            host.println!(third.since(first).to_text())
@@ -1151,7 +1151,7 @@ fn monotonic_clock_never_decreases() {
     let error = built.stderr;
     assert_ne!(built.status, Some(0));
     assert!(
-        error.contains("`std.host` does not export `Monotonic`"),
+        error.contains("`std.host` does not export `MonotonicClock`"),
         "{error}"
     );
 }
@@ -1206,10 +1206,10 @@ fn wall_clock_returns_time() {
 fn sleep_never_wakes_early() {
     let package = support::Package::new(
         "sleep",
-        "import std.host {Host, Monotonic}
+        "import std.host {Host, MonotonicClock}
 
          main!(host) -> (
-           clock = host.monotonic
+           clock = host.monotonic_clock
            start = clock.now!()
            slept = clock.sleep!(Duration.of_milliseconds(20))
            after = clock.now!()
@@ -1412,10 +1412,10 @@ fn callback_is_passed_effect() {
 fn effect_lambda_writes_to_captured_file() {
     let package = support::Package::new(
         "effect-lambdas",
-        "import std.host {Mode.*}
+        "import std.host {OutputMode.*}
 
          main!(host) -> (
-           opened = host.files.open!(\"words.txt\", Overwrite)
+           opened = host.files.open_output!(\"words.txt\", Overwrite)
            opened is (
              Ok(file) then (
                [\"one\", \"two\"].each!(|word| (
@@ -1445,21 +1445,113 @@ fn effect_lambda_writes_to_captured_file() {
     assert_eq!(written, "onetwo");
 }
 
+const FILES_AT_PLACES: &str = "import std {close_after!}
+         import std.host {Files, IoError, EditMode.*, OutputMode.*}
+
+         main!(host) -> (
+           edited = edited!(host.files)
+           read = read!(host.files)
+           host.println!(\"${edited} ${read}\")
+           host.exit!(0)
+         )
+
+         edited! : Files => Result(List(Str), IoError)
+         edited!(files) -> (
+           output = files.open_output!(\"edited.tmp\", Overwrite)?
+           close_after!(output, |file| file.write!(\"0123456789\".to_utf8()))?
+           file = files.open_edit!(\"edited.tmp\", Existing)?
+           within = file.write_at!(3, \"abc\".to_utf8())
+           beyond = file.write_at!(12, \"z\".to_utf8())
+           middle = file.read_at!(2, 5)
+           end = file.read_at!(13, 5)
+           size = file.size!()
+           file.close!()?
+           Ok([\"${within}\", \"${beyond}\", \"${middle}\", \"${end}\", \"${size}\"])
+         )
+
+         read! : Files => Result(List(Str), IoError)
+         read!(files) -> (
+           file = files.open!(\"edited.tmp\")?
+           first = file.read_some!(2)
+           placed = file.read_at!(10, 100)
+           second = file.read_some!(2)
+           far = file.read_at!(2.pow(80), 1)
+           file.close!()?
+           Ok([\"${first}\", \"${placed}\", \"${second}\", \"${far.is_error()}\"])
+         )";
+
+/// A read at a place leaves the reads in order where they were, and a write
+/// past the end fills what comes before it with zeros.
+#[test]
+fn files_are_read_and_written_at_places() {
+    let package = support::Package::new("files-at-places", FILES_AT_PLACES);
+    for target in ["x86_64-linux", "wasm32-wasi"] {
+        let ran = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
+            .args(["run", "--target", target, "main.fn"])
+            .current_dir(package.entry().parent().unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout),
+            "Ok([\"Ok({})\", \"Ok({})\", \"Ok(Data([50, 97, 98, 99, 54]))\", \"Ok(End)\", \"Ok(13)\"]) \
+             Ok([\"Ok(Data([48, 49]))\", \"Ok(Data([0, 0, 122]))\", \"Ok(Data([50, 97]))\", \"True\"])\n",
+            "{target}: {}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+}
+
+/// Pieces short enough to lie in the list of them are written from there, and
+/// more than one call takes are written by several.
+#[test]
+fn short_pieces_are_written() {
+    let package = support::Package::new(
+        "short-pieces",
+        "main!(host) -> (
+           short = List.range(100).map(|at| [U8.wrap(at % 10 + 48)])
+           mixed = List.range(100).map(|at| \"${at};\".to_utf8())
+           long = List.range(3).map(|at| List.repeat(U8.wrap(at + 97), 40))
+           wrote = host.stdout.write_pieces!(short)
+           also = host.stdout.write_pieces!(mixed.concat(long).append([10]))
+           host.exit!(if wrote.is_ok() & also.is_ok() then 0 else 1)
+         )",
+    );
+    let numbers = (0..100)
+        .map(|at| at.to_string())
+        .collect::<Vec<_>>()
+        .join(";");
+    let expected = format!(
+        "{}{numbers};{}{}{}\n",
+        "0123456789".repeat(10),
+        "a".repeat(40),
+        "b".repeat(40),
+        "c".repeat(40)
+    );
+    for target in support::MACHINES {
+        let ran = support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(
+            (ran.status, ran.stdout.as_str()),
+            (Some(0), expected.as_str()),
+            "{target}"
+        );
+    }
+}
+
 /// A read returns a count or `-errno` beside its bytes; cutting an error's
 /// high bits off would leave it a count of zero, the end.
 #[test]
 fn failed_read_returns_error() {
     let package = support::Package::new(
         "read-a-directory",
-        "import std.host {Files, File, Mode.*, OpenError, ReadError, Chunk}
+        "import std.host {Files, InputFile, OpenError, ReadError, Chunk}
 
          main!(host) -> (
-           opened = host.files.open!(\".\", Read)
+           opened = host.files.open!(\".\")
            status = tried!(opened)
            host.exit!(status)
          )
 
-         tried! : Result(File, OpenError) => U8
+         tried! : Result(InputFile, OpenError) => U8
          tried!(Error(_)) -> 1
          tried!(Ok(file)) -> (
            got = file.read_some!(100)

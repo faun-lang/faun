@@ -2,11 +2,11 @@
 # holds. The program asks for the application's events itself, so nothing calls into
 # it.
 
-import shared.types {Event.*}
+import shared.types {WindowEvent.*, PresentError, WatchError}
 import system {class!, selector!, send_rect!, measure!, copy_text!, pool!, drain!, bitmap!, draw!, clock!, Handle, Object.*}
-import calls {beside_windows!, tick!}
+import calls {watch_window!, tick!}
 import network {Watcher.*}
-import appkit {name, message!, message_with!, created!, text!, address, next_event!}
+import appkit {name, message!, message_with!, created!, text!, address, window_mark, next_event!, taken_event!}
 
 export {Windows.*, Window, WindowError}
 
@@ -29,19 +29,28 @@ Windows : [Windows].(
 # A window, with the size of the picture it shows. A window that is resized
 # stretches the last picture to fill it until the program presents another.
 Window : [Window(Parts)].(
-  # Registers the window so the watcher reports `WindowChanged` when
-  # events may be ready. Register it once, before reading events.
-  watched! : (Window, Watcher) => (Window, Watcher)
-  watched!(Window(parts), Watcher(queue)) -> (
-    (watching, copy) = beside_windows!(queue)
-    timed = {timer: Timer.replaced!(parts.timer, copy), *parts}
-    timed.timer.start!(address(timed.window), 1)
-    (Window(timed), Watcher(watching))
+  # Has the watcher report under the key when the window may have events. Watch
+  # a window once, before reading its events. It is closed on failure.
+  watch_with! : (Window, Watcher, U64) => (Result(Window, WatchError), Watcher)
+  watch_with!(Window(parts), Watcher(queue), key) -> (
+    (watching, copy) = watch_window!(queue, key)
+    parts.timer.close!()
+    copy is (
+      Ok(kqueue) then (
+        timed = {timer: Watched(kqueue, key), *parts}
+        timed.timer.start!(1)
+        (Ok(Window(timed)), Watcher(watching))
+      )
+      Error(code) then (
+        Window({timer: Unwatched, *parts}).close!()
+        (Error(Other(code)), Watcher(watching))
+      )
+    )
   )
 
   # Returns the window and the events since the last call without waiting.
   # Reports `Draw` at most sixty times per second.
-  events! : Window => (Window, List(Event))
+  events! : Window => (Window, List(WindowEvent))
   events!(Window(parts)) -> (
     pool = pool!({})
     heard = pumped!(parts, [])
@@ -54,12 +63,13 @@ Window : [Window(Parts)].(
     offered!(sized, events, clock!(monotonic).to_nat())
   )
 
-  # Shows the picture, as many pixels as the latest `Draw` asked for,
-  # each a number whose bytes from the least significant are blue, green,
-  # red and one ignored, row by row from the top. A picture of any other
-  # length, or one passed before the next `Draw`, is not shown.
-  present! : (Window, List(U32)) => Window
-  present!(Window(parts), pixels) if !parts.is_offered | pixels.size() != parts.width * parts.height then Window(parts)
+  # Shows a picture of the size that the latest `Draw` asked for: a number to a
+  # pixel, its bytes from the least significant blue, green, red and one ignored,
+  # in rows from the top. Each `Draw` is for one picture.
+  present! : (Window, List(U32)) => (Window, Result({}, PresentError))
+  present!(Window(parts), pixels)
+    if !parts.is_offered then (Window(parts), Error(NotDue))
+    if pixels.size() != parts.width * parts.height then (Window(parts), Error(WrongSize))
   present!(Window(parts), pixels) -> (
     image = draw!(parts.bitmap, pixels)
     # A layer fades between its contents unless the change disables it.
@@ -71,8 +81,8 @@ Window : [Window(Parts)].(
     image.release!()
     now = clock!(monotonic).to_nat()
     due = next_frame(now)
-    parts.timer.start!(address(parts.window), due - now)
-    Window({is_offered: False, due, *parts})
+    parts.timer.start!(due - now)
+    (Window({is_offered: False, due, *parts}), Ok({}))
   )
 
   # Closes the window.
@@ -90,36 +100,26 @@ Window : [Window(Parts)].(
 
 # The window and its events, with `Draw` where it is due and not asked for, or its timer
 # started where it is not due yet.
-offered! : (Parts, List(Event), Nat) => (Window, List(Event))
+offered! : (Parts, List(WindowEvent), Nat) => (Window, List(WindowEvent))
 offered!(parts, events, _) if parts.is_offered then (Window(parts), events)
 offered!(parts, events, now) if now >= parts.due then (Window({is_offered: True, *parts}), events.append(Draw(parts.width, parts.height)))
 offered!(parts, events, now) -> (
-  parts.timer.start!(address(parts.window), parts.due - now)
+  parts.timer.start!(parts.due - now)
   (Window(parts), events)
 )
 
-# What wakes the program for a window's next picture, once a watcher watches it.
-Timer : [Unwatched, Watched(Handle)].(
-  # The timer of a window watched with another descriptor of the watcher's kqueue.
-  replaced! : (Timer, Result(Handle, Nat)) => Timer
-  replaced!(timer, copy) -> (
-    timer.close!()
-    copy is (
-      Ok(watcher) then Watched(watcher)
-      Error(_) then Unwatched
-    )
-  )
-
-  # Have the watcher report that the window, by its address, changed, after some
-  # nanoseconds.
-  start! : (Timer, U64, Nat) => {}
-  start!(Unwatched, _, _) -> {}
-  start!(Watched(watcher), window, nanoseconds) -> tick!(watcher, window.to_nat(), nanoseconds)
+# What wakes the program for a window's next picture, once a watcher watches it: another
+# descriptor of the watcher's kqueue, and the window's key.
+Timer : [Unwatched, Watched(Handle, U64)].(
+  # Have the watcher report the window after some nanoseconds.
+  start! : (Timer, Nat) => {}
+  start!(Unwatched, _) -> {}
+  start!(Watched(kqueue, key), nanoseconds) -> tick!(kqueue, key, nanoseconds)
 
   close! : Timer => {}
   close!(Unwatched) -> {}
-  close!(Watched(watcher)) -> (
-    watcher.close!()
+  close!(Watched(kqueue, _)) -> (
+    kqueue.close!()
     {}
   )
 )
@@ -138,6 +138,9 @@ opening!(application_class, title, width, height) -> (
   window = Object(send_rect!(allocated, selector!(name("initWithContentRect:styleMask:backing:defer:")), float(0), float(0), float(width), float(height), resizable_style, buffered_backing, 0))
   message_with!(address(window), "setReleasedWhenClosed:", 0)
   message_with!(address(window), "setAcceptsMouseMovedEvents:", 1)
+  mark = text!(window_mark)
+  message_with!(address(window), "setIdentifier:", address(mark))
+  mark.release!()
   named = text!(title)
   message_with!(address(window), "setTitle:", address(named))
   named.release!()
@@ -188,12 +191,14 @@ next_frame(now) -> (now / frame_nanos + 1) * frame_nanos
 expect next_frame(0) == 16666667
 expect next_frame(16666667) == 33333334
 
-# Each event that has come, reported, and passed on to AppKit so that the window can
-# be moved, resized and closed.
-pumped! : (Parts, List(Event)) => List(Event)
+# Each event of the window's that has come, up to one of another window's, reported,
+# and passed on to AppKit so that the window can be moved, resized and closed.
+pumped! : (Parts, List(WindowEvent)) => List(WindowEvent)
 pumped!(parts, events) -> (
-  event = next_event!(address(parts.mode), True)
-  if event == U64.zero return events
+  next = next_event!(address(parts.mode))
+  if next == U64.zero return events
+  if message!(next, "window") != address(parts.window) return events
+  event = taken_event!(address(parts.mode))
   kind = message!(event, "type").to_nat()
   reported = events.concat(translated!(parts, event, kind))
   forwarded!(parts, event, kind)
@@ -208,7 +213,7 @@ forwarded!(parts, event, _) -> (
   {}
 )
 
-translated! : (Parts, U64, Nat) => List(Event)
+translated! : (Parts, U64, Nat) => List(WindowEvent)
 translated!(_, event, 10) -> (
   repeated = message!(event, "isARepeat").and(255) != U64.zero
   pressed = if repeated then [] else key(message!(event, "keyCode").and(65535).to_nat()).map(KeyDown)
@@ -226,7 +231,7 @@ translated!(parts, event, kind) if [5, 6, 7, 27].contains(kind) then [pointer!(p
 
 # Where the pointer is, from the top left of the picture. AppKit measures
 # from the bottom left.
-pointer! : (Parts, U64) => Event
+pointer! : (Parts, U64) => WindowEvent
 pointer!(parts, event) -> (
   (location, _) = measure!(event, selector!(name("locationInWindow")), [], 32)
   x = integer(float_at(location, 0))
@@ -236,7 +241,7 @@ pointer!(parts, event) -> (
 
 # The text a key typed. The keys that move and edit type characters of
 # the private use area, and control characters, which are not text.
-typed! : U64 => List(Event)
+typed! : U64 => List(WindowEvent)
 typed!(characters) if characters == U64.zero then []
 typed!(characters) -> (
   (bytes, _) = copy_text!(message!(characters, "UTF8String"), [], 64)
@@ -257,7 +262,7 @@ is_private_use(_) -> False
 
 # A modifier pressed or released: AppKit says which key changed, and
 # which modifiers are now held.
-modifier : (Nat, U64) -> List(Event)
+modifier : (Nat, U64) -> List(WindowEvent)
 modifier(code, flags) -> key(code).map(|usage| if is_held(code, flags) then KeyDown(usage) else KeyUp(usage))
 
 is_held : (Nat, U64) -> Bool

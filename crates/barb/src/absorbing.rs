@@ -72,6 +72,10 @@ pub(super) fn branch(
     let Expr::Atom(state) = program.expr(empty.tail) else {
         return None;
     };
+    // An arm that binds nothing can answer only a parameter.
+    if !empty.bindings.is_empty() {
+        return None;
+    }
     let params = program.params(id).len();
     let level = params + fields;
     let step = prepared(program, pure, id, step, state, level);
@@ -79,8 +83,7 @@ pub(super) fn branch(
         return None;
     };
     let args = program.atoms(args);
-    if !empty.bindings.is_empty()
-        || callee != id
+    if callee != id
         || !(params..level).contains(&args[input].0.index())
         || args[state.0.index()].0.index() != level
     {

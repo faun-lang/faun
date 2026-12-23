@@ -1009,7 +1009,7 @@ impl<'a> Walk<'a> {
     }
 
     fn is_element_position(&self, position: ValueId, start: ValueId, index: ValueId) -> bool {
-        let is_zero = |value| self.definition(value) == Some(Op::Constant { value: 0 });
+        let is_zero = |value| self.source.constant_value(value) == Some(0);
         // A constant index is written afresh wherever it is read.
         let same = |a: ValueId, b: ValueId| {
             a == b

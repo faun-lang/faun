@@ -5,7 +5,7 @@
 
 use super::{
     Binary, Builder, Class, Exit, Op, Pass, Program, Reading, Rebuild, RegionId, Relation,
-    Terminator, ValueId, continues, rewrite,
+    Terminator, ValueId, rewrite,
 };
 use rustc_hash::FxHashSet;
 
@@ -23,7 +23,7 @@ pub(in crate::ir) fn remove(source: &Program) -> Option<Program> {
             uses: &uses,
             body,
             initial: source.values(initial),
-            rounds: continues(source, body),
+            rounds: source.exits(body, Exit::Continue),
         };
         if let Some((test, remaining)) = reading.redundant_exit() {
             pass.tests.insert(test);

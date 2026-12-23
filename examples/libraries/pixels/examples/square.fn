@@ -8,7 +8,7 @@ package {
   },
 }
 
-import std.host {Event.*}
+import std.host {WindowEvent.*}
 import pixels {Color, Frame, Step.*}
 
 export {Square, start, step, color}
@@ -46,12 +46,12 @@ step(square, frame) -> Continue(moved(frame.events.fold(square, heard), frame.wi
 expect step(start, {width: 100, height: 100, events: [CloseRequested]}) is Stop
 expect step(start, {width: 100, height: 100, events: [KeyDown(right)]}) is Continue({x: 43, *_})
 
-is_stop : Event -> Bool
+is_stop : WindowEvent -> Bool
 is_stop(CloseRequested) -> True
 is_stop(KeyDown(key)) -> key == escape
 is_stop(_) -> False
 
-heard : (Square, Event) -> Square
+heard : (Square, WindowEvent) -> Square
 heard(square, KeyDown(key)) -> {held: square.held.append(key), *square}
 heard(square, KeyUp(key)) -> {held: square.held.drop_if(|other| other == key), *square}
 heard(square, Pointer(x, y)) -> {pointer_x: x, pointer_y: y, *square}

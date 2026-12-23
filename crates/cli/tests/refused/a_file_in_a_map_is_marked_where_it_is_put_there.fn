@@ -1,13 +1,13 @@
-import std.host {File, Files, Read}
+import std.host {InputFile, Files}
 
 go! : Files => Nat
 go!(files) -> (
-  files.open!("/x", Read) is Ok(file) else return 0
+  files.open!("/x") is Ok(file) else return 0
   open = Map.empty.insert(1, file)
   closed!(open.to_list())
 )
 
-closed! : List((Nat, File)) => Nat
+closed! : List((Nat, InputFile)) => Nat
 closed!([]) -> 0
 closed!([(_, file), *rest]) -> (
   _ = file.close!()

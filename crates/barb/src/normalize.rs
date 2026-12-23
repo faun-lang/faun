@@ -16,7 +16,7 @@ use super::budget::{Budget, FoldLimits, outgrows};
 use super::constant::OwnedConstant;
 use super::evaluate::{CannotFold, Evaluation, Evaluator};
 use super::facts::Recognised;
-use super::inline::{Fusion, InlineLimits, Inlining};
+use super::inline::{InlineLimits, Inlining};
 use super::rules::{self, Step::Again, Step::Done};
 use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, Range, SequenceOperation,
@@ -129,20 +129,21 @@ pub(super) fn inline_with_identities(program: &mut Program, limits: InlineLimits
     rewrite(program, inlining, rules, FoldLimits::default(), None);
 }
 
-/// Fusion leaves both the old producer and the fused loop calling its
-/// helper. Only after sweeping is the surviving call known to be unique,
-/// and once fusion is done a producer need not stay small for it. A helper
-/// taken into a loop leaves its own callees with one caller fewer, so look
-/// again after sweeping it, a few times.
+/// Give each loop the helpers [`Inlining::loops`] finds for it, then
+/// simplify it again, since a copy meets the loop's own values. Fusion
+/// leaves both the old producer and the fused loop calling a helper, and a
+/// helper taken in leaves its own callees with one caller fewer, so sweep
+/// and look again, a few times.
 pub(super) fn inline_loops(program: &mut Program) {
     const ROUNDS: usize = 3;
     for _ in 0..ROUNDS {
         let limits = InlineLimits::for_program(program);
-        let Some(inlining) = Inlining::at(program, limits, Fusion::Done) else {
+        let recognised = program.recognised().clone();
+        let Some(inlining) = Inlining::for_loops(program, limits, &recognised) else {
             return;
         };
-        let changed = inlining.loop_callers();
-        if changed.is_empty() {
+        let loops = inlining.loops(program, &recognised);
+        if loops.is_empty() {
             return;
         }
         rewrite(
@@ -150,33 +151,11 @@ pub(super) fn inline_loops(program: &mut Program) {
             Some(inlining),
             Rules::Inline,
             FoldLimits::default(),
-            Some(&changed),
+            Some(&loops),
         );
+        resimplify(program, &loops);
         super::sweep::sweep(program);
     }
-}
-
-/// Copy into each loop the small helpers it still calls: see
-/// [`Inlining::helper_loops`]. A copy meets the loop's own values, so each
-/// such loop is simplified again.
-pub(super) fn inline_helpers(program: &mut Program) {
-    let limits = InlineLimits::for_program(program);
-    let recognised = program.recognised().clone();
-    let Some(inlining) = Inlining::for_helpers(program, limits, &recognised) else {
-        return;
-    };
-    let loops = inlining.helper_loops(program, &recognised);
-    if loops.is_empty() {
-        return;
-    }
-    rewrite(
-        program,
-        Some(inlining),
-        Rules::Inline,
-        FoldLimits::default(),
-        Some(&loops),
-    );
-    resimplify(program, &loops);
 }
 
 pub(super) fn reinline(program: &mut Program, changed: &[FnId]) {

@@ -21,12 +21,14 @@ use barb::Bounds;
 
 use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
-use super::steady::{continues, kept, started, within};
+use super::steady::{kept, started, within};
 use super::{
     Binary, Builder, Class, Exit, Op, Program, Range, RegionId, Relation, Terminator, ValueId,
+    prune,
 };
 
 pub(super) mod address;
+pub(super) mod bases;
 pub(super) mod division;
 pub(super) mod prefix;
 pub(super) mod together;
@@ -53,7 +55,8 @@ pub(crate) fn carry_addresses(source: Program) -> Program {
 
 fn carry(paired: Program) -> Program {
     let divided = division::carry(&paired).unwrap_or(paired);
-    address::carry(&divided, true).unwrap_or(divided)
+    // An address no slot is reached from is read by nothing.
+    address::carry(&divided, true).map_or(divided, |carried| prune(&carried))
 }
 
 fn paired_counters(source: &Program) -> Option<Program> {
@@ -122,7 +125,7 @@ impl Paired {
                 uses: &uses,
                 body,
                 initial: source.values(initial),
-                rounds: continues(source, body),
+                rounds: source.exits(body, Exit::Continue),
             };
             let mut pairs = reading.pairs(&mut paired);
             if let [pair] = pairs.as_mut_slice() {
@@ -282,7 +285,7 @@ impl Reading<'_> {
         let outside =
             |v| !params.contains(&v) && !source.walk_within(self.body).any(|(_, r)| r.contains(&v));
         (self.uses[product.index()] == 1
-            && self.constant(step).is_none()
+            && self.source.constant_value(step).is_none()
             && [base, step, product, index].into_iter().all(fits)
             && matches!(source.class(product), Class::Bounded(_))
             && !source.class(product).wraps()
@@ -331,8 +334,8 @@ impl Reading<'_> {
                 return None;
             };
             let by = match (left == param, right == param) {
-                (true, false) => self.constant(right)?,
-                (false, true) if operation == Binary::Add => self.constant(left)?,
+                (true, false) => self.source.constant_value(right)?,
+                (false, true) if operation == Binary::Add => self.source.constant_value(left)?,
                 _ => return None,
             };
             let read_only_here = operation == Binary::Add || self.uses[next.index()] == 1;
@@ -388,7 +391,7 @@ impl Reading<'_> {
     /// Where the count done ends, as the loop is started: what is left,
     /// where the count done starts at zero.
     fn end(&self, left: usize, done: usize) -> Option<ValueId> {
-        (self.constant(self.initial[done]) == Some(0)).then_some(self.initial[left])
+        (self.source.constant_value(self.initial[done]) == Some(0)).then_some(self.initial[left])
     }
 
     /// Whether `end` is no more than `value`: it is `value`, or conversions
@@ -467,15 +470,8 @@ impl Reading<'_> {
         }
     }
 
-    fn constant(&self, value: ValueId) -> Option<u64> {
-        match self.definitions.op(value) {
-            Some(Op::Constant { value }) => Some(value),
-            _ => None,
-        }
-    }
-
     fn is_zero(&self, value: ValueId) -> bool {
-        self.constant(value) == Some(0)
+        self.source.constant_value(value) == Some(0)
     }
 }
 

@@ -1,7 +1,7 @@
-import std.host {Mode.*}
+import std.host {OutputMode.*}
 
 main!(host) -> (
-  opened = host.files.open!("a.txt", Overwrite)
+  opened = host.files.open_output!("a.txt", Overwrite)
   opened is (
     Ok(file) then (
       ["a", "b"].each!(|_| file.close!())

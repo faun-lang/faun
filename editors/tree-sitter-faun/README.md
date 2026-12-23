@@ -5,9 +5,8 @@ selects by it.
 
 `grammar.js` ports `crates/syntax/src/grammar.ebnf` rule for rule. What the
 compiler's lexer reads by looking past a token, `src/scanner.c` reads here:
-where a line ends, whether a name's `!` makes it an effect's, and that a
-splice contains no string, brace or comment. Lines stay
-flat, as in the EBNF, so a clause's body is the lines after it rather than a
+whether a name's `!` makes it an effect's, and that a splice contains no
+string, brace or comment. Lines stay flat, as in the EBNF, so a clause's body is the lines after it rather than a
 node under it.
 
 `just test` generates the parser, runs the corpus
@@ -77,8 +76,5 @@ Helix fetches no queries with a grammar, hence the clone.
 The grammar reads every program the compiler reads, and rejects most of what
 it rejects, but not all: an editor needs a tree, not a verdict.
 
-- Lines may share a line, as in `f : Nat g = 1`. The compiler writes them
-  one to a line, and tree-sitter would need a token at every line's end to
-  check it.
 - What the compiler rejects after parsing, such as a `_` left in an
   expression or a binding after a body's result, is read without complaint.

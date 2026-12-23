@@ -191,11 +191,12 @@ fn prepare_pass<'a>(
         reserved: super::reserved::reserved(source, |s| shapes.plain(s)),
         blocks: RefCell::default(),
         tags: RefCell::default(),
+        numbers: RefCell::default(),
         constants: constants(source, output, config)?,
         chunks: (!plan.constructors.is_empty())
             .then(|| Chunks::append(output, &library, &plan, config.word_bits)),
         read_room: input_storage(source, output, config, &shapes),
-        checked_words: super::bounds::CheckedWords::of(source, config.word_bits),
+        small_within: super::guarded_naturals::small_within(source, config.word_bits),
         byte_borrows: super::data_layout::ByteBorrows::of(source),
         plan,
         cell_form: Cell::new(CellForm::Counted),

@@ -1,27 +1,15 @@
-# The whole file vocabulary in one pass, as Ori's `copy` does: open a file
-# beneath where the program runs, read it, close it, make another, write what
-# was read, close that. Every step returns a result, and every failure is a
-# value. A file the program opens is the program's to close: each is closed
-# before `?` is asked of what reading or writing it returned, so no way out
-# leaves one open.
+# Copy a file: open one beneath where the program runs, read it, create
+# another and write what was read. `close_after!` closes each, whatever using
+# it returned.
 
-import std.host {Files, Stdout, Chunk, IoError, Mode.*}
+import std {close_after!}
+import std.host {Files, Stdout, Chunk, IoError, OutputMode.*}
 
 copy! : (Files, Stdout) => Result(Nat, IoError)
 copy!(files, output) -> (
-  source = files.open!("input.txt", Read)?
-  reading = source.read_some!(4096)
-  closing_source = source.close!()
-  chunk = reading?
-  _ = closing_source?
-  contents = bytes(chunk)
-
-  target = files.open!("output.txt", Overwrite)?
-  writing = target.write!(contents)
-  closing_target = target.close!()
-  _ = writing?
-  _ = closing_target?
-
+  chunk = close_after!(files.open!("input.txt")?, |source| source.read_some!(4096))?
+  target = files.open_output!("output.txt", Overwrite)?
+  close_after!(target, |file| file.write!(bytes(chunk)))?
   output.write!("copied\n".to_utf8())?
   Ok(0)
 )

@@ -1,4 +1,4 @@
-error: this `File` is already consumed
+error: this `InputFile` is already consumed
    --> std/map.fn:115:55
     |
 114 |     probed(index, slots, digest, key) is (

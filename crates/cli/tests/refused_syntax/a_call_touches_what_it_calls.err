@@ -1,0 +1,39 @@
+error: expected `->`, `:` or `=`, found `(`
+ --> a_call_touches_what_it_calls.fn:1:6
+  |
+1 | head (n) -> n
+  |      ^
+  |
+  = help: write the `(` straight after the name: `head(…)`
+
+error: expected `,` or `]`, found `(`
+ --> a_call_touches_what_it_calls.fn:2:22
+  |
+2 | argument(n) -> [half (n)]
+  |                      ^
+  |
+  = help: write the `(` straight after the name: `half(…)`
+
+error: expected `,` or `]`, found `(`
+ --> a_call_touches_what_it_calls.fn:3:21
+  |
+3 | effect!(n) -> [log! (n)]
+  |                     ^
+  |
+  = help: write the `(` straight after the name: `log!(…)`
+
+error: expected `->`, `=>` or a new line, found `(`
+ --> a_call_touches_what_it_calls.fn:4:15
+  |
+4 | result : List (Nat) -> Nat
+  |               ^
+  |
+  = help: write the `(` straight after the name: `List(…)`
+
+error: expected `}`, found `(`
+ --> a_call_touches_what_it_calls.fn:5:22
+  |
+5 | splice(n) -> "${half (n)}"
+  |                      ^
+  |
+  = help: write the `(` straight after the name: `half(…)`

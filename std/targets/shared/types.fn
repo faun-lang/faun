@@ -1,6 +1,6 @@
 # The types every target shares, and what they mean.
 
-export {Bytes, Chunk, Mode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, Event.*, sockaddr, dbg_hidden}
+export {Bytes, Chunk, OutputMode.*, EditMode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Change, WindowEvent.*, PresentError, sockaddr, address_at, dbg_hidden}
 
 
 # A sequence of bytes.
@@ -9,14 +9,15 @@ Bytes = List(U8)
 # A block of bytes or the end of a stream.
 Chunk = [Data(List(U8)), End]
 
-# A file access mode. `Read` and `Edit` require an existing file. `Read`
-# permits only reading. `Edit` also permits writing. `Load` works like
-# `Edit` but creates a missing file.
+# How a file to write is opened.
 #
-# `Overwrite` truncates the file and `Append` writes at the end. Both
-# create a missing file. `CreateNew` fails with `Error(AlreadyExists)` if
-# the file exists.
-Mode : [Read, Overwrite, Append, CreateNew, Edit, Load]
+# `Overwrite` empties the file and `Append` writes at its end. Both create a
+# missing file. `CreateNew` fails with `Error(AlreadyExists)` if the file
+# exists.
+OutputMode : [Overwrite, Append, CreateNew]
+
+# Whether opening a file to edit fails on a missing one, or creates it.
+EditMode : [Existing, ExistingOrNew]
 
 # A directory entry with its name and kind.
 Entry = {name: Str, kind: Kind}
@@ -44,8 +45,9 @@ ReadError = [IsADirectory, Other(Nat)]
 # A failure to decode a line, read from the input or write to the output.
 LinesError(e, f) = [InvalidUtf8, Reading(e), Writing(f)]
 
-# A failure to write to a stream.
-WriteError = [BrokenPipe, NoSpace, Other(Nat)]
+# A failure to write to a stream. `Stalled` is a stream that takes none of the
+# bytes it is offered.
+WriteError = [BrokenPipe, NoSpace, Stalled, Other(Nat)]
 
 # A failure reported on close, possibly from an earlier write.
 CloseError = [NoSpace, Other(Nat)]
@@ -55,7 +57,7 @@ EntropyError = [EntropyUnavailable]
 
 # A common error type for file and stream operations. Use `?` to propagate
 # errors whose tags occur here.
-IoError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, BrokenPipe, NoSpace, Unsupported, Other(Nat)]
+IoError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, BrokenPipe, NoSpace, Stalled, Unsupported, Other(Nat)]
 
 # A reading of the monotonic clock. Two readings in the same run give an
 # elapsed duration. The clock’s origin and whether it advances during
@@ -171,27 +173,44 @@ ipv6_half(word) -> (
   [a, b, c, d, e, f, g, h]
 )
 
-# A failure to bind a listener to an address.
-BindError = [AddressInUse, AddressUnavailable, Denied, Other(Nat)]
+# The address in a `sockaddr` of the kind `sockaddr` lays out.
+address_at : (List(U8), [IsV4, IsV6]) -> Address
+address_at(bytes, IsV4) -> {ip: V4(U32.wrap(big_endian(bytes, 4, 4))), port: U16.wrap(big_endian(bytes, 2, 2))}
+address_at(bytes, IsV6) -> {
+  ip: V6(U64.wrap(big_endian(bytes, 8, 8)), U64.wrap(big_endian(bytes, 16, 8))),
+  port: U16.wrap(big_endian(bytes, 2, 2)),
+}
+expect address_at(sockaddr({ip: Ip.loopback, port: 8080}), IsV4) == {ip: Ip.loopback, port: 8080}
+expect address_at(sockaddr({ip: V6(0x20010db800000000, 1), port: 443}), IsV6) == {ip: V6(0x20010db800000000, 1), port: 443}
+
+big_endian : (List(U8), Nat, Nat) -> Nat
+big_endian(bytes, at, count) -> bytes.drop(at).keep(count).fold(0, |number, byte| number * 256 + byte.to_nat())
+
+# Bytes received whole, and where they came from.
+Datagram = {from: Address, bytes: List(U8)}
+
+# A failure to open a socket at an address.
+BindError = [AddressInUse, AddressUnavailable, Denied, TooManyOpen, Other(Nat)]
 
 # A failure to accept a connection.
-AcceptError = [TooManyOpen, WouldWait, Other(Nat)]
+AcceptError = [TooManyOpen, Other(Nat)]
 
-# A failure to receive bytes from a connection.
-ReceiveError = [Reset, TimedOut, WouldWait, Other(Nat)]
-# A failure to send bytes over a connection.
-SendError = [Reset, BrokenPipe, TimedOut, WouldWait, Other(Nat)]
+# A failure to connect to an address.
+ConnectError = [Refused, Unreachable, TimedOut, Denied, TooManyOpen, Other(Nat)]
 
-# A failure to open a watcher or register for stop requests.
+# A failure to receive bytes.
+ReceiveError = [Reset, TimedOut, Other(Nat)]
+
+# A failure to send bytes.
+SendError = [Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)]
+
+# A failure to open a watcher, or to have one watch something.
 WatchError = [Other(Nat)]
 
-# A socket readiness event, a stop request or a notice that a window may
-# have events. A socket failure signals both readability and writability.
-Change : [Readable(Nat), Writable(Nat), Stopping, WindowChanged].(
-  # Returns whether the events have the same tag and, for socket events, the
-  # same identifier.
-  equals : (Change, Change) -> Bool
-)
+# What changed about something a watcher watches, by the key it was given.
+# `is_ended` says that nothing more will come to read after what is ready, and
+# a failure sets all three. What is not a stream sets only `is_readable`.
+Change = {key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool}
 
 # An input, close request or drawing event from a window.
 # Key numbers are USB HID usage codes for physical keys. `Text` carries
@@ -199,10 +218,15 @@ Change : [Readable(Nat), Writable(Nat), Stopping, WindowChanged].(
 # and button zero is the primary button. `CloseRequested` leaves the
 # window open. `Draw` gives the width and height in pixels when the window
 # opens, after it shows a picture and when it changes size.
-Event : [KeyDown(Nat), KeyUp(Nat), Text(Str), Pointer(Int, Int), ButtonDown(Nat), ButtonUp(Nat), CloseRequested, Draw(Nat, Nat)].(
+WindowEvent : [KeyDown(Nat), KeyUp(Nat), Text(Str), Pointer(Int, Int), ButtonDown(Nat), ButtonUp(Nat), CloseRequested, Draw(Nat, Nat)].(
   # Returns whether both events have the same tag and equal fields.
-  equals : (Event, Event) -> Bool
+  equals : (WindowEvent, WindowEvent) -> Bool
 )
+
+# Why a window did not show a picture: it has not asked for one since the last
+# with `Draw`, the picture has another size than the latest `Draw`, or there is
+# no memory for it.
+PresentError = [NotDue, WrongSize, NoSpace]
 
 # What `dbg(value)` is in a build without `--debug`: `value`, which must be one
 # a build with it could write.

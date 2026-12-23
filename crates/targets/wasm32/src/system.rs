@@ -69,6 +69,11 @@ pub(crate) const ROUTINES: &[(&str, Routine)] = &[
         "read!",
         transfers(|site| site.stream("fd_read"), &["fd_read"]),
     ),
+    ("read_at!", transfers(|site| site.read_at(), &["fd_pread"])),
+    (
+        "write_at!",
+        transfers(|site| site.write_at(), &["fd_pwrite"]),
+    ),
     // One `fd_write`, as the pieces are already its vectors.
     (
         "write_pieces!",

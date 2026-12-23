@@ -275,6 +275,38 @@ fn keep_is_view() {
     assert!(!machine.render().contains("take_into"));
 }
 
+/// An emptied list keeps its buffer, with no room before its start. The new
+/// buffer a prepend asks for is never the old one, whose address would say
+/// that the list had the room.
+#[test]
+fn prepends_to_an_emptied_list() {
+    let package = Package::new(
+        "emptied",
+        "main!(host) -> (
+           count = host.stdin.read_all!().ok_or([]).size()
+           none = List.range(count).map(|i| \"${i}\").keep(0)
+           names = [\"a\", \"b\", \"c\"].fold(none, |list, name| list.prepend(\"${name}${count}\"))
+           host.println!(names.join(\",\"))
+           host.exit!(0)
+         )",
+    );
+    let program = package.compile();
+    for (input, said) in [
+        ("", "c0,b0,a0"),
+        ("x", "c1,b1,a1"),
+        ("eight...", "c8,b8,a8"),
+    ] {
+        assert_eq!(
+            program.run(input.as_bytes()),
+            Exited {
+                status: 0,
+                written: format!("{said}\n")
+            },
+            "{input:?}"
+        );
+    }
+}
+
 /// `join` is one walk over its list, which fusion reads, so no list of the
 /// pieces is built.
 #[test]

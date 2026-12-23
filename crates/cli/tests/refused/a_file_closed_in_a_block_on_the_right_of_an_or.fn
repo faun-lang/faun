@@ -1,4 +1,4 @@
-import std.host {Files, IoError, Mode.*}
+import std.host {Files, IoError, OutputMode.*}
 
 main!(host) -> (
   args = host.args!()
@@ -8,7 +8,7 @@ main!(host) -> (
 
 program! : (Files, Bool) => Result(Nat, IoError)
 program!(files, ready) -> (
-  file = files.open!("a.tmp", Overwrite)?
+  file = files.open_output!("a.tmp", Overwrite)?
   done = ready | (
     closed = file.close!()
     closed.is_ok()

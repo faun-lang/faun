@@ -849,6 +849,58 @@ fn opaque(b: &mut super::Builder, value: u64) -> ValueId {
     b.loop_(&[held], &[Class::Word], |b, state| b.break_(&[state[0]]))[0]
 }
 
+/// Whether nothing of `len` is left past `index`, whose low byte alone is
+/// compared where `byte`.
+fn emptied(index: u64, len: u64, byte: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let [index, len] = [index, len].map(|value| unknown(b, Class::Word, value));
+        let compared = if byte {
+            let low = b.convert(Class::fixed(8), index);
+            b.convert(Class::Word, low)
+        } else {
+            index
+        };
+        let within = b.compare(Relation::Less, compared, len);
+        let smaller = b.if_(
+            within,
+            &[Class::Word],
+            |b| b.yield_(&[index]),
+            |b| b.yield_(&[len]),
+        )[0];
+        let rest = b.binary(Binary::Sub, len, smaller);
+        let zero = b.constant(Class::Word, 0);
+        let empty = b.compare(Relation::Equal, rest, zero);
+        let answer = arms(b, empty);
+        b.ret(&[answer]);
+    });
+    p
+}
+
+#[test]
+fn asks_once_whether_an_index_is_within_a_length() {
+    let rests = |p: &Program| {
+        count(p, |op| {
+            matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Sub,
+                    ..
+                }
+            )
+        })
+    };
+    for (index, len) in [(0, 0), (0, 5), (4, 5), (5, 5), (9, 5)] {
+        let held = settled(&emptied(index, len, false));
+        assert_eq!(rests(&held), 0, "{index} of {len}");
+    }
+    // The byte of 256 is below it, though nothing is left past it.
+    for (index, len) in [(256, 256), (4, 5)] {
+        let held = settled(&emptied(index, len, true));
+        assert_eq!(rests(&held), 1, "{index} of {len}");
+    }
+}
+
 /// `value` as the last round of a loop leaves it, after one with another
 /// number of `class` where it has one.
 fn unknown(b: &mut super::Builder, class: Class, value: u64) -> ValueId {
@@ -3212,5 +3264,48 @@ fn a_guard_of_a_narrowed_length_bounds_the_length() {
         // What bounds the length says nothing of a conversion read as its
         // low bits, so the read of them is tested.
         assert_eq!(compares(3, false), compares(4, false), "{len} {at}");
+    }
+}
+
+/// Under `at + by < 10`, whether a sum worked out there is below ten too:
+/// `at + by` again where `repeated`, and `at + 6` where not.
+fn sum_worked_out_again(at: u64, by: u64, repeated: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let [at, by, six, len] = [at, by, 6, 10].map(|number| unknown(b, SMALL, number));
+        let reach = b.binary_at(SUMMED, Binary::Add, at, by);
+        let within = b.compare(Relation::Less, reach, len);
+        let result = b.if_(
+            within,
+            &[Class::Word],
+            |b| {
+                let more = if repeated { by } else { six };
+                let reach = b.binary_at(SUMMED, Binary::Add, at, more);
+                let within = b.compare(Relation::Less, reach, len);
+                let within = b.convert(Class::Word, within);
+                b.yield_(&[within]);
+            },
+            |b| {
+                let missed = b.constant(Class::Word, 7);
+                b.yield_(&[missed]);
+            },
+        );
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn a_sum_worked_out_again_is_the_sum_a_guard_compared() {
+    for (at, by) in [(3, 4), (6, 2), (6, 4), (50, 50)] {
+        let answered = |repeated| {
+            let source = sum_worked_out_again(at, by, repeated);
+            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+            let held = super::prune::prune(&held);
+            assert_eq!(returns(&held), returns(&source), "{at} {by}");
+            count(&source, |op| matches!(op, Op::Compare { .. }))
+                - count(&held, |op| matches!(op, Op::Compare { .. }))
+        };
+        assert_eq!(answered(true), answered(false) + 1, "{at} {by}");
     }
 }

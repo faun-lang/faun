@@ -54,6 +54,8 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("write!", checked::<SYS_WRITE>),
     ("read!", checked::<3>),
     ("close!", checked::<6>),
+    ("read_at!", read_at),
+    ("write_at!", checked::<154>),
     ("open!", open),
     ("size!", size),
     ("write_pieces!", checked::<SYS_WRITEV>),
@@ -70,6 +72,13 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("bind!", checked::<104>),
     ("option!", checked::<105>),
     ("listen!", checked::<106>),
+    ("connect!", checked::<98>),
+    ("shut!", checked::<134>),
+    ("wait_ready!", wait_ready),
+    ("connection_error!", connection_error),
+    ("address!", address),
+    ("send_to!", send_to),
+    ("receive_from!", receive_from),
     ("poller!", checked::<362>),
     ("watch!", watch),
     ("events!", events),
@@ -511,15 +520,14 @@ fn watch(builder: &mut Builder, args: &[VReg]) -> VReg {
     )
 }
 
-/// Waits on the poller at most the milliseconds it is passed, and returns
+/// Waits on the poller at most the nanoseconds it is passed, and returns
 /// the bytes the events it writes to the buffer fill, or `-errno`.
 fn events(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (poller, timeout, buffer, bytes) = (args[0], args[1], args[2], args[3]);
-    let thousand = builder.word(1000);
-    let seconds = builder.divide(timeout, thousand);
-    let whole = builder.multiply(seconds, thousand);
-    let rest = builder.subtract(timeout, whole);
-    let nanos = builder.multiply_by(rest, 1_000_000);
+    let billion = builder.word(NANOS_PER_SECOND);
+    let seconds = builder.divide(timeout, billion);
+    let whole = builder.multiply(seconds, billion);
+    let nanos = builder.subtract(timeout, whole);
     let time = builder.local(16);
     builder.store(time, 0, seconds);
     builder.store(time, 8, nanos);
@@ -543,6 +551,87 @@ fn signal_action(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.checked_call(SYS_SIGACTION, &[args[0], args[1], no_old])
 }
 
+// Sockets.
+
+const SYS_RECVFROM: u64 = 29;
+const SYS_GETSOCKNAME: u64 = 32;
+const SYS_GETSOCKOPT: u64 = 118;
+const SYS_SENDTO: u64 = 133;
+const SYS_POLL: u64 = 230;
+const SOL_SOCKET: u64 = 0xffff;
+const SO_ERROR: u64 = 0x1007;
+/// The bytes of the longest address, a `struct sockaddr_in6`.
+const ADDRESS_BYTES: u64 = 28;
+
+/// Waits until the descriptor is ready the ways the second operand says, for
+/// at most the milliseconds of the third. A `struct pollfd` is the descriptor,
+/// then the ways in the half word after it.
+fn wait_ready(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let ways = builder.shift_up(args[1], 32);
+    let word = builder.add(args[0], ways);
+    let polled = builder.local(8);
+    builder.store(polled, 0, word);
+    let polled = builder.local(8);
+    let one = builder.word(1);
+    builder.checked_call(SYS_POLL, &[polled, one, args[2]])
+}
+
+/// The number of the error a connection met, or zero, which reading clears.
+fn connection_error(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let length_at: i32 = 8;
+    let room = builder.local(16);
+    let none = builder.word(0);
+    builder.store(room, 0, none);
+    let four = builder.word(4);
+    builder.store(room, length_at, four);
+    let room = builder.local(16);
+    let past = builder.word(length_at.cast_unsigned().into());
+    let length = builder.add(room, past);
+    let level = builder.word(SOL_SOCKET);
+    let name = builder.word(SO_ERROR);
+    let answer = builder.checked_call(SYS_GETSOCKOPT, &[args[0], level, name, room, length]);
+    let room = builder.local(16);
+    let error = builder.load(Width::Word, room, 0);
+    builder.select(answer, answer, error)
+}
+
+/// Fills the room with the socket's own address, and returns the room's size
+/// or `-errno`.
+fn address(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (socket, room, size) = (args[0], args[1], args[2]);
+    let length = builder.local(8);
+    builder.store(length, 0, size);
+    let length = builder.local(8);
+    let answer = builder.checked_call(SYS_GETSOCKNAME, &[socket, room, length]);
+    builder.select(answer, answer, size)
+}
+
+/// Sends the bytes to an address, both passed as an address and a length.
+fn send_to(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let flags = builder.word(0);
+    builder.checked_call(
+        SYS_SENDTO,
+        &[args[0], args[1], args[2], flags, args[3], args[4]],
+    )
+}
+
+/// Fills the room with the sender's address, `ADDRESS_BYTES` long, then what it
+/// sent, and returns the bytes of both or `-errno`.
+fn receive_from(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (socket, room, size) = (args[0], args[1], args[2]);
+    let address_bytes = builder.word(ADDRESS_BYTES);
+    let bytes = builder.add(room, address_bytes);
+    let count = builder.subtract(size, address_bytes);
+    let length = builder.local(8);
+    builder.store(length, 0, address_bytes);
+    let length = builder.local(8);
+    let flags = builder.word(0);
+    let answer = builder.checked_call(SYS_RECVFROM, &[socket, bytes, count, flags, room, length]);
+    let filled = builder.add(answer, address_bytes);
+    let failed = builder.shift_down(answer, 63);
+    builder.select(failed, answer, filled)
+}
+
 // Opening files and asking their size.
 
 const SYS_OPENAT: u64 = 463;
@@ -560,6 +649,14 @@ fn open(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (path, flags, mode) = (args[0], args[2], args[3]);
     let directory = builder.word(AT_FDCWD);
     builder.checked_call(SYS_OPENAT, &[directory, path, flags, mode])
+}
+
+const SYS_PREAD: u64 = 153;
+
+/// Fills the room with the file's bytes from the place of the second operand.
+fn read_at(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (file, place, room, size) = (args[0], args[1], args[2], args[3]);
+    builder.checked_call(SYS_PREAD, &[file, room, size, place])
 }
 
 /// `fstat64` fills a `struct stat64` in the frame, and the routine returns

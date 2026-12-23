@@ -56,7 +56,7 @@ fn folded(
         return None;
     };
     let (answer, number_value, number) =
-        match (constant(definitions, left), constant(definitions, right)) {
+        match (source.constant_value(left), source.constant_value(right)) {
             (None, Some(number)) => (left, right, number),
             (Some(number), None) => (right, left, number),
             _ => return None,
@@ -75,11 +75,11 @@ fn folded(
     else {
         return None;
     };
-    let (answered, value_arm, holds) = arms(source, definitions, then_region, else_region)?;
+    let (answered, value_arm, holds) = arms(source, then_region, else_region)?;
     if answered == number {
         return None;
     }
-    let (value, most) = tested(definitions, condition, holds, number)?;
+    let (value, most) = tested(source, definitions, condition, holds, number)?;
     answers_value(source, definitions, value_arm, value, most).then_some((value, number_value))
 }
 
@@ -87,23 +87,16 @@ fn folded(
 /// is where that other arm is taken.
 fn arms(
     source: &Program,
-    definitions: &Definitions<'_>,
     then_region: RegionId,
     else_region: RegionId,
 ) -> Option<(u64, RegionId, bool)> {
-    match (
-        answered_number(source, definitions, then_region),
-        answered_number(source, definitions, else_region),
-    ) {
+    let number = |region| match source.yielded_numbers(region)?[..] {
+        [number] => Some(number),
+        _ => None,
+    };
+    match (number(then_region), number(else_region)) {
         (Some(answered), None) => Some((answered, else_region, false)),
         (None, Some(answered)) => Some((answered, then_region, true)),
-        _ => None,
-    }
-}
-
-fn constant(definitions: &Definitions<'_>, value: ValueId) -> Option<u64> {
-    match definitions.op(value) {
-        Some(Op::Constant { value: number }) => Some(number),
         _ => None,
     }
 }
@@ -113,6 +106,7 @@ fn constant(definitions: &Definitions<'_>, value: ValueId) -> Option<u64> {
 /// `number`; and the most the value can be where the condition is `holds`,
 /// if that is bounded.
 fn tested(
+    source: &Program,
     definitions: &Definitions<'_>,
     condition: ValueId,
     holds: bool,
@@ -126,7 +120,7 @@ fn tested(
     else {
         return None;
     };
-    match (constant(definitions, left), constant(definitions, right)) {
+    match (source.constant_value(left), source.constant_value(right)) {
         // `k < v`: the number arm has `v <= k` where the value arm holds the
         // test, and `v > k` where it fails it.
         (Some(k), None) => {
@@ -142,26 +136,6 @@ fn tested(
         }
         _ => None,
     }
-}
-
-/// The number `region` answers, if it writes nothing but constants and
-/// answers one.
-fn answered_number(
-    source: &Program,
-    definitions: &Definitions<'_>,
-    region: RegionId,
-) -> Option<u64> {
-    let terminator = source.region(region).terminator?;
-    let &[answer] = source.values(terminator.values) else {
-        return None;
-    };
-    let constants = source
-        .ops(region)
-        .iter()
-        .all(|op| matches!(op, Op::Constant { .. }));
-    (terminator.exit == Exit::Yield && constants)
-        .then(|| constant(definitions, answer))
-        .flatten()
 }
 
 /// Whether `region` answers `value` itself, or `value` converted to a range

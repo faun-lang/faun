@@ -6,19 +6,20 @@ package {
   },
 }
 
-import shared.types {Bytes, Chunk, Mode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Event.*, dbg_hidden}
+import shared.types {Bytes, Chunk, OutputMode.*, EditMode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, WindowEvent.*, PresentError, dbg_hidden}
 import shared.streams {finish!, serve_stdin!}
 import shared.reader {Reader, Line}
-import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
+import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, dbg_shown}
+import files {Files.*, InputFile, OutputFile, EditFile}
 import directories {Directories.*, Directory}
 import shared.arguments {arguments!}
 import entropy {Entropy.*}
-import clocks {WallClock.*, Monotonic.*}
-import network {Listen.*, TcpListener, TcpStream, Signals.*, Watcher, Stops, start_watcher!}
+import clocks {WallClock.*, MonotonicClock.*}
+import network {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket, Watchers.*, Watcher, StopRequests.*, WatchedStopRequests}
 import display {Display, DisplaySocket, SharedMemory, DisplayError}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
-export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, File, Directories, Directory, Entry, Kind, Info, ListError, InspectError, Entropy, Monotonic, Instant, WallClock, Listen, Signals, TcpListener, TcpStream, Watcher, Stops, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Display, DisplaySocket, SharedMemory, DisplayError, Event.*}
+export {Host.*, Reader, Line, Stdin, WatchedStdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Directories, Directory, Entry, Kind, Info, ListError, InspectError, Entropy, MonotonicClock, Instant, WallClock, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Display, DisplaySocket, SharedMemory, DisplayError, WindowEvent.*, PresentError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
@@ -29,9 +30,12 @@ start!(main!) -> main!(Host({
   files: Files,
   directories: Directories,
   entropy: Entropy,
-  listen: Listen,
-  signals: Signals,
-  monotonic: Monotonic,
+  listeners: Listeners,
+  connections: Connections,
+  datagrams: Datagrams,
+  watchers: Watchers,
+  stop_requests: StopRequests,
+  monotonic_clock: MonotonicClock,
   wall_clock: WallClock,
   display: Display,
 }))
@@ -48,11 +52,17 @@ Host : {
   # Cryptographically secure random bytes.
   entropy: Entropy,
   # The capability to listen for TCP connections.
-  listen: Listen,
-  # Stop requests for a watcher.
-  signals: Signals,
+  listeners: Listeners,
+  # The capability to connect to TCP servers.
+  connections: Connections,
+  # The capability to send and receive UDP datagrams.
+  datagrams: Datagrams,
+  # The capability to wait for many things at once.
+  watchers: Watchers,
+  # Requests to stop the program, for a watcher.
+  stop_requests: StopRequests,
   # The monotonic clock: moments to measure between, never the time of day.
-  monotonic: Monotonic,
+  monotonic_clock: MonotonicClock,
   # The clock for reading the date and time of day.
   wall_clock: WallClock,
   # The compositor's display, to show windows on.
@@ -68,10 +78,6 @@ Host : {
   args!(_) -> (
     arguments!(argument_count!({}), argument_byte!)
   )
-
-  # Opens a watcher for socket activity and stop requests.
-  open_watcher! : Host => Result(Watcher, WatchError)
-  open_watcher!(_) -> start_watcher!({})
 
   # Writes the text to standard output. Exits with status 1 on failure.
   #

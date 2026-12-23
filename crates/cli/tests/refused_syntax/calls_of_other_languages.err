@@ -1,4 +1,4 @@
-error: expected `)`, `,`, `then` or a new line, found `"`
+error: expected a new line, found `"`
  --> calls_of_other_languages.fn:2:11
   |
 2 |   println "hello"
@@ -6,7 +6,7 @@ error: expected `)`, `,`, `then` or a new line, found `"`
   |
   = help: print a line with the host: `host.println!(…)`
 
-error: expected `)`, `,`, `then` or a new line, found `"`
+error: expected a new line, found `"`
  --> calls_of_other_languages.fn:6:17
   |
 6 |   host.println! "hello"

@@ -5,7 +5,7 @@ error: unknown keyword `while`
   |   ^^^^^
   |
   = note: there are no loops in Faun
-  = help: call a list's method, or write a function that calls itself
+  = help: write a function that calls itself
 
 error: unknown keyword `for`
  --> loops_of_other_languages.fn:8:3
@@ -14,7 +14,7 @@ error: unknown keyword `for`
   |   ^^^
   |
   = note: there are no loops in Faun
-  = help: call a list's method, or write a function that calls itself
+  = help: call a list's method: `xs.map(|x| …)` or `xs.fold(start, |total, x| …)`
 
 error: unknown keyword `for`
   --> loops_of_other_languages.fn:13:23

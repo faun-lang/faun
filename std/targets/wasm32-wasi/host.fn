@@ -6,16 +6,17 @@ package {
   },
 }
 
-import shared.types {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant, dbg_hidden}
+import shared.types {Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant, dbg_hidden}
 import shared.streams {finish!, serve_stdin!}
 import shared.reader {Reader, Line}
-import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
+import streams {Stdin.*, Stdout.*, Stderr.*, dbg_shown}
+import files {Files.*, InputFile, OutputFile, EditFile}
 import shared.arguments {arguments!}
 import entropy {Entropy.*}
-import clocks {WallClock.*, Monotonic.*}
+import clocks {WallClock.*, MonotonicClock.*}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
-export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError}
+export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Entropy, MonotonicClock, Instant, WallClock, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
@@ -25,7 +26,7 @@ start!(main!) -> main!(Host({
   stderr: Stderr,
   files: Files,
   entropy: Entropy,
-  monotonic: Monotonic,
+  monotonic_clock: MonotonicClock,
   wall_clock: WallClock,
 }))
 
@@ -39,7 +40,7 @@ Host : {
   # Cryptographically secure random bytes.
   entropy: Entropy,
   # The monotonic clock: moments to measure between, never the time of day.
-  monotonic: Monotonic,
+  monotonic_clock: MonotonicClock,
   # The clock for reading the date and time of day.
   wall_clock: WallClock,
 }.(

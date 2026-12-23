@@ -41,20 +41,6 @@ unguarded_arm(r) -> r is (
   Error(_) then "none"
 )
 
-pattern_alone(r) -> r is (
-  Error(_) then "none"
-  Ok(n)
-    if n > 3 then "big"
-    else "small"
-)
-
-first_pattern_alone(r) -> r is (
-  Ok(n)
-    if n > 3 then "big"
-    else "small"
-  Error(_) then "none"
-)
-
 unfinished(p, q) -> (
   a = if p then 1
   if q return 2

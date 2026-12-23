@@ -162,9 +162,9 @@ fn clock_sleeps_and_entropy_draws() {
     let package = Package::new(
         "macos-clock",
         r"main!(host) -> (
-          before = host.monotonic.now!()
-          host.monotonic.sleep!(Duration.of_milliseconds(60))
-          after = host.monotonic.now!()
+          before = host.monotonic_clock.now!()
+          host.monotonic_clock.sleep!(Duration.of_milliseconds(60))
+          after = host.monotonic_clock.now!()
           time = host.wall_clock.now!()
           drawn = host.entropy.bytes!(70000)
           bytes = drawn.ok_or([])
@@ -177,28 +177,28 @@ fn clock_sleeps_and_entropy_draws() {
     assert_eq!(run(&package.entry(), &[], b"").status, Some(0));
 }
 
-const FILES: &str = r#"import std.host {Host, Files, File, Mode.*, OpenError}
+const FILES: &str = r#"import std.host {Host, Files, InputFile, OutputFile, EditFile, OutputMode.*, EditMode.*, OpenError}
 
-open! : (Files, Str, Mode) => Str
-open!(files, name, mode) -> (
-  opened = files.open!(name, mode)
+edit! : (Files, Str) => Str
+edit!(files, name) -> (
+  opened = files.open_edit!(name, Existing)
   closed!(opened)
 )
 
-closed! : Result(File, OpenError) => Str
+closed! : Result(EditFile, OpenError) => Str
 closed!(Error(error)) -> "${error}"
 closed!(Ok(file)) -> (
   closed = file.close!()
   "${closed}"
 )
 
-put! : (Files, Str, Mode) => Str
+put! : (Files, Str, OutputMode) => Str
 put!(files, name, mode) -> (
-  opened = files.open!(name, mode)
+  opened = files.open_output!(name, mode)
   written!(opened)
 )
 
-written! : Result(File, OpenError) => Str
+written! : Result(OutputFile, OpenError) => Str
 written!(Error(error)) -> "${error}"
 written!(Ok(file)) -> (
   _ = file.write!("ab".to_utf8())
@@ -208,11 +208,11 @@ written!(Ok(file)) -> (
 
 get! : (Files, Str) => Str
 get!(files, name) -> (
-  opened = files.open!(name, Read)
+  opened = files.open!(name)
   read!(opened)
 )
 
-read! : Result(File, OpenError) => Str
+read! : Result(InputFile, OpenError) => Str
 read!(Error(error)) -> "${error}"
 read!(Ok(file)) -> (
   text = file.read_text!()
@@ -248,7 +248,7 @@ act!(host, ["new", name, *rest]) -> (
   act!(host, rest)
 )
 act!(host, ["edit", name, *rest]) -> (
-  said = open!(host.files, name, Edit)
+  said = edit!(host.files, name)
   host.println!(said)
   act!(host, rest)
 )

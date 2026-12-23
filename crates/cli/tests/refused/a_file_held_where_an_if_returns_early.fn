@@ -1,10 +1,10 @@
-import std.host {Files, Mode.*}
+import std.host {Files}
 
 main!(host) -> host.exit!(0)
 
 program! : (Files, Bool) => Result(Nat, _)
 program!(files, skip) -> (
-  file = files.open!("a.txt", Read)?
+  file = files.open!("a.txt")?
   if skip return Ok(0)
   n = 1
   file.close!()?

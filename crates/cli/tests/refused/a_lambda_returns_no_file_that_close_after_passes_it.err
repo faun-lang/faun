@@ -1,0 +1,11 @@
+error: this lambda cannot consume the `InputFile` that `close_after!` passes it
+  --> a_lambda_returns_no_file_that_close_after_passes_it.fn:5:62
+   |
+5  | opened!(files) -> close_after!(files.open!("a.txt")?, |file| Ok(file))
+   |                                                              ^^^^^^^^ consumed here
+  ::: std/resource.fn:15:12
+   |
+15 |   closed = resource.close!()
+   |            -------- `close_after!` uses it again here
+   |
+   = help: neither close nor return it, since `close_after!` still uses it

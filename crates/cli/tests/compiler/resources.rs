@@ -87,10 +87,10 @@ fn joins_reads_and_writes_pieces() {
 fn diverging_branch_closes_file() {
     let package = Package::new(
         "never-answers",
-        "import std.host {Host, Mode.*}
+        "import std.host {Host, OutputMode.*}
 
          main!(host) -> (
-           opened = host.files.open!(\"a.txt\", Overwrite)
+           opened = host.files.open_output!(\"a.txt\", Overwrite)
            opened is (
              Ok(file) then (
                args = host.args!()
@@ -119,7 +119,7 @@ fn diverging_branch_closes_file() {
 fn if_closes_file_once() {
     let package = Package::new(
         "both-branches",
-        "import std.host {Host, Files, IoError, Mode.*}
+        "import std.host {Host, Files, IoError, OutputMode.*}
 
          main!(host) -> (
            args = host.args!()
@@ -129,7 +129,7 @@ fn if_closes_file_once() {
 
          program! : (Files, Nat) => Result(Nat, IoError)
          program!(files, n) -> (
-           file = files.open!(\"a.txt\", Overwrite)?
+           file = files.open_output!(\"a.txt\", Overwrite)?
            closed = if n == 0 then file.close!() else file.close!()
            _ = closed?
            Ok(n)
@@ -150,11 +150,11 @@ fn if_closes_file_once() {
 fn fileless_value_needs_no_close() {
     let package = Package::new(
         "nothing-held",
-        "import std.host {Host, File, IoError, Mode.*}
+        "import std.host {Host, OutputFile, IoError, OutputMode.*}
 
          main!(host) -> (
-           opened = host.files.open!(\"a.txt\", Overwrite)
-           other = host.files.open!(\"b.txt\", Overwrite)
+           opened = host.files.open_output!(\"a.txt\", Overwrite)
+           other = host.files.open_output!(\"b.txt\", Overwrite)
            none = close_all!([])
            some = close_all!([other])
            args = host.args!()
@@ -162,7 +162,7 @@ fn fileless_value_needs_no_close() {
            host.exit!(U8.wrap(none + some + shut))
          )
 
-         close_all! : List(Result(File, IoError)) => Nat
+         close_all! : List(Result(OutputFile, IoError)) => Nat
          close_all!([]) -> 0
          close_all!([opened, *files]) -> (
            opened is Ok(file) else return close_all!(files)
@@ -171,7 +171,7 @@ fn fileless_value_needs_no_close() {
            rest + 1
          )
 
-         shut! : (Result(File, IoError), Bool) => Nat
+         shut! : (Result(OutputFile, IoError), Bool) => Nat
          shut!(opened, quiet) -> (
            pair = (opened, quiet)
            pair is ((Error(_), _) | (_, True) | (_, False)) else return 9
@@ -194,18 +194,18 @@ fn fileless_value_needs_no_close() {
 fn consumes_record_fields() {
     let package = Package::new(
         "record-fields",
-        "import std.host {Host, File, IoError, Mode.*}
+        "import std.host {Host, OutputFile, IoError, OutputMode.*}
 
          main!(host) -> (
-           a = host.files.open!(\"a.txt\", Overwrite)
-           b = host.files.open!(\"b.txt\", Overwrite)
+           a = host.files.open_output!(\"a.txt\", Overwrite)
+           b = host.files.open_output!(\"b.txt\", Overwrite)
            pair = {a, b, count: 3}
            wrote = done!(pair.a)
            closed = done!(pair.b)
            host.exit!(U8.wrap(wrote + closed + pair.count))
          )
 
-         done! : Result(File, IoError) => Nat
+         done! : Result(OutputFile, IoError) => Nat
          done!(Ok(file)) -> (
            wrote = file.write!([104, 105])
            closed = file.close!()
@@ -229,12 +229,12 @@ fn consumes_record_fields() {
 fn update_replaces_a_closed_file() {
     let package = Package::new(
         "replaced-file",
-        "import std.host {Files, File, Mode.*}
+        "import std.host {Files, OutputFile, OutputMode.*}
 
-         Logs = {current: File, errors: File, count: Nat}
+         Logs = {current: OutputFile, errors: OutputFile, count: Nat}
 
          rotated! : (Files, Logs) => Logs
-         rotated!(files, logs) -> files.open!(\"b.txt\", Overwrite) is (
+         rotated!(files, logs) -> files.open_output!(\"b.txt\", Overwrite) is (
            Ok(next) then (
              _ = logs.current.close!()
              {current: next, count: logs.count + 1, *logs}
@@ -243,8 +243,8 @@ fn update_replaces_a_closed_file() {
          )
 
          main!(host) -> (
-           host.files.open!(\"a.txt\", Overwrite) is Ok(current) else return host.exit!(1)
-           host.files.open!(\"errors.txt\", Overwrite) is Ok(errors) else return (
+           host.files.open_output!(\"a.txt\", Overwrite) is Ok(current) else return host.exit!(1)
+           host.files.open_output!(\"errors.txt\", Overwrite) is Ok(errors) else return (
              _ = current.close!()
              host.exit!(1)
            )
@@ -302,9 +302,9 @@ fn a_macos_window_is_closed_once() {
 fn lends_fake_to_generic() {
     let package = Package::new(
         "logged",
-        "import std.host {Host, File, Mode.*}
+        "import std.host {Host, OutputFile, OutputMode.*}
 
-         Logged : [Logged(File)].(
+         Logged : [Logged(OutputFile)].(
            write! : (Logged, List(U8)) => Result({}, [Lost])
            write!(Logged(file), bytes) -> (
              wrote = file.write!(bytes)
@@ -321,7 +321,7 @@ fn lends_fake_to_generic() {
          )
 
          main!(host) -> (
-           opened = host.files.open!(\"log.txt\", Overwrite)
+           opened = host.files.open_output!(\"log.txt\", Overwrite)
            if opened is Ok(file) then logging!(host, Logged(file)) else host.exit!(2)
          )
 
@@ -350,15 +350,15 @@ fn lends_fake_to_generic() {
 fn rejects_zero_byte_name() {
     let package = Package::new(
         "nought-name",
-        "import std.host {Host, File, IoError, Mode.*}
+        "import std.host {Host, OutputFile, IoError, OutputMode.*}
 
          main!(host) -> (
-           opened = host.files.open!(\"bad\\0name\", Overwrite)
+           opened = host.files.open_output!(\"bad\\0name\", Overwrite)
            status = shut!(opened)
            host.exit!(U8.wrap(status))
          )
 
-         shut! : Result(File, IoError) => Nat
+         shut! : Result(OutputFile, IoError) => Nat
          shut!(Ok(file)) -> (
            closed = file.close!()
            0
@@ -404,4 +404,40 @@ fn pieces_into_closed_pipe_return_broken_pipe() {
     drop(reader);
     let status = Command::new(&image).stdout(writer).status().unwrap();
     assert_eq!(status.code(), Some(0));
+}
+
+/// The function's error comes before the one from closing, and neither keeps
+/// the resource from being closed.
+#[test]
+fn close_after_closes_whatever_was_returned() {
+    let package = Package::new(
+        "close-after",
+        "import std {close_after!}
+         import std.host {Stdout}
+
+         Door : [Door(Stdout, Result({}, [Stuck]))].(
+           close! : Door => Result({}, [Stuck])
+           close!(Door(output, closing)) -> (
+             _ = output.write!(\"closed \".to_utf8())
+             closing
+           )
+         )
+
+         main!(host) -> (
+           good = close_after!(Door(host.stdout, Ok({})), |_| Ok(1))
+           lost = close_after!(Door(host.stdout, Ok({})), |_| Error(Lost))
+           stuck = close_after!(Door(host.stdout, Error(Stuck)), |_| Ok(1))
+           both = close_after!(Door(host.stdout, Error(Stuck)), |_| Error(Lost))
+           host.println!(\"${good} ${lost} ${stuck} ${both}\")
+           host.exit!(0)
+         )",
+    );
+    for target in support::MACHINES {
+        let ran = support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(
+            ran.stdout, "closed closed closed closed Ok(1) Error(Lost) Error(Stuck) Error(Lost)\n",
+            "{target}: {}",
+            ran.stderr
+        );
+    }
 }

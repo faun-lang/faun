@@ -2,6 +2,7 @@ use super::{
     Binary, BufferPosition, CallSite, Class, Fact, FunctionId, Known, Locals, Lowering, Parameter,
     Relation, Returns, Routine, RoutineArgument, Storage, ValueId, byte_element, met,
 };
+use crate::ir::data_layout::ByteView;
 use crate::ir::{Alignment, BufferSlice, Builder, Offset, Width};
 use crate::platform::PIECES;
 
@@ -70,8 +71,10 @@ impl Lowering<'_> {
         let carried = self.call_parameter_atoms(call);
         for (&RoutineArgument { atom, ty }, takes) in carried.iter().zip(&routine.parameters) {
             let run = match takes {
-                Parameter::Scalar(_) => {
-                    passed.args.push(Self::scalar(locals, atom));
+                Parameter::Scalar(class) => {
+                    passed
+                        .args
+                        .push(number(b, Self::scalar(locals, atom), *class));
                     continue;
                 }
                 Parameter::Onto => {
@@ -223,7 +226,7 @@ impl Lowering<'_> {
             let more = b.compare(Relation::Less, at, count);
             b.exit_unless(more, |b| b.break_(&[]));
             let index = b.binary(Binary::Add, first, at);
-            Self::pair(b, &piece, BufferPosition::new(buffer, index), pair);
+            self.pair(b, &piece, BufferPosition::new(buffer, index), pair);
             let one = b.constant(Class::Word, 1);
             let next = b.binary(Binary::Add, at, one);
             let stride = b.constant(Class::Word, u64::from(2 * word_bytes));
@@ -239,24 +242,20 @@ impl Lowering<'_> {
 
     /// Write the address and the length of the byte string at `place` at
     /// `pair`.
-    fn pair(b: &mut Builder, piece: &Piece, place: BufferPosition, pair: ValueId) {
-        let fields: Vec<_> = (0..)
-            .zip(&piece.leaves)
-            .map(|(leaf, &class)| b.buffer_field(class, piece.shape, place, leaf))
-            .collect();
-        let BufferSlice {
-            buffer: held,
-            start,
-            len: bytes,
-        } = b.list_slice(&fields);
-        let address = b.buffer_at(BufferPosition::new(held, start), piece.bytes);
-        let bytes = word(b, bytes);
+    fn pair(&self, b: &mut Builder, piece: &Piece, place: BufferPosition, pair: ValueId) {
+        let held = self
+            .read_field(b, piece.push, piece.at, 0, |b, class, leaf| {
+                b.buffer_field(class, piece.shape, place, leaf)
+            })
+            .expect("a byte string is carried");
+        // A short one may lie in the list itself, which the call keeps.
+        let ByteView { address, len } = Self::byte_view(b, &held);
+        let bytes = word(b, len);
         b.store(Width::Word, pair, Offset::Words(0), address);
         b.store(Width::Word, pair, Offset::Words(1), bytes);
     }
 
-    /// How a list of byte strings holds each: its leaves, and the shape of
-    /// its bytes.
+    /// How a list of byte strings holds each.
     fn piece(&self, b: &mut Builder, ty: barb::TypeId) -> Piece {
         let list = super::peeled(self.barb, ty).expect("a list is not cyclic");
         let barb::TypeShape::Sequence {
@@ -266,16 +265,10 @@ impl Lowering<'_> {
             unreachable!("byte strings are passed as a list of them");
         };
         let at = usize::from(recursive == 0);
-        let leaves = self
-            .field_carried(push, at)
-            .map(|carried| self.classes(&carried).to_vec())
-            .expect("a byte string is carried");
-        let shape = b.shape(&leaves);
-        let element = self.byte_element(self.barb.fields(push)[at]);
         Piece {
-            leaves,
-            shape,
-            bytes: b.shape(&[element]),
+            push,
+            at,
+            shape: self.stored_shape(b, push, at..at + 1),
         }
     }
 
@@ -369,6 +362,16 @@ impl Lowering<'_> {
     }
 }
 
+/// A number a routine takes as `class`. The checks before lowering proved that
+/// it fits, but a natural that a branch bounded is still held as a natural.
+fn number(b: &mut Builder, value: ValueId, class: Class) -> ValueId {
+    if b.class(value) == Class::Natural {
+        b.convert(class, value)
+    } else {
+        value
+    }
+}
+
 /// A count as a word, however narrow it was held.
 fn word(b: &mut Builder, value: ValueId) -> ValueId {
     if b.class(value) == Class::Word {
@@ -395,11 +398,12 @@ struct Fill<'a> {
     bytes: Filled,
 }
 
-/// How each byte string of a list of them is held.
+/// Where a list of byte strings holds each: a field of what appends one, laid
+/// out as the shape says.
 struct Piece {
-    leaves: Vec<Class>,
+    push: barb::CtorId,
+    at: usize,
     shape: crate::ir::ShapeId,
-    bytes: crate::ir::ShapeId,
 }
 
 /// The bytes a routine fills: what each is held as, and the type of the

@@ -1,4 +1,4 @@
-error: `maybe!` consumes the `File` in its first parameter on only some paths
+error: `maybe!` consumes the `InputFile` in its first parameter on only some paths
   --> a_file_closed_on_one_way_a_function_goes_on_and_kept_on_another.fn:20:12
    |
 20 |   closed = file.close!()

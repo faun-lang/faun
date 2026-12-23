@@ -1,6 +1,6 @@
-# Lines. A line goes on with the next unless that one begins with `(`: a
-# line ends where what follows cannot go on with it, and the next is written
-# on a line of its own. Indentation carries no meaning.
+# Lines. A line ends where what follows cannot continue it. A `(` continues a
+# line only as a call's, which touches what it calls. Line breaks and
+# indentation carry no meaning.
 
 # A body of several lines is a block: its bindings, one to a line, then its
 # answer, in parentheses.

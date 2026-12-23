@@ -78,3 +78,24 @@ fn packing_keeps_slots_only_the_sweep_visits() {
     assert_eq!(packed.datum(runs.slots[1].data).len, 40);
     assert_eq!(test_support::returned(&packed, main), [BigUint::from(1u8)]);
 }
+
+#[test]
+fn packing_leaves_no_padding_between_slots() {
+    for before in [8, 16] {
+        let (mut p, main) = test_support::program("main");
+        let unread = p.global(&vec![1; before]);
+        let (runs, sweep) = runs_runtime(&mut p);
+        let (slots, count, stride) = runs.table();
+        p.kept_heap = p
+            .kept_heap
+            .map(|heap| heap.with_runs(natural::KeptRuns::new(slots, count, stride)));
+        p.define(main, |b, _| {
+            let given = b.call_one(sweep, &[]);
+            b.ret(&[given]);
+        });
+        let packed = crate::ir::prune(&p);
+        assert_eq!(packed.datum(unread).len, 0);
+        let [first, second] = [0, 1].map(|at| packed.datum(runs.slots[at].data).start);
+        assert_eq!(u64::from(second - first), stride, "after {before} bytes");
+    }
+}

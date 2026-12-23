@@ -1859,6 +1859,28 @@ fn an_absorbing_state_must_keep_its_fields_and_skip_no_call() {
 }
 
 #[test]
+fn an_answer_the_empty_arm_works_out_is_no_state() {
+    let (mut p, w) = walks();
+    let any = p.declare("any", &[w.list], w.nat);
+    p.define(any, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            let zero = b.con(w.zero, &[]);
+            if ctor == w.nil {
+                b.con(w.succ, &[zero]);
+                return zero;
+            }
+            let test = b.call(w.less_than, &[fields[0], zero]);
+            b.match_(test, w.bool_, |b, _, _| b.con(w.zero, &[]));
+            b.call(any, &[fields[1]])
+        })
+    });
+    crate::fixture::enter(&mut p, &[any]);
+    let before = p.clone();
+    crate::absorbing::stop(&mut p);
+    assert_eq!(p.function(any).body(), before.function(any).body());
+}
+
+#[test]
 fn a_chain_of_tests_is_regrouped_to_match_its_state_first() {
     let (mut p, w) = walks();
     let all = p.declare("all", &[w.list, w.bool_, w.nat], w.bool_);

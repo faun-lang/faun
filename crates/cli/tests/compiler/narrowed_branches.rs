@@ -125,3 +125,23 @@ fn compares_each_width_with_zero_after_other_work() {
         }
     }
 }
+
+/// A place a branch bounds fits the word the system reads, though the loop that
+/// moves it holds a natural.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn passes_bounded_natural_to_the_system() {
+    let package = Package::new(
+        "bounded-place",
+        "
+        main!(host) -> (
+          host.display.share!(4096) is Ok(memory) else return host.exit!(1)
+          written = memory.write!(0, [U32.wrap(host.args!().size())])
+          _ = memory.close!()
+          host.exit!(if written.is_ok() then 0 else 2)
+        )
+        ",
+    );
+    let ran = faun(&["run"], &package.entry(), &[], b"");
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+}

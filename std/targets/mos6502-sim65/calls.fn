@@ -1,10 +1,10 @@
 # What sim65's answers mean, and what is made of the hooks `system` declares:
 # everything here is Faun.
 
-import shared.types {Mode.*, OpenError, ReadError, WriteError, CloseError}
+import shared.types {OutputMode.*, OpenError, ReadError, WriteError, CloseError}
 import system {Opened.*, Stream.*}
 
-export {Handle, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, path, flags, rights, open_error, read_error, write_error, close_error}
+export {Handle, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, path, Access.*, flags, rights, open_error, read_error, write_error, close_error}
 
 # Something open, until it is closed: what the system opened, with what is
 # made of its routines, as streams and files use it.
@@ -128,18 +128,19 @@ climbs([46, 46, 47, *_], True) -> True
 climbs([47, *rest], _) -> climbs(rest, True)
 climbs([_, *rest], _) -> climbs(rest, False)
 
+# What a file is opened for.
+Access : [Reading, Writing(OutputMode)]
+
 # cc65's `open` flags for each mode, which sim65 reads.
-flags : Mode -> Nat
-flags(Read) -> 1
-flags(Overwrite) -> 50
-flags(Append) -> 82
-flags(CreateNew) -> 146
-flags(Edit) -> 3
-flags(Load) -> 19
+flags : Access -> Nat
+flags(Reading) -> 1
+flags(Writing(Overwrite)) -> 50
+flags(Writing(Append)) -> 82
+flags(Writing(CreateNew)) -> 146
 
 # Who may read and write a file a mode makes, as cc65 says it: anyone, one
 # bit for reading and one for writing.
-rights : Mode -> Nat
+rights : Access -> Nat
 rights(_) -> 3
 
 # sim65 says only that a call failed, which is error one.

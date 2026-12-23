@@ -1,5 +1,5 @@
 # Which key a Linux input code names, as the USB HID usage on the keyboard
-# page that `Event` reports. https://www.usb.org/hid, table 10.
+# page that `WindowEvent` reports. https://www.usb.org/hid, table 10.
 
 export {usage, button}
 

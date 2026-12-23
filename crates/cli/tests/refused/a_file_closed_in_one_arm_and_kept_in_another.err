@@ -1,4 +1,4 @@
-error: only some arms of this `is` consume the `File`
+error: only some arms of this `is` consume the `OutputFile`
  --> a_file_closed_in_one_arm_and_kept_in_another.fn:9:14
   |
 8 |     closed = how is (

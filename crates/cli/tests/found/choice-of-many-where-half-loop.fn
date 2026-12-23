@@ -1,0 +1,37 @@
+# A choice of eight, which is searched by halves, where the first two only go
+# round the loop again. Their half was joined as though it held the arms after
+# it too, and so yielded a value that nothing gave it.
+Step : [Skip, Twice, Add(Nat), Take(Nat), Half, Stop, Double, Zero]
+
+step : Nat -> Step
+step(n) -> n.mod(8) is (
+  0 then Skip
+  1 then Twice
+  2 then Add(n)
+  3 then Take(n)
+  4 then Half
+  5 then Stop
+  6 then Double
+  _ then Zero
+)
+
+# Takes the steps in turn, until one says how the walk ends.
+walked : (List(Step), Nat) -> Nat
+walked([], total) -> total
+walked([first, *rest], total) -> first is (
+  Skip then walked(rest, total + 1)
+  Twice then walked(rest, total * 2)
+  Add(more) then total + more
+  Take(less) then total + 100 - less
+  Half then total / 2
+  Stop then total
+  Double then total * 2 + 1
+  Zero then 0
+)
+
+main!(host) -> (
+  given = Nat.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)
+  steps = List.range(12).map(|at| step(at * given))
+  List.range(12).each!(|at| host.println!("${walked(steps.drop(at), at + 10)}"))
+  host.exit!(0)
+)

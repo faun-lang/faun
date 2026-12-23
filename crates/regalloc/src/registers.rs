@@ -951,7 +951,11 @@ impl<'a, R: Register> Allocator<'a, R> {
             self.distances.enter(self.code, self.liveness, layout);
             self.inherit(layout, &predecessors[layout.block.index()]);
             self.spill_across_loop(layout, &predecessors[layout.block.index()])?;
-            self.settle_for_loop(layout, &predecessors[layout.block.index()]);
+            // A join is entered as often as what follows it, so a value moved
+            // there saves nothing and is often wanted back where it was.
+            if self.loop_heads[layout.block.index()] {
+                self.settle_for_loop(layout, &predecessors[layout.block.index()]);
+            }
             self.load_for_loop(layout, &predecessors[layout.block.index()]);
             self.allocate_entry(layout)?;
             let block = self.code.blocks[layout.block];
@@ -1208,14 +1212,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             let Some(Location::Register(current)) = self.placement.get(value) else {
                 continue;
             };
-            // A join is no loop: there a register counts only if the value
-            // lives across what overwrites it.
-            let overwritten = if self.loop_heads[layout.block.index()] {
-                disturbed
-            } else {
-                RegSet(disturbed.0 & self.hazards[value.index()].0)
-            };
-            if !overwritten.contains(current)
+            if !disturbed.contains(current)
                 || fixed_reads.contains(&FixedRead {
                     value,
                     register: current,
@@ -3732,7 +3729,7 @@ mod tests {
 
     /// A join, block 2, is reached from block 1 and from block 3, laid out
     /// after it, and passes `v0` to a call that overwrites `B`.
-    fn join_before_its_arm() -> Code<Two> {
+    fn join_before_its_arm(read_again: bool) -> Code<Two> {
         let mut code = defines_then_reads(0, &[]);
         code.values = 2;
         code.blocks = Pool::default();
@@ -3748,23 +3745,28 @@ mod tests {
         append(&mut code, &[VReg::at(0)], None);
         let id = *code.order.last().expect("the call");
         code.instructions[id].clobbers = RegSet::of(&[Two::B]);
+        if read_again {
+            append(&mut code, &[VReg::at(0)], None);
+        }
         close(&mut code, start, Terminator::Halt);
         let start = code.order.len();
         close(&mut code, start, jump(2));
         code
     }
 
-    /// The join keeps `v0` where block 1 leaves it, since `v0` does not live
-    /// across the call.
+    /// The join keeps `v0` where block 1 leaves it, even where the call is
+    /// to overwrite a register `v0` is read from again after it.
     #[test]
     fn join_keeps_a_value_read_by_its_call() {
-        let code = join_before_its_arm();
-        let Recorded {
-            liveness, states, ..
-        } = allocate_recording(&code).unwrap();
-        let left = states.location(&liveness, liveness.blocks[1].terminator, VReg::at(0));
-        let joined = states.location(&liveness, liveness.blocks[2].entry, VReg::at(0));
-        assert_eq!(joined, left);
+        for read_again in [false, true] {
+            let code = join_before_its_arm(read_again);
+            let Recorded {
+                liveness, states, ..
+            } = allocate_recording(&code).unwrap();
+            let left = states.location(&liveness, liveness.blocks[1].terminator, VReg::at(0));
+            let joined = states.location(&liveness, liveness.blocks[2].entry, VReg::at(0));
+            assert_eq!(joined, left, "read again {read_again}");
+        }
     }
 
     /// The entry's parameter `v0` is returned in `B`, or, when `returned` is

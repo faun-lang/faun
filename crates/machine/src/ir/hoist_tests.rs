@@ -394,3 +394,44 @@ fn leaves_a_remainder_a_step_does_not_reach() {
 fn leaves_a_remainder_wider_than_a_word() {
     assert!(hoist(&remainders(6, 4, Remainder::Stepped), 16).is_none());
 }
+
+/// The arm that leaves runs once wherever it is written.
+#[test]
+fn hoists_past_a_test_that_leaves_with_an_empty_list() {
+    use super::test_support::{BUFFERS, program};
+    for rounds in [0_u64, 3] {
+        let (mut p, main) = program("main");
+        let asked = p.declare("asked", &[Class::Word], &[Class::Word]);
+        p.define(asked, |b, params| b.ret(&[params[0]]));
+        p.define(main, |b, _| {
+            let shape = b.shape(&[Class::Word]);
+            let [zero, one, by, number, rounds] =
+                [0, 1, 7, 100, rounds].map(|value| b.constant(Class::Word, value));
+            let [by, number, rounds] = [by, number, rounds].map(|n| b.call_one(asked, &[n]));
+            let classes = [Class::Word, Class::Buffer(BUFFERS)];
+            let answered = b.loop_(&[zero, zero], &classes, |b, state| {
+                let done = b.compare(Relation::Equal, state[0], rounds);
+                b.if_(
+                    done,
+                    &[],
+                    |b| {
+                        let empty = b.buffer_empty(BUFFERS, shape);
+                        b.break_(&[state[1], empty]);
+                    },
+                    |b| {
+                        let quotient = b.binary(Binary::Div, number, by);
+                        let sum = b.binary(Binary::Add, state[1], quotient);
+                        let next = b.binary(Binary::Add, state[0], one);
+                        b.continue_(&[next, sum]);
+                    },
+                );
+            });
+            b.ret(&answered[..1]);
+        });
+        validate(&p).unwrap();
+        let hoisted = hoist(&p, 64).expect("a quotient alike every round");
+        validate(&hoisted).unwrap();
+        assert_eq!(divided_each_round(&hoisted), 0);
+        assert_eq!(returned(&hoisted, hoisted.entry()), returned(&p, p.entry()));
+    }
+}

@@ -19,10 +19,13 @@ export {run!}
 
 # Watches the window until it is closed, and returns the program's status.
 run! : (Host, w) => U8 where Window(w)
-run!(host, window) -> Poller.open!(host) is (
-  Ok(poller) then (
-    (watching, watched) = poller.watch_window!(window, {})
-    listened!(host, watching.add!(Interrupt(host.signals, {})), watched)
+run!(host, window) -> Poller.open!(host.watchers, host.monotonic_clock) is (
+  Ok(poller) then poller.watch_window!(window, {}) is (
+    (watching, Ok((watched, _))) then listened!(host, watching.add!(StopRequest(host.stop_requests, {})), watched)
+    (watching, Error(_)) then (
+      _ = watching.close!()
+      1
+    )
   )
   Error(_) then (
     window.close!()
@@ -31,8 +34,14 @@ run!(host, window) -> Poller.open!(host) is (
 )
 
 listened! : (Host, Poller({}), w) => U8 where Window(w)
-listened!(host, poller, window) -> host.listen.bind!({ip: Ip.loopback, port: 8080}) is (
-  Ok(listener) then looped!(host, poller.add!(Accept(listener, {})), window, {lit: 0, asked: Unasked, shown: Unasked})
+listened!(host, poller, window) -> host.listeners.open!({ip: Ip.loopback, port: 8080}) is (
+  Ok(bound) then poller.watch!(bound) is (
+    (watching, Ok(listener)) then looped!(host, watching.add!(Accept(listener, {})), window, {lit: 0, asked: Unasked, shown: Unasked})
+    (watching, Error(_)) then (
+      ended!(watching, window)
+      1
+    )
+  )
   Error(_) then (
     host.println!("port 8080 is in use")
     ended!(poller, window)
@@ -50,7 +59,7 @@ Picture : [Unasked, Picture(Nat, Nat, Bool)].(
 
 looped! : (Host, Poller({}), w, Room) => U8 where Window(w)
 looped!(host, poller, window, room) -> poller.wait!() is (
-  Fired(next, WindowChanged(_)) then (
+  Fired(next, WindowChanged(_, _)) then (
     (heard, events) = window.events!()
     if events.contains(KeyDown(41)) | events.contains(CloseRequested) return (
       host.println!("closed")
@@ -60,33 +69,24 @@ looped!(host, poller, window, room) -> poller.wait!() is (
     events.each!(|event| if event is KeyDown(key) then host.println!("key ${key}") else {})
     refreshed!(host, next, heard, events.fold(room, |known, event| if event is Draw(width, height) then {asked: Picture(width, height, False), *known} else known))
   )
-  Fired(next, Accepted(listener, accepted, _)) then (
-    accepted is (
-      Ok(stream) then (
-        _ = stream.close!()
-        {}
-      )
-      Error(_) then {}
-    )
+  Fired(next, Accepted(listener, Ok(stream), _)) then (
+    _ = stream.close!()
     host.println!("knock")
     waiting = next.add!(Accept(listener, {})).add!(After(Duration.of_seconds(1), {}))
     refreshed!(host, waiting, window, {lit: room.lit + 1, *room})
   )
-  Fired(next, Timer(_)) then (
+  Fired(next, Accepted(listener, Error(_), _)) then looped!(host, next.add!(Accept(listener, {})), window, room)
+  Fired(next, Elapsed(_, _)) then (
     host.println!("quiet")
     refreshed!(host, next, window, {lit: room.lit - 1, *room})
   )
-  Fired(next, Interrupted(_, _)) then (
+  Fired(next, StopRequested(_, _)) then (
     host.println!("stopped")
     ended!(next, window)
     0
   )
-  Fired(next, Received(stream, _, _)) then (
-    _ = stream.close!()
-    looped!(host, next, window, room)
-  )
-  Fired(next, Sent(stream, _, _)) then (
-    _ = stream.close!()
+  Fired(next, other) then (
+    other.close!()
     looped!(host, next, window, room)
   )
   Empty(next) then (
@@ -99,7 +99,7 @@ looped!(host, poller, window, room) -> poller.wait!() is (
 refreshed! : (Host, Poller({}), w, Room) => U8 where Window(w)
 refreshed!(host, poller, window, room) -> next_picture(room) is (
   Picture(width, height, is_lit) then (
-    shown = window.present!(paint(width, height, |_, _| if is_lit then {red: 255, green: 200, blue: 0} else {red: 20, green: 20, blue: 60}))
+    (shown, _) = window.present!(paint(width, height, |_, _| if is_lit then {red: 255, green: 200, blue: 0} else {red: 20, green: 20, blue: 60}))
     looped!(host, poller, shown, {asked: Unasked, shown: Picture(width, height, is_lit), *room})
   )
   Unasked then looped!(host, poller, window, room)

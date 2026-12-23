@@ -6,12 +6,15 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {Handle.*, Stream.*, open!, random!, clock!, sleep!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_mask!, signal_fd!, environment_byte!, memory_file!}
+export {Handle.*, Stream.*, open!, random!, clock!, sleep!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_mask!, signal_fd!, environment_byte!, memory_file!, events_by_milliseconds!}
 
 # Something open, by Linux's number for it, until it is closed.
 Handle : [Handle(U32)].(
   read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   write! : (Handle, List(U8)) => Nat
+  # The same at a place in a file, counted in bytes from its start.
+  read_at! : (Handle, U64, List(U8), Nat) => (List(U8), Nat)
+  write_at! : (Handle, List(U8), U64) => Nat
   write_pieces! : (Handle, List(List(U8))) => Nat
   size! : Handle => Nat
   close! : Handle => Nat
@@ -35,8 +38,21 @@ Handle : [Handle(U32)].(
   write_words_at! : (Handle, List(U32), Nat) => Nat
   # The file cut or grown, with zeros, to a length.
   resize! : (Handle, Nat) => Nat
-  # A socket connected to the address.
+  # A socket connected to the address, or asked to be where it does not wait.
   connect! : (Handle, List(U8)) => Nat
+  # The number of the error that connecting met, or zero.
+  connection_error! : Handle => Nat
+  # The socket's own address, as `sockaddr` lays it out.
+  address! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  # Bytes sent to an address.
+  send_to! : (Handle, List(U8), List(U8)) => Nat
+  # The sender's address, 28 bytes long, then what it sent.
+  receive_from! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  # A connection ended the ways `shutdown` names.
+  shut! : (Handle, Nat) => Nat
+  # How many of the ways `poll` names it is ready, waiting some milliseconds
+  # at most.
+  wait_ready! : (Handle, Nat, Nat) => Nat
   # The bytes sent on a Unix socket, with the second handle passed beside
   # them, so that the peer opens it too.
   send_handle! : (Handle, List(U8), Handle) => Nat
@@ -48,10 +64,11 @@ Stream : [Stream(U32)].(
   write! : (Stream, List(U8)) => Nat
   write_pieces! : (Stream, List(List(U8))) => Nat
   size! : Stream => Nat
+  wait_ready! : (Stream, Nat, Nat) => Nat
 )
 
 open! : (List(U8), Nat, Nat) => Nat
-random! : Nat => (List(U8), Nat)
+random! : (List(U8), Nat) => (List(U8), Nat)
 clock! : Nat => U64
 sleep! : (Nat, U64) => Nat
 exit! : U8 => []
@@ -74,8 +91,11 @@ option! : (Handle, Nat, Nat, List(U8)) => Nat
 accept_from! : (Handle, Nat, Nat, Nat) => Nat
 control! : (Handle, Nat, Nat) => Nat
 poller! : Nat => Nat
-watch! : (Handle, Nat, Handle, List(U8)) => Nat
+watch! : (Handle, Nat, Nat, List(U8)) => Nat
+# Waits some nanoseconds at most, or the same in milliseconds for a kernel
+# before 5.11.
 events! : (Handle, Nat, Nat) => (List(U8), Nat)
+events_by_milliseconds! : (Handle, Nat, Nat) => (List(U8), Nat)
 signal_mask! : (Nat, List(U8)) => Nat
 signal_fd! : (Nat, List(U8), Nat) => Nat
 # A file in memory, named by bytes that end with a zero.

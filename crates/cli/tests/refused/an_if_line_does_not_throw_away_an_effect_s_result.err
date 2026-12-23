@@ -7,5 +7,5 @@ error: these `if` branches have incompatible types
   |                            expected because of this
   |
   = note: expected `{}`
-             found `Result({}, [BrokenPipe, NoSpace, Other(Nat), *])`
+             found `Result({}, [BrokenPipe, NoSpace, Other(Nat), Stalled, *])`
   = help: take the value out with `?`, or give a fallback for an `Error`: `host.stdout.write!(bytes).ok_or(…)`

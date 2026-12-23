@@ -1,9 +1,7 @@
 //! Simplifications for shapes introduced by lowering.
 
 mod division;
-mod equality;
 mod float_order;
-mod float_sign;
 mod guarded;
 mod interval;
 mod lookup;
@@ -38,36 +36,31 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
     simplified(source, optimization).0
 }
 
-/// Simplify, and again where that wrote a float's order as thresholds on
-/// its pattern: a clamp between two of them bounds what later tests read,
-/// which only a pass reading the thresholds can decide.
+/// The program simplified, if it still compares two floats by rank, and
+/// again where that wrote an order as thresholds on its pattern: a clamp
+/// between two of them bounds what later tests read, which only a pass
+/// reading the thresholds can decide.
 #[must_use]
-pub(super) fn simplify_orders(source: &Program, optimization: Optimization) -> Program {
-    let (program, ordered) = simplified(source, optimization);
-    if ordered {
-        simplified(&super::prune(&program), optimization).0
-    } else {
-        program
-    }
-}
-
-/// [`simplify_orders`], if `source` still compares two floats by rank.
-#[must_use]
-pub(super) fn simplify_left_orders(
-    source: &Program,
-    optimization: Optimization,
-) -> Option<Program> {
+pub(super) fn simplify_orders(source: &Program, optimization: Optimization) -> Option<Program> {
     let wrote = Wrote::of(source);
     let mut ops = source.regions.ids().flat_map(|region| source.walk(region));
-    ops.any(|(op, _)| match *op {
+    let ordered = ops.any(|(op, _)| match *op {
         Op::Compare {
             relation,
             left,
             right,
         } => wrote.orders(source, relation, [left, right]),
         _ => false,
+    });
+    if !ordered {
+        return None;
+    }
+    let (program, rewritten) = simplified(source, optimization);
+    Some(if rewritten {
+        simplify(&super::prune(&program), optimization)
+    } else {
+        program
     })
-    .then(|| simplify_orders(source, optimization))
 }
 
 /// The program simplified, and whether a float's order was rewritten.
@@ -491,29 +484,6 @@ impl rewrite::Pass for Simplify<'_> {
                 });
                 self.folded[results[0].index()] = Some(result);
                 rebuild.stands_for(results[0], b.constant(Class::Word, result));
-                true
-            }
-            Op::Compare {
-                relation: Relation::Less,
-                left,
-                right,
-            } => {
-                let Some(float_sign::Difference {
-                    format,
-                    left: a,
-                    right: c,
-                }) = self
-                    .wrote
-                    .nonnegative_difference(rebuild.source(), left, right)
-                else {
-                    return false;
-                };
-                let bounded = b.compare(
-                    Relation::FloatNotAbove(format),
-                    rebuild.value(c),
-                    rebuild.value(a),
-                );
-                rebuild.stands_for(results[0], bounded);
                 true
             }
             Op::Compare {
@@ -988,6 +958,11 @@ impl<'a> Wrote<'a> {
             });
         }
         let (left, expected) = self.equals_constant(condition)?;
+        if expected == 0
+            && let Some(test) = self.rest_test(source, left)
+        {
+            return Some(test);
+        }
         let (
             Op::If {
                 condition: test,
@@ -1012,6 +987,71 @@ impl<'a> Wrote<'a> {
             }),
             _ => None,
         }
+    }
+
+    /// Whether `rest` is zero, where it is a length less the smaller of an
+    /// index and that length: the comparison that chose the smaller says.
+    fn rest_test(&self, source: &Program, rest: ValueId) -> Option<BranchTest> {
+        let Op::Binary {
+            op: Binary::Sub | Binary::Monus,
+            left: len,
+            right: smaller,
+        } = self.op(rest)?
+        else {
+            return None;
+        };
+        let Choice { test, yes, no } = self.scalar_choice(source, smaller)?;
+        let Op::Compare {
+            relation: Relation::Less,
+            left: index,
+            right: bound,
+        } = self.op(test)?
+        else {
+            return None;
+        };
+        // Low bits are never more than the whole, so what is chosen is no more
+        // than the index, nor the bound more than the length.
+        let answers_smaller = self.is_part(source, yes, index)
+            && self.kept_from(source, no) == self.kept_from(source, len);
+        (answers_smaller && self.is_part(source, bound, len)).then_some(BranchTest {
+            condition: test,
+            order: ArmOrder::Reversed,
+        })
+    }
+
+    /// Whether `part` is `whole`, or was converted from it, which may have
+    /// kept only its low bits.
+    fn is_part(&self, source: &Program, mut part: ValueId, whole: ValueId) -> bool {
+        let whole = self.kept_from(source, whole);
+        loop {
+            part = self.kept_from(source, part);
+            if part == whole {
+                return true;
+            }
+            let Some(Op::Convert { value }) = self.op(part) else {
+                return false;
+            };
+            part = value;
+        }
+    }
+
+    /// The value first converted to `value` by conversions that each kept
+    /// the number.
+    fn kept_from(&self, source: &Program, mut value: ValueId) -> ValueId {
+        while let Some(Op::Convert { value: from }) = self.op(value)
+            && self.keeps(source, value)
+        {
+            value = from;
+        }
+        value
+    }
+
+    /// Whether the conversion that wrote `result` wrote the number it read.
+    fn keeps(&self, source: &Program, result: ValueId) -> bool {
+        source.fitted.contains(&result)
+            || source.class(result) == Class::Natural
+            || matches!(self.op(result), Some(Op::Convert { value })
+                if source.class(value).fits(source.class(result), source.word()))
     }
 
     /// Whether an arm's result `at` is `expected`, where that is known: a

@@ -1,7 +1,7 @@
 //! Words the error for a definition written as a line of a block, where only
 //! values and bindings stand.
 
-use super::ast::{ExprId, ExprKind, Name, Run, Tree};
+use super::ast::{ExprId, ExprKind, Name, Run, Span, Tree};
 use super::error::{Advised, SyntaxError};
 use super::lex::{Kind, Token};
 use super::lines::Written;
@@ -24,7 +24,7 @@ impl BlockLine<'_> {
         let next = *self.rest.first()?;
         let is_definition = match next.kind {
             Kind::Arrow | Kind::Colon => true,
-            Kind::KwIf => !next.begins_line(self.source),
+            Kind::KwIf => self.has_guard(next),
             _ => false,
         };
         if !is_definition {
@@ -43,11 +43,29 @@ impl BlockLine<'_> {
         }
     }
 
+    /// Whether an `if` on the line's row is a clause's, `f(n) if n > 0 then …`.
+    /// After an effect's call it begins a line of its own.
+    fn has_guard(&self, next: Token) -> bool {
+        let Written::Value(head) = self.read else {
+            return false;
+        };
+        let ExprKind::Call(callee, _) = self.tree[head].kind else {
+            return false;
+        };
+        !next.begins_line(self.source)
+            && matches!(self.tree[callee].kind, ExprKind::Name(name) if !name.is_effect(self.source))
+    }
+
     /// Where the line is indented no more than the one that opens the block,
     /// the block was most likely meant to end before it.
     fn is_outside_block(&self) -> bool {
         let start = self.read.span(self.tree).start;
-        indentation(self.source, start) <= indentation(self.source, self.open.start)
+        let before = Span {
+            start: self.open.start,
+            end: start,
+        };
+        before.text(self.source).contains('\n')
+            && indentation(self.source, start) <= indentation(self.source, self.open.start)
     }
 
     fn function(&self, head: ExprId) -> Option<SyntaxError> {

@@ -9,6 +9,12 @@ pub(super) enum ResourceError {
     ConsumedCapture {
         resource: String,
     },
+    /// A lambda consumed what the function calling it uses afterwards.
+    ConsumedByLambda {
+        resource: String,
+        function: String,
+        again: Place,
+    },
     UnevenParameter {
         function: String,
         parameter: usize,
@@ -86,6 +92,13 @@ impl ResourceError {
             Self::UnevenBranches { join, kind, .. } => {
                 error.also(join.module, join.span, kind.other_label())
             }
+            Self::ConsumedByLambda {
+                function, again, ..
+            } => error.also(
+                again.module,
+                again.span,
+                format!("`{function}` uses it again here"),
+            ),
             Self::UsedAgain { gone, by, .. } => error.also(gone.module, gone.span, by.label()),
             Self::Dropped { function, end, .. } => point_at_end(error, end, &function),
             Self::ConsumedInGuard | Self::ConsumedCapture { .. } | Self::NamedWhole { .. } => error,
@@ -98,6 +111,9 @@ impl ResourceError {
                 .label("consumed here")
                 .help("consume it in the clause's body"),
             Self::ConsumedCapture { resource } => consumed_capture(resource),
+            Self::ConsumedByLambda {
+                resource, function, ..
+            } => consumed_by_lambda(resource, function),
             Self::UnevenParameter {
                 function,
                 parameter,
@@ -128,12 +144,16 @@ impl ResourceError {
                 leaving,
                 ..
             } => dropped(function, resource, creator.as_deref(), *leaving),
-            Self::NamedWhole { resource } => Unplaced::from(format!(
-                "this pattern names and destructures a value that contains a {resource}"
-            ))
-            .help("name the whole value, or name its parts"),
+            Self::NamedWhole { resource } => named_whole(resource),
         }
     }
+}
+
+fn named_whole(resource: &str) -> Unplaced {
+    Unplaced::from(format!(
+        "this pattern names and destructures a value that contains a {resource}"
+    ))
+    .help("name the whole value, or name its parts")
 }
 
 fn point_at_end(error: PassError, end: Option<PathEnd>, function: &str) -> PassError {
@@ -146,6 +166,16 @@ fn point_at_end(error: PassError, end: Option<PathEnd>, function: &str) -> PassE
         Leaving::Ending => "not consumed before this call, which never returns".to_owned(),
     };
     error.also(site.module, site.span, label)
+}
+
+fn consumed_by_lambda(resource: &str, function: &str) -> Unplaced {
+    Unplaced::from(format!(
+        "this lambda cannot consume the {resource} that `{function}` passes it"
+    ))
+    .label("consumed here")
+    .help(format!(
+        "neither close nor return it, since `{function}` still uses it"
+    ))
 }
 
 fn consumed_capture(resource: &str) -> Unplaced {

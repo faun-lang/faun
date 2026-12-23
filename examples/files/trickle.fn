@@ -1,16 +1,16 @@
 # A copy two bytes at a time, as Ori's `trickle` does, landing inside
-# characters written in more than one byte on purpose: bytes are bytes. The
-# functions copying only lend the files they are passed, and leave by `?`
-# while they hold them; the one that opened them closes both, on every way
-# it continues, before it asks `?` of anything.
+# characters written in more than one byte on purpose: bytes are bytes.
+# Copying can return early with `?`, and the source is closed even where the
+# target cannot be opened.
 
-import std.host {Files, File, Stdout, IoError, Mode.*}
+import std {close_after!}
+import std.host {Files, InputFile, OutputFile, Stdout, IoError, OutputMode.*}
 
-trickle! : (File, File) => Result(Nat, IoError)
+trickle! : (InputFile, OutputFile) => Result(Nat, IoError)
 trickle!(source, target) -> trickled!(source, target, 0)
 
 # The rest of `source` copied to `target`, `copied` bytes copied before.
-trickled! : (File, File, Nat) => Result(Nat, IoError)
+trickled! : (InputFile, OutputFile, Nat) => Result(Nat, IoError)
 trickled!(source, target, copied) -> (
   source.read_some!(2)? is Data(bytes) else return Ok(copied)
   target.write!(bytes)?
@@ -19,23 +19,10 @@ trickled!(source, target, copied) -> (
 
 copy! : (Files, Stdout) => Result(Nat, IoError)
 copy!(files, output) -> (
-  source = files.open!("input.txt", Read)?
-  making = files.open!("output.txt", Overwrite)
-  made!(making, source, output)
-)
-
-made! : (Result(File, IoError), File, Stdout) => Result(Nat, IoError)
-made!(Error(error), source, _) -> (
-  _ = source.close!()
-  Error(error)
-)
-made!(Ok(target), source, output) -> (
-  copying = trickle!(source, target)
-  closing_source = source.close!()
-  closing_target = target.close!()
-  _ = copying?
-  _ = closing_source?
-  _ = closing_target?
+  close_after!(files.open!("input.txt")?, |source| (
+    target = files.open_output!("output.txt", Overwrite)?
+    close_after!(target, |file| trickle!(source, file))
+  ))?
   output.write!("trickled\n".to_utf8())?
   Ok(0)
 )

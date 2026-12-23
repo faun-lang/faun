@@ -1,12 +1,11 @@
 //! The lexer: source text to tokens.
 //!
-//! Elements are separated by commas, and space only separates words: no
-//! token's kind depends on the space around it. The grammar never sees a
-//! space, and a comment, from `#` to the end of the line, counts as space.
-//! No token marks a line's end: the parser ends a line where the next token
-//! cannot go on with it, and a line break decides only that a `(` beginning
-//! a line opens no call. `Context` lists every decision made here from a token's surroundings,
-//! so the grammar reads kinds alone.
+//! Elements are separated by commas, and space only separates tokens. A line
+//! break is a space like any other, and so is a comment, from `#` to the end
+//! of the line: the parser ends a line where the next token cannot continue
+//! it. What touches a name is part of it, the `(` of a call as an effect's
+//! `!`. `Context` lists every decision made here from a token's
+//! surroundings, so the grammar reads kinds alone.
 
 // Token recognition is clearer as one exhaustive byte match than as
 // forwarding helpers cut to satisfy a line-count heuristic.
@@ -21,8 +20,8 @@ listed! {
     /// What the lexer decides from a token's surroundings, which the grammar
     /// therefore never states. [`Lexer::holds`] has the condition of each.
     enum Context {
-        /// `(` after an operand, on the same line, opens a call's arguments,
-        /// or a type's.
+        /// `(` touching the operand before it opens a call's arguments, or a
+        /// type's.
         Call,
         /// `!` touching a lowercase name is part of the name, unless it
         /// begins `!=`.
@@ -56,7 +55,7 @@ pub enum Kind {
     SpliceEnd,
     StrEnd,
     LParen,
-    /// `(` after an operand: a call's arguments, or a type's.
+    /// `(` touching an operand: a call's arguments, or a type's.
     CallParen,
     RParen,
     LBracket,
@@ -219,8 +218,6 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SourceTooLarge> {
         // A token is two bytes or more in all but the densest text.
         out: Vec::with_capacity(src.len() / 2 + 1),
         in_splice: false,
-        newline_before: false,
-        last: None,
     }
     .run())
 }
@@ -231,8 +228,6 @@ struct Lexer<'a> {
     at: usize,
     out: Vec<Token>,
     in_splice: bool,
-    newline_before: bool,
-    last: Option<Kind>,
 }
 
 impl Lexer<'_> {
@@ -247,7 +242,7 @@ impl Lexer<'_> {
             match byte {
                 b'"' | b'{' | b'#' if self.in_splice => {
                     self.at += 1;
-                    self.plain(Kind::Nested, start);
+                    self.push(Kind::Nested, start);
                     if byte == b'"' {
                         self.abandon_string();
                     }
@@ -263,20 +258,20 @@ impl Lexer<'_> {
                         && self.bytes[start..self.at]
                             .iter()
                             .any(|byte| b"\"{}".contains(byte));
-                    self.plain(if nests { Kind::Nested } else { kind }, start);
+                    self.push(if nests { Kind::Nested } else { kind }, start);
                 }
                 b'0'..=b'9' => {
                     let kind = self.number();
-                    self.plain(kind, start);
+                    self.push(kind, start);
                 }
                 b'a'..=b'z' | b'_' => {
                     let kind = self.word();
-                    self.plain(kind, start);
+                    self.push(kind, start);
                 }
                 b'A'..=b'Z' => {
                     self.at += 1;
                     self.eat_word_chars();
-                    self.plain(Kind::TypeIdent, start);
+                    self.push(Kind::TypeIdent, start);
                 }
                 b'}' => {
                     self.at += 1;
@@ -297,19 +292,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// Only for a token whose kind does not depend on what is before it.
-    fn plain(&mut self, kind: Kind, start: usize) {
-        self.put(kind, start);
-    }
-
-    fn push(&mut self, kind: Kind, start: usize) {
-        let kind = match kind {
-            Kind::LParen if self.holds(Context::Call) => Kind::CallParen,
-            kind => kind,
-        };
-        self.put(kind, start);
-    }
-
     /// Where the inner string ends cannot be known, so the rest of the line
     /// is skipped and the next line is read as code.
     fn abandon_string(&mut self) {
@@ -323,22 +305,23 @@ impl Lexer<'_> {
         }
     }
 
-    fn put(&mut self, kind: Kind, start: usize) {
+    fn push(&mut self, kind: Kind, start: usize) {
         self.out.push(Token {
             kind,
             start: offset(start),
             end: offset(self.at),
         });
-        self.last = Some(kind);
-        self.newline_before = false;
     }
 
-    /// Whether `rule` holds for the token of `kind` being read. Every decision
-    /// made from what surrounds a token is an arm here.
+    /// Whether `rule` holds for the character at `at`. Every decision made
+    /// from what surrounds a token is an arm here.
     #[inline]
     fn holds(&self, rule: Context) -> bool {
         match rule {
-            Context::Call => !self.newline_before && self.last.is_some_and(Kind::ends_operand),
+            Context::Call => self
+                .out
+                .last()
+                .is_some_and(|last| last.end == offset(self.at) && last.kind.ends_operand()),
             Context::EffectMark => {
                 self.bytes.get(self.at) == Some(&b'!') && self.bytes.get(self.at + 1) != Some(&b'=')
             }
@@ -349,11 +332,7 @@ impl Lexer<'_> {
     fn skip_space(&mut self) {
         while let Some(&byte) = self.bytes.get(self.at) {
             match byte {
-                b' ' | b'\t' => self.at += 1,
-                b'\n' | b'\r' => {
-                    self.newline_before = true;
-                    self.at += 1;
-                }
+                b' ' | b'\t' | b'\n' | b'\r' => self.at += 1,
                 b'#' if self.in_splice => return,
                 b'#' => {
                     while let Some(&byte) = self.bytes.get(self.at)
@@ -588,6 +567,7 @@ impl Lexer<'_> {
             b'?' => one(self, Kind::Question),
             b',' => one(self, Kind::Comma),
             b':' => one(self, Kind::Colon),
+            b'(' if self.holds(Context::Call) => one(self, Kind::CallParen),
             b'(' => one(self, Kind::LParen),
             b')' => one(self, Kind::RParen),
             b'[' => one(self, Kind::LBracket),
@@ -595,7 +575,7 @@ impl Lexer<'_> {
             _ => {
                 let c = self.src[self.at..].chars().next().expect("a character");
                 self.at += c.len_utf8();
-                self.plain(Kind::Error, start);
+                self.push(Kind::Error, start);
             }
         }
     }
@@ -673,16 +653,6 @@ mod tests {
             .map(|rule| format!("{rule:?}"))
             .collect();
         assert_eq!(names, ["Call", "EffectMark", "Splice"], "{INVARIANT}");
-    }
-
-    #[test]
-    fn lexes_call_paren_after_an_operand() {
-        assert_eq!(kinds("f(x)")[1], Kind::CallParen);
-        assert_eq!(kinds("f (x)")[1], Kind::CallParen);
-        assert_eq!(kinds("x = (y)")[2], Kind::LParen);
-        assert_eq!(kinds("f(a, b)")[3], Kind::Comma);
-        assert_eq!(kinds("x .y")[1], Kind::Dot);
-        assert_eq!(kinds("x\n  .y")[1], Kind::Dot);
     }
 
     #[test]
@@ -813,7 +783,7 @@ mod tests {
 
     #[test]
     fn no_token_marks_a_line_end() {
-        use Kind::{Arrow, CallParen, Dot, Ident, LParen, Minus, RParen, TypeIdent};
+        use Kind::{Arrow, Dot, Ident, LParen, Minus, RParen, TypeIdent};
         assert_eq!(kinds("a\nb"), [Ident, Ident, Kind::Eof]);
         assert_eq!(kinds("a ->\nb"), [Ident, Arrow, Ident, Kind::Eof]);
         assert_eq!(kinds("a\n  .b"), [Ident, Dot, Ident, Kind::Eof]);
@@ -823,13 +793,29 @@ mod tests {
             [TypeIdent, Dot, LParen, Ident, Ident, RParen, Kind::Eof]
         );
         assert_eq!(kinds("a\n"), [Ident, Kind::Eof]);
-        // A `(` beginning a line opens no call, after a comment too.
-        assert_eq!(kinds("f(a)")[1], CallParen);
-        assert_eq!(kinds("f\n(a)")[1], LParen);
-        assert_eq!(kinds("f # note\n\n  (a)")[1], LParen);
-        assert_eq!(kinds("[f\n(a)]")[2], LParen);
-        assert_eq!(kinds("f(\n(a))")[2], LParen);
-        assert_eq!(kinds("\"${f\n(a)}\"")[3], LParen);
+    }
+
+    #[test]
+    fn a_call_touches_what_it_calls() {
+        use Kind::{CallParen, LParen};
+        for (source, at, kind) in [
+            ("f(a)", 1, CallParen),
+            ("f!(a)", 1, CallParen),
+            ("List(a)", 1, CallParen),
+            ("f(a)(b)", 4, CallParen),
+            ("f(\n(a))", 2, LParen),
+            ("f (a)", 1, LParen),
+            ("f! (a)", 1, LParen),
+            ("f\n(a)", 1, LParen),
+            ("f # note\n\n  (a)", 1, LParen),
+            ("[f\n(a)]", 2, LParen),
+            ("a *(b)", 2, LParen),
+            ("x =(y)", 2, LParen),
+            ("\"${f(a)}\"", 3, CallParen),
+            ("\"${f (a)}\"", 3, LParen),
+        ] {
+            assert_eq!(kinds(source)[at], kind, "{source}");
+        }
     }
 
     #[test]

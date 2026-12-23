@@ -2,4 +2,4 @@ f = true
 
 g = false
 
-h(done) -> not (done)
+h(done) -> not(done)

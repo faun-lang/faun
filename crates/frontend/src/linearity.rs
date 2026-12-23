@@ -25,7 +25,7 @@ use crate::blessed::PreludeIds;
 use crate::diagnostic::{ModuleSite as Place, PassError};
 use crate::first_order::{self as d, ExprKind};
 use crate::hir::LocalId;
-use crate::specialize::{Connective, FunctionKey, Pattern, Type, TypeKind};
+use crate::specialize::{Connective, FunctionKey, Instance, Pattern, Type, TypeKind};
 use crate::{ModuleId, Symbol, Symbols};
 
 /// Whether the target routine called `name` consumes its first argument:
@@ -271,23 +271,14 @@ impl<'a> Facts<'a> {
         mut found: Option<&mut Vec<PassError>>,
     ) -> Vec<Contract> {
         let function = &self.program.functions[at];
-        let d::Definition::Body(clauses) = &function.definition else {
+        if matches!(function.definition, d::Definition::External(_)) {
             return known[at].clone();
-        };
+        }
         let parameters = &function.key.signature.parameters;
         let mut contracts = vec![Contract::Unknown; parameters.len()];
-        let mut paths: Vec<Path> = Vec::new();
-        for clause in clauses {
-            let parameters_site = Place {
-                module: clause.body.result.module,
-                span: clause.parameters_span,
-            };
-            let mut walk = Walk::new(self, known, at, parameters_site);
-            walk.clause(clause, parameters);
-            paths.append(&mut walk.paths);
-            if let Some(found) = found.as_deref_mut() {
-                found.append(&mut walk.errors);
-            }
+        let (paths, mut errors) = self.paths(at, known);
+        if let Some(found) = found.as_deref_mut() {
+            found.append(&mut errors);
         }
         for path in &paths {
             for (parameter, contract) in contracts.iter_mut().enumerate() {
@@ -308,6 +299,27 @@ impl<'a> Facts<'a> {
             }
         }
         contracts
+    }
+
+    /// The ways through a function, and what is wrong along them.
+    fn paths(&self, at: usize, known: &[Vec<Contract>]) -> (Vec<Path>, Vec<PassError>) {
+        let function = &self.program.functions[at];
+        let d::Definition::Body(clauses) = &function.definition else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut paths = Vec::new();
+        let mut errors = Vec::new();
+        for clause in clauses {
+            let parameters_site = Place {
+                module: clause.body.result.module,
+                span: clause.parameters_span,
+            };
+            let mut walk = Walk::new(self, known, at, parameters_site);
+            walk.clause(clause, &function.key.signature.parameters);
+            paths.append(&mut walk.paths);
+            errors.append(&mut walk.errors);
+        }
+        (paths, errors)
     }
 
     fn disagreement(&self, function: usize, parameter: usize, paths: &[Path]) -> PassError {
@@ -656,6 +668,12 @@ struct Consumption {
     site: Place,
 }
 
+#[derive(Clone, Copy)]
+struct LambdaParameter {
+    lambda: usize,
+    parameter: usize,
+}
+
 struct DroppedResource {
     site: Place,
     resource: Created,
@@ -713,6 +731,8 @@ struct Walk<'f, 'a> {
     /// An early return ends the branch's ownership state.
     flow: BranchFlow,
     destructured: HashSet<Place>,
+    /// The lambda's parameter that consumed the argument at each site.
+    taken_by_lambda: HashMap<Place, LambdaParameter>,
     /// Track record fields independently so reading one leaves the others.
     fields: HashMap<usize, Vec<(Symbol, usize)>>,
 }

@@ -12,11 +12,29 @@ export {Handle.*, Stream.*, Object.*, open!, random!, clock!, wait!, exit!, argu
 Handle : [Handle(U32)].(
   read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   write! : (Handle, List(U8)) => Nat
+  # The same at a place in a file, counted in bytes from its start.
+  read_at! : (Handle, U64, List(U8), Nat) => (List(U8), Nat)
+  write_at! : (Handle, List(U8), U64) => Nat
   write_pieces! : (Handle, List(List(U8))) => Nat
   size! : Handle => Nat
   close! : Handle => Nat
   bind! : (Handle, List(U8)) => Nat
   listen! : (Handle, Nat) => Nat
+  # A socket connected to the address, or asked to be where it does not wait.
+  connect! : (Handle, List(U8)) => Nat
+  # The number of the error that connecting met, or zero.
+  connection_error! : Handle => Nat
+  # The socket's own address, as `sockaddr` lays it out.
+  address! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  # Bytes sent to an address.
+  send_to! : (Handle, List(U8), List(U8)) => Nat
+  # The sender's address, 28 bytes long, then what it sent.
+  receive_from! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  # A connection ended the ways `shutdown` names.
+  shut! : (Handle, Nat) => Nat
+  # How many of the ways `poll` names it is ready, waiting some milliseconds
+  # at most.
+  wait_ready! : (Handle, Nat, Nat) => Nat
 )
 
 # One of the streams a program starts with, which it never closes.
@@ -25,10 +43,11 @@ Stream : [Stream(U32)].(
   write! : (Stream, List(U8)) => Nat
   write_pieces! : (Stream, List(List(U8))) => Nat
   size! : Stream => Nat
+  wait_ready! : (Stream, Nat, Nat) => Nat
 )
 
 open! : (List(U8), Nat, Nat) => Nat
-random! : Nat => (List(U8), Nat)
+random! : (List(U8), Nat) => (List(U8), Nat)
 clock! : Nat => U64
 
 # Darwin's `select` on no descriptors, waiting the seconds and microseconds
@@ -51,6 +70,7 @@ accept_from! : (Handle, Nat, Nat, Nat) => Nat
 control! : (Handle, Nat, Nat) => Nat
 poller! : Nat => Nat
 watch! : (Handle, Nat, Nat, List(U8)) => Nat
+# Waits some nanoseconds at most.
 events! : (Handle, Nat, Nat) => (List(U8), Nat)
 signal_action! : (Nat, List(U8)) => Nat
 

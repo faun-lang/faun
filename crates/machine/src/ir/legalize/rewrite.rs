@@ -77,7 +77,9 @@ pub(super) struct Pass<'a> {
     // Collect the selected operations for one function only when reporting.
     pub(super) sites: Option<RefCell<Vec<Storage>>>,
     pub(super) byte_borrows: crate::ir::data_layout::ByteBorrows,
-    pub(super) checked_words: crate::ir::bounds::CheckedWords,
+    /// Each natural known to be immediate in a region, claimed there for
+    /// nothing.
+    pub(super) small_within: BTreeSet<(RegionId, ValueId)>,
     pub(super) read_room: Option<InputStorage>,
     pub(super) plan: Plan,
     pub(super) chunks: Option<Chunks>,
@@ -125,6 +127,7 @@ pub(super) struct Pass<'a> {
     pub(super) blocks: RefCell<HashMap<Site, Block>>,
     /// What is known of each cell's tag where the code being written runs.
     pub(super) tags: RefCell<KnownTags>,
+    pub(super) numbers: RefCell<KnownNumbers>,
 }
 
 /// The tag of each cell known where the code being written runs: one built
@@ -140,6 +143,15 @@ pub(super) struct KnownTags {
     tests: HashMap<ValueId, (ValueId, u32)>,
     /// Each tag read, as the address holds it, where it holds one.
     codes: HashMap<ValueId, CodeTag>,
+}
+
+/// The number of each natural that a branch being written found below an
+/// immediate, and what would tell a branch so.
+#[derive(Default)]
+pub(super) struct KnownNumbers {
+    of_natural: HashMap<ValueId, ValueId>,
+    /// The natural each comparison asks of, and its number if it holds.
+    tests: HashMap<ValueId, (ValueId, ValueId)>,
 }
 
 impl KnownTags {
@@ -205,7 +217,7 @@ impl Pass<'_> {
         u16::try_from(self.word_bytes * 8).expect("a word's bits fit u16")
     }
 
-    /// A comparison of two naturals, which writes `result`.
+    /// A comparison of two naturals.
     fn natural_comparison(
         &self,
         b: &mut Builder,
@@ -218,11 +230,15 @@ impl Pass<'_> {
             right,
         } = compared;
         let (x, y) = (self.value(left), self.value(right));
-        if let Some(&limit) = self.checked_words.limits.get(&result) {
-            natural::below_power_of_two(b, x, limit, self.word_bits())
-        } else if let Some(immediate) = self.immediate(left, right) {
-            self.library
-                .compare_with_immediate(b, relation, x, y, immediate)
+        if let Some(immediate) = self.immediate(left, right) {
+            let (answer, number) = self
+                .library
+                .compare_with_immediate(b, relation, x, y, immediate);
+            if let Some(number) = number {
+                let mut numbers = self.numbers.borrow_mut();
+                numbers.tests.insert(result, (left, number));
+            }
+            answer
         } else {
             self.library.compare(b, relation, x, y)
         }
@@ -900,7 +916,8 @@ impl Pass<'_> {
     /// counting: to a natural known there to be immediate, or one a
     /// replacement keeps.
     fn claim_uncounted(&self, place: (RegionId, usize), op: Op) -> bool {
-        self.checked_words.is_immediate_claim(place.0, op)
+        matches!(op, Op::Claim { value } | Op::Release { value }
+            if self.small_within.contains(&(place.0, value)))
             || (matches!(op, Op::Claim { .. }) && self.claim_kept(place))
     }
 
@@ -1695,6 +1712,28 @@ impl Pass<'_> {
         b.compare(relation, self.value(left), self.value(right))
     }
 
+    /// Write `region`, which `condition` holding chose, knowing the number of
+    /// a natural the condition found small and what `known` says of a tag.
+    fn region_below(
+        &self,
+        b: &mut Builder,
+        region: RegionId,
+        condition: ValueId,
+        known: Option<(ValueId, u32)>,
+    ) {
+        let below = self.numbers.borrow().tests.get(&condition).copied();
+        let Some((natural, number)) = below else {
+            return self.region_knowing(b, region, known);
+        };
+        let before = self.numbers.borrow_mut().of_natural.insert(natural, number);
+        self.region_knowing(b, region, known);
+        let mut numbers = self.numbers.borrow_mut();
+        match before {
+            Some(number) => numbers.of_natural.insert(natural, number),
+            None => numbers.of_natural.remove(&natural),
+        };
+    }
+
     /// Write `region`, knowing the tag of a cell where `known` says.
     fn region_knowing(&self, b: &mut Builder, region: RegionId, known: Option<(ValueId, u32)>) {
         let Some((cell, tag)) = known else {
@@ -1990,7 +2029,7 @@ impl Pass<'_> {
         let mut fresh = b.if_(
             self.value(condition),
             &classes,
-            |b| self.region_knowing(b, arms[0], tested),
+            |b| self.region_below(b, arms[0], condition, tested),
             |b| self.region_knowing(b, arms[1], otherwise),
         );
         let heads = fresh.split_off(results.len());
@@ -2025,7 +2064,8 @@ impl Pass<'_> {
                 if self.source.fitted.contains(&result)
                     && always_small(class, self.word_bits()) =>
             {
-                let number = natural::unwrapped(b, self.value(value));
+                let known = self.numbers.borrow().of_natural.get(&value).copied();
+                let number = known.unwrap_or_else(|| natural::unwrapped(b, self.value(value)));
                 b.fit_word(class, number)
             }
             _ if self.source.fitted.contains(&result) => b.fit_word(class, self.value(value)),
@@ -2041,10 +2081,6 @@ impl Pass<'_> {
                 let number = word(b, self.value(value));
                 let from = self.library.require(Helper::FromWord);
                 self.library.promoted(b, from, number)
-            }
-            (Class::Natural, _) if self.checked_words.unbox.contains(&result) => {
-                let number = natural::unwrapped(b, self.value(value));
-                b.convert(class, number)
             }
             (Class::Natural, _) => {
                 let helper = self.library.require(Helper::ToWord);

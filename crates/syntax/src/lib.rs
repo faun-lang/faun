@@ -130,10 +130,13 @@ fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> Parse
         mut module,
         first_error,
         mut errors,
+        joints,
     } = file;
     // Broken lines take precedence over errors that need a complete tree.
     if errors.is_empty() {
-        let error = first_error.or_else(|| validate_module(&mut module, &tokens, source).err());
+        let error = first_error
+            .or_else(|| validate_module(&mut module, &tokens, source).err())
+            .map(|error| explain_discard(error, &joints, &tokens, source));
         errors.extend(error);
     }
     ParsedFile {
@@ -142,6 +145,26 @@ fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> Parse
         module,
         errors,
     }
+}
+
+/// A discarded value that shares its row with another line is most likely part
+/// of one line of another language, as `f x` is.
+fn explain_discard(
+    error: SyntaxError,
+    joints: &[grammar::Joint],
+    tokens: &[lex::Token],
+    source: &str,
+) -> SyntaxError {
+    if error.late != Some(LateCheck::DiscardedValue) {
+        return error;
+    }
+    joints
+        .iter()
+        .filter(|joint| {
+            tokens[joint.at].start == error.span.start || tokens[joint.at - 1].end == error.span.end
+        })
+        .find_map(|joint| joint.mistake(&error, tokens, source))
+        .unwrap_or(error)
 }
 
 fn validate_module(

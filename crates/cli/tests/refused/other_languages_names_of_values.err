@@ -17,7 +17,7 @@ error: unknown name `false`
 error: unknown name `not`
  --> other_languages_names_of_values.fn:5:12
   |
-5 | h(done) -> not (done)
+5 | h(done) -> not(done)
   |            ^^^
   |
   = help: negate a `Bool` with `!`: `!done`

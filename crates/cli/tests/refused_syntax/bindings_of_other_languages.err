@@ -1,4 +1,4 @@
-error: expected `)`, `,`, `then` or a new line, found `m`
+error: expected a new line, found `m`
  --> bindings_of_other_languages.fn:2:7
   |
 2 |   Nat m = n + 1

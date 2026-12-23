@@ -9,7 +9,7 @@ package {
   },
 }
 
-import std.host {Host, Watcher, Event.*}
+import std.host {Host, Watcher, WindowEvent.*}
 import wayland {WaylandWindow}
 
 main!(host) -> (
@@ -18,13 +18,18 @@ main!(host) -> (
     host.println!("could not open a window")
     host.exit!(1)
   )
-  host.open_watcher!() is (
-    Ok(watcher) then (
-      (watched, watching) = window.watched!(watcher)
-      drawn = drawn!(host, watching, watched, 0, frames)
-      _ = watching.close!()
-      host.println!("drew ${drawn} frames")
-      host.exit!(0)
+  host.watchers.open!() is (
+    Ok(watcher) then window.watch_with!(watcher, 0) is (
+      (Ok(watched), watching) then (
+        drawn = drawn!(host, watching, watched, 0, frames)
+        _ = watching.close!()
+        host.println!("drew ${drawn} frames")
+        host.exit!(0)
+      )
+      (Error(_), watching) then (
+        _ = watching.close!()
+        host.exit!(1)
+      )
     )
     Error(_) then (
       window.close!()
@@ -37,7 +42,7 @@ main!(host) -> (
 # `last` are drawn, where `last` is not zero, and returns how many it drew.
 drawn! : (Host, Watcher, WaylandWindow, Nat, Nat) => Nat
 drawn!(host, watcher, window, count, last) -> (
-  watcher.wait!(Duration.of_seconds(3600))
+  watcher.wait!()
   (heard, events) = window.events!()
   events.each!(|event| host.println!(described(event)))
   if events.contains(CloseRequested) | (last != 0 & count >= last) return (
@@ -45,7 +50,10 @@ drawn!(host, watcher, window, count, last) -> (
     count
   )
   events.find(|event| event is Draw(_, _)) is (
-    Ok(Draw(width, height)) then drawn!(host, watcher, heard.present!(picture(width, height, count)), count + 1, last)
+    Ok(Draw(width, height)) then (
+      (shown, presented) = heard.present!(picture(width, height, count))
+      drawn!(host, watcher, shown, if presented.is_ok() then count + 1 else count, last)
+    )
     _ then drawn!(host, watcher, heard, count, last)
   )
 )
@@ -59,7 +67,7 @@ picture(width, height, time) -> List.range(width * height).map(|at| (
   U32.wrap(4278190080 + red * 65536 + green * 256 + blue)
 ))
 
-described : Event -> Str
+described : WindowEvent -> Str
 described(KeyDown(key)) -> "key ${key} down"
 described(KeyUp(key)) -> "key ${key} up"
 described(Text(text)) -> "text ${text}"

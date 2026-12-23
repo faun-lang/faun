@@ -6,4 +6,4 @@ error: `program!` consumes only part of its first parameter
 10 |   0
    |   - not consumed before `program!` returns
    |
-   = help: consume every `File` in it, or none and let the caller consume them
+   = help: consume every `OutputFile` in it, or none and let the caller consume them

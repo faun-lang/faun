@@ -20,9 +20,8 @@ The API and its `expect` examples are in [`src/`](src).
 - **A request costs the kernel one `read` and one `write`.** The poller
   registers each connection once, edge-triggered, and does an operation
   whenever the kernel last said it would not wait.
-- **The poller is a library, not part of the host.** It owns its sockets
-  in a tree, where the host stored them by number in an array. That costs
-  a few percent of the requests a second.
+- **A response is sent as its head and its body,** which are never joined, so a
+  large body is not copied.
 
 ## Limits
 
