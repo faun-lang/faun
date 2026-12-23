@@ -396,11 +396,7 @@ impl ClauseResolver<'_> {
                     }
                     _ => nothing.unwrap_or_default(),
                 };
-                h::Expr {
-                    site: self.sites.fresh(),
-                    span,
-                    kind: h::ExprKind::Record(Vec::new()),
-                }
+                self.sites.empty_ending(span)
             }
         };
         Ok(h::Body { bindings, result })

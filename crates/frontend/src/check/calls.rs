@@ -615,7 +615,7 @@ impl Checker<'_> {
             return error;
         }
         let error = self.owned_in_mismatch(error, module, types);
-        let error = if nothing {
+        let error = if nothing && self.ends_empty(ModuleSite { module, span }) {
             error.note(UNIT_BLOCK_NOTE)
         } else {
             error
@@ -624,6 +624,16 @@ impl Checker<'_> {
             Mismatch::Reason("incompatible types") => error,
             _ => error.note(reason.describe(&self.names)),
         }
+    }
+
+    /// Whether the marked code is a block that returns `{}` for want of a last
+    /// value.
+    fn ends_empty(&self, at: ModuleSite) -> bool {
+        self.program
+            .find_expression(at.module, |expression| {
+                expression.span == at.span && self.sites.ends_empty(expression)
+            })
+            .is_some()
     }
 
     fn similar_entry(&self, name: Symbol, row: Ty) -> Option<&str> {

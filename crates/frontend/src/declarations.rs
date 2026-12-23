@@ -94,6 +94,20 @@ pub fn normalize(program: h::Program) -> Program {
 }
 
 impl Program {
+    /// The first expression in `module` that passes `test`.
+    pub(crate) fn find_expression(
+        &self,
+        module: ModuleId,
+        test: impl Fn(&h::Expr) -> bool,
+    ) -> Option<&h::Expr> {
+        self.functions
+            .iter()
+            .filter(|function| function.module == module)
+            .flat_map(|function| &function.clauses)
+            .flat_map(|clause| clause.body.exprs().chain(clause.guard.as_ref()))
+            .find_map(|expression| expression.find(&test))
+    }
+
     fn function(
         &mut self,
         module: ModuleId,

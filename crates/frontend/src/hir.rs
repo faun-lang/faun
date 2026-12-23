@@ -249,6 +249,9 @@ pub(crate) struct Sites {
     /// A builder's field, by the site of the argument that passes it.
     #[serde(serialize_with = "crate::sorted::map")]
     built_fields: HashMap<SiteId, Symbol>,
+    /// The `{}` that a block without a last value returns.
+    #[serde(serialize_with = "crate::sorted::set")]
+    empty_endings: HashSet<SiteId>,
 }
 
 impl Sites {
@@ -304,6 +307,21 @@ impl Sites {
 
     pub(crate) fn built_field(&self, site: SiteId) -> Option<Symbol> {
         self.built_fields.get(&site).copied()
+    }
+
+    pub(crate) fn empty_ending(&mut self, span: Span) -> Expr {
+        let ending = self.expr(span, ExprKind::Record(Vec::new()));
+        self.empty_endings.insert(ending.site);
+        ending
+    }
+
+    /// Whether `expression` returns the `{}` of a block without a last value.
+    pub(crate) fn ends_empty(&self, expression: &Expr) -> bool {
+        match &expression.kind {
+            ExprKind::Block(body) => self.ends_empty(&body.result),
+            ExprKind::If(_, yes, no) => self.ends_empty(yes) || self.ends_empty(no),
+            _ => self.empty_endings.contains(&expression.site),
+        }
     }
 
     pub(crate) const fn expr(&mut self, span: Span, kind: ExprKind) -> Expr {
@@ -502,6 +520,20 @@ pub struct Expr {
 }
 
 impl Expr {
+    /// The first expression that passes `test`, this one before those in it.
+    pub(crate) fn find<'a>(&'a self, test: &impl Fn(&Self) -> bool) -> Option<&'a Self> {
+        if test(self) {
+            return Some(self);
+        }
+        let mut found = None;
+        self.for_each_child(|child| {
+            if found.is_none() {
+                found = child.find(test);
+            }
+        });
+        found
+    }
+
     /// Visits children in evaluation order.
     pub(crate) fn for_each_child<'a>(&'a self, mut visit: impl FnMut(&'a Self)) {
         let visited: Result<(), Infallible> = self.try_for_each_child(|child| {
