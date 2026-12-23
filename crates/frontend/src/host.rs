@@ -13,7 +13,7 @@ use crate::hir as h;
 use crate::modules::LoadedProgram;
 use crate::typed;
 use crate::{ModuleId, Symbol};
-use faun_diagnostics::programs::{main_signature, main_without_clause};
+use faun_diagnostics::programs::{empty_file, main_signature, main_without_clause};
 use faun_diagnostics::standard::{host_without_start, start_without_main};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,12 +197,20 @@ impl Main {
     /// A library has no `main!`, so this returns `None`.
     ///
     /// # Errors
-    /// Rejects a `main!` declaration without a clause.
+    /// Rejects a `main!` declaration without a clause, and an entry that
+    /// declares nothing.
     ///
     /// # Panics
     /// Panics if the entry module has no source.
     pub fn find_in(program: &LoadedProgram) -> Result<Option<Self>, Diagnostic> {
         let module = program.module(program.entry);
+        let file = program
+            .sources
+            .get(module.source)
+            .expect("a loaded module has a source");
+        if module.syntax.items.is_empty() {
+            return Err(empty_file().at_source(file, Span::default()));
+        }
         let Some(symbol) = program
             .symbols
             .find("main!")
@@ -210,10 +218,6 @@ impl Main {
         else {
             return Ok(None);
         };
-        let file = program
-            .sources
-            .get(module.source)
-            .expect("a loaded module has a source");
         let source = file.text();
         let is_main = |name: &crate::ast::Name| name.text(source) == "main!";
         let mut named = None;

@@ -244,7 +244,7 @@ impl Checker<'_> {
                         .is_some_and(|owned| owned.iter().any(|method| method.owner == owner)));
                 return Err(if converts && !numeral.sign.is_negative() {
                     numerals::build_from_nat(error, &shown, &numeral.magnitude.to_string())
-                } else if is_never(&ty) {
+                } else if is_never(&ty) && error.advice.help.is_empty() {
                     returns::end_without_returning(error)
                 } else {
                     error

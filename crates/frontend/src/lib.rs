@@ -154,17 +154,13 @@ pub fn lower_to_barb_using(
     platform: &Platform,
     packages: Packages,
 ) -> Result<WithWarnings<barb::Program>, Diagnostic> {
-    application(check_package_using(source, platform, packages)?)
-}
-
-fn application(checked: WithWarnings<Package>) -> Result<WithWarnings<barb::Program>, Diagnostic> {
-    let WithWarnings { output, warnings } = checked;
+    let WithWarnings { output, warnings } = check_package_using(source, platform, packages)?;
     match output {
         Package::Application(barb) => Ok(WithWarnings {
             output: *barb,
             warnings,
         }),
-        Package::Library => Err(programs::library_without_main()),
+        Package::Library => Err(programs::library_without_main(source)),
     }
 }
 
