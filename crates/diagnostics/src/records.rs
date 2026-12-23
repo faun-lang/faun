@@ -1,29 +1,26 @@
 //! Records, and the types that wrap them.
 
+use crate::constructors::Sealed;
 use crate::diagnostic::{Advised, Message, ModuleSite, PassError, with_article};
 
 #[must_use]
-pub fn private_field(field: &str, owner: &str) -> Message {
-    Message::from(format!("field `{field}` is private to `{owner}`'s module"))
+pub fn private_field(field: &str, sealed: Sealed<'_>) -> Message {
+    Message::from(format!("field `{field}` is private to {}", sealed.home()))
 }
 
-/// An update copies a value of the type `owner`, whose fields are private.
+/// An update copies a value of the type, whose fields are private.
 #[must_use]
-pub fn private_copy(owner: &str) -> Message {
+pub fn private_copy(sealed: Sealed<'_>) -> Message {
     Message::from(format!(
-        "this update cannot copy the fields of type `{owner}`"
+        "the fields of `{}` are private to {}",
+        sealed.owner,
+        sealed.home()
     ))
 }
 
 #[must_use]
-pub fn private_to_module(error: PassError, owner: &str) -> PassError {
-    error
-        .note(format!(
-            "the module of `{owner}` does not export its constructors, so its fields are private to that module"
-        ))
-        .help(format!(
-            "use a method of `{owner}`, or export the constructors: `export {{{owner}.*}}`"
-        ))
+pub fn private_to_module(error: PassError, sealed: Sealed<'_>) -> PassError {
+    sealed.advise(error)
 }
 
 #[must_use]

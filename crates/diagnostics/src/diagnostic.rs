@@ -108,6 +108,16 @@ pub fn counted(count: usize, noun: &str) -> String {
     }
 }
 
+/// The names in backticks: `` `a`, `b` and `c` `` where `last` is `and`.
+#[must_use]
+pub fn listed(names: &[&str], last: &str) -> String {
+    match names {
+        [] => String::new(),
+        [only] => format!("`{only}`"),
+        [init @ .., end] => format!("`{}` {last} `{end}`", init.join("`, `")),
+    }
+}
+
 /// `ty` in backticks after `a` or `an`, as it is read aloud.
 #[must_use]
 pub fn with_article(ty: &str) -> String {
