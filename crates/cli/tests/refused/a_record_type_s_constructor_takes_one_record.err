@@ -20,4 +20,4 @@ error: constructor `Line` takes 1 field, but 2 were given
 12 | fewer(p) -> Line(p, p)
    |             ^^^^
    |
-   = help: pass one record: `Line({width: …, from: …, to: …})`
+   = help: pass one record: `Line({from: …, to: …, width: …})`

@@ -5,15 +5,15 @@ use super::{
     JoinConstraint, JoinKind, MethodCall, MethodName, Mismatch, ModuleId, ModuleSite, Notation,
     PassError, PendingBare, PendingClosing, PendingNumeral, PendingUpdate, Reach, Scheme, Sign,
     Symbol, Ty, TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View, binary_member, blessed,
-    collect_pattern_locals, h, names_a_function, show, test_in, unary_member,
+    collect_pattern_locals, h, names_a_function, show, unary_member,
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
 use crate::diagnostic::defect;
 use faun_diagnostics::operators::Prefix;
 use faun_diagnostics::records::{self, WrapperCopy};
+use faun_diagnostics::returns;
 use faun_diagnostics::types::{Alike, Expectation};
-use faun_diagnostics::{patterns, returns};
 
 struct Update<'e> {
     copied: TypedSpan,
@@ -686,10 +686,6 @@ impl Checker<'_> {
                 Ok(result)
             }
             h::ExprKind::Lambda(patterns, body) => {
-                // A lambda has no alternate clause to handle a failed test.
-                if let Some(tested) = patterns.iter().find_map(test_in) {
-                    return Err(patterns::lambda_tests(tested).at(module, expression.span));
-                }
                 let parameters: Vec<_> = patterns.iter().map(|_| self.env.infer.fresh()).collect();
                 let mut bound = Vec::new();
                 for (pattern, parameter) in patterns.iter().zip(&parameters) {

@@ -1,0 +1,15 @@
+error: this operand is a `Result`, not a number
+ --> a_result_is_no_operand_of_a_number.fn:3:7
+  |
+3 |   n = xs.get(0) + 1
+  |       ^^^^^^^^^ this is `Result(Nat, [OutOfBounds, *])`
+  |
+  = help: take the value out, with a fallback for an `Error`: `xs.get(0).ok_or(…)`
+
+error: `get` returns `Result(Nat, [OutOfBounds, *])`, not `Nat`
+ --> a_result_is_no_operand_of_a_number.fn:8:15
+  |
+8 | sum(xs, n) -> xs.get(0) + n
+  |               ^^^^^^^^^
+  |
+  = help: take the value out, with a fallback for an `Error`: `xs.get(0).ok_or(…)`

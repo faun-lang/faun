@@ -32,7 +32,7 @@ error: `Host` has no method `read_file!`
 27 | read!(host, path) -> host.read_file!(path)
    |                      ^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: field `files` has the methods `open!`, `open_edit!` and `open_output!`
+   = help: open the file first, which returns a `Result`: `host.files.open!(path)`
 
 error: `Host` has no method `open!`
   --> a_type_of_few_members_names_them.fn:30:24

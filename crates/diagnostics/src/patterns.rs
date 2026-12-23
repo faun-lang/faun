@@ -24,22 +24,3 @@ pub fn one_name_two_types(one: &str, other: &str) -> Message {
         with_article(other)
     ))
 }
-
-/// A pattern that only a clause can test.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tested {
-    Range,
-    String,
-    ListEnd,
-}
-
-#[must_use]
-pub fn lambda_tests(tested: Tested) -> Message {
-    Message::new(match tested {
-        Tested::Range => "this lambda's parameter cannot test a range",
-        Tested::String => "this lambda's parameter cannot test a string",
-        Tested::ListEnd => "this lambda's parameter cannot test a list's end",
-    })
-    .note("a test can fail, and a lambda has no other clause")
-    .help("name the argument and test it on a line of its body: `value is P else return …`, or match it: `value is (… then …)`")
-}

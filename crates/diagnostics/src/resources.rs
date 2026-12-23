@@ -213,10 +213,10 @@ impl ResourceError {
     pub fn at(self, at: Place) -> PassError {
         let error = self.worded().at(at.module, at.span);
         match self {
-            Self::UnevenParameter { function, left, .. } => {
-                let left = left.filter(|end| end.site != at);
-                left.map_or(error.clone(), |end| point_at_end(error, end, &function))
-            }
+            Self::UnevenParameter { function, left, .. } => match left {
+                Some(end) if end.site != at => point_at_end(error, end, &function),
+                _ => error,
+            },
             Self::UnevenBranches { join, kind, by, .. } => {
                 error.also(join.module, join.span, other_branch(kind, &by))
             }
@@ -275,6 +275,7 @@ impl ResourceError {
         .at(call.module, call.span)
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm for each mistake")]
     fn worded(&self) -> Message {
         match self {
             Self::GoneInGuard { resource, callee } => {
