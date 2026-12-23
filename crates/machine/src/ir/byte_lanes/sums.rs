@@ -11,7 +11,6 @@ pub(super) struct Sum {
     base: ValueId,
     offset: Offset,
     end: ValueId,
-    transform: Option<(Binary, ValueId)>,
     class: Class,
     bits: u16,
 }
@@ -55,36 +54,20 @@ impl Sum {
         end: ValueId,
         item: ValueId,
     ) -> Option<Self> {
-        let (load, transform) = match d.op(item)? {
-            Op::Binary {
-                op: op @ (Binary::Xor | Binary::Or | Binary::And),
-                left,
-                right,
-            } => (left, Some((op, right))),
-            Op::Load { .. } => (item, None),
-            _ => return None,
-        };
         // At least eight word loads must fit between horizontal sums.
         let bits = p.class(item).width()?;
-        if !(matches!(bits, 9..=12) || (bits == 1 && transform.is_none()))
-            || !p.class(load).fits(Class::fixed(bits), p.word())
-            || !Self::safe(p, body, load)
-        {
+        if !matches!(bits, 1 | 9..=12) || !Self::safe(p, body, item) {
             return None;
         }
-        let (base, offset) = address(p, d, load, index, bits == 1)?;
+        let (base, offset) = address(p, d, item, index, bits == 1)?;
         let local = |v| v == index || v == total || p.walk(body).any(|(_, vs)| vs.contains(&v));
-        if local(base)
-            || local(end)
-            || transform.is_some_and(|(_, v)| local(v) || !p.class(v).fits(W, p.word()))
-        {
+        if local(base) || local(end) {
             return None;
         }
         Some(Self {
             base,
             offset,
             end,
-            transform,
             class: p.class(total),
             bits,
         })
@@ -101,8 +84,7 @@ impl Sum {
                 | Op::Select { .. }
                 | Op::Compare { .. }
                 | Op::Binary {
-                    op: Binary::Add | Binary::Or | Binary::Xor | Binary::And,
-                    ..
+                    op: Binary::Add, ..
                 } => {}
                 _ => return false,
             }
@@ -133,16 +115,10 @@ impl Sum {
             &[self.class],
             |b| b.yield_(&[seed]),
             |b| {
-                let scalar = self.transform.map(|(op, v)| {
-                    let low = b.constant(W, 0xffff);
-                    let value = b.binary_at(W, Binary::And, r.value(v), low);
-                    let repeat = b.constant(W, 0x0001_0001_0001_0001);
-                    (op, b.binary(Binary::Mul, value, repeat))
-                });
                 let stride = b.constant(W, group);
                 let total = b.loop_(&[start, seed], &[self.class], |b, state| {
                     let next = b.binary(Binary::Add, state[0], stride);
-                    let part = self.group(b, base, state[0], next, scalar);
+                    let part = self.group(b, base, state[0], next);
                     let part = b.convert(self.class, part);
                     let sum = b.binary_at(self.class, Binary::Add, state[1], part);
                     let done = b.compare(Relation::Equal, next, limit);
@@ -171,14 +147,7 @@ impl Sum {
         }
     }
 
-    fn group(
-        &self,
-        b: &mut Builder,
-        base: ValueId,
-        start: ValueId,
-        end: ValueId,
-        scalar: Option<(Binary, ValueId)>,
-    ) -> ValueId {
+    fn group(&self, b: &mut Builder, base: ValueId, start: ValueId, end: ValueId) -> ValueId {
         let zero = b.constant(W, 0);
         let bytes = self.bits == 1;
         let stride = b.constant(W, if bytes { 8 } else { 4 });
@@ -198,10 +167,7 @@ impl Sum {
             };
             let addr = b.binary(Binary::Add, base, pos);
             let ptr = b.convert(Class::Address, addr);
-            let mut word = b.load(Width::Word, ptr, self.offset);
-            if let Some((op, v)) = scalar {
-                word = b.binary(op, word, v);
-            }
+            let word = b.load(Width::Word, ptr, self.offset);
             let items = b.binary(Binary::And, word, mask);
             let sum = b.binary(Binary::Add, args[1], items);
             let next = b.binary(Binary::Add, args[0], stride);
