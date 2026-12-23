@@ -2298,6 +2298,74 @@ fn branches_on_the_new_interval_in_one_pass() {
     }
 }
 
+/// What an arm of a branch on one bit answers of another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answers {
+    Bit,
+    Opposite,
+    Traced,
+    Zero,
+}
+
+/// A branch on the bit `x`, whose `[set, clear]` arms answer the bit `y`.
+fn of_two_bits(x: u64, y: u64, answers: [Answers; 2]) -> Program {
+    let (mut p, main) = test_support::program("main");
+    let note = p.external("note", &[], Returns::Values(&[]));
+    p.define(main, |b, _| {
+        let [x, y] = [x, y].map(|bit| {
+            let bit = opaque(b, bit);
+            b.convert(BIT, bit)
+        });
+        let [no, yes] = [0, 1].map(|bit| b.constant(BIT, bit));
+        let set = b.compare(Relation::Equal, x, yes);
+        let arm = |b: &mut super::Builder, answer| {
+            let answer = match answers[answer] {
+                Answers::Bit => y,
+                Answers::Zero => no,
+                Answers::Opposite | Answers::Traced => {
+                    if answers[answer] == Answers::Traced {
+                        b.call(note, &[]);
+                    }
+                    let is_set = b.compare(Relation::Equal, y, yes);
+                    b.if_(is_set, &[BIT], |b| b.yield_(&[no]), |b| b.yield_(&[yes]))[0]
+                }
+            };
+            b.yield_(&[answer]);
+        };
+        let answer = b.if_(set, &[BIT], |b| arm(b, 0), |b| arm(b, 1))[0];
+        let answer = b.convert(Class::Word, answer);
+        b.ret(&[answer]);
+    });
+    p
+}
+
+#[test]
+fn compares_two_bits_without_asking_either() {
+    use Answers::{Bit, Opposite, Traced, Zero};
+    for (answers, branches) in [
+        ([Opposite, Bit], false),
+        ([Bit, Opposite], false),
+        ([Traced, Bit], true),
+        ([Zero, Bit], true),
+        ([Opposite, Opposite], true),
+    ] {
+        for (x, y) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let p = of_two_bits(x, y, answers);
+            let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+            let held = super::prune::prune(held);
+            assert_eq!(count(&held, is_if) > 0, branches, "{answers:?}");
+            if !answers.contains(&Traced) {
+                let answer = match answers[usize::from(x == 0)] {
+                    Bit => y,
+                    Zero => 0,
+                    Opposite | Traced => 1 - y,
+                };
+                assert_eq!(returns(&held), BigUint::from(answer), "{answers:?} {x} {y}");
+            }
+        }
+    }
+}
+
 fn choice(index: u64, width: u16, traced: bool) -> Program {
     let (mut p, main) = test_support::program("main");
     let note = p.external("note", &[], Returns::Values(&[]));
