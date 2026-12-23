@@ -364,9 +364,11 @@ struct Order {
     tail: ExprId,
     base: usize,
     sites: Vec<Option<usize>>,
-    /// The outer locals each binding reads, then the tail, with what is sunk
-    /// into them. Only a body that writes a sequence asks.
+    /// The outer locals each binding reads, with those of what is sunk into
+    /// it. Only a body that writes a sequence asks.
     reads: OnceCell<Vec<Vec<usize>>>,
+    /// The same of the tail, which can be the rest of a long body.
+    read_by_tail: OnceCell<Vec<usize>>,
 }
 
 impl Order {
@@ -377,18 +379,30 @@ impl Order {
             base,
             sites,
             reads: OnceCell::new(),
+            read_by_tail: OnceCell::new(),
         }
     }
 
     /// What the binding at `index` reads, or the tail after them all.
     fn reads(&self, program: &Program, index: usize) -> &[usize] {
+        let tail = self.bindings.len();
+        if index == tail {
+            return self.read_by_tail.get_or_init(|| {
+                let mut reads = vec![];
+                free_reads(program, self.tail, self.base + tail, &mut reads);
+                for (index, &id) in self.bindings.iter().enumerate() {
+                    if self.sites[index] == Some(tail) {
+                        free_reads(program, id, self.base + index, &mut reads);
+                    }
+                }
+                reads
+            });
+        }
         let reads = self.reads.get_or_init(|| {
-            let tail = self.bindings.len();
-            let mut reads = vec![vec![]; tail + 1];
-            free_reads(program, self.tail, self.base + tail, &mut reads[tail]);
+            let mut reads = vec![vec![]; tail];
             for (index, &id) in self.bindings.iter().enumerate() {
-                if let Some(site) = self.sites[index] {
-                    free_reads(program, id, self.base + index, &mut reads[site.min(tail)]);
+                if let Some(reads) = self.sites[index].and_then(|site| reads.get_mut(site)) {
+                    free_reads(program, id, self.base + index, reads);
                 }
             }
             reads
@@ -416,18 +430,13 @@ impl Order {
             }
             for &Atom(written) in program.atoms(args) {
                 let written = written.index();
-                if self.tail_reads(program, written) {
-                    continue;
-                }
-                if let Some(moved) = self.moved(
-                    program,
-                    inert,
-                    &order,
-                    UpdatedBinding {
-                        index: write,
-                        updated_local: written,
-                    },
-                ) {
+                let update = UpdatedBinding {
+                    index: write,
+                    updated_local: written,
+                };
+                if let Some(moved) = self.moved(program, inert, &order, update)
+                    && !self.tail_reads(program, written)
+                {
                     let at = order
                         .iter()
                         .position(|&index| index == write)
