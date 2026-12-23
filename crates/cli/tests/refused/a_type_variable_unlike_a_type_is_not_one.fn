@@ -1,0 +1,7 @@
+f : item -> item
+f(n) -> n + 1
+
+A : {x: Nat}
+
+g : a -> A
+g(value) -> value

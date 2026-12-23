@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_try_on_a_line_leaves_nothing_unread.fn:3:3
+  |
+3 |   opened?
+  |   ^^^^^^^ expected `{}`, found `Nat`
+  |
+  = help: bind the value, to `_` where nothing reads it: `_ = …`

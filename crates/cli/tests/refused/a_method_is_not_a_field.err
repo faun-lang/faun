@@ -1,0 +1,17 @@
+error: `Host` has no field `println!`
+ --> a_method_is_not_a_field.fn:4:32
+  |
+4 | f!(names, host) -> names.each!(host.println!)
+  |                                ^^^^^^^^^^^^^
+  |
+  = note: `println!` is a method, which can only be called
+  = help: pass a lambda that calls it: `|x| host.println!(x)`
+
+error: `List(Str)` has no field `map`
+ --> a_method_is_not_a_field.fn:7:13
+  |
+7 | g(names) -> names.map
+  |             ^^^^^^^^^
+  |
+  = note: `map` is a method, which can only be called
+  = help: call it: `names.map(…)`

@@ -122,6 +122,8 @@ impl Lowering<'_> {
         if let Some(formed) = self.formed_calls.borrow().get(&function) {
             return formed.clone();
         }
+        // A value that needs itself is not formed in advance.
+        self.formed_calls.borrow_mut().insert(function, None);
         let body = self
             .barb
             .function(function)

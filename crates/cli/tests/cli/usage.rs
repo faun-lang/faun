@@ -173,3 +173,124 @@ fn version_is_one_line() {
     assert!(said.is_empty(), "{said}");
     assert_eq!(out, concat!("faun ", env!("CARGO_PKG_VERSION"), "\n"));
 }
+
+#[test]
+fn output_keeps_sources() {
+    let package = Package::new("output-keeps-sources", "main!(host) -> host.exit!(0)");
+    let entry = package.entry();
+    let source = std::fs::read_to_string(&entry).unwrap();
+    let module = package.write("util.fn", "export {one}\none = 1\n");
+    let error = |output: &str| format!("error: output `{output}` is a source file\n");
+    for (output, help) in [
+        ("main.fn", " = help: write to another path: `-o main`\n"),
+        ("./main.fn", " = help: write to another path: `-o ./main`\n"),
+        ("util.fn", " = help: write to another path: `-o util`\n"),
+    ] {
+        let Ran { status, stderr, .. } =
+            faun_in(package.root(), &["build", "-o", output, "main.fn"]);
+        assert_eq!(status, Some(1), "{output}");
+        assert_eq!(stderr, format!("{} {help}", error(output)));
+    }
+    assert_eq!(std::fs::read_to_string(&entry).unwrap(), source);
+    assert!(
+        std::fs::read_to_string(module)
+            .unwrap()
+            .starts_with("export")
+    );
+
+    // A program without the suffix has no shorter name to suggest.
+    std::fs::rename(&entry, package.root().join("main")).unwrap();
+    let Ran { status, stderr, .. } = faun_in(package.root(), &["build", "-o", "main", "main"]);
+    assert_eq!(status, Some(1));
+    assert!(
+        stderr.ends_with("= help: write to another path\n"),
+        "{stderr}"
+    );
+
+    for _ in 0..2 {
+        let Ran { status, .. } = faun_in(package.root(), &["build", "-o", "program", "main"]);
+        assert_eq!(status, Some(0), "an earlier build is replaced");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn output_keeps_a_source_behind_a_link() {
+    let package = Package::new("output-keeps-link", "main!(host) -> host.exit!(0)");
+    std::os::unix::fs::symlink(package.entry(), package.root().join("program")).unwrap();
+    let Ran { status, stderr, .. } =
+        faun_in(package.root(), &["build", "-o", "program", "main.fn"]);
+    assert_eq!(status, Some(1));
+    assert!(
+        stderr.starts_with("error: output `program` is a source file\n"),
+        "{stderr}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn closed_output_ends_quietly() {
+    use std::process::Stdio;
+    let command = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_faun"));
+        command.args(args).stderr(Stdio::piped());
+        command
+    };
+    for args in [&["--help"][..], &["emit", "--list-passes"]] {
+        let mut child = command(args).stdout(closed_pipe()).spawn().unwrap();
+        assert!(child.wait().unwrap().success(), "{args:?}");
+        let said = std::io::read_to_string(child.stderr.unwrap()).unwrap();
+        assert!(said.is_empty(), "{said}");
+
+        let full = std::fs::File::options().write(true).open("/dev/full");
+        let output = command(args).stdout(full.unwrap()).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            said.starts_with("error: cannot write standard output: No space left"),
+            "{said}"
+        );
+    }
+    let status = command(&["check", "missing.fn"])
+        .stderr(closed_pipe())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1), "an error with nowhere to go");
+}
+
+/// A pipe that nothing reads.
+#[cfg(target_os = "linux")]
+fn closed_pipe() -> std::process::Stdio {
+    let (_, writer) = std::io::pipe().unwrap();
+    writer.into()
+}
+
+#[test]
+fn source_without_its_suffix_names_the_file() {
+    let package = Package::new("suffix", "main!(host) -> host.exit!(0)");
+    let Ran { status, stderr, .. } = faun_in(package.root(), &["check", "main"]);
+    assert_eq!(status, Some(1));
+    assert!(stderr.starts_with("error: cannot read `main`"), "{stderr}");
+    assert!(
+        stderr.ends_with("= help: did you mean `main.fn`?\n"),
+        "{stderr}"
+    );
+    let Ran { stderr, .. } = faun_in(package.root(), &["check", "other"]);
+    assert!(!stderr.contains("help"), "{stderr}");
+}
+
+#[test]
+fn output_takes_a_targets_suffix_once() {
+    let package = Package::new("target-suffix", "main!(host) -> host.exit!(0)");
+    for (output, written) in [
+        ("whole.wasm", "whole.wasm"),
+        ("bare", "bare.wasm"),
+        ("v1.2", "v1.2.wasm"),
+    ] {
+        let args = ["build", "--target", "wasm32-wasi", "-o", output, "main.fn"];
+        let Ran { status, stderr, .. } = faun_in(package.root(), &args);
+        assert_eq!(status, Some(0), "{stderr}");
+        assert!(package.root().join(written).is_file(), "{written}");
+    }
+    assert!(!package.root().join("whole.wasm.wasm").exists());
+}

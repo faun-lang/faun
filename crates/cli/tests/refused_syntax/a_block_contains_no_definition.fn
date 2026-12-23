@@ -1,0 +1,41 @@
+local(n) -> (
+  m = n + 1
+  double(x) -> x * 2
+  double(m)
+)
+first(n) -> (
+  add(a, _) -> a + n
+  add(n, n)
+)
+recursive(n) -> (
+  m = n + 1
+  sum(k) ->
+    if k == 0 then 0
+    else k + sum(k - 1)
+  sum(m)
+)
+patterned(n) -> (
+  m = n + 1
+  is_zero(0) -> True
+  is_zero(m)
+)
+main!(host) -> (
+  name = "Faun"
+  greet!(out) -> out.println!(name)
+  greet!(host)
+)
+guarded(n) -> (
+  m = n + 1
+  half(x) if x > 1 then x / 2
+  half(m)
+)
+arrow(n) -> (
+  add = (a, b) -> a + b
+  add(n, n)
+)
+arrow_alone(n) -> (
+  m = n + 1
+  double = x -> x * 2
+  double(m)
+)
+add = (a, b) -> a + b

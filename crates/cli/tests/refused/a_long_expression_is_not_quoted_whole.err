@@ -1,0 +1,7 @@
+error: this expression is not a pattern
+ --> a_long_expression_is_not_quoted_whole.fn:2:3
+  |
+2 |   a.max(
+  |   ^^^^^^
+  |
+  = note: a pattern is a name, `_`, a constructor, a literal, a range, a list, a record or a tuple

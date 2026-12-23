@@ -1,0 +1,64 @@
+error: this numeral cannot be a `Str`
+ --> a_number_where_text_is_needed_is_spliced.fn:6:16
+  |
+1 | show : Str -> Str
+  | ----------------- function defined here
+...
+6 | written = show(42)
+  |           ---- ^^ expected `Str`, found a numeral
+  |           |
+  |           this function needs another type
+  |
+  = help: write a string: `"42"`
+
+error: mismatched types
+  --> a_number_where_text_is_needed_is_spliced.fn:10:8
+   |
+1  | show : Str -> Str
+   | ----------------- function defined here
+...
+10 |   show(n)
+   |   ---- ^ expected `Str`, found a number
+   |   |
+   |   this function needs another type
+   |
+   = help: splice the value into a string: `"${n}"`
+
+error: `Str` has no method `mul`
+  --> a_number_where_text_is_needed_is_spliced.fn:13:15
+   |
+13 | called = show(twice(5))
+   |               ^^^^^
+   |
+   = note: `twice` needs `mul`
+
+error: mismatched types
+  --> a_number_where_text_is_needed_is_spliced.fn:16:16
+   |
+15 | computed : Nat -> Str
+   |                   --- expected because of this return type
+16 | computed(n) -> n + 1
+   |                ^^^^^ expected `Str`, found `Nat`
+   |
+   = help: splice the value into a string: `"${n + 1}"`
+
+error: mismatched types
+  --> a_number_where_text_is_needed_is_spliced.fn:20:8
+   |
+1  | show : Str -> Str
+   | ----------------- function defined here
+...
+20 |   show(n)
+   |   ---- ^ expected `Str`, found `Nat`
+   |   |
+   |   this function needs another type
+   |
+   = help: splice the value into a string: `"${n}"`
+
+error: this numeral cannot be a `Str`
+  --> a_number_where_text_is_needed_is_spliced.fn:23:11
+   |
+23 | listed = [1, 2].join(",")
+   |           ^ expected `Str`, found a numeral
+   |
+   = help: write a string: `"1"`

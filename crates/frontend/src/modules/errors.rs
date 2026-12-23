@@ -79,6 +79,12 @@ pub(super) enum LoadError {
     RepeatedType {
         name: String,
     },
+    RepeatedSignature {
+        name: String,
+    },
+    RepeatedValue {
+        name: String,
+    },
     RepeatedConstructor {
         owner: String,
         constructor: String,
@@ -186,6 +192,9 @@ impl From<LoadError> for Unplaced {
             }
             E::HostImportsItself => {
                 Self::from("this module cannot import `std.host`").note("`std.host` is this module")
+            }
+            E::ImportCycle { modules } if modules.len() == 2 => {
+                Self::from("this module cannot import itself").help("remove this import")
             }
             E::ImportCycle { modules } => Self::from("this import creates a cycle")
                 .note(import_chain(&modules))
@@ -295,6 +304,12 @@ impl From<LoadError> for Unplaced {
             E::RepeatedType { name } => {
                 Self::from(format!("this module declares type `{name}` twice"))
                     .label("declared again here")
+            }
+            E::RepeatedSignature { name } => {
+                Self::from(format!("`{name}` has two signatures")).label("written again here")
+            }
+            E::RepeatedValue { name } => {
+                Self::from(format!("value `{name}` is defined twice")).label("defined again here")
             }
             E::RepeatedConstructor { owner, constructor } => {
                 Self::from(format!("type `{owner}` declares `{constructor}` twice"))

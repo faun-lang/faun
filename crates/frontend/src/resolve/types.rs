@@ -1,9 +1,10 @@
 use super::{
-    ModuleId, ModuleScope, ModuleSyntax, NameKind, PassError, PassErrors, ResolutionIds,
-    ResolveError, Scope, Symbol, Symbols, TypeBinding, error, h, method_name, repeated,
-    resolve_clause, s, similar, twice,
+    ModuleId, ModuleScope, ModuleSyntax, NameKind, OwnerKind, ParameterOwner, PassError,
+    PassErrors, ResolutionIds, ResolveError, Scope, Symbol, Symbols, TypeBinding,
+    declared_parameters, error, h, method_name, repeated, resolve_clause, s, similar, twice,
 };
 use crate::ast::Arrow;
+use crate::modules::TypeKind;
 
 pub(super) fn resolve_data(
     module: ModuleId,
@@ -28,10 +29,25 @@ pub(super) fn resolve_data(
             },
         )
     })?;
-    let parameters = tree[data.params]
-        .iter()
-        .map(|parameter| ids.symbols.intern(parameter.text(source)))
-        .collect();
+    let written: Vec<s::TypeId> = match data.representation {
+        s::DataRepresentation::Sum(constructors) => tree[constructors]
+            .iter()
+            .flat_map(|constructor| tree[constructor.fields].iter().copied())
+            .collect(),
+        s::DataRepresentation::Wrapper(field) => vec![field],
+    };
+    let owner = ParameterOwner {
+        kind: OwnerKind::Type,
+        name: data.name,
+    };
+    let parameters = declared_parameters(
+        module,
+        owner,
+        &tree[data.params],
+        &written,
+        syntax,
+        ids.symbols,
+    )?;
     let mut errors = PassErrors::default();
     let representation =
         resolve_representation(module, data, binding, syntax, names.scope, ids.symbols);
@@ -184,7 +200,7 @@ pub(super) fn resolve_signature(
         symbols
             .find(name)
             .and_then(|spelling| scope.names.types.get(&spelling))
-            .is_some_and(|binding| binding.alias)
+            .is_some_and(TypeBinding::is_alias)
     };
     let constraints =
         tree[signature.constraints]
@@ -456,24 +472,29 @@ fn resolve_type(
                     ))
                 }
             } else {
-                scope
-                    .use_type(spelling)
-                    .map(|binding| h::Type::Named(binding.canonical, arguments))
-                    .ok_or_else(|| {
-                        error(
-                            module,
-                            name.0,
-                            ResolveError::Unknown {
-                                kind: NameKind::Type,
-                                name: name.text(source).to_owned(),
-                                similar: similar(
-                                    name.text(source),
-                                    scope.names.types.keys(),
-                                    symbols,
-                                ),
-                            },
-                        )
-                    })
+                let binding = scope.use_type(spelling).ok_or_else(|| {
+                    super::suggestions::unknown_type(module, name, source, scope, symbols)
+                })?;
+                // A constraint alias is no type at all, which expansion reports.
+                if binding.kind != TypeKind::Constraints
+                    && arguments.len() != binding.parameters.len()
+                {
+                    return Err(error(
+                        module,
+                        span,
+                        ResolveError::TypeArguments {
+                            owner: binding.kind.into(),
+                            name: name.text(source).to_owned(),
+                            parameters: binding
+                                .parameters
+                                .iter()
+                                .map(|&parameter| symbols.text(parameter).to_owned())
+                                .collect(),
+                            given: arguments.len(),
+                        },
+                    ));
+                }
+                Ok(h::Type::Named(binding.canonical, arguments))
             }
         }
         s::Type::Function {
@@ -505,29 +526,42 @@ fn resolve_type(
         )),
         s::Type::Variants {
             constructors, open, ..
-        } => Ok(h::Type::Variants(
-            tree[constructors]
+        } => {
+            let tags = tree[constructors]
                 .iter()
-                .map(|constructor| {
-                    Ok(h::ConstructorDecl {
-                        name: symbols.intern(constructor.name.text(source)),
-                        fields: tree[constructor.fields]
-                            .iter()
-                            .map(|&field| {
-                                resolve_type(
-                                    module,
-                                    field,
-                                    ModuleSyntax { source, tree },
-                                    scope,
-                                    symbols,
-                                )
-                            })
-                            .collect::<Result<_, _>>()?,
+                .map(|constructor| constructor.name);
+            if let Some(tag) = twice(tags, source) {
+                let tag_name = tag.text(source).to_owned();
+                return Err(error(
+                    module,
+                    tag.0,
+                    ResolveError::RepeatedTag { tag: tag_name },
+                ));
+            }
+            Ok(h::Type::Variants(
+                tree[constructors]
+                    .iter()
+                    .map(|constructor| {
+                        Ok(h::ConstructorDecl {
+                            name: symbols.intern(constructor.name.text(source)),
+                            fields: tree[constructor.fields]
+                                .iter()
+                                .map(|&field| {
+                                    resolve_type(
+                                        module,
+                                        field,
+                                        ModuleSyntax { source, tree },
+                                        scope,
+                                        symbols,
+                                    )
+                                })
+                                .collect::<Result<_, _>>()?,
+                        })
                     })
-                })
-                .collect::<Result<_, PassError>>()?,
-            open,
-        )),
+                    .collect::<Result<_, PassError>>()?,
+                open,
+            ))
+        }
         s::Type::Tuple { members, .. } => Ok(h::Type::Tuple(
             tree[members]
                 .iter()

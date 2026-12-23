@@ -1,0 +1,20 @@
+exact : (Nat, Int) -> Int
+exact(n, i) -> n + i
+
+narrow : (U8, U16) -> U16
+narrow(a, b) -> a + b
+
+rounded : (Nat, F64) -> F64
+rounded(n, x) -> n * x
+
+wrapped : Nat -> U8
+wrapped(n) -> n + 1
+
+magnitude : Int -> Nat
+magnitude(i) -> i
+
+whole : F64 -> Nat
+whole(x) -> x
+
+each : List(U8) -> List(Nat)
+each(bytes) -> bytes

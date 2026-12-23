@@ -270,7 +270,9 @@ fn check_pure_code(
             if name.ends_with('!') {
                 return Ok(());
             }
-            if clause.patterns.is_empty() {
+            if name.starts_with("expect ") {
+                PureCode::Expectation
+            } else if clause.patterns.is_empty() {
                 PureCode::Value(name)
             } else {
                 PureCode::Function(name)

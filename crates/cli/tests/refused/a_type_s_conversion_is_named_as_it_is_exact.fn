@@ -1,0 +1,5 @@
+f : U8 -> U32
+f(c) -> U32.from_u8(c)
+
+g : U8 -> Int
+g(c) -> Int.from_u8(c)

@@ -1,0 +1,15 @@
+error: unknown name `println!`
+ --> an_effect_of_the_host_called_as_a_function.fn:2:3
+  |
+2 |   println!("hello")
+  |   ^^^^^^^^
+  |
+  = help: call it on the host: `host.println!("hello")`
+
+error: unknown name `exit!`
+ --> an_effect_of_the_host_called_as_a_function.fn:3:3
+  |
+3 |   exit!(0)
+  |   ^^^^^
+  |
+  = help: call it on the host: `host.exit!(0)`

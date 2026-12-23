@@ -31,7 +31,7 @@ enum Expression {
     Compare(Relation, ValueId, ValueId),
     Convert(ValueId),
     Shift(Direction, ValueId, u16),
-    Float(Float, ValueId, Option<ValueId>),
+    Float(Float, [Option<ValueId>; 3]),
     Count(barb::BitCount, ValueId),
     Truncate(barb::float::Format, ValueId),
 }
@@ -291,8 +291,7 @@ impl Common {
                 let operands = source.values(operands);
                 Expression::Float(
                     float,
-                    value(operands[0]),
-                    operands.get(1).copied().map(value),
+                    std::array::from_fn(|at| operands.get(at).copied().map(value)),
                 )
             }
             Op::Count { count, value: from } => Expression::Count(count, value(from)),

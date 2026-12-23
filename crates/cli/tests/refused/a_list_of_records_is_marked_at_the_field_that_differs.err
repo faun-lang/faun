@@ -5,3 +5,5 @@ error: mismatched types
   |      ---------------------- expected because of this type
 2 | xs = [{a: 1, b: "x"}, {a: "2", b: "y"}]
   |                           ^^^ expected `Nat`, found `Str`
+  |
+  = help: write a numeral: `2`

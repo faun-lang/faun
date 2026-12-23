@@ -1,0 +1,4 @@
+main!(host) -> (
+  println!("hello")
+  exit!(0)
+)

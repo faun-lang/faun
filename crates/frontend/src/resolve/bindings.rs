@@ -356,12 +356,14 @@ impl ClauseResolver<'_> {
             self.binding_context = BindingContext::Binding;
             let pattern = match pattern {
                 Some(pattern) => self.binding_pattern(pattern),
-                None if tree.is_unit_valued(value) => self.pattern_written(&s::Pattern::Record {
+                None if tree.is_effect_call(value, self.source) => {
+                    self.pattern_written(&s::Pattern::Wild(tree[value].span))
+                }
+                None => self.pattern_written(&s::Pattern::Record {
                     span: tree[value].span,
                     fields: s::Run::empty(),
                     open: false,
                 }),
-                None => self.pattern_written(&s::Pattern::Wild(tree[value].span)),
             };
             self.binding_context = BindingContext::Outside;
             self.shadowing = None;
@@ -396,11 +398,7 @@ impl ClauseResolver<'_> {
                     }
                     _ => nothing.unwrap_or_default(),
                 };
-                h::Expr {
-                    site: self.sites.fresh(),
-                    span,
-                    kind: h::ExprKind::Record(Vec::new()),
-                }
+                self.sites.empty_ending(span)
             }
         };
         Ok(h::Body { bindings, result })
@@ -601,7 +599,9 @@ impl ClauseResolver<'_> {
     }
 
     /// `f(a, b)`, where `f` is bound to `|x, y| body`, is the block
-    /// `(x = a; y = b; body)`, its body resolved where `f` was bound.
+    /// `(x = a; y = b; body)`, its body resolved where `f` was bound. A body
+    /// that may return early is passed as a lambda instead, `_call(f, a, b)`,
+    /// since its `return` would leave the whole clause from a block.
     pub(super) fn bound_lambda_call(
         &mut self,
         local: h::LocalId,
@@ -625,6 +625,15 @@ impl ClauseResolver<'_> {
                     arguments: arguments.len(),
                 },
             ));
+        }
+        if self.returns_early(body) {
+            let mut passed = vec![self.argument(head)?];
+            passed.extend(self.parts(tree[arguments].iter().copied())?);
+            let caller = self.caller(arguments.len());
+            let caller = self
+                .sites
+                .expr(tree[head].span, h::ExprKind::Global(caller));
+            return Ok(h::ExprKind::Call(Box::new(caller), passed));
         }
         let values = self.parts(tree[arguments].iter().copied())?;
         let outer = std::mem::replace(&mut self.locals, scope);
@@ -659,6 +668,35 @@ impl ClauseResolver<'_> {
             }
         }
         Ok(h::ExprKind::Block(Box::new(h::Body { bindings, result })))
+    }
+
+    /// Whether a `return` or a `?` leaves `body` itself, not a lambda in it.
+    fn returns_early(&self, body: s::ExprId) -> bool {
+        let tree = self.tree;
+        let mut pending = vec![body];
+        while let Some(expression) = pending.pop() {
+            match tree[expression].kind {
+                s::ExprKind::Return(_) | s::ExprKind::Try(_) => return true,
+                s::ExprKind::Lambda(..) | s::ExprKind::Section(_) => continue,
+                _ => {}
+            }
+            let _ = tree.try_for_each_child(expression, |child| {
+                pending.push(child);
+                Ok::<(), ()>(())
+            });
+        }
+        false
+    }
+
+    /// The module's function that calls its first argument with the others.
+    fn caller(&mut self, arguments: usize) -> Symbol {
+        let namespace = self.modules[self.module.index()].namespace;
+        let symbols = &mut *self.symbols;
+        *self.callers.entry(arguments).or_insert_with(|| {
+            // The space keeps the name apart from any a program can write.
+            let name = format!("{}$$_call {arguments}", symbols.text(namespace));
+            symbols.intern(&name)
+        })
     }
 
     /// The local a bare name reads, where a lambda is bound to it.

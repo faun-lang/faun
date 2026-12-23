@@ -183,8 +183,8 @@ fn counted_loop() {
 
 /// Rung 6: sum a list of 100 bytes.
 ///
-/// By hand: 1104 cycles and 15 bytes. Faun: 2762 and 97, 3 times the cycles
-/// and 6 times the bytes. The main cost: 29 cycles a byte against 11: the
+/// By hand: 1104 cycles and 15 bytes. Faun: 2659 and 98, 2 times the cycles
+/// and 7 times the bytes. The main cost: 28 cycles a byte against 11: the
 /// count is a byte in `X`, since it counts down from the read's length, but
 /// a 16-bit pointer is stepped per element and loaded through past the
 /// list's header.
@@ -199,8 +199,8 @@ fn sum_a_list() {
 ",
         &sequence(100),
         186,
-        2_762,
-        97,
+        2_659,
+        98,
     );
 }
 
@@ -448,8 +448,8 @@ fn closure() {
 
 /// Rung 16: Fletcher-16 over 100 bytes.
 ///
-/// By hand: 2440 cycles and 53 bytes. Faun: 9591 and 178, 4 times the
-/// cycles and 3 times the bytes. The main cost: 103 cycles a byte against
+/// By hand: 2440 cycles and 53 bytes. Faun: 9475 and 181, 4 times the
+/// cycles and 3 times the bytes. The main cost: 102 cycles a byte against
 /// 24: each `% 255` is now one compare and subtract, as by hand, but the
 /// sums are 16-bit, and the walk is rung 6's.
 #[test]
@@ -472,8 +472,8 @@ main!(host) -> (
 ",
         &sequence(100),
         51,
-        9_591,
-        178,
+        9_475,
+        181,
     );
 }
 
@@ -503,8 +503,8 @@ main!(host) -> (
 
 /// Counts of 100 bytes' low three bits in an eight-element list, mixed into one byte.
 ///
-/// By hand: 2471 cycles and 48 bytes. Faun: 7077 and 798, 3 times the
-/// cycles and 17 times the bytes. The main cost: as rung 6 for the walk,
+/// By hand: 2471 cycles and 48 bytes. Faun: 7224 and 784, 3 times the
+/// cycles and 16 times the bytes. The main cost: as rung 6 for the walk,
 /// and each update of the counts reaches the list through a pointer and a
 /// 16-bit index where the hand version increments `counts,x`.
 #[test]
@@ -521,8 +521,8 @@ fn histogram() {
 ",
         &sequence(100),
         152,
-        7_077,
-        798,
+        7_224,
+        784,
     );
 }
 

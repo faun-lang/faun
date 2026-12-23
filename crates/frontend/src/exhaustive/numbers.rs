@@ -53,6 +53,11 @@ impl Coverage<'_> {
                     .map(|(name, field)| (*name, self.writable(module, field)))
                     .collect(),
             ),
+            Pattern::List(elements) => Pattern::List(self.writable_all(module, elements)),
+            Pattern::Open(first, last) => Pattern::Open(
+                self.writable_all(module, first),
+                self.writable_all(module, last),
+            ),
             other => other.clone(),
         }
     }

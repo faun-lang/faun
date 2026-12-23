@@ -9,6 +9,7 @@ use std::process::{Command, ExitCode, Output};
 use faun_frontend::Diagnostic;
 use faun_machine::targets::Target;
 
+use crate::output::report_line;
 use crate::targets::NATIVE;
 
 pub(crate) struct Runner<'a> {
@@ -32,7 +33,7 @@ impl<'a> Runner<'a> {
     ) -> Result<ExitCode, Diagnostic> {
         let status = self.execute(source, image, |program| program.args(args).status())?;
         if let Some(signal) = stopping_signal(status) {
-            eprintln!("signal {signal} stopped the program");
+            report_line(format_args!("signal {signal} stopped the program"));
             let shell = 128 + signal;
             let byte = u8::try_from(shell).unwrap_or(u8::MAX);
             return Ok(ExitCode::from(byte));
@@ -140,6 +141,25 @@ fn image_name(source: &Path) -> String {
     } else {
         safe.trim_start_matches(['-', '.']).to_owned()
     }
+}
+
+/// Rejects an output path that names the program's source or another Faun file.
+pub(crate) fn keep_sources(source: &Path, output: &Path) -> Result<(), Diagnostic> {
+    let Ok(replaced) = fs::canonicalize(output) else {
+        return Ok(());
+    };
+    let is_entry = fs::canonicalize(source).is_ok_and(|source| source == replaced);
+    let is_module = replaced.is_file() && replaced.extension() == Some("fn".as_ref());
+    if !is_entry && !is_module {
+        return Ok(());
+    }
+    let error = Diagnostic::new(format!("output `{}` is a source file", output.display()));
+    let free = output.with_extension("");
+    Err(if free.exists() {
+        error.help("write to another path")
+    } else {
+        error.help(format!("write to another path: `-o {}`", free.display()))
+    })
 }
 
 pub(crate) fn write(

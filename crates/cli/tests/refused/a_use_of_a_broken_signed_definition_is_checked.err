@@ -13,3 +13,5 @@ error: mismatched types
   |                --- expected because of this return type
 8 | named(n) -> halved(n)
   |             ^^^^^^^^^ expected `Str`, found `Nat`
+  |
+  = help: splice the value into a string: `"${halved(n)}"`

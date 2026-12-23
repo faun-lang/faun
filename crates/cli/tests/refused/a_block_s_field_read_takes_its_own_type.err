@@ -11,3 +11,4 @@ error: mismatched types
   |
   = note: expected `Counter`
              found `{count: _}`
+  = help: wrap the record in `Counter`: `Counter({count: 3})`

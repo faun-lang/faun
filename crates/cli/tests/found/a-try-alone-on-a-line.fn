@@ -1,0 +1,14 @@
+small : Nat -> Result({}, [TooBig])
+small(n) -> if n < 10 then Ok({}) else Error(TooBig)
+
+sum : (Nat, Nat) -> Result(Nat, [TooBig])
+sum(a, b) -> (
+  small(a)?
+  small(b)?
+  Ok(a + b)
+)
+
+main!(host) -> (
+  host.println!("${sum(3, 4).inspect()} ${sum(3, 40).inspect()}")
+  host.exit!(0)
+)

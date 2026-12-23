@@ -319,11 +319,21 @@ pub(super) fn tested(expression: Expr, prelude: &PreludeIds, symbols: &Symbols) 
     }
 }
 
+/// The type of an `if` with these branches: a branch that never returns takes
+/// the other's.
+fn joined(yes: &Expr, no: &Expr) -> Type {
+    if yes.ty == Type::empty() {
+        no.ty
+    } else {
+        yes.ty
+    }
+}
+
 /// Lower short-circuit tests to nested branches with bindings in scope where
 /// established. Use [`outcome`] for a branching destination so multiple routes
 /// do not duplicate its body.
 fn branched(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: &Symbols) -> Expr {
-    let (module, span, ty) = (yes.module, condition.span, yes.ty);
+    let (module, span, ty) = (yes.module, condition.span, joined(&yes, &no));
     let header = |kind| Expr {
         module,
         span,
@@ -423,7 +433,7 @@ fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: 
     Expr {
         module: yes.module,
         span,
-        ty: yes.ty,
+        ty: joined(&yes, &no),
         kind: ExprKind::Match(
             Box::new(chosen),
             vec![

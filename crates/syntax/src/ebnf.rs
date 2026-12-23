@@ -844,6 +844,7 @@ const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::Literal, "f(x) -> \"\\q\"\n"),
     (LateCheck::Literal, "f(x) -> '\\u{110000}'\n"),
     (LateCheck::Literal, "f(x) -> 1.5e99999\n"),
+    (LateCheck::Literal, "f(x) -> 1.e5\n"),
 ];
 
 fn first_error(source: &str) -> Option<super::ErrorDetails> {

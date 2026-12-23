@@ -5,3 +5,5 @@ error: mismatched types
   |   -   ^^^^^ expected `Nat`, found `Str`
   |   |
   |   expected because this is `Nat`
+  |
+  = help: join them with `concat`: `"${n}".concat("one")`

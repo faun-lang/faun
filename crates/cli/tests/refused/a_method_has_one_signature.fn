@@ -1,0 +1,7 @@
+Box : [Box(Nat)].(
+  size : Box -> Nat
+  size : Box -> Str
+  size(Box(n)) -> n
+)
+
+export {Box}

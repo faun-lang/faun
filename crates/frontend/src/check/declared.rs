@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::check::{TO_STR, TO_STR_NOTE};
 use crate::declarations as n;
-use crate::diagnostic::{Advised, PassError};
+use crate::diagnostic::{Advised, PassError, with_article};
 use crate::hir as h;
 use crate::{ModuleId, Symbol, Symbols};
 
@@ -160,7 +160,8 @@ fn check_inhabited(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result
         format!("type `{name}` has no values"),
     )
     .note(format!(
-        "a `{name}` would contain recursive values without end"
+        "{} would contain recursive values without end",
+        with_article(name)
     ))
     .help("add a constructor without recursive fields, such as `Empty`"))
 }

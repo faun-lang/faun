@@ -1,0 +1,7 @@
+error: `ends` does not handle every list
+ --> a_list_tested_at_both_ends_is_split_by_its_length.fn:3:1
+  |
+3 | ends([]) -> 0
+  | ^^^^ no clause matches `[False]`
+  |
+  = help: add a clause for it, or a catch-all: `ends(_) -> …`

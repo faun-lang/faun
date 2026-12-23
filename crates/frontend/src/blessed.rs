@@ -13,6 +13,7 @@ use num_bigint::BigUint;
 use super::diagnostic::{Advised, Diagnostic, PassError};
 use super::modules::{LoadedProgram, Modules, TypeBinding};
 use super::{Symbol, Symbols};
+use crate::diagnostic::with_article;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreludeIds {
@@ -306,7 +307,9 @@ impl fmt::Display for LiteralElaborationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NegativeNat => f.write_str("this negative numeral cannot be a `Nat`"),
-            Self::Negative(name) => write!(f, "this negative numeral cannot be a `{name}`"),
+            Self::Negative(name) => {
+                write!(f, "this negative numeral cannot be {}", with_article(name))
+            }
             Self::TooLarge {
                 written,
                 notation: Notation::Character,

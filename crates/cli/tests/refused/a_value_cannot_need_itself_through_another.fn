@@ -1,0 +1,7 @@
+first : Nat
+first = second + 1
+
+second : Nat
+second = first * 2
+
+export {first}

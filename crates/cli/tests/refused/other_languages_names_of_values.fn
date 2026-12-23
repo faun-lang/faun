@@ -1,0 +1,5 @@
+f = true
+
+g = false
+
+h(done) -> not(done)

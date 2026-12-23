@@ -15,6 +15,7 @@ use super::ast::{
     MethodItem, Name, NumeralKind, Pattern, PatternField, PatternId, Results, Run, SignatureDecl,
     Span, Statement, StringPart, Tree, Type, TypeId, UnaryOp, WrittenArrow,
 };
+use super::discarded::discarded;
 use super::error::{Advised, LateCheck, SyntaxError};
 
 #[derive(Debug)]
@@ -97,6 +98,16 @@ pub(crate) enum Written {
         condition: ExprId,
         early_return: ExprId,
     },
+}
+
+impl Written {
+    pub(crate) fn span(self, tree: &Tree) -> Span {
+        match self {
+            Self::Value(value) => tree[value].span,
+            Self::Binding { pattern, value } => tree[pattern].span.through(tree[value].span),
+            Self::Else { span, .. } | Self::If { span, .. } => span,
+        }
+    }
 }
 
 pub(crate) fn is_type_name(name: Name, source: &str) -> bool {
@@ -664,31 +675,11 @@ fn reject_discarded_values(
         let Statement::Value(value) = line else {
             continue;
         };
-        if !tree.is_unit_valued(value) && !tree.is_effect_call(value, source) {
+        if !tree.may_stand_alone(value, source) {
             return Err(discarded(tree, value, source));
         }
     }
     Ok(())
-}
-
-pub(crate) fn discarded(tree: &Tree, value: ExprId, source: &str) -> SyntaxError {
-    let error = SyntaxError::late(
-        LateCheck::DiscardedValue,
-        tree[value].span,
-        "this expression's result is discarded",
-    )
-    .label("unused");
-    match tree[value].kind {
-        ExprKind::Binary {
-            op: BinaryOp::Equal,
-            left,
-            ..
-        } if matches!(tree[left].kind, ExprKind::Name(_)) => error.help(format!(
-            "bind the name with one `=`: `{} = …`",
-            tree[left].span.text(source)
-        )),
-        _ => error.help("remove the line, or bind the value to a name"),
-    }
 }
 
 /// Only an effect, or a lambda, which has no `clause`, may take a callback
@@ -743,6 +734,34 @@ pub(crate) fn patterns(
     Ok(patterns)
 }
 
+fn not_a_pattern(Expr { span, kind }: Expr, source: &str) -> SyntaxError {
+    let text = span.text(source);
+    let shown = if text.contains('\n') || text.len() > LONGEST_SHOWN {
+        "this expression".to_owned()
+    } else {
+        format!("`{text}`")
+    };
+    let error = SyntaxError::late(
+        LateCheck::ValueAsPattern,
+        span,
+        format!("{shown} is not a pattern"),
+    );
+    match kind {
+        ExprKind::Number(_) => error.help(format!("compare it in a guard: `x if x == {text}`")),
+        ExprKind::Call(_, arguments)
+            if arguments.is_empty() && text.starts_with(char::is_uppercase) =>
+        {
+            error.help("remove the parentheses")
+        }
+        _ => error.note(
+            "a pattern is a name, `_`, a constructor, a literal, a range, a list, a record or a tuple",
+        ),
+    }
+}
+
+/// A message quotes no more of the source than this.
+const LONGEST_SHOWN: usize = 48;
+
 #[expect(
     clippy::too_many_lines,
     reason = "one arm for each expression a pattern is spelled as"
@@ -753,24 +772,9 @@ pub(crate) fn pattern(
     source: &str,
 ) -> Result<PatternId, SyntaxError> {
     let Expr { span, kind } = tree[expr];
-    let not_a_pattern = || {
-        let text = span.text(source);
-        let error = SyntaxError::late(
-            LateCheck::ValueAsPattern,
-            span,
-            format!("`{text}` is not a pattern"),
-        );
-        match kind {
-            ExprKind::Number(_) => error.help(format!("compare it in a guard: `x if x == {text}`")),
-            ExprKind::Call(_, arguments) if arguments.is_empty() && text.starts_with(char::is_uppercase) => {
-                error.help("remove the parentheses")
-            }
-            _ => error.note("a pattern is a name, `_`, a constructor, a literal, a range, a list, a record or a tuple"),
-        }
-    };
     let constructor = |tree: &mut Tree, qualifier: Option<Name>, name: Name, fields| {
         if !is_type_name(name, source) {
-            return Err(not_a_pattern());
+            return Err(not_a_pattern(tree[expr], source));
         }
         let fields = patterns(tree, fields, source)?;
         Ok(Pattern::Constructor {
@@ -790,7 +794,9 @@ pub(crate) fn pattern(
         ExprKind::Name(name) if is_type_name(name, source) => {
             constructor(tree, None, name, Run::empty())?
         }
-        ExprKind::Name(name) if name.is_effect(source) => return Err(not_a_pattern()),
+        ExprKind::Name(name) if name.is_effect(source) => {
+            return Err(not_a_pattern(tree[expr], source));
+        }
         ExprKind::Name(name) => Pattern::Bind(name),
         ExprKind::Number(numeral) if numeral.kind != NumeralKind::Decimal => Pattern::Number {
             span,
@@ -803,7 +809,7 @@ pub(crate) fn pattern(
                 numeral,
                 negative: true,
             },
-            _ => return Err(not_a_pattern()),
+            _ => return Err(not_a_pattern(tree[expr], source)),
         },
         ExprKind::Range {
             start: None,
@@ -902,11 +908,11 @@ pub(crate) fn pattern(
         },
         ExprKind::Call(callee, fields) if !fields.is_empty() => match tree[callee].kind {
             ExprKind::Name(name) => constructor(tree, None, name, fields)?,
-            _ => return Err(not_a_pattern()),
+            _ => return Err(not_a_pattern(tree[expr], source)),
         },
         ExprKind::Member(receiver, name) => match qualifier(tree, receiver) {
             Some(qualifier) => constructor(tree, Some(qualifier), name, Run::empty())?,
-            None => return Err(not_a_pattern()),
+            None => return Err(not_a_pattern(tree[expr], source)),
         },
         ExprKind::Method {
             receiver,
@@ -914,7 +920,7 @@ pub(crate) fn pattern(
             arguments: fields,
         } if !fields.is_empty() => match qualifier(tree, receiver) {
             Some(qualifier) => constructor(tree, Some(qualifier), name, fields)?,
-            None => return Err(not_a_pattern()),
+            None => return Err(not_a_pattern(tree[expr], source)),
         },
         ExprKind::Is(value, inner) => match tree[value].kind {
             ExprKind::Name(name) if !is_type_name(name, source) => Pattern::As {
@@ -951,7 +957,7 @@ pub(crate) fn pattern(
                 alternatives: tree.run(&alternatives),
             }
         }
-        _ => return Err(not_a_pattern()),
+        _ => return Err(not_a_pattern(tree[expr], source)),
     };
     Ok(tree.add_pattern(built))
 }

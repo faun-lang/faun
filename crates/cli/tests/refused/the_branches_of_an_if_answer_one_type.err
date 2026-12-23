@@ -5,3 +5,5 @@ error: these `if` branches have incompatible types
   |                            ------      ^ expected `Str`, found `Nat`
   |                            |
   |                            expected because of this
+  |
+  = help: splice the value into a string: `"${n}"`

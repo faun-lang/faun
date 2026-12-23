@@ -1,0 +1,6 @@
+ends : List(Bool) -> Nat
+ends([]) -> 0
+ends([True, _, *]) -> 1
+ends([_, *, _, False]) -> 2
+
+main!(host) -> host.exit!(U8.wrap(ends([])))

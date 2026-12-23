@@ -42,7 +42,13 @@ pub fn decode_text(text: &str) -> Result<Cow<'_, str>, SyntaxError> {
                     return Err(error.at(escape(chars.as_str())));
                 }
             },
-            Some(other) => return Err(unknown_escape(escape(chars.as_str()), other)),
+            Some(other) => {
+                return Err(unknown_escape(
+                    escape(chars.as_str()),
+                    other,
+                    chars.as_str(),
+                ));
+            }
             None => {
                 return Err(malformed(
                     escape(""),
@@ -58,10 +64,15 @@ fn malformed(span: Span, message: impl Into<String>) -> SyntaxError {
     SyntaxError::late(LateCheck::Literal, span, message)
 }
 
-fn unknown_escape(span: Span, escaped: char) -> SyntaxError {
-    malformed(span, format!("unknown escape `\\{escaped}`"))
-        .note(r#"the escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\"`, `\'`, `\$` and `\u{…}`"#)
-        .help(r"write `\\` for a backslash")
+fn unknown_escape(span: Span, escaped: char, after: &str) -> SyntaxError {
+    let error = malformed(span, format!("unknown escape `\\{escaped}`"))
+        .note(r#"the escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\"`, `\'`, `\$` and `\u{…}`"#);
+    match after.get(..2) {
+        Some(code) if escaped == 'x' && code.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            error.help(format!("write the character's code: `\\u{{{code}}}`"))
+        }
+        _ => error.help(r"write `\\` for a backslash"),
+    }
 }
 
 enum UnicodeError {

@@ -1,0 +1,4 @@
+main!(host) -> (
+  host.println("hi")
+  host.exit!(0)
+)

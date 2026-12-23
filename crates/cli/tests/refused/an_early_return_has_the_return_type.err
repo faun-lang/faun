@@ -6,3 +6,5 @@ error: mismatched types
 ...
 3 |   n is 0 else return n
   |                      ^ expected `Str`, found `Nat`
+  |
+  = help: splice the value into a string: `"${n}"`

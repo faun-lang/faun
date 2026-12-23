@@ -1,7 +1,7 @@
+use super::suggestions::{NamedCall, similar_member, unknown_type};
 use super::{
-    ClauseResolver, HashMap, HashSet, HiddenPlace, MemberKind, NameKind, Outside, PassError,
-    QualifiedWord, ResolveError, Symbol, UnimportedMember, capitalised, error, h, literal,
-    repeated, s, similar,
+    ClauseResolver, HashMap, HashSet, HiddenPlace, MemberKind, Outside, PassError, QualifiedWord,
+    ResolveError, Symbol, UnimportedMember, capitalised, error, h, literal, repeated, s, similar,
 };
 
 /// A replacement in a path update, whose value is bound to `value` before
@@ -241,9 +241,11 @@ impl ClauseResolver<'_> {
             }
             s::ExprKind::Paren(_) => unreachable!("a value in parentheses is read as the value"),
             s::ExprKind::Call(head, arguments) => {
+                let named_call = |name| NamedCall::of(tree, expression, name, arguments);
                 if let Some(local) = self.bound_lambda(head) {
                     self.bound_lambda_call(local, head, arguments)?
                 } else {
+                    self.named_call = named_call(tree[tree.bare(head)].span);
                     let applied = self.expr(head)?;
                     if matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
                         && self.is_value_reference(&applied.kind)
@@ -276,6 +278,7 @@ impl ClauseResolver<'_> {
                 arguments,
             } => {
                 self.reject_module_head(head, member, "call")?;
+                self.named_call = NamedCall::of(tree, expression, member.0, arguments);
                 if let Some(found) = self.static_member(head, member) {
                     let found = found?;
                     if matches!(found, h::ExprKind::Global(global) if self.values.contains(&global))
@@ -442,7 +445,7 @@ impl ClauseResolver<'_> {
         // An alias names a structural type, whose row may hold a tag of the
         // alias's own name.
         if let Some(binding) = self.scope.use_type(spelling)
-            && !binding.alias
+            && !binding.is_alias()
         {
             let mut constructors: Vec<_> = binding
                 .constructors
@@ -480,22 +483,23 @@ impl ClauseResolver<'_> {
         }
         let shown = name.text(self.source).to_owned();
         let problem = if self.scope.names.modules.contains_key(&spelling) {
-            ResolveError::ModuleAsValue { module: shown }
+            error(
+                self.module,
+                name.0,
+                ResolveError::ModuleAsValue { module: shown },
+            )
         } else if let Some(import) = self.import_by_name(spelling, None) {
-            ResolveError::UnimportedName {
+            let unimported = ResolveError::UnimportedName {
                 name: shown,
                 import,
-            }
+            };
+            error(self.module, name.0, unimported)
         } else {
-            ResolveError::Unknown {
-                kind: NameKind::Name,
-                similar: similar(&shown, self.values_in_scope(), self.symbols),
-                name: shown,
-            }
+            self.unknown_name(name)
         };
         // Nothing follows from an empty tuple in a clause that is rejected.
         if self.unknown.insert(spelling) {
-            self.errors.add(error(self.module, name.0, problem));
+            self.errors.add(problem);
         }
         Ok(h::ExprKind::Tuple(Vec::new()))
     }
@@ -639,7 +643,7 @@ impl ClauseResolver<'_> {
         }))
     }
 
-    fn values_in_scope(&self) -> impl Iterator<Item = &Symbol> {
+    pub(super) fn values_in_scope(&self) -> impl Iterator<Item = &Symbol> {
         let methods = self.methods.into_iter().flat_map(|own| own.methods.keys());
         self.locals
             .keys()
@@ -825,20 +829,23 @@ impl ClauseResolver<'_> {
                 .copied()
                 .map(h::ExprKind::Global)
                 .ok_or_else(|| {
-                    error(
-                        self.module,
-                        member.0,
-                        ResolveError::MissingMember {
-                            owner: owner.text(self.source).to_owned(),
-                            member: member.text(self.source).to_owned(),
-                            kind: MemberKind::Method,
-                            similar: similar(
-                                member.text(self.source),
-                                binding.methods.keys(),
-                                self.symbols,
-                            ),
-                        },
-                    )
+                    let problem = ResolveError::MissingMember {
+                        owner: owner.text(self.source).to_owned(),
+                        member: member.text(self.source).to_owned(),
+                        kind: MemberKind::Method,
+                        similar: similar_member(
+                            owner.text(self.source),
+                            member.text(self.source),
+                            binding,
+                            self.scope,
+                            self.symbols,
+                        ),
+                    };
+                    let error = error(self.module, member.0, problem);
+                    match self.converted_by_method(owner, member) {
+                        Some(method) => error.rewritten(method),
+                        None => error,
+                    }
                 }),
         )
     }
@@ -853,19 +860,7 @@ impl ClauseResolver<'_> {
         let owner_spelling = self.symbols.intern(owner.text(self.source));
         let member_spelling = self.symbols.intern(member.text(self.source));
         let binding = self.scope.use_type(owner_spelling).ok_or_else(|| {
-            error(
-                self.module,
-                owner.0,
-                ResolveError::Unknown {
-                    kind: NameKind::Type,
-                    name: owner.text(self.source).to_owned(),
-                    similar: similar(
-                        owner.text(self.source),
-                        self.scope.names.types.keys(),
-                        self.symbols,
-                    ),
-                },
-            )
+            unknown_type(self.module, owner, self.source, self.scope, self.symbols)
         })?;
         binding
             .constructors

@@ -1,0 +1,7 @@
+error: type `Nat` takes 0 types, but 1 was given
+ --> a_type_without_parameters_takes_no_types.fn:1:9
+  |
+1 | first : Nat(Nat) -> Nat
+  |         ^^^^^^^^
+  |
+  = help: remove the parentheses: `Nat`

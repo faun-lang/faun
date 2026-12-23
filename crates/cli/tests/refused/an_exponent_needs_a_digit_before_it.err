@@ -1,0 +1,7 @@
+error: this decimal needs a digit after its `.`
+ --> an_exponent_needs_a_digit_before_it.fn:1:7
+  |
+1 | far = 1.e5
+  |       ^^^^
+  |
+  = help: write `1.0e5`

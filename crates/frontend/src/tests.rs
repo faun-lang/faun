@@ -652,7 +652,6 @@ fn requires_effect_for_discard() {
         "T : Nat.(\n  value(x) -> (\n    x\n    x\n  )\n)",
         "expect (\n  True\n  True\n)",
         "value(x) -> [(\n  x\n  x\n)]",
-        "value(x) -> (\n  f(x)?\n  x\n)",
     ] {
         let error = parse(source).unwrap_err();
         assert!(
@@ -665,6 +664,7 @@ fn requires_effect_for_discard() {
         "value(x) -> (\n  x.f!()\n  x\n)",
         "value(x) -> (\n  f!(x)?\n  x\n)",
         "value(x) -> (\n  x.f!()?\n  x\n)",
+        "value(x) -> (\n  f(x)?\n  x\n)",
         "value(x) -> (\n  _ = f(x)\n  x\n)",
         "value(x) -> x",
         "T : Nat.(\n  value(x) -> (\n    f!(x)\n    x\n  )\n)",
@@ -1062,7 +1062,7 @@ fn validates_lambdas_and_list_rests() {
 #[test]
 fn continues_a_line_beginning_with_equality() {
     let error = parse("f(n) -> n is (\n  0 then 1\n  ==limit then 2\n  _ then 3\n)").unwrap_err();
-    assert!(error.message.contains("found `then`"), "{error}");
+    assert!(error.message.contains("cannot begin a line"), "{error}");
     assert!(parse("f(n) -> n is (\n  0 then 1\n  (==limit) then 2\n  _ then 3\n)").is_ok());
     assert!(parse("f(n) -> n is (\n  0 then 1 ==\n    2\n  _ then 3\n)").is_ok());
     assert!(parse("f(n) -> n is (\n  0 then 1\n    == 2\n  _ then 3\n)").is_ok());
@@ -1092,7 +1092,7 @@ fn parses_arm_values_and_returns() {
     let alone = "f(x) -> (\n  x is (\n    0 return 1\n    _ then {}\n  )\n  0\n)\n";
     let (tree, written) = body(alone);
     assert!(
-        matches!(lines(&tree, written)[0], Statement::Value(arms) if tree.is_unit_valued(arms)),
+        matches!(lines(&tree, written)[0], Statement::Value(arms) if tree.is_unit_valued(arms, alone)),
         "arms on a line of their own go on with nothing"
     );
     let error = parse("f(r) -> g(r is (\n  Ok(v) then v\n  Error(_) return 0\n))\n").unwrap_err();

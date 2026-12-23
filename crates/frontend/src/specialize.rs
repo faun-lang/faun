@@ -571,7 +571,7 @@ fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>,
         if !scheme.bounds.is_empty() && !scheme.variables.is_empty() {
             continue;
         }
-        let signature = root_signature(function, &cx.symbols)?;
+        let signature = root_signature(function, cx)?;
         if signature.parameters.iter().copied().any(has_function) {
             continue;
         }
@@ -584,20 +584,26 @@ fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>,
     Ok(roots)
 }
 
-fn root_signature(function: &t::Function, symbols: &Symbols) -> Result<Signature, PassError> {
+fn root_signature(function: &t::Function, cx: &Context) -> Result<Signature, PassError> {
     let scheme = &function.scheme;
     // An unconstrained generic forwards its values, so one specialization
     // at the empty type suffices. An unconstrained row tail closes to its
-    // empty row.
+    // empty row. A value is not generic, so a variable that no use of it
+    // decides is `Nat`, as in `Specializer::site_type`.
     let mut ordinary = Vec::new();
     ordinary_variables(&scheme.ty, &mut ordinary);
-    let placeholder = scheme
-        .variables
-        .iter()
-        .filter(|variable| ordinary.contains(variable))
-        .map(|variable| (*variable, Type::empty()))
+    let placeholder = ordinary
+        .into_iter()
+        .map(|variable| {
+            let ty = if scheme.variables.contains(&variable) {
+                Type::empty()
+            } else {
+                Type::named(cx.prelude.nat, Vec::new())
+            };
+            (variable, ty)
+        })
         .collect();
-    substitute_type(&scheme.ty, &placeholder, symbols)
+    substitute_type(&scheme.ty, &placeholder, &cx.symbols)
         .and_then(Type::into_signature)
         .or_defect_at(function.site())
 }
@@ -998,24 +1004,24 @@ fn embeds_signature(small: &Signature, large: &Signature) -> bool {
 /// Memoization limits comparisons to the product of the two type sizes.
 #[derive(Default)]
 struct Embedding {
-    known: HashMap<(*const Type, *const Type), bool>,
+    known: HashMap<(Type, Type), bool>,
 }
 
 impl Embedding {
     fn signature(&mut self, small: &Signature, large: &Signature) -> bool {
-        self.all(&small.parameters, &large.parameters) && self.embeds(&small.result, &large.result)
+        self.all(&small.parameters, &large.parameters) && self.embeds(small.result, large.result)
     }
 
     fn all(&mut self, small: &[Type], large: &[Type]) -> bool {
-        small.len() == large.len() && small.iter().zip(large).all(|(a, b)| self.embeds(a, b))
+        small.len() == large.len() && small.iter().zip(large).all(|(a, b)| self.embeds(*a, *b))
     }
 
-    fn embeds(&mut self, small: &Type, large: &Type) -> bool {
-        let pair = (std::ptr::from_ref(small), std::ptr::from_ref(large));
+    fn embeds(&mut self, small: Type, large: Type) -> bool {
+        let pair = (small, large);
         if let Some(&found) = self.known.get(&pair) {
             return found;
         }
-        let found = self.couples(*small, *large) || self.within(*small, *large);
+        let found = self.couples(small, large) || self.within(small, large);
         self.known.insert(pair, found);
         found
     }
@@ -1036,7 +1042,7 @@ impl Embedding {
                     && xs
                         .iter()
                         .zip(ys)
-                        .all(|((a, x), (b, y))| a == b && self.embeds(x, y))
+                        .all(|((a, x), (b, y))| a == b && self.embeds(*x, *y))
             }
             (TypeKind::Tuple(xs), TypeKind::Tuple(ys)) => self.all(xs, ys),
             _ => false,
@@ -1046,18 +1052,18 @@ impl Embedding {
     fn within(&mut self, small: Type, large: Type) -> bool {
         match large.kind() {
             TypeKind::Named(_, parts) | TypeKind::Tuple(parts) => {
-                parts.iter().any(|part| self.embeds(&small, part))
+                parts.iter().any(|part| self.embeds(small, *part))
             }
             TypeKind::Function(signature) => signature
                 .parameters
                 .iter()
                 .chain([&signature.result])
-                .any(|part| self.embeds(&small, part)),
+                .any(|part| self.embeds(small, *part)),
             TypeKind::Variants(tags) => tags
                 .iter()
                 .flat_map(|(_, fields)| fields)
-                .any(|part| self.embeds(&small, part)),
-            TypeKind::Record(fields) => fields.iter().any(|(_, part)| self.embeds(&small, part)),
+                .any(|part| self.embeds(small, *part)),
+            TypeKind::Record(fields) => fields.iter().any(|(_, part)| self.embeds(small, *part)),
         }
     }
 }

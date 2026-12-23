@@ -7,6 +7,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::ast::Span;
+use crate::diagnostic::ModuleSite;
 use crate::hir as h;
 use crate::unimported::UnimportedConstructor;
 use crate::{ModuleId, Symbol};
@@ -37,6 +38,11 @@ pub struct Data {
     pub parameters: Vec<Symbol>,
     pub constructors: Vec<h::ConstructorDecl>,
     pub wrapper: Option<h::WrapperDecl>,
+}
+
+pub(crate) struct BoundName<'a> {
+    pub(crate) local: h::LocalId,
+    pub(crate) scope: &'a h::Body,
 }
 
 #[must_use]
@@ -94,6 +100,54 @@ pub fn normalize(program: h::Program) -> Program {
 }
 
 impl Program {
+    /// The name bound to the value at `at`.
+    pub(crate) fn bound_to(&self, at: ModuleSite) -> Option<BoundName<'_>> {
+        let bound = |scope: &'_ h::Body| {
+            scope.bindings.iter().find_map(|binding| {
+                let h::Pattern::Bind(local) = binding.pattern else {
+                    return None;
+                };
+                (binding.value.span == at.span).then_some(local)
+            })
+        };
+        let has_binding = |expression: &h::Expr| matches!(&expression.kind, h::ExprKind::Block(body) if bound(body).is_some());
+        let bodies = self
+            .functions
+            .iter()
+            .filter(|function| function.module == at.module)
+            .flat_map(|function| &function.clauses)
+            .map(|clause| &clause.body);
+        let mut found = bodies.filter_map(|body| {
+            if bound(body).is_some() {
+                return Some(body);
+            }
+            let block = body.exprs().find_map(|inside| inside.find(&has_binding))?;
+            match &block.kind {
+                h::ExprKind::Block(body) => Some(body),
+                _ => None,
+            }
+        });
+        let scope = found.next()?;
+        Some(BoundName {
+            local: bound(scope)?,
+            scope,
+        })
+    }
+
+    /// The first expression in `module` that passes `test`.
+    pub(crate) fn find_expression(
+        &self,
+        module: ModuleId,
+        test: impl Fn(&h::Expr) -> bool,
+    ) -> Option<&h::Expr> {
+        self.functions
+            .iter()
+            .filter(|function| function.module == module)
+            .flat_map(|function| &function.clauses)
+            .flat_map(|clause| clause.body.exprs().chain(clause.guard.as_ref()))
+            .find_map(|expression| expression.find(&test))
+    }
+
     fn function(
         &mut self,
         module: ModuleId,

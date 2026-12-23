@@ -5,3 +5,5 @@ error: mismatched types
   |                      ^   ----- expected because this is `{a: {b: Nat}}`
   |                      |
   |                      expected `Nat`, found `Str`
+  |
+  = help: parse it, which returns a `Result`: `Nat.from_str(s)`

@@ -1,0 +1,77 @@
+error: unknown character U+200B
+ --> characters_that_only_look_right.fn:1:15
+  |
+1 | hidden(x) -> x​ + 1
+  |               ^
+  |
+  = help: remove it
+
+error: unknown character U+00A0
+ --> characters_that_only_look_right.fn:2:12
+  |
+2 | fixed(x) -> x + 1
+  |            ^
+  |
+  = help: write a space instead
+
+error: unknown character U+000C
+ --> characters_that_only_look_right.fn:3:14
+  |
+3 | feed(x) -> x ␌+ 1
+  |              ^
+  |
+  = help: write a space instead
+
+error: unknown character U+001B
+ --> characters_that_only_look_right.fn:4:18
+  |
+4 | coloured(x) -> x ␛[31m
+  |                  ^
+  |
+  = help: remove it
+
+error: unknown character `“` (U+201C)
+ --> characters_that_only_look_right.fn:5:10
+  |
+5 | quoted = “hello”
+  |          ^
+  |
+  = help: write a straight quote: `"`
+
+error: unknown character `‘` (U+2018)
+ --> characters_that_only_look_right.fn:6:10
+  |
+6 | letter = ‘h’
+  |          ^
+  |
+  = help: write a straight quote: `'`
+
+error: unknown character `–` (U+2013)
+ --> characters_that_only_look_right.fn:7:14
+  |
+7 | less(x) -> x – 1
+  |              ^
+  |
+  = help: write a hyphen: `-`
+
+error: unknown character `＋` (U+FF0B)
+ --> characters_that_only_look_right.fn:8:14
+  |
+8 | wide(x) -> x ＋ 1
+  |              ^^
+  |
+  = help: write `+`
+
+error: unknown character `ï` (U+00EF)
+ --> characters_that_only_look_right.fn:9:3
+  |
+9 | naïve(x) -> x
+  |   ^
+  |
+  = note: a name contains only ASCII letters, digits and `_`
+
+error: unknown character `🎉` (U+1F389)
+  --> characters_that_only_look_right.fn:10:9
+   |
+10 | party = 🎉
+   |         ^^

@@ -288,9 +288,9 @@ impl rewrite::Pass for Simplify<'_> {
                     operation: Operation::Mul,
                     ..float
                 };
-                let class = rebuild.source().class(divisor);
                 let dividend = rebuild.value(dividend);
-                let reciprocal = b.constant(class, reciprocal);
+                // The divisor's own class may be too narrow for it.
+                let reciprocal = b.constant(Class::fixed(float.format.bits()), reciprocal);
                 rebuild.stands_for(results[0], b.float(multiply, &[dividend, reciprocal]));
                 true
             }

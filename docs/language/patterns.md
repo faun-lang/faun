@@ -65,7 +65,8 @@ expect describe(Ok(3)) == "few"
 
 A block is lines in parentheses, and may stand wherever an expression may.
 Its value is its last line, or `{}` after a binding. Any other line is a
-binding, an [effect](effects.md) or an early return.
+binding, an [effect](effects.md), an early return, or an `is` or `if` whose
+every branch is `{}` or an effect returning it.
 
 **Leaving early** is a line of its own, or an arm's whole result:
 
@@ -86,7 +87,8 @@ expect half("x") == Error(Malformed)
 - **`condition else return value`** continues where the condition is true,
   with its names: `r is Ok(v) else return 0`.
 - **`if condition return value`** leaves on a case.
-- **`expr?`** leaves with an `Error`, or is what the `Ok` contains.
+- **`expr?`** leaves with an `Error`, or is what the `Ok` contains. Alone on
+  a line, `checked(order)?` continues where that is `{}`.
 
 They return from the clause or the lambda, not from the block. A `return`
 cannot hide inside an expression.

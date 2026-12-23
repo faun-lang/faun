@@ -4,5 +4,5 @@ error: `Result.map2` takes 3 arguments, but 1 was given
 2 | dims(w, h) -> Result.map2({width: Nat.from_str(w), height: Nat.from_str(h)})
   |               ^^^^^^^^^^^--------------------------------------------------- 2 arguments of types `Result(_, _)` and `(_, _) -> _` are missing
   |
-  = help: provide the arguments: `Result.map2(…, /* Result(_, _) */, /* (_, _) -> _ */)`
+  = help: provide the arguments: `Result.map2(…, …, …)`
   = help: to build the record a field at a time, write `Result.map2.{…}`

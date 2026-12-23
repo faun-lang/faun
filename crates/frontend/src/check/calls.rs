@@ -6,6 +6,7 @@ use super::{
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
+use crate::diagnostic::{Piece, Rewrite, with_article};
 use crate::spelling::closest;
 use crate::unimported::UnimportedConstructor;
 
@@ -196,7 +197,7 @@ impl Checker<'_> {
             }
             _ => {
                 let shown = show(resolved, &self.names);
-                let message = format!("this value is a `{shown}`, not a function");
+                let message = format!("this value is {}, not a function", with_article(&shown));
                 Err(PassError::at(module, head.span, message))
             }
         }
@@ -292,14 +293,15 @@ impl Checker<'_> {
         };
         error
             .note(format!(
-                "`{name}` reads fields of a record, and a `{owner}` is not a record"
+                "`{name}` reads fields of a record, and {} is not a record",
+                with_article(owner)
             ))
             .help(format!(
                 "give `{name}` a signature naming the type, `{name} : {parameters} {arrow} _`, or read the field where the type is known and pass it"
             ))
     }
 
-    fn is_unsigned(&self, definition: Symbol) -> bool {
+    pub(super) fn is_unsigned(&self, definition: Symbol) -> bool {
         self.program
             .functions
             .iter()
@@ -407,6 +409,9 @@ impl Checker<'_> {
             given(argument_count)
         );
         let error = PassError::at(module, head.span, message);
+        if let Some(regrouped) = self.regrouped(head, arguments, argument_types, parameters) {
+            return error.rewritten(regrouped);
+        }
         if argument_count > parameter_count {
             let extra: Vec<_> = arguments[parameter_count..]
                 .iter()
@@ -461,6 +466,62 @@ impl Checker<'_> {
         error.help(format!("write a lambda to pass the rest later: `{lambda}`"))
     }
 
+    /// The call with its arguments as one tuple, or with a tuple's parts as
+    /// its arguments, where the function takes them so.
+    fn regrouped(
+        &self,
+        head: &h::Expr,
+        arguments: &[h::Expr],
+        argument_types: &[Ty],
+        parameters: &[Ty],
+    ) -> Option<Rewrite> {
+        let fits = |given: &[Ty], taken: &[Ty]| {
+            given.len() == taken.len()
+                && given
+                    .iter()
+                    .zip(taken)
+                    .all(|(given, taken)| self.could_be(*given, *taken))
+        };
+        if let [parameter] = parameters
+            && let View::Tuple(members) = self.env.infer.resolve(parameter).view()
+            && fits(argument_types, members)
+        {
+            let (first, last) = (arguments.first()?, arguments.last()?);
+            return Some(Rewrite {
+                help: "pass one tuple".to_owned(),
+                code: vec![
+                    Piece::Source(head.span),
+                    Piece::text("(("),
+                    Piece::Source(first.span.through(last.span)),
+                    Piece::text("))"),
+                ],
+            });
+        }
+        let ([argument], [given]) = (arguments, argument_types) else {
+            return None;
+        };
+        let View::Tuple(members) = self.env.infer.resolve(given).view() else {
+            return None;
+        };
+        if !fits(members, parameters) {
+            return None;
+        }
+        if matches!(argument.kind, h::ExprKind::Tuple(_)) {
+            return Some(Rewrite {
+                help: "pass the tuple's parts".to_owned(),
+                code: vec![Piece::Source(head.span), Piece::Source(argument.span)],
+            });
+        }
+        let names: Vec<String> = (1..=members.len()).map(|at| format!("x{at}")).collect();
+        Some(Rewrite {
+            help: "destructure the tuple, then pass its parts".to_owned(),
+            code: vec![
+                Piece::Text(format!("({}) = ", names.join(", "))),
+                Piece::Source(argument.span),
+            ],
+        })
+    }
+
     /// Unwrap the success of a `Result` and add its failure to the enclosing
     /// result join. A signed result accepts only its declared tags.
     pub(super) fn try_(
@@ -484,7 +545,7 @@ impl Checker<'_> {
             );
         };
         // An early `Error` counts as a result input.
-        self.record_return_input(join);
+        self.record_try(join, span);
         let join_ty = self.join_type(join);
         let returned_error = self.env.infer.fresh();
         let unknown = self.env.infer.fresh();
@@ -605,6 +666,9 @@ impl Checker<'_> {
         let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
         let TypePair { expected, found } =
             show_pair(self.env.infer.resolve(expected), actual, &self.names);
+        if let Some(error) = self.point_left_out(ModuleSite { module, span }, Some(types[1])) {
+            return error;
+        }
         let error = PassError::at(module, span, "mismatched types").expected_found(expected, found);
         if let Some(error) = self.unimported_in_mismatch(&error, module, types, reason) {
             return error;
@@ -613,15 +677,33 @@ impl Checker<'_> {
             return error;
         }
         let error = self.owned_in_mismatch(error, module, types);
-        let error = if nothing {
+        let error = if nothing && self.ends_empty(ModuleSite { module, span }) {
             error.note(UNIT_BLOCK_NOTE)
         } else {
             error
         };
+        let [actual, expected] = types;
+        let variable = types.into_iter().find_map(|ty| self.names.variable(ty));
+        if let Some(error) =
+            variable.and_then(|variable| self.meant_as_type(error.clone(), variable))
+        {
+            return error;
+        }
+        let error = self.convert(error, actual, expected);
         match reason {
             Mismatch::Reason("incompatible types") => error,
             _ => error.note(reason.describe(&self.names)),
         }
+    }
+
+    /// Whether the marked code is a block that returns `{}` for want of a last
+    /// value.
+    fn ends_empty(&self, at: ModuleSite) -> bool {
+        self.program
+            .find_expression(at.module, |expression| {
+                expression.span == at.span && self.sites.ends_empty(expression)
+            })
+            .is_some()
     }
 
     fn similar_entry(&self, name: Symbol, row: Ty) -> Option<&str> {

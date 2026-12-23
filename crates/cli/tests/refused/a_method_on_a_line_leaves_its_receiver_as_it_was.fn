@@ -1,0 +1,5 @@
+main!(host) -> (
+  xs = [1]
+  xs.append(4)
+  host.exit!(U8.wrap(xs.size()))
+)

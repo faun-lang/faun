@@ -1,0 +1,7 @@
+error: this expression's result is discarded
+ --> an_effect_on_a_line_is_called.fn:2:3
+  |
+2 |   host.println!
+  |   ^^^^^^^^^^^^^ unused
+  |
+  = help: call the effect: `host.println!(…)`

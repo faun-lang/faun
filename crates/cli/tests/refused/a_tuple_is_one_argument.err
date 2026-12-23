@@ -1,0 +1,32 @@
+error: `two` takes 2 arguments, but 1 was given
+ --> a_tuple_is_one_argument.fn:7:5
+  |
+7 | f = two((1, 2))
+  |     ^^^
+  |
+  = help: pass the tuple's parts: `two(1, 2)`
+
+error: `two` takes 2 arguments, but 1 was given
+  --> a_tuple_is_one_argument.fn:11:3
+   |
+11 |   two(p)
+   |   ^^^
+   |
+   = help: destructure the tuple, then pass its parts: `(x1, x2) = p`
+
+error: `pair` takes 1 argument, but 2 were given
+  --> a_tuple_is_one_argument.fn:14:5
+   |
+14 | h = pair(1, 2)
+   |     ^^^^
+   |
+   = help: pass one tuple: `pair((1, 2))`
+
+error: `two` takes 2 arguments, but 1 was given
+  --> a_tuple_is_one_argument.fn:16:5
+   |
+16 | i = two(("a", 2))
+   |     ^^^---------- an argument of type `Nat` is missing
+   |
+   = help: provide the argument: `two(…, …)`
+   = help: write a lambda to pass the rest later: `|x| two(…, x)`

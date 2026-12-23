@@ -4,6 +4,8 @@
 //! [`Unplaced`] is the only place that writes sentences, so the wording of
 //! the whole stage is read and edited here, by `docs/diagnostics.md`.
 
+use crate::modules::TypeKind;
+
 use super::{ALIAS_PARTS, Advised, UnimportedMember, Unplaced, counted, given};
 
 pub(super) enum ResolveError {
@@ -12,6 +14,13 @@ pub(super) enum ResolveError {
         name: String,
         similar: Option<String>,
     },
+    /// `std` or `std.host` exports the type, and `import` names it.
+    UnimportedType {
+        name: String,
+        import: String,
+    },
+    /// `not x`, for which Faun has `!x`.
+    Not,
     /// A module imported whole exports the name, and `import` names it.
     UnimportedName {
         name: String,
@@ -122,6 +131,9 @@ pub(super) enum ResolveError {
     RepeatedField {
         field: String,
     },
+    RepeatedTag {
+        tag: String,
+    },
     NestedFieldOutsideUpdate,
     OverlappingUpdate {
         field: String,
@@ -143,21 +155,23 @@ pub(super) enum ResolveError {
     },
 
     RepeatedParameter {
-        alias: AliasKind,
+        owner: OwnerKind,
         name: String,
         parameter: String,
     },
     UndeclaredParameter {
-        alias: String,
+        owner: OwnerKind,
+        name: String,
         variable: String,
     },
     UnusedParameter {
         alias: String,
         parameter: String,
     },
-    AliasArguments {
-        alias: String,
-        expected: usize,
+    TypeArguments {
+        owner: OwnerKind,
+        name: String,
+        parameters: Vec<String>,
         given: usize,
     },
     RecursiveAlias {
@@ -223,10 +237,32 @@ pub(super) enum MemberKind {
     Constructor,
 }
 
+/// What declares type parameters.
 #[derive(Clone, Copy)]
-pub(super) enum AliasKind {
+pub(super) enum OwnerKind {
     Type,
-    Constraint,
+    Alias,
+    ConstraintAlias,
+}
+
+impl OwnerKind {
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Type => "type",
+            Self::Alias => "alias",
+            Self::ConstraintAlias => "constraint alias",
+        }
+    }
+}
+
+impl From<TypeKind> for OwnerKind {
+    fn from(kind: TypeKind) -> Self {
+        match kind {
+            TypeKind::Data => Self::Type,
+            TypeKind::Alias => Self::Alias,
+            TypeKind::Constraints => Self::ConstraintAlias,
+        }
+    }
 }
 
 /// Whether a pattern may test what it matches with `==name`.
@@ -258,6 +294,9 @@ impl From<ResolveError> for Unplaced {
                 similar,
             } => Self::from(format!("unknown {} `{name}`", kind.noun()))
                 .did_you_mean(similar.as_deref()),
+            E::UnimportedType { name, import } => Self::from(format!("unknown type `{name}`"))
+                .help(format!("import it: `{import}`")),
+            E::Not => Self::from("unknown name `not`").help("negate a `Bool` with `!`: `!done`"),
             E::UnimportedName { name, import } => Self::from(format!("unknown name `{name}`"))
                 .help(format!("import it by name: `{import}`")),
             E::ModuleAsValue { module } => {
@@ -440,6 +479,9 @@ impl From<ResolveError> for Unplaced {
             E::RepeatedField { field } => {
                 Self::from(format!("this record names `{field}` twice")).label("named again here")
             }
+            E::RepeatedTag { tag } => {
+                Self::from(format!("this row names `{tag}` twice")).label("named again here")
+            }
             E::NestedFieldOutsideUpdate => {
                 Self::from("this record cannot set a field of a field")
                     .help("update a record that has the field: `{a.b: value, *base}`")
@@ -482,21 +524,26 @@ impl From<ResolveError> for Unplaced {
             )),
 
             E::RepeatedParameter {
-                alias,
+                owner,
                 name,
                 parameter,
-            } => {
-                let noun = match alias {
-                    AliasKind::Type => "alias",
-                    AliasKind::Constraint => "constraint alias",
-                };
-                Self::from(format!("{noun} `{name}` names `{parameter}` twice"))
-            }
-            E::UndeclaredParameter { alias, variable } => {
-                Self::from(format!("alias `{alias}` has no parameter `{variable}`")).help(format!(
-                    "add `{variable}` to the alias's parameters, or write a type in its place"
-                ))
-            }
+            } => Self::from(format!(
+                "{} `{name}` names `{parameter}` twice",
+                owner.noun()
+            ))
+            .label("named again here"),
+            E::UndeclaredParameter {
+                owner,
+                name,
+                variable,
+            } => Self::from(format!(
+                "{} `{name}` has no parameter `{variable}`",
+                owner.noun()
+            ))
+            .help(format!(
+                "add `{variable}` to the {}'s parameters, or write a type in its place",
+                owner.noun()
+            )),
             E::UnusedParameter { alias, parameter } => Self::from(format!(
                 "alias `{alias}` does not use its parameter `{parameter}`"
             ))
@@ -504,15 +551,24 @@ impl From<ResolveError> for Unplaced {
                 "an alias is the same type as its definition, so `{parameter}` would change nothing"
             ))
             .help("remove the parameter, or declare a type with `:`"),
-            E::AliasArguments {
-                alias,
-                expected,
+            E::TypeArguments {
+                owner,
+                name,
+                parameters,
                 given: count,
-            } => Self::from(format!(
-                "alias `{alias}` takes {}, but {} given",
-                counted(expected, "type"),
-                given(count)
-            )),
+            } => {
+                let error = Self::from(format!(
+                    "{} `{name}` takes {}, but {} given",
+                    owner.noun(),
+                    counted(parameters.len(), "type"),
+                    given(count)
+                ));
+                if parameters.is_empty() {
+                    error.help(format!("remove the parentheses: `{name}`"))
+                } else {
+                    error.help(format!("write `{name}({})`", parameters.join(", ")))
+                }
+            }
             E::RecursiveAlias { alias } => Self::from(format!("alias `{alias}` contains itself"))
                 .help("declare a recursive type with `:`"),
             E::OversizedAlias { alias } => Self::from(format!(

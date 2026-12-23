@@ -1,0 +1,10 @@
+sign(n) -> n is (
+  0 then 0
+  -1 then 1
+  _ then 2
+)
+same(n, m) -> n is (
+  0 then 0
+  ==m then 1
+  _ then 2
+)

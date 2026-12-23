@@ -4,7 +4,7 @@ use super::{
     PendingClosing, PendingNumeral, Scheme, Ty, TypedSpan, UNDECLARED_CONSTRUCTOR, UNIT_BLOCK_NOTE,
     View, collect_pattern_locals, h, miscounted_fields, show,
 };
-use crate::diagnostic::defect;
+use crate::diagnostic::{defect, with_article};
 
 impl Checker<'_> {
     pub(super) fn check_clause(
@@ -88,8 +88,11 @@ impl Checker<'_> {
             let marks = self.marks();
             // The parser binds a standalone match to an empty record pattern; its
             // arms can still exit the clause.
-            let is_standalone = matches!(&binding.pattern, h::Pattern::Record(fields, false) if fields.is_empty())
-                && matches!(binding.value.kind, h::ExprKind::Match(..));
+            let binds_nothing =
+                matches!(&binding.pattern, h::Pattern::Record(fields, false) if fields.is_empty());
+            let is_standalone =
+                binds_nothing && matches!(binding.value.kind, h::ExprKind::Match(..));
+            let is_try = binds_nothing && matches!(binding.value.kind, h::ExprKind::Try(_));
             if is_standalone {
                 self.set_cause(module, &binding.value, Cause::StandaloneMatch);
             }
@@ -100,8 +103,12 @@ impl Checker<'_> {
                 .map_err(|error| {
                     // The value is marked here, not the pattern.
                     let mut error = error.swapped();
-                    if is_standalone {
+                    if is_standalone || is_try {
                         error.advice().notes.retain(|note| note != UNIT_BLOCK_NOTE);
+                    }
+                    if is_try {
+                        return error
+                            .help("bind the value, to `_` where nothing reads it: `_ = …`");
                     }
                     error
                 })?;
@@ -223,7 +230,11 @@ impl Checker<'_> {
                         let first = show(self.env.infer.resolve(bound), &self.names);
                         let other = show(self.env.infer.resolve(expected), &self.names);
                         PassError::at(module, span, "this `|` binds one name to two types").label(
-                            format!("one alternative binds a `{first}`, and another a `{other}`"),
+                            format!(
+                                "one alternative binds {}, and another {}",
+                                with_article(&first),
+                                with_article(&other)
+                            ),
                         )
                     });
                 }

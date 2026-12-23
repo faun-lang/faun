@@ -1,0 +1,29 @@
+error: unknown name `size`
+ --> a_method_called_as_a_function.fn:2:10
+  |
+2 | f(xs) -> size(xs)
+  |          ^^^^
+  |
+  = help: call it as a method: `xs.size()`
+
+error: unknown name `max`
+ --> a_method_called_as_a_function.fn:5:12
+  |
+5 | g(a, b) -> max(a + 1, b)
+  |            ^^^
+  |
+  = help: call it as a method: `(a + 1).max(b)`
+
+error: unknown name `push`
+ --> a_method_called_as_a_function.fn:8:10
+  |
+8 | h(xs) -> push(xs, 4)
+  |          ^^^^
+  |
+  = help: call it as a method: `xs.append(4)`
+
+error: unknown name `repeat`
+  --> a_method_called_as_a_function.fn:11:9
+   |
+11 | i(n) -> repeat(1, n)
+   |         ^^^^^^

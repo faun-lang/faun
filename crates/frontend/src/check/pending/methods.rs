@@ -2,16 +2,18 @@ use super::{
     Advised, BoundMember, BoundSite, CallMismatch, Checker, ConstructorRecord, Defaulted, HashSet,
     MethodImpl, MethodSource, ModuleSite, NumeralOperation, Pass, PassError, PendingMethod, Reach,
     Requirement, Scheme, SuppliedArguments, Symbol, Ty, TypePair, View, apply_signature,
-    argument_at, counted, defect, extra_arguments, free_variables, given, missing_arguments, n,
+    argument_at, counted, defect, extra_arguments, free_variables, given, h, missing_arguments, n,
     show, show_pair,
 };
 use crate::ModuleId;
 use crate::ast::Arrow;
 use crate::check::calls::PassedArguments;
+use crate::check::conversions::{Operand, concatenation};
 use crate::check::{
-    Callee, Cause, FieldUse, Mismatch, NUMERAL_NOTE, TO_STR, TO_STR_HELP, TO_STR_NOTE, TypedSpan,
+    Callee, Cause, FieldUse, Mismatch, NUMERAL_NOTE, TO_STR_HELP, TO_STR_NOTE, TypedSpan,
 };
-use crate::spelling::closest;
+use crate::diagnostic::{Piece, Rewrite, with_article};
+use crate::spelling::{self, closest};
 
 /// How many method calls a numeral's types are followed through.
 const NUMERAL_CHAIN: usize = 8;
@@ -212,10 +214,13 @@ impl Checker<'_> {
         }
         let shown = show(receiver, &self.names);
         let message = pending.required_by.map_or_else(
-            || format!("this numeral cannot be a `{shown}`"),
+            || format!("this numeral cannot be {}", with_article(&shown)),
             |Requirement { definition, .. }| {
                 let definition = self.symbols.spelling(definition);
-                format!("`{definition}` needs a numeral type, not a `{shown}`")
+                format!(
+                    "`{definition}` needs a numeral type, not {}",
+                    with_article(&shown)
+                )
             },
         );
         let error = PassError::at(pending.module, pending.span, message).note(NUMERAL_NOTE);
@@ -228,7 +233,11 @@ impl Checker<'_> {
             Some(ModuleSite { module, span })
                 if (module, span) != (pending.module, pending.span) =>
             {
-                error.also(module, span, format!("this numeral would be a `{shown}`"))
+                error.also(
+                    module,
+                    span,
+                    format!("this numeral would be {}", with_article(&shown)),
+                )
             }
             _ => error,
         })
@@ -275,6 +284,9 @@ impl Checker<'_> {
             if let Some(owner) = self.type_value(pending, *receiver) {
                 return self.type_member_called(pending, owner, TypeMemberKind::Value);
             }
+            if let Some(error) = self.uncalled(error.clone(), pending, *receiver) {
+                return error;
+            }
             if let Some(constructor) = self.misnamed_wrapper(pending.name, receiver) {
                 let owner = show(receiver, &self.names);
                 return error
@@ -293,8 +305,15 @@ impl Checker<'_> {
         if let Some(help) = self.derivable(pending.name, receiver) {
             return error.help(help);
         }
-        if name == TO_STR {
+        if spelling::converts_to_text(name) {
             return error.note(TO_STR_NOTE).help(TO_STR_HELP);
+        }
+        let help = self
+            .joined(pending)
+            .or_else(|| self.taken_out(pending))
+            .or_else(|| self.converted(pending));
+        if let Some(help) = help {
+            return error.rewritten(help);
         }
         let owners = self.env.methods.get(&pending.name).into_iter().flatten();
         let unimported = owners
@@ -322,6 +341,112 @@ impl Checker<'_> {
         error.did_you_mean(self.similar_member(pending, receiver).as_deref())
     }
 
+    /// A method read as a field. Where a function is needed, the help is a
+    /// lambda that calls it.
+    fn uncalled(
+        &self,
+        error: PassError,
+        pending: &PendingMethod,
+        receiver: Ty,
+    ) -> Option<PassError> {
+        let View::Named(owner, _) = receiver.view() else {
+            return None;
+        };
+        let name = self.symbols.text(pending.name);
+        if !self.has_method(owner, name) {
+            return None;
+        }
+        let error = error.note(format!("`{name}` is a method, which can only be called"));
+        let View::Function(parameters, _) = self.env.infer.resolve(pending.result).view() else {
+            return Some(error.complete("call it", "(…)"));
+        };
+        let parameters: Vec<String> = match parameters.len() {
+            1 => vec!["x".to_owned()],
+            count => (1..=count).map(|at| format!("x{at}")).collect(),
+        };
+        let parameters = parameters.join(", ");
+        let code = vec![
+            Piece::Text(format!("|{parameters}| ")),
+            Piece::Source(pending.span),
+            Piece::Text(format!("({parameters})")),
+        ];
+        Some(error.rewrite("pass a lambda that calls it", code))
+    }
+
+    /// The `+` whose operands are both of type `ty`, where `ty` has `concat`
+    /// and no `add`.
+    pub(in crate::check) fn sum_of(&self, ty: Ty) -> Option<&PendingMethod> {
+        self.work.pending_methods.iter().find(|pending| {
+            !pending.resolved
+                && self.env.infer.resolve(pending.receiver) == ty
+                && self.joined(pending).is_some()
+        })
+    }
+
+    /// `a + b` written with `concat`. An operand is spliced into a string
+    /// where a number was given the type of the text beside it.
+    fn joined(&self, pending: &PendingMethod) -> Option<Rewrite> {
+        let receiver = self.env.infer.resolve(pending.receiver);
+        let View::Named(owner, _) = receiver.view() else {
+            return None;
+        };
+        let places = pending.places.as_ref()?;
+        let [argument] = places.arguments[..] else {
+            return None;
+        };
+        let is_sum = self.is_sum(pending.name) && !names_member(pending);
+        if !is_sum || !self.has_method(owner, "concat") {
+            return None;
+        }
+        let has_number =
+            self.is_text(receiver)
+                && self.work.pending_numerals.iter().any(|numeral| {
+                    !numeral.resolved && self.env.infer.resolve(numeral.ty) == receiver
+                });
+        let is_string = |span| {
+            let string = |written: &h::Expr| {
+                written.span == span && matches!(written.kind, h::ExprKind::String(_))
+            };
+            self.program
+                .find_expression(pending.module, string)
+                .is_some()
+        };
+        let operand = |span| Operand {
+            span,
+            is_spliced: has_number && !is_string(span),
+        };
+        Some(concatenation(operand(places.receiver), operand(argument)))
+    }
+
+    /// What to write for `to_nat`, `to_f64` and the like on a number that has
+    /// another conversion.
+    fn converted(&self, pending: &PendingMethod) -> Option<Rewrite> {
+        let target = self.symbols.text(pending.name).strip_prefix("to_")?;
+        let places = pending.places.as_ref()?;
+        let conversion = self.conversion_to(pending.receiver, target)?;
+        Some(conversion.of(places.receiver))
+    }
+
+    /// The value in a `Result` whose own type has the method.
+    fn taken_out(&self, pending: &PendingMethod) -> Option<Rewrite> {
+        let value = self.success(self.env.infer.resolve(pending.receiver))?;
+        let View::Named(owner, _) = value.view() else {
+            return None;
+        };
+        if !self.has_method(owner, self.symbols.text(pending.name)) {
+            return None;
+        }
+        let places = pending.places.as_ref()?;
+        let is_numeral = |span| {
+            let module = pending.module;
+            self.is_numeral(ModuleSite { module, span })
+        };
+        let result = std::iter::once(places.receiver)
+            .chain(places.arguments.iter().copied())
+            .find(|span| !is_numeral(*span))?;
+        Some(self.value_or_fallback().of(result))
+    }
+
     /// Suggest only for a member the program writes, which an operator's or a
     /// bound's is not. Where a field read names a method that takes only the
     /// receiver, the suggestion is the call.
@@ -332,11 +457,21 @@ impl Checker<'_> {
         {
             return None;
         }
+        let has_receiver = |method: &MethodImpl| {
+            match method.scheme.ty.view() {
+            View::Function(parameters, _) => parameters.first().is_some_and(|parameter| {
+                !matches!(parameter.view(), View::Named(taken, _) if taken != method.owner)
+            }),
+            _ => false,
+        }
+        };
         let members: Vec<Symbol> = match receiver.view() {
             View::Record(fields, _) => fields.iter().map(|(name, _)| *name).collect(),
             View::Named(owner, _) => {
                 let methods = self.env.methods.iter().filter(|(_, implementations)| {
-                    implementations.iter().any(|method| method.owner == owner)
+                    implementations
+                        .iter()
+                        .any(|method| method.owner == owner && has_receiver(method))
                 });
                 let fields = self
                     .env
@@ -350,8 +485,10 @@ impl Checker<'_> {
             }
             _ => return None,
         };
-        let texts = members.iter().map(|member| self.symbols.text(*member));
-        let similar = closest(self.symbols.text(pending.name), texts)?;
+        let written = self.symbols.text(pending.name);
+        let texts = || members.iter().map(|member| self.symbols.text(*member));
+        let similar =
+            spelling::familiar(written, &texts()).or_else(|| closest(written, texts()))?;
         let member = *members
             .iter()
             .find(|member| self.symbols.text(**member) == similar)?;
@@ -438,6 +575,9 @@ impl Checker<'_> {
             return None;
         };
         let data = self.declaration(owner)?;
+        if !self.package.contains(&data.module) {
+            return None;
+        }
         let name = self.symbols.spelling(owner);
         let variables: Vec<_> = data
             .parameters
@@ -611,7 +751,10 @@ impl Checker<'_> {
         } else {
             let receiver = show(self.env.infer.resolve(origin.receiver), &self.names);
             let owner = self.symbols.text(origin.name);
-            format!("`{owner}` on a `{receiver}` needs the `{member}` of an unknown type, `_`")
+            format!(
+                "`{owner}` on {} needs the `{member}` of an unknown type, `_`",
+                with_article(&receiver)
+            )
         };
         PassError::at(pending.module, pending.span, message)
             .note(note)
@@ -661,6 +804,12 @@ impl Checker<'_> {
                 )
             },
         );
+        if let Some(error) = variable.and_then(|variable| {
+            let error = PassError::at(pending.module, pending.span, &message);
+            self.meant_as_type(error, variable)
+        }) {
+            return error;
+        }
         // A numeral implicitly requires a member, so the diagnostic names both
         // the numeral and its complete bound.
         if let (Some(operation), None) = (pending.numeral, pending.required_by) {
@@ -1083,16 +1232,24 @@ impl Checker<'_> {
     }
 
     fn numeral_types_within(&self, ty: Ty, depth: usize) -> Vec<Symbol> {
-        let written = self
-            .work
-            .pending_numerals
+        let work = &self.work;
+        let written = work
+            .held_numerals
             .iter()
+            .copied()
+            .chain(work.component_numerals..work.pending_numerals.len())
+            .map(|index| &work.pending_numerals[index])
             .find(|numeral| !numeral.resolved && self.env.infer.resolve(numeral.ty) == ty)
             .map(|numeral| numeral.scale.is_some());
-        let required = || {
-            self.work
-                .pending_methods
+        let methods = || {
+            work.held_methods
                 .iter()
+                .copied()
+                .chain(work.component_methods..work.pending_methods.len())
+                .map(|index| &work.pending_methods[index])
+        };
+        let required = || {
+            methods()
                 .filter(|pending| {
                     !pending.resolved && self.env.infer.resolve(pending.receiver) == ty
                 })
@@ -1115,7 +1272,7 @@ impl Checker<'_> {
         let Some(depth) = depth.checked_sub(1) else {
             return Vec::new();
         };
-        let Some(call) = self.work.pending_methods.iter().find(|pending| {
+        let Some(call) = methods().find(|pending| {
             !pending.resolved
                 && pending.reach == Reach::Called
                 && self.env.infer.resolve(pending.result) == ty
@@ -1316,12 +1473,12 @@ impl Checker<'_> {
             TypeMemberKind::Value => (
                 "value",
                 format!("write it without a receiver: `{owner}.{member}`"),
-                format!("this reads `{member}` from a `{owner}`"),
+                format!("this reads `{member}` from {}", with_article(owner)),
             ),
             TypeMemberKind::Function => (
                 "function",
                 format!("call it on the type: `{owner}.{member}(…)`"),
-                format!("this calls `{member}` on a `{owner}`"),
+                format!("this calls `{member}` on {}", with_article(owner)),
             ),
         };
         let message = format!("`{owner}.{member}` is a {noun}, not a method");
@@ -1382,11 +1539,18 @@ impl Checker<'_> {
             let error = self.mismatch(at.module, at.span, &returned, &pending.result, reason);
             return self.explain_recorded(error, at, Some(pending.result));
         }
-        let TypePair { expected, found } = show_pair(
-            self.env.infer.resolve(pending.result),
-            self.env.infer.resolve(returned),
-            &self.names,
-        );
+        let result = self.env.infer.resolve(pending.result);
+        let carried = self.carried(at, result);
+        if carried.is_some() || (pending.places.is_some() && !names_member(pending)) {
+            let at = ModuleSite {
+                span: carried.unwrap_or(at.span),
+                ..at
+            };
+            let error = self.mismatch(at.module, at.span, &returned, &result, reason);
+            return self.explain_recorded(error, at, Some(result));
+        }
+        let TypePair { expected, found } =
+            show_pair(result, self.env.infer.resolve(returned), &self.names);
         PassError::at(
             at.module,
             at.span,

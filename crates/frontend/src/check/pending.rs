@@ -24,7 +24,7 @@ use super::{
 };
 use crate::blessed::{self, NumeralType};
 use crate::declarations as n;
-use crate::diagnostic::{Advised, PassError, counted, defect, given};
+use crate::diagnostic::{Advised, PassError, counted, defect, given, with_article};
 use crate::hir as h;
 use crate::{ModuleId, Symbol};
 
@@ -121,7 +121,12 @@ impl Checker<'_> {
                 self.check_comparison(module, left, right)?;
             }
             if places.same_operands {
-                self.expect_type(module, argument, &ty, &receiver_type, cause)?;
+                self.expect_type(module, argument, &ty, &receiver_type, cause)
+                    .map_err(|error| {
+                        let operands = [(receiver.span, receiver_type), (argument.span, ty)]
+                            .map(|(span, ty)| TypedSpan { span, ty });
+                        self.convert_operands(error, name, operands)
+                    })?;
             } else {
                 self.record_cause(module, argument, &ty, cause);
             }
@@ -321,6 +326,19 @@ impl Checker<'_> {
         }
     }
 
+    /// What earlier components left pending waits on a top-level value, or is
+    /// a bound of a generic definition, which no later component decides.
+    pub(super) fn begin_component(&mut self) {
+        let work = &mut self.work;
+        let numerals = &work.pending_numerals;
+        work.held_numerals
+            .extend(work.component_numerals..numerals.len());
+        work.held_numerals
+            .retain(|&index| !numerals[index].resolved);
+        work.component_numerals = numerals.len();
+        work.component_methods = work.pending_methods.len();
+    }
+
     /// Settle what the stretch since `marks` left pending, as `finish`
     /// asks. A value it built that stores a function is rejected first,
     /// whatever else settling found: a function stored and never called
@@ -356,7 +374,7 @@ impl Checker<'_> {
             let shown = show(resolved, &self.names);
             let message = "this value cannot contain a function";
             return Err(PassError::at(inputs.module, inputs.span, message)
-                .label(format!("this is a `{shown}`"))
+                .label(format!("this is {}", with_article(&shown)))
                 .note(FUNCTION_USE_NOTE));
         }
         Ok(())
@@ -551,6 +569,9 @@ impl Checker<'_> {
         }
         self.work.held.clear();
         self.work.held_methods.clear();
+        self.work.held_numerals.clear();
+        self.work.component_methods = 0;
+        self.work.component_numerals = 0;
         let marks = Marks {
             methods: 0,
             numerals: 0,
