@@ -17,7 +17,7 @@ people = ["Ada", "Bea", "Cy", "Dot", "Eli", "Fay", "Gus"]
 # Gus has no friends here: his node is there only because the graph is
 # given one for each person.
 friendships : UnGraph(Unweighted)
-friendships = UnGraph.from_edges(people.size(), [(0, 1), (1, 2), (3, 4), (5, 3)])
+friendships = UnGraph.of_edges(people.size(), [(0, 1), (1, 2), (3, 4), (5, 3)])
 
 # The person at `node`, or their number where the caller has no name.
 name : Nat -> Str
