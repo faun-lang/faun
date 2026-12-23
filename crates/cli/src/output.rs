@@ -4,7 +4,7 @@
 use std::fmt::Display;
 use std::io::{self, ErrorKind, Write};
 
-use faun_frontend::Diagnostic;
+use faun_diagnostics::{Diagnostic, commands};
 
 /// Exits quietly where nothing reads the output any more, as after `| head`.
 pub(crate) fn print(text: impl Display) -> Result<(), Diagnostic> {
@@ -12,9 +12,7 @@ pub(crate) fn print(text: impl Display) -> Result<(), Diagnostic> {
     match write!(stdout, "{text}").and_then(|()| stdout.flush()) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::BrokenPipe => std::process::exit(0),
-        Err(error) => Err(Diagnostic::new(format!(
-            "cannot write standard output: {error}"
-        ))),
+        Err(error) => Err(commands::cannot_print(&error)),
     }
 }
 

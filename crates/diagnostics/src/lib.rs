@@ -1,5 +1,6 @@
 //! What the compiler says, and how it is shown.
 
+pub mod commands;
 pub mod definitions;
 pub mod diagnostic;
 pub mod functions;
