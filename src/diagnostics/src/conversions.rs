@@ -169,7 +169,7 @@ impl Conversion {
     }
 }
 
-/// An operand of a `+` that joins text.
+/// An operand of a `+` that joins text, as one string contains it.
 #[derive(Clone, Copy, Debug)]
 pub struct Operand {
     pub span: Span,
@@ -178,32 +178,51 @@ pub struct Operand {
 
 #[derive(Clone, Copy, Debug)]
 pub enum OperandKind {
-    Text,
-    /// Its digits can be written in a string.
-    Numeral,
-    /// Any other value, which is spliced into a string.
+    String,
+    Number,
+    /// Any other value, which is spliced.
     Value,
 }
 
 /// `left + right` written with `concat`.
 #[must_use]
-pub fn concatenation(left: Operand, right: Operand) -> Rewrite {
-    let written = |operand: Operand, whole: fn(Span) -> Piece| match operand.written {
-        OperandKind::Text => vec![whole(operand.span)],
-        OperandKind::Numeral => vec![
-            Piece::text("\""),
-            Piece::Source(operand.span),
-            Piece::text("\""),
-        ],
-        OperandKind::Value => Conversion::Splice.code(operand.span),
-    };
-    let mut code = written(left, Piece::Receiver);
-    code.push(Piece::text(".concat("));
-    code.extend(written(right, Piece::Source));
-    code.push(Piece::text(")"));
+pub fn concatenation(left: Span, right: Span) -> Rewrite {
     Rewrite {
         help: "join them with `concat`".to_owned(),
+        code: vec![
+            Piece::Receiver(left),
+            Piece::text(".concat("),
+            Piece::Source(right),
+            Piece::text(")"),
+        ],
+    }
+}
+
+/// `"a" + b + "c"` written `"a${b}c"`.
+#[must_use]
+pub fn one_string(operands: &[Operand]) -> Rewrite {
+    let mut code = vec![Piece::text("\"")];
+    for operand in operands {
+        let Operand { span, written } = *operand;
+        match written {
+            OperandKind::String => code.push(Piece::Source(within_quotes(span))),
+            OperandKind::Number => code.push(Piece::Source(span)),
+            OperandKind::Value => {
+                code.extend([Piece::text("${"), Piece::Splice(span), Piece::text("}")]);
+            }
+        }
+    }
+    code.push(Piece::text("\""));
+    Rewrite {
+        help: "write one string".to_owned(),
         code,
+    }
+}
+
+const fn within_quotes(string: Span) -> Span {
+    Span {
+        start: string.start + 1,
+        end: string.end - 1,
     }
 }
 

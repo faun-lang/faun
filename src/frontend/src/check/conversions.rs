@@ -4,10 +4,10 @@
 
 use super::render::differ;
 use super::{Checker, ModuleId, ModuleSite, PassError, Symbol, Ty, TypedSpan, View, h};
-use crate::ast::Span;
+use crate::ast::{BinaryOp, Span};
 use crate::diagnostic::Rewrite;
 use crate::spelling;
-use faun_diagnostics::conversions::{self, Conversion, concatenation};
+use faun_diagnostics::conversions::{self, Conversion, Operand, OperandKind, concatenation};
 use faun_diagnostics::types;
 
 impl Checker<'_> {
@@ -32,6 +32,11 @@ impl Checker<'_> {
         let is_marked = |expression: &h::Expr| expression.span == span;
         if self.program.find_expression(module, is_marked).is_none() {
             return error;
+        }
+        if self.is_text(types[1])
+            && let Some(string) = self.sum_as_string(module, span)
+        {
+            return error.rewritten(string);
         }
         match self.conversion(module, types) {
             Some(conversion) => error.rewritten(conversion.of(span)),
@@ -90,11 +95,8 @@ impl Checker<'_> {
         let [left_type, right_type] = types;
         let has_text = types.iter().any(|ty| self.is_text(*ty));
         if has_text && types.iter().all(|ty| self.is_printable(*ty)) && self.is_sum(operator) {
-            let operand = |ty, span| self.operand(module, span, self.is_text(ty));
-            return error.rewritten(concatenation(
-                operand(left_type, left.span),
-                operand(right_type, right.span),
-            ));
+            let are_text = types.iter().all(|ty| self.is_text(*ty));
+            return error.rewritten(self.joined_text(module, [left.span, right.span], are_text));
         }
         if is_string {
             return error;
@@ -148,11 +150,62 @@ impl Checker<'_> {
     /// Splice the marked number into a string, where text is needed.
     pub(super) fn splice_text(&self, error: PassError, expected: Ty) -> PassError {
         if self.is_text(expected) {
-            let span = error.at.span;
-            error.rewritten(Conversion::Splice.of(span))
+            let (module, span) = (error.at.module, error.at.span);
+            let string = self.sum_as_string(module, span);
+            error.rewritten(string.unwrap_or_else(|| Conversion::Splice.of(span)))
         } else {
             error
         }
+    }
+
+    /// What to write for the `+` between `operands`, and for each `+` after
+    /// it that adds to the same text.
+    pub(super) fn joined_text(
+        &self,
+        module: ModuleId,
+        [left, right]: [Span; 2],
+        are_text: bool,
+    ) -> Rewrite {
+        let adds = |expression: &h::Expr| {
+            sums(expression).any(|[first, second]| first.span == left && second.span == right)
+        };
+        let whole = self.program.find_expression(module, adds);
+        let operands: Vec<Operand> = whole.map_or_else(Vec::new, |whole| {
+            let mut after: Vec<&h::Expr> = Vec::new();
+            for [first, second] in sums(whole) {
+                after.push(second);
+                if first.span == left {
+                    after.push(first);
+                    break;
+                }
+            }
+            after.into_iter().rev().map(operand).collect()
+        });
+        let is_value = |operand: &Operand| matches!(operand.written, OperandKind::Value);
+        if operands.is_empty() || are_text && operands.len() == 2 && operands.iter().all(is_value) {
+            concatenation(left, right)
+        } else {
+            conversions::one_string(&operands)
+        }
+    }
+
+    /// The `+` that `span` marks, or is an operand of, as one string.
+    fn sum_as_string(&self, module: ModuleId, span: Span) -> Option<Rewrite> {
+        let is_string = |operand: &h::Expr| matches!(operand.kind, h::ExprKind::String(_));
+        let find = |test: &dyn Fn(&h::Expr) -> bool| self.program.find_expression(module, test);
+        // The operands before a later string might be numbers to add.
+        let marked = find(&|expression| expression.span == span)
+            .and_then(|marked| sums(marked).last())
+            .filter(|operands| operands.iter().any(|operand| is_string(operand)));
+        let is_operand = |operands: &[&h::Expr; 2]| {
+            operands.iter().any(|operand| operand.span == span)
+                && operands.iter().any(|operand| is_string(operand))
+        };
+        let [first, second] = marked.or_else(|| {
+            find(&|expression| sum(expression).is_some_and(|operands| is_operand(&operands)))
+                .and_then(sum)
+        })?;
+        Some(self.joined_text(module, [first.span, second.span], false))
     }
 
     /// The use that needs `ty` of the value at `at`, where the value only
@@ -397,5 +450,29 @@ impl Checker<'_> {
             .find(method)
             .and_then(|method| self.env.methods.get(&method))
             .is_some_and(|found| found.iter().any(|method| method.owner == owner))
+    }
+}
+
+/// The operands of each `+` in `a + b + c`, the last `+` first.
+fn sums(expression: &h::Expr) -> impl Iterator<Item = [&h::Expr; 2]> {
+    std::iter::successors(sum(expression), |[left, _]| sum(left))
+}
+
+fn sum(expression: &h::Expr) -> Option<[&h::Expr; 2]> {
+    match &expression.kind {
+        h::ExprKind::Binary(BinaryOp::Add, left, right) => Some([left, right]),
+        _ => None,
+    }
+}
+
+const fn operand(expression: &h::Expr) -> Operand {
+    let written = match expression.kind {
+        h::ExprKind::String(_) => OperandKind::String,
+        h::ExprKind::Number(_) | h::ExprKind::Decimal(..) => OperandKind::Number,
+        _ => OperandKind::Value,
+    };
+    Operand {
+        span: expression.span,
+        written,
     }
 }

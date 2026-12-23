@@ -11,7 +11,7 @@ use crate::check::{Callee, Cause, FieldUse, Mismatch, TypedSpan};
 use crate::diagnostic::{HasAdvice, Rewrite};
 use crate::spelling::{self, closest};
 use faun_diagnostics::calls::{self, Called, ExtraArgument, MissingArguments};
-use faun_diagnostics::conversions::{Conversion, Operand, OperandKind, concatenation};
+use faun_diagnostics::conversions::{Conversion, concatenation};
 use faun_diagnostics::methods::{
     self, ComparedRecord, Derived, Given, MemberKind, MissingBound, NatOrigin, RecordOrder,
     TypeMemberKind, Uncompared, Unknown,
@@ -554,8 +554,8 @@ impl Checker<'_> {
         })
     }
 
-    /// `a + b` written with `concat`. An operand is spliced into a string
-    /// where a number was given the type of the text beside it.
+    /// What to write for `a + b`, where `concat` joins their type. A number
+    /// may have been given the type of the text beside it.
     fn joined(&self, pending: &PendingMethod) -> Option<Rewrite> {
         let receiver = self.env.infer.resolve(pending.receiver);
         let View::Named(owner, _) = receiver.view() else {
@@ -574,34 +574,12 @@ impl Checker<'_> {
                 && self.work.pending_numerals.iter().any(|numeral| {
                     !numeral.resolved && self.env.infer.resolve(numeral.ty) == receiver
                 });
-        let is_string = |span| {
-            let string = |written: &h::Expr| {
-                written.span == span && matches!(written.kind, h::ExprKind::String(_))
-            };
-            self.program
-                .find_expression(pending.module, string)
-                .is_some()
-        };
-        let operand = |span| self.operand(pending.module, span, !has_number || is_string(span));
-        Some(concatenation(operand(places.receiver), operand(argument)))
-    }
-
-    pub(in crate::check) fn operand(&self, module: ModuleId, span: Span, is_text: bool) -> Operand {
-        let is_numeral = |written: &h::Expr| {
-            let number = matches!(
-                written.kind,
-                h::ExprKind::Number(_) | h::ExprKind::Decimal(..)
-            );
-            written.span == span && number
-        };
-        let written = if is_text {
-            OperandKind::Text
-        } else if self.program.find_expression(module, is_numeral).is_some() {
-            OperandKind::Numeral
+        let operands = [places.receiver, argument];
+        Some(if self.is_text(receiver) {
+            self.joined_text(pending.module, operands, !has_number)
         } else {
-            OperandKind::Value
-        };
-        Operand { span, written }
+            concatenation(places.receiver, argument)
+        })
     }
 
     /// What to write for `to_nat`, `to_f64` and the like on a number that has

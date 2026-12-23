@@ -25,7 +25,7 @@ error: `Str` has no method `add`
   |               ^^^^^^^^^
   |
   = note: this operator calls `add`
-  = help: join them with `concat`: `n.concat("one")`
+  = help: write one string: `"${n}one"`
 
 error: `is_small` needs a number, not a `Str`
   --> independent_type_errors_are_all_reported.fn:11:8

@@ -6,4 +6,4 @@ error: these operands have different types
   |   |
   |   expected because this is `Nat`
   |
-  = help: join them with `concat`: `"${n}".concat("one")`
+  = help: write one string: `"${n}one"`

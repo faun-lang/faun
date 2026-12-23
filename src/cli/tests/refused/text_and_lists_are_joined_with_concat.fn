@@ -8,3 +8,14 @@ left(n, text) -> n + text
 
 more : List(Nat) -> List(Nat)
 more(xs) -> xs + [1]
+
+both : (Str, Str) -> Str
+both(a, b) -> a + b
+
+greeting : (Str, Nat) -> Str
+greeting(name, age) -> name + " is " + age
+
+counted : (Nat, Nat) -> Str
+counted(a, b) -> a + b + " items"
+
+told(age) -> "Age: " + age + " years"
