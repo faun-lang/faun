@@ -10,7 +10,6 @@
     reason = "functions here predate the 40-line limit and are still to split"
 )]
 
-mod errors;
 mod graph;
 mod similar;
 
@@ -24,11 +23,14 @@ use super::ast::{
     HeaderValue, ImportDecl, Imported, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
 };
 use super::diagnostic::Diagnostic;
-use super::packages::{self, DependencySpec, PackageError, PackageUrl, Packages};
+use super::packages::{self, DependencySpec, PackageUrl, Packages};
 use super::spelling::closest;
 use super::{Source, SourceId, Sources, Symbol, Symbols};
-use errors::{LoadError, ModuleFileError, NotExportedCause, OtherName};
 pub use faun_diagnostics::ModuleId;
+use faun_diagnostics::modules::{
+    LoadError, ModuleFileError, Namespace, NotExportedCause, OtherName, cannot_read, not_a_file,
+};
+use faun_diagnostics::packages::PackageError;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeBinding {
@@ -119,23 +121,6 @@ impl Interface {
 pub(crate) struct Clash {
     pub namespace: Namespace,
     pub name: Symbol,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Namespace {
-    Type,
-    Value,
-    Module,
-}
-
-impl Namespace {
-    const fn noun(self) -> &'static str {
-        match self {
-            Self::Type => "type",
-            Self::Value => "value",
-            Self::Module => "module",
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -742,17 +727,9 @@ fn read_source(path: &Path, built_in: Option<&str>) -> Result<String, Diagnostic
     }
     // Reading a device or a pipe may block indefinitely.
     if !path.is_file() {
-        return Err(unreadable(path, &"not a file"));
+        return Err(not_a_file(path));
     }
-    fs::read_to_string(path).map_err(|error| unreadable(path, &error))
-}
-
-fn unreadable(path: &Path, reason: &dyn std::fmt::Display) -> Diagnostic {
-    LoadError::Unreadable {
-        path: path.to_path_buf(),
-        reason: reason.to_string(),
-    }
-    .unplaced()
+    fs::read_to_string(path).map_err(|error| cannot_read(path, error))
 }
 
 fn module_path(root: &Path, parts: &[String]) -> Result<PathBuf, ModuleFileError> {
@@ -888,13 +865,18 @@ fn reject_repeated(
         let spelling = name.text(file.text());
         if let Some(first) = seen.insert(spelling, name) {
             let name_text = spelling.to_owned();
+            let first = first.0;
             let error = match written {
-                Written::Signature(_) => LoadError::RepeatedSignature { name: name_text },
-                Written::Value(_) => LoadError::RepeatedValue { name: name_text },
+                Written::Signature(_) => LoadError::RepeatedSignature {
+                    name: name_text,
+                    first,
+                },
+                Written::Value(_) => LoadError::RepeatedValue {
+                    name: name_text,
+                    first,
+                },
             };
-            return Err(error
-                .at(file, name.0)
-                .secondary(file, first.0, "first written here"));
+            return Err(error.at(file, name.0));
         }
     }
     Ok(())
@@ -947,9 +929,9 @@ fn declare_data(
                     return Err(LoadError::RepeatedConstructor {
                         owner: data.name.text(source).to_owned(),
                         constructor: word.to_owned(),
+                        first: first.name.0,
                     }
-                    .at(file, constructor.name.0)
-                    .secondary(file, first.name.0, "first declared here"));
+                    .at(file, constructor.name.0));
                 }
                 claim(&mut own.constructors, spelling, canonical);
             }
@@ -1035,9 +1017,9 @@ fn repeated_type(module: &Module, name: Name, file: &Source) -> Diagnostic {
     let first = declared_type(module, text, file.text()).unwrap_or(name);
     LoadError::RepeatedType {
         name: text.to_owned(),
+        first: first.0,
     }
     .at(file, name.0)
-    .secondary(file, first.0, "first declared here")
 }
 
 fn declared_type(module: &Module, name: &str, source: &str) -> Option<Name> {
@@ -1189,11 +1171,12 @@ pub(crate) fn name_clash(
         let Some(declared) = declared else {
             return LoadError::ModuleInPrelude { name }.at(file, module);
         };
-        let binding = format!("this import binds `{name}`");
-        let other = OtherName::Declaration;
-        return LoadError::NameOfModule { name, other }
-            .at(file, declared)
-            .secondary(file, module, binding);
+        return LoadError::NameOfModule {
+            name,
+            other: OtherName::Declaration,
+            import: module,
+        }
+        .at(file, declared);
     }
     let imported = syntax.items.iter().find_map(|item| match item {
         Item::Import(ImportDecl {
@@ -1230,10 +1213,10 @@ pub(crate) fn name_clash(
     LoadError::ImportedAndDeclared {
         namespace,
         name,
+        import: imported,
         renamed,
     }
     .at(file, declared)
-    .secondary(file, imported, "imported here")
 }
 
 fn import_cycle(modules: &[PathBuf]) -> Diagnostic {
@@ -1298,12 +1281,9 @@ fn module_name_clash(
                 } else {
                     OtherName::ImportedName
                 },
+                import: module.span,
             };
-            return Some(error.at(file, other.span).secondary(
-                file,
-                module.span,
-                format!("this import binds `{text}`"),
-            ));
+            return Some(error.at(file, other.span));
         }
     }
     None
@@ -1353,9 +1333,12 @@ fn expose_import(
             let local = exposure.local;
             let name = local.text(source).to_owned();
             match item.earlier(local, source) {
-                Some(earlier) => LoadError::ImportedTwice { namespace, name }
-                    .at(file, local.0)
-                    .secondary(file, earlier.0, "first imported here"),
+                Some(earlier) => LoadError::ImportedTwice {
+                    namespace,
+                    name,
+                    first: earlier.0,
+                }
+                .at(file, local.0),
                 None => LoadError::ImportedInPrelude { namespace, name }.at(file, local.0),
             }
         };

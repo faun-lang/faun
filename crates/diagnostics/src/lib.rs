@@ -1,8 +1,12 @@
 //! What the compiler says, and how it is shown.
 
 pub mod diagnostic;
+pub mod modules;
+pub mod names;
+pub mod packages;
 mod pass_errors;
 mod source;
+pub mod warnings;
 
 pub use diagnostic::Diagnostic;
 pub use pass_errors::{ERRORS_SHOWN, PassErrors};

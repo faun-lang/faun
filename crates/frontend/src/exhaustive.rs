@@ -29,8 +29,8 @@ use crate::context::Context;
 use crate::diagnostic::PassError;
 use crate::hir as h;
 use crate::typed as t;
-use crate::warnings::Warning;
 use crate::{ModuleId, Symbol, Symbols};
+use faun_diagnostics::warnings::Warning;
 
 mod certain_tests;
 mod errors;

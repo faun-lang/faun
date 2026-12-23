@@ -1,17 +1,14 @@
-//! What can be wrong with a module's header, imports and exports, and how
-//! each problem is worded.
+//! What can be wrong with a module's header, imports and exports.
 
-use std::path::PathBuf;
+use std::fmt::Display;
+use std::path::Path;
 
-use super::{Namespace, Source, Span};
 use crate::diagnostic::{Advised, Diagnostic, Message};
 use crate::packages::PackageError;
+use crate::{Source, Span};
 
-pub(super) enum LoadError {
-    Unreadable {
-        path: PathBuf,
-        reason: String,
-    },
+#[derive(Clone, Debug)]
+pub enum LoadError {
     HostImportsItself,
     ImportCycle {
         /// The modules in import order, the first of them again at the end.
@@ -78,16 +75,20 @@ pub(super) enum LoadError {
 
     RepeatedType {
         name: String,
+        first: Span,
     },
     RepeatedSignature {
         name: String,
+        first: Span,
     },
     RepeatedValue {
         name: String,
+        first: Span,
     },
     RepeatedConstructor {
         owner: String,
         constructor: String,
+        first: Span,
     },
     ExportedAliasConstructors {
         name: String,
@@ -108,10 +109,13 @@ pub(super) enum LoadError {
     ImportedTwice {
         namespace: Namespace,
         name: String,
+        first: Span,
     },
     NameOfModule {
         name: String,
         other: OtherName,
+        /// The import that binds the module.
+        import: Span,
     },
     DeclaredInPrelude {
         namespace: Namespace,
@@ -127,12 +131,14 @@ pub(super) enum LoadError {
     ImportedAndDeclared {
         namespace: Namespace,
         name: String,
+        import: Span,
         /// What the braces contain where the name is imported under another.
         renamed: String,
     },
 }
 
-pub(super) enum NotExportedCause {
+#[derive(Clone, Debug)]
+pub enum NotExportedCause {
     /// The importing package has the name, and can export it.
     Private,
     /// The name is a module's, which is imported by its path.
@@ -142,54 +148,96 @@ pub(super) enum NotExportedCause {
     },
 }
 
+/// What a name in a module can name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Namespace {
+    Type,
+    Value,
+    Module,
+}
+
+impl Namespace {
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Type => "type",
+            Self::Value => "value",
+            Self::Module => "module",
+        }
+    }
+}
+
 /// What shares its name with an imported module.
-#[derive(Clone, Copy)]
-pub(super) enum OtherName {
+#[derive(Clone, Copy, Debug)]
+pub enum OtherName {
     Declaration,
     ImportedName,
     Module,
 }
 
 /// The module's files are named from the directory its path is relative to.
-pub(crate) enum ModuleFileError {
+#[derive(Clone, Debug)]
+pub enum ModuleFileError {
     Missing { flat: String, nested: String },
     Ambiguous { flat: String, nested: String },
 }
 
-impl ModuleFileError {
-    fn describe(self, subject: &str, files: &str) -> Message {
-        match self {
-            Self::Missing { flat, nested } => Message::from(format!("{subject} has no {files}"))
-                .note(format!("neither `{flat}` nor `{nested}` exists")),
-            Self::Ambiguous { flat, nested } => {
-                Message::from(format!("{subject} has two {files}s"))
-                    .note(format!("both `{flat}` and `{nested}` exist"))
-                    .help("rename or remove one of them")
-            }
+impl LoadError {
+    #[must_use]
+    pub fn at(self, file: &Source, span: Span) -> Diagnostic {
+        let second = self.second_place();
+        let error = Message::from(self).at_source(file, span);
+        match second {
+            Some((span, label)) => error.secondary(file, span, label),
+            None => error,
         }
     }
-}
 
-impl LoadError {
-    pub(super) fn at(self, file: &Source, span: Span) -> Diagnostic {
-        Message::from(self).at_source(file, span)
+    fn second_place(&self) -> Option<(Span, String)> {
+        let (span, label) = match self {
+            Self::RepeatedSignature { first, .. } | Self::RepeatedValue { first, .. } => {
+                (*first, "first written here".to_owned())
+            }
+            Self::RepeatedType { first, .. } | Self::RepeatedConstructor { first, .. } => {
+                (*first, "first declared here".to_owned())
+            }
+            Self::ImportedTwice { first, .. } => (*first, "first imported here".to_owned()),
+            Self::NameOfModule { name, import, .. } => {
+                (*import, format!("this import binds `{name}`"))
+            }
+            Self::ImportedAndDeclared { import, .. } => (*import, "imported here".to_owned()),
+            _ => return None,
+        };
+        Some((span, label))
     }
 
     /// The module that imports this one gives the error its place.
-    pub(super) fn unplaced(self) -> Diagnostic {
+    #[must_use]
+    pub fn unplaced(self) -> Diagnostic {
         Message::from(self).without_place()
     }
 }
 
+pub fn cannot_read(path: &Path, reason: impl Display) -> Diagnostic {
+    Diagnostic::new(format!("cannot read `{}`: {reason}", path.display()))
+}
+
+#[must_use]
+pub fn not_a_file(path: &Path) -> Diagnostic {
+    cannot_read(path, "not a file")
+}
+
 const PRELUDE_SCOPE: &str = "every module sees the prelude's types and values";
 
+const REMOVE_ONE: &str = "rename or remove one of them";
+
 impl From<LoadError> for Message {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each mistake, so that similar ones are read together"
+    )]
     fn from(error: LoadError) -> Self {
         use LoadError as E;
         match error {
-            E::Unreadable { path, reason } => {
-                Self::from(format!("cannot read `{}`: {reason}", path.display()))
-            }
             E::HostImportsItself => {
                 Self::from("this module cannot import `std.host`").note("`std.host` is this module")
             }
@@ -237,9 +285,17 @@ impl From<LoadError> for Message {
                 Self::from(format!("dependency `{name}` is not downloaded"))
                     .help("run `faun fetch` to download it")
             }
-            E::DependencyModule { name, error } => {
-                error.describe(&format!("dependency `{name}`"), "root module")
-            }
+            E::DependencyModule {
+                name,
+                error: ModuleFileError::Missing { flat, nested },
+            } => Self::from(format!("dependency `{name}` has no root module"))
+                .note(neither_exists(&flat, &nested)),
+            E::DependencyModule {
+                name,
+                error: ModuleFileError::Ambiguous { flat, nested },
+            } => Self::from(format!("dependency `{name}` has two root modules"))
+                .note(both_exist(&flat, &nested))
+                .help(REMOVE_ONE),
 
             E::ImportedModule {
                 path,
@@ -249,12 +305,16 @@ impl From<LoadError> for Message {
                 let error = Self::from(format!("unknown module `{path}`"));
                 match similar {
                     Some(_) => error.did_you_mean(similar.as_deref()),
-                    None => error.note(format!("neither `{flat}` nor `{nested}` exists")),
+                    None => error.note(neither_exists(&flat, &nested)),
                 }
             }
-            E::ImportedModule { path, error, .. } => {
-                error.describe(&format!("module `{path}`"), "file")
-            }
+            E::ImportedModule {
+                path,
+                error: ModuleFileError::Ambiguous { flat, nested },
+                ..
+            } => Self::from(format!("module `{path}` has two files"))
+                .note(both_exist(&flat, &nested))
+                .help(REMOVE_ONE),
             E::PrivateModule { package, module } => {
                 Self::from(format!("`{package}` does not export module `{module}`"))
             }
@@ -301,20 +361,20 @@ impl From<LoadError> for Message {
                     })
             }
 
-            E::RepeatedType { name } => {
+            E::RepeatedType { name, .. } => {
                 Self::from(format!("this module declares type `{name}` twice"))
                     .label("declared again here")
             }
-            E::RepeatedSignature { name } => {
+            E::RepeatedSignature { name, .. } => {
                 Self::from(format!("`{name}` has two signatures")).label("written again here")
             }
-            E::RepeatedValue { name } => {
+            E::RepeatedValue { name, .. } => {
                 Self::from(format!("value `{name}` is defined twice")).label("defined again here")
             }
-            E::RepeatedConstructor { owner, constructor } => {
-                Self::from(format!("type `{owner}` declares `{constructor}` twice"))
-                    .label("declared again here")
-            }
+            E::RepeatedConstructor {
+                owner, constructor, ..
+            } => Self::from(format!("type `{owner}` declares `{constructor}` twice"))
+                .label("declared again here"),
             E::ExportedAliasConstructors { name } => {
                 Self::from(format!("alias `{name}` has no constructors to export"))
                     .help(format!("remove the `.*`: `export {{{name}}}`"))
@@ -343,13 +403,15 @@ impl From<LoadError> for Message {
                 Self::from(format!("unknown name `{name}`")).did_you_mean(similar.as_deref())
             }
 
-            E::ImportedTwice { namespace, name } => Self::from(format!(
+            E::ImportedTwice {
+                namespace, name, ..
+            } => Self::from(format!(
                 "this module imports two {}s named `{name}`",
                 namespace.noun()
             ))
             .label("imported again here")
             .help("import one of them under another name"),
-            E::NameOfModule { name, other } => {
+            E::NameOfModule { name, other, .. } => {
                 let error = Self::from(format!(
                     "`{name}` is already the name of an imported module"
                 ));
@@ -377,6 +439,7 @@ impl From<LoadError> for Message {
                 namespace,
                 name,
                 renamed,
+                ..
             } => Self::from(format!(
                 "{} `{name}` is both imported and declared",
                 namespace.noun()
@@ -385,6 +448,14 @@ impl From<LoadError> for Message {
             .help(format!("import it under another name: `{{{renamed}}}`")),
         }
     }
+}
+
+fn neither_exists(flat: &str, nested: &str) -> String {
+    format!("neither `{flat}` nor `{nested}` exists")
+}
+
+fn both_exist(flat: &str, nested: &str) -> String {
+    format!("both `{flat}` and `{nested}` exist")
 }
 
 fn in_prelude(namespace: Namespace, name: &str) -> String {

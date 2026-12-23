@@ -1,6 +1,6 @@
 use super::{Coverage, Span, t};
 use crate::diagnostic::ModuleSite;
-use crate::warnings::InsteadOfTest;
+use faun_diagnostics::warnings::InsteadOfTest;
 
 /// A test, `value is pattern`, whose pattern matches every value there is.
 pub(super) struct CertainTest {

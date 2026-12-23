@@ -2,7 +2,7 @@ use crate::diagnostic::ModuleSite;
 
 use super::{
     Alternatives, BindingContext, BoundLambda, ClauseResolver, HashMap, HashSet, ModuleSyntax,
-    PassError, PatternAlternatives, PatternContext, ResolveError, Symbol, UnusedBinding, Warning,
+    NameError, PassError, PatternAlternatives, PatternContext, Symbol, UnusedBinding, Warning,
     WrittenBinding, equalities, error, h, names_bound, prepend_equalities, s,
 };
 
@@ -139,7 +139,7 @@ impl ClauseResolver<'_> {
         Err(error(
             self.module,
             span,
-            ResolveError::EqualityWithWhole {
+            NameError::EqualityWithWhole {
                 name: name.text(self.source).to_owned(),
                 value: value.to_owned(),
             },
@@ -157,7 +157,7 @@ impl ClauseResolver<'_> {
             return Err(error(
                 self.module,
                 name.0,
-                ResolveError::ConditionalAssignment {
+                NameError::ConditionalAssignment {
                     name: name.text(self.source).to_owned(),
                 },
             ));
@@ -513,7 +513,7 @@ impl ClauseResolver<'_> {
                     error(
                         self.module,
                         span,
-                        ResolveError::UnevenAlternatives {
+                        NameError::UnevenAlternatives {
                             name: name.to_owned(),
                         },
                     )
@@ -573,7 +573,7 @@ impl ClauseResolver<'_> {
         Some(error(
             self.module,
             span,
-            ResolveError::UngroupedAlternatives {
+            NameError::UngroupedAlternatives {
                 name: name.to_owned(),
                 bound: shown(inner),
                 alternatives,
@@ -619,7 +619,7 @@ impl ClauseResolver<'_> {
             return Err(error(
                 self.module,
                 tree[head].span,
-                ResolveError::LambdaArity {
+                NameError::LambdaArity {
                     name: tree[head].span.text(self.source).to_owned(),
                     parameters: parameters.len(),
                     arguments: arguments.len(),
@@ -734,7 +734,7 @@ impl ClauseResolver<'_> {
         Err(error(
             self.module,
             tree[pattern].span(),
-            ResolveError::EffectfulBoundLambda { name },
+            NameError::EffectfulBoundLambda { name },
         ))
     }
 }

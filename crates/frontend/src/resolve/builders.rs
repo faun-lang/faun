@@ -12,7 +12,7 @@
 //! builds records. A field named `_` is passed to the function, and the
 //! lambdas leave it out of the record.
 
-use super::{ClauseResolver, PassError, ResolveError, Symbol, error, h, repeated, s};
+use super::{ClauseResolver, NameError, PassError, Symbol, error, h, repeated, s};
 
 impl ClauseResolver<'_> {
     pub(super) fn built(
@@ -26,7 +26,7 @@ impl ClauseResolver<'_> {
             return Err(error(
                 self.module,
                 tree[function].span,
-                ResolveError::BuilderFunction,
+                NameError::BuilderFunction,
             ));
         }
         let fields = match tree[record].kind {
@@ -35,7 +35,7 @@ impl ClauseResolver<'_> {
                 return Err(error(
                     self.module,
                     tree[record].span,
-                    ResolveError::BuilderBase,
+                    NameError::BuilderBase,
                 ));
             }
             _ => unreachable!("the parser reads a record after a builder's `.`"),
@@ -44,7 +44,7 @@ impl ClauseResolver<'_> {
             return Err(error(
                 self.module,
                 tree[record].span,
-                ResolveError::BuilderFields {
+                NameError::BuilderFields {
                     count: fields.len(),
                 },
             ));
@@ -57,7 +57,7 @@ impl ClauseResolver<'_> {
                 return Err(error(
                     self.module,
                     tree[record].span,
-                    ResolveError::NestedFieldOutsideUpdate,
+                    NameError::NestedFieldOutsideUpdate,
                 ));
             };
             let name = self.symbols.intern(written.text(self.source));
