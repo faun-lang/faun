@@ -79,9 +79,10 @@ What a program gains:
 - **A function that adds to its own result,** `x + summed(xs)`, carries a
   running total, where all the operations are sums, products, or one bitwise
   operation.
-- **A walk down a tree returns its leaves without a call.** Where one round
-  calls the walk twice, each call first asks whether what it is passed is a
-  leaf, and returns what a leaf returns.
+- **A recursion that branches makes fewer, larger calls.** Where one round
+  calls itself twice, the definition is written into itself a few levels
+  deep. Each call left first asks whether what it is passed is a leaf, and
+  returns what a leaf returns.
 
 ## Why
 
