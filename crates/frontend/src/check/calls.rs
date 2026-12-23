@@ -6,7 +6,7 @@ use super::{
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
-use crate::diagnostic::with_article;
+use crate::diagnostic::{Piece, Rewrite, with_article};
 use crate::spelling::closest;
 use crate::unimported::UnimportedConstructor;
 
@@ -409,6 +409,9 @@ impl Checker<'_> {
             given(argument_count)
         );
         let error = PassError::at(module, head.span, message);
+        if let Some(regrouped) = self.regrouped(head, arguments, argument_types, parameters) {
+            return error.rewritten(regrouped);
+        }
         if argument_count > parameter_count {
             let extra: Vec<_> = arguments[parameter_count..]
                 .iter()
@@ -461,6 +464,62 @@ impl Checker<'_> {
         let rest = rest.join(", ");
         let lambda = format!("|{rest}| {name}(…, {rest})");
         error.help(format!("write a lambda to pass the rest later: `{lambda}`"))
+    }
+
+    /// The call with its arguments as one tuple, or with a tuple's parts as
+    /// its arguments, where the function takes them so.
+    fn regrouped(
+        &self,
+        head: &h::Expr,
+        arguments: &[h::Expr],
+        argument_types: &[Ty],
+        parameters: &[Ty],
+    ) -> Option<Rewrite> {
+        let fits = |given: &[Ty], taken: &[Ty]| {
+            given.len() == taken.len()
+                && given
+                    .iter()
+                    .zip(taken)
+                    .all(|(given, taken)| self.could_be(*given, *taken))
+        };
+        if let [parameter] = parameters
+            && let View::Tuple(members) = self.env.infer.resolve(parameter).view()
+            && fits(argument_types, members)
+        {
+            let (first, last) = (arguments.first()?, arguments.last()?);
+            return Some(Rewrite {
+                help: "pass one tuple".to_owned(),
+                code: vec![
+                    Piece::Source(head.span),
+                    Piece::text("(("),
+                    Piece::Source(first.span.through(last.span)),
+                    Piece::text("))"),
+                ],
+            });
+        }
+        let ([argument], [given]) = (arguments, argument_types) else {
+            return None;
+        };
+        let View::Tuple(members) = self.env.infer.resolve(given).view() else {
+            return None;
+        };
+        if !fits(members, parameters) {
+            return None;
+        }
+        if matches!(argument.kind, h::ExprKind::Tuple(_)) {
+            return Some(Rewrite {
+                help: "pass the tuple's parts".to_owned(),
+                code: vec![Piece::Source(head.span), Piece::Source(argument.span)],
+            });
+        }
+        let names: Vec<String> = (1..=members.len()).map(|at| format!("x{at}")).collect();
+        Some(Rewrite {
+            help: "destructure the tuple, then pass its parts".to_owned(),
+            code: vec![
+                Piece::Text(format!("({}) = ", names.join(", "))),
+                Piece::Source(argument.span),
+            ],
+        })
     }
 
     /// Unwrap the success of a `Result` and add its failure to the enclosing

@@ -307,7 +307,7 @@ impl Checker<'_> {
     /// Whether `own`, as its definition left it, with each unknown type
     /// standing for any, could be `expected`. Rows count as fitting, so
     /// this errs toward yes.
-    fn could_be(&self, own: Ty, expected: Ty) -> bool {
+    pub(super) fn could_be(&self, own: Ty, expected: Ty) -> bool {
         let expected = self.env.infer.resolve(expected);
         let all = |left: &[Ty], right: &[Ty]| {
             left.len() == right.len()
