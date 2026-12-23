@@ -413,7 +413,8 @@ impl<'a> Step<'a> {
             | Op::Select { .. }
             | Op::Float { .. }
             | Op::Count { .. }
-            | Op::Truncate { .. } => self
+            | Op::Truncate { .. }
+            | Op::MayNotEnd => self
                 .source
                 .operands(&op)
                 .chain(results.iter().copied())

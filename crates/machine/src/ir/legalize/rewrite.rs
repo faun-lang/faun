@@ -2171,6 +2171,10 @@ impl Pass<'_> {
             }
             // What it holds is released after it, as after any last use.
             Op::Keep { .. } => return Vec::new(),
+            Op::MayNotEnd => {
+                b.may_not_end();
+                return Vec::new();
+            }
             Op::Claim { value } => {
                 self.retained(b, self.source.class(value), value);
                 return Vec::new();

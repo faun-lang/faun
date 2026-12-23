@@ -37,9 +37,12 @@ impl Contract {
 /// What a call does besides compute its results.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Effects {
-    /// Nothing a caller can see: a call whose results nothing reads may be
-    /// removed, even one that might not have returned.
+    /// Nothing a caller can see, and it is seen to end: a call whose results
+    /// nothing reads may be removed.
     Inert,
+    /// Nothing a caller can see, but it is not seen to end, so every call
+    /// stays.
+    Unending,
     /// It may act on the world or give up a claim, so every call stays.
     #[default]
     Observable,
@@ -121,7 +124,7 @@ pub(super) fn check(program: &Program, function: &Function) -> Result<(), String
     if passing.iter().any(Option::is_some) && passing.iter().any(Option::is_none) {
         return Err("has passing decided for some parameters and not others".into());
     }
-    if function.contract.effects == Effects::Observable {
+    if function.contract.effects != Effects::Inert {
         return Ok(());
     }
     if function.returns == Returns::Never {

@@ -6389,7 +6389,7 @@ impl Lowering<'_> {
             | Op::BufferField { .. } => {
                 unreachable!("target preparation legalizes abstract cells")
             }
-            Op::Constant { .. } | Op::AddressOf(_) => {}
+            Op::Constant { .. } | Op::AddressOf(_) | Op::MayNotEnd => {}
             Op::Binary {
                 op: Binary::Monus,
                 left,

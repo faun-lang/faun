@@ -150,7 +150,11 @@ fn attach_contracts(
         function.contract.returns_piece =
             bounded_text && !optimized.returned_pieces(source).is_empty();
         if facts.pure(source) && matches!(function.returns, super::Returns::Values(_)) {
-            machine.mark_inert(id);
+            if facts.ends(source) {
+                machine.mark_inert(id);
+            } else {
+                machine.mark_unending(id);
+            }
         }
     }
 }

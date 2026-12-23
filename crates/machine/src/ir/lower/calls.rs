@@ -356,7 +356,7 @@ impl Lowering<'_> {
                     for (arg, &required) in args.iter_mut().zip(params) {
                         *arg = met(b, *arg, required);
                     }
-                    b.continue_(&args);
+                    self.go_round(b, function, &args);
                     return ReturnValue::Never;
                 }
                 // The loop iterates at the classes its parameters are,
@@ -395,7 +395,7 @@ impl Lowering<'_> {
                     *arg = met(b, *arg, required);
                 }
                 if self.is_loop_back_edge(expr) {
-                    b.continue_(&args);
+                    self.go_round(b, function, &args);
                     return ReturnValue::Never;
                 }
                 // A held loop continuing to the next round of the function

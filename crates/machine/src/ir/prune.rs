@@ -1,8 +1,10 @@
 //! Delete unused computations and results from the lowered IR.
 //!
 //! Calls and observable stores remain even when their results are unused. Entry
-//! and external signatures follow their interface contracts. A pure loop may be
-//! elided when its result is unused and divergence is unobservable.
+//! and external signatures follow their interface contracts. A pure loop whose
+//! result is unused is left out only where it is seen to end, so one with
+//! [`Op::MayNotEnd`] stays: its result may be unused only because of what is
+//! known of it, which holds once the loop has ended.
 
 use barb::index::append_range;
 
@@ -404,7 +406,11 @@ impl Read {
                 results.iter().any(|value| self.values[value.index()])
             }
             Op::Store { address, .. } => !self.unread(address),
-            Op::Call { .. } | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => true,
+            Op::Call { .. }
+            | Op::MayNotEnd
+            | Op::Keep { .. }
+            | Op::Claim { .. }
+            | Op::Release { .. } => true,
             Op::Block { block, .. } if block.writes() => true,
             Op::If { then_region, .. } => self.regions[then_region.index()],
             Op::Loop { body, .. } => self.regions[body.index()],
@@ -520,7 +526,11 @@ impl Read {
                 returned()
             }
             Op::Store { address, .. } => !self.unread(address),
-            Op::Call { .. } | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => true,
+            Op::Call { .. }
+            | Op::MayNotEnd
+            | Op::Keep { .. }
+            | Op::Claim { .. }
+            | Op::Release { .. } => true,
             Op::Block { block, .. } if block.writes() => true,
             Op::If {
                 then_region,
@@ -548,7 +558,11 @@ impl Read {
     fn acts(&self, source: &Program, region: RegionId) -> bool {
         source.every(region).any(|op| match *op {
             Op::Store { address, .. } => !self.unread(address),
-            Op::Call { .. } | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => true,
+            Op::Call { .. }
+            | Op::MayNotEnd
+            | Op::Keep { .. }
+            | Op::Claim { .. }
+            | Op::Release { .. } => true,
             Op::Block { block, .. } if block.writes() => true,
             _ => false,
         })

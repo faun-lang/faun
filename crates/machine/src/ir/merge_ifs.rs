@@ -310,6 +310,7 @@ impl Growing<'_> {
                 .sum::<Option<usize>>()
                 .map(|inner| inner + 1),
             Op::Loop { .. } | Op::Frame { .. } => None,
+            Op::MayNotEnd => Some(0),
             _ => Some(1),
         }
     }

@@ -165,7 +165,7 @@ impl Lowering<'_> {
         *self.looping.borrow_mut() = looping;
         *self.onward.borrow_mut() = leaving;
         self.round.borrow_mut().pop();
-        b.continue_(&next);
+        self.go_round(b, outer, &next);
     }
 
     /// Whether `expr` is a call of the function being lowered as a loop, to
@@ -223,6 +223,14 @@ impl Lowering<'_> {
         let result = self.body_result(body, &mut carried);
         *self.looping.borrow_mut() = outer;
         !matches!(result, ReturnValue::Never)
+    }
+
+    /// Run the loop `id` again with `args`.
+    pub(super) fn go_round(&self, b: &mut Builder, id: barb::FnId, args: &[ValueId]) {
+        if !self.facts.recursion_ends(id) {
+            b.may_not_end();
+        }
+        b.continue_(args);
     }
 
     pub(super) fn is_loop_back_edge(&self, expr: barb::ExprId) -> bool {

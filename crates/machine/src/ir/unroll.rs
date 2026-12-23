@@ -223,7 +223,7 @@ impl<'a> Counted<'a> {
             return;
         }
         match op {
-            Op::Constant { .. } | Op::Convert { .. } => return,
+            Op::Constant { .. } | Op::Convert { .. } | Op::MayNotEnd => return,
             Op::If {
                 then_region,
                 else_region,

@@ -577,6 +577,10 @@ pub enum Op {
         start: ValueId,
         shape: ShapeId,
     },
+    /// Marks a jump back to the start of a loop that is not seen to end. The
+    /// loop stays though nothing reads its result: what is known of that may
+    /// be why, and what follows may count on never being reached.
+    MayNotEnd,
     /// Keeps a buffer live while an external routine uses its address.
     Keep {
         value: ValueId,
@@ -719,6 +723,7 @@ impl Op {
             | Self::AddressOf(_)
             | Self::Frame { .. }
             | Self::BufferEmpty { .. }
+            | Self::MayNotEnd
             | Self::Known(_) => Reads::Inline([None, None, None]),
             Self::CellTag { cell: value }
             | Self::CellField { cell: value, .. }

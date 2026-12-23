@@ -1204,6 +1204,7 @@ impl<M: Machine> Selector<'_, M> {
                     &[condition, then, otherwise],
                     Immediate::None,
                 ),
+                SourceOp::MayNotEnd => {}
                 SourceOp::Frame { .. } => self.emit(
                     block,
                     Opcode::FrameAddress,

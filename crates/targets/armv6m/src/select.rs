@@ -534,7 +534,7 @@ impl Selector<'_> {
     #[expect(clippy::too_many_lines, reason = "one arm per operation")]
     fn operation(&mut self, block: BlockId, op: &Op, results: &[ValueId]) {
         match *op {
-            Op::Constant { .. } | Op::AddressOf(_) => {}
+            Op::Constant { .. } | Op::AddressOf(_) | Op::MayNotEnd => {}
             Op::Frame { .. } => {
                 let offset = self.locals.offset(results[0]);
                 self.emit(

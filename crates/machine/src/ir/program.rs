@@ -756,6 +756,11 @@ impl Program {
         self.functions[function].contract.effects = Effects::Inert;
     }
 
+    /// Calls of this function do nothing but may not return.
+    pub(super) fn mark_unending(&mut self, function: FunctionId) {
+        self.functions[function].contract.effects = Effects::Unending;
+    }
+
     pub fn mark_cold(&mut self, function: FunctionId) {
         self.functions[function].contract.frequency = Frequency::Rare;
     }

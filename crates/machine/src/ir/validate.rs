@@ -252,7 +252,7 @@ impl References<'_> {
     fn op(&self, op: Op) -> Result<(), String> {
         let p = self.0;
         match op {
-            Op::Constant { .. } | Op::Frame { .. } => {}
+            Op::Constant { .. } | Op::Frame { .. } | Op::MayNotEnd => {}
             Op::BufferEmpty { shape } => reference(&p.shapes, shape, "shape")?,
             Op::Known(id) => self.known(id)?,
             Op::NaturalConstant(id) => self.natural_datum(id)?,
@@ -728,6 +728,7 @@ impl Checker<'_> {
                 }
                 self.results(results, &[Class::Word])?;
             }
+            Op::MayNotEnd => self.results(results, &[])?,
             Op::Keep { value } => {
                 if self.read(value)?.is_frame() {
                     return Err("a frame address is kept by its frame, not by a keep".into());

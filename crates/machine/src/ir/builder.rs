@@ -549,6 +549,10 @@ impl Builder<'_> {
         self.push_one(Op::BufferDifference { operands, shape }, Class::Word)
     }
 
+    pub(super) fn may_not_end(&mut self) {
+        self.push(Op::MayNotEnd, &[]);
+    }
+
     pub fn keep(&mut self, value: ValueId) {
         self.push(Op::Keep { value }, &[]);
     }

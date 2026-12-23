@@ -200,6 +200,7 @@ pub struct Facts {
     trees: Vec<super::TreeRole>,
     comparisons: Vec<Option<super::FloatComparison>>,
     pure: Vec<bool>,
+    ends: Vec<super::ends::Ends>,
     prefixes: Vec<super::prefix::Prefix>,
     repeats: Vec<Option<super::Repeated>>,
 }
@@ -256,6 +257,20 @@ impl Facts {
     #[must_use]
     pub fn pure(&self, id: FnId) -> bool {
         self.pure.get(id.index()).copied().unwrap_or(false)
+    }
+
+    /// Whether the function is seen to end, whatever it is passed. What is
+    /// known of its result does not stand in for running one that is not.
+    #[must_use]
+    pub fn ends(&self, id: FnId) -> bool {
+        self.ends.get(id.index()).is_some_and(|ends| ends.whole)
+    }
+
+    /// Whether the function's own recursion is seen to end, where what else
+    /// it calls does.
+    #[must_use]
+    pub fn recursion_ends(&self, id: FnId) -> bool {
+        self.ends.get(id.index()).is_some_and(|ends| ends.recursion)
     }
 
     /// A floating comparison proven from this expression's value semantics.
@@ -426,7 +441,8 @@ pub(super) fn analyze(
 ) -> Facts {
     let ranges = super::ranges::analyze(program, &recognised, assumed);
     let affine = super::affine::analyze(program, &recognised.operations);
-    let pure = super::calls::pure(program, &recognised);
+    let graph = super::calls::Graph::new(program);
+    let (pure, ends) = (graph.pure(&recognised), graph.ends(&recognised));
     let comparisons = super::float_compare::analyze(program, &recognised.operations);
     let trees = super::tree::analyze(program, &recognised);
     let prefixes = super::prefix::analyze(program, &recognised.operations);
@@ -438,6 +454,7 @@ pub(super) fn analyze(
         trees,
         comparisons,
         pure,
+        ends,
         prefixes,
         repeats,
     }

@@ -465,6 +465,7 @@ impl<'a> Printer<'a> {
                 self.value(start),
                 shape.index()
             ),
+            Op::MayNotEnd => "may_not_end".to_owned(),
             Op::Keep { value } => format!("keep {}", self.value(value)),
             Op::Claim { value } => format!("claim {}", self.value(value)),
             Op::Release { value } => format!("release {}", self.value(value)),

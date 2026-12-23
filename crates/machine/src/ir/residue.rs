@@ -389,6 +389,7 @@ fn has_effects(program: &Program, op: &Op) -> bool {
         Op::Call { function, .. } => program.function(function).contract.effects != Effects::Inert,
         Op::Block { block, .. } => block.writes(),
         Op::Store { .. }
+        | Op::MayNotEnd
         | Op::Keep { .. }
         | Op::Claim { .. }
         | Op::Release { .. }

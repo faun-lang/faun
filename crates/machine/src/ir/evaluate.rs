@@ -1182,7 +1182,7 @@ impl<H: Host> Machine<'_, H> {
                 let same = left.iter().zip(right).take_while(|(l, r)| l == r).count();
                 Number::from(same)
             }
-            Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => {
+            Op::MayNotEnd | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => {
                 return self.bind(results, &[]);
             }
             Op::BufferPush { operands, .. } => {

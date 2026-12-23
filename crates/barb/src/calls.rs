@@ -68,14 +68,18 @@ pub(super) fn callees_first(program: &Program) -> Vec<FnId> {
     Graph::new(program).callees_first()
 }
 
-/// Which definitions are pure: what they answer is all they do, so one
-/// whose answer nothing reads may go uncalled, and one called on a path
-/// that does not read it need not be called there. A definition is pure
-/// where it is answered as a recognized operation, or where it has a body
-/// and everything it calls is pure or in its own round. An external
+/// Which definitions are pure: what they return is all they do, so a call
+/// may be shared, made later on only the paths that read its result, or left
+/// out where nothing does. A definition is pure where it is a recognized operation, or where it has a
+/// body and everything it calls is pure or in its own round. An external
 /// routine whose name ends in `!`, and anything reaching one, is not: the
-/// name of any other says that it does nothing but answer. A pure call may
-/// still fail to come back; leaving it uncalled only ever means less is done.
+/// name of any other says that it does nothing but return.
+///
+/// A pure call may never return. One that nothing reads is still not needed,
+/// as no pass here puts what is known of a result in place of reading it: see
+/// [`super::ends`]. A definition named with `!` that may never return is not
+/// pure, though it reaches no routine, since a program may call one to stop
+/// there.
 pub(super) fn pure(program: &Program, recognised: &Recognised) -> Vec<bool> {
     Graph::new(program).pure(recognised)
 }
@@ -107,9 +111,24 @@ impl<'a> Graph<'a> {
         recursive_rounds(&self.calls, &self.rounds)
     }
 
+    /// What of each definition is seen to end, whatever it is passed.
+    pub(super) fn ends(&self, recognised: &Recognised) -> Vec<super::ends::Ends> {
+        super::ends::ends(self.program, recognised, &self.calls, &self.rounds)
+    }
+
     pub(super) fn pure(&self, recognised: &Recognised) -> Vec<bool> {
         let calls = &self.calls;
         let program = self.program;
+        let ends = std::cell::OnceCell::new();
+        let waits = |id: FnId| {
+            let function = program.function(id);
+            // A lambda's name says where it is written: "lambda in main!".
+            let name = program.name(function.name);
+            function.body().is_some()
+                && name.contains('!')
+                && !name.starts_with("lambda in ")
+                && !ends.get_or_init(|| self.ends(recognised))[id.index()].whole
+        };
         let mut pure = vec![false; calls.len()];
         let mut within = vec![false; calls.len()];
         // Each round comes after every round it calls into.
@@ -126,7 +145,7 @@ impl<'a> Graph<'a> {
                     && calls[id.index()]
                         .iter()
                         .all(|callee| within[callee.index()] || pure[callee.index()]))
-            });
+            }) && !round.iter().any(|&id| waits(id));
             for id in round {
                 within[id.index()] = false;
                 pure[id.index()] = clean;

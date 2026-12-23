@@ -1201,6 +1201,7 @@ const fn is_buffer_read_barrier(op: Op) -> bool {
             | Op::BufferAt { .. }
             | Op::BufferField { .. }
             | Op::BufferDifference { .. }
+            | Op::MayNotEnd
             | Op::Keep { .. }
             | Op::Binary { .. }
             | Op::Compare { .. }

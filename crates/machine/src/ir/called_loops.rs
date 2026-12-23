@@ -189,7 +189,7 @@ fn written(source: &Program, id: FunctionId) -> Option<usize> {
     let function = source.function(id);
     let body = function.body()?;
     let ops = || source.walk_within(body);
-    let counted = ops().filter(|(op, _)| !matches!(op, Op::Constant { .. }));
+    let counted = ops().filter(|(op, _)| !matches!(op, Op::Constant { .. } | Op::MayNotEnd));
     let loops = ops().any(|(op, _)| matches!(op, Op::Loop { .. }));
     let calls = ops().any(|(op, _)| matches!(op, Op::Call { .. }));
     (matches!(function.returns, Returns::Values(_))
@@ -203,7 +203,7 @@ fn written(source: &Program, id: FunctionId) -> Option<usize> {
 
 fn cost(source: &Program, op: &Op, results: &[ValueId]) -> usize {
     match op {
-        Op::Constant { .. } => 0,
+        Op::Constant { .. } | Op::MayNotEnd => 0,
         Op::If { .. } | Op::Loop { .. } => 1,
         _ if results.iter().any(|&result| builds(source.class(result))) => BUILDING,
         _ => 1,
