@@ -4,5 +4,5 @@ error: `*` cannot be written in a value the definition gives out
 1 | f : _ -> [A, *]
   |          ^^^^^^
   |
-  = note: `*` stands for what the caller chooses, so it may be written only where the definition receives a value from its caller: a parameter, a callback's result, and so on
+  = note: `*` stands for what the caller chooses, so it can only be in the type of a value the caller gives, such as a parameter
   = help: remove the `*`, or write `_` to let the compiler infer the type

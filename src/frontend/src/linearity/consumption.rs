@@ -3,6 +3,7 @@ use super::{
     Instance, LambdaParameter, Leaving, Origin, Path, PathEnd, Place, ResourceError, ResourceSlot,
     State, Symbol, Walk, WalkContext, Went, consumes, d, first_taken, is_local, place,
 };
+use crate::specialize::TypeKind;
 
 impl Walk<'_, '_> {
     /// The values of `exprs`, each taken, those that are locals last.
@@ -275,11 +276,16 @@ impl Walk<'_, '_> {
             self.report(consumed.site, error);
             return;
         }
-        let is_in_part = self
-            .local(expr)
-            .is_some_and(|slot| self.fields.contains_key(&slot));
+        let resource = self.facts.resource_in(expr.ty);
+        // A program does not know the parts of the host's own types.
+        let is_whole =
+            matches!(expr.ty.kind(), TypeKind::Named(name, _) if Some(*name) == resource);
+        let is_in_part = !is_whole
+            && self
+                .local(expr)
+                .is_some_and(|slot| self.fields.contains_key(&slot));
         let error = ResourceError::UsedAgain {
-            resource: self.facts.called(self.facts.resource_in(expr.ty)),
+            resource: self.facts.called(resource),
             gone,
             by: self.gone_by(gone),
             is_in_part,

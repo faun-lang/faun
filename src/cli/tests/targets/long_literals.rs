@@ -65,7 +65,7 @@ fn list_literal_longer_than_any_list_is_refused_at_the_literal() {
             .expect_err("a 70,000-element list cannot be built on the 6502");
     assert_eq!(
         error.message,
-        "this list has 70000 elements, but a list on mos6502-sim65 holds at most 65534"
+        "this list has 70000 elements, but one on mos6502-sim65 has at most 65534"
     );
     let location = error.location().expect("the error points at the literal");
     assert!(location.text.starts_with("table = ["), "{}", location.text);

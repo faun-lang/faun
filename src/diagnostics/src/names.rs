@@ -590,7 +590,7 @@ impl From<NameError> for Message {
 
             E::HandedOutRest { alias } => {
                 let error = Self::new("`*` cannot be written in a value the definition gives out")
-                    .note("`*` stands for what the caller chooses, so it may be written only where the definition receives a value from its caller: a parameter, a callback's result, and so on");
+                    .note("`*` stands for what the caller chooses, so it can only be in the type of a value the caller gives, such as a parameter");
                 match alias {
                     Some(alias) => error
                         .label(format!("`{alias}` stands for a type with `*`"))

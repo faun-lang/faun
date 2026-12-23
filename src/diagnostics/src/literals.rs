@@ -144,6 +144,6 @@ pub fn conversion_of_own_numeral(conversion: &str) -> Message {
 #[must_use]
 pub fn oversized_list(count: usize, target: &str, longest: u64) -> Message {
     Message::new(format!(
-        "this list has {count} elements, but a list on {target} holds at most {longest}"
+        "this list has {count} elements, but one on {target} has at most {longest}"
     ))
 }
