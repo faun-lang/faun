@@ -8,6 +8,7 @@ use crate::{
     Symbol, barb_lower, callbacks, host, ignored_results, linearity, pattern_compile, second_class,
     specialize, typed,
 };
+use faun_diagnostics::literals::oversized_list;
 
 pub(crate) struct Prepared {
     program: pattern_compile::Program,
@@ -55,13 +56,8 @@ fn literals_fit(program: &typed::Program, longest: u64, target: &str) -> Result<
             });
         }
         if let Some((span, count)) = found {
-            return Err(PassError::at(
-                function.module,
-                span,
-                format!(
-                    "this list has {count} elements, but a list on {target} holds at most {longest}"
-                ),
-            ));
+            let error = oversized_list(count, target, longest);
+            return Err(error.at(function.module, span));
         }
     }
     Ok(())

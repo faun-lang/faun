@@ -1,61 +1,94 @@
-//! What can be wrong with the use of a resource, and how it is worded.
+//! What can be wrong with the use of a resource, which its owner consumes once.
 
-use super::{Leaving, PathEnd, Place};
-use crate::diagnostic::{Advised, Message, PassError};
+use std::fmt;
 
-/// Each `resource` is the resource type in backticks, or "resource".
-pub(super) enum ResourceError {
+use crate::diagnostic::{Advised, Message, ModuleSite as Place, PassError};
+
+#[derive(Clone, Debug)]
+pub enum ResourceError {
     ConsumedInGuard,
     ConsumedCapture {
-        resource: String,
+        resource: Resource,
     },
     /// A lambda consumed what the function calling it uses afterwards.
     ConsumedByLambda {
-        resource: String,
+        resource: Resource,
         function: String,
         again: Place,
     },
     UnevenParameter {
         function: String,
         parameter: usize,
-        resource: String,
+        resource: Resource,
         kind: Disagreement,
         consumed: bool,
         kept: Option<PathEnd>,
     },
     UnevenBranches {
-        resource: String,
+        resource: Resource,
         join: Place,
         kind: JoinKind,
         by: GoneBy,
     },
     UsedAgain {
-        resource: String,
+        resource: Resource,
         gone: Place,
         by: GoneBy,
         is_partly_consumed: bool,
     },
     Dropped {
         function: String,
-        resource: String,
+        resource: Resource,
         /// The definition whose call created it.
         creator: Option<String>,
         end: Option<PathEnd>,
         leaving: Leaving,
     },
     NamedWhole {
-        resource: String,
+        resource: Resource,
     },
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Disagreement {
+/// Written as its type, where that has one name.
+#[derive(Clone, Debug)]
+pub enum Resource {
+    Named(String),
+    Unnamed,
+}
+
+impl fmt::Display for Resource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Named(name) => write!(f, "`{name}`"),
+            Self::Unnamed => f.write_str("resource"),
+        }
+    }
+}
+
+/// Where a path through a function ends.
+#[derive(Clone, Copy, Debug)]
+pub struct PathEnd {
+    pub site: Place,
+    pub kind: Leaving,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaving {
+    Return,
+    PropagateError,
+    /// Execution stopped at a branch that cannot return, such as a call
+    /// returning `[]`.
+    Ending,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Disagreement {
     PartialParameter,
     BetweenPaths,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum JoinKind {
+#[derive(Clone, Copy, Debug)]
+pub enum JoinKind {
     Branches,
     Arms,
 }
@@ -69,8 +102,8 @@ impl JoinKind {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum GoneBy {
+#[derive(Clone, Copy, Debug)]
+pub enum GoneBy {
     Consumption,
     Pattern,
 }
@@ -85,7 +118,8 @@ impl GoneBy {
 }
 
 impl ResourceError {
-    pub(super) fn at(self, at: Place) -> PassError {
+    #[must_use]
+    pub fn at(self, at: Place) -> PassError {
         let error = self.worded().at(at.module, at.span);
         match self {
             Self::UnevenParameter { function, kept, .. } => point_at_end(error, kept, &function),
@@ -149,7 +183,13 @@ impl ResourceError {
     }
 }
 
-fn named_whole(resource: &str) -> Message {
+/// Marks the package's own call that leads to `error`, in a dependency.
+#[must_use]
+pub fn led_to_by(call: Place, error: PassError) -> PassError {
+    error.also(call.module, call.span, "this call leads there")
+}
+
+fn named_whole(resource: &Resource) -> Message {
     Message::from(format!(
         "this pattern names and destructures a value that contains a {resource}"
     ))
@@ -168,7 +208,7 @@ fn point_at_end(error: PassError, end: Option<PathEnd>, function: &str) -> PassE
     error.also(site.module, site.span, label)
 }
 
-fn consumed_by_lambda(resource: &str, function: &str) -> Message {
+fn consumed_by_lambda(resource: &Resource, function: &str) -> Message {
     Message::from(format!(
         "this lambda cannot consume the {resource} that `{function}` passes it"
     ))
@@ -178,7 +218,7 @@ fn consumed_by_lambda(resource: &str, function: &str) -> Message {
     ))
 }
 
-fn consumed_capture(resource: &str) -> Message {
+fn consumed_capture(resource: &Resource) -> Message {
     Message::from(format!(
         "this lambda cannot consume the {resource} it captures"
     ))
@@ -187,7 +227,12 @@ fn consumed_capture(resource: &str) -> Message {
     .help("consume it after the call that takes the lambda")
 }
 
-fn uneven_parameter(function: &str, resource: &str, ordinal: &str, kind: Disagreement) -> Message {
+fn uneven_parameter(
+    function: &str,
+    resource: &Resource,
+    ordinal: &str,
+    kind: Disagreement,
+) -> Message {
     match kind {
         Disagreement::PartialParameter => Message::from(format!(
             "`{function}` consumes only part of its {ordinal} parameter"
@@ -202,7 +247,7 @@ fn uneven_parameter(function: &str, resource: &str, ordinal: &str, kind: Disagre
     }
 }
 
-fn uneven_branches(resource: &str, kind: JoinKind) -> Message {
+fn uneven_branches(resource: &Resource, kind: JoinKind) -> Message {
     match kind {
         JoinKind::Arms => Message::from(format!(
             "only some arms of this `is` consume the {resource}"
@@ -215,7 +260,7 @@ fn uneven_branches(resource: &str, kind: JoinKind) -> Message {
     }
 }
 
-fn used_again(resource: &str, by: GoneBy, is_partly_consumed: bool) -> Message {
+fn used_again(resource: &Resource, by: GoneBy, is_partly_consumed: bool) -> Message {
     match by {
         GoneBy::Pattern => Message::from("this value is already destructured")
             .help("use the names that the pattern binds"),
@@ -226,7 +271,12 @@ fn used_again(resource: &str, by: GoneBy, is_partly_consumed: bool) -> Message {
     }
 }
 
-fn dropped(function: &str, resource: &str, creator: Option<&str>, leaving: Leaving) -> Message {
+fn dropped(
+    function: &str,
+    resource: &Resource,
+    creator: Option<&str>,
+    leaving: Leaving,
+) -> Message {
     let creator = creator.map_or_else(
         || "it builds".to_owned(),
         |creator| format!("from `{creator}`"),
@@ -238,7 +288,7 @@ fn dropped(function: &str, resource: &str, creator: Option<&str>, leaving: Leavi
     .help(consume_before(leaving, resource))
 }
 
-fn consume_before(leaving: Leaving, resource: &str) -> String {
+fn consume_before(leaving: Leaving, resource: &Resource) -> String {
     match leaving {
         Leaving::PropagateError => {
             format!("bind the result, consume the {resource}, then apply `?` to the result")

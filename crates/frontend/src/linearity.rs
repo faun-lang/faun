@@ -27,6 +27,9 @@ use crate::first_order::{self as d, ExprKind};
 use crate::hir::LocalId;
 use crate::specialize::{Connective, FunctionKey, Instance, Pattern, Type, TypeKind};
 use crate::{ModuleId, Symbol, Symbols};
+use faun_diagnostics::resources::{
+    Disagreement, GoneBy, JoinKind, Leaving, PathEnd, Resource, ResourceError, led_to_by,
+};
 
 /// Whether the target routine called `name` consumes its first argument:
 /// one that closes a handle, or gives up a claim on an object of a library.
@@ -34,10 +37,7 @@ fn consumes(name: &str) -> bool {
     matches!(name, "close!" | "release!")
 }
 
-mod errors;
 mod shapes;
-
-use errors::{Disagreement, GoneBy, JoinKind, ResourceError};
 
 /// Check resource use across the program.
 ///
@@ -215,7 +215,7 @@ impl<'a> Facts<'a> {
                     continue;
                 };
                 if package.contains(&call.module) {
-                    return error.also(call.module, call.span, "this call leads there");
+                    return led_to_by(call, error);
                 }
                 if reached.insert(caller) {
                     waiting.push_back(caller);
@@ -513,11 +513,10 @@ impl<'a> Facts<'a> {
         self.symbols.spelling(name)
     }
 
-    fn called(&self, resource: Option<Symbol>) -> String {
-        resource.map_or_else(
-            || "resource".to_owned(),
-            |resource| format!("`{}`", self.spelled(resource)),
-        )
+    fn called(&self, resource: Option<Symbol>) -> Resource {
+        resource.map_or(Resource::Unnamed, |resource| {
+            Resource::Named(self.spelled(resource).to_owned())
+        })
     }
 
     /// What to call the resource a value of `ty` holds. A program knows the
@@ -565,15 +564,6 @@ struct Created {
 enum Creation {
     Built,
     Call(Symbol),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Leaving {
-    Return,
-    PropagateError,
-    /// Execution stopped at a branch that cannot return, such as a call
-    /// returning `[]`.
-    Ending,
 }
 
 struct ResourceSlot {
@@ -655,12 +645,6 @@ struct Path {
     kept: Vec<usize>,
     /// One field was consumed and another retained.
     partly: Vec<usize>,
-}
-
-#[derive(Clone, Copy)]
-struct PathEnd {
-    site: Place,
-    kind: Leaving,
 }
 
 struct Consumption {

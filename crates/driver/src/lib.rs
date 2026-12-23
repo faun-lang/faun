@@ -12,7 +12,8 @@
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
-use faun_frontend::Diagnostic;
+use faun_diagnostics::Diagnostic;
+use faun_diagnostics::commands::refused_by_target;
 use faun_frontend::platform::Platform;
 use faun_machine::ir;
 use faun_machine::targets::{SymbolTable, Target};
@@ -93,7 +94,7 @@ pub fn compile_barb(
     let machine = lower_to_machine_ir(&optimized, target)?;
     target
         .compile_machine_ir_with(&machine, symbols)
-        .map_err(Diagnostic::new)
+        .map_err(refused_by_target)
 }
 
 /// Record the choices made during optimization, lowering and target preparation.
@@ -112,7 +113,7 @@ pub fn report(
             .map_err(Diagnostic::compiler_bug)?;
     target
         .prepare_reported(&machine, report)
-        .map_err(Diagnostic::new)
+        .map_err(refused_by_target)
 }
 
 #[cfg(test)]

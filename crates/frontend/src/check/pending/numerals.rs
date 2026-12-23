@@ -1,31 +1,37 @@
 use super::{
-    Advised, Checker, Defaulted, HashSet, IntegerLiteral, Marks, ModuleSite, Notation,
-    NumeralOperation, NumeralType, PassError, PendingMethod, PendingNumeral, Reach, Symbol, Ty,
-    View, blessed, free_variables, is_never, show,
+    Checker, Defaulted, HashSet, IntegerLiteral, Marks, ModuleSite, Notation, NumeralOperation,
+    NumeralType, PassError, PendingMethod, PendingNumeral, Reach, Symbol, Ty, View, blessed,
+    free_variables, is_never, show,
 };
-use crate::check::{Cause, DECIMAL_NOTE, NEVER_RETURNS_HELP, NUMERAL_NOTE};
-use crate::diagnostic::{Piece, with_article};
+use crate::check::Cause;
 use crate::warnings::VisibleOwner;
+use faun_diagnostics::numerals::{self, Literal};
+use faun_diagnostics::returns;
 
-/// The character that `numeral` writes, as a string.
-fn as_string(numeral: &PendingNumeral) -> Option<String> {
+/// The character that `numeral` writes, if a string can contain it as it is.
+fn plain_character(numeral: &PendingNumeral) -> Option<char> {
     let scalar = u32::try_from(&numeral.magnitude).ok()?;
     let character = char::from_u32(scalar)?;
     let is_plain = character == ' ' || character.is_ascii_graphic();
-    (is_plain && !matches!(character, '"' | '\\' | '$')).then(|| format!("\"{character}\""))
+    (is_plain && !matches!(character, '"' | '\\' | '$')).then_some(character)
+}
+
+const fn literal(notation: Notation) -> Literal {
+    match notation {
+        Notation::Character => Literal::Character,
+        Notation::Numeric => Literal::Numeral,
+    }
 }
 
 fn without_point(numeral: &PendingNumeral, float: &str) -> PassError {
-    if numeral.notation == Notation::Character {
-        let message = format!("this character cannot be {}", with_article(float));
-        return PassError::at(numeral.module, numeral.span, message);
-    }
-    let sign = if numeral.sign.is_negative() { "-" } else { "" };
-    let message = format!("this numeral needs a decimal point or an exponent to be an `{float}`");
-    PassError::at(numeral.module, numeral.span, message).help(format!(
-        "write a decimal point: `{sign}{}.0`",
-        numeral.magnitude
-    ))
+    let error = match numeral.notation {
+        Notation::Character => numerals::cannot_be(Literal::Character, float),
+        Notation::Numeric => {
+            let sign = if numeral.sign.is_negative() { "-" } else { "" };
+            numerals::needs_point(&format!("{sign}{}", numeral.magnitude), float)
+        }
+    };
+    error.at(numeral.module, numeral.span)
 }
 
 impl Checker<'_> {
@@ -105,7 +111,7 @@ impl Checker<'_> {
             module,
             span: decimal.span,
         };
-        let Some(Cause::Equal(other)) = self.work.causes.get(&at) else {
+        let Some(Cause::Equal(_, other)) = self.work.causes.get(&at) else {
             return None;
         };
         let integer =
@@ -128,19 +134,12 @@ impl Checker<'_> {
             span: numeral.span,
         };
         if let Some(used) = self.carried(at, ty) {
-            let error = PassError::at(at.module, used, "mismatched types")
-                .label(format!("expected `{shown}`, found a number"));
+            let error = numerals::carried_mismatch(&shown).at(at.module, used);
             let at = ModuleSite { span: used, ..at };
             let error = self.explain_recorded(error, at, Some(ty));
             return self.splice_text(error, ty);
         }
-        let noun = match numeral.notation {
-            Notation::Character => "character",
-            Notation::Numeric => "numeral",
-        };
-        let message = format!("this {noun} cannot be {}", with_article(&shown));
-        PassError::at(numeral.module, numeral.span, message)
-            .label(format!("expected `{shown}`, found a {noun}"))
+        numerals::mismatch(literal(numeral.notation), &shown).at(numeral.module, numeral.span)
     }
 
     /// Write a numeral used as text as a string.
@@ -154,16 +153,12 @@ impl Checker<'_> {
         }
         let at = error.at;
         let error = self.explain_recorded(error, at, Some(ty));
-        let help = "write a string";
         match numeral.notation {
-            Notation::Character => match as_string(numeral) {
-                Some(string) => error.rewrite(help, vec![Piece::Text(string)]),
+            Notation::Character => match plain_character(numeral) {
+                Some(character) => error.rewritten(numerals::quoted_character(character)),
                 None => error,
             },
-            Notation::Numeric => {
-                let quote = || Piece::text("\"");
-                error.rewrite(help, vec![quote(), Piece::Source(numeral.span), quote()])
-            }
+            Notation::Numeric => error.rewritten(numerals::quoted_numeral(numeral.span)),
         }
     }
 
@@ -195,15 +190,8 @@ impl Checker<'_> {
                 if let Some(error) = self.point_left_out(at, None) {
                     return Err(error);
                 }
-                let error = PassError::at(
-                    numeral.module,
-                    numeral.span,
-                    format!(
-                        "this numeral cannot be {}",
-                        with_article(&show(ty, &self.names))
-                    ),
-                )
-                .note(DECIMAL_NOTE);
+                let error = numerals::decimal_cannot_be(&show(ty, &self.names))
+                    .at(numeral.module, numeral.span);
                 return Err(self.explain_recorded(error, at, Some(ty)));
             }
             (None, Some(float)) => {
@@ -245,22 +233,19 @@ impl Checker<'_> {
                 if let Some(error) = unimported {
                     return Err(error);
                 }
-                let error = error.note(if is_never(&ty) {
-                    "no value has type `[]`"
+                let error = if is_never(&ty) {
+                    numerals::no_value_has_type(error)
                 } else {
-                    NUMERAL_NOTE
-                });
+                    numerals::because_of_numeral_types(error)
+                };
                 let error = self.explain_recorded(error, at, Some(ty));
                 let converts = matches!(ty.view(), View::Named(owner, _)
                     if self.symbols.find("of_nat").and_then(|of_nat| self.env.methods.get(&of_nat))
                         .is_some_and(|owned| owned.iter().any(|method| method.owner == owner)));
                 return Err(if converts && !numeral.sign.is_negative() {
-                    error.help(format!(
-                        "build one from a `Nat`: `{shown}.of_nat({})`",
-                        numeral.magnitude
-                    ))
-                } else if is_never(&ty) {
-                    error.help(NEVER_RETURNS_HELP)
+                    numerals::build_from_nat(error, &shown, &numeral.magnitude.to_string())
+                } else if is_never(&ty) && error.advice.help.is_empty() {
+                    returns::end_without_returning(error)
                 } else {
                     error
                 });
@@ -323,7 +308,7 @@ impl Checker<'_> {
         let closings = self.work.pending_closings.split_off(marks.closings);
         for closing in closings {
             self.close_rows(&closing.ty, closing.rows)
-                .map_err(|message| PassError::at(closing.module, closing.span, message))?;
+                .map_err(|message| message.at(closing.module, closing.span))?;
         }
         Ok(())
     }

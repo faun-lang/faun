@@ -1,10 +1,9 @@
-//! What can be wrong with a package's dependencies, and how each problem is
-//! worded.
+//! What can be wrong with a package's dependencies.
 
-use super::Version;
 use crate::diagnostic::{Advised, Message};
 
-pub(crate) enum PackageError {
+#[derive(Clone, Debug)]
+pub enum PackageError {
     Url {
         dependency: String,
         error: UrlError,
@@ -17,7 +16,7 @@ pub(crate) enum PackageError {
     },
     TwoBundles {
         dependency: String,
-        version: Version,
+        version: String,
         urls: [String; 2],
     },
     UnstableVersions,
@@ -47,9 +46,10 @@ impl From<PackageError> for Message {
                 chain,
                 needed,
             } => {
-                let needing = chain.last().map_or("another", String::as_str);
+                let chain: Vec<_> = chain.iter().map(|name| format!("`{name}`")).collect();
+                let needing = chain.last().expect("a package needs the dependency");
                 let error = Self::from(format!(
-                    "dependency {dependency} is older than {needing} needs"
+                    "dependency `{dependency}` is older than {needing} needs"
                 ));
                 let error = if chain.len() > 2 {
                     error.note(format!("{needing} is reached by {}", chain.join(" → ")))
@@ -63,7 +63,7 @@ impl From<PackageError> for Message {
                 version,
                 urls: [first, second],
             } => Self::from(format!(
-                "dependency {dependency} has two bundles of version {version}"
+                "dependency `{dependency}` has two bundles of version {version}"
             ))
             .note(format!("one is `{first}`"))
             .note(format!("the other is `{second}`"))

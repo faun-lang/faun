@@ -1,10 +1,11 @@
 use super::{
-    Advised, Cause, Checker, ClauseExpectation, ClauseJoin, ClauseType, Coverage, CoverageRow,
-    FUNCTION_USE_NOTE, Finish, JoinConstraint, Marks, ModuleId, ModuleSite, PassError,
-    PendingClosing, PendingNumeral, Scheme, Ty, TypedSpan, UNDECLARED_CONSTRUCTOR, UNIT_BLOCK_NOTE,
-    View, collect_pattern_locals, h, miscounted_fields, show,
+    Cause, Checker, ClauseExpectation, ClauseJoin, ClauseType, Coverage, CoverageRow, Finish,
+    JoinConstraint, Marks, ModuleId, ModuleSite, PassError, PendingClosing, PendingNumeral, Scheme,
+    Ty, TypedSpan, UNDECLARED_CONSTRUCTOR, View, collect_pattern_locals, h, show,
 };
-use crate::diagnostic::{defect, with_article};
+use crate::diagnostic::{Advised, defect};
+use faun_diagnostics::types::Expectation;
+use faun_diagnostics::{function_values, patterns, returns, types};
 
 impl Checker<'_> {
     pub(super) fn check_clause(
@@ -63,7 +64,8 @@ impl Checker<'_> {
             let actual = self.expr(module, guard, &mut locals);
             self.work.return_joins.pop();
             let actual = actual?;
-            self.expect_type(module, guard, &actual, &self.bool_type(), Cause::Guard)?;
+            let reason = Cause::Language(Expectation::Guard);
+            self.expect_type(module, guard, &actual, &self.bool_type(), reason)?;
         }
         let own = join.is_none();
         let join_kind = self.return_kind();
@@ -90,11 +92,15 @@ impl Checker<'_> {
             // arms can still exit the clause.
             let binds_nothing =
                 matches!(&binding.pattern, h::Pattern::Record(fields, false) if fields.is_empty());
-            let is_standalone =
-                binds_nothing && matches!(binding.value.kind, h::ExprKind::Match(..));
+            let is_standalone = binding.pattern_span == binding.value.span
+                && matches!(
+                    binding.value.kind,
+                    h::ExprKind::Match(..) | h::ExprKind::If(..)
+                );
             let is_try = binds_nothing && matches!(binding.value.kind, h::ExprKind::Try(_));
             if is_standalone {
-                self.set_cause(module, &binding.value, Cause::StandaloneMatch);
+                let cause = Cause::Language(Expectation::NoValue);
+                self.set_cause(module, &binding.value, cause);
             }
             let value = self.expr(module, &binding.value, locals)?;
             let mut bound = Vec::new();
@@ -102,15 +108,14 @@ impl Checker<'_> {
             self.pattern(module, &binding.pattern, &value, locals, binding.value.span)
                 .map_err(|error| {
                     // The value is marked here, not the pattern.
-                    let mut error = error.swapped();
-                    if is_standalone || is_try {
-                        error.advice().notes.retain(|note| note != UNIT_BLOCK_NOTE);
-                    }
+                    let error = error.swapped();
                     if is_try {
-                        return error
-                            .help("bind the value, to `_` where nothing reads it: `_ = …`");
+                        returns::bind_value(types::line_without_value(error))
+                    } else if is_standalone {
+                        types::line_without_value(error)
+                    } else {
+                        error
                     }
-                    error
                 })?;
             self.work.pending_closings.push(PendingClosing {
                 module,
@@ -123,11 +128,7 @@ impl Checker<'_> {
             });
             self.finish_pending(marks, Finish::Binding)?;
             if matches!(self.env.infer.resolve(value).view(), View::Function(..)) {
-                let message = "this binding cannot name a function";
-                return Err(PassError::at(module, binding.value.span, message)
-                    .label("this is a function")
-                    .note(FUNCTION_USE_NOTE)
-                    .help("write the function itself where the name is used"));
+                return Err(function_values::named().at(module, binding.value.span));
             }
             for local in bound {
                 let ty = locals[local.index()]
@@ -229,13 +230,7 @@ impl Checker<'_> {
                     return self.env.infer.unify(expected, bound).map_err(|_| {
                         let first = show(self.env.infer.resolve(bound), &self.names);
                         let other = show(self.env.infer.resolve(expected), &self.names);
-                        PassError::at(module, span, "this `|` binds one name to two types").label(
-                            format!(
-                                "one alternative binds {}, and another {}",
-                                with_article(&first),
-                                with_article(&other)
-                            ),
-                        )
+                        patterns::one_name_two_types(&first, &other).at(module, span)
                     });
                 }
                 locals[local.index()] = Some(Scheme {
@@ -265,9 +260,8 @@ impl Checker<'_> {
                 };
                 if fields.len() != parameters.len() {
                     let name = self.symbols.spelling(*constructor);
-                    return Err(
-                        miscounted_fields(name, parameters.len(), fields.len()).at(module, span)
-                    );
+                    let error = patterns::miscounted_fields(name, parameters.len(), fields.len());
+                    return Err(error.at(module, span));
                 }
                 self.unify_pattern_at(module, span, expected, &result)?;
                 for (field, parameter) in fields.iter().zip(parameters.iter()) {
@@ -277,7 +271,8 @@ impl Checker<'_> {
             }
             h::Pattern::Tag(label, fields) => {
                 if let Some(reason) = self.impossible_tag(*label, *expected) {
-                    return Err(self.mismatch(module, span, expected, expected, &reason));
+                    let error = self.mismatch(module, span, expected, expected, &reason);
+                    return Err(self.mark_missing(error, &reason));
                 }
                 let field_types: Vec<_> = fields.iter().map(|_| self.env.infer.fresh()).collect();
                 let row = Ty::variants(

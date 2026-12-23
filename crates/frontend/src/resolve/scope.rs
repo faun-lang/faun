@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use super::{HashMap, HashSet, Interface, LoadedModule, Symbol, Symbols, Warning, Warnings, s};
+use super::{HashMap, HashSet, Interface, LoadedModule, Symbol, Symbols, Warnings, s};
 use crate::ModuleId;
 use crate::diagnostic::ModuleSite;
 use crate::modules::TypeBinding;
@@ -55,7 +55,7 @@ impl Scope {
                 span: name.0,
             };
             let name = name.text(source).to_owned();
-            warnings.add(at, Warning::UnusedImport { name, provides });
+            warnings.add_unused_import(at, name, provides);
         };
         for item in &module.syntax.items {
             let s::Item::Import(import) = item else {

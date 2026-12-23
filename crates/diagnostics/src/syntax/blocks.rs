@@ -21,13 +21,16 @@ pub fn discarded_value(fix: Fix) -> Message {
 
 /// `name.method(…)`, whose reader may expect it to change `name`.
 #[must_use]
-pub fn discarded_method(name: &str, method: &str) -> Message {
-    Message::from("this expression's result is discarded")
+pub fn discarded_method(name: &str, call: &str) -> Message {
+    let error = Message::from("this expression's result is discarded")
         .label("unused")
         .note(format!(
             "the call returns a new value, and `{name}` stays as it was"
-        ))
-        .help(format!("bind the result: `{name} = {name}.{method}(…)`"))
+        ));
+    if call.contains('\n') {
+        return error.help(format!("bind the result: `{name} = {name}.…`"));
+    }
+    error.help(format!("bind the result: `{name} = {call}`"))
 }
 
 #[must_use]

@@ -1,12 +1,10 @@
-error: mismatched types
+error: argument 2 of `greet` has the wrong type
  --> one_argument_of_several_does_not_fit.fn:5:24
   |
 1 | greet : (Str, Nat) -> Str
   | ------------------------- function defined here
 ...
 5 | f(name) -> greet(name, name)
-  |            -----       ^^^^ expected `Nat`, found `Str`
-  |            |
-  |            this function needs another type for argument 2
+  |                        ^^^^ expected `Nat`, found `Str`
   |
   = help: parse it, which returns a `Result`: `Nat.from_str(name)`

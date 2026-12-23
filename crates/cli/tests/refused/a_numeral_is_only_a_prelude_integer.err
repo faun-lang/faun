@@ -5,8 +5,6 @@ error: this numeral cannot be a `Bool`
   | ------------------ function defined here
 ...
 4 | main!(host) -> host.exit!(U8.wrap(flag(1)))
-  |                                   ---- ^ expected `Bool`, found a numeral
-  |                                   |
-  |                                   this function needs another type
+  |                                        ^ expected `Bool`, found a numeral
   |
   = note: a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`

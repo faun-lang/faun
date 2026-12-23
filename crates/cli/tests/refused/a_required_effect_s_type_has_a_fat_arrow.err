@@ -5,3 +5,4 @@ error: the type of `say!` needs `=>`, not `->`
   |                                ^^
   |
   = note: `say!` is an effect, since its name ends in `!`
+  = help: write `=>`, or remove the `!` from the name

@@ -1,0 +1,6 @@
+sorted : List(Nat) -> List(Nat)
+sorted(xs) -> (
+  xs.sort()
+  xs.append(1)
+  xs
+)

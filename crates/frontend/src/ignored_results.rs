@@ -12,7 +12,7 @@ use crate::context::Context;
 use crate::diagnostic::ModuleSite;
 use crate::specialize::{self as m, TypeKind};
 use crate::typed as t;
-use crate::warnings::Warning;
+use faun_diagnostics::warnings::Warning;
 
 pub(crate) fn warn(typed: &t::Program, specialized: &m::Program, cx: &mut Context) {
     let bare = bare_lines(typed, cx);

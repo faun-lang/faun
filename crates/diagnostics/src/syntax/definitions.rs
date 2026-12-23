@@ -2,10 +2,16 @@
 //! signatures, types and bounds.
 
 use crate::diagnostic::{Advised, Message};
+use crate::programs::PROGRAM_SHAPE;
 
 /// The name another language gives the function a program starts at.
 const MAIN: &str = "main";
-const START: &str = "start the program in an effect: `main!(host) -> …`";
+
+fn start_at_main(error: Message) -> Message {
+    error.help(format!(
+        "a program starts at `main!`, which takes the host:\n{PROGRAM_SHAPE}"
+    ))
+}
 
 /// A file's line that begins with no name.
 #[must_use]
@@ -25,7 +31,7 @@ pub fn indented_line_defines_nothing() -> Message {
 pub fn name_defines_nothing(name: &str) -> Message {
     let error = Message::from("this line defines nothing");
     if name == MAIN {
-        return error.help(START);
+        return start_at_main(error);
     }
     error.help(format!("give it a value: `{name} = …`"))
 }
@@ -38,8 +44,11 @@ pub fn call_defines_nothing() -> Message {
 /// `f() -> …`.
 #[must_use]
 pub fn function_needs_parameter(name: &str) -> Message {
-    Message::from(format!("function `{name}` needs a parameter"))
-        .help(format!("define a value: `{name} = …`"))
+    let error = Message::from(format!("function `{name}` needs a parameter"));
+    if name == MAIN {
+        return start_at_main(error);
+    }
+    error.help(format!("define a value: `{name} = …`"))
 }
 
 /// `f!() -> …`.
@@ -55,7 +64,7 @@ pub fn effect_needs_parameter(name: &str, body: Option<&str>) -> Message {
 pub fn arrow_needs_parameters(head: &str, body: Option<&str>) -> Message {
     let error = Message::from(format!("`{head}` needs parameters before its `->`"));
     if head == MAIN {
-        return error.help(START);
+        return start_at_main(error);
     }
     let body = body.unwrap_or("…");
     error

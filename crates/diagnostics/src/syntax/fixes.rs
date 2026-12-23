@@ -310,11 +310,6 @@ pub fn call_effect(effect: &str) -> Fix {
     Fix(format!("call the effect: `{effect}(…)`"))
 }
 
-/// `called(host)`.
-pub fn call_as_effect(called: &str) -> Fix {
-    Fix(format!("call an effect with its `!`: `{called}!(…)`"))
-}
-
 // Lambdas and strings.
 
 /// `lambda x: …`.

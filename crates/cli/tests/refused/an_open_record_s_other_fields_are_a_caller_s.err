@@ -1,4 +1,4 @@
-error: mismatched types
+error: these operands have different types
  --> an_open_record_s_other_fields_are_a_caller_s.fn:4:20
   |
 4 | same(a, b) -> a == b

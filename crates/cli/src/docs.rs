@@ -16,9 +16,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+use faun_diagnostics::Diagnostic;
+use faun_diagnostics::commands::{cannot_create, cannot_write};
+use faun_diagnostics::warnings::undocumented;
 use faun_frontend::ast::Item;
 use faun_frontend::check::written_scheme;
-use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::modules::{LoadedModule, LoadedProgram};
 use faun_frontend::{CheckedProgram, ModuleId, Symbol};
 
@@ -215,9 +217,8 @@ impl Pages<'_> {
     /// `definition` with its link, warned of where it has no comment.
     fn placed(&self, id: ModuleId, prefix: &str, definition: Definition) -> Definition {
         if definition.comment.is_empty() {
-            let warning = Diagnostic::new(format!("`{prefix}{}` has no comment", definition.name))
-                .at(self.program.source(id), definition.name_span)
-                .help("write what it returns in a comment directly above it")
+            let warning = undocumented(&format!("{prefix}{}", definition.name))
+                .at_source(self.program.source(id), definition.name_span)
                 .into_warning();
             self.warnings.borrow_mut().push(warning);
         }
@@ -302,10 +303,7 @@ fn summary(name: &str, page: &Page) -> Child {
 
 fn write_file(path: &Path, text: &str) -> Result<(), Diagnostic> {
     if let Some(directory) = path.parent() {
-        fs::create_dir_all(directory).map_err(|error| {
-            Diagnostic::new(format!("cannot create `{}`: {error}", directory.display()))
-        })?;
+        fs::create_dir_all(directory).map_err(|error| cannot_create(directory, &error))?;
     }
-    fs::write(path, text)
-        .map_err(|error| Diagnostic::new(format!("cannot write `{}`: {error}", path.display())))
+    fs::write(path, text).map_err(|error| cannot_write(path, &error))
 }

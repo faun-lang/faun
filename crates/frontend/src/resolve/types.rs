@@ -1,7 +1,7 @@
 use super::{
-    ModuleId, ModuleScope, ModuleSyntax, NameKind, OwnerKind, ParameterOwner, PassError,
-    PassErrors, ResolutionIds, ResolveError, Scope, Symbol, Symbols, TypeBinding,
-    declared_parameters, error, h, method_name, repeated, resolve_clause, s, similar, twice,
+    ModuleId, ModuleScope, ModuleSyntax, NameError, NameKind, OwnerKind, ParameterOwner, PassError,
+    PassErrors, ResolutionIds, Scope, Symbol, Symbols, TypeBinding, declared_parameters, error, h,
+    method_name, repeated, resolve_clause, s, similar, twice,
 };
 use crate::ast::Arrow;
 use crate::modules::TypeKind;
@@ -22,7 +22,7 @@ pub(super) fn resolve_data(
         error(
             module,
             data.name.0,
-            ResolveError::Unknown {
+            NameError::Unknown {
                 kind: NameKind::Type,
                 name: data.name.text(source).to_owned(),
                 similar: None,
@@ -228,7 +228,7 @@ pub(super) fn resolve_signature(
         return Err(error(
             module,
             span,
-            ResolveError::HandedOutRest { alias: None },
+            NameError::HandedOutRest { alias: None },
         ));
     }
     Ok(h::SignatureDecl {
@@ -281,7 +281,9 @@ pub(super) fn resolve_constraint(
     } = constraint
         && written.arrow != Arrow::of_name(member.text(source))
     {
-        return Err(crate::check::wrong_arrow(member.text(source)).at(module, written.span));
+        return Err(
+            faun_diagnostics::effects::wrong_arrow(member.text(source)).at(module, written.span)
+        );
     }
     Ok(match constraint {
         s::Constraint::Member {
@@ -320,7 +322,7 @@ pub(super) fn resolve_constraint(
                 error(
                     module,
                     name.0,
-                    ResolveError::Unknown {
+                    NameError::Unknown {
                         kind: NameKind::ConstraintAlias,
                         name: name.text(source).to_owned(),
                         similar: similar(name.text(source), scope.names.types.keys(), symbols),
@@ -349,7 +351,7 @@ pub(super) fn written_type(
     symbols: &mut Symbols,
 ) -> Result<h::Type, PassError> {
     if let Some(span) = hole(tree, ty) {
-        return Err(error(module, span, ResolveError::MisplacedHole));
+        return Err(error(module, span, NameError::MisplacedHole));
     }
     resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
 }
@@ -466,7 +468,7 @@ fn resolve_type(
                     Err(error(
                         module,
                         span,
-                        ResolveError::VariableWithArguments {
+                        NameError::VariableWithArguments {
                             variable: name.text(source).to_owned(),
                         },
                     ))
@@ -482,7 +484,7 @@ fn resolve_type(
                     return Err(error(
                         module,
                         span,
-                        ResolveError::TypeArguments {
+                        NameError::TypeArguments {
                             owner: binding.kind.into(),
                             name: name.text(source).to_owned(),
                             parameters: binding
@@ -535,7 +537,7 @@ fn resolve_type(
                 return Err(error(
                     module,
                     tag.0,
-                    ResolveError::RepeatedTag { tag: tag_name },
+                    NameError::RepeatedTag { tag: tag_name },
                 ));
             }
             Ok(h::Type::Variants(

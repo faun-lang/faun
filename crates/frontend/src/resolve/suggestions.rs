@@ -1,12 +1,13 @@
 //! What a name that is not in scope was probably meant to be.
 
 use super::{
-    ClauseResolver, HashMap, ModuleId, NameKind, PassError, ResolveError, Scope, Symbol, Symbols,
+    ClauseResolver, HashMap, ModuleId, NameError, NameKind, PassError, Scope, Symbol, Symbols,
     TypeBinding, error, s, similar,
 };
-use crate::diagnostic::{Piece, Rewrite};
+use crate::diagnostic::Rewrite;
 use crate::modules::LoadedModule;
 use crate::spelling;
+use faun_diagnostics::names::{conversion_method, host_effect, method_call};
 
 /// A function called by name, with its first argument.
 #[derive(Clone, Copy)]
@@ -60,11 +61,11 @@ pub(super) fn unknown_type(
         .find(&written)
         .and_then(|name| scope.importable_types.get(&name));
     let problem = match import {
-        Some(from) => ResolveError::UnimportedType {
+        Some(from) => NameError::UnimportedType {
             import: format!("import {from} {{{written}}}"),
             name: written,
         },
-        None => ResolveError::Unknown {
+        None => NameError::Unknown {
             kind: NameKind::Type,
             similar: familiar_type(&written, scope, symbols)
                 .or_else(|| similar(&written, scope.names.types.keys(), symbols)),
@@ -121,7 +122,7 @@ impl ClauseResolver<'_> {
     pub(super) fn unknown_name(&self, name: s::Name) -> PassError {
         let written = name.text(self.source);
         if written == "not" {
-            return error(self.module, name.0, ResolveError::Not);
+            return error(self.module, name.0, NameError::Not);
         }
         let call = self.named_call.filter(|call| call.name == name.0);
         let method = call.and_then(|call| self.called_as_method(written, call));
@@ -131,7 +132,7 @@ impl ClauseResolver<'_> {
                 .familiar_constructor(written)
                 .or_else(|| similar(written, self.values_in_scope(), self.symbols)),
         };
-        let problem = ResolveError::Unknown {
+        let problem = NameError::Unknown {
             kind: NameKind::Name,
             similar,
             name: written.to_owned(),
@@ -148,13 +149,7 @@ impl ClauseResolver<'_> {
         let call = self.named_call.filter(|call| call.name == member.0)?;
         let [owner, member] = [owner, member].map(|name| name.text(self.source));
         let method = converting_method(owner, member, self.scope, self.symbols)?;
-        Some(Rewrite {
-            help: "convert it".to_owned(),
-            code: vec![
-                Piece::Receiver(call.first),
-                Piece::Text(format!(".{method}()")),
-            ],
-        })
+        Some(conversion_method(call.first, &method))
     }
 
     fn familiar_constructor(&self, written: &str) -> Option<String> {
@@ -175,13 +170,7 @@ impl ClauseResolver<'_> {
                 start: call.name.end,
                 end: call.whole.end,
             };
-            return Some(Rewrite {
-                help: "call it on the host".to_owned(),
-                code: vec![
-                    Piece::Text(format!("host.{effect}")),
-                    Piece::Source(arguments),
-                ],
-            });
+            return Some(host_effect(effect, arguments));
         }
         let methods = self
             .scope
@@ -200,13 +189,7 @@ impl ClauseResolver<'_> {
             end: call.whole.end,
         };
         let rest = rest.text(self.source).trim_start_matches([',', ' ']);
-        Some(Rewrite {
-            help: "call it as a method".to_owned(),
-            code: vec![
-                Piece::Receiver(call.first),
-                Piece::Text(format!(".{method}({rest}")),
-            ],
-        })
+        Some(method_call(call.first, method, rest))
     }
 
     /// The effect of the host that `written` names, or that it names in

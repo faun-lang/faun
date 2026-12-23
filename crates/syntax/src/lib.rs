@@ -85,9 +85,29 @@ pub fn parse_lenient(source: &str) -> (Module, Vec<SyntaxError>) {
     recovered(parse_file(source))
 }
 
+/// Parse `source` for a caller that resolves its names.
+///
+/// The errors of a module that parses are its discarded values, which the
+/// caller reports last: most follow from a name or a method that is wrong.
+///
+/// # Errors
+///
+/// Returns the errors that leave no module to resolve.
+pub fn parse_to_resolve(source: &str) -> Result<(Module, Vec<SyntaxError>), Vec<SyntaxError>> {
+    match parse_file(source) {
+        Ok(file) if file.errors.is_empty() => Ok((file.module, file.discarded)),
+        file => Err(recovered(file).1),
+    }
+}
+
 fn recovered(file: Result<ParsedFile<'_>, lex::SourceTooLarge>) -> (Module, Vec<SyntaxError>) {
     match file {
-        Ok(file) => (file.module, file.errors),
+        Ok(mut file) => {
+            if file.errors.is_empty() {
+                file.errors.extend(file.discarded.into_iter().next());
+            }
+            (file.module, file.errors)
+        }
         Err(lex::SourceTooLarge) => (
             Module::default(),
             vec![SyntaxError::new(Span::default(), source_too_large())],
@@ -102,6 +122,8 @@ pub struct ParsedFile<'a> {
     tokens: Vec<lex::Token>,
     pub module: Module,
     pub errors: Vec<SyntaxError>,
+    /// Lines whose values nothing reads, looked for where nothing else fails.
+    pub discarded: Vec<SyntaxError>,
 }
 
 impl<'a> ParsedFile<'a> {
@@ -139,37 +161,43 @@ fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> Parse
     } = file;
     // Broken lines take precedence over errors that need a complete tree.
     if errors.is_empty() {
-        let error = first_error
-            .or_else(|| validate_module(&mut module, &tokens, source).err())
-            .map(|error| explain_discard(error, &joints, &tokens, source));
-        errors.extend(error);
+        errors.extend(first_error.or_else(|| validate_module(&mut module, &tokens, source).err()));
+    }
+    let mut discarded = Vec::new();
+    if errors.is_empty() {
+        for discard in lines::discarded_values(&module.tree, source) {
+            let mistake = foreign_line(&discard.error, &joints, &tokens, source);
+            if mistake.is_some() || discard.is_certain {
+                errors.push(mistake.unwrap_or(discard.error));
+                break;
+            }
+            discarded.push(discard.error);
+        }
     }
     ParsedFile {
         source,
         tokens,
         module,
         errors,
+        discarded,
     }
 }
 
 /// A discarded value that shares its row with another line is most likely part
 /// of one line of another language, as `f x` is.
-fn explain_discard(
-    error: SyntaxError,
+fn foreign_line(
+    discard: &SyntaxError,
     joints: &[grammar::Joint],
     tokens: &[lex::Token],
     source: &str,
-) -> SyntaxError {
-    if error.late != Some(LateCheck::DiscardedValue) {
-        return error;
-    }
+) -> Option<SyntaxError> {
     joints
         .iter()
         .filter(|joint| {
-            tokens[joint.at].start == error.span.start || tokens[joint.at - 1].end == error.span.end
+            tokens[joint.at].start == discard.span.start
+                || tokens[joint.at - 1].end == discard.span.end
         })
-        .find_map(|joint| joint.mistake(&error, tokens, source))
-        .unwrap_or(error)
+        .find_map(|joint| joint.mistake(discard, tokens, source))
 }
 
 fn validate_module(

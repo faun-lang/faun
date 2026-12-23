@@ -9,6 +9,8 @@
 use std::path::{Path, PathBuf};
 
 use context::Context;
+use faun_diagnostics::programs;
+use faun_diagnostics::standard::no_host_package;
 use library::{LoadedWithLibrary, Names};
 pub use library::{standard_snapshot, use_standard_snapshot};
 use modules::LoadedProgram;
@@ -152,18 +154,13 @@ pub fn lower_to_barb_using(
     platform: &Platform,
     packages: Packages,
 ) -> Result<WithWarnings<barb::Program>, Diagnostic> {
-    application(check_package_using(source, platform, packages)?)
-}
-
-fn application(checked: WithWarnings<Package>) -> Result<WithWarnings<barb::Program>, Diagnostic> {
-    let WithWarnings { output, warnings } = checked;
+    let WithWarnings { output, warnings } = check_package_using(source, platform, packages)?;
     match output {
         Package::Application(barb) => Ok(WithWarnings {
             output: *barb,
             warnings,
         }),
-        Package::Library => Err(Diagnostic::new("a library has no `main!` to build")
-            .help("write a clause `main!(host) -> ...`")),
+        Package::Library => Err(programs::library_without_main(source)),
     }
 }
 
@@ -208,14 +205,13 @@ impl Tests {
     ///
     /// # Errors
     /// Rejects records missing a valid expectation number or a status marker.
-    pub fn parse_output(&self, printed: &[u8]) -> Result<TestResults, String> {
+    pub fn parse_output(&self, printed: &[u8]) -> Result<TestResults, Diagnostic> {
         let mut results = TestResults {
             completed: 0,
             failed: Vec::new(),
         };
         for record in expectations::records(printed) {
-            let invalid_record =
-                || format!("the expectations answered `{}`", record.escape_debug());
+            let invalid_record = || programs::unknown_record(&record);
             let (number, passed) = match record.strip_suffix('+') {
                 Some(number) => (number, true),
                 None => (record.strip_suffix('-').ok_or_else(invalid_record)?, false),
@@ -399,6 +395,7 @@ fn resolve_after(
         symbols: loaded.symbols,
         sites: names.sites,
         module_sources: loaded.modules.iter().map(|module| module.source).collect(),
+        discarded: discarded_lines(&loaded.modules),
         package: loaded.package,
         target: loaded.target,
         prelude,
@@ -412,6 +409,15 @@ fn resolve_after(
         program,
         context: cx,
     })
+}
+
+/// The errors of lines whose value is not used, which are reported last.
+fn discarded_lines(modules: &[modules::LoadedModule]) -> Vec<diagnostic::PassError> {
+    let lines = modules.iter().zip(0..).flat_map(|(module, index)| {
+        let lines = module.syntax.discarded.iter();
+        lines.map(move |line| line.message.clone().at(ModuleId::new(index), line.span))
+    });
+    lines.collect()
 }
 
 #[cfg(test)]
@@ -446,10 +452,7 @@ pub(crate) fn checked_for_test(entry: &Path) -> Checked {
 fn host_path(platform: &Platform) -> Result<PathBuf, Diagnostic> {
     let path = standard_path().with_file_name(format!("targets/{}/host.fn", platform.name()));
     if !standard::is_module(&path) {
-        return Err(Diagnostic::new(format!(
-            "no Faun package for target `{}`",
-            platform.name()
-        )));
+        return Err(no_host_package(platform.name()));
     }
     Ok(path)
 }

@@ -1,0 +1,8 @@
+Point : {x: Nat, y: Nat}
+Line : {from: Point, to: Point}
+
+moved : Line -> Line
+moved(line) -> Line({from.x: 1, *line})
+
+deep : {a: {b: Nat}} -> {a: {b: Nat}}
+deep(outer) -> {a.b.c: 1, *outer}

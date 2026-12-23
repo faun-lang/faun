@@ -1,7 +1,8 @@
-error: this expression's result is discarded
- --> an_if_line_whose_branch_answers_a_value_throws_it_away.fn:6:3
+error: this branch's result is discarded
+ --> an_if_line_whose_branch_answers_a_value_throws_it_away.fn:6:30
   |
 6 |   if n > 3 then (x = 1) else x + 1
-  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unused
+  |                              ^^^^^ unused
   |
-  = help: remove the line, or bind the value to a name
+  = note: nothing reads the value of an `if` or an `is` on a line of its own
+  = help: bind it to `_`: `(_ = x + 1)`

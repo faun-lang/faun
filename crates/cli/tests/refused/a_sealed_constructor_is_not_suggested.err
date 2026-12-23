@@ -5,3 +5,5 @@ error: type `Color` has no constructor `Gren`
   |          ----- expected because of this parameter type
 4 | number(Gren) -> 1
   |        ^^^^
+  |
+  = note: `colors` exports `Color` without its constructors

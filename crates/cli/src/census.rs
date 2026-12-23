@@ -6,7 +6,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 
 use crate::{Reports, Runner, report_warnings, resolve_packages};
-use faun_frontend::Diagnostic;
+use faun_diagnostics::{Diagnostic, commands};
 use faun_machine::ir::census::{self, ACQUIRE, ARENA, END, EXTEND, MAPPED, RELEASE};
 use faun_machine::targets::Target;
 use serde::Serialize;
@@ -25,16 +25,15 @@ pub(crate) fn run(
     let checked = faun_frontend::lower_to_barb_using(source, &platform, resolve_packages(source)?)?;
     let optimized = faun_driver::optimize(report_warnings(checked, reports)?, target);
     let machine = faun_driver::lower_to_machine_ir(&optimized, target)?;
-    let (read, write) = rustix::pipe::pipe().map_err(|e| Diagnostic::new(e.to_string()))?;
-    rustix::io::fcntl_setfd(&read, rustix::io::FdFlags::CLOEXEC)
-        .map_err(|e| Diagnostic::new(e.to_string()))?;
-    let fd = u64::try_from(write.as_raw_fd()).map_err(|e| Diagnostic::new(e.to_string()))?;
+    let (read, write) = rustix::pipe::pipe().map_err(commands::cannot_count)?;
+    rustix::io::fcntl_setfd(&read, rustix::io::FdFlags::CLOEXEC).map_err(commands::cannot_count)?;
+    let fd = u64::try_from(write.as_raw_fd()).map_err(commands::cannot_count)?;
     let (program, sites) = if options.code {
         census::code::prepare(&machine, target, fd).map(|(p, c)| (p, Sites::Code(c)))
     } else {
         census::prepare(machine, target, fd).map(|(p, s)| (p, Sites::Heap(s)))
     }
-    .map_err(Diagnostic::new)?;
+    .map_err(commands::refused_by_target)?;
     let image = target.emit(&program);
     let report = runner.execute(source, &image, |command| {
         let mut child = command.args(&options.args).spawn()?;
@@ -60,7 +59,7 @@ fn save(options: &crate::args::CensusCommand, report: &Output) -> Result<(), Dia
         writeln!(dest)?;
         dest.flush()
     };
-    save().map_err(|e| Diagnostic::new(format!("writing census: {e}")))
+    save().map_err(commands::cannot_write_census)
 }
 
 enum Sites {

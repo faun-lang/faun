@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use faun_frontend::diagnostic::Diagnostic;
+use faun_diagnostics::{Diagnostic, commands};
 use faun_machine::ir::{Detail, Program, Rendering, Report};
 use faun_machine::targets::Target;
 
@@ -104,7 +104,7 @@ fn visit(
     } else {
         target
             .prepare_watched(&machine, &mut watch)
-            .map_err(Diagnostic::new)?;
+            .map_err(commands::refused_by_target)?;
     }
     Ok(())
 }
@@ -117,16 +117,12 @@ pub(crate) fn emit(command: &EmitCommand) -> Result<(), Diagnostic> {
         return emit_storage(command);
     }
     if command.facts && (stage != Stage::Barb || after.is_some_and(|pass| pass != "for-target")) {
-        return Err(Diagnostic::new("--facts requires final optimized Barb")
-            .help("use faun emit barb PATH --facts without --after"));
+        return Err(commands::facts_of_unfinished_barb());
     }
     let passes = stage.passes();
     let pass = after.unwrap_or_else(|| passes.last().expect("each stage has passes"));
     if !passes.contains(&pass) {
-        return Err(
-            Diagnostic::new(format!("no pass named `{pass}` in {}", stage.name()))
-                .help(format!("choose from {}", passes.join(", "))),
-        );
+        return Err(commands::unknown_pass(pass, stage.name(), &passes));
     }
     let mut output = None;
     visit(stage, &command.source, command.target, |name, view| {
@@ -150,9 +146,7 @@ pub(crate) fn emit(command: &EmitCommand) -> Result<(), Diagnostic> {
 
 fn emit_storage(command: &EmitCommand) -> Result<(), Diagnostic> {
     if command.facts || command.after.is_some() {
-        return Err(Diagnostic::new(
-            "storage describes the whole compilation, so it takes no --facts or --after",
-        ));
+        return Err(commands::storage_of_one_pass());
     }
     let platform = faun_driver::platform(command.target).with_source_locations();
     let packages = resolve_packages(&command.source)?;
@@ -160,10 +154,9 @@ fn emit_storage(command: &EmitCommand) -> Result<(), Diagnostic> {
     let mut report = Report::default();
     faun_driver::report(checked.output, command.target, &mut report)?;
     if let Some(name) = command.only.as_deref() {
-        report = report.only(name).ok_or_else(|| {
-            Diagnostic::new(format!("no type or function named `{name}`"))
-                .help("run faun emit storage without --only to list all names")
-        })?;
+        report = report
+            .only(name)
+            .ok_or_else(|| commands::unknown_storage(name))?;
     }
     print(format_args!("Target {}\n{report}", command.target.name()))
 }
@@ -179,7 +172,7 @@ fn rendered(program: &Program, only: Option<&str>) -> Result<String, Diagnostic>
                     .filter(|function| function.body().is_some())
                     .map(|function| program.name(function.name))
                     .collect();
-                return Err(no_definition(name, &defined));
+                return Err(commands::unknown_definition(name, &defined));
             }
             Some(named)
         }
@@ -189,12 +182,6 @@ fn rendered(program: &Program, only: Option<&str>) -> Result<String, Diagnostic>
         functions: chosen.as_deref(),
         detail: Detail::Compact,
     }))
-}
-
-fn no_definition(name: &str, names: &[&str]) -> Diagnostic {
-    Diagnostic::new(format!("this stage has no definition named `{name}`"))
-        .note("a definition called in one place is written into its caller, and a copy made for one use is named for that use")
-        .help(format!("it has: {}", names.join(", ")))
 }
 
 /// The definitions of Barb's text called `name`. Barb prints a definition
@@ -211,7 +198,7 @@ fn barb_definition(text: &str, name: &str) -> Result<String, Diagnostic> {
             .iter()
             .filter_map(|block| definition_name(block))
             .collect();
-        return Err(no_definition(name, &names));
+        return Err(commands::unknown_definition(name, &names));
     }
     Ok(format!("{}\n", chosen.join("\n\n")))
 }

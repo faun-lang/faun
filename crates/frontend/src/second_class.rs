@@ -17,14 +17,15 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::VecDeque;
 
 use crate::ast::Arrow;
-use crate::check::{CALLBACK_HELP, CALLBACK_NOTE, FUNCTION_USE_NOTE, Ty, View};
+use crate::check::{Ty, View};
 
-use crate::diagnostic::{Advised, PassError};
+use crate::diagnostic::{Message, PassError};
 use crate::hir::LocalId;
 use crate::specialize::{
     Clause, Definition, Expr, ExprKind, FunctionKey, Pattern, Program, TypeKind,
 };
 use crate::{ModuleId, Symbol, Symbols, typed};
+use faun_diagnostics::functions::{self, Callee};
 
 /// Reject the first function value held anywhere but a call's argument,
 /// and the first effectful one passed to a parameter that is no callback.
@@ -157,43 +158,34 @@ impl Passing<'_> {
     fn call(&mut self, call: &Expr) -> Result<(), PassError> {
         let (callee, taking, arguments) = match &call.kind {
             ExprKind::DirectCall(key, arguments) => (
-                format!("`{}`", spelled(self.symbols, key.name)),
+                Callee::Definition(spelled(self.symbols, key.name)),
                 self.declared.get(&key.name).cloned(),
                 arguments,
             ),
-            ExprKind::Invoke(head, arguments, _) => (
-                "this callback".to_owned(),
-                self.function(head).cloned(),
-                arguments,
-            ),
+            ExprKind::Invoke(head, arguments, _) => {
+                (Callee::Callback, self.function(head).cloned(), arguments)
+            }
             _ => return Ok(()),
         };
         for (at, argument) in arguments.iter().enumerate() {
             let taken = Arrows::parameter(taking.as_ref(), at);
-            self.argument(&callee, argument, taken)?;
+            self.argument(callee, argument, taken)?;
         }
         Ok(())
     }
 
     fn argument(
         &mut self,
-        callee: &str,
+        callee: Callee<'_>,
         argument: &Expr,
         taken: Option<&Arrows>,
     ) -> Result<(), PassError> {
-        let refused = |message: String| {
-            Err(located(argument, &message)
-                .note(CALLBACK_NOTE)
-                .help(CALLBACK_HELP))
-        };
         if let ExprKind::Lambda(_, patterns, body, _) = &argument.kind {
             if !Arrows::is_effect(taken)
                 && let Some(effect) = self.effect_used(body)
             {
                 let effect = spelled(self.symbols, effect);
-                return refused(format!(
-                    "{callee} cannot take a lambda that uses the effect `{effect}`"
-                ));
+                return refused(argument, functions::lambda_with_effect(callee, effect));
             }
             return self.lambda(argument, patterns, taken);
         }
@@ -201,17 +193,12 @@ impl Passing<'_> {
             && let Some(effect) = self.named_effect(argument)
         {
             let effect = spelled(self.symbols, effect);
-            return refused(format!("{callee} cannot take the effect `{effect}`"));
+            return refused(argument, functions::effect_as_argument(callee, effect));
         }
         if Arrows::fits(self.function(argument), taken) {
             return Ok(());
         }
-        Err(located(
-            argument,
-            "this function cannot take the effect it is passed",
-        )
-        .label(format!("{callee} passes it an effect"))
-        .note(CALLBACK_NOTE))
+        refused(argument, functions::effect_from_callee(callee))
     }
 
     /// A lambda names a callback with a `!` where it is passed an effect.
@@ -228,17 +215,10 @@ impl Passing<'_> {
             let is_marked = self.marked(*local).is_some();
             let is_effect = Arrows::is_effect(Arrows::parameter(taken, at));
             if is_effect && !is_marked {
-                return Err(
-                    located(lambda, "this lambda's callback needs a `!` in its name")
-                        .note("the callback's type has `=>`"),
-                );
+                return refused(lambda, functions::unmarked_callback());
             }
             if is_marked && !is_effect {
-                return Err(located(
-                    lambda,
-                    "this lambda's callback cannot have a `!` in its name",
-                )
-                .note("the callback's type has no `=>`"));
+                return refused(lambda, functions::marked_callback());
             }
         }
         if let Some(taken) = taken {
@@ -339,13 +319,7 @@ fn blamed(
     while let Some(callee) = waiting.pop_front() {
         for &CallSite { caller, call } in callers.get(callee).into_iter().flatten() {
             if package.contains(&call.module) {
-                let mut blamed = located(call, "this call cannot pass a function").also(
-                    site.module,
-                    site.span,
-                    "the function is used as a value here",
-                );
-                blamed.advice.notes = error.advice.notes;
-                return blamed;
+                return functions::passed_function(call.site(), error);
             }
             if seen.insert(caller) {
                 waiting.push_back(caller);
@@ -421,11 +395,7 @@ fn value(
         (&expression.kind, expression.ty.kind())
         && !passed.contains(local)
     {
-        return Err(
-            located(expression, "this function cannot be stored in a value")
-                .label("this reads a function from a value")
-                .note(FUNCTION_USE_NOTE),
-        );
+        return refused(expression, functions::stored_function());
     }
     match &expression.kind {
         ExprKind::DirectCall(..) | ExprKind::Invoke(..) => {
@@ -443,19 +413,14 @@ fn placed(expression: &Expr, position: Position) -> Result<(), PassError> {
         return Ok(());
     };
     if signature.parameters.is_empty() {
-        return Err(located(
-            expression,
-            "this definition is a value, not a function",
-        ));
+        return refused(expression, functions::value_as_function());
     }
     if position == Position::Value {
-        return Err(
-            located(expression, "this function cannot be used as a value").note(FUNCTION_USE_NOTE),
-        );
+        return refused(expression, functions::function_as_value());
     }
     Ok(())
 }
 
-fn located(expression: &Expr, message: &str) -> PassError {
-    PassError::at(expression.module, expression.span, message)
+fn refused(expression: &Expr, message: Message) -> Result<(), PassError> {
+    Err(message.at(expression.module, expression.span))
 }

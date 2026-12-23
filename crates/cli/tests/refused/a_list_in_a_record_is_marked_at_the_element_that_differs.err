@@ -1,4 +1,4 @@
-error: mismatched types
+error: `r` has the wrong type
  --> a_list_in_a_record_is_marked_at_the_element_that_differs.fn:2:14
   |
 1 | r : {xs: List(Nat), n: Nat}

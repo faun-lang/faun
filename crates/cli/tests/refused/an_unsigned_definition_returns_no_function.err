@@ -5,3 +5,4 @@ error: `pick` cannot return a function
   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: a function can only be called or passed as an argument
+  = help: add its parameters to those of `pick`, and return its result

@@ -839,12 +839,12 @@ impl Unexpected<'_> {
         ))
     }
 
-    /// The names and numerals from the token to the end of its line, where
-    /// nothing else is there.
+    /// The names and numerals from the token to the end of its line, or to a
+    /// `)`, where nothing else is there.
     fn names_to_line_end(&self) -> Option<Vec<&str>> {
-        let row = self.tokens[self.at..]
-            .iter()
-            .take_while(|token| token.kind != Kind::Eof && !self.is_first_on_line(**token));
+        let row = self.tokens[self.at..].iter().take_while(|token| {
+            !matches!(token.kind, Kind::Eof | Kind::RParen) && !self.is_first_on_line(**token)
+        });
         let names = row
             .map(|token| {
                 matches!(token.kind, Kind::Ident | Kind::Number).then(|| token.text(self.source))

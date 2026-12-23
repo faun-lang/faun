@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use super::{
     Diagnostic, ImportItem, ImportPath, ImportSource, ImportedModule, Interface, LinkedImport,
-    LoadError, LoadedModule, Loader, Loading, Module, ModuleId, Root, Source, declarations,
-    exports, expose_import, import_cycle, import_paths, module_name_clash, module_path, name_clash,
-    read_source, similar, unreadable,
+    LoadError, LoadedModule, Loader, Loading, Module, ModuleId, Root, Source, cannot_read,
+    declarations, exports, expose_import, import_cycle, import_paths, module_name_clash,
+    module_path, name_clash, read_source, similar,
 };
 
 #[derive(Default)]
@@ -84,7 +84,7 @@ impl Loader {
             Some(_) => written.to_path_buf(),
             None => written
                 .canonicalize()
-                .map_err(|error| unreadable(written, &error))?,
+                .map_err(|error| cannot_read(written, error))?,
         };
         if let Some(&id) = self.loaded.get(&path) {
             return Ok(id);

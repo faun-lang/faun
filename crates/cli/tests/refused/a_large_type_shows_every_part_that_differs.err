@@ -1,13 +1,11 @@
-error: mismatched types
+error: the argument of `count` has the wrong type
  --> a_large_type_shows_every_part_that_differs.fn:5:20
   |
 1 | count : List({name: Str, age: Nat, city: Str, email: Str}) -> Nat
   | ----------------------------------------------------------------- function defined here
 ...
 5 | f(people) -> count(people)
-  |              ----- ^^^^^^ expected one type, found another
-  |              |
-  |              this function needs another type
+  |                    ^^^^^^ expected `name: Str`, found `name: Nat`
   |
   = note: expected `List({age: Nat, name: Str, …})`
              found `List({age: Str, name: Nat, …})`

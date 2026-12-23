@@ -3,6 +3,7 @@ use super::{
     Reach, Symbol, TagResolution, Ty, View,
 };
 use crate::ast::Arrow;
+use faun_diagnostics::constructors::Ownership;
 
 use crate::check::component_bounds::RequiredBound;
 
@@ -157,33 +158,16 @@ impl Checker<'_> {
         }
     }
 
-    /// How a module that owns `word` through `owner` can write it as a tag.
-    pub(in crate::check) fn owned_word_help(
-        &self,
-        module: ModuleId,
-        word: Symbol,
-        owner: Symbol,
-    ) -> String {
-        let word = self.symbols.text(word);
+    /// How `module` came to own the words of `owner`'s constructors.
+    pub(in crate::check) fn ownership(&self, module: ModuleId, owner: Symbol) -> Ownership {
         let prelude = [self.prelude.bool_, self.prelude.order, self.prelude.result];
-        let declared = self
-            .declaration(owner)
-            .is_some_and(|data| data.module == module);
-        let owner_name = self.symbols.spelling(owner);
+        let declared = self.declaration(owner);
         if prelude.contains(&owner) {
-            format!("rename the tag: every module imports `{owner_name}.*`")
-        } else if declared {
-            format!(
-                "rename the constructor, or, if `{owner_name}` has no methods, make it an alias of a row: `{owner_name} = [...]`"
-            )
+            Ownership::Prelude
+        } else if declared.is_some_and(|data| data.module == module) {
+            Ownership::Declared
         } else {
-            format!(
-                "rename the tag, or import `{owner_name}` without `.*` and write `{owner_name}.{word}` for the constructor"
-            )
+            Ownership::Imported
         }
     }
 }
-
-/// Why a word cannot be a tag in a module that owns it.
-pub(in crate::check) const OWNED_WORDS_NOTE: &str =
-    "a module's own constructors, and those it imports with `.*`, own their words throughout it";

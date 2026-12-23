@@ -5,6 +5,7 @@ error: constructor `Handler` cannot contain a function
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: a function can only be called or passed as an argument
+  = help: store data that says what to do, and give its type a method that does it
 
 error: `adder` cannot return a function
  --> every_rejected_declaration_is_reported.fn:3:17

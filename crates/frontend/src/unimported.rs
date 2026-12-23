@@ -1,28 +1,36 @@
-//! Constructors that a module could import but has not.
+//! Constructors that a module does not have in scope.
 //!
 //! The word for one is an ordinary tag until it is imported, so it fails only
-//! where its type is expected. These say which import makes it a constructor.
+//! where its type is expected. These say which import makes it a constructor,
+//! or that none does.
 
 use rustc_hash::FxHashSet as HashSet;
 
 use crate::diagnostic::Advised;
 use crate::modules::{ImportSource, Interface, LoadedModule};
 use crate::{Symbol, Symbols};
+use faun_diagnostics::constructors::{self, MissingImport};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnimportedConstructor {
     pub constructor: Symbol,
     pub spelling: Symbol,
-    /// `import std {Succ}`
-    import: String,
-    literal: Option<&'static str>,
+    pub(crate) access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Access {
+    Import(MissingImport),
+    /// Its module exports the type alone. An import names the module so.
+    Sealed {
+        module: String,
+    },
 }
 
 /// A constructor written after the name of a type that has none in scope.
 pub(crate) struct UnimportedMember {
-    /// `import std {Nat}`
-    import: String,
-    literal: Option<&'static str>,
+    /// The import of its type, such as `import std {Nat}`.
+    missing: MissingImport,
 }
 
 /// `owner.member`, where `owner` names the type `ty`.
@@ -34,8 +42,8 @@ pub(crate) struct QualifiedWord {
 }
 
 impl UnimportedConstructor {
-    /// Those that `module`'s import sources export and its `scope` lacks. No
-    /// module exports a sealed constructor.
+    /// Those that `module`'s import sources export and its `scope` lacks, and
+    /// the sealed ones of the types they export.
     pub(crate) fn all(
         module: &LoadedModule,
         scope: &Interface,
@@ -45,23 +53,53 @@ impl UnimportedConstructor {
         let visible: HashSet<Symbol> = scope.constructors.values().flatten().copied().collect();
         let mut unimported = Vec::new();
         for source in &module.import_sources {
+            unimported.extend(sealed(source, modules));
             for (&spelling, constructors) in &source.interface(modules).constructors {
                 let word = symbols.text(spelling);
                 let hidden = constructors.iter().filter(|found| !visible.contains(found));
                 unimported.extend(hidden.map(|&constructor| Self {
                     constructor,
                     spelling,
-                    import: format!("import {} {{{word}}}", source.path),
-                    literal: literal(source, word),
+                    access: Access::Import(MissingImport {
+                        import: format!("import {} {{{word}}}", source.path),
+                        literal: literal(source, word),
+                    }),
                 }));
             }
         }
         unimported
     }
+}
 
-    pub(crate) fn advise<E: Advised>(&self, error: E) -> E {
-        error.help(help("it", &self.import, self.literal))
-    }
+/// The constructors that no module exports, of the types that `source` does.
+fn sealed<'a>(
+    source: &'a ImportSource,
+    modules: &'a [LoadedModule],
+) -> impl Iterator<Item = UnimportedConstructor> + 'a {
+    let is_public = |spelling: Symbol, constructor: Symbol| {
+        modules.iter().any(|module| {
+            let exported = module.public.constructors.get(&spelling);
+            exported.is_some_and(|exported| exported.contains(&constructor))
+        })
+    };
+    let types = source.interface(modules).types.iter();
+    let sealed = types.filter(|(_, ty)| !ty.is_alias() && ty.constructors.is_empty());
+    let declared = sealed.filter_map(|(name, ty)| {
+        let mut known = modules
+            .iter()
+            .filter_map(|module| module.scope.types.get(name));
+        known.find(|own| own.canonical == ty.canonical && !own.constructors.is_empty())
+    });
+    declared
+        .flat_map(|ty| &ty.constructors)
+        .filter(move |(spelling, constructor)| !is_public(**spelling, **constructor))
+        .map(|(&spelling, &constructor)| UnimportedConstructor {
+            constructor,
+            spelling,
+            access: Access::Sealed {
+                module: source.path.clone(),
+            },
+        })
 }
 
 impl UnimportedMember {
@@ -79,13 +117,15 @@ impl UnimportedMember {
         };
         let source = module.import_sources.iter().find(exports_member)?;
         Some(Self {
-            import: format!("import {} {{{}}}", source.path, symbols.text(owner)),
-            literal: literal(source, symbols.text(member)),
+            missing: MissingImport {
+                import: format!("import {} {{{}}}", source.path, symbols.text(owner)),
+                literal: literal(source, symbols.text(member)),
+            },
         })
     }
 
     pub(crate) fn advise<E: Advised>(&self, error: E) -> E {
-        error.help(help("the type", &self.import, self.literal))
+        constructors::import_type(error, &self.missing)
     }
 }
 
@@ -96,13 +136,5 @@ fn literal(source: &ImportSource, constructor: &str) -> Option<&'static str> {
         ("std", "Nil") => Some("[]"),
         ("std", "Cons") => Some("[first, *rest]"),
         _ => None,
-    }
-}
-
-fn help(imported: &str, import: &str, literal: Option<&str>) -> String {
-    let import = format!("import {imported}: `{import}`");
-    match literal {
-        Some(literal) => format!("write `{literal}`, or {import}"),
-        None => import,
     }
 }

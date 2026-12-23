@@ -499,10 +499,10 @@ impl Parser<'_> {
                     failures += 1;
                     if !follows_failure {
                         failed_column = Some(self.row_column(start));
+                        let mistake = self.mistake_on_row(error);
                         // The lines of an unclosed block are read again as
                         // the file's own.
-                        self.errors.retain(|earlier| earlier.span != error.span);
-                        let mistake = self.mistake_on_row(error);
+                        self.errors.retain(|earlier| earlier.span != mistake.span);
                         self.errors.push(mistake);
                     }
                     self.recover(start, marks, failures, enclosing);
@@ -2262,7 +2262,7 @@ impl Parser<'_> {
                     ExprKind::Name(_) | ExprKind::Member(..)
                 ) && !self.breaks_line() =>
             {
-                Err(discarded(&self.tree, value, self.source))
+                Err(discarded(&self.tree, value, self.source).error)
             }
             _ => Ok(()),
         }

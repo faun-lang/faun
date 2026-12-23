@@ -1,4 +1,4 @@
-error: mismatched types
+error: these operands have different types
  --> a_row_with_a_caller_s_rest_has_no_equals.fn:3:20
   |
 3 | same(a, b) -> a == b

@@ -264,6 +264,7 @@ dependencies = [
  "faun-aarch64",
  "faun-armv6m",
  "faun-barb",
+ "faun-diagnostics",
  "faun-driver",
  "faun-frontend",
  "faun-machine",
@@ -325,6 +326,7 @@ name = "faun-driver"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
+ "faun-diagnostics",
  "faun-frontend",
  "faun-machine",
  "faun-syntax",

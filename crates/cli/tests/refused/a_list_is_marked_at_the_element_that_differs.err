@@ -1,4 +1,4 @@
-error: mismatched types
+error: `xs` has the wrong type
  --> a_list_is_marked_at_the_element_that_differs.fn:2:13
   |
 1 | xs : List(Nat)

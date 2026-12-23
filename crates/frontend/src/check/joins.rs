@@ -4,14 +4,16 @@
 //! also has type `[]`. Delay inputs whose types may resolve to `[]`. At
 //! defaulting, constrain remaining unknowns to the join type.
 
-use super::render::rests_tags;
-use super::unify::{Mismatch, NO_REST, OTHER_REST};
+use super::render::rigid_rest;
+use super::unify::Mismatch;
 use super::{Cause, Checker, Marks, ModuleSite};
 use super::{Ty, View};
-use crate::ModuleId;
 use crate::ast::Span;
-use crate::diagnostic::{Advised, PassError};
+use crate::diagnostic::PassError;
 use crate::hir as h;
+use crate::{ModuleId, Symbol};
+use faun_diagnostics::types::{self, Choice, Conflict, Expectation, Signed};
+use faun_diagnostics::{programs, returns};
 
 #[derive(Clone, Debug)]
 pub(super) struct Join {
@@ -45,13 +47,22 @@ enum JoinPhase {
 pub(super) enum JoinKind {
     Branches,
     Arms,
-    /// The span is the type a signature gives a value with no parameters.
-    Value(Span),
-    /// Include the result type's span for a signed clause.
-    Returns(Option<Span>),
+    /// The value of a signed definition with no parameters.
+    Value(WrittenResult),
+    /// What a clause returns, which its signature may say.
+    Returns(Option<WrittenResult>),
     /// The span covers the parameters too.
     Lambda(Span),
+    /// A `main!`, whose type the host gives.
+    Main,
     Expect,
+}
+
+/// The result type in the signature of the definition `name`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WrittenResult {
+    name: Symbol,
+    span: Span,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -128,16 +139,22 @@ impl Checker<'_> {
     }
 
     pub(super) fn return_kind(&self) -> JoinKind {
-        match self.work.signature {
-            Some(signature) if signature.result != h::Type::Hole => match signature.source {
-                h::SignatureSource::Written { result, .. } if signature.parameters.is_empty() => {
+        let Some(signature) = self.work.signature else {
+            return JoinKind::Returns(None);
+        };
+        match signature.source {
+            _ if signature.result == h::Type::Hole => JoinKind::Returns(None),
+            h::SignatureSource::Written { result: span, .. } => {
+                let name = signature.name;
+                let result = WrittenResult { name, span };
+                if signature.parameters.is_empty() {
                     JoinKind::Value(result)
+                } else {
+                    JoinKind::Returns(Some(result))
                 }
-                h::SignatureSource::Written { result, .. } => JoinKind::Returns(Some(result)),
-                h::SignatureSource::Expect => JoinKind::Expect,
-                h::SignatureSource::Implied => JoinKind::Returns(None),
-            },
-            _ => JoinKind::Returns(None),
+            }
+            h::SignatureSource::Expect => JoinKind::Expect,
+            h::SignatureSource::Implied => JoinKind::Main,
         }
     }
 
@@ -232,19 +249,27 @@ impl Checker<'_> {
             decided_by,
             ..
         } = self.work.joins[join];
+        if self.gives_no_value(join) {
+            return types::because(error, Expectation::NoValue);
+        }
+        if matches!(kind, JoinKind::Main) {
+            return programs::main_returns(error.at);
+        }
         let is_missing_tag = matches!(reason, Mismatch::NotAmong { .. })
             || !error.advice.help.is_empty()
             || self.missing_constructor(module, &ty, result_ty).is_some();
-        let title = match kind {
-            JoinKind::Branches => Some("these `if` branches have incompatible types"),
-            JoinKind::Arms => Some("these `is` arms have incompatible types"),
-            JoinKind::Value(_) | JoinKind::Returns(_) | JoinKind::Lambda(_) | JoinKind::Expect => {
-                None
-            }
+        let choice = match kind {
+            JoinKind::Branches => Some(Choice::If),
+            JoinKind::Arms => Some(Choice::Is),
+            JoinKind::Value(_)
+            | JoinKind::Returns(_)
+            | JoinKind::Lambda(_)
+            | JoinKind::Main
+            | JoinKind::Expect => None,
         };
-        let error = match title {
+        let error = match choice {
             Some(_) if is_missing_tag => return error,
-            Some(title) if decided_by.is_some() => error.retitled(title),
+            Some(choice) if decided_by.is_some() => types::between_branches(error, choice),
             _ => error,
         };
         let error = self.explain(error, module, Cause::Join(join), None);
@@ -253,23 +278,29 @@ impl Checker<'_> {
             return error;
         }
         // A value with a parameter's `*` cannot be a written result.
-        let error = if written && matches!(reason, Mismatch::Reason(OTHER_REST | NO_REST)) {
-            let row = if rests_tags(self.env.infer.resolve(ty)) {
-                "row"
-            } else {
-                "record"
-            };
-            error.help(format!(
-                "write `_` as the return type to let the compiler infer the {row}'s rest"
-            ))
+        let met_rest = matches!(
+            reason,
+            Mismatch::Conflict(Conflict::OtherRest | Conflict::NoRest)
+        );
+        let error = if written && met_rest {
+            types::infer_rest(error, rigid_rest(self.env.infer.resolve(ty)))
         } else {
             error
         };
         if is_never(&self.env.infer.resolve(result_ty)) {
-            error.help(super::NEVER_RETURNS_HELP)
+            returns::end_without_returning(error)
         } else {
             error
         }
+    }
+
+    /// Whether the join is that of an `if` or an `is` that is a whole line.
+    fn gives_no_value(&self, join: usize) -> bool {
+        let module = self.work.joins[join].module;
+        let cause = self
+            .outer_span(join)
+            .and_then(|span| self.work.causes.get(&ModuleSite { module, span }));
+        matches!(cause, Some(Cause::Language(Expectation::NoValue)))
     }
 
     /// The expression whose own cause explains a join that no input decided.
@@ -277,7 +308,7 @@ impl Checker<'_> {
         match self.work.joins[join].kind {
             JoinKind::Branches | JoinKind::Arms => Some(self.work.joins[join].span),
             JoinKind::Lambda(span) => Some(span),
-            JoinKind::Value(_) | JoinKind::Returns(_) | JoinKind::Expect => None,
+            JoinKind::Value(_) | JoinKind::Returns(_) | JoinKind::Main | JoinKind::Expect => None,
         }
     }
 
@@ -289,22 +320,26 @@ impl Checker<'_> {
             tried,
             ..
         } = self.work.joins[join];
+        if self.gives_no_value(join) {
+            return types::because(error, Expectation::NoValue);
+        }
         match (kind, decided_by, self.outer_span(join)) {
-            (JoinKind::Expect, ..) => error.note("`expect` takes a `Bool`"),
-            (JoinKind::Value(written), ..) => {
-                error.also(module, written, "expected because of this type")
+            (JoinKind::Main, ..) => programs::main_returns(error.at),
+            (JoinKind::Expect, ..) => types::because(error, Expectation::Expect),
+            (JoinKind::Value(WrittenResult { name, span }), ..) => {
+                let signed = Signed::Value(self.symbols.spelling(name));
+                types::because_of_type(error, ModuleSite { module, span }, signed)
             }
-            (JoinKind::Returns(Some(written)), ..) => {
-                error.also(module, written, "expected because of this return type")
+            (JoinKind::Returns(Some(WrittenResult { name, span })), ..) => {
+                let signed = Signed::Result(self.symbols.spelling(name));
+                types::because_of_type(error, ModuleSite { module, span }, signed)
             }
-            (_, Some(input), _) => error.also(module, input, "expected because of this"),
-            (_, None, _) if let Some(tried) = tried => {
-                if error.at.span == tried {
-                    error
-                        .unrewritten()
-                        .help("remove the `?` to return the `Result` itself")
+            (_, Some(span), _) => types::because_of_value(error, ModuleSite { module, span }, None),
+            (_, None, _) if let Some(span) = tried => {
+                if error.at.span == span {
+                    returns::return_result_itself(error)
                 } else {
-                    error.also(module, tried, "this `?` can return an `Error`")
+                    returns::because_of_question_mark(error, ModuleSite { module, span })
                 }
             }
             (_, None, Some(span)) => {

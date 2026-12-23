@@ -1,7 +1,7 @@
-error: this expression's result is discarded
+error: `Host` has no method `println`
  --> an_effect_on_a_line_keeps_its_mark.fn:2:3
   |
 2 |   host.println("hi")
-  |   ^^^^^^^^^^^^^^^^^^ unused
+  |   ^^^^^^^^^^^^^^^^^^
   |
-  = help: call an effect with its `!`: `host.println!(…)`
+  = help: did you mean `println!`?

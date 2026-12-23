@@ -58,6 +58,12 @@ impl PassErrors {
     }
 }
 
+impl From<Vec<PassError>> for PassErrors {
+    fn from(errors: Vec<PassError>) -> Self {
+        Self(errors)
+    }
+}
+
 impl From<PassError> for PassErrors {
     fn from(error: PassError) -> Self {
         Self(vec![error])
