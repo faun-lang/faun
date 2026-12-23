@@ -154,7 +154,43 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
 - **`x_unchecked`** skips a check its caller has made. Its documentation
   says what the caller must guarantee. Offer one only where the check costs
   more than the work it guards.
-- **A failure is a tag named by its cause,** `TooBig`, never text.
+
+### Error tags
+
+**Name the cause.** Read the tag inside `Error(TooBig)`. Leave out the
+operation and the word `Error`. Use the same tag and payload for the same
+cause across modules. List only failures the operation can report.
+
+| Tag           | When to use it                                               |
+| ------------- | ------------------------------------------------------------ |
+| `Missing`     | A key, field, match, separator or path is absent.            |
+| `Empty`       | An operation such as `first` needs at least one element.     |
+| `OutOfBounds` | A position is outside the valid range.                       |
+| `Malformed`   | Input violates a format rule, as in a path with a zero byte. |
+
+Use `Not` for a failed property (`NotAscii`, `NotUtf8`, `NotFinite`) and
+`No` for an unavailable resource (`NoSpace`, `NoEntropy`). Keep
+`Other(code)` for an unclassified platform error.
+
+**Let callers decide when to distinguish two misses.** With `?`, the same
+tag appears only once in the result. Use `set_error` at the lookup to say
+which one failed. Use `map_error` to keep the original cause inside a new tag.
+
+```ruby
+pick : (Map(Str, List(Nat)), Str) -> Result(Nat, [Missing])
+pick(groups, name) -> groups.get(name)?.find(|n| n > 0)
+expect pick(Map.empty, "a") == Error(Missing)
+expect pick(Map.of_list([("a", [0])]), "a") == Error(Missing)
+
+pick_with_reason : (Map(Str, List(Nat)), Str) -> Result(Nat, [UnknownGroup, NoPositiveNumber])
+pick_with_reason(groups, name) -> (
+  group = groups.get(name).set_error(UnknownGroup)?
+  group.find(|n| n > 0).set_error(NoPositiveNumber)
+)
+expect pick_with_reason(Map.empty, "a") == Error(UnknownGroup)
+expect pick_with_reason(Map.of_list([("a", [0])]), "a") == Error(NoPositiveNumber)
+expect pick_with_reason(Map.of_list([("a", [0, 2])]), "a") == Ok(2)
+```
 
 ## The shape of a library
 
