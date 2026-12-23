@@ -467,6 +467,10 @@ enum Reads {
     Quotient,
     /// The remainder alone, by a constant.
     ConstantRemainder,
+    /// The quotient's remainder, and its quotient, by a height as fixed.
+    Nested { height: u64 },
+    /// The remainder of twice the quotient, which steps by two.
+    Doubled,
 }
 
 fn scattered(width: u64, reads: Reads) -> Program {
@@ -474,6 +478,11 @@ fn scattered(width: u64, reads: Reads) -> Program {
     program.define(main, |b, _| {
         let class = Class::fixed(16);
         let divisor = unknown(b, class, width);
+        let height = match reads {
+            Reads::Nested { height } => height,
+            _ => 3,
+        };
+        let other = unknown(b, class, height);
         let first = b.constant(class, 0);
         let end = b.constant(class, 40);
         let result = b.loop_(&[first, first], &[class], |b, state| {
@@ -487,6 +496,10 @@ fn scattered(width: u64, reads: Reads) -> Program {
                     let width = b.constant(class, width);
                     b.binary(Binary::Mod, at, width)
                 }
+                Reads::Nested { .. } | Reads::Doubled => {
+                    let row = b.binary(Binary::Div, at, divisor);
+                    of_quotient(b, reads, row, other)
+                }
             };
             let sum = b.binary(Binary::Add, digit, sum);
             let one = b.constant(class, 1);
@@ -496,6 +509,19 @@ fn scattered(width: u64, reads: Reads) -> Program {
         b.ret(&result);
     });
     program
+}
+
+/// What the round reads of `row`, a quotient of its counter, by `height`.
+fn of_quotient(b: &mut Builder, reads: Reads, row: ValueId, height: ValueId) -> ValueId {
+    if let Reads::Doubled = reads {
+        let row = b.binary(Binary::Add, row, row);
+        return b.binary(Binary::Mod, row, height);
+    }
+    let across = b.binary(Binary::Mod, row, height);
+    let plane = b.binary(Binary::Div, row, height);
+    let forty = b.constant(b.class(row), 40);
+    let plane = b.binary(Binary::Mul, plane, forty);
+    b.binary(Binary::Add, plane, across)
 }
 
 /// `at`'s remainder by `width`, plus its quotient where the remainder is
@@ -542,6 +568,11 @@ fn division_carries_a_lone_or_branched_quotient() {
         (Reads::Quotient, 6, 0),
         (Reads::Quotient, 1, 0),
         (Reads::ConstantRemainder, 6, 1),
+        (Reads::Nested { height: 3 }, 4, 0),
+        (Reads::Nested { height: 1 }, 1, 0),
+        (Reads::Nested { height: 0 }, 5, 0),
+        (Reads::Nested { height: 2 }, 0, 0),
+        (Reads::Doubled, 4, 1),
     ] {
         let source = scattered(width, reads);
         let held = counters(&source);

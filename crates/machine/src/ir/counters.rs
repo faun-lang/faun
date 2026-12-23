@@ -54,7 +54,11 @@ pub fn counters(source: &Program) -> Program {
 
 pub(crate) fn counters_owned(source: Program) -> Program {
     let paired = paired_counters(&source).unwrap_or(source);
-    let divided = division::carry(&paired).unwrap_or(paired);
+    let divided = match division::carry(&paired) {
+        // What a counter is divided into may be divided in turn.
+        Some(rows) => division::carry(&rows).unwrap_or(rows),
+        None => paired,
+    };
     // An address no slot is reached from is read by nothing.
     address::carry(&divided, true).map_or(divided, prune)
 }
@@ -285,12 +289,13 @@ impl Reading<'_> {
     /// Whether parameter `at` and each step of it are numbers held exactly:
     /// bounded, and not wrapping at the word.
     fn is_exact(&self, at: usize) -> bool {
-        let param = self.params()[at];
-        let exact = |value: ValueId| {
-            let class = self.source.class(value);
-            matches!(class, Class::Bounded(_)) && !class.wraps()
-        };
-        exact(param) && self.rounds.iter().all(|round| exact(round[at]))
+        let exact = |value| Self::is_exact_number(self.source, value);
+        exact(self.params()[at]) && self.rounds.iter().all(|round| exact(round[at]))
+    }
+
+    fn is_exact_number(source: &Program, value: ValueId) -> bool {
+        let class = source.class(value);
+        matches!(class, Class::Bounded(_)) && !class.wraps()
     }
 
     fn is_zero(&self, value: ValueId) -> bool {
