@@ -40,8 +40,22 @@ there is no `pub`.
 
 `expect` and a `Bool` is a test, in the module it tests, so it sees private
 definitions. It is type-checked with the module, and `faun test PATH` runs
-those of the whole package. Where it ends in a comparison, a failure shows
-both sides. It is pure: a test of effects is a program.
+those of the whole package. It is pure: a test of effects is a program.
+
+**A failure shows each value beneath the code it came from,** and which code
+did not run:
+
+```text
+expect find(nums, 7).is_ok() & nums.size() > 5
+       |    |        |       | ~~~~~~~~~~~~~~~
+       |    |        False   | (not evaluated)
+       |    [3, 1, 2]        False
+       Error(NotFound)
+```
+
+Being pure, a false `expect` is evaluated a second time to find these, so
+one that passes costs nothing more. A value whose type has no `inspect` is
+left out. Two long sides of an `==` are repeated below from where they differ.
 
 **An `expect` directly beneath a definition is its example.** Further
 `expect` lines belong to the same definition until a blank line or a new

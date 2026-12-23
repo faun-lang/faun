@@ -2,20 +2,22 @@
 //!
 //! Run expectations in module load order. A record contains a one-based test
 //! number and a status, `-` for failure or `+` for success, and ends at byte
-//! `0x1e`. A failed comparison includes both operands, each introduced by byte
-//! `0x1f`. An operand without `inspect` uses a null byte and its type name. See
-//! [`crate::hir::Sites::show`] and [`crate::Tests::parse_output`].
+//! `0x1e`. See [`crate::Tests::parse_output`]. A second run prints what each
+//! failed expectation evaluated to. See [`crate::observe`].
 //!
 //! The default reports failures together. [`Reporting::Each`] streams every
 //! result so a runner can identify where execution stopped.
 
+use std::borrow::Cow;
+
 use crate::Expectation;
 use crate::Symbol;
 use crate::analysis::ResolvedPackage;
-use crate::ast::{BinaryOp, Span};
+use crate::ast::Span;
 use crate::context::Context;
 use crate::hir as h;
 use crate::host::Main;
+use crate::lex::{self, Kind};
 use crate::modules::LoadedProgram;
 
 /// Select which expectation results to print.
@@ -29,8 +31,17 @@ pub enum Reporting {
 
 /// Terminates an expectation record.
 pub(crate) const RECORD: u8 = 0x1e;
-/// Introduces each displayed comparison operand.
+/// Introduces each value that a failed expectation shows.
 pub(crate) const UNIT: u8 = 0x1f;
+
+/// The complete records in what a runner printed.
+pub(crate) fn records(printed: &[u8]) -> impl Iterator<Item = Cow<'_, str>> {
+    // A record without its final separator was cut short.
+    printed
+        .split_inclusive(|&byte| byte == RECORD)
+        .filter_map(|record| record.strip_suffix(&[RECORD]))
+        .map(String::from_utf8_lossy)
+}
 
 /// A space in the generated entry name prevents source references.
 pub(crate) fn main(loaded: &mut LoadedProgram) -> Main {
@@ -42,28 +53,18 @@ pub(crate) fn main(loaded: &mut LoadedProgram) -> Main {
     }
 }
 
-struct IndexedExpectation {
-    symbol: Symbol,
-    expectation: Expectation,
-}
-
-struct ExpectationRecord {
-    symbol: Symbol,
-    record: Record,
-    source: RecordSource,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RecordSource {
-    Predicate,
-    Comparison,
+/// An expectation and the definition it was resolved to.
+#[derive(Debug)]
+pub(crate) struct Indexed {
+    pub(crate) symbol: Symbol,
+    pub(crate) expectation: Expectation,
 }
 
 pub(crate) fn add_runner(
     mut package: ResolvedPackage,
     main: Main,
     reporting: Reporting,
-) -> (ResolvedPackage, Vec<Expectation>) {
+) -> (ResolvedPackage, Vec<Indexed>) {
     let expectations = enter(&mut package.program, &mut package.context, &main, reporting);
     package.main = Some(main);
     (package, expectations)
@@ -74,27 +75,9 @@ fn enter(
     cx: &mut Context,
     main: &Main,
     reporting: Reporting,
-) -> Vec<Expectation> {
-    let indexed = collect_expectations(program, cx);
-    let mut records = Vec::with_capacity(indexed.len());
-    for (at, expectation) in indexed.iter().enumerate() {
-        let record = Record {
-            number: at + 1,
-            reporting,
-        };
-        let symbol = expectation.symbol;
-        let source = if shows_sides(program, cx, symbol, &record) {
-            RecordSource::Comparison
-        } else {
-            RecordSource::Predicate
-        };
-        records.push(ExpectationRecord {
-            symbol,
-            record,
-            source,
-        });
-    }
-    let clause = entry(cx, main, &records, reporting);
+) -> Vec<Indexed> {
+    let expectations = collect_expectations(program, cx);
+    let clause = entry(cx, main, &expectations, reporting);
     let spelling = cx.symbols.intern("expect main!");
     let signature = cx
         .host()
@@ -106,10 +89,10 @@ fn enter(
         .expect("the entry module was resolved");
     module.items.extend(signature);
     module.items.push(h::Item::Clause(clause));
-    indexed.into_iter().map(|entry| entry.expectation).collect()
+    expectations
 }
 
-fn collect_expectations(program: &h::Program, cx: &Context) -> Vec<IndexedExpectation> {
+fn collect_expectations(program: &h::Program, cx: &Context) -> Vec<Indexed> {
     let mut expectations = Vec::new();
     for module in &program.modules {
         if !cx.package.contains(&module.source) {
@@ -129,16 +112,51 @@ fn collect_expectations(program: &h::Program, cx: &Context) -> Vec<IndexedExpect
                 .iter()
                 .find(|(example, _)| *example == expectation)
                 .map(|&(_, definition)| cx.symbols.text(definition).to_owned());
-            expectations.push(IndexedExpectation {
+            expectations.push(Indexed {
                 symbol: expectation,
                 expectation: Expectation {
                     location: cx.location(module.source, span),
+                    source: closed(cx.source(module.source).text(), span).to_owned(),
+                    start: span.start,
                     example_of,
                 },
             });
         }
     }
     expectations
+}
+
+/// The text of `span`, which may stop short of the `)` that closes a block,
+/// and what is left of that block.
+fn closed(source: &str, span: Span) -> &str {
+    let written = span.text(source);
+    let mut open = 0_usize;
+    for token in lex::lex(written).unwrap_or_default() {
+        match token.kind {
+            Kind::LParen | Kind::CallParen => open += 1,
+            Kind::RParen => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    if open == 0 {
+        return written;
+    }
+    let start = usize::try_from(span.start).expect("u32 fits usize");
+    let mut in_comment = false;
+    for (at, character) in source[start + written.len()..].char_indices() {
+        match character {
+            '#' => in_comment = true,
+            '\n' => in_comment = false,
+            ')' if !in_comment => {
+                open -= 1;
+                if open == 0 {
+                    return &source[start..=start + written.len() + at];
+                }
+            }
+            _ => {}
+        }
+    }
+    written
 }
 
 struct Record {
@@ -161,174 +179,11 @@ impl Record {
     }
 }
 
-fn shows_sides(
-    program: &mut h::Program,
-    cx: &mut Context,
-    expectation: Symbol,
-    record: &Record,
-) -> bool {
-    let str_ = cx.prelude.str_;
-    let defines =
-        |item: &h::Item| matches!(item, h::Item::Clause(clause) if clause.name == expectation);
-    let Some(module) = program
-        .modules
-        .iter_mut()
-        .find(|module| module.items.iter().any(defines))
-    else {
-        return false;
-    };
-    let mut shown = false;
-    for item in &mut module.items {
-        if let h::Item::Clause(clause) = item
-            && clause.name == expectation
-        {
-            shown |= record_comparison(clause, cx, record);
-        }
-    }
-    if shown {
-        for item in &mut module.items {
-            if let h::Item::Signature(signature) = item
-                && signature.name == expectation
-            {
-                signature.result = h::Type::Named(str_, Vec::new());
-            }
-        }
-    }
-    shown
-}
-
-const fn compares(operator: BinaryOp) -> bool {
-    matches!(
-        operator,
-        BinaryOp::Equal
-            | BinaryOp::NotEqual
-            | BinaryOp::Less
-            | BinaryOp::LessEqual
-            | BinaryOp::Greater
-            | BinaryOp::GreaterEqual
-    )
-}
-
-/// Bind both operands before comparing so diagnostics can display each value
-/// without reevaluating it.
-fn record_comparison(clause: &mut h::Clause, cx: &mut Context, record: &Record) -> bool {
-    let inspect = cx.symbols.intern("inspect");
-    let locals = clause.locals;
-    let last = last_line(&mut clause.body.result);
-    if !matches!(last.kind, h::ExprKind::Binary(operator, ..) if compares(operator)) {
-        return false;
-    }
-    let placeholder = h::ExprKind::Tuple(Vec::new());
-    let h::ExprKind::Binary(operator, first, second) =
-        std::mem::replace(&mut last.kind, placeholder)
-    else {
-        unreachable!("matched above")
-    };
-    let both = Sides {
-        left: Operand {
-            span: first.span,
-            local: h::LocalId(locals),
-        },
-        right: Operand {
-            span: second.span,
-            local: h::LocalId(locals + 1),
-        },
-        inspect,
-    };
-    let span = last.span;
-    let pair = cx
-        .sites
-        .expr(span, h::ExprKind::Tuple(vec![*first, *second]));
-    if matches!(operator, BinaryOp::Equal | BinaryOp::NotEqual) {
-        cx.sites.compare(pair.site);
-    }
-    let arm = arm(&mut cx.sites, span, operator, &both, record);
-    last.kind = h::ExprKind::Match(Box::new(pair), vec![arm]);
-    clause.locals += 2;
-    true
-}
-
-fn arm(
-    sites: &mut h::Sites,
-    span: Span,
-    operator: BinaryOp,
-    both: &Sides,
-    record: &Record,
-) -> h::Arm {
-    let x = sites.expr(both.left.span, h::ExprKind::Local(both.left.local));
-    let y = sites.expr(both.right.span, h::ExprKind::Local(both.right.local));
-    let compared = sites.expr(
-        span,
-        h::ExprKind::Binary(operator, Box::new(x), Box::new(y)),
-    );
-    let passed = sites.expr(span, text(record.passed()));
-    let failed = failed(sites, span, both, record);
-    let result = sites.expr(
-        span,
-        h::ExprKind::If(Box::new(compared), Box::new(passed), Box::new(failed)),
-    );
-    let pattern = h::Pattern::Tuple(vec![
-        h::Pattern::Bind(both.left.local),
-        h::Pattern::Bind(both.right.local),
-    ]);
-    h::Arm {
-        pattern,
-        pattern_span: span,
-        guard: None,
-        body: result,
-    }
-}
-
-struct Sides {
-    left: Operand,
-    right: Operand,
-    inspect: Symbol,
-}
-
-struct Operand {
-    span: Span,
-    local: h::LocalId,
-}
-
-fn last_line(mut result: &mut h::Expr) -> &mut h::Expr {
-    while matches!(result.kind, h::ExprKind::Block(_)) {
-        let h::ExprKind::Block(body) = &mut result.kind else {
-            unreachable!("matched above")
-        };
-        result = &mut body.result;
-    }
-    result
-}
-
 fn text(bytes: Vec<u8>) -> h::ExprKind {
     if bytes.is_empty() {
         return h::ExprKind::String(Vec::new());
     }
     h::ExprKind::String(vec![h::StringPart::Text(bytes)])
-}
-
-/// A failed comparison appends both operands to its record.
-fn failed(sites: &mut h::Sites, span: Span, both: &Sides, record: &Record) -> h::Expr {
-    let mut side = |local, place| {
-        let value = sites.expr(place, h::ExprKind::Local(local));
-        let written = sites.expr(
-            place,
-            h::ExprKind::Method(Box::new(value), both.inspect, place, Vec::new()),
-        );
-        sites.show(written.site);
-        h::StringPart::Splice(written)
-    };
-    let first = side(both.left.local, both.left.span);
-    let second = side(both.right.local, both.right.span);
-    let opening = [format!("{}-", record.number).into_bytes(), vec![UNIT]].concat();
-    let parts = vec![
-        h::StringPart::Text(opening),
-        first,
-        h::StringPart::Text(vec![UNIT]),
-        second,
-        h::StringPart::Text(vec![RECORD]),
-    ];
-    sites.expr(span, h::ExprKind::String(parts))
 }
 
 /// The runner reads the results from records even when the program exits
@@ -345,7 +200,7 @@ fn exiting(sites: &mut h::Sites, span: Span, exit: Symbol) -> h::Expr {
 fn entry(
     cx: &mut Context,
     main: &Main,
-    records: &[ExpectationRecord],
+    expectations: &[Indexed],
     reporting: Reporting,
 ) -> h::Clause {
     let written = cx.source(main.module).text().len();
@@ -356,11 +211,11 @@ fn entry(
         cx.symbols.intern("select"),
     );
     let sites = &mut cx.sites;
-    let parts = records
-        .iter()
-        .map(|record| {
-            let build_record_expression = build_record_expression(sites, span, record, select);
-            h::StringPart::Splice(build_record_expression)
+    let parts = (1..)
+        .zip(expectations)
+        .map(|(number, expectation)| {
+            let record = Record { number, reporting };
+            h::StringPart::Splice(recorded(sites, span, expectation.symbol, &record, select))
         })
         .collect::<Vec<_>>();
     let lines: Vec<Vec<h::StringPart>> = match reporting {
@@ -408,23 +263,16 @@ fn grouped(sites: &mut h::Sites, span: Span, mut parts: Vec<h::StringPart>) -> V
     parts
 }
 
-/// A comparison can return its own record. Interpret other expectations as
-/// booleans.
-fn build_record_expression(
+/// The record of an expectation's result.
+fn recorded(
     sites: &mut h::Sites,
     span: Span,
-    ExpectationRecord {
-        symbol,
-        record,
-        source,
-    }: &ExpectationRecord,
+    expectation: Symbol,
+    record: &Record,
     select: Symbol,
 ) -> h::Expr {
-    let called = sites.expr(span, h::ExprKind::Global(*symbol));
+    let called = sites.expr(span, h::ExprKind::Global(expectation));
     let result = sites.expr(span, h::ExprKind::Call(Box::new(called), Vec::new()));
-    if *source == RecordSource::Comparison {
-        return result;
-    }
     let passed = sites.expr(span, text(record.passed()));
     let failed = sites.expr(span, text(record.ended("-")));
     sites.expr(

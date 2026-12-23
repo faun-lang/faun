@@ -28,6 +28,7 @@ mod debug;
 pub mod declarations;
 mod derive;
 pub mod diagnostic;
+mod diagram;
 pub mod examples;
 mod exhaustive;
 mod expectations;
@@ -42,6 +43,7 @@ pub mod literal;
 mod lower;
 pub mod modules;
 mod narrow;
+mod observe;
 mod package_names;
 pub mod packages;
 mod parse;
@@ -67,7 +69,9 @@ pub use analysis::{
     CheckedProgram, ResolvedPackage, analyze_package, check_resolved, checked, resolve_package,
 };
 pub use diagnostic::Diagnostic;
+pub use diagram::Failure;
 pub use expectations::Reporting;
+pub use faun_syntax::highlight;
 pub use modules::ModuleId;
 pub use parse::{ParseError, parse, parse_in};
 pub use platform::Platform;
@@ -171,97 +175,110 @@ pub struct Tests {
     pub barb: barb::Program,
     /// The runner numbers these expectations starting at one.
     pub expectations: Vec<Expectation>,
+    symbols: Vec<Symbol>,
+    checked: CheckedProgram,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expectation {
     pub location: diagnostic::Location,
+    /// The expectation as written.
+    pub source: String,
+    /// Where `source` starts in its file, in bytes.
+    start: u32,
     /// A definition uses its caller-facing name, such as `trim` or `Str.trim`.
     pub example_of: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TestResults<'a> {
+pub struct TestResults {
     /// With [`Reporting::Each`], this counts completed expectations.
     pub completed: usize,
-    pub failed: Vec<Failure<'a>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Failure<'a> {
-    pub expectation: &'a Expectation,
-    /// Both sides are available when the expectation ends in a comparison.
-    pub sides: Option<Comparison>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Comparison {
-    pub left: Side,
-    pub right: Side,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Side {
-    /// The operand has an `inspect` representation.
-    Shown(String),
-    /// The operand's type or one of its components has no `inspect`.
-    Unshown(String),
+    /// Indexes into [`Tests::expectations`].
+    pub failed: Vec<usize>,
 }
 
 impl Tests {
-    /// Reads complete records and finds their expectation sites.
+    /// Reads complete records.
     ///
     /// # Errors
     /// Rejects records missing a valid expectation number or a status marker.
-    pub fn parse_output(&self, printed: &[u8]) -> Result<TestResults<'_>, String> {
+    pub fn parse_output(&self, printed: &[u8]) -> Result<TestResults, String> {
         let mut results = TestResults {
             completed: 0,
             failed: Vec::new(),
         };
-        let mut records: Vec<&[u8]> = printed
-            .split(|&byte| byte == expectations::RECORD)
-            .collect();
-        // A record without its final separator was cut short.
-        records.pop();
-        for record in records {
-            let text = String::from_utf8_lossy(record);
-            let mut units = text.split(char::from(expectations::UNIT));
-            let opening = units.next().unwrap_or_default();
-            let invalid_record = || format!("the expectations answered `{}`", text.escape_debug());
-            let (number, passed) = match opening.strip_suffix('+') {
+        for record in expectations::records(printed) {
+            let invalid_record =
+                || format!("the expectations answered `{}`", record.escape_debug());
+            let (number, passed) = match record.strip_suffix('+') {
                 Some(number) => (number, true),
-                None => (opening.strip_suffix('-').ok_or_else(invalid_record)?, false),
+                None => (record.strip_suffix('-').ok_or_else(invalid_record)?, false),
             };
-            let expectation = number
+            let index = number
                 .parse::<usize>()
                 .ok()
                 .and_then(|number| number.checked_sub(1))
-                .and_then(|index| self.expectations.get(index))
+                .filter(|&index| index < self.expectations.len())
                 .ok_or_else(invalid_record)?;
             results.completed += 1;
-            if passed {
-                continue;
+            if !passed {
+                results.failed.push(index);
             }
-            let sides = parse_comparison(&mut units);
-            results.failed.push(Failure { expectation, sides });
         }
         Ok(results)
     }
+
+    /// Builds a program that evaluates only the `failed` expectations again
+    /// and prints what their parts were. Use the platform they were built for.
+    ///
+    /// # Errors
+    /// Reports lowering errors.
+    pub fn explain(
+        mut self,
+        failed: Vec<usize>,
+        platform: &Platform,
+    ) -> Result<Explained, Diagnostic> {
+        let rewritten: Vec<_> = failed
+            .iter()
+            .map(|&index| observe::Failed {
+                symbol: self.symbols[index],
+                number: index + 1,
+            })
+            .collect();
+        let marks = observe::rewrite(&mut self.checked, &rewritten);
+        let prepared = lower::prepare(self.checked, platform)?;
+        let WithWarnings { output: barb, .. } = prepared.emit(platform.source_locations())?;
+        let failures = failed
+            .into_iter()
+            .map(|index| Failure::of(self.expectations[index].clone()))
+            .collect();
+        Ok(Explained {
+            barb,
+            marks,
+            failures,
+        })
+    }
 }
 
-fn parse_comparison<'a>(units: &mut impl Iterator<Item = &'a str>) -> Option<Comparison> {
-    let side = |unit: &str| {
-        unit.strip_prefix('\0').map_or_else(
-            || Side::Shown(unit.to_owned()),
-            |named| Side::Unshown(named.to_owned()),
-        )
-    };
-    match (units.next(), units.next()) {
-        (Some(left), Some(right)) => Some(Comparison {
-            left: side(left),
-            right: side(right),
-        }),
-        _ => None,
+/// A program that prints what the parts of failed expectations were.
+#[derive(Debug)]
+pub struct Explained {
+    pub barb: barb::Program,
+    marks: Vec<observe::Mark>,
+    failures: Vec<Failure>,
+}
+
+impl Explained {
+    /// Adds what the program printed to each failure. One whose record is
+    /// missing shows only its source.
+    #[must_use]
+    pub fn read(self, printed: &[u8]) -> Vec<Failure> {
+        let mut failures = self.failures;
+        for (failure, record) in failures.iter_mut().zip(expectations::records(printed)) {
+            failure.read(&record, &self.marks);
+        }
+        failures
     }
 }
 
@@ -289,15 +306,23 @@ pub fn lower_tests_to_barb_using(
     let mut package = load_package(source, platform, packages)?;
     let runner = expectations::main(&mut package.loaded);
     let resolved = analysis::resolve_loaded(package, platform.debug())?;
-    let (tests, expectations) = expectations::add_runner(resolved, runner, reporting);
+    let (tests, indexed) = expectations::add_runner(resolved, runner, reporting);
     let checked = check_resolved(tests)?;
-    let prepared = lower::prepare(checked, platform)?;
+    let prepared = lower::prepare(checked.clone(), platform)?;
+    let (symbols, expectations) = (indexed.into_iter())
+        .map(|indexed| (indexed.symbol, indexed.expectation))
+        .unzip();
     let WithWarnings {
         output: barb,
         warnings,
     } = prepared.emit(platform.source_locations())?;
     Ok(WithWarnings {
-        output: Tests { barb, expectations },
+        output: Tests {
+            barb,
+            expectations,
+            symbols,
+            checked,
+        },
         warnings,
     })
 }
