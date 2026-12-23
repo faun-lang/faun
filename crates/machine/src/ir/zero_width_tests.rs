@@ -202,6 +202,13 @@ fn program(bits: u16, mode: Optimization) -> Program {
     hosted.lower(&Routines::builtin().with_word(bits), stages(mode))
 }
 
+/// Those of `classes` a function takes or answers: a machine of a wider word
+/// passes nothing where it is always one zero.
+fn passed(classes: &[Class], word_bits: u16) -> Vec<Class> {
+    let kept = |class: &&Class| word_bits == 16 || **class != ZERO;
+    classes.iter().filter(kept).copied().collect()
+}
+
 #[test]
 fn preserves_zero_width_parameters_results_and_joins() {
     for word_bits in [16, 32, 64] {
@@ -216,11 +223,15 @@ fn preserves_zero_width_parameters_results_and_joins() {
                 .iter()
                 .find(|f| p.name(f.name) == name)
                 .unwrap();
-            assert_eq!(p.signature(function.params), params, "{name}");
+            assert_eq!(
+                p.signature(function.params),
+                passed(&params, word_bits),
+                "{name}"
+            );
             let Returns::Values(results) = function.returns else {
                 panic!("a scalar result")
             };
-            assert_eq!(p.signature(results), [result], "{name}");
+            assert_eq!(p.signature(results), passed(&[result], word_bits), "{name}");
         }
         let has_join = |class| {
             p.regions.ids().any(|id| {
@@ -231,7 +242,11 @@ fn preserves_zero_width_parameters_results_and_joins() {
                 })
             })
         };
-        assert!(has_join(ZERO), "two zero-valued arms join as fixed0");
+        assert_eq!(
+            has_join(ZERO),
+            word_bits == 16,
+            "two zero-valued arms join as fixed0"
+        );
         assert!(
             has_join(BIT),
             "zero and one join at a width that holds both"

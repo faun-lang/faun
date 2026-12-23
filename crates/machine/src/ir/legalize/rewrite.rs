@@ -4,6 +4,7 @@ use super::{
     Terminator, Unit, ValueId, Width, Word, always_small, constant_factor, helper_for, managed,
     natural, region, representation, sequence, word,
 };
+use crate::ir::agreed::Constant;
 use crate::ir::cell::{Built, CodeTag, Families, Family};
 use crate::ir::data_layout::StorageSite as Storage;
 use crate::ir::model::Comparison;
@@ -121,7 +122,7 @@ pub(super) struct Pass<'a> {
     pub(super) unique: crate::ir::uniqueness::Unique,
     /// The constant each value read from a list's element is, where it is
     /// always one.
-    pub(super) agreed_fields: Vec<Option<u64>>,
+    pub(super) agreed_fields: Vec<Option<Constant>>,
     pub(super) reserved: crate::ir::reserved::Reserved,
     /// Which cells are built in the block of one given up.
     pub(super) reuse: Reuse,
@@ -1262,7 +1263,7 @@ impl Pass<'_> {
         let packed = self.shapes.packed(shape);
         let class = self.source.class(old_result);
         // A short list held in the element itself starts where that lies.
-        if let Some(number) = self.agreed_fields[old_result.index()]
+        if let Some(Constant::Number(number)) = self.agreed_fields[old_result.index()]
             && class.is_number()
             && class != Class::Natural
             && !packed.has_stored()

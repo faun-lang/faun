@@ -1,8 +1,8 @@
-use super::agreed::{agreed, agreed_fields};
+use super::agreed::{Constant, agreed, agreed_fields, agreed_params};
 use super::test_support::returned;
 use super::{
-    Binary, BufferPosition, BufferSlice, Builder, Class, Holds, ListForm, Op, Program, Relation,
-    ShapeId, TypeId, ValueId, settle_constants, validate,
+    Binary, BufferPosition, BufferSlice, Builder, Class, Holds, Known, KnownLeaves, ListForm, Op,
+    Program, Relation, ShapeId, TypeId, ValueId, settle_constants, validate,
 };
 
 /// How many sums in `p` read the constant `number`.
@@ -215,7 +215,10 @@ fn known_of(build: impl Fn(&mut Builder<'_>, &Rows, [TypeId; 3]) -> ValueId) -> 
         b.ret(&[answer]);
     });
     validate(&p).unwrap();
-    agreed_fields(&p)[answered.unwrap().index()]
+    agreed_fields(&p)[answered.unwrap().index()].map(|constant| match constant {
+        Constant::Number(number) => number,
+        Constant::Object(_) => panic!("a start is a number"),
+    })
 }
 
 #[test]
@@ -285,5 +288,64 @@ fn a_held_list_grown_at_its_end_still_starts_at_zero() {
             lists.first_start(b, list)
         });
         assert_eq!(start, known, "{at_end}");
+    }
+}
+
+/// Two calls of a function that reads a list at its start and adds the
+/// list's length and a number. Both pass 3 as the length, 0 as the start and
+/// one table, the second `table` instead, and it passes `last` as the number.
+fn reading_a_table(table: u64, last: u64) -> Program {
+    let (mut p, main) = Program::new("main");
+    let row = p.declare_type("Row", Holds::Elements(ListForm::Slice));
+    let shape = p.shape(&[Class::Word]);
+    let word = Class::Word;
+    let read = p.declare("read", &[Class::Buffer(row), word, word, word], &[word]);
+    p.define(read, |b, given| {
+        let first = BufferPosition::new(given[0], given[1]);
+        let first = b.buffer_field(word, shape, first, 0);
+        let sum = b.binary(Binary::Add, first, given[2]);
+        let sum = b.binary(Binary::Add, sum, given[3]);
+        b.ret(&[sum]);
+    });
+    p.define(main, |b, _| {
+        let answers = [(5, 7), (table, last)].map(|(held, number)| {
+            let table = Known {
+                tag: None,
+                shape,
+                count: 3,
+                leaves: KnownLeaves::numbers(&[held, 0, 0]),
+            };
+            let table = b.known(table, row);
+            let [zero, three, number] = [0, 3, number].map(|number| b.constant(word, number));
+            b.call_one(read, &[table, zero, three, number])
+        });
+        let sum = b.binary(Binary::Add, answers[0], answers[1]);
+        b.ret(&[sum]);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+/// A list's start and length stay with its buffer, where legalization looks
+/// for them.
+#[test]
+fn a_parameter_every_call_passes_one_constant_is_read_as_it() {
+    for (table, last, read) in [
+        (5, 7, [true; 4]),
+        (5, 8, [true, true, true, false]),
+        (6, 7, [false, false, false, true]),
+    ] {
+        let source = reading_a_table(table, last);
+        let settled = agreed_params(&source).unwrap();
+        validate(&settled).unwrap();
+        assert_eq!(
+            returned(&settled, settled.entry()),
+            returned(&source, source.entry())
+        );
+        let body = settled.functions[super::FunctionId::at(1)].body().unwrap();
+        let uses = settled.use_counts();
+        let params = settled.values(settled.region(body).params);
+        let unread: Vec<_> = params.iter().map(|at| uses[at.index()] == 0).collect();
+        assert_eq!(unread, read, "{table} {last}");
     }
 }
