@@ -118,6 +118,16 @@ no longer computes those.
   second kept richards' 13% and cost interpreter 0.2%. A join takes its
   places from the first block before it that calls nothing, so the shape
   of code this common is chosen by measuring it.
+- **Making a write to a list wait until something reads the list, so that
+  an element written again at the same index is written once.** richards
+  changed by hand to write each task once, with its queues taken out
+  first, ran 10.9% fewer instructions, 8.7% of which came from taking the
+  queues out alone. In a scan of the suite's optimized Barb no other
+  program wrote and then read or wrote one index in one body, except
+  where `vacate` does so on purpose. A pass for it was removed before, in
+  8e2477329. It would need a second workload. Most of richards' distance
+  from C is elsewhere: with its queues linked through one list of packets
+  it runs 43% fewer instructions than with every write made once.
 - **Lifting every closed call into a constant.** It took numerals,
   `List.range(256)` and md5's table: mandelbrot's image grew 50% and its
   compile 30%. Lift only a chain that returns a structure, not a number,
