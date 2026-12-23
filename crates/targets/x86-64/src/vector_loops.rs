@@ -172,9 +172,9 @@ fn broadcasts(runs: &mut Vec<Range<usize>>, insts: &[Inst], packed: Range<usize>
         if let Inst::Packed {
             op: Packed::Broadcast(_),
             dst,
-            ..
+            src,
         } = insts[at]
-            && preserved(&insts[packed.clone()], at - packed.start, dst)
+            && preserved(&insts[packed.clone()], at - packed.start, dst, src)
         {
             runs.push(at..at + 1);
         }
@@ -196,8 +196,9 @@ fn broadcasts(runs: &mut Vec<Range<usize>>, insts: &[Inst], packed: Range<usize>
 }
 
 // Earlier instructions must not touch the destination. Later ones may
-// only read it. Positive also writes xmm10 as an implicit temporary.
-fn preserved(packed: &[Inst], at: usize, reg: Reg) -> bool {
+// only read it. None may write the source. Positive also writes xmm10 as
+// an implicit temporary.
+fn preserved(packed: &[Inst], at: usize, reg: Reg, from: Reg) -> bool {
     reg != Reg::Xmm10
         && packed.iter().enumerate().all(|(i, inst)| match *inst {
             Inst::Packed {
@@ -206,6 +207,7 @@ fn preserved(packed: &[Inst], at: usize, reg: Reg) -> bool {
             } => true,
             Inst::Packed { op, dst, src } if i != at => {
                 dst != reg
+                    && dst != from
                     && (i > at
                         || (src != reg && !matches!(op, Packed::Float(_, left) if left == reg)))
             }
@@ -286,28 +288,30 @@ mod tests {
 
     #[test]
     fn folds_the_right_load_and_clears_only_after_the_branch() {
-        let body = counted_loop(Reg::Rdx, Reg::Xmm0, false);
-        assert!(matches!(
-            body.as_slice(),
-            [
-                Inst::Packed {
-                    op: Packed::FloatMemory(Float { operation: Sub, .. }, ..),
-                    dst: Reg::Xmm0,
-                    src: Reg::Xmm1,
-                },
-                Inst::Packed {
-                    op: Packed::StoreFloats(..),
-                    ..
-                },
-                Inst::AluImmediate { .. },
-                Inst::Alu { .. },
-                Inst::Jump { .. },
-                Inst::Bytes {
-                    op: ByteVector::ZeroUpper,
-                    ..
-                }
-            ]
-        ));
+        for source in [Reg::Rdx, Reg::Xmm2] {
+            let body = counted_loop(source, Reg::Xmm0, false);
+            assert!(matches!(
+                body.as_slice(),
+                [
+                    Inst::Packed {
+                        op: Packed::FloatMemory(Float { operation: Sub, .. }, ..),
+                        dst: Reg::Xmm0,
+                        src: Reg::Xmm1,
+                    },
+                    Inst::Packed {
+                        op: Packed::StoreFloats(..),
+                        ..
+                    },
+                    Inst::AluImmediate { .. },
+                    Inst::Alu { .. },
+                    Inst::Jump { .. },
+                    Inst::Bytes {
+                        op: ByteVector::ZeroUpper,
+                        ..
+                    }
+                ]
+            ));
+        }
     }
 
     #[test]
@@ -323,15 +327,17 @@ mod tests {
     }
 
     #[test]
-    fn repeats_an_overwritten_broadcast() {
-        let body = counted_loop(Reg::Rdx, Reg::Xmm1, false);
-        assert!(matches!(
-            body[1],
-            Inst::Packed {
-                op: Packed::Broadcast(_),
-                ..
-            }
-        ));
+    fn repeats_a_broadcast_whose_register_or_source_is_overwritten() {
+        for (source, result) in [(Reg::Rdx, Reg::Xmm1), (Reg::Xmm0, Reg::Xmm0)] {
+            let body = counted_loop(source, result, false);
+            assert!(matches!(
+                body[1],
+                Inst::Packed {
+                    op: Packed::Broadcast(_),
+                    ..
+                }
+            ));
+        }
     }
 
     #[test]
