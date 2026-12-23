@@ -3327,6 +3327,69 @@ fn a_length_less_a_number_is_below_the_length() {
     }
 }
 
+/// The number a remainder by `size` is taken by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Divisor {
+    Size,
+    LowBits,
+    Another,
+}
+
+/// Whether `at` modulo a divisor is below `size`, asked as `asked` does.
+fn remainder_within(asked: Relation, at: u64, size: u64, by: Divisor) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let whole = unknown(b, Class::Word, size);
+        let divisor = match by {
+            Divisor::Size => b.fit_word(Class::fixed(12), whole),
+            Divisor::LowBits => b.convert(Class::fixed(8), whole),
+            Divisor::Another => unknown(b, Class::fixed(12), size),
+        };
+        let at = unknown(b, Class::fixed(12), at);
+        let at = b.binary_at(Class::fixed(12), Binary::Mod, at, divisor);
+        let answer = if asked == Relation::Less {
+            b.compare(Relation::Less, at, whole)
+        } else {
+            let left = b.binary_at(Class::Word, Binary::Monus, whole, at);
+            let zero = b.constant(Class::Word, 0);
+            b.compare(Relation::Equal, left, zero)
+        };
+        b.ret(&[answer]);
+    });
+    p
+}
+
+/// A remainder is below its divisor but where that is 0, so whether it is
+/// asks nothing of the remainder. A size cut to its low bits, as 256 is to
+/// 0, is another divisor.
+#[test]
+fn a_remainder_is_below_its_divisor_unless_that_is_zero() {
+    for asked in [Relation::Less, Relation::Equal] {
+        for (at, size) in [(7, 0), (7, 5), (3, 5), (0, 1), (300, 256), (3, 256)] {
+            for by in [Divisor::Size, Divisor::LowBits, Divisor::Another] {
+                let source = remainder_within(asked, at, size, by);
+                let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+                let held = super::prune::prune(&held);
+                assert_eq!(returns(&held), returns(&source), "{at} {size} {by:?}");
+                let divides = count(&held, |op| {
+                    matches!(
+                        op,
+                        Op::Binary {
+                            op: Binary::Mod,
+                            ..
+                        }
+                    )
+                });
+                assert_eq!(
+                    divides,
+                    usize::from(by != Divisor::Size),
+                    "{at} {size} {by:?}"
+                );
+            }
+        }
+    }
+}
+
 /// The word `asked` answers where `guard` holds, and seven where not.
 fn under(
     b: &mut super::Builder,
