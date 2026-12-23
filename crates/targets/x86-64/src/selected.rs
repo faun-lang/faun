@@ -799,9 +799,12 @@ mod tests {
     fn call_spills_before_and_reloads_after() {
         let (mut program, main) = Program::new("main");
         let helper = program.declare("helper", &[], &[Class::Word]);
+        // Calling itself, it may write every register a call may.
         program.define(helper, |builder, _| {
-            let result = builder.constant(Class::Word, 3);
-            builder.ret(&[result]);
+            let result = builder.call_one(helper, &[]);
+            let three = builder.constant(Class::Word, 3);
+            let sum = builder.binary(Binary::Add, result, three);
+            builder.ret(&[sum]);
         });
         // More values are live across the call than a call leaves registers
         // for, so some wait in memory.

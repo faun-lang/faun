@@ -76,6 +76,7 @@ fn inst(
         specs: spec_range,
         scratch: RegSet::EMPTY,
         clobbers,
+        calls: None,
     });
     code.order.push(id);
     id
