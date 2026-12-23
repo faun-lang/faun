@@ -4,6 +4,7 @@ use crate::Operation::{Equals, LessThan};
 use crate::rules::{self, Step::Done};
 use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, Local, Program, Range, walk};
 
+use super::locals::Locals;
 use super::{BinaryCall, MatchStep, Matching, Rewrite, Scope, rebuilt};
 
 #[derive(Clone, Copy)]
@@ -27,12 +28,17 @@ struct Equality {
 }
 
 impl Rewrite<'_> {
-    fn match_rule<'l>(&mut self, scope: &mut Scope, site: &Matching<'l>) -> Option<MatchStep<'l>> {
-        if let Some(step) = self.selected(scope, site) {
+    fn match_rule(
+        &mut self,
+        scope: &mut Scope,
+        locals: &mut Locals,
+        site: &Matching,
+    ) -> Option<MatchStep> {
+        if let Some(step) = self.selected(scope, locals, site) {
             return Some(step);
         }
         if self.rules.evaluates()
-            && let Some(step) = self.evaluated_match(scope, site)
+            && let Some(step) = self.evaluated_match(scope, locals, site)
         {
             return Some(step);
         }
@@ -44,7 +50,7 @@ impl Rewrite<'_> {
             return Some(step);
         }
         if self.rules.reads_through() {
-            self.through_built(scope, site)
+            self.through_built(scope, locals, site)
         } else {
             None
         }
@@ -90,12 +96,12 @@ fn turned(map: &[(CtorId, CtorId)], tag: CtorId) -> Option<CtorId> {
 
 impl Tags {
     /// The same questions, of the locals `locals` gives for each level.
-    fn renamed(&self, locals: &[Atom]) -> Self {
+    fn renamed(&self, locals: &Locals) -> Self {
         match self {
             Self::Leaf(tag) => Self::Leaf(*tag),
-            Self::Same(atom) => Self::Same(locals[atom.0.index()]),
+            Self::Same(atom) => Self::Same(locals.read(*atom)),
             Self::Split(on, branches) => Self::Split(
-                locals[on.0.index()],
+                locals.read(*on),
                 branches
                     .iter()
                     .map(|(ctor, tree)| (*ctor, tree.renamed(locals)))
@@ -209,38 +215,39 @@ impl Rewrite<'_> {
         scrutinee: Atom,
         first: Range,
         second: Range,
-        locals: &[Atom],
+        locals: &mut Locals,
         scope: &mut Scope,
     ) -> Atom {
+        let scrutinee = locals.read(scrutinee);
         let second: Vec<_> = self.program.arms(second).to_vec();
         let mut found = vec![];
         for at in first.range() {
             let arm = self.program.terms.arm(at);
             let fields = self.program.fields(arm.ctor).len();
-            let mut inner = locals.to_vec();
-            inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
+            let outer = locals.mark();
+            locals.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
             self.written.truncate(scope.level);
             let body = self.body_with(scope.level + fields, |rewrite, arm_scope| {
                 for at in arm.body.bindings.range() {
                     let binding = rewrite.program.terms.binding(at);
-                    let value = rewrite.expr(binding, &inner, arm_scope);
-                    inner.push(value);
+                    let value = rewrite.expr(binding, locals, arm_scope);
+                    locals.push(value);
                 }
                 let Expr::Con(ctor, built) = rewrite.program.expr(arm.body.tail) else {
                     unreachable!("every arm was seen to build a constructor");
                 };
-                let built = rewrite.args(built, &inner);
+                let built = rewrite.args(built, locals);
                 let next = second
                     .iter()
                     .find(|arm| arm.ctor == ctor)
                     .expect("every constructor built has an arm");
                 // Nothing reads the first match's answer, so its level may
                 // stand for anything.
-                let mut going = locals.to_vec();
-                going.push(locals[scrutinee.0.index()]);
-                going.extend(built);
-                rewrite.into(next.body, going, arm_scope)
+                locals.restore(outer);
+                locals.push(scrutinee);
+                rewrite.arm_into(next.body, locals, built, arm_scope)
             });
+            locals.restore(outer);
             found.push(Arm {
                 ctor: arm.ctor,
                 body,
@@ -248,7 +255,7 @@ impl Rewrite<'_> {
         }
         self.written.truncate(scope.level);
         let arms = self.program.terms.store_arms(&found);
-        self.push(Expr::Match(locals[scrutinee.0.index()], arms), scope)
+        self.push(Expr::Match(scrutinee, arms), scope)
     }
 
     /// A match as the walk writes it: the expression it is rebuilt as, or
@@ -258,17 +265,16 @@ impl Rewrite<'_> {
         id: ExprId,
         value: Atom,
         arms: Range,
-        locals: &[Atom],
+        locals: &mut Locals,
         scope: &mut Scope,
     ) -> Result<Expr, Atom> {
-        let scrutinee = locals[value.0.index()];
+        let scrutinee = locals.read(value);
         let site = Matching {
             id,
             scrutinee,
             arms,
-            locals,
         };
-        if let Ok(result) = rules::rewrite(site, |s| self.match_rule(scope, s)) {
+        if let Ok(result) = rules::rewrite(site, |s| self.match_rule(scope, locals, s)) {
             return Err(result);
         }
         match self.matching(value, arms, locals, scope) {
@@ -285,7 +291,12 @@ impl Rewrite<'_> {
     /// The arm a match takes where its scrutinee was written as one
     /// constructor or as a known value, taken where the match stands: its
     /// fields are the atoms that built it, or known values of their own.
-    fn selected<'l>(&mut self, scope: &mut Scope, site: &Matching<'l>) -> Option<MatchStep<'l>> {
+    fn selected(
+        &mut self,
+        scope: &mut Scope,
+        locals: &mut Locals,
+        site: &Matching,
+    ) -> Option<MatchStep> {
         let (ctor, fields) = match self.written_as(site.scrutinee)? {
             Expr::Con(ctor, fields) => (ctor, self.program.atoms(fields).to_vec()),
             // Rereading takes apart no known value but one an arm it reads
@@ -303,8 +314,7 @@ impl Rewrite<'_> {
             .arms(site.arms)
             .iter()
             .find(|arm| arm.ctor == ctor)?;
-        let inner = [site.locals, &fields].concat();
-        Some(Done(self.into(arm.body, inner, scope)))
+        Some(Done(self.arm_into(arm.body, locals, fields, scope)))
     }
 
     /// A match turning tags into tags, on a local another match wrote out of
@@ -314,7 +324,7 @@ impl Rewrite<'_> {
     /// what a branch on it says of `a` and `b` is seen by range analysis.
     /// Nothing is copied but tags, and a question whose answers agree, or
     /// that answers with what it asked about, is not asked at all.
-    fn composed<'l>(&mut self, scope: &mut Scope, site: &Matching<'l>) -> Option<MatchStep<'l>> {
+    fn composed(&mut self, scope: &mut Scope, site: &Matching) -> Option<MatchStep> {
         let inner = self.tag_tree(self.wrote(site.scrutinee)?, TAG_TREE_LEAVES)?;
         let outer = self.tag_map(site.arms)?;
         let mapped = inner.mapped(&|tag| turned(&outer, tag))?;
@@ -326,11 +336,7 @@ impl Rewrite<'_> {
     /// does: that match again, each arm evaluating what it did and
     /// answering with the tags this one turns its answer into. The first
     /// match is left for cleanup, nothing reading it any more.
-    fn composed_within<'l>(
-        &mut self,
-        scope: &mut Scope,
-        site: &Matching<'l>,
-    ) -> Option<MatchStep<'l>> {
+    fn composed_within(&mut self, scope: &mut Scope, site: &Matching) -> Option<MatchStep> {
         let level = site.scrutinee.0.index();
         let Expr::Match(on, inner) = self.written_as(site.scrutinee)? else {
             return None;
@@ -350,13 +356,13 @@ impl Rewrite<'_> {
             let fields = self.program.fields(arm.ctor).len();
             // What the arm read from outside it is where it was, and it
             // began at the level its match was written at.
-            let mut locals: Vec<_> = (0..level).map(|at| Atom(Local::at(at))).collect();
+            let mut locals = Locals::themselves(level);
             locals.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
             self.written.truncate(scope.level);
             let body = self.body_with(scope.level + fields, |rewrite, arm_scope| {
                 for at in arm.body.bindings.range() {
                     let binding = rewrite.program.terms.binding(at);
-                    let value = rewrite.expr(binding, &locals, arm_scope);
+                    let value = rewrite.expr(binding, &mut locals, arm_scope);
                     locals.push(value);
                 }
                 rewrite.emit_tags(tree.renamed(&locals).collapsed(), arm_scope)
@@ -392,11 +398,12 @@ impl Rewrite<'_> {
     /// value of bare tags, such as a `Bool`, or through one value in the
     /// only wrapper its type has, such as a `U64`: neither costs anything
     /// to build.
-    fn through_built<'l>(
+    fn through_built(
         &mut self,
         scope: &mut Scope,
-        site: &Matching<'l>,
-    ) -> Option<MatchStep<'l>> {
+        locals: &mut Locals,
+        site: &Matching,
+    ) -> Option<MatchStep> {
         let level = site.scrutinee.0.index();
         let Expr::Match(on, inner) = self.written_as(site.scrutinee)? else {
             return None;
@@ -422,7 +429,7 @@ impl Rewrite<'_> {
         {
             return None;
         }
-        let repeated = self.repeated(&builds.reached, site.locals.len());
+        let repeated = self.repeated(&builds.reached, locals.len());
         if repeated.len() > COPIED {
             return None;
         }
@@ -434,8 +441,8 @@ impl Rewrite<'_> {
         }
         // What the arms read from outside them is where it was, below the
         // level the other match was written at.
-        let locals: Vec<_> = (0..level).map(|at| Atom(Local::at(at))).collect();
-        let answer = self.matched_into(on, inner, &locals, &outer, site.locals, scope);
+        let mut inner_locals = Locals::themselves(level);
+        let answer = self.matched_into(on, inner, &mut inner_locals, &outer, locals, scope);
         Some(Done(answer))
     }
 
@@ -587,20 +594,21 @@ impl Rewrite<'_> {
         &mut self,
         on: Atom,
         arms: Range,
-        locals: &[Atom],
+        locals: &mut Locals,
         outer: &[Arm],
-        site: &[Atom],
+        site: &mut Locals,
         scope: &mut Scope,
     ) -> Atom {
         let mut found = vec![];
         for arm in self.program.arms(arms).to_vec() {
             let fields = self.program.fields(arm.ctor).len();
-            let mut inner = locals.to_vec();
-            inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
+            let before = locals.mark();
+            locals.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
             self.written.truncate(scope.level);
             let body = self.body_with(scope.level + fields, |rewrite, arm_scope| {
-                rewrite.built_into(arm.body, inner, outer, site, arm_scope)
+                rewrite.built_into(arm.body, locals, outer, site, arm_scope)
             });
+            locals.restore(before);
             found.push(Arm {
                 ctor: arm.ctor,
                 body,
@@ -608,7 +616,7 @@ impl Rewrite<'_> {
         }
         self.written.truncate(scope.level);
         let arms = self.program.terms.store_arms(&found);
-        self.push(Expr::Match(locals[on.0.index()], arms), scope)
+        self.push(Expr::Match(locals.read(on), arms), scope)
     }
 
     /// `body`, going on where it builds to the arm of `outer` for what it
@@ -616,18 +624,18 @@ impl Rewrite<'_> {
     fn built_into(
         &mut self,
         body: Body,
-        mut locals: Vec<Atom>,
+        locals: &mut Locals,
         outer: &[Arm],
-        site: &[Atom],
+        site: &mut Locals,
         scope: &mut Scope,
     ) -> Atom {
         for at in body.bindings.range() {
             let binding = self.program.terms.binding(at);
-            let value = self.expr(binding, &locals, scope);
+            let value = self.expr(binding, locals, scope);
             locals.push(value);
         }
         let (ctor, built) = match self.program.expr(body.tail) {
-            Expr::Con(ctor, built) => (ctor, self.args(built, &locals)),
+            Expr::Con(ctor, built) => (ctor, self.args(built, locals)),
             Expr::Static(value) => {
                 let (ctor, fields) = self
                     .known_fields(value)
@@ -639,7 +647,7 @@ impl Rewrite<'_> {
                 (ctor, built)
             }
             Expr::Match(on, arms) => {
-                return self.matched_into(on, arms, &locals, outer, site, scope);
+                return self.matched_into(on, arms, locals, outer, site, scope);
             }
             Expr::Atom(_) | Expr::Call(..) => unreachable!("every arm was seen to build"),
         };
@@ -648,7 +656,7 @@ impl Rewrite<'_> {
             .find(|arm| arm.ctor == ctor)
             .expect("every constructor built has an arm");
         let outer = std::mem::replace(&mut self.reading_through, true);
-        let result = self.into(next.body, [site, &built].concat(), scope);
+        let result = self.arm_into(next.body, site, built, scope);
         self.reading_through = outer;
         result
     }
@@ -908,9 +916,15 @@ impl Rewrite<'_> {
     /// Rebuild a match's arms: as a match, as the one arm every arm is, or
     /// as its scrutinee where every arm puts back the constructor it took
     /// apart.
-    fn matching(&mut self, value: Atom, arms: Range, locals: &[Atom], scope: &Scope) -> Matched {
+    fn matching(
+        &mut self,
+        value: Atom,
+        arms: Range,
+        locals: &mut Locals,
+        scope: &Scope,
+    ) -> Matched {
         let mut found = vec![];
-        let scrutinee = locals[value.0.index()];
+        let scrutinee = locals.read(value);
         for at in arms.range() {
             let arm = self.program.terms.arm(at);
             let fields = self.program.fields(arm.ctor).len();
@@ -918,14 +932,15 @@ impl Rewrite<'_> {
             let taken: Vec<_> = (0..fields)
                 .map(|at| shared[at].unwrap_or_else(|| Atom(Local::at(scope.level + at))))
                 .collect();
-            let mut inner = locals.to_vec();
-            inner.extend(&taken);
+            let outer = locals.mark();
+            locals.extend(taken.iter().copied());
             // A sibling arm's bindings may have taken this arm's fields'
             // levels, and what wrote them is not what this arm binds.
             self.written.truncate(scope.level);
             let body = self.known_as(scrutinee, arm.ctor, &taken, |rewrite| {
-                rewrite.body(arm.body, inner, scope.level + fields)
+                rewrite.body(arm.body, locals, scope.level + fields)
             });
+            locals.restore(outer);
             found.push(Arm {
                 ctor: arm.ctor,
                 body,
@@ -945,7 +960,7 @@ impl Rewrite<'_> {
             return Matched::Same(first.body);
         }
         let arms = self.program.terms.store_arms(&found);
-        Matched::Rebuilt(Expr::Match(locals[value.0.index()], arms))
+        Matched::Rebuilt(Expr::Match(scrutinee, arms))
     }
 }
 
