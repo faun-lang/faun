@@ -5,8 +5,9 @@ use super::{
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
-use crate::diagnostic::{Advised, Rewrite};
-use crate::spelling::closest;
+use crate::check::unimported::constructor_names;
+use crate::diagnostic::{Advised, Message, Rewrite};
+use crate::spelling::{self, closest};
 use crate::unimported::UnimportedConstructor;
 use faun_diagnostics::calls::{
     self, Called, ExtraArgument, FieldReader, MissingArguments, WrongArgument,
@@ -567,10 +568,8 @@ impl Checker<'_> {
                 return self.not_imported(ModuleSite { module, span }, unimported);
             }
             Some(MissingConstructor::Undeclared { owner, tag }) => {
-                let error =
-                    constructors::unknown(self.symbols.spelling(owner), self.symbols.text(tag));
-                return error
-                    .did_you_mean(self.similar_constructor(module, owner, tag))
+                return self
+                    .undeclared_constructor(module, owner, tag)
                     .at(module, span);
             }
             None => {}
@@ -655,26 +654,33 @@ impl Checker<'_> {
         if let Some(unimported) = self.unimported_constructor(module, owner, tag) {
             return Some(MissingConstructor::Unimported(unimported));
         }
-        let declared = &self.declaration(owner)?.constructors;
+        let declared = self.declaration(owner)?;
         let spelled = self.symbols.text(tag);
-        let missing = !declared.is_empty()
-            && declared
-                .iter()
-                .all(|constructor| self.symbols.spelling(constructor.name) != spelled);
+        let missing = !declared.constructors.is_empty()
+            && constructor_names(declared).all(|name| self.symbols.spelling(name) != spelled);
         missing.then_some(MissingConstructor::Undeclared { owner, tag })
+    }
+
+    fn undeclared_constructor(&self, module: ModuleId, owner: Symbol, tag: Symbol) -> Message {
+        let error = constructors::unknown(self.symbols.spelling(owner), self.symbols.text(tag));
+        match self.similar_constructor(module, owner, tag) {
+            Some(similar) => error.did_you_mean(Some(similar)),
+            None => self.name_constructors(error, module, owner),
+        }
     }
 
     /// Suggest only what the module can name: a type may keep its constructors
     /// to itself.
     fn similar_constructor(&self, module: ModuleId, owner: Symbol, tag: Symbol) -> Option<&str> {
         let visible = &self.program.visible_constructors[&module];
-        let constructors = self
-            .declaration(owner)?
-            .constructors
-            .iter()
-            .filter(|constructor| visible.contains(&constructor.name))
-            .map(|constructor| self.symbols.spelling(constructor.name));
-        closest(self.symbols.text(tag), constructors)
+        let constructors: Vec<&str> = constructor_names(self.declaration(owner)?)
+            .filter(|name| visible.contains(name))
+            .map(|name| self.symbols.spelling(name))
+            .collect();
+        let written = self.symbols.text(tag);
+        spelling::familiar_constructor(written)
+            .filter(|familiar| constructors.contains(familiar))
+            .or_else(|| closest(written, constructors))
     }
 
     pub(super) fn declaration(&self, owner: Symbol) -> Option<&n::Data> {

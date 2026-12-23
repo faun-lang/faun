@@ -1,0 +1,8 @@
+error: constructor `Str` is private to `std`
+ --> a_library_s_private_constructor_is_not_exported_by_the_reader.fn:2:7
+  |
+2 | bytes(Str(units)) -> units
+  |       ^^^^^^^^^^
+  |
+  = note: `std` exports `Str` without its constructors
+  = help: use a method of `Str`

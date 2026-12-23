@@ -52,6 +52,18 @@ pub(crate) fn familiar_type(name: &str) -> Option<&'static str> {
     })
 }
 
+/// Faun's constructor for what other languages call `name`.
+pub(crate) fn familiar_constructor(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Err" | "Failure" | "Left" => "Error",
+        "Some" | "Just" | "Success" | "Right" => "Ok",
+        "Less" => "Lt",
+        "Equal" => "Eq",
+        "Greater" => "Gt",
+        _ => return None,
+    })
+}
+
 /// The one of `methods` that other languages call `name`.
 pub(crate) fn familiar<'a>(
     name: &str,

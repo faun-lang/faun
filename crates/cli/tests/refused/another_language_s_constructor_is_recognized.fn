@@ -1,0 +1,4 @@
+halved : Nat -> Result(Nat, Str)
+halved(0) -> Err("nothing to halve")
+halved(1) -> Fail("odd")
+halved(n) -> Some(n / 2)
