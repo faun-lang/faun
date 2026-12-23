@@ -1754,6 +1754,33 @@ fn folds_a_number_past_an_index_into_the_offset_of_its_element() {
     assert_eq!(addresses, 1);
 }
 
+/// The element at an index narrower than a word and the one past it are
+/// read from one address, as nothing widens the index for either.
+#[test]
+fn reads_past_a_narrow_index_from_its_own_address() {
+    let narrow = Class::Bounded(Bounds::at(7)).down_to_zero();
+    let (mut p, main) =
+        test_support::program_with_params("main", &[("list", Class::Word), ("at", narrow)]);
+    p.bind_layout(super::Layout { word_bits: 64 })
+        .expect("a layout the program allows");
+    p.define(main, |b, args| {
+        let one = b.constant(Class::Word, 1);
+        let next = b.binary_at(Class::Word, Binary::Add, args[1], one);
+        let elements = [args[1], next].map(|index| {
+            let bytes = b.shift(Class::Word, super::Direction::Up, index, 2);
+            let place = b.binary(Binary::Add, args[0], bytes);
+            let address = b.convert(Class::Address, place);
+            b.load(super::Width::Bits32, address, super::Offset::Bytes(24))
+        });
+        let sum = b.binary_at(Class::Word, Binary::Add, elements[0], elements[1]);
+        b.ret(&[sum]);
+    });
+    validate(&p).unwrap();
+    let held = optimize(&p);
+    validate(&held).unwrap();
+    assert_eq!(count(&held, |op| matches!(op, Op::Shift { .. })), 1);
+}
+
 #[test]
 fn keeps_an_index_whose_element_is_before_the_address() {
     let (offsets, _) = element_offsets(&[-7], false);

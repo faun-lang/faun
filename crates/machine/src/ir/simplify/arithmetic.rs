@@ -580,12 +580,6 @@ impl Simplify<'_> {
 
     /// The address of the element at `index` from `base`.
     fn element(b: &mut Builder, base: ValueId, index: ValueId, scale: Scale) -> ValueId {
-        // A sum reads a narrower index as it is.
-        let index = if b.class(index) == Class::Word || matches!(scale, Scale::Bytes) {
-            index
-        } else {
-            b.convert(Class::Word, index)
-        };
         let scaled = scale.of(b, index);
         let class = match b.class(base) {
             Class::Address => Class::Address,
