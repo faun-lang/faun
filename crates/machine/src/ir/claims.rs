@@ -56,7 +56,7 @@ pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Pr
         };
         let plan = regions(source, candidates, word_bits, heap);
         let tailed = super::tail::made_exits(source, &owned, &plan);
-        let (placed, planned) = place_planned(&tailed, &owned, plan, &maps);
+        let (placed, planned) = place_planned(&tailed, &owned, plan, &maps, word_bits);
         if planned.is_empty() {
             return placed;
         }
@@ -74,10 +74,14 @@ fn place_planned(
     owned: &[Vec<bool>],
     plan: Plan,
     maps: &super::reuse::Maps,
+    word_bits: u16,
 ) -> (Program, HashSet<FunctionId>) {
     let owned = owned.to_vec();
     let borrows = ownership::Borrows::of(source, &owned);
-    let unclaimed = ownership::Unclaimed::of(source, &owned, &borrows, immortal(source));
+    let numbers = numbers(source, word_bits);
+    let immortal = immortal(source).into_iter().zip(numbers);
+    let immortal = immortal.map(|(laid_out, number)| laid_out || number);
+    let unclaimed = ownership::Unclaimed::of(source, &owned, &borrows, immortal.collect());
     let placing = Placing {
         inactive: Inactive::of(source, &unclaimed),
         unclaimed,
@@ -664,9 +668,9 @@ impl Placing<'_> {
     }
 }
 
-/// Operations on immediate naturals do not need ownership changes.
-#[must_use]
-pub fn elide(source: &Program, word_bits: u16) -> Program {
+/// Which naturals are always numbers held in a word or laid out before the
+/// program runs, so that a claim to one counts nothing.
+fn numbers(source: &Program, word_bits: u16) -> Vec<bool> {
     let bits = natural_bits(source);
     let mut laid_out = vec![false; source.values_count()];
     for (id, _) in source.regions.iter_enumerated() {
@@ -682,10 +686,17 @@ pub fn elide(source: &Program, word_bits: u16) -> Program {
         bits[value.index()].is_some_and(|bits| bits < u32::from(word_bits))
             || laid_out[value.index()]
     };
+    (0..source.values_count())
+        .map(ValueId::at)
+        .map(|value| source.class(value) == Class::Natural && inert(value))
+        .collect()
+}
+
+/// Operations on immediate naturals do not need ownership changes.
+#[must_use]
+pub fn elide(source: &Program, word_bits: u16) -> Program {
     let mut pass = Elide {
-        drop: (0..source.values_count())
-            .map(|at| source.class(ValueId::at(at)) == Class::Natural && inert(ValueId::at(at)))
-            .collect(),
+        drop: numbers(source, word_bits),
     };
     super::rewrite::rebuild(source, &mut pass)
 }

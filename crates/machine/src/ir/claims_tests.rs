@@ -466,3 +466,74 @@ fn a_repeated_loop_result_moves_one_claim_and_acquires_the_other() {
     assert_eq!(counted(&placed), (1, 2));
     assert_eq!(returned(&placed, placed.entry()), [14u8.into()]);
 }
+
+/// A function reading a natural from the list it borrows, or a constant
+/// where the list is empty, and adding one to it or, where `kept`,
+/// returning it.
+fn define_read(p: &mut Program, read: super::FunctionId, kept: bool) {
+    let shape = p.shape(&[Class::Natural]);
+    p.define(read, |b, params| {
+        let zero = b.constant(Class::Word, 0);
+        let some = b.compare(Relation::Less, zero, params[2]);
+        let found = b.if_(
+            some,
+            &[Class::Natural],
+            |b| {
+                let at = BufferPosition::new(params[0], params[1]);
+                let natural = b.buffer_field(Class::Natural, shape, at, 0);
+                b.yield_(&[natural]);
+            },
+            |b| {
+                let nothing = b.constant(Class::Natural, 0);
+                b.yield_(&[nothing]);
+            },
+        )[0];
+        let answer = if kept {
+            found
+        } else {
+            let one = b.constant(Class::Natural, 1);
+            b.binary(Binary::Add, found, one)
+        };
+        b.ret(&[answer]);
+    });
+}
+
+/// How many claims and releases that function takes, called twice with a
+/// list of a natural no word holds.
+fn natural_read(kept: bool) -> (usize, usize) {
+    let (mut p, main) = test_support::program("main");
+    let list = [Class::Buffer(BUFFERS), Class::Word, Class::Word];
+    let read = p.declare("read", &list, &[Class::Natural]);
+    define_read(&mut p, read, kept);
+    p.define(main, |b, _| {
+        let shape = b.shape(&[Class::Natural]);
+        let [zero, one] = [0, 1].map(|n| b.constant(Class::Word, n));
+        let large = b.constant(Class::Natural, u64::MAX);
+        let large = b.binary(Binary::Mul, large, large);
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let [held, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[large]);
+        let twice = [0; 2].map(|_| b.call(read, &[held, start, one])[0]);
+        let same = b.compare(Relation::Equal, twice[0], twice[1]);
+        b.ret(&[same]);
+    });
+    validate(&p).unwrap();
+    let heap = super::natural::Heap::Requested { first_bytes: 1024 };
+    let placed = place(&p, 64, heap);
+    validate(&placed).unwrap();
+    assert_eq!(returned(&placed, placed.entry()), [1u8.into()]);
+    let body = placed.function(read).body().unwrap();
+    let count = |wanted: fn(&Op) -> bool| placed.every(body).filter(|op| wanted(op)).count();
+    (
+        count(|op| matches!(op, Op::Claim { .. })),
+        count(|op| matches!(op, Op::Release { .. })),
+    )
+}
+
+/// A list lends the naturals read from it as it lends what it holds by
+/// address, on through a branch whose other arm answers a number; one that
+/// outlives the reading is claimed.
+#[test]
+fn borrows_a_natural_from_a_borrowed_list() {
+    assert_eq!(natural_read(false), (0, 0));
+    assert_eq!(natural_read(true), (1, 0));
+}

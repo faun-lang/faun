@@ -342,22 +342,21 @@ fn a_term_that_grows_with_the_total_keeps_exact_addition() {
     assert_eq!(ran.stdout, reference.written);
 }
 
-/// The sum consumes both naturals, and neither needs releasing where both
-/// are small: each release is in the branch the sum takes where one is not,
-/// and tests no tag where both are small. The claim taken on the number
-/// read from the list is before the sum and stays where it was.
+/// The list lends the sum its number, which needs no claim. The sum consumes
+/// the total, which needs no release where both are small: that is in the
+/// branch the sum takes where one is not, and tests no tag otherwise.
 #[test]
 fn natural_sum_releases_what_it_consumed_only_where_it_called() {
     let emitted = summed();
     let total = emitted.function("total");
     assert_eq!(
         total.count_in_loops(Pattern::CallPrefix("nat.release")),
-        2,
+        1,
         "{total:?}"
     );
     assert_eq!(
         total.count_within(Pattern::CallPrefix("nat.release"), Pattern::Call("nat.add")),
-        2,
+        1,
         "{total:?}"
     );
     assert_eq!(
