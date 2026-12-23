@@ -93,6 +93,7 @@ fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
         word_bits,
         constant_division_bits,
         software_division,
+        legalized: matches!(optimization, Optimization::Legalized { .. }),
         word: lowered_for.map_or_else(|| source.word(), super::WordWidth::new),
         uses,
         spare,
@@ -118,6 +119,9 @@ struct Simplify<'a> {
     constant_division_bits: u16,
     /// See [`crate::targets::Tuning::software_division`].
     software_division: bool,
+    /// Whether the program is past every pass that reads a value's bounds off
+    /// the comparisons it is under.
+    legalized: bool,
     /// The word whose classes the program reads at: see [`Program::word`].
     word: super::WordWidth,
     /// The target's word, known from lowering on, before a layout is.
@@ -212,6 +216,20 @@ impl rewrite::Pass for Simplify<'_> {
         {
             self.ordered = true;
             rebuild.stands_for(results[0], replacement);
+            return true;
+        }
+        if self.legalized
+            && let Op::Compare {
+                relation: Relation::Less,
+                left,
+                right,
+            } = op
+            && let Some(format) = self.wrote.clamped(rebuild.source(), left, right)
+        {
+            let [value, limit] = [left, right].map(|value| rebuild.value(value));
+            let reached = b.float_not_above(format, limit, value);
+            let zero = b.constant(Class::Word, 0);
+            rebuild.stands_for(results[0], b.compare(Relation::Equal, reached, zero));
             return true;
         }
         if let Op::Compare {

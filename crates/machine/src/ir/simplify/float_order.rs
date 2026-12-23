@@ -177,6 +177,50 @@ impl Wrote<'_> {
         matches!(self.op(rank.raw), Some(Op::Float { float, .. }) if float.format == rank.patterns.format)
     }
 
+    /// The format in which `value`'s pattern is below `limit` where the floats
+    /// they are of are, so that the comparison may read `value` where its
+    /// float is: the greater of an instruction's result and a number above
+    /// zero, or another number in its place. It is then a NaN or a pattern
+    /// with no sign.
+    pub(super) fn clamped(
+        &self,
+        source: &Program,
+        value: ValueId,
+        limit: ValueId,
+    ) -> Option<Format> {
+        let Choice { test, yes, no } = self.scalar_choice(source, value)?;
+        let (mut test, mut holds) = (test, true);
+        while let Some(Op::Compare {
+            relation: Relation::Equal,
+            left,
+            right,
+        }) = self.op(test)
+            && self.number(right) == Some(0)
+        {
+            (test, holds) = (left, !holds);
+        }
+        let Op::Compare {
+            relation: Relation::FloatNotAbove(format),
+            left: least,
+            right: raw,
+        } = self.op(test)?
+        else {
+            return None;
+        };
+        let patterns = Patterns::from_sign(1 << (format.bits() - 1))?;
+        let (kept, other) = if holds { (yes, no) } else { (no, yes) };
+        let is_positive = |value| {
+            let number = self.number(value);
+            number.is_some_and(|number| (1..=patterns.infinity).contains(&number))
+        };
+        (kept == raw
+            && self.float_result(Rank { patterns, raw })
+            && is_positive(least)
+            && is_positive(limit)
+            && self.number(other)? < patterns.sign)
+            .then_some(format)
+    }
+
     // Inlining can leave either the three-way order or just its
     // unsigned rank in a shared helper. Look through one call at each
     // level, without walking an arbitrary (possibly cyclic) call graph.
