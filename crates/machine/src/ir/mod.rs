@@ -89,6 +89,7 @@ mod guarded_naturals;
 mod high_products;
 mod hoist;
 mod inactive;
+mod index_sums;
 mod joined_loads;
 mod late_release;
 mod layout;
