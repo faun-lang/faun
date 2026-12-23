@@ -1,6 +1,8 @@
 use super::*;
 use crate::ir::test_support::{self, BUFFERS};
-use crate::ir::{BufferPosition, BufferSlice, Builder, Offset, Relation, Width, validate};
+use crate::ir::{
+    BufferPosition, BufferSlice, Builder, FunctionId, Offset, Relation, Width, validate,
+};
 
 #[derive(Clone, Copy, Debug)]
 enum Replacement {
@@ -705,4 +707,72 @@ fn managed_loop_replacement_requires_private_entry_and_back_edge() {
         );
         assert!(found.owned.is_empty());
     }
+}
+
+/// `grow`, which appends one word to its list on each of two iterations.
+fn declare_grow(program: &mut Program) -> FunctionId {
+    let word = Class::Word;
+    let list = [Class::Buffer(BUFFERS), word, word];
+    let grow = program.declare("grow", &list, &list);
+    program.define(grow, |b, list| {
+        let shape = b.shape(&[word]);
+        let [zero, one, two] = [0, 1, 2].map(|n| b.constant(word, n));
+        let state = [list[0], list[1], list[2], two];
+        let grown = b.loop_(&state, &[Class::Buffer(BUFFERS), word, word], |b, state| {
+            let &[buffer, start, len, left] = state else {
+                unreachable!("four parameters");
+            };
+            let sequence = BufferSlice::new(buffer, start, len);
+            let [buffer, start] = b.buffer_append(sequence, shape, &[left]);
+            let len = b.binary(Binary::Add, len, one);
+            let left = b.binary(Binary::Sub, left, one);
+            let done = b.compare(Relation::Equal, left, zero);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[buffer, start, len]),
+                |b| b.continue_(&[buffer, start, len, left]),
+            );
+        });
+        b.ret(&grown);
+    });
+    grow
+}
+
+/// A list built by a call to `grow`, then passed to it twice more through a
+/// function that ends in a tail call. Returns the sum of the lists' ends.
+fn grown_twice_through_a_tail_call() -> Program {
+    let (mut program, main) = test_support::program("main");
+    let word = Class::Word;
+    let list = [Class::Buffer(BUFFERS), word, word];
+    let grow = declare_grow(&mut program);
+    let forward = program.declare("forward", &list, &list);
+    program.define(forward, |b, list| b.tail_call(grow, list));
+    program.define(main, |b, _| {
+        let shape = b.shape(&[word]);
+        let zero = b.constant(word, 0);
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let base = b.call(grow, &[empty, zero, zero]);
+        let first = b.call(forward, &base);
+        let second = b.call(forward, &base);
+        let read_end = |b: &mut Builder, list: &[ValueId]| {
+            let one = b.constant(word, 1);
+            let before = b.binary(Binary::Sub, list[2], one);
+            let at = b.binary(Binary::Add, list[1], before);
+            b.buffer_field(word, shape, BufferPosition::new(list[0], at), 0)
+        };
+        let values = [&first, &second, &base].map(|list| read_end(b, list));
+        let sum = b.binary(Binary::Add, values[0], values[1]);
+        let sum = b.binary(Binary::Add, sum, values[2]);
+        b.ret(&[sum]);
+    });
+    program
+}
+
+#[test]
+fn list_passed_by_a_tail_call_may_not_be_empty() {
+    let program = grown_twice_through_a_tail_call();
+    validate(&program).unwrap();
+    let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+    assert_eq!(found.owned.len(), 1, "the loop copies a list it may share");
 }

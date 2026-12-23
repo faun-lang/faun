@@ -3,7 +3,7 @@
 //!
 //! A step then costs what it writes, not the whole list.
 
-use crate::support::{Counted, Package, run_counting_fuel};
+use crate::support::{Counted, MACHINES, Package, Ran, faun, run_counting_fuel};
 
 struct Measured {
     printed: String,
@@ -323,4 +323,44 @@ fn zip_reads_overlapping_slices_before_replacing_elements() {
         measure_fuel(&package, 6).printed,
         "[1, 3, 5, 7, 9] [2, 4, 6, 8] [0, 1, 2, 3, 4, 5]"
     );
+}
+
+#[test]
+fn appends_after_a_tail_call_keep_a_shared_list() {
+    // `fill` gets the empty list from one call and a shared one from another.
+    let package = Package::new(
+        "in-place-tail-call",
+        r#"
+        fill : (List(U64), U64) -> List(U64)
+        fill(out, n) if n == 0 then out
+        fill(out, n) if n % 7 == 3 then fill(out.append(n * 3), n - 1)
+        fill(out, n) -> fill(out.append(n), n - 1)
+
+        pick : (List(U64), U64) -> List(U64)
+        pick(xs, n) if n % 2 == 0 then fill(xs, n + 1)
+        pick(xs, n) if n > 100 then pick(xs, n / 3)
+        pick(xs, n) -> fill(xs, n)
+
+        main!(host) -> (
+          n = U64.wrap(host.args!().size() + 4)
+          base = fill([], n)
+          first = pick(base, n)
+          second = pick(base, n + 3)
+          host.println!("${base.sum()} ${first.sum()} ${second.sum()}")
+          host.exit!(0)
+        )
+    "#,
+    );
+    for target in MACHINES {
+        let Ran {
+            status,
+            stdout,
+            stderr,
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(
+            (status, stdout.trim()),
+            (Some(0), "21 42 72"),
+            "{target}: {stderr}"
+        );
+    }
 }

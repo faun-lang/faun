@@ -18,7 +18,7 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::ownership;
-use super::{Binary, Class, Exit, Op, Program, Range, RegionId, ShapeId, ValueId};
+use super::{Binary, Class, Exit, Op, Program, Range, RegionId, ShapeId, Terminator, ValueId};
 
 #[derive(Default)]
 pub(super) struct Unique {
@@ -93,10 +93,18 @@ fn always_empty(source: &Program) -> HashSet<ValueId> {
         .flat_map(|(_, results)| results.iter().copied())
         .collect();
     let mut passed: Vec<Option<Vec<bool>>> = vec![None; source.functions().len()];
-    for (op, _) in bodies().flat_map(|body| source.walk_within(body)) {
-        let Op::Call { function, args, .. } = *op else {
-            continue;
-        };
+    let calls = source.ops.iter().filter_map(|op| match *op {
+        Op::Call { function, args, .. } => Some((function, args)),
+        _ => None,
+    });
+    let tail_calls = source.regions.iter().filter_map(|region| {
+        let Terminator { exit, values } = region.terminator?;
+        match exit {
+            Exit::TailCall(function) => Some((function, values)),
+            _ => None,
+        }
+    });
+    for (function, args) in calls.chain(tail_calls) {
         let args = source.values(args);
         let each = passed[function.index()].get_or_insert_with(|| vec![true; args.len()]);
         for (empty, arg) in each.iter_mut().zip(args) {
@@ -418,7 +426,7 @@ impl<'a> Walk<'a> {
 
     fn leave(
         &mut self,
-        terminator: super::Terminator,
+        terminator: Terminator,
         site: Site,
         RegionContext { within, inside, .. }: RegionContext,
     ) {
