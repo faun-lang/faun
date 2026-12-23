@@ -88,6 +88,8 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
         "enumerate" => &["with_index"],
         "sort_by" | "sorted_by" => &["sort_on"],
         "sorted" => &["sort"],
+        "min_by" | "min_by_key" | "minimum_by" => &["min_on"],
+        "max_by" | "max_by_key" | "maximum_by" => &["max_on"],
         "has" | "includes" | "contains_key" | "has_key" | "elem" => &["contains"],
         "index_of" | "position" => &["find_index"],
         "foreach!" | "for_each!" => &["each!"],

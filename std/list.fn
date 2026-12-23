@@ -546,7 +546,8 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Returns the least element, or `Error(Empty)` when the list is empty.
   #
-  # Ties give the first of the least elements. See also `max` and `sort`.
+  # Ties give the first of the least elements. See also `min_on`, `max` and
+  # `sort`.
   min : List(a) -> Result(a, [Empty]) where Ordered(a)
   min([]) -> Error(Empty)
   min([head, *tail]) -> Ok(tail.fold(head, |least, value| (value < least).select(value, least)))
@@ -558,7 +559,8 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Returns the greatest element, or `Error(Empty)` when the list is empty.
   #
-  # Ties give the first of the greatest elements. See also `min`.
+  # Ties give the first of the greatest elements. See also `max_on` and
+  # `min`.
   max : List(a) -> Result(a, [Empty]) where Ordered(a)
   max([]) -> Error(Empty)
   max([head, *tail]) -> Ok(tail.fold(head, |most, value| (value > most).select(value, most)))
@@ -567,6 +569,42 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   expect [9, 2, 9].max() == Ok(9)
   expect [3, 4].keep_if(|n| n > 5).max() == Error(Empty)
+
+  # Returns the element whose key is least, or `Error(Empty)` when the list is
+  # empty.
+  #
+  # The function computes each element's key. Ties give the first of the
+  # elements with the least key. See also `max_on` and `sort_on`.
+  min_on : (List(a), a -> k) -> Result(a, [Empty]) where Ordered(k)
+  min_on([], _) -> Error(Empty)
+  min_on([head, *tail], key) -> (
+    (least, _) = tail.fold((head, key(head)), |(least, least_key), value| (
+      value_key = key(value)
+      if value_key < least_key then (value, value_key) else (least, least_key)
+    ))
+    Ok(least)
+  )
+  expect ["kiwi", "fig", "banana"].min_on(.size()) == Ok("fig")
+  expect ["fig", "kiwi", "yam"].min_on(.size()) == Ok("fig")
+  expect [].min_on(Str.size) == Error(Empty)
+
+  # Returns the element whose key is greatest, or `Error(Empty)` when the list
+  # is empty.
+  #
+  # The function computes each element's key. Ties give the first of the
+  # elements with the greatest key. See also `min_on`.
+  max_on : (List(a), a -> k) -> Result(a, [Empty]) where Ordered(k)
+  max_on([], _) -> Error(Empty)
+  max_on([head, *tail], key) -> (
+    (most, _) = tail.fold((head, key(head)), |(most, most_key), value| (
+      value_key = key(value)
+      if value_key > most_key then (value, value_key) else (most, most_key)
+    ))
+    Ok(most)
+  )
+  expect ["kiwi", "fig", "banana"].max_on(.size()) == Ok("banana")
+  expect [3, 9, 9].with_index().max_on(|(_, value)| value) == Ok((1, 9))
+  expect [].max_on(Str.size) == Error(Empty)
 
   # Calls an effectful function with each element, first to last.
   #
