@@ -32,7 +32,6 @@ source ─ syntax ──── tokens and a tree, as written
 | `examples` | programs, and libraries that are packages of their own                   |
 | `eval`     | the compiler measured against its own past ([method](../eval/README.md)) |
 | `site`     | the website, and its nightly history                                     |
-| `editors`  | the tree-sitter grammar                                                  |
 | `docs`     | [the notes](README.md)                                                   |
 
 Four ideas explain most of the design:

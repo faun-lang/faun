@@ -94,8 +94,6 @@ number in its test together. The tests are in `src/ebnf.rs` and `src/lex.rs`.
   splice that could contain a string would make strings nest.
   (`one_regular_expression_reads_every_string`)
 - **Size:** 10 keywords, 30 spellings of punctuation, 17 infix operators on 7
-  levels, 2 prefix operators, and 59 productions with 148 alternatives. The
-  editor grammar has 81 rules, 1 declared conflict and a scanner with no
-  state. (`keywords_are_the_listed_ten`,
-  `operators_and_their_levels_are_counted`,
-  `grammar_is_no_larger_than_pinned`, `tree_sitter_declares_one_conflict`)
+  levels, 2 prefix operators, and 59 productions with 148 alternatives.
+  (`keywords_are_the_listed_ten`, `operators_and_their_levels_are_counted`,
+  `grammar_is_no_larger_than_pinned`)

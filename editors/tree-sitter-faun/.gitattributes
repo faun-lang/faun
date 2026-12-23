@@ -1,5 +1,0 @@
-# Made by `tree-sitter generate` from grammar.js; `just check` fails if stale.
-src/parser.c linguist-generated
-src/grammar.json linguist-generated
-src/node-types.json linguist-generated
-src/tree_sitter/** linguist-generated
