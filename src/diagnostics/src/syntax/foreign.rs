@@ -487,6 +487,14 @@ pub fn copy_with_dots(dots: &str, written: Option<&str>) -> Message {
     }
 }
 
+/// `{*record, x: 1}`, as `written` with its `copied` part last.
+#[must_use]
+pub fn field_after_copy(copied: &str, written: Option<&str>) -> Message {
+    let written = written.unwrap_or("{…, *record}");
+    Message::new(format!("this record cannot have fields after `{copied}`"))
+        .help(format!("write it last: `{written}`"))
+}
+
 /// `{"key": value}` or `{1: value}`. `fields` is the record whose names are
 /// the keys, where they could be names.
 #[must_use]

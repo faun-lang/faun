@@ -18,7 +18,7 @@ impl<'a> Unexpected<'a> {
         is_short(text).then_some(text)
     }
 
-    fn span_of(&self, first: usize, last: usize) -> Option<Span> {
+    pub(crate) fn span_of(&self, first: usize, last: usize) -> Option<Span> {
         if first > last {
             return None;
         }

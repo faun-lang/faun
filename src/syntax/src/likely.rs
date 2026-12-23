@@ -493,18 +493,16 @@ impl Unexpected<'_> {
     fn value_mistake(&self, kind: Kind, open: Option<usize>) -> Option<SyntaxError> {
         let open_kind = open.map(|open| self.tokens[open].kind);
         let here = |message| SyntaxError::new(self.span(0, 0), message);
+        if open_kind == Some(Kind::LBrace)
+            && let Some(error) = self.record_mistake(kind, open?)
+        {
+            return Some(error);
+        }
         match kind {
             Kind::LBracket if self.follows_operand() && self.touches(-1) => {
                 Some(self.index_in_brackets())
             }
             Kind::Arrow if open_kind == Some(Kind::CallParen) => self.arrow_lambda(),
-            Kind::Bar if open_kind == Some(Kind::LBrace) => self.bar_in_braces().map(here),
-            Kind::Ident if open_kind == Some(Kind::LBrace) && self.text(0) == "with" => {
-                self.bar_in_braces().map(here)
-            }
-            Kind::Eq if open_kind == Some(Kind::LBrace) && self.kind(-1) == Some(Kind::Ident) => {
-                Some(here(self.field_with_equals()))
-            }
             Kind::Eq
                 if open_kind == Some(Kind::CallParen)
                     && self.name_bound_in_lambda(self.at).is_some() =>
@@ -523,13 +521,22 @@ impl Unexpected<'_> {
             Kind::Dot if self.kind(1) == Some(Kind::Dot) && self.expects("`*`") => {
                 self.copy_with_dots(open?)
             }
-            Kind::StrStart | Kind::Number | Kind::Char
-                if open_kind == Some(Kind::LBrace) && self.is_key() =>
-            {
-                self.record_with_keys(open?)
-            }
             Kind::LParen => self.spaced_call().map(here),
             _ => self.python_lambda().or_else(|| self.spaced_argument()),
+        }
+    }
+
+    fn record_mistake(&self, kind: Kind, open: usize) -> Option<SyntaxError> {
+        let here = |message| SyntaxError::new(self.span(0, 0), message);
+        match kind {
+            Kind::Bar => self.bar_in_braces().map(here),
+            Kind::Ident if self.text(0) == "with" => self.bar_in_braces().map(here),
+            Kind::Ident if self.kind(-1) == Some(Kind::Comma) => self.field_after_copy(open),
+            Kind::Eq if self.kind(-1) == Some(Kind::Ident) => Some(here(self.field_with_equals())),
+            Kind::StrStart | Kind::Number | Kind::Char if self.is_key() => {
+                self.record_with_keys(open)
+            }
+            _ => None,
         }
     }
 
@@ -866,6 +873,36 @@ impl Unexpected<'_> {
             self.span(0, isize::try_from(dots - 1).ok()?),
             foreign::copy_with_dots(&".".repeat(dots), written().as_deref()),
         ))
+    }
+
+    /// `{*record, x: 1}`, whose `x` is the token.
+    fn field_after_copy(&self, open: usize) -> Option<SyntaxError> {
+        let fields = |from: usize, to: usize| {
+            self.split(from, to, Kind::Comma)
+                .into_iter()
+                .filter(|(first, end)| first < end)
+        };
+        let (star, end) = fields(open + 1, self.at).next_back()?;
+        if self.kind_at(star) != Kind::Star {
+            return None;
+        }
+        let copied = self.span_of(star, end - 1)?;
+        let written = || {
+            let others = fields(open + 1, star).chain(fields(self.at, self.closing_of(open)?));
+            let mut written = others
+                .map(|(first, end)| self.code(first, end - 1))
+                .collect::<Option<Vec<_>>>()?;
+            // What a record pattern does not name has no name of its own.
+            written.push(if self.is_in_pattern(open) {
+                "*"
+            } else {
+                copied.text(self.source)
+            });
+            let written = format!("{{{}}}", written.join(", "));
+            is_short(&written).then_some(written)
+        };
+        let message = foreign::field_after_copy(copied.text(self.source), written().as_deref());
+        Some(SyntaxError::new(copied, message))
     }
 
     /// Whether the brackets at `open` are in a clause's parameters or bound by
