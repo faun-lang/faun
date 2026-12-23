@@ -2,7 +2,7 @@
 # that says which are ready, and requests to stop the program, each field's and
 # method's type spelled out.
 
-import std.host {Host, Stdin, WatchedStdin, Stdout, Reader, Line, LinesError, WriteError, Instant, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, ConnectingTcpStream, WatchedConnectingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Address, Datagram, Chunk, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, CloseError}
+import std.host {Host, Stdin, WatchedStdin, Stdout, Reader, Line, LinesError, WriteError, Instant, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, ConnectingTcpStream, WatchedConnectingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Address, Datagram, Chunk, BindError, AcceptError, ConnectError, ReceiveError, SendError, ReceiveDatagramError, SendDatagramError, WatchError, CloseError}
 
 host_listeners : Host -> Listeners
 host_listeners(host) -> host.listeners
@@ -154,10 +154,10 @@ watched_stream_close!(stream) -> stream.close!()
 datagrams_open! : (Datagrams, Address) => Result(UdpSocket, BindError)
 datagrams_open!(datagrams, address) -> datagrams.open!(address)
 
-socket_receive! : UdpSocket => Result(Datagram, ReceiveError)
-socket_receive!(socket) -> socket.receive!()
+socket_receive! : UdpSocket => Result(Datagram, ReceiveDatagramError)
+socket_receive!(socket) -> socket.receive!(512)
 
-socket_send! : (UdpSocket, Address, List(U8)) => Result({}, SendError)
+socket_send! : (UdpSocket, Address, List(U8)) => Result({}, SendDatagramError)
 socket_send!(socket, address, bytes) -> socket.send!(address, bytes)
 
 socket_address! : UdpSocket => Result(Address, [Other(Nat)])
@@ -172,10 +172,10 @@ socket_watch_with!(socket, watcher, key) -> socket.watch_with!(watcher, key)
 socket_close! : UdpSocket => Result({}, CloseError)
 socket_close!(socket) -> socket.close!()
 
-watched_socket_receive! : WatchedUdpSocket => Result(Datagram, [WouldWait, Reset, TimedOut, Other(Nat)])
-watched_socket_receive!(socket) -> socket.receive!()
+watched_socket_receive! : WatchedUdpSocket => Result(Datagram, [WouldWait, TooLong, Other(Nat)])
+watched_socket_receive!(socket) -> socket.receive!(512)
 
-watched_socket_send! : (WatchedUdpSocket, Address, List(U8)) => Result({}, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+watched_socket_send! : (WatchedUdpSocket, Address, List(U8)) => Result({}, [WouldWait, TooLong, Unreachable, Denied, Other(Nat)])
 watched_socket_send!(socket, address, bytes) -> socket.send!(address, bytes)
 
 watched_socket_address! : WatchedUdpSocket => Result(Address, [Other(Nat)])

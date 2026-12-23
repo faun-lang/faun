@@ -5,11 +5,11 @@
 # whose operations do and returns one whose operations return
 # `Error(WouldWait)` instead.
 
-import shared.types {Chunk, Address, Datagram, Change, Instant.*, CloseError, BindError, AcceptError, ConnectError, ReceiveError, SendError, LinesError, WatchError}
+import shared.types {Chunk, Address, Datagram, Change, Instant.*, CloseError, BindError, AcceptError, ConnectError, ReceiveError, SendError, ReceiveDatagramError, SendDatagramError, LinesError, WatchError}
 import shared.streams {filled, write_everything!, write_every_piece!}
 import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
 import system {clock!}
-import calls {Handle, Queue, WatchedStopRequests, number, outcome, is_passing, Transport.*, open_socket!, connect!, connect_error, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!: another!, bind_error, sockaddr, address_in, close_error, accept_blocking!, accept_nonblocking!, is_waiting, accepts_again, accept_error, send_error, longest_read, receive_error, open_watcher!, register!, watch_stops!, changes!}
+import calls {Handle, Queue, WatchedStopRequests, number, outcome, is_passing, Transport.*, open_socket!, connect!, connect_error, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!: another!, bind_error, sockaddr, address_in, close_error, accept_blocking!, accept_nonblocking!, is_waiting, accepts_again, accept_error, send_error, longest_read, receive_error, send_datagram_error, open_watcher!, register!, watch_stops!, changes!}
 
 export {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream, NonblockingTcpStream, ConnectingTcpStream, WatchedConnectingTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket, Watchers.*, Watcher.*, StopRequests.*, WatchedStopRequests, received, sent}
 
@@ -423,13 +423,14 @@ Datagrams : [Datagrams].(
 # A socket that sends and receives datagrams. The network may drop, repeat or
 # reorder them. Call `close!` when finished.
 UdpSocket : [UdpSocket(Handle)].(
-  # Waits for a datagram and returns it whole.
-  receive! : UdpSocket => Result(Datagram, ReceiveError)
-  receive!(UdpSocket(socket)) -> datagram!(socket).map_error(receive_error)
+  # Waits for a datagram and returns it whole. One longer than `longest` bytes
+  # is lost, as `Error(TooLong)`. None is longer than 65,527.
+  receive! : (UdpSocket, Nat) => Result(Datagram, ReceiveDatagramError)
+  receive!(UdpSocket(socket), longest) -> datagram!(socket, longest)
 
   # Sends the bytes to the address as one datagram.
-  send! : (UdpSocket, Address, List(U8)) => Result({}, SendError)
-  send!(UdpSocket(socket), address, bytes) -> outcome(socket.send_to!(bytes, sockaddr(address))).map(|_| {}).map_error(send_error)
+  send! : (UdpSocket, Address, List(U8)) => Result({}, SendDatagramError)
+  send!(UdpSocket(socket), address, bytes) -> outcome(socket.send_to!(bytes, sockaddr(address))).map(|_| {}).map_error(send_datagram_error)
 
   # Returns the address the socket is at.
   address! : UdpSocket => Result(Address, [Other(Nat)])
@@ -452,13 +453,21 @@ UdpSocket : [UdpSocket(Handle)].(
 # A socket for datagrams that a watcher watches, which never waits.
 WatchedUdpSocket : [WatchedUdpSocket(Handle)].(
   # Returns the next datagram whole, or `Error(WouldWait)` where none has come.
-  receive! : WatchedUdpSocket => Result(Datagram, [WouldWait, Reset, TimedOut, Other(Nat)])
-  receive!(WatchedUdpSocket(socket)) -> received(datagram!(socket))
+  # One longer than `longest` bytes is lost, as `Error(TooLong)`.
+  receive! : (WatchedUdpSocket, Nat) => Result(Datagram, [WouldWait, TooLong, Other(Nat)])
+  receive!(WatchedUdpSocket(socket), longest) -> datagram!(socket, longest) is (
+    Ok(datagram) then Ok(datagram)
+    Error(TooLong) then Error(TooLong)
+    Error(Other(code)) if is_waiting(code) then Error(WouldWait) else Error(Other(code))
+  )
 
   # Sends the bytes to the address as one datagram, or returns
   # `Error(WouldWait)` where there is no room.
-  send! : (WatchedUdpSocket, Address, List(U8)) => Result({}, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
-  send!(WatchedUdpSocket(socket), address, bytes) -> sent(outcome(socket.send_to!(bytes, sockaddr(address)))).map(|_| {})
+  send! : (WatchedUdpSocket, Address, List(U8)) => Result({}, [WouldWait, TooLong, Unreachable, Denied, Other(Nat)])
+  send!(WatchedUdpSocket(socket), address, bytes) -> outcome(socket.send_to!(bytes, sockaddr(address))) is (
+    Ok(_) then Ok({})
+    Error(code) if is_waiting(code) then Error(WouldWait) else Error(send_datagram_error(code))?
+  )
 
   # Returns the address the socket is at.
   address! : WatchedUdpSocket => Result(Address, [Other(Nat)])
@@ -473,14 +482,15 @@ WatchedUdpSocket : [WatchedUdpSocket(Handle)].(
   close!(WatchedUdpSocket(socket)) -> closing!(socket)
 )
 
-# The next datagram, after the 28 bytes of its sender's address. None is longer
-# than 65535 bytes.
-datagram! : Handle => Result(Datagram, Nat)
-datagram!(socket) -> (
-  (bytes, answer) = socket.receive_from!([], 65563)
+# The next datagram, after the 28 bytes of its sender's address. A byte more
+# than the longest wanted is asked for, since the system cuts off a longer one.
+datagram! : (Handle, Nat) => Result(Datagram, ReceiveDatagramError)
+datagram!(socket, longest) -> (
+  room = longest.min(65535)
+  (received, answer) = socket.receive_from!([], room + 29)
   outcome(answer) is (
-    Ok(_) then Ok({from: address_in(bytes), bytes: bytes.drop(28)})
-    Error(code) if is_passing(code) & !is_waiting(code) then datagram!(socket) else Error(code)
+    Ok(filled) if filled > room + 28 then Error(TooLong) else Ok({from: address_in(received), bytes: received.drop(28)})
+    Error(code) if is_passing(code) & !is_waiting(code) then datagram!(socket, longest) else Error(Other(code))
   )
 )
 

@@ -1,6 +1,6 @@
 # The types every target shares, and what they mean.
 
-export {Bytes, Chunk, OutputMode.*, EditMode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Change, WindowEvent.*, PresentError, sockaddr, address_at, dbg_hidden}
+export {Bytes, Chunk, OutputMode.*, EditMode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, ReceiveDatagramError, SendDatagramError, WatchError, Change, WindowEvent.*, PresentError, sockaddr, address_at, dbg_hidden}
 
 
 # A sequence of bytes.
@@ -280,6 +280,13 @@ ReceiveError = [Reset, TimedOut, Other(Nat)]
 
 # A failure to send bytes.
 SendError = [Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)]
+
+# A failure to receive a datagram. `TooLong` is one longer than was asked for,
+# which is lost.
+ReceiveDatagramError = [TooLong, Other(Nat)]
+
+# A failure to send a datagram. `TooLong` is one longer than the network takes.
+SendDatagramError = [TooLong, Unreachable, Denied, Other(Nat)]
 
 # A failure to open a watcher, or to have one watch something.
 WatchError = [Other(Nat)]
