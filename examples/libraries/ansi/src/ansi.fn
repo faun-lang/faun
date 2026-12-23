@@ -372,16 +372,20 @@ expect Ansi.escape(Control.cursor_to(12, 40)).to_utf8() == [
 ]
 expect Ansi.style("warning", [Style.bold, Style.foreground(Color.yellow)])
   .to_utf8() == [
+    # fmt: off
     27, '[', '1', 'm',
     27, '[', '3', '3', 'm',
-    'w', 'a', 'r', 'n', 'i', 'n', 'g'
+    'w', 'a', 'r', 'n', 'i', 'n', 'g',
+    # fmt: on
   ]
 expect Ansi.color("ok", {fg: Color.rgb(1, 2, 3), bg: Color.indexed(17)})
   .to_utf8() == [
+    # fmt: off
     27, '[', '3', '8', ';', '2', ';', '1', ';', '2', ';', '3', 'm',
     27, '[', '4', '8', ';', '5', ';', '1', '7', 'm',
     'o', 'k',
-    27, '[', '0', 'm'
+    27, '[', '0', 'm',
+    # fmt: on
   ]
 expect Ansi.style("red", [Style.foreground(Color.hex(0xff0000))])
   .to_utf8() == [27, '[', '3', '8', ';', '2', ';', '2', '5', '5', ';', '0', ';', '0', 'm', 'r', 'e', 'd']
