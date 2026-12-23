@@ -852,9 +852,16 @@ fn keeps_zero_as_countdown_lower_bound() {
     assert_eq!(facts.result_bounds(main), Bounds::at(0));
 }
 
+/// What a walk does at zero.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AtZero {
+    ReturnState,
+    CallItself,
+}
+
 /// The bounds of `walk(count, 1)` and `walk(count, 2)`, where `walk` calls
-/// itself for each successor and returns what `done` builds at zero.
-fn walked_apart(done: impl Fn(&mut Builder, FnId, &[Atom]) -> Atom) -> [Bounds; 2] {
+/// itself for each successor.
+fn walked_apart(at_zero: AtZero) -> [Bounds; 2] {
     let mut library = fixture::Library::new();
     let (nat, zero) = (library.nat, library.zero);
     let states = [1, 2].map(|state| library.number(state));
@@ -862,10 +869,12 @@ fn walked_apart(done: impl Fn(&mut Builder, FnId, &[Atom]) -> Atom) -> [Bounds; 
     let walk = program.declare("walk", &[nat, nat], nat);
     program.define(walk, |b, args| {
         b.match_(args[0], nat, |b, ctor, fields| {
-            if ctor == zero {
-                done(b, walk, args)
-            } else {
+            if ctor != zero {
                 b.call(walk, &[fields[0], args[1]])
+            } else if at_zero == AtZero::CallItself {
+                b.call(walk, args)
+            } else {
+                args[1]
             }
         })
     });
@@ -889,14 +898,14 @@ fn walked_apart(done: impl Fn(&mut Builder, FnId, &[Atom]) -> Atom) -> [Bounds; 
 
 #[test]
 fn a_walk_returning_its_state_is_bounded_by_each_caller() {
-    let bounds = walked_apart(|_, _, args| args[1]);
+    let bounds = walked_apart(AtZero::ReturnState);
     assert_eq!(bounds, [Bounds::at(1), Bounds::at(2)]);
 }
 
 /// Every return equals the state only because there is no return.
 #[test]
 fn a_walk_that_never_returns_has_no_bounds() {
-    let bounds = walked_apart(|b, walk, args| b.call(walk, args));
+    let bounds = walked_apart(AtZero::CallItself);
     assert_eq!(bounds, [Bounds::ANY; 2]);
 }
 
