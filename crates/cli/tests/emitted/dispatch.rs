@@ -229,7 +229,7 @@ fn a_byte_predicate_the_facts_settle_lowers_only_its_arm() {
         "settled",
         "
         classify : U8 -> Nat
-        classify(b is 'n') -> if b == '-' | b.is_digit() then far(b.to_nat()) else 0
+        classify(b is 'n') -> if b == '-' | b.is_ascii_digit() then far(b.to_nat()) else 0
         classify(_) -> 1
 
         far : Nat -> Nat

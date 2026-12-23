@@ -398,7 +398,7 @@ u64_checked([byte, *rest], value) -> (
   digit = byte - '0'
   if 9 < digit return Error(Malformed)
   if value < 1844674407370955161 | (value == 1844674407370955161 & digit <= 5) then u64_checked(rest, value * 10 + U64.of_u8(digit))
-  if rest.all(.is_digit()) then Error(TooBig)
+  if rest.all(.is_ascii_digit()) then Error(TooBig)
   else Error(Malformed)
 )
 

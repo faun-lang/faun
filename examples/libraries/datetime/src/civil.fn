@@ -1114,7 +1114,7 @@ clock_digits(bytes, True) -> digits(bytes, 2)
 clock_digits(bytes, False) -> if starts_with_digit(bytes) then digits(bytes, 2) else Ok((0, bytes))
 
 starts_with_digit : List(U8) -> Bool
-starts_with_digit([b, *_]) -> b.is_digit()
+starts_with_digit([b, *_]) -> b.is_ascii_digit()
 starts_with_digit([]) -> False
 
 offset_part : List(U8) -> Result(([NoOffset, Zulu, WithOffset(Offset)], List(U8)), [Malformed, OutOfRange])

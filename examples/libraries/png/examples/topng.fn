@@ -22,7 +22,7 @@ options_of : (List(Str), Options) -> Result(Options, [Usage])
 options_of([], options) -> Ok(options)
 options_of(["--unfiltered", *rest], options) -> options_of(rest, {filter: Unfiltered, *options})
 options_of([flag, *rest], options) -> flag.to_utf8() is (
-  ['-', digit] if digit.is_digit() then options_of(rest, {level: Level.of_nat((digit - '0').to_nat()), *options})
+  ['-', digit] if digit.is_ascii_digit() then options_of(rest, {level: Level.of_nat((digit - '0').to_nat()), *options})
   _ then Error(Usage)
 )
 

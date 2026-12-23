@@ -294,11 +294,11 @@ U8 : Nat.(
   expect U8.wrap(0x58).trailing_zeros() == 3
 
   # Returns whether the byte is an ASCII digit, `'0'` to `'9'`.
-  is_digit : U8 -> Bool
-  is_digit(U8('0'..'9')) -> True
-  is_digit(_) -> False
-  expect '7'.is_digit()
-  expect !'x'.is_digit()
+  is_ascii_digit : U8 -> Bool
+  is_ascii_digit(U8('0'..'9')) -> True
+  is_ascii_digit(_) -> False
+  expect '7'.is_ascii_digit()
+  expect !'x'.is_ascii_digit()
 
   # Returns whether the byte is an ASCII letter of either case.
   #
@@ -347,7 +347,7 @@ U8 : Nat.(
   inspect(U8(value)) -> value.inspect()
 )
 
-expect !'/'.is_digit() & !':'.is_digit()
+expect !'/'.is_ascii_digit() & !':'.is_ascii_digit()
 expect !'@'.is_ascii_letter() & !'['.is_ascii_letter()
 
 # The digits after any sign: at least one, and nothing else.
@@ -374,7 +374,7 @@ u8_checked([byte, *rest], value) -> (
   digit = byte - '0'
   if 9 < digit return Error(Malformed)
   if value < 25 | (value == 25 & digit <= 5) then u8_checked(rest, value * 10 + digit)
-  if rest.all(.is_digit()) then Error(TooBig)
+  if rest.all(.is_ascii_digit()) then Error(TooBig)
   else Error(Malformed)
 )
 

@@ -268,7 +268,7 @@ nat_unsigned(digits) -> nat_digits(digits, 0)
 
 nat_digits : (List(U8), Nat) -> Result(Nat, [Malformed])
 nat_digits([], value) -> Ok(value)
-nat_digits([byte, *rest], value) if byte.is_digit() then nat_digits(rest, value * 10 + (byte.to_nat() - '0'))
+nat_digits([byte, *rest], value) if byte.is_ascii_digit() then nat_digits(rest, value * 10 + (byte.to_nat() - '0'))
 nat_digits(_, _) -> Error(Malformed)
 
 and_bits : (Nat, Nat, Nat, Nat) -> Nat

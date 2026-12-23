@@ -36,7 +36,7 @@ command_of(flags) -> flags is (
 mode_of : Str -> Result(Mode, [Usage])
 mode_of("-d") -> Ok(Decompress)
 mode_of(flag) -> flag.to_utf8() is (
-  ['-', digit] if digit.is_digit() then Ok(Compress(Level.of_nat((digit - '0').to_nat())))
+  ['-', digit] if digit.is_ascii_digit() then Ok(Compress(Level.of_nat((digit - '0').to_nat())))
   _ then Error(Usage)
 )
 

@@ -370,7 +370,7 @@ u16_checked([byte, *rest], value) -> (
   digit = byte - '0'
   if 9 < digit return Error(Malformed)
   if value < 6553 | (value == 6553 & digit <= 5) then u16_checked(rest, value * 10 + U16.of_u8(digit))
-  if rest.all(.is_digit()) then Error(TooBig)
+  if rest.all(.is_ascii_digit()) then Error(TooBig)
   else Error(Malformed)
 )
 

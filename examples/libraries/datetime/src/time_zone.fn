@@ -91,7 +91,7 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
 valid_name : Str -> Bool
 valid_name(name) -> (
   parts = name.split("/")
-  allowed = name.to_utf8().all(|b| b.is_ascii_letter() | b.is_digit() | b == '_' | b == '-' | b == '+' | b == '/')
+  allowed = name.to_utf8().all(|b| b.is_ascii_letter() | b.is_ascii_digit() | b == '_' | b == '-' | b == '+' | b == '/')
   allowed & parts.all(|part| part != "" & part != "." & part != "..")
 )
 expect valid_name("America/Argentina/Buenos_Aires") & valid_name("Etc/GMT+5")
@@ -401,7 +401,7 @@ big_endian_hex : List(U8) -> Nat
 big_endian_hex(digits) -> digits.fold(0, |value, digit| value * 16 + hex_value(digit))
 
 hex_value : U8 -> Nat
-hex_value(digit) -> if digit.is_digit() then (digit - '0').to_nat() else (digit - 'a').to_nat() + 10
+hex_value(digit) -> if digit.is_ascii_digit() then (digit - '0').to_nat() else (digit - 'a').to_nat() + 10
 
 toronto : TimeZone
 toronto = TimeZone.of_tzif("Test/Toronto", toronto_bytes).ok_or(Utc)
