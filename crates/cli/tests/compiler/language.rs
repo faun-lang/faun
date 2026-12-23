@@ -378,6 +378,30 @@ const RUNNING: &[Program] = &[
         expected: 105,
     },
     Program {
+        name: "a match in a clause's guard has guards that read the names around it",
+        source: "Opt : [Some(Nat), None]
+         
+         above : (Nat, Nat) -> Opt
+         above(a, b) -> if a > b then Some(a * b) else None
+         
+         f : (Str, Nat) -> Nat
+         f(s, a) if (above(a, 2) is (
+           Some(y) if above(y, a) is Some(z) & z > a then z + a
+           Some(y) if above(y, 1) is Some(z) & z > 5 then z
+           _ then a
+         )) > 3 then 10
+         f(s, a) if s.size() > 4 then a
+         f(_, _) -> 11
+         
+         main!(host) -> (
+           args = host.args!()
+           n = args.size()
+           short = \"abc\"
+           host.exit!(U8.wrap(f(short, n) * 5 + f(short, n + 3) + f(\"abcde\", n + 1)))
+         )",
+        expected: 55 + 10 + 2,
+    },
+    Program {
         name: "a guard of alternatives each testing goes on to the next clause once",
         source: "h : (Bool, Bool) -> Nat
          h(a, b) if (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) then 7

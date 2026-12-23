@@ -381,7 +381,13 @@ impl Compiler<'_> {
             value: Value(0),
             ty: subject.ty,
         }];
-        let decision = self.plan(rows, &subjects, &mut 1)?;
+        // A match in a clause's guard has values and rows of its own.
+        let planning = Compiler {
+            run_out: RunOut::NonExhaustive,
+            clauses: None,
+            ..self.clone()
+        };
+        let decision = planning.plan(rows, &subjects, &mut 1)?;
         Ok(Bound::Match {
             subject,
             decision: Box::new(decision),
