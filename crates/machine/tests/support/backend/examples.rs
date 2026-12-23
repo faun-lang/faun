@@ -1,6 +1,7 @@
 use super::{
-    Binary, COUNTED_NOTHING, EXAMPLES, LADDER, SIZES, TARGET, WROTE_NOTHING, bytes, corpus, crates,
-    execute, execute_counts, execute_with_input, faun, fs, programs, read, status, written,
+    Binary, COUNTED_NOTHING, EXAMPLES, LADDER, Program, SIZES, TARGET, WROTE_NOTHING, bytes,
+    corpus, crates, execute, execute_counts, execute_with_input, faun, fs, programs, read, status,
+    written,
 };
 use faun_machine::targets::Target as _;
 
@@ -736,8 +737,8 @@ fn orders_molecule_search_by_estimated_cost() {
 }
 
 /// A package's expectations, built as `faun test` builds them, say which
-/// do not hold, whatever the target: here the third, a comparison, with
-/// both its sides.
+/// do not hold, whatever the target: here the third. A second program then
+/// says what the parts of that one were.
 #[test]
 fn reports_failed_package_expectations() {
     let text = "bucket : Nat -> Nat
@@ -754,13 +755,31 @@ fn reports_failed_package_expectations() {
                 expect \"b\\na\".lines().sort() == [\"a\", \"b\"]
 
                 main!(host) -> host.exit!(9)";
+    let run = |program: &Program| {
+        let program = TARGET
+            .prepare(program)
+            .expect("this target must support the test program");
+        let (status, printed) = execute(&program);
+        assert_eq!(status, 0);
+        printed
+    };
     let program = faun::expectations(text, &TARGET).expect("the expectations compile");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    assert_eq!(run(&program), "3-\u{1e}");
+
+    let (program, explained) =
+        faun::explanation(text, vec![2], &TARGET).expect("the explanation compiles");
+    let failures = explained.read(run(&program).as_bytes());
+    let [failure] = failures.as_slice() else {
+        panic!("one expectation is explained: {failures:?}");
+    };
+    let drawn = failure.to_string();
+    let (_, drawing) = drawn.split_once("\n\n").expect("a header");
     assert_eq!(
-        execute(&program),
-        (0, "3-\u{1f}[1, 2, 3]\u{1f}[3, 2, 1]\u{1e}".to_owned())
+        drawing,
+        "expect [3, 1, 2].sort() == [3, 2, 1]
+                 |      |
+                 |      False
+                 [1, 2, 3]"
     );
 }
 

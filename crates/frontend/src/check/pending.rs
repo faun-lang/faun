@@ -185,10 +185,6 @@ impl Checker<'_> {
             block: self.work.block,
             defaulted: None,
             places,
-            shown: self
-                .sites
-                .is_shown(site)
-                .then_some(self.work.pending_methods.len()),
         });
         result
     }
@@ -252,10 +248,6 @@ impl Checker<'_> {
                 block: None,
                 defaulted: None,
                 places: None,
-                shown: self
-                    .work
-                    .resolving_requirement
-                    .and_then(|index| self.work.pending_methods[index].shown),
             });
         }
         Ok(())

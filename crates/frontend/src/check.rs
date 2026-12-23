@@ -135,7 +135,6 @@ struct Facts {
     deferred_numerals: SiteMap<crate::typed::Numeral>,
     /// These conversions wait until the numeral's type is known.
     narrowed: Vec<crate::typed::Written>,
-    unshown: HashMap<h::SiteId, String>,
     unsigned_members: HashMap<(Symbol, Symbol), Symbol>,
     visible_owners: HashSet<VisibleOwner>,
 }
@@ -466,8 +465,6 @@ struct PendingMethod {
     /// The numeral's default explains why the receiver lacks a member.
     defaulted: Option<Defaulted>,
     places: Option<Places>,
-    /// A missing `inspect` leaves an expectation operand unshown.
-    shown: Option<usize>,
 }
 
 #[derive(Clone, Debug)]

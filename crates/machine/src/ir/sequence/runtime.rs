@@ -1188,7 +1188,6 @@ pub(super) fn define_own(
     program: &mut Program,
     id: FunctionId,
     layout: ElementLayout<'_>,
-    runtime: Runtime,
     grow: FunctionId,
 ) {
     program.define(id, |b, args| {
@@ -1203,9 +1202,7 @@ pub(super) fn define_own(
                 |b| b.yield_(&[object, start]),
                 |b| {
                     let fresh = b.call_one(grow, &[object, start, len, len]);
-                    let header = layout.element.form.header(layout.element.packed);
-                    let capacity = header.capacity(b, fresh, runtime.word_bits());
-                    let first = b.binary(Binary::Sub, capacity, len);
+                    let first = number(b, 0);
                     b.yield_(&[fresh, first]);
                 },
             );

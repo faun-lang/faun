@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 
 mod render;
+
+pub(crate) use render::{Paint, cells, shown, visible};
 mod rewrite;
 pub use render::Colored;
 pub(crate) use rewrite::{Piece, Rewrite};
@@ -367,6 +369,12 @@ impl Location {
             width: covered.chars().count().max(1),
         }
     }
+
+    pub(crate) fn make_relative_to(&mut self, base: &Path) {
+        if let Ok(relative) = self.path.strip_prefix(base) {
+            self.path = relative.to_path_buf();
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -506,9 +514,7 @@ impl Diagnostic {
     #[must_use]
     pub fn relative_to(mut self, base: &Path) -> Self {
         for label in &mut self.labels {
-            if let Ok(relative) = label.location.path.strip_prefix(base) {
-                label.location.path = relative.to_path_buf();
-            }
+            label.location.make_relative_to(base);
         }
         let also = std::mem::take(&mut self.also);
         self.also = also

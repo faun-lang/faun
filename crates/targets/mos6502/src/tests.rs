@@ -475,7 +475,7 @@ fn mixed_sums(cases: &[[u64; 4]]) -> Program {
 #[test]
 fn starts_a_bitwise_operation_from_the_accumulator() {
     // lda first; eor second, where the second sum is still in A
-    let reloaded = code(&mixed_sums(&[[1, 2, 3, 4]]))
+    let reloaded = code(&mixed_sums(&[[1, 2, 3, 4], [5, 6, 7, 8]]))
         .windows(4)
         .any(|bytes| matches!(bytes, [0xA5, _, 0x45, _]));
     assert!(!reloaded, "the second sum is not loaded again");
@@ -518,7 +518,7 @@ fn chained_xor(cases: &[[u64; 4]]) -> Program {
 #[test]
 fn chains_two_exclusive_ors_from_the_accumulator() {
     // adc d; eor a; eor b: the sum is neither stored nor loaded
-    let chained = code(&chained_xor(&[[1, 2, 3, 4]]))
+    let chained = code(&chained_xor(&[[1, 2, 3, 4], [5, 6, 7, 8]]))
         .windows(6)
         .any(|bytes| matches!(bytes, [0x65, _, 0x45, _, 0x45, _]));
     assert!(chained, "both exclusive ors follow the sum in A");

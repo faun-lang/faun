@@ -206,11 +206,17 @@ pub(crate) fn optimize_runtime(
     };
     // Expose unchanged loop inputs before folding what reads a constant one
     // and sharing expressions such as a row offset.
-    let steadied = super::steady_if_needed(program);
-    let steadied = steadied.as_ref().unwrap_or(program);
+    let agreed = super::agreed(program);
+    let agreed = agreed.as_ref().unwrap_or(program);
+    watch("agreed", agreed);
+    let steadied = super::steady_if_needed(agreed);
+    let steadied = steadied.as_ref().unwrap_or(agreed);
     watch("steady", steadied);
+    let read = super::unread_params::unread_params(steadied);
+    let read = read.as_ref().unwrap_or(steadied);
+    watch("late-unread", read);
     // Legalization has already lowered the buffer operations fronts matches.
-    let simplified = simplify::simplify(steadied, optimization);
+    let simplified = simplify::simplify(read, optimization);
     watch("final-simplify", &simplified);
     let shared = common::common(simplified);
     watch("final-common", &shared);

@@ -232,14 +232,6 @@ pub(crate) struct Sites {
     /// A splice of an existing string uses the string itself.
     #[serde(serialize_with = "crate::sorted::set")]
     spliced: HashSet<SiteId>,
-    /// When a type lacks `inspect`, a failed expectation shows its type name
-    /// after a zero byte.
-    #[serde(serialize_with = "crate::sorted::set")]
-    shown: HashSet<SiteId>,
-    /// A failed expectation shows both sides, so `==` compares the members of
-    /// a pair that the compiler builds.
-    #[serde(serialize_with = "crate::sorted::set")]
-    compared: HashSet<SiteId>,
     /// A constructor written as its word alone, without its type's name.
     #[serde(serialize_with = "crate::sorted::set")]
     words: HashSet<SiteId>,
@@ -267,22 +259,6 @@ impl Sites {
 
     pub(crate) fn is_spliced(&self, site: SiteId) -> bool {
         self.spliced.contains(&site)
-    }
-
-    pub(crate) fn show(&mut self, site: SiteId) {
-        self.shown.insert(site);
-    }
-
-    pub(crate) fn compare(&mut self, site: SiteId) {
-        self.compared.insert(site);
-    }
-
-    pub(crate) fn is_compared(&self, site: SiteId) -> bool {
-        self.compared.contains(&site)
-    }
-
-    pub(crate) fn is_shown(&self, site: SiteId) -> bool {
-        self.shown.contains(&site)
     }
 
     pub(crate) fn word(&mut self, site: SiteId) {

@@ -35,6 +35,7 @@ mod discarded;
 mod error;
 mod foreign;
 mod grammar;
+pub mod highlight;
 pub mod lex;
 mod lines;
 pub mod literal;
