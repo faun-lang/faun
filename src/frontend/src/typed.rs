@@ -82,7 +82,8 @@ pub struct Clause {
 }
 
 impl Clause {
-    pub(crate) fn exprs(&self) -> impl Iterator<Item = &Expr> {
+    /// The guard, then the body's expressions. Public for tools.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
         self.guard.iter().chain(self.body.exprs())
     }
 
@@ -206,7 +207,8 @@ impl Expr {
         }
     }
 
-    pub(crate) fn for_each_within<'a>(&'a self, visit: &mut impl FnMut(&'a Self)) {
+    /// Visits this expression, then those within it. Public for tools.
+    pub fn for_each_within<'a>(&'a self, visit: &mut impl FnMut(&'a Self)) {
         visit(self);
         self.for_each_child(|child| child.for_each_within(visit));
     }

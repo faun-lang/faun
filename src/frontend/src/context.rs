@@ -69,7 +69,13 @@ impl Context {
         Location::of(self.source(module), span)
     }
 
-    pub(crate) fn source(&self, module: ModuleId) -> &Source {
+    /// The source of a loaded module. Public for tools, which read what
+    /// checking drops, such as comments.
+    ///
+    /// # Panics
+    /// Panics if `module` is outside this program.
+    #[must_use]
+    pub fn source(&self, module: ModuleId) -> &Source {
         self.sources
             .get(self.module_sources[module.index()])
             .expect("a resolved module has a source")
