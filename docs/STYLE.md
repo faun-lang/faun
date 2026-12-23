@@ -29,9 +29,12 @@ A verb or quantifier can stand alone, as in `xs.contains(x)` and
 
 **Use `set` for a supplied value and `map` for a transformation.**
 `set_error(reason)` gives any error a fixed reason. `map_error(f)` computes
-one from the original reason. Both leave `Ok` unchanged. Use `update` for a
-function applied at one key or index. Reserve `replace` for an operation
-that also returns the displaced value and `swap` for exchanging two values.
+one from the original reason. Both leave `Ok` unchanged. Use `map_error`
+also when the replacement should be computed only on failure.
+
+Use `update` for a function applied at one key or index. Reserve `replace`
+for an operation that also returns the displaced value and `swap` for
+exchanging two values.
 
 **A name is long enough that no comment is needed, and no longer.**
 `slots_per_frame`, not `n`.
@@ -197,10 +200,16 @@ module, the module comment serves as the description. Put examples in
 `expect` lines directly after the definition. `faun test` runs them. Prefer
 one more `expect` to a sentence.
 
+**Choose examples where the alternatives give different answers.** Use
+distinct errors to show which failure wins. Use a callback whose argument
+order matters, such as `Str.concat`, to show which argument comes first.
+
 - **Start with an active verb in the third-person singular, present tense.**
   The function is the implied subject. Omit its name. For example,
   "Returns the number of elements in the list." or "Splits the text at each
   separator." Save commands for instructions to the reader.
+- **Reserve “Returns whether” for functions that return `Bool`.** For a
+  `Result`, say what success returns and when the operation can fail.
 - **Use a noun phrase for a type or value.** "The empty list, `[]`."
   A constructor that takes arguments is a function.
 - **Describe the result of a pure operation.** "Returns the map with the
