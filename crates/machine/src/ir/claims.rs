@@ -18,7 +18,7 @@ use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, 
 mod lent;
 use lent::Lent;
 
-/// Insert claims, then remove those that need no runtime work.
+/// Insert claims.
 /// `walks_borrow` says whether the target gives up a chain of cells in no
 /// stack, which a loop walking down cells it borrows relies on.
 pub(crate) fn insert(
@@ -33,9 +33,7 @@ pub(crate) fn insert(
     let source = &source;
     let placed = place(source, word_bits, heap);
     watch("place", &placed);
-    let elided = elide(&placed, word_bits);
-    watch("elide", &elided);
-    elided
+    placed
 }
 
 /// Make ownership transfers explicit before legalizing managed values.
@@ -56,7 +54,7 @@ pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Pr
         };
         let plan = regions(source, candidates, word_bits, heap);
         let tailed = super::tail::made_exits(source, &owned, &plan);
-        let (placed, planned) = place_planned(&tailed, &owned, plan, &maps);
+        let (placed, planned) = place_planned(&tailed, &owned, plan, &maps, word_bits);
         if planned.is_empty() {
             return placed;
         }
@@ -74,10 +72,14 @@ fn place_planned(
     owned: &[Vec<bool>],
     plan: Plan,
     maps: &super::reuse::Maps,
+    word_bits: u16,
 ) -> (Program, HashSet<FunctionId>) {
     let owned = owned.to_vec();
     let borrows = ownership::Borrows::of(source, &owned);
-    let unclaimed = ownership::Unclaimed::of(source, &owned, &borrows, immortal(source));
+    let numbers = numbers(source, word_bits);
+    let immortal = immortal(source).into_iter().zip(numbers);
+    let immortal = immortal.map(|(laid_out, number)| laid_out || number);
+    let unclaimed = ownership::Unclaimed::of(source, &owned, &borrows, immortal.collect());
     let placing = Placing {
         inactive: Inactive::of(source, &unclaimed),
         unclaimed,
@@ -664,9 +666,9 @@ impl Placing<'_> {
     }
 }
 
-/// Operations on immediate naturals do not need ownership changes.
-#[must_use]
-pub fn elide(source: &Program, word_bits: u16) -> Program {
+/// Which naturals are always numbers held in a word or laid out before the
+/// program runs, so that a claim to one counts nothing.
+fn numbers(source: &Program, word_bits: u16) -> Vec<bool> {
     let bits = natural_bits(source);
     let mut laid_out = vec![false; source.values_count()];
     for (id, _) in source.regions.iter_enumerated() {
@@ -682,25 +684,10 @@ pub fn elide(source: &Program, word_bits: u16) -> Program {
         bits[value.index()].is_some_and(|bits| bits < u32::from(word_bits))
             || laid_out[value.index()]
     };
-    let mut pass = Elide {
-        drop: (0..source.values_count())
-            .map(|at| source.class(ValueId::at(at)) == Class::Natural && inert(ValueId::at(at)))
-            .collect(),
-    };
-    super::rewrite::rebuild(source, &mut pass)
-}
-
-struct Elide {
-    drop: Vec<bool>,
-}
-
-impl super::rewrite::Pass for Elide {
-    fn op(&mut self, _: &Rebuild<'_>, _: &mut Builder, op: Op, _: &[ValueId]) -> bool {
-        match op {
-            Op::Claim { value } | Op::Release { value } => self.drop[value.index()],
-            _ => false,
-        }
-    }
+    (0..source.values_count())
+        .map(ValueId::at)
+        .map(|value| source.class(value) == Class::Natural && inert(value))
+        .collect()
 }
 
 fn binary_bits(op: Binary, l: Option<u32>, r: Option<u32>) -> Option<u32> {

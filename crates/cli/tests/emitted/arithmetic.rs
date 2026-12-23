@@ -342,22 +342,21 @@ fn a_term_that_grows_with_the_total_keeps_exact_addition() {
     assert_eq!(ran.stdout, reference.written);
 }
 
-/// The sum consumes both naturals, and neither needs releasing where both
-/// are small: each release is in the branch the sum takes where one is not,
-/// and tests no tag where both are small. The claim taken on the number
-/// read from the list is before the sum and stays where it was.
+/// The list lends the sum its number, which needs no claim. The sum consumes
+/// the total, which needs no release where both are small: that is in the
+/// branch the sum takes where one is not, and tests no tag otherwise.
 #[test]
 fn natural_sum_releases_what_it_consumed_only_where_it_called() {
     let emitted = summed();
     let total = emitted.function("total");
     assert_eq!(
         total.count_in_loops(Pattern::CallPrefix("nat.release")),
-        2,
+        1,
         "{total:?}"
     );
     assert_eq!(
         total.count_within(Pattern::CallPrefix("nat.release"), Pattern::Call("nat.add")),
-        2,
+        1,
         "{total:?}"
     );
     assert_eq!(
@@ -1453,8 +1452,8 @@ fn a_shared_stride_and_height_keep_both_coordinate_guards() {
 }
 
 /// A walk of the inside of a grid divides by the width less its margins,
-/// which its count was made of, so a row is below that and its index fits a
-/// word. Divided by another width, a row can be as large as the count.
+/// which its count was made of, so a row is below that and what it starts at
+/// fits a word. Divided by another width, a row can be as large as the count.
 #[test]
 fn a_position_inside_a_grid_fits_a_word() {
     let source = "
@@ -1473,6 +1472,8 @@ fn a_position_inside_a_grid_fits_a_word() {
             .replace("k / (size - 2)", &format!("k / ({stride}"))
             .replace("k % (size - 2)", &format!("k % ({stride}"));
         let program = Emitted::of(Stage::Target, &source);
-        assert_eq!(program.calls("nat.add") > 0, wide, "{stride}");
+        let main = program.function("main!");
+        let multiplied = main.count_in_loops(Pattern::Call("nat.mul"));
+        assert_eq!(multiplied > 0, wide, "{stride}");
     }
 }

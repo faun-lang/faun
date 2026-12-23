@@ -29,7 +29,7 @@ impl Stage {
         match self {
             Self::Barb => barb::pass_names().chain(["for-target"]).collect(),
             Self::Machine => faun_machine::MACHINE_PASSES.to_vec(),
-            Self::Claims => vec!["place", "elide"],
+            Self::Claims => vec!["place"],
             Self::Target => faun_machine::targets::PREPARATION_PASSES.to_vec(),
             // A summary of the whole compilation, with no passes of its own.
             Self::Storage => vec![],
