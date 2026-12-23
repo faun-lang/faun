@@ -95,7 +95,6 @@
             clippy
             rustfmt
             rust-analyzer
-            dprint
             nixfmt
           ];
           tests = tools ++ [ pkgs.cargo-nextest ];

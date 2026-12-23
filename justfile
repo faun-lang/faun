@@ -6,13 +6,11 @@ default:
 # Format everything
 fmt:
     cargo fmt --all
-    dprint fmt
     nixfmt flake.nix
 
 # Check formatting, lint and build API docs
 check:
     cargo fmt --all -- --check
-    dprint check
     nixfmt --check flake.nix
     cargo clippy --locked --workspace --all-targets -- -D warnings
     RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
