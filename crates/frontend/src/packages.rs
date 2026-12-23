@@ -813,6 +813,10 @@ mod tests {
         ] {
             assert_eq!(url(&written).unwrap_err(), expected, "{written}");
         }
+    }
+
+    #[test]
+    fn a_version_has_three_parts() {
         assert!(versions("1.2.3.4").is_empty());
     }
 }
