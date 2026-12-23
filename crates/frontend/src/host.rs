@@ -197,7 +197,7 @@ fn entry(name: Symbol, module: ModuleId, result: typed::Expr) -> typed::Function
             ty: Ty::function(Vec::new(), Arrow::Effect, returns),
             bounds: Vec::new(),
         },
-        definition: typed::Definition::Body(vec![clause]),
+        definition: typed::Definition::Body(vec![clause].into()),
     }
 }
 

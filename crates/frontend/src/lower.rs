@@ -37,12 +37,16 @@ pub(crate) fn prepare(
 
 /// A list literal longer than any list the target holds could never be
 /// built, so it is refused where it is written rather than left to fail
-/// as the program runs.
+/// as the program runs. Clauses no one has read yet are the standard
+/// library's, none of whose lists is near that long.
 fn literals_fit(program: &typed::Program, longest: u64, target: &str) -> Result<(), PassError> {
     for function in &program.functions {
         let typed::Definition::Body(clauses) = &function.definition else {
             continue;
         };
+        if !clauses.are_read() {
+            continue;
+        }
         let mut found = None;
         for expression in clauses.iter().flat_map(typed::Clause::exprs) {
             expression.for_each_within(&mut |inner| {

@@ -88,7 +88,7 @@ fn elaborates_literals_by_type() {
         .iter()
         .filter(|function| function.module == entry)
         .flat_map(|function| match &function.definition {
-            crate::typed::Definition::Body(clauses) => clauses.as_slice(),
+            crate::typed::Definition::Body(clauses) => &**clauses,
             crate::typed::Definition::External(_) => &[],
         })
         .map(|clause| &clause.body.result)

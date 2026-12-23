@@ -72,7 +72,8 @@ pub(super) fn finish(
                         .clauses
                         .into_iter()
                         .map(|clause| elaborator.clause(clause))
-                        .collect(),
+                        .collect::<Vec<_>>()
+                        .into(),
                 )
             };
             t::Function {

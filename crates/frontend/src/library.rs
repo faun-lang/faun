@@ -43,11 +43,13 @@ pub(crate) struct Types {
 }
 
 impl Types {
-    /// Only a test of a package itself runs its expectations.
+    /// Forgets what only compiling a package itself needs: its expectations,
+    /// and the numerals to validate.
     fn forget(&mut self, forgotten: &HashSet<Symbol>) {
         self.typed
             .functions
             .retain(|function| !forgotten.contains(&function.name));
+        self.typed.narrowed.clear();
         self.environment.forget(forgotten);
     }
 }
@@ -334,6 +336,29 @@ mod tests {
                 written,
                 "{target}"
             );
+        }
+    }
+
+    /// Compiling a program looks for a list too long for its target in every
+    /// function but the library's.
+    #[test]
+    fn library_lists_fit_every_target() {
+        for (target, written) in snapshots().unwrap() {
+            let mut lists = 0;
+            for function in &Library::read(&written).unwrap().types.typed.functions {
+                let typed::Definition::Body(clauses) = &function.definition else {
+                    continue;
+                };
+                for expression in clauses.iter().flat_map(typed::Clause::exprs) {
+                    expression.for_each_within(&mut |inner| {
+                        if let typed::ExprKind::List(elements, _) = &inner.kind {
+                            assert!(elements.len() < 1 << 10, "{target}");
+                            lists += 1;
+                        }
+                    });
+                }
+            }
+            assert!(lists > 0);
         }
     }
 
