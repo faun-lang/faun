@@ -1,9 +1,10 @@
 use crate::diagnostic::ModuleSite;
 
 use super::{
-    Again, Alone, Alternatives, BlockNumber, BoundLambda, ClauseResolver, HashMap, HiddenPlace,
-    Line, ModuleSyntax, NameError, PassError, PatternAlternatives, Symbol, UnusedBinding, Warning,
-    WrittenBinding, equalities, error, h, names_bound, prepend_equalities, s,
+    Again, Alone, Alternatives, BlockNumber, BoundLambda, ClauseResolver, HashMap, HashSet,
+    HiddenPlace, Line, ModuleSyntax, NameError, PassError, PatternAlternatives, Symbol,
+    UnusedBinding, Warning, WrittenBinding, equalities, error, h, names_bound, prepend_equalities,
+    s,
 };
 
 impl ClauseResolver<'_> {
@@ -212,16 +213,19 @@ impl ClauseResolver<'_> {
     }
 
     pub(super) fn warn_of_unused(&mut self, body: s::ExprId) {
-        for binding in std::mem::take(&mut self.bound) {
-            if self.read.contains(&binding.local) {
-                continue;
-            }
+        let mut unused = std::mem::take(&mut self.bound);
+        unused.retain(|binding| !self.read.contains(&binding.local));
+        if unused.is_empty() {
+            return;
+        }
+        let in_braces = self.names_in_braces(body);
+        for binding in unused {
             let at = ModuleSite {
                 module: self.module,
                 span: binding.span,
             };
             let name = self.symbols.text(binding.name).to_owned();
-            let kind = if self.is_in_braces(&name, body) {
+            let kind = if in_braces.contains(&binding.name) {
                 UnusedBinding::InBraces
             } else {
                 binding.kind
@@ -230,20 +234,24 @@ impl ClauseResolver<'_> {
         }
     }
 
-    /// Whether a string in `body` contains `{name}`, which is only text.
-    fn is_in_braces(&self, name: &str, body: s::ExprId) -> bool {
-        let written = format!("{{{name}}}");
-        let has_name = |expression: s::ExprId| {
-            let s::ExprKind::String(parts) = self.tree[expression].kind else {
-                return false;
-            };
-            self.tree[parts].iter().any(|part| match part {
-                s::StringPart::Text(span) => span.text(self.source).contains(&written),
-                s::StringPart::Interpolation(_) => false,
-            })
-        };
-        self.find(body, |expression| has_name(expression).then_some(()))
-            .is_some()
+    /// Every `name` that a string in `body` contains as `{name}`, which is
+    /// only text.
+    fn names_in_braces(&self, body: s::ExprId) -> HashSet<Symbol> {
+        let mut names = HashSet::default();
+        self.find(body, |expression| {
+            if let s::ExprKind::String(parts) = self.tree[expression].kind {
+                for part in &self.tree[parts] {
+                    if let s::StringPart::Text(span) = part {
+                        let opened = span.text(self.source).split('{').skip(1);
+                        names.extend(
+                            opened.filter_map(|text| self.symbols.find(text.split_once('}')?.0)),
+                        );
+                    }
+                }
+            }
+            None::<()>
+        });
+        names
     }
 
     pub(super) const fn fresh_local(&mut self) -> h::LocalId {
@@ -346,14 +354,16 @@ impl ClauseResolver<'_> {
                     unreachable!("the lines before the first leaving one")
                 }
             };
-            let scope = self.locals.clone();
+            let lambda_scope =
+                matches!(tree[value].kind, s::ExprKind::Lambda(..)).then(|| self.locals.clone());
             let read_before = std::mem::take(&mut self.read);
             let resolved = self.apart(|resolver| resolver.expr(value));
             let read = std::mem::replace(&mut self.read, read_before);
             self.read.extend(read.iter().copied());
             let resolved = resolved?;
-            let lambda = matches!(tree[value].kind, s::ExprKind::Lambda(..));
-            if lambda && let Some(pattern) = pattern {
+            if lambda_scope.is_some()
+                && let Some(pattern) = pattern
+            {
                 self.no_effects(pattern, value)?;
             }
             let pattern_span = pattern.map_or(tree[value].span, |pattern| tree[pattern].span());
@@ -383,7 +393,7 @@ impl ClauseResolver<'_> {
             };
             self.line = None;
             if let Ok(h::Pattern::Bind(local)) = pattern {
-                if lambda {
+                if let Some(scope) = lambda_scope {
                     let lambda = BoundLambda {
                         lambda: value,
                         scope,
