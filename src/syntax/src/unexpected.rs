@@ -172,11 +172,11 @@ impl Unexpected<'_> {
                 token.span(),
                 literals::number_needs_exponent(token.text(self.source)),
             ),
-            // A splice ends at its first `}` and contains no quote, so that a
+            // An interpolation ends at its first `}` and contains no quote, so that a
             // string is read without reading the code inside it.
             Kind::Nested => SyntaxError::new(
                 token.span(),
-                literals::splice_cannot_contain(token.text(self.source)),
+                literals::interpolation_cannot_contain(token.text(self.source)),
             ),
             Kind::Bar if self.expects("an expression") => self.misplaced_lambda(token),
             kind if kind.is_closing() => self
@@ -590,8 +590,8 @@ fn escaped_for_string(text: &str) -> String {
     let mut is_escaped = false;
     let mut characters = text.chars().peekable();
     while let Some(character) = characters.next() {
-        let splices = character == '$' && characters.peek() == Some(&'{');
-        if !is_escaped && (character == '"' || splices) {
+        let interpolations = character == '$' && characters.peek() == Some(&'{');
+        if !is_escaped && (character == '"' || interpolations) {
             written.push('\\');
         }
         is_escaped = character == '\\' && !is_escaped;

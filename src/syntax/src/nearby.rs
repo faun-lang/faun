@@ -8,6 +8,9 @@ use super::ast::Span;
 use super::grammar::can_begin_expr;
 use super::lex::{Kind, Token};
 use super::unexpected::Unexpected;
+use faun_diagnostics::diagnostic::Message;
+use faun_diagnostics::syntax::definitions::NamedFunction;
+use faun_diagnostics::syntax::{blocks, definitions};
 
 /// A help shows no more of a program than this.
 const LONGEST_SHOWN: usize = 60;
@@ -233,12 +236,83 @@ impl<'a> Unexpected<'a> {
     }
 
     fn begins_lambda(&self, bar: usize) -> bool {
-        bar.checked_sub(1).is_some_and(|before| {
-            matches!(
-                self.kind_at(before),
-                Kind::CallParen | Kind::Comma | Kind::Eq
-            )
-        })
+        bar.checked_sub(1)
+            .is_some_and(|before| matches!(self.kind_at(before), Kind::CallParen | Kind::Comma))
+    }
+
+    /// What `f = |x| …` needs in place of its lambda: outside a block a
+    /// function, and in one a function that is passed what the lambda reads.
+    pub(crate) fn function_as_value(
+        &self,
+        function: NamedFunction<'_>,
+        parameters: Span,
+        body: Span,
+    ) -> Message {
+        if self.opener().is_none() {
+            return definitions::parameters_after_name(function);
+        }
+        let read = self.names_read(parameters, body);
+        let calls_effect = self
+            .tokens_in(body)
+            .any(|at| self.kind_at(at) == Kind::EffectIdent);
+        blocks::lambda_with_name(function, &read, calls_effect)
+    }
+
+    /// The names from this definition that the body of a lambda reads. A
+    /// called one is a function, and is from here only as a parameter.
+    fn names_read(&self, parameters: Span, body: Span) -> Vec<&'a str> {
+        let is_head = |at: &usize| {
+            use Kind::{Arrow, Eq, KwExpect, KwIf};
+            !matches!(self.kind_at(*at), Arrow | Eq | KwExpect | KwIf)
+        };
+        let head = (self.line + 1..self.at).take_while(is_head).count();
+        // The name the lambda is given is the one before its `=`.
+        let given = (self.line + 1..self.at)
+            .take_while(|&at| self.tokens[at].start < parameters.start)
+            .filter(|&at| self.kind_at(at) == Kind::Eq)
+            .last()
+            .map_or(self.line + 1, |equals| equals - 1);
+        let mut read: Vec<&str> = Vec::new();
+        for at in self.tokens_in(body).filter(|&at| self.is_value_name(at)) {
+            let name = self.text_at(at);
+            let is_named = |at: usize| self.is_value_name(at) && self.text_at(at) == name;
+            let end = if self.kind_at(at + 1) == Kind::CallParen {
+                self.line + 1 + head
+            } else {
+                given
+            };
+            let is_from_here = (self.line + 1..end).any(is_named);
+            let is_own =
+                self.tokens_in(parameters).any(is_named) || self.is_parameter_within(name, body);
+            if is_from_here && !is_own && !read.contains(&name) {
+                read.push(name);
+            }
+        }
+        read
+    }
+
+    /// Whether a lambda in `body` has a parameter `name`.
+    fn is_parameter_within(&self, name: &str, body: Span) -> bool {
+        self.tokens_in(body)
+            .filter(|&at| self.kind_at(at) == Kind::Bar && self.begins_lambda(at))
+            .any(|open| {
+                (open + 1..self.tokens.len())
+                    .take_while(|&at| self.kind_at(at) != Kind::Bar)
+                    .any(|at| self.text_at(at) == name)
+            })
+    }
+
+    /// Whether the token at `at` is a name, and not a member or a field.
+    fn is_value_name(&self, at: usize) -> bool {
+        matches!(self.kind_at(at), Kind::Ident | Kind::EffectIdent)
+            && self.kind_at(at - 1) != Kind::Dot
+            && self.kind_at(at + 1) != Kind::Colon
+    }
+
+    fn tokens_in(&self, span: Span) -> impl Iterator<Item = usize> + '_ {
+        (self.line..self.tokens.len())
+            .skip_while(move |&at| self.tokens[at].start < span.start)
+            .take_while(move |&at| self.tokens[at].start < span.end)
     }
 
     /// The bars of the innermost lambda with a parameter `name` whose body has
@@ -496,8 +570,8 @@ const fn ends_expression(kind: Kind) -> bool {
                 | Kind::Eq
                 | Kind::Arrow
                 | Kind::FatArrow
-                | Kind::SpliceStart
-                | Kind::SpliceEnd
+                | Kind::InterpolationStart
+                | Kind::InterpolationEnd
                 | Kind::KwIf
                 | Kind::KwThen
                 | Kind::KwElse

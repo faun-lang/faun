@@ -85,10 +85,10 @@ warning: this test compares a value with itself
    = help: compare it with another value, or call `equals` to compare it with itself
 
 warning: this test is always true
-  --> a_test_that_numbers_decide.fn:35:18
+  --> a_test_that_numbers_decide.fn:34:29
    |
-35 |   is_large = |n| n >= 0
-   |                  ^^^^^^
+34 | counted(xs) -> xs.count(|n| n >= 0)
+   |                             ^^^^^^
    |
    = note: a `Nat` is never below 0
    = help: remove the test

@@ -56,6 +56,23 @@ main!(host) -> (
 )
 ```
 
+To ask a question, print it and read one line. `Ok(End)` says that the input has
+ended, so nobody will answer:
+
+```ruby
+import faun.host {Host}
+
+confirm! : (Host, Str) => Bool
+confirm!(host, question) -> (
+  host.print!("${question} [y/n] ")
+  host.stdin.read_line!() is Ok(Line(answer)) else return False
+  answer.trim() == "y"
+)
+```
+
+[A quiz](../../examples/quiz.fn) asks several, and asks again where the answer is
+not a number.
+
 - **The host's fields and methods are in the standard library's pages,** under
   `host`. `faun docs --target` writes them for another target.
 - **`main!` needs no signature.** Import `Host` only to pass it on.

@@ -29,6 +29,7 @@ pub(crate) struct Type(&'static Node);
 struct Node {
     /// Which this is of the types made so far, in the order they were.
     number: u32,
+    size: u32,
     kind: TypeKind,
 }
 
@@ -90,7 +91,11 @@ impl Type {
             return ty;
         }
         let number = u32::try_from(types.len()).expect("fewer than 4G types");
-        let node: &'static Node = Box::leak(Box::new(Node { number, kind }));
+        let size = kind
+            .parts()
+            .iter()
+            .fold(1, |size: u32, part| size.saturating_add(part.size()));
+        let node: &'static Node = Box::leak(Box::new(Node { number, size, kind }));
         let ty = Self(node);
         types.insert(&node.kind, ty);
         ty
@@ -99,6 +104,11 @@ impl Type {
     /// What this type is made of.
     pub(crate) const fn kind(self) -> &'static TypeKind {
         &self.0.kind
+    }
+
+    /// How many types it is written with, itself among them.
+    pub(super) const fn size(self) -> u32 {
+        self.0.size
     }
 
     pub(crate) fn named(name: Symbol, arguments: Vec<Self>) -> Self {
@@ -111,6 +121,26 @@ impl Type {
 
     pub(crate) fn tuple(members: Vec<Self>) -> Self {
         Self::new(TypeKind::Tuple(members))
+    }
+}
+
+impl TypeKind {
+    /// The types directly inside this one, in order.
+    pub(super) fn parts(&self) -> Vec<Type> {
+        match self {
+            Self::Named(_, parts) | Self::Tuple(parts) => parts.clone(),
+            Self::Function(signature) => signature
+                .parameters
+                .iter()
+                .copied()
+                .chain([signature.result])
+                .collect(),
+            Self::Variants(tags) => tags
+                .iter()
+                .flat_map(|(_, fields)| fields.iter().copied())
+                .collect(),
+            Self::Record(fields) => fields.iter().map(|(_, field)| *field).collect(),
+        }
     }
 }
 

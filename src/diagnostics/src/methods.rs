@@ -202,10 +202,10 @@ pub fn call_inspect(error: PassError, value: Option<Span>) -> PassError {
         return error.help("call `inspect()`");
     };
     error.rewrite(
-        "call `inspect()`, or splice the value into a string",
+        "call `inspect()`, or insert the value into a string",
         vec![
             Piece::text("\"${"),
-            Piece::Splice(value),
+            Piece::Interpolation(value),
             Piece::text("}\""),
         ],
     )

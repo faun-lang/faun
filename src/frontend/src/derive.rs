@@ -463,7 +463,7 @@ impl Writer<'_> {
                     ", ".to_owned()
                 };
                 parts.push(h::StringPart::Text(before.into_bytes()));
-                parts.push(h::StringPart::Splice(self.field_inspect(index)));
+                parts.push(h::StringPart::Interpolation(self.field_inspect(index)));
             }
             parts.push(h::StringPart::Text(b")".to_vec()));
         }

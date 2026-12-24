@@ -338,7 +338,7 @@ impl Expr {
                 visit(left);
                 visit(right);
             }
-            ExprKind::Spliced { value: inner, .. }
+            ExprKind::Interpolated { value: inner, .. }
             | ExprKind::Lambda(_, inner)
             | ExprKind::Is(inner, _)
             | ExprKind::Project(inner, _)
@@ -408,9 +408,9 @@ pub enum ExprKind {
     /// Specialization selects short circuiting when the target is a `Bool`
     /// method.
     Connective(Target, Box<Expr>, Box<Expr>),
-    /// Specialization uses a `Str` splice directly and calls `inspect` on other
+    /// Specialization uses a `Str` interpolation directly and calls `inspect` on other
     /// values.
-    Spliced {
+    Interpolated {
         target: Target,
         value: Box<Expr>,
         /// The string it is a part of.

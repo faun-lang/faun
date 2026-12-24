@@ -49,7 +49,7 @@ impl Unexpected<'_> {
             .closing_of(self.at)
             .and_then(|close| self.code(self.at, close));
         if self.kind(-1) == Some(Kind::Ident) && self.text(-1) == "f" && self.touches(-1) {
-            let written = string.and_then(with_splices);
+            let written = string.and_then(with_interpolations);
             return Some(SyntaxError::new(
                 self.span(-1, -1),
                 foreign::string_with_prefix(written.as_deref()),
@@ -660,7 +660,7 @@ impl Unexpected<'_> {
         let value = last.and_then(|last| self.list_from(start, last));
         let value = value.as_deref();
         if self.kind(1) == Some(Kind::Nested) {
-            return self.key_in_splice(value);
+            return self.key_in_interpolation(value);
         }
         let Some(close) = self.closing_of(self.at) else {
             return SyntaxError::new(
@@ -716,20 +716,20 @@ impl Unexpected<'_> {
 
     /// `"${value["key"]}"`: a string's `${…}` ends at its first quote, so the
     /// key is read from the text.
-    fn key_in_splice(&self, value: Option<&str>) -> SyntaxError {
-        let key = self.spliced_key();
+    fn key_in_interpolation(&self, value: Option<&str>) -> SyntaxError {
+        let key = self.interpolated_key();
         let written = value
             .zip(key)
             .map(|(value, key)| format!("{value}[\"{key}\"]"));
         let field = key.filter(|key| is_field_name(key));
         SyntaxError::new(
             self.span(0, 0),
-            foreign::index_in_brackets(written.as_deref(), value, Index::SplicedKey { field }),
+            foreign::index_in_brackets(written.as_deref(), value, Index::InterpolatedKey { field }),
         )
     }
 
     /// The text of a string that begins after the token, in a string's `${…}`.
-    fn spliced_key(&self) -> Option<&str> {
+    fn interpolated_key(&self) -> Option<&str> {
         let quote = self.token(1)?;
         let after = self.source.get(usize::try_from(quote.end).ok()?..)?;
         let (key, _) = after.split_once('"')?;
@@ -1178,7 +1178,7 @@ fn field_name(key: &str) -> Option<&str> {
 }
 
 /// `"text ${name}"` for `"text {name}"`, where each brace is around a name.
-fn with_splices(string: &str) -> Option<String> {
+fn with_interpolations(string: &str) -> Option<String> {
     let mut parts = string.split('{');
     let mut written = parts.next()?.to_owned();
     for part in parts {

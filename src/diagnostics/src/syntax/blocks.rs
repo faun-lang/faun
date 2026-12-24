@@ -1,5 +1,6 @@
 //! The lines of a block: its values, its bindings, and what cannot be one.
 
+use super::definitions::NamedFunction;
 use super::fixes::Fix;
 use crate::diagnostic::{Advised, Message};
 
@@ -86,13 +87,28 @@ pub fn definition_in_block() -> Message {
         .help("define the function outside the block")
 }
 
-/// A function in a block that a lambda with the same parameters could be.
+/// `f = |a, b| …` in a block, whose body reads the names in `read` from
+/// around it.
 #[must_use]
-pub fn lambda_as_definition(name: &str, parameters: &str, body: Option<&str>) -> Message {
+pub fn lambda_with_name(function: NamedFunction<'_>, read: &[&str], calls_effect: bool) -> Message {
+    let NamedFunction {
+        name,
+        parameters,
+        body,
+    } = function;
+    let parameters = [&[parameters], read].concat().join(", ");
+    let mark = if calls_effect { "!" } else { "" };
+    let passed = if read.is_empty() {
+        ""
+    } else {
+        " that is passed what it reads"
+    };
     let body = body.unwrap_or("…");
-    Message::new("this block cannot contain a definition")
-        .help(format!("bind a lambda: `{name} = |{parameters}| {body}`"))
-        .help("define the function outside the block")
+    Message::new("this lambda cannot have a name")
+        .note("a lambda can only be an argument of a call")
+        .help(format!(
+            "write it in the call, or as a function outside the block{passed}: `{name}{mark}({parameters}) -> {body}`"
+        ))
 }
 
 #[must_use]

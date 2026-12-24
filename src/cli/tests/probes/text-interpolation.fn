@@ -1,5 +1,5 @@
 # The numbers below `n`, each modulo 1000, written out parted by commas:
-# a fold splicing each onto the text so far.
+# a fold inserting the text so far before each.
 
 package {}
 

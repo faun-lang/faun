@@ -161,6 +161,14 @@ U16 : Nat.(
   max(U16(a), U16(b)) -> U16(a.max(b))
   expect U16.wrap(7).max(9) == 9
 
+  # Returns how far apart two words are, in either order.
+  #
+  # A difference `a - b` wraps below zero instead.
+  distance : (U16, U16) -> U16
+  distance(a, b) -> if a <= b then b - a else a - b
+  expect U16.wrap(3).distance(5) == 2 & U16.wrap(5).distance(3) == 2
+  expect U16.wrap(0).distance(65535) == 65535
+
   # Computes the bitwise and of two words, setting each bit that both have.
   and : (U16, U16) -> U16
   # Two words' bits make a word, so the remainder in the clause changes

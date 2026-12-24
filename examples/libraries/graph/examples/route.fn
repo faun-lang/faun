@@ -50,7 +50,7 @@ apart : (Nat, Nat, Nat) -> Nat
 apart(side, a, b) -> (
   (ax, ay) = (a % side, a / side)
   (bx, by) = (b % side, b / side)
-  (ax - bx) + (bx - ax) + (ay - by) + (by - ay)
+  ax.distance(bx) + ay.distance(by)
 )
 
 Tally = {dijkstra: Nat, astar: Nat, components: Nat}

@@ -543,7 +543,7 @@ impl ClauseResolver<'_> {
             Purpose::Open if self.host_has("Files", "open!") => Foreign::Open {
                 path: span.filter(|_| self.has_host()),
             },
-            Purpose::Input if self.host_has("Stdin", "read_text!") => Foreign::Input,
+            Purpose::Input if self.host_has("Stdin", "read_line!") => Foreign::Input,
             Purpose::Null | Purpose::Open | Purpose::Input => return None,
         })
     }
@@ -561,9 +561,11 @@ impl ClauseResolver<'_> {
     /// `str(x)`, unless it is a part of what a `${…}` contains.
     fn converted_to_text(&self, call: NamedCall) -> Option<Foreign<'static>> {
         let value = self.tree[call.only_argument()?].span;
-        match self.splice {
+        match self.interpolation {
             None => Some(Foreign::Text { value }),
-            Some(splice) if splice == call.whole => Some(Foreign::SplicedText { value }),
+            Some(interpolation) if interpolation == call.whole => {
+                Some(Foreign::InterpolatedText { value })
+            }
             Some(_) => None,
         }
     }

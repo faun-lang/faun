@@ -147,12 +147,12 @@ impl Checker<'_> {
         .find(|name| *name == familiar.unwrap_or(&capitalized))
     }
 
-    /// Splice the marked number into a string, where text is needed.
-    pub(super) fn splice_text(&self, error: PassError, expected: Ty) -> PassError {
+    /// Insert the marked number into a string, where text is needed.
+    pub(super) fn interpolation_text(&self, error: PassError, expected: Ty) -> PassError {
         if self.is_text(expected) {
             let (module, span) = (error.at.module, error.at.span);
             let string = self.sum_as_string(module, span);
-            error.rewritten(string.unwrap_or_else(|| Conversion::Splice.of(span)))
+            error.rewritten(string.unwrap_or_else(|| Conversion::Interpolation.of(span)))
         } else {
             error
         }
@@ -274,7 +274,7 @@ impl Checker<'_> {
         self.number_to_number(types)
             .or_else(|| self.unwrapped(types))
             .or_else(|| self.parsed(types))
-            .or_else(|| self.spliced(types))
+            .or_else(|| self.interpolated(types))
             .or_else(|| self.wrapped(module, types))
     }
 
@@ -363,14 +363,14 @@ impl Checker<'_> {
             .then(|| Conversion::Parsing(self.symbols.spelling(number).to_owned()))
     }
 
-    fn spliced(&self, [from, to]: [Ty; 2]) -> Option<Conversion> {
+    fn interpolated(&self, [from, to]: [Ty; 2]) -> Option<Conversion> {
         if !self.is_text(to) || self.is_text(from) {
             return None;
         }
         if self.is_bytes(from) {
             return Some(Conversion::Decoding);
         }
-        self.is_printable(from).then_some(Conversion::Splice)
+        self.is_printable(from).then_some(Conversion::Interpolation)
     }
 
     /// The value in the `Ok` or the wrapper that is needed.
@@ -434,7 +434,7 @@ impl Checker<'_> {
             && matches!(element.view(), View::Named(byte, []) if byte == self.prelude.u8_))
     }
 
-    /// Whether a string can splice a value of the type.
+    /// Whether a string can insert a value of the type.
     fn is_printable(&self, ty: Ty) -> bool {
         let all = |parts: &[Ty]| parts.iter().all(|part| self.is_printable(*part));
         match self.env.infer.resolve(ty).view() {

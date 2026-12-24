@@ -31,10 +31,7 @@ is_found : (List(Nat), Nat) -> Bool
 is_found(xs, n) -> xs.get(n) == xs.get(n)
 
 counted : List(Nat) -> Nat
-counted(xs) -> (
-  is_large = |n| n >= 0
-  xs.count(|n| is_large(n)) + xs.count(|n| is_large(n + 1))
-)
+counted(xs) -> xs.count(|n| n >= 0)
 
 # Each of these can be true or false, or says that it was meant.
 Parity : Nat.(

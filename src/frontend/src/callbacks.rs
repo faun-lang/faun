@@ -19,8 +19,8 @@ use crate::diagnostic::{ModuleSite, PassError, defect};
 use crate::first_order as d;
 use crate::hir::{LocalId, SiteId};
 use crate::specialize::{
-    Body, Clause, Definition, Expr, ExprKind, Function, FunctionKey, Instance, Pattern, Program,
-    Signature, Type, TypeKind,
+    Body, Clause, Definition, Expr, ExprKind, Function, FunctionKey, Instance, ParameterRow,
+    Pattern, Program, Signature, Type, TypeKind,
 };
 use faun_diagnostics::functions::endless_lambdas;
 
@@ -96,7 +96,7 @@ enum Source {
 
 struct LambdaSite<'a> {
     captures: Vec<LocalCapture>,
-    patterns: &'a [Pattern],
+    rows: &'a [ParameterRow],
     body: &'a Expr,
     ty: &'a Type,
 }
@@ -134,7 +134,7 @@ impl Frame {
 
     fn lambda(owner: &FunctionKey, lambda: &LambdaSite<'_>) -> Self {
         let mut highest = expr_highest(lambda.body);
-        for pattern in lambda.patterns {
+        for pattern in lambda.rows.iter().flat_map(|row| &row.patterns) {
             pattern.for_each_bound(&mut |local| highest = highest.max(local.0));
         }
         Self {
@@ -255,12 +255,12 @@ fn collect_lambdas(functions: &[Function]) -> Lambdas<'_> {
         for clause in clauses {
             for expression in clause.exprs() {
                 expression.for_each_within(&mut |expression| {
-                    if let ExprKind::Lambda(site, patterns, body, _) = &expression.kind {
+                    if let ExprKind::Lambda(site, rows, body, _) = &expression.kind {
                         lambdas
                             .entry((function.key.clone(), *site))
                             .or_insert_with(|| LambdaSite {
-                                captures: captures(patterns, body),
-                                patterns,
+                                captures: captures(rows, body),
+                                rows,
                                 body,
                                 ty: &expression.ty,
                             });
@@ -392,45 +392,52 @@ impl<'a> Callbacks<'a> {
         callbacks: &[Callback],
     ) -> Result<d::Function, PassError> {
         let lambda = &self.lambdas[&(owner.clone(), id)];
-        let (patterns, body, ty) = (lambda.patterns, lambda.body, lambda.ty);
+        let (body, ty) = (lambda.body, lambda.ty);
         let site = body.site();
         let TypeKind::Function(signature) = ty.kind() else {
             return Err(defect("a lambda does not have a function type").at(site));
         };
-        let mut frame = Frame::lambda(owner, lambda);
-        let mut bound = Parameters::new(callbacks, self.lambdas, site);
-        for capture in &lambda.captures {
-            bound.bind(
-                &mut frame,
-                &Pattern::Bind(capture.local),
-                capture.ty,
-                "a captured function has no callback",
-            )?;
+        let mut captured = 0;
+        let mut clauses = Vec::with_capacity(lambda.rows.len());
+        for row in lambda.rows {
+            let mut frame = Frame::lambda(owner, lambda);
+            let mut bound = Parameters::new(callbacks, self.lambdas, site);
+            for capture in &lambda.captures {
+                bound.bind(
+                    &mut frame,
+                    &Pattern::Bind(capture.local),
+                    capture.ty,
+                    "a captured function has no callback",
+                )?;
+            }
+            captured = bound.patterns.len();
+            for (pattern, ty) in row.patterns.iter().zip(&signature.parameters) {
+                bound.bind(
+                    &mut frame,
+                    pattern,
+                    *ty,
+                    "a lambda's function parameter has no callback",
+                )?;
+            }
+            let guard = row.guard.as_ref();
+            clauses.push(d::Clause {
+                patterns: bound.patterns,
+                parameters_span: site.span,
+                effects: Vec::new(),
+                guard: guard
+                    .map(|guard| self.expr(&mut frame, guard))
+                    .transpose()?,
+                body: d::Body {
+                    bindings: Vec::new(),
+                    result: self.expr(&mut frame, body)?,
+                },
+            });
         }
-        let captured = bound.patterns.len();
-        for (pattern, ty) in patterns.iter().zip(&signature.parameters) {
-            bound.bind(
-                &mut frame,
-                pattern,
-                *ty,
-                "a lambda's function parameter has no callback",
-            )?;
-        }
-        let result = self.expr(&mut frame, body)?;
         Ok(d::Function {
             key,
             site,
             captured,
-            definition: d::Definition::Body(vec![d::Clause {
-                patterns: bound.patterns,
-                parameters_span: site.span,
-                effects: Vec::new(),
-                guard: None,
-                body: d::Body {
-                    bindings: Vec::new(),
-                    result,
-                },
-            }]),
+            definition: d::Definition::Body(clauses),
         })
     }
 
@@ -744,9 +751,9 @@ const FUNCTION_OUTSIDE_CALL: &str = "a function is used outside a call";
 
 /// Clause-wide distinct local IDs let us exclude bindings anywhere in the
 /// lambda.
-fn captures(patterns: &[Pattern], body: &Expr) -> Vec<LocalCapture> {
+fn captures(rows: &[ParameterRow], body: &Expr) -> Vec<LocalCapture> {
     let mut bound = HashSet::default();
-    for pattern in patterns {
+    for pattern in rows.iter().flat_map(|row| &row.patterns) {
         pattern.for_each_bound(&mut |local| {
             bound.insert(local);
         });

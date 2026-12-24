@@ -7,7 +7,7 @@ use super::lex::{Kind, Token};
 use super::lines::Written;
 use super::nearby::is_short;
 use super::unexpected::unclosed;
-use faun_diagnostics::syntax::{blocks, expressions};
+use faun_diagnostics::syntax::blocks;
 
 /// A line that the block opened by `open` cannot continue from.
 pub(crate) struct BlockLine<'a> {
@@ -37,10 +37,7 @@ impl BlockLine<'_> {
         }
         match self.read {
             Written::Value(head) if next.kind == Kind::Colon => self.typed(head),
-            Written::Value(head) => self.function(head, next),
-            Written::Binding { pattern, value } if next.kind == Kind::Arrow => {
-                self.lambda(pattern, value)
-            }
+            Written::Value(head) => self.function(head),
             _ => None,
         }
     }
@@ -70,23 +67,17 @@ impl BlockLine<'_> {
             && indentation(self.source, start) <= indentation(self.source, self.open.start)
     }
 
-    fn function(&self, head: ExprId, next: Token) -> Option<SyntaxError> {
-        let ExprKind::Call(callee, parameters) = self.tree[head].kind else {
+    fn function(&self, head: ExprId) -> Option<SyntaxError> {
+        let ExprKind::Call(callee, _) = self.tree[head].kind else {
             return None;
         };
-        let ExprKind::Name(name) = self.tree[callee].kind else {
+        let ExprKind::Name(_) = self.tree[callee].kind else {
             return None;
         };
-        let can_be_lambda = !name.is_effect(self.source) && !self.calls_itself(name);
-        let message = match names(self.tree, parameters, self.source) {
-            Some(parameters) if can_be_lambda => blocks::lambda_as_definition(
-                name.text(self.source),
-                &parameters,
-                self.row_after(0).filter(|_| next.kind == Kind::Arrow),
-            ),
-            _ => blocks::definition_in_block(),
-        };
-        Some(SyntaxError::new(self.tree[head].span, message))
+        Some(SyntaxError::new(
+            self.tree[head].span,
+            blocks::definition_in_block(),
+        ))
     }
 
     /// The code after the token at `at` of the rest, where its row ends the
@@ -111,18 +102,6 @@ impl BlockLine<'_> {
         (is_short(code) && depth(Kind::is_opening) == depth(Kind::is_closing)).then_some(code)
     }
 
-    /// A lambda cannot name the value it is bound to.
-    fn calls_itself(&self, name: Name) -> bool {
-        let name = name.text(self.source);
-        let own = indentation(self.source, self.read.span(self.tree).start);
-        self.rest
-            .iter()
-            .take_while(|token| {
-                !token.begins_line(self.source) || indentation(self.source, token.start) > own
-            })
-            .any(|token| token.kind == Kind::Ident && token.text(self.source) == name)
-    }
-
     fn typed(&self, head: ExprId) -> Option<SyntaxError> {
         let ExprKind::Name(name) = self.tree[head].kind else {
             return None;
@@ -142,17 +121,6 @@ impl BlockLine<'_> {
         Some(SyntaxError::new(
             typed,
             blocks::binding_with_type(name.text(self.source), self.row_after(length + 1)),
-        ))
-    }
-
-    fn lambda(&self, pattern: ExprId, value: ExprId) -> Option<SyntaxError> {
-        let ExprKind::Name(name) = self.tree[pattern].kind else {
-            return None;
-        };
-        let parameters = arrow_parameters(self.tree, value, self.source)?;
-        Some(SyntaxError::new(
-            self.tree[value].span,
-            expressions::lambda_needs_bars(name.text(self.source), &parameters, self.row_after(0)),
         ))
     }
 }

@@ -1,0 +1,8 @@
+error: this lambda does not handle every tag
+ --> a_lambda_s_alternatives_leave_out_a_tag_met_later.fn:5:20
+  |
+5 | size(n) -> applied(|(Circle(r) | Square(r))| r, if n > 9 then Circle(n) else Dot)
+  |                    ^^^^^^^^^^^^^^^^^^^^^^^^^ only these alternatives match
+  |
+  = note: the missing case is `Dot`
+  = help: test the argument in the lambda's body: `|x| if x is (Circle(r) | Square(r)) then r else …`

@@ -1,0 +1,3 @@
+# A tag feeds the hasher a word for its name, so the hasher takes words.
+fed : ([A, B], h) -> h
+fed(tag, hasher) -> tag.hash_into(hasher)

@@ -25,7 +25,7 @@ use super::{Sources, Symbol, Symbols};
 use faun_diagnostics::PassErrors;
 use faun_diagnostics::coverage::Alone;
 use faun_diagnostics::names::{
-    Again, HiddenPlace, MemberKind, MemberUse, NameError, NameKind, Outside, OwnerKind, Tested,
+    Again, HiddenPlace, MemberKind, MemberUse, NameError, NameKind, Outside, OwnerKind,
 };
 use faun_diagnostics::warnings::{UnusedBinding, Warning};
 
@@ -62,11 +62,7 @@ struct ResolutionIds<'a> {
     symbols: &'a mut Symbols,
     sites: &'a mut h::Sites,
     warnings: &'a mut Warnings,
-    callers: &'a mut Callers,
 }
-
-/// The module's `_call`s, by how many arguments each passes.
-type Callers = std::collections::BTreeMap<usize, Symbol>;
 
 impl ResolutionIds<'_> {
     const fn reborrow(&mut self) -> ResolutionIds<'_> {
@@ -74,7 +70,6 @@ impl ResolutionIds<'_> {
             symbols: self.symbols,
             sites: self.sites,
             warnings: self.warnings,
-            callers: self.callers,
         }
     }
 }
@@ -168,7 +163,6 @@ impl Resolution {
                     symbols,
                     sites,
                     warnings,
-                    callers: &mut Callers::default(),
                 },
                 NewAliases {
                     aliases: &mut aliases,
@@ -323,23 +317,12 @@ fn resolve_module(
         errors.finish()?;
     }
     let ModuleResolver {
-        mut items,
+        items,
         expectations,
         examples,
-        ids:
-            ResolutionIds {
-                symbols,
-                sites,
-                callers,
-                ..
-            },
+        ids: ResolutionIds { symbols, .. },
         ..
     } = resolver;
-    items.extend(
-        callers
-            .iter()
-            .map(|(&arguments, &name)| h::Item::Clause(caller(name, arguments, sites))),
-    );
     let mut visible_methods: Vec<_> = scope
         .types
         .values()
@@ -360,33 +343,6 @@ fn resolve_module(
         expectations,
         examples,
     })
-}
-
-/// `_call(f, a, b) -> f(a, b)`, so that a `return` in the lambda passed as `f`
-/// leaves the lambda alone.
-fn caller(name: Symbol, arguments: usize, sites: &mut h::Sites) -> h::Clause {
-    let nowhere = s::Span::new(0, 0);
-    let count = u32::try_from(arguments).expect("a call's arguments fit u32");
-    let mut read = |local| sites.expr(nowhere, h::ExprKind::Local(h::LocalId(local)));
-    let function = read(0);
-    let passed = (1..=count).map(&mut read).collect();
-    let result = sites.expr(nowhere, h::ExprKind::Call(Box::new(function), passed));
-    h::Clause {
-        site: sites.fresh(),
-        span: nowhere,
-        name,
-        patterns: (0..=count)
-            .map(|local| h::Pattern::Bind(h::LocalId(local)))
-            .collect(),
-        pattern_spans: Vec::new(),
-        guard: None,
-        body: h::Body {
-            bindings: Vec::new(),
-            result,
-        },
-        locals: count + 1,
-        effects: Vec::new(),
-    }
 }
 
 struct ModuleResolver<'a> {
@@ -1382,7 +1338,6 @@ fn resolve_branch(
         symbols,
         sites,
         warnings,
-        callers,
     }: ResolutionIds<'_>,
 ) -> Result<ResolvedBranch, PassErrors> {
     let type_variables = signed::signature_variables(
@@ -1405,7 +1360,6 @@ fn resolve_branch(
         symbols,
         sites,
         warnings,
-        callers,
         locals: HashMap::default(),
         bound_at: HashMap::default(),
         block: BlockNumber(0),
@@ -1420,13 +1374,12 @@ fn resolve_branch(
         untested: HashSet::default(),
         hidden_in_arguments: Vec::new(),
         named_call: None,
-        splice: None,
         in_parameters: false,
+        interpolation: None,
         line: None,
         within: Alone::Parameters,
         bound: Vec::new(),
         read: HashSet::default(),
-        lambdas: HashMap::default(),
         unknown: HashSet::default(),
         effects: Vec::new(),
         errors: PassErrors::default(),
@@ -1541,13 +1494,6 @@ struct Compared {
     span: s::Span,
 }
 
-/// A lambda bound to a name, with the locals it reads, so each use resolves
-/// it afresh as if it were written there.
-struct BoundLambda {
-    lambda: s::ExprId,
-    scope: HashMap<Symbol, h::LocalId>,
-}
-
 struct WrittenBinding {
     local: h::LocalId,
     span: s::Span,
@@ -1602,7 +1548,6 @@ struct ClauseResolver<'a> {
     symbols: &'a mut Symbols,
     sites: &'a mut h::Sites,
     warnings: &'a mut Warnings,
-    callers: &'a mut Callers,
     locals: HashMap<Symbol, h::LocalId>,
     bound_at: HashMap<h::LocalId, BoundAt>,
     block: BlockNumber,
@@ -1622,7 +1567,7 @@ struct ClauseResolver<'a> {
     /// The call whose function is being resolved.
     named_call: Option<NamedCall>,
     /// The innermost `${…}` being resolved.
-    splice: Option<s::Span>,
+    interpolation: Option<s::Span>,
     compared: Option<Vec<Compared>>,
     alternatives: PatternAlternatives,
     /// Whether the clause's parameters are being resolved.
@@ -1633,8 +1578,6 @@ struct ClauseResolver<'a> {
     /// The names that the parameters bind, then those that lines bind, with `=`.
     bound: Vec<WrittenBinding>,
     read: HashSet<h::LocalId>,
-    /// Lambdas bound to names, written in place of each use.
-    lambdas: HashMap<h::LocalId, BoundLambda>,
     /// Each unknown name is reported at its first use in the clause.
     unknown: HashSet<Symbol>,
     /// The parameters named with a `!`, of the clause and of its lambdas.

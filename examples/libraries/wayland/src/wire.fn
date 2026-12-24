@@ -89,7 +89,7 @@ expect fixed(int(-1), 0) == -1
 text : (List(U8), Nat) -> (Str, Nat)
 text(bytes, at) -> (
   length = word(bytes, at)
-  value = Str.from_utf8(bytes.drop(at + 4).keep(length - 1)).ok_or("")
+  value = Str.from_utf8(bytes.slice(at + 4, length - 1)).ok_or("")
   (value, at + 4 + (length + 3) / 4 * 4)
 )
 expect text(string("wl_compositor").concat(uint(4)), 0) == ("wl_compositor", 20)

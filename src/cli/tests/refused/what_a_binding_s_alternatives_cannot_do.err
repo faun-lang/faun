@@ -1,0 +1,31 @@
+error: this alternative cannot contain `==k`
+ --> what_a_binding_s_alternatives_cannot_do.fn:1:41
+  |
+1 | sizes(shapes, k) -> shapes.map(|(Circle(==k) | Square(_))| k)
+  |                                         ^^^
+  |
+  = note: the comparison guards the whole pattern, not one alternative
+  = help: test each alternative on its own: `r is Ok(==n) | r is Error(_)`
+
+error: this alternative cannot contain `==k`
+ --> what_a_binding_s_alternatives_cannot_do.fn:4:11
+  |
+4 |   (Circle(==k) | Square(_)) = shape
+  |           ^^^
+  |
+  = note: the comparison guards the whole pattern, not one alternative
+  = help: test each alternative on its own: `r is Ok(==n) | r is Error(_)`
+
+error: this `|` binds `n` in only some alternatives
+ --> what_a_binding_s_alternatives_cannot_do.fn:9:4
+  |
+9 |   (Circle(n) | Square(_)) = shape
+  |    ^^^^^^^^^^^^^^^^^^^^^
+
+error: this binding names the value and destructures it
+  --> what_a_binding_s_alternatives_cannot_do.fn:14:3
+   |
+14 |   whole is (Circle(n) | Square(n)) = shape
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: bind the name on its own line, then destructure it on the next

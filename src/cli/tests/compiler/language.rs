@@ -131,16 +131,42 @@ const RUNNING: &[Program] = &[
         expected: 16,
     },
     Program {
-        name: "a lambda bound to a name may name a parameter's whole and unpack it",
-        source: "Box : [Box(Nat)]
-         Pair : [Pair(Box, Nat)]
+        name: "a binding and a lambda's parameter take alternatives that match every value",
+        source: "Shape : [Circle(Nat), Square(Nat)]
+
+         size : (Shape, Nat) -> Result(Nat, Nat)
+         size(shape, limit) -> Ok(1 + (
+           (Circle(n) | Square(n)) = shape
+           k = if n > limit then Error(n)? else n
+           k * 2
+         ))
+
+         or_code : Result(Shape, Nat) -> Nat
+         or_code(made) -> (
+           (Circle(n) | Square(n)) = made is (
+             Ok(shape) then shape
+             Error(code) return code
+           )
+           n
+         )
+
+         with : (Shape, Nat -> Nat, (Shape, Nat -> Nat) -> Nat) -> Nat
+         with(shape, more, use) -> use(shape, more)
 
          main!(host) -> (
-           open = |(b is Box(k), p is Pair(c is Box(j), n)), m| k + [b].map(|Box(z)| z).sum() + j * 10 + n + m + [p].map(|Pair(_, x)| x).sum() + [c].map(|Box(y)| y).sum()
-           args = host.args!()
-           host.exit!(U8.wrap(open((Box(1), Pair(Box(2), 3)), args.size() + 4)))
+           n = host.args!().size()
+           (Ok(small) | Error(small)) = size(Circle(n), 5)
+           (Ok(large) | Error(large)) = size(Square(n + 8), 5)
+           kept = [Ok(n), Error(30)].map(|(Ok(v) | Error(v))| (
+             if v > 20 return 20
+             v + small
+           ))
+           named = [(1, n), (2, 40)].map(|((1, v) | (v, _))| v).sum()
+           passed = with(Square(n), |v| v + large, |(Circle(v) | Square(v)), more| more(v))
+           host.exit!(U8.wrap(kept.sum() + named + passed + or_code(Ok(Circle(n))) + or_code(Error(50))))
          )",
-        expected: 35,
+        // n is 1: small is 3 and large is 9; 4 + 20 + 1 + 2 + 10 + 1 + 50
+        expected: 88,
     },
     Program {
         name: "a lambda's parameters unpack wrappers as a clause's do",
@@ -162,19 +188,6 @@ const RUNNING: &[Program] = &[
            host.exit!(U8.wrap(boxes + points * 10 + nested + named))
          )",
         expected: 77,
-    },
-    Program {
-        name: "a lambda bound to a name is called and passed where it is used",
-        source: "main!(host) -> (
-           args = host.args!()
-           k = args.size() + 9
-           scaled = |v| v * 2 + k
-           zero = 0
-           pair = |(a, b), c| a * b + c
-           mapped = [1, 2].map(scaled)
-           host.exit!(U8.wrap(mapped.sum() + scaled(3) + pair((2, 3), zero) + [(1, 1)].map(|p| pair(p, 4)).sum()))
-         )",
-        expected: 53,
     },
     Program {
         name: "arithmetic between numerals is exact, and wraps with a value the program computes",
@@ -1404,7 +1417,7 @@ const RUNNING: &[Program] = &[
         expected: 22,
     },
     Program {
-        name: "a splice is its value's text",
+        name: "an interpolation is its value's text",
         source: "main!(host) -> (
            args = host.args!()
            n = args.size() + 41
@@ -1509,7 +1522,7 @@ const RUNNING: &[Program] = &[
         expected: 255 - 2 - 2 + 4,
     },
     Program {
-        name: "a splice inserts a Str as it is and any other value as its inspect",
+        name: "an interpolation inserts a Str as it is and any other value as its inspect",
         source: "Email : Str.(
            inspect : Email -> Str
          )

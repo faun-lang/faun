@@ -156,6 +156,14 @@ U8 : Nat.(
   max(a, b) -> (a <= b).select(b, a)
   expect U8.wrap(3).max(5) == 5
 
+  # Returns how far apart two words are, in either order.
+  #
+  # A difference `a - b` wraps below zero instead.
+  distance : (U8, U8) -> U8
+  distance(a, b) -> if a <= b then b - a else a - b
+  expect U8.wrap(3).distance(5) == 2 & U8.wrap(5).distance(3) == 2
+  expect U8.wrap(0).distance(255) == 255
+
   # Computes the bitwise and of two words, setting each bit that both have.
   and : (U8, U8) -> U8
   # Two words' bits make a word, so the remainder in the clause changes

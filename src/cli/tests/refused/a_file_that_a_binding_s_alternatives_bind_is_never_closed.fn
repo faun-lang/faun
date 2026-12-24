@@ -1,0 +1,20 @@
+import faun.host {Files, OutputFile, OutputMode.*}
+
+Log : [Old(OutputFile), New(OutputFile)]
+
+main!(host) -> host.exit!(U8.wrap(closed!(host.files, True) + left_open!(host.files)))
+
+closed! : (Files, Bool) => Nat
+closed!(files, is_old) -> (
+  files.open_output!("a.tmp", Overwrite) is Ok(file) else return 1
+  (Old(out) | New(out)) = if is_old then Old(file) else New(file)
+  _ = out.close!()
+  0
+)
+
+left_open! : Files => Nat
+left_open!(files) -> (
+  files.open_output!("a.tmp", Overwrite) is Ok(file) else return 1
+  (Old(out) | New(out)) = New(file)
+  0
+)

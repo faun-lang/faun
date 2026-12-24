@@ -23,11 +23,11 @@ and arguments are bytes.
 indentation included. A line break is `\n`, whether the file ends its lines
 with LF, CRLF or CR.
 
-**A splice inserts text.** `"${x}"` inserts a `Str` as it is, and any other
-value as its `inspect()`. `\$` escapes. `pad_start` and
-`pad_end` pad, and `"${n}".pad_start(7)` pads what is not a `Str`. A
-splice may contain any expression without a `"`, a `{` or a comment, so that
-a string is one regular expression. Bind such a value on the line above.
+**An interpolation inserts text.** `"${x}"` inserts a `Str` as it is, and any
+other value as its `inspect()`. `\$` escapes. `pad_start` and `pad_end` pad,
+and `"${n}".pad_start(7)` pads what is not a `Str`. An interpolation may
+contain any expression without a `"`, a `{` or a comment, so that a string is
+one regular expression. Bind such a value on the line above.
 
 **`inspect` writes a value as Faun source does,** so a string in a list is in
 quotes and `["a", "b, c"]` cannot be misread. There is no second method for
@@ -78,7 +78,8 @@ expect byte.set_error(BadInput) == Error(BadInput)
 
 ### Keeping and dropping elements
 
-`keep` and `drop` work from the start of the list. Add `_if` to test every
+`keep` and `drop` work from the start of the list, and `slice(start, count)`
+from an index. Add `_if` to test every
 element, or `_while` to stop at the first failed test. The last `1` here
 shows the difference.
 
@@ -86,6 +87,7 @@ shows the difference.
 xs = [1, 2, 5, 1]
 expect xs.keep(2) == [1, 2]
 expect xs.drop(2) == [5, 1]
+expect xs.slice(1, 2) == [2, 5]
 expect xs.keep_if(|n| n < 3) == [1, 2, 1]
 expect xs.drop_if(|n| n < 3) == [5]
 expect xs.keep_while(|n| n < 3) == [1, 2]
@@ -113,8 +115,8 @@ expect [7, 3, 3, 1].bisect(|n| n > 3) == 1
 ## `Map` and `Set`
 
 **A `Map` is hashed, and read in insertion order.** So no output depends on
-the hash, and the mixer can change. A record or tuple can be a key if
-all its parts support equality and hashing.
+the hash, and the mixer can change. A record, a tuple or a tag can be
+a key if all its parts support equality and hashing.
 Two maps are equal if they have the same entries in any order.
 
 **A `SortedMap` is ordered by the key's `compare`.** Its `to_list()`

@@ -20,7 +20,7 @@ error: these operands have different types
   |                     |
   |                     expected because this is `Str`
   |
-  = help: splice the value into a string: `"${account.balance}"`
+  = help: insert the value into a string: `"${account.balance}"`
 
 error: `empty` returns the wrong type
   --> type_errors_in_a_type_s_methods_are_all_reported.fn:17:19
@@ -30,4 +30,4 @@ error: `empty` returns the wrong type
 17 | empty(account) -> account.is_empty()
    |                   ^^^^^^^^^^^^^^^^^^ expected `Str`, found `Bool`
    |
-   = help: splice the value into a string: `"${account.is_empty()}"`
+   = help: insert the value into a string: `"${account.is_empty()}"`

@@ -1,0 +1,57 @@
+scaled_sum(xs, k) -> (
+  scaled = |v| v * k + limit
+  xs.map(scaled).sum() + scaled(3)
+)
+
+limit : Nat
+limit = 100
+
+in_an_expectation : Nat -> Nat
+in_an_expectation(n) -> n
+expect (
+  pair = |(a, b), c| a * b + c
+  pair((2, 3), 4) == 10
+)
+
+main!(host) -> (
+  name = "Faun"
+  greet = |word, _| host.println!("${word} ${name}")
+  ["Hi"].each!(|word| greet(word, 0))
+)
+
+mapped(xs, change, wide) -> (
+  offset = xs.size()
+  apply = |x| (
+    y = change(x)
+    {offset, wide: wide.size() + y}
+  )
+  short = |x| change(x) + limit
+  xs.map(apply)
+)
+
+changed(xs, change) -> (
+  short = |x| change(limit(x))
+  xs.map(short)
+)
+
+unnamed(xs) -> (
+  (f, g) = |x| x
+  f
+)
+
+arrow(n) -> (
+  add = (a, b) -> a + b * n
+  add(n, n)
+)
+
+arrow_alone(n) -> (
+  m = n + 1
+  double = x -> x * 2
+  double(m)
+)
+
+shadowed(lists, sum) -> (
+  total = |list| list.fold(0, |sum, n| sum + n)
+  count = |list| list.size() + sum
+  lists.map(total)
+)

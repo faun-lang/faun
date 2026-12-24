@@ -38,11 +38,23 @@ fn values_hash_their_parts() {
          expect fed([4, 5]) == [2, 4, 5]
          expect fed((1, "a")) == [1, 1, 97]
          expect fed({x: 2, y: [3]}) == fed({y: [3], x: 2}) & fed({x: 2, y: [3]}).size() == 3
-         expect fed(((1, 2), [(3, True)])) == [1, 2, 1, 3, 1]"#,
+         expect fed(((1, 2), [(3, True)])) == [1, 2, 1, 3, 1]
+
+         # A tag feeds the 64-bit FNV-1a hash of its name, whatever its row.
+         only : [B] -> [B]
+         only(tag) -> tag
+
+         among : [A(Nat), B, C(Str, Nat)] -> [A(Nat), B, C(Str, Nat)]
+         among(tag) -> tag
+
+         expect fed(only(B)) == [0xaf63ff4c86022805]
+         expect fed(among(B)) == fed(only(B))
+         expect fed(among(A(7))) == [0xaf63fc4c860222ec, 7]
+         expect fed(among(C("a", 2))) == [0xaf63fe4c86022652, 1, 97, 2]"#,
     );
     assert_eq!(
         support::test_file(&package.entry()),
-        Checked::all_passed(12)
+        Checked::all_passed(16)
     );
 }
 

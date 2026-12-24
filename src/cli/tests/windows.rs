@@ -314,9 +314,10 @@ fn typed_text_arrives_whole() {
         r#"import faun.host {OutputFile, OutputMode.*, OpenError}
 
         main!(host) -> (
-          read = host.stdin.read_text!()
+          first = host.stdin.read_line!()
+          rest = host.stdin.read_text!()
           opened = host.files.open_output!("typed.txt", CreateNew)
-          save!(opened, read.ok_or("not text"))
+          save!(opened, "${first} ${rest}")
           host.exit!(0)
         )
 
@@ -354,7 +355,10 @@ fn typed_text_arrives_whole() {
         String::from_utf8_lossy(&typed.stderr)
     );
     let text = std::fs::read_to_string(package.entry().with_file_name("typed.txt")).unwrap();
-    assert_eq!(text, "\u{e9}\u{20ac}\u{1f600} x\r\ntwo\r\n");
+    assert_eq!(
+        text,
+        "Ok(Line(\"\u{e9}\u{20ac}\u{1f600} x\")) Ok(\"two\\r\\n\")"
+    );
 }
 
 /// Windows's absolute paths have a prefix that nobody writes.

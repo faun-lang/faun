@@ -1,0 +1,7 @@
+Shape : [Circle(Nat), Square(Nat), Dot]
+
+size : ((Nat, Shape)) -> Nat
+size(pair) -> (
+  (scale, (Circle(n) | Square(n))) = pair
+  scale * n
+)

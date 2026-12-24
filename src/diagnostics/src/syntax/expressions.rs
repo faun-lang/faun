@@ -76,18 +76,9 @@ pub fn lambda_needs_parameter() -> Message {
         .help("write `_` for a parameter it does not use: `|_| …`")
 }
 
-/// `name = x -> …` in a block.
-#[must_use]
-pub fn lambda_needs_bars(name: &str, parameters: &str, body: Option<&str>) -> Message {
-    let body = body.unwrap_or("…");
-    Message::new("this lambda needs its parameters between bars, without an arrow")
-        .help(format!("write `{name} = |{parameters}| {body}`"))
-}
-
 #[must_use]
 pub fn lambda_outside_call() -> Message {
-    Message::new("this lambda is neither an argument nor bound to a name")
-        .note("a lambda can only be passed to a call, or bound to a name in a block")
+    Message::new("this lambda is not an argument of a call")
         .help("define a function, and call it here: `name(x) -> …`")
 }
 

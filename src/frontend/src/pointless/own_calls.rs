@@ -146,7 +146,7 @@ impl<'a> OwnCalls<'a> {
             {
                 Some(vec![left, right])
             }
-            t::ExprKind::Spliced {
+            t::ExprKind::Interpolated {
                 target: t::Target::Direct(name),
                 value,
                 ..

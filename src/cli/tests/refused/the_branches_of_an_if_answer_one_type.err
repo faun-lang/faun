@@ -6,4 +6,4 @@ error: these `if` branches have incompatible types
   |                          |
   |                          expected because of this
   |
-  = help: splice the value into a string: `"${n}"`
+  = help: insert the value into a string: `"${n}"`

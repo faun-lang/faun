@@ -10,6 +10,7 @@ import text {located, utf8_lossy}
 export {
   Handle,
   input,
+  read_in_line!,
   output,
   errors,
   longest_read,
@@ -69,6 +70,14 @@ Input : [Input].(
 
   size! : Input => Nat
   size!(_) -> Stream(0).size!()
+)
+
+# Reads onto `bytes` without passing a line's end. A console returns at most the
+# line that was typed, and anything else is read a byte at a time.
+read_in_line! : List(U8) => (List(U8), Nat)
+read_in_line!(bytes) -> (
+  (units, answer) = Stream(0).read_console!(longest_read / 3 * 2)
+  typed!(bytes, 1, units, outcome(answer))
 )
 
 # What was typed after `bytes`, and how many bytes it made. Control-Z at the

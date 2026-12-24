@@ -265,7 +265,7 @@ fn entry(
         .zip(expectations)
         .map(|(number, expectation)| {
             let record = Record { number, reporting };
-            h::StringPart::Splice(recorded(sites, span, expectation.symbol, &record, select))
+            h::StringPart::Interpolation(recorded(sites, span, expectation.symbol, &record, select))
         })
         .collect::<Vec<_>>();
     let lines: Vec<Vec<h::StringPart>> = match reporting {
@@ -304,7 +304,7 @@ fn grouped(sites: &mut h::Sites, span: Span, mut parts: Vec<h::StringPart>) -> V
         let mut parts_left = parts.into_iter().peekable();
         while parts_left.peek().is_some() {
             let group: Vec<_> = parts_left.by_ref().take(GROUP).collect();
-            groups.push(h::StringPart::Splice(
+            groups.push(h::StringPart::Interpolation(
                 sites.expr(span, h::ExprKind::String(group)),
             ));
         }

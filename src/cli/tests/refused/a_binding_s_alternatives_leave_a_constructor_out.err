@@ -1,0 +1,8 @@
+error: this binding does not handle every constructor of `Shape`
+ --> a_binding_s_alternatives_leave_a_constructor_out.fn:5:3
+  |
+5 |   Circle(n) | Square(n) = shape
+  |   ^^^^^^^^^^^^^^^^^^^^^ only these alternatives match
+  |
+  = note: the missing case is `Dot`
+  = help: test the value: `shape is (Circle(n) | Square(n)) else return …`

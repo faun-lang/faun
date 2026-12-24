@@ -1,0 +1,7 @@
+error: `[High, Low]` has no method `compare`
+ --> a_row_of_tags_has_no_compare.fn:2:17
+  |
+2 | sooner(a, b) -> a < b
+  |                 ^^^^^
+  |
+  = note: this operator calls `compare`

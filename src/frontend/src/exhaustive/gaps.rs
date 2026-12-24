@@ -39,12 +39,27 @@ pub(super) fn unreachable_head(
     coverage::unreachable(branch, at, earlier, found.overlap)
 }
 
-const fn alone(binding: &t::Binding) -> coverage::Alone {
+fn alone(binding: &t::Binding, text: &str) -> coverage::Alone {
+    let is_grouped = is_in_parentheses(binding.pattern_span.text(text));
     coverage::Alone::Binding {
         pattern: binding.pattern_span,
         value: binding.value.span,
-        is_bare: false,
+        is_bare: matches!(binding.pattern, t::Pattern::Or(_)) && !is_grouped,
     }
+}
+
+/// Whether one pair of parentheses is around all of `code`.
+fn is_in_parentheses(code: &str) -> bool {
+    let mut depth = 0_usize;
+    let closed = code.char_indices().find_map(|(at, letter)| {
+        depth = match letter {
+            '(' => depth + 1,
+            ')' => depth.saturating_sub(1),
+            _ => depth,
+        };
+        (depth == 0).then_some(at + 1)
+    });
+    code.starts_with('(') && closed == Some(code.len())
 }
 
 impl Coverage<'_> {
@@ -66,7 +81,7 @@ impl Coverage<'_> {
         };
         let span = written.span(text);
         let kind = match written {
-            Alone::Binding(binding) => alone(binding),
+            Alone::Binding(binding) => alone(binding, text),
             Alone::Lambda { patterns, body, .. } if patterns.len() == 1 => {
                 let pattern = Span {
                     start: span.start + 1,
@@ -76,7 +91,16 @@ impl Coverage<'_> {
             }
             Alone::Lambda { .. } => coverage::Alone::Parameters,
         };
-        let missing = self.missing_cases(module, missing, patterns.len());
+        let missing = match missing {
+            // `(_, _)` says no more than that a test in the tuple can fail.
+            [row]
+                if let [Pattern::Tuple(members)] = &row[..]
+                    && matches_everything(members) =>
+            {
+                Missing::Rest
+            }
+            _ => self.missing_cases(module, missing, patterns.len()),
+        };
         let at = ModuleSite { module, span };
         coverage::uncovered_alone(kind, at, &whole, &matched, &missing)
     }

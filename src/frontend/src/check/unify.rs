@@ -763,7 +763,8 @@ pub(super) fn free_scheme(scheme: &Scheme) -> HashSet<u32> {
         .collect()
 }
 
-/// Test homeomorphic embedding, caching each pair of subtrees.
+/// Test homeomorphic embedding, caching each pair of subtrees. No type embeds
+/// in a smaller one.
 pub(super) fn ty_embeds(small: impl Into<Ty>, large: impl Into<Ty>) -> bool {
     TyEmbedding::default().embeds(small.into(), large.into())
 }
@@ -775,6 +776,9 @@ struct TyEmbedding {
 
 impl TyEmbedding {
     fn embeds(&mut self, small: Ty, large: Ty) -> bool {
+        if small.size() > large.size() {
+            return false;
+        }
         if let Some(&found) = self.known.get(&(small, large)) {
             return found;
         }
@@ -835,6 +839,20 @@ mod tests {
             View::Var(id) => id,
             _ => unreachable!("a fresh tail is a variable"),
         }
+    }
+
+    /// A derived method is required of each type within a nested one in turn.
+    #[test]
+    fn a_larger_type_is_not_compared_with_those_within_it() {
+        let name = crate::Symbols::default().intern("List");
+        let mut nested = vec![Ty::tuple(Vec::new())];
+        for depth in 0..50 {
+            nested.push(Ty::named(name, vec![nested[depth]]));
+        }
+        let mut embedding = TyEmbedding::default();
+        assert!(!embedding.embeds(nested[50], nested[49]));
+        assert!(embedding.known.is_empty());
+        assert!(embedding.embeds(nested[49], nested[50]));
     }
 
     #[test]

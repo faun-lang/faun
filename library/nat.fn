@@ -195,6 +195,14 @@ Nat : [Zero, Succ(Nat)].(
   max(a, b) -> (a <= b).select(b, a)
   expect 3.max(5) == 5
 
+  # Returns how far apart two naturals are, in either order.
+  #
+  # A difference `a - b` stops at zero instead.
+  distance : (Nat, Nat) -> Nat
+  distance(a, b) -> if a <= b then b - a else a - b
+  expect 3.distance(5) == 2 & 5.distance(3) == 2
+  expect 5.distance(5) == 0
+
   # Applies a function to a value as many times as the natural counts.
   #
   # A count of zero gives the value unchanged.

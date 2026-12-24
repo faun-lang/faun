@@ -91,6 +91,10 @@ stdin_read_all!(input) -> input.read_all!()
 stdin_read_text! : Stdin => Result(Str, [IsADirectory, Other(Nat), NotUtf8])
 stdin_read_text!(input) -> input.read_text!()
 
+stdin_read_line! :
+  Stdin => Result([Line(Str), End], [IsADirectory, Other(Nat), NotUtf8])
+stdin_read_line!(input) -> input.read_line!()
+
 stdin_read_lines! : Stdin => Result(List(Str), [IsADirectory, Other(Nat), NotUtf8])
 stdin_read_lines!(input) -> input.read_lines!()
 

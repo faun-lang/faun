@@ -1,0 +1,8 @@
+error: this binding does not handle every case
+ --> a_binding_s_nested_alternatives_leave_a_constructor_out.fn:5:3
+  |
+5 |   (scale, (Circle(n) | Square(n))) = pair
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ only some tuples match
+  |
+  = note: the missing case is `(_, Dot)`
+  = help: test the value: `pair is (scale, (Circle(n) | Square(n))) else return …`

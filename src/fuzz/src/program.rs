@@ -269,6 +269,41 @@ impl Expr {
         Self::new(ty.clone(), kind)
     }
 
+    /// This, its whole type given by what it says: a bare `Error(Bad)` has no
+    /// type for its `Ok` where nothing around it gives it one.
+    pub(crate) fn typed(self, types: &[Declared]) -> Self {
+        let first_typed = |mut parts: Vec<Self>| {
+            if !parts.is_empty() {
+                let first = parts.remove(0).typed(types);
+                parts.insert(0, first);
+            }
+            parts
+        };
+        let all_typed = |parts: Vec<Self>| parts.into_iter().map(|part| part.typed(types));
+        let kind = match self.kind {
+            Kind::Construct(name, fields) if name == "Error" => {
+                let ok = Self::least(&self.ty, types);
+                let error = Self::new(self.ty.clone(), Kind::Construct(name, fields));
+                let never = Self::new(Ty::Bool, Kind::Truth(false));
+                Kind::If(Box::new(never), Box::new(ok), Box::new(error))
+            }
+            Kind::Construct(name, fields) => Kind::Construct(name, all_typed(fields).collect()),
+            Kind::Tuple(parts) => Kind::Tuple(all_typed(parts).collect()),
+            Kind::Record(fields) => Kind::Record(all_typed(fields).collect()),
+            Kind::List(elements) => Kind::List(first_typed(elements)),
+            Kind::If(test, yes, no) => Kind::If(test, Box::new(yes.typed(types)), no),
+            Kind::Match(value, mut arms) => {
+                if let Some(arm) = arms.first_mut() {
+                    arm.body = arm.body.clone().typed(types);
+                }
+                Kind::Match(value, arms)
+            }
+            Kind::Block(bindings, result) => Kind::Block(bindings, Box::new(result.typed(types))),
+            kind => kind,
+        };
+        Self::new(self.ty, kind)
+    }
+
     /// This, written `[]` if it is an empty list: for where a signature
     /// says what the list holds.
     pub(crate) fn bare(self) -> Self {

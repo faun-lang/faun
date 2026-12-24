@@ -33,8 +33,8 @@ Str : List(U8).(
 
   # Concatenates two texts, this one first.
   #
-  # A splice, as `"${a}${b}"`, writes the same. See also `List.join` for many
-  # texts.
+  # An interpolation, as `"${a}${b}"`, writes the same. See also `List.join`
+  # for many texts.
   concat : (Str, Str) -> Str
   concat(Str(left), Str(right)) -> Str(left.concat(right))
   expect "foot".concat("ball") == "football"
@@ -290,8 +290,8 @@ Str : List(U8).(
   # Returns the text as a literal writes it, in double quotes.
   #
   # It escapes `"`, `\`, a `$` opening `${`, and control characters, so a text
-  # among a list's elements or a record's fields reads as one. A splice of a
-  # `Str` writes its text, not this.
+  # among a list's elements or a record's fields reads as one. An
+  # interpolation of a `Str` writes its text, not this.
   inspect : Str -> Str
   inspect(Str(bytes)) -> (
     after = bytes.drop(1).append(0)

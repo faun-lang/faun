@@ -325,7 +325,7 @@ fn unused_binding(name: &str, kind: &UnusedBinding) -> Message {
         )),
         UnusedBinding::InBraces => warning
             .note(format!("`{{{name}}}` in a string is only text"))
-            .help(format!("splice the value into the string: `${{{name}}}`")),
+            .help(format!("insert the value into the string: `${{{name}}}`")),
     }
 }
 

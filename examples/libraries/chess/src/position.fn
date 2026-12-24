@@ -402,7 +402,7 @@ played(position is Position(fields), move) -> (
   taken = fields.board.piece_at(to).is_ok()
   passing = role == Pawn & from.file() != to.file() & fields.en_passant == Ok(to)
   castling_to =
-    if role == King & distance(from.file(), to.file()) == 2 then
+    if role == King & from.file().distance(to.file()) == 2 then
       (if to.file() == 6 then Ok(KingSide) else Ok(QueenSide))
     else Error(NoCastle)
   moved = fields.board.remove(from).put(to, Piece(turn, move.promotion().ok_or(role)))
@@ -419,7 +419,7 @@ played(position is Position(fields), move) -> (
       fields.castling.without(turn, KingSide).without(turn, QueenSide)
     else fields.castling
   castling = untouched(untouched(kept, from), to)
-  doubled = role == Pawn & distance(from.rank(), to.rank()) == 2
+  doubled = role == Pawn & from.rank().distance(to.rank()) == 2
   en_passant =
     if doubled then step(from, forward(turn)).set_error(NoEnPassant)
     else Error(NoEnPassant)
@@ -427,7 +427,3 @@ played(position is Position(fields), move) -> (
   fullmoves = if turn == Black then fields.fullmoves + 1 else fields.fullmoves
   Position({board, turn: !turn, castling, en_passant, halfmoves, fullmoves})
 )
-
-# How far apart two files, or two ranks, are.
-distance : (Nat, Nat) -> Nat
-distance(a, b) -> if a >= b then a - b else b - a

@@ -1,0 +1,2 @@
+fed : ([A, *], h) -> h where Hasher(h)
+fed(tag, hasher) -> tag.hash_into(hasher)

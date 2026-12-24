@@ -169,7 +169,7 @@ pub fn quote_ends_string(is_in_braces: bool) -> Message {
 
 /// A quote, a `#` or a brace, `written`, in a string's `${…}`.
 #[must_use]
-pub fn splice_cannot_contain(written: &str) -> Message {
+pub fn interpolation_cannot_contain(written: &str) -> Message {
     let bind = "bind the value on the line above, and write its name: `${name}`";
     match written {
         "\"" => Message::new("this `${…}` cannot contain a string").help(bind),
@@ -179,7 +179,7 @@ pub fn splice_cannot_contain(written: &str) -> Message {
     }
 }
 
-/// The call that pads a splice's text.
+/// The call that pads an interpolation's text.
 #[derive(Clone, Copy, Debug)]
 pub struct Padding<'a> {
     pub value: &'a str,
@@ -190,7 +190,7 @@ pub struct Padding<'a> {
 
 /// `${value:<12}`.
 #[must_use]
-pub fn splice_with_width(padding: Option<Padding<'_>>) -> Message {
+pub fn interpolation_with_width(padding: Option<Padding<'_>>) -> Message {
     let error = Message::new("this `${…}` cannot have a width");
     let Some(Padding {
         value,

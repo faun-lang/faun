@@ -868,7 +868,7 @@ impl Tree {
             | ExprKind::Range { .. } => Ok(()),
             ExprKind::String(parts) => self[parts].iter().try_for_each(|part| match *part {
                 StringPart::Text(_) => Ok(()),
-                StringPart::Splice(inner) => visit(inner),
+                StringPart::Interpolation(inner) => visit(inner),
             }),
             ExprKind::List(elements, rest) => self[elements]
                 .iter()
@@ -1068,7 +1068,7 @@ pub enum Pattern {
         span: Span,
         members: Run<PatternId>,
     },
-    /// A string pattern has no splice and matches by equality.
+    /// A string pattern has no interpolation and matches by equality.
     String {
         span: Span,
         parts: Run<Span>,
@@ -1210,7 +1210,7 @@ pub enum StringPart {
     /// Escapes are not decoded, so parsing a large source does not allocate
     /// a second copy of every string.
     Text(Span),
-    Splice(ExprId),
+    Interpolation(ExprId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

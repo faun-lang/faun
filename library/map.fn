@@ -202,9 +202,9 @@ Map(k, v) : {hasher: Mixer, slots: List(Slot(k, v)), index: List(U64), size: Nat
   # Two batches keep each fold within the constant evaluator’s work budget.
   expect (
     keys = List.range(25)
-    churn = |map, n| map.insert(n, n).remove(n)
-    first = keys.fold(Map.empty, churn)
-    room(first) == 16 & room(keys.fold(first, |map, n| churn(map, n + 25))) == 16
+    first = keys.fold(Map.empty, |map, n| map.insert(n, n).remove(n))
+    again = keys.fold(first, |map, n| map.insert(n + 25, n).remove(n + 25))
+    room(first) == 16 & room(again) == 16
   )
 
   # Applies a function to every value, keeping the keys and their order.
@@ -345,8 +345,7 @@ closed(index, mask, hole, at) -> (
 # where a removal keeps the key at that place, or moves it back.
 expect [[6, 7, 7, 0, 6], [6, 6, 7, 0, 6]].all(|homes| (
   hasher = mixer_seeded(0)
-  at_place = |place| List.range(64).keep_if(|n| home_of(digest_of(hasher, n), 7) == place)
-  keys = homes.with_index().flat_map(|(at, place)| at_place(place).drop(at).keep(1))
+  keys = homes.with_index().flat_map(|(at, place)| at_place(hasher, place).slice(at, 1))
   slots = keys.map(|n| Filled(n, n))
   index = indexed(slots, 0, List.repeat(0, 8), 7, hasher)
   wide = widened(index, List.repeat(0, 16), 15, 7 | !15)
@@ -363,6 +362,11 @@ expect [[6, 7, 7, 0, 6], [6, 6, 7, 0, 6]].all(|homes| (
       )
     ))
 ))
+
+# The numbers whose place in an index of eight is this one.
+at_place : (Mixer, U64) -> List(Nat)
+at_place(hasher, place) ->
+  List.range(64).keep_if(|n| home_of(digest_of(hasher, n), 7) == place)
 
 # The first free place from the one the key's hash names.
 free_from : (List(U64), U64, U64) -> Nat

@@ -7,4 +7,4 @@ error: these `is` arms have incompatible types
 6 |     _ then n
   |            ^ expected `Str`, found `Nat`
   |
-  = help: splice the value into a string: `"${n}"`
+  = help: insert the value into a string: `"${n}"`

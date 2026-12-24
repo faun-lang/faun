@@ -30,7 +30,7 @@ pub enum Conversion {
     Parsing(String),
     Utf8Bytes,
     Decoding,
-    Splice,
+    Interpolation,
     WrapInOk,
     /// The constructor that holds the record.
     WrapRecord(String),
@@ -79,7 +79,7 @@ impl Conversion {
             Self::Method(_)
             | Self::Function(_)
             | Self::Utf8Bytes
-            | Self::Splice
+            | Self::Interpolation
             | Self::WrapInOk
             | Self::WrapRecord(_) => Fit::Exact,
             Self::Rounding { .. } | Self::LowBits(_) => Fit::Lossy,
@@ -118,7 +118,7 @@ impl Conversion {
             Self::Parsing(_) => "parse it, which returns a `Result`".to_owned(),
             Self::Utf8Bytes => "take its UTF-8 bytes".to_owned(),
             Self::Decoding => "decode it, which returns a `Result`".to_owned(),
-            Self::Splice => "splice the value into a string".to_owned(),
+            Self::Interpolation => "insert the value into a string".to_owned(),
             Self::WrapInOk => "wrap it in `Ok`".to_owned(),
             Self::WrapRecord(constructor) => format!("wrap the record in `{constructor}`"),
             Self::OfEach(_) => "convert each element".to_owned(),
@@ -136,9 +136,9 @@ impl Conversion {
             Self::Parsing(number) => Around::call(&format!("{number}.from_str")),
             Self::Utf8Bytes => Around::method("to_utf8()"),
             Self::Decoding => Around::call("Str.from_utf8"),
-            Self::Splice => Around {
+            Self::Interpolation => Around {
                 before: "\"${".to_owned(),
-                value: Piece::Splice,
+                value: Piece::Interpolation,
                 after: "}\"".to_owned(),
             },
             Self::WrapInOk => Around::call("Ok"),
@@ -180,7 +180,7 @@ pub struct Operand {
 pub enum OperandKind {
     String,
     Number,
-    /// Any other value, which is spliced.
+    /// Any other value, which is interpolated.
     Value,
 }
 
@@ -208,7 +208,11 @@ pub fn one_string(operands: &[Operand]) -> Rewrite {
             OperandKind::String => code.push(Piece::Source(within_quotes(span))),
             OperandKind::Number => code.push(Piece::Source(span)),
             OperandKind::Value => {
-                code.extend([Piece::text("${"), Piece::Splice(span), Piece::text("}")]);
+                code.extend([
+                    Piece::text("${"),
+                    Piece::Interpolation(span),
+                    Piece::text("}"),
+                ]);
             }
         }
     }

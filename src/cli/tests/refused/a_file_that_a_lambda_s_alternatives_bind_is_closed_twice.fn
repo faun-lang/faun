@@ -1,0 +1,15 @@
+import faun.host {OutputFile}
+
+Log : [Old(OutputFile), New(OutputFile)]
+
+main!(host) -> (
+  closed!([])
+  host.exit!(0)
+)
+
+closed! : List(Log) => {}
+closed!(logs) -> logs.each!(|(Old(file) | New(file))| (
+  _ = file.close!()
+  _ = file.close!()
+  {}
+))

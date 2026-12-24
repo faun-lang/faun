@@ -24,13 +24,14 @@ main!(host) -> (
   words = List.repeat(U64.zero, count + 2).set(0, U64.wrap(count))
   naturals = List.repeat(0, count + 3).set(count, 1 << 70)
   copied = naturals.set(count + 2, 1 << 71)
-  total = |list| list.fold(0, |sum, natural| sum + natural)
   mixed = led(U8.wrap(7), count, if count % 2 == 0 then [U8.wrap(1)] else [])
   host.println!("${flags.count(|flag| flag)} ${bytes.fold(0, |sum, byte| sum + byte.to_nat())} ${words.fold(0, |sum, word| sum + word.to_nat())} ${words.size()}")
   host.println!("${total(naturals)} ${total(copied)} ${naturals.size()}")
   host.println!("${mixed.fold(0, |sum, byte| sum * 2 % 251 + byte.to_nat())} ${mixed.size()}")
   host.exit!(0)
 )
+
+total(list) -> list.fold(0, |sum, natural| sum + natural)
 "#;
 
 #[test]

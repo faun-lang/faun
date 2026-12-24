@@ -98,7 +98,7 @@ pub fn reversed_range(first: &str, last: &str) -> Message {
 }
 
 #[must_use]
-pub fn splice_in_pattern() -> Message {
+pub fn interpolation_in_pattern() -> Message {
     Message::new("this string pattern cannot contain `${…}`")
         .help("name the string, and compare it in a guard")
 }

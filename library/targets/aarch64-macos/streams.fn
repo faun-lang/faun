@@ -6,6 +6,7 @@ import shared.streams {
   filled,
   read_everything!,
   read_everything_as_text!,
+  read_one_line!,
   read_every_line!,
   write_everything!,
   write_every_piece!,
@@ -15,6 +16,7 @@ import shared.lines {
 }
 import calls {
   input,
+  read_in_line!,
   output,
   errors,
   longest_read,
@@ -57,6 +59,18 @@ Stdin : [Stdin].(
   # invalid UTF-8.
   read_text! : Stdin => Result(Str, [IsADirectory, Other(Nat), NotUtf8])
   read_text!(input) -> read_everything_as_text!(input)
+
+  # Reads the next line as text without its `\n` or `\r\n` ending, or returns
+  # `Ok(End)` at the end of the stream. The last line may have no ending.
+  #
+  # Reads nothing after the line, so any other read can follow. Returns
+  # `Error(NotUtf8)` for a line with invalid UTF-8, and the next call reads
+  # the line after it.
+  #
+  # To ask a question, print it with `host.print!` and then match
+  # `host.stdin.read_line!()` with `Ok(Line(answer))`.
+  read_line! : Stdin => Result([Line(Str), End], [IsADirectory, Other(Nat), NotUtf8])
+  read_line!(_) -> read_one_line!(read_in_line!, read_count)
 
   # Reads the remaining text as lines without their endings, as `Str.lines`
   # does. Returns `Error(NotUtf8)` for invalid UTF-8.

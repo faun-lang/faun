@@ -333,6 +333,11 @@ fn cut(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
     Some(vec![value(wanted), Slot::Index])
 }
 
+fn sliced(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
+    element_of(wanted)?;
+    Some(vec![value(wanted), Slot::Index, Slot::Index])
+}
+
 fn replaced(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
     Some(vec![value(wanted), Slot::Index, value(element_of(wanted)?)])
 }
@@ -500,6 +505,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("({0} ^ {1})", arithmetic),
     entry("{0}.min({1})", arithmetic),
     entry("{0}.max({1})", arithmetic),
+    entry("{0}.distance({1})", arithmetic),
     entry("{0}.gcd({1})", natural),
     entry("{0}.shift_left({1})", natural_shift),
     entry("{0}.shift_right({1})", natural_shift),
@@ -589,6 +595,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("{0}.sort()", sorted),
     entry("{0}.keep({1})", cut),
     entry("{0}.drop({1})", cut),
+    entry("{0}.slice({1}, {2})", sliced),
     entry("{0}.step_by({1})", cut),
     // A list cut, often past its end, and then added to.
     entry("[{2}, *{0}.drop({1})]", replaced),

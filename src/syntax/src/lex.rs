@@ -29,7 +29,7 @@ listed! {
         EffectMark,
         /// Inside a string's `${`, tokens are ordinary up to the next `}`, and
         /// a `"`, a `{` or a `#` is an error, so a string never nests.
-        Splice,
+        Interpolation,
     }
 }
 
@@ -52,8 +52,8 @@ pub enum Kind {
     /// A run of text inside a string, with its escapes still written.
     StrText,
     /// `${` inside a string; ordinary tokens follow up to the next `}`.
-    SpliceStart,
-    SpliceEnd,
+    InterpolationStart,
+    InterpolationEnd,
     StrEnd,
     LParen,
     /// `(` touching an operand: a call's arguments, or a type's.
@@ -107,7 +107,7 @@ pub enum Kind {
     /// A decimal's exponent marker and optional sign without digits.
     MissingExponentDigits,
     /// A `"`, a `{`, a `#`, or a character that writes a quote or a brace,
-    /// inside a splice: an error.
+    /// inside an interpolation: an error.
     Nested,
     /// The end of the text; every token stream ends with one.
     Eof,
@@ -216,7 +216,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SourceTooLarge> {
         },
         // A token is two bytes or more in all but the densest text.
         out: Vec::with_capacity(src.len() / 2 + 1),
-        in_splice: false,
+        in_interpolation: false,
     }
     .run())
 }
@@ -226,7 +226,7 @@ struct Lexer<'a> {
     bytes: &'a [u8],
     at: usize,
     out: Vec<Token>,
-    in_splice: bool,
+    in_interpolation: bool,
 }
 
 impl Lexer<'_> {
@@ -239,7 +239,7 @@ impl Lexer<'_> {
                 return self.out;
             };
             match byte {
-                b'"' | b'{' | b'#' if self.in_splice => {
+                b'"' | b'{' | b'#' if self.in_interpolation => {
                     self.at += 1;
                     self.push(Kind::Nested, start);
                     if byte == b'"' {
@@ -253,7 +253,7 @@ impl Lexer<'_> {
                 }
                 b'\'' => {
                     let kind = self.char_literal();
-                    let nests = self.in_splice
+                    let nests = self.in_interpolation
                         && self.bytes[start..self.at]
                             .iter()
                             .any(|byte| b"\"{}".contains(byte));
@@ -274,9 +274,9 @@ impl Lexer<'_> {
                 }
                 b'}' => {
                     self.at += 1;
-                    if self.holds(Context::Splice) {
-                        self.push(Kind::SpliceEnd, start);
-                        self.in_splice = false;
+                    if self.holds(Context::Interpolation) {
+                        self.push(Kind::InterpolationEnd, start);
+                        self.in_interpolation = false;
                         self.string();
                     } else {
                         self.push(Kind::RBrace, start);
@@ -294,7 +294,7 @@ impl Lexer<'_> {
     /// Where the inner string ends cannot be known, so the rest of the line
     /// is skipped and the next line is read as code.
     fn abandon_string(&mut self) {
-        self.in_splice = false;
+        self.in_interpolation = false;
         while self
             .bytes
             .get(self.at)
@@ -324,7 +324,7 @@ impl Lexer<'_> {
             Context::EffectMark => {
                 self.bytes.get(self.at) == Some(&b'!') && self.bytes.get(self.at + 1) != Some(&b'=')
             }
-            Context::Splice => self.in_splice,
+            Context::Interpolation => self.in_interpolation,
         }
     }
 
@@ -332,7 +332,7 @@ impl Lexer<'_> {
         while let Some(&byte) = self.bytes.get(self.at) {
             match byte {
                 b' ' | b'\t' | b'\n' | b'\r' => self.at += 1,
-                b'#' if self.in_splice => return,
+                b'#' if self.in_interpolation => return,
                 b'#' => {
                     while let Some(&byte) = self.bytes.get(self.at)
                         && byte != b'\n'
@@ -372,8 +372,8 @@ impl Lexer<'_> {
             }
             Some(b'$') => {
                 self.at += 2;
-                self.push(Kind::SpliceStart, start);
-                self.in_splice = true;
+                self.push(Kind::InterpolationStart, start);
+                self.in_interpolation = true;
             }
             _ => {
                 // The parser reports where the unterminated string began.
@@ -651,19 +651,23 @@ mod tests {
             .iter()
             .map(|rule| format!("{rule:?}"))
             .collect();
-        assert_eq!(names, ["Call", "EffectMark", "Splice"], "{INVARIANT}");
+        assert_eq!(
+            names,
+            ["Call", "EffectMark", "Interpolation"],
+            "{INVARIANT}"
+        );
     }
 
     #[test]
-    fn strings_splice_ordinary_tokens() {
+    fn strings_interpolate_ordinary_tokens() {
         assert_eq!(
             kinds(r#""a${x}b""#),
             [
                 Kind::StrStart,
                 Kind::StrText,
-                Kind::SpliceStart,
+                Kind::InterpolationStart,
                 Kind::Ident,
-                Kind::SpliceEnd,
+                Kind::InterpolationEnd,
                 Kind::StrText,
                 Kind::StrEnd,
                 Kind::Eof
@@ -677,10 +681,17 @@ mod tests {
         ] {
             let kinds = kinds(source);
             assert_eq!(kinds[nested], Kind::Nested, "{source}");
-            let end = kinds.iter().position(|&kind| kind == Kind::SpliceEnd);
+            let end = kinds
+                .iter()
+                .position(|&kind| kind == Kind::InterpolationEnd);
             assert_eq!(
-                kinds[end.expect("a splice's end")..],
-                [Kind::SpliceEnd, Kind::StrText, Kind::StrEnd, Kind::Eof],
+                kinds[end.expect("an interpolation's end")..],
+                [
+                    Kind::InterpolationEnd,
+                    Kind::StrText,
+                    Kind::StrEnd,
+                    Kind::Eof
+                ],
                 "{source}"
             );
         }
@@ -692,7 +703,7 @@ mod tests {
         assert_eq!(
             kinds("(\"${f({a})}\"\ng)")[7..],
             [
-                Kind::SpliceEnd,
+                Kind::InterpolationEnd,
                 Kind::StrText,
                 Kind::StrEnd,
                 Kind::Ident,
@@ -706,8 +717,8 @@ mod tests {
         );
     }
 
-    /// A whole string, its splices included: text that is no quote, backslash
-    /// or dollar, an escape, a dollar that opens no splice, and a splice up
+    /// A whole string, its interpolations included: text that is no quote, backslash
+    /// or dollar, an escape, a dollar that opens no interpolation, and an interpolation up
     /// to its first `}`. An engine with look-ahead may write it
     /// `"(?:[^"\\$]|\\.|\$(?!\{)|\$\{[^"{}]*\})*"`.
     const STRING: &str = r#"^"(?:[^"\\$]|\\[\s\S]|\$+(?:[^"\\${]|\\[\s\S]|\{[^"{}]*\}))*\$*""#;
@@ -885,13 +896,13 @@ mod tests {
             kinds(&aligned)[..9],
             [
                 Kind::StrStart,
-                Kind::SpliceStart,
+                Kind::InterpolationStart,
                 Ident,
                 Kind::Colon,
                 Lt,
                 Number,
-                Kind::SpliceEnd,
-                Kind::SpliceStart,
+                Kind::InterpolationEnd,
+                Kind::InterpolationStart,
                 Ident
             ]
         );

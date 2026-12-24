@@ -34,8 +34,8 @@ definition and not how it runs, since the compiler recognizes arithmetic
 - **`0x` and `0b`** write base 16 and base 2.
 - **A character, `'a'`, is a numeral,** its scalar value. At a `U8` it must
   be ASCII, since any other is several bytes of UTF-8.
-- **A type of your own takes no numeral.** Nor does a type variable in a
-  signature: require a member, `a.zero`.
+- **A type of your own takes no numeral.** A type variable in a signature
+  takes one if its bounds include `a.from_nat : Nat -> Result(a, e)`.
 
 How conversions are named is in the [style guide](../STYLE.md#conversions).
 
@@ -49,14 +49,15 @@ byte first. The target's byte order has no effect.
 
 ## Every operation returns
 
-| Expression         | Result            | Rule                                     |
-| ------------------ | ----------------- | ---------------------------------------- |
+| Expression         | Result            | Rule                                       |
+| ------------------ | ----------------- | ------------------------------------------ |
 | `n - 5`            | `0`               | a `Nat` stops at zero: `n` is given as `3` |
-| `n.checked_sub(5)` | `Error(Negative)` | the checked form                         |
-| `7 / 0`, `7 % 0`   | `0`, `7`          | for every integer type                   |
-| `-7 / 3`, `-7 % 3` | `-3`, `2`         | Euclidean: a remainder is never negative |
-| `U8.wrap(3) - 5`   | `254`             | words wrap                               |
-| `1.0 / 0.0`        | infinity          | IEEE 754                                 |
+| `n.checked_sub(5)` | `Error(Negative)` | the checked form                           |
+| `n.distance(5)`    | `2`               | how far apart, in either order             |
+| `7 / 0`, `7 % 0`   | `0`, `7`          | for every integer type                     |
+| `-7 / 3`, `-7 % 3` | `-3`, `2`         | Euclidean: a remainder is never negative   |
+| `U8.wrap(3) - 5`   | `254`             | words wrap                                 |
+| `1.0 / 0.0`        | infinity          | IEEE 754                                   |
 
 `a == (a / b) * b + a % b` holds for all integers, zero included. `&`, `|`,
 `^` and the shifts work on `Nat` and the words, and `!` and the rotations on

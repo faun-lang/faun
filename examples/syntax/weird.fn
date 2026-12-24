@@ -167,8 +167,8 @@ shuffled(a, b) -> (
 
 expect shuffled(1, 2) == ("2", 1)
 
-# A string spliced into a string spliced into a string: a splice contains
-# no string, so each is bound first.
+# A string inserted into a string inserted into a string: an interpolation
+# contains no string, so each is bound first.
 nested : Nat -> Str
 nested(n) -> (
   inner = "<${n}>"
@@ -237,10 +237,13 @@ odd_up(xs) -> xs.map(|x| x | 1)
 expect three_bars([Ok(1), Ok(5), Ok(2), Error(0)]) == [True, True, False, True]
 expect either_way(False, False) == [False, True] & odd_up([2, 3]) == [3, 3]
 
-# A lambda bound in a lambda, whose parameter names a whole and its parts,
-# and whose body binds its own parameter again.
+# A lambda whose parameter names a whole and its parts, and a function whose
+# body binds its own parameter again.
 twisted : List((Nat, Nat)) -> List(Nat)
-twisted(ps) -> ps.map(|p is (a, c)| (q = |b| (b = b + a b * c) q(q(a)) + (if p == (c, a) then 1 else 0)))
+twisted(ps) -> ps.map(|p is (a, c)| turn(turn(a, p), p) + (if p == (c, a) then 1 else 0))
+
+turn : (Nat, (Nat, Nat)) -> Nat
+turn(b, (a, c)) -> (b = b + a b * c)
 
 expect twisted([(1, 5), (2, 2)]) == [55, 21]
 
@@ -250,11 +253,11 @@ weighed(rows) -> rows.map(.map(.trim().size()).keep_if(.compare(1).ge()).fold(0,
 
 expect weighed([[" a ", "bc"], [" "]]) == [3]
 
-# A splice with every kind of bar and bracket it may contain.
-spliced : List(Nat) -> Str
-spliced(xs) -> "|${xs.map(|x| x | 1)}|${(if xs is [_, *] then xs else [9]).size()}|"
+# An interpolation with every kind of bar and bracket it may contain.
+interpolated : List(Nat) -> Str
+interpolated(xs) -> "|${xs.map(|x| x | 1)}|${(if xs is [_, *] then xs else [9]).size()}|"
 
-expect spliced([2, 3]) == "|[3, 3]|2|" & spliced([]) == "|[]|1|"
+expect interpolated([2, 3]) == "|[3, 3]|2|" & interpolated([]) == "|[]|1|"
 
 # A `!` on nearly everything, and an `is` against ranges, negated.
 denied : (Int, Bool) -> Bool

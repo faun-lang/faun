@@ -312,7 +312,7 @@ extra_at(input, _, at) -> (
   length = byte(input, at).to_nat() + byte(input, at + 1).to_nat() * 256
   end = at + 2 + length
   if end > input.size() return Error(Truncated)
-  Ok((Ok(input.drop(at + 2).keep(length)), end))
+  Ok((Ok(input.slice(at + 2, length)), end))
 )
 
 # The zero-ended text at `at`, where its flag, the bit of the flags given,
@@ -321,7 +321,7 @@ text_at : (List(U8), U8, Nat) -> Result((Result(List(U8), [Missing]), Nat), Gzip
 text_at(_, 0, at) -> Ok((Error(Missing), at))
 text_at(input, _, at) -> (
   end = zero_at(input, at)?
-  Ok((Ok(input.drop(at).keep(end - at)), end + 1))
+  Ok((Ok(input.slice(at, end - at)), end + 1))
 )
 
 # Where the first zero from `at` on is.
@@ -339,7 +339,7 @@ header_checked : (List(U8), U8, Nat, Nat) -> Result(Nat, GzipError)
 header_checked(_, flags, _, end) if (flags & 2) == 0 then Ok(end)
 header_checked(input, _, at, end) -> (
   if end + 2 > input.size() return Error(Truncated)
-  (a, b, _, _) = crc32(input.drop(at).keep(end - at)).to_le_bytes()
+  (a, b, _, _) = crc32(input.slice(at, end - at)).to_le_bytes()
   if byte(input, end) != a | byte(input, end + 1) != b return
     Error(HeaderChecksumMismatch)
   Ok(end + 2)

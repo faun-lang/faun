@@ -156,11 +156,11 @@ impl ClauseResolver<'_> {
                                 .as_bytes()
                                 .to_vec(),
                         )),
-                        s::StringPart::Splice(spliced) => {
-                            let expression = &tree[spliced];
-                            let outer = self.splice.replace(expression.span);
-                            let value = self.expr(spliced);
-                            self.splice = outer;
+                        s::StringPart::Interpolation(interpolated) => {
+                            let expression = &tree[interpolated];
+                            let outer = self.interpolation.replace(expression.span);
+                            let value = self.expr(interpolated);
+                            self.interpolation = outer;
                             let value = value?;
                             let inspect = self.symbols.intern("inspect");
                             let text = self.sites.expr(
@@ -172,8 +172,8 @@ impl ClauseResolver<'_> {
                                     Vec::new(),
                                 ),
                             );
-                            self.sites.splice(text.site);
-                            Ok(h::StringPart::Splice(text))
+                            self.sites.interpolate(text.site);
+                            Ok(h::StringPart::Interpolation(text))
                         }
                     })
                     .collect::<Result<_, PassError>>()?,
@@ -256,7 +256,7 @@ impl ClauseResolver<'_> {
                     };
                     tree[patterns]
                         .iter()
-                        .map(|&pattern| resolver.total_pattern(pattern))
+                        .map(|&pattern| resolver.pattern(pattern))
                         .collect()
                 },
                 body,
@@ -279,28 +279,24 @@ impl ClauseResolver<'_> {
             s::ExprKind::Block(lines) => h::ExprKind::Block(Box::new(self.block(&tree[lines])?)),
             s::ExprKind::Paren(_) => unreachable!("a value in parentheses is read as the value"),
             s::ExprKind::Call(head, arguments) => {
-                let named_call = |name| NamedCall::of(tree, expression, name, arguments);
-                if let Some(local) = self.bound_lambda(head) {
-                    self.bound_lambda_call(local, head, arguments)?
-                } else {
-                    self.named_call = named_call(tree[tree.bare(head)].span);
-                    let applied = self.expr(head)?;
-                    let is_empty_tag =
-                        tree[arguments].is_empty() && matches!(applied.kind, h::ExprKind::Tag(_));
-                    if is_empty_tag
-                        || matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
-                            && self.is_value_reference(&applied.kind)
-                    {
-                        return Err(self.called_value(tree[head].span));
-                    }
-                    let mut arguments = self.parts(tree[arguments].iter().copied())?;
-                    // A tag's identity follows its values.
-                    if let h::ExprKind::Tag(_) = applied.kind {
-                        let label = self.scope.label_at(applied.site);
-                        arguments.extend(label.map(|label| label.value(applied.span, self.sites)));
-                    }
-                    h::ExprKind::Call(Box::new(applied), arguments)
+                let name = tree[tree.bare(head)].span;
+                self.named_call = NamedCall::of(tree, expression, name, arguments);
+                let applied = self.expr(head)?;
+                let is_empty_tag =
+                    tree[arguments].is_empty() && matches!(applied.kind, h::ExprKind::Tag(_));
+                if is_empty_tag
+                    || matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
+                        && self.is_value_reference(&applied.kind)
+                {
+                    return Err(self.called_value(tree[head].span));
                 }
+                let mut arguments = self.parts(tree[arguments].iter().copied())?;
+                // A tag's identity follows its values.
+                if let h::ExprKind::Tag(_) = applied.kind {
+                    let label = self.scope.label_at(applied.site);
+                    arguments.extend(label.map(|label| label.value(applied.span, self.sites)));
+                }
+                h::ExprKind::Call(Box::new(applied), arguments)
             }
             s::ExprKind::Build { function, record } => {
                 self.built(expression.span, function, record)?
@@ -367,9 +363,6 @@ impl ClauseResolver<'_> {
                         )
                     }
                 } else {
-                    if self.bound_lambda(head).is_some() {
-                        self.expr(head)?;
-                    }
                     // Resolve the receiver first to preserve evaluation order.
                     let mut parts =
                         self.parts(std::iter::once(head).chain(tree[arguments].iter().copied()))?;
@@ -489,15 +482,6 @@ impl ClauseResolver<'_> {
             return Err(self.untested_name(name, spelling, place));
         }
         if let Some(&local) = self.locals.get(&spelling) {
-            if self.lambdas.contains_key(&local) {
-                self.read_local(local, name.0);
-                let written = name.text(self.source).to_owned();
-                return Err(error(
-                    self.module,
-                    name.0,
-                    NameError::StoredLambda { name: written },
-                ));
-            }
             self.read_local(local, name.0);
             return Ok(h::ExprKind::Local(local));
         }

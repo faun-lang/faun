@@ -1,8 +1,8 @@
 use crate::diagnostic::ModuleSite;
 
 use super::{
-    Again, Alone, Alternatives, BlockNumber, BoundLambda, ClauseResolver, HashMap, HiddenPlace,
-    Line, ModuleSyntax, NameError, PassError, PatternAlternatives, Symbol, UnusedBinding, Warning,
+    Again, Alone, Alternatives, BlockNumber, ClauseResolver, HashMap, HashSet, HiddenPlace, Line,
+    ModuleSyntax, NameError, PassError, PatternAlternatives, Symbol, UnusedBinding, Warning,
     WrittenBinding, equalities, error, h, names_bound, prepend_equalities, s,
 };
 
@@ -177,10 +177,12 @@ impl ClauseResolver<'_> {
         if !is_recorded || self.symbols.text(binding.name).starts_with('_') {
             return;
         }
-        let first = (self.alternative.as_ref())
-            .and_then(|_| self.bound.iter_mut().find(|it| it.local == binding.local));
-        match first {
-            Some(first) => first.kind = UnusedBinding::InAlternatives,
+        let first_of_line = self.line.as_ref().map_or(h::LocalId(0), |line| line.first);
+        let earlier = (self.bound.iter_mut().rev())
+            .take_while(|other| other.local >= first_of_line)
+            .find(|other| other.local == binding.local);
+        match earlier {
+            Some(earlier) => earlier.kind = UnusedBinding::InAlternatives,
             None => self.bound.push(binding),
         }
     }
@@ -220,16 +222,19 @@ impl ClauseResolver<'_> {
     }
 
     pub(super) fn warn_of_unused(&mut self, body: s::ExprId) {
-        for binding in std::mem::take(&mut self.bound) {
-            if self.read.contains(&binding.local) {
-                continue;
-            }
+        let mut unused = std::mem::take(&mut self.bound);
+        unused.retain(|binding| !self.read.contains(&binding.local));
+        if unused.is_empty() {
+            return;
+        }
+        let in_braces = self.names_in_braces(body);
+        for binding in unused {
             let at = ModuleSite {
                 module: self.module,
                 span: binding.span,
             };
             let name = self.symbols.text(binding.name).to_owned();
-            let kind = if self.is_in_braces(&name, body) {
+            let kind = if in_braces.contains(&binding.name) {
                 UnusedBinding::InBraces
             } else {
                 binding.kind
@@ -241,34 +246,40 @@ impl ClauseResolver<'_> {
     /// The clause's parameters that neither its guard nor its body reads.
     pub(super) fn unread_parameters(
         &self,
-        parameters: Vec<WrittenBinding>,
+        mut parameters: Vec<WrittenBinding>,
         body: s::ExprId,
     ) -> Vec<WrittenBinding> {
-        let mut unread = parameters;
-        unread.retain_mut(|parameter| {
-            let is_unread = !self.read.contains(&parameter.local);
-            if is_unread && self.is_in_braces(self.symbols.text(parameter.name), body) {
+        parameters.retain(|parameter| !self.read.contains(&parameter.local));
+        if parameters.is_empty() {
+            return parameters;
+        }
+        let in_braces = self.names_in_braces(body);
+        for parameter in &mut parameters {
+            if in_braces.contains(&parameter.name) {
                 parameter.kind = UnusedBinding::InBraces;
             }
-            is_unread
-        });
-        unread
+        }
+        parameters
     }
 
-    /// Whether a string in `body` contains `{name}`, which is only text.
-    fn is_in_braces(&self, name: &str, body: s::ExprId) -> bool {
-        let written = format!("{{{name}}}");
-        let has_name = |expression: s::ExprId| {
-            let s::ExprKind::String(parts) = self.tree[expression].kind else {
-                return false;
-            };
-            self.tree[parts].iter().any(|part| match part {
-                s::StringPart::Text(span) => span.text(self.source).contains(&written),
-                s::StringPart::Splice(_) => false,
-            })
-        };
-        self.find(body, |expression| has_name(expression).then_some(()))
-            .is_some()
+    /// Every `name` that a string in `body` contains as `{name}`, which is
+    /// only text.
+    fn names_in_braces(&self, body: s::ExprId) -> HashSet<Symbol> {
+        let mut names = HashSet::default();
+        self.find(body, |expression| {
+            if let s::ExprKind::String(parts) = self.tree[expression].kind {
+                for part in &self.tree[parts] {
+                    if let s::StringPart::Text(span) = part {
+                        let opened = span.text(self.source).split('{').skip(1);
+                        names.extend(
+                            opened.filter_map(|text| self.symbols.find(text.split_once('}')?.0)),
+                        );
+                    }
+                }
+            }
+            None::<()>
+        });
+        names
     }
 
     pub(super) const fn fresh_local(&mut self) -> h::LocalId {
@@ -291,7 +302,7 @@ impl ClauseResolver<'_> {
         let mut read = Ok(());
         for part in parts {
             let mark = self.tested.len();
-            match self.argument(part) {
+            match self.expr(part) {
                 Ok(part) => resolved.push(part),
                 Err(error) => {
                     read = Err(error);
@@ -371,16 +382,11 @@ impl ClauseResolver<'_> {
                     unreachable!("the lines before the first leaving one")
                 }
             };
-            let scope = self.locals.clone();
             let read_before = std::mem::take(&mut self.read);
             let resolved = self.apart(|resolver| resolver.expr(value));
             let read = std::mem::replace(&mut self.read, read_before);
             self.read.extend(read.iter().copied());
             let resolved = resolved?;
-            let lambda = matches!(tree[value].kind, s::ExprKind::Lambda(..));
-            if lambda && let Some(pattern) = pattern {
-                self.no_effects(pattern, value)?;
-            }
             let pattern_span = pattern.map_or(tree[value].span, |pattern| tree[pattern].span());
             let first = h::LocalId(self.next_local);
             self.line = Some(Line { read, first });
@@ -389,7 +395,7 @@ impl ClauseResolver<'_> {
                     self.within = Alone::Binding {
                         pattern: pattern_span,
                         value: tree[value].span,
-                        is_bare: matches!(tree[pattern], s::Pattern::Or { .. }),
+                        is_bare: false,
                     };
                     self.binding_pattern(pattern)
                 }
@@ -408,14 +414,6 @@ impl ClauseResolver<'_> {
             };
             self.line = None;
             if let Ok(h::Pattern::Bind(local)) = pattern {
-                if lambda {
-                    let lambda = BoundLambda {
-                        lambda: value,
-                        scope,
-                    };
-                    self.lambdas.insert(local, lambda);
-                    continue;
-                }
                 self.bound_whole(local, value);
                 self.warn_of_self_binding(local, value);
             }
@@ -673,185 +671,5 @@ impl ClauseResolver<'_> {
                 alternatives,
             },
         ))
-    }
-
-    /// The lambda bound to the name `part` is, resolved where it was bound.
-    fn argument(&mut self, part: s::ExprId) -> Result<h::Expr, PassError> {
-        let Some(local) = self.bound_lambda(part) else {
-            return self.expr(part);
-        };
-        self.read_local(local, self.tree[self.tree.bare(part)].span);
-        let lambda = &self.lambdas[&local];
-        let (written, scope) = (lambda.lambda, lambda.scope.clone());
-        let outer = std::mem::replace(&mut self.locals, scope);
-        let mut resolved = self.apart(|resolver| {
-            resolver.untested.clear();
-            resolver.expr(written)
-        });
-        self.locals = outer;
-        if let Ok(resolved) = &mut resolved {
-            resolved.span = self.tree[part].span;
-        }
-        resolved
-    }
-
-    /// `f(a, b)`, where `f` is bound to `|x, y| body`, is the block
-    /// `(x = a; y = b; body)`, its body resolved where `f` was bound. A body
-    /// that may return early is passed as a lambda instead, `_call(f, a, b)`,
-    /// since its `return` would leave the whole clause from a block.
-    pub(super) fn bound_lambda_call(
-        &mut self,
-        local: h::LocalId,
-        head: s::ExprId,
-        arguments: s::Run<s::ExprId>,
-    ) -> Result<h::ExprKind, PassError> {
-        let tree = self.tree;
-        self.read_local(local, tree[tree.bare(head)].span);
-        let lambda = &self.lambdas[&local];
-        let (written, scope) = (lambda.lambda, lambda.scope.clone());
-        let s::ExprKind::Lambda(parameters, body) = tree[written].kind else {
-            unreachable!("a bound lambda is a lambda")
-        };
-        if parameters.len() != arguments.len() {
-            return Err(error(
-                self.module,
-                tree[head].span,
-                NameError::LambdaArity {
-                    name: tree[head].span.text(self.source).to_owned(),
-                    parameters: parameters.len(),
-                    arguments: arguments.len(),
-                },
-            ));
-        }
-        if self.returns_early(body) {
-            let mut passed = vec![self.argument(head)?];
-            passed.extend(self.parts(tree[arguments].iter().copied())?);
-            let caller = self.caller(arguments.len());
-            let caller = self
-                .sites
-                .expr(tree[head].span, h::ExprKind::Global(caller));
-            return Ok(h::ExprKind::Call(Box::new(caller), passed));
-        }
-        let values = self.parts(tree[arguments].iter().copied())?;
-        let outer = std::mem::replace(&mut self.locals, scope.clone());
-        let resolved = self.apart(|resolver| {
-            resolver.untested.clear();
-            tree[parameters]
-                .iter()
-                .map(|&parameter| resolver.total_pattern(parameter))
-                .collect::<Result<Vec<_>, _>>()
-                .and_then(|patterns| Ok((patterns, resolver.lambda_body(body, &scope)?)))
-        });
-        self.locals = outer;
-        let (patterns, result) = resolved?;
-        let mut bindings = Vec::with_capacity(patterns.len());
-        for ((pattern, &parameter), value) in
-            patterns.into_iter().zip(&tree[parameters]).zip(values)
-        {
-            let pattern_span = tree[parameter].span();
-            let mut wholes = Vec::new();
-            bindings.push(h::Binding {
-                pattern: named_wholes(pattern, &mut wholes),
-                pattern_span,
-                value,
-            });
-            // A line's pattern cannot name its whole, so a parameter's
-            // `whole is P` binds the whole, then unpacks it on a line of its
-            // own, as a clause's parameter does.
-            while let Some((whole, inner)) = wholes.pop() {
-                let read = self.sites.expr(pattern_span, h::ExprKind::Local(whole));
-                bindings.push(h::Binding {
-                    pattern: named_wholes(inner, &mut wholes),
-                    pattern_span,
-                    value: read,
-                });
-            }
-        }
-        Ok(h::ExprKind::Block(Box::new(h::Body { bindings, result })))
-    }
-
-    /// Whether a `return` or a `?` leaves `body` itself, not a lambda in it.
-    fn returns_early(&self, body: s::ExprId) -> bool {
-        let tree = self.tree;
-        let mut pending = vec![body];
-        while let Some(expression) = pending.pop() {
-            match tree[expression].kind {
-                s::ExprKind::Return(_) | s::ExprKind::Try(_) => return true,
-                s::ExprKind::Lambda(..) | s::ExprKind::Section(_) => continue,
-                _ => {}
-            }
-            let _ = tree.try_for_each_child(expression, |child| {
-                pending.push(child);
-                Ok::<(), ()>(())
-            });
-        }
-        false
-    }
-
-    /// The module's function that calls its first argument with the others.
-    fn caller(&mut self, arguments: usize) -> Symbol {
-        let namespace = self.modules[self.module.index()].namespace;
-        let symbols = &mut *self.symbols;
-        *self.callers.entry(arguments).or_insert_with(|| {
-            // The space keeps the name apart from any a program can write.
-            let name = format!("{}$$_call {arguments}", symbols.text(namespace));
-            symbols.intern(&name)
-        })
-    }
-
-    /// The local a bare name reads, where a lambda is bound to it.
-    pub(super) fn bound_lambda(&self, expression: s::ExprId) -> Option<h::LocalId> {
-        let s::ExprKind::Name(name) = self.tree[self.tree.bare(expression)].kind else {
-            return None;
-        };
-        let spelling = self.symbols.find(name.text(self.source))?;
-        let local = *self.locals.get(&spelling)?;
-        self.lambdas.contains_key(&local).then_some(local)
-    }
-
-    /// A call of a name without `!` runs no effect, so neither may the lambda
-    /// bound to it.
-    fn no_effects(&self, pattern: s::PatternId, lambda: s::ExprId) -> Result<(), PassError> {
-        if self.scope.is_recorded() {
-            return Ok(());
-        }
-        let tree = self.tree;
-        if self.effect_in(lambda).is_none() {
-            return Ok(());
-        }
-        let name = tree[pattern].span().text(self.source).to_owned();
-        Err(error(
-            self.module,
-            tree[pattern].span(),
-            NameError::EffectfulBoundLambda { name },
-        ))
-    }
-}
-
-/// `pattern` with each `whole is P` in it binding only the whole, and each
-/// `P` left to unpack that whole on a line of its own.
-fn named_wholes(pattern: h::Pattern, wholes: &mut Vec<(h::LocalId, h::Pattern)>) -> h::Pattern {
-    let mut each = |patterns: Vec<h::Pattern>| -> Vec<h::Pattern> {
-        patterns
-            .into_iter()
-            .map(|pattern| named_wholes(pattern, wholes))
-            .collect()
-    };
-    match pattern {
-        h::Pattern::As(whole, inner) => {
-            wholes.push((whole, *inner));
-            h::Pattern::Bind(whole)
-        }
-        h::Pattern::Constructor(name, parts) => h::Pattern::Constructor(name, each(parts)),
-        h::Pattern::Tag(name, parts) => h::Pattern::Tag(name, each(parts)),
-        h::Pattern::Tuple(parts) => h::Pattern::Tuple(each(parts)),
-        h::Pattern::Record(fields, open) => h::Pattern::Record(
-            fields
-                .into_iter()
-                .map(|(name, part)| (name, named_wholes(part, wholes)))
-                .collect(),
-            open,
-        ),
-        other => other,
     }
 }

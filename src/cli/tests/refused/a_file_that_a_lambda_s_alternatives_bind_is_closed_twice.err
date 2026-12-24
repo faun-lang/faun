@@ -1,0 +1,9 @@
+error: this `OutputFile` is already closed
+  --> a_file_that_a_lambda_s_alternatives_bind_is_closed_twice.fn:13:7
+   |
+12 |   _ = file.close!()
+   |       ---- closed here
+13 |   _ = file.close!()
+   |       ^^^^ closed again here
+   |
+   = help: remove one of the calls

@@ -1,0 +1,7 @@
+error: `Colour` has no method `hash_into`
+ --> a_row_of_tags_is_hashed_by_what_they_carry.fn:7:16
+  |
+7 | painted(xs) -> Map.counted(xs)
+  |                ^^^^^^^^^^^
+  |
+  = help: derive it in the block of `Colour`: `hash_into : (Colour, h) -> h where Hasher(h)`

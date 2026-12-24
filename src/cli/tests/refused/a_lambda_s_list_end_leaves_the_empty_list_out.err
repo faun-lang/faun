@@ -1,0 +1,8 @@
+error: this lambda does not handle every list
+ --> a_lambda_s_list_end_leaves_the_empty_list_out.fn:1:48
+  |
+1 | main!(host) -> host.exit!(U8.wrap([[1, 2]].map(|[*_, x]| x).size()))
+  |                                                ^^^^^^^^^ only lists of one or more match
+  |
+  = note: the missing case is `[]`
+  = help: test the argument in the lambda's body: `|value| if value is [*_, x] then x else …`

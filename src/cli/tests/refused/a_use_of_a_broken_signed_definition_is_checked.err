@@ -14,4 +14,4 @@ error: `named` returns the wrong type
 8 | named(n) -> halved(n)
   |             ^^^^^^^^^ expected `Str`, found `Nat`
   |
-  = help: splice the value into a string: `"${halved(n)}"`
+  = help: insert the value into a string: `"${halved(n)}"`

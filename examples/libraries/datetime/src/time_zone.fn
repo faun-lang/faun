@@ -356,7 +356,7 @@ block(bytes, c, width) -> (
   indices = after_times.keep(c.time).map(U8.to_nat)
   after_indices = after_times.drop(c.time)
   records = after_indices.keep(c.kinds * 6).blocks(6).complete
-  names = after_indices.drop(c.kinds * 6).keep(c.chars)
+  names = after_indices.slice(c.kinds * 6, c.chars)
   kinds = records.try_map(|record| local_type(record, names))?
   transitions = times
     .zip(indices)

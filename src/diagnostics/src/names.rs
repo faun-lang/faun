@@ -6,14 +6,6 @@ use crate::coverage::Alone;
 use crate::diagnostic::{Advised, HasAdvice, Message, PassError, Piece, Rewrite, counted, given};
 use crate::{ModuleId, Span};
 
-/// A test of a value that can fail for any value of its type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tested {
-    Range,
-    String,
-    ListEnd,
-}
-
 #[derive(Clone, Debug)]
 pub enum NameError {
     Unknown {
@@ -115,27 +107,8 @@ pub enum NameError {
         outside: Outside,
     },
     ExpectWithoutBool,
-    /// A lambda bound to a name is used other than called or passed.
-    StoredLambda {
-        name: String,
-    },
-    EffectfulBoundLambda {
-        name: String,
-    },
-    LambdaArity {
-        name: String,
-        parameters: usize,
-        arguments: usize,
-    },
 
     BindingNamesWhole,
-    BindingWithAlternatives {
-        within: Alone,
-    },
-    TestInLambda {
-        tested: Tested,
-        within: Alone,
-    },
     AlreadyBound {
         name: String,
         first: Span,
@@ -521,42 +494,10 @@ impl From<NameError> for Message {
                 ))
             }
             E::ExpectWithoutBool => Self::new("`expect` needs `Bool`, but it is not in scope"),
-            E::StoredLambda { name } => {
-                Self::new(format!("`{name}` is a lambda, which can only be called or passed"))
-                    .note("a function is never stored")
-                    .help(format!("call it, `{name}(…)`, or pass it to a call, `xs.map({name})`"))
-            }
-            E::EffectfulBoundLambda { name } => {
-                Self::new(format!("`{name}` is bound to a lambda that calls an effect"))
-                    .note("a call of a name without `!` cannot run an effect")
-                    .help("pass the lambda to the call directly: `xs.each!(|x| …)`")
-            }
-            E::LambdaArity {
-                name,
-                parameters,
-                arguments,
-            } => Self::new(format!(
-                "`{name}` takes {}, but this call passes {}",
-                counted(parameters, "argument"),
-                counted(arguments, "argument"),
-            )),
-
             E::BindingNamesWhole => {
                 Self::new("this binding names the value and destructures it")
                     .help("bind the name on its own line, then destructure it on the next")
             }
-            E::BindingWithAlternatives { within } => Self::new(match within {
-                Alone::Binding { .. } => "this binding cannot contain alternatives",
-                Alone::Lambda { .. } | Alone::Parameters => {
-                    "a lambda's parameter cannot contain alternatives"
-                }
-            }),
-            E::TestInLambda { tested, .. } => Self::new(match tested {
-                Tested::Range => "a lambda's parameter cannot test a range",
-                Tested::String => "a lambda's parameter cannot test a string",
-                Tested::ListEnd => "a lambda's parameter cannot test a list's end",
-            })
-            .note("a test can fail, and a lambda has no other clause"),
             E::AlreadyBound { name, again, .. } => already_bound(&name, again),
             E::UnevenAlternatives { name } => Self::new(uneven(&name)),
             E::UngroupedAlternatives {
@@ -737,9 +678,7 @@ impl NameError {
                 .label("named again here")
                 .at(module, span)
                 .also(module, first, "first named here"),
-            Self::BindingWithAlternatives { within }
-            | Self::TestInLambda { within, .. }
-            | Self::EqualityInBinding { within, .. } => {
+            Self::EqualityInBinding { within, .. } => {
                 within.advise(Message::from(self).at(module, span))
             }
             _ => Message::from(self).at(module, span),
@@ -817,8 +756,8 @@ pub enum Foreign<'a> {
     Bytes {
         value: Span,
     },
-    /// `str(x)`, alone in a splice.
-    SplicedText {
+    /// `str(x)`, alone in an interpolation.
+    InterpolatedText {
         value: Span,
     },
     /// `open("a.txt")`
@@ -868,16 +807,16 @@ pub fn written_otherwise(error: PassError, foreign: Foreign<'_>) -> PassError {
         } => error.note(format!("`{ty}.from_str` reads a number from a `Str`")),
         Foreign::Empty { owner } => error.help(format!("start with the empty one: `{owner}.empty`")),
         Foreign::Text { value } => error.rewrite(
-            "splice the value into a string",
-            around("\"${", Piece::Splice(value), "}\""),
+            "insert the value into a string",
+            around("\"${", Piece::Interpolation(value), "}\""),
         ),
         Foreign::Bytes { value } => error.rewrite(
             "decode the bytes, which returns a `Result`",
             around("Str.from_utf8(", Piece::Source(value), ")"),
         ),
-        Foreign::SplicedText { value } => error.rewrite(
-            "remove the call, since a splice writes a value as text",
-            around("${", Piece::Splice(value), "}"),
+        Foreign::InterpolatedText { value } => error.rewrite(
+            "remove the call, since an interpolation writes a value as text",
+            around("${", Piece::Interpolation(value), "}"),
         ),
         Foreign::Open { path: Some(path) } => error.rewrite(
             "open it through the host",
@@ -887,7 +826,7 @@ pub fn written_otherwise(error: PassError, foreign: Foreign<'_>) -> PassError {
             error.note("`host.files.open!(\"a.txt\")` opens a file, where `host` is what `main!` receives")
         }
         Foreign::Input => {
-            error.note("`host.stdin.read_text!()` reads the input, where `host` is what `main!` receives")
+            error.note("`host.stdin.read_line!()` reads a line of the input, where `host` is what `main!` receives")
         }
     }
 }

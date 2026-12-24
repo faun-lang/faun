@@ -122,8 +122,8 @@ impl Comparison {
                 is_same_target(target, other) && self.exprs(a, c) && self.exprs(b, d)
             }
             (
-                Kind::Spliced { target, value, .. },
-                Kind::Spliced {
+                Kind::Interpolated { target, value, .. },
+                Kind::Interpolated {
                     target: other,
                     value: other_value,
                     ..

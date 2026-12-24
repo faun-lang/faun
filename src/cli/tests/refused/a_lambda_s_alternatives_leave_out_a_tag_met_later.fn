@@ -1,0 +1,7 @@
+# The lambda's parameter has a type only at the argument after it.
+applied : (a -> Nat, a) -> Nat
+applied(f, x) -> f(x)
+
+size(n) -> applied(|(Circle(r) | Square(r))| r, if n > 9 then Circle(n) else Dot)
+
+expect size(12) == 12
