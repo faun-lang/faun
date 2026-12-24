@@ -130,7 +130,6 @@ write_headers(head, headers) -> headers.try_fold(head, |written, (name, value)| 
 ))
 expect write_headers([], [("A", "1"), ("B", "é")]) == Ok("A: 1\r\nB: é\r\n".to_utf8())
 expect write_headers([], [("Location", "/\r\nSet-Cookie: a=b")]) == Error(InvalidHeader("Location"))
-
 expect ["", "a b", "a:", "content-length", "Transfer-Encoding"].all(|name| write_headers([], [(name, "1")]) == Error(InvalidHeader(name)))
 
 write_header : (List(U8), Str, Str) -> List(U8)
