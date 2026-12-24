@@ -1025,7 +1025,8 @@ fn embeds_signature(small: &Signature, large: &Signature) -> bool {
     Embedding::default().signature(small, large)
 }
 
-/// Memoization limits comparisons to the product of the two type sizes.
+/// Memoization limits comparisons to the product of the two type sizes. No
+/// type embeds in a smaller one.
 #[derive(Default)]
 struct Embedding {
     known: HashMap<(Type, Type), bool>,
@@ -1041,11 +1042,19 @@ impl Embedding {
     }
 
     fn embeds(&mut self, small: Type, large: Type) -> bool {
+        if small.size() > large.size() {
+            return false;
+        }
         let pair = (small, large);
         if let Some(&found) = self.known.get(&pair) {
             return found;
         }
-        let found = self.couples(small, large) || self.within(small, large);
+        let found = self.couples(small, large)
+            || large
+                .kind()
+                .parts()
+                .into_iter()
+                .any(|part| self.embeds(small, part));
         self.known.insert(pair, found);
         found
     }
@@ -1070,24 +1079,6 @@ impl Embedding {
             }
             (TypeKind::Tuple(xs), TypeKind::Tuple(ys)) => self.all(xs, ys),
             _ => false,
-        }
-    }
-
-    fn within(&mut self, small: Type, large: Type) -> bool {
-        match large.kind() {
-            TypeKind::Named(_, parts) | TypeKind::Tuple(parts) => {
-                parts.iter().any(|part| self.embeds(small, *part))
-            }
-            TypeKind::Function(signature) => signature
-                .parameters
-                .iter()
-                .chain([&signature.result])
-                .any(|part| self.embeds(small, *part)),
-            TypeKind::Variants(tags) => tags
-                .iter()
-                .flat_map(|(_, fields)| fields)
-                .any(|part| self.embeds(small, *part)),
-            TypeKind::Record(fields) => fields.iter().any(|(_, part)| self.embeds(small, *part)),
         }
     }
 }

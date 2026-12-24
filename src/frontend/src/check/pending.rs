@@ -293,6 +293,10 @@ impl Checker<'_> {
                 if earlier == *required_ty {
                     return Ok(None);
                 }
+                // Neither embeds in a smaller type, with its names or without.
+                if earlier.size() > required_ty.size() {
+                    continue;
+                }
                 if ty_embeds(earlier, required_ty) {
                     let name = self.symbols.spelling(member);
                     return Err(method_messages::endless_requirement(name).at(module, span));
