@@ -87,7 +87,10 @@ fn types(out: &mut Bytes, code: &Code) {
                 // (dir, lookup flags, path, path_len, open flags, rights,
                 // rights inherited, descriptor flags, opened)
                 "path_open" => (&[I32, I32, I32, I32, I32, I64, I64, I32, I32], &[I32]),
-                "fd_close" => (&[I32], &[I32]), // (fd)
+                "fd_close" | "fd_sync" => (&[I32], &[I32]), // (fd)
+                // (from dir, path, path_len, to dir, path, path_len)
+                "path_rename" => (&[I32; 6], &[I32]),
+                "path_unlink_file" => (&[I32; 3], &[I32]), // (dir, path, path_len)
                 "clock_time_get" => (&[I32, I64, I32], &[I32]), // (id, precision, time)
                 other => panic!("no signature for `{other}`"),
             };

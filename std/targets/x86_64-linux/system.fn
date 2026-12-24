@@ -17,6 +17,7 @@ Handle : [Handle(U32)].(
   write_at! : (Handle, List(U8), U64) => Nat
   write_pieces! : (Handle, List(List(U8))) => Nat
   size! : Handle => Nat
+  sync! : Handle => Nat
   close! : Handle => Nat
   bind! : (Handle, List(U8)) => Nat
   listen! : (Handle, Nat) => Nat
@@ -32,6 +33,10 @@ Handle : [Handle(U32)].(
   # A name opened beneath the directory with the flags, as `open!` opens
   # one beneath where the program runs.
   open_in! : (Handle, List(U8), Nat) => Nat
+  # A name in the first directory given the other name in the second, and a
+  # name in a directory removed. A name ends with a zero byte.
+  rename_in! : (Handle, List(U8), Handle, List(U8)) => Nat
+  remove_in! : (Handle, List(U8)) => Nat
   # The numbers written at a place in the file, four bytes each, least
   # significant first, where the file stays as long as it was or grows:
   # `pwrite`, which answers how many bytes went.

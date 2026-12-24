@@ -44,7 +44,6 @@ const SUBSCRIPTION_CLOCK_ABSTIME: i32 = 1;
 const IOVEC_LEN: u32 = 8;
 const FILESTAT_BYTES: u32 = 64;
 const FILESTAT_SIZE: i32 = 32;
-const LARGEST_SIZE: i64 = 2_147_479_552;
 
 const UNREACHABLE: u8 = 0x00;
 const BLOCK: u8 = 0x02;
@@ -88,7 +87,8 @@ const I32_ROTL: u8 = 0x77;
 const I64_EXTEND_I32_U: u8 = 0xAD;
 const I32_EQZ: u8 = 0x45;
 const I64_CONST: u8 = 0x42;
-const I64_LT_U: u8 = 0x54;
+const I64_EQZ: u8 = 0x50;
+const I64_SUB: u8 = 0x7D;
 const F64_CONST: u8 = 0x44;
 const I64_NE: u8 = 0x52;
 const I32_WRAP_I64: u8 = 0xA7;
@@ -291,6 +291,9 @@ pub(crate) fn lower(program: &Program) -> Code {
         "fd_pwrite",
         "path_open",
         "fd_close",
+        "fd_sync",
+        "path_rename",
+        "path_unlink_file",
         "random_get",
         "fd_filestat_get",
         "clock_time_get",
@@ -1573,42 +1576,34 @@ impl Lowering<'_> {
         self.set_result_from_errno(result);
     }
 
-    /// The size `fd_filestat_get` says, or `-errno`. A size that does not
-    /// fit a word is the most one read onto a list asks for, as no list
-    /// that large fits memory.
+    /// The size `fd_filestat_get` says, or `-errno`, in 64 bits, as a file
+    /// may be larger than memory.
     fn size(&mut self, fd: ValueId, result: ValueId) {
         let at = self
             .filestat_scratch
             .expect("a size reserves its scratch")
             .cast_signed();
+        // The errno replaces the device, which nothing reads.
+        self.constant_i32(at);
         self.push(fd);
         self.constant_i32(at);
         let status = self
             .import("fd_filestat_get")
             .expect("a size imports fd_filestat_get");
         self.call(status);
-        self.set(result);
-        self.push(result);
-        self.constant_i32(0);
-        self.body.byte(I32_EQ);
-        self.body.byte(IF);
-        self.body.byte(I32);
-        self.open();
-        for _ in 0..2 {
-            self.constant_i32(at);
-            self.access_wide(I64_LOAD, Offset::Bytes(FILESTAT_SIZE));
-            self.body.byte(I64_CONST);
-            self.body.sleb64(LARGEST_SIZE);
-        }
-        self.body.byte(I64_LT_U);
+        self.body.byte(I64_EXTEND_I32_U);
+        self.access_wide(I64_STORE, Offset::Bytes(0));
+        self.constant_i32(at);
+        self.access_wide(I64_LOAD, Offset::Bytes(FILESTAT_SIZE));
+        self.constant(ValueType::I64, 0);
+        self.constant_i32(at);
+        self.access_wide(I64_LOAD, Offset::Bytes(0));
+        self.body.byte(I64_SUB);
+        self.constant_i32(at);
+        self.access_wide(I64_LOAD, Offset::Bytes(0));
+        self.body.byte(I64_EQZ);
         self.body.byte(SELECT);
-        self.body.byte(I32_WRAP_I64);
-        self.body.byte(ELSE);
-        self.constant_i32(0);
-        self.push(result);
-        self.body.byte(I32_SUB);
-        self.close();
-        self.set(result);
+        self.set_from(ValueType::I64, result);
     }
 
     /// The flags contain `path_open`'s open flags in their low byte and its
@@ -1634,12 +1629,29 @@ impl Lowering<'_> {
         self.set_result_from_errno(result);
     }
 
-    /// WASI returns zero for no error.
-    fn close_fd(&mut self, fd: ValueId, result: ValueId) {
+    /// Calls `import`, which returns only an errno, with a path in the
+    /// runner's first directory for each pair of `args`. The result is
+    /// `-errno`, which is zero for no error.
+    fn change_paths(&mut self, import: &str, args: &[ValueId], result: ValueId) {
+        self.constant_i32(0);
+        for path in args.chunks_exact(2) {
+            self.constant_i32(PREOPENED);
+            self.push(path[0]);
+            self.push(path[1]);
+        }
+        let call = self.import(import).expect("a routine imports its call");
+        self.call(call);
+        self.body.byte(I32_SUB);
+        self.set(result);
+    }
+
+    /// Calls `import`, which takes only a descriptor and returns only an
+    /// errno. The result is `-errno`, which is zero for no error.
+    fn finish(&mut self, import: &str, fd: ValueId, result: ValueId) {
         self.constant_i32(0);
         self.push(fd);
-        let fd_close = self.import("fd_close").expect("a close imports fd_close");
-        self.call(fd_close);
+        let call = self.import(import).expect("a routine imports its call");
+        self.call(call);
         self.body.byte(I32_SUB);
         self.set(result);
     }
@@ -2172,7 +2184,24 @@ impl Site<'_, '_> {
 
     pub(crate) fn close(&mut self) {
         let result = self.result();
-        self.lowering.close_fd(self.operands[0], result);
+        self.lowering.finish("fd_close", self.operands[0], result);
+    }
+
+    pub(crate) fn sync(&mut self) {
+        let result = self.result();
+        self.lowering.finish("fd_sync", self.operands[0], result);
+    }
+
+    pub(crate) fn rename(&mut self) {
+        let result = self.result();
+        self.lowering
+            .change_paths("path_rename", self.operands, result);
+    }
+
+    pub(crate) fn remove(&mut self) {
+        let result = self.result();
+        self.lowering
+            .change_paths("path_unlink_file", self.operands, result);
     }
 
     pub(crate) fn random(&mut self) {

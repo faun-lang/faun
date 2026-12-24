@@ -1,11 +1,23 @@
-# What an operating-system host provides beyond streams: places in files, the
-# generator, the monotonic clock and the wall clock, each field's and
-# method's type spelled out.
+# What an operating-system host provides beyond streams: places in files,
+# changes to their names, the generator, the monotonic clock and the wall clock,
+# each field's and method's type spelled out.
 
-import std.host {Host, Files, InputFile, EditFile, EditMode.*, Chunk, OpenError, ReadError, WriteError, CloseError, Entropy, MonotonicClock, Instant, WallClock, EntropyError}
+import std.host {Host, Files, InputFile, EditFile, EditMode.*, Chunk, OutputFile, OpenError, ReadError, WriteError, SyncError, CloseError, RenameError, RemoveError, Entropy, MonotonicClock, Instant, WallClock, EntropyError}
 
 files_open_edit! : (Files, Str, EditMode) => Result(EditFile, OpenError)
 files_open_edit!(files, name, mode) -> files.open_edit!(name, mode)
+
+files_rename! : (Files, Str, Str) => Result({}, RenameError)
+files_rename!(files, from, to) -> files.rename!(from, to)
+
+files_remove! : (Files, Str) => Result({}, RemoveError)
+files_remove!(files, name) -> files.remove!(name)
+
+output_sync! : OutputFile => Result({}, SyncError)
+output_sync!(file) -> file.sync!()
+
+edit_sync! : EditFile => Result({}, SyncError)
+edit_sync!(file) -> file.sync!()
 
 edit_modes : List(EditMode)
 edit_modes = [Existing, ExistingOrNew]

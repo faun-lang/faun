@@ -6,6 +6,7 @@ mod crc;
 mod deflate;
 mod directories;
 mod examples;
+mod files;
 mod flate;
 mod gzip;
 mod lines;

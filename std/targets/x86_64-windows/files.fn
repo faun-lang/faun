@@ -1,60 +1,73 @@
 # Files beneath where the program runs. What may be done with one is its
 # type, so a file opened to be read has nothing that writes it.
 
-import shared.types {Chunk, OutputMode, EditMode, OpenError, ReadError, LinesError, WriteError, CloseError}
+import shared.types {Chunk, OutputMode, EditMode, OpenError, ReadError, LinesError, WriteError, SyncError, CloseError, RenameError, RemoveError}
 import shared.streams {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!}
 import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
-import system {open!}
 import streams {room, without_writing, read_count}
-import calls {Handle, longest_read, outcome, opened, read_error, write_error, path, Access.*, flags, rights, is_passing, open_error, close_error}
+import calls {Handle, Access.*, longest_read, outcome, sized, open_file!, rename_file!, remove_file!, sync_file!, read_error, write_error, close_error}
 
 export {Files.*, InputFile, OutputFile, EditFile}
 
-# The capability to open files under the working directory.
+# The capability to open, rename and remove files under the working directory.
 #
-# A name uses `/` to separate path components. An absolute path or a path that
-# escapes the working directory through `..` or a link returns
-# `Error(Escapes)`. Windows rejects all links. On macOS 15 the error may be
-# `Error(Denied)`.
+# A name uses `/` to separate path components. An absolute path, or one that
+# escapes the working directory through `..` or a link, returns
+# `Error(Escapes)`.
+#
+# - Windows rejects every link.
+# - Before version 15.4, macOS follows a link that escapes. Later versions may
+#   return `Error(Denied)` for one.
+# - A WebAssembly runner chooses the directory and may return `Error(Denied)`
+#   for a path that escapes it.
 Files : [Files].(
-  # Opens a file to read.
+  # Opens a file to read. Except on Windows, a directory opens too, and reading
+  # it returns `Error(IsADirectory)`.
   open! : (Files, Str) => Result(InputFile, OpenError)
-  open!(_, name) -> opening!(path(name)?, Reading, 8).map(InputFile)
+  open!(_, name) -> open_file!(name, Reading).map(InputFile)
 
   # Opens a file to write, in the given mode.
   open_output! : (Files, Str, OutputMode) => Result(OutputFile, OpenError)
-  open_output!(_, name, mode) -> opening!(path(name)?, Writing(mode), 8).map(OutputFile)
+  open_output!(_, name, mode) -> open_file!(name, Writing(mode)).map(OutputFile)
 
   # Opens a file for reading and writing at specified byte offsets.
   open_edit! : (Files, Str, EditMode) => Result(EditFile, OpenError)
-  open_edit!(_, name, mode) -> opening!(path(name)?, Editing(mode), 8).map(EditFile)
-)
+  open_edit!(_, name, mode) -> open_file!(name, Editing(mode)).map(EditFile)
 
-# Open `path`, asking again, up to `tries` times, where the error is passing.
-opening! : (List(U8), Access, Nat) => Result(Handle, OpenError)
-opening!(path, access, tries) -> (
-  opened(open!(path, flags(access), rights(access))) is (
-    Ok(handle) then Ok(handle)
-    Error(code) if is_passing(code) & tries > 0 then opening!(path, access, tries - 1)
-    Error(code) then Error(open_error(code))
-  )
+  # Renames a file. Replaces any file that has the new name in one step, so
+  # that another program finds either the old file or the new one. Both names
+  # remain as they were on failure.
+  #
+  # Moves the file if the new name is in another directory, or returns
+  # `Error(CrossesFileSystems)` if that is on another file system. Renames a
+  # link itself, not the file it leads to.
+  rename! : (Files, Str, Str) => Result({}, RenameError)
+  rename!(_, from, to) -> rename_file!(from, to)
+
+  # Removes a file, or a link without the file it leads to. The contents
+  # remain for whatever has the file open.
+  #
+  # Returns `Error(IsADirectory)` for a directory. On macOS the error is
+  # `Error(Denied)`.
+  remove! : (Files, Str) => Result({}, RemoveError)
+  remove!(_, name) -> remove_file!(name)
 )
 
 # A file open to be read, from its start on. Call `close!` when finished.
 InputFile : [InputFile(Handle)].(
-  # Reads up to the requested number of bytes, or returns `Ok(End)` at the
-  # end of the stream. A request for zero returns `Ok(Data([]))` without
-  # reading.
+  # Reads up to the requested number of bytes, and at most 64 KiB, or returns
+  # `Ok(End)` at the end of the stream. Fewer bytes than requested do not mean
+  # the end. A request for zero returns `Ok(Data([]))` without reading.
   read_some! : (InputFile, Nat) => Result(Chunk, ReadError)
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(InputFile(handle), count) -> (
-    (bytes, answer) = handle.read!([], count.min(longest_read))
-    filled(bytes, outcome(answer).map_error(read_error))
+    (bytes, result) = handle.read!([], count.min(longest_read))
+    filled(bytes, outcome(result).map_error(read_error))
   )
 
   # Reads all remaining bytes.
   read_all! : InputFile => Result(List(U8), ReadError)
-  read_all!(InputFile(handle)) -> read_everything!(handle, room(handle.size!()), longest_read, read_count)
+  read_all!(InputFile(handle)) -> read_everything!(handle, room(sized(handle.size!())), longest_read, read_count)
 
   # Reads the remaining bytes as text, or returns `Error(InvalidUtf8)` for
   # invalid UTF-8.
@@ -95,8 +108,8 @@ InputFile : [InputFile(Handle)].(
     w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(file, output, step) -> flat_map_every_line!(file, output, step)
 
-  # Reads up to `count` bytes, beginning `offset` bytes into the file.
-  # Leaves the sequential read position unchanged.
+  # Reads up to `count` bytes, and at most 64 KiB, beginning `offset` bytes
+  # into the file. Leaves the sequential read position unchanged.
   #
   # A zero count returns `Ok(Data([]))` without reading. For a positive count,
   # a valid offset at or beyond the end returns `Ok(End)`. An offset outside
@@ -109,7 +122,7 @@ InputFile : [InputFile(Handle)].(
   # reads. Files such as those in `/proc` can report zero even when they
   # contain data.
   size! : InputFile => Result(Nat, [Other(Nat)])
-  size!(InputFile(handle)) -> outcome(handle.size!()).map_error(Other)
+  size!(InputFile(handle)) -> sized(handle.size!()).map_error(Other)
 
   # Closes the file. The file is closed even on failure.
   close! : InputFile => Result({}, CloseError)
@@ -139,6 +152,14 @@ OutputFile : [OutputFile(Handle)].(
   write_pieces! : (OutputFile, List(List(U8))) => Result({}, WriteError)
   write_pieces!(file, pieces) -> write_every_piece!(file, pieces, Stalled)
 
+  # Waits until the file's storage has every byte written so far, so that they
+  # survive a loss of power.
+  #
+  # After an error, some may be lost, even if a second call succeeds. Write
+  # them again to another file.
+  sync! : OutputFile => Result({}, SyncError)
+  sync!(OutputFile(handle)) -> sync_file!(handle)
+
   # Closes the file and reports any error, including a delayed write error.
   # The file is closed even on failure.
   close! : OutputFile => Result({}, CloseError)
@@ -148,7 +169,8 @@ OutputFile : [OutputFile(Handle)].(
 # A file open for reading and writing at specified byte offsets. Call
 # `close!` when finished.
 EditFile : [EditFile(Handle)].(
-  # Reads up to `count` bytes, beginning `offset` bytes into the file.
+  # Reads up to `count` bytes, and at most 64 KiB, beginning `offset` bytes
+  # into the file.
   #
   # A zero count returns `Ok(Data([]))` without reading. For a positive count,
   # a valid offset at or beyond the end returns `Ok(End)`. An offset outside
@@ -166,7 +188,15 @@ EditFile : [EditFile(Handle)].(
   # reads. Files such as those in `/proc` can report zero even when they
   # contain data.
   size! : EditFile => Result(Nat, [Other(Nat)])
-  size!(EditFile(handle)) -> outcome(handle.size!()).map_error(Other)
+  size!(EditFile(handle)) -> sized(handle.size!()).map_error(Other)
+
+  # Waits until the file's storage has every byte written so far, so that they
+  # survive a loss of power.
+  #
+  # After an error, some may be lost, even if a second call succeeds. Write
+  # them again to another file.
+  sync! : EditFile => Result({}, SyncError)
+  sync!(EditFile(handle)) -> sync_file!(handle)
 
   # Closes the file and reports any error, including a delayed write error.
   # The file is closed even on failure.
@@ -176,8 +206,8 @@ EditFile : [EditFile(Handle)].(
 
 read_from! : (Handle, Nat, Nat) => Result(Chunk, ReadError)
 read_from!(handle, offset, count) -> (
-  (bytes, answer) = handle.read_at!(system_offset(offset), [], count.min(longest_read))
-  filled(bytes, outcome(answer).map_error(read_error))
+  (bytes, result) = handle.read_at!(system_offset(offset), [], count.min(longest_read))
+  filled(bytes, outcome(result).map_error(read_error))
 )
 
 write_from! : (Handle, Nat, List(U8)) => Result({}, WriteError)
@@ -187,10 +217,11 @@ write_from!(handle, offset, bytes) -> (
   if went == 0 then Error(Stalled) else write_from!(handle, offset + went, bytes.drop(went))
 )
 
-# A byte offset as the system reads it. No file has one past 64 bits, and the system
-# rejects the last of those.
+# A byte offset as the system reads it, which is signed. Every offset that no
+# file has becomes the least number, which each system rejects. Windows would
+# take the largest unsigned one to mean the end of the file.
 system_offset : Nat -> U64
-system_offset(offset) -> U64.from_nat(offset).ok_or(U64.wrap(18446744073709551615))
+system_offset(offset) -> U64.wrap(offset.min(9223372036854775808))
 
 closing! : Handle => Result({}, CloseError)
 closing!(handle) -> outcome(handle.close!()).map(|_| {}).map_error(close_error)

@@ -1,6 +1,6 @@
 # The types every target shares, and what they mean.
 
-export {Bytes, Chunk, OutputMode.*, EditMode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Change, WindowEvent.*, PresentError, sockaddr, address_at, dbg_hidden}
+export {Bytes, Chunk, OutputMode.*, EditMode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, SyncError, CloseError, RenameError, RemoveError, EntropyError, Instant.*, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Change, WindowEvent.*, PresentError, sockaddr, address_at, dbg_hidden}
 
 
 # A sequence of bytes.
@@ -30,7 +30,8 @@ Kind = [Regular, Folder, Link, Special]
 # the length of the target path in bytes.
 Info = {kind: Kind, size: Nat}
 
-# A failure to open a file or directory.
+# A failure to open a file or directory. `Malformed` is a name that no file
+# can have on this system.
 OpenError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, Escapes, Malformed, NoSpace, Unsupported, Other(Nat)]
 
 # A failure to list a directory, including a name with invalid UTF-8.
@@ -49,15 +50,25 @@ LinesError(e, f) = [InvalidUtf8, Reading(e), Writing(f)]
 # bytes it is offered.
 WriteError = [BrokenPipe, NoSpace, Stalled, Other(Nat)]
 
+# A failure to store what was written, possibly from an earlier write.
+SyncError = [NoSpace, Other(Nat)]
+
 # A failure reported on close, possibly from an earlier write.
 CloseError = [NoSpace, Other(Nat)]
+
+# A failure to rename a file. `CrossesFileSystems` is a new name on another
+# file system, where only a copy can go.
+RenameError = [NotFound, Denied, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, NoSpace, CrossesFileSystems, Other(Nat)]
+
+# A failure to remove a file.
+RemoveError = [NotFound, Denied, NotADirectory, IsADirectory, Escapes, Malformed, Other(Nat)]
 
 # A failure to obtain random bytes from the system.
 EntropyError = [EntropyUnavailable]
 
 # A common error type for file and stream operations. Use `?` to propagate
 # errors whose tags occur here.
-IoError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, BrokenPipe, NoSpace, Stalled, Unsupported, Other(Nat)]
+IoError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, BrokenPipe, NoSpace, Stalled, Unsupported, CrossesFileSystems, Other(Nat)]
 
 # A reading of the monotonic clock. Two readings in the same run give an
 # elapsed duration. The clock’s origin and whether it advances during

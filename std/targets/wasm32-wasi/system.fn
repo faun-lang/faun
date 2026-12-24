@@ -6,7 +6,7 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {Handle.*, Stream.*, open!, random!, clock!, sleep!, exit!, argument_count!, argument_byte!}
+export {Handle.*, Stream.*, open!, rename!, remove!, random!, clock!, sleep!, exit!, argument_count!, argument_byte!}
 
 # Something open, by WASI's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -16,7 +16,9 @@ Handle : [Handle(U32)].(
   read_at! : (Handle, U64, List(U8), Nat) => (List(U8), Nat)
   write_at! : (Handle, List(U8), U64) => Nat
   write_pieces! : (Handle, List(List(U8))) => Nat
-  size! : Handle => Nat
+  # The size, or an error as its negative.
+  size! : Handle => U64
+  sync! : Handle => Nat
   close! : Handle => Nat
 )
 
@@ -25,10 +27,13 @@ Stream : [Stream(U32)].(
   read! : (Stream, List(U8), Nat) => (List(U8), Nat)
   write! : (Stream, List(U8)) => Nat
   write_pieces! : (Stream, List(List(U8))) => Nat
-  size! : Stream => Nat
+  size! : Stream => U64
 )
 
 open! : (List(U8), Nat, Nat) => Nat
+# A name given another, in place of the file there, and a name removed.
+rename! : (List(U8), List(U8)) => Nat
+remove! : List(U8) => Nat
 random! : (List(U8), Nat) => (List(U8), Nat)
 clock! : Nat => U64
 sleep! : (Nat, U64) => Nat

@@ -252,6 +252,16 @@ act!(host, ["edit", name, *rest]) -> (
   host.println!(said)
   act!(host, rest)
 )
+act!(host, ["rename", name, *rest]) -> (
+  renamed = host.files.rename!(name, "sub/renamed")
+  host.println!("${renamed}")
+  act!(host, rest)
+)
+act!(host, ["remove", name, *rest]) -> (
+  removed = host.files.remove!(name)
+  host.println!("${removed}")
+  act!(host, rest)
+)
 act!(_, _) -> {}
 "#;
 
@@ -302,13 +312,36 @@ fn files_open_by_mode_and_name() {
     let steps = cases.map(|(act, name, _)| (act, name));
     let said = act(&package, &steps);
     for ((act, name, expected), said) in cases.into_iter().zip(&said) {
-        // macOS 15 refuses a name reaching above with `EACCES`, which says
-        // no more than that the file may not be read.
-        if expected == "Escapes" && said == "Denied" {
-            continue;
-        }
         assert_eq!(said, expected, "{act} {name}");
     }
     assert_eq!(said.len(), cases.len());
     assert!(directory.join(wide).exists());
+}
+
+#[test]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    ignore = "runs only on an Apple Silicon Mac"
+)]
+fn files_are_renamed_and_removed() {
+    let package = Package::new("macos-renamed", FILES);
+    std::fs::create_dir(package.entry().with_file_name("sub")).unwrap();
+    let cases = [
+        ("new", "a.txt", "Ok({})"),
+        ("new", "b.txt", "Ok({})"),
+        ("rename", "b.txt", "Ok({})"),
+        ("rename", "a.txt", "Ok({})"),
+        ("get", "a.txt", "NotFound"),
+        ("get", "sub/renamed", "Ok(\"ab\")"),
+        ("rename", "none", "Error(NotFound)"),
+        ("rename", "../a.txt", "Error(Escapes)"),
+        ("remove", "sub/renamed", "Ok({})"),
+        ("remove", "sub/renamed", "Error(NotFound)"),
+        ("remove", "/a.txt", "Error(Escapes)"),
+        ("remove", "sub", "Error(Denied)"),
+    ];
+    let steps = cases.map(|(act, name, _)| (act, name));
+    let said = act(&package, &steps);
+    let expected = cases.map(|(_, _, expected)| expected);
+    assert_eq!(said, expected);
 }

@@ -17,7 +17,12 @@ Handle : [Handle(U32)].(
   write_at! : (Handle, List(U8), U64) => Nat
   write_pieces! : (Handle, List(List(U8))) => Nat
   size! : Handle => Nat
+  sync! : Handle => Nat
   close! : Handle => Nat
+  # A name in the first directory given the other name in the second, and a
+  # name in a directory removed. A name ends with a zero byte.
+  rename_in! : (Handle, List(U8), Handle, List(U8)) => Nat
+  remove_in! : (Handle, List(U8)) => Nat
   bind! : (Handle, List(U8)) => Nat
   listen! : (Handle, Nat) => Nat
   # A socket connected to the address, or asked to be where it does not wait.
