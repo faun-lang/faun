@@ -497,6 +497,16 @@ impl Program {
         self.types[id].definition = self.type_info().definition(id, constructors);
     }
 
+    /// Gives a type other constructors than it was declared with.
+    pub(super) fn redefine_type(
+        &mut self,
+        id: TypeId,
+        ctors: &[ConstructorDeclaration<'_, TypeId>],
+    ) {
+        self.types[id].definition = TypeDefinition::Declared;
+        self.define_type(id, ctors);
+    }
+
     /// Constructors must appear in tag order.
     ///
     /// # Panics

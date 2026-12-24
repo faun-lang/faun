@@ -62,6 +62,7 @@ mod numeric;
 mod once;
 mod optimize;
 mod packs;
+mod pausing;
 mod pieces;
 pub mod places;
 mod prefix;
