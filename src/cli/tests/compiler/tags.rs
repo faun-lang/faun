@@ -143,6 +143,41 @@ const RUNNING: &[Program] = &[
         expected: 173,
     },
     Program {
+        name: "a row with no tags is widened, alone and inside a list, a tuple and a map",
+        source: "result : Result(Nat, []) -> Result(Nat, [A])
+         result(x) -> x
+
+         branch : (Result(Nat, []), Nat) -> Result(Nat, [A, B(Nat)])
+         branch(x, n) -> if n > 5 then Error(B(n)) else x
+
+         tried : Result(Nat, []) -> Result(Nat, [A])
+         tried(x) -> Ok(x? + 1)
+
+         failed : Result([], Nat) -> Result([A], Nat)
+         failed(x) -> x
+
+         list : List([]) -> List([A])
+         list(xs) -> xs
+
+         pairs : List(([], Nat)) -> List(([A], Nat))
+         pairs(xs) -> xs
+
+         map : Map(Nat, []) -> Map(Nat, [A])
+         map(m) -> m
+
+         none : List(a)
+         none = []
+
+         main!(host) -> (
+           n = host.args!().size()
+           sizes = list(none).size() + pairs(none).size() + map(Map.empty).size()
+           results = result(Ok(n)).ok_or(90) + tried(Ok(n + 1)).ok_or(90) + branch(Ok(n + 3), n).ok_or(90)
+           others = if branch(Ok(n), n + 6) == Error(B(n + 6)) & failed(Error(n)) == Error(n) then 100 else 0
+           host.exit!(U8.wrap(sizes + results + others))
+         )",
+        expected: 108,
+    },
+    Program {
         name: "a closed row read out of a call, a constructor or a field is widened too, and through `?`",
         source: "Box : {held: [Gone, Here]}
          Wrapped : [Wrapped([Gone, Here])]
