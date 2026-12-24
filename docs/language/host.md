@@ -1,7 +1,7 @@
 # The host API
 
 What a program may ask of the machine, why each contract has its shape, and
-what comes next. [`std/targets`](../../std/targets) has what is built.
+what comes next. [`library/targets`](../../library/targets) has what is built.
 
 ## Choosing a contract
 

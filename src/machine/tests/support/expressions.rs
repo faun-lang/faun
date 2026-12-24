@@ -81,8 +81,8 @@ pub(super) fn baseline() -> String {
 
 fn program(expression: &str) -> String {
     format!(
-        "import std.host {{Host}}
-             import std {{Succ}}
+        "import faun.host {{Host}}
+             import faun {{Succ}}
 
              below : (Nat, Nat) -> Bool
              below(_, 0) -> False

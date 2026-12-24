@@ -31,7 +31,7 @@ source ─ syntax ──── tokens and a tree, as written
 
 | Folder     | Holds                                                                    |
 | ---------- | ------------------------------------------------------------------------ |
-| `std`      | the standard library, and each target's host under `std/targets`         |
+| `library`  | the standard library, and each target's host under `library/targets`     |
 | `examples` | programs, and libraries that are packages of their own                   |
 | `eval`     | the compiler measured against its own past ([method](../eval/README.md)) |
 | `docs`     | [the notes](README.md)                                                   |
@@ -41,7 +41,7 @@ Four ideas explain most of the design:
 - **Values, not places.** A program cannot name a layout, an address or an
   identity, so each tier below is free to choose one.
 - **Shape, not name.** Numbers, lists and strings are ordinary Faun in
-  `std`. The compiler recognizes what a definition computes from its code. A
+  `faun`. The compiler recognizes what a definition computes from its code. A
   miss costs speed, never meaning.
 - **The whole program.** Every type, callback and call is known, so generic
   code becomes direct calls and nothing unused is built.
@@ -122,7 +122,7 @@ Use one `--target` throughout, since it decides ranges and what survives.
 - **Why compile the whole program each time?** Specialization needs every
   call. The standard library alone is checked when the compiler is built and
   stored in it, which made an empty program's compile a fifth of the work.
-  `FAUN_STD` names a directory to read it from instead.
+  `FAUN_LIBRARY` names a directory to read it from instead.
 - **Why are floats recognized by a fingerprint?** No equation shows that
-  code rounds as IEEE 754 does. So Barb knows the exact code of std's float
-  routines ([floats](ranges.md#floats)).
+  code rounds as IEEE 754 does. So Barb knows the exact code of the library's
+  float routines ([floats](ranges.md#floats)).

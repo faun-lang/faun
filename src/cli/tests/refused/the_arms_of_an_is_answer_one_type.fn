@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 name : Nat -> Str
 name(n) -> n is (

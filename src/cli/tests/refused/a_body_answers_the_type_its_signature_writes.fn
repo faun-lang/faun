@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 next : Nat -> Str
 next(n) -> n + 1

@@ -1,4 +1,4 @@
-import std.host {OutputMode.*}
+import faun.host {OutputMode.*}
 
 main!(host) -> (
   opened = host.files.open_output!("a.txt", Overwrite)

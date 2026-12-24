@@ -200,7 +200,7 @@ impl ClauseResolver<'_> {
     }
 
     /// How to import the module `name`: a file of this package, or a module
-    /// of `std` that exports `member`.
+    /// of `faun` that exports `member`.
     fn module_path(&self, name: &str, member: &str) -> Option<String> {
         if is_module_of(self.package, self.modules, self.module, name) {
             return Some(name.to_owned());
@@ -208,15 +208,15 @@ impl ClauseResolver<'_> {
         let written = name;
         let [name, member] = [name, member].map(|name| self.symbols.find(name));
         let sources = &self.modules[self.module.index()].import_sources;
-        let standard = sources.iter().find(|source| source.path == "std")?;
+        let standard = sources.iter().find(|source| source.path == "faun")?;
         let module = *standard.interface(self.modules).modules.get(&name?)?;
         let exported = &self.modules[module.index()].public.values;
         exported
             .contains_key(&member?)
-            .then(|| format!("std.{written}"))
+            .then(|| format!("faun.{written}"))
     }
 
-    /// The import of a value that `std` or a module already imported exports.
+    /// The import of a value that `faun` or a module already imported exports.
     fn import_from_source(&self, written: &str) -> Option<String> {
         let name = self.symbols.find(written)?;
         let sources = &self.modules[self.module.index()].import_sources;
@@ -286,7 +286,7 @@ impl ClauseResolver<'_> {
         let is_prelude = self.modules[self.module.index()]
             .import_sources
             .iter()
-            .filter(|source| source.path == "std")
+            .filter(|source| source.path == "faun")
             .any(|source| {
                 let types = &source.interface(self.modules).types;
                 spelling
@@ -361,7 +361,7 @@ impl ClauseResolver<'_> {
             module: Some(&source.path),
             is_own,
             // A program is passed the host's types, and creates none of them.
-            has_methods: !binding.methods.is_empty() && source.path != "std.host",
+            has_methods: !binding.methods.is_empty() && source.path != "faun.host",
         };
         Some((sealed, found))
     }
@@ -515,7 +515,7 @@ impl ClauseResolver<'_> {
 
     fn host_type(&self, ty: &str) -> Option<&TypeBinding> {
         let sources = &self.modules[self.module.index()].import_sources;
-        let source = sources.iter().find(|source| source.path == "std.host")?;
+        let source = sources.iter().find(|source| source.path == "faun.host")?;
         let ty = self.symbols.find(ty)?;
         source.interface(self.modules).types.get(&ty)
     }

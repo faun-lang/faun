@@ -1,0 +1,7 @@
+error: unknown module `std.list`
+ --> a_module_that_std_does_not_have_suggests_faun.fn:1:8
+  |
+1 | import std.list {map}
+  |        ^^^^^^^^
+  |
+  = help: did you mean `faun`?

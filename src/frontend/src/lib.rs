@@ -82,7 +82,7 @@ pub use source::{Source, SourceId, Sources};
 pub use standard::built_in_shown;
 pub use symbol::{Symbol, Symbols};
 
-/// `FAUN_STD` can override the root of the built-in standard package.
+/// `FAUN_LIBRARY` can override the root of the built-in standard package.
 #[must_use]
 pub fn standard_path() -> &'static Path {
     standard::root_module()

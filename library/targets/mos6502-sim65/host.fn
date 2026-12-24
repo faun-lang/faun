@@ -1,4 +1,4 @@
-# This module provides `std.host` on AArch64 macOS.
+# This module provides `faun.host` on sim65.
 
 package {
   uses: {
@@ -6,19 +6,15 @@ package {
   },
 }
 
-import shared.types {WindowEvent.*, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, PresentError, dbg_hidden}
+import shared.types {Bytes, Chunk, OutputMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, dbg_hidden}
 import shared.streams {finish!, try_finish!, serve_stdin!, try_serve_stdin!}
 import shared.reader {Reader, Line}
-import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, dbg_shown}
-import files {Files.*, InputFile, OutputFile, EditFile}
+import streams {Stdin.*, Stdout.*, Stderr.*, dbg_shown}
+import files {Files.*, InputFile, OutputFile}
 import shared.arguments {arguments!}
-import entropy {Entropy.*}
-import clocks {WallClock.*, MonotonicClock.*}
-import network {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket, Watchers.*, Watcher, StopRequests.*, WatchedStopRequests}
-import windows {Windows.*, Window, WindowError}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
-export {Host.*, Windows, Window, WindowError, WindowEvent.*, PresentError, Reader, Line, Stdin, WatchedStdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Entropy, MonotonicClock, Instant, WallClock, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError}
+export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, InputFile, OutputFile, Bytes, Chunk, OutputMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
@@ -27,15 +23,6 @@ start!(main!) -> main!(Host({
   stdout: Stdout,
   stderr: Stderr,
   files: Files,
-  entropy: Entropy,
-  listeners: Listeners,
-  connections: Connections,
-  datagrams: Datagrams,
-  watchers: Watchers,
-  stop_requests: StopRequests,
-  monotonic_clock: MonotonicClock,
-  wall_clock: WallClock,
-  windows: Windows,
 }))
 
 # The capabilities this target passes to `main!`.
@@ -45,24 +32,6 @@ Host : {
   stderr: Stderr,
   # The files beneath where the program runs.
   files: Files,
-  # Cryptographically secure random bytes.
-  entropy: Entropy,
-  # The capability to listen for TCP connections.
-  listeners: Listeners,
-  # The capability to connect to TCP servers.
-  connections: Connections,
-  # The capability to send and receive UDP datagrams.
-  datagrams: Datagrams,
-  # The capability to wait for many things at once.
-  watchers: Watchers,
-  # Requests to stop the program, for a watcher.
-  stop_requests: StopRequests,
-  # The monotonic clock: moments to measure between, never the time of day.
-  monotonic_clock: MonotonicClock,
-  # The clock for reading the date and time of day.
-  wall_clock: WallClock,
-  # Where the program opens windows on the screen.
-  windows: Windows,
 }.(
   # Exits the program with the given status. Zero indicates success.
   exit! : (Host, U8) => []

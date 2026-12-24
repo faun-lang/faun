@@ -5,7 +5,7 @@
 
 package {}
 
-import std {Succ}
+import faun {Succ}
 
 Writer = {out: List(U8), bits: Nat, count: Nat}
 

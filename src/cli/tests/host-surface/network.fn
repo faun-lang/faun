@@ -2,7 +2,7 @@
 # that says which are ready, and requests to stop the program, each field's and
 # method's type spelled out.
 
-import std.host {Host, Stdin, WatchedStdin, Stdout, Reader, Line, LinesError, WriteError, Instant, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Address, Datagram, Chunk, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, CloseError}
+import faun.host {Host, Stdin, WatchedStdin, Stdout, Reader, Line, LinesError, WriteError, Instant, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Address, Datagram, Chunk, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, CloseError}
 
 host_listeners : Host -> Listeners
 host_listeners(host) -> host.listeners

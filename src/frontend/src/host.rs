@@ -1,7 +1,7 @@
 //! What the compiler asks of the selected host.
 //!
 //! A program is the host's `start!` of its own `main!`, so what a `main!` takes
-//! is a matter of the host's types. The host's module is mounted at `std.host`.
+//! is a matter of the host's types. The host's module is mounted at `faun.host`.
 
 use rustc_hash::FxHashSet as HashSet;
 
@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn requires_entry_clause() {
         let fixture = Fixture::new("host");
-        let loaded = fixture.load_hosted(HOST, "import std.host {Host}\nmain! : Host => []\n");
+        let loaded = fixture.load_hosted(HOST, "import faun.host {Host}\nmain! : Host => []\n");
         let failure = Main::find_in(&loaded).unwrap_err();
         assert!(failure.message.contains("needs a clause"));
     }
@@ -292,7 +292,8 @@ mod tests {
     fn targets_declare_routines_in_system() {
         let fixture = Fixture::new("host");
         let entry = fixture.write("main.fn", "main!(host) -> host.exit!(0)\n");
-        let targets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std/targets");
+        let targets =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/targets");
         let mut found = 0;
         for target in std::fs::read_dir(targets).unwrap() {
             let host = target.unwrap().path().join("host.fn");

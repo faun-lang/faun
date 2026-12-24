@@ -43,7 +43,7 @@ fn omits_unreachable_functions_from_image() {
 fn encodes_successor_chain_as_scalar() {
     let chain = |depth: usize| {
         let text = format!(
-            "import std.host {{Host}}\nimport std {{Succ}}\n\nmain!(host) -> host.exit!(U8.wrap({}0{}))",
+            "import faun.host {{Host}}\nimport faun {{Succ}}\n\nmain!(host) -> host.exit!(U8.wrap({}0{}))",
             "Succ(".repeat(depth),
             ")".repeat(depth)
         );
@@ -217,7 +217,7 @@ fn has_constant_only_multiply(program: &Program, instructions: &[(&Op, &[ValueId
 #[test]
 fn prints_factorial_beyond_machine_width() {
     let program = read(
-        "import std {Succ}
+        "import faun {Succ}
 
          fact : (Nat, Nat) -> Nat
          fact(0, acc) -> acc
@@ -313,7 +313,7 @@ fn computes_wide_numbers_using_multiple_words() {
 fn stores_long_string_once() {
     let program = |length: usize| {
         let source = format!(
-            "import std.host {{Host}}
+            "import faun.host {{Host}}
 
              found : Bool -> Nat
              found(True) -> 1
@@ -364,8 +364,8 @@ fn evaluates_expression_example_from_argc() {
 /// A known-zero scalar is still an argument, a result and a branch result.
 /// Computing it calls argc again: knowing the result must not erase that
 /// call.
-const ZERO_WIDTH: &str = "import std.host {Host}
-                          import std {Succ}
+const ZERO_WIDTH: &str = "import faun.host {Host}
+                          import faun {Succ}
 
                           keep_zero! : (Host, Nat) => Nat
                           keep_zero!(host, n) -> (

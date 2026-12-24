@@ -13,7 +13,7 @@ package {
 }
 
 import datetime {TimeZone, TimeZoneDatabase, Zoned}
-import std.host {Host}
+import faun.host {Host}
 
 main!(host) -> (
   args = host.args!()

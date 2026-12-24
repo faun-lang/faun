@@ -1,4 +1,4 @@
-import std.host {OutputFile, Files, OutputMode.*}
+import faun.host {OutputFile, Files, OutputMode.*}
 
 main!(host) -> host.exit!(0)
 

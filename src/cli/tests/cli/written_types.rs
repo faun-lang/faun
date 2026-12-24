@@ -60,13 +60,13 @@ fn result(written: &str) -> &str {
 /// A program's imports with `Host` among them, which a signature of `main!`
 /// names.
 fn importing_host(source: &str) -> String {
-    if source.contains("import std.host {") {
-        if source.contains("import std.host {Host") {
+    if source.contains("import faun.host {") {
+        if source.contains("import faun.host {Host") {
             return source.to_owned();
         }
-        return source.replacen("import std.host {", "import std.host {Host, ", 1);
+        return source.replacen("import faun.host {", "import faun.host {Host, ", 1);
     }
-    format!("import std.host {{Host}}\n{source}")
+    format!("import faun.host {{Host}}\n{source}")
 }
 
 /// `source` with each unsigned definition among `types` given its type as a
@@ -165,7 +165,7 @@ fn inferred_types_of_the_examples_are_writable() {
         // A program that imports a module beside it is not one file.
         if source
             .lines()
-            .any(|line| line.starts_with("import ") && !line.contains("std."))
+            .any(|line| line.starts_with("import ") && !line.contains("faun."))
         {
             continue;
         }

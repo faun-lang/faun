@@ -1,7 +1,7 @@
 # A choice of true or false whose arm makes another, each followed by a call.
 # The 6502 writes the two numbers of such a choice once and jumps to them,
 # and it forgot where the outer choice's were on reaching the inner one.
-import std.host {Stdout}
+import faun.host {Stdout}
 
 shown! : (Stdout, Nat) => Bool
 shown!(output, n) -> output.write!("${n} ".to_utf8()).is_ok()

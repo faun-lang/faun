@@ -7,7 +7,7 @@ use crate::support::{Package, run_file};
 /// `say!` prints its text and answers its length, and `failed!` prints its
 /// text and fails.
 const SAYING: &str = r"
-    import std.host {Host}
+    import faun.host {Host}
 
     say! : (Host, Str) => Nat
     say!(host, text) -> (

@@ -1,6 +1,6 @@
 # Permutations, combinations and Cartesian products of lists.
 #
-#   import std.combinatorics {combinations2, permutations}
+#   import faun.combinatorics {combinations2, permutations}
 #
 # Results follow the order of the input positions. Equal elements at
 # different positions can give repeated results.

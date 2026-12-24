@@ -6,7 +6,7 @@
 #
 # Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
-import std {Succ}
+import faun {Succ}
 
 # The text: `size` bytes of words, each followed by a space, chosen by a
 # generator from a seed.

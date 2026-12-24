@@ -2,8 +2,8 @@
 # out. Every target checks this, so a host whose method drifts from the
 # others' fails here, rather than in a program that ran on the others.
 
-import std {close_after!}
-import std.host {Host, Stdin, Stdout, Stderr, Files, InputFile, OutputFile, Reader, Line, Chunk, OutputMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError}
+import faun {close_after!}
+import faun.host {Host, Stdin, Stdout, Stderr, Files, InputFile, OutputFile, Reader, Line, Chunk, OutputMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError}
 
 host_exit! : (Host, U8) => []
 host_exit!(host, status) -> host.exit!(status)

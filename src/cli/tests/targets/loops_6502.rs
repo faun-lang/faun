@@ -65,7 +65,7 @@ fn fill_and_sum() {
 fn count_to_limit() {
     let package = Package::new(
         "loops-count",
-        r#"import std {Succ}
+        r#"import faun {Succ}
 
         below : (U8, U8, U16) -> U16
         below(at, limit, sum) if at >= limit then sum
@@ -117,7 +117,7 @@ fn multiply_by_constant() {
 fn move_records_in_place() {
     let package = Package::new(
         "loops-records",
-        r#"import std {Succ}
+        r#"import faun {Succ}
 
         step : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
         step(thing) -> turned({x: thing.x + thing.dx, y: thing.y + thing.dy, *thing})
@@ -179,7 +179,7 @@ fn count_to_known_length() {
     }
 }
 
-const SEVERAL_VALUES: &str = r#"import std {Succ}
+const SEVERAL_VALUES: &str = r#"import faun {Succ}
 
         pair : Nat -> (U16, U16)
         pair(0) -> (0, 1)
@@ -238,7 +238,7 @@ fn return_several_values() {
 fn bounce_records_off_walls() {
     let package = Package::new(
         "loops-walls",
-        r#"import std {Succ}
+        r#"import faun {Succ}
 
         step : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
         step(thing) -> turned({x: thing.x + thing.dx, y: thing.y + thing.dy, *thing})
@@ -337,7 +337,7 @@ fn search_stops_at_match() {
 fn step_records_of_pairs() {
     let package = Package::new(
         "loops-glide",
-        r#"import std {Succ}
+        r#"import faun {Succ}
 
         frames(things, 0) -> things
         frames(things, Succ(left)) -> frames(things.map(|thing| {at: thing.at + thing.by, *thing}), left)

@@ -1,4 +1,4 @@
 double(n) -> (
-  import std.combinatorics
+  import faun.combinatorics
   n * 2
 )

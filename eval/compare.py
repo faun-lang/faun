@@ -173,7 +173,7 @@ def measure(work, faun, program, target):
     folder = Path(tempfile.mkdtemp(dir=work))
     image = folder / program.name
     command = [faun, "build", "--target", target, program.source, "-o", image]
-    env = {k: v for k, v in os.environ.items() if k != "FAUN_STD"}
+    env = {k: v for k, v in os.environ.items() if k != "FAUN_LIBRARY"}
     done, instructions, _ = native(
         work, folder / "compile", command, stdout=subprocess.PIPE, env=env
     )

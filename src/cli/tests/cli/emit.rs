@@ -4,7 +4,7 @@
 use crate::support::{Package, Ran, faun};
 
 const SOURCE: &str = r#"
-    import std {Succ}
+    import faun {Succ}
 
     squares : Nat -> Nat
     squares(0) -> 0

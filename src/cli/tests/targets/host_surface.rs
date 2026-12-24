@@ -14,7 +14,7 @@ use crate::support::{Ran, faun};
 use std::path::{Path, PathBuf};
 
 fn standard() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library")
 }
 
 /// Every target, by its Faun package.
@@ -118,7 +118,7 @@ fn target_expectations_hold() {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["test"])
             .arg(standard.join("targets").join(module))
-            .env("FAUN_STD", &standard)
+            .env("FAUN_LIBRARY", &standard)
             .output()
             .unwrap();
         assert!(
@@ -177,7 +177,7 @@ fn guide_package_runs() {
         panic!("the guide has a system, a host and a program");
     };
     let package = support::Package::new("guide-target", program);
-    let root = package.entry().with_file_name("std");
+    let root = package.entry().with_file_name("library");
     copy_standard(&standard(), &root);
     let target = root.join("targets/x86_64-linux");
     std::fs::create_dir_all(&target).unwrap();
@@ -186,7 +186,7 @@ fn guide_package_runs() {
     let ran = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
         .arg("run")
         .arg(package.entry())
-        .env("FAUN_STD", &root)
+        .env("FAUN_LIBRARY", &root)
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&ran.stderr), "");

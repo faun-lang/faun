@@ -1,4 +1,4 @@
-import std.combinatorics {permutations}
+import faun.combinatorics {permutations}
 
 Deck : [Deck(List(Nat))].(
   permutations : List(Nat) -> Nat

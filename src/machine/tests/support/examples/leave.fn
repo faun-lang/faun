@@ -1,6 +1,6 @@
 # An effect that leaves on the program's behalf.
 
-import std.host {Host}
+import faun.host {Host}
 
 leave! : (Host, Nat) => []
 leave!(host, n) -> host.exit!(U8.wrap(n))

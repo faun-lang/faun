@@ -1,4 +1,4 @@
-import std.host {Host, WriteError}
+import faun.host {Host, WriteError}
 
 # A `Result` on a line of its own is a warning, but a branch must be `{}`, as
 # an arm must.

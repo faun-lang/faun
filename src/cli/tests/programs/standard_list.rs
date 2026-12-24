@@ -209,7 +209,7 @@ fn functions_match_ori() {
         let package = Package::new(
             name,
             &format!(
-                "import std {{Succ}}
+                "import faun {{Succ}}
 
                  small : Nat -> Nat
                  small(0) -> 0

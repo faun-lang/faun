@@ -1,4 +1,4 @@
-# This module provides `std.host` for an Arduino MKR WiFi 1010. The board
+# This module provides `faun.host` for an Arduino MKR WiFi 1010. The board
 # has no operating system, so there are no streams, files or arguments: a
 # program gets the board's light, its pins and a timer, and can sleep until
 # one of them has something to say. `host.bus` is for the chip's other

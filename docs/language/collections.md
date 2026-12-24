@@ -1,7 +1,7 @@
 # Strings, lists and maps
 
-All of these are ordinary Faun in [`std`](../../std). Each file's signatures
-and `expect` lines are the reference.
+All of these are ordinary Faun in [`library`](../../library). Each file's
+signatures and `expect` lines are the reference.
 
 ## `Str`
 

@@ -2,7 +2,7 @@
 # never returns and only read it: nothing released it before the exit.
 package {}
 
-import std {Succ}
+import faun {Succ}
 
 Fault = [Bad, Worse(Nat)]
 

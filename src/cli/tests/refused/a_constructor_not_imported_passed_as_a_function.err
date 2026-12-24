@@ -4,4 +4,4 @@ error: constructor `Succ` is not imported
 2 | raised(numbers) -> numbers.map(Succ)
   |                                ^^^^
   |
-  = help: import it: `import std {Succ}`
+  = help: import it: `import faun {Succ}`

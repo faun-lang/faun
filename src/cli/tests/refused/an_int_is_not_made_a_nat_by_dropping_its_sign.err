@@ -3,7 +3,7 @@ error: the argument of `get` has the wrong type
    |
 2  | position(names, at) -> names.get(at)
    |                                  ^^ expected `Nat`, found `Int`
-  ::: std/list.fn:78:3
+  ::: faun/list.fn:78:3
    |
 78 |   get : (List(a), Nat) -> Result(a, [OutOfBounds])
    |   ------------------------------------------------ method defined here

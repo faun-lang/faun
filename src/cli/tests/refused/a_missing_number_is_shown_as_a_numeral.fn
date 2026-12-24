@@ -1,4 +1,4 @@
-import std {Succ}
+import faun {Succ}
 
 half : Nat -> Nat
 half(0) -> 0

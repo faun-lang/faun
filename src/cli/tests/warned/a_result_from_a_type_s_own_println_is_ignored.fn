@@ -1,4 +1,4 @@
-import std.host {Host, WriteError}
+import faun.host {Host, WriteError}
 
 # A type's own `println!` may return a `Result`, and its lines are warned of
 # like any other, whether called directly or through a bound.

@@ -444,8 +444,14 @@ struct Source<'a> {
     function: FnId,
 }
 
+/// The path a debugger opens. Only the standard library's files have a
+/// relative one: diagnostics show them in `faun/`, and a checkout of the
+/// compiler has them in `library/`.
 fn source_path(location: &crate::diagnostic::Location) -> std::borrow::Cow<'_, str> {
-    location.path.to_string_lossy()
+    location.path.strip_prefix("faun").map_or_else(
+        |_| location.path.to_string_lossy(),
+        |file| format!("library/{}", file.display()).into(),
+    )
 }
 
 struct EmitContext<'a> {
@@ -618,7 +624,7 @@ mod tests {
             .map(|function| function.name)
             .find(|symbol| {
                 let text = checked.cx.symbols.text(*symbol);
-                text.ends_with(suffix) && !text.starts_with("Mstd_")
+                text.ends_with(suffix) && !text.starts_with("Mfaun_")
             })
             .unwrap()
     }
@@ -688,6 +694,11 @@ chosen = pick(12)
             located
                 .function_ids()
                 .any(|id| { matches!(located.source_location(id), Some(("main.fn", _))) })
+        );
+        assert!(
+            located
+                .function_ids()
+                .any(|id| { matches!(located.definition_path(id), Some(("library/nat.fn", _))) })
         );
         assert_eq!(plain.functions().len(), located.functions().len());
     }

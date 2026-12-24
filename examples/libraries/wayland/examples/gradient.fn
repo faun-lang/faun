@@ -9,7 +9,7 @@ package {
   },
 }
 
-import std.host {Host, Watcher, WindowEvent.*}
+import faun.host {Host, Watcher, WindowEvent.*}
 import wayland {WaylandWindow}
 
 main!(host) -> (

@@ -5,7 +5,7 @@
 
 package {}
 
-import std {Succ}
+import faun {Succ}
 
 hidden : (List(Nat), Nat, Nat, Nat) -> Nat
 hidden(_, 0, _, count) -> count

@@ -70,7 +70,7 @@ fn folding_program() -> Package {
     Package::new(
         "wide-arithmetic",
         &format!(
-            "import std.host {{Host}}\n\n\
+            "import faun.host {{Host}}\n\n\
              main!(host) -> (\n  \
              args = host.args!()\n  \
              n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)\n  \
@@ -243,7 +243,7 @@ fn operations_program() -> Package {
     Package::new(
         "wide-operations",
         &format!(
-            "import std.host {{Host}}\n\n\
+            "import faun.host {{Host}}\n\n\
              Wide : {{low: U64, high: U64, count: Nat}}\n\n\
              row : (U64, U64, Nat) -> Str\n\
              row(a, b, s) -> (\n\

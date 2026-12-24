@@ -3,7 +3,7 @@ error: this call cannot pass a function
    |
 1  | all(functions) -> functions.map(|f| f(1))
    |                   ^^^^^^^^^^^^^^^^^^^^^^^
-  ::: std/list.fn:91:31
+  ::: faun/list.fn:91:31
    |
 91 |   map([head, *tail], f) -> [f(head), *map(tail, f)]
    |                               ---- the function is used as a value here

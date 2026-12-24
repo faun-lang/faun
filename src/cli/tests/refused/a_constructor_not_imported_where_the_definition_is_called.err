@@ -4,4 +4,4 @@ error: constructor `Zero` is not imported
 1 | pred(Zero) -> 0
   |      ^^^^
   |
-  = help: write `0`, or import it: `import std {Zero}`
+  = help: write `0`, or import it: `import faun {Zero}`

@@ -1,0 +1,7 @@
+error: unknown module `std.host`
+ --> the_standard_library_is_not_named_std.fn:1:8
+  |
+1 | import std.host {Host}
+  |        ^^^^^^^^
+  |
+  = help: did you mean `faun.host`?

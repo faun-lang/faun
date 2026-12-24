@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 # Two tags written out were refused, "`[Worse(_)]` has no tag `Bad`", though
 # neither side says that its value can be no other.

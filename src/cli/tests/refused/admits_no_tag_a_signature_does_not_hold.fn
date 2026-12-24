@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 dog : Nat -> Result(Nat, [Blah, NotFound])
 dog(0) -> Error(Blah)

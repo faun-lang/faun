@@ -1,1 +1,1 @@
-import std {combinatorics}
+import faun {combinatorics}

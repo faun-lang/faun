@@ -4,7 +4,7 @@
 use crate::support::{Exited, Package, run_counting_calls, run_file};
 
 /// Each line, between `|`s, and then how many there were.
-const LINES: &str = r#"import std.host {Host, Reader}
+const LINES: &str = r#"import faun.host {Host, Reader}
 
     main!(host) -> (
       (_, read) = Reader.new(host.stdin).fold_lines!([], |lines, line| lines.append(Str.from_utf8(line).ok_or("?")))
@@ -65,7 +65,7 @@ fn lines_span_reads() {
 fn chunk_limit_only_bounds_new_reads() {
     let package = Package::new(
         "reader-chunk-limit",
-        r#"import std.host {Reader}
+        r#"import faun.host {Reader}
 
         main!(host) -> (
           (started, empty) = Reader.new(host.stdin).next_chunk!(0)
@@ -112,7 +112,7 @@ fn whole_input_reads_twice() {
 fn a_read_joined_to_a_list_leaves_the_list_as_it_was() {
     let package = Package::new(
         "reader-shared",
-        "import std.host {Stdin}
+        "import faun.host {Stdin}
 
          step! : (Stdin, List(U8)) => (List(U8), List(U8), List(U8))
          step!(input, bytes) -> input.read_some!(4) is (

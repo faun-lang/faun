@@ -76,13 +76,16 @@ pub(crate) fn write(
     };
     let mut pages = builder.module(program.entry, &package, "");
     // Only the standard library's own package contains the prelude, and only
-    // there is the target's host mounted, as `std.host`.
-    if program.package.contains(&program.prelude) {
+    // there is the target's host mounted, as `faun.host`.
+    let name = if program.package.contains(&program.prelude) {
         let host = builder.module(program.host, "host", "host/");
         pages[0].children.push(summary("host", &host[0]));
         pages.extend(host);
-    }
-    let site = html::Site::new(&package, &pages, home);
+        PackageName::STANDARD_LIBRARY
+    } else {
+        PackageName::of_root(&package)
+    };
+    let site = html::Site::new(name, &pages, home);
     for page in &pages {
         write_file(&directory.join(&page.path), site.render(page))?;
     }
@@ -91,6 +94,27 @@ pub(crate) fn write(
         write_file(&directory.join(path), contents)?;
     }
     Ok(builder.warnings.into_inner())
+}
+
+/// What the pages call the package.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PackageName<'a> {
+    pub title: &'a str,
+    pub in_sentence: &'a str,
+}
+
+impl<'a> PackageName<'a> {
+    const STANDARD_LIBRARY: Self = Self {
+        title: "Standard library",
+        in_sentence: "the standard library",
+    };
+
+    const fn of_root(module: &'a str) -> Self {
+        Self {
+            title: module,
+            in_sentence: module,
+        }
+    }
 }
 
 /// One HTML file: a module's or a type's.

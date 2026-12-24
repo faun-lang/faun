@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 both : ((Bool, Bool)) -> Nat
 both((True, True)) -> 1

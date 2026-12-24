@@ -10,7 +10,7 @@ use faun_x86_64::X86_64_LINUX;
 ///
 /// The table is too large to fold, so it is computed as the program runs.
 const CRC: &str = r"
-    import std {Succ}
+    import faun {Succ}
 
     table : List(U32)
     table = List.range(256).map(|n| entry(U32.wrap(n), 8))
@@ -166,7 +166,7 @@ fn folds_fused_range_of_known_count() {
     let package = Package::new(
         "range-length-folds",
         r"
-        import std {Succ}
+        import faun {Succ}
 
         squares : (Nat, Nat) -> Nat
         squares(0, total) -> total

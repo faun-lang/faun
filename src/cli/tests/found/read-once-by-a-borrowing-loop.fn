@@ -2,7 +2,7 @@
 # list was copied on entry, the copy left claimed, the list released twice.
 package {}
 
-import std {Succ}
+import faun {Succ}
 
 Fault = [Bad, Worse(Nat)]
 

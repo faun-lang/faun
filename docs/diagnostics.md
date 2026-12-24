@@ -36,7 +36,8 @@ Before the words comes the choice of what to say. From best to worst:
   consequences is an error in the wrong order.
 - **Report one mistake once,** and stop when the reader can act. A name that
   does not exist is reported before anything that follows from it.
-- **Mark the reader's code,** never a line of `std` or a dependency first.
+- **Mark the reader's code,** never a line of the standard library or a
+  dependency first.
 
 ## The parts
 

@@ -14,7 +14,7 @@
 # the move is legal, and `play_unchecked` trusts a move `legal_moves`
 # gave.
 
-import std.combinatorics {product2}
+import faun.combinatorics {product2}
 import square {Square.*}
 import direction {step}
 import color {Color.*, color_letter, color_of_letter}

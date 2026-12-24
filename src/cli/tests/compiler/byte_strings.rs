@@ -10,7 +10,7 @@ use faun_machine::ir::block::Match;
 /// The fuzzer's program, as its shrinker left it: a list of rotated bytes
 /// under a condition, beside the arguments that `stop` would report.
 const FOUND: &str = r#"
-    import std {Succ}
+    import faun {Succ}
 
     Fault = [Bad, Worse(Nat)]
 
@@ -38,7 +38,7 @@ const FOUND: &str = r#"
 /// one, a list that holds none, an empty list, a known list, a view, and what
 /// a read filled.
 const EVERY_LIST: &str = r#"
-    import std.host {InputFile}
+    import faun.host {InputFile}
 
     main!(host) -> (
       args = host.args!()

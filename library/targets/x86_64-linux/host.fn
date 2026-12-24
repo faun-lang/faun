@@ -1,4 +1,4 @@
-# This module provides `std.host` on x86-64 Windows.
+# This module provides `faun.host` on x86-64 Linux.
 
 package {
   uses: {
@@ -6,17 +6,20 @@ package {
   },
 }
 
-import shared.types {Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant, dbg_hidden}
+import shared.types {Bytes, Chunk, OutputMode.*, EditMode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, WindowEvent.*, PresentError, dbg_hidden}
 import shared.streams {finish!, try_finish!, serve_stdin!, try_serve_stdin!}
 import shared.reader {Reader, Line}
-import streams {Stdin.*, Stdout.*, Stderr.*, dbg_shown}
+import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, dbg_shown}
 import files {Files.*, InputFile, OutputFile, EditFile}
-import text {arguments}
+import directories {Directories.*, Directory}
+import shared.arguments {arguments!}
 import entropy {Entropy.*}
 import clocks {WallClock.*, MonotonicClock.*}
-import system {command_unit!, exit!: system_exit!}
+import network {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket, Watchers.*, Watcher, StopRequests.*, WatchedStopRequests}
+import display {Display, DisplaySocket, SharedMemory, DisplayError}
+import system {argument_count!, argument_byte!, exit!: system_exit!}
 
-export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Entropy, MonotonicClock, Instant, WallClock, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError}
+export {Host.*, Reader, Line, Stdin, WatchedStdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Directories, Directory, Entry, Kind, Info, ListError, InspectError, Entropy, MonotonicClock, Instant, WallClock, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Display, DisplaySocket, SharedMemory, DisplayError, WindowEvent.*, PresentError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
@@ -25,9 +28,16 @@ start!(main!) -> main!(Host({
   stdout: Stdout,
   stderr: Stderr,
   files: Files,
+  directories: Directories,
   entropy: Entropy,
+  listeners: Listeners,
+  connections: Connections,
+  datagrams: Datagrams,
+  watchers: Watchers,
+  stop_requests: StopRequests,
   monotonic_clock: MonotonicClock,
   wall_clock: WallClock,
+  display: Display,
 }))
 
 # The capabilities this target passes to `main!`.
@@ -37,12 +47,26 @@ Host : {
   stderr: Stderr,
   # The files beneath where the program runs.
   files: Files,
+  # The directories beneath where the program runs, to list and inspect.
+  directories: Directories,
   # Cryptographically secure random bytes.
   entropy: Entropy,
+  # The capability to listen for TCP connections.
+  listeners: Listeners,
+  # The capability to connect to TCP servers.
+  connections: Connections,
+  # The capability to send and receive UDP datagrams.
+  datagrams: Datagrams,
+  # The capability to wait for many things at once.
+  watchers: Watchers,
+  # Requests to stop the program, for a watcher.
+  stop_requests: StopRequests,
   # The monotonic clock: moments to measure between, never the time of day.
   monotonic_clock: MonotonicClock,
   # The clock for reading the date and time of day.
   wall_clock: WallClock,
+  # The compositor's display, to show windows on.
+  display: Display,
 }.(
   # Exits the program with the given status. Zero indicates success.
   exit! : (Host, U8) => []
@@ -52,7 +76,7 @@ Host : {
   # program name.
   args! : Host => List(List(U8))
   args!(_) -> (
-    arguments(units_from!(0, []))
+    arguments!(argument_count!({}), argument_byte!)
   )
 
   # Writes the text to standard output. Exits with status 1 on failure.
@@ -124,12 +148,4 @@ Host : {
     input = host.stdin.read_all!()
     host.exit!(try_serve_stdin!(host.stdout, host.stderr, input, args, app))
   )
-)
-
-# The units of the command line from `place` on, after `units`, each as two
-# bytes, the less significant first.
-units_from! : (Nat, List(U8)) => List(U8)
-units_from!(place, units) -> command_unit!(place) is (
-  0 then units
-  unit then units_from!(place + 1, units.append(U8.wrap(unit)).append(U8.wrap(unit >> 8)))
 )

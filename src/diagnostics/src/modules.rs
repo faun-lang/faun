@@ -37,6 +37,7 @@ pub enum LoadError {
         field: String,
         written: String,
     },
+    DependencyNamedAsLibrary,
     RepeatedDependency {
         name: String,
         first: Span,
@@ -248,9 +249,8 @@ impl From<LoadError> for Message {
     fn from(error: LoadError) -> Self {
         use LoadError as E;
         match error {
-            E::HostImportsItself => {
-                Self::new("this module cannot import `std.host`").note("`std.host` is this module")
-            }
+            E::HostImportsItself => Self::new("this module cannot import `faun.host`")
+                .note("`faun.host` is this module"),
             E::ImportCycle { modules } if modules.len() == 2 => {
                 Self::new("this module cannot import itself").help("remove this import")
             }
@@ -294,6 +294,9 @@ impl From<LoadError> for Message {
                     .label("named again here")
                     .help(REMOVE_ONE)
             }
+            E::DependencyNamedAsLibrary => Self::new("a dependency cannot be named `faun`")
+                .note("`faun` is the standard library")
+                .help("give this dependency another name"),
             E::Dependency(error) => Self::from(error),
             E::UnfetchedDependency { name } => {
                 Self::new(format!("dependency `{name}` is not downloaded"))
@@ -329,21 +332,22 @@ impl From<LoadError> for Message {
             } => Self::new(format!("module `{path}` has two files"))
                 .note(both_exist(&flat, &nested))
                 .help(RENAME_ONE),
-            E::PrivateModule { package, module } => {
-                Self::new(format!("`{package}` does not export module `{module}`"))
-            }
+            E::PrivateModule { package, module } => Self::new(format!(
+                "{} does not export module `{module}`",
+                named(&package)
+            )),
             E::MissingModule {
                 package,
                 module,
                 similar,
-            } => Self::new(format!("`{package}` has no module `{module}`"))
+            } => Self::new(format!("{} has no module `{module}`", named(&package)))
                 .did_you_mean(similar.as_deref()),
             E::NotExported {
                 module,
                 name,
                 cause,
             } => {
-                let error = Self::new(format!("`{module}` does not export `{name}`"));
+                let error = Self::new(format!("{} does not export `{name}`", named(&module)));
                 match cause {
                     NotExportedCause::Private => {
                         error.help(format!("export it from `{module}`: `export {{{name}}}`"))
@@ -403,7 +407,8 @@ impl From<LoadError> for Message {
                 name,
                 module: Some(module),
             } => Self::new(format!(
-                "`{module}` exports `{name}` without its constructors"
+                "{} exports `{name}` without its constructors",
+                named(&module)
             ))
             .help(format!("remove the `.*`: `import {module} {{{name}}}`")),
             E::UnknownExport {
@@ -481,6 +486,16 @@ fn neither_exists(flat: &str, nested: &str) -> String {
 
 fn both_exist(flat: &str, nested: &str) -> String {
     format!("both `{flat}` and `{nested}` exist")
+}
+
+/// A module as the subject of a sentence. `faun` alone would read as the
+/// command.
+pub(crate) fn named(module: &str) -> String {
+    if module == "faun" {
+        "the standard library".to_owned()
+    } else {
+        format!("`{module}`")
+    }
 }
 
 fn in_prelude(namespace: Namespace, name: &str) -> String {

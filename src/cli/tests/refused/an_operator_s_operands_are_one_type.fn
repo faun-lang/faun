@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 named : Nat -> Bool
 named(n) -> n == "seven"

@@ -4,7 +4,7 @@ error: constructor `Zero` is not imported
 2 | first = Zero
   |         ^^^^
   |
-  = help: write `0`, or import it: `import std {Zero}`
+  = help: write `0`, or import it: `import faun {Zero}`
 
 error: constructor `Nil` is not imported
  --> a_constructor_not_imported_where_a_literal_is_meant.fn:5:8
@@ -12,4 +12,4 @@ error: constructor `Nil` is not imported
 5 | none = Nil
   |        ^^^
   |
-  = help: write `[]`, or import it: `import std {Nil}`
+  = help: write `[]`, or import it: `import faun {Nil}`

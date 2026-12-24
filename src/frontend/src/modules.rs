@@ -1,7 +1,7 @@
 //! [`load_program`] loads modules from the importing package's root.
 //!
 //! Modules remain separate so their source spans stay local.
-//! The compiler exposes the target's host at the virtual path `std.host`.
+//! The compiler exposes the target's host at the virtual path `faun.host`.
 //! Only a package's root module may declare its dependencies.
 
 #![allow(
@@ -136,10 +136,10 @@ pub struct LoadedModule {
 }
 
 /// A module that another can certainly import from: one it already does,
-/// `std`, or `std.host`.
+/// `faun`, or `faun.host`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ImportSource {
-    /// As an import writes it: `std.combinatorics`.
+    /// As an import writes it: `faun.combinatorics`.
     pub path: String,
     pub module: ModuleId,
 }
@@ -159,7 +159,7 @@ pub struct LoadedProgram {
     /// This includes the entry and its path imports within the package.
     pub package: Vec<ModuleId>,
     pub prelude: ModuleId,
-    /// The target's host is mounted at `std.host`.
+    /// The target's host is mounted at `faun.host`.
     pub host: ModuleId,
     /// Compilation trusts the host's package alone to declare what the target
     /// provides.
@@ -215,7 +215,7 @@ impl Modules<'_> {
     }
 }
 
-/// Each module sees the prelude, and `host` is mounted at `std.host`.
+/// Each module sees the prelude, and `host` is mounted at `faun.host`.
 ///
 /// # Errors
 /// Reports file, syntax, or import and declaration errors.
@@ -354,7 +354,7 @@ pub(crate) struct LoadedSources<'a> {
 }
 
 impl Loader {
-    /// Load the standard package from its root, `std.fn`. What every
+    /// Load the standard package from its root, `faun.fn`. What every
     /// module sees without an import is what its `prelude.fn` exports.
     pub(crate) fn standard(root_path: &Path, packages: &Packages) -> Result<Self, Diagnostic> {
         let mut loader = Self {
@@ -545,10 +545,10 @@ impl Loader {
     /// Whether `path` names a module of another package. Those of a package
     /// not loaded yet, past its root, are not known.
     fn can_import_package(&self, root: &Root, path: &[String]) -> bool {
-        if path[0] == "std"
+        if path[0] == "faun"
             && let Some(standard) = &self.standard
         {
-            return path == ["std", "host"] && self.host.is_some()
+            return path == ["faun", "host"] && self.host.is_some()
                 || self.exported_module(standard.module, path).is_ok();
         }
         path.len() == 1 && root.dependencies.contains_key(&path[0])
@@ -570,7 +570,7 @@ impl Loader {
             return LoadError::PrivateModule { package, module };
         }
         let exported = &self.pending[outer.index()].public.modules;
-        let host = (package == "std").then_some("host");
+        let host = (package == "faun").then_some("host");
         let names = exported.keys().map(|&name| self.symbols.text(name));
         let similar = closest(&module, names.chain(host)).map(str::to_owned);
         LoadError::MissingModule {
@@ -580,12 +580,12 @@ impl Loader {
         }
     }
 
-    /// Standard paths use `std/` regardless of installation location.
+    /// Standard paths use `faun/` regardless of installation location.
     fn shown(&self, path: &Path) -> PathBuf {
         if let Some(root) = &self.standard_root
             && let Ok(relative) = path.strip_prefix(root)
         {
-            return Path::new("std").join(relative);
+            return Path::new("faun").join(relative);
         }
         path.to_path_buf()
     }
@@ -598,10 +598,10 @@ impl Loader {
                 .with_extension("")
                 .to_string_lossy()
                 .replace(['/', '\\', '-'], "_");
-            if name == "std" {
+            if name == "faun" {
                 "root".clone_into(&mut name);
             }
-            return format!("Mstd_{name}");
+            return format!("Mfaun_{name}");
         }
         format!("M{}", id.index())
     }
@@ -674,6 +674,11 @@ pub(crate) fn header_fields<'a>(
                 }
             }
             ("uses", HeaderValue::Packages(packages)) => {
+                for dependency in &tree[*packages] {
+                    if dependency.name.text(text) == "faun" {
+                        return Err(LoadError::DependencyNamedAsLibrary.at(file, dependency.name.0));
+                    }
+                }
                 dependencies.extend(&tree[*packages]);
             }
             ("faun", HeaderValue::Packages(_)) => {
@@ -1530,7 +1535,7 @@ mod tests {
         /// package so it does not claim the fixture's namespaces.
         fn empty_prelude(&self) -> PathBuf {
             self.write("prelude/prelude.fn", "export {}\n");
-            self.write("prelude/std.fn", "package {}\nexport {}\n")
+            self.write("prelude/faun.fn", "package {}\nexport {}\n")
         }
 
         /// A host exporting `Host`, beside the fixture's own package.
@@ -1672,7 +1677,7 @@ mod tests {
         let host = fixture.write("target/host.fn", "export {Host}\nHost : {argc: Nat}\n");
         let entry = fixture.write(
             "main.fn",
-            "import std.host {Host}\nid : Host -> Host\nid(h) -> h\n",
+            "import faun.host {Host}\nid : Host -> Host\nid(h) -> h\n",
         );
         let loaded = load_program(&entry, crate::standard_path(), &host).unwrap();
         let canonical = host.canonicalize().unwrap();
@@ -1680,10 +1685,10 @@ mod tests {
 
         let circular = fixture.write(
             "target/circular.fn",
-            "import std.host {Host}\nexport {Host}\n",
+            "import faun.host {Host}\nexport {Host}\n",
         );
         let error = load_program(&entry, crate::standard_path(), &circular).unwrap_err();
-        assert!(error.message.contains("cannot import `std.host`"));
+        assert!(error.message.contains("cannot import `faun.host`"));
     }
 
     #[test]
@@ -1692,7 +1697,7 @@ mod tests {
         fixture.write("nat.fn", "export {Nat.*}\nNat : [Zero, Succ(Nat)]\n");
         fixture.write("prelude.fn", "import nat {Nat.*}\nexport {Nat.*}\n");
         let root = fixture.write(
-            "std.fn",
+            "faun.fn",
             "package {}\nimport prelude {Nat.*}\nexport {Nat.*}\n",
         );
         let entry = fixture.write("main.fn", "id(x) -> x\n");
@@ -1702,7 +1707,7 @@ mod tests {
             .iter()
             .find(|module| module.path.ends_with("nat.fn"))
             .unwrap();
-        assert_eq!(loaded.symbols.text(nat.namespace), "Mstd_nat");
+        assert_eq!(loaded.symbols.text(nat.namespace), "Mfaun_nat");
     }
 
     #[test]

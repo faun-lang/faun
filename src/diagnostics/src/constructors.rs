@@ -5,7 +5,7 @@ use crate::diagnostic::{Advised, HasAdvice, Message, PassError, listed, with_art
 /// What a module writes to use a constructor it has not imported.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MissingImport {
-    /// `import std {Succ}`
+    /// `import faun {Succ}`
     pub import: String,
     /// The syntax that nearly always replaces the constructor.
     pub literal: Option<&'static str>,
@@ -48,7 +48,7 @@ impl Sealed<'_> {
     pub(crate) fn home(self) -> String {
         self.module.map_or_else(
             || format!("the module of `{}`", self.owner),
-            |module| format!("`{module}`"),
+            crate::modules::named,
         )
     }
 

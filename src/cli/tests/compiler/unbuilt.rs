@@ -41,7 +41,7 @@ fn build_stepping_program(name: &str, source: &str) -> Package {
         name,
         &format!(
             r#"
-            import std {{Succ}}
+            import faun {{Succ}}
 
             {source}
 

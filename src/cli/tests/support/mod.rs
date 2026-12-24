@@ -137,7 +137,7 @@ impl Package {
             .join("\n");
         // An unused import is a warning. The line stays, as tests count them.
         let import = if body.contains("Host") {
-            "import std.host {Host}"
+            "import faun.host {Host}"
         } else {
             ""
         };

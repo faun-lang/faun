@@ -680,7 +680,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # Returns the elements in ascending order of the keys the function computes.
   #
   # Elements with equal keys keep their original order. For descending
-  # order, use `import std {Reverse}` and wrap the key in `Reverse`.
+  # order, use `import faun {Reverse}` and wrap the key in `Reverse`.
   sort_on : (List(a), a -> k) -> List(a) where Ordered(k)
   sort_on(values, key) -> merge_sort(values, key)
   expect ["kiwi", "fig", "banana"].sort_on(.size()) == ["fig", "kiwi", "banana"]

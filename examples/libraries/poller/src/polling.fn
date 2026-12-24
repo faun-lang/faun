@@ -6,7 +6,7 @@
 # socket is ready takes its turn at once, and only one that would wait after all
 # waits for the system to say more.
 
-import std.host {Change, ConnectError}
+import faun.host {Change, ConnectError}
 
 export {Operation.*, Limit, unlimited, Waiting, Notice.*, Started.*, Polling, Cause, Step.*, polling, enrolled, wait_on, wait_again, read_dry, paused, notified, wait_for_time, wait_for_stop, wait_for_window, cancelled, is_hearing_stops, stops_key, reported, next_step, readable, writable}
 

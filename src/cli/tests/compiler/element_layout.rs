@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use crate::support::{Exited, Package, Ran, faun, run_file};
 
 const SYMBOLS: &str = r#"
-    import std {Succ}
+    import faun {Succ}
 
     Symbol = [Literal(U8), Match(Nat, Nat)]
 
@@ -69,7 +69,7 @@ fn write_gathering_program(
 ) -> String {
     format!(
         r#"
-    import std {{Succ}}
+    import faun {{Succ}}
 
     gather : (Nat, Nat, List({symbol})) -> List({symbol})
     gather(0, _, symbols) -> symbols

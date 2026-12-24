@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 Two : [One(Nat), Other]
 
