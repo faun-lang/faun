@@ -378,8 +378,14 @@ impl From<LoadError> for Message {
             E::DependencyModule {
                 name,
                 error: ModuleFileError::Missing { flat, nested },
-            } => Self::new(format!("dependency `{name}` has no root module"))
-                .note(neither_exists(&flat, &nested)),
+            } => {
+                let error = Self::new(format!("dependency `{name}` has no root module"))
+                    .note(neither_exists(&flat, &nested));
+                match flat.strip_suffix(".fn.fn") {
+                    Some(module) => error.help(format!("leave out the `.fn`: `{module}`")),
+                    None => error,
+                }
+            }
             E::DependencyModule {
                 name,
                 error: ModuleFileError::Ambiguous { flat, nested },

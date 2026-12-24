@@ -840,10 +840,10 @@ pub(crate) fn url_scheme(written: &str) -> Option<&str> {
 /// neither or both are there, they are named from `from`, the directory
 /// the base was written relative to.
 pub(crate) fn module_base(from: &Path, joined: &Path) -> Result<PathBuf, ModuleFileError> {
-    let flat = joined.with_extension("fn");
-    let nested = joined
-        .join(joined.file_name().unwrap_or_default())
-        .with_extension("fn");
+    let mut file = joined.file_name().unwrap_or_default().to_owned();
+    file.push(".fn");
+    let flat = joined.with_file_name(&file);
+    let nested = joined.join(&file);
     let shown = |path: &Path| {
         let relative = path.strip_prefix(from).unwrap_or(path);
         relative.display().to_string()
@@ -1705,7 +1705,7 @@ mod tests {
         fixture.write("lib/main.fn", "export {answer}\nanswer = 42\n");
         let entry = fixture.write(
             "main.fn",
-            "package {uses: {lib: \"lib/main.fn\"}}\nimport lib {answer}\n",
+            "package {uses: {lib: \"lib/main\"}}\nimport lib {answer}\n",
         );
         let packages = packages::resolve(&entry, &mut LocalFiles).unwrap();
         fixture.write("main.fn", "@");
@@ -1770,6 +1770,28 @@ mod tests {
         assert_eq!(
             program.module(target.module).path,
             tools_path.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn finds_a_dependency_with_a_dot_in_its_path() {
+        let fixture = Fixture::new("dotted");
+        fixture.write("lib-1.fn", "export {other}\nother = 1\n");
+        let lib = fixture.write("lib-1.2.fn", "export {answer}\nanswer = 42\n");
+        let entry = fixture.write(
+            "main.fn",
+            "package {uses: {lib: \"lib-1.2\"}}\nimport lib {answer}\n",
+        );
+        let program = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap();
+        let entry = program.module(program.entry);
+        let target = entry
+            .import_sources
+            .iter()
+            .find(|import| import.path == "lib")
+            .unwrap();
+        assert_eq!(
+            program.module(target.module).path,
+            lib.canonicalize().unwrap()
         );
     }
 
