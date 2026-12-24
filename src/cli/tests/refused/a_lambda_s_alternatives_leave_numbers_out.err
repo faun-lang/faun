@@ -1,0 +1,7 @@
+error: this lambda does not handle every case
+ --> a_lambda_s_alternatives_leave_numbers_out.fn:4:33
+  |
+4 | total(values) -> values.fold(0, |sum, (1 | 2)| sum)
+  |                                 ^^^^^^^^^^^^^^ only arguments like these match
+  |
+  = help: name the argument, and test it in the lambda's body: `if x is … then … else …`

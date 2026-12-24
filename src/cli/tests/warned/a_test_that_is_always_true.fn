@@ -17,6 +17,12 @@ first(pair) -> (
 either : Result(Nat, Nat) -> Nat
 either(result) -> if result is (Ok(n) | Error(n)) then n else 0
 
+whole : Result(Nat, Nat) -> Nat
+whole(result) -> if result is (r is (Ok(n) | Error(n))) then n + size(r) else 0
+
+size : Result(Nat, Nat) -> Nat
+size(result) -> result is (Ok(n) | Error(n) then n)
+
 # Each of these can be false.
 starts : ((Nat, Nat), Nat) -> Bool
 starts(pair, n) -> pair is (==n, _)

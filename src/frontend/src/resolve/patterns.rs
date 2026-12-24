@@ -1,7 +1,7 @@
 use super::labels::Label;
 use super::{
-    Alone, BoundAt, ClauseResolver, Compared, NameError, NameKind, PassError, PatternAlternatives,
-    Tested, UnusedBinding, WrittenBinding, capitalised, error, h, literal, named_whole,
+    BoundAt, ClauseResolver, Compared, NameError, NameKind, PassError, PatternAlternatives,
+    UnusedBinding, WrittenBinding, capitalised, error, h, literal, named_whole,
     reject_repeated_field, s, similar,
 };
 
@@ -14,7 +14,7 @@ impl ClauseResolver<'_> {
     ) -> Result<h::Pattern, PassError> {
         let resolved = match named_whole(self.tree, pattern) {
             Some(span) => Err(error(self.module, span, NameError::BindingNamesWhole)),
-            None => self.total_pattern(pattern),
+            None => self.pattern(pattern),
         };
         self.or_wild(resolved)
     }
@@ -25,35 +25,6 @@ impl ClauseResolver<'_> {
             Err(_) if self.scope.is_recorded() => Ok(h::Pattern::Wild),
             resolved => resolved,
         }
-    }
-
-    /// Bindings and lambda parameters must always match, so they cannot use
-    /// alternatives. A lambda's parameter may name the whole value and
-    /// destructure it, `|f is Finder(s)|`, as a clause's parameter may.
-    pub(super) fn total_pattern(&mut self, pattern: s::PatternId) -> Result<h::Pattern, PassError> {
-        let resolved = self.pattern(pattern)?;
-        if resolved.has_alternatives() {
-            return Err(error(
-                self.module,
-                self.tree[pattern].span(),
-                NameError::BindingWithAlternatives {
-                    within: self.within,
-                },
-            ));
-        }
-        // A binding's test is one of the values its pattern does not match,
-        // which coverage lists.
-        if !matches!(self.within, Alone::Binding { .. })
-            && let Some(tested) = test_in(&resolved)
-        {
-            let within = self.within;
-            return Err(error(
-                self.module,
-                self.tree[pattern].span(),
-                NameError::TestInLambda { tested, within },
-            ));
-        }
-        Ok(resolved)
     }
 
     pub(super) fn pattern(&mut self, pattern: s::PatternId) -> Result<h::Pattern, PassError> {
@@ -274,15 +245,5 @@ impl ClauseResolver<'_> {
                 Ok(h::Pattern::As(local, Box::new(self.pattern(*pattern)?)))
             }
         }
-    }
-}
-
-/// The test a pattern makes that only a clause can, wherever in it one is.
-fn test_in(pattern: &h::Pattern) -> Option<Tested> {
-    match pattern {
-        h::Pattern::Range(..) => Some(Tested::Range),
-        h::Pattern::String(_) => Some(Tested::String),
-        h::Pattern::Ending(..) => Some(Tested::ListEnd),
-        _ => pattern.parts().find_map(test_in),
     }
 }

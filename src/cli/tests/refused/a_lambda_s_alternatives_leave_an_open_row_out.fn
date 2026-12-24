@@ -1,0 +1,2 @@
+sizes : List([Circle(Nat), Square(Nat), *]) -> List(Nat)
+sizes(shapes) -> shapes.map(|(Circle(n) | Square(n))| n)

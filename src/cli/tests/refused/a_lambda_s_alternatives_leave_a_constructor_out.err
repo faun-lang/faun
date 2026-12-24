@@ -1,0 +1,8 @@
+error: this lambda does not handle every constructor of `Shape`
+ --> a_lambda_s_alternatives_leave_a_constructor_out.fn:4:29
+  |
+4 | sizes(shapes) -> shapes.map(|(Circle(n) | Square(n))| n)
+  |                             ^^^^^^^^^^^^^^^^^^^^^^^^^ only these alternatives match
+  |
+  = note: the missing case is `Dot`
+  = help: test the argument in the lambda's body: `|x| if x is (Circle(n) | Square(n)) then n else …`

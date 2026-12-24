@@ -66,7 +66,7 @@ fn instead_of(
         end: test.span.end,
     };
     match after.text(source).split_once("is") {
-        Some((_, pattern_text)) if !pattern.has_alternatives() => {
+        Some((_, pattern_text)) if !names_whole(pattern) => {
             let line = format!("{} = {}", pattern_text, value.span.text(source));
             InsteadOfTest::Binding(line.split_whitespace().collect::<Vec<_>>().join(" "))
         }
@@ -74,6 +74,12 @@ fn instead_of(
             value: value.span.text(source).to_owned(),
         },
     }
+}
+
+/// Whether a name binds what a pattern beside it matches, which no line's
+/// binding does.
+fn names_whole(pattern: &t::Pattern) -> bool {
+    matches!(pattern, t::Pattern::As(..)) || pattern.parts().any(names_whole)
 }
 
 fn binds(pattern: &t::Pattern) -> bool {

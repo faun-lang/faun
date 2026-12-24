@@ -172,7 +172,12 @@ impl ClauseResolver<'_> {
     pub(super) fn record_binding(&mut self, binding: WrittenBinding) {
         self.scope
             .record(|recorder| recorder.bind(binding.local, binding.span));
-        if self.line.is_some() && !self.symbols.text(binding.name).starts_with('_') {
+        let Some(line) = &self.line else { return };
+        // Each alternative binds the same names.
+        let is_recorded = (self.bound.iter().rev())
+            .take_while(|other| other.local >= line.first)
+            .any(|other| other.local == binding.local);
+        if !is_recorded && !self.symbols.text(binding.name).starts_with('_') {
             self.bound.push(binding);
         }
     }
@@ -366,7 +371,7 @@ impl ClauseResolver<'_> {
                     self.within = Alone::Binding {
                         pattern: pattern_span,
                         value: tree[value].span,
-                        is_bare: matches!(tree[pattern], s::Pattern::Or { .. }),
+                        is_bare: false,
                     };
                     self.binding_pattern(pattern)
                 }

@@ -131,6 +131,44 @@ const RUNNING: &[Program] = &[
         expected: 16,
     },
     Program {
+        name: "a binding and a lambda's parameter take alternatives that match every value",
+        source: "Shape : [Circle(Nat), Square(Nat)]
+
+         size : (Shape, Nat) -> Result(Nat, Nat)
+         size(shape, limit) -> Ok(1 + (
+           (Circle(n) | Square(n)) = shape
+           k = if n > limit then Error(n)? else n
+           k * 2
+         ))
+
+         or_code : Result(Shape, Nat) -> Nat
+         or_code(made) -> (
+           (Circle(n) | Square(n)) = made is (
+             Ok(shape) then shape
+             Error(code) return code
+           )
+           n
+         )
+
+         with : (Shape, Nat -> Nat, (Shape, Nat -> Nat) -> Nat) -> Nat
+         with(shape, more, use) -> use(shape, more)
+
+         main!(host) -> (
+           n = host.args!().size()
+           (Ok(small) | Error(small)) = size(Circle(n), 5)
+           (Ok(large) | Error(large)) = size(Square(n + 8), 5)
+           kept = [Ok(n), Error(30)].map(|(Ok(v) | Error(v))| (
+             if v > 20 return 20
+             v + small
+           ))
+           named = [(1, n), (2, 40)].map(|((1, v) | (v, _))| v).sum()
+           passed = with(Square(n), |v| v + large, |(Circle(v) | Square(v)), more| more(v))
+           host.exit!(U8.wrap(kept.sum() + named + passed + or_code(Ok(Circle(n))) + or_code(Error(50))))
+         )",
+        // n is 1: small is 3 and large is 9; 4 + 20 + 1 + 2 + 10 + 1 + 50
+        expected: 88,
+    },
+    Program {
         name: "a lambda's parameters unpack wrappers as a clause's do",
         source: "Box : [Box(Nat)]
          Point : {x: Nat, y: Nat}

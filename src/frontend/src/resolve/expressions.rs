@@ -256,7 +256,7 @@ impl ClauseResolver<'_> {
                     };
                     tree[patterns]
                         .iter()
-                        .map(|&pattern| resolver.total_pattern(pattern))
+                        .map(|&pattern| resolver.pattern(pattern))
                         .collect()
                 },
                 body,

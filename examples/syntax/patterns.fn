@@ -200,6 +200,27 @@ unlabelled_sum(left, right) -> (
   a + b
 )
 
+# Alternatives that match every value together do too. In a lambda they need
+# parentheses, since `|` ends its parameters.
+either : Result(Nat, Nat) -> Nat
+either(result) -> (
+  Ok(n) | Error(n) = result
+  n
+)
+
+lengths : List([Metres(Nat), Feet(Nat)]) -> List(Nat)
+lengths(measured) -> measured.map(|(Metres(n) | Feet(n))| n)
+
+# The first alternative that matches gives the names.
+first_known : ((Result(Nat, {}), Nat)) -> Nat
+first_known(found) -> (
+  (Ok(n), _) | (_, n) = found
+  n
+)
+
+expect either(Ok(3)) == 3 & either(Error(4)) == 4
+expect lengths([Metres(2), Feet(7)]) == [2, 7]
+expect first_known((Ok(1), 5)) == 1 & first_known((Error({}), 5)) == 5
 expect pair_sum((3, 4)) == 7
 expect unlabelled([Labelled("a", 1), Labelled("b", 2)]) == [1, 2]
 expect unlabelled_sum(Labelled("a", 1), Labelled("b", 2)) == 3

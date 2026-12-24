@@ -6,14 +6,6 @@ use crate::coverage::Alone;
 use crate::diagnostic::{Advised, HasAdvice, Message, PassError, Piece, Rewrite, counted, given};
 use crate::{ModuleId, Span};
 
-/// A test of a value that can fail for any value of its type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tested {
-    Range,
-    String,
-    ListEnd,
-}
-
 #[derive(Clone, Debug)]
 pub enum NameError {
     Unknown {
@@ -117,13 +109,6 @@ pub enum NameError {
     ExpectWithoutBool,
 
     BindingNamesWhole,
-    BindingWithAlternatives {
-        within: Alone,
-    },
-    TestInLambda {
-        tested: Tested,
-        within: Alone,
-    },
     AlreadyBound {
         name: String,
         first: Span,
@@ -513,18 +498,6 @@ impl From<NameError> for Message {
                 Self::new("this binding names the value and destructures it")
                     .help("bind the name on its own line, then destructure it on the next")
             }
-            E::BindingWithAlternatives { within } => Self::new(match within {
-                Alone::Binding { .. } => "this binding cannot contain alternatives",
-                Alone::Lambda { .. } | Alone::Parameters => {
-                    "a lambda's parameter cannot contain alternatives"
-                }
-            }),
-            E::TestInLambda { tested, .. } => Self::new(match tested {
-                Tested::Range => "a lambda's parameter cannot test a range",
-                Tested::String => "a lambda's parameter cannot test a string",
-                Tested::ListEnd => "a lambda's parameter cannot test a list's end",
-            })
-            .note("a test can fail, and a lambda has no other clause"),
             E::AlreadyBound { name, again, .. } => already_bound(&name, again),
             E::UnevenAlternatives { name } => Self::new(uneven(&name)),
             E::UngroupedAlternatives {
@@ -705,9 +678,7 @@ impl NameError {
                 .label("named again here")
                 .at(module, span)
                 .also(module, first, "first named here"),
-            Self::BindingWithAlternatives { within }
-            | Self::TestInLambda { within, .. }
-            | Self::EqualityInBinding { within, .. } => {
+            Self::EqualityInBinding { within, .. } => {
                 within.advise(Message::from(self).at(module, span))
             }
             _ => Message::from(self).at(module, span),
