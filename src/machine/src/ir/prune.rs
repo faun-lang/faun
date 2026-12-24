@@ -14,7 +14,8 @@ use super::{
     Termination, Terminator, ValueId,
 };
 
-/// `program` without what nothing reads.
+/// `program` without what nothing reads. The values nothing writes any more
+/// stay in its pools until [`super::drop_unwritten`].
 #[must_use]
 pub(crate) fn prune(mut program: Program) -> Program {
     let read = Read::of(&program);
