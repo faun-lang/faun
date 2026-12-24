@@ -1,0 +1,260 @@
+# Trying every order in which things may happen to a program of tasks. The program
+# between two waits is one value, so each thing that may happen next is tried from it, and
+# a state met before is left out.
+
+import tasks {
+  Path,
+  Wait.*,
+  Ask.*,
+  Call.*,
+  News.*,
+  Answer.*,
+  Standing.*,
+  Told.*,
+  Task,
+  Step.*,
+  task_start!,
+  task_resume!,
+  task_encode!,
+  packed!,
+  unpacked!,
+}
+
+export {try_every_order!, World, Tried}
+
+# What may happen. Everything given is tried at each wait, and any may also come so late
+# that a time limit passes first.
+#
+# `connecting` is what may come of connecting, and `reading` of reading from a connection,
+# where an empty list is its end. `typing` is the same for standard input. `can_stop` is
+# whether the program may be asked to stop, once.
+World = {
+  connecting: List([Connects, Refuses]),
+  reading: List([Receives(List(U8)), Resets]),
+  typing: List(List(U8)),
+  can_stop: Bool,
+}
+
+# How many states there were, how many of them were an end, and what happened on the way
+# to the first one that is wrong. The program is `Stuck` where it waits for nothing that
+# can happen.
+Tried = {
+  states: Nat,
+  ends: Nat,
+  outcome: Result({}, [Wrong(List(Str)), Stuck(List(Str)), LeftOpen(List(Str))]),
+}
+
+# A pretended connection.
+Socket : [Free, Connecting, Answered(Nat), Quiet, Has(List(U8), Nat)]
+
+Typed : [Nothing, Line(List(U8))]
+
+Awaited = {path: Path, wait: Wait, left: U64}
+
+# The world as the program sees it. The clock always reads zero, and `left` of each time
+# is what is still to pass.
+Seen = {
+  sockets: List(Socket),
+  typed: Typed,
+  waits: List(Awaited),
+  was_stopped: Bool,
+  ticket: Nat,
+  so_far: List(Str),
+}
+
+# A paused program and what happens to it.
+Moment = {task: Task, path: Path, seen: Seen}
+
+Tally = {known: Set(List(Nat)), states: Nat, ends: Nat}
+
+# Runs the program in every order in which the world's answers, its time limits and its
+# tasks' turns may come, and checks each result. Stops at the first wrong one.
+#
+# Connections, standard input and the clock are pretended. Anything else that it does,
+# such as printing, is done again and again.
+try_every_order! : (World, {} => r, r -> Bool) => Tried
+try_every_order!(world, program!, is_right) -> (
+  start = {
+    sockets: [], typed: Nothing, waits: [], was_stopped: False, ticket: 1, so_far: []
+  }
+  step = task_start!({}, |_| packed!(program!, |_| False))
+  going!(
+    world, program!, is_right, step, start, [], {known: Set.empty, states: 0, ends: 0}
+  )
+)
+
+# Goes on with one program until it waits, and then with the last of the others.
+going! : (World, {} => r, r -> Bool, Step, Seen, List(Moment), Tally) => Tried
+going!(_, program!, is_right, Done(_, any), seen, [], tally) ->
+  ended(is_right(unpacked!(any, program!)), seen, tally)
+going!(world, program!, is_right, Done(_, any), seen, [*rest, next], tally) -> (
+  tried = ended(is_right(unpacked!(any, program!)), seen, tally)
+  if tried.outcome.is_error() return tried
+  step = task_resume!(next.task, Go(next.path, Fired))
+  going!(world, program!, is_right, step, next.seen, rest, {ends: tried.ends, *tally})
+)
+going!(world, program!, is_right, Paused(Idle, task), seen, others, tally) -> (
+  seen = {ticket: 1 + highest(seen.waits), *seen}
+  known = key!(task, seen)
+  is_new = !tally.known.contains(known)
+  next =
+    if is_new then futures(world, seen).map(|(path, seen)| {task, path, seen}) else []
+  tally =
+    if is_new then {known: tally.known.insert(known), states: tally.states + 1, *tally}
+    else tally
+  if is_new & next.is_empty() return
+    {states: tally.states, ends: tally.ends, outcome: Error(Stuck(seen.so_far))}
+  others.concat(next) is (
+    [] then {states: tally.states, ends: tally.ends, outcome: Ok({})}
+    [*rest, next] then (
+      step = task_resume!(next.task, Go(next.path, Fired))
+      going!(world, program!, is_right, step, next.seen, rest, tally)
+    )
+  )
+)
+going!(world, program!, is_right, Paused(ask, task), seen, others, tally) -> (
+  (answer, seen) = answered(ask, seen)
+  going!(world, program!, is_right, task_resume!(task, answer), seen, others, tally)
+)
+
+ended : (Bool, Seen, Tally) -> Tried
+ended(is_right, seen, {states, ends, *}) -> {
+  states,
+  ends: ends + 1,
+  outcome: if !is_right then Error(Wrong(seen.so_far))
+    else
+      (if seen.sockets.any(|socket| !(socket is Free)) then Error(LeftOpen(seen.so_far))
+        else Ok({})),
+}
+
+# Everything that decides what the program does next, but not how it got here.
+key! : (Task, Seen) => List(Nat)
+key!(task, seen) ->
+  task_encode!([], (task, seen.sockets, seen.typed, seen.waits, seen.was_stopped))
+
+highest : List(Awaited) -> Nat
+highest(waits) -> waits.map(|{wait, *}| wait is (
+  Time(_, ticket) | Turn(ticket) | Stops(ticket) then ticket
+  _ then 0
+)).max().ok_or(0)
+
+# What the program is told where it need not wait.
+answered : (Ask, Seen) -> (Answer, Seen)
+answered(Check, seen) -> (Stands(Standing(Going, 0)), seen)
+answered(Now, seen) -> (Time_(U64.zero, seen.ticket), {ticket: seen.ticket + 1, *seen})
+answered(Depth, seen) -> (Level(0), seen)
+answered(Await(path, wait), seen) -> (
+  left = wait is (
+    Time(time, _) then time
+    _ then U64.zero
+  )
+  (Fine, {waits: seen.waits.append({path, wait, left}), *seen})
+)
+answered(Forget(wait), seen) ->
+  (Fine, {waits: seen.waits.drop_if(|awaited| is_same(awaited.wait, wait)), *seen})
+answered(Perform(call), seen) -> did(call, seen)
+answered(_, seen) -> (Fine, seen)
+
+is_same : (Wait, Wait) -> Bool
+is_same(Ready(a, b), Ready(c, d)) -> a == c & b == d
+is_same(Time(_, a), Time(_, b)) -> a == b
+is_same(Turn(a), Turn(b)) -> a == b
+is_same(Stops(a), Stops(b)) -> a == b
+is_same(_, _) -> False
+
+# The numbers of pretended sockets, which nothing real has.
+first_number : Nat
+first_number = 1000000
+
+failure : Nat -> Nat
+failure(code) -> 18446744073709551615 - (code - 1)
+
+did : (Call, Seen) -> (Answer, Seen)
+did(OpenCall, seen) -> seen.sockets.find_index(|socket| socket is Free) is (
+  Ok(at) then
+    (Did([], first_number + at), {sockets: seen.sockets.set(at, Connecting), *seen})
+  Error(_) then (
+    Did([], first_number + seen.sockets.size()),
+    {sockets: seen.sockets.append(Connecting), *seen},
+  )
+)
+did(ConnectCall(number), seen) -> socket(seen, number) is (
+  Answered(0) then (Did([], 0), with(seen, number, Quiet))
+  Answered(code) then (Did([], failure(code)), seen)
+  _ then (Did([], failure(115)), seen)
+)
+did(ReadCall(number, _), seen) -> socket(seen, number) is (
+  Has([], 0) then (Did([], 0), seen)
+  Has(bytes, 0) then (Did(bytes, bytes.size()), with(seen, number, Quiet))
+  Has(_, code) then (Did([], failure(code)), seen)
+  _ then (Did([], failure(11)), seen)
+)
+did(WriteCall(_, size), seen) -> (Did([], size), seen)
+did(AcceptCall(_), seen) -> (Did([], failure(11)), seen)
+did(CloseCall(number), seen) -> (Did([], 0), with(seen, number, Free))
+did(InputCall(0), seen) -> (Did([], if seen.typed is Nothing then 0 else 1), seen)
+did(InputCall(_), seen) -> seen.typed is (
+  Line([]) then (Did([], 0), seen)
+  Line(bytes) then (Did(bytes, bytes.size()), {typed: Nothing, *seen})
+  Nothing then (Did([], failure(11)), seen)
+)
+
+socket : (Seen, Nat) -> Socket
+socket(seen, number) -> seen.sockets.get(number - first_number).ok_or(Free)
+
+with : (Seen, Nat, Socket) -> Seen
+with(seen, number, socket) ->
+  {sockets: seen.sockets.set(number - first_number, socket), *seen}
+
+# Each thing that may happen next: who is told, and the world after it.
+futures : (World, Seen) -> List((Path, Seen))
+futures(world, seen) -> seen.waits.flat_map(|awaited| (
+  waits = seen.waits.drop_if(|other| is_same(other.wait, awaited.wait))
+  rest = {waits, *seen}
+  after = |what, next| (awaited.path, {so_far: next.so_far.append(what), *next})
+  awaited.wait is (
+    Ready(0, _) then
+      world.typing.map(|line| after("typed ${shown(line)}", {typed: Line(line), *rest}))
+    Ready(number, 4) then world.connecting.map(|way| way is (
+      Connects then after("connected", with(rest, number, Answered(0)))
+      Refuses then after("refused", with(rest, number, Answered(111)))
+    ))
+    Ready(number, _) then world.reading.map(|way| way is (
+      Receives([]) then after("ended", with(rest, number, Has([], 0)))
+      Receives(bytes) then
+        after("read ${shown(bytes)}", with(rest, number, Has(bytes, 0)))
+      Resets then after("reset", with(rest, number, Has([], 104)))
+    ))
+    Time(_, _) then (
+      soonest = seen.waits.all(|other|
+        !(other.wait is Time(_, _)) | other.left >= awaited.left
+      )
+      if !soonest then []
+      else [after("${awaited.left.to_nat() / 1000000} ms passed", {
+        waits: waits.map(|other|
+          if other.wait is Time(_, _) then {left: other.left - awaited.left, *other}
+          else other
+        ),
+        *rest,
+      })]
+    )
+    # Turns come in order.
+    Turn(ticket) then (
+      is_first = seen.waits.all(|other| other.wait is (
+        Turn(earlier) then earlier >= ticket
+        _ then True
+      ))
+      if is_first then [after("turn", rest)] else []
+    )
+    Stops(_) then
+      (
+        if world.can_stop & !seen.was_stopped then
+          [after("asked to stop", {was_stopped: True, *rest})]
+        else []
+      )
+    Changed(_, _) then []
+  )
+))
+
+shown : List(U8) -> Str
+shown(bytes) -> Str.from_utf8(bytes).map(.trim()).ok_or("bytes")

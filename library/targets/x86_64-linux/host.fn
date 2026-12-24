@@ -38,6 +38,8 @@ import workers {
   Workers.*, Worker, Sender, Receiver, WatchedSender, WatchedReceiver, ChannelError
 }
 import cores {Cores.*, Job}
+import tasks {both!, first!, each_at_once!, with_shared!, Shared}
+import orders {try_every_order!, World, Tried}
 import display {Display}
 import sound {Sound}
 import local {LocalSocket, SharedMemory, LocalError}
@@ -45,6 +47,14 @@ import system {argument_count!, argument_byte!, exit!: system_exit!}
 
 export {
   Host.*,
+  both!,
+  first!,
+  each_at_once!,
+  with_shared!,
+  Shared,
+  try_every_order!,
+  World,
+  Tried,
   Reader,
   Line,
   Stdin,

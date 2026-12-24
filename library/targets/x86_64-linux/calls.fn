@@ -7,6 +7,10 @@ import system {Handle.*, Stream.*, open!, socket!, option!, accept_from!, contro
 export {
   Handle,
   Stream,
+  watch_number!,
+  pretend_closed!,
+  watch_stop_number!,
+  unwatch_stop_number!,
   Queue,
   WatchedStopRequests,
   input,
@@ -523,15 +527,14 @@ caught!(_, _, Error(code)) -> (
   signal_mask!(1, stop_signals)
   Error(code)
 )
-caught!(watcher, key, Ok(signals)) -> registered!(
-  watcher, number(signals), epoll_event(to_read, key)
-) is (
-  Ok(_) then Ok(WatchedStopRequests(signals))
-  Error(code) then (
-    WatchedStopRequests(signals).close!()
-    Error(code)
+caught!(watcher, key, Ok(signals)) ->
+  registered!(watcher, number(signals), epoll_event(to_read, key)) is (
+    Ok(_) then Ok(WatchedStopRequests(signals))
+    Error(code) then (
+      WatchedStopRequests(signals).close!()
+      Error(code)
+    )
   )
-)
 
 # Requests to stop that a watcher reports, in place of stopping the program,
 # until this is closed.
@@ -571,4 +574,33 @@ both!(Ok(only), Error(code)) -> (
 both!(Error(code), Ok(only)) -> (
   only.close!()
   Error(code)
+)
+
+# Has `watcher` report each change to the descriptor of a number under the number.
+watch_number! : (Queue, Nat) => Result({}, Nat)
+watch_number!(watcher, number) ->
+  registered!(watcher, number, epoll_event(either_way, U64.wrap(number)))
+
+watch_stop_number! : (Queue, U64) => Result(Nat, Nat)
+watch_stop_number!(watcher, key) -> watch_stops!(watcher, key) is (
+  Ok(WatchedStopRequests(signals)) then released!(signals)
+  Error(code) then Error(code)
+)
+
+# The number of another descriptor of what the handle is one of, and none for the handle.
+released! : Handle => Result(Nat, Nat)
+released!(handle) -> (
+  copied = outcome(control!(handle, 1030, 3))
+  handle.close!()
+  copied
+)
+
+unwatch_stop_number! : Nat => {}
+unwatch_stop_number!(number) -> WatchedStopRequests(handle_of(number)).close!()
+
+# Has no handle where a test closed a pretended one.
+pretend_closed! : (Handle, Nat) => Nat
+pretend_closed!(handle, result) -> (
+  handle.close!()
+  result
 )

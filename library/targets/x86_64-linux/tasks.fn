@@ -1,0 +1,1021 @@
+# Tasks that take turns, as a library. The compiler completes, by name, the functions
+# under "What the compiler provides". Everything else here is ordinary Faun.
+#
+# A task pauses to ask something of what runs it. What runs it either answers, or asks
+# what runs that, and so on out to `run_all!`, the loop over what the system reports.
+
+import shared.types {Address, Change}
+import system {clock!, exit!: system_exit!}
+import calls {
+  Handle,
+  Queue,
+  number,
+  opened!,
+  input,
+  outcome,
+  Transport.*,
+  open_socket!,
+  never_wait!,
+  send_at_once!,
+  sockaddr,
+  accept_nonblocking!,
+  pretend_closed!,
+  watch_number!,
+  open_watcher!,
+  changes!,
+  watch_stop_number!,
+  unwatch_stop_number!,
+}
+
+export {
+  both!,
+  first!,
+  pair!,
+  each_at_once!,
+  with_shared!,
+  Shared,
+  within!,
+  finish_within!,
+  sleep_for!,
+  sleep_until!,
+  clock_now!,
+  tasks_are_used!,
+  may_go_on!,
+  wait_ready!,
+  wait_for_input!,
+  wait_for_stop!,
+  # The system calls that wait, which a test answers in the system's place.
+  read_now!,
+  write_now!,
+  write_pieces_now!,
+  accept_now!,
+  open_now!,
+  connect_now!,
+  close_now!,
+  input_is_ready!,
+  read_input_now!,
+  # For `orders`.
+  Path,
+  Wait.*,
+  Ask.*,
+  Call.*,
+  News.*,
+  Answer.*,
+  Standing.*,
+  Told.*,
+  Task,
+  Step.*,
+  task_start!,
+  task_resume!,
+  task_encode!,
+  packed!,
+  unpacked!,
+}
+
+# ---- What the compiler provides. The bodies are replaced.
+
+Any : [Any(Nat)]
+Task : [Task(Nat)]
+Step : [Done(Bool, Any), Paused(Ask, Task)]
+
+task_pack! : a => Any
+task_pack!(value) -> task_pack!(value)
+
+task_unpack! : Any => a
+task_unpack!(any) -> task_unpack!(any)
+
+# What was packed of what the callback returned.
+unpacked! : (Any, {} => a) => a
+unpacked!(any, _) -> task_unpack!(any)
+
+task_start! : (s, s => (Bool, Any)) => Step
+task_start!(value, work!) -> (
+  (ends, result) = work!(value)
+  Done(ends, result)
+)
+
+task_resume! : (Task, Answer) => Step
+task_resume!(task, answer) -> (
+  (_, _, Task(n)) = (answer, task_pause!(Check), task)
+  Paused(TakeState(0), Task(n))
+)
+
+task_pause! : Ask => Answer
+task_pause!(_) -> system_exit!(254)
+
+task_is_running! : {} => Bool
+task_is_running!(_) -> False
+
+# Whether anything in the program is a task. A program without one waits as it always did.
+tasks_are_used! : {} => Bool
+tasks_are_used!(_) -> False
+
+# Whether the program tries every order of something, which writes tasks as numbers.
+orders_are_tried! : {} => Bool
+orders_are_tried!(_) -> False
+
+# Appends the constructors and numbers of a value, of any type and also of a task.
+task_encode! : (List(Nat), a) => List(Nat)
+task_encode!(numbers, _) -> task_note!(numbers, 0)
+
+task_note! : (List(Nat), Nat) => List(Nat)
+task_note!(numbers, n) -> numbers.append(n)
+
+# ---- What a task asks of what runs it
+
+# Where in the tree of tasks something waits.
+Path : [Here, In(Nat, Path)]
+
+# Ready to read (1) or write (4), a time, a change of a shared state, a request to stop
+# the program, or only a turn. The last number of the others is a ticket, their own.
+Wait : [Ready(Nat, Nat), Time(U64, Nat), Changed(Nat, Nat), Stops(Nat), Turn(Nat)]
+
+# Only `Idle` lets another task run.
+Ask : [
+  Idle,
+  Await(Path, Wait),
+  Forget(Wait),
+  Check,
+  Now,
+  Depth,
+  TakeState(Nat),
+  PutState(Nat, Any, Bool),
+  Close(Nat),
+  Perform(Call),
+]
+
+# A system call that a test answers, by the descriptor and how much was asked for.
+Call : [
+  ReadCall(Nat, Nat),
+  WriteCall(Nat, Nat),
+  AcceptCall(Nat),
+  OpenCall,
+  ConnectCall(Nat),
+  CloseCall(Nat),
+  InputCall(Nat),
+]
+
+News : [Fired, Deserted]
+
+Answer : [
+  Go(Path, News),
+  # Told to stop, at a time.
+  Stop(U64),
+  Fine,
+  Stands(Standing),
+  Time_(U64, Nat),
+  Level(Nat),
+  State(Any, Nat),
+  # What a call read and returned, as the system says it.
+  Did(List(U8), Nat),
+]
+
+# Whether a task was told to stop and when, and how often it has gone on without waiting.
+Told : [Going, Told(U64)]
+Standing : [Standing(Told, Nat)]
+
+budget : Nat
+budget = 0
+
+# A task under a combinator.
+Child : [Vacant, Ended(Bool, Any), Waiting(Task, Standing)]
+
+inherited! : {} => Standing
+inherited!(_) -> task_pause!(Check) is (
+  Stands(standing) then standing
+  _ then Standing(Going, 0)
+)
+
+# Runs the task at a place under this one until it waits or ends.
+settled! : (Step, Standing, Nat) => Child
+settled!(Done(ends, result), _, _) -> Ended(ends, result)
+settled!(Paused(Idle, task), Standing(stopped, _), _) ->
+  Waiting(task, Standing(stopped, 0))
+settled!(Paused(Check, task), standing, at) ->
+  settled!(task_resume!(task, Stands(standing)), counted!(standing), at)
+settled!(Paused(Await(path, wait), task), standing, at) ->
+  settled!(task_resume!(task, task_pause!(Await(In(at, path), wait))), standing, at)
+settled!(Paused(ask, task), standing, at) ->
+  settled!(task_resume!(task, task_pause!(ask)), standing, at)
+
+counted! : Standing => Standing
+counted!(Standing(stopped, checks)) -> (
+  if stopped is Told(_) & checks > 1000 then system_exit!(253) else {}
+  Standing(stopped, checks + 1)
+)
+
+resumed! : (Child, Answer, Nat) => Child
+resumed!(Waiting(task, standing), answer, at) ->
+  settled!(task_resume!(task, answer), standing, at)
+resumed!(child, _, _) -> child
+
+# Tells the task to stop, where it was not told.
+stopped! : (Child, Nat, U64) => Child
+stopped!(Waiting(task, Standing(Going, _)), at, time) ->
+  settled!(task_resume!(task, Stop(time)), Standing(Told(time), 0), at)
+stopped!(child, _, _) -> child
+
+# ---- Two at once
+
+# Runs two tasks and returns both values. The first `Error` stops the other and is
+# returned.
+both! : ({} => Result(a, e), {} => Result(b, e)) => Result((a, b), e)
+both!(one!, two!) -> pair!(one!, two!, .is_error(), .is_error()) is (
+  (Ok(one), Ok(two), _) then Ok((one, two))
+  (Error(error), Ok(_), _) then Error(error)
+  (Ok(_), Error(error), _) then Error(error)
+  (Error(error), Error(_), 0) then Error(error)
+  (Error(_), Error(error), _) then Error(error)
+)
+
+# Runs two tasks until one ends, stops the other and returns the result of the first.
+first! : ({} => a, {} => a) => a
+first!(one!, two!) -> both!(|_| Error(one!({})), |_| Error(two!({}))) is (
+  Error(result) then result
+  Ok((never, _)) then never
+)
+
+# Runs two tasks. Where one ends in the way given, the other is told to stop. Returns
+# what each returned and which ended first.
+pair! : ({} => a, {} => b, a -> Bool, b -> Bool) => (a, b, Nat)
+pair!(one!, two!, one_ends, two_ends) ->
+  if task_is_running!({}) then pair_in_task!(one!, two!, one_ends, two_ends)
+  else run_all!(|_| pair_in_task!(one!, two!, one_ends, two_ends))
+
+pair_in_task! : ({} => a, {} => b, a -> Bool, b -> Bool) => (a, b, Nat)
+pair_in_task!(one!, two!, one_ends, two_ends) -> (
+  standing = inherited!({})
+  one = settled!(task_start!({}, |_| packed!(one!, one_ends)), standing, 0)
+  # One that is told to stop before it starts still starts, so that it returns something.
+  told = if has_ended(one) then Standing(Told(time!({})), 0) else standing
+  two = settled!(task_start!({}, |_| packed!(two!, two_ends)), told, 1)
+  (one, two, which) = together!(one, two, if is_over(one) then 0 else 1)
+  (task_unpack!(one), task_unpack!(two), which)
+)
+
+packed! : ({} => a, a -> Bool) => (Bool, Any)
+packed!(work!, ends) -> (
+  result = work!({})
+  is_end = ends(result)
+  (is_end, task_pack!(result))
+)
+
+# `which` is the one that ended first, once one has.
+together! : (Child, Child, Nat) => (Any, Any, Nat)
+together!(one, two, which)
+  if has_ended(one) & !was_told(two) then together!(one, stopped!(two, 1, time!({})), 0)
+  if has_ended(two) & !was_told(one) then together!(stopped!(one, 0, time!({})), two, 1)
+  else (one, two) is (
+    (Ended(_, a), Ended(_, b)) then (a, b, which)
+    _ then answered!(task_pause!(Idle), one, two, which)
+  )
+
+# Whether the task has ended in the way that stops the other.
+has_ended : Child -> Bool
+has_ended(child) -> child is Ended(True, _)
+
+is_over : Child -> Bool
+is_over(child) -> child is Ended(_, _)
+
+was_told : Child -> Bool
+was_told(child) -> !(child is Waiting(_, Standing(Going, _)))
+
+answered! : (Answer, Child, Child, Nat) => (Any, Any, Nat)
+answered!(Go(In(place, path), news), one, two, which)
+  if place == 0 then (
+    one = resumed!(one, Go(path, news), 0)
+    together!(one, two, if is_over(two) then which else 0)
+  )
+  else (
+    two = resumed!(two, Go(path, news), 1)
+    together!(one, two, if is_over(one) then which else 1)
+  )
+answered!(Stop(time), one, two, which) -> (
+  one = stopped!(one, 0, time)
+  together!(one, stopped!(two, 1, time), which)
+)
+answered!(_, one, two, which) -> together!(one, two, which)
+
+time! : {} => U64
+time!(_) -> (
+  (now, _) = now!({})
+  now
+)
+
+# ---- Any number at once
+
+Asking : [Resting, Calling(Child), Over(Any)]
+
+Crew = {
+  asking: Asking, slots: List(Child), free: List(Nat), running: Nat, standing: Standing
+}
+
+# Starts `run!(item)` for each item `next!` returns, at most `limit` at once. Ends, once
+# the tasks have, with the error `next!` returned.
+each_at_once! : (Nat, {} => Result(a, e), a => {}) => e
+each_at_once!(limit, next!, run!) ->
+  if task_is_running!({}) then each_in_task!(limit, next!, run!)
+  else run_all!(|_| each_in_task!(limit, next!, run!))
+
+each_in_task! : (Nat, {} => Result(a, e), a => {}) => e
+each_in_task!(limit, next!, run!) -> (
+  standing = inherited!({})
+  crew = {asking: Resting, slots: [], free: [], running: 0, standing}
+  crewing!(limit, next!, run!, crew)
+)
+
+crewing! : (Nat, {} => Result(a, e), a => {}, Crew) => e
+crewing!(limit, next!, run!, crew) -> crew.asking is (
+  Resting if crew.running < limit then (
+    step = task_start!({}, |_| packed!(next!, |_| False))
+    asking = Calling(settled!(step, crew.standing, 0))
+    crewing!(limit, next!, run!, {asking, standing: counted!(crew.standing), *crew})
+  )
+  Calling(Ended(_, found)) then unpacked!(found, next!) is (
+    Ok(item) then (
+      (crew, at) = with_room(crew)
+      step = task_start!(item, |item| (
+        run!(item)
+        (False, task_pack!({}))
+      ))
+      child = settled!(step, crew.standing, at + 1)
+      crewing!(limit, next!, run!, placed({asking: Resting, *crew}, at, child))
+    )
+    Error(error) then
+      crewing!(limit, next!, run!, {asking: Over(task_pack!(error)), *crew})
+  )
+  Over(error) if crew.running == 0 then task_unpack!(error)
+  _ then task_pause!(Idle) is (
+    Stop(time) then crewing!(limit, next!, run!, all_stopped!(crew, time))
+    Go(In(0, path), news) then (
+      Standing(was_stopped, _) = crew.standing
+      (asking, rest) = asking_out(crew)
+      next = asking is (
+        Calling(child) then Calling(resumed!(child, Go(path, news), 0))
+        other then other
+      )
+      crewing!(limit, next!, run!, {
+        asking: next, standing: Standing(was_stopped, 0), *rest
+      })
+    )
+    Go(In(place, path), news) then (
+      at = place - 1
+      (child, slots) = crew.slots.replace(at, Vacant)
+      child = resumed!(child, Go(path, news), place)
+      crewing!(limit, next!, run!, placed({slots, *crew}, at, child))
+    )
+    _ then crewing!(limit, next!, run!, crew)
+  )
+)
+
+asking_out : Crew -> (Asking, Crew)
+asking_out(crew) -> (crew.asking, {asking: Resting, *crew})
+
+with_room : Crew -> (Crew, Nat)
+with_room(crew) -> crew.free is (
+  [*free, at] then ({free, running: crew.running + 1, *crew}, at)
+  [] then (
+    {slots: crew.slots.append(Vacant), running: crew.running + 1, *crew},
+    crew.slots.size(),
+  )
+)
+
+placed : (Crew, Nat, Child) -> Crew
+placed(crew, at, Ended(_, _)) ->
+  {free: crew.free.append(at), running: crew.running - 1, *crew}
+placed(crew, at, child) -> {slots: crew.slots.set(at, child), *crew}
+
+all_stopped! : (Crew, U64) => Crew
+all_stopped!(crew, time) -> (
+  (asking, rest) = asking_out(crew)
+  next = asking is (
+    Calling(child) then Calling(stopped!(child, 0, time))
+    other then other
+  )
+  slots_stopped!({asking: next, standing: Standing(Told(time), 0), *rest}, 0, time)
+)
+
+slots_stopped! : (Crew, Nat, U64) => Crew
+slots_stopped!(crew, at, time) ->
+  if at >= crew.slots.size() then crew
+  else (
+    (child, slots) = crew.slots.replace(at, Vacant)
+    child is (
+      Vacant then slots_stopped!({slots, *crew}, at + 1, time)
+      _ then (
+        child = stopped!(child, at + 1, time)
+        slots_stopped!(placed({slots, *crew}, at, child), at + 1, time)
+      )
+    )
+  )
+
+# ---- Time limits
+
+# Stops what is inside once the time is up, and returns `Error(TimedOut)` then.
+within! : (Duration, {} => Result(a, _)) => Result(a, _)
+within!(limit, work!) -> if task_is_running!({}) then limited!(limit, False, work!)
+  else run_all!(|_| limited!(limit, False, work!))
+
+# The same, for what no stop from outside cuts short. It ends that long after its start or
+# after the stop, whichever is first.
+finish_within! : (Duration, {} => Result(a, _)) => Result(a, _)
+finish_within!(limit, work!) ->
+  if task_is_running!({}) then limited!(limit, True, work!)
+  else run_all!(|_| limited!(limit, True, work!))
+
+Limit = {time: U64, ticket: Nat, is_deaf: Bool, is_late: Bool, is_told: Bool}
+
+limited! : (Duration, Bool, {} => Result(a, _)) => Result(a, _)
+limited!(limit, is_deaf, work!) -> (
+  standing = inherited!({})
+  (now, ticket) = now!({})
+  time = now + nanoseconds(limit)
+  if is_deaf & standing is Standing(Told(told), _) then
+    limited_until!(
+      time.min(told + nanoseconds(limit)), ticket, True, Standing(Going, 0), work!
+    )
+  else limited_until!(time, ticket, is_deaf, standing, work!)
+)
+
+limited_until! : (U64, Nat, Bool, Standing, {} => Result(a, _)) => Result(a, _)
+limited_until!(time, ticket, is_deaf, standing, work!) -> (
+  child = settled!(task_start!({}, |_| packed!(work!, |_| False)), standing, 0)
+  is_told = standing is Standing(Told(_), _)
+  (result, is_late) =
+    if child is Ended(_, result) then (result, False)
+    else (
+      task_pause!(Await(Here, Time(time, ticket)))
+      limiting!(child, {time, ticket, is_deaf, is_late: False, is_told})
+    )
+  unpacked!(result, work!) is (
+    Error(Stopped) if is_late then Error(TimedOut)
+    Error(error) then Error(error)
+    Ok(value) then Ok(value)
+  )
+)
+
+# The result, and whether the time was up and nothing else stopped it.
+limiting! : (Child, Limit) => (Any, Bool)
+limiting!(Ended(_, result), limit) -> (
+  if !limit.is_late then (
+    task_pause!(Forget(Time(limit.time, limit.ticket)))
+    {}
+  ) else {}
+  (result, limit.is_late & !limit.is_told)
+)
+limiting!(child, limit) -> task_pause!(Idle) is (
+  Stop(_) if limit.is_deaf then limiting!(child, limit)
+  Stop(time) then limiting!(stopped!(child, 0, time), {is_told: True, *limit})
+  Go(In(_, path), news) then limiting!(resumed!(child, Go(path, news), 0), limit)
+  _ then limiting!(stopped!(child, 0, limit.time), {is_late: True, *limit})
+)
+
+now! : {} => (U64, Nat)
+now!(_) -> task_pause!(Now) is (
+  Time_(now, ticket) then (now, ticket)
+  _ then system_exit!(252)
+)
+
+nanoseconds : Duration -> U64
+nanoseconds(duration) -> if duration <= Duration.zero then U64.zero
+  else U64.wrap(duration.to_nanoseconds().abs().min(86400000000000000))
+
+# ---- State that tasks change
+
+# A state that tasks may read and change, only where they do not wait.
+Shared(s) : [Shared(Nat, List(s))].(
+  # Replaces the state with the first of what the step returns, and returns the second.
+  change! : (Shared(s), s -> (s, r)) => r
+  change!(Shared(id, _), step) -> (
+    (state, _) = taken!(id)
+    (next, result) = step(state)
+    task_pause!(PutState(id, task_pack!(next), True))
+    result
+  )
+
+  # Returns what the function makes of the state.
+  read! : (Shared(s), s -> r) => r
+  read!(shared, look) -> read_in!(shared, look)
+
+  # Changes the state once the step returns something other than `Error(NotYet)`, trying
+  # again after each change. Fails with `Abandoned` where nothing is left that could
+  # change the state, and with `Stopped` where the task is told to stop.
+  change_when! : (Shared(s), s -> (s, Result(r, _))) => Result(r, _)
+  change_when!(shared is Shared(id, _), step) -> (
+    may_go_on!({})?
+    (state, ticket) = taken!(id)
+    (next, result) = step(state)
+    result is (
+      Error(NotYet) then (
+        task_pause!(PutState(id, task_pack!(next), False))
+        wait_for_change!(Changed(id, ticket))?
+        shared.change_when!(step)
+      )
+      Error(error) then (
+        task_pause!(PutState(id, task_pack!(next), True))
+        Error(error)
+      )
+      Ok(value) then (
+        task_pause!(PutState(id, task_pack!(next), True))
+        Ok(value)
+      )
+    )
+  )
+
+  # Returns what the function makes of the state, once that is not `Error(NotYet)`. Fails
+  # as `change_when!` does.
+  read_when! : (Shared(s), s -> Result(r, _)) => Result(r, _)
+  read_when!(shared is Shared(id, _), look) -> (
+    may_go_on!({})?
+    (state, ticket) = taken!(id)
+    result = look(state)
+    task_pause!(PutState(id, task_pack!(state), False))
+    result is (
+      Error(NotYet) then (
+        wait_for_change!(Changed(id, ticket))?
+        shared.read_when!(look)
+      )
+      Error(error) then Error(error)
+      Ok(value) then Ok(value)
+    )
+  )
+)
+
+read_in! : (Shared(s), s -> r) => r
+read_in!(Shared(id, _), look) -> (
+  (state, _) = taken!(id)
+  result = look(state)
+  task_pause!(PutState(id, task_pack!(state), False))
+  result
+)
+
+taken! : Nat => (s, Nat)
+taken!(id) -> task_pause!(TakeState(id)) is (
+  State(any, ticket) then (task_unpack!(any), ticket)
+  _ then system_exit!(251)
+)
+
+Holding = {
+  id: Nat,
+  state: Any,
+  ticket: Nat,
+  # What waits for a change, by ticket, and what waits for anything else.
+  waiters: SortedMap(Nat, Path),
+  others: Nat,
+  changed: Bool,
+  # Waiters before this ticket are to try again.
+  waking: Nat,
+  turn: [Unasked, Asked(Nat)],
+}
+
+# Returns what `use!` did and the last state.
+with_shared! : (s, Shared(s) => r) => (r, s)
+with_shared!(state, use!) -> if task_is_running!({}) then sharing!(state, use!)
+  else run_all!(|_| sharing!(state, use!))
+
+sharing! : (s, Shared(s) => r) => (r, s)
+sharing!(state, use!) -> (
+  id = task_pause!(Depth) is (
+    Level(id) then id
+    _ then 0
+  )
+  # The empty list only gives `Shared` its type.
+  shared = Shared(id, [state].drop(1))
+  step = task_start!(shared, |shared| packed!(|_| use!(shared), |_| False))
+  (result, last) = holding!(step, {
+    id,
+    state: task_pack!(state),
+    ticket: 1,
+    waiters: SortedMap.empty,
+    others: 0,
+    changed: False,
+    waking: 0,
+    turn: Unasked,
+  })
+  (task_unpack!(result), task_unpack!(last))
+)
+
+holding! : (Step, Holding) => (Any, Any)
+holding!(Done(_, result), hold) -> (
+  if hold.turn is Asked(ticket) then (
+    task_pause!(Forget(Turn(ticket)))
+    {}
+  ) else {}
+  (result, hold.state)
+)
+holding!(Paused(ask, task), hold) -> ask is (
+  TakeState(id) if id == hold.id then (
+    (state, rest) = state_out!(hold)
+    holding!(task_resume!(task, State(state, rest.ticket)), {
+      ticket: rest.ticket + 1, *rest
+    })
+  )
+  PutState(id, state, changed) if id == hold.id then
+    holding!(task_resume!(task, Fine), {state, changed: hold.changed | changed, *hold})
+  Depth then holding!(task_resume!(task, Level(hold.id + 1)), hold)
+  Await(path, Changed(id, ticket)) if id == hold.id then
+    holding!(task_resume!(task, Fine), {
+      waiters: hold.waiters.insert(ticket, path), *hold
+    })
+  Forget(Changed(id, ticket)) if id == hold.id then
+    holding!(task_resume!(task, Fine), {waiters: hold.waiters.remove(ticket), *hold})
+  Await(path, wait) then
+    holding!(task_resume!(task, task_pause!(Await(In(0, path), wait))), {
+      others: hold.others + 1, *hold
+    })
+  Forget(wait) then
+    holding!(task_resume!(task, task_pause!(Forget(wait))), {
+      others: hold.others - 1, *hold
+    })
+  Idle then resting!(task, hold)
+  other then holding!(task_resume!(task, task_pause!(other)), hold)
+)
+
+state_out! : Holding => (Any, Holding)
+state_out!(hold) -> (hold.state, {state: task_pack!({}), *hold})
+
+resting! : (Task, Holding) => (Any, Any)
+resting!(task, hold) -> hold.waiters.first() is (
+  Ok((ticket, path)) if ticket < hold.waking then
+    holding!(task_resume!(task, Go(path, Fired)), {
+      waiters: hold.waiters.remove(ticket), *hold
+    })
+  Ok(_) if hold.changed & hold.turn is Unasked then (
+    (_, ticket) = now!({})
+    task_pause!(Await(Here, Turn(ticket)))
+    resting!(task, {turn: Asked(ticket), *hold})
+  )
+  Ok((ticket, path)) if hold.others == 0 & hold.turn is Unasked then
+    holding!(task_resume!(task, Go(path, Deserted)), {
+      waiters: hold.waiters.remove(ticket), *hold
+    })
+  # The numbers start again where nothing waits, so that states met twice are the same.
+  Error(_) if hold.ticket > 1 & hold.turn is Unasked then
+    resting!(task, {ticket: 1, waking: 0, changed: False, *hold})
+  _ then task_pause!(Idle) is (
+    Go(In(_, path), news) then
+      holding!(task_resume!(task, Go(path, news)), {others: hold.others - 1, *hold})
+    Go(Here, _) then
+      resting!(task, {waking: hold.ticket, changed: False, turn: Unasked, *hold})
+    answer then holding!(task_resume!(task, answer), hold)
+  )
+)
+
+# ---- What waits
+
+# Lets the others have a turn, and fails if the task was told to stop.
+may_go_on! : {} => Result({}, [Stopped])
+may_go_on!(_) -> if task_is_running!({}) then task_pause!(Check) is (
+  Stands(Standing(Told(_), _)) then Error(Stopped)
+  Stands(Standing(_, checks)) if checks >= budget then (
+    (_, ticket) = now!({})
+    wait_for!(Turn(ticket))
+  )
+  _ then Ok({})
+) else Ok({})
+
+wait_for! : Wait => Result({}, [Stopped])
+wait_for!(wait) -> (
+  task_pause!(Await(Here, wait))
+  task_pause!(Idle) is (
+    Go(_, _) then Ok({})
+    _ then (
+      task_pause!(Forget(wait))
+      Error(Stopped)
+    )
+  )
+)
+
+wait_for_change! : Wait => Result({}, [Stopped, Abandoned])
+wait_for_change!(wait) -> (
+  task_pause!(Await(Here, wait))
+  task_pause!(Idle) is (
+    Go(_, Fired) then Ok({})
+    Go(_, Deserted) then Error(Abandoned)
+    _ then (
+      task_pause!(Forget(wait))
+      Error(Stopped)
+    )
+  )
+)
+
+sleep_for! : Duration => Result({}, [Stopped])
+sleep_for!(duration) -> sleep_until!(clock_now!({}) + nanoseconds(duration))
+
+# What the monotonic clock reads, which in a test is what the test says.
+clock_now! : {} => U64
+clock_now!(_) -> (
+  if !orders_are_tried!({}) return clock!(1)
+  if task_is_running!({}) then time!({}) else clock!(1)
+)
+
+# Waits until the monotonic clock reads a time.
+sleep_until! : U64 => Result({}, [Stopped])
+sleep_until!(time) -> if task_is_running!({}) then (
+  may_go_on!({})?
+  (_, ticket) = now!({})
+  wait_for!(Time(time, ticket))
+) else run_all!(|_| sleep_until!(time))
+
+wait_for_stop! : {} => Result({}, [Stopped])
+wait_for_stop!(_) -> if task_is_running!({}) then (
+  may_go_on!({})?
+  (_, ticket) = now!({})
+  wait_for!(Stops(ticket))
+) else run_all!(|_| wait_for_stop!({}))
+
+# Waits until what is open is ready to read (1) or write (4). Try to first, with an
+# operation that does not wait: what was ready before and was not tried is not told again.
+wait_ready! : (Handle, Nat) => Result({}, [Stopped])
+wait_ready!(handle, way) ->
+  if task_is_running!({}) then wait_for!(Ready(number(handle), way))
+  else (
+    handle.wait_ready!(way, 4294967295)
+    Ok({})
+  )
+
+# The same for standard input, once it was found to have nothing to read.
+wait_for_input! : {} => Result({}, [Stopped])
+wait_for_input!(_) -> if task_is_running!({}) then wait_for!(Ready(0, 1)) else Ok({})
+
+# ---- System calls
+
+# What a test says a call did, or `Error(Real)` where the system is to do it.
+performed! : Call => Result((List(U8), Nat), [Real])
+performed!(call) -> (
+  if !orders_are_tried!({}) return Error(Real)
+  if !task_is_running!({}) return Error(Real)
+  task_pause!(Perform(call)) is (
+    Did(bytes, result) then Ok((bytes, result))
+    _ then Error(Real)
+  )
+)
+
+read_now! : (Handle, Nat) => (List(U8), Nat)
+read_now!(handle, count) -> performed!(ReadCall(number(handle), count)) is (
+  Ok(did) then did
+  Error(_) then handle.read!([], count)
+)
+
+write_now! : (Handle, List(U8)) => Nat
+write_now!(handle, bytes) -> performed!(WriteCall(number(handle), bytes.size())) is (
+  Ok((_, result)) then result
+  Error(_) then handle.write!(bytes)
+)
+
+write_pieces_now! : (Handle, List(List(U8))) => Nat
+write_pieces_now!(handle, pieces) ->
+  performed!(WriteCall(number(handle), pieces.map(.size()).sum())) is (
+    Ok((_, result)) then result
+    Error(_) then handle.write_pieces!(pieces)
+  )
+
+accept_now! : Handle => Result(Handle, Nat)
+accept_now!(handle) -> performed!(AcceptCall(number(handle))) is (
+  Ok((_, result)) then opened!(result)
+  Error(_) then accept_nonblocking!(handle)
+)
+
+# A socket for a connection, whose operations never wait.
+open_now! : Address => Result(Handle, Nat)
+open_now!(address) -> performed!(OpenCall) is (
+  Ok((_, result)) then opened!(result)
+  Error(_) then (
+    socket = open_socket!(Connection, address)?
+    never_wait!(socket)
+    send_at_once!(socket)
+    Ok(socket)
+  )
+)
+
+connect_now! : (Handle, Address) => Nat
+connect_now!(handle, address) -> performed!(ConnectCall(number(handle))) is (
+  Ok((_, result)) then result
+  Error(_) then handle.connect!(sockaddr(address))
+)
+
+close_now! : Handle => Nat
+close_now!(handle) -> performed!(CloseCall(number(handle))) is (
+  Ok((_, result)) then pretend_closed!(handle, result)
+  Error(_) then (
+    known = number(handle)
+    result = handle.close!()
+    if task_is_running!({}) then (
+      task_pause!(Close(known))
+      result
+    ) else result
+  )
+)
+
+input_is_ready! : {} => Bool
+input_is_ready!(_) -> performed!(InputCall(0)) is (
+  Ok((_, result)) then result == 1
+  Error(_) then outcome(input.wait_ready!(1, 0)) != Ok(0)
+)
+
+read_input_now! : Nat => (List(U8), Nat)
+read_input_now!(count) -> performed!(InputCall(count)) is (
+  Ok(did) then did
+  Error(_) then input.read!([], count)
+)
+
+# ---- The loop over what the system reports
+
+Spot : [Nobody, Somebody(Path)]
+Slot = {is_known: Bool, reader: Spot, writer: Spot}
+Signals : [Unwatched, Watched(Nat)]
+
+World = {
+  slots: List(Slot),
+  timers: SortedMap((U64, Nat), Path),
+  turns: SortedMap(Nat, Path),
+  stops: SortedMap(Nat, Path),
+  signals: Signals,
+  ticket: Nat,
+  checks: Nat,
+  # This round: what the system said, how much of it was told, and when.
+  changes: List(Change),
+  told: Nat,
+  time: U64,
+  turns_before: Nat,
+}
+
+# Runs a task and those it starts, where none is running.
+run_all! : ({} => a) => a
+run_all!(work!) -> open_watcher!({}) is (
+  Ok(queue) then (
+    step = task_start!({}, |_| packed!(work!, |_| False))
+    result = running!(queue, step, {
+      slots: [],
+      timers: SortedMap.empty,
+      turns: SortedMap.empty,
+      stops: SortedMap.empty,
+      signals: Unwatched,
+      ticket: 0,
+      checks: 0,
+      changes: [],
+      told: 0,
+      time: U64.zero,
+      turns_before: 0,
+    })
+    queue.close!()
+    task_unpack!(result)
+  )
+  Error(_) then system_exit!(250)
+)
+
+running! : (Handle, Step, World) => Any
+running!(_, Done(_, result), world) -> (
+  unwatched!(world.signals)
+  result
+)
+running!(queue, Paused(ask, task), world) -> ask is (
+  Idle then (
+    (path, next) = event!(queue, {checks: 0, *world})
+    running!(queue, task_resume!(task, Go(path, Fired)), next)
+  )
+  Check then running!(
+    queue,
+    task_resume!(task, Stands(Standing(Going, world.checks))),
+    {checks: world.checks + 1, *world},
+  )
+  Now then running!(
+    queue,
+    task_resume!(task, Time_(clock!(1), world.ticket)),
+    {ticket: world.ticket + 1, *world},
+  )
+  Depth then running!(queue, task_resume!(task, Level(0)), world)
+  Await(path, wait) then (
+    next = awaited!(queue, world, path, wait)
+    running!(queue, task_resume!(task, Fine), next)
+  )
+  Forget(wait) then running!(queue, task_resume!(task, Fine), forgotten(world, wait))
+  Close(number) then running!(
+    queue,
+    task_resume!(task, Fine),
+    if number < world.slots.size() then {slots: world.slots.set(number, fresh), *world}
+    else world,
+  )
+  Perform(_) then running!(queue, task_resume!(task, Fine), world)
+  _ then system_exit!(249)
+)
+
+fresh : Slot
+fresh = {is_known: False, reader: Nobody, writer: Nobody}
+
+awaited! : (Handle, World, Path, Wait) => World
+awaited!(queue, world, path, wait) -> wait is (
+  Ready(number, way) then (
+    slots = sized(world.slots, number)
+    (slot, slots) = slots.replace(number, fresh)
+    if !slot.is_known then (
+      _ = watch_number!(queue, number)
+      {}
+    ) else {}
+    slot =
+      if way == 1 then {is_known: True, reader: Somebody(path), *slot}
+      else {is_known: True, writer: Somebody(path), *slot}
+    {slots: slots.set(number, slot), *world}
+  )
+  Time(time, ticket) then {timers: world.timers.insert((time, ticket), path), *world}
+  Turn(ticket) then {turns: world.turns.insert(ticket, path), *world}
+  Stops(ticket) then (
+    (signals, rest) = signals_out(world)
+    {stops: rest.stops.insert(ticket, path), signals: watching!(queue, signals), *rest}
+  )
+  Changed(_, _) then system_exit!(248)
+)
+
+signals_out : World -> (Signals, World)
+signals_out(world) -> (world.signals, {signals: Unwatched, *world})
+
+watching! : (Handle, Signals) => Signals
+watching!(queue, Unwatched) -> watch_stop_number!(queue, stops_key) is (
+  Ok(watched) then Watched(watched)
+  Error(_) then Unwatched
+)
+watching!(_, signals) -> signals
+
+unwatched! : Signals => {}
+unwatched!(Unwatched) -> {}
+unwatched!(Watched(watched)) -> unwatch_stop_number!(watched)
+
+stops_key : U64
+stops_key = 4294967296
+
+sized : (List(Slot), Nat) -> List(Slot)
+sized(slots, at) -> if at < slots.size() then slots else sized(slots.append(fresh), at)
+
+forgotten : (World, Wait) -> World
+forgotten(world, Ready(number, way)) -> {
+  slots: world.slots.update(number, |slot|
+    if way == 1 then {reader: Nobody, *slot} else {writer: Nobody, *slot}
+  ),
+  *world,
+}
+forgotten(world, Time(time, ticket)) ->
+  {timers: world.timers.remove((time, ticket)), *world}
+forgotten(world, Turn(ticket)) -> {turns: world.turns.remove(ticket), *world}
+forgotten(world, Stops(ticket)) -> {stops: world.stops.remove(ticket), *world}
+forgotten(world, Changed(_, _)) -> world
+
+# Everything the system has to say, which it says 64 at a time. What was ready longest is
+# in what is left out otherwise, behind the turns of those that are quick to be ready.
+every_change! : (Handle, List(Change), Nat) => List(Change)
+every_change!(queue, known, longest) -> (
+  more = changes!(queue, longest.min(86400000000000))
+  if more.size() < 64 then known.concat(more)
+  else every_change!(queue, known.concat(more), 0)
+)
+
+# Whose turn is next.
+event! : (Handle, World) => (Path, World)
+event!(queue, world) -> world.changes.get(world.told) is (
+  Ok(change) then told!(queue, world, change)
+  Error(_) then timed!(queue, world)
+)
+
+told! : (Handle, World, Change) => (Path, World)
+told!(queue, world, change) -> if change.key == stops_key then world.stops.first() is (
+  Ok((ticket, path)) then (path, {stops: world.stops.remove(ticket), *world})
+  # Everyone was told, so the next request stops the program.
+  Error(_) then (
+    (signals, rest) = signals_out(world)
+    unwatched!(signals)
+    event!(queue, {told: rest.told + 1, *rest})
+  )
+) else (
+  number = change.key.to_nat()
+  (slot, slots) = world.slots.replace(number, fresh)
+  slot is (
+    {reader: Somebody(path), *} if change.is_readable then
+      (path, {slots: slots.set(number, {reader: Nobody, *slot}), *world})
+    {writer: Somebody(path), *} if change.is_writable then
+      (path, {slots: slots.set(number, {writer: Nobody, *slot}), *world})
+    _ then event!(queue, {slots: slots.set(number, slot), told: world.told + 1, *world})
+  )
+)
+
+timed! : (Handle, World) => (Path, World)
+timed!(queue, world) -> world.timers.first() is (
+  Ok(((time, ticket), path)) if time <= world.time then
+    (path, {timers: world.timers.remove((time, ticket)), *world})
+  first then world.turns.first() is (
+    Ok((ticket, path)) if ticket < world.turns_before then
+      (path, {turns: world.turns.remove(ticket), *world})
+    turn then (
+      now = clock!(1)
+      longest = turn is (
+        Ok(_) then 0
+        Error(_) then first is (
+          Ok(((time, _), _)) if time <= now then 0 else (time - now).to_nat()
+          Error(_) then 86400000000000
+        )
+      )
+      changes = every_change!(queue, [], longest.min(86400000000000))
+      event!(queue, {
+        changes, told: 0, time: clock!(1), turns_before: world.ticket, *world
+      })
+    )
+  )
+)
