@@ -5,7 +5,7 @@ import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError,
 import system {Handle.*, Stream.*, open!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, clock!, wait!}
 import appkit {Waker}
 
-export {Handle, Stream, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, sized, opened!, is_passing, Access.*, open_file!, rename_file!, remove_file!, sync_file!, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, watch_window!, tick!, is_waiting, accepts_again, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error, send_datagram_error}
+export {Handle, Stream, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, sized, opened!, is_passing, Access.*, open_file!, rename_file!, remove_file!, sync_file!, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, watch_window!, tick!, is_waiting, would_wait, accepts_again, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error, send_datagram_error}
 
 input : Stream
 input = Stream(0)
@@ -332,6 +332,11 @@ accept_nonblocking!(socket) -> accept_blocking!(socket)
 # Whether an error says only that an operation would wait.
 is_waiting : Nat -> Bool
 is_waiting(code) -> code == 35
+
+# The result of an operation that would wait: `-EAGAIN`.
+would_wait : Nat
+would_wait = 18446744073709551581
+expect outcome(would_wait) is Error(code) & is_waiting(code)
 
 # Whether to accept again: a signal came first, or a client left before it was
 # accepted.

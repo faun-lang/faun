@@ -86,6 +86,7 @@ fn streams_wait_where_another_program_made_them_never_wait() {
           one = host.stdout.write!(bytes)
           many = host.stdout.write_pieces!([bytes, bytes])
           some = host.stdout.write_some!(['y'])
+          host.print!(Str.from_utf8(bytes).ok_or(""))
           _ = host.stderr.write!("${first} ${rest} ${one} ${many} ${some}".to_utf8())
           host.exit!(0)
         )"#,
@@ -115,7 +116,7 @@ fn streams_wait_where_another_program_made_them_never_wait() {
         String::from_utf8(ended.stderr).unwrap(),
         "Ok(Data([97, 98, 99])) Ok([100, 101]) Ok({}) Ok({}) Ok(1)"
     );
-    assert_eq!(written.len(), 6_000_001);
+    assert_eq!(written.len(), 8_000_001);
 }
 
 /// A size can be past a word on a 32-bit target, and past what any list there
