@@ -31,7 +31,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
-use super::{Builder, Class, Op, Program, RegionId, Relation, ValueId};
+use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
 /// `source` with each natural read as a number in the arms of the branches
 /// that proved it below half a word, for a target whose word is
@@ -58,10 +58,10 @@ pub(super) fn guarded_naturals(source: &Program, word_bits: u16) -> Option<Progr
         {
             shortcuts.insert(then_region, shortcut);
         }
-        if let Some(guard) = guard(source, &definitions, condition, word_bits)
-            && reads(source, then_region, guard.value)
-        {
-            guards.insert(then_region, guard);
+        let mut found = found_small(source, &definitions, condition, word_bits);
+        found.retain(|guard| reads(source, then_region, guard.value));
+        if !found.is_empty() {
+            guards.insert(then_region, found);
         }
     }
     let sums = caps::find(source, &definitions, &mut shortcuts);
@@ -85,7 +85,30 @@ struct Guard {
     class: Class,
 }
 
-/// What `condition` proves where it holds: that a natural is less than a
+/// What `condition` proves where it holds, being one test or several that
+/// must all hold.
+fn found_small(
+    source: &Program,
+    definitions: &Definitions<'_>,
+    condition: ValueId,
+    word_bits: u16,
+) -> Vec<Guard> {
+    let mut found = Vec::new();
+    let mut tests = vec![condition];
+    while let Some(test) = tests.pop() {
+        match definitions.op(test) {
+            Some(Op::Binary {
+                op: Binary::And,
+                left,
+                right,
+            }) => tests.extend([right, left]),
+            _ => found.extend(guard(source, definitions, test, word_bits)),
+        }
+    }
+    found
+}
+
+/// What one test proves where it holds: that a natural is less than a
 /// constant or than a number whose class is bounded, below half a word.
 fn guard(
     source: &Program,
@@ -150,11 +173,12 @@ pub(super) fn small_within(source: &Program, word_bits: u16) -> BTreeSet<(Region
                 condition,
                 then_region,
                 ..
-            } => Some((
-                then_region,
-                guard(source, &definitions, condition, word_bits)?,
-            )),
+            } => Some((then_region, condition)),
             _ => None,
+        })
+        .flat_map(|(arm, condition)| {
+            let found = found_small(source, &definitions, condition, word_bits);
+            found.into_iter().map(move |guard| (arm, guard))
         })
         .flat_map(|(arm, guard)| {
             regions_within(source, arm).map(move |region| (region, guard.value))
@@ -178,8 +202,8 @@ fn regions_within(p: &Program, region: RegionId) -> impl Iterator<Item = RegionI
 struct Narrow {
     sums: rustc_hash::FxHashSet<ValueId>,
     shortcuts: HashMap<RegionId, truncate::Shortcut>,
-    /// The natural each arm finds small, by the arm.
-    guards: HashMap<RegionId, Guard>,
+    /// The naturals each arm finds small, by the arm.
+    guards: HashMap<RegionId, Vec<Guard>>,
 }
 
 impl Pass for Narrow {
@@ -254,8 +278,8 @@ impl Narrow {
         true
     }
 
-    /// The branch, with its guarded natural read as a number in the arm
-    /// that proved it one.
+    /// The branch, with its guarded naturals read as numbers in the arm
+    /// that proved them so.
     fn branch(
         &mut self,
         rebuild: &Rebuild<'_>,
@@ -264,24 +288,30 @@ impl Narrow {
         [then_region, else_region]: [RegionId; 2],
         results: &[ValueId],
     ) -> Vec<ValueId> {
-        let Guard { value, class } = self.guards[&then_region];
+        let guards = self.guards[&then_region].clone();
         let pass = std::cell::RefCell::new(self);
         b.if_(
             rebuild.value(condition),
             &rebuild.classes(results),
             |b| {
-                let was = rebuild.standing(value);
-                let current = rebuild.value(value);
-                // A natural an arm around this one already found small is
-                // that number, narrowed further.
-                let number = b
-                    .converted_from(current)
-                    .filter(|&number| matches!(b.class(number), Class::Word | Class::Bounded(_)));
-                let small = b.fit_word(class, number.unwrap_or(current));
-                let natural = b.convert(Class::Natural, small);
-                rebuild.restand(value, Some(natural));
+                let was: Vec<_> = (guards.iter())
+                    .map(|guard| rebuild.standing(guard.value))
+                    .collect();
+                for &Guard { value, class } in &guards {
+                    let current = rebuild.value(value);
+                    // A natural an arm around this one already found small is
+                    // that number, narrowed further.
+                    let number = b.converted_from(current).filter(|&number| {
+                        matches!(b.class(number), Class::Word | Class::Bounded(_))
+                    });
+                    let small = b.fit_word(class, number.unwrap_or(current));
+                    let natural = b.convert(Class::Natural, small);
+                    rebuild.restand(value, Some(natural));
+                }
                 rebuild.region(b, then_region, &[], &mut **pass.borrow_mut());
-                rebuild.restand(value, was);
+                for (guard, was) in guards.iter().zip(was) {
+                    rebuild.restand(guard.value, was);
+                }
             },
             |b| rebuild.region(b, else_region, &[], &mut **pass.borrow_mut()),
         )
