@@ -12,6 +12,7 @@
 //! builds records. A field named `_` is passed to the function, and the
 //! lambdas leave it out of the record.
 
+use super::labels::Label;
 use super::{ClauseResolver, NameError, PassError, Symbol, error, h, s};
 
 impl ClauseResolver<'_> {
@@ -71,9 +72,13 @@ impl ClauseResolver<'_> {
             }
             let value = self.expr(field.value)?;
             let local = self.fresh_local();
+            let kept = name != wild;
             built.push(Built {
                 name,
-                kept: name != wild,
+                label: kept
+                    .then(|| self.scope.label(written, name, self.symbols))
+                    .flatten(),
+                kept,
                 local,
                 span: value.span,
             });
@@ -91,7 +96,7 @@ impl ClauseResolver<'_> {
             let earlier: Vec<_> = built[..added]
                 .iter()
                 .filter(|field| field.kept)
-                .map(|field| (field.name, self.fresh_local()))
+                .map(|field| (field, self.fresh_local()))
                 .collect();
             let built_so_far = if added == 1 {
                 earlier
@@ -101,19 +106,28 @@ impl ClauseResolver<'_> {
                 h::Pattern::Record(
                     earlier
                         .iter()
-                        .map(|&(name, local)| (name, h::Pattern::Bind(local)))
+                        .flat_map(|&(field, local)| {
+                            let label = field.label.map(|label| (label.beside, label.pattern()));
+                            std::iter::once((field.name, h::Pattern::Bind(local))).chain(label)
+                        })
                         .collect(),
                     false,
                 )
             };
             let next = built[added]
                 .kept
-                .then(|| (built[added].name, self.fresh_local()));
+                .then(|| (&built[added], self.fresh_local()));
             let fields = earlier
                 .iter()
                 .copied()
                 .chain(next)
-                .map(|(name, local)| (name, self.sites.expr(span, h::ExprKind::Local(local))))
+                .flat_map(|(field, local)| {
+                    let value = self.sites.expr(span, h::ExprKind::Local(local));
+                    let label = field
+                        .label
+                        .map(|label| (label.beside, label.value(span, self.sites)));
+                    std::iter::once((field.name, value)).chain(label)
+                })
                 .collect();
             let record = self.sites.expr(span, h::ExprKind::Record(fields));
             let added_value = next.map_or(h::Pattern::Wild, |(_, local)| h::Pattern::Bind(local));
@@ -142,6 +156,7 @@ impl ClauseResolver<'_> {
 /// A builder's field, bound to `local` before the first call.
 struct Built {
     name: Symbol,
+    label: Option<Label>,
     /// A field named `_` is passed to the function and left out of the
     /// record.
     kept: bool,

@@ -7,6 +7,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
+use super::labels::Labels;
 use super::{ModuleId, Symbol, h, s};
 
 /// What a written name means.
@@ -58,6 +59,15 @@ pub(crate) struct WrittenExpr {
 
 pub(crate) type LocalSpans = HashMap<h::LocalId, s::Span>;
 
+/// What an editor asks resolution to record.
+#[derive(Debug, Default)]
+pub(crate) struct Recording {
+    /// Whether each field and tag written gets an identity.
+    pub(crate) is_labelled: bool,
+    /// One for each module resolved.
+    pub(crate) recorders: Vec<Recorder>,
+}
+
 /// What one module's names mean.
 #[derive(Debug, Default)]
 pub(crate) struct Recorder {
@@ -69,9 +79,17 @@ pub(crate) struct Recorder {
     pub(crate) clauses: HashMap<h::SiteId, LocalSpans>,
     /// Those of the clause being resolved.
     bound: LocalSpans,
+    pub(crate) labels: Option<Labels>,
 }
 
 impl Recorder {
+    pub(super) fn new(labels: Option<Labels>) -> Self {
+        Self {
+            labels,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn name(&mut self, name: s::Name, meaning: Meaning) {
         self.uses.push(Use {
             span: name.0,
@@ -113,6 +131,9 @@ impl Recorder {
             ref kind,
         } = *resolved;
         self.expressions.push(WrittenExpr { span, site });
+        if let Some(labels) = &mut self.labels {
+            labels.expression(written, resolved);
+        }
         let member = match (&written.kind, kind) {
             (&s::ExprKind::Member(_, member), &h::ExprKind::Member(_, name))
             | (&s::ExprKind::Method { name: member, .. }, &h::ExprKind::Method(_, name, ..)) => {

@@ -17,11 +17,14 @@ use crate::host::Main;
 use crate::library::LoadedWithLibrary;
 use crate::modules::{ImportSource, Interface, LoadedModule};
 use crate::packages::Packages;
-use crate::resolve::uses::{Meaning, Recorder, Unknown, Use};
+use crate::resolve::uses::{Meaning, Recorder, Recording, Unknown, Use};
 use crate::{
     Diagnostic, ModuleId, Platform, ResolvedProgram, Source, Symbol, Symbols, declarations, derive,
     host,
 };
+
+mod labels;
+pub use labels::{Label, LabelSurvey, Place, survey_labels};
 
 #[derive(Debug)]
 pub struct Survey {
@@ -80,24 +83,13 @@ pub fn survey(
     platform: &Platform,
     packages: Packages,
 ) -> Result<Survey, Diagnostic> {
-    let LoadedWithLibrary {
-        loaded,
-        names,
-        types: library,
-    } = crate::load_package(source, platform, packages)?;
-    let modules = loaded.modules.clone();
-    let prelude = loaded.prelude;
-    let main = Main::find_in(&loaded).ok().flatten();
-    let mut recorders = Vec::new();
-    let ResolvedProgram {
-        program,
-        mut context,
-    } = crate::resolve_after(loaded, names, platform.debug(), Some(&mut recorders))?;
-    let program = host::sign_main(program, &context, main.as_ref());
-    let declared = declarations::normalize(program);
-    let derived = derive::requested(declared.clone(), &mut context).unwrap_or(declared);
-    let environment = library.environment;
-    let types = check::survey(&derived, &context, environment, &library.typed.data);
+    let Checked {
+        context,
+        types,
+        prelude,
+        modules,
+        recorders,
+    } = check_recorded(source, platform, packages, Recording::default())?;
     let first = modules.len() - recorders.len();
     let names = (modules[first..].iter().zip(recorders))
         .map(|(module, recorder)| {
@@ -113,6 +105,52 @@ pub fn survey(
         prelude,
         modules,
         names,
+    })
+}
+
+struct Checked {
+    context: Context,
+    types: Surveyed,
+    prelude: ModuleId,
+    modules: Vec<LoadedModule>,
+    /// Those of the last modules.
+    recorders: Vec<Recorder>,
+}
+
+fn check_recorded(
+    source: &Path,
+    platform: &Platform,
+    packages: Packages,
+    mut recording: Recording,
+) -> Result<Checked, Diagnostic> {
+    let LoadedWithLibrary {
+        loaded,
+        names,
+        types: library,
+    } = crate::load_package(source, platform, packages)?;
+    let modules = loaded.modules.clone();
+    let prelude = loaded.prelude;
+    let main = Main::find_in(&loaded).ok().flatten();
+    let ResolvedProgram {
+        program,
+        mut context,
+    } = crate::resolve_after(loaded, names, platform.debug(), Some(&mut recording))?;
+    let program = host::sign_main(program, &context, main.as_ref());
+    let declared = declarations::normalize(program);
+    let derived = derive::requested(declared.clone(), &mut context).unwrap_or(declared);
+    let mut environment = library.environment;
+    let recorders = recording.recorders;
+    if recording.is_labelled {
+        let labels = recorders.iter().filter_map(|it| it.labels.as_ref());
+        environment.identify(labels::written(labels), &mut context.symbols);
+    }
+    let types = check::survey(&derived, &context, environment, &library.typed.data);
+    Ok(Checked {
+        context,
+        types,
+        prelude,
+        modules,
+        recorders,
     })
 }
 

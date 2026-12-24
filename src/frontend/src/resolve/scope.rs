@@ -14,7 +14,7 @@ pub(super) struct Scope {
     pub(super) importable_types: HashMap<Symbol, String>,
     used: RefCell<HashSet<Symbol>>,
     /// Present only where an editor asks what names mean.
-    recorder: Option<RefCell<Recorder>>,
+    pub(super) recorder: Option<RefCell<Recorder>>,
 }
 
 impl Scope {
@@ -27,8 +27,8 @@ impl Scope {
         }
     }
 
-    pub(super) fn recording(mut self) -> Self {
-        self.recorder = Some(RefCell::default());
+    pub(super) fn recording(mut self, recorder: Recorder) -> Self {
+        self.recorder = Some(RefCell::new(recorder));
         self
     }
 

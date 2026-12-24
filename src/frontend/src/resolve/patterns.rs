@@ -1,3 +1,4 @@
+use super::labels::Label;
 use super::{
     Alone, ClauseResolver, Compared, Comparison, NameError, NameKind, PassError,
     PatternAlternatives, PatternContext, Tested, UnusedBinding, WrittenBinding, capitalised, error,
@@ -154,10 +155,10 @@ impl ClauseResolver<'_> {
                 fields,
             } => {
                 let spelling = self.symbols.intern(name.text(self.source));
-                let fields = tree[*fields]
+                let mut fields = tree[*fields]
                     .iter()
                     .map(|&field| self.pattern(field))
-                    .collect::<Result<_, _>>()?;
+                    .collect::<Result<Vec<_>, _>>()?;
                 if let Some(qualifier) = qualifier {
                     let constructor = self.qualified(*qualifier, *name)?;
                     return Ok(h::Pattern::Constructor(constructor, fields));
@@ -168,6 +169,8 @@ impl ClauseResolver<'_> {
                         h::Pattern::Constructor(self.owned(*name, spelling, candidates)?, fields)
                     }
                     None if capitalised(name.text(self.source)) => {
+                        let label = self.scope.label(*name, spelling, self.symbols);
+                        fields.extend(label.map(Label::pattern));
                         h::Pattern::Tag(spelling, fields)
                     }
                     None => {
@@ -253,6 +256,10 @@ impl ClauseResolver<'_> {
                     .collect::<Result<Vec<_>, PassError>>()?;
                 let names = tree[*fields].iter().map(|field| field.name);
                 reject_repeated_field(self.module, names, self.source)?;
+                for (field, at) in tree[*fields].iter().zip(0..) {
+                    let label = self.scope.label(field.name, resolved[at].0, self.symbols);
+                    resolved.extend(label.map(|label| (label.beside, label.pattern())));
+                }
                 resolved.sort_by_key(|(name, _)| *name);
                 Ok(h::Pattern::Record(resolved, *open))
             }

@@ -566,21 +566,20 @@ fn resolve_type(
                 tree[constructors]
                     .iter()
                     .map(|constructor| {
-                        Ok(h::ConstructorDecl {
-                            name: symbols.intern(constructor.name.text(source)),
-                            fields: tree[constructor.fields]
-                                .iter()
-                                .map(|&field| {
-                                    resolve_type(
-                                        module,
-                                        field,
-                                        ModuleSyntax { source, tree },
-                                        scope,
-                                        symbols,
-                                    )
-                                })
-                                .collect::<Result<_, _>>()?,
-                        })
+                        let name = symbols.intern(constructor.name.text(source));
+                        let label = scope.label(constructor.name, name, symbols);
+                        let values = tree[constructor.fields].iter().map(|&field| {
+                            resolve_type(
+                                module,
+                                field,
+                                ModuleSyntax { source, tree },
+                                scope,
+                                symbols,
+                            )
+                        });
+                        let identity = label.map(|label| Ok(label.ty()));
+                        let fields = values.chain(identity).collect::<Result<_, _>>()?;
+                        Ok(h::ConstructorDecl { name, fields })
                     })
                     .collect::<Result<_, PassError>>()?,
                 open,
@@ -618,6 +617,10 @@ fn resolve_type(
                 .collect::<Result<Vec<_>, PassError>>()?;
             let names = tree[fields].iter().map(|field| field.name);
             reject_repeated_field(module, names, source)?;
+            for (field, at) in tree[fields].iter().zip(0..) {
+                let label = scope.label(field.name, resolved[at].0, symbols);
+                resolved.extend(label.map(|label| (label.beside, label.ty())));
+            }
             resolved.sort_by_key(|(name, _)| *name);
             Ok(h::Type::Record(resolved, open))
         }
