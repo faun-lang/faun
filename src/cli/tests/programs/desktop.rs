@@ -4,7 +4,7 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -79,11 +79,15 @@ const GLOBALS: [&str; 6] = [
 
 impl Compositor {
     /// Sends one byte at a time, as a socket may split what it carries anywhere.
+    /// A program that has closed the connection receives no more.
     fn event(&mut self, object: u32, opcode: u32, arguments: &[u32]) {
         let size = u32::try_from(8 + 4 * arguments.len()).unwrap();
         let words = [&[object, size << 16 | opcode], arguments].concat();
         for byte in words.iter().flat_map(|word| word.to_le_bytes()) {
-            self.stream.write_all(&[byte]).unwrap();
+            match self.stream.write_all(&[byte]) {
+                Err(error) if error.kind() == ErrorKind::BrokenPipe => return,
+                sent => sent.unwrap(),
+            }
         }
     }
 
