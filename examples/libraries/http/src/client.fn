@@ -1,7 +1,7 @@
 # A client that connects for one request.
 
-import poller {Poller, Source.*, Event.*, Next.*}
-import std.host {Host, Address, Ip.*, WatchedTcpStream, Instant}
+import poller {Poller, Id, Source.*, Event.*, Next.*}
+import faun.host {Host, Address, Ip.*, TcpStream, Instant}
 import client_connection {ClientConnection, ResponseEvent, ResponseFailure}
 import limits {Limits, default_limits}
 import request {Request}
@@ -48,7 +48,14 @@ fetch_with!(host, address, settings, request) -> (
   (connection, pieces) = start(address, settings.limits, request)?
   poller = Poller.open!(host.watchers, host.monotonic_clock)?
   until = host.monotonic_clock.now!().shift(settings.within)
-  (idle, fetched) = finish!(host, poller.add!(Connect(host.connections, address, settings.within, Connecting(pieces, connection))).wait!(), until)
+  (idle, fetched) = finish!(
+    host,
+    poller.add!(Connect(
+      {connections: host.connections, address, within: settings.within},
+      Connecting(pieces, connection),
+    )).wait!(),
+    until,
+  )
   _ = idle.close!()
   fetched
 )
@@ -79,7 +86,11 @@ finish! : (Host, Next(Step), Instant) => (Poller(Step), Result(Response, FetchEr
 finish!(host, next, until) -> next is (
   Fired(poller, Connected(Ok(stream), Connecting(pieces, connection))) then (
     left = until.since(host.monotonic_clock.now!())
-    finish!(host, poller.add!(Send(stream, pieces, left, Sending(connection))).wait!(), until)
+    finish!(
+      host,
+      poller.add!(Send({stream, pieces, within: left}, Sending(connection))).wait!(),
+      until,
+    )
   )
   # A server may respond and close before it has read a whole request, which
   # ends the sending, and the response is still there to read.
@@ -90,13 +101,13 @@ finish!(host, next, until) -> next is (
       _ then connection.receive(bytes)
     )
     gather(response, events) is (
-      Gathered(result) then ended!(poller, stream, result)
+      Gathered(result) then (poller, result)
       Gathering(partial) then received is (
         Ok(_) then receive!(host, poller, stream, heard, partial, until)
-        Error(End) then ended!(poller, stream, Error(Malformed(Truncated)))
-        Error(Reset) then ended!(poller, stream, Error(Reset))
-        Error(TimedOut | Cancelled) then ended!(poller, stream, Error(TimedOut))
-        Error(Other(code)) then ended!(poller, stream, Error(Other(code)))
+        Error(End) then (poller, Error(Malformed(Truncated)))
+        Error(Reset) then (poller, Error(Reset))
+        Error(TimedOut | Cancelled | Closed | Busy) then (poller, Error(TimedOut))
+        Error(Other(code)) then (poller, Error(Other(code)))
       )
     )
   )
@@ -109,27 +120,24 @@ finish!(host, next, until) -> next is (
     TooManyOpen then Error(TooManyOpen)
     Other(code) then Error(Other(code))
   ))
-  Fired(poller, event) then (
-    event.close!()
-    (poller, Error(TimedOut))
-  )
-  Empty(poller) then (poller, Error(TimedOut))
+  (Fired(poller, _) | Empty(poller)) then (poller, Error(TimedOut))
 )
 
 nothing_yet : Response
 nothing_yet = {status: 0, headers: [], body: []}
 
-receive! : (Host, Poller(Step), WatchedTcpStream, ClientConnection, Response, Instant) => (Poller(Step), Result(Response, FetchError))
+receive! : (Host, Poller(Step), Id(TcpStream), ClientConnection, Response, Instant) =>
+  (Poller(Step), Result(Response, FetchError))
 receive!(host, poller, stream, connection, response, until) -> (
   left = until.since(host.monotonic_clock.now!())
-  if left <= Duration.zero return ended!(poller, stream, Error(TimedOut))
-  finish!(host, poller.add!(Receive(stream, [], 65536, left, Receiving(connection, response))).wait!(), until)
-)
-
-ended! : (Poller(Step), WatchedTcpStream, Result(Response, FetchError)) => (Poller(Step), Result(Response, FetchError))
-ended!(poller, stream, result) -> (
-  _ = stream.close!()
-  (poller, result)
+  if left <= Duration.zero return (poller, Error(TimedOut))
+  finish!(
+    host,
+    poller.add!(Receive(
+      {stream, onto: [], most: 65536, within: left}, Receiving(connection, response)
+    )).wait!(),
+    until,
+  )
 )
 
 # A response with the pieces of its body that the events add, or what became of

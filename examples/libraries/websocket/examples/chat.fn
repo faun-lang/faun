@@ -45,10 +45,10 @@ expect chat(two_guests, Left(ann)) == (Map.of_list([(bob, "guest 2")]), [Send(bo
 expect chat(two_guests, Received(ann, Binary([1]))) == (two_guests, [Disconnect(ann, CloseCode.unsupported, "only text")])
 
 ann : Client
-ann = Client.new(0, 0)
+ann = Client.new(1)
 
 bob : Client
-bob = Client.new(1, 1)
+bob = Client.new(2)
 
 two_guests : Guests
 two_guests = Map.of_list([(ann, "guest 1"), (bob, "guest 2")])

@@ -1,8 +1,8 @@
 # A server over the poller: one loop that waits for every connection.
 
 import datetime {to_rfc9110}
-import poller {Poller, Source.*, Event.*, Next.*}
-import std.host {Host, Address, TcpListener, WatchedTcpStream, BindError, WatchError, Instant}
+import poller {Poller, Id, Source.*, Event.*, Next.*}
+import faun.host {Host, Address, TcpStream, BindError, Instant}
 import header {header}
 import limits {Limits, default_limits}
 import method {Method.*}
@@ -38,28 +38,29 @@ serve!(host, address, state, route!) -> serve_with!(host, address, default_serve
 # Serves as `serve!` does, with other settings.
 serve_with! : (Host, Address, ServerSettings, s, (s, Request) => (s, Response)) => Result(s, BindError)
 serve_with!(host, address, settings, state, route!) -> (
-  bound = host.listeners.open!(address)
-  waiting = start!(host, bound, Poller.open!(host.watchers, host.monotonic_clock))?
+  poller = Poller.open!(host.watchers, host.monotonic_clock)?
+  waiting = start!(host, address, poller)?
   Ok(serve_each!(host, settings, Serving(waiting, state, no_stamp), route!))
 )
 
-start! : (Host, Result(TcpListener, BindError), Result(Poller(Step), WatchError)) => Result(Poller(Step), BindError)
-start!(host, Ok(bound), Ok(poller)) -> poller.watch!(bound) is (
-  (watching, Ok(listener)) then Ok(watching.add!(Accept(listener, Accepting)).add!(StopRequest(host.stop_requests, Stopping)))
-  (watching, Error(error)) then (
-    _ = watching.close!()
-    Error(error)?
+start! : (Host, Address, Poller(Step)) => Result(Poller(Step), BindError)
+start!(host, address, poller) -> host.listeners.open!(address) is (
+  Ok(bound) then poller.add_listener!(bound) is (
+    (watching, Ok(listener)) then Ok(
+      watching.add!(Accept(listener, Accepting)).add!(StopRequest(
+        host.stop_requests, Stopping
+      )),
+    )
+    (watching, Error(error)) then (
+      _ = watching.close!()
+      Error(error)?
+    )
+  )
+  Error(error) then (
+    _ = poller.close!()
+    Error(error)
   )
 )
-start!(_, Ok(listener), Error(error)) -> (
-  _ = listener.close!()
-  Error(error)?
-)
-start!(_, Error(error), Ok(poller)) -> (
-  _ = poller.close!()
-  Error(error)
-)
-start!(_, Error(error), Error(_)) -> Error(error)
 
 # What a source is waited on for. `Draining` reads what a rejected client still
 # sends, since closing the stream first could lose the response on its way (RFC
@@ -88,22 +89,34 @@ take_turn!(host, settings, next, state, stamp, route!) -> next is (
   Fired(poller, Accepted(listener, accepted, _)) then (
     accepting = poller.add!(Accept(listener, Accepting))
     accepted is (
-      Ok(stream) then Serving(accepting.add!(Receive(stream, [], first_read, settings.idle, Receiving(new_exchange(ServerConnection.with_limits(settings.limits))))), state, stamp)
+      Ok(stream) then Serving(
+        accepting.add!(Receive(
+          {stream, onto: [], most: first_read, within: settings.idle},
+          Receiving(new_exchange(ServerConnection.with_limits(settings.limits))),
+        )),
+        state,
+        stamp,
+      )
       Error(_) then Serving(accepting, state, stamp)
     )
   )
   Fired(poller, Received(stream, bytes, Ok(_), Receiving(exchange))) then hear!(host, settings, poller, stream, exchange, bytes, state, stamp, route!)
   Fired(poller, Sent(stream, Ok(_), Sending(exchange))) if !exchange.connection.is_over() then hear!(host, settings, poller, stream, exchange, [], state, stamp, route!)
   Fired(poller, Sent(stream, Ok(_), Rejecting)) then (
-    _ = stream.finish_writing!()
     until = host.monotonic_clock.now!().shift(drained_for)
-    Serving(poller.add!(Receive(stream, [], next_read, drained_for, Draining(until))), state, stamp)
+    Serving(
+      poller.finish_writing!(stream).add!(Receive(
+        {stream, onto: [], most: next_read, within: drained_for}, Draining(until)
+      )),
+      state,
+      stamp,
+    )
   )
-  Fired(poller, Received(stream, _, Ok(_), Draining(until))) then Serving(receive_until!(host, poller, stream, until, Draining(until)), state, stamp)
-  Fired(poller, event) then (
-    event.close!()
-    Serving(poller, state, stamp)
-  )
+  Fired(poller, Received(stream, _, Ok(_), Draining(until))) then
+    Serving(receive_until!(host, poller, stream, until, Draining(until)), state, stamp)
+  Fired(poller, Received(stream, _, _, _) | Sent(stream, _, _)) then
+    Serving(poller.close_socket!(stream), state, stamp)
+  Fired(poller, _) then Serving(poller, state, stamp)
 )
 
 new_exchange : ServerConnection -> Exchange
@@ -121,26 +134,48 @@ drained_for : Duration
 drained_for = Duration.of_seconds(2)
 
 # Reads what a client sent and responds, once that is a whole request.
-hear! : (Host, ServerSettings, Poller(Step), WatchedTcpStream, Exchange, List(U8), s, Stamp, (s, Request) => (s, Response)) => Turn(s)
+hear! : (
+  Host,
+  ServerSettings,
+  Poller(Step),
+  Id(TcpStream),
+  Exchange,
+  List(U8),
+  s,
+  Stamp,
+  (s, Request) => (s, Response),
+) => Turn(s)
 hear!(host, settings, poller, stream, exchange, bytes, state, stamp, route!) -> (
   (connection, events) = exchange.connection.receive(bytes)
   gather(exchange.request, events) is (
     Gathering(request) then (
       (accepting, pieces) = connection.accept_body()
       next = {connection: accepting, request, deadline: exchange.deadline}
-      waiting = if pieces.is_empty() then receive_more!(host, settings, poller, stream, next) else poller.add!(Send(stream, pieces, settings.send, Sending(next)))
+      waiting =
+        if pieces.is_empty() then receive_more!(host, settings, poller, stream, next)
+        else poller.add!(Send({stream, pieces, within: settings.send}, Sending(next)))
       Serving(waiting, state, stamp)
     )
     Gathered(request) then (
       (changed, response) = route!(state, request)
       now = stamp.read!(host)
       (responded, pieces) = respond!(host, connection, response, now)
-      Serving(poller.add!(Send(stream, pieces, settings.send, Sending(new_exchange(responded)))), changed, now)
+      Serving(
+        poller.add!(Send(
+          {stream, pieces, within: settings.send}, Sending(new_exchange(responded))
+        )),
+        changed,
+        now,
+      )
     )
     Rejected(failure) then (
       now = stamp.read!(host)
       (_, pieces) = respond!(host, connection, rejection(failure), now)
-      Serving(poller.add!(Send(stream, pieces, settings.send, Rejecting)), state, now)
+      Serving(
+        poller.add!(Send({stream, pieces, within: settings.send}, Rejecting)),
+        state,
+        now,
+      )
     )
   )
 )
@@ -170,9 +205,13 @@ respond!(host, connection, response, stamp) -> connection.respond(stamp.apply(re
 
 # Waits for more of a request, which has until its deadline however little
 # comes at a time.
-receive_more! : (Host, ServerSettings, Poller(Step), WatchedTcpStream, Exchange) => Poller(Step)
+receive_more! :
+  (Host, ServerSettings, Poller(Step), Id(TcpStream), Exchange) => Poller(Step)
 receive_more!(host, settings, poller, stream, exchange) -> (
-  if exchange.connection.is_idle() return poller.add!(Receive(stream, [], first_read, settings.idle, Receiving({deadline: Error(Unset), *exchange})))
+  if exchange.connection.is_idle() return poller.add!(Receive(
+    {stream, onto: [], most: first_read, within: settings.idle},
+    Receiving({deadline: Error(Unset), *exchange}),
+  ))
   until = exchange.deadline is (
     Ok(set) then set
     Error(Unset) then host.monotonic_clock.now!().shift(settings.receive)
@@ -180,14 +219,12 @@ receive_more!(host, settings, poller, stream, exchange) -> (
   receive_until!(host, poller, stream, until, Receiving({deadline: Ok(until), *exchange}))
 )
 
-receive_until! : (Host, Poller(Step), WatchedTcpStream, Instant, Step) => Poller(Step)
+receive_until! : (Host, Poller(Step), Id(TcpStream), Instant, Step) => Poller(Step)
 receive_until!(host, poller, stream, until, step) -> (
   left = until.since(host.monotonic_clock.now!())
-  if left > Duration.zero then poller.add!(Receive(stream, [], next_read, left, step))
-  else (
-    _ = stream.close!()
-    poller
-  )
+  if left > Duration.zero then
+    poller.add!(Receive({stream, onto: [], most: next_read, within: left}, step))
+  else poller.close_socket!(stream)
 )
 
 # The time of the last response, as a `Date` header writes it, which is the same

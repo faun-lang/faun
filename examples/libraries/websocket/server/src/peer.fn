@@ -1,12 +1,29 @@
 # A client as the server knows it, and what each thing that happens makes of it.
 # Nothing here has an effect, so its examples need no network.
 
-import poller {Started}
 import websocket {accept, Connection, Message, Event.*, CloseCode, Unmasked.*}
 import client_event {Client, ClientEvent}
 import request {read_request, response}
 
-export {Limits, default_limits, News.*, Phase.*, Half.*, Peer, connecting, arrived, resumed, ended, fell_silent, sending, disconnecting, gone, taken_outbox, sent, waiting_size, has_room}
+export {
+  Limits,
+  default_limits,
+  News.*,
+  Phase.*,
+  Peer,
+  connecting,
+  arrived,
+  resumed,
+  ended,
+  fell_silent,
+  sending,
+  disconnecting,
+  gone,
+  taken_outbox,
+  sent,
+  waiting_size,
+  has_room,
+}
 
 # What a server allows each client.
 #
@@ -36,23 +53,17 @@ Phase : [Asking, Open, Leaving, Gone].(
   equals : (Phase, Phase) -> Bool
 )
 
-# One of a client's two streams: with the poller, parked under a number, or closed.
-Half : [Waiting(Started), Parked(Nat), Finished].(
-  is_finished : Half -> Bool
-  is_finished(Finished) -> True
-  is_finished(_) -> False
-)
-
 # `asked` is the request so far, and `events` are those not yet handled. `outbox`
 # waits to be sent, and `queued` is its size. `sending` is the size of what the
-# poller is sending.
+# poller is sending. `has_finished` is whether nothing more is sent.
 Peer = {
   client: Client,
   limits: Limits,
   phase: Phase,
   connection: Connection(Unmasked),
-  reader: Half,
-  writer: Half,
+  is_receiving: Bool,
+  is_sending: Bool,
+  has_finished: Bool,
   asked: List(U8),
   outbox: List(List(U8)),
   queued: Nat,
@@ -62,14 +73,15 @@ Peer = {
   news: List(News),
 }
 
-connecting : (Nat, Nat, Limits, Half, Half) -> Peer
-connecting(slot, serial, limits, reader, writer) -> {
-  client: Client.new(slot, serial),
+connecting : (Client, Limits) -> Peer
+connecting(client, limits) -> {
+  client,
   limits,
   phase: Asking,
   connection: Connection.server(limits.message),
-  reader,
-  writer,
+  is_receiving: False,
+  is_sending: False,
+  has_finished: False,
   asked: [],
   outbox: [],
   queued: 0,
@@ -193,14 +205,19 @@ has_room(peer) -> waiting_size(peer) <= peer.limits.backlog / 4
 
 # The pieces to send now, and the client with those being sent.
 taken_outbox : Peer -> (List(List(U8)), Peer)
-taken_outbox(peer) -> (peer.outbox, {outbox: [], queued: 0, sending: peer.queued, *peer})
+taken_outbox(peer) ->
+  (
+    peer.outbox,
+    {outbox: [], queued: 0, sending: peer.queued, is_sending: True, *peer},
+  )
 
 sent : Peer -> Peer
-sent(peer) -> {sending: 0, *peer}
+sent(peer) -> {sending: 0, is_sending: False, *peer}
 
 # A client that has sent the bytes, as they were read.
 after_sending : (Limits, List(List(U8))) -> Peer
-after_sending(limits, reads) -> reads.fold(connecting(0, 7, limits, Finished, Finished), arrived)
+after_sending(limits, reads) ->
+  reads.fold(connecting(Client.new(7), limits), arrived)
 
 request_with_version : Str -> List(U8)
 request_with_version(version) -> "GET /chat HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: ${version}\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n".to_utf8()
