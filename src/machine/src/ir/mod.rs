@@ -126,6 +126,7 @@ mod split;
 mod statics;
 mod steady;
 mod steady_words;
+mod sums;
 mod tail;
 mod thread;
 mod types;
