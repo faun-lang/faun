@@ -57,6 +57,8 @@ is_inside(x, y) -> x >= 0 & y >= 0 & x - y >= 0 & 3 > 2
 least : a -> Bool where a.compare : (a, a) -> Order & a.from_nat : Nat -> Result(a, [])
 least(x) -> x >= x
 
+expect 'a' == 97 & [1, 2] == [1, 2] & 1.compare(2).lt() == (1 < 2)
+
 is_same : ((Nat, Nat), Nat) -> Bool
 is_same((a, ==a), b) -> b == a
 is_same(_, _) -> False

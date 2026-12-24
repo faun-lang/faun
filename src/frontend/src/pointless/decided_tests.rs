@@ -293,12 +293,8 @@ impl<'a> Tests<'a, '_> {
             relation,
             right,
         } = *comparison;
-        // `'a' == 97` compares two spellings.
-        let is_written_out = matches!(
-            left.kind,
-            t::ExprKind::Literal(_) | t::ExprKind::Numeral(_) | t::ExprKind::Constructor(_)
-        );
-        let is_certain = !is_written_out
+        // `'a' == 97` and `[1] == [1]` test the equality itself.
+        let is_certain = reads_a_name(left)
             && self.is_standard(left.ty)
             && is_same(left, right)
             && !has_effect(left, self.clause, self.written.symbols);
@@ -607,6 +603,17 @@ impl<'a> Tests<'a, '_> {
                 self.leaves(outer, right, leaves);
             }
             _ => leaves.push(expression),
+        }
+    }
+}
+
+fn reads_a_name(expression: &t::Expr) -> bool {
+    match &expression.kind {
+        t::ExprKind::Local(_) | t::ExprKind::Function(_) => true,
+        _ => {
+            let mut found = false;
+            expression.for_each_child(|child| found |= reads_a_name(child));
+            found
         }
     }
 }
