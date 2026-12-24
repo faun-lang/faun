@@ -1,0 +1,12 @@
+error: `Nat` has no method `is_zero`
+ --> a_method_that_an_operand_lacks_is_not_a_grouping.fn:1:26
+  |
+1 | expect 5.to_int() == 5 & 5.is_zero()
+  |                          ^^^^^^^^^^^
+  |                          - this number defaults to `Nat`
+
+error: `Nat` has no method `is_odd`
+ --> a_method_that_an_operand_lacks_is_not_a_grouping.fn:4:31
+  |
+4 | masked(flags) -> 0 == flags | flags.is_odd()
+  |                               ^^^^^^^^^^^^^^
