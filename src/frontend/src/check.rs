@@ -47,6 +47,7 @@ pub struct InferredBound {
     pub numeral: Option<NumeralOperation>,
 }
 
+const LEAVING_GUARD: &str = "a guard returns early";
 const UNDECLARED_CONSTRUCTOR: &str = "a constructor has no declared type";
 
 /// Dense site IDs allow a vector in place of a hash table.

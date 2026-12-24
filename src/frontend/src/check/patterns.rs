@@ -1,7 +1,7 @@
 use super::{
     Cause, Checker, ClauseExpectation, ClauseJoin, ClauseType, Coverage, CoverageRow, Finish,
-    JoinConstraint, Marks, ModuleId, ModuleSite, PassError, PendingClosing, PendingNumeral, Scheme,
-    Ty, TypedSpan, UNDECLARED_CONSTRUCTOR, View, collect_pattern_locals, h, show,
+    Marks, ModuleId, ModuleSite, PassError, PendingClosing, PendingNumeral, Scheme, Ty, TypedSpan,
+    UNDECLARED_CONSTRUCTOR, View, collect_pattern_locals, h, show,
 };
 use crate::diagnostic::{HasAdvice, defect};
 use faun_diagnostics::syntax::foreign;
@@ -157,15 +157,10 @@ impl Checker<'_> {
         module: ModuleId,
         clause: &h::Clause,
         locals: &mut Vec<Option<Scheme>>,
-        ClauseJoin { join, marks }: ClauseJoin,
+        given: ClauseJoin,
     ) -> Result<(), PassError> {
         self.bindings(module, &clause.body.bindings, locals)?;
-        let actual = self.expr(module, &clause.body.result, locals)?;
-        // Settle pending operations first so subsumption can see a closed
-        // result row.
-        self.settle(marks)?;
-        let body_result = &clause.body.result;
-        self.add_join_input(join, module, body_result, &actual, JoinConstraint::Subsumed)
+        self.result(module, &clause.body.result, locals, given)
     }
 
     /// Settle the value first, so that its patterns meet the tags it can have.

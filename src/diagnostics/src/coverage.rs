@@ -373,28 +373,6 @@ pub fn uncovered_alone(
     alone.advise(error.at(module, span))
 }
 
-/// A part of a value that a binding's pattern cannot take apart.
-#[derive(Clone, Copy, Debug)]
-pub enum BoundPart {
-    Tag,
-    List,
-}
-
-/// A pattern that always matches, but that no binding destructures.
-#[must_use]
-pub fn destructuring_binding(
-    part: BoundPart,
-    binding: Alone,
-    ModuleSite { module, span }: ModuleSite,
-) -> PassError {
-    let error = Message::new(match part {
-        BoundPart::Tag => "this binding cannot destructure a tag",
-        BoundPart::List => "this binding cannot destructure a list",
-    })
-    .note("a binding destructures only records, tuples and a type's one constructor");
-    binding.advise(error.at(module, span))
-}
-
 /// How the values that a clause or an arm matches compare to those of the
 /// earlier ones, which match all of them.
 #[derive(Clone, Copy, Debug)]

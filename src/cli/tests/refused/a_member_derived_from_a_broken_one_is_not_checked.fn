@@ -1,4 +1,4 @@
 Card : {rank : Nat}.(
-  compare : (Card, Card) -> Nat
-  compare(a, b) -> a.rank.compare(b.rank)
+  compare : (Card, Card) -> Order
+  compare(a, b) -> a.rank - b.rank
 )

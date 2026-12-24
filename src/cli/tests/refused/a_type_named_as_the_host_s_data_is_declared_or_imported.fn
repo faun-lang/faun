@@ -1,0 +1,9 @@
+import faun.host {Directory}
+
+total : List(Entry) -> Nat
+total(entries) -> entries.size()
+
+close! : Directory => {}
+close!(directory) -> (
+  _ = directory.close!()
+)

@@ -1,0 +1,4 @@
+sign : Int -> Nat
+sign(_..-1) -> 0
+sign(-5) -> 1
+sign(_) -> 2

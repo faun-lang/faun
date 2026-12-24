@@ -17,8 +17,13 @@ has one `*`. Alternatives, `A(n) | B(n)`, bind the same names.
 
 **A pattern that cannot fail binds, and one that can is tested.** `(x, y) =
 point` defines, so its names come first. `lookup(key) is Ok(v) else return 0`
-asks, so the value comes first. A binding and a lambda's parameter must
-match every value: a name, a tuple, a record, a type of one constructor.
+asks, so the value comes first.
+
+**A binding and a lambda's parameter must match every value,** by one rule: a
+name, `_`, `[*rest]`, and a tuple, a record or a constructor whose parts all
+match every value. The constructor is the only one of its type, or the only
+tag of its row, not counting those [with no values](#coverage). Alternatives
+and tests are refused in both.
 
 ## Conditions
 
@@ -45,6 +50,16 @@ would otherwise belong to it.
 test is known to have passed: along `&`, in the `then`, in a clause after its
 guard, and below an `else return` line. Alternatives take parentheses, `x is
 (A | B)`.
+
+**A name whose test might have failed is an error,** even where a definition
+has that name. So in `r is Ok(limit) | limit > 8` the second `limit` is never
+the constant, whether the test is on one side of `|`, after `!` or in an
+argument. This holds to the end of the line or branch, and for a test in a
+condition, for all that the condition decides: the `then`, the `else` and the
+lines below a leaving line.
+
+A test along the `&`s of a condition has failed or is not needed in the
+`else`, so there, as after the `if`, the name is again the definition's.
 
 `value is ( … )` chooses among arms:
 
@@ -91,7 +106,10 @@ expect half("x") == Error(Malformed)
   a line, `checked(order)?` continues where that is `{}`.
 
 They return from the clause or the lambda, not from the block. A `return`
-cannot hide inside an expression.
+cannot hide inside an expression: a block, a branch or an arm may have one
+where its value is a body's, a line's or a binding's, and not where it is an
+operand, an argument, an element, a condition or a guard. `1 + ( … )` always
+adds.
 
 ## Binding again
 
@@ -119,10 +137,14 @@ r is Ok(n) & m is Ok(==n)       # `==n` compares with the `n` before it
 ## Coverage
 
 Clauses and arms must cover every value, and the error shows one that is
-missed. A clause that can never run is an error too.
+missed. A clause or an arm that the unguarded ones above it leave nothing is an
+error too.
 
 - **A guard covers nothing,** and neither does a range, a string or `==name`.
   The recourse is an `else` or a last `_`.
+- **A number, a string or a range is held against one pattern above it at a
+  time.** `5` or `3..7` below `0..9` cannot run. `3..7` below `0..4` and `5..9`
+  is accepted, and so is a repeated `==name` or alternative.
 - **A tag row destructured with no catch-all is closed,** so a caller cannot
   pass a tag nothing matches.
 - **A case with no values is never missing:** `Ok(v) = r` is a binding where

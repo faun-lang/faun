@@ -1,0 +1,3 @@
+size([]) -> 0
+double(x) -> x + x
+size([_, *rest]) -> 1 + size(rest)

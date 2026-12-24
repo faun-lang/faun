@@ -15,7 +15,7 @@ use crate::spelling::lone_parameter;
 use crate::typed as t;
 use crate::{ModuleId, Symbols};
 use faun_diagnostics::coverage::{
-    self, BoundPart, Case, Condition, Earlier, Gap, Marked, Matched, Missing, Whole,
+    self, Case, Condition, Earlier, Gap, Marked, Matched, Missing, Whole,
 };
 
 pub(super) fn unreachable_head(
@@ -37,17 +37,6 @@ pub(super) fn unreachable_head(
         span: found.span,
     };
     coverage::unreachable(branch, at, earlier, found.overlap)
-}
-
-/// Rejects a pattern that always matches but that lowering cannot unpack.
-pub(super) fn destructured(module: ModuleId, binding: &t::Binding) -> Result<(), PassError> {
-    unsupported_part(&binding.pattern).map_or(Ok(()), |part| {
-        let at = ModuleSite {
-            module,
-            span: binding.pattern_span,
-        };
-        Err(coverage::destructuring_binding(part, alone(binding), at))
-    })
 }
 
 const fn alone(binding: &t::Binding) -> coverage::Alone {
@@ -289,9 +278,11 @@ impl Coverage<'_> {
 
     fn render(&self, pattern: &Pattern, symbols: &Symbols) -> String {
         match pattern {
-            Pattern::Wild | Pattern::Range | Pattern::Text(_) | Pattern::Number(..) => {
-                "_".to_owned()
-            }
+            Pattern::Wild
+            | Pattern::Range(..)
+            | Pattern::Partial
+            | Pattern::Text(_)
+            | Pattern::Number(..) => "_".to_owned(),
             _ if let Some(number) = self.number(pattern) => number.to_string(),
             Pattern::Constructor(name, fields) | Pattern::Tag(name, fields)
                 if fields.is_empty() =>
@@ -343,20 +334,6 @@ fn compares_in_head(clause: &t::Clause) -> bool {
     match (&clause.guard, clause.pattern_spans.last()) {
         (Some(guard), Some(last)) => guard.span.end <= last.end,
         _ => false,
-    }
-}
-
-fn unsupported_part(pattern: &t::Pattern) -> Option<BoundPart> {
-    match pattern {
-        t::Pattern::Tag(..) => Some(BoundPart::Tag),
-        t::Pattern::List(..) | t::Pattern::Ending(..) => Some(BoundPart::List),
-        t::Pattern::Constructor(_, parts) | t::Pattern::Tuple(parts) => {
-            parts.iter().find_map(unsupported_part)
-        }
-        t::Pattern::Record(fields, _) => {
-            fields.iter().find_map(|(_, field)| unsupported_part(field))
-        }
-        _ => None,
     }
 }
 

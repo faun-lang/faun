@@ -1,0 +1,1 @@
+f(n) -> n is (0 then Ok(1) _ then Error(Small)) is Ok(_)

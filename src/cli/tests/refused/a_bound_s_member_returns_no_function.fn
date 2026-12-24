@@ -1,0 +1,7 @@
+f : a -> Nat where a.g : a -> (Nat -> Nat)
+f(_) -> 1
+
+Maker(a) = where a.zero : a & a.make : Nat -> (Nat -> a)
+
+h : a -> Nat where a.one : a & Maker(a)
+h(_) -> 1

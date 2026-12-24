@@ -139,7 +139,7 @@ impl Resolution {
                     .expect("loaded module has source");
                 name_clash(clash, symbols, source, &module.syntax)
             })?;
-            let scope = Scope::new(scope, importable_types(module, modules));
+            let scope = Scope::new(scope, importable_types(module, modules, symbols));
             scopes.push(match &recording {
                 Some(recording) => {
                     let labels = recording.is_labelled.then(|| Labels::new(module.id));
@@ -854,15 +854,20 @@ fn expand_signature(
     }: ExpandedAliases<'_>,
     symbols: &mut Symbols,
 ) -> Result<(), (s::Span, NameError)> {
-    let constraints = expand_constraints(&signature.constraints, constraint_aliases, symbols)
-        .map_err(|(at, problem)| {
-            let spans = match &signature.source {
-                h::SignatureSource::Written { constraints, .. } => constraints.as_slice(),
-                h::SignatureSource::Expect | h::SignatureSource::Implied => &[],
-            };
-            (spans.get(at).copied().unwrap_or(signature.span), problem)
-        })?;
+    let spans = match &signature.source {
+        h::SignatureSource::Written { constraints, .. } => constraints.as_slice(),
+        h::SignatureSource::Expect | h::SignatureSource::Implied => &[],
+    };
+    let expanded = expand_constraints(&signature.constraints, constraint_aliases, symbols)
+        .map_err(|(at, problem)| (spans.get(at).copied().unwrap_or(signature.span), problem))?;
+    let (constraints, sources): (Vec<_>, Vec<_>) = expanded
+        .into_iter()
+        .map(|ExpandedConstraint { member, source }| (member, source))
+        .unzip();
     signature.constraints = constraints;
+    if let h::SignatureSource::Written { constraints, .. } = &mut signature.source {
+        *constraints = sources.into_iter().map(|at| constraints[at]).collect();
+    }
     if let Some(found) = handed_out_through_alias(signature, aliases, symbols) {
         return Err(found);
     }
@@ -982,16 +987,18 @@ fn expand_constraints(
     written: &[h::Constraint],
     aliases: &ConstraintAliases,
     symbols: &mut Symbols,
-) -> Result<Vec<h::Constraint>, (usize, NameError)> {
+) -> Result<Vec<ExpandedConstraint>, (usize, NameError)> {
     let mut expansion = Expansion {
         aliases,
         applications: Vec::new(),
         applied: HashSet::default(),
         expanding: Vec::new(),
         through: None,
+        source: 0,
         members: Vec::new(),
     };
     for (at, constraint) in written.iter().enumerate() {
+        expansion.source = at;
         let added = expansion.add(constraint.clone(), symbols);
         added.map_err(|problem| (at, problem))?;
     }
@@ -1010,13 +1017,22 @@ struct AppliedAlias {
     variable: Symbol,
 }
 
+/// `member` is a [`h::Constraint::Member`], and `source` the position of the
+/// written constraint it is from.
+struct ExpandedConstraint {
+    member: h::Constraint,
+    source: usize,
+}
+
 struct Expansion<'a> {
     aliases: &'a ConstraintAliases,
     applications: Vec<AliasApplication>,
     applied: HashSet<usize>,
     expanding: Vec<Symbol>,
     through: Option<AppliedAlias>,
-    members: Vec<h::Constraint>,
+    /// The position of the written constraint that is being expanded.
+    source: usize,
+    members: Vec<ExpandedConstraint>,
 }
 
 impl Expansion<'_> {
@@ -1032,15 +1048,18 @@ impl Expansion<'_> {
                 return self.apply(name, &arguments, symbols);
             }
         };
-        let earlier = self.members.iter().find_map(|required| match required {
-            h::Constraint::Member {
-                variable: other,
-                member: named,
-                ty,
-                ..
-            } if *other == variable && *named == member => Some(ty),
-            _ => None,
-        });
+        let earlier = self
+            .members
+            .iter()
+            .find_map(|required| match &required.member {
+                h::Constraint::Member {
+                    variable: other,
+                    member: named,
+                    ty,
+                    ..
+                } if *other == variable && *named == member => Some(ty),
+                _ => None,
+            });
         match earlier {
             Some(earlier) if *earlier == ty => Ok(()),
             Some(_) => Err(NameError::ConflictingBounds {
@@ -1052,11 +1071,14 @@ impl Expansion<'_> {
                     .through
                     .filter(|alias| alias.variable == variable)
                     .map(|alias| alias.name);
-                self.members.push(h::Constraint::Member {
-                    variable,
-                    member,
-                    ty,
-                    through,
+                self.members.push(ExpandedConstraint {
+                    member: h::Constraint::Member {
+                        variable,
+                        member,
+                        ty,
+                        through,
+                    },
+                    source: self.source,
                 });
                 Ok(())
             }
@@ -1358,6 +1380,7 @@ fn resolve_branch(
         alternatives: PatternAlternatives::Outside,
         hidden: HashMap::default(),
         tested: Vec::new(),
+        untested: HashSet::default(),
         hidden_in_arguments: Vec::new(),
         named_call: None,
         splice: None,
@@ -1549,6 +1572,8 @@ struct ClauseResolver<'a> {
     /// The names that a test bound, and what they went out of scope with.
     hidden: HashMap<Symbol, HiddenPlace>,
     tested: Vec<Symbol>,
+    /// The names that a test bound where it is not known to have succeeded.
+    untested: HashSet<Symbol>,
     /// A test in one argument cannot introduce a local into another argument.
     hidden_in_arguments: Vec<Symbol>,
     /// The call whose function is being resolved.

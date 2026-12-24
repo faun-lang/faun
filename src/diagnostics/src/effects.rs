@@ -11,7 +11,7 @@ pub(crate) const CALLBACK_HELP: &str =
 pub fn wrong_arrow(name: &str) -> Message {
     if name.ends_with('!') {
         Message::new(format!("the type of `{name}` needs `=>`, not `->`"))
-            .note(format!("`{name}` is an effect, since its name ends in `!`"))
+            .note(effect_by_name(name))
             .help("write `=>`, or remove the `!` from the name")
     } else {
         Message::new(format!("the type of `{name}` needs `->`, not `=>`"))
@@ -20,7 +20,11 @@ pub fn wrong_arrow(name: &str) -> Message {
     }
 }
 
-fn pure_by_name(name: &str) -> String {
+pub(crate) fn effect_by_name(name: &str) -> String {
+    format!("`{name}` is an effect, since its name ends in `!`")
+}
+
+pub(crate) fn pure_by_name(name: &str) -> String {
     format!("`{name}` is pure, since its name does not end in `!`")
 }
 

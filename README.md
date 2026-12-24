@@ -1,7 +1,8 @@
 # Faun
 
 [![Website](https://img.shields.io/badge/website-faun--lang.org-2f6f5e)](https://faun-lang.org)
-[![Language reference](https://img.shields.io/badge/docs-language_reference-35577d)](docs/README.md)
+[![Tutorial](https://img.shields.io/badge/docs-tutorial-35577d)](https://faun-lang.org/tutorial/)
+[![Specification](https://img.shields.io/badge/docs-specification-35577d)](https://faun-lang.org/spec/)
 [![Standard library](https://img.shields.io/badge/docs-standard_library-35577d)](https://faun-lang.org/library/)
 [![Examples](https://img.shields.io/badge/examples-everyday_programs-7a4f2f)](https://faun-lang.org/examples/)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-vs_C,_Rust,_Go-7a4f2f)](https://faun-lang.github.io/benchmarks/)
@@ -106,7 +107,7 @@ faun test examples/squares.fn   # run the expectations
 
 Programs need AVX2 by default. For an older x86-64 processor, build with `--level x86-64-v1`.
 
-Next, read the [language reference](docs/README.md).
+Next, read the [tutorial](https://faun-lang.org/tutorial/). The [specification](https://faun-lang.org/spec/) states the rules, and [the notes](docs/README.md) give the reasons for them.
 
 ## Working on Faun
 

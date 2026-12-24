@@ -19,3 +19,5 @@ error: unknown type `Nowhere`
   |
 7 | g : Nowhere -> Nat
   |     ^^^^^^^
+  |
+  = help: declare it, such as `Nowhere : {name: Str}` or `Nowhere : [First, Second]`

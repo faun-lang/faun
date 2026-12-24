@@ -1,0 +1,9 @@
+Counter = List(Nat -> Nat) -> Nat
+
+count : Counter
+count(fs) -> fs.size()
+
+Maker = Nat -> (Nat -> Nat)
+
+make : Maker
+make(n) -> n

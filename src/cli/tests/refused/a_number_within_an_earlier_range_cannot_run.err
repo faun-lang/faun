@@ -1,0 +1,9 @@
+error: this clause cannot run
+ --> a_number_within_an_earlier_range_cannot_run.fn:3:6
+  |
+2 | sign(_..-1) -> 0
+  |      ----- this matches them
+3 | sign(-5) -> 1
+  |      ^^ earlier clauses match all of these values
+  |
+  = help: move this clause above the one that matches them, or remove it

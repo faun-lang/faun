@@ -192,6 +192,18 @@ pub fn arm_returns_inside_expression() -> Message {
         .help("bind the result of the `is` on its own line, and use its name here")
 }
 
+/// A `return` line in a block that is a part of an expression.
+#[must_use]
+pub fn line_returns_inside_expression() -> Message {
+    Message::new("this line cannot return early from inside an expression")
+        .help("bind the block's value on its own line, and use its name here")
+}
+
+#[must_use]
+pub fn guard_returns() -> Message {
+    Message::new("this guard cannot return early").help("return in the block after its `then`")
+}
+
 /// `a is P is Q`.
 #[must_use]
 pub fn test_of_test() -> Message {
@@ -199,15 +211,14 @@ pub fn test_of_test() -> Message {
         .help("join two tests with `&`: `a is P & b is Q`")
 }
 
-/// An operator that binds tighter than the `is` before it, with the test and
-/// the operand on each side of it.
+/// An operator that binds no looser than the `is` before it, with the test
+/// and the operand on each side of it.
 #[must_use]
-pub fn test_needs_parentheses(operator: &str, sides: Option<[&str; 2]>) -> Message {
-    let [test, operand] = sides.unwrap_or(["x is pattern", "y"]);
+pub fn test_needs_parentheses(operator: &str, [test, operand]: [&str; 2]) -> Message {
     Message::new(format!(
-        "this `{operator}` needs parentheses around the test before it"
+        "this `{operator}` needs parentheses around the `is` before it"
     ))
-    .help(format!("group the test: `({test}) {operator} {operand}`"))
+    .help(format!("group the `is`: `({test}) {operator} {operand}`"))
 }
 
 /// A test as written, `value is pattern`.
@@ -245,7 +256,7 @@ pub enum Skipped {
 impl Skipped {
     const fn why(self) -> &'static str {
         match self {
-            Self::RightSide => "this side runs only where the left does not decide",
+            Self::RightSide => "on a `Bool`, this side runs only where the left does not decide",
             Self::ClauseGuard | Self::ArmGuard => {
                 "a guard runs only where the patterns before it match"
             }

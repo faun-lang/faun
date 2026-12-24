@@ -64,9 +64,14 @@ main!(host) -> (
   the arguments.
 - **A program can touch only what it was passed.** A capability's
   constructor is private to the target, and importing grants nothing. A
-  library passed `Stdout` cannot open a file.
+  library passed `Stdout` cannot open a file. `host.files` reaches only what is
+  beneath the working directory, so `/etc/passwd` and `../x` are
+  `Error(Escapes)`.
 - **Pass the narrowest value:** `copy!(host.files, host.stdout)`. The cost is
   passing it down each call on the way.
+
+**A program that runs out of memory exits with status 2,** and one that runs
+out of stack with status 3 ([memory](../memory.md)).
 
 **A target omits what it cannot do,** and a program that needs it is rejected
 when compiled. [Targets](../targets.md) says how a host is supplied, and
@@ -104,6 +109,9 @@ file, a use after closing, and a `?` that would leave one open.
 - **Without it, close before applying `?`.** Keep both results, as in
   `read = file.read_all!()` and `closed = file.close!()`, and then apply `?`.
 - **A value that contains a resource is one,** such as a `List(InputFile)`.
+- **A `_` holds nothing where only an `Error` reaches it.** After
+  `Ok(file) then …`, an arm `_ then …` has no file to close, and nor has a
+  later clause.
 - **A record update moves the fields it keeps.** Close a resource before
   replacing the field that holds it, as in `{file: next, *log}`.
 - **A type is a resource because a target's `close!` or `release!` consumes

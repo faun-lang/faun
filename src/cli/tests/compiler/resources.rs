@@ -190,6 +190,45 @@ fn fileless_value_needs_no_close() {
     assert_eq!(left.keys().collect::<Vec<_>>(), ["a.txt", "b.txt"]);
 }
 
+/// A value that an earlier arm or clause does not match is an `Error`.
+#[test]
+fn value_past_the_files_needs_no_close() {
+    let package = Package::new(
+        "past-the-files",
+        "import faun.host {Host, OutputFile, IoError, OutputMode.*}
+
+         main!(host) -> (
+           arms = host.files.open_output!(\"a.txt\", Overwrite) is (
+             Ok(file) then shut!(True, Ok(file))
+             _ then 9
+           )
+           clauses = shut!(False, host.files.open_output!(\"b.txt\", Overwrite))
+           missing = host.files.open!(\"c.txt\") is (
+             Ok(file) then (
+               closed = file.close!()
+               9
+             )
+             other then (if other is Ok(_) then 9 else 5)
+           )
+           host.exit!(U8.wrap(arms + clauses + missing + shut!(True, Error(Missing)) * 10))
+         )
+
+         shut! : (Bool, Result(OutputFile, IoError)) => Nat
+         shut!(_, Ok(file)) -> (
+           closed = file.close!()
+           1
+         )
+         shut!(_, _) -> 3",
+    );
+    let ExitedAmongFiles {
+        status,
+        files: left,
+        ..
+    } = support::run_with_files(&package.entry(), Directory::new());
+    assert_eq!(status, 37);
+    assert_eq!(left.keys().collect::<Vec<_>>(), ["a.txt", "b.txt"]);
+}
+
 #[test]
 fn consumes_record_fields() {
     let package = Package::new(

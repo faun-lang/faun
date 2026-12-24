@@ -7,3 +7,7 @@ size = Int.parse("42")
 width(text) -> Int(text)
 
 shown(n) -> "${Str(n)}"
+
+text = Str([72, 105])
+
+list = Str(["a"])

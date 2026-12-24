@@ -1,0 +1,33 @@
+error: `dbg` takes 1 argument, but 0 were given
+ --> dbg_is_called_with_one_argument.fn:1:16
+  |
+1 | none(n) -> n + dbg()
+  |                ^^^
+  |
+  = help: pass the value to write: `dbg(…)`
+
+error: `dbg` takes 1 argument, but 2 were given
+ --> dbg_is_called_with_one_argument.fn:3:11
+  |
+3 | two(n) -> dbg(n, n + 1)
+  |           ^^^    ----- unexpected argument
+  |
+  = help: remove the extra argument
+
+error: `dbg` cannot be passed as a function
+ --> dbg_is_called_with_one_argument.fn:5:22
+  |
+5 | passed(xs) -> xs.map(dbg)
+  |                      ^^^
+  |
+  = note: `dbg` writes the code of its argument, so each needs a call of its own
+  = help: write a lambda: `|x| dbg(x)`
+
+error: `dbg` cannot be passed as a function
+ --> dbg_is_called_with_one_argument.fn:7:23
+  |
+7 | to_function(x) -> run(dbg, x)
+  |                       ^^^
+  |
+  = note: `dbg` writes the code of its argument, so each needs a call of its own
+  = help: write a lambda: `|x| dbg(x)`

@@ -33,10 +33,22 @@ impl<'f, 'a> Walk<'f, 'a> {
     }
 
     /// A clause: what its patterns bind of the parameters, what its guard
-    /// looks at or its tests take apart, and its body.
-    pub(super) fn clause(&mut self, clause: &d::Clause, parameters: &[Type]) {
+    /// looks at or its tests take apart, and its body. A parameter holds
+    /// nothing where the clauses `earlier` match every one with a resource.
+    pub(super) fn clause(
+        &mut self,
+        clause: &d::Clause,
+        earlier: &[d::Clause],
+        parameters: &[Type],
+    ) {
         for (parameter, (pattern, ty)) in clause.patterns.iter().zip(parameters).enumerate() {
-            self.bind(pattern, *ty, &[Origin::Parameter(parameter)]);
+            if self.facts.carries(*ty)
+                && self
+                    .facts
+                    .passed_over_carries(earlier, parameters, parameter)
+            {
+                self.bind(pattern, *ty, &[Origin::Parameter(parameter)]);
+            }
         }
         if let Some(guard) = &clause.guard {
             self.guarded(guard);

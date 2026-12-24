@@ -1,0 +1,7 @@
+error: this `+` needs parentheses around the `is` before it
+ --> an_operator_after_arms_needs_parentheses.fn:1:37
+  |
+1 | cost(n) -> n is (0 then 1 _ then n) + 1
+  |                                     ^
+  |
+  = help: group the `is`: `(n is (0 then 1 _ then n)) + 1`

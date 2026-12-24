@@ -1,0 +1,2 @@
+package {faun: "0.1"}
+package {uses: {shapes: "vendor/shapes"}}

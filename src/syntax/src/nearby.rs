@@ -168,7 +168,14 @@ impl<'a> Unexpected<'a> {
 
     /// `if a return b`, whose `return` is the token.
     pub(crate) fn early_return_here(&self) -> Option<&'a str> {
-        self.code(self.keyword_if()?, self.expression_end(self.at + 1)?)
+        self.code(self.keyword_if()?, self.returned_end()?)
+    }
+
+    /// The end of what the `return` that is the token returns, unless another
+    /// arm follows it on its row.
+    fn returned_end(&self) -> Option<usize> {
+        self.expression_end(self.at + 1)
+            .filter(|last| self.kind_at(last + 1) != Kind::KwThen)
     }
 
     /// `if a then b` for `if a -> b`, whose `->` is the token.
@@ -184,7 +191,7 @@ impl<'a> Unexpected<'a> {
         let keyword = self.keyword_if()?;
         let last = self.expression_end(keyword + 1)?;
         let condition = self.code(keyword + 1, last)?;
-        let result = self.code(self.at, self.expression_end(self.at + 1)?)?;
+        let result = self.code(self.at, self.returned_end()?)?;
         Some(format!("{condition} else {result}"))
     }
 

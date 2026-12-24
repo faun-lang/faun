@@ -58,6 +58,32 @@ pub fn remove_extra_arguments(error: PassError, count: usize) -> PassError {
     })
 }
 
+/// `dbg`, at `callee`, has no argument, or the arguments at `extra` after its
+/// own.
+#[must_use]
+pub fn miscounted_dbg(callee: ModuleSite, extra: &[ModuleSite]) -> PassError {
+    let given = if extra.is_empty() { 0 } else { extra.len() + 1 };
+    let error = miscounted(Called::Named("dbg"), 1, given).at(callee.module, callee.span);
+    if extra.is_empty() {
+        return error.help("pass the value to write: `dbg(…)`");
+    }
+    let extra: Vec<_> = extra
+        .iter()
+        .map(|&at| ExtraArgument {
+            at,
+            ty: "_".to_owned(),
+        })
+        .collect();
+    extra_arguments(error, &extra)
+}
+
+#[must_use]
+pub fn dbg_as_callback() -> Message {
+    Message::new("`dbg` cannot be passed as a function")
+        .note("`dbg` writes the code of its argument, so each needs a call of its own")
+        .help("write a lambda: `|x| dbg(x)`")
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct MissingArguments<'a> {
     pub called: Called<'a>,

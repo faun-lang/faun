@@ -1,0 +1,15 @@
+error: `Low` is a value, not a function
+ --> a_tag_without_values_has_no_empty_parentheses.fn:2:9
+  |
+2 | f(0) -> Low()
+  |         ^^^
+  |
+  = help: remove the parentheses: `Low`
+
+error: `Empty` is a value, not a function
+ --> a_tag_without_values_has_no_empty_parentheses.fn:5:30
+  |
+5 | g(n) -> if n == 0 then Error(Empty()) else Ok(n)
+  |                              ^^^^^
+  |
+  = help: remove the parentheses: `Empty`

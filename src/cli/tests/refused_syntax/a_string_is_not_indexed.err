@@ -1,0 +1,31 @@
+error: `"abc"[0]` does not read an element
+ --> a_string_is_not_indexed.fn:1:15
+  |
+1 | letter = "abc"[0]
+  |               ^^^
+  |
+  = help: call `get`, which returns a `Result`: `"abc".to_utf8().get(0)`
+
+error: `"abc"[1:]` does not read a part of a list
+ --> a_string_is_not_indexed.fn:3:13
+  |
+3 | rest = "abc"[1:]
+  |             ^^^^
+  |
+  = help: call the list's methods: `"abc".to_utf8().drop(1)`
+
+error: `"abc"[-1]` does not read an element
+ --> a_string_is_not_indexed.fn:5:13
+  |
+5 | last = "abc"[-1]
+  |             ^^^^
+  |
+  = help: call `last`, which returns a `Result`: `"abc".to_utf8().last()`
+
+error: `[1, 2][0]` does not read an element
+ --> a_string_is_not_indexed.fn:7:14
+  |
+7 | list = [1, 2][0]
+  |              ^^^
+  |
+  = help: call `get`, which returns a `Result`: `[1, 2].get(0)`

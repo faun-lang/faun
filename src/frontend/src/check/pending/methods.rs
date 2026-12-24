@@ -16,8 +16,9 @@ use faun_diagnostics::methods::{
     self, ComparedRecord, Derived, Given, MemberKind, MissingBound, NatOrigin, RecordOrder,
     TypeMemberKind, Uncompared, Unknown,
 };
+use faun_diagnostics::operators::{self, Operands};
 use faun_diagnostics::types::{self, Alike, Rest};
-use faun_diagnostics::{numerals, operators, records};
+use faun_diagnostics::{numerals, records};
 
 /// How many method calls a numeral's types are followed through.
 const NUMERAL_CHAIN: usize = 8;
@@ -32,6 +33,13 @@ struct TypeMember {
 struct Derivable<'a> {
     member: Derived,
     data: &'a n::Data,
+}
+
+/// Parameter `at` of the `count` that `function` takes.
+struct Parameter {
+    function: Symbol,
+    at: usize,
+    count: usize,
 }
 
 impl Checker<'_> {
@@ -325,6 +333,9 @@ impl Checker<'_> {
             let value = pending.places.as_ref().map(|places| places.receiver);
             return methods::method_of_int(error, name, origin, value);
         }
+        if let Some(error) = self.untyped_parameter(&error, pending, *receiver) {
+            return error;
+        }
         match self.similar_member(pending, receiver) {
             Some(similar) => error.did_you_mean(Some(&similar)),
             None => self
@@ -332,6 +343,96 @@ impl Checker<'_> {
                 .or_else(|| self.of_fields(&error, pending, *receiver))
                 .unwrap_or_else(|| self.name_members(error, pending, *receiver)),
         }
+    }
+
+    /// Ask for the type of a parameter that was taken to be a record because a
+    /// field of it is read, where a type with those fields has the method.
+    fn untyped_parameter(
+        &self,
+        error: &PassError,
+        pending: &PendingMethod,
+        receiver: Ty,
+    ) -> Option<PassError> {
+        let View::Record(fields, Some(rest)) = receiver.view() else {
+            return None;
+        };
+        if !matches!(rest.view(), View::Var(_)) {
+            return None;
+        }
+        let Parameter {
+            function,
+            at,
+            count,
+        } = self.called_parameter(pending)?;
+        let has_fields = |owner: Symbol| {
+            fields.iter().all(|(field, _)| {
+                let mut owners = self.env.fields.get(field).into_iter().flatten();
+                owners.any(|field| field.owner == owner)
+            })
+        };
+        let methods = self.env.methods.get(&pending.name)?;
+        let owners: HashSet<Symbol> = methods
+            .iter()
+            .map(|method| method.owner)
+            .filter(|&owner| has_fields(owner))
+            .collect();
+        let signature = match owners.into_iter().collect::<Vec<_>>()[..] {
+            [] => return None,
+            [owner] => Some(self.signature_with(function, owner, at, count)),
+            _ => None,
+        };
+        Some(methods::untyped_parameter(
+            error.clone(),
+            signature.as_deref(),
+        ))
+    }
+
+    /// The parameter of an unsigned function that the method is called on.
+    fn called_parameter(&self, pending: &PendingMethod) -> Option<Parameter> {
+        let site = pending.site?;
+        let functions = self.program.functions.iter();
+        let mut clauses = functions
+            .filter(|function| function.module == pending.module && function.signature.is_none())
+            .flat_map(|function| function.clauses.iter());
+        clauses.find_map(|clause| {
+            let mut written = clause.body.exprs().chain(clause.guard.as_ref());
+            let call = written.find_map(|part| part.find(&|part: &h::Expr| part.site == site))?;
+            let h::ExprKind::Method(receiver, ..) = &call.kind else {
+                return None;
+            };
+            let h::ExprKind::Local(called) = receiver.kind else {
+                return None;
+            };
+            let is_called = |pattern: &h::Pattern| matches!(pattern, h::Pattern::Bind(local) if *local == called);
+            Some(Parameter {
+                function: clause.name,
+                at: clause.patterns.iter().position(is_called)?,
+                count: clause.patterns.len(),
+            })
+        })
+    }
+
+    /// A signature of `function` that leaves all but one parameter's type to
+    /// inference, as `ask! : (Host, _) => _`.
+    fn signature_with(&self, function: Symbol, owner: Symbol, at: usize, count: usize) -> String {
+        let holes = |count| vec!["_"; count].join(", ");
+        let taken = self
+            .declaration(owner)
+            .map_or(0, |data| data.parameters.len());
+        let owner = self.symbols.spelling(owner);
+        let typed = match taken {
+            0 => owner.to_owned(),
+            _ => format!("{owner}({})", holes(taken)),
+        };
+        let parameters = if count == 1 {
+            typed
+        } else {
+            let mut parameters = vec!["_"; count];
+            parameters[at] = &typed;
+            format!("({})", parameters.join(", "))
+        };
+        let name = self.symbols.spelling(function);
+        format!("{name} : {parameters} {} _", Arrow::of_name(name).text())
     }
 
     /// The one argument of the type `ty` in a call that asks a member of it.
@@ -366,13 +467,14 @@ impl Checker<'_> {
                 if self.symbols.spelling(owner) == "Files" && self.has_method(owner, "open!"))
         };
         let places = pending.places.as_ref()?;
-        let member = places.member?;
-        if !spelling::reads_a_file(self.symbols.text(pending.name)) || pending.arguments.len() != 1
-        {
+        let [path] = places.arguments[..] else {
+            return None;
+        };
+        if !spelling::reads_a_file(self.symbols.text(pending.name)) {
             return None;
         }
         let open = if opens(receiver) {
-            ".open!"
+            ".open!("
         } else {
             let files = self.symbols.find("files")?;
             let View::Function(_, ty) = self.declared_field_of(files, receiver)?.ty.view() else {
@@ -381,13 +483,9 @@ impl Checker<'_> {
             if !opens(ty) {
                 return None;
             }
-            ".files.open!"
+            ".files.open!("
         };
-        let arguments = Span {
-            start: member.end,
-            end: pending.span.end,
-        };
-        let call = methods::open_first(places.receiver, open, arguments);
+        let call = methods::open_first(places.receiver, open, path);
         Some(error.clone().rewritten(call))
     }
 
@@ -1441,6 +1539,18 @@ impl Checker<'_> {
         Some(self.unseal(error, data))
     }
 
+    /// The type whose name the constructor at `span` has, so that `A.add(3)`
+    /// calls the type's member and not the value's method.
+    fn type_named_by(&self, module: ModuleId, span: Span) -> Option<Symbol> {
+        let word = (self.program).find_expression(module, |each| each.span == span)?;
+        let h::ExprKind::Constructor(constructor) = word.kind else {
+            return None;
+        };
+        let spelled = self.symbols.spelling(constructor);
+        self.constructor_owner(constructor)
+            .filter(|&owner| self.symbols.spelling(owner) == spelled)
+    }
+
     /// Point at an ill-typed argument or operator operand, where the caller can
     /// edit it.
     pub(in crate::check) fn misfit(
@@ -1489,8 +1599,16 @@ impl Checker<'_> {
             if name == "compare" {
                 return error;
             }
-            let call = operators::called_as_method(name, places.receiver, argument);
-            return error.rewritten(call);
+            let operands = Operands {
+                left: places.receiver,
+                right: argument,
+            };
+            return error.rewritten(match self.type_named_by(module, operands.left) {
+                Some(owner) => {
+                    operators::called_on_type(self.symbols.spelling(owner), name, operands)
+                }
+                None => operators::called_as_method(name, operands),
+            });
         }
         let actual = pending.arguments[at - 1];
         let error = self.mismatch(module, argument, &actual, &parameter, &reason);

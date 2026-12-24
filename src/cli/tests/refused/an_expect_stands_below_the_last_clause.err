@@ -1,0 +1,7 @@
+error: this `expect` is inside the definition of `size`
+ --> an_expect_stands_below_the_last_clause.fn:4:1
+  |
+4 | expect size([]) == 0
+  | ^^^^^^
+  |
+  = help: move it below the last clause of `size`

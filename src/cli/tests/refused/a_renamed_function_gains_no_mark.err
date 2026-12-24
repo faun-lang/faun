@@ -1,0 +1,8 @@
+error: `area` cannot be renamed to `size!`
+ --> a_renamed_function_gains_no_mark/main.fn:1:22
+  |
+1 | import shapes {area: size!}
+  |                      ^^^^^ this cannot have a `!`
+  |
+  = note: `area` is pure, since its name does not end in `!`
+  = help: leave out the `!`: `{area: size}`

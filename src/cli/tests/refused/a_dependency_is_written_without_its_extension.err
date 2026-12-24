@@ -1,0 +1,8 @@
+error: dependency `shapes` has no root module
+ --> a_dependency_is_written_without_its_extension/main.fn:1:17
+  |
+1 | package {uses: {shapes: "vendor/shapes.fn"}}
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: neither `vendor/shapes.fn.fn` nor `vendor/shapes.fn/shapes.fn.fn` exists
+  = help: leave out the `.fn`: `vendor/shapes`

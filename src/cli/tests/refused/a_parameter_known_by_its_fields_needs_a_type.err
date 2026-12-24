@@ -1,0 +1,29 @@
+error: `{stdin: _, *}` has no method `println!`
+ --> a_parameter_known_by_its_fields_needs_a_type.fn:2:3
+  |
+2 |   host.println!("name?")
+  |   ^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: give the parameter its type in a signature: `ask! : Host => _`
+
+error: `{stdin: _, *}` has no method `println!`
+ --> a_parameter_known_by_its_fields_needs_a_type.fn:8:3
+  |
+8 |   host.println!(text)
+  |   ^^^^^^^^^^^^^^^^^^^
+  |
+  = help: give the parameter its type in a signature: `show! : (_, Host) => _`
+
+error: `{x: _, *}` has no method `shifted`
+  --> a_parameter_known_by_its_fields_needs_a_type.fn:16:19
+   |
+16 | moved(p) -> p.x + p.shifted(1).x
+   |                   ^^^^^^^^^^^^
+   |
+   = help: give the parameter its type in a signature: `moved : Point -> _`
+
+error: `{name: _, *}` has no method `missing`
+  --> a_parameter_known_by_its_fields_needs_a_type.fn:18:28
+   |
+18 | lost(r) -> r.name.size() + r.missing()
+   |                            ^^^^^^^^^^^

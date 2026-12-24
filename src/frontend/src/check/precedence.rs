@@ -14,30 +14,32 @@ use crate::diagnostic::PassError;
 use crate::hir as h;
 use faun_diagnostics::operators::{self, Regrouped};
 
-/// `refused`, with what to write instead where it falls on the right of a
-/// bitwise operator whose other side, or whose right, is an unparenthesized
+/// `error`, with what to write instead where it says that the right of a
+/// bitwise operator differs from its left, and either is an unparenthesized
 /// comparison.
 pub(super) fn add_hint(error: PassError, program: &n::Program, text: &str) -> PassError {
-    let crate::diagnostic::ModuleSite { module, span: at } = error.at;
+    let module = error.at.module;
     let found = program
         .functions
         .iter()
         .filter(|function| function.module == module)
         .flat_map(|function| &function.clauses)
         .flat_map(|clause| clause.body.exprs().chain(clause.guard.as_ref()))
-        .find_map(|expression| hint(expression, at, text));
+        .find_map(|expression| hint(expression, &error, text));
     match found {
         Some(regrouped) => operators::because_of_grouping(error, &regrouped),
         None => error,
     }
 }
 
-/// What to write for the bitwise operator in `expression` whose right
-/// operand is at `at`, where one side is a comparison.
-fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<Regrouped> {
+/// What to write for the bitwise operator in `expression` whose operands
+/// `error` marks, where one side is a comparison.
+fn hint(expression: &h::Expr, error: &PassError, text: &str) -> Option<Regrouped> {
+    let marks_left = |left: Span| error.secondary.iter().any(|label| label.site.span == left);
     if let h::ExprKind::Binary(operator, left, right) = &expression.kind
         && let Some(bitwise) = bitwise(*operator)
-        && right.span == at
+        && right.span == error.at.span
+        && marks_left(left.span)
     {
         let written = |span: Span| span.text(text);
         // A shift beside the bitwise operator takes parentheses with it.
@@ -91,7 +93,7 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<Regrouped> {
     let mut found = None;
     expression.for_each_child(|child| {
         if found.is_none() {
-            found = hint(child, at, text);
+            found = hint(child, error, text);
         }
     });
     found

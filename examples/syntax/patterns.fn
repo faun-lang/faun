@@ -103,6 +103,17 @@ near_zero(_) -> False
 
 expect near_zero(2) & !near_zero(3) & !near_zero(-1)
 
+# Ranges may overlap, and the first that matches decides. One within a range
+# above it could never run, which is an error.
+shipping : Nat -> Nat
+shipping(0..5) -> 1
+shipping(3..10) -> 2
+shipping(4..11) if False then 9
+shipping(4..12) -> 3
+shipping(_) -> 4
+
+expect [0, 5, 6, 11, 13].map(shipping) == [1, 1, 2, 3, 4]
+
 # An end may be negative, and either may be `_`, leaving that side open.
 sign : Int -> Nat
 sign(_..-1) -> 0
@@ -178,7 +189,20 @@ pair_sum(pair) -> (
   a + b
 )
 
+# So does the one tag of a row, where the type has no other.
+unlabelled : List([Labelled(Str, Nat)]) -> List(Nat)
+unlabelled(labelled) -> labelled.map(|Labelled(_, n)| n)
+
+unlabelled_sum : ([Labelled(Str, Nat)], [Labelled(Str, Nat)]) -> Nat
+unlabelled_sum(left, right) -> (
+  Labelled(_, a) = left
+  Labelled(_, b) = right
+  a + b
+)
+
 expect pair_sum((3, 4)) == 7
+expect unlabelled([Labelled("a", 1), Labelled("b", 2)]) == [1, 2]
+expect unlabelled_sum(Labelled("a", 1), Labelled("b", 2)) == 3
 expect [(1, 2), (3, 4)].map(|(a, b)| a * b) == [2, 12]
 
 # `name is pattern` names the whole value and destructures it: the clause

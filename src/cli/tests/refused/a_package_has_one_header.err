@@ -1,0 +1,9 @@
+error: this module has two `package` headers
+ --> a_package_has_one_header.fn:2:1
+  |
+1 | package {faun: "0.1"}
+  | --------------------- the first is here
+2 | package {uses: {shapes: "vendor/shapes"}}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: move its fields into the first header

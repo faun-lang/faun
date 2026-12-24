@@ -26,6 +26,17 @@ pub enum NameError {
         name: String,
         import: String,
     },
+    /// The host exports a type of this name, which `import` names, but the
+    /// program may have one of its own in mind.
+    UndeclaredOrUnimportedType {
+        name: String,
+        import: String,
+    },
+    /// Nothing exports the type or has a similar name.
+    UndeclaredType {
+        name: String,
+        parameters: usize,
+    },
     /// `not x`, for which Faun has `!x`.
     Not,
     /// Another module exports the name, and `import` names it.
@@ -88,6 +99,8 @@ pub enum NameError {
     UntestedName {
         name: String,
         place: HiddenPlace,
+        /// Whether the name means something outside the test.
+        has_outer: bool,
     },
     CalledValue {
         written: String,
@@ -368,6 +381,23 @@ impl From<NameError> for Message {
                 .did_you_mean(similar.as_deref()),
             E::UnimportedType { name, import } => Self::new(format!("unknown type `{name}`"))
                 .help(format!("import it: `{import}`")),
+            E::UndeclaredOrUnimportedType { name, import } => {
+                Self::new(format!("unknown type `{name}`")).help(format!(
+                    "declare it, `{name} : …`, or import the host's: `{import}`"
+                ))
+            }
+            E::UndeclaredType { name, parameters } => {
+                let error = Self::new(format!("unknown type `{name}`"));
+                error.help(if parameters == 0 {
+                    format!(
+                        "declare it, such as `{name} : {{name: Str}}` or `{name} : [First, Second]`"
+                    )
+                } else {
+                    let variables: Vec<_> =
+                        ('a'..='z').take(parameters).map(String::from).collect();
+                    format!("declare it: `{name}({}) : …`", variables.join(", "))
+                })
+            }
             E::Not => Self::new("unknown name `not`").help("negate a `Bool` with `!`: `!done`"),
             E::UnimportedName { name, import } => Self::new(format!("unknown name `{name}`"))
                 .help(format!("import it by name: `{import}`")),
@@ -451,10 +481,22 @@ impl From<NameError> for Message {
                     ))
                     .help("rename the binding, or the type variable")
             }
-            E::UntestedName { name, place } => {
-                let error = Self::new(format!("`{name}` is not in scope here"))
-                    .label(format!("the test that binds `{name}` might not succeed here"));
-                place.explain(error)
+            E::UntestedName {
+                name,
+                place,
+                has_outer,
+            } => {
+                let error = place.explain(
+                    Self::new(format!("`{name}` is not in scope here"))
+                        .label(format!("the test that binds `{name}` might not succeed here")),
+                );
+                if has_outer {
+                    error.help(format!(
+                        "to read the `{name}` from outside the test, give the one in the test another name"
+                    ))
+                } else {
+                    error
+                }
             }
             E::CalledValue { written } => {
                 value_called(&written)
@@ -771,6 +813,10 @@ pub enum Foreign<'a> {
     Text {
         value: Span,
     },
+    /// `Str([72, 105])`
+    Bytes {
+        value: Span,
+    },
     /// `str(x)`, alone in a splice.
     SplicedText {
         value: Span,
@@ -824,6 +870,10 @@ pub fn written_otherwise(error: PassError, foreign: Foreign<'_>) -> PassError {
         Foreign::Text { value } => error.rewrite(
             "splice the value into a string",
             around("\"${", Piece::Splice(value), "}\""),
+        ),
+        Foreign::Bytes { value } => error.rewrite(
+            "decode the bytes, which returns a `Result`",
+            around("Str.from_utf8(", Piece::Source(value), ")"),
         ),
         Foreign::SplicedText { value } => error.rewrite(
             "remove the call, since a splice writes a value as text",

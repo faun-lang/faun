@@ -1,0 +1,2 @@
+import shapes {Circle.*}
+f(x) -> Circle(x)

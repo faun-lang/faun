@@ -94,8 +94,13 @@ impl Specializer<'_> {
     ) -> Result<Expr, StepError> {
         let span = value.span;
         let given = self.site_type(&value.ty, substitution)?;
+        // The branches of a value already at the type may not be.
+        let branches = matches!(
+            value.kind,
+            t::ExprKind::If(..) | t::ExprKind::Match(..) | t::ExprKind::Block(_)
+        );
         // A value already at the type, or one that never arrives.
-        if given == target || given == Type::empty() {
+        if (given == target && !branches) || given == Type::empty() {
             return Ok(self.expr(module, value, substitution)?);
         }
         let at = |kind| Expr {

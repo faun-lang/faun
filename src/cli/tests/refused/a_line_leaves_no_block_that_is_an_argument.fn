@@ -1,0 +1,13 @@
+f : Nat -> Nat
+f(n) -> n.max((
+  whole = (
+    n > 0 else return 50
+    n
+  )
+  whole.min((
+    n > 1 else return 60
+    n
+  ))
+))
+
+main!(host) -> host.exit!(0)

@@ -1,0 +1,8 @@
+error: this number cannot be a `(Nat, (_, _) -> {a: _, b: _}) -> {a: Nat, b: Nat}`
+ --> a_builder_s_field_that_its_function_calls.fn:3:14
+  |
+1 | m(g, a, b) -> g(a, b)
+  | --------------------- function defined here
+...
+3 | expect m.{a: 1, b: 2} == {a: 1, b: 2}
+  |              ^ expected `(Nat, (_, _) -> {a: _, b: _}) -> {a: Nat, b: Nat}`, found a number

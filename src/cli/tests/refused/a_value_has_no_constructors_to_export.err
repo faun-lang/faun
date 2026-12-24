@@ -1,0 +1,7 @@
+error: value `area` has no constructors to export
+ --> a_value_has_no_constructors_to_export.fn:1:9
+  |
+1 | export {area.*}
+  |         ^^^^
+  |
+  = help: remove the `.*`: `export {area}`

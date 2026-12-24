@@ -1,10 +1,10 @@
 error: these `is` arms have incompatible types
- --> the_arms_of_an_is_answer_one_type.fn:7:10
+ --> the_arms_of_an_is_answer_one_type.fn:6:12
   |
-5 |   0 then "zero"
-  |          ------ expected because of this
+4 |     0 then "zero"
+  |            ------ expected because of this
 ...
-7 |   _ then n
-  |          ^ expected `Str`, found `Nat`
+6 |     _ then n
+  |            ^ expected `Str`, found `Nat`
   |
   = help: splice the value into a string: `"${n}"`

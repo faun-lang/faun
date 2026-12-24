@@ -777,6 +777,14 @@ fn reports_ll1_conflicts_and_unused_rules() {
     assert_eq!(unused.unreached(), ["other"]);
 }
 
+macro_rules! ten_of {
+    ($text:expr) => {
+        concat!(
+            $text, $text, $text, $text, $text, $text, $text, $text, $text, $text
+        )
+    };
+}
+
 /// One program for each check, which the written grammar reads.
 const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::PatternAsValue, "f(x) -> [_, ==x, 1..3]\n"),
@@ -800,6 +808,18 @@ const LATE: &[(LateCheck, &str)] = &[
     ),
     (LateCheck::Unordered, "f(x) -> x is A is B\n"),
     (LateCheck::Unordered, "f(x) -> x is A == y\n"),
+    (
+        LateCheck::Unordered,
+        "f(x) -> x is (A then 1 _ then 2) + 1\n",
+    ),
+    (
+        LateCheck::Unordered,
+        "f(x) -> x is (A then 1 _ then 2) == y\n",
+    ),
+    (
+        LateCheck::Unordered,
+        "f(x) -> x is (A then B _ then C) is B\n",
+    ),
     (LateCheck::Unordered, "f(x, y) -> x == y == True\n"),
     (LateCheck::Unordered, "f(x, y, z) -> x < y <= z\n"),
     (LateCheck::Unordered, "f(a, b, c) -> a ^ b & c\n"),
@@ -836,6 +856,9 @@ const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::SignatureHead, "f(x) : Nat\n"),
     (LateCheck::SignatureHead, "f : Nat.(\n  g : Nat\n)\n"),
     (LateCheck::TypeHead, "T(A) : Nat\n"),
+    (LateCheck::TypeHead, "T() : Nat\n"),
+    (LateCheck::TypeHead, "T() = Nat\n"),
+    (LateCheck::TypeHead, "T() = where Eq(a)\n"),
     (LateCheck::TypeHead, "T : Nat -> Nat\n"),
     (LateCheck::TypeHead, "T : Nat where Eq(a)\n"),
     (LateCheck::TypeHead, "T : [A, *]\n"),
@@ -845,6 +868,10 @@ const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::Literal, "f(x) -> '\\u{110000}'\n"),
     (LateCheck::Literal, "f(x) -> 1.5e99999\n"),
     (LateCheck::Literal, "f(x) -> 1.e5\n"),
+    (
+        LateCheck::Depth,
+        concat!("f(x) -> ", ten_of!(ten_of!(ten_of!("!"))), "x\n"),
+    ),
     (LateCheck::ReorderedText, "f(x) -> \"\u{202e}\"\n"),
     (LateCheck::ReorderedText, "f(x) -> x # \u{2066}\n"),
 ];
@@ -858,7 +885,7 @@ fn first_error(source: &str) -> Option<super::ErrorDetails> {
 }
 
 #[test]
-fn late_checks_are_the_listed_seventeen() {
+fn late_checks_are_the_listed_eighteen() {
     let names: Vec<String> = LateCheck::ALL
         .iter()
         .map(|check| format!("{check:?}"))
@@ -882,6 +909,7 @@ fn late_checks_are_the_listed_seventeen() {
             "TypeHead",
             "MethodBlockLine",
             "Literal",
+            "Depth",
             "ReorderedText",
         ],
         "{INVARIANT}"

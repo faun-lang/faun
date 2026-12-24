@@ -163,6 +163,12 @@ impl Checker<'_> {
         matches!(self.work.joins[join].kind, JoinKind::Expect)
     }
 
+    /// Whether the join is what a signature says its definition gives.
+    pub(super) fn has_written_result(&self, join: usize) -> bool {
+        let kind = self.work.joins[join].kind;
+        matches!(kind, JoinKind::Value(_) | JoinKind::Returns(Some(_)))
+    }
+
     pub(super) fn join_type(&self, join: usize) -> Ty {
         self.work.joins[join].result_ty
     }
@@ -245,7 +251,7 @@ impl Checker<'_> {
         PendingJoinInput {
             join, module, ty, ..
         }: PendingJoinInput,
-        error: PassError,
+        mut error: PassError,
         reason: &Mismatch,
     ) -> PassError {
         let Join {
@@ -255,6 +261,11 @@ impl Checker<'_> {
             ..
         } = self.work.joins[join];
         if self.gives_no_value(join) {
+            // `{}` is no value, so the other branch gives the one not used.
+            let is_empty = matches!(self.env.infer.resolve(ty).view(), View::Record([], None));
+            if let Some(valued) = decided_by.filter(|_| is_empty) {
+                error.at.span = valued;
+            }
             return types::because(error, Expectation::NoValue);
         }
         if matches!(kind, JoinKind::Main) {

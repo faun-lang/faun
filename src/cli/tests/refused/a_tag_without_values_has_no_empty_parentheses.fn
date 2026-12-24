@@ -1,0 +1,5 @@
+f : Nat -> [Low, High(Nat)]
+f(0) -> Low()
+f(n) -> High(n)
+
+g(n) -> if n == 0 then Error(Empty()) else Ok(n)

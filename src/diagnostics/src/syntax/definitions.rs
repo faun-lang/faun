@@ -161,6 +161,15 @@ pub fn not_a_type_parameter(written: &str) -> Message {
         .help("write a lowercase name: `a`")
 }
 
+/// `Name() : …`.
+#[must_use]
+pub fn type_with_empty_parentheses(name: &str) -> Message {
+    Message::new(format!(
+        "type `{name}` needs a parameter in its parentheses"
+    ))
+    .help(format!("remove the parentheses: `{name}`"))
+}
+
 /// `Name : a -> b`, where `function` is the function's type.
 #[must_use]
 pub fn type_as_function(name: &str, function: Option<&str>) -> Message {

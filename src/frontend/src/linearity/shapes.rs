@@ -11,6 +11,7 @@
 
 use super::Facts;
 use crate::Symbol;
+use crate::first_order as d;
 use crate::specialize::{Pattern, Split, Type, TypeKind};
 
 struct Form {
@@ -50,6 +51,22 @@ impl Facts<'_> {
             .map(|pattern| vec![self.shape(pattern)])
             .collect();
         self.escapes(rows, std::slice::from_ref(&ty), Some(0))
+    }
+
+    /// Whether arguments of `parameters` that none of `clauses` matches can
+    /// hold a resource in the one at `parameter`.
+    pub(super) fn passed_over_carries(
+        &self,
+        clauses: &[d::Clause],
+        parameters: &[Type],
+        parameter: usize,
+    ) -> bool {
+        let unguarded = clauses.iter().filter(|clause| clause.guard.is_none());
+        let rows = unguarded
+            .map(|clause| clause.patterns.iter().map(|each| self.shape(each)))
+            .map(Iterator::collect)
+            .collect();
+        self.escapes(rows, parameters, Some(parameter))
     }
 
     fn shape(&self, pattern: &Pattern) -> Shape {

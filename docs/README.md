@@ -1,8 +1,11 @@
 # Faun documentation
 
-Start with [the architecture](architecture.md) to work on the compiler, or
-with [computation](language/computation.md) to learn the language. Each
-topic has one note, which says what is true today and why.
+To learn the language, read [the tutorial](https://faun-lang.org/tutorial/).
+[The specification](https://faun-lang.org/spec/) states its rules exactly.
+Start with [the architecture](architecture.md) to work on the compiler. Each
+topic has one note, which says what is true today and why. A change to a rule
+of the language changes the specification too, which is in
+[faun-lang.org](https://github.com/faun-lang/faun-lang.org/blob/main/content/spec.md).
 
 | The language                           | Owns                                                    |
 | -------------------------------------- | ------------------------------------------------------- |

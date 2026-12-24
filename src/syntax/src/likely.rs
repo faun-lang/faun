@@ -653,15 +653,12 @@ impl Unexpected<'_> {
     /// `xs[0]`, `xs[-1]`, `xs[1:3]` or `value["key"]`, and each as what a line
     /// changes, whose `[` is the token.
     fn index_in_brackets(&self) -> SyntaxError {
-        let start = self
-            .at
-            .checked_sub(1)
+        let last = self.at.checked_sub(1);
+        let start = last
             .and_then(|last| self.operand_start(last))
             .unwrap_or(self.at);
-        let value = self
-            .at
-            .checked_sub(1)
-            .and_then(|last| self.code(start, last));
+        let value = last.and_then(|last| self.list_from(start, last));
+        let value = value.as_deref();
         if self.kind(1) == Some(Kind::Nested) {
             return self.key_in_splice(value);
         }
@@ -693,6 +690,17 @@ impl Unexpected<'_> {
                 .through(self.tokens[close].span()),
             foreign::index_in_brackets(self.code(start, close), value, index),
         )
+    }
+
+    /// The value from `start` to `last`, or the bytes of a string, which has
+    /// no positions of its own.
+    fn list_from(&self, start: usize, last: usize) -> Option<String> {
+        let value = self.code(start, last)?;
+        Some(if self.kind_at(start) == Kind::StrStart {
+            format!("{value}.to_utf8()")
+        } else {
+            value.to_owned()
+        })
     }
 
     /// `1` in a line `xs[0] = 1`, where `xs[0]` is from `start` to `close`.

@@ -1,0 +1,5 @@
+size : Nat -> Nat
+size(0..9) -> 1
+size(10..99) -> 2
+size(20..30) -> 3
+size(_) -> 4

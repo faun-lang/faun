@@ -1,0 +1,5 @@
+f : Result(Nat, [A]) -> Result(Nat, [])
+f(x) -> x
+
+g : List([A]) -> List([])
+g(xs) -> xs

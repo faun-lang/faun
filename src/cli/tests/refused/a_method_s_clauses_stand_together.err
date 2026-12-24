@@ -1,0 +1,10 @@
+error: `area` has clauses in two places
+ --> a_method_s_clauses_stand_together.fn:5:3
+  |
+2 |   area(Circle(radius)) -> radius * radius * 3
+  |   ---- the clause above it
+...
+5 |   area(Square(side)) -> side * side
+  |   ^^^^ this clause is apart from the others
+  |
+  = help: move them together, or rename one of the functions

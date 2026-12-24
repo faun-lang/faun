@@ -285,9 +285,10 @@ pub struct Binding {
 }
 
 impl Binding {
-    /// Whether the line is a value alone, which has no pattern to mark.
+    /// Whether the line is a value alone, which has no pattern to mark. A
+    /// field that a builder or an update binds is no line.
     pub(crate) fn is_bare(&self) -> bool {
-        self.pattern_span == self.value.span
+        self.pattern_span == self.value.span && !matches!(self.pattern, Pattern::Bind(_))
     }
 }
 

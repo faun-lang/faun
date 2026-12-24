@@ -44,6 +44,45 @@ const RUNNING: &[Program] = &[
         expected: 2,
     },
     Program {
+        name: "a branch and an arm that give a result have fewer tags than its signature",
+        source: "load : Nat -> Result(Nat, [Missing])
+         load(n) -> if n == 0 then Error(Missing) else Ok(n)
+
+         branch : (Result(Nat, [Missing]), Nat) -> Result(Nat, [Missing, Low])
+         branch(loaded, n) -> if n < 2 then Error(Low) else loaded
+
+         arm : (Result(Nat, [Missing]), Nat) -> Result(Nat, [Missing, Low, High])
+         arm(loaded, n) -> n is (
+           0 then loaded
+           1 then Error(Low)
+           _ then (
+             more = n + 1
+             if more > 5 then Error(High) if more > 3 then branch(loaded, n) else loaded
+           )
+         )
+
+         early : (Result(Nat, [Missing]), Nat) -> Result(Nat, [Missing, Low])
+         early(loaded, n) -> (
+           if n > 2 return (if n > 4 then loaded else Error(Low))
+           loaded
+         )
+
+         code : Result(Nat, [Missing, Low, High]) -> Nat
+         code(Ok(n)) -> n
+         code(Error(Missing)) -> 10
+         code(Error(Low)) -> 20
+         code(Error(High)) -> 40
+
+         main!(host) -> (
+           args = host.args!().size()
+           ok = load(args)
+           no = load(args - 1)
+           arms = code(arm(no, 0)) + code(arm(ok, 1)) + code(arm(ok, 2)) + code(arm(no, 3)) + code(arm(ok, 9))
+           host.exit!(U8.wrap(arms + code(branch(ok, 5)) + code(early(no, 3)) + code(early(no, 9)) + code(early(ok, 1))))
+         )",
+        expected: 113,
+    },
+    Program {
         name: "an unsigned match with a catch-all takes tags it does not name",
         source: "f(A) -> 1
          f(B(n)) -> n
@@ -102,6 +141,41 @@ const RUNNING: &[Program] = &[
            host.exit!(U8.wrap(code(pick(True)) * 10 + code(pick(False)) + listed * 50))
          )",
         expected: 173,
+    },
+    Program {
+        name: "a row with no tags is widened, alone and inside a list, a tuple and a map",
+        source: "result : Result(Nat, []) -> Result(Nat, [A])
+         result(x) -> x
+
+         branch : (Result(Nat, []), Nat) -> Result(Nat, [A, B(Nat)])
+         branch(x, n) -> if n > 5 then Error(B(n)) else x
+
+         tried : Result(Nat, []) -> Result(Nat, [A])
+         tried(x) -> Ok(x? + 1)
+
+         failed : Result([], Nat) -> Result([A], Nat)
+         failed(x) -> x
+
+         list : List([]) -> List([A])
+         list(xs) -> xs
+
+         pairs : List(([], Nat)) -> List(([A], Nat))
+         pairs(xs) -> xs
+
+         map : Map(Nat, []) -> Map(Nat, [A])
+         map(m) -> m
+
+         none : List(a)
+         none = []
+
+         main!(host) -> (
+           n = host.args!().size()
+           sizes = list(none).size() + pairs(none).size() + map(Map.empty).size()
+           results = result(Ok(n)).ok_or(90) + tried(Ok(n + 1)).ok_or(90) + branch(Ok(n + 3), n).ok_or(90)
+           others = if branch(Ok(n), n + 6) == Error(B(n + 6)) & failed(Error(n)) == Error(n) then 100 else 0
+           host.exit!(U8.wrap(sizes + results + others))
+         )",
+        expected: 108,
     },
     Program {
         name: "a closed row read out of a call, a constructor or a field is widened too, and through `?`",

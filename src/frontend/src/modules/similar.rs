@@ -80,9 +80,11 @@ pub(super) fn imported_name(
     symbols: &Symbols,
 ) -> Option<String> {
     let is_renamed = exposure.exported != exposure.local;
-    let keeps_case = |name: &&str| {
+    let local = exposure.local.text(source);
+    let keeps_kind = |name: &&str| {
         let is_upper = |name: &str| name.starts_with(char::is_uppercase);
-        !is_renamed || is_upper(name) == is_upper(exposure.local.text(source))
+        !is_renamed
+            || is_upper(name) == is_upper(local) && name.ends_with('!') == local.ends_with('!')
     };
     let others = face
         .values
@@ -92,7 +94,7 @@ pub(super) fn imported_name(
     let names = face.types.keys().chain(others);
     closest(
         exposure.exported.text(source),
-        names.map(|&name| symbols.text(name)).filter(keeps_case),
+        names.map(|&name| symbols.text(name)).filter(keeps_kind),
     )
     .map(str::to_owned)
 }

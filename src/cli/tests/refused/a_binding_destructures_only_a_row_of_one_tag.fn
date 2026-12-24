@@ -1,3 +1,4 @@
+radius : [Circle(Nat), Square(Nat)] -> Nat
 radius(shape) -> (
   Circle(r) = shape
   r

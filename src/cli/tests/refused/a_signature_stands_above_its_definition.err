@@ -1,0 +1,9 @@
+error: the signature of `double` is below its definition
+ --> a_signature_stands_above_its_definition.fn:2:1
+  |
+1 | double(x) -> x + x
+  | ------ defined here
+2 | double : Nat -> Nat
+  | ^^^^^^
+  |
+  = help: move it directly above the definition

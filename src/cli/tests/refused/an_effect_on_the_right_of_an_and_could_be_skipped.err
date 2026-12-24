@@ -4,5 +4,5 @@ error: effect `read_all!` cannot run on the right side of `&` or `|`
 3 |   if args.is_empty() & host.stdin.read_all!() is Ok(_) return host.exit!(0)
   |                        ^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: this side runs only where the left does not decide
+  = note: on a `Bool`, this side runs only where the left does not decide
   = help: call it on the line above, and use its result here

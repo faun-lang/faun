@@ -1,0 +1,8 @@
+error: only some arms of this `is` close the `InputFile`
+ --> an_arm_after_a_guarded_one_may_hold_a_file.fn:4:24
+  |
+4 | size!(files, limit) -> files.open!("in.txt") is (
+  |                        ^^^^^^^^^^^^^^^^^^^^^ destructured here
+  |                        -------------------------- another arm leaves it open
+  |
+  = help: close it in every arm, or in none
