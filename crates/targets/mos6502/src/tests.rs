@@ -4,8 +4,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use faun_machine::ir::{
-    Binary, Builder, Class, Direction, FunctionId, Offset, Program, Relation, ValueId, Width,
+    Binary, Builder, Class, Direction, FunctionId, Offset, Program, Relation, Returns, ValueId,
+    Width,
 };
+use faun_machine::platform::WIDE_PRODUCT;
 use faun_machine::targets::Target;
 
 use crate::{Mos6502, T0, T1};
@@ -162,6 +164,62 @@ fn writes_a_loop_two_places_need_once_and_calls_it() {
     let thrice = word_products(3, cases);
     assert_eq!(copies(&thrice), [true], "three places call one copy");
     assert_eq!(shared::status(&thrice), 0);
+}
+
+/// How many words of `x` times each power of `y` up to `sites` the target's
+/// product of two 64-bit numbers gets wrong, over `cases`.
+fn wide_products(sites: usize, cases: &[(u64, u64)]) -> Program {
+    const WORDS: usize = 4;
+    let numbers = [Class::Word; 2 * WORDS];
+    let (mut program, main) = Program::new("main");
+    let returns = Returns::Values(&numbers[..WORDS]);
+    let multiply = program.external(WIDE_PRODUCT, &numbers, returns);
+    let powers = program.declare("powers", &numbers, &numbers[..WORDS]);
+    program.define(powers, |b, args| {
+        let (x, y) = args.split_at(WORDS);
+        let product = (0..sites).fold(x.to_vec(), |product, _| {
+            b.call(multiply, &[&product, y].concat())
+        });
+        b.ret(&product);
+    });
+    program.define(main, |b, _| {
+        let words = |b: &mut Builder, number: u64| {
+            [0, 16, 32, 48].map(|at| b.constant(Class::Word, number >> at & 0xFFFF))
+        };
+        let mut wrong = b.constant(Class::Word, 0);
+        for &(x, y) in cases {
+            let args = [words(b, x), words(b, y)].concat();
+            let expected = (0..sites).fold(x, |product, _| product.wrapping_mul(y));
+            let expected = words(b, expected);
+            for (word, expected) in b.call(powers, &args).into_iter().zip(expected) {
+                let differs = b.compare(Relation::Less, word, expected);
+                wrong = b.binary(Binary::Add, wrong, differs);
+                let differs = b.compare(Relation::Less, expected, word);
+                wrong = b.binary(Binary::Add, wrong, differs);
+            }
+        }
+        b.ret(&[wrong]);
+    });
+    program
+}
+
+#[test]
+fn multiplies_two_wide_numbers_in_one_routine() {
+    let cases = &[
+        (0, u64::MAX),
+        (1, u64::MAX),
+        (u64::MAX, u64::MAX),
+        (0x9e37_79b9_7f4a_7c15, 0xc6a4_a793_5bd1_e995),
+        (0x0000_0001_0000_0001, 0xFFFF_FFFF_0000_0100),
+    ];
+    let [once, thrice] = [1, 3].map(|sites| wide_products(sites, cases));
+    assert_eq!(shared::status(&once), 0);
+    assert_eq!(shared::status(&thrice), 0);
+    let grows = code(&thrice).len() - code(&once).len();
+    assert!(
+        grows < 200,
+        "two more products take {grows} bytes, so one copy"
+    );
 }
 
 /// How many of `cases` joining `low` with `high` shifted up by eight gets

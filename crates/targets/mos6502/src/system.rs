@@ -11,6 +11,7 @@
 use crate::lower::Site;
 use crate::nes::SHOW_FRAME;
 use crate::{ARGC, HOOK_READ, HOOK_WRITE};
+use faun_machine::platform::WIDE_PRODUCT;
 use faun_machine::targets::find_routine;
 
 /// What performs a system routine where a program calls it.
@@ -78,6 +79,7 @@ pub(crate) const SIM65: &Table = &[
     HEAP_BYTES,
     ("argument_count!", reads_arguments(argument_count)),
     ("argument_byte!", reads_arguments(argument_byte)),
+    PRODUCT,
 ];
 
 pub(crate) const NES: &Table = &[
@@ -89,6 +91,7 @@ pub(crate) const NES: &Table = &[
     ("peek!", performs(peek)),
     // Waits for the cartridge's routine to show the next frame.
     ("frame_shown!", performs(|site| site.call(SHOW_FRAME))),
+    PRODUCT,
 ];
 
 /// Ends the program with its status, by a jump to where the machine takes
@@ -100,6 +103,8 @@ const EXIT: (&str, Routine) = ("exit!", reads_a_byte(|site| site.exit()));
 /// which lowering splits.
 const HEAP_START: (&str, Routine) = ("heap_start", places_heap(|site| site.heap_start()));
 const HEAP_BYTES: (&str, Routine) = ("heap_bytes", places_heap(|site| site.heap_bytes()));
+
+const PRODUCT: (&str, Routine) = (WIDE_PRODUCT, performs(|site| site.wide_product()));
 
 /// The program asks the hook for its arguments as it starts, and keeps how
 /// many there are and where their addresses are.

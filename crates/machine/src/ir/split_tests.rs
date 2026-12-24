@@ -1031,11 +1031,11 @@ fn reads_byte_of_natural_without_its_words() {
     }
 }
 
-/// A product that takes more products of words than the target writes out
-/// comes from one routine, however many there are. Two 32-bit numbers take
-/// four, and a target without a limit writes out every product.
+/// A 64-bit product that takes more products of words than are written out is
+/// the target's to perform. Two 32-bit numbers take four, and without a limit
+/// every product is written out.
 #[test]
-fn multiplies_in_one_routine_beyond_what_is_written_out() {
+fn leaves_wide_products_to_the_target_beyond_what_is_written_out() {
     let (wide, half) = (Class::fixed(64), Class::fixed(32));
     let powers = |products: usize| {
         program(&[half, half], &[wide], |b, args| {

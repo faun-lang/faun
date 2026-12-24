@@ -32,8 +32,7 @@
 //! by the base for each. Where code is scarce, as on the 6502, the test
 //! costs more room than its time is worth.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::cell::{OnceCell, RefCell};
 
 use super::{BufferMove, BufferPosition, BufferSlice};
 use num_bigint::BigUint;
@@ -43,9 +42,10 @@ use barb::index::append_range;
 use super::digits::{CarriedDigit, WideProduct, add_carry, mul_halves, sub_borrow};
 use super::rewrite::{self, Declarations, Rebuild};
 use super::{
-    Binary, Builder, Class, Direction, Exit, FunctionId, Op, Program, Range, Relation, ShapeId,
-    Terminator, ValueId,
+    Binary, Builder, Class, Direction, Exit, FunctionId, Op, Program, Range, Relation, Returns,
+    ShapeId, Terminator, ValueId,
 };
+use crate::platform::WIDE_PRODUCT;
 
 const W: Class = Class::Word;
 
@@ -69,9 +69,9 @@ pub fn split(source: &Program, word_bits: u16, widest_bits: u16) -> Program {
 }
 
 /// As [`split`], converting a small natural by its low word alone only
-/// where `quick`: that saves time and costs code. A product that takes more
-/// than `written_products` products of words, where there is such a number,
-/// calls a routine.
+/// where `quick`: that saves time and costs code. A 64-bit product that takes
+/// more than `written_products` products of words, where there is such a
+/// number, calls the target's routine.
 pub(crate) fn split_owned(
     source: Program,
     word_bits: u16,
@@ -123,7 +123,7 @@ fn words_of(
         naturals: vec![None; source.values_count()],
         narrowed_only: narrowed_only(source, widths),
         written_products,
-        products: RefCell::default(),
+        product: OnceCell::new(),
         yields: Vec::new(),
         loops: Vec::new(),
         returns: Vec::new(),
@@ -295,11 +295,10 @@ fn declarations(source: &Program, widths: Widths) -> Declarations {
             .unzip();
         function.params = append_range(&mut declared.signature, &classes);
         function.parameters = append_range(&mut declared.parameters, &names);
-        if let super::Returns::Values(returns) = function.returns {
+        if let Returns::Values(returns) = function.returns {
             let returns = source.signature(returns);
             let returns = widths.expanded(returns);
-            function.returns =
-                super::Returns::Values(append_range(&mut declared.signature, &returns));
+            function.returns = Returns::Values(append_range(&mut declared.signature, &returns));
         }
     }
     declared
@@ -324,8 +323,8 @@ struct Split {
     narrowed_only: Vec<bool>,
     /// See [`Tuning::written_products`](crate::targets::Tuning).
     written_products: Option<usize>,
-    /// The routine for a product of each number of words that calls one.
-    products: RefCell<BTreeMap<usize, FunctionId>>,
+    /// The target's [`WIDE_PRODUCT`], where a product calls it.
+    product: OnceCell<FunctionId>,
     /// The classes each enclosing `if`'s arms yield, innermost last.
     yields: Vec<Vec<Class>>,
     /// The classes each enclosing loop continues and breaks with.
@@ -951,8 +950,8 @@ impl Split {
     }
 
     /// The low `x.len()` words of `x * y`: written where it is needed, or
-    /// from one routine for each width where it takes more products of words
-    /// than the target writes out.
+    /// from the target's routine for 64 bits where it takes more products of
+    /// words than the target writes out.
     fn product(&self, b: &mut Builder, x: &[ValueId], y: &[ValueId]) -> Vec<ValueId> {
         let n = x.len();
         let [x_words, y_words] = [x, y].map(|words| {
@@ -960,19 +959,15 @@ impl Split {
             set.map_or(0, |last| last + 1)
         });
         let products: usize = (0..x_words).map(|at| y_words.min(n - at)).sum();
-        if self.written_products.is_none_or(|most| products <= most) {
+        let called = n * usize::from(self.word_bits()) == 64
+            && self.written_products.is_some_and(|most| products > most);
+        if !called {
             return self.written_product(b, x, y);
         }
-        let known = self.products.borrow().get(&n).copied();
-        let routine = known.unwrap_or_else(|| {
-            let routine =
-                b.define_routine("wide.product", &vec![W; 2 * n], &vec![W; n], |b, args| {
-                    let product = self.written_product(b, &args[..n], &args[n..]);
-                    b.ret(&product);
-                });
-            self.products.borrow_mut().insert(n, routine);
-            routine
-        });
+        let words = vec![W; 2 * n];
+        let routine = *self
+            .product
+            .get_or_init(|| b.external(WIDE_PRODUCT, &words, Returns::Values(&words[..n])));
         b.call(routine, &[x, y].concat())
     }
 

@@ -1200,6 +1200,8 @@ enum Routine {
     Product,
     /// A word's quotient and remainder by another.
     Quotient,
+    /// Two numbers of 64 bits into one.
+    WideProduct,
 }
 
 impl Routine {
@@ -1208,6 +1210,7 @@ impl Routine {
         Self::BytesProduct,
         Self::Product,
         Self::Quotient,
+        Self::WideProduct,
     ];
 
     const fn index(self) -> usize {
@@ -1216,11 +1219,12 @@ impl Routine {
             Self::BytesProduct => 1,
             Self::Product => 2,
             Self::Quotient => 3,
+            Self::WideProduct => 4,
         }
     }
 }
 
-const ROUTINE_KINDS: usize = 4;
+const ROUTINE_KINDS: usize = 5;
 
 /// Where each [`Routine`] is written. A round counts the places that need
 /// each, and the next writes as called each that two or more places need.
@@ -5215,6 +5219,10 @@ impl Lowering<'_> {
         let target = self.starts[function.index()];
         self.asm.jsr(target);
         self.reach_frame();
+        self.take_results(results);
+    }
+
+    fn take_results(&mut self, results: &[ValueId]) {
         for (index, &result) in results.iter().enumerate() {
             let index = u8::try_from(index).expect("a few results");
             assert!(index < RESULT_COUNT, "at most four results");
@@ -6049,6 +6057,7 @@ impl Lowering<'_> {
             Routine::BytesProduct => self.bytes_product(),
             Routine::Product => self.multiply(),
             Routine::Quotient => self.divide(),
+            Routine::WideProduct => self.multiply_wide(),
         }
     }
 
@@ -6087,6 +6096,38 @@ impl Lowering<'_> {
         self.asm.bind(skip);
         self.asm.asl_zp(T0);
         self.asm.rol_zp(T0 + 1);
+        self.asm.dex();
+        self.asm.branch(Cc::NotEqual, head);
+    }
+
+    /// The low 64 bits of the product of the numbers in the first and the
+    /// next four argument pairs, in the result pairs. From the multiplier's
+    /// top bit down, the product so far is doubled, and the multiplicand
+    /// added where the bit is set. This leaves the multiplier zero.
+    fn multiply_wide(&mut self) {
+        const BYTES: u8 = 8;
+        const MULTIPLIER: u8 = ARGS + BYTES;
+        for at in 0..BYTES {
+            self.asm.copy_byte(ByteOperand::Imm(0), R0 + at);
+        }
+        self.asm.ldx_imm(8 * BYTES);
+        let head = self.asm.label();
+        let skip = self.asm.label();
+        self.asm.bind_reentered(head);
+        for number in [R0, MULTIPLIER] {
+            self.asm.asl_zp(number);
+            for at in 1..BYTES {
+                self.asm.rol_zp(number + at);
+            }
+        }
+        self.asm.branch(Cc::NoCarry, skip);
+        self.asm.clc();
+        for at in 0..BYTES {
+            self.asm.lda_zp(R0 + at);
+            self.asm.adc_zp(ARGS + at);
+            self.asm.sta_zp(R0 + at);
+        }
+        self.asm.bind(skip);
         self.asm.dex();
         self.asm.branch(Cc::NotEqual, head);
     }
@@ -6805,6 +6846,15 @@ impl Site<'_, '_> {
     pub(crate) fn stream(&mut self, hook: u16) {
         let result = self.result();
         self.lowering.stream(self.operands, hook, result);
+    }
+
+    /// The results are the words of the product of two numbers, each its
+    /// words, the lowest first.
+    pub(crate) fn wide_product(&mut self) {
+        let lowering = &mut *self.lowering;
+        lowering.pass(self.operands);
+        lowering.routine(Routine::WideProduct);
+        lowering.take_results(self.results);
     }
 
     pub(crate) fn open(&mut self) {

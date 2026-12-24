@@ -302,6 +302,15 @@ impl Builder<'_> {
         routine
     }
 
+    pub(super) fn external(
+        &mut self,
+        name: &str,
+        params: &[Class],
+        returns: super::Returns<&[Class]>,
+    ) -> FunctionId {
+        self.program.external(name, params, returns)
+    }
+
     pub(super) fn mark_bounded_copy(&mut self, routine: FunctionId) {
         self.program.functions[routine].contract.bounded_copy = true;
     }

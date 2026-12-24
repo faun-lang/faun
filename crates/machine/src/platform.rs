@@ -189,6 +189,12 @@ pub enum Fused {
     Detected,
 }
 
+/// The low 64 bits of the product of two 64-bit numbers. A target holding
+/// neither in one value is passed each as its words, the lowest first, and
+/// returns the product so. See
+/// [`Tuning::written_products`](crate::targets::Tuning::written_products).
+pub const WIDE_PRODUCT: &str = "wide.product";
+
 /// Whether the processor running the program has a fused multiply-add:
 /// the same answer for the whole run.
 pub const FMA_AVAILABLE: &str = "fma_available";
@@ -291,6 +297,7 @@ impl Routines {
         let word = Parameter::Scalar(Class::Word);
         let a_word = Returns::Value(Class::Word);
         let an_address = Returns::Value(Class::Address);
+        let wide = Parameter::Scalar(Class::fixed(64));
         let runs = crate::ir::natural::Run::ALL.map(|run| {
             // A digit routine returns the carry from its last digit.
             Routine::new(run.name(), &run.params().map(Parameter::Scalar), a_word)
@@ -301,6 +308,7 @@ impl Routines {
             // A target that owns its memory answers these two in its place.
             Routine::new("heap_start", &[], an_address),
             Routine::new("heap_bytes", &[], a_word),
+            Routine::new(WIDE_PRODUCT, &[wide; 2], Returns::Value(Class::fixed(64))),
         ]
         .into_iter()
         .chain(memory::MemoryRoutine::ALL.map(memory::MemoryRoutine::routine));

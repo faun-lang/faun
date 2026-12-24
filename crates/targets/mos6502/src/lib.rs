@@ -135,7 +135,8 @@ impl Target for Mos6502 {
             software_division: true,
             joined_reads: 16,
             // The product of two 32-bit numbers takes four. A 64-bit one
-            // takes ten, over a thousand bytes each time it is written.
+            // takes ten, over a thousand bytes each time it is written, and
+            // more than twice as long as the routine.
             written_products: Some(4),
             ..Tuning::default()
         }

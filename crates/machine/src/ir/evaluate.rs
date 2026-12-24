@@ -6,6 +6,7 @@ use super::{
     Binary, Class, Definition, Direction, Exit, FunctionId, Offset, Op, Origin, Program, Range,
     RegionId, Relation, Returns, Terminator, ValueId, Width,
 };
+use crate::platform::WIDE_PRODUCT;
 use crate::platform::memory::MemoryRoutine;
 use num_bigint::BigUint;
 use number::Number;
@@ -1533,6 +1534,7 @@ impl<H: Host> Machine<'_, H> {
             Some(Own::HeapStart) => vec![Number::from(self.owned_heap()?)],
             Some(Own::HeapBytes) => vec![Number::from(OWNED_HEAP_BYTES)],
             Some(Own::Digits(run)) => vec![Number::from(self.digit_run(run, args)?)],
+            Some(Own::WideProduct) => self.wide_product(args),
             None => {
                 let args: Vec<BigUint> = args.iter().map(Number::to_big).collect();
                 self.memory.fuel = self.config.fuel;
@@ -1563,14 +1565,16 @@ enum Own {
     HeapStart,
     HeapBytes,
     Digits(Run),
+    WideProduct,
 }
 
 /// The interpreter's table of the routines it performs itself, beside those
 /// [`MemoryRoutine`] and [`Run`] name.
-const OWN: [(&str, Own); 3] = [
+const OWN: [(&str, Own); 4] = [
     ("grow", Own::Grow),
     ("heap_start", Own::HeapStart),
     ("heap_bytes", Own::HeapBytes),
+    (WIDE_PRODUCT, Own::WideProduct),
 ];
 
 impl Own {
@@ -1597,6 +1601,21 @@ impl<H: Host> Machine<'_, H> {
         let start = self.memory.grow(bytes)?;
         self.owned_heap = Some(start);
         Ok(start)
+    }
+
+    /// The words of the low half of the product of two numbers in words.
+    fn wide_product(&self, args: &[Number]) -> Vec<Number> {
+        let bits = self.config.word_bits;
+        let joined = |words: &[Number]| {
+            let joined = words.iter().rev();
+            joined.fold(BigUint::ZERO, |high, low| (high << bits) + low.to_big())
+        };
+        let (x, y) = args.split_at(args.len() / 2);
+        let product = joined(x) * joined(y);
+        let word = (BigUint::from(1u8) << bits) - 1u8;
+        (0..x.len())
+            .map(|at| Number::from(&((&product >> (at * usize::from(bits))) & &word)))
+            .collect()
     }
 
     /// Overlapping runs observe each digit write before reading the next digit.
