@@ -40,6 +40,7 @@ export {
   Queue,
   WatchedStopRequests,
   input,
+  read_in_line!,
   output,
   errors,
   number,
@@ -86,6 +87,10 @@ export {
 
 input : Stream
 input = Stream(0)
+
+# Reads onto `bytes` without passing a line's end, which takes a byte at a time.
+read_in_line! : List(U8) => (List(U8), Nat)
+read_in_line!(bytes) -> input.read!(bytes, 1)
 
 output : Stream
 output = Stream(1)

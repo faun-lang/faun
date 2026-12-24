@@ -1,7 +1,9 @@
 //! Reading standard input through a reader or whole. Lines match
 //! `Str.lines`, wherever the reads cut them.
 
-use crate::support::{Exited, Package, run_counting_calls, run_file};
+use crate::support::{
+    Exited, MACHINES, Package, faun, run_counting_calls, run_file, runs_with_baseline,
+};
 
 /// Each line, between `|`s, and then how many there were.
 const LINES: &str = r#"import faun.host {Host, Reader}
@@ -83,6 +85,86 @@ fn chunk_limit_only_bounds_new_reads() {
     );
     let Exited { status, written } = run_file(&package.entry(), b"v1header\npayload");
     assert_eq!((status, written.as_str()), (0, ""));
+}
+
+/// `read_line!` takes nothing after the line, so no other read misses a byte.
+#[test]
+fn line_read_leaves_the_rest_to_any_read() {
+    let package = Package::new(
+        "read-line-then-others",
+        r#"import faun.host {Reader}
+
+        main!(host) -> (
+          first = host.stdin.read_line!()
+          (reader, second) = Reader.new(host.stdin).next_chunk!(4)
+          (_, unread) = reader.to_parts()
+          third = host.stdin.read_line!()
+          rest = host.stdin.read_text!()
+          ended = host.stdin.read_line!()
+          host.println!("${first} ${second} ${unread}")
+          host.println!("${third} ${rest} ${ended}")
+          host.exit!(0)
+        )"#,
+    );
+    let Exited { status, written } = run_file(
+        &package.entry(),
+        "é\r\n1\n2\nthree\nfour\n\nfive".as_bytes(),
+    );
+    assert_eq!(
+        (status, written.as_str()),
+        (
+            0,
+            "Ok(Line(\"é\")) Ok(Data([49, 10, 50, 10])) []\n\
+             Ok(Line(\"three\")) Ok(\"four\\n\\nfive\") Ok(End)\n"
+        )
+    );
+}
+
+/// Lines end where `Str.lines` ends them, and a line that is not text is
+/// passed over.
+#[test]
+fn lines_read_one_at_a_time_on_every_machine() {
+    let package = Package::new(
+        "read-line",
+        r#"import faun.host {Host}
+
+        main!(host) -> (
+          show_each!(host)
+          host.exit!(0)
+        )
+
+        show_each! : Host => {}
+        show_each!(host) -> host.stdin.read_line!() is (
+          Ok(Line(line)) then (
+            host.print!("|${line}")
+            show_each!(host)
+          )
+          Error(NotUtf8) then (
+            host.print!("|?")
+            show_each!(host)
+          )
+          _ then host.println!("|")
+        )"#,
+    );
+    let cases: [(&[u8], &str); 6] = [
+        (b"", "|\n"),
+        (b"a", "|a|\n"),
+        (b"a\r\nb\n", "|a|b|\n"),
+        (b"\n\r\n\n", "||||\n"),
+        (b"a\rb\nc\r", "|a\rb|c\r|\n"),
+        (b"a\n\xff\nb\n\xc3", "|a|?|b|?|\n"),
+    ];
+    for run in runs_with_baseline(&MACHINES) {
+        for (input, expected) in cases {
+            let ran = faun(&run, &package.entry(), &[], input);
+            assert_eq!(
+                (ran.status, ran.stdout.as_str()),
+                (Some(0), expected),
+                "{run:?} {input:?}: {}",
+                ran.stderr
+            );
+        }
+    }
 }
 
 /// Whole input from a file that says its size is read in two reads: one

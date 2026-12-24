@@ -52,6 +52,14 @@ The NES has a picture and a controller, and the board has pins and a timer.
   and always before a read that may wait, so a person or another program can
   answer each line. `fold_lines!` writes nothing, and `each_line!` runs any
   effect.
+- `Stdin.read_line!` is for a question to a person. It takes nothing after the
+  line, so there is no buffer to keep and any other read can follow. A buffer
+  would be a trap: a program that drops its `Reader` between questions works at
+  a terminal, which returns a line to a read, and loses lines from a pipe.
+- The price is a read for each byte, 2 s for 10 MB from a pipe on Linux where a
+  `Reader` takes 10 ms. Only `Stdin` has the method, since nobody types into a
+  file or a socket. A Windows console is read a typed line at a time, as a read
+  of one byte cannot return a character of several.
 - `Reader` is for input that is not all lines, such as a header and a body.
 - Join a read to a list with `concat`. The compiler reads into the list's
   own storage where nothing else holds it, and `faun emit storage
