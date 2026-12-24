@@ -1,0 +1,24 @@
+limit = 8
+
+right_of_or : Result(Nat, [Gone]) -> Bool
+right_of_or(r) -> r is Ok(limit) | limit > 8
+
+in_the_then : (Result(Nat, [Gone]), Bool) -> Nat
+in_the_then(r, ready) -> if r is Ok(limit) | ready then limit else 0
+
+negated : Result(Nat, [Gone]) -> Nat
+negated(r) -> if !(r is Ok(limit)) then 0 else limit
+
+below_a_line : Result(Nat, [Gone]) -> Nat
+below_a_line(r) -> (
+  if !(r is Ok(limit)) return 0
+  limit
+)
+
+in_an_argument : Result(Nat, [Gone]) -> Bool
+in_an_argument(r) -> (r is Ok(limit)).and(limit > 8)
+
+no_name_outside : Result(Nat, [Gone]) -> Bool
+no_name_outside(r) -> r is Ok(v) | v.is_zero()
+
+main!(host) -> host.exit!(0)

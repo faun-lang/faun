@@ -46,6 +46,16 @@ test is known to have passed: along `&`, in the `then`, in a clause after its
 guard, and below an `else return` line. Alternatives take parentheses, `x is
 (A | B)`.
 
+**A name whose test might have failed is an error,** even where a definition
+has that name. So in `r is Ok(limit) | limit > 8` the second `limit` is never
+the constant, whether the test is on one side of `|`, after `!` or in an
+argument. This holds to the end of the line or branch, and for a test in a
+condition, for all that the condition decides: the `then`, the `else` and the
+lines below a leaving line.
+
+A test along the `&`s of a condition has failed or is not needed in the
+`else`, so there, as after the `if`, the name is again the definition's.
+
 `value is ( … )` chooses among arms:
 
 ```ruby

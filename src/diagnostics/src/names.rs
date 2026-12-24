@@ -88,6 +88,8 @@ pub enum NameError {
     UntestedName {
         name: String,
         place: HiddenPlace,
+        /// Whether the name means something outside the test.
+        has_outer: bool,
     },
     CalledValue {
         written: String,
@@ -451,10 +453,22 @@ impl From<NameError> for Message {
                     ))
                     .help("rename the binding, or the type variable")
             }
-            E::UntestedName { name, place } => {
-                let error = Self::new(format!("`{name}` is not in scope here"))
-                    .label(format!("the test that binds `{name}` might not succeed here"));
-                place.explain(error)
+            E::UntestedName {
+                name,
+                place,
+                has_outer,
+            } => {
+                let error = place.explain(
+                    Self::new(format!("`{name}` is not in scope here"))
+                        .label(format!("the test that binds `{name}` might not succeed here")),
+                );
+                if has_outer {
+                    error.help(format!(
+                        "to read the `{name}` from outside the test, give the one in the test another name"
+                    ))
+                } else {
+                    error
+                }
             }
             E::CalledValue { written } => {
                 value_called(&written)

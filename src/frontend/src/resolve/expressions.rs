@@ -386,17 +386,8 @@ impl ClauseResolver<'_> {
                 h::ExprKind::Unary(operator, Box::new(self.expr(value)?))
             }
             s::ExprKind::Try(value) => h::ExprKind::Try(Box::new(self.expr(value)?)),
-            // Only the true branch sees the condition's bindings.
             s::ExprKind::If { condition, yes, no } => {
-                let before = self.locals.clone();
-                let condition = self.condition(condition);
-                let yes = condition.and_then(|condition| Ok((condition, self.body(yes, &before)?)));
-                self.hide(&before, HiddenPlace::If);
-                self.locals.clone_from(&before);
-                let no = yes.and_then(|yes| Ok((yes, self.expr(no)?)));
-                self.locals.clone_from(&before);
-                let ((condition, yes), no) = no?;
-                h::ExprKind::If(Box::new(condition), Box::new(yes), Box::new(no))
+                self.apart(|resolver| resolver.choice(condition, yes, no))?
             }
             s::ExprKind::Return(value) => h::ExprKind::Return(Box::new(self.expr(value)?)),
             s::ExprKind::Match(value, arms) => {
@@ -462,8 +453,38 @@ impl ClauseResolver<'_> {
         })
     }
 
+    /// Only the true branch sees the condition's bindings.
+    fn choice(
+        &mut self,
+        condition: s::ExprId,
+        yes: s::ExprId,
+        no: s::ExprId,
+    ) -> Result<h::ExprKind, PassError> {
+        let before = self.locals.clone();
+        let condition = self.condition(condition);
+        let yes = condition.and_then(|condition| {
+            let yes = self.apart(|resolver| resolver.body(yes, &before))?;
+            Ok((condition, yes))
+        });
+        self.hide(&before, HiddenPlace::If);
+        self.locals.clone_from(&before);
+        let no = yes.and_then(|yes| Ok((yes, self.expr(no)?)));
+        self.locals = before;
+        let ((condition, yes), no) = no?;
+        Ok(h::ExprKind::If(
+            Box::new(condition),
+            Box::new(yes),
+            Box::new(no),
+        ))
+    }
+
     pub(super) fn name(&mut self, name: s::Name) -> Result<h::ExprKind, PassError> {
         let spelling = self.symbols.intern(name.text(self.source));
+        if self.is_untested(spelling)
+            && let Some(&place) = self.hidden.get(&spelling)
+        {
+            return Err(self.untested_name(name, spelling, place));
+        }
         if let Some(&local) = self.locals.get(&spelling) {
             if self.lambdas.contains_key(&local) {
                 self.read_local(local, name.0);
@@ -513,19 +534,7 @@ impl ClauseResolver<'_> {
             return Ok(h::ExprKind::Tag(spelling));
         }
         if let Some(&place) = self.hidden.get(&spelling) {
-            let place = if self.hidden_in_arguments.contains(&spelling) {
-                HiddenPlace::Arguments
-            } else {
-                place
-            };
-            return Err(error(
-                self.module,
-                name.0,
-                NameError::UntestedName {
-                    name: name.text(self.source).to_owned(),
-                    place,
-                },
-            ));
+            return Err(self.untested_name(name, spelling, place));
         }
         let shown = name.text(self.source).to_owned();
         let problem = if self.scope.names.modules.contains_key(&spelling) {
@@ -544,6 +553,29 @@ impl ClauseResolver<'_> {
             self.unknown_name(name)
         };
         Ok(self.report_unknown(name, problem))
+    }
+
+    /// `place` is what the name last went out of scope with.
+    fn untested_name(&self, name: s::Name, spelling: Symbol, place: HiddenPlace) -> PassError {
+        let place = if self.hidden_in_arguments.contains(&spelling) {
+            HiddenPlace::Arguments
+        } else {
+            place
+        };
+        let has_outer = self.locals.contains_key(&spelling)
+            || self.scope.names.values.contains_key(&spelling)
+            || self
+                .methods
+                .is_some_and(|own| own.methods.contains_key(&spelling));
+        error(
+            self.module,
+            name.0,
+            NameError::UntestedName {
+                name: name.text(self.source).to_owned(),
+                place,
+                has_outer,
+            },
+        )
     }
 
     fn report_unknown(&mut self, name: s::Name, problem: PassError) -> h::ExprKind {
@@ -685,7 +717,9 @@ impl ClauseResolver<'_> {
         let Some(spelling) = self.symbols.find(text) else {
             return Some(name);
         };
-        let named = self.locals.contains_key(&spelling)
+        let is_hidden = self.hidden.contains_key(&spelling) && !self.type_variables.contains(text);
+        let named = is_hidden
+            || self.locals.contains_key(&spelling)
             || self.scope.names.values.contains_key(&spelling)
             || self
                 .methods

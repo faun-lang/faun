@@ -1358,6 +1358,7 @@ fn resolve_branch(
         alternatives: PatternAlternatives::Outside,
         hidden: HashMap::default(),
         tested: Vec::new(),
+        untested: HashSet::default(),
         hidden_in_arguments: Vec::new(),
         named_call: None,
         splice: None,
@@ -1549,6 +1550,8 @@ struct ClauseResolver<'a> {
     /// The names that a test bound, and what they went out of scope with.
     hidden: HashMap<Symbol, HiddenPlace>,
     tested: Vec<Symbol>,
+    /// The names that a test bound where it is not known to have succeeded.
+    untested: HashSet<Symbol>,
     /// A test in one argument cannot introduce a local into another argument.
     hidden_in_arguments: Vec<Symbol>,
     /// The call whose function is being resolved.
