@@ -842,7 +842,7 @@ main!(host) -> (
   amount = width * height
   start = List.repeat(U8.wrap(count), amount)
   other = List.repeat(U8.wrap(count + 1), amount)
-  (image, _) = rounds.times((image, other), |(a, b)| (
+  (image, _) = rounds.times((start, other), |(a, b)| (
     b = next(a, b, width, height)
     (next(b, a, width, height), {backedge})
   ))
