@@ -1,0 +1,7 @@
+digits : (U8, Result(U8, [Gone])) -> Nat
+digits(first, second) -> (first, second) is (
+  ('0'..'9', Ok('0'..'9')) then 2
+  ('0'..'9', _) then 1
+  ('0'..'9', Ok(_)) then 3
+  _ then 0
+)

@@ -137,10 +137,14 @@ r is Ok(n) & m is Ok(==n)       # `==n` compares with the `n` before it
 ## Coverage
 
 Clauses and arms must cover every value, and the error shows one that is
-missed. A clause that can never run is an error too.
+missed. A clause or an arm that the unguarded ones above it leave nothing is an
+error too.
 
 - **A guard covers nothing,** and neither does a range, a string or `==name`.
   The recourse is an `else` or a last `_`.
+- **A number, a string or a range is held against one pattern above it at a
+  time.** `5` or `3..7` below `0..9` cannot run. `3..7` below `0..4` and `5..9`
+  is accepted, and so is a repeated `==name` or alternative.
 - **A tag row destructured with no catch-all is closed,** so a caller cannot
   pass a tag nothing matches.
 - **A case with no values is never missing:** `Ok(v) = r` is a binding where

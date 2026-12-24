@@ -20,7 +20,7 @@
 use crate::literal::Sign;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use num_bigint::BigUint;
+use num_bigint::{BigInt, BigUint};
 
 use crate::ast::Span;
 use crate::blessed::PreludeIds;
@@ -275,8 +275,8 @@ enum Pattern {
     /// Constructor coverage needs the column's type before interpreting a
     /// numeral.
     Number(BigUint, Sign),
-    /// A range covers no constructor wholly.
-    Range,
+    /// A range covers no constructor wholly. An end left out is open.
+    Range(Option<BigInt>, Option<BigInt>),
     /// A string covers only itself.
     Text(Vec<u8>),
     /// The fields are ordered by name. Omitted fields match any value.
@@ -286,6 +286,8 @@ enum Pattern {
     List(Vec<Self>),
     /// A list that begins with the first elements and ends with the others.
     Open(Vec<Self>, Vec<Self>),
+    /// Some values, not known which.
+    Partial,
 }
 
 impl Pattern {
@@ -304,9 +306,33 @@ impl Pattern {
                 end.append(&mut last);
                 Self::Open(first, end)
             }
-            _ => Self::Range,
+            _ => Self::Partial,
         }
     }
+
+    /// Whether this matches all that a number, a range or a string does.
+    fn includes(&self, scalar: &Self) -> bool {
+        let Self::Range(start, end) = self else {
+            return *self == Self::Wild || self == scalar;
+        };
+        let (first, last) = match scalar {
+            Self::Number(magnitude, sign) => {
+                let number = Some(signed(magnitude, *sign));
+                (number.clone(), number)
+            }
+            Self::Range(first, last) => (first.clone(), last.clone()),
+            _ => return false,
+        };
+        (start.is_none() || (first.is_some() && *start <= first))
+            && end
+                .as_ref()
+                .is_none_or(|end| last.is_some_and(|last| last <= *end))
+    }
+}
+
+fn signed(magnitude: &BigUint, sign: Sign) -> BigInt {
+    let number = BigInt::from(magnitude.clone());
+    if sign.is_negative() { -number } else { number }
 }
 
 struct Coverage<'a> {
@@ -400,7 +426,13 @@ impl<'a> Coverage<'a> {
             t::Pattern::Number {
                 magnitude, sign, ..
             } => Pattern::Number(magnitude.clone(), *sign),
-            t::Pattern::Range(_, _) => Pattern::Range,
+            t::Pattern::Range(start, end) => {
+                let [start, end] = [start, end].map(|end| {
+                    end.as_ref()
+                        .map(|bound| signed(&bound.magnitude, bound.sign))
+                });
+                Pattern::Range(start, end)
+            }
             t::Pattern::String(bytes) => Pattern::Text(bytes.clone()),
             t::Pattern::List(first, rest) => {
                 let rest = rest
@@ -498,7 +530,7 @@ impl<'a> Coverage<'a> {
     fn as_constructor(&self, head: &Pattern, owner: Symbol) -> Option<Pattern> {
         match head {
             Pattern::Number(magnitude, sign) => self.numeral(magnitude, *sign, owner),
-            Pattern::Range | Pattern::Text(_) => None,
+            Pattern::Range(..) | Pattern::Partial | Pattern::Text(_) => None,
             other => Some(other.clone()),
         }
     }
@@ -578,8 +610,9 @@ impl Coverage<'_> {
         None
     }
 
-    /// Whether `row` matches a value that no row of `earlier` does. A range is
-    /// read as matching anything, so it is never wrongly called unreachable.
+    /// Whether `row` matches a value that no row of `earlier` does. A number, a
+    /// range or a string is held against each earlier one apart, so a range
+    /// that only several of them cover together is taken for useful.
     fn is_useful(&self, earlier: &[Vec<Pattern>], row: &[Pattern], columns: &[Column]) -> bool {
         if earlier.iter().any(|row| matches_everything(row)) {
             return false;
@@ -587,16 +620,24 @@ impl Coverage<'_> {
         let Some(head) = row.first() else {
             return true;
         };
-        if *head == Pattern::Range {
-            let mut widened = row.to_vec();
-            widened[0] = Pattern::Wild;
-            return self.is_useful(earlier, &widened, columns);
+        if matches!(
+            head,
+            Pattern::Number(..) | Pattern::Range(..) | Pattern::Text(_)
+        ) {
+            let rest = after(earlier, |found| found.includes(head));
+            if !self.is_useful(&rest, &row[1..], &columns[1..]) {
+                return false;
+            }
         }
-        if matches!(head, Pattern::Number(..) | Pattern::Text(_)) {
-            let rest = after(earlier, |found| {
-                matches!(found, Pattern::Wild) || found == head
-            });
-            return self.is_useful(&rest, &row[1..], &columns[1..]);
+        match head {
+            Pattern::Number(..) | Pattern::Text(_) => return true,
+            // Constructors may cover it together, as `0` and `Succ(_)` do.
+            Pattern::Range(..) | Pattern::Partial => {
+                let mut widened = row.to_vec();
+                widened[0] = Pattern::Wild;
+                return self.is_useful(earlier, &widened, columns);
+            }
+            _ => {}
         }
         let heads: Vec<_> = earlier.iter().map(|row| &row[0]).chain([head]).collect();
         let shapes = self.shapes(&heads, &columns[0]);
@@ -648,7 +689,11 @@ impl Coverage<'_> {
                 Pattern::Tuple(members) => Some(vec![Shape::Tuple(members.len())]),
                 Pattern::Record(_) => Some(vec![Shape::Record(self.field_names(heads, column))]),
                 Pattern::List(_) | Pattern::Open(..) => Some(list_shapes(heads)),
-                Pattern::Wild | Pattern::Number(..) | Pattern::Range | Pattern::Text(_) => None,
+                Pattern::Wild
+                | Pattern::Number(..)
+                | Pattern::Range(..)
+                | Pattern::Partial
+                | Pattern::Text(_) => None,
             })
             .unwrap_or_default()
     }

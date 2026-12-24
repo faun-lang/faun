@@ -278,9 +278,11 @@ impl Coverage<'_> {
 
     fn render(&self, pattern: &Pattern, symbols: &Symbols) -> String {
         match pattern {
-            Pattern::Wild | Pattern::Range | Pattern::Text(_) | Pattern::Number(..) => {
-                "_".to_owned()
-            }
+            Pattern::Wild
+            | Pattern::Range(..)
+            | Pattern::Partial
+            | Pattern::Text(_)
+            | Pattern::Number(..) => "_".to_owned(),
             _ if let Some(number) = self.number(pattern) => number.to_string(),
             Pattern::Constructor(name, fields) | Pattern::Tag(name, fields)
                 if fields.is_empty() =>
