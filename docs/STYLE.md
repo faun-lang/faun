@@ -157,9 +157,10 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
 
 ### Error tags
 
-**Name the cause.** Read the tag inside `Error(TooBig)`. Leave out the
-operation and the word `Error`. Use the same tag and payload for the same
-cause across modules. List only failures the operation can report.
+**Name the cause.** A library returns a tagged failure such as `Error(TooBig)`.
+Omit the operation and the word `Error` from the tag. Use the same tag and
+payload for the same cause across modules. List only failures the operation
+can report. Turn tags into messages when the program reports them.
 
 | Tag           | When to use it                                               |
 | ------------- | ------------------------------------------------------------ |
@@ -167,6 +168,17 @@ cause across modules. List only failures the operation can report.
 | `Empty`       | An operation such as `first` needs at least one element.     |
 | `OutOfBounds` | A position is outside the valid range.                       |
 | `Malformed`   | Input violates a format rule, as in a path with a zero byte. |
+
+**Choose the tag by what the caller asked for.** The same empty list can
+give three different errors.
+
+```ruby
+names : List(Str)
+names = []
+expect names.find(|name| name == "Ada") == Error(Missing)
+expect names.min_on(Str.size) == Error(Empty)
+expect names.get(0) == Error(OutOfBounds)
+```
 
 Use `Not` for a failed property (`NotAscii`, `NotUtf8`, `NotFinite`) and
 `No` for an unavailable resource (`NoSpace`, `NoEntropy`). Keep
