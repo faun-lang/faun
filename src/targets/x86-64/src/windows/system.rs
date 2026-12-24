@@ -274,6 +274,9 @@ pub(crate) const ROUTINES: Routines = &[
     ("size!", size),
     ("read_console!", read_console),
     ("command_unit!", command_unit),
+    ("copy_environment!", copy_environment),
+    ("environment_unit!", environment_unit),
+    ("release!", free_environment),
     ("random!", random),
     ("clock!", clock),
     ("sleep!", sleep),
@@ -296,6 +299,21 @@ fn call(builder: &mut Builder, import: Import, args: &[VReg]) -> VReg {
 fn command_unit(builder: &mut Builder, args: &[VReg]) -> VReg {
     let line = call(builder, Import::GetCommandLineW, &[]);
     builder.load_indexed(Width::Bits16, line, args[0], 1)
+}
+
+/// The address of a new copy of the environment, or zero where there is no
+/// memory for one.
+fn copy_environment(builder: &mut Builder, _: &[VReg]) -> VReg {
+    call(builder, Import::GetEnvironmentStringsW, &[])
+}
+
+/// The 16-bit unit at the second operand's place in the copy at the first.
+fn environment_unit(builder: &mut Builder, args: &[VReg]) -> VReg {
+    builder.load_indexed(Width::Bits16, args[0], args[1], 1)
+}
+
+fn free_environment(builder: &mut Builder, args: &[VReg]) -> VReg {
+    call(builder, Import::FreeEnvironmentStringsW, &[args[0]])
 }
 
 /// `ProcessPrng` always fills all it is asked to.

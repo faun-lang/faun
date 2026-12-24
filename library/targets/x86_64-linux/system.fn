@@ -6,29 +6,7 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {
-  Handle.*,
-  Stream.*,
-  open!,
-  random!,
-  clock!,
-  sleep!,
-  exit!,
-  argument_count!,
-  argument_byte!,
-  socket!,
-  option!,
-  accept_from!,
-  control!,
-  poller!,
-  watch!,
-  events!,
-  signal_mask!,
-  signal_fd!,
-  environment_byte!,
-  memory_file!,
-  events_by_milliseconds!,
-}
+export {Handle.*, Stream.*, open!, random!, clock!, sleep!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_mask!, signal_fd!, has_environment_entry!, environment_byte!, memory_file!, events_by_milliseconds!}
 
 # Something open, by Linux's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -102,10 +80,11 @@ exit! : U8 => []
 argument_count! : {} => Nat
 argument_byte! : (Nat, Nat) => U8
 
-# The byte at a place in one of the environment's entries, `NAME=value`, which
-# ends with a zero byte. The entry after the last reads as empty, and nothing
-# checks the place.
-environment_byte! : (U32, U32) => U8
+# Zero where the environment has no entry at a place, and the byte at a place in
+# an entry, `NAME=value`, which ends with a zero byte. The entry after the last
+# reads as empty, and nothing checks the place.
+has_environment_entry! : Nat => Nat
+environment_byte! : (Nat, Nat) => U8
 
 # What these take is an address, or is read past its end where it is short, so
 # only `calls` and `local` call them.

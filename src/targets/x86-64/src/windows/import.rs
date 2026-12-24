@@ -1,58 +1,62 @@
-/// Defines [`Import`] from a line for each function: its name and the library it
-/// is in.
-macro_rules! imports {
-    ($($name:ident in $library:literal,)*) => {
-        /// A function of Windows that a program calls.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub(crate) enum Import {
-            $($name,)*
-        }
-
-        impl Import {
-            pub(crate) const ALL: &[Self] = &[$(Self::$name,)*];
-
-            pub(crate) const fn name(self) -> &'static str {
-                match self {
-                    $(Self::$name => stringify!($name),)*
-                }
-            }
-
-            pub(crate) const fn library(self) -> &'static str {
-                match self {
-                    $(Self::$name => $library,)*
-                }
-            }
-        }
-    };
-}
-
-imports! {
-    AddVectoredExceptionHandler in "KERNEL32.dll",
-    CloseHandle in "KERNEL32.dll",
-    CreateFileW in "KERNEL32.dll",
-    ExitProcess in "KERNEL32.dll",
-    GetCommandLineW in "KERNEL32.dll",
-    GetConsoleOutputCP in "KERNEL32.dll",
-    GetFileSizeEx in "KERNEL32.dll",
-    GetLastError in "KERNEL32.dll",
-    GetStdHandle in "KERNEL32.dll",
-    GetSystemTimePreciseAsFileTime in "KERNEL32.dll",
-    NtCreateFile in "ntdll.dll",
-    ProcessPrng in "bcryptprimitives.dll",
-    QueryPerformanceCounter in "KERNEL32.dll",
-    QueryPerformanceFrequency in "KERNEL32.dll",
-    ReadConsoleW in "KERNEL32.dll",
-    ReadFile in "KERNEL32.dll",
-    SetConsoleOutputCP in "KERNEL32.dll",
-    SetFilePointerEx in "KERNEL32.dll",
-    SetThreadStackGuarantee in "KERNEL32.dll",
-    Sleep in "KERNEL32.dll",
-    TerminateProcess in "KERNEL32.dll",
-    VirtualAlloc in "KERNEL32.dll",
-    WriteFile in "KERNEL32.dll",
+/// A function of Windows that a program calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Import {
+    AddVectoredExceptionHandler,
+    CloseHandle,
+    CreateFileW,
+    ExitProcess,
+    FreeEnvironmentStringsW,
+    GetCommandLineW,
+    GetConsoleOutputCP,
+    GetEnvironmentStringsW,
+    GetFileSizeEx,
+    GetLastError,
+    GetStdHandle,
+    GetSystemTimePreciseAsFileTime,
+    NtCreateFile,
+    ProcessPrng,
+    QueryPerformanceCounter,
+    QueryPerformanceFrequency,
+    ReadConsoleW,
+    ReadFile,
+    SetConsoleOutputCP,
+    SetFilePointerEx,
+    SetThreadStackGuarantee,
+    Sleep,
+    TerminateProcess,
+    VirtualAlloc,
+    WriteFile,
 }
 
 impl Import {
+    pub(crate) const ALL: [Self; 25] = [
+        Self::AddVectoredExceptionHandler,
+        Self::CloseHandle,
+        Self::CreateFileW,
+        Self::ExitProcess,
+        Self::FreeEnvironmentStringsW,
+        Self::GetCommandLineW,
+        Self::GetConsoleOutputCP,
+        Self::GetEnvironmentStringsW,
+        Self::GetFileSizeEx,
+        Self::GetLastError,
+        Self::GetStdHandle,
+        Self::GetSystemTimePreciseAsFileTime,
+        Self::NtCreateFile,
+        Self::ProcessPrng,
+        Self::QueryPerformanceCounter,
+        Self::QueryPerformanceFrequency,
+        Self::ReadConsoleW,
+        Self::ReadFile,
+        Self::SetConsoleOutputCP,
+        Self::SetFilePointerEx,
+        Self::SetThreadStackGuarantee,
+        Self::Sleep,
+        Self::TerminateProcess,
+        Self::VirtualAlloc,
+        Self::WriteFile,
+    ];
+
     /// The loader writes the function's address to the first word. The second
     /// is zero, which ends the table the import is, all by itself.
     pub(crate) const SLOT_BYTES: usize = 16;

@@ -114,6 +114,7 @@ fn target_expectations_hold() {
         "shared/shared.fn",
         "x86_64-linux/host.fn",
         "x86_64-windows/text.fn",
+        "x86_64-windows/environment.fn",
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["test"])
@@ -194,6 +195,7 @@ fn copied_target_modules_agree() {
         ("clocks.fn", &everywhere),
         ("entropy.fn", &everywhere),
         ("network.fn", &networked),
+        ("environment.fn", &networked),
     ] {
         let copies: Vec<_> = among
             .iter()

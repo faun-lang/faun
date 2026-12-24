@@ -29,7 +29,18 @@ socket_path(directory, name) -> (
   path = if name.first() == Ok(47) then name else directory?.append(47).concat(name)
   if path.size() > 107 then Error(Malformed) else Ok(path)
 )
-expect socket_path(Ok("/run/user/1000".to_utf8()), "wayland-0".to_utf8())
-  == Ok("/run/user/1000/wayland-0".to_utf8())
+
+entry! : (Nat, Nat, List(U8)) => List(U8)
+entry!(_, place, found) if place >= 131072 then found
+entry!(index, place, found) -> (
+  byte = environment_byte!(index, place)
+  if byte == 0 then found else entry!(index, place + 1, found.append(byte))
+)
+
+socket_path : (Result(List(U8), [Missing]), List(U8)) -> Result(List(U8), [Missing])
+socket_path(_, name) if name.first() == Ok(47) then Ok(name)
+socket_path(Ok(directory), name) -> Ok(directory.append(47).concat(name))
+socket_path(Error(_), _) -> Error(Missing)
+expect socket_path(Ok("/run/user/1000".to_utf8()), "wayland-0".to_utf8()) == Ok("/run/user/1000/wayland-0".to_utf8())
 expect socket_path(Error(Missing), "/tmp/w".to_utf8()) == Ok("/tmp/w".to_utf8())
 expect socket_path(Error(Missing), "wayland-0".to_utf8()) == Error(Missing)

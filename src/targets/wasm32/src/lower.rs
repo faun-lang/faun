@@ -31,10 +31,35 @@ const SYMLINK_FOLLOW: i32 = 1;
 /// reports its byte count into, argument scratch, four-byte aligned WASI
 /// vectors, and program data.
 const NWRITTEN: i32 = 0;
-/// The second result of `args_sizes_get` goes in the cell beside it. Neither
+/// The second result of `args_sizes_get` or `environ_sizes_get` goes in the cell beside it. Neither
 /// cell is live while the call that writes the other runs.
-const ARGC: i32 = 4;
+const COUNT: i32 = 4;
 const IOVECS: u32 = 8;
+
+/// Strings the runner passes a program, which WASI counts and then writes to
+/// the program's memory.
+#[derive(Clone, Copy)]
+pub(crate) enum Strings {
+    Arguments,
+    Environment,
+}
+
+impl Strings {
+    const fn sizes(self) -> &'static str {
+        match self {
+            Self::Arguments => "args_sizes_get",
+            Self::Environment => "environ_sizes_get",
+        }
+    }
+
+    const fn get(self) -> &'static str {
+        match self {
+            Self::Arguments => "args_get",
+            Self::Environment => "environ_get",
+        }
+    }
+}
+
 /// A sleep's scratch holds WASI's `subscription`, the `event` returned for
 /// it, and the count of events, rounded to eight bytes.
 const SUBSCRIPTION_BYTES: u32 = 48;
@@ -243,10 +268,12 @@ pub(crate) fn lower(program: &Program) -> Code {
         at
     });
 
-    let arguments = plan.required_imports.contains(&"args_get").then(|| {
-        let at = data_start.next_multiple_of(4);
-        data_start = at + 4;
-        i32::try_from(at).expect("the first bytes of memory")
+    let [arguments, environment] = [Strings::Arguments, Strings::Environment].map(|strings| {
+        plan.required_imports.contains(&strings.get()).then(|| {
+            let at = data_start.next_multiple_of(4);
+            data_start = at + 4;
+            i32::try_from(at).expect("the first bytes of memory")
+        })
     });
 
     let required_imports = plan.required_imports.clone();
@@ -261,6 +288,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         sleep_scratch,
         filestat_scratch,
         arguments,
+        environment,
         plan,
         data_start,
         body: Bytes::default(),
@@ -297,6 +325,8 @@ pub(crate) fn lower(program: &Program) -> Code {
         "poll_oneoff",
         "args_sizes_get",
         "args_get",
+        "environ_sizes_get",
+        "environ_get",
     ] {
         if required_imports.contains(&import) {
             state.imports.push(import);
@@ -782,6 +812,8 @@ struct Lowering<'a> {
     filestat_scratch: Option<u32>,
     /// The cell holding where the arguments' addresses are.
     arguments: Option<i32>,
+    /// The same for the environment's entries.
+    environment: Option<i32>,
     next_iovec: usize,
     depth: usize,
     open_ifs: Vec<OpenIf>,
@@ -1366,21 +1398,21 @@ impl Lowering<'_> {
         }
     }
 
-    /// Leaves how many arguments there are in [`ARGC`], and how many bytes
-    /// they take in the cell beside it.
-    fn measure_arguments(&mut self) {
-        self.constant_i32(ARGC);
+    /// Leaves how many of the strings there are in [`COUNT`], and how many
+    /// bytes they take in the cell beside it.
+    fn measure_strings(&mut self, strings: Strings) {
+        self.constant_i32(COUNT);
         self.constant_i32(NWRITTEN);
         let sizes = self
-            .import("args_sizes_get")
-            .expect("the arguments import args_sizes_get");
+            .import(strings.sizes())
+            .expect("reading the strings imports their sizes");
         self.call(sizes);
         self.body.byte(DROP); // There is nobody to report the errno to.
     }
 
-    fn argument_count(&mut self, result: ValueId) {
-        self.measure_arguments();
-        self.constant_i32(ARGC);
+    fn string_count(&mut self, strings: Strings, result: ValueId) {
+        self.measure_strings(strings);
+        self.constant_i32(COUNT);
         let width = match self.bits_read[result.index()] {
             0..=8 => Width::Byte,
             9..=16 => Width::Bits16,
@@ -1391,15 +1423,15 @@ impl Lowering<'_> {
             Width::Byte => 8,
             Width::Bits16 => 16,
             Width::Bits32 | Width::Word => WORD_BITS,
-            Width::Bits64 => unreachable!("a count of arguments is read at a word or less"),
+            Width::Bits64 => unreachable!("a count of strings is read at a word or less"),
         };
         self.set(result);
     }
 
-    /// Has the arguments written to new memory, their addresses first, and
+    /// Has the strings written to new memory, their addresses first, and
     /// keeps where that is in `cell`.
-    fn keep_arguments(&mut self, cell: i32) {
-        self.measure_arguments();
+    fn keep_strings(&mut self, strings: Strings, cell: i32) {
+        self.measure_strings(strings);
         self.constant_i32(cell);
         self.push_addresses_size();
         self.constant_i32(NWRITTEN);
@@ -1414,14 +1446,14 @@ impl Lowering<'_> {
         self.push_addresses_size();
         self.body.byte(I32_ADD);
         let get = self
-            .import("args_get")
-            .expect("the arguments import args_get");
+            .import(strings.get())
+            .expect("reading the strings imports them");
         self.call(get);
         self.body.byte(DROP); // There is nobody to report the errno to.
     }
 
     fn push_addresses_size(&mut self) {
-        self.constant_i32(ARGC);
+        self.constant_i32(COUNT);
         self.access(Width::Word, Offset::Bytes(0), LOADS);
         self.constant_i32(WORD);
         self.body.byte(I32_MUL);
@@ -1675,7 +1707,7 @@ impl Lowering<'_> {
     }
 
     /// WASI writes the time only to eight aligned bytes. The cells at
-    /// [`NWRITTEN`] and [`ARGC`] together are eight aligned bytes, and neither
+    /// [`NWRITTEN`] and [`COUNT`] together are eight aligned bytes, and neither
     /// is in use while the clock is read.
     fn clock(&mut self, id: ValueId, results: &[ValueId]) {
         self.constant_i32(NWRITTEN);
@@ -1869,10 +1901,13 @@ impl Lowering<'_> {
 
     /// What a body does before its own instructions.
     fn begin_body(&mut self) {
-        if self.role == FunctionRole::Entry
-            && let Some(cell) = self.arguments
-        {
-            self.keep_arguments(cell);
+        if self.role == FunctionRole::Entry {
+            if let Some(cell) = self.arguments {
+                self.keep_strings(Strings::Arguments, cell);
+            }
+            if let Some(cell) = self.environment {
+                self.keep_strings(Strings::Environment, cell);
+            }
         }
         if let Some(slots) = self.frame.slots {
             self.enter_frame(slots);
@@ -2194,22 +2229,26 @@ impl Site<'_, '_> {
         self.lowering.exit(self.operands[0], self.position);
     }
 
-    pub(crate) fn argument_count(&mut self) {
+    pub(crate) fn string_count(&mut self, strings: Strings) {
         let result = self.result();
-        self.lowering.argument_count(result);
+        self.lowering.string_count(strings, result);
     }
 
     /// The result is the byte at the second operand's place in the
-    /// argument at the first's, whose addresses the program keeps where it
+    /// string at the first's, whose addresses the program keeps where it
     /// asked for them as it started.
-    pub(crate) fn argument_byte(&mut self) {
-        let [argument, place] = [self.operands[0], self.operands[1]];
+    pub(crate) fn string_byte(&mut self, strings: Strings) {
+        let [string, place] = [self.operands[0], self.operands[1]];
         let result = self.result();
         let lowering = &mut *self.lowering;
-        let cell = lowering.arguments.expect("the plan has a cell for them");
+        let cell = match strings {
+            Strings::Arguments => lowering.arguments,
+            Strings::Environment => lowering.environment,
+        };
+        let cell = cell.expect("the plan has a cell for them");
         lowering.constant_i32(cell);
         lowering.access(Width::Word, Offset::Bytes(0), LOADS);
-        lowering.push_as(argument, ValueType::I32);
+        lowering.push_as(string, ValueType::I32);
         lowering.constant_i32(2);
         lowering.body.byte(I32_SHL);
         lowering.body.byte(I32_ADD);
