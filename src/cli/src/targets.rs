@@ -39,6 +39,13 @@ pub(crate) fn named(name: &str) -> Result<&'static dyn Target, String> {
         .ok_or_else(|| commands::unknown_choice(&TARGETS.map(Target::name)))
 }
 
+/// Where `target` comes in the order that documentation names them.
+pub(crate) fn place(target: &dyn Target) -> Option<usize> {
+    TARGETS
+        .iter()
+        .position(|known| known.name() == target.name())
+}
+
 /// `target` at the instruction set level named `level`, or at this
 /// machine's highest for `native`.
 pub(crate) fn at_level(

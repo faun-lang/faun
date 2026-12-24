@@ -26,11 +26,18 @@ pub(crate) struct EmitCommand {
 
 #[derive(Clone, Debug)]
 pub(crate) struct DocsCommand {
-    pub target: &'static dyn Target,
-    pub source: PathBuf,
+    /// At least one, in the order of [`targets::place`].
+    pub roots: Vec<DocsRoot>,
     pub output: PathBuf,
     pub source_url: Option<String>,
     pub home_url: Option<String>,
+}
+
+/// A package's root module for one target.
+#[derive(Clone, Debug)]
+pub(crate) struct DocsRoot {
+    pub target: &'static dyn Target,
+    pub source: PathBuf,
 }
 
 #[derive(Clone, Debug)]
@@ -458,8 +465,20 @@ fn bundle() -> impl Parser<Invocation> {
     .command("bundle")
 }
 
+/// The root modules of one package, in the order of their targets, each of
+/// which has one.
+fn one_for_each_target(mut roots: Vec<DocsRoot>) -> Result<Vec<DocsRoot>, String> {
+    roots.sort_by_key(|root| targets::place(root.target));
+    let twice = roots
+        .windows(2)
+        .find(|pair| pair[0].target.name() == pair[1].target.name());
+    if let Some(pair) = twice {
+        return Err(commands::roots_of_one_target(pair[0].target.name()));
+    }
+    Ok(roots)
+}
+
 fn docs() -> impl Parser<Invocation> {
-    let target = target();
     let output = short('o')
         .long("output")
         .help("The directory to write the website into")
@@ -467,21 +486,26 @@ fn docs() -> impl Parser<Invocation> {
         .fallback(PathBuf::from("site"))
         .debug_fallback();
     let source_url = long("source-url")
-        .help("The package's directory online, to link each definition to its source; by default its GitHub repository at the checked-out tag")
+        .help("The package's directory online, or the one that all its root modules are under, to link each definition to its source; by default its GitHub repository at the checked-out tag")
         .argument::<String>("URL")
         .optional();
     let home_url = long("home-url")
         .help("A site to link to from each page's header, such as the project's own")
         .argument::<String>("URL")
         .optional();
-    let source = source("The root module of the package to document");
+    let target = target();
+    let source = source(
+        "The root module of the package to document. Where each target has one of its own, as `faun.host` does, give each after its `--target`: they become one website, which says what is only on some",
+    );
+    let roots = construct!(DocsRoot { target, source })
+        .some(commands::no_source_file())
+        .parse(one_for_each_target);
     with_warnings(
         construct!(DocsCommand {
-            target,
             output,
             source_url,
             home_url,
-            source,
+            roots,
         })
         .map(Command::Docs),
     )

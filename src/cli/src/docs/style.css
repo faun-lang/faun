@@ -154,6 +154,17 @@ h2 + .definition { margin-top: 1rem; }
 .comment { color: var(--muted); }
 .arrow { white-space: nowrap; }
 
+/* The targets that have something, where not all do. A line beside it shows how
+   far that goes, except on a definition's own band. */
+.targets { color: var(--muted); font: 0.8125rem/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
+h1 + .targets { display: block; margin: -0.25rem 0 0.75rem; }
+.head .targets { margin-left: auto; padding-left: 1rem; }
+.head .targets + .source, .head .targets + .source summary { margin-left: 0; }
+.only { margin: 0 0 0.5rem; padding-left: 0.75rem; border-left: 2px solid var(--rule); }
+.only > .targets { display: block; }
+.declaration .only { display: block; margin: 0.35rem 0; padding: 0; border: 0; box-shadow: inset 2px 0 var(--rule); }
+.declaration .targets { float: right; padding-left: 1rem; text-indent: 0; user-select: none; }
+
 /* Without a link, the source is folded here instead, and opens beneath the
    signature: its parts lie in the head's own row. */
 details.source { max-width: 100%; }
@@ -171,6 +182,12 @@ details.source { max-width: 100%; }
   header { box-shadow: calc(-1 * var(--gutter)) 0 var(--paper), var(--gutter) 0 var(--paper); }
   .declaration, .examples, .source pre { margin-inline: calc(-1 * var(--gutter)); padding: 0.625rem var(--gutter); border-inline: 0; border-radius: 0; font-size: 0.6875rem; }
   .head { margin-inline: calc(-1 * var(--gutter)); padding: 0.5rem var(--gutter) 0.25rem; border-radius: 0; }
+  .targets { font-size: 0.75rem; }
+  .only .examples { margin-left: 0; padding-left: 0.75rem; }
+  .head:has(.targets) .signature { flex-basis: 100%; }
+  .head .targets { margin-left: 0; padding: 0; }
+  .head .targets + .source, .head .targets + .source summary { margin-left: auto; }
+  .declaration .targets { float: left; width: 100%; padding-left: 1.1em; }
 }
 
 /* A narrow screen has no sidebar: the header's button opens it as a panel.

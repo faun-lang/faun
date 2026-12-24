@@ -69,6 +69,10 @@ From there, copy what the target can support from a target that has it.
   `src/cli/tests/host-surface` writes the shared types down, and a test
   checks each target against them. What only one host has is a type of its
   own, so a program using it elsewhere is rejected by that type's name.
+- **The hosts have [one reference](../library/README.md#documentation).** It
+  shows once what is the same on several, down to a paragraph of a comment,
+  and says where the rest is. So say the same thing in the same words, and
+  what only one target does in a paragraph of its own.
 
 ## A routine's signature
 

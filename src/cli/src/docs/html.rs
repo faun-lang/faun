@@ -4,6 +4,8 @@ use std::fmt::Write;
 
 use super::definitions::{Definition, Origin};
 use super::highlight::{escape, highlight};
+use super::parts::{blocks, members};
+use super::variants::{On, Variants, runs};
 use super::{Links, PackageName, Page, PageKind};
 
 /// The files every page shares, each by its path from the site's root.
@@ -41,7 +43,7 @@ impl<'a> Site<'a> {
             if page.kind == PageKind::Type {
                 links.insert(page.title.clone(), page.path.clone());
             }
-            for definition in &page.definitions {
+            for definition in page.definitions.iter().map(Variants::first) {
                 let href = format!("{}#{}", page.path, definition.name);
                 links.insert(format!("{prefix}{}", definition.name), href);
             }
@@ -88,10 +90,11 @@ impl<'a> Site<'a> {
         for page in self.pages {
             let prefix = qualified_prefix(page);
             if page.kind == PageKind::Type || page.path != "index.html" {
-                let shown = page.declaration.as_deref().unwrap_or("module");
+                let shown = page.declaration.as_ref();
+                let shown = shown.map_or("module", |declaration| declaration.first());
                 entries.push([page.title.clone(), page.path.clone(), search_text(shown)]);
             }
-            for definition in &page.definitions {
+            for definition in page.definitions.iter().map(Variants::first) {
                 entries.push([
                     format!("{prefix}{}", definition.name),
                     format!("{}#{}", page.path, definition.name),
@@ -162,7 +165,7 @@ impl<'a> Site<'a> {
             let (heading, class) = (kind.heading(), kind.class());
             let _ = write!(html, r#"<h3>{heading}</h3><ul class="{class}">"#);
             for definition in definitions {
-                let name = escape(&definition.name);
+                let name = escape(&definition.first().name);
                 let _ = write!(html, r##"<li><a href="#{name}">{name}</a></li>"##);
             }
             html.push_str("</ul>");
@@ -175,26 +178,72 @@ impl<'a> Site<'a> {
             PageKind::Module => "module",
             PageKind::Type => "type",
         };
+        let targets = page.comment.targets();
         let mut html = format!(
-            "<h1>{} <small>{kind}</small></h1>",
-            escape(&self.title_of(page))
+            "<h1>{} <small>{kind}</small></h1>{}",
+            escape(&self.title_of(page)),
+            self.tag(&targets, &[])
         );
         if let Some(declaration) = &page.declaration {
-            let _ = write!(
-                html,
-                r#"<pre class="declaration"><code>{}</code></pre>"#,
-                highlight(declaration, &self.links, root)
-            );
+            html.push_str(&self.declaration(declaration, root));
         }
         html.push_str(&self.prose(&page.comment, root, &qualified_prefix(page), &[]));
         self.children(page, root, &mut html);
         for (kind, definitions) in by_kind(page) {
             let _ = write!(html, "<h2>{}</h2>", kind.heading());
             for definition in definitions {
-                html.push_str(&self.definition(definition, root, &qualified_prefix(page)));
+                html.push_str(&self.definition(
+                    definition,
+                    &targets,
+                    root,
+                    &qualified_prefix(page),
+                ));
             }
         }
         html
+    }
+
+    /// The names of `targets`, where they are not all of `whole`, the targets
+    /// of what this is a part of. A package documented for one has no tags.
+    fn tag(&self, targets: &[&str], whole: &[&str]) -> String {
+        let is_told = targets != whole && self.pages[0].comment.targets().len() > 1;
+        if !is_told {
+            return String::new();
+        }
+        let names = escape(&targets.join(" · "));
+        format!(r#"<span class="targets">{names}</span>"#)
+    }
+
+    /// `html`, on `targets` alone, in an `element` that shows how far that
+    /// goes, or as it is where they are all of `whole`.
+    fn only(&self, element: &str, targets: &[&str], whole: &[&str], html: &str) -> String {
+        let tag = self.tag(targets, whole);
+        if tag.is_empty() {
+            return html.to_owned();
+        }
+        format!(r#"<{element} class="only">{tag}{html}</{element}>"#)
+    }
+
+    /// A declaration, whose fields or constructors are marked where a target
+    /// has others.
+    fn declaration(&self, declaration: &Variants<String>, root: &str) -> String {
+        let targets = declaration.targets();
+        let mut parts = declaration.parts(|text| members(text));
+        let is_everywhere =
+            |part: Option<&On<String>>| part.is_some_and(|part| part.targets == targets);
+        if !is_everywhere(parts.first()) || !is_everywhere(parts.last()) {
+            parts = declaration.parts(|text| vec![text.clone()]);
+        }
+        let mut html = String::new();
+        for On { targets: on, value } in runs(parts) {
+            let lines: String = value.iter().flat_map(|member| [member, "\n"]).collect();
+            let code = highlight(&lines, &self.links, root);
+            html.push_str(&self.only("span", &on, &targets, &code));
+        }
+        format!(
+            r#"<pre class="declaration"><code>{}</code></pre>"#,
+            html.trim_end_matches('\n')
+        )
     }
 
     fn children(&self, page: &Page, root: &str, html: &mut String) {
@@ -207,35 +256,62 @@ impl<'a> Site<'a> {
             for child in children {
                 let _ = write!(
                     html,
-                    r#"<dt><a href="{root}{}">{}</a></dt><dd>{}</dd>"#,
+                    r#"<dt><a href="{root}{}">{}</a></dt><dd>{}{}</dd>"#,
                     child.path,
                     escape(&child.name),
-                    self.prose(&child.summary, root, "", &[])
+                    self.prose(&child.summary, root, "", &[]),
+                    self.tag(&child.summary.targets(), &[])
                 );
             }
             html.push_str("</dl>");
         }
     }
 
-    /// A definition: the signature with the way to its source, the comment,
-    /// then the examples.
-    fn definition(&self, definition: &Definition, root: &str, prefix: &str) -> String {
+    /// A definition on a page for `whole`: each signature it has, with the way
+    /// to its source, the comment, then the examples.
+    fn definition(
+        &self,
+        definition: &Variants<Definition>,
+        whole: &[&str],
+        root: &str,
+        prefix: &str,
+    ) -> String {
+        let targets = definition.targets();
         let mut html = format!(
-            r#"<section class="definition" id="{}"><div class="head">{}{}</div>"#,
-            escape(&definition.name),
-            self.signature(definition, root),
-            self.source(definition, root)
+            r#"<section class="definition" id="{}">"#,
+            escape(&definition.first().name)
         );
-        html.push_str(&self.prose(&definition.comment, root, prefix, &definition.parameters));
-        if !definition.examples.is_empty() {
+        for signature in definition.parts(|variant| vec![variant.signature.clone()]) {
+            let shown = definition
+                .iter()
+                .find(|variant| variant.signature == signature.value)
+                .expect("a signature is one variant's");
             let _ = write!(
                 html,
-                r#"<pre class="examples"><code>{}</code></pre>"#,
-                highlight(&definition.examples.join("\n"), &self.links, root)
+                r#"<div class="head">{}{}{}</div>"#,
+                self.signature(shown, root),
+                self.tag(&signature.targets, whole),
+                self.source(shown, root)
             );
+        }
+        let parameters: Vec<String> = definition
+            .iter()
+            .flat_map(|variant| variant.parameters.clone())
+            .collect();
+        let comment = definition.map(|variant| variant.comment.clone());
+        html.push_str(&self.prose(&comment, root, prefix, &parameters));
+        for examples in runs(definition.parts(|variant| variant.examples.clone())) {
+            let code = examples.value.join("\n");
+            let examples_html = self.examples(&code, root);
+            html.push_str(&self.only("div", &examples.targets, &targets, &examples_html));
         }
         html.push_str("</section>");
         html
+    }
+
+    fn examples(&self, code: &str, root: &str) -> String {
+        let code = highlight(code, &self.links, root);
+        format!(r#"<pre class="examples"><code>{code}</code></pre>"#)
     }
 
     /// The signature, its name a link to this definition.
@@ -272,17 +348,32 @@ impl<'a> Site<'a> {
         )
     }
 
-    /// A comment as paragraphs and lists, with its code spans linked. On a
-    /// type's page, `prefix` names the type, so a bare name finds a method.
-    fn prose(&self, comment: &str, root: &str, prefix: &str, parameters: &[String]) -> String {
-        if comment.trim().is_empty() {
+    /// A comment as paragraphs and lists, with its code spans linked. On
+    /// a type's page, `prefix` names the type, so a bare name finds a method.
+    fn prose(
+        &self,
+        comment: &Variants<String>,
+        root: &str,
+        prefix: &str,
+        parameters: &[String],
+    ) -> String {
+        let targets = comment.targets();
+        let runs = runs(comment.parts(|text| blocks(text)));
+        if runs.is_empty() {
             return String::new();
         }
         let mut html = String::from(r#"<div class="prose">"#);
-        for block in comment
-            .split("\n\n")
-            .filter(|block| !block.trim().is_empty())
-        {
+        for On { targets: on, value } in runs {
+            let shown = self.blocks(&value, root, prefix, parameters);
+            html.push_str(&self.only("div", &on, &targets, &shown));
+        }
+        html.push_str("</div>");
+        html
+    }
+
+    fn blocks(&self, blocks: &[String], root: &str, prefix: &str, parameters: &[String]) -> String {
+        let mut html = String::new();
+        for block in blocks {
             if block.trim_start().starts_with("- ") {
                 html.push_str("<ul>");
                 for item in block.trim_start()[2..].split("\n- ") {
@@ -301,7 +392,6 @@ impl<'a> Site<'a> {
                 );
             }
         }
-        html.push_str("</div>");
         html
     }
 
@@ -425,13 +515,13 @@ fn outside_brackets(text: &str, found: impl Fn(&str) -> bool) -> Option<usize> {
 }
 
 /// The page's definitions of each kind it has, in source order.
-fn by_kind(page: &Page) -> Vec<(DefinitionKind, Vec<&Definition>)> {
+fn by_kind(page: &Page) -> Vec<(DefinitionKind, Vec<&Variants<Definition>>)> {
     let owner = (page.kind == PageKind::Type).then_some(page.title.as_str());
     DefinitionKind::ALL
         .into_iter()
         .map(|kind| {
             let of_kind = page.definitions.iter().filter(|definition| {
-                DefinitionKind::of_type(&signature_type(definition), owner) == kind
+                DefinitionKind::of_type(&signature_type(definition.first()), owner) == kind
             });
             (kind, of_kind.collect::<Vec<_>>())
         })

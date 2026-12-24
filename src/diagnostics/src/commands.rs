@@ -45,6 +45,12 @@ pub fn unknown_choice(choices: &[&str]) -> String {
     format!("expected {} or {last}", others.join(", "))
 }
 
+/// A package has one root module for each target.
+#[must_use]
+pub fn roots_of_one_target(target: &str) -> String {
+    format!("two root modules are for {target}, and each needs a `--target` of its own before it")
+}
+
 #[must_use]
 pub const fn no_native_target() -> &'static str {
     "this machine is not a target, so `--target` is needed"

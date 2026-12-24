@@ -245,3 +245,86 @@ fn shows_the_inferred_type_of_a_definition_without_a_signature() {
         "a value's type is its result's: {index}"
     );
 }
+
+const LINUX_SHAPES: &str = "# Shapes.\n#\n# Drawn in a window.\n\n\
+    export {Shape.*, Window, area}\n\n\
+    # A shape.\nShape : {\n  # In pixels.\n  width: Nat,\n  height: Nat,\n  depth: Nat,\n}.(\n  \
+    # The same shape, shown again.\n  again : Shape -> Shape\n  again(shape) -> shape\n\n  \
+    # The shape in a window.\n  shown : Shape -> Window\n  shown(shape) -> Window(shape)\n)\n\n\
+    # A window.\nWindow : [Window(Shape)].(\n  \
+    # The shape within.\n  shape : Window -> Shape\n  shape(Window(shape)) -> shape\n)\n\n\
+    # How much a shape covers.\narea : Shape -> Nat\narea(shape) -> shape.width * shape.height\n";
+
+const WASI_SHAPES: &str = "# Shapes.\n#\n# Printed as text.\n\n\
+    export {Shape.*, area}\n\n\
+    # A shape.\nShape : {\n  # In pixels.\n  width: Nat,\n  height: Nat,\n}.(\n  \
+    # The same shape, shown again.\n  again : Shape -> Shape\n  again(shape) -> shape\n)\n\n\
+    # How much a shape covers.\narea : Shape -> Nat\narea(shape) -> shape.width * shape.height\n";
+
+/// The website of a package with a root module for each of two targets, given
+/// out of order.
+fn document_shapes(scratch: &Package) -> PathBuf {
+    let linux = scratch.write("linux/shapes.fn", LINUX_SHAPES);
+    let wasi = scratch.write("wasi/shapes.fn", WASI_SHAPES);
+    let site = scratch.root().join("site");
+    let first = ["--target", "wasm32-wasi", wasi.to_str().unwrap()];
+    document(
+        &linux,
+        &site,
+        &[&first[..], &["--target", "x86_64-linux"]].concat(),
+    );
+    site
+}
+
+#[test]
+fn joins_the_root_modules_of_several_targets() {
+    let scratch = Package::empty("joined-docs");
+    let site = document_shapes(&scratch);
+    let linux = r#"<span class="targets">Linux</span>"#;
+    let both = r#"<span class="targets">Linux · WASI</span>"#;
+    let index = read(&site.join("index.html"));
+    assert!(index.contains(&format!("<h1>shapes <small>module</small></h1>{both}")));
+    let comment = format!(
+        r#"<p>Shapes.</p><div class="only">{linux}<p>Drawn in a window.</p></div><div class="only"><span class="targets">WASI</span><p>Printed as text.</p></div>"#
+    );
+    assert!(index.contains(&comment), "{index}");
+    assert!(index.contains(&format!("<p>A shape.</p></div>{both}</dd>")));
+    assert!(index.contains(&format!("<p>A window.</p></div>{linux}</dd>")));
+    assert_eq!(index.matches(r#"id="area""#).count(), 1);
+
+    let shape = read(&site.join("Shape.html"));
+    assert!(shape.contains(&format!("<h1>Shape <small>type</small></h1>{both}")));
+    let depth = format!(r#"<span class="only">{linux}  depth: "#);
+    assert!(shape.contains(&depth), "{shape}");
+    assert_eq!(shape.matches("In pixels.").count(), 1);
+    let (_, methods) = shape.split_once("<h2>Methods</h2>").unwrap();
+    let (again, shown) = methods.split_once(r#"id="shown""#).unwrap();
+    assert!(!again.contains("targets"), "{again}");
+    assert!(shown.contains(linux), "{shown}");
+    assert!(read(&site.join("Window.html")).contains(&format!("</h1>{linux}")));
+}
+
+#[test]
+fn names_no_target_where_there_is_one() {
+    let scratch = Package::empty("one-target-docs");
+    let entry = scratch.write("shapes.fn", LINUX_SHAPES);
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    assert!(!read(&site.join("index.html")).contains("targets"));
+    assert!(!read(&site.join("Shape.html")).contains("targets"));
+}
+
+#[test]
+fn a_target_has_one_root_module() {
+    let scratch = Package::empty("doubled-docs");
+    let entry = scratch.write("shapes.fn", LINUX_SHAPES);
+    let twice = ["--target", "x86_64-linux", entry.to_str().unwrap()];
+    let options = [&twice[..], &twice[..2]].concat();
+    let ran = faun_docs(&entry, &scratch.root().join("site"), &options);
+    assert!(!ran.status.success());
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(
+        stderr.contains("two root modules are for x86_64-linux"),
+        "{stderr}"
+    );
+}
