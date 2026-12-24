@@ -1,10 +1,10 @@
 # What Darwin's answers mean, and what is made of the calls `system` declares:
 # everything here is Faun.
 
+import faun {Ip.*}
 import shared.types {
   OutputMode.*,
   EditMode.*,
-  Ip.*,
   Address,
   Change,
   OpenError,

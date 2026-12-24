@@ -7,7 +7,8 @@ package {
   },
 }
 
-import faun.host {Host, Address, Ip, WatchedTcpStream}
+import faun {Ip}
+import faun.host {Host, Address, WatchedTcpStream}
 import poller {Poller, Source.*, Event.*, Next.*}
 
 main!(host) -> (

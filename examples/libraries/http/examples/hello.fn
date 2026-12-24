@@ -6,7 +6,8 @@
 package {uses: {http: "../src/http"}}
 
 import http {Request, Response, Method.*, serve!, text, request_to}
-import faun.host {Host, Ip}
+import faun {Ip}
+import faun.host {Host}
 
 main!(host) -> (
   port = U16.from_utf8(host.args!().get(1).ok_or("8080".to_utf8()))

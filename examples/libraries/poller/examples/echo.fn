@@ -8,7 +8,8 @@ package {
   },
 }
 
-import faun.host {Host, Ip, TcpListener, BindError, WatchError}
+import faun {Ip}
+import faun.host {Host, TcpListener, BindError, WatchError}
 import poller {Poller, Source.*, Event.*, Next.*}
 
 main!(host) -> (

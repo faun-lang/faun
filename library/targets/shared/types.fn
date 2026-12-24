@@ -1,5 +1,7 @@
 # The types every target shares, and what they mean.
 
+import faun {Ip.*}
+
 export {
   Bytes,
   Chunk,
@@ -18,7 +20,6 @@ export {
   CloseError,
   EntropyError,
   Instant.*,
-  Ip.*,
   Address,
   Datagram,
   BindError,
@@ -158,70 +159,6 @@ clamped : Int -> U64
 clamped(nanoseconds)
   if nanoseconds.is_negative() then U64.zero
   else U64.from_nat(nanoseconds.abs()).ok_or(U64.wrap(18446744073709551615))
-
-# An IPv4 or IPv6 address in network byte order, most significant byte
-# first.
-Ip : [V4(U32), V6(U64, U64)].(
-  # Returns whether the addresses have the same version and bits.
-  equals : (Ip, Ip) -> Bool
-
-  # Formats an IPv4 address in dotted decimal or an IPv6 address as eight
-  # hexadecimal groups separated by colons.
-  to_text : Ip -> Str
-  to_text(V4(word)) -> [24, 16, 8, 0].map(|at| ((word >> at) & 255).inspect()).join(".")
-  to_text(V6(high, low)) -> [high, low]
-    .flat_map(|word| [48, 32, 16, 0].map(|at| hex16(U64.wrap(word >> at) & 65535)))
-    .join(":")
-  expect V4(0x7f000001).to_text() == "127.0.0.1"
-  expect V6(0, 1).to_text() == "0:0:0:0:0:0:0:1"
-
-  # The IPv4 address for all interfaces, `0.0.0.0`.
-  any : Ip
-  any = V4(U32.zero)
-
-  # The IPv4 loopback address, `127.0.0.1`.
-  loopback : Ip
-  loopback = V4(0x7f000001)
-
-  # Parses an IPv4 address in dotted decimal. Returns `Error(Malformed)`
-  # for other input, including IPv6 addresses.
-  #
-  # Each of the four parts ranges from 0 through 255 and accepts leading
-  # zeros and an optional `+` as `Nat.from_str` does.
-  from_str : Str -> Result(Ip, [Malformed])
-  from_str(text) -> v4(text.split("."), U32.zero, 0)
-  expect Ip.from_str("127.0.0.1") == Ok(Ip.loopback)
-  expect Ip.from_str("+127.00.0.1") == Ok(Ip.loopback)
-  expect Ip.from_str("256.0.0.1") == Error(Malformed)
-  expect Ip.from_str("::1") == Error(Malformed)
-
-  expect Ip.from_str("127.0.0.1") == Ok(V4(0x7f000001))
-  expect Ip.from_str("1.2.3") == Error(Malformed)
-)
-
-# The four parts `parts` write, after `word` holds `count` of them.
-v4 : (List(Str), U32, Nat) -> Result(Ip, [Malformed])
-v4([], word, 4) -> Ok(V4(word))
-v4([part, *rest], word, count) if count < 4 then
-  v4_part(rest, word, count, Nat.from_str(part))
-v4(_, _, _) -> Error(Malformed)
-
-v4_part : (List(Str), U32, Nat, Result(Nat, [Malformed])) -> Result(Ip, [Malformed])
-v4_part(rest, word, count, Ok(byte)) if byte < 256 then
-  v4(rest, (word << 8) | U32.wrap(byte), count + 1)
-v4_part(_, _, _, _) -> Error(Malformed)
-
-# Sixteen bits in hexadecimal, without leading zeros.
-hex16 : U64 -> Str
-hex16(value) -> hex_digits(value.to_nat(), [])
-
-hex_digits : (Nat, List(U8)) -> Str
-hex_digits(value, digits)
-  if value < 16 then Str.from_ascii(digits.prepend(hex_digit(value))).ok_or("")
-  else hex_digits(value / 16, digits.prepend(hex_digit(value % 16)))
-
-hex_digit : Nat -> U8
-hex_digit(n) -> if n < 10 then U8.wrap(48 + n) else U8.wrap(87 + n)
 
 # An IP address and port.
 Address = {ip: Ip, port: U16}
