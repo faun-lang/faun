@@ -163,7 +163,7 @@ distinct(all) -> all.fold([], |seen, n| seen.contains(n).select(seen, seen.appen
 region_links! : (Files, List(Str), List(Str)) => Result(List(Str), [Unread(Str)])
 region_links!(_, [], found) -> Ok(found)
 region_links!(files, [name, *rest], found) ->
-  (linked!(files, (text!(files, "tools/input/tzdata/${name}"), rest), found))
+  linked!(files, (text!(files, "tools/input/tzdata/${name}"), rest), found)
 
 linked! : (Files, (Result(Str, [Unread(Str)]), List(Str)), List(Str)) =>
   Result(List(Str), [Unread(Str)])
@@ -173,17 +173,17 @@ linked!(_, (Error(why), _), _) -> Error(why)
 
 text! : (Files, Str) => Result(Str, [Unread(Str)])
 text!(files, name) ->
-  (read!(files, name).try_map(|bytes| Str.from_utf8(bytes).set_error(Unread(name))))
+  read!(files, name).try_map(|bytes| Str.from_utf8(bytes).set_error(Unread(name)))
 
 read! : (Files, Str) => Result(List(U8), [Unread(Str)])
-read!(files, name) -> (whole!(files.open!(name), name))
+read!(files, name) -> whole!(files.open!(name), name)
 
 whole! : (Result(InputFile, _), Str) => Result(List(U8), [Unread(Str)])
 whole!(Ok(file), name) -> close_after!(file, .read_all!()).set_error(Unread(name))
 whole!(Error(_), name) -> Error(Unread(name))
 
 overwritten! : (Files, Str, Str) => Result({}, [Unwritten])
-overwritten!(files, name, text) -> (filled!(files.open_output!(name, Overwrite), text))
+overwritten!(files, name, text) -> filled!(files.open_output!(name, Overwrite), text)
 
 filled! : (Result(OutputFile, _), Str) => Result({}, [Unwritten])
 filled!(Ok(file), text) ->

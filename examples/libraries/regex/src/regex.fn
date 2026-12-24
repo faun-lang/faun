@@ -838,7 +838,7 @@ alphabet_of : List(Nat) -> Alphabet
 alphabet_of(classes) -> (
   width = classes.fold(0, |most, class| most.max(class + 1))
   members = List.range(256).fold(List.repeat([], width), |members, byte|
-    (members.update(classes.get(byte).ok_or(0), .append(U8.wrap(byte))))
+    members.update(classes.get(byte).ok_or(0), .append(U8.wrap(byte)))
   )
   {classes, representatives: members.map(.first().ok_or(0)), members}
 )

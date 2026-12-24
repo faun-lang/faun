@@ -169,7 +169,7 @@ Host : {
   # Returns the command-line arguments as byte strings, starting with the
   # program name.
   args! : Host => List(List(U8))
-  args!(_) -> (arguments!(argument_count!({}), argument_byte!))
+  args!(_) -> arguments!(argument_count!({}), argument_byte!)
 
   # Writes the text to standard output. Exits with status 1 on failure.
   #

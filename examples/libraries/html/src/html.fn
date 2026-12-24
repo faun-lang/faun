@@ -482,7 +482,7 @@ html_render(HtmlText(value)) -> html_escape(value)
 html_render(HtmlRaw(value)) -> value
 html_render(HtmlFragment(children)) -> html_render_children(children)
 html_render(HtmlVoidElement(name, attributes)) ->
-  "<".concat(name).concat(html_render_attributes(attributes)).concat(">")
+  "<${name}${html_render_attributes(attributes)}>"
 html_render(HtmlElement(name, attributes, children)) -> "<"
   .concat(name)
   .concat(html_render_attributes(attributes))
@@ -500,7 +500,7 @@ html_render_children([child, *rest]) ->
 html_render_attributes : List(Attribute) -> Str
 html_render_attributes([]) -> ""
 html_render_attributes([HtmlBooleanAttribute(name), *rest]) ->
-  " ".concat(name).concat(html_render_attributes(rest))
+  " ${name}${html_render_attributes(rest)}"
 html_render_attributes([HtmlAttribute(name, value), *rest]) -> " "
   .concat(name)
   .concat("=\"")
