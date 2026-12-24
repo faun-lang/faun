@@ -508,7 +508,7 @@ defaulted = List.repeat(0, 24)
 # wait for what is left, and again where the wait ended sooner, since a
 # signal may end it. It answers zero.
 sleep! : (Nat, U64) => Nat
-sleep!(clock, deadline) -> (slept!(clock, deadline, clock!(clock)))
+sleep!(clock, deadline) -> slept!(clock, deadline, clock!(clock))
 
 slept! : (Nat, U64, U64) => Nat
 slept!(_, deadline, now) if deadline <= now then 0

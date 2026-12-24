@@ -154,7 +154,7 @@ ready(Error(code)) -> Error(read_error(code))?
 Stdout : [Stdout].(
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (Stdout, List(U8)) => Result(Nat, WriteError)
-  write_some!(_, bytes) -> (outcome(output.write!(bytes)).map_error(write_error))
+  write_some!(_, bytes) -> outcome(output.write!(bytes)).map_error(write_error)
 
   # Writes all of `bytes`.
   write! : (Stdout, List(U8)) => Result({}, WriteError)
@@ -164,7 +164,7 @@ Stdout : [Stdout].(
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (Stdout, List(List(U8))) => Result(Nat, WriteError)
   write_some_pieces!(_, pieces) ->
-    (outcome(output.write_pieces!(pieces)).map_error(write_error))
+    outcome(output.write_pieces!(pieces)).map_error(write_error)
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (Stdout, List(List(U8))) => Result({}, WriteError)
@@ -175,7 +175,7 @@ Stdout : [Stdout].(
 Stderr : [Stderr].(
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (Stderr, List(U8)) => Result(Nat, WriteError)
-  write_some!(_, bytes) -> (outcome(errors.write!(bytes)).map_error(write_error))
+  write_some!(_, bytes) -> outcome(errors.write!(bytes)).map_error(write_error)
 
   # Writes all of `bytes`.
   write! : (Stderr, List(U8)) => Result({}, WriteError)
@@ -185,7 +185,7 @@ Stderr : [Stderr].(
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (Stderr, List(List(U8))) => Result(Nat, WriteError)
   write_some_pieces!(_, pieces) ->
-    (outcome(errors.write_pieces!(pieces)).map_error(write_error))
+    outcome(errors.write_pieces!(pieces)).map_error(write_error)
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (Stderr, List(List(U8))) => Result({}, WriteError)
