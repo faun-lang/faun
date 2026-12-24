@@ -9,7 +9,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 
-use crate::support::{Exited, Package, Ran, faun, run_file};
+use crate::support::{Exited, MACHINES, Package, Ran, faun, run_file};
 
 const SYMBOLS: &str = r#"
     import faun {Succ}
@@ -95,6 +95,61 @@ fn a_small_number_is_stored_as_one_beside_a_list_of_large_ones() {
     let Ran { status, stdout, .. } = faun(&["run"], &entry, &[], b"");
     assert_eq!(status, Some(0));
     assert_eq!(stdout.trim_end(), of(91).to_string());
+}
+
+/// Slots kept in a list built as the program runs and in one laid out
+/// ahead, joined, replaced, reversed and compared, and `last` put at the end.
+fn slots(last: &str) -> String {
+    format!(
+        r#"
+    Slot : [Filled(U32, Str), Removed].(
+      equals : (Slot, Slot) -> Bool
+    )
+
+    shown : Slot -> Str
+    shown(Filled(key, name)) -> "${{key}}${{name}}"
+    shown(Removed) -> "-"
+
+    main!(host) -> (
+      n = host.args!().size()
+      built = List.range(n + 3).map(|i| Filled(U32.wrap(i * 70000), "s${{i}}"))
+      slots = built.concat([Filled(7, "seven"), Filled(9, "nine")])
+      changed = slots.set(n, Filled(U32.wrap(n), "one")).append({last})
+      host.println!(slots.map(shown).join(" "))
+      host.println!(changed.reverse().map(shown).join(" "))
+      host.println!("${{slots == changed}} ${{changed.get(n + 1).is_ok()}}")
+      host.exit!(0)
+    )
+"#
+    )
+}
+
+/// A tag that is the same in every element takes no room, and is one again
+/// for the whole program where a single element has another.
+#[test]
+fn a_tag_every_element_shares_is_not_stored() {
+    for (last, tag, shown) in [("Filled(5, \"five\")", 0, "5five"), ("Removed", 1, "-")] {
+        let package = Package::new(&format!("element-layout-slots-{tag}"), &slots(last));
+        let entry = package.entry();
+        let machine = faun(&["emit", "machine"], &entry, &[], b"").stdout;
+        for other in 0..=1 {
+            let slot = format!("= (0..{other}, 0..4294967295, ");
+            assert_eq!(machine.contains(&slot), other == tag, "{machine}");
+        }
+        let expected = format!(
+            "0s0 70000s1 140000s2 210000s3 7seven 9nine\n\
+             {shown} 9nine 7seven 210000s3 140000s2 1one 0s0\nFalse True\n"
+        );
+        for target in MACHINES {
+            let Ran {
+                status,
+                stdout,
+                stderr,
+            } = faun(&["run", "--target", target], &entry, &[], b"");
+            assert_eq!(status, Some(0), "{target}: {stderr}");
+            assert_eq!(stdout, expected, "{target}");
+        }
+    }
 }
 
 /// The program waits on its input before it ends, so its peak memory can

@@ -1,7 +1,8 @@
 use barb::CtorId;
 
+use super::demand::pushes;
 use super::tagged_text::{Fields, TextSlot};
-use super::{Callee, Carried, Class, Locals, LoweredValue, Lowering};
+use super::{Callee, Carried, Class, Locals, LoweredValue, Lowering, Storage};
 use crate::ir::data_layout::{ByteView, StoredList};
 use crate::ir::packing::StoredField;
 use crate::ir::{BufferPosition, Builder, Relation, ShapeId, TypeId, ValueId};
@@ -18,6 +19,16 @@ pub(super) struct ViewOwner {
 }
 
 impl Lowering<'_> {
+    /// Whether a sequence that `ctor` adds to holds as its elements, its field
+    /// `at`, only values of the first constructor of a sum. Their tag is then
+    /// stored as nothing.
+    pub(super) fn one_tag(&self, ctor: CtorId, at: usize) -> bool {
+        let sum = self.barb.fields(ctor)[at];
+        matches!(self.carries[sum.index()], Storage::Tagged(_))
+            && pushes(self.barb, ctor)
+            && self.facts.field_bounds(self.barb, ctor, at).high == Some(0)
+    }
+
     pub(super) fn stored_shape(
         &self,
         b: &mut Builder,
@@ -37,6 +48,9 @@ impl Lowering<'_> {
             } else if let Some(carried) = self.field_carried(ctor, at) {
                 let base = classes.len();
                 classes.extend_from_slice(self.classes(&carried));
+                if self.one_tag(ctor, at) {
+                    classes[base] = Class::fixed(0);
+                }
                 for slot in self.nested_text(ctor, at) {
                     classes[base + slot.owner] = Class::Address;
                     classes[base + slot.start] = Class::fixed(0);
@@ -92,8 +106,12 @@ impl Lowering<'_> {
             values[slot.owner] = data;
             values[slot.start] = b.constant(Class::fixed(0), 0);
         }
+        let one_tag = self.one_tag(ctor, at);
+        if one_tag {
+            values[0] = b.constant(Class::fixed(0), 0);
+        }
         let classes = self.classes(&carried);
-        for (index, value) in values.iter_mut().enumerate() {
+        for (index, value) in values.iter_mut().enumerate().skip(usize::from(one_tag)) {
             if !layout
                 .iter()
                 .any(|slot| slot.owner == index || slot.start == index)
@@ -117,10 +135,13 @@ impl Lowering<'_> {
             return Some(self.view_at(b, carried, read, index, form));
         }
         let layout = self.nested_text(ctor, at);
+        let one_tag = self.one_tag(ctor, at);
         let classes = self.classes(&carried);
         let mut values = Vec::new();
         for (leaf, &class) in classes.iter().enumerate() {
-            let value = if layout.iter().any(|slot| slot.owner == leaf) {
+            let value = if leaf == 0 && one_tag {
+                b.constant(class, 0)
+            } else if layout.iter().any(|slot| slot.owner == leaf) {
                 read(b, Class::Address, index)
             } else if layout.iter().any(|slot| slot.start == leaf) {
                 b.constant(Class::Word, 0)

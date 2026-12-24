@@ -745,7 +745,7 @@ pub(super) fn field_carried(
 }
 
 /// Whether `ctor` adds an element to a sequence.
-fn pushes(program: &barb::Program, ctor: barb::CtorId) -> bool {
+pub(super) fn pushes(program: &barb::Program, ctor: barb::CtorId) -> bool {
     matches!(
         barb::type_shape(program, program.ctor(ctor).owner),
         barb::TypeShape::Sequence { push, .. } if push == ctor
