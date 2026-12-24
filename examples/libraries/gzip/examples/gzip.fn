@@ -31,8 +31,7 @@ level_of(flag) -> flag.to_utf8() is (
 )
 
 main!(host) -> (
-  args = host.args!()
-  args = args.drop(1).try_map(Str.from_utf8).set_error(Usage)
+  args = host.args!().drop(1).try_map(Str.from_utf8).set_error(Usage)
   args.try_map(|flags| options(flags, Header.empty, Level.default)) is Ok((header, level)) else return (
     _ = host.stderr.write!("${usage}\n".to_utf8())
     host.exit!(2)
