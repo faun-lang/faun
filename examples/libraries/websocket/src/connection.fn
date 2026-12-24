@@ -127,6 +127,9 @@ Partial : [Nothing, PartialText(PartialText), PartialBinary(List(U8))].(
 received : (Connection(k), List(U8), List(Event)) -> (Connection(k), List(Event))
 received(connection, bytes, events) -> connection.reading is (
   Over then (connection, events)
+  # Keeps the connection as it was. The rest of a read, though empty, would keep
+  # all of what was read.
+  InHead(_) if bytes.is_empty() then (connection, events)
   InHead(before) then (
     joined = before.concat(bytes)
     read_head(joined) is (

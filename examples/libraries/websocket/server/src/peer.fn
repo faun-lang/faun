@@ -117,7 +117,8 @@ heard(peer, bytes) -> (
 resumed : Peer -> Peer
 resumed(peer) if peer.phase != Open then {events: [], *peer}
 resumed(peer) -> peer.events is (
-  [] then peer
+  # What is left of a list that is read to its end keeps the last message.
+  [] then {events: [], *peer}
   [event, *rest] then (
     (connection, pieces) = peer.connection.reply(event, Unmasked)
     replied = queue({connection, events: rest, *peer}, pieces)

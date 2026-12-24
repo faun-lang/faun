@@ -539,3 +539,41 @@ fn websocket_chat_sends_to_the_other_clients() {
     }
     assert_eq!(server.0.wait().unwrap().code(), Some(0));
 }
+
+/// What was read from a client is released once it is answered, though the
+/// client stays. Neither the buffer it was read into nor its message is kept.
+#[test]
+fn websocket_keeps_nothing_of_an_answered_message() {
+    let built = support::BuiltExamples::new("websocket", &["echo"]);
+    let port = find_free_port();
+    let server = Server::start(
+        &built.0.join("echo"),
+        &[port.to_string()],
+        &std::env::temp_dir(),
+        port,
+    );
+    let payload = [7; 16_000];
+    let size = u16::try_from(payload.len()).unwrap().to_be_bytes();
+    let sent = [&[0x82, 0x80 | 126], &size[..], &[0; 4], &payload].concat();
+    let clients: Vec<_> = (0..200)
+        .map(|_| {
+            let mut client = open_websocket(port);
+            client.write_all(&sent).unwrap();
+            let mut answer = vec![0; 4 + payload.len()];
+            client.read_exact(&mut answer).unwrap();
+            assert_eq!(answer[4..], payload);
+            client
+        })
+        .collect();
+    let status = std::fs::read_to_string(format!("/proc/{}/status", server.0.id())).unwrap();
+    let resident = status
+        .lines()
+        .find(|line| line.starts_with("VmRSS"))
+        .unwrap();
+    let kilobytes: usize = resident.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert!(
+        kilobytes < 4_000,
+        "{kilobytes} kB for {} clients",
+        clients.len()
+    );
+}
