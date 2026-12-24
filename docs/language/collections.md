@@ -20,7 +20,8 @@ and arguments are bytes.
   dictionary's: `"Zebra" < "apple"`.
 
 **A literal may span lines.** It keeps each line break and every space, the
-indentation included.
+indentation included. A line break is `\n`, whether the file ends its lines
+with LF, CRLF or CR.
 
 **A splice inserts text.** `"${x}"` inserts a `Str` as it is, and any other
 value as its `inspect()`. `\$` escapes. `pad_start` and
