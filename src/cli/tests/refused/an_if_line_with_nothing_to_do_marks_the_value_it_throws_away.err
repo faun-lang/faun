@@ -1,0 +1,8 @@
+error: this branch's result is discarded
+ --> an_if_line_with_nothing_to_do_marks_the_value_it_throws_away.fn:5:17
+  |
+5 |   if asked then greet!(host) else {}
+  |                 ^^^^^^^^^^^^ unused
+  |
+  = note: nothing reads the value of an `if` or an `is` on a line of its own
+  = help: bind it to `_`: `(_ = greet!(host))`
