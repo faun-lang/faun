@@ -1,5 +1,4 @@
-# The smallest server: every request returned "Hello, world!", the same
-# response a C server returns in the benchmark beside it.
+# Respond "Hello, world!" to every request, until Ctrl-C.
 #
 #     faun run hello.fn -- 8080
 
@@ -10,22 +9,17 @@ package {
 }
 
 import http {Request, Response, Method.*, serve!, text, request_to}
-import std.host {Host, Ip}
+import std.host {Ip}
 
 main!(host) -> (
-  port = U16.from_utf8(host.args!().get(1).ok_or("8080".to_utf8()))
-  host.exit!(started!(host, port))
-)
-
-# Serve on `port`, or say why there is no such port.
-started! : (Host, Result(U16, [Malformed, TooBig])) => U8
-started!(host, Ok(port)) -> (
-  (_, status) = serve!(host, {ip: Ip.loopback, port}, {}, hello)
-  status
-)
-started!(host, Error(_)) -> (
-  _ = host.stderr.write!("a port is a number below 65536\n".to_utf8())
-  2
+  port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(8080)
+  serve!(host, {ip: Ip.loopback, port}, {}, hello) is (
+    Ok(_) then host.exit!(0)
+    Error(error) then (
+      _ = host.stderr.write!("cannot listen: ${error}\n".to_utf8())
+      host.exit!(1)
+    )
+  )
 )
 
 hello : ({}, Request) -> ({}, Response)

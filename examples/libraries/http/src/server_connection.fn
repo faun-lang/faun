@@ -1,0 +1,463 @@
+# The server's side of a connection (RFC 9112), with no input or output.
+
+import body {Body.*, chunked, decode, content_length, transfer_coding, chunk, last_chunk}
+import header {Header, Section, new_section, read_section, members, connection_options, lowercase, write_header, write_headers}
+import limits {Limits, default_limits}
+import line {take_line}
+import method {Method.*}
+import request {Request, RequestLine, read_request_line, read_request, request_to}
+import response {Response, status_line, text}
+
+export {ServerConnection, RequestEvent, RequestFailure, rejection}
+
+# What a client sent: a request whose body is still empty, then the pieces of
+# its body, then the body's end with its trailers. A failure is the last event.
+RequestEvent = [Requested(Request), Data(List(U8)), Finished(List(Header)), Failed(RequestFailure)]
+
+# Why what a client sent is not a request to read. `rejection` has the response
+# for each.
+RequestFailure = [
+  MalformedRequestLine,
+  TargetTooLong,
+  UnsupportedVersion,
+  MalformedHeader,
+  HeadTooLarge,
+  # The Host header is missing, is there twice, or names no host.
+  MalformedHost,
+  # The headers contradict each other about where the body ends, or do not say.
+  InvalidLength,
+  # The body has a transfer coding besides `chunked`.
+  UnsupportedCoding,
+  MalformedChunk,
+  BodyTooLarge,
+]
+
+# Returns the response that tells a client why its request was rejected.
+rejection : RequestFailure -> Response
+rejection(failure) -> failure is (
+  TargetTooLong then text(414, "target too long\n")
+  UnsupportedVersion then text(505, "only HTTP/1.1\n")
+  HeadTooLarge then text(431, "headers too large\n")
+  UnsupportedCoding then text(501, "unsupported transfer coding\n")
+  BodyTooLarge then text(413, "body too large\n")
+  _ then text(400, "bad request\n")
+)
+expect rejection(BodyTooLarge).status == 413
+expect rejection(MalformedHeader).status == 400
+
+# What the connection reads next. A request that is whole is responded to before
+# the bytes after it are read.
+Receiving = [Start({skipped_line: Bool}), Headers(RequestLine, Section), Content(Body), Whole, Nothing]
+
+# What the client is owed.
+Responding = [Unasked, Asked(Exchange), Started({framing: Framing, keeps_alive: Bool}), Over]
+
+# How a started response delimits its body.
+Framing = [InChunks, UntilClose, WithoutBody]
+
+# What a response depends on in its request.
+Exchange = {method: Method, is_1_1: Bool, awaits_continue: Bool, upgrades: List(Str)}
+
+# The server's side of one connection: what has arrived and not been read, and
+# which response is owed. `receive` takes what a client sends, however it was
+# split, and each other method returns the pieces of bytes to send.
+#
+# It reads one request at a time. The bytes of the next wait until the response
+# is made, and `receive(connection, [])` then reads them, so a client that sends
+# many requests ahead is answered in order.
+ServerConnection : {
+  limits: Limits,
+  receiving: Receiving,
+  responding: Responding,
+  keeps_alive: Bool,
+  unread: List(U8),
+  # How many bytes of `unread` were searched for the end of a line.
+  searched: Nat,
+}.(
+  # Returns a connection that has received nothing.
+  with_limits : Limits -> ServerConnection
+  with_limits(limits) -> ServerConnection({limits, receiving: Start({skipped_line: False}), responding: Unasked, keeps_alive: True, unread: [], searched: 0})
+
+  # Reads what the client sent, and returns the events it completes.
+  receive : (ServerConnection, List(U8)) -> (ServerConnection, List(RequestEvent))
+  receive(connection, bytes) -> read_on(ServerConnection({unread: connection.unread.concat(bytes), *connection}))
+  expect (
+    (_, events) = ServerConnection.with_limits(default_limits).receive("GET /a HTTP/1.1\r\nHost: b\r\n\r\n".to_utf8())
+    events == [Requested({headers: [("host", "b")], *request_to(Get, "/a")}), Finished([])]
+  )
+  expect (
+    (_, events) = ServerConnection.with_limits(default_limits).receive("GET /a HTTP/1.1\r\n\r\n".to_utf8())
+    events == [Failed(MalformedHost)]
+  )
+
+  # Sends the client `100 Continue` where it waits for that before it sends the
+  # body, and otherwise nothing. Respond instead to turn the body away.
+  accept_body : ServerConnection -> (ServerConnection, List(List(U8)))
+  accept_body(connection) -> connection.responding is (
+    Asked(exchange is {awaits_continue: True, *}) then (ServerConnection({responding: Asked({awaits_continue: False, *exchange}), *connection}), ["HTTP/1.1 100 Continue\r\n\r\n".to_utf8()])
+    _ then (connection, [])
+  )
+
+  # Responds to the request, or to a failure. The connection is over after a
+  # failure, a request that asked for that, or a response before the whole
+  # request was received.
+  #
+  # The body of a response to `Head` is not sent, only its size. A status below
+  # 200, or below 300 for `Connect`, is `Error(InvalidStatus)`, since either
+  # leaves something to follow. A header that the connection writes itself, or
+  # whose name or value would break its line, is `Error(InvalidHeader(name))`.
+  # Where no response is owed the error is `NotRequested`.
+  respond : (ServerConnection, Response) -> Result((ServerConnection, List(List(U8))), [NotRequested, InvalidStatus, InvalidHeader(Str)])
+  respond(connection, response) -> (
+    exchange = asked(connection)?
+    keeps_alive = will_keep_alive(connection, response)
+    head = response_head(exchange, response, keeps_alive)?
+    is_sent = has_body(exchange, response) & !response.body.is_empty()
+    sized = if states_length(exchange, response) then write_header(head, "Content-Length", response.body.size().inspect()) else head
+    ended = sized.concat("\r\n".to_utf8())
+    Ok((responded(connection, keeps_alive), if is_sent then [ended, response.body] else [ended]))
+  )
+
+  # Starts a response whose size is not known yet, with its body as the first
+  # piece. `send_body` sends more, and `finish_response` ends it.
+  #
+  # Fails as `respond` does. The connection is over after a response to
+  # HTTP/1.0, where only that ends such a body.
+  start_response : (ServerConnection, Response) -> Result((ServerConnection, List(List(U8))), [NotRequested, InvalidStatus, InvalidHeader(Str)])
+  start_response(connection, response) -> (
+    exchange = asked(connection)?
+    framing = framing_of(exchange, response)
+    keeps_alive = will_keep_alive(connection, response) & framing != UntilClose
+    head = response_head(exchange, response, keeps_alive)?
+    coded = if framing == InChunks then write_header(head, "Transfer-Encoding", "chunked") else head
+    started = ServerConnection({responding: Started({framing, keeps_alive}), *connection})
+    Ok((started, [coded.concat("\r\n".to_utf8()), *framed(framing, response.body)]))
+  )
+
+  # Sends more of the body of a response that was started.
+  send_body : (ServerConnection, List(U8)) -> Result(List(List(U8)), [NotStarted])
+  send_body(ServerConnection({responding: Started({framing, *}), *}), bytes) -> Ok(framed(framing, bytes))
+  send_body(_, _) -> Error(NotStarted)
+
+  # Ends a response that was started.
+  finish_response : ServerConnection -> Result((ServerConnection, List(List(U8))), [NotStarted])
+  finish_response(connection) -> connection.responding is (
+    Started({framing, keeps_alive}) then Ok((responded(connection, keeps_alive), if framing == InChunks then [last_chunk] else []))
+    _ then Error(NotStarted)
+  )
+
+  # Leaves HTTP for a protocol that the request offered, which the headers name
+  # in `Upgrade`. Returns `101 Switching Protocols`, to send, and the bytes that
+  # came after the request, which the other protocol reads first. The connection
+  # has no use after that.
+  #
+  # Fails with `NotOffered` where the request is not received to its end or did
+  # not offer the protocol.
+  switch_protocols : (ServerConnection, List(Header)) -> Result({pieces: List(List(U8)), unread: List(U8)}, [NotOffered, InvalidHeader(Str)])
+  switch_protocols(ServerConnection({receiving: Whole, responding: Asked({upgrades, *}), unread, *}), headers) -> (
+    chosen = members(headers, "upgrade").map(lowercase)
+    !chosen.is_empty() & chosen.all(|protocol| upgrades.contains(protocol)) else return Error(NotOffered)
+    head = write_headers(status_line(101), headers)?
+    marked = if connection_options(headers).is_empty() then write_header(head, "Connection", "Upgrade") else head
+    Ok({pieces: [marked.concat("\r\n".to_utf8())], unread})
+  )
+  switch_protocols(_, _) -> Error(NotOffered)
+
+  # Returns whether nothing of a request has arrived since the last response.
+  is_idle : ServerConnection -> Bool
+  is_idle(ServerConnection({receiving: Start(_), unread: [], *})) -> True
+  is_idle(_) -> False
+
+  # Returns whether the last response has been made, so that the stream should
+  # be closed once it is sent.
+  is_over : ServerConnection -> Bool
+  is_over(connection) -> connection.responding is Over
+)
+
+read_on : ServerConnection -> (ServerConnection, List(RequestEvent))
+read_on(connection) -> connection.receiving is (
+  Start({skipped_line}) then read_start(connection, skipped_line)
+  Headers(line, section) then read_section(section, connection.unread, connection.searched, RejectFolded) is (
+    Ok((headers, rest)) then read_head(connection, line, headers, rest) is (
+      Ok(read) then read
+      Error(failure) then failed(connection, [], failure)
+    )
+    Error(Unfinished(read, left)) then (wait_with(connection, Headers(line, read), left), [])
+    Error(TooLong) then failed(connection, [], HeadTooLarge)
+    Error(MalformedHeader) then failed(connection, [], MalformedHeader)
+  )
+  Content(body) then read_content(connection, [], body)
+  Whole then (connection, [])
+  Nothing then (ServerConnection({unread: [], *connection}), [])
+)
+
+# The connection with bytes that were not searched yet.
+go_on_with : (ServerConnection, Receiving, List(U8)) -> ServerConnection
+go_on_with(connection, receiving, unread) -> ServerConnection({receiving, unread, searched: 0, *connection})
+
+# The connection with bytes that end nothing until more come.
+wait_with : (ServerConnection, Receiving, List(U8)) -> ServerConnection
+wait_with(connection, receiving, unread) -> ServerConnection({receiving, unread, searched: unread.size(), *connection})
+
+# An empty line before a request is skipped once, since old clients end a body
+# with one (RFC 9112, 2.2).
+read_start : (ServerConnection, Bool) -> (ServerConnection, List(RequestEvent))
+read_start(connection, skipped_line) -> take_line(connection.unread, connection.searched, connection.limits.head) is (
+  Ok(([], rest)) if !skipped_line then read_on(go_on_with(connection, Start({skipped_line: True}), rest))
+  Ok((line, rest)) then read_request_line(line) is (
+    Ok(read) then read_on(go_on_with(connection, Headers(read, new_section(connection.limits.head - line.size() - 2)), rest))
+    Error(failure) then failed(connection, [], failure)
+  )
+  Error(Incomplete) then (wait_with(connection, connection.receiving, connection.unread), [])
+  Error(TooLong) then failed(connection, [], TargetTooLong)
+  Error(BareLineFeed) then failed(connection, [], MalformedRequestLine)
+)
+
+read_head : (ServerConnection, RequestLine, List(Header), List(U8)) -> Result((ServerConnection, List(RequestEvent)), RequestFailure)
+read_head(connection, line, headers, rest) -> (
+  request = read_request(line, headers)?
+  body = request_body(headers, line.is_1_1, connection.limits)?
+  options = connection_options(headers)
+  exchange = {
+    method: line.method,
+    is_1_1: line.is_1_1,
+    awaits_continue: line.is_1_1 & rest.is_empty() & body != Sized(0) & members(headers, "expect").map(lowercase).contains("100-continue"),
+    upgrades: if line.is_1_1 & options.contains("upgrade") then members(headers, "upgrade").map(lowercase) else [],
+  }
+  keeps_alive = !options.contains("close") & (line.is_1_1 | options.contains("keep-alive"))
+  asked = ServerConnection({responding: Asked(exchange), keeps_alive, *connection})
+  Ok(read_content(go_on_with(asked, Content(body), rest), [Requested(request)], body))
+)
+
+# A length beside chunks, or chunks from HTTP/1.0, may hide a second request
+# from another program on the way, so both are rejected (RFC 9112, 6.1).
+request_body : (List(Header), Bool, Limits) -> Result(Body, [InvalidLength, UnsupportedCoding, BodyTooLarge])
+request_body(headers, is_1_1, limits) -> (transfer_coding(headers), content_length(headers)) is (
+  (NoCoding, Error(Missing)) then Ok(Sized(0))
+  (NoCoding, Ok(size)) if size <= limits.body then Ok(Sized(size))
+  (NoCoding, Ok(_)) then Error(BodyTooLarge)
+  (NoCoding, Error(InvalidLength)) then Error(InvalidLength)
+  (NoCoding, Error(BodyTooLarge)) then Error(BodyTooLarge)
+  (ChunkedCoding, Error(Missing)) if is_1_1 then Ok(chunked(limits))
+  (UnsupportedCoding, _) then Error(UnsupportedCoding)
+  _ then Error(InvalidLength)
+)
+
+read_content : (ServerConnection, List(RequestEvent), Body) -> (ServerConnection, List(RequestEvent))
+read_content(connection, events, body) -> (
+  {pieces, state} = decode(body, connection.unread, connection.searched)
+  read = events.concat(pieces.map(|piece| Data(piece)))
+  state is (
+    Ended(trailers, rest) then (go_on_with(connection, Whole, rest), read.append(Finished(trailers)))
+    Continues(left, unread) then (wait_with(connection, Content(left), unread), read)
+    Broken(error) then failed(connection, read, error)
+  )
+)
+
+# Nothing more is read. A client whose request is not known yet is owed a
+# response all the same.
+failed : (ServerConnection, List(RequestEvent), RequestFailure) -> (ServerConnection, List(RequestEvent))
+failed(connection, events, failure) -> (
+  responding = if connection.responding is Unasked then Asked({method: Get, is_1_1: True, awaits_continue: False, upgrades: []}) else connection.responding
+  (ServerConnection({responding, keeps_alive: False, *go_on_with(connection, Nothing, [])}), events.append(Failed(failure)))
+)
+
+asked : ServerConnection -> Result(Exchange, [NotRequested])
+asked(connection) -> connection.responding is (
+  Asked(exchange) then Ok(exchange)
+  _ then Error(NotRequested)
+)
+
+will_keep_alive : (ServerConnection, Response) -> Bool
+will_keep_alive(connection, response) -> connection.keeps_alive & connection.receiving is Whole & !closes(response)
+
+closes : Response -> Bool
+closes(response) -> connection_options(response.headers).contains("close")
+
+# Whether the response may have a body (RFC 9112, 6.3).
+has_body : (Exchange, Response) -> Bool
+has_body(exchange, response) -> exchange.method != Head & response.status != 204 & response.status != 304
+
+# A size is sent without the body in answer to `Head`, and with `304 Not
+# Modified`, if there is one, since zero would then be a claim about the body
+# that is not sent (RFC 9110, 8.6).
+states_length : (Exchange, Response) -> Bool
+states_length(exchange, response)
+  if response.status == 204 then False
+  if response.status == 304 | exchange.method == Head then !response.body.is_empty()
+  else True
+
+# The first line and headers, without the empty line that ends them.
+response_head : (Exchange, Response, Bool) -> Result(List(U8), [InvalidStatus, InvalidHeader(Str)])
+response_head(exchange, response, keeps_alive) -> (
+  lowest = if exchange.method == Connect then 300 else 200
+  response.status >= lowest & response.status <= 999 else return Error(InvalidStatus)
+  head = write_headers(status_line(response.status), response.headers)?
+  Ok(
+    if !keeps_alive & !closes(response) then write_header(head, "Connection", "close")
+    if keeps_alive & !exchange.is_1_1 then write_header(head, "Connection", "keep-alive")
+    else head
+  )
+)
+
+framing_of : (Exchange, Response) -> Framing
+framing_of(exchange, response)
+  if !has_body(exchange, response) then WithoutBody
+  if exchange.is_1_1 then InChunks
+  else UntilClose
+
+framed : (Framing, List(U8)) -> List(List(U8))
+framed(InChunks, bytes) -> chunk(bytes)
+framed(UntilClose, bytes) -> [bytes]
+framed(WithoutBody, _) -> []
+
+responded : (ServerConnection, Bool) -> ServerConnection
+responded(connection, True) -> ServerConnection({receiving: Start({skipped_line: False}), responding: Unasked, *connection})
+responded(connection, False) -> ServerConnection({responding: Over, *go_on_with(connection, Nothing, [])})
+
+# What happens to a client that sends the pieces, each a read of its own, where
+# every request is responded to at once: a line for each request with its body
+# and trailers, and one for a failure.
+conversation : List(List(U8)) -> List(Str)
+conversation(reads) -> (
+  start = {connection: ServerConnection.with_limits({head: 80, body: 8}), request: request_to(Get, "/"), lines: []}
+  reads.fold(start, |talk, bytes| listen(talk, bytes)).lines
+)
+
+Talk = {connection: ServerConnection, request: Request, lines: List(Str)}
+
+listen : (Talk, List(U8)) -> Talk
+listen({connection, request, lines}, bytes) -> (
+  (heard, events) = connection.receive(bytes)
+  after = events.fold({connection: heard, request, lines}, |talk, event| event is (
+    Requested(next) then {request: next, *talk}
+    Data(piece) then {request: {body: talk.request.body.concat(piece), *talk.request}, *talk}
+    Finished(trailers) then (
+      body = Str.from_utf8(talk.request.body).ok_or("?")
+      {lines: talk.lines.append("${talk.request.method.name()} ${talk.request.target} ${talk.request.headers} ${body} ${trailers}"), *talk}
+    )
+    Failed(failure) then {lines: talk.lines.append("${failure}"), *talk}
+  ))
+  after.connection.respond(text(200, "")) is (
+    Ok((responded, _)) if events.last() is Ok(Finished(_)) then listen({connection: responded, *after}, [])
+    _ then after
+  )
+)
+
+# The conversation, the same wherever what the client sends is divided, and byte
+# by byte.
+converse : Str -> List(Str)
+converse(sent) -> (
+  bytes = sent.to_utf8()
+  whole = conversation([bytes])
+  is_same = List.range(bytes.size()).all(|at| conversation([bytes.keep(at), bytes.drop(at)]) == whole) & conversation(bytes.map(|byte| [byte])) == whole
+  if is_same then whole else ["depends on how it is divided"]
+)
+
+expect converse("GET /a HTTP/1.1\r\nHost: b\r\n\r\n") == ["GET /a [(\"host\", \"b\")]  []"]
+expect converse("GET /a HTTP/1.0\r\n\r\nGET /b HTTP/1.0\r\n\r\n") == ["GET /a []  []"]
+expect converse("GET /a HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\nGET /b HTTP/1.0\r\n\r\n").size() == 2
+expect converse("GET /a HTTP/1.1\r\nHost:\r\nConnection: close\r\n\r\nGET /b HTTP/1.1\r\n\r\n").size() == 1
+expect converse("POST /a HTTP/1.1\r\nHost:\r\nContent-Length: 3\r\n\r\nabc\r\nGET /b HTTP/1.1\r\nHost:\r\n\r\nGET") == ["POST /a [(\"host\", \"\"), (\"content-length\", \"3\")] abc []", "GET /b [(\"host\", \"\")]  []"]
+expect converse("POST /a HTTP/1.1\r\nHost:\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x\r\nde\r\n0\r\nT: 1\r\n\r\nGET / HTTP/1.1\r\nHost:\r\n\r\n") == ["POST /a [(\"host\", \"\"), (\"transfer-encoding\", \"chunked\")] abcde [(\"t\", \"1\")]", "GET / [(\"host\", \"\")]  []"]
+
+# What each head that must be rejected is rejected for.
+expect [
+  ("nonsense\r\n", MalformedRequestLine),
+  ("\r\n\r\nGET / HTTP/1.1\r\n", MalformedRequestLine),
+  ("GET / HTTP/1.1\nHost: a\n\n", MalformedRequestLine),
+  ("GET / HTTP/2.0\r\n", UnsupportedVersion),
+  ("GET /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", TargetTooLong),
+  ("GET / HTTP/1.1\r\nHost: a\r\nA: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", HeadTooLarge),
+  ("GET / HTTP/1.1\r\n\r\n", MalformedHost),
+  ("GET / HTTP/1.1\r\nHost: a\r\nHost: a\r\n\r\n", MalformedHost),
+  ("GET / HTTP/1.1\r\nHost : a\r\n", MalformedHeader),
+  ("GET / HTTP/1.1\r\n Host: a\r\n", MalformedHeader),
+  ("GET / HTTP/1.1\r\nHost: a\r\n b: c\r\n", MalformedHeader),
+  ("GET / HTTP/1.1\r\nHost: a\nB: c\r\n", MalformedHeader),
+  ("GET / HTTP/1.1\r\nHost: a\rB: c\r\n", MalformedHeader),
+].all(|(sent, failure)| converse(sent) == ["${failure}"])
+
+# What each framing that must be rejected is rejected for.
+expect [
+  ("Content-Length: +3", InvalidLength),
+  ("Content-Length: 3x", InvalidLength),
+  ("Content-Length: 3\r\nContent-Length: 5", InvalidLength),
+  ("Content-Length: 9", BodyTooLarge),
+  ("Content-Length: 0\r\nTransfer-Encoding: chunked", InvalidLength),
+  ("Transfer-Encoding: chunked, chunked", InvalidLength),
+  ("Transfer-Encoding: gzip", InvalidLength),
+  ("Transfer-Encoding: gzip, chunked", UnsupportedCoding),
+].all(|(headers, failure)| converse("POST / HTTP/1.1\r\nHost: a\r\n${headers}\r\n\r\nabc") == ["${failure}"])
+expect converse("POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n") == ["InvalidLength"]
+
+# The connection after a request, for a response to be made to.
+after_request : Str -> ServerConnection
+after_request(sent) -> (
+  (connection, _) = ServerConnection.with_limits(default_limits).receive(sent.to_utf8())
+  connection
+)
+
+# What is sent for a response, and whether the connection is then over.
+sent_for : (Str, Response) -> (Str, Bool)
+sent_for(request, response) -> after_request(request).respond(response) is (
+  Ok((connection, pieces)) then (Str.from_utf8(pieces.join([])).ok_or("?"), connection.is_over())
+  Error(error) then ("${error}", False)
+)
+
+plain : Nat -> Response
+plain(status) -> {status, headers: [], body: "hi".to_utf8()}
+
+expect sent_for("GET / HTTP/1.1\r\nHost:\r\n\r\n", plain(200)) == ("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi", False)
+expect sent_for("HEAD / HTTP/1.1\r\nHost:\r\n\r\n", plain(200)) == ("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n", False)
+expect sent_for("HEAD / HTTP/1.1\r\nHost:\r\n\r\n", {body: [], *plain(200)}) == ("HTTP/1.1 200 OK\r\n\r\n", False)
+expect sent_for("GET / HTTP/1.1\r\nHost:\r\n\r\n", plain(204)) == ("HTTP/1.1 204 No Content\r\n\r\n", False)
+expect sent_for("GET / HTTP/1.1\r\nHost:\r\n\r\n", {body: [], *plain(304)}) == ("HTTP/1.1 304 Not Modified\r\n\r\n", False)
+expect sent_for("GET / HTTP/1.1\r\nHost:\r\n\r\n", {headers: [("connection", "Close")], *plain(200)}) == ("HTTP/1.1 200 OK\r\nconnection: Close\r\nContent-Length: 2\r\n\r\nhi", True)
+expect sent_for("GET / HTTP/1.0\r\n\r\n", plain(200)) == ("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nhi", True)
+expect sent_for("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n", plain(200)) == ("HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\nhi", False)
+expect sent_for("nonsense\r\n", plain(400)) == ("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 2\r\n\r\nhi", True)
+expect sent_for("GET / HT", plain(200)) == ("NotRequested", False)
+expect sent_for("GET / HTTP/1.1\r\nHost:\r\n\r\n", plain(101)) == ("InvalidStatus", False)
+expect sent_for("CONNECT a:1 HTTP/1.1\r\nHost: a:1\r\n\r\n", plain(200)) == ("InvalidStatus", False)
+expect sent_for("GET / HTTP/1.1\r\nHost:\r\n\r\n", {headers: [("Location", "/\r\nSet-Cookie: a=b")], *plain(303)}) == ("InvalidHeader(\"Location\")", False)
+
+# A response before the whole request ends the connection, since the rest of
+# the request is not read.
+expect sent_for("POST / HTTP/1.1\r\nHost:\r\nContent-Length: 3\r\n\r\na", plain(200)) == ("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nhi", True)
+
+# A client is told to go on once, and only while it waits.
+expect (
+  (accepting, first) = after_request("POST / HTTP/1.1\r\nHost:\r\nExpect: 100-Continue\r\nContent-Length: 3\r\n\r\n").accept_body()
+  (_, second) = accepting.accept_body()
+  first == ["HTTP/1.1 100 Continue\r\n\r\n".to_utf8()] & second == []
+)
+expect ["GET / HTTP/1.1\r\nHost:\r\nExpect: 100-continue\r\n\r\n", "POST / HTTP/1.0\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\n", "POST / HTTP/1.1\r\nHost:\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\na"].all(|request| (
+  (_, pieces) = after_request(request).accept_body()
+  pieces == []
+))
+
+# What is sent for a response of two pieces, and whether the connection is then
+# over.
+streamed_for : Str -> Result((Str, Bool), [NotRequested, NotStarted, InvalidStatus, InvalidHeader(Str)])
+streamed_for(request) -> (
+  (started, head) = after_request(request).start_response(plain(200))?
+  more = started.send_body("abc".to_utf8())?
+  (connection, end) = started.finish_response()?
+  sent = [head, more, end].join([]).join([])
+  Ok((Str.from_utf8(sent).ok_or("?"), connection.is_over()))
+)
+expect streamed_for("GET / HTTP/1.1\r\nHost:\r\n\r\n") == Ok(("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n3\r\nabc\r\n0\r\n\r\n", False))
+expect streamed_for("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n") == Ok(("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhiabc", True))
+expect streamed_for("HEAD / HTTP/1.1\r\nHost:\r\n\r\n") == Ok(("HTTP/1.1 200 OK\r\n\r\n", False))
+
+# A protocol is switched to only where the request offered it.
+upgrade : Str
+upgrade = "GET / HTTP/1.1\r\nHost:\r\nConnection: keep-alive, Upgrade\r\nUpgrade: WebSocket\r\n\r\nframes"
+expect after_request(upgrade).switch_protocols([("Upgrade", "websocket"), ("X", "1")]) == Ok({
+  pieces: ["HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nX: 1\r\nConnection: Upgrade\r\n\r\n".to_utf8()],
+  unread: "frames".to_utf8(),
+})
+expect after_request(upgrade).switch_protocols([("Upgrade", "irc")]) == Error(NotOffered)
+expect after_request(upgrade).switch_protocols([]) == Error(NotOffered)
+expect after_request("GET / HTTP/1.0\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n").switch_protocols([("Upgrade", "websocket")]) == Error(NotOffered)

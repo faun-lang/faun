@@ -1,0 +1,189 @@
+# How a message's body is delimited (RFC 9112, sections 6 and 7).
+
+import line {take_line}
+import header {Header, Section, new_section, read_section, members, is_field_value, lowercase}
+import hex {is_hex_digit, hex_value, hex}
+import limits {Limits}
+
+export {Body.*, chunked, Decoded, BodyError, decode, content_length, transfer_coding, chunk, last_chunk}
+
+# What is left of a body: a number of bytes, everything until the stream ends,
+# or chunks.
+Body : [Sized(Nat), UntilEnd(Nat), Chunked(ChunkPart, Nat, Limits)].(
+  equals : (Body, Body) -> Bool
+  inspect : Body -> Str
+)
+
+# What a chunked body continues with: the line with a chunk's size, that many
+# bytes of the chunk, the end of its last line, or the trailers.
+ChunkPart = [SizeLine, ChunkData(Nat), ChunkEnd, Trailers(Section)]
+
+# A chunked body. The number is of the bytes of content there may still be.
+chunked : Limits -> Body
+chunked(limits) -> Chunked(SizeLine, limits.body, limits)
+
+BodyError = [MalformedChunk, MalformedHeader, HeadTooLarge, BodyTooLarge]
+
+# The pieces of content found, and whether the body ended, with its trailers
+# and the bytes after it, goes on, with bytes to decode again once more have
+# come, or is broken.
+Decoded = {pieces: List(List(U8)), state: [Ended(List(Header), List(U8)), Continues(Body, List(U8)), Broken(BodyError)]}
+
+# Decodes the bytes, of which the first `searched` were passed before.
+decode : (Body, List(U8), Nat) -> Decoded
+decode(body, bytes, searched) -> decode_onto([], body, bytes, searched)
+
+decode_onto : (List(List(U8)), Body, List(U8), Nat) -> Decoded
+decode_onto(pieces, Sized(left), bytes, _)
+  if bytes.size() >= left then {pieces: add_piece(pieces, bytes.keep(left)), state: Ended([], bytes.drop(left))}
+  else {pieces: add_piece(pieces, bytes), state: Continues(Sized(left - bytes.size()), [])}
+decode_onto(pieces, UntilEnd(room), bytes, _)
+  if bytes.size() > room then {pieces: add_piece(pieces, bytes.keep(room)), state: Broken(BodyTooLarge)}
+  else {pieces: add_piece(pieces, bytes), state: Continues(UntilEnd(room - bytes.size()), [])}
+decode_onto(pieces, Chunked(SizeLine, room, limits), bytes, searched) -> take_line(bytes, searched, limits.head) is (
+  Ok((line, rest)) then read_chunk_size(line) is (
+    Ok(0) then decode_onto(pieces, Chunked(Trailers(new_section(limits.head)), room, limits), rest, 0)
+    Ok(size) if size <= room then decode_onto(pieces, Chunked(ChunkData(size), room - size, limits), rest, 0)
+    Ok(_) then {pieces, state: Broken(BodyTooLarge)}
+    Error(error) then {pieces, state: Broken(error)}
+  )
+  Error(Incomplete) then {pieces, state: Continues(Chunked(SizeLine, room, limits), bytes)}
+  Error(TooLong | BareLineFeed) then {pieces, state: Broken(MalformedChunk)}
+)
+decode_onto(pieces, Chunked(ChunkData(left), room, limits), bytes, _)
+  if bytes.size() >= left then decode_onto(add_piece(pieces, bytes.keep(left)), Chunked(ChunkEnd, room, limits), bytes.drop(left), 0)
+  else {pieces: add_piece(pieces, bytes), state: Continues(Chunked(ChunkData(left - bytes.size()), room, limits), [])}
+decode_onto(pieces, Chunked(ChunkEnd, room, limits), bytes, searched) -> bytes is (
+  ['\r', '\n', *rest] then decode_onto(pieces, Chunked(SizeLine, room, limits), rest, 0)
+  ([] | ['\r']) then {pieces, state: Continues(Chunked(ChunkEnd, room, limits), bytes)}
+  _ then {pieces, state: Broken(MalformedChunk)}
+)
+decode_onto(pieces, Chunked(Trailers(section), room, limits), bytes, searched) -> read_section(section, bytes, searched, RejectFolded) is (
+  Ok((trailers, rest)) then {pieces, state: Ended(trailers, rest)}
+  Error(Unfinished(read, left)) then {pieces, state: Continues(Chunked(Trailers(read), room, limits), left)}
+  Error(TooLong) then {pieces, state: Broken(HeadTooLarge)}
+  Error(MalformedHeader) then {pieces, state: Broken(MalformedHeader)}
+)
+
+add_piece : (List(List(U8)), List(U8)) -> List(List(U8))
+add_piece(pieces, []) -> pieces
+add_piece(pieces, piece) -> pieces.append(piece)
+
+# The size on the line before a chunk, whose extensions are ignored.
+read_chunk_size : List(U8) -> Result(Nat, [MalformedChunk, BodyTooLarge])
+read_chunk_size(line) -> (
+  digits = line.keep_while(is_hex_digit)
+  !digits.is_empty() & is_chunk_extension(line.drop(digits.size())) else return Error(MalformedChunk)
+  significant = digits.drop_while(|digit| digit == '0')
+  if significant.size() > most_digits return Error(BodyTooLarge)
+  Ok(significant.fold(0, |size, digit| size * 16 + hex_value(digit)))
+)
+expect read_chunk_size("1aF".to_utf8()) == Ok(431)
+expect read_chunk_size("000;name=\"value\"".to_utf8()) == Ok(0)
+expect read_chunk_size("5 ; name".to_utf8()) == Ok(5)
+expect ["", ";a", "+5", "0x5", "5 ", "5 5", "5\r", "5;a\u{0}", " 5", "-1"].all(|line| read_chunk_size(line.to_utf8()) == Error(MalformedChunk))
+expect read_chunk_size("10000000000000005".to_utf8()) == Error(BodyTooLarge)
+
+# More digits than any size that is not too large, of either base. Without a
+# limit, a long number would take long to read.
+most_digits : Nat
+most_digits = 16
+
+is_chunk_extension : List(U8) -> Bool
+is_chunk_extension([]) -> True
+is_chunk_extension(bytes) -> bytes.drop_while(|byte| byte == ' ' | byte == '\t').first() == Ok(';') & is_field_value(bytes)
+
+# The number in a message's Content-Length. Differing numbers are rejected,
+# since programs that disagree on which one counts can be tricked into reading
+# a request that another did not see (RFC 9112, 6.3).
+content_length : List(Header) -> Result(Nat, [Missing, InvalidLength, BodyTooLarge])
+content_length(headers) -> members(headers, "content-length") is (
+  [] then Error(Missing)
+  [text, *others] then (
+    others.all(|other| other == text) else return Error(InvalidLength)
+    read_length(text)
+  )
+)
+expect content_length([("content-length", "3")]) == Ok(3)
+expect content_length([("content-length", "3, 3"), ("content-length", "3")]) == Ok(3)
+expect content_length([("content-length", "3"), ("content-length", "5")]) == Error(InvalidLength)
+expect content_length([]) == Error(Missing)
+
+read_length : Str -> Result(Nat, [InvalidLength, BodyTooLarge])
+read_length(text) -> (
+  digits = text.to_utf8()
+  if digits.is_empty() | !digits.all(.is_ascii_digit()) return Error(InvalidLength)
+  if digits.size() > most_digits return Error(BodyTooLarge)
+  Nat.from_utf8(digits).set_error(InvalidLength)
+)
+expect ["", "+3", "-1", "3x", "0x3", "3 3", "1_000"].all(|text| read_length(text) == Error(InvalidLength))
+expect read_length("99999999999999999999") == Error(BodyTooLarge)
+
+# What the codings in Transfer-Encoding say of a body: that it is chunked, that
+# it has another coding too, or that nothing marks its end.
+transfer_coding : List(Header) -> [NoCoding, ChunkedCoding, UnsupportedCoding, Undelimited]
+transfer_coding(headers) -> members(headers, "transfer-encoding").map(lowercase) is (
+  [] then NoCoding
+  ["chunked"] then ChunkedCoding
+  [*others, "chunked"] if !others.contains("chunked") then UnsupportedCoding
+  _ then Undelimited
+)
+expect transfer_coding([("transfer-encoding", "Chunked")]) == ChunkedCoding
+expect transfer_coding([("transfer-encoding", "gzip, chunked")]) == UnsupportedCoding
+expect ["gzip", "chunked, chunked", "xchunked", "", "chunked, gzip"].all(|value| transfer_coding([("transfer-encoding", value)]) == Undelimited)
+
+# The pieces that send a chunk. An empty chunk would end the body, so it sends
+# nothing.
+chunk : List(U8) -> List(List(U8))
+chunk([]) -> []
+chunk(bytes) -> ["${hex(bytes.size())}\r\n".to_utf8(), bytes, "\r\n".to_utf8()]
+expect chunk(List.repeat(0, 26)).first() == Ok("1a\r\n".to_utf8())
+expect chunk([]) == []
+
+# What ends a chunked body.
+last_chunk : List(U8)
+last_chunk = "0\r\n\r\n".to_utf8()
+
+# Decodes a body whole, and then one byte at a time, which must not differ.
+decode_text : (Body, Str) -> Str
+decode_text(body, text) -> (
+  whole = summary(decode(body, text.to_utf8(), 0))
+  divided = summary(decode_bytewise(text.to_utf8(), {pieces: [], state: Continues(body, [])}))
+  if whole == divided then whole else "${whole} but bytewise ${divided}"
+)
+
+decode_bytewise : (List(U8), Decoded) -> Decoded
+decode_bytewise([byte, *rest], {pieces, state: Continues(body, left)}) -> (
+  next = decode(body, left.append(byte), left.size())
+  decode_bytewise(rest, {pieces: pieces.concat(next.pieces), state: next.state})
+)
+decode_bytewise(rest, {pieces, state: Ended(trailers, after)}) -> {pieces, state: Ended(trailers, after.concat(rest))}
+decode_bytewise(_, decoded) -> decoded
+
+summary : Decoded -> Str
+summary({pieces, state}) -> (
+  content = Str.from_utf8(pieces.join([])).ok_or("?")
+  state is (
+    Ended(trailers, rest) then (
+      after = Str.from_utf8(rest).ok_or("?")
+      "${content}, ended ${trailers}, then ${after}"
+    )
+    Continues(_, _) then "${content}, continues"
+    Broken(error) then "${content}, ${error}"
+  )
+)
+
+expect decode_text(Sized(3), "abcd") == "abc, ended [], then d"
+expect decode_text(Sized(3), "ab") == "ab, continues"
+expect decode_text(UntilEnd(3), "ab") == "ab, continues"
+expect decode_text(UntilEnd(3), "abcd") == "abc, BodyTooLarge"
+
+expect decode_text(chunked({head: 32, body: 6}), "3\r\nabc\r\n002;x=y\r\nde\r\n0\r\nA: b\r\n\r\nG") == "abcde, ended [(\"a\", \"b\")], then G"
+expect decode_text(chunked({head: 32, body: 6}), "0\r\n\r\n") == ", ended [], then "
+expect decode_text(chunked({head: 32, body: 6}), "3\r\nabc\r\n0\r\n") == "abc, continues"
+expect decode_text(chunked({head: 32, body: 6}), "3\r\nabcd\r\n") == "abc, MalformedChunk"
+expect decode_text(chunked({head: 32, body: 6}), "3\nabc\r\n") == ", MalformedChunk"
+expect decode_text(chunked({head: 32, body: 6}), "3\r\nabc\r\n4\r\nabcd") == "abc, BodyTooLarge"
+expect decode_text(chunked({head: 32, body: 6}), "3\r\nabc\r\n0\r\nA : b\r\n\r\n") == "abc, MalformedHeader"
+expect decode_text(chunked({head: 8, body: 6}), "1;abcdefgh\r\na\r\n") == ", MalformedChunk"
+expect decode_text(chunked({head: 8, body: 6}), "0\r\nA: bcdefgh\r\n\r\n") == ", HeadTooLarge"

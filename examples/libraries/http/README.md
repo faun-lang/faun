@@ -1,42 +1,52 @@
 # HTTP
 
-HTTP/1.1 as values, and a server that runs them.
+HTTP/1.1 as values, and a server that runs them over the
+[poller](../poller/README.md).
 
 The API and its `expect` examples are in [`src/`](src).
 
 ## Decisions
 
-- **Parsing and encoding do no input or output.** Parsing takes the bytes
-  a connection has delivered and returns a request, or says that more
-  must come. Encoding turns a response into bytes. So the protocol is
-  tested without a network.
-- **The server is one loop over the [poller](../poller/README.md),** which
-  owns every connection. A connection is kept alive between requests and
-  closed after ten idle seconds.
-- **A route is a function the program writes, with its state threaded
-  through it.** It may be pure, or an effect that reads a file or writes
-  a log line, with what it needs stored in the state. A route is tested
-  by calling it with a request value.
-- **A request costs the kernel one `read` and one `write`.** The poller
-  registers each connection once, edge-triggered, and does an operation
-  whenever the kernel last said it would not wait.
-- **A response is sent as its head and its body,** which are never joined, so a
-  large body is not copied.
+- **A connection is a value.** `ServerConnection` takes the bytes that arrived,
+  however they were split, and returns what those complete. It returns the bytes to
+  send and does no input or output, so every rule here is tested without a network, with each input split
+  at every place.
+- **Bodies arrive in pieces.** A program that writes its own loop can store an
+  upload as it comes, or send a response before its size is known. `serve!`
+  gathers whole bodies.
+- **A server's connection reads one request at a time.** What a client sends
+  ahead waits until the response is made, so responses are in order, one client
+  cannot queue up work, and the bytes after a request are still untouched when
+  another protocol takes over.
+- **What two programs could read differently is rejected,** where RFC 9112
+  allows a choice: a line feed alone, a folded header, differing lengths, a
+  length beside chunks. A proxy and a server that disagree about where a
+  request ends let one client's request hide in another's.
+- **The connection writes how a body is delimited,** so a response cannot
+  contradict itself. A header that would end its own line is an error and never
+  sent.
+- **A route is a function the program writes, with its state threaded through
+  it.** It may be pure, and is tested by calling it with a request.
+- **A request has a time to arrive in,** and not each read of it, so a client that
+  sends a byte now and then cannot keep a connection.
+- **A request costs the system one `read` and one `writev`.** A body is never
+  copied to join its head.
+
+## Another protocol on the same stream
+
+A request that offers an upgrade is answered with `switch_protocols`, passed the
+headers that the other library returns. It returns the bytes to send and those that
+came after the request, and the program passes the stream's bytes to the other
+library from then on.
 
 ## Limits
 
-- Bodies are read to their `Content-Length`. Chunked requests are
-  rejected, and a request head over 64 KiB is malformed.
-- Linux and macOS only: WASI preview 1 cannot listen, and Windows has no
-  sockets here yet.
+- There is no TLS.
+- A header's value that is not UTF-8 is read as ISO-8859-1.
 - One thread: a slow route delays every connection.
+- Linux and macOS only, as the poller is.
 
 ## Examples
 
-- [`examples/hello.fn`](examples/hello.fn) returns "Hello, world!" for
-  every request. It was measured against a minimal C `epoll` server that
-  returns the same bytes. What Faun spends beyond the C server is mostly
-  the runtime's allocating and freeing, and the parsing.
-- [`examples/site.fn`](examples/site.fn) serves the files beneath the
-  directory it runs in:
-  `cd examples/site && faun run ../site.fn -- 8080`.
+- [`hello.fn`](examples/hello.fn): Return the same text for every request.
+- [`site.fn`](examples/site.fn): Serve files, and count what was asked for.
