@@ -22,11 +22,10 @@ expect counted([5, 6, 7], 0) == 3
 evens_until : (List(Nat), Nat) -> Nat
 evens_until(xs, stop) -> xs.fold(Summing(0), |state, x| state is (
   Stopped(total) then Stopped(total)
-  Summing(total) then (
+  Summing(total)
     if x == stop then Stopped(total)
     if x % 2 == 0 then Summing(total + x)
     else Summing(total)
-  )
 )) is (
   Stopped(total) then total
   Summing(total) then total
