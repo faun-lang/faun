@@ -72,7 +72,7 @@ pub(super) fn arm_sums(source: &Program, word_bits: u16) -> Option<Program> {
 }
 
 /// Whether `op` does nothing but give a number, so that it may be left out.
-const fn calculates(op: &Op) -> bool {
+pub(super) const fn calculates(op: &Op) -> bool {
     matches!(
         op,
         Op::Constant { .. }

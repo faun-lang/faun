@@ -1,6 +1,6 @@
 //! Sums of signed numbers whose magnitudes fit a word, and of some that do not.
 
-use crate::support::{MACHINES, Package, Ran, faun};
+use crate::support::{MACHINES, Package, Ran, faun, runs_with_baseline};
 
 /// `near` adds numbers with a bound, `far` numbers without one. The sums at
 /// the end lie on both sides of where a magnitude stops fitting a word.
@@ -70,6 +70,20 @@ fn sums_agree_on_both_sides_of_a_word() {
     }
 }
 
+/// Integer parts of floats, their total, and how far each is from a number.
+const ROUNDED: &str = r#"
+main!(host) -> (
+  args = host.args!().drop(1)
+  floats = args.map(|text| F64.from_utf8(text).ok_or(0.25))
+  (total, apart, odd) = floats.with_index().fold((0, 0, 0), |(total, apart, odd), (k, x)| (
+    whole = x.integer_part().ok_or(0)
+    (total + whole, apart + (whole - Int.of_nat(k)).abs(), odd + whole % 2)
+  ))
+  host.println!("${total} ${apart} ${odd}")
+  host.exit!(0)
+)
+"#;
+
 /// Three words hold a `Moved`: which way, a `U8` and a `Nat`.
 const MOVED: &str = r#"
 Moved : [Up(U8), Down(Nat)].(
@@ -135,4 +149,59 @@ fn an_arm_that_never_runs_can_hold_a_number_past_a_word() {
         let expected = "Link(-1, Link(0, End(0)))\n{by: 0, mark: 0}\n";
         assert_eq!(stdout, expected, "{target}: {stderr}");
     }
+}
+
+/// The largest floats and integers here are past where one word holds a sum,
+/// and the total goes past it and comes back.
+#[test]
+fn integer_parts_of_floats_add_up_exactly() {
+    let package = Package::new("signed-sums-rounded", ROUNDED);
+    let limit = 2.0_f64.powi(58);
+    let lists: [&[f64]; 6] = [
+        &[0.5, -0.5, -0.0, 1.5, -1.5, 40.0, -40.75],
+        &[f64::NAN, f64::INFINITY, -7.5, f64::NEG_INFINITY, 3.0],
+        &[limit - 256.0, 1.0, limit, -limit, -limit - 256.0, -1.0],
+        &[
+            2.0_f64.powi(62),
+            -(2.0_f64.powi(62)),
+            2.0_f64.powi(63),
+            -1.0,
+        ],
+        &[1e30, 2.5, -1e30, -2.5, -1e30, 9.0],
+        &[f64::MIN_POSITIVE, -f64::MIN_POSITIVE, 0.999, -0.999],
+    ];
+    for floats in lists {
+        let mut totals = [0_i128; 3];
+        for (k, float) in (0..).zip(floats) {
+            let whole = if float.is_finite() { exact(*float) } else { 0 };
+            totals[0] += whole;
+            totals[1] += (whole - k).abs();
+            totals[2] += whole.rem_euclid(2);
+        }
+        let expected = format!("{} {} {}\n", totals[0], totals[1], totals[2]);
+        let args: Vec<String> = (floats.iter())
+            .map(|float| match float {
+                float if float.is_nan() => "NaN".into(),
+                float if float.is_infinite() => {
+                    format!("{}Infinity", if *float < 0.0 { "-" } else { "" })
+                }
+                float => format!("{float:e}"),
+            })
+            .collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        // Reading floats is too much code for the 6502.
+        for run in runs_with_baseline(&["x86_64-linux", "wasm32-wasi"]) {
+            let Ran { stdout, stderr, .. } = faun(&run, &package.entry(), &args, b"");
+            assert_eq!(stdout, expected, "{run:?} {args:?}: {stderr}");
+        }
+    }
+}
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "every float here has an integer part of fewer than 128 bits"
+)]
+const fn exact(float: f64) -> i128 {
+    float as i128
 }

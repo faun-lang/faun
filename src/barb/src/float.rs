@@ -13,7 +13,7 @@
 //! may depend on which pattern one arrives as.
 
 /// Which IEEE 754 format: how many bits a pattern takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Format {
     Binary32,
     Binary64,
