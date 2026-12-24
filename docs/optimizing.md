@@ -148,6 +148,12 @@ before trying again.
   compiling. Folding a list built at its end is quadratic, so `List.repeat`
   stays built from the end.
 
+- **Reading a parameter every caller passes one constant as that constant,
+  before loops are written out.** It undid what had been moved out of loops:
+  nl-means ran 3.9 times the instructions and local-laplacian 3 times. It is
+  done after legalization, and only the count of a loop's rounds reads it
+  earlier.
+
 ### Ranges and lists
 
 - **Range analysis inside the Barb schedule.** Up to 174% more compiling, and
@@ -184,6 +190,13 @@ before trying again.
   words per 100 instructions, and 1.7 in parser-combinators, the most. The
   length cannot be read back from the buffer, which lists of different lengths
   share.
+
+- **Holding a short list as its elements while its loop's result stays a
+  list.** blake3 lost all of its gain. What decides whether such a loop may go
+  unread is whether it is known to end.
+- **Writing to a place of a short list found only at run time by comparing
+  it with each.** gorilla ran 1.2% fewer instructions and nothing else moved.
+  Reading there does compare.
 
 ### Memory
 
