@@ -879,6 +879,13 @@ fn define_keys(program: &mut Program) {
             program.replace_body(id, body);
             continue;
         }
+        // The error of what cannot fail has no value, so nothing calls this.
+        if type_shape(program, ty) == TypeShape::Uninhabited {
+            let tail = program.terms.push(Expr::Atom(rest));
+            let body = program.terms.store_body(&[], tail);
+            program.replace_body(id, body);
+            continue;
+        }
         let mut arms = Vec::new();
         let is_choice = program.ctors(ty).len() > 1;
         for tag in tags(program, ty) {
