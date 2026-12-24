@@ -178,7 +178,20 @@ pair_sum(pair) -> (
   a + b
 )
 
+# So does the one tag of a row, where the type has no other.
+unlabelled : List([Labelled(Str, Nat)]) -> List(Nat)
+unlabelled(labelled) -> labelled.map(|Labelled(_, n)| n)
+
+unlabelled_sum : ([Labelled(Str, Nat)], [Labelled(Str, Nat)]) -> Nat
+unlabelled_sum(left, right) -> (
+  Labelled(_, a) = left
+  Labelled(_, b) = right
+  a + b
+)
+
 expect pair_sum((3, 4)) == 7
+expect unlabelled([Labelled("a", 1), Labelled("b", 2)]) == [1, 2]
+expect unlabelled_sum(Labelled("a", 1), Labelled("b", 2)) == 3
 expect [(1, 2), (3, 4)].map(|(a, b)| a * b) == [2, 12]
 
 # `name is pattern` names the whole value and destructures it: the clause

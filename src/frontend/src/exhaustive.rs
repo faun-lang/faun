@@ -38,7 +38,7 @@ mod numbers;
 
 use certain_tests::CertainTest;
 use faun_diagnostics::coverage::{Branch, Overlap};
-use gaps::{destructured, unreachable_head};
+use gaps::unreachable_head;
 
 type Column = Option<Ty>;
 
@@ -905,10 +905,7 @@ impl Coverage<'_> {
         let rows: Vec<_> = rows.iter().map(|row| self.row(row)).collect();
         let missing = self.missing(&rows, &columns, ENUMERATED);
         if missing.is_empty() {
-            return match written {
-                Alone::Binding(binding) => destructured(module, binding),
-                Alone::Lambda { .. } => Ok(()),
-            };
+            return Ok(());
         }
         Err(self.uncovered_alone(module, written, &missing, text))
     }

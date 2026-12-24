@@ -592,7 +592,7 @@ impl Compiler<'_> {
                 .zip(types)
                 .map(|(pattern, ty)| self.unpack(pattern, *ty))
                 .collect::<Result<_, _>>()?,
-            (Pattern::Constructor(constructor, patterns), TypeKind::Named(..)) => {
+            (Pattern::Constructor(constructor, patterns), _) => {
                 let constructors = ty.constructors(self.data, self.symbols)?;
                 let [(only, fields)] = constructors.as_slice() else {
                     return Err(defect("a binding's constructor is one of several"));
