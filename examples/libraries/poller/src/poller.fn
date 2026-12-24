@@ -182,14 +182,8 @@ Poller(c) : [Poller(Tools, List(Socket), Polling(Operation(c), c))].(
   start!(
     Poller(tools, sockets, state), Connect({connections, address, within}, value)
   ) -> (
-    watched = connections.start!(address) is (
-      Error(error) then Error(error)
-      Ok(starting) then starting.watch_with!(tools.watcher, next_key(state)) is (
-        Ok(watched) then Ok(Unconnected(watched))
-        Error(Other(code)) then Error(Other(code))
-      )
-    )
-    own!(Poller(tools, sockets, state), watched) is (
+    starting = connections.start!(address, tools.watcher, next_key(state))
+    own!(Poller(tools, sockets, state), starting.map(Unconnected)) is (
       (owning, Ok(id)) then (
         deadline = deadline!(owning, within)
         begin(owning, writing(id.slot()), Connecting(id, value), deadline)

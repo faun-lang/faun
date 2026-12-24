@@ -6,7 +6,7 @@ import faun.host {
   ConnectError,
   Datagram,
   Watcher,
-  WatchedConnectingTcpStream,
+  ConnectingTcpStream,
   WatchedStdin,
   WatchedTcpListener,
   WatchedTcpStream,
@@ -20,7 +20,7 @@ export {Socket.*, put!, close_all!}
 Socket : [
   Vacant,
   Listener(WatchedTcpListener),
-  Unconnected(WatchedConnectingTcpStream),
+  Unconnected(ConnectingTcpStream),
   Stream(WatchedTcpStream),
   Datagrams(WatchedUdpSocket),
   Input(WatchedStdin),
@@ -28,13 +28,8 @@ Socket : [
   # Returns the next connection, which the watcher reports under the key.
   accept! : (Socket, Watcher, U64) =>
     Result(Socket, [WouldWait, TooManyOpen, Other(Nat)])
-  accept!(Listener(listener), watcher, key) -> listener.accept!() is (
-    Ok(stream) then stream.watch_with!(watcher, key) is (
-      Ok(watched) then Ok(Stream(watched))
-      Error(Other(code)) then Error(Other(code))
-    )
-    Error(error) then Error(error)
-  )
+  accept!(Listener(listener), watcher, key) ->
+    listener.accept!(watcher, key).map(Stream)
   accept!(_, _, _) -> Error(Other(9))
 
   # Returns the stream once it has connected, what to finish later, or why it did not
