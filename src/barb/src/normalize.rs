@@ -897,12 +897,19 @@ impl Rewrite<'_> {
         locals.replace(unchecked, value);
     }
 
+    /// Whether `atom` is a length checked before. In an arm of a match on it,
+    /// what wrote it stands behind the constructor it has there.
     fn is_checked_length(&self, atom: Atom) -> bool {
-        match self.written_as(atom) {
-            Some(Expr::Static(_)) => true,
-            Some(Expr::Call(called, _)) => super::split::as_length(self.program, called),
-            _ => false,
-        }
+        let shadowed = self.shadowed.iter();
+        let shadowed = shadowed.filter(|(level, _)| *level == atom.0.index());
+        self.wrote(atom)
+            .into_iter()
+            .chain(shadowed.map(|&(_, wrote)| wrote))
+            .any(|wrote| match self.program.expr(wrote) {
+                Expr::Static(_) => true,
+                Expr::Call(called, _) => super::split::as_length(self.program, called),
+                _ => false,
+            })
     }
 
     /// Keep argument bindings so simplifying a call preserves eager evaluation.

@@ -237,7 +237,9 @@ fn choosing_the_constructor_after_the_children_needs_no_region() {
         )
         ",
     );
-    assert_eq!(cost.calls_to("build+value"), NODES * STEPS, "{cost:?}");
+    // Three levels are written into one call, and each of the eight nodes
+    // below them is a call.
+    assert_eq!(cost.calls_to("build+value"), 9 * STEPS, "{cost:?}");
     assert_eq!(cost.calls_to("region.bump"), 0, "{cost:?}");
     assert_eq!(cost.allocations(), 0, "{cost:?}");
     assert_eq!(cost.printed(), "130000");
