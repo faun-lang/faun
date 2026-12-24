@@ -28,7 +28,8 @@ listed! {
         OneMemberTuple,
         /// A block's line whose value nothing reads.
         DiscardedValue,
-        /// `a is B | C`, where `| C` is outside the test.
+        /// `a is B | C`, where `| C` is outside the test, or `|B | C(_)| 1`,
+        /// where it is outside the lambda's parameter.
         UngroupedAlternative,
         /// `?` or an effect's call where it might be skipped: on the right
         /// of `&` or `|`, or in a guard.

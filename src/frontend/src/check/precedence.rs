@@ -7,18 +7,26 @@
 //! falls on the operand of a bitwise operator one of whose sides is a
 //! comparison written without parentheses, this adds the reading the author
 //! likely meant.
+//!
+//! A `|` also ends a lambda's parameters, so the alternatives of one need
+//! parentheses. Without them, `|A(n) | B(n)| n` passes `B(n)` and `n` to one
+//! `or`, and an error of that is replaced.
 
 use crate::ast::{BinaryOp, Span};
 use crate::declarations as n;
 use crate::diagnostic::PassError;
 use crate::hir as h;
 use faun_diagnostics::operators::{self, Regrouped};
+use faun_syntax::ungrouped::{self, Ungrouped};
 
 /// `error`, with what to write instead where it says that the right of a
 /// bitwise operator differs from its left, and either is an unparenthesized
-/// comparison.
+/// comparison, or the error of a lambda's ungrouped alternatives.
 pub(super) fn add_hint(error: PassError, program: &n::Program, text: &str) -> PassError {
     let module = error.at.module;
+    if let Some(found) = ungrouped_alternatives(&error, text) {
+        return found.message.at(module, found.at);
+    }
     let regrouped = |expression: &h::Expr| hint(expression, &error, text);
     let found = program
         .functions
@@ -32,6 +40,34 @@ pub(super) fn add_hint(error: PassError, program: &n::Program, text: &str) -> Pa
         Some(regrouped) => operators::because_of_grouping(error, &regrouped),
         None => error,
     }
+}
+
+/// The lambda whose alternatives are the operands that `error` marks.
+fn ungrouped_alternatives(error: &PassError, text: &str) -> Option<Ungrouped> {
+    let others = error.secondary.iter().map(|label| label.site);
+    let marked: Vec<Span> = [error.at]
+        .into_iter()
+        .chain(others)
+        .filter(|site| site.module == error.at.module)
+        .map(|site| site.span)
+        .filter(|&span| follows_bar(span, text))
+        .collect();
+    if marked.is_empty() {
+        return None;
+    }
+    ungrouped::find(text, |found| {
+        marked.iter().any(|&span| found.explains(span))
+    })
+}
+
+/// Whether a `|` comes before `span`, as it does before each operand of a
+/// lambda's body that is a `|`.
+fn follows_bar(span: Span, text: &str) -> bool {
+    let before = Span {
+        start: 0,
+        end: span.start,
+    };
+    before.text(text).trim_end().ends_with('|')
 }
 
 /// What to write for `expression`, a bitwise operator whose operands `error`

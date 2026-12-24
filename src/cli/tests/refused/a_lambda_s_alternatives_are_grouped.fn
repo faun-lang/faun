@@ -1,0 +1,14 @@
+Shape : [Circle(Nat), Square(Nat), Point]
+
+sizes : List(Shape) -> List(Nat)
+sizes(shapes) -> shapes.map(|Circle(n) | Square(n)| n)
+
+sums(tags) -> tags.fold(0, |sum, A(n) | B(n) | C(n)| sum + n)
+
+whole(tags) -> tags.map(|all is A(n) | B(n)| (
+  m = n
+  (m, all)
+))
+
+# The same constructor twice is no choice of two.
+circles(shapes) -> shapes.map(|Circle(n)| Circle(n) | n)

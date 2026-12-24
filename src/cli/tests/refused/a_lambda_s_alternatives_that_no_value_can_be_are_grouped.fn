@@ -1,0 +1,1 @@
+known(results) -> results.map(|Ok(_) | Error(_)| 1)

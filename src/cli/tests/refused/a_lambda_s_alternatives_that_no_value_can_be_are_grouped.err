@@ -1,0 +1,7 @@
+error: this alternative is outside the lambda's parameter
+ --> a_lambda_s_alternatives_that_no_value_can_be_are_grouped.fn:1:40
+  |
+1 | known(results) -> results.map(|Ok(_) | Error(_)| 1)
+  |                                        ^^^^^^^^ this is read as the lambda's body
+  |
+  = help: group the alternatives: `|(Ok(_) | Error(_))|`
