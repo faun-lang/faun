@@ -1087,6 +1087,13 @@ fn regex_matches_by_derivatives() {
 }
 
 #[test]
+fn bencode_parses_canonical_values() {
+    let Checked { failed, count } = support::test_file(&example("bencode.fn"));
+    assert_eq!(failed, Vec::<String>::new());
+    assert_eq!(count, 6);
+}
+
+#[test]
 fn components_group_reachable() {
     let Checked { failed, count } = support::test_file(&example("components.fn"));
     assert_eq!(failed, Vec::<String>::new());
