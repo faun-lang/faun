@@ -18,7 +18,7 @@ in its source are its examples and tests.
   [regex](regex/README.md), [template](template/README.md)
 - **Programs:** [ansi](ansi/README.md), [clap](clap/README.md) (command
   lines), [http](http/README.md) and [poller](poller/README.md) (servers),
-  [proptest](proptest/README.md), [websocket](websocket/README.md)
+  [proptest](proptest/README.md), [save](save/README.md) (replacing a file)
 - **Games:** [chess](chess/README.md)
 - **Windows and sound:** [pixels](pixels/README.md) (a pure program in any
   window), [pulse](pulse/README.md) (sound on Linux),
