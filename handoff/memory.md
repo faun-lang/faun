@@ -25,7 +25,7 @@ sources and block counts: the last column for fasta, word-frequency and reverse-
 
 ## The read rule: branch agent/memory-reads
 
-State, 24 December 05:15: **not landed.** Tip 5c3bcca5c, on aa25a1067. It is in agent/batch, whose one run lints
+State, 24 December 05:04: **not landed.** Tip 5c3bcca5c, on aa25a1067. It is in agent/batch, whose one run lints
 and tests it with everyone's work. It compiles with its tests. Not run on it: clippy past the barb crate, the full
 tests, the counts over all 81. The numbers below are from an earlier version that differs in names and in how
 functions are split.

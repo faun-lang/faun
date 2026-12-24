@@ -4,10 +4,16 @@ Two rules that the user decided. "Checked" below means that I ran it; "believed"
 
 ## 1. Binding again: `x = f(x)` gives a name its next value, in its own block. Anything else needs a new name.
 
-State: faun `agent/names`, 09cd04d76, three commits on aa25a1067: two of renames, then the rule. It is the base of `agent/batch`, which the
-coordinator lands as a whole. Checked: clippy on the workspace; the blessed messages, read; every example, workload and benchmark (04af2ff)
-checks, but for 23 files that fail for other causes (other targets, or not a program's root); 300 of the fuzzer's programs. Tests of the
-whole workspace: TESTS-STATE Not done: comparing images or counts with the compiler before; the batch's counts stand for it.
+State: faun `agent/names`, fde1a960f, four commits on aa25a1067: two of renames, the rule, and a one-word repair of a test. `agent/batch`,
+which the coordinator lands as a whole, holds the same four. Checked at 09cd04d76, before the repair: clippy on the workspace; the blessed
+messages, read; every example, workload and benchmark (04af2ff) checks, but for 23 files that fail for other causes (other targets, or not
+a program's root); 300 of the fuzzer's programs; the workspace's tests, 3,423 run and 4 failed, 21 skipped:
+- three in `faun::emitted arithmetic` (the users of `rectangular_times`): a list's binding was renamed and one read of it was not, "unknown
+  name `image`". Repaired in fde1a960f. The repaired program checks with the built compiler; the three tests were not run again by me.
+- `faun-mos6502 …::passes_standard_library_expectations`: the image ends past 64 KiB, as it did at aa25a1067 before these commits.
+Every other test program I renamed was in a test that passed, but for one each in `macos.rs` and `windows.rs`, which are skipped here: the two
+are the same program, and it checks and builds for aarch64-macos. Not done: comparing images or counts with the compiler before; the
+batch's counts stand for it.
 
 - **What it refuses:** a name in scope bound again by a pattern (`is`, an arm), by a lambda's parameter, by `=` in an inner block or a
   lambda's body, or by `=` whose right side does not read the earlier value. Whether a line is allowed can be told from the line and its
@@ -30,7 +36,7 @@ whole workspace: TESTS-STATE Not done: comparing images or counts with the compi
 
 ## 2. Arithmetic between numerals is exact in its type, or an error
 
-Branch `agent/exact`, 1c6b8321c, one WIP commit on top of the rule above. +452 -52 lines in the frontend.
+Branch `agent/exact`, feff55c25, one WIP commit on top of `agent/names`. +452 -52 lines in the frontend.
 **Not tested.** Checked: `cargo check --tests -p faun-frontend`. Never built, never run on a program; the messages have not been seen.
 
 - **The rule:** `+`, `-`, `*` where both sides are numerals, such arithmetic, or a definition without parameters that is one, through any
@@ -48,8 +54,25 @@ Branch `agent/exact`, 1c6b8321c, one WIP commit on top of the rule above. +452 -
   3. Run the whole workspace's tests. Embedded programs in Rust tests may have numerals that no longer fit. The fuzzer now writes a
      natural's subtraction between numerals as `3.sub(5)` (`crates/fuzz/src/program.rs`), which is unverified.
   4. Image comparison: every accepted program must give the same image, since the rule only refuses.
+- **Decided since, not built: the rule follows local names.** A name bound directly to a number, or to arithmetic between such, counts as
+  that number: `n = 3` and then `n - 5` is an error at a `Nat`. What depends on a parameter or on input is as before. How I would do it:
+  - `check/elaborate.rs`: `body` elaborates a block's lines in order. Where a line's pattern is `Pattern::Bind(local)` and `may_be_plain`
+    holds for its value, note the local. `may_be_plain` then also accepts `ExprKind::Local` of a noted one. Patterns that take a value
+    apart, `is`, arms and parameters note nothing: "bound directly" means `name = …`.
+  - `specialize/exact.rs`: `plain_number` gets a case for `Local`: find the value the local is bound to and evaluate that at the same type.
+    It needs a map from local to its value for the definition at hand (`LocalId`s are only distinct within one clause), filled where
+    `check_arithmetic` walks the clause and where `Specializer::body` goes through the lines. Remember results by local and type.
+  - **The next value:** the resolver gives each step a new `LocalId`, so no step needs care: `n = 3`, `n = n - 1`, `n = n - 5` are three
+    locals, the second is 2, and the error is at the third. A step under a branch cannot exist (rule 1), and `n = if c then 3 else 4` is
+    no plain number, nor is what is computed from it.
+  - After an error at one line, the lines that read its name must not report again.
+  - A constant whose body has lines, `size = (row = 40, row * 5)` in a block, could count as plain too; `plain_value` refuses it now.
+  - Tests, refused: `n = 3` then `n - 5` at a `Nat`; `n = 200` then `n + 100` at a `U8`; three steps where the last does not fit; a local
+    read inside a lambda and inside a branch; a local made from a constant; the same in a generic definition used at a `U8` and a `Nat`.
+    Accepted: `n = n - 1` on a parameter; a local bound to `host.args!().size()`; `n = 3` then `n - x`; one from an `if`; `U8.wrap(n)`.
+  - The fuzzer binds numerals to names, so `is_plain` in `crates/fuzz/src/program.rs` must follow them too, or it writes programs that
+    are refused. std, the examples and the benchmarks must be searched again by the compiler: I looked only for bare numerals.
 - **Open points:**
-  - A local name is not followed: `(n = 3, n - 5)` is 0, silently. The rule as decided speaks of definitions only; ask the user.
   - A definition that is generic and never used is not checked, and is checked at each type it is used at.
   - A long chain of numerals is evaluated once for each operator: quadratic, believed harmless.
 - **Not decided: `/ 0` and `<<` that loses bits.** Division or remainder by a numeral zero is in std's `expect`s that document it, in
@@ -72,7 +95,7 @@ Rule 2 (only when it is in):
 - **"`Nat` subtraction finds the wrong element":** the programs stay true, since `i - 1` and `after - before` are computed. In the prose,
   "`0 - 1` is `0`" must become "where `i` is 0, `i - 1` is 0", because `0 - 1` written out is an error.
 - **"A missing comma can be a subtraction":** still true for `20 -5`. `[5` and `-20]` on two lines would be refused at a `Nat`.
-- **Add, if rule 2 stays as it is:** a local name hides a numeral from the rule, and `1 << 8` at a `U8` is still 0 in silence.
+- **Add:** `1 << 8` at a `U8` is still 0 in silence, unless `<<` is put under the rule.
 - The opening line, "The last three are errors when compiled", needs its count checked again.
 
 ## 4. Scripts (`tools/names/`)

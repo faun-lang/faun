@@ -2,6 +2,8 @@
 
 Written 24 December, 05:00. "Counted" means instructions at the benchmarks' quick size under valgrind, against C or against the same branch without the change. "Compile" means instructions the compiler takes. Times are few and were taken on a busy machine: take them as rough. "Believed" is marked.
 
+**Means here are over 80 programs, without binary-trees.** The compiler works that one out ahead of time, so it counts next to nothing and pulls the mean down: over all 81, which is what fb.py prints and what I quoted on the board, the last figure below reads 1.107 where it is 1.274.
+
 ## Landed on claude/magical-fermi-my52ah
 
 23 December, five commits ending 601758f70, about +535 -121 lines:
@@ -11,11 +13,11 @@ Written 24 December, 05:00. "Counted" means instructions at the benchmarks' quic
 - e184942e9 Count what a loop keeps only where a bank may run short.
 - 601758f70 Inline the conversions of an index into other crates.
 
-Counted, 81 programs: mean 1.133 to 1.130 times C; scene 0.950, cd 0.974, histogram 0.978, word-frequency 0.979; worst support-ticket 1.004. Compile: cd +0.5%, json, lz77, scene, interpreter and dead-links about 1% less.
+Counted: mean 1.304 to 1.301 times C (1.133 to 1.130 with binary-trees); scene 0.950, cd 0.974, histogram 0.978, word-frequency 0.979; worst support-ticket 1.004. Compile: cd +0.5%, json, lz77, scene, interpreter and dead-links about 1% less.
 
 ## Waiting to land: branch calls-land (6720a72ec), five commits and two FINDINGS notes on aa25a1067
 
-**State at 05:00: not landed. Its run (release build, clippy, tests of every crate) waits for a slot. The coordinator's board or the branch's log says whether it landed since.** The run rebases it onto the branch first and works on agent/calls, so if both exist, agent/calls is the newer.
+**State at 05:10: not landed. It is in the coordinator's agent/batch, which gets one test run with the other agents' work and lands as a whole.** My own run was stopped for that. It had built 6720a72ec for release; its clippy had not finished and its tests had not begun. Below calls-land in the batch are the runtime's maps and the read rule, so the recorded x86-64 sizes will probably move again.
 
 | commit | gain, counted | lines, tests included |
 |---|---|---|
@@ -26,7 +28,7 @@ Counted, 81 programs: mean 1.133 to 1.130 times C; scene 0.950, cd 0.974, histog
 | 3c16fc55c, b14152719, 6720a72ec | FINDINGS notes on three things not worth building | +22 |
 
 Checked, with a compiler whose code is that of 3c16fc55c (the commits since change only tests and notes):
-- All 81 against aa25a1067: mean 1.113 to 1.107 times C, every output right, lz77 0.726. Worst: regex-nfa 1.020, baskets 1.013, local-laplacian 1.010.
+- All 81 against aa25a1067: mean 1.282 to 1.274 times C (1.113 to 1.107 with binary-trees), every output right, lz77 0.726. Worst: regex-nfa 1.020, baskets 1.013, local-laplacian 1.010.
 - Every .fn file built both ways: 371 programs, 342 images changed, since the shared allocator's code changed. None fails to build with one only. Worst +0.7%, a constant of some 800 instructions in small probes; best eval/probes/match 0.479, eval/workloads/png 0.936. Two outputs differ, and both programs also differ from themselves: datetime's zones prints the time, random's deal draws at random. Four run past 40 seconds with both and were not compared.
 - Clippy clean and 3,195 tests, 4 failed: `passes_standard_library_expectations` on the 6502, known and not from here, and three expectations of mine. Those are corrected and type-checked, **not yet run**:
   - `ladder_code_size_ratchets` and `matches_recorded_image_sizes` (x86-64): dumped and compared, each program's own instructions are the same; the shared allocator changed length and moved the padding of aligned loops. If other work lands first, these numbers may move again for the same reason. To tell, dump the bytes the test measures with and without the change and compare the disassembly.
@@ -90,7 +92,7 @@ Counts in times C with calls-land in; times from g5 beside them, five rounds, bu
 
 ## Branches
 
-- Keep: calls-land (or agent/calls once the run has rebased it), agent/calls-recursion.
+- Keep: calls-land (agent/calls is the same commit), agent/calls-recursion.
 - calls-chains (36ea1b6c8): the dropped chains, tested only by counts, kept as a record.
 - Superseded: agent/calls-next, calls-next-old, calls-old, calls-built, calls-settled, and the tag calls-exp (the recursion with its limits read from the environment).
 

@@ -7,7 +7,7 @@ Improve the compiler against faun-lang/benchmarks in compile time, memory and ru
 
 ## Decided by the user
 - Rebinding: "`x = f(x)` gives a name its next value, in its own block. Anything else needs a new name." A full ban, and a version that looks at later reads, were turned down: the rule is to be simple, with no edge cases.
-- Arithmetic between plain numbers must be exact in its type, or it is a compile error.
+- Arithmetic between plain numbers must be exact in its type, or it is a compile error. It follows names, local ones too: a name bound directly to a number, or to such arithmetic, counts as that number, so `n = 3` and then `n - 5` at a `Nat` is an error. What depends on a parameter or on input is as before. claude/wip-exact-numbers does not follow local names yet.
 - `Nat` subtraction that stops at zero stays, as a known gotcha.
 - The warts note lands once both rules are in, brought up to date (names.md says how).
 - Endless loops: the contract is in docs/language/computation.md; contract-cases/ has the programs that test it (merge.md says what each must do).
@@ -39,7 +39,7 @@ In faun-lang/benchmarks: claude/magical-fermi-my52ah, and claude/wip-names, whos
 - **Land in batches.** Six branches with a full run each blocked everything for four hours. Combine what is ready, run once.
 - **Merge main often.** We fell 191 commits behind.
 - **Never build two checkouts into one target directory.**
-- **Say which programs a mean covers.** Means with binary-trees look better than they are.
+- **Say which programs a mean covers.** Binary-trees is computed ahead of time and flatters a mean: with it our branch is at 1.113x C in instructions, without it at 1.282x (both at quick size, at aa25a1067). Means in the notes near 1.11 to 1.13 have it in them. tools/shared/fb.py leaves it out since the last day.
 - Four or five agents at once, a build queue (tools/shared/heavy), and set times when everything stops for a timing run.
 
 ## First: measure, before any agent starts

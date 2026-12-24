@@ -95,6 +95,8 @@ def main():
             if not all(best): print(p, "uncountable", best); continue
             print(f"{p:20} C {show(best[0])}  faun", " ".join(f"{show(b)} {b/best[0]:5.2f}x" for b in best[1:]),
                   f"  new/old {best[-1]/best[1]:.3f}" if len(fauns) > 1 else "", flush=True)
-            for r, b in zip(ratios, best[1:]): r.append(b / best[0])
-    print("geomean", " ".join(f"{mean(r):.3f}" for r in ratios), f"over {len(ratios[0])}")
+            # The compiler works binary-trees out ahead of time, which would flatter every mean.
+            if p != "binary-trees":
+                for r, b in zip(ratios, best[1:]): r.append(b / best[0])
+    print("geomean", " ".join(f"{mean(r):.3f}" for r in ratios), f"over {len(ratios[0])}, without binary-trees")
 main()

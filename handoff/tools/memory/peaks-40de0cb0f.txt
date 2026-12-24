@@ -1,0 +1,81 @@
+access-log               2.6 MB   1.0x  0.51s |    16.3 MB   6.1x  0.66s file 235.0 MB
+aho-corasick            98.0 MB   1.0x  0.56s |    96.6 MB   1.0x  0.55s 
+baskets                  2.4 MB   1.0x  0.62s |     0.0 MB   0.0x  0.43s 
+bedcov                  70.7 MB   1.0x  1.52s |    45.8 MB   0.6x  1.69s 
+bilateral-grid         155.2 MB   1.0x  0.35s |   118.9 MB   0.8x  0.83s 
+binary-search-tree      32.9 MB   1.0x  1.69s |    48.7 MB   1.5x  1.09s file 9.4 MB
+binary-trees            34.4 MB   1.0x  1.34s |     0.1 MB   0.0x  0.00s 
+blake3                   3.2 MB   1.0x  0.85s |     2.1 MB   0.7x  2.27s 
+blur                    34.2 MB   1.0x  0.41s |    32.1 MB   0.9x  0.44s 
+camera-pipe            289.6 MB   1.0x  0.79s |   217.1 MB   0.7x  3.77s 
+cd                      17.8 MB   1.0x  1.57s |    23.4 MB   1.3x  1.94s 
+concordance             13.1 MB   1.0x  0.31s |    29.4 MB   2.3x  0.50s file 4.2 MB
+conjugate-gradient     124.0 MB   1.0x  0.75s |   277.3 MB   2.2x  1.30s 
+crc32                    3.0 MB   1.0x  1.12s |     2.1 MB   0.7x  1.13s 
+csv-stats               62.9 MB   1.0x  0.70s |   638.3 MB  10.2x  1.15s file 69.2 MB
+datalog                224.2 MB   1.0x  0.94s |   150.2 MB   0.7x  1.20s 
+dead-links              96.2 MB   1.0x  1.70s |    99.7 MB   1.0x  0.98s file 62.4 MB
+deltablue              185.4 MB   1.0x  1.56s |   232.6 MB   1.3x  1.28s 
+deriv                 1051.2 MB   1.0x  1.16s |   383.9 MB   0.4x  0.93s 
+dijkstra                68.6 MB   1.0x  0.64s |    67.2 MB   1.0x  0.63s 
+edit-distance            2.3 MB   1.0x  0.76s |     0.6 MB   0.2x  0.63s file 58.7 MB
+error-handling           2.4 MB   1.0x  0.40s |   209.5 MB  87.6x  0.34s file 63.9 MB
+expression-problem     269.2 MB   1.0x  0.90s |   161.9 MB   0.6x  0.37s 
+factor                   2.4 MB   1.0x  0.91s |     2.3 MB   1.0x  0.95s 
+fannkuch-redux           2.4 MB   1.0x  1.96s |     0.0 MB   0.0x  3.03s 
+fasta                    2.2 MB   1.0x  0.42s |    37.9 MB  16.9x  0.33s 
+fft                      6.3 MB   1.0x  0.92s |     4.4 MB   0.7x  1.02s 
+fibonacci                2.4 MB   1.0x  1.44s |     0.1 MB   0.0x  3.56s 
+game-of-life             2.3 MB   1.0x  0.52s |     0.1 MB   0.0x  0.32s file 0.0 MB
+generic-numbers         17.6 MB   1.0x  0.77s |    30.6 MB   1.7x  0.86s 
+gorilla                331.9 MB   1.0x  0.46s |   460.9 MB   1.4x  0.66s 
+graph                  100.1 MB   1.0x  1.31s |   177.5 MB   1.8x  1.46s 
+group-by               174.1 MB   1.0x  0.52s |   705.2 MB   4.0x  0.90s file 63.9 MB
+hashmap                290.1 MB   1.0x  0.85s |   192.2 MB   0.7x  0.71s 
+havlak                   4.3 MB   1.0x  0.58s |     6.0 MB   1.4x  0.68s 
+histogram                3.0 MB   1.0x  0.76s |     0.8 MB   0.3x  1.03s 
+interpreter              2.7 MB   1.0x  1.83s |     0.6 MB   0.2x  2.32s file 0.0 MB
+iterators                2.4 MB   1.0x  0.42s |     0.1 MB   0.0x  0.41s 
+jacobi-2d               36.5 MB   1.0x  0.29s |    34.4 MB   0.9x  0.28s 
+json                     2.6 MB   1.0x  1.17s |     0.5 MB   0.2x  0.68s file 0.0 MB
+k-nucleotide            29.9 MB   1.0x  0.73s |    51.4 MB   1.7x  0.68s file 24.2 MB
+local-laplacian        176.1 MB   1.0x  0.66s |   194.1 MB   1.1x  0.68s 
+lru                      3.1 MB   1.0x  1.06s |     2.7 MB   0.9x  1.16s 
+lz77                   541.6 MB   1.0x  0.42s |   542.5 MB   1.0x  0.86s 
+mandelbrot               2.3 MB   1.0x  0.84s |     0.1 MB   0.0x  0.94s 
+matmul                  53.6 MB   1.0x  1.03s |    36.0 MB   0.7x  1.14s 
+merge-sort              32.9 MB   1.0x  0.54s |     8.8 MB   0.3x  0.16s 
+n-body                   2.4 MB   1.0x  2.06s |     0.1 MB   0.0x  2.47s 
+nl-means                92.4 MB   1.0x  0.79s |   141.5 MB   1.5x  1.29s 
+nqueens                151.7 MB   1.0x  0.65s |   103.7 MB   0.7x  0.73s 
+parser-combinators       2.3 MB   1.0x  0.69s |    74.8 MB  32.9x  0.55s file 49.5 MB
+particles               25.1 MB   1.0x  0.83s |    22.9 MB   0.9x  0.37s 
+primes                  97.5 MB   1.0x  1.36s |    95.4 MB   1.0x  1.32s 
+quicksort               78.5 MB   1.0x  1.28s |    76.3 MB   1.0x  1.07s 
+raytrace                 2.4 MB   1.0x  1.16s |     0.1 MB   0.0x  1.23s 
+rbtree                 130.6 MB   1.0x  1.17s |   129.9 MB   1.0x  0.81s 
+reconcile               98.1 MB   1.0x  0.47s |    90.4 MB   0.9x  0.93s 
+records                246.1 MB   1.0x  0.71s |   315.9 MB   1.3x  1.32s 
+regex-nfa                2.4 MB   1.0x  1.25s |     0.1 MB   0.0x  2.46s 
+respond                  2.4 MB   1.0x  0.82s |     0.1 MB   0.0x  0.62s 
+reverse-complement      97.6 MB   1.0x  0.14s |   318.6 MB   3.3x  0.29s file 97.0 MB
+richards                 2.3 MB   1.0x  0.50s |     0.1 MB   0.0x  2.35s 
+run-length               2.3 MB   1.0x  1.36s |     0.4 MB   0.2x  1.02s file 135.4 MB
+sat                      2.4 MB   1.0x  0.60s |     0.1 MB   0.0x  0.98s 
+save-load               25.3 MB   1.0x  0.73s |    41.4 MB   1.6x  1.32s 
+savings                 26.0 MB   1.0x  0.49s |    21.6 MB   0.8x  0.16s 
+scene                   89.9 MB   1.0x  1.64s |    74.0 MB   0.8x  1.55s 
+sha256                   2.4 MB   1.0x  0.88s |     0.0 MB   0.0x  1.17s 
+shapes                   2.4 MB   1.0x  0.36s |     0.4 MB   0.2x  0.32s file 72.1 MB
+shortest-path          398.8 MB   1.0x  0.69s |    61.5 MB   0.2x  0.63s file 61.0 MB
+sort-shapes             63.2 MB   1.0x  1.05s |    91.6 MB   1.4x  0.88s 
+sorted-map              33.7 MB   1.0x  1.93s |    35.8 MB   1.1x  2.01s 
+spectral-norm            2.5 MB   1.0x  0.71s |     0.4 MB   0.2x  0.89s 
+sudoku                   2.3 MB   1.0x  0.52s |     2.3 MB   1.0x  0.64s file 0.8 MB
+suffix-array            82.1 MB   1.0x  0.94s |    66.0 MB   0.8x  0.88s 
+support-ticket          58.1 MB   1.0x  1.13s |    87.7 MB   1.5x  0.67s file 35.1 MB
+timers                   5.1 MB   1.0x  1.01s |     4.4 MB   0.9x  0.86s 
+towers                   2.4 MB   1.0x  1.52s |     0.0 MB   0.0x  4.61s 
+union-find             124.1 MB   1.0x  0.82s |   145.0 MB   1.2x  0.56s 
+varint                  27.1 MB   1.0x  0.27s |    25.7 MB   0.9x  0.32s 
+word-frequency           7.3 MB   1.0x  1.58s |    88.1 MB  12.1x  1.45s file 83.2 MB
