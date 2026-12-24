@@ -205,7 +205,7 @@ impl<'a> Fusion<'a> {
         let recognised = program.recognised().clone();
         Self {
             runs,
-            pure: super::calls::pure(program, &recognised),
+            pure: program.graph().pure(program, &recognised),
             recognised,
             producers: HashMap::default(),
             consumers: HashMap::default(),
@@ -239,10 +239,8 @@ impl Fusion<'_> {
                 |expr| matches!(self.program.expr(expr), Expr::Call(id,_) if runs.contains(&id)),
             );
         }
-        #[expect(
-            clippy::needless_collect,
-            reason = "asking whether a callee is a producer caches the answer, which the walk's borrow forbids"
-        )]
+        // Asking whether a callee is a producer caches the answer, which the
+        // walk's borrow forbids.
         let callees: Vec<FnId> = walk::within(self.program, body)
             .filter_map(|id| match self.program.expr(id) {
                 Expr::Call(callee, _) => Some(callee),

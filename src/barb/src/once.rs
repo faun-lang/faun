@@ -100,12 +100,11 @@ pub(super) fn once(program: &mut Program) {
 /// the program cannot go, so it is left there.
 fn constants(program: &mut Program, entry: FnId, reached: &[bool]) -> Vec<FnId> {
     let recognised = program.recognised().clone();
-    let graph = super::calls::Graph::new(program);
-    let pure = graph.pure(&recognised);
+    let graph = program.graph();
+    let pure = graph.pure(program, &recognised);
     let recursive = graph.recursive();
     graph
         .callees_first()
-        .into_iter()
         .filter(|&id| {
             let function = program.function(id);
             id != entry
@@ -241,12 +240,12 @@ pub(super) fn find_single_calls(program: &Program, entry: FnId, reached: &[bool]
 /// Definitions the entry does not reach count too: every call of one given
 /// parameters must pass them, wherever it is, until the sweep.
 fn needs(program: &Program, hoisted: &[FnId]) -> Vec<BTreeSet<usize>> {
-    let calls = super::calls::graph(program);
-    let mut needs = vec![BTreeSet::new(); calls.len()];
+    let graph = program.graph();
+    let mut needs = vec![BTreeSet::new(); graph.calls.len()];
     let mut changed = true;
     while changed {
         changed = false;
-        for (at, callees) in calls.iter().enumerate() {
+        for (at, callees) in graph.calls.iter().enumerate() {
             let mut needed = needs[at].clone();
             for callee in callees {
                 if let Some(place) = hoisted.iter().position(|id| id == callee) {

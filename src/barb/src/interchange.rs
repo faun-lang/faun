@@ -11,7 +11,7 @@
 //! rounds.
 
 use crate::{
-    Atom, Expr, ExprId, FnId, Local, Program, TypeShape, calls, numeric,
+    Atom, Expr, ExprId, FnId, Local, Program, TypeShape, numeric,
     scoped::{self, Origin},
     sequence, type_shape, walk,
 };
@@ -21,7 +21,7 @@ pub const ROUNDS_WRITTEN: usize = 16;
 
 pub(super) fn interchange(program: &mut Program) {
     let recognised = program.recognised().clone();
-    let pure = calls::pure(program, &recognised);
+    let pure = program.graph().pure(program, &recognised);
     let found: Vec<_> = program
         .function_ids()
         .filter_map(|id| {

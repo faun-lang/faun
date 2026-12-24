@@ -434,8 +434,8 @@ pub(super) fn analyze(
 ) -> Facts {
     let ranges = super::ranges::analyze(program, &recognised, assumed);
     let affine = super::affine::analyze(program, &recognised.operations);
-    let graph = super::calls::Graph::new(program);
-    let pure = graph.pure(&recognised);
+    let graph = program.graph();
+    let pure = graph.pure(program, &recognised);
     let returns = graph.returns(&recognised, |id| ranges.counts_down[id.index()]);
     let comparisons = super::float_compare::analyze(program, &recognised.operations);
     let trees = super::tree::analyze(program, &recognised);

@@ -193,7 +193,7 @@ impl Reads {
 
 /// Which expressions may go unevaluated where nothing reads them.
 pub(super) struct Inert {
-    /// Indexed by definition: see [`super::calls::pure`].
+    /// Indexed by definition: see [`super::calls::Graph::pure`].
     pub(super) pure: Vec<bool>,
     sequences: Vec<Option<SequenceOperation>>,
     known: HashMap<ExprId, bool>,
@@ -202,7 +202,7 @@ pub(super) struct Inert {
 impl Inert {
     pub(super) fn of(program: &Program, recognised: &Recognised) -> Self {
         Self {
-            pure: super::calls::pure(program, recognised),
+            pure: program.graph().pure(program, recognised),
             sequences: recognised.sequences.clone(),
             known: HashMap::default(),
         }

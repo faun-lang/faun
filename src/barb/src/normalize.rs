@@ -297,24 +297,15 @@ fn rewrite(
 
 /// Folding publishes each definition before visiting its callers so they can
 /// evaluate the rewritten body.
-fn order(
-    program: &Program,
-    rules: Rules,
-    only: Option<&[FnId]>,
-    graph: Option<super::calls::Graph<'_>>,
-) -> Vec<FnId> {
-    let ordered = || {
-        graph
-            .unwrap_or_else(|| super::calls::Graph::new(program))
-            .callees_first()
-    };
+fn order(program: &Program, rules: Rules, only: Option<&[FnId]>) -> Vec<FnId> {
     match only {
         Some(&[id]) => vec![id],
-        Some(ids) => ordered()
-            .into_iter()
+        Some(ids) => program
+            .graph()
+            .callees_first()
             .filter(|id| ids.contains(id))
             .collect(),
-        None if rules.evaluates() => ordered(),
+        None if rules.evaluates() => program.graph().callees_first().collect(),
         None => (0..program.functions().len()).map(FnId::at).collect(),
     }
 }
@@ -463,13 +454,12 @@ impl<'a> Rewrite<'a> {
         } else {
             program.recognised().clone()
         };
-        let graph = (rules.simplifies() || rules.reads_through())
-            .then(|| super::calls::Graph::new(program));
-        let pure = graph
-            .as_ref()
-            .map(|g| g.pure(&recognised))
-            .unwrap_or_default();
-        let order = order(program, rules, only, graph);
+        let pure = if rules.simplifies() || rules.reads_through() {
+            program.graph().pure(program, &recognised)
+        } else {
+            Vec::new()
+        };
+        let order = order(program, rules, only);
         let rewrite = Self {
             pure,
             program,
