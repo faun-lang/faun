@@ -15,7 +15,7 @@ filled(bytes, Ok(_)) -> Ok(Data(bytes))
 
 # Reads every byte to the end of what a target opened, asking for `room`
 # bytes and then for `chunk` at a time past them. `meant` says what the
-# target's answer to a read means.
+# target's result of a read means.
 read_everything! : (r, Nat, Nat, Nat -> Result(Nat, ReadError)) => Result(List(U8), ReadError) where
   r.read! : (r, List(U8), Nat) => (List(U8), Nat)
 read_everything!(input, room, chunk, meant) -> read_into!(input, [], room, chunk, meant)
@@ -25,8 +25,8 @@ read_everything!(input, room, chunk, meant) -> read_into!(input, [], room, chunk
 read_into! : (r, List(U8), Nat, Nat, Nat -> Result(Nat, ReadError)) => Result(List(U8), ReadError) where
   r.read! : (r, List(U8), Nat) => (List(U8), Nat)
 read_into!(input, read, room, chunk, meant) -> (
-  (more, answer) = input.read!(read, room)
-  count = meant(answer)?
+  (more, result) = input.read!(read, room)
+  count = meant(result)?
   if count == 0 then Ok(more)
   else read_into!(input, more, if count < room then room - count else chunk, chunk, meant)
 )
@@ -115,7 +115,7 @@ try_finish! : (o, w, Result(a, e)) => U8 where
 try_finish!(output, _, Ok(value)) -> finish!(output, value)
 try_finish!(_, errors, Error(error)) -> report!(errors, error)
 
-# Run `app` on the arguments and what standard input held, as `finish!` does.
+# Run `app` on the arguments and all of standard input, as `finish!` does.
 # Input that could not be read is reported on `errors`, and the app is not run.
 serve_stdin! : (o, w, Result(List(U8), ReadError), List(List(U8)), {args: List(List(U8)), stdin: List(U8)} -> a) => U8 where
   o.write! : (o, List(U8)) => Result({}, WriteError) &

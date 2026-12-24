@@ -19,8 +19,8 @@ Entropy : [Entropy].(
 drawn! : (List(U8), Nat) => Result(List(U8), EntropyError)
 drawn!(bytes, 0) -> Ok(bytes)
 drawn!(bytes, count) -> (
-  (more, answer) = random!(bytes, count.min(longest_read))
-  outcome(answer) is (
+  (more, result) = random!(bytes, count.min(longest_read))
+  outcome(result) is (
     Ok(drawn) if drawn > 0 then drawn!(more, count - drawn)
     _ then Error(EntropyUnavailable)
   )
