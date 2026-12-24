@@ -9,6 +9,8 @@ Every file is a module.
 - **An import names what it takes.** `{boxed: make}` renames, and `T.*`
   brings a type's constructors. There is no wildcard, since a dependency's
   new export could then clash with a name of yours.
+- **A new name keeps the old one's first letter's case and its `!`,** so a
+  call still shows an effect: `{print!: log!}`.
 - **`import combinatorics` alone** takes a module only to export it. A
   module's name is not a prefix: there is no `combinatorics.permutations`.
 - **Imports form no cycle.** Types that refer to each other share a module.

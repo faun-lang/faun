@@ -1,0 +1,2 @@
+import shapes {area: size!}
+f(x) -> size!(x)

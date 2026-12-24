@@ -19,8 +19,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::ast::{
-    AliasDecl, ConstraintAliasDecl, DataDecl, DataRepresentation, Dependency, Export, HeaderDecl,
-    HeaderValue, ImportDecl, Imported, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
+    AliasDecl, ConstraintAliasDecl, DataDecl, DataRepresentation, Dependency, Export, Exposure,
+    HeaderDecl, HeaderValue, ImportDecl, Imported, Item, MethodItem, Module, Name, Span, Tree,
+    Type, TypeId,
 };
 use super::diagnostic::Diagnostic;
 use super::packages::{self, DependencySpec, PackageUrl, Packages};
@@ -1283,7 +1284,7 @@ pub(crate) fn name_clash(
     let Some((imported, module, constructors)) = imported else {
         return LoadError::DeclaredInPrelude { namespace, name }.at(file, declared);
     };
-    // A rename must preserve the first letter’s case.
+    // A rename must preserve the first letter’s case and the `!`.
     let local = if namespace == Namespace::Type {
         format!("{}{name}", capitalised_words(module))
     } else {
@@ -1493,28 +1494,23 @@ fn expose_import(
     Ok(())
 }
 
-/// Reject a rename that changes whether a name is capitalised: a
-/// capitalised word is a type's or a constructor's and a lowercase one a
-/// value's, so a renamed name keeps the case it was exported with.
-fn renamed_alike(exposure: &super::ast::Exposure, file: &Source) -> Result<(), Diagnostic> {
+/// Reject a rename that changes what the name says of its definition: a
+/// capitalised name is a type's or a constructor's, and one ending in `!` an
+/// effect's.
+fn renamed_alike(exposure: &Exposure, file: &Source) -> Result<(), Diagnostic> {
     let source = file.text();
-    let exported = exposure.exported.text(source);
-    let local = exposure.local.text(source);
-    let capitalised = |name: &str| name.starts_with(|c: char| c.is_ascii_uppercase());
-    if capitalised(exported) == capitalised(local) {
+    let Exposure {
+        exported, local, ..
+    } = *exposure;
+    if exported.is_capitalised(source) == local.is_capitalised(source)
+        && exported.is_effect(source) == local.is_effect(source)
+    {
         return Ok(());
     }
-    let mut characters = local.chars();
-    let first = characters.next().unwrap_or_default();
-    let rest = characters.as_str();
-    let first = if capitalised(exported) {
-        first.to_ascii_uppercase()
-    } else {
-        first.to_ascii_lowercase()
-    };
-    let suggested = format!("{first}{rest}");
+    let suggested = spelled_like(exported, local, source);
+    let exported = exported.text(source);
     let constructors = if exposure.constructors { ".*" } else { "" };
-    // The new name in the right case may be the old one, as `shape` for
+    // The new name in the right spelling may be the old one, as `shape` for
     // `Shape` is.
     let is_rename_needless = suggested == exported;
     let fixed = if is_rename_needless {
@@ -1522,13 +1518,26 @@ fn renamed_alike(exposure: &super::ast::Exposure, file: &Source) -> Result<(), D
     } else {
         format!("{exported}{constructors}: {suggested}")
     };
-    Err(LoadError::RenamedToOtherCase {
+    Err(LoadError::RenamedToOtherKind {
         exported: exported.to_owned(),
-        local: local.to_owned(),
+        local: local.text(source).to_owned(),
         fixed,
         is_rename_needless,
     }
     .at(file, exposure.local.0))
+}
+
+/// `local` with the first letter's case and the `!` of `exported`.
+fn spelled_like(exported: Name, local: Name, source: &str) -> String {
+    let mut characters = local.text(source).trim_end_matches('!').chars();
+    let first = characters.next().unwrap_or_default();
+    let first = if exported.is_capitalised(source) {
+        first.to_ascii_uppercase()
+    } else {
+        first.to_ascii_lowercase()
+    };
+    let mark = if exported.is_effect(source) { "!" } else { "" };
+    format!("{first}{}{mark}", characters.as_str())
 }
 
 /// `words` with each word between underscores capitalised and the

@@ -4,6 +4,7 @@ use std::fmt::Display;
 use std::path::Path;
 
 use crate::diagnostic::{Advised, Diagnostic, HasAdvice, Message};
+use crate::effects::{effect_by_name, pure_by_name};
 use crate::packages::PackageError;
 use crate::{Source, Span};
 
@@ -74,10 +75,11 @@ pub enum LoadError {
         name: String,
         cause: NotExportedCause,
     },
-    RenamedToOtherCase {
+    /// Between a value, an effect, and a type or a constructor.
+    RenamedToOtherKind {
         exported: String,
         local: String,
-        /// What the braces contain where the name keeps its case.
+        /// What the braces contain where the name keeps its kind.
         fixed: String,
         is_rename_needless: bool,
     },
@@ -367,25 +369,38 @@ impl From<LoadError> for Message {
                     NotExportedCause::Unknown { similar } => error.did_you_mean(similar.as_deref()),
                 }
             }
-            E::RenamedToOtherCase {
+            E::RenamedToOtherKind {
                 exported,
                 local,
                 fixed,
                 is_rename_needless,
             } => {
-                let letter = if exported.starts_with(|c: char| c.is_ascii_uppercase()) {
-                    "an uppercase"
+                let is_capitalised =
+                    |name: &str| name.starts_with(|first: char| first.is_ascii_uppercase());
+                let (label, note, kept) = if is_capitalised(&exported) != is_capitalised(&local) {
+                    let label = if is_capitalised(&exported) {
+                        "this needs an uppercase first letter"
+                    } else {
+                        "this needs a lowercase first letter"
+                    };
+                    let note = "types and constructors start with an uppercase letter, values and functions with a lowercase one";
+                    (label, note.to_owned(), "keep its first letter's case")
+                } else if exported.ends_with('!') {
+                    let note = effect_by_name(&exported);
+                    ("this needs a `!`", note, "keep its `!`")
                 } else {
-                    "a lowercase"
+                    let note = pure_by_name(&exported);
+                    ("this cannot have a `!`", note, "leave out the `!`")
+                };
+                let help = if is_rename_needless {
+                    "import it under its own name"
+                } else {
+                    kept
                 };
                 Self::new(format!("`{exported}` cannot be renamed to `{local}`"))
-                    .label(format!("this needs {letter} first letter"))
-                    .note("types and constructors start with an uppercase letter, values and functions with a lowercase one")
-                    .help(if is_rename_needless {
-                        format!("import it under its own name: `{{{fixed}}}`")
-                    } else {
-                        format!("keep its first letter's case: `{{{fixed}}}`")
-                    })
+                    .label(label)
+                    .note(note)
+                    .help(format!("{help}: `{{{fixed}}}`"))
             }
 
             E::RepeatedType { name, .. } => {
