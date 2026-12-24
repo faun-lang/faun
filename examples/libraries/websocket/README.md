@@ -34,6 +34,32 @@ returns pieces to write. The program, or a runner, does the reading and writing.
 - **A payload to send is not copied by a server.** The pieces are a head and the
   message's own bytes, so sending one message to many clients stores it once.
 
+## Serving
+
+[`server`](server/src/server.fn) is a package of its own, since it needs a target
+with sockets and the protocol does not. A program gives it a step from a state and
+what happened to the next state and what to do:
+
+```ruby ignore
+echo(state, Received(client, message)) -> (state, [Send(client, message)])
+echo(state, _) -> (state, [])
+```
+
+- **A step returns what to send.** So it is tested without a network, and never
+  waits for a client.
+- **A slow client is dropped, never waited for.** The program sets how many bytes
+  may wait for a client. A client with much waiting is not read from, so one that
+  only echoes is slowed down before it is dropped.
+- **Its reply to a message is sent before the reply to what came next,** even where
+  both came in one read.
+- **Reading and writing go on at once,** over two streams of a connection, so a
+  message reaches a client that sends nothing.
+
+## Examples
+
+- [`echo.fn`](examples/echo.fn): Send each client what it sends.
+- [`chat.fn`](examples/chat.fn): Send what each client says to all the others.
+
 ## Limits
 
 No extensions, so no compression. A message is sent as one frame, and received
