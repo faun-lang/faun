@@ -756,6 +756,16 @@ impl<'a> Lowering<'a> {
             (Opcode::Target(Extra::FloatBits(op) | Extra::VexBits(op)), Immediate::Bits(_)) => {
                 self.out.asm.float_bits(op, result()?, reg(0)?, reg(1)?);
             }
+            (Opcode::Target(Extra::FloatMask(test)), Immediate::Bits(bits)) => {
+                self.out
+                    .asm
+                    .float_mask(test, result()?, [reg(0)?, reg(1)?], bits);
+            }
+            (Opcode::Target(Extra::FloatBlend), Immediate::Bits(bits)) => {
+                self.out
+                    .asm
+                    .float_blend(result()?, reg(0)?, [reg(1)?, reg(2)?], bits);
+            }
             (Opcode::Target(Extra::FloatOfWhole), Immediate::Bits(bits)) => {
                 self.out.asm.float_of_whole(bits, result()?, reg(0)?);
             }

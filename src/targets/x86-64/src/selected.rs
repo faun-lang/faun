@@ -6,7 +6,7 @@ mod invariants;
 mod lanes;
 mod register_allocate;
 
-use super::machine::{Reg, ShiftDirection};
+use super::machine::{FloatTest, Reg, ShiftDirection};
 use crate::system::{Builder, Raw, Routines, System};
 use crate::{Options, WORD_BITS};
 use faun_machine::ir::block::BlockKind;
@@ -92,6 +92,10 @@ pub(crate) enum Extra {
     /// A bitwise operation of a float's pattern in a vector register with a
     /// constant, such as a negation's exclusive or with the sign bit.
     FloatBits(Bitwise),
+    /// All ones where the first float compares so with the second, else zero.
+    FloatMask(FloatTest),
+    /// The second operand where the first, a mask, is ones, else the third.
+    FloatBlend,
     /// The float equal to a whole number that its format holds exactly, in
     /// as many bits as its immediate gives.
     FloatOfWhole,
@@ -128,6 +132,7 @@ pub(crate) type Selected = selection::Selected<Extra, Reg>;
 pub(crate) struct X86 {
     /// The target's table of system routines.
     routines: Routines,
+    level: crate::features::Level,
 }
 
 impl Machine for X86 {
@@ -198,6 +203,9 @@ impl Machine for X86 {
         selector
             .draft
             .schedule_byte_sums(Extra::ScaledAdd, &selector.preheaders);
+        if selector.machine.level >= crate::features::Level::V3 {
+            floats::choose(&mut selector.draft);
+        }
         floats::select_bits(&mut selector.draft);
         floats::convert_whole(&mut selector.draft);
         invariants::hoist(selector);
@@ -494,7 +502,12 @@ impl Placed for Inst {
             Opcode::Target(Extra::FloatOfWhole) if role == Role::Def => XMMS,
             Opcode::Float
             | Opcode::Target(
-                Extra::FloatConstant | Extra::FloatBits(_) | Extra::VexBits(_) | Extra::FloatBinary,
+                Extra::FloatConstant
+                | Extra::FloatBits(_)
+                | Extra::VexBits(_)
+                | Extra::FloatBinary
+                | Extra::FloatMask(_)
+                | Extra::FloatBlend,
             ) => XMMS,
             // Every scalar already fits a word, and a conversion that keeps
             // every bit gives no width, so neither emits an instruction, and
@@ -564,7 +577,14 @@ pub(crate) fn select(
     options: Options,
     routines: Routines,
 ) -> Result<crate::system::Selection, String> {
-    let mut selected = selection::select(source, X86 { routines })?.selected;
+    let mut selected = selection::select(
+        source,
+        X86 {
+            routines,
+            level: options.level,
+        },
+    )?
+    .selected;
     if options.level >= crate::features::Level::V3 {
         for inst in &mut selected.instructions {
             // Untie the result only after shared selection has seen the
@@ -616,7 +636,14 @@ pub(crate) fn allocate(
 
 #[cfg(test)]
 pub(crate) fn select_plain(source: &Program) -> Result<Selected, String> {
-    Ok(selection::select(source, X86 { routines: &[] })?.selected)
+    Ok(selection::select(
+        source,
+        X86 {
+            routines: &[],
+            level: crate::features::Level::DEFAULT,
+        },
+    )?
+    .selected)
 }
 
 #[cfg(test)]

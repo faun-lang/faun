@@ -246,7 +246,7 @@ pub(super) const fn is_float(opcode: Opcode) -> bool {
         Opcode::Float
             | Opcode::FloatNotAbove
             | Opcode::Truncate
-            | Opcode::Target(Extra::FloatBits(_))
+            | Opcode::Target(Extra::FloatBits(_) | Extra::FloatMask(_) | Extra::FloatBlend)
     )
 }
 
