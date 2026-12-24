@@ -43,6 +43,7 @@ pub mod literal;
 mod nearby;
 mod reordered;
 mod unexpected;
+pub mod ungrouped;
 pub mod visit;
 
 #[cfg(test)]

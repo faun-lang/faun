@@ -27,6 +27,32 @@ main!(host) -> (
 )
 "#;
 
+/// A list of bytes matched four at a time, where a shorter end is read too.
+const MATCHED: &str = r#"
+hashed : (List(U8), U32) -> U32
+hashed([a, b, c, d, *rest], sum) ->
+  hashed(rest, sum * 31 + U32.of_le_bytes(a, b, c, d))
+hashed(short, sum) -> short.fold(sum, |total, byte| total * 7 + U32.of_u8(byte))
+
+main!(host) -> (
+  n = host.args!().size()
+  bytes = List.range(301 + n).map(|i| U8.wrap(i * 7 + i / 3))
+  host.println!("${hashed(bytes, 0)}")
+  host.exit!(0)
+)
+"#;
+
+/// [`WORDS`] at positions up to five apart. The next position can be more
+/// than a list is long, so only the guard bounds the sums from it.
+fn striding() -> String {
+    WORDS.replace("(bytes, at + 1, (sum", "(bytes, at + 1 + sum % 5, (sum")
+}
+
+/// [`striding`] where the guard leaves the last byte in doubt.
+fn unguarded() -> String {
+    striding().replace("at + 4 <=", "at + 3 <=")
+}
+
 fn word_reads(source: &str) -> usize {
     Emitted::of_target(Stage::Target, "x86_64-linux", source).count(Pattern::Load(Width::Bits32))
 }
@@ -34,6 +60,12 @@ fn word_reads(source: &str) -> usize {
 #[test]
 fn reads_adjacent_bytes_joined_little_endian_as_a_word() {
     assert_eq!(word_reads(WORDS), 1);
+    assert_eq!(word_reads(&striding()), 1);
+}
+
+#[test]
+fn reads_bytes_matched_one_after_another_as_a_word() {
+    assert_eq!(word_reads(MATCHED), 1);
 }
 
 #[test]
@@ -46,18 +78,30 @@ fn reads_bytes_joined_out_of_order_one_by_one() {
 }
 
 #[test]
+fn reads_bytes_one_by_one_where_the_last_may_be_past_the_end() {
+    assert_eq!(word_reads(&unguarded()), 0);
+}
+
+#[test]
 fn joined_words_print_alike_on_every_target() {
-    let package = Package::new("words", WORDS);
-    for target in MACHINES {
-        let Ran {
-            status,
-            stdout,
-            stderr,
-        } = faun(&["run", "--target", target], &package.entry(), &["a"], b"");
-        assert_eq!(
-            (status, stdout.trim()),
-            (Some(0), "8113235"),
-            "{target}: {stderr}"
-        );
+    for (source, expected) in [
+        (WORDS, "8113235"),
+        (MATCHED, "717357234"),
+        (&striding(), "2704786"),
+        (&unguarded(), "2738678"),
+    ] {
+        let package = Package::new("words", source);
+        for target in MACHINES {
+            let Ran {
+                status,
+                stdout,
+                stderr,
+            } = faun(&["run", "--target", target], &package.entry(), &["a"], b"");
+            assert_eq!(
+                (status, stdout.trim()),
+                (Some(0), expected),
+                "{target}: {stderr}"
+            );
+        }
     }
 }

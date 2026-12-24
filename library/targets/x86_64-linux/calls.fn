@@ -179,8 +179,7 @@ flags(Editing(ExistingOrNew)) -> 524354
 # Who may read and write a file a mode makes, before the umask: anyone, and
 # zero for a mode that makes none, which is what Linux asks of one.
 rights : Access -> Nat
-rights(Reading) -> 0
-rights(Editing(Existing)) -> 0
+rights(Reading | Editing(Existing)) -> 0
 rights(_) -> 438
 
 # Opens a file beneath where the program runs.
@@ -329,8 +328,7 @@ sync_error : Nat -> SyncError
 sync_error(code) -> close_error(code)
 
 close_error : Nat -> CloseError
-close_error(28) -> NoSpace
-close_error(122) -> NoSpace
+close_error(28 | 122) -> NoSpace
 close_error(code) -> Other(code)
 
 # What carries a socket's bytes: a connection, or each on its own.
@@ -414,22 +412,18 @@ accepts_again(code) -> code == 4 | code == 103
 
 bind_error : Nat -> BindError
 bind_error(13) -> Denied
-bind_error(23) -> TooManyOpen
-bind_error(24) -> TooManyOpen
+bind_error(23 | 24) -> TooManyOpen
 bind_error(98) -> AddressInUse
 bind_error(99) -> AddressUnavailable
 bind_error(code) -> Other(code)
 
 accept_error : Nat -> AcceptError
-accept_error(23) -> TooManyOpen
-accept_error(24) -> TooManyOpen
+accept_error(23 | 24) -> TooManyOpen
 accept_error(code) -> Other(code)
 
 connect_error : Nat -> ConnectError
-connect_error(1) -> Denied
-connect_error(13) -> Denied
-connect_error(23) -> TooManyOpen
-connect_error(24) -> TooManyOpen
+connect_error(1 | 13) -> Denied
+connect_error(23 | 24) -> TooManyOpen
 connect_error(101) -> Unreachable
 connect_error(110) -> TimedOut
 connect_error(111) -> Refused
@@ -552,7 +546,7 @@ expect change(8, 5)
 # The little-endian word of four bytes at `at`.
 word_at : (List(U8), Nat) -> Nat
 word_at(bytes, at) -> [3, 2, 1, 0]
-  .fold(U32.zero, |word, k| (word << 8) | U32.wrap(bytes.get(at + k).ok_or(0)))
+  .fold(0, |word, k| (word << 8) | U32.of_u8(bytes.get(at + k).ok_or(0)))
   .to_nat()
 
 # Linux's `struct epoll_event`, packed: what to wait for, then what its events

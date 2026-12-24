@@ -164,16 +164,16 @@ Span : {
   # Every unit the other way round.
   negate : Span -> Span
   negate(Span(u)) -> Span({
-    years: u.years.neg(),
-    months: u.months.neg(),
-    weeks: u.weeks.neg(),
-    days: u.days.neg(),
-    hours: u.hours.neg(),
-    minutes: u.minutes.neg(),
-    seconds: u.seconds.neg(),
-    milliseconds: u.milliseconds.neg(),
-    microseconds: u.microseconds.neg(),
-    nanoseconds: u.nanoseconds.neg(),
+    years: -u.years,
+    months: -u.months,
+    weeks: -u.weeks,
+    days: -u.days,
+    hours: -u.hours,
+    minutes: -u.minutes,
+    seconds: -u.seconds,
+    milliseconds: -u.milliseconds,
+    microseconds: -u.microseconds,
+    nanoseconds: -u.nanoseconds,
   })
   expect Span.zero.days(2).negate() == Span.zero.days(-2)
 
@@ -354,7 +354,7 @@ Span : {
 resigned : (Span, Int, (Span, Int) -> Span) -> Span
 resigned(span, count, put)
   if count.is_negative() & !span.is_negative() then put(span.negate(), count)
-  if span.is_negative() then put(span, Int.of_nat(count.abs()).neg())
+  if span.is_negative() then put(span, -Int.of_nat(count.abs()))
   else put(span, count)
 
 # The counts of `parts` that are not zero, each with its designator.

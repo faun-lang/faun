@@ -341,7 +341,7 @@ F64 : U64.(
   # A zero changes sign, so `0.0.neg()` is `-0.0`, and each infinity becomes the
   # other. The NaN negated is the NaN. See also `abs` and `copy_sign`.
   neg : F64 -> F64
-  neg(F64(word)) -> F64(word.xor(0x8000000000000000))
+  neg(F64(word)) -> F64(word ^ 0x8000000000000000)
   expect 1.5.neg() < 0.0
   expect 0.0.neg().sign_bit()
   expect F64.nan.neg() == F64.nan
@@ -351,7 +351,7 @@ F64 : U64.(
   # `-0.0` gives `0.0`, either infinity gives `infinity`, and the NaN gives the
   # NaN.
   abs : F64 -> F64
-  abs(F64(word)) -> F64(word.and(0x7fffffffffffffff))
+  abs(F64(word)) -> F64(word & 0x7fffffffffffffff)
   expect (-1.5).abs() == 1.5
   expect (-0.0).abs() == 0.0
 

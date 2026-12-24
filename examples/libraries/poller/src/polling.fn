@@ -133,7 +133,7 @@ polling = {
   retries: SortedMap.empty,
   stops: SortedMap.empty,
   windows: SortedMap.empty,
-  now: U64.zero,
+  now: 0,
   counter: 0,
 }
 
@@ -499,7 +499,7 @@ next_step : Polling(o, c) -> Step(o, c)
 next_step(state is {cancellations: [turn, *rest], *}) ->
   taken({cancellations: rest, *state}, turn)
 next_step(state is {queue: {turns: [turn, *rest], budget}, *}) ->
-  if budget == 0 then Wait(state, U64.zero)
+  if budget == 0 then Wait(state, 0)
   else taken({queue: {turns: rest, budget: budget - 1}, *state}, turn)
 next_step(state)
   if state.busy == 0

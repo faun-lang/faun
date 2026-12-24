@@ -16,9 +16,6 @@ Mode : [Fast, Slow].(
   from_str(_) -> Error(Malformed)
 
   equals : (Mode, Mode) -> Bool
-  equals(Fast, Fast) -> True
-  equals(Slow, Slow) -> True
-  equals(_, _) -> False
 
   inspect : Mode -> Str
   inspect(Fast) -> "Fast"

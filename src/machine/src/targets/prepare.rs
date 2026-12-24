@@ -117,9 +117,6 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
     ("steady", |program, _| {
         rewritten(program, ir::steady_if_needed)
     }),
-    ("late-unread", |program, _| {
-        rewritten(program, ir::unread_params)
-    }),
     ("final-simplify", |program, machine| {
         let legalized = Optimization::Legalized {
             constant_division_bits: machine.tuning.constant_division_bits,
@@ -133,17 +130,23 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
     ("final-merge-ifs", |program, machine| {
         ir::merge_ifs(&program, machine.budget.transfers(), machine.word)
     }),
-    ("final-sink", |mut program, _| {
-        ir::sink(&mut program);
-        program
-    }),
+    // A byte that only other arms still read is then sunk into them.
     ("joined-loads", |program, machine| {
         match machine.tuning.joined_reads {
             widest @ 16.. => rewritten(program, |p| ir::join_loads(p, widest)),
             _ => program,
         }
     }),
-    ("late-releases", |program, _| {
+    ("final-sink", |mut program, _| {
+        ir::sink(&mut program);
+        program
+    }),
+    // A machine that holds a word in registers reads the memory first either
+    // way, so when it is given up does not matter.
+    ("late-releases", |program, machine| {
+        if machine.steps_in_registers() {
+            return program;
+        }
         rewritten(program, ir::late_releases)
     }),
     ("final-prune", |program, _| {

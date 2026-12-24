@@ -177,27 +177,27 @@ Output : [Output({port: U32, number: U32})].(
 Bus : [Bus].(
   # Reads an 8-bit value from the given address.
   read8! : (Bus, U32) => U8
-  read8!(_, at) -> peek8!(at.or(devices))
+  read8!(_, at) -> peek8!(at | devices)
 
   # Reads a 16-bit value from the given address.
   read16! : (Bus, U32) => U16
-  read16!(_, at) -> peek16!(at.or(devices))
+  read16!(_, at) -> peek16!(at | devices)
 
   # Reads a 32-bit value from the given address.
   read32! : (Bus, U32) => U32
-  read32!(_, at) -> peek32!(at.or(devices))
+  read32!(_, at) -> peek32!(at | devices)
 
   # Writes an 8-bit value to the given address.
   write8! : (Bus, U32, U8) => {}
-  write8!(_, at, value) -> poke8!(at.or(devices), value)
+  write8!(_, at, value) -> poke8!(at | devices, value)
 
   # Writes a 16-bit value to the given address.
   write16! : (Bus, U32, U16) => {}
-  write16!(_, at, value) -> poke16!(at.or(devices), value)
+  write16!(_, at, value) -> poke16!(at | devices, value)
 
   # Writes a 32-bit value to the given address.
   write32! : (Bus, U32, U32) => {}
-  write32!(_, at, value) -> poke32!(at.or(devices), value)
+  write32!(_, at, value) -> poke32!(at | devices, value)
 
   # Waits for a pending interrupt. Returns immediately if one is pending. No
   # handler runs. Read the device to identify the cause.
@@ -209,7 +209,7 @@ devices : U32
 devices = 0x40000000
 
 bit : U32 -> U32
-bit(n) -> U32.wrap(1).shift_left(n.to_nat())
+bit(n) -> 1 << n.to_nat()
 
 start_ticks! : U32 => {}
 start_ticks!(control) -> (
@@ -278,9 +278,9 @@ Readiness(c) : [Ready(U32, c), Waiting]
 
 first_ready : (List(Source(c)), U32, Bool, U32) -> Readiness(c)
 first_ready([], _, _, _) -> Waiting
-first_ready([Changed(Input(pin), value), *_], changed, _, _)
+first_ready([Changed(Input(pin), value), *], changed, _, _)
   if changed.and(bit(pin.line)) != 0 then Ready(bit(pin.line), value)
-first_ready([After(within, value), *_], _, True, elapsed)
+first_ready([After(within, value), *], _, True, elapsed)
   if elapsed >= milliseconds(within) then Ready(0, value)
 first_ready([_, *rest], changed, is_time_up, elapsed) ->
   first_ready(rest, changed, is_time_up, elapsed)
@@ -292,7 +292,7 @@ is_timed(Changed(_, _)) -> False
 
 lines : (List(Source(c)), U32) -> U32
 lines([], found) -> found
-lines([Changed(Input(pin), _), *rest], found) -> lines(rest, found.or(bit(pin.line)))
+lines([Changed(Input(pin), _), *rest], found) -> lines(rest, found | bit(pin.line))
 lines([After(_, _), *rest], found) -> lines(rest, found)
 
 # The clock of the interrupt controller for pins, then the controller.
@@ -310,8 +310,7 @@ settled!(status) -> (if peek8!(status) >= 128 then settled!(status) else {})
 
 # Four bits say what a line is ready for, and three is a change either way.
 sense! : (U32, U32) => {}
-sense!(register, place) ->
-  poke32!(register, peek32!(register).or(U32.wrap(3).shift_left(place.to_nat())))
+sense!(register, place) -> poke32!(register, peek32!(register).or(3 << place.to_nat()))
 
 # Half a byte says which device a pin is for, and none is the interrupt
 # controller.
@@ -433,7 +432,7 @@ generator_users = 0x40000C02
 lines_on_processor_clock : U16
 lines_on_processor_clock = 0x4005
 
-# What `dbg(value)` is in a build asked for with `--debug`: `value`. The
+# What `dbg(value)` is in `faun run` and `faun test`: `value`. The
 # board has nowhere to write it.
 dbg_shown : (Str, a, List((Str, Str))) -> a where Printable(a)
 dbg_shown(_, value, _) -> value

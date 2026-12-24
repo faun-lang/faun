@@ -1,4 +1,4 @@
-//! A small function that loops, written out where a loop calls it.
+//! A short function, written out where a loop calls it.
 //!
 //! A map's probe ends in its first round or two, so a loop that looks up a
 //! key each round spends more on passing a list as three words, saving
@@ -6,6 +6,11 @@
 //! not loops: a loop with one caller learns there where it starts and how
 //! far it goes, and with two it learns from neither. Lowered, it has learnt
 //! that already.
+//!
+//! Barb prices a helper by all its arms. Lowering leaves out those that the
+//! ranges of the arguments decide, which of the conversion of a number to a
+//! float is all but one instruction, so more helpers are short here. Two
+//! calls written out side by side also share what they work out alike.
 //!
 //! Only a function that calls no other is written out, and only where the
 //! copies together stay small.
@@ -16,20 +21,38 @@ use super::unread_params::reshapable;
 use super::{Builder, Class, Exit, FunctionId, Op, Program, RegionId, Returns, ValueId};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-/// The most instructions a function written out may have, without its
-/// constants.
-const MOST_WRITTEN: usize = 32;
+/// The most instructions a function that loops may have to be written out,
+/// without its constants. Past that its rounds cost more than its call.
+const MOST_LOOPING: usize = 32;
+
+/// The most instructions one that does not loop may have.
+const MOST_WRITTEN: usize = 128;
 
 /// The most instructions the copies of one function may add.
-const MOST_ADDED: usize = 128;
+const MOST_ADDED: usize = 256;
+
+/// How often calls are written out: what calls only short functions calls
+/// none once they are written out in it.
+const DEPTH: usize = 2;
 
 /// About how many instructions one that builds a list or a natural becomes.
 const BUILDING: usize = 8;
 
-/// `source` with small functions that loop written out in the loops that
-/// call them, if any is.
+/// `source` with short functions written out in the loops that call them, if
+/// any is.
 #[must_use]
-pub(super) fn called_loops(source: &Program) -> Option<Program> {
+pub(super) fn short_calls(source: &Program) -> Option<Program> {
+    let mut written = write_out(source)?;
+    for _ in 1..DEPTH {
+        let Some(deeper) = write_out(&written) else {
+            break;
+        };
+        written = deeper;
+    }
+    Some(written)
+}
+
+fn write_out(source: &Program) -> Option<Program> {
     let mut called: HashMap<FunctionId, Called> = HashMap::default();
     for call in repeated(Calls::of(source)) {
         let called = called.entry(call.function).or_default();
@@ -171,8 +194,8 @@ impl<'a> Calls<'a> {
 }
 
 /// About how many instructions the function `id` becomes, if it can be
-/// written out: it is short, loops, calls nothing, and returns only where it
-/// ends or from the loop it ends in.
+/// written out: it is short, calls nothing, and returns only where it ends or
+/// from the loop it ends in.
 fn written(source: &Program, id: FunctionId) -> Option<usize> {
     let function = source.function(id);
     let body = function.body()?;
@@ -182,9 +205,8 @@ fn written(source: &Program, id: FunctionId) -> Option<usize> {
     let calls = ops().any(|(op, _)| matches!(op, Op::Call { .. }));
     (matches!(function.returns, Returns::Values(_))
         && reshapable(source, id)
-        && loops
         && !calls
-        && counted.count() <= MOST_WRITTEN
+        && counted.count() <= if loops { MOST_LOOPING } else { MOST_WRITTEN }
         && ends(source, body))
     .then(|| ops().map(|(op, results)| cost(source, op, results)).sum())
 }

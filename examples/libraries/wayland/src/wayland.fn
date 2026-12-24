@@ -58,8 +58,8 @@ WaylandWindow : [WaylandWindow(LocalSocket, SharedMemory, State)].(
       (WaylandWindow(socket, memory, state), Error(WrongSize))
   present!(WaylandWindow(socket, memory, state), pixels) -> (
     (fitted, buffer) = fitted(state)
-    if !grown!(memory, fitted.pool, state.pool) return
-      (WaylandWindow(socket, memory, state), Error(NoSpace))
+    grown!(memory, fitted.pool, state.pool)
+      else return (WaylandWindow(socket, memory, state), Error(NoSpace))
     if memory.write!(buffer.offset, pixels).is_error() return
       (WaylandWindow(socket, memory, fitted), Error(NoSpace))
     (WaylandWindow(socket, memory, flushed!(socket, attached(fitted, buffer))), Ok({}))

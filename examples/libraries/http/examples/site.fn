@@ -3,7 +3,7 @@
 # `/` is `index.html`, `/hello/<name>` greets, by `?greeting=` where there is
 # one, and `/stats` counts the requests for each path, as JSON.
 #
-#     cd examples/site && faun run ../site.fn -- 8080
+#     cd examples/site && faun run ../site.fn 8080
 
 package {uses: {http: "../src/http"}}
 

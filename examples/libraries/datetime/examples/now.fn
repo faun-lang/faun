@@ -1,7 +1,7 @@
 # The time now in the zones named on the command line, read from the
 # system's time zone database:
 #
-#     cd / && faun run .../examples/now.fn -- America/Toronto Asia/Kolkata
+#     cd / && faun run .../examples/now.fn America/Toronto Asia/Kolkata
 #
 # `Files` opens nothing above where the program runs, so the database is
 # found from `/`, or with `--dir=PATH` beneath where it runs.
@@ -12,8 +12,7 @@ import datetime {TimeZone, TimeZoneDatabase, Zoned}
 import faun.host {Host}
 
 main!(host) -> (
-  given = host.args!()
-  given.drop(1).try_map(Str.from_utf8) is Ok(args) else return (
+  host.args!().drop(1).try_map(Str.from_utf8) is Ok(args) else return (
     _ = host.stderr.write!("arguments must be UTF-8\n".to_utf8())
     host.exit!(2)
   )
@@ -25,7 +24,7 @@ main!(host) -> (
 )
 
 opened! : (Host, List(Str)) => Result(TimeZoneDatabase, [Missing])
-opened!(host, [dir, *_]) -> TimeZoneDatabase.from_dir!(host.files, dir)
+opened!(host, [dir, *]) -> TimeZoneDatabase.from_dir!(host.files, dir)
 opened!(host, []) -> TimeZoneDatabase.system!(host.files)
 
 shown! : (Host, Result(TimeZoneDatabase, [Missing]), Timestamp, List(Str)) => U8

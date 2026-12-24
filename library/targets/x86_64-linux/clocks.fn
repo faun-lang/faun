@@ -23,7 +23,7 @@ monotonic = 1
 WallClock : [WallClock].(
   # Reads the current time of day. The clock can move backwards.
   now! : WallClock => Timestamp
-  now!(_) -> Timestamp.of_unix_nanoseconds(Int.of_nat(clock!(wall).to_nat()))
+  now!(_) -> Timestamp.of_unix_nanoseconds(clock!(wall).to_int())
 )
 
 # A clock for measuring elapsed time within a run.

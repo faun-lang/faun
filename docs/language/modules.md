@@ -105,9 +105,9 @@ package {
 
 **A URL names exact bytes.** `faun bundle` writes a package as
 `HASH.tar.zst`, named by the BLAKE3 hash of its contents. The URL ends in
-that name, and the compiler rejects a download that does not match. Fetching
-runs nothing. Bundles are cached and shared, and `faun fetch PATH` downloads
-all of a package's dependencies and prints their tree.
+that name, and the compiler rejects a download that does not match. Every
+command downloads the bundles it needs, which runs nothing in them. Bundles
+are cached and shared.
 
 **Versions are chosen without a solver or a lock file.** A URL may contain
 `MAJOR.MINOR.PATCH`. Of the versions that share a major, or a minor below

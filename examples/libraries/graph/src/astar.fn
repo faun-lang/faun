@@ -35,7 +35,7 @@ Reached = List(Result(Nat, [Unreachable]))
 searched : (g, Nat, Nat -> e, Heap(e, {node: Nat, from: Nat, cost: e}), Reached) ->
   Result(Route(e), [Unreachable]) where Walkable(g, e) & Weight(e)
 searched(graph, goal, guess, open, reached) -> (
-  open.pop() is Ok({value: {node, from, cost}, rest, *}) else return Error(Unreachable)
+  {value: {node, from, cost}, rest, *} = open.pop().set_error(Unreachable)?
   if reached.get(node).ok_or(Ok(node)).is_ok() return
     searched(graph, goal, guess, rest, reached)
   reached = reached.set(node, Ok(from))

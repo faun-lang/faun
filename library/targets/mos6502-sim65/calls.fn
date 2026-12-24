@@ -140,14 +140,14 @@ checked(name)
 # this is the only thing that says no; a link beneath that leads above is
 # not seen.
 escapes : List(U8) -> Bool
-escapes([47, *_]) -> True
+escapes([47, *]) -> True
 escapes(name) -> climbs(name, True)
 
 # Whether a `..` is among the parts of `name`, `starting` one or not.
 climbs : (List(U8), Bool) -> Bool
 climbs([], _) -> False
 climbs([46, 46], True) -> True
-climbs([46, 46, 47, *_], True) -> True
+climbs([46, 46, 47, *], True) -> True
 climbs([47, *rest], _) -> climbs(rest, True)
 climbs([_, *rest], _) -> climbs(rest, False)
 

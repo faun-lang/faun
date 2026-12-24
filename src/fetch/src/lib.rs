@@ -34,8 +34,6 @@ pub struct Fetcher {
     root: PathBuf,
     agent: ureq::Agent,
     unpacked: u64,
-    /// How many packages were not in the cache already.
-    pub downloaded: usize,
 }
 
 /// The folder this user's packages are downloaded to.
@@ -106,7 +104,6 @@ impl Fetcher {
             root,
             agent,
             unpacked: 0,
-            downloaded: 0,
         })
     }
 
@@ -249,7 +246,6 @@ impl Fetch for Fetcher {
         }
         let directory = cached(&self.root, url);
         self.unpack(&bytes, &directory, &url.written)?;
-        self.downloaded += 1;
         Ok(directory)
     }
 }

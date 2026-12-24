@@ -192,8 +192,7 @@ flags(Editing(ExistingOrNew)) -> 16781826
 # Who may read and write a file a mode makes, before the umask: anyone, and
 # zero for a mode that makes none.
 rights : Access -> Nat
-rights(Reading) -> 0
-rights(Editing(Existing)) -> 0
+rights(Reading | Editing(Existing)) -> 0
 rights(_) -> 438
 
 # Opens a file beneath where the program runs.
@@ -341,8 +340,7 @@ sync_error : Nat -> SyncError
 sync_error(code) -> close_error(code)
 
 close_error : Nat -> CloseError
-close_error(28) -> NoSpace
-close_error(69) -> NoSpace
+close_error(28 | 69) -> NoSpace
 close_error(code) -> Other(code)
 
 # What carries a socket's bytes: a connection, or each on its own.
@@ -441,22 +439,18 @@ accepts_again(code) -> code == 4 | code == 53
 
 bind_error : Nat -> BindError
 bind_error(13) -> Denied
-bind_error(23) -> TooManyOpen
-bind_error(24) -> TooManyOpen
+bind_error(23 | 24) -> TooManyOpen
 bind_error(48) -> AddressInUse
 bind_error(49) -> AddressUnavailable
 bind_error(code) -> Other(code)
 
 accept_error : Nat -> AcceptError
-accept_error(23) -> TooManyOpen
-accept_error(24) -> TooManyOpen
+accept_error(23 | 24) -> TooManyOpen
 accept_error(code) -> Other(code)
 
 connect_error : Nat -> ConnectError
-connect_error(1) -> Denied
-connect_error(13) -> Denied
-connect_error(23) -> TooManyOpen
-connect_error(24) -> TooManyOpen
+connect_error(1 | 13) -> Denied
+connect_error(23 | 24) -> TooManyOpen
 connect_error(51) -> Unreachable
 connect_error(60) -> TimedOut
 connect_error(61) -> Refused
@@ -597,7 +591,7 @@ expect change(writing, 32768 + 33, 5)
 # The little-endian number of `count` bytes at `at`, four at most.
 number_at : (List(U8), Nat, Nat) -> Nat
 number_at(bytes, at, count) -> List.range(count)
-  .fold_right(U32.zero, |k, word| (word << 8) | U32.wrap(bytes.get(at + k).ok_or(0)))
+  .fold_right(0, |k, word| (word << 8) | U32.of_u8(bytes.get(at + k).ok_or(0)))
   .to_nat()
 
 # Darwin's `struct kevent` adding `filter` to what is waited for, each reported

@@ -247,6 +247,21 @@ turn(b, (a, c)) -> (b = b + a b * c)
 
 expect twisted([(1, 5), (2, 2)]) == [55, 21]
 
+# A lambda whose body is one constructor `|` another, which are no
+# alternatives of its parameter.
+Metres : Nat
+
+Marks : Nat.(
+  equals : (Marks, Marks) -> Bool
+  or : (Marks, Marks) -> Marks
+  or(Marks(a), Marks(b)) -> Marks(a | b)
+)
+
+marked : List(Metres) -> List(Marks)
+marked(lengths) -> lengths.map(|Metres(n)| Marks(n) | Marks(1))
+
+expect marked([Metres(4), Metres(5)]).all(|marks| marks == Marks(5))
+
 # Sections in sections, a chain on each.
 weighed : List(List(Str)) -> List(Nat)
 weighed(rows) -> rows.map(.map(.trim().size()).keep_if(.compare(1).ge()).fold(0, Nat.add)).keep_if(.equals(0).not())

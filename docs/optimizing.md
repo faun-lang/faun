@@ -9,8 +9,8 @@ out. Prefer removing a traversal, a copy or a large live buffer to tuning
 instruction placement.
 
 ```sh
-faun census --code -o code.json "$p" -- 1000000   # operations executed, by function
-faun census -o heap.json "$p" -- 1000000          # allocations and lifetimes
+faun census --code -o code.json "$p" 1000000      # operations executed, by function
+faun census -o heap.json "$p" 1000000             # allocations and lifetimes
 faun emit barb "$p"                               # repeated traversals
 faun emit machine "$p"                            # copies and checks in loops
 ```
@@ -250,6 +250,25 @@ every seed:
 | Folded 128-bit product              | 4%                     | 4%                    | 26%                    |
 | SipHash-1-3                         | 82%                    | 23%                   | 77%                    |
 
+- **The last word needs no multiplication.** The table was measured when each
+  word was added before the multiplication. Adding it after gives a polynomial
+  of one degree less, and a key of one word is only added to the secret point.
+  That took 9% of the instructions off `k-nucleotide` and 7% off `lru`, with
+  as few places examined for numbers that count up.
+- **An index filled to half at every size** raised peak memory by 57% on
+  `datalog` and 59% on `reconcile`. Kept below half only up to a megabyte, it
+  ran 14% cheaper on `lru` and 9% on `k-nucleotide`, counting a branch miss as
+  60 instructions. Below half matters: 2^n keys fill exactly half. Doing the
+  same for the first index of 16 places made `baskets`, which fills many small
+  maps, 7% dearer.
+- **Four-byte entries in an index filled to half** leave no room for the bits of
+  the digest that growing needs, so it hashes every key again. By the same
+  count `k-nucleotide` ran 2% cheaper and `reconcile` 4%, but `datalog` cost
+  16% more and `cd` 39%. A map of 2^n keys has as many places under either
+  limit, so many maps gain nothing from the lower one.
+- **Choosing between a key's first two places without a branch** halved the
+  branch misses of `k-nucleotide`, but added 11% to its instructions and 12%
+  to those of `lru`.
 - **A folded product has a weak difference even with a secret multiplier.**
   Over every state and odd multiplier of 8 to 12 bits, a word and its
   complement collided with probability near 2^(-0.43 bits), which would be

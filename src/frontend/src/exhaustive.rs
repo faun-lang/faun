@@ -31,6 +31,7 @@ use crate::hir as h;
 use crate::typed as t;
 use crate::{ModuleId, Symbol, Symbols};
 use faun_diagnostics::warnings::Warning;
+use faun_syntax::ungrouped;
 
 mod certain_tests;
 mod gaps;
@@ -949,6 +950,11 @@ impl Coverage<'_> {
         let missing = self.missing(&rows, &columns, ENUMERATED);
         if missing.is_empty() {
             return Ok(());
+        }
+        if let Alone::Lambda { expression, .. } = written
+            && let Some(found) = ungrouped::find(text, |found| found.lambda == expression.span)
+        {
+            return Err(found.message.at(module, found.at));
         }
         Err(self.uncovered_alone(module, written, &missing, text))
     }

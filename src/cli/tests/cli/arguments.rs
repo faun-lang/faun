@@ -111,3 +111,38 @@ fn arguments_stay_as_they_were() {
         assert_eq!(said, expected, "{target}: {ran:?}");
     }
 }
+
+#[test]
+fn options_after_the_file_are_the_programs() {
+    let package = Package::new(
+        "own-options",
+        r#"main!(host) -> (
+          host.println!(host.args!().drop(1).map(|arg| "${arg}").inspect())
+          host.exit!(0)
+        )"#,
+    );
+    let entry = package.entry();
+    let entry = entry.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_faun"))
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let plain = run(&["run", entry, "--", "--name", "bob", "--help"]);
+    assert_eq!(plain, run(&["run", entry, "--name", "bob", "--help"]));
+    assert_eq!(
+        plain,
+        run(&[
+            "run",
+            "--target",
+            "x86_64-linux",
+            entry,
+            "--name",
+            "bob",
+            "--help"
+        ])
+    );
+    assert!(plain.contains("[45, 45, 110"), "{plain}");
+}

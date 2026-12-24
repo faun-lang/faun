@@ -56,7 +56,6 @@ RomanNumeral : Nat.(
   to_lower(numeral) -> ascii(numeral.to_upper(), U8.to_ascii_lower)
 
   equals : (RomanNumeral, RomanNumeral) -> Bool
-  equals(RomanNumeral(a), RomanNumeral(b)) -> a == b
 )
 
 fits : Nat -> Bool

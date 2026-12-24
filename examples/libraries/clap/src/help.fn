@@ -44,8 +44,7 @@ help_min(item, _) -> item
 help_requested : List(Str) -> Bool
 help_requested([]) -> False
 help_requested(["--", *]) -> False
-help_requested(["--help", *]) -> True
-help_requested(["-h", *]) -> True
+help_requested(["--help" | "-h", *]) -> True
 help_requested([_, *rest]) -> help_requested(rest)
 
 render_help : List(HelpItem) -> Str

@@ -20,7 +20,7 @@ bellman_ford(graph, source) -> (
   n = graph.node_count()
   if source >= n return Error(InvalidSource)
   start = List.repeat(Error(Unreachable), n).set(source, Ok(e.zero))
-  costs = List.range(n).fold(start, |costs, _| relaxed(graph, costs).costs)
+  costs = n.times(start, |costs| relaxed(graph, costs).costs)
   if relaxed(graph, costs).changed then Error(NegativeCycle) else Ok(costs)
 )
 

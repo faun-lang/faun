@@ -24,7 +24,7 @@ Pcg32 : U64.(
     e.bytes! : (e, Nat) => Result(List(U8), error)
   from_entropy!(entropy) -> (
     bytes = entropy.bytes!(8)?
-    Ok(seed(bytes.fold(U64.zero, |value, byte| (value << 8) | U64.of_u8(byte))))
+    Ok(seed(bytes.fold(0, |value, byte| (value << 8) | U64.of_u8(byte))))
   )
 
   # Draws a number, each as likely as any other.

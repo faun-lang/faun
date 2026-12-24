@@ -104,9 +104,7 @@ flags(Editing(ExistingOrNew)) -> 1
 # write it, or both.
 rights : Access -> Nat
 rights(Reading) -> 2097190
-rights(Writing(Overwrite)) -> 6291829
-rights(Writing(Append)) -> 6291829
-rights(Writing(CreateNew)) -> 6291829
+rights(Writing(Overwrite | Append | CreateNew)) -> 6291829
 rights(_) -> 6291831
 
 # Opens a file beneath the first directory that the runner passes.
@@ -179,8 +177,7 @@ read_error(31) -> IsADirectory
 read_error(code) -> Other(code)
 
 write_error : Nat -> WriteError
-write_error(19) -> NoSpace
-write_error(51) -> NoSpace
+write_error(19 | 51) -> NoSpace
 write_error(64) -> BrokenPipe
 write_error(code) -> Other(code)
 
@@ -191,6 +188,5 @@ sync_error : Nat -> SyncError
 sync_error(code) -> close_error(code)
 
 close_error : Nat -> CloseError
-close_error(19) -> NoSpace
-close_error(51) -> NoSpace
+close_error(19 | 51) -> NoSpace
 close_error(code) -> Other(code)

@@ -21,7 +21,8 @@
 //!
 //! The caller writes the block before the call and reads what it needs back
 //! after, from one block in its own frame that all its calls share, since
-//! one call finishes reading the block before the next writes it.
+//! one call finishes reading the block before the next writes it. A caller
+//! done with what it was given in a block passes that block on instead.
 //!
 //! A tail call passes on the block it was given, so a function calling
 //! itself in tail position keeps one block for the whole recursion. A tail
@@ -932,9 +933,18 @@ impl FrameCalls {
         b.leave(Exit::Return, &kept);
     }
 
+    /// Whether none of `words` of the block this function was given, at
+    /// `given`, still holds a parameter that could be read again from there.
+    fn is_spent(&self, given: ValueId, words: std::ops::Range<usize>) -> bool {
+        words
+            .filter_map(|word| self.known.get(&(given, word)))
+            .all(|value| !self.lazy.contains_key(value))
+    }
+
     /// Call `function` through a block: the block this function was given,
-    /// where enough of the arguments already lie in it at some distance,
-    /// otherwise the one its calls share.
+    /// where enough of the arguments already lie in it at some distance or
+    /// nothing else does, otherwise the one its calls share. What a call
+    /// through the block it was given answers is often in place to return.
     #[expect(
         clippy::too_many_lines,
         reason = "choosing the block, writing it, calling and reading back are one call"
@@ -961,7 +971,9 @@ impl FrameCalls {
         if let Some(given) = self.given {
             for from in 0..=given.words.saturating_sub(plan.words) {
                 let found = in_place(given, from);
-                if plan.words <= given.words && found > best.0 {
+                let is_better = found > best.0
+                    || found == best.0 && self.is_spent(given.at, from..from + plan.words);
+                if plan.words <= given.words && is_better {
                     best = (found, given, from);
                 }
             }

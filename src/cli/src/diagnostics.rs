@@ -9,27 +9,27 @@ use faun_driver::Report;
 use faun_frontend::highlight::highlight;
 use faun_frontend::{Failure, WithWarnings};
 
-use crate::args::{Color, OnWarnings, Reports};
+use crate::args::OnWarnings;
 use crate::output::{print_line, report_line};
 
-pub(crate) fn report_diagnostic(diagnostic: Diagnostic, color: Color) {
+pub(crate) fn report_diagnostic(diagnostic: Diagnostic) {
     let diagnostic = match working_directory() {
         Some(here) => diagnostic.relative_to(&here),
         None => diagnostic,
     };
-    if colors_stderr(color) {
+    if colors_stderr() {
         report_line(diagnostic.colored(highlight));
     } else {
         report_line(diagnostic);
     }
 }
 
-fn report_failure(failure: Failure, color: Color) {
+fn report_failure(failure: Failure) {
     let failure = match working_directory() {
         Some(here) => failure.relative_to(&here),
         None => failure,
     };
-    if colors_stderr(color) {
+    if colors_stderr() {
         report_line(failure.colored());
     } else {
         report_line(failure);
@@ -41,42 +41,32 @@ pub(crate) fn working_directory() -> Option<PathBuf> {
     std::env::current_dir().and_then(fs::canonicalize).ok()
 }
 
-fn colors_stderr(color: Color) -> bool {
-    colors(color, &io::stderr())
+fn colors_stderr() -> bool {
+    colors(&io::stderr())
 }
 
-pub(crate) fn colors_stdout(color: Color) -> bool {
-    colors(color, &io::stdout())
+pub(crate) fn colors_stdout() -> bool {
+    colors(&io::stdout())
 }
 
-fn colors(color: Color, output: &impl IsTerminal) -> bool {
+fn colors(output: &impl IsTerminal) -> bool {
     let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     let output = if output.is_terminal() {
         Output::Terminal
     } else {
         Output::Elsewhere
     };
-    is_colored(color, variable, output)
+    is_colored(variable, output)
 }
 
 /// `variable` returns only variables set to something. The precedence of
 /// `CLICOLOR_FORCE` and `FORCE_COLOR` over `NO_COLOR` follows the `anstream`
 /// crate, which cargo uses.
-fn is_colored(
-    color: Color,
-    variable: impl Fn(&str) -> Option<std::ffi::OsString>,
-    output: Output,
-) -> bool {
-    match color {
-        Color::Always => true,
-        Color::Never => false,
-        Color::Auto => {
-            let forced = ["CLICOLOR_FORCE", "FORCE_COLOR"]
-                .into_iter()
-                .any(|name| variable(name).is_some_and(|value| value != "0"));
-            forced || (variable("NO_COLOR").is_none() && output == Output::Terminal)
-        }
-    }
+fn is_colored(variable: impl Fn(&str) -> Option<std::ffi::OsString>, output: Output) -> bool {
+    let forced = ["CLICOLOR_FORCE", "FORCE_COLOR"]
+        .into_iter()
+        .any(|name| variable(name).is_some_and(|value| value != "0"));
+    forced || (variable("NO_COLOR").is_none() && output == Output::Terminal)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,12 +78,12 @@ enum Output {
 /// Reports the warnings before anything the output goes on to print.
 pub(crate) fn report_warnings<T>(
     checked: WithWarnings<T>,
-    reports: Reports,
+    on_warnings: OnWarnings,
 ) -> Result<T, Diagnostic> {
     let WithWarnings { output, warnings } = checked;
-    let denied = reports.on_warnings == OnWarnings::Fail && !warnings.is_empty();
+    let denied = on_warnings == OnWarnings::Fail && !warnings.is_empty();
     for warning in warnings {
-        report_diagnostic(warning, reports.color);
+        report_diagnostic(warning);
         report_line("");
     }
     if denied {
@@ -103,13 +93,13 @@ pub(crate) fn report_warnings<T>(
 }
 
 /// Reports each false expectation, then how many there are.
-pub(crate) fn report_tests(report: Report, color: Color) -> Result<(), Diagnostic> {
+pub(crate) fn report_tests(report: Report) -> Result<(), Diagnostic> {
     io::stderr().write_all(&report.stderr).ok();
     for failure in report.failures {
-        report_failure(failure, color);
+        report_failure(failure);
     }
     if let Some(error) = report.unexplained {
-        report_diagnostic(error, color);
+        report_diagnostic(error);
         report_line("");
     }
     print_line(report.summary?)
@@ -117,11 +107,11 @@ pub(crate) fn report_tests(report: Report, color: Color) -> Result<(), Diagnosti
 
 #[cfg(test)]
 mod tests {
-    use super::{Color, Output, is_colored};
+    use super::{Output, is_colored};
     use std::ffi::OsString;
 
     #[test]
-    fn flag_and_env_set_colour() {
+    fn environment_sets_colour() {
         let set = |names: &'static [(&'static str, &'static str)]| {
             move |name: &str| {
                 names
@@ -130,37 +120,17 @@ mod tests {
                     .map(|(_, value)| OsString::from(value))
             }
         };
-        assert!(is_colored(Color::Auto, set(&[]), Output::Terminal));
-        assert!(!is_colored(Color::Auto, set(&[]), Output::Elsewhere));
-        assert!(!is_colored(
-            Color::Auto,
-            set(&[("NO_COLOR", "1")]),
-            Output::Terminal
-        ));
+        assert!(is_colored(set(&[]), Output::Terminal));
+        assert!(!is_colored(set(&[]), Output::Elsewhere));
+        assert!(!is_colored(set(&[("NO_COLOR", "1")]), Output::Terminal));
         assert!(is_colored(
-            Color::Auto,
             set(&[("CLICOLOR_FORCE", "1")]),
             Output::Elsewhere
         ));
         assert!(is_colored(
-            Color::Auto,
             set(&[("FORCE_COLOR", "1"), ("NO_COLOR", "1")]),
             Output::Elsewhere
         ));
-        assert!(!is_colored(
-            Color::Auto,
-            set(&[("FORCE_COLOR", "0")]),
-            Output::Elsewhere
-        ));
-        assert!(is_colored(
-            Color::Always,
-            set(&[("NO_COLOR", "1")]),
-            Output::Elsewhere
-        ));
-        assert!(!is_colored(
-            Color::Never,
-            set(&[("FORCE_COLOR", "1")]),
-            Output::Terminal
-        ));
+        assert!(!is_colored(set(&[("FORCE_COLOR", "0")]), Output::Elsewhere));
     }
 }

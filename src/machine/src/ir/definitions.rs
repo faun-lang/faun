@@ -39,6 +39,24 @@ impl Program {
         }
         definitions
     }
+
+    /// Whether `result`, converted from `value`, is the same number. The
+    /// source may have proved it. Otherwise a conversion keeps the low bits
+    /// its class holds, so it is where those are every bit the converted
+    /// class holds. An address read as a word is the same bits.
+    pub(super) fn keeps_number(&self, value: ValueId, result: ValueId) -> bool {
+        let bits = |class: Class| match class {
+            Class::Word | Class::Address => Some(self.word().bits()),
+            Class::Bounded(_) => class.width(),
+            Class::Natural | Class::Cell(_) | Class::Buffer(_) | Class::Frame(_) => None,
+        };
+        let (from, to) = (self.class(value), self.class(result));
+        to == Class::Natural
+            || self.fitted.contains(&result)
+            || bits(from)
+                .zip(bits(to))
+                .is_some_and(|(from, to)| from <= to)
+    }
 }
 
 impl<'a> Definitions<'a> {
@@ -61,6 +79,11 @@ impl<'a> Definitions<'a> {
     pub(super) fn op(&self, value: ValueId) -> Option<Op> {
         let id = self.writers[value.index()]?;
         Some(self.source.ops[id.index()])
+    }
+
+    /// Where among the program's instructions `value` is written.
+    pub(super) fn place(&self, value: ValueId) -> Option<usize> {
+        self.writers[value.index()].map(InstructionId::index)
     }
 
     /// The number `value` is, where it is written as one or as a natural

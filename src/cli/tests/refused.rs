@@ -161,7 +161,8 @@ fn check_colors() -> Result<(), Failed> {
         ..,
     ] = case_directories();
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
-        .args(["check", "--color=always", "--target", "x86_64-linux"])
+        .args(["check", "--target", "x86_64-linux"])
+        .env("FORCE_COLOR", "1")
         .arg(format!("{case}.fn"))
         .current_dir(&directory)
         .output()

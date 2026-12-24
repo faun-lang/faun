@@ -1,6 +1,6 @@
 # Respond "Hello, world!" to every request, until Ctrl-C.
 #
-#     faun run hello.fn -- 8080
+#     faun run hello.fn 8080
 
 package {uses: {http: "../src/http"}}
 

@@ -45,4 +45,4 @@ The API and its `expect` examples are in [`src/`](src).
 
 - [`examples/gradient.fn`](examples/gradient.fn) draws a moving gradient
   until the window is asked to close, or for as many frames as its argument
-  says: `faun run examples/gradient.fn -- 120`.
+  says: `faun run examples/gradient.fn 120`.

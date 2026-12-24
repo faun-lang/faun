@@ -1,6 +1,6 @@
 use super::test_support::returned;
 use super::{
-    Binary, Builder, Class, FunctionId, Op, Program, Relation, ValueId, called_loops::called_loops,
+    Binary, Builder, Class, FunctionId, Op, Program, Relation, ValueId, short_calls::short_calls,
     validate,
 };
 
@@ -13,15 +13,17 @@ enum Leaves {
     Past,
     /// It returns from a loop that is not the last thing it does.
     Early,
-    /// It calls another function first.
+    /// It calls another short function first.
     Calling,
+    /// It calls one that calls itself first.
+    Recursing,
 }
 
 /// `found(from)`, the first number from `from` on that five divides.
 #[expect(clippy::too_many_lines, reason = "one loop, left in each way")]
 fn found(b: &mut Builder, from: ValueId, leaves: Leaves, other: FunctionId) {
     let [zero, one, five] = [0, 1, 5].map(|value| b.constant(Class::Word, value));
-    let from = if leaves == Leaves::Calling {
+    let from = if matches!(leaves, Leaves::Calling | Leaves::Recursing) {
         b.call_one(other, &[from])
     } else {
         from
@@ -56,7 +58,7 @@ fn found(b: &mut Builder, from: ValueId, leaves: Leaves, other: FunctionId) {
         );
     });
     match leaves {
-        Leaves::Within | Leaves::Calling => {}
+        Leaves::Within | Leaves::Calling | Leaves::Recursing => {}
         Leaves::Early => b.ret(&last),
         Leaves::Past => {
             let is_zero = b.compare(Relation::Equal, last[0], zero);
@@ -65,12 +67,32 @@ fn found(b: &mut Builder, from: ValueId, leaves: Leaves, other: FunctionId) {
     }
 }
 
+/// `value`, or a hundred, which `other` answers itself if it recurses.
+fn capped(b: &mut Builder, value: ValueId, leaves: Leaves, other: FunctionId) {
+    let hundred = b.constant(Class::Word, 100);
+    let over = b.compare(Relation::Less, hundred, value);
+    let answer = b.if_(
+        over,
+        &[Class::Word],
+        |b| {
+            let answer = if leaves == Leaves::Recursing {
+                b.call_one(other, &[hundred])
+            } else {
+                hundred
+            };
+            b.yield_(&[answer]);
+        },
+        |b| b.yield_(&[value]),
+    );
+    b.ret(&answer);
+}
+
 /// A sum over the numbers below ten of what `found` answers for each, asked
 /// for `asked` times in the loop, and once before it if `outside`.
 fn summing(leaves: Leaves, asked: usize, outside: bool) -> (Program, FunctionId) {
     let (mut p, main) = Program::new("main");
     let other = p.declare("other", &[Class::Word], &[Class::Word]);
-    p.define(other, |b, params| b.ret(&[params[0]]));
+    p.define(other, |b, params| capped(b, params[0], leaves, other));
     let find = p.declare("found", &[Class::Word], &[Class::Word]);
     p.define(find, |b, params| found(b, params[0], leaves, other));
     p.define(main, |b, _| {
@@ -103,14 +125,15 @@ fn calls(p: &Program) -> usize {
         .count()
 }
 
-/// A function nothing else calls goes with the next pruning. One also called
+/// Whether it loops or not, and calls another such or none. A function
+/// nothing else calls goes with the next pruning. One also called
 /// elsewhere stays, and is still called there.
 #[test]
-fn writes_out_a_small_loop_a_loop_calls() {
-    for leaves in [Leaves::Within, Leaves::Past] {
+fn writes_out_a_short_function_a_loop_calls() {
+    for leaves in [Leaves::Within, Leaves::Past, Leaves::Calling] {
         for outside in [false, true] {
             let (p, find) = summing(leaves, 2, outside);
-            let written = called_loops(&p).expect("a small function that loops");
+            let written = short_calls(&p).expect("a short function");
             let written = super::prune::prune(written);
             validate(&written).unwrap();
             assert_eq!(calls(&written), usize::from(outside), "{leaves:?}");
@@ -122,9 +145,9 @@ fn writes_out_a_small_loop_a_loop_calls() {
 
 #[test]
 fn keeps_a_call_it_cannot_write_out() {
-    for leaves in [Leaves::Early, Leaves::Calling] {
+    for leaves in [Leaves::Early, Leaves::Recursing] {
         let (p, _) = summing(leaves, 1, false);
-        assert!(called_loops(&p).is_none(), "{leaves:?}");
+        assert!(short_calls(&p).is_none(), "{leaves:?}");
     }
 }
 
@@ -132,9 +155,9 @@ fn keeps_a_call_it_cannot_write_out() {
 /// made once.
 #[test]
 fn keeps_calls_whose_copies_add_too_much() {
-    assert!(called_loops(&summing(Leaves::Within, 10, false).0).is_some());
-    assert!(called_loops(&summing(Leaves::Within, 60, false).0).is_none());
-    assert!(called_loops(&summing(Leaves::Within, 0, true).0).is_none());
+    assert!(short_calls(&summing(Leaves::Within, 10, false).0).is_some());
+    assert!(short_calls(&summing(Leaves::Within, 60, false).0).is_none());
+    assert!(short_calls(&summing(Leaves::Within, 0, true).0).is_none());
 }
 
 /// A loop whose last round asks `found`, in a function that `main` calls
@@ -180,9 +203,9 @@ fn asking_last(each_round: bool) -> Program {
 /// makes it is itself called each round.
 #[test]
 fn keeps_a_call_made_on_the_way_out_of_a_loop() {
-    assert!(called_loops(&asking_last(false)).is_none());
+    assert!(short_calls(&asking_last(false)).is_none());
     let p = asking_last(true);
-    let written = called_loops(&p).expect("a call made each round");
+    let written = short_calls(&p).expect("a call made each round");
     validate(&written).unwrap();
     assert_eq!(returned(&written, written.entry()), returned(&p, p.entry()));
 }

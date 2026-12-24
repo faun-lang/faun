@@ -318,9 +318,9 @@ without_writing(Error(Writing(never))) -> never
 read_count : Nat -> Result(Nat, ReadError)
 read_count(result) -> outcome(result).map_error(read_error)
 
-# What `dbg(value)` is in a build asked for with `--debug`: `value`, after
-# writing it on standard error, behind `at`, which says where the `dbg` is
-# written, and before the `locals` it reads. It writes though it is pure, which
+# What `dbg(value)` is in `faun run` and `faun test`: `value`, after writing
+# it on standard error, behind `at`, which says where the `dbg` is written,
+# and before the `locals` it reads. It writes though it is pure, which
 # only it may, and only on a best effort: see `docs/language/effects.md`.
 dbg_shown : (Str, a, List((Str, Str))) -> a where Printable(a)
 dbg_shown(at, value, locals) -> (

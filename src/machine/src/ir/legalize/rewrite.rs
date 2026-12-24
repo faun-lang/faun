@@ -230,9 +230,20 @@ impl Pass<'_> {
         if let Some(immediate) = self.immediate(left, right) {
             self.library
                 .compare_with_immediate(b, relation, x, y, immediate)
+        } else if self.is_laid_out(right) {
+            self.library
+                .compare_with_object(b, relation, x, y, natural::Side::Right)
+        } else if self.is_laid_out(left) {
+            self.library
+                .compare_with_object(b, relation, x, y, natural::Side::Left)
         } else {
             self.library.compare(b, relation, x, y)
         }
+    }
+
+    /// Whether `value` is a constant too large for an immediate.
+    fn is_laid_out(&self, value: ValueId) -> bool {
+        matches!(self.constants.get(&value), Some(Known::Object(_)))
     }
 
     fn is_immediate(&self, value: ValueId) -> bool {
@@ -778,15 +789,17 @@ impl Pass<'_> {
     /// Push one element, whose leaves' claims it takes, onto a sequence
     /// whose buffer's claim it takes: make room in front of the sequence,
     /// then write there. The buffer and where the longer sequence starts.
-    pub(super) fn push(
+    fn push(
         &self,
         b: &mut Builder,
         sequence: BufferSlice,
+        ownership: BufferOwnership,
         element: sequence::Element<'_>,
         claimed: &[ValueId],
     ) -> [ValueId; 2] {
         let sequences = self.sequence_library();
-        let [room, front] = sequences.room(b, element, sequence);
+        let is_unique = matches!(ownership, BufferOwnership::Unique);
+        let [room, front] = sequences.room(b, element, sequence, is_unique);
         let at = element.form.read(
             b,
             room,
@@ -796,6 +809,18 @@ impl Pass<'_> {
         );
         element.form.write(b, at, element.packed, claimed);
         [room, front]
+    }
+
+    /// Whether the push or append answering `result` is to a buffer nothing
+    /// else holds, noted in the storage report.
+    fn grown(&self, b: &Builder, result: ValueId, buffer: ValueId) -> BufferOwnership {
+        let (ownership, site) = if self.unique.grown.contains(&result) {
+            (BufferOwnership::Unique, Storage::AppendUnique)
+        } else {
+            (BufferOwnership::Unknown, Storage::Extend)
+        };
+        self.record_change(b, site, buffer);
+        ownership
     }
 
     /// The sequence followed by the element whose leaves are `claimed`:
@@ -2069,6 +2094,9 @@ impl Pass<'_> {
     /// What converting `value` to the class of `result` legalizes to.
     fn converted(&self, b: &mut Builder, value: ValueId, result: ValueId) -> ValueId {
         let class = self.source.class(result);
+        if let Some(&Known::Object(data)) = self.constants.get(&result) {
+            return Library::constant_handle(b, data);
+        }
         match (self.source.class(value), class) {
             // A natural proven to fit is an immediate: its number,
             // without asking whether it is an object.
@@ -2263,9 +2291,10 @@ impl Pass<'_> {
                         &claimed,
                     );
                 }
-                self.record_change(b, Storage::Extend, operands[0]);
+                let ownership = self.grown(b, results[0], operands[0]);
+                let sequence = BufferSlice::new(buffer, start, len);
                 return self
-                    .push(b, BufferSlice::new(buffer, start, len), element, &claimed)
+                    .push(b, sequence, ownership, element, &claimed)
                     .to_vec();
             }
             Op::BufferAppend { operands, shape } => {
@@ -2302,12 +2331,7 @@ impl Pass<'_> {
                         &claimed,
                     );
                 }
-                let (ownership, site) = if self.unique.appended.contains(&results[0]) {
-                    (BufferOwnership::Unique, Storage::AppendUnique)
-                } else {
-                    (BufferOwnership::Unknown, Storage::Extend)
-                };
-                self.record_change(b, site, operands[0]);
+                let ownership = self.grown(b, results[0], operands[0]);
                 let sequence = BufferSlice::new(buffer, start, len);
                 let element = self.element(operands[0], shape);
                 return self

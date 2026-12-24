@@ -73,7 +73,7 @@ moved(square, width, height) -> (
 )
 
 holding : (Square, Nat) -> Int
-holding(square, key) -> if square.held.contains(key) then 1 else 0
+holding(square, key) -> square.held.contains(key).to_int()
 
 within : (Int, Int) -> Int
 within(value, most) -> value.min(most).max(0)
