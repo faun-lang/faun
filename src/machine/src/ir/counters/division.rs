@@ -276,7 +276,8 @@ impl Carry {
         } else {
             start.extend(split(b, class, from, divisor));
         }
-        let fresh = b.loop_(&start, &rebuild.classes(results), |b, values| {
+        let carried = rebuild.carried(b, body, &start);
+        let fresh = b.loop_carrying(&carried, &start, &rebuild.classes(results), |b, values| {
             self.active = Some(Round {
                 remainder: values[count],
                 quotient: values[count + 1],

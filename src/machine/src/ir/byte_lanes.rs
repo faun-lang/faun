@@ -128,7 +128,8 @@ impl Pass for Wide {
         } else {
             return false;
         };
-        let values = b.loop_(&tail, &r.classes(results), |b, args| {
+        let carried = r.carried(b, body, &tail);
+        let values = b.loop_carrying(&carried, &tail, &r.classes(results), |b, args| {
             r.region(b, body, args, self);
         });
         for (&old, new) in results.iter().zip(values) {

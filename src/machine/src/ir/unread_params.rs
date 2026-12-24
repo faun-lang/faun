@@ -342,12 +342,13 @@ impl Unread {
                 }
             })
             .collect();
-        let initial = match &kept {
-            Some(kept) => cut(&initial, kept),
-            None => initial,
+        let carried = rebuild.carried(b, body, &initial);
+        let (initial, carried) = match &kept {
+            Some(kept) => (cut(&initial, kept), cut(&carried, kept)),
+            None => (initial, carried),
         };
         self.continues.push(kept.clone());
-        let fresh = b.loop_(&initial, classes, |b, params| {
+        let fresh = b.loop_carrying(&carried, &initial, classes, |b, params| {
             let params = kept
                 .as_ref()
                 .map_or_else(|| params.to_vec(), |kept| placed(b, kept, params));

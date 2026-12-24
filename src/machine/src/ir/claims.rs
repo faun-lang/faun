@@ -663,7 +663,8 @@ impl Placing<'_> {
             });
         }
         let outer: &[Scope] = scopes;
-        b.loop_(&start, &self.rebuild.classes(results), |b, now| {
+        let held = self.rebuild.carried(b, body, &start);
+        b.loop_carrying(&held, &start, &self.rebuild.classes(results), |b, now| {
             let mut scopes = outer.to_vec();
             self.region(b, body, &mut scopes, ScopeKind::Loop, now, carried.clone());
         })

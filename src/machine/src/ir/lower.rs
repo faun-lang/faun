@@ -816,6 +816,7 @@ fn tagged(program: &barb::Program, id: barb::TypeId) -> bool {
 /// The known object `id`, as `class`. A cell of no fields is made as one
 /// rather than named: every one of its constructor is the same, which a
 /// region holding none in its nodes, where it is the null pointer, reads.
+/// Having no fields, it is alike in every type of a slot.
 fn known_object(b: &mut super::Builder, id: super::KnownId, class: Class) -> ValueId {
     let known = b.known_of(id);
     if let Some(tag) = known.tag
@@ -825,7 +826,7 @@ fn known_object(b: &mut super::Builder, id: super::KnownId, class: Class) -> Val
         let ty = class
             .object_type()
             .expect("a known object is a cell or a buffer");
-        return b.cell(ty, tag, shape, &[]);
+        return b.cell(b.built_type(ty), tag, shape, &[]);
     }
     b.push_known(id, class)
 }

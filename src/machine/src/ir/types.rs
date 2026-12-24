@@ -85,16 +85,18 @@ fn slot(program: &Program, ty: TypeId) -> Result<(), String> {
 }
 
 /// Whether one leaf may hold both `a` and `b`: they are one class, or one
-/// slot type has both their types as members or is one of them.
+/// slot type has every type either may be. A slot within another has some of
+/// the outer one's.
 fn share_a_slot(program: &Program, a: Class, b: Class) -> bool {
     let (Some(first), Some(second)) = (a.object_type(), b.object_type()) else {
         return a == b;
     };
     let within = |slot: TypeId| {
-        let members = &program.type_(slot).members;
-        [first, second]
-            .iter()
-            .all(|ty| *ty == slot || members.contains(ty))
+        let members = program.types.members(&slot);
+        [&first, &second]
+            .into_iter()
+            .flat_map(|ty| program.types.members(ty))
+            .all(|ty| members.contains(ty))
     };
     a == b || a.is_cell() == b.is_cell() && program.type_ids().any(within)
 }

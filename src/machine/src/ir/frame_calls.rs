@@ -1204,12 +1204,14 @@ impl FrameCalls {
         let breaks = homes.results.clone();
         let answers: Vec<_> = answered.iter().map(|&k| source.class(results[k])).collect();
         let starting: Vec<_> = carried.iter().map(|&m| initial[m]).collect();
+        let held = rebuild.carried(b, body, &initial);
+        let held: Vec<_> = carried.iter().map(|&m| held[m]).collect();
         let depth = self.regions.len();
         let before = self.known.clone();
         self.loops.push(homes);
         self.written.push(rustc_hash::FxHashSet::default());
         let pass = std::cell::RefCell::new(&mut *self);
-        let fresh = b.loop_(&starting, &answers, |b, new| {
+        let fresh = b.loop_carrying(&held, &starting, &answers, |b, new| {
             let mut pass = pass.borrow_mut();
             pass.known.clear();
             let mut old = vec![None; params.len()];

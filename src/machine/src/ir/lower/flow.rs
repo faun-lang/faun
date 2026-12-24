@@ -29,7 +29,12 @@ impl Lowering<'_> {
         let written = self.barb.written(id);
         b.write_at(written.map(|place| self.barb.places().somewhere(place)));
         let of_loop = b.writing();
-        let left = b.loop_(args, returns, |b, state| {
+        // What starts the loop may be of one type where a later round holds another.
+        let carried = match &self.callees[id.index()] {
+            Callee::Inline { params, .. } => params.clone(),
+            _ => args.iter().map(|&arg| b.class(arg)).collect(),
+        };
+        let left = b.loop_carrying(&carried, args, returns, |b, state| {
             b.resume(around);
             b.ends(if self.facts.returns(id) {
                 Termination::Ends

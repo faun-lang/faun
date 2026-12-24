@@ -214,6 +214,38 @@ fn accepts_leaf_built_holding_two_members_of_a_slot() {
     assert!(one_leaf_holding_two_types(false).is_err());
 }
 
+/// A cell of type `Parent` built holding an `A` and then what a slot of `B`
+/// and `C` does, where `outer` says whether a slot type has all three.
+fn leaf_holding_a_slot(outer: bool) -> Result<(), String> {
+    let (mut p, main) = Program::new("main");
+    let [parent, a, b_type, c] =
+        ["Parent", "A", "B", "C"].map(|name| p.declare_type(name, Holds::Cells));
+    let inner = p.declare_slot(&[b_type, c]);
+    if outer {
+        p.declare_slot(&[a, b_type, c]);
+    }
+    p.define(main, |b, _| {
+        let leaf = b.shape(&[]);
+        let holder = b.shape(&[Class::Cell(a)]);
+        let first = b.cell(a, 0, leaf, &[]);
+        let second = b.cell(b_type, 0, leaf, &[]);
+        b.loop_carrying(&[Class::Cell(inner)], &[second], &[], |b, held| {
+            b.cell(parent, 0, holder, &[held[0]]);
+            b.break_(&[]);
+        });
+        b.cell(parent, 0, holder, &[first]);
+        let status = b.constant(Class::Word, 0);
+        b.ret(&[status]);
+    });
+    validate(&p)
+}
+
+#[test]
+fn accepts_leaf_built_holding_a_slot_within_its_own() {
+    assert_eq!(leaf_holding_a_slot(true), Ok(()));
+    assert!(leaf_holding_a_slot(false).is_err());
+}
+
 #[test]
 fn rejects_cell_built_as_a_slot_type() {
     let (mut p, main) = Program::new("main");

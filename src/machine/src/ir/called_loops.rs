@@ -336,7 +336,8 @@ fn ended(
         Op::Loop { initial, body } => {
             let params = source.values(source.region(body).params);
             let initial = converted(rebuild, b, &rebuild.args(initial), params);
-            b.loop_(&initial, returns, |b, params| {
+            let carried = rebuild.carried(b, body, &initial);
+            b.loop_carrying(&carried, &initial, returns, |b, params| {
                 rebuild.region(b, body, params, &mut Broken);
             })
         }

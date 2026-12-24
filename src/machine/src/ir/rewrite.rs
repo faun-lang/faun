@@ -271,6 +271,23 @@ impl<'a> Rebuild<'a> {
         results.iter().map(|&old| self.source.class(old)).collect()
     }
 
+    /// The classes at which the loop of `body` iterates once it is started with
+    /// `initial`. An object is carried as it was: what starts the loop may be of
+    /// one type where a later round holds another. Values after the parameters
+    /// are new.
+    pub(super) fn carried(&self, b: &Builder, body: RegionId, initial: &[ValueId]) -> Vec<Class> {
+        let params = self.source.values(self.source.region(body).params);
+        let written = params.iter().map(|&param| Some(self.source.class(param)));
+        initial
+            .iter()
+            .zip(written.chain(std::iter::repeat(None)))
+            .map(|(&value, written)| match (b.class(value), written) {
+                (now, Some(written)) if now.is_object() && written.is_object() => written,
+                (now, _) => now,
+            })
+            .collect()
+    }
+
     /// Write a region's instructions, then how it leaves.
     ///
     /// `params` are what the new region was opened with, standing for the
@@ -341,7 +358,8 @@ impl<'a> Rebuild<'a> {
                         }
                     })
                     .collect();
-                b.loop_(&initial, &self.classes(results), |b, params| {
+                let carried = self.carried(b, body, &initial);
+                b.loop_carrying(&carried, &initial, &self.classes(results), |b, params| {
                     self.region(b, body, params, pass);
                 })
             }

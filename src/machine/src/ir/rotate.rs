@@ -393,7 +393,8 @@ impl Rotate {
         initial: &[ValueId],
         classes: &[super::Class],
     ) -> Vec<ValueId> {
-        b.loop_(initial, classes, |b, params| {
+        let carried = rebuild.carried(b, shape.body, initial);
+        b.loop_carrying(&carried, initial, classes, |b, params| {
             b.ends(rebuild.source().region(shape.body).termination);
             for (&param, &value) in shape.params.iter().zip(params) {
                 rebuild.stands_for(param, value);

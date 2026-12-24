@@ -666,22 +666,28 @@ impl Hoist {
             let first = rebuild.value(carried.remainder);
             starting.push(b.convert(Class::Word, first));
         }
-        let answered = b.loop_(&starting, &rebuild.classes(results), |b, params| {
-            let (params, remainders) = params.split_at(own);
-            let carried = plan.carried.iter().zip(remainders);
-            self.remainders.extend(
-                carried
-                    .clone()
-                    .map(|(carried, &now)| (carried.remainder, now)),
-            );
-            self.loops.push(
-                carried
-                    .map(|(carried, &now)| (now, carried.divisor))
-                    .collect(),
-            );
-            rebuild.region(b, body, params, self);
-            self.loops.pop();
-        });
+        let carried = rebuild.carried(b, body, &starting);
+        let answered = b.loop_carrying(
+            &carried,
+            &starting,
+            &rebuild.classes(results),
+            |b, params| {
+                let (params, remainders) = params.split_at(own);
+                let carried = plan.carried.iter().zip(remainders);
+                self.remainders.extend(
+                    carried
+                        .clone()
+                        .map(|(carried, &now)| (carried.remainder, now)),
+                );
+                self.loops.push(
+                    carried
+                        .map(|(carried, &now)| (now, carried.divisor))
+                        .collect(),
+                );
+                rebuild.region(b, body, params, self);
+                self.loops.pop();
+            },
+        );
         rebuild.stand(results, &answered);
     }
 }

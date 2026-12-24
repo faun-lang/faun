@@ -479,13 +479,19 @@ impl Carry {
                 end,
             });
         }
-        let fresh = b.loop_(&initial, &rebuild.classes(results), |b, params| {
-            for open in &mut self.open {
-                open.address = params[open.cursor.at];
-            }
-            rebuild.region(b, body, params, self);
-            self.open.clear();
-        });
+        let carried = rebuild.carried(b, body, &initial);
+        let fresh = b.loop_carrying(
+            &carried,
+            &initial,
+            &rebuild.classes(results),
+            |b, params| {
+                for open in &mut self.open {
+                    open.address = params[open.cursor.at];
+                }
+                rebuild.region(b, body, params, self);
+                self.open.clear();
+            },
+        );
         rebuild.stand(results, &fresh);
     }
 }

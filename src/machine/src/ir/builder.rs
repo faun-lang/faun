@@ -989,11 +989,23 @@ impl Builder<'_> {
         results: &[Class],
         build: impl FnOnce(&mut Builder, &[ValueId]),
     ) -> Vec<ValueId> {
-        let classes: Vec<_> = initial
+        let carried: Vec<_> = initial
             .iter()
             .map(|&value| self.program.class(value))
             .collect();
-        let body = self.region(&classes, build);
+        self.loop_carrying(&carried, initial, results, build)
+    }
+
+    /// [`Self::loop_`] whose rounds carry values of the classes `carried`,
+    /// which each `initial` value must fit.
+    pub(super) fn loop_carrying(
+        &mut self,
+        carried: &[Class],
+        initial: &[ValueId],
+        results: &[Class],
+        build: impl FnOnce(&mut Builder, &[ValueId]),
+    ) -> Vec<ValueId> {
+        let body = self.region(carried, build);
         let initial = self.program.store_operands(initial);
         self.push(Op::Loop { initial, body }, results)
     }
