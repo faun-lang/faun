@@ -117,9 +117,6 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
     ("steady", |program, _| {
         rewritten(program, ir::steady_if_needed)
     }),
-    ("late-unread", |program, _| {
-        rewritten(program, ir::unread_params)
-    }),
     ("final-simplify", |program, machine| {
         let legalized = Optimization::Legalized {
             constant_division_bits: machine.tuning.constant_division_bits,
