@@ -216,7 +216,7 @@ impl Runs {
                 let bytes = number(b, stride);
                 let at = b.binary(Binary::Mul, index, bytes);
                 let slot = byte_offset(b, base, at);
-                let given = Sweep { slot, word }.size(b, given);
+                let given = Sweep { slot, word, heap }.size(b, given);
                 let one = number(b, 1);
                 let index = b.binary(Binary::Add, index, one);
                 b.continue_(&[index, given]);
@@ -245,6 +245,7 @@ impl Slot {
 struct Sweep {
     slot: ValueId,
     word: u64,
+    heap: RunsHeap,
 }
 
 impl Sweep {
@@ -269,10 +270,9 @@ impl Sweep {
             let kept = b.binary(Binary::Or, live, is_newest);
             b.exit_unless(kept, |b| {
                 b.store(Width::Word, link_at, Offset::Words(0), next);
-                let free = number(b, 0);
                 b.census_free(at);
-                b.store(Width::Word, at, Offset::Words(1), free);
                 let bytes = b.load(Width::Word, at, Offset::Words(0));
+                self.heap.give(b, at);
                 let given = b.binary(Binary::Add, given, bytes);
                 b.continue_(&[next, link, head, given]);
             });

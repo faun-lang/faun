@@ -180,6 +180,16 @@ no longer computes those.
   name the place under the same mask. The turn varies, and took 7% more
   instructions over the programs that hash most. The high half times the
   number of places, shifted down by 32, gives the same place for less.
+- **Jumping from a freed large block to the end of what was used,** to pass
+  fewer blocks in use when searching for room. concordance took 15% less time,
+  but peak memory rose 72% on sat and 17% on concordance: the holes jumped over
+  were not used again until the search came round. Bins find the holes without
+  passing what lies between.
+- **Splitting new blocks from whichever hole was found last,** rather than from
+  one front. In a simulation of the allocations, sat's heap was 5.3 times as
+  large and error-handling's 1.2 times.
+- **Asking more blocks of a bin before the next,** in place of rounding sizes
+  up. In the same simulation access-log's heap was 1.8 times as large.
 - **Mixing every word of a key fully before the next.** 6% more instructions
   over the same programs than turning the product by half a word, which already
   spreads every pattern of keys tried.

@@ -73,18 +73,20 @@ fn ladder_code_size_ratchets() {
         .collect();
     // The argument loop now tests room for a managed append inline.
     // Its layout changes which exits fit a short branch. Measure the
-    // extra instructions here, before the image is padded.
+    // extra instructions here, before the image is padded. The allocator's
+    // short loops, which follow, are each kept in one 32-byte line, so the
+    // padding before them takes in some of what a rung adds.
     assert_eq!(
         sizes,
         [
             ("a constant", 7),
             ("the count", 0),
-            ("the count and a constant", 0),
-            ("the low bits of a sum", 0),
-            ("the count under a guard", 4),
-            ("the count and more", 4),
+            ("the count and a constant", 6),
+            ("the low bits of a sum", 6),
+            ("the count under a guard", 6),
+            ("the count and more", 6),
             ("a shared intermediate", 32),
-            ("a count down", 39),
+            ("a count down", 64),
             ("a greeting", 45),
         ]
     );
