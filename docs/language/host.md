@@ -56,9 +56,7 @@ The NES has a picture and a controller, and the board has pins and a timer.
   | `write_some_pieces!`                      | some bytes of several lists, in order  |
 
 - The standard streams wait, even where another program that shares one has
-  made it never wait. `print!` and `println!` are the exception: there they
-  end the program once the stream is full, since waiting would make the smallest
-  program nearly a third larger.
+  made it never wait.
 - The host does not buffer. A `Reader` is a value that holds what was read
   and not yet returned, and each read returns the reader to continue with.
 - `map_lines!` and `flat_map_lines!` take a pure step from a line to the lines

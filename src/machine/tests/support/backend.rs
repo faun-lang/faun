@@ -182,7 +182,8 @@ const EXAMPLES: [&str; 10] = [
 ///
 /// A print that cannot be written ends the program with status 1, so
 /// "hello" checks its write and calls `exit`: 1 byte on x86-64, 11 on the
-/// 6502 and 65 on wasm32.
+/// 6502 and 65 on wasm32. Waiting where standard output is full and never
+/// waits is another 43 on x86-64.
 ///
 /// Two programs are baselines, and the programs that read what they read
 /// are recorded by what they add to them. The rungs that read the count
@@ -236,7 +237,7 @@ const SIZES: &[(&str, [isize; 3])] = &[
     ("width", [12, 35, 15]),
     ("argc", [14, 41, 28]),
     ("expressions", [14, 39, 21]),
-    ("hello", [258, 201, 311]),
+    ("hello", [308, 201, 311]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
     ("runtime Mul", [167, 209, 142]),

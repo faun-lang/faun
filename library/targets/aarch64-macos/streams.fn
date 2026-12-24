@@ -4,7 +4,7 @@ import shared.types {Chunk, ReadError, LinesError, WriteError, WatchError}
 import shared.streams {beside, filled, read_everything!, read_everything_as_text!, read_every_line!, write_every_piece!}
 import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
 import system {exit!}
-import calls {Stream, input, output, errors, longest_read, longest_append, outcome, sized, is_waiting, read_error, write_error, register_input!}
+import calls {Stream, input, output, errors, longest_read, longest_append, outcome, sized, is_waiting, would_wait, read_error, write_error, register_input!}
 import network {Watcher.*}
 
 export {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, print_from!, dbg_shown, room, without_writing, read_count}
@@ -191,9 +191,8 @@ write_rest!(stream, bytes, left) -> outcome(stream.write!(bytes.drop(bytes.size(
   Error(code) then Error(write_error(code))
 )
 
-# Prints the text from this byte on, or exits with status 1 where writing fails
-# or would wait. To wait would make the smallest program that prints nearly a
-# third larger.
+# Prints the text from this byte on, waiting while the stream is full, or exits
+# with status 1 where writing fails.
 #
 # It takes the whole text and exits itself, so that a call of `print!` is one
 # call of this and no more. A program can have thousands. The count is a `U64`
@@ -201,11 +200,21 @@ write_rest!(stream, bytes, left) -> outcome(stream.write!(bytes.drop(bytes.size(
 print_from! : (Str, U64) => {}
 print_from!(text, at) -> text.to_utf8().drop(at.to_nat()) is (
   [] then {}
-  rest then outcome(output.write!(rest)).ok_or(0) is (
-    0 then exit!(1)
-    went then print_from!(text, at + U64.wrap(went))
-  )
+  rest then print_from!(text, at + U64.wrap(written!(output.write!(rest))))
 )
+
+# How many bytes a write's result says it wrote, or zero once there is room for
+# some. One comparison finds both a write of nothing, as zero less one is the
+# most a word contains, and an error, as errors are at the top of a word. Making
+# an `outcome` of the result first adds about 25 bytes to every program that
+# prints.
+written! : Nat => Nat
+written!(result) if U64.wrap(result) - 1 < 18446744073709547520 then result
+written!(result) if result == would_wait then (
+  output.wait_ready!(to_write, forever)
+  0
+)
+written!(_) -> exit!(1)
 
 # `POLLIN` and `POLLOUT`, and `poll`'s time for no limit, -1 in 32 bits.
 to_read : Nat
