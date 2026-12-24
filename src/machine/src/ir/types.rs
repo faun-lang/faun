@@ -37,9 +37,14 @@ pub(super) fn check(program: &Program) -> Result<(), String> {
         slot(program, ty)?;
     }
     let mut built = Built::default();
-    for body in program.functions().iter().filter_map(super::Function::body) {
+    for function in program.functions() {
+        let Some(body) = function.body() else {
+            continue;
+        };
         for (op, results) in program.walk_within(body) {
-            built.op(program, *op, results)?;
+            built
+                .op(program, *op, results)
+                .map_err(|error| format!("in {}, {error}", program.name(function.name)))?;
         }
     }
     Ok(())
@@ -84,21 +89,27 @@ fn slot(program: &Program, ty: TypeId) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether one leaf may hold both `a` and `b`: they are one class, or one
-/// slot type has every type either may be. A slot within another has some of
-/// the outer one's.
+/// Whether one leaf may hold both `a` and `b`: they are one class, or an
+/// object of either may be one of a single slot type. Either may be read from
+/// a wider slot, by code that knows what it holds there, so it need not be of
+/// that type whatever it holds.
 fn share_a_slot(program: &Program, a: Class, b: Class) -> bool {
     let (Some(first), Some(second)) = (a.object_type(), b.object_type()) else {
         return a == b;
     };
-    let within = |slot: TypeId| {
-        let members = program.types.members(&slot);
-        [&first, &second]
-            .into_iter()
-            .flat_map(|ty| program.types.members(ty))
-            .all(|ty| members.contains(ty))
+    let types = &program.types;
+    let holds_both = |slot: TypeId| types.overlap(first, slot) && types.overlap(second, slot);
+    a == b || a.is_cell() == b.is_cell() && program.type_ids().any(holds_both)
+}
+
+/// The class with the names of the types its objects may be of.
+fn spelled(program: &Program, class: Class) -> String {
+    let Some(ty) = class.object_type() else {
+        return format!("{class:?}");
     };
-    a == b || a.is_cell() == b.is_cell() && program.type_ids().any(within)
+    let members = program.types.members(&ty).iter();
+    let names: Vec<_> = members.map(|&ty| &*program.type_(ty).name).collect();
+    format!("{class:?} of `{}`", names.join(" | "))
 }
 
 /// Where an object holds a value: the object's type, its tag if a cell (a
@@ -160,8 +171,10 @@ impl Built {
         match *self.held.entry(leaf).or_insert(class) {
             held if share_a_slot(p, held, class) => Ok(()),
             held => Err(format!(
-                "`{}` is built holding {held:?} and {class:?} at leaf {} of {:?}",
+                "`{}` is built holding {} and {} at leaf {} of {:?}",
                 p.type_(leaf.ty).name,
+                spelled(p, held),
+                spelled(p, class),
                 leaf.index,
                 leaf.shape
             )),
