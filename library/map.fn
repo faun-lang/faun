@@ -408,7 +408,7 @@ filled(Filled(key, value)) -> [(key, value)]
 filled(Removed) -> []
 
 # The map with a slot for `key`, which it does not hold, at the end, named
-# at `place`, with the index grown once three quarters of it name slots.
+# at `place`, with the index grown once it is full enough.
 added : (Map(k, v), Nat, U64, k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
 added(Map({hasher, slots, index, size}), place, digest, key, value) -> (
   entry = entry_of(digest, index_mask(index.size()), slots.size())
@@ -420,21 +420,23 @@ added(Map({hasher, slots, index, size}), place, digest, key, value) -> (
   }))
 )
 
-# Once three quarters of the index name slots, removed ones among them,
+# Once more of the index than its share names slots, removed ones among them,
 # every live entry is placed again; removed slots are dropped on the way,
-# so positions are renumbered from the compacted list. The index doubles
-# only where the live entries fill half of it; where most of what it names
-# was removed, it is built again as large as it was, so a map that keys
-# come into and go out of, as a poller's do, stays the size of what it
-# holds rather than of everything it ever held. Either way a quarter of
-# the index at least is free afterwards, and a quarter of its places are
-# filled again before it is rebuilt. Where none was removed the slots stay
-# as they are, and the entries are placed again without reading a key.
+# so positions are renumbered from the compacted list. Where most of what the
+# index names was removed, it is built again as large as it was, so a map that
+# keys come into and go out of, as a poller's do, stays the size of what it
+# holds rather than of everything it ever held. It doubles where that would
+# leave less than a quarter of its places to fill before the next time. Where
+# none was removed the slots stay as they are, and the entries are placed
+# again without reading a key.
 resized : Map(k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
-resized(Map({hasher, slots, index, size})) if index.size() * 3 < slots.size() * 4 then (
+resized(Map({hasher, slots, index, size})) if (
+  index.size() * share_of(index.size()) < slots.size() * 16
+) then (
   none_removed = slots.size() == size
   live = if none_removed then slots else slots.keep_if(is_filled)
-  room = if size * 2 < index.size() then index.size() else index.size() * 2
+  fits = size * 16 + index.size() * 4 < index.size() * share_of(index.size())
+  room = if fits then index.size() else index.size() * 2
   mask = index_mask(room)
   free = List.repeat(0, room)
   placed_again = if none_removed then
@@ -443,6 +445,18 @@ resized(Map({hasher, slots, index, size})) if index.size() * 3 < slots.size() * 
   Map({hasher, slots: live, index: placed_again, size})
 )
 resized(map) -> map
+
+# Sixteenths of an index of `room` places that may name slots. A walk through
+# an emptier index ends sooner, and more often where the processor expects.
+# So one that has grown is kept less than half full, which 2^n keys would
+# fill, until it takes over a megabyte: then memory counts for more.
+share_of : Nat -> Nat
+share_of(room) -> if room > 16 & room <= 0x20000 then 7 else 12
+
+expect [(12, 16), (14, 32), (15, 64)].all(|(count, places)|
+  room(Map.of_list(List.range(count).map(|n| (n, n)))) == places
+)
+expect share_of(0x20000) == 7 & share_of(0x40000) == 12
 
 # Each entry of an index placed in `wide`, of twice the places. Each gives one
 # bit of its digest up to the positions: `kept` has the others.
