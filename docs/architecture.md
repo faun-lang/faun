@@ -68,6 +68,8 @@ pays. Make the decision at the first tier that has them.
   list, and machine IR still protects the buffer's other owners.
 - If a pass has to recognize a fold from loads and branches, Barb had the
   equation. Move the decision up.
+- Barb splits what waits in a task into states, as only it has effects, recursion and
+  the locals that are read later ([tasks](tasks.md)).
 - When a decision spans tiers, record the proof in Barb and lower it once.
   Pass a target's limit explicitly to whoever needs it.
 - If a later pass exposes another case, reuse the rule at a named point in
