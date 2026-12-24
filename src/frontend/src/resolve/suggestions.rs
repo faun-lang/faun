@@ -561,9 +561,11 @@ impl ClauseResolver<'_> {
     /// `str(x)`, unless it is a part of what a `${…}` contains.
     fn converted_to_text(&self, call: NamedCall) -> Option<Foreign<'static>> {
         let value = self.tree[call.only_argument()?].span;
-        match self.splice {
+        match self.interpolation {
             None => Some(Foreign::Text { value }),
-            Some(splice) if splice == call.whole => Some(Foreign::SplicedText { value }),
+            Some(interpolation) if interpolation == call.whole => {
+                Some(Foreign::InterpolatedText { value })
+            }
             Some(_) => None,
         }
     }

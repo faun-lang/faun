@@ -6,7 +6,7 @@ greet!(host) -> (
   host.println! "hello"
   1
 )
-spliced(x) -> f"hello {x}"
+written(x) -> f"hello {x}"
 remainder(a, b) -> a `mod` b
 largest(a, b) -> a `max` b
 braced(xs) -> xs.map({ |x| x + 1 })

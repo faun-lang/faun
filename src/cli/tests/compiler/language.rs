@@ -1404,7 +1404,7 @@ const RUNNING: &[Program] = &[
         expected: 22,
     },
     Program {
-        name: "a splice is its value's text",
+        name: "an interpolation is its value's text",
         source: "main!(host) -> (
            args = host.args!()
            n = args.size() + 41
@@ -1509,7 +1509,7 @@ const RUNNING: &[Program] = &[
         expected: 255 - 2 - 2 + 4,
     },
     Program {
-        name: "a splice inserts a Str as it is and any other value as its inspect",
+        name: "an interpolation inserts a Str as it is and any other value as its inspect",
         source: "Email : Str.(
            inspect : Email -> Str
          )

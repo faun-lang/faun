@@ -7,4 +7,4 @@ error: the argument of `shout` has the wrong type
 7 | count(n) -> shout(n)
   |                   ^ expected `Str`, found `Nat`
   |
-  = help: splice the value into a string: `"${n}"`
+  = help: insert the value into a string: `"${n}"`

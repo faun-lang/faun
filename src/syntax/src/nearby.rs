@@ -496,8 +496,8 @@ const fn ends_expression(kind: Kind) -> bool {
                 | Kind::Eq
                 | Kind::Arrow
                 | Kind::FatArrow
-                | Kind::SpliceStart
-                | Kind::SpliceEnd
+                | Kind::InterpolationStart
+                | Kind::InterpolationEnd
                 | Kind::KwIf
                 | Kind::KwThen
                 | Kind::KwElse

@@ -361,9 +361,9 @@ impl Elaborator<'_> {
                                     t::ExprKind::Literal(literal),
                                 ));
                             }
-                            h::StringPart::Splice(value) => {
+                            h::StringPart::Interpolation(value) => {
                                 let mut piece = self.expr(value);
-                                if let t::ExprKind::Spliced { string, .. } = &mut piece.kind {
+                                if let t::ExprKind::Interpolated { string, .. } = &mut piece.kind {
                                     *string = span;
                                 }
                                 pieces.push(piece);
@@ -371,7 +371,9 @@ impl Elaborator<'_> {
                         }
                     }
                     let mut pieces = pieces.into_iter();
-                    let mut joined = pieces.next().expect("an interpolated string has a splice");
+                    let mut joined = pieces
+                        .next()
+                        .expect("an interpolated string has an interpolation");
                     for piece in pieces {
                         joined = self.generated(
                             span,
@@ -437,13 +439,15 @@ impl Elaborator<'_> {
                         ),
                     }
                 }
-                h::ExprKind::Method(receiver, _, _, arguments) if self.sites.is_spliced(site) => {
+                h::ExprKind::Method(receiver, _, _, arguments)
+                    if self.sites.is_interpolated(site) =>
+                {
                     debug_assert!(
                         arguments.is_empty(),
-                        "a splice's `inspect` takes no arguments"
+                        "an interpolation's `inspect` takes no arguments"
                     );
                     let target = self.target(site, MemberAccess::Call);
-                    t::ExprKind::Spliced {
+                    t::ExprKind::Interpolated {
                         target,
                         value: Box::new(self.expr(*receiver)),
                         string: span,

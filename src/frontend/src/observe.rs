@@ -343,13 +343,13 @@ impl Recorder<'_> {
                 let kind = t::ExprKind::Call(head.clone(), arguments);
                 self.computed(expression, kind, Some(start(span)), part.show)
             }
-            t::ExprKind::Spliced {
+            t::ExprKind::Interpolated {
                 target,
                 value,
                 string,
             } => {
                 let value = self.value(value, INNER);
-                let kind = t::ExprKind::Spliced {
+                let kind = t::ExprKind::Interpolated {
                     target: target.clone(),
                     value: Box::new(value),
                     string: *string,
@@ -771,7 +771,7 @@ impl Recorder<'_> {
         let text = self.text_at(start(whole));
         // An interpolated string joins its pieces.
         if text.starts_with('"')
-            && (receiver.span == whole || matches!(receiver.kind, t::ExprKind::Spliced { .. }))
+            && (receiver.span == whole || matches!(receiver.kind, t::ExprKind::Interpolated { .. }))
         {
             return Written::At(start(whole));
         }

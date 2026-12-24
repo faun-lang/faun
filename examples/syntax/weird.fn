@@ -167,8 +167,8 @@ shuffled(a, b) -> (
 
 expect shuffled(1, 2) == ("2", 1)
 
-# A string spliced into a string spliced into a string: a splice contains
-# no string, so each is bound first.
+# A string inserted into a string inserted into a string: an interpolation
+# contains no string, so each is bound first.
 nested : Nat -> Str
 nested(n) -> (
   inner = "<${n}>"
@@ -250,11 +250,11 @@ weighed(rows) -> rows.map(.map(.trim().size()).keep_if(.compare(1).ge()).fold(0,
 
 expect weighed([[" a ", "bc"], [" "]]) == [3]
 
-# A splice with every kind of bar and bracket it may contain.
-spliced : List(Nat) -> Str
-spliced(xs) -> "|${xs.map(|x| x | 1)}|${(if xs is [_, *] then xs else [9]).size()}|"
+# An interpolation with every kind of bar and bracket it may contain.
+interpolated : List(Nat) -> Str
+interpolated(xs) -> "|${xs.map(|x| x | 1)}|${(if xs is [_, *] then xs else [9]).size()}|"
 
-expect spliced([2, 3]) == "|[3, 3]|2|" & spliced([]) == "|[]|1|"
+expect interpolated([2, 3]) == "|[3, 3]|2|" & interpolated([]) == "|[]|1|"
 
 # A `!` on nearly everything, and an `is` against ranges, negated.
 denied : (Int, Bool) -> Bool

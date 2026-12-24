@@ -239,7 +239,7 @@ impl ClauseResolver<'_> {
             };
             self.tree[parts].iter().any(|part| match part {
                 s::StringPart::Text(span) => span.text(self.source).contains(&written),
-                s::StringPart::Splice(_) => false,
+                s::StringPart::Interpolation(_) => false,
             })
         };
         self.find(body, |expression| has_name(expression).then_some(()))

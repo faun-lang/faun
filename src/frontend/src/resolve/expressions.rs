@@ -156,11 +156,11 @@ impl ClauseResolver<'_> {
                                 .as_bytes()
                                 .to_vec(),
                         )),
-                        s::StringPart::Splice(spliced) => {
-                            let expression = &tree[spliced];
-                            let outer = self.splice.replace(expression.span);
-                            let value = self.expr(spliced);
-                            self.splice = outer;
+                        s::StringPart::Interpolation(interpolated) => {
+                            let expression = &tree[interpolated];
+                            let outer = self.interpolation.replace(expression.span);
+                            let value = self.expr(interpolated);
+                            self.interpolation = outer;
                             let value = value?;
                             let inspect = self.symbols.intern("inspect");
                             let text = self.sites.expr(
@@ -172,8 +172,8 @@ impl ClauseResolver<'_> {
                                     Vec::new(),
                                 ),
                             );
-                            self.sites.splice(text.site);
-                            Ok(h::StringPart::Splice(text))
+                            self.sites.interpolate(text.site);
+                            Ok(h::StringPart::Interpolation(text))
                         }
                     })
                     .collect::<Result<_, PassError>>()?,

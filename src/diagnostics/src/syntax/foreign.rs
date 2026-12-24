@@ -378,7 +378,7 @@ pub enum Index<'a> {
         field: Option<&'a str>,
     },
     /// A key in a string's `${…}`, where no string can be written.
-    SplicedKey { field: Option<&'a str> },
+    InterpolatedKey { field: Option<&'a str> },
     /// `xs[i] = new`.
     Assigned { index: &'a str, new: &'a str },
     /// `value["key"] = new`.
@@ -393,7 +393,7 @@ pub fn index_in_brackets(written: Option<&str>, value: Option<&str>, index: Inde
     let change = matches!(index, Index::Assigned { .. } | Index::AssignedKey { .. });
     let verb = if change { "change" } else { "read" };
     let part = match index {
-        Index::Key { .. } | Index::SplicedKey { .. } | Index::AssignedKey { .. } => "a value",
+        Index::Key { .. } | Index::InterpolatedKey { .. } | Index::AssignedKey { .. } => "a value",
         Index::Slice { .. } => "a part of a list",
         _ => "an element",
     };
@@ -428,10 +428,10 @@ fn instead_of_brackets(value: &str, index: Index<'_>) -> String {
         Index::Key { key, field: None } => {
             format!("call `get`, which returns a `Result`: `{value}.get({key})`")
         }
-        Index::SplicedKey { field: Some(field) } => format!(
+        Index::InterpolatedKey { field: Some(field) } => format!(
             "read a record's field: `{value}.{field}`, or call a map's `get` on the line above"
         ),
-        Index::SplicedKey { field: None } => {
+        Index::InterpolatedKey { field: None } => {
             "call a map's `get` on the line above, and name its result here".to_owned()
         }
         Index::Assigned { index, new } => {

@@ -23,11 +23,11 @@ and arguments are bytes.
 indentation included. A line break is `\n`, whether the file ends its lines
 with LF, CRLF or CR.
 
-**A splice inserts text.** `"${x}"` inserts a `Str` as it is, and any other
-value as its `inspect()`. `\$` escapes. `pad_start` and
-`pad_end` pad, and `"${n}".pad_start(7)` pads what is not a `Str`. A
-splice may contain any expression without a `"`, a `{` or a comment, so that
-a string is one regular expression. Bind such a value on the line above.
+**An interpolation inserts text.** `"${x}"` inserts a `Str` as it is, and any
+other value as its `inspect()`. `\$` escapes. `pad_start` and `pad_end` pad,
+and `"${n}".pad_start(7)` pads what is not a `Str`. An interpolation may
+contain any expression without a `"`, a `{` or a comment, so that a string is
+one regular expression. Bind such a value on the line above.
 
 **`inspect` writes a value as Faun source does,** so a string in a list is in
 quotes and `["a", "b, c"]` cannot be misread. There is no second method for

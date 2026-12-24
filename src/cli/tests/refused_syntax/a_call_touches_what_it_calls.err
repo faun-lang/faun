@@ -33,7 +33,7 @@ error: this `(` cannot have a space before it
 error: this `(` cannot have a space before it
  --> a_call_touches_what_it_calls.fn:5:22
   |
-5 | splice(n) -> "${half (n)}"
+5 | insert(n) -> "${half (n)}"
   |                      ^
   |
   = help: remove the space: `half(n)`

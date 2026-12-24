@@ -6,4 +6,4 @@ error: `f` returns the wrong type
 2 | f(n) -> Bad(n)
   |             ^ expected `Str`, found `Nat`
   |
-  = help: splice the value into a string: `"${n}"`
+  = help: insert the value into a string: `"${n}"`

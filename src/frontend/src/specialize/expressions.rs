@@ -559,9 +559,9 @@ impl Specializer<'_> {
                     None => self.method_call(module, span, ty, name, vec![left, right])?,
                 }
             }
-            // A `Str` splice uses the text directly. Any other's text is
+            // A `Str` interpolation uses the text directly. Any other's text is
             // made for the string.
-            t::ExprKind::Spliced {
+            t::ExprKind::Interpolated {
                 target,
                 value,
                 string,

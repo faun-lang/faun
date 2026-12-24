@@ -9,7 +9,7 @@ error: this quote ends the string
 error: this quote ends the string
  --> a_quote_ends_its_string.fn:2:24
   |
-2 | spliced(x) -> "{add(1, "two")}"
+2 | written(x) -> "{add(1, "two")}"
   |                        ^
   |
   = help: bind the value on the line above, and write its name: `${name}`

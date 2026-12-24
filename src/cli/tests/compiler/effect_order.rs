@@ -71,10 +71,10 @@ fn an_effect_runs_before_a_later_question_mark() {
     assert_eq!(written, "abc");
 }
 
-/// A branch, a record and a splice in an argument keep their place among
+/// A branch, a record and an interpolation in an argument keep their place among
 /// the effects beside them.
 #[test]
-fn branches_records_and_splices_keep_their_place() {
+fn branches_records_and_interpolations_keep_their_place() {
     let (written, _) = printed(
         "effects-in-parts",
         r#"

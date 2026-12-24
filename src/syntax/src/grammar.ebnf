@@ -13,10 +13,10 @@
                  `(` groups, so one after an operand begins the next line
    A `-`, `*` or `==` after an operand is infix, and elsewhere a prefix, a
    rest or a pattern's, so a block's line or an arm beginning `-` or `==`
-   continues the one before; one beginning `(-` does not. A splice ends at
-   its first `}`: between SPLICE_START and SPLICE_END the lexer reads no
-   string, no `{` and no comment, so a whole string is one regular
-   expression.
+   continues the one before; one beginning `(-` does not. An interpolation
+   ends at its first `}`: between INTERPOLATION_START and INTERPOLATION_END
+   the lexer reads no string, no `{` and no comment, so a whole string is one
+   regular expression.
 
    Elements are parted by commas, and a sequence may end with one: each
    `xs = x [ "," [ xs ] ]` below is one or more `x`, commas between, and
@@ -162,7 +162,7 @@ atom              = TYPE
                   | "_"
                   | NAME
                   | EFFECT
-                  | STR_START { STR_TEXT | SPLICE_START expr SPLICE_END } STR_END
+                  | STR_START { STR_TEXT | INTERPOLATION_START expr INTERPOLATION_END } STR_END
                   | "[" [ elements ] "]"
                   | "{" [ fields ] "}" ;
 exprs             = expr [ "," [ exprs ] ] ;

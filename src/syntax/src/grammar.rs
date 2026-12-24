@@ -1161,7 +1161,7 @@ impl Parser<'_> {
         })
     }
 
-    /// The string may not contain splices.
+    /// The string may not contain interpolations.
     fn text(&mut self, what: &'static str) -> Parsed<Spanned<Run<Span>>> {
         self.expect(Kind::StrStart, what)?;
         let mut text = Vec::new();
@@ -2382,14 +2382,14 @@ impl Parser<'_> {
                     let text = self.bump().span();
                     self.stacks.parts.push(StringPart::Text(text));
                 }
-                Kind::SpliceStart => {
+                Kind::InterpolationStart => {
                     self.bump();
                     let value = self.expr()?;
-                    self.stacks.parts.push(StringPart::Splice(value));
+                    self.stacks.parts.push(StringPart::Interpolation(value));
                     if self.peek() == Kind::Colon {
-                        return Err(self.splice_width(value));
+                        return Err(self.interpolation_width(value));
                     }
-                    self.expect(Kind::SpliceEnd, "`}`")?;
+                    self.expect(Kind::InterpolationEnd, "`}`")?;
                 }
                 _ => break,
             }
@@ -2401,7 +2401,7 @@ impl Parser<'_> {
 
     /// `${value:<12}` was `"${value}".pad_end(12)`, and `${value:>7}` was
     /// `"${value}".pad_start(7)`.
-    fn splice_width(&self, value: ExprId) -> SyntaxError {
+    fn interpolation_width(&self, value: ExprId) -> SyntaxError {
         let [align, width] =
             [1, 2].map(|ahead| self.tokens[(self.at + ahead).min(self.tokens.len() - 1)]);
         let method = match align.kind {
@@ -2414,7 +2414,7 @@ impl Parser<'_> {
             method,
             width: (width.kind == Kind::Number).then(|| width.text(self.source)),
         });
-        self.here(literals::splice_with_width(padding))
+        self.here(literals::interpolation_with_width(padding))
     }
 
     fn list(&mut self) -> Parsed<ExprId> {

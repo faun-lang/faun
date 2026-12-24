@@ -1383,7 +1383,7 @@ fn resolve_branch(
         untested: HashSet::default(),
         hidden_in_arguments: Vec::new(),
         named_call: None,
-        splice: None,
+        interpolation: None,
         line: None,
         within: Alone::Parameters,
         bound: Vec::new(),
@@ -1579,7 +1579,7 @@ struct ClauseResolver<'a> {
     /// The call whose function is being resolved.
     named_call: Option<NamedCall>,
     /// The innermost `${…}` being resolved.
-    splice: Option<s::Span>,
+    interpolation: Option<s::Span>,
     compared: Option<Vec<Compared>>,
     alternatives: PatternAlternatives,
     line: Option<Line>,

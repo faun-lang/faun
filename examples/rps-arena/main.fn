@@ -99,7 +99,7 @@ line(score) -> row(score.name, score.wins, score.draws, score.losses)
 row(name, wins, draws, losses) ->
   "${left(name)}${right(wins)}${right(draws)}${right(losses)}\n"
 
-# A value's text, as a splice writes it, padded to a column.
+# A value's text, as an interpolation writes it, padded to a column.
 left(value) -> "${value}".pad_end(12)
 
 right(value) -> "${value}".pad_start(7)

@@ -4,4 +4,4 @@ error: argument 1 of `Named` has the wrong type
 4 | f(n) -> Named(n, n)
   |               ^ expected `Str`, found `Nat`
   |
-  = help: splice the value into a string: `"${n}"`
+  = help: insert the value into a string: `"${n}"`

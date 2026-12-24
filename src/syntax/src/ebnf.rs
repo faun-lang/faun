@@ -76,8 +76,8 @@ fn terminal(spelling: &str) -> Kind {
         "STR_START" => Kind::StrStart,
         "STR_TEXT" => Kind::StrText,
         "STR_END" => Kind::StrEnd,
-        "SPLICE_START" => Kind::SpliceStart,
-        "SPLICE_END" => Kind::SpliceEnd,
+        "INTERPOLATION_START" => Kind::InterpolationStart,
+        "INTERPOLATION_END" => Kind::InterpolationEnd,
         "CALL_PAREN" => Kind::CallParen,
         "\"_\"" => Kind::Wild,
         "\"package\"" => Kind::KwPackage,
@@ -705,9 +705,9 @@ fn grammar_matches_parser_on_commas() {
 #[test]
 #[expect(
     clippy::literal_string_with_formatting_args,
-    reason = "the strings are Faun's splices, not Rust's"
+    reason = "the strings are Faun's interpolations, not Rust's"
 )]
-fn grammar_matches_parser_on_splices() {
+fn grammar_matches_parser_on_interpolations() {
     let grammar = Grammar::read(GRAMMAR);
     let read = "f(x) -> \"${x}${x + 1}${x.inspect().pad_start(7)}${g(|y| y)}\"\n";
     assert!(parse_with_both(&grammar, read, read), "{read} is read");

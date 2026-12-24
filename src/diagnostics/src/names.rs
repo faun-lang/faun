@@ -817,8 +817,8 @@ pub enum Foreign<'a> {
     Bytes {
         value: Span,
     },
-    /// `str(x)`, alone in a splice.
-    SplicedText {
+    /// `str(x)`, alone in an interpolation.
+    InterpolatedText {
         value: Span,
     },
     /// `open("a.txt")`
@@ -868,16 +868,16 @@ pub fn written_otherwise(error: PassError, foreign: Foreign<'_>) -> PassError {
         } => error.note(format!("`{ty}.from_str` reads a number from a `Str`")),
         Foreign::Empty { owner } => error.help(format!("start with the empty one: `{owner}.empty`")),
         Foreign::Text { value } => error.rewrite(
-            "splice the value into a string",
-            around("\"${", Piece::Splice(value), "}\""),
+            "insert the value into a string",
+            around("\"${", Piece::Interpolation(value), "}\""),
         ),
         Foreign::Bytes { value } => error.rewrite(
             "decode the bytes, which returns a `Result`",
             around("Str.from_utf8(", Piece::Source(value), ")"),
         ),
-        Foreign::SplicedText { value } => error.rewrite(
-            "remove the call, since a splice writes a value as text",
-            around("${", Piece::Splice(value), "}"),
+        Foreign::InterpolatedText { value } => error.rewrite(
+            "remove the call, since an interpolation writes a value as text",
+            around("${", Piece::Interpolation(value), "}"),
         ),
         Foreign::Open { path: Some(path) } => error.rewrite(
             "open it through the host",
