@@ -123,7 +123,7 @@ civil(days) -> (
   shifted_month = (5 * of_year + 2) / 153
   day = of_year - (153 * shifted_month + 2) / 5 + 1
   month = (shifted_month < 10).select(shifted_month + 3, shifted_month - 9)
-  year = era * 400 + Int.of_nat(year_of_era) + (month <= 2).select(1, 0)
+  year = era * 400 + Int.of_nat(year_of_era) + (month <= 2).to_int()
   (year, month, day)
 )
 

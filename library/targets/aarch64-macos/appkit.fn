@@ -45,7 +45,7 @@ Waker : [Waker(Object, Object)].(
   wait!(Waker(waker, mode), nanoseconds) -> (
     pool = pool!({})
     has_events =
-      if next_event!(address(mode)) == U64.zero then awaited!(waker, mode, nanoseconds)
+      if next_event!(address(mode)) == 0 then awaited!(waker, mode, nanoseconds)
       else True
     drain!(pool)
     has_events
@@ -82,7 +82,7 @@ awaited!(waker, mode, nanoseconds) -> (
     0,
     0,
   )
-  next_event!(address(mode)) != U64.zero
+  next_event!(address(mode)) != 0
 )
 
 # What names each window of the program's, for `next_event!` to tell them from
@@ -96,7 +96,7 @@ window_mark = "faun"
 next_event! : U64 => U64
 next_event!(mode) -> (
   event = first_event!(mode, 0)
-  if event == U64.zero return U64.zero
+  if event == 0 return 0
   if is_ours!(message!(event, "window")) return event
   message_with!(
     message!(class!(name("NSApplication")), "sharedApplication"),
@@ -107,14 +107,14 @@ next_event!(mode) -> (
 )
 
 is_ours! : U64 => Bool
-is_ours!(window) if window == U64.zero then False
+is_ours!(0) -> False
 is_ours!(window) -> (
   identifier = message!(window, "identifier")
-  if identifier == U64.zero return False
+  if identifier == 0 return False
   mark = text!(window_mark)
   is_same = message_with!(identifier, "isEqualToString:", address(mark))
   mark.release!()
-  is_same.and(255) != U64.zero
+  is_same.and(255) != 0
 )
 
 # Takes the event that `next_event!` returned out of the queue.

@@ -190,10 +190,10 @@ dirent(name, code) -> dirent_bytes(name.to_utf8(), code)
 dirent_bytes : (List(U8), Nat) -> List(U8)
 dirent_bytes(name, code) -> (
   length = (19 + name.size() + 1 + 7) / 8 * 8
-  List.repeat(U8.wrap(7), 16)
+  List.repeat(7, 16)
     .concat([U8.wrap(length), U8.wrap(length >> 8), U8.wrap(code)])
     .concat(name)
-    .concat(List.repeat(U8.zero, length - 19 - name.size()))
+    .concat(List.repeat(0, length - 19 - name.size()))
 )
 
 byte_at : (List(U8), Nat) -> Nat
@@ -229,11 +229,11 @@ expect info(stat_of(33188, 2.pow(40) + 1)).size == 2.pow(40) + 1
 
 # A `struct stat` with only a mode and a size.
 stat_of : (Nat, Nat) -> List(U8)
-stat_of(mode, size) -> List.repeat(U8.zero, 24)
+stat_of(mode, size) -> List.repeat(0, 24)
   .concat(le(mode, 4))
-  .concat(List.repeat(U8.zero, 20))
+  .concat(List.repeat(0, 20))
   .concat(le(size, 8))
-  .concat(List.repeat(U8.zero, 88))
+  .concat(List.repeat(0, 88))
 
 le : (Nat, Nat) -> List(U8)
 le(value, count) -> List.range(count).map(|at| U8.wrap(value >> (8 * at)))
@@ -248,5 +248,5 @@ stat_kind(_) -> Special
 # The little-endian number of `count` bytes at `at`.
 little_endian : (List(U8), Nat, Nat) -> Nat
 little_endian(bytes, at, count) -> List.range(count)
-  .fold(U64.zero, |word, k| word | (U64.wrap(byte_at(bytes, at + k)) << (8 * k)))
+  .fold(0, |word, k| word | (U64.wrap(byte_at(bytes, at + k)) << (8 * k)))
   .to_nat()

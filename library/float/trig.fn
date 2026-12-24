@@ -111,7 +111,7 @@ accurate(wave, field, m, negative) -> (
   # `sin` and `cos` of `pi i1/2^6`, the cosine's absolute value, read off
   # the sines of the first quadrant.
   s1 = entry(sines, if i1 <= 32 then i1 else 64 - i1)
-  c1 = entry(sines, if i1 <= 32 then 32 - i1 else i1 - 32)
+  c1 = entry(sines, i1.distance(32))
   # `|sin z|` and `cos z` for `z = pi (i1/2^6 + i2/2^12)`.
   sz =
     if first then add(high(s1, entry(cosines, i2)), high(c1, entry(fine_sines, i2)))
