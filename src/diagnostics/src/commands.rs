@@ -8,25 +8,17 @@ use std::path::{Path, PathBuf};
 use crate::Diagnostic;
 use crate::diagnostic::{Location, counted};
 
-/// What a command needs and was not given.
-#[derive(Clone, Copy, Debug)]
-pub enum MissingArgument {
-    SourceFile,
-    RootModule,
-    Stage,
+/// `usage` is `faun emit`'s own usage line.
+#[must_use]
+pub fn missing_stage(usage: &str) -> String {
+    format!(
+        "error: `faun emit` needs a stage to print: barb, machine, claims, target or storage\n\n{usage}\n\nFor more, try `faun emit --help`"
+    )
 }
 
-/// `usage` is the command's own usage line.
 #[must_use]
-pub fn missing_argument(command: &str, missing: MissingArgument, usage: &str) -> String {
-    let needed = match missing {
-        MissingArgument::SourceFile => "a source file",
-        MissingArgument::RootModule => "a package's root module",
-        MissingArgument::Stage => "a stage to print: barb, machine, claims, target or storage",
-    };
-    format!(
-        "error: `faun {command}` needs {needed}\n\n{usage}\n\nFor more, try `faun {command} --help`"
-    )
+pub const fn no_source_file() -> &'static str {
+    "this folder has no `main.fn`, so a source file is needed"
 }
 
 /// `message` is the argument parser's own. `file` was given as the command.

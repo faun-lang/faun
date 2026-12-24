@@ -130,41 +130,55 @@ fn suggests_nearest_command() {
 }
 
 #[test]
-fn missing_argument_shows_usage() {
+fn missing_stage_shows_usage() {
     let Ran {
         status,
         stdout: out,
         stderr: said,
-    } = faun(&["run"]);
+    } = faun(&["emit"]);
     assert_eq!(status, Some(2));
     assert!(out.is_empty(), "{out}");
     assert_eq!(
         said,
-        "error: `faun run` needs a source file\n\n\
-         Usage: faun run [--deny-warnings] [--target=TARGET] PATH [ARGS]...\n\n\
-         For more, try `faun run --help`\n"
+        "error: `faun emit` needs a stage to print: barb, machine, claims, target or storage\n\n\
+         Usage: faun emit [--facts] [--after=PASS] [--target=TARGET] [--only=NAME] STAGE [PATH]\n\n\
+         For more, try `faun emit --help`\n"
     );
-    for (args, needs) in [
-        (&["check"][..], "`faun check` needs a source file"),
-        (&["build", "--symbols"], "`faun build` needs a source file"),
-        (&["test"], "`faun test` needs a source file"),
-        (
-            &["emit"],
-            "`faun emit` needs a stage to print: barb, machine, claims, target or storage",
-        ),
-        (&["emit", "barb"], "`faun emit` needs a source file"),
-        (&["census"], "`faun census` needs a source file"),
-        (&["docs"], "`faun docs` needs a package's root module"),
+}
+
+#[test]
+fn source_defaults_to_the_folders_main() {
+    let package = Package::new(
+        "default-source",
+        r"main!(host) -> (
+          host.println!(host.args!().size().inspect())
+          host.exit!(0)
+        )",
+    );
+    let root = package.root();
+    let folder = root.to_str().unwrap();
+    for (args, printed) in [
+        (&["run"][..], "1\n"),
+        (&["run", "."], "1\n"),
+        (&["run", folder, "a"], "2\n"),
+        (&["run", "--", "--a", "b"], "3\n"),
+        (&["check"], "checked main.fn\n"),
     ] {
         let Ran {
             status,
-            stderr: said,
-            ..
-        } = faun(args);
+            stdout,
+            stderr,
+        } = faun_in(root, args);
+        assert_eq!((status, stdout.as_str()), (Some(0), printed), "{stderr}");
+    }
+
+    let empty = Package::empty("no-source");
+    for args in [&["run"][..], &["test"], &["emit", "barb"], &["docs"]] {
+        let Ran { status, stderr, .. } = faun_in(empty.root(), args);
         assert_eq!(status, Some(2), "{args:?}");
-        assert!(
-            said.starts_with(&format!("error: {needs}\n\nUsage: faun ")),
-            "{said}"
+        assert_eq!(
+            stderr,
+            "error: this folder has no `main.fn`, so a source file is needed\n"
         );
     }
 }
