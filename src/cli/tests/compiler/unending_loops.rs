@@ -273,11 +273,9 @@ fn leaves_out_an_unread_loop_that_is_seen_to_end() {
     assert_eq!(kept("counted-down", walk), 0);
 }
 
-/// The first four may run for ever. The others end, for a reason the compiler
-/// does not look for: only a count down is one that it does.
 #[test]
-fn keeps_an_unread_loop_that_is_not_seen_to_end() {
-    for (name, walk) in [
+fn keeps_an_unread_loop_that_may_never_end() {
+    keeps_each(&[
         (
             "unbounded",
             "walk : Nat -> Nat\nwalk(0) -> 1\nwalk(n) -> walk(n + 2)",
@@ -298,6 +296,14 @@ fn keeps_an_unread_loop_that_is_not_seen_to_end() {
              trade(0, m) -> m\ntrade(n, 0) -> trade(n - 1, n)\n\
              trade(n, m) -> trade(n + 1, m - 1)",
         ),
+    ]);
+}
+
+/// These end, for reasons that the compiler does not look for: it looks only
+/// for a count down.
+#[test]
+fn keeps_an_unread_loop_that_is_not_seen_to_end() {
+    keeps_each(&[
         (
             "counted-up",
             "walk : Nat -> Nat\nwalk(n) -> up(0, n, 0)\n\nup : (Nat, Nat, Nat) -> Nat\n\
@@ -321,7 +327,11 @@ fn keeps_an_unread_loop_that_is_not_seen_to_end() {
              Ok(x) then through(xs.set(at, x * x + at), at + 1)\n  \
              Error(_) then xs.sum()\n)",
         ),
-    ] {
+    ]);
+}
+
+fn keeps_each(walks: &[(&str, &str)]) {
+    for (name, walk) in walks {
         assert_ne!(kept(name, walk), 0, "{name}");
     }
 }

@@ -215,7 +215,7 @@ impl Library {
         }
         let module_sources = modules.iter().map(|module| module.source).collect();
         let package: Vec<_> = modules.iter().map(|module| module.id).collect();
-        let cx = Context {
+        let context = Context {
             sources: std::mem::take(&mut loader.sources),
             symbols: std::mem::take(&mut loader.symbols),
             sites: std::mem::take(&mut names.sites),
@@ -228,10 +228,7 @@ impl Library {
             warnings: Warnings::default(),
             discarded: Vec::new(),
         };
-        Ok(ResolvedProgram {
-            program,
-            context: cx,
-        })
+        Ok(ResolvedProgram { program, context })
     }
 
     /// The snapshot stores resolved types.

@@ -1551,13 +1551,14 @@ impl RawEncoder {
 
     fn broadcast_float(&mut self, format: barb::float::Format, dst: Reg, src: Reg) {
         let high = |r: Reg| u8::from(r.is_extended());
-        let mut from = src;
-        if !src.is_xmm() {
+        let from = if src.is_xmm() {
+            src
+        } else {
             // vmovq the original bits, then broadcast the low lane.
             let prefix = 0xe1 ^ (high(dst) << 7) ^ (high(src) << 5);
             self.emit(&[0xc4, prefix, 0xf9, 0x6e, modrm(dst, src)]);
-            from = dst;
-        }
+            dst
+        };
         let prefix = 0xe2 ^ (high(dst) << 7) ^ (high(from) << 5);
         let opcode = if format.bits() == 64 { 0x19 } else { 0x18 };
         self.emit(&[0xc4, prefix, 0x7d, opcode, modrm(dst, from)]);

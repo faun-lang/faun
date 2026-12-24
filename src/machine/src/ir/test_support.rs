@@ -149,8 +149,8 @@ pub(super) fn heap_blocks(p: &Program, globals: &[u8], config: Config) -> Vec<He
 
 pub(super) use crate::programs::{BUFFERS, CELLS, program, program_with_params};
 
-/// How many loops `pass` and the sweep after it leave of `p`, where every loop is
-/// marked `termination` and nothing reads what `main` returned.
+/// How many loops that go round `pass` and the sweep after it leave of `p`, where
+/// every loop is marked `termination` and nothing reads what `main` returned.
 pub(super) fn left_unread(
     mut p: Program,
     termination: Termination,
@@ -168,13 +168,16 @@ pub(super) fn left_unread(
     super::validate(&p).unwrap();
     let swept = super::prune::prune(pass(p));
     super::validate(&swept).unwrap();
-    loops(&swept).len()
+    let mut left = loops(&swept);
+    left.retain(|&body| !swept.exits(body, Exit::Continue).is_empty());
+    left.len()
 }
 
 fn first_number(p: &Program, region: RegionId) -> ValueId {
     let mut numbers = p
         .walk(region)
-        .filter_map(|(op, results)| matches!(op, Op::Constant { .. }).then(|| results[0]));
+        .filter(|(op, _)| matches!(op, Op::Constant { .. }))
+        .map(|(_, results)| results[0]);
     numbers.next().expect("main counts from a number")
 }
 

@@ -1532,7 +1532,7 @@ fn inlines_only_the_arm_decided_by_a_callers_range() {
 }
 
 /// What a second call beside one of a small number is given.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Second {
     Any,
     Small,

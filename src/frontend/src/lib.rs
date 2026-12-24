@@ -390,7 +390,7 @@ fn resolve_after(
     let host = names
         .host
         .unwrap_or_else(|| host::HostIds::resolved_in(&loaded, &program));
-    let mut cx = Context {
+    let mut context = Context {
         sources: loaded.sources,
         symbols: loaded.symbols,
         sites: names.sites,
@@ -404,12 +404,9 @@ fn resolve_after(
         warnings,
     };
     if let Some(dbg) = dbg {
-        debug::locate(&mut program, dbg, debug, &mut cx);
+        debug::locate(&mut program, dbg, debug, &mut context);
     }
-    Ok(ResolvedProgram {
-        program,
-        context: cx,
-    })
+    Ok(ResolvedProgram { program, context })
 }
 
 /// The errors of lines whose value is not used, which are reported last.

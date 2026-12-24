@@ -50,7 +50,7 @@ fn folds_lines_as_they_are_read() {
         (b"\n", "Ok(7)\n"),
         (b"ab\nc\n", "Ok(64)\n"),
         (b"ab\nc", "Ok(64)\n"),
-        (b"ab\nc\n\xff\nd\n", "Error(InvalidUtf8)\n"),
+        (b"ab\nc\n\xff\nd\n", "Error(NotUtf8)\n"),
     ] {
         let Exited { status, written } = program.run(input);
         assert_eq!((status, &*written), (0, expected), "{input:?}");
@@ -90,7 +90,8 @@ total!(host) -> (
 #[test]
 fn keeps_slices_of_the_lines() {
     let source = reading(
-        r#"host.println!("${read.map(|lines| lines.fold([], |kept, line| if line.size() % 3 == 0 then kept.append(line.drop(1)) else kept).join("|"))}")"#,
+        r#"slices = read.map(|lines| lines.fold([], |kept, line| if line.size() % 3 == 0 then kept.append(line.drop_prefix("l")) else kept).join("|"))
+  host.println!("${slices}")"#,
     );
     assert!(!builds_the_lines("carried-slices", &source));
     let program = Package::new("carried-slices", &source).compile();
@@ -101,7 +102,7 @@ fn keeps_slices_of_the_lines() {
         .map(|line| &line[1..])
         .collect();
     let Exited { written, .. } = program.run(lines.join("\n").as_bytes());
-    assert!(written == format!("Ok(\"{}\")\n", kept.join("|")));
+    assert_eq!(written, format!("Ok(\"{}\")\n", kept.join("|")));
 }
 
 /// The number of lines is counted beside the fold, wherever it is read after.
@@ -148,7 +149,8 @@ fn keeps_lines_with_another_use() {
     for (name, body) in [
         (
             "carried-lines-twice",
-            r#"host.println!("${read.map(|lines| lines.fold(0, |sum, line| sum + line.size()) + lines.get(1).ok_or("").size())}")"#,
+            r#"sum = read.map(|lines| lines.fold(0, |sum, line| sum + line.size()) + lines.get(1).ok_or("").size())
+  host.println!("${sum}")"#,
         ),
         (
             "carried-lines-sized-first",

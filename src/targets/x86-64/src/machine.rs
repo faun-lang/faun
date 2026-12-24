@@ -797,7 +797,8 @@ impl Inst {
                 op: Packed::Broadcast(_),
                 dst,
                 ..
-            } => dst.is_xmm(),
+            }
+            | Self::LoadConstant { dst, .. } => dst.is_xmm(),
             Self::Packed {
                 op: Packed::Float(_, left),
                 dst,
@@ -807,7 +808,6 @@ impl Inst {
             Self::FloatBits {
                 dst, left, right, ..
             } => dst.is_xmm() && left.is_xmm() && right.is_xmm(),
-            Self::LoadConstant { dst, .. } => dst.is_xmm(),
             Self::FloatWithConstant { dst, left, .. } => dst.is_xmm() && left.is_xmm(),
             Self::FloatCompareConstant { left, bits, .. } => {
                 left.is_xmm() && matches!(bits, 32 | 64)

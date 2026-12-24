@@ -2567,7 +2567,7 @@ fn counting(bit: u64, counts: Counts) -> Program {
                     other
                 } else {
                     total
-                }])
+                }]);
             },
         );
         b.ret(&after);
