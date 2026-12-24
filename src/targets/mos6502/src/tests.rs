@@ -276,7 +276,7 @@ fn banded(inside: u64, cases: &[u64]) -> Program {
     let check = program.declare("banded", &[byte, Class::Word], &[Class::Word]);
     program.define(check, |b, args| {
         let x = args[0];
-        let chosen = band_choice(b, x, inside);
+        let chosen = band_choice(b, Class::fixed(2), x, inside);
         let sum = b.binary_at(Class::fixed(9), Binary::Add, x, chosen);
         let equal = b.compare(Relation::Equal, sum, args[1]);
         b.ret(&[equal]);
@@ -296,26 +296,58 @@ fn banded(inside: u64, cases: &[u64]) -> Program {
     program
 }
 
-/// `if x < 64 then 0 else if x < 192 then inside else 0`.
-fn band_choice(b: &mut Builder, x: ValueId, inside: u64) -> ValueId {
-    let (byte, two) = (Class::fixed(8), Class::fixed(2));
+/// `if x < 64 then 0 else if x < 192 then inside else 0`, a `class`.
+fn band_choice(b: &mut Builder, class: Class, x: ValueId, inside: u64) -> ValueId {
+    let byte = Class::fixed(8);
     let low = b.constant(byte, 64);
     let below = b.compare(Relation::Less, x, low);
     let leaf = |b: &mut Builder, number: u64| {
-        let number = b.constant(two, number);
+        let number = b.constant(class, number);
         b.yield_(&[number]);
     };
     b.if_(
         below,
-        &[two],
+        &[class],
         |b| leaf(b, 0),
         |b| {
             let high = b.constant(byte, 192);
             let within = b.compare(Relation::Less, x, high);
-            let inner = b.if_(within, &[two], |b| leaf(b, inside), |b| leaf(b, 0));
+            let inner = b.if_(within, &[class], |b| leaf(b, inside), |b| leaf(b, 0));
             b.yield_(&inner);
         },
     )[0]
+}
+
+/// How many of `cases` get a wrong `band_choice` where a word was before it.
+fn banded_over_a_word(cases: &[u64]) -> Program {
+    let (byte, word) = (Class::fixed(8), Class::Word);
+    let (mut program, main) = Program::new("main");
+    let check = program.declare("banded", &[byte, word], &[word]);
+    program.define(check, |b, args| {
+        let high = b.constant(word, 0xAB00);
+        // Read twice and then no more, so the choice takes its place.
+        let before = b.binary(Binary::Add, args[1], high);
+        let first = b.compare(Relation::Less, before, args[1]);
+        let second = b.compare(Relation::Less, args[1], before);
+        let one = b.binary(Binary::Add, first, second);
+        let chosen = band_choice(b, word, args[0], 1);
+        let sum = b.binary(Binary::Add, chosen, one);
+        b.ret(&[sum]);
+    });
+    program.define(main, |b, _| {
+        let mut passed = b.constant(word, 0);
+        for &x in cases {
+            let args = [b.constant(byte, x), b.constant(word, 0x1200)];
+            let found = b.call_one(check, &args);
+            let wanted = b.constant(word, 1 + u64::from((64..192).contains(&x)));
+            let equal = b.compare(Relation::Equal, found, wanted);
+            passed = b.binary(Binary::Add, passed, equal);
+        }
+        let count = b.constant(word, u64::try_from(cases.len()).expect("a few"));
+        let failures = b.binary(Binary::Sub, count, passed);
+        b.ret(&[failures]);
+    });
+    program
 }
 
 /// How many times `program` writes zero where it writes `number`.
@@ -340,6 +372,13 @@ fn writes_each_bit_of_a_nested_choice_once() {
     let twos = banded(2, &cases);
     assert_eq!(zeros_beside(&twos, 2), 2);
     assert_eq!(shared::status(&twos), 0);
+}
+
+/// The one write of a bit clears the byte above it in a word's place.
+#[test]
+fn writes_a_nested_choice_over_a_word() {
+    let program = banded_over_a_word(&[0, 63, 64, 100, 191, 192, 255]);
+    assert_eq!(shared::status(&program), 0);
 }
 
 #[test]
