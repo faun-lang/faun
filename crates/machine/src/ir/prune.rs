@@ -7,10 +7,10 @@
 //! known of it, which holds once the loop has ended.
 
 use super::liveness::Live;
-use super::{Op, Origin, Program, Range, Region, Returns, Span, Terminator};
+use super::{Definition, Op, Origin, Program, Range, Region, Returns, Span, Terminator};
 
-/// `program` without what nothing reads: instructions, what functions take
-/// and return, and what branches and loops carry.
+/// `program` without what nothing reads or calls: instructions, what
+/// functions take and return, and what branches and loops carry.
 #[must_use]
 pub(crate) fn prune(mut program: Program) -> Program {
     let live = Live::of(&program);
@@ -150,7 +150,8 @@ fn range(span: &Span) -> (usize, usize) {
 }
 
 /// Write the signature pool again, so unused classes do not survive through
-/// old signatures.
+/// old signatures. A function nothing calls becomes a declaration, which
+/// costs nothing, so that the IDs of others stay.
 fn sign_again(program: &mut Program, live: &Live) {
     let classes = std::mem::take(&mut program.signature);
     let names = std::mem::take(&mut program.parameters);
@@ -162,6 +163,9 @@ fn sign_again(program: &mut Program, live: &Live) {
         if let Returns::Values(returns) = function.returns {
             let returns = cut(&mut program.signature, &classes, returns, live.returned(id));
             function.returns = Returns::Values(returns);
+        }
+        if !live.calls(id) {
+            function.definition = Definition::External;
         }
     }
 }

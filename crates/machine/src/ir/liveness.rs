@@ -11,8 +11,10 @@ use super::contract::Effects;
 use super::{Class, DataId, Exit, FunctionId, Op, Program, Range, RegionId, Terminator, ValueId};
 
 /// What of a program is needed. A loop whose results nothing reads is not,
-/// unless something in it is: an effect, or [`Op::MayNotEnd`].
+/// unless something in it is: an effect, or [`Op::MayNotEnd`]. Nor is a
+/// function no needed call reaches.
 pub(super) struct Live {
+    functions: Vec<bool>,
     values: Vec<bool>,
     /// By the position of the instruction.
     needed: Vec<bool>,
@@ -34,7 +36,10 @@ struct Place {
 impl Live {
     pub(super) fn of(source: &Program) -> Self {
         let mut marking = Marking::over(source);
-        marking.effects();
+        // Calls of a census's own are written after pruning.
+        for root in std::iter::once(source.entry()).chain(source.census) {
+            marking.enter(root);
+        }
         while let Some(found) = marking.pending.pop() {
             marking.follow(found);
         }
@@ -45,14 +50,21 @@ impl Live {
         self.values[value.index()]
     }
 
+    /// Whether anything needed calls `function`.
+    pub(super) fn calls(&self, function: FunctionId) -> bool {
+        self.functions[function.index()]
+    }
+
     /// Whether the instruction at `at` stays.
     pub(super) fn needs(&self, at: usize) -> bool {
         self.needed[at]
     }
 
     pub(super) fn reaches(&self, region: RegionId) -> bool {
-        self.places[region.index()]
-            .is_some_and(|place| place.holder.is_none_or(|holder| self.needed[holder]))
+        self.places[region.index()].is_some_and(|place| match place.holder {
+            Some(holder) => self.needed[holder],
+            None => self.calls(place.function),
+        })
     }
 
     /// Which of the values `function` returns some call reads.
@@ -105,6 +117,7 @@ impl Live {
 
 /// Something found needed whose own reads are still to be marked.
 enum Found {
+    Function(FunctionId),
     Value(ValueId),
     Instruction(usize),
     Returned(FunctionId, usize),
@@ -145,10 +158,14 @@ impl<'a> Marking<'a> {
         let mut marking = Self {
             source,
             live: Live {
+                functions: vec![false; source.functions.len()],
                 values: vec![false; source.values_count()],
                 needed: vec![false; source.ops.len()],
                 returned: (source.functions.iter())
-                    .map(|function| vec![false; function.returns.classes().len()])
+                    // What is declared elsewhere returns all it says it does.
+                    .map(|function| {
+                        vec![function.body().is_none(); function.returns.classes().len()]
+                    })
                     .collect(),
                 globals: vec![false; source.spans.len()],
                 places: vec![None; source.regions.len()],
@@ -222,65 +239,94 @@ impl<'a> Marking<'a> {
         }
     }
 
-    /// Mark what can be observed, whoever reads the results.
-    fn effects(&mut self) {
+    /// Mark what can be observed of calling `function`, whoever reads its
+    /// results, and what is read of it already.
+    fn function(&mut self, function: FunctionId) {
         let source = self.source;
-        for (id, function) in source.functions.iter_enumerated() {
-            let body = function.body();
-            if id == source.entry() || body.is_none() {
-                for at in 0..function.returns.classes().len() {
-                    self.returned(id, at);
-                }
-            }
-            if let Some(body) = body
-                && !source.is_reshapable(id)
-            {
-                self.read_all(source.region(body).params);
+        for at in 0..self.live.returned(function).len() {
+            if function == source.entry() {
+                self.returned(function, at);
+            } else if self.live.returned(function)[at] {
+                self.pending.push(Found::Returned(function, at));
             }
         }
-        for region in source.regions.ids() {
-            if self.live.places[region.index()].is_none() {
-                continue;
+        let Some(body) = source.function(function).body() else {
+            return;
+        };
+        if !source.is_reshapable(function) {
+            self.read_all(source.region(body).params);
+        }
+        self.observed(body);
+    }
+
+    fn observed(&mut self, region: RegionId) {
+        let source = self.source;
+        for at in source.region(region).ops.range() {
+            if self.acts(at) {
+                self.need(at);
             }
-            for at in source.region(region).ops.range() {
-                match source.ops[at] {
-                    Op::Store { address, .. } => match self.global(address) {
-                        Some(data) => self.stores[data.index()].push(at),
-                        None => self.need(at),
-                    },
-                    Op::Call { function, .. }
-                        if source.function(function).contract.effects != Effects::Inert =>
-                    {
-                        self.need(at);
-                    }
-                    Op::MayNotEnd | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => {
-                        self.need(at);
-                    }
-                    Op::Block { block, .. } if block.writes() => self.need(at),
-                    // One that never breaks has no results to be needed by.
-                    Op::Loop { body, .. } if !self.breaks(body) => self.need(at),
-                    _ => {}
-                }
-            }
-            match source.region(region).terminator {
-                Some(Terminator {
-                    exit: Exit::Yield | Exit::Break | Exit::Continue,
+            match source.ops[at] {
+                Op::If {
+                    then_region,
+                    else_region,
                     ..
-                }) => {}
-                Some(Terminator {
-                    exit: Exit::TailCall(function),
-                    values,
-                }) => {
-                    self.need_around(region);
-                    if source.function(function).body().is_none() {
-                        self.read_all(values);
-                    }
+                } => {
+                    self.observed(then_region);
+                    self.observed(else_region);
                 }
-                Some(Terminator {
-                    exit: Exit::Return, ..
-                })
-                | None => self.need_around(region),
+                Op::Loop { body, .. } => self.observed(body),
+                _ => {}
             }
+        }
+        let Some(Terminator { exit, values }) = source.region(region).terminator else {
+            return self.need_around(region);
+        };
+        match exit {
+            Exit::Yield | Exit::Break | Exit::Continue => {}
+            Exit::Return => self.need_around(region),
+            Exit::TailCall(callee) => {
+                self.need_around(region);
+                self.call(callee, values);
+            }
+        }
+    }
+
+    /// Whether the instruction at `at` is needed though nothing reads its
+    /// results. A store to a global is only once something reads that.
+    fn acts(&mut self, at: usize) -> bool {
+        match self.source.ops[at] {
+            Op::Store { address, .. } => match self.global(address) {
+                Some(data) if !self.live.globals[data.index()] => {
+                    self.stores[data.index()].push(at);
+                    false
+                }
+                _ => true,
+            },
+            Op::Call { function, .. } => {
+                self.source.function(function).contract.effects != Effects::Inert
+            }
+            Op::MayNotEnd | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => true,
+            Op::Block { block, .. } => block.writes(),
+            // One that never breaks has no results to be needed by.
+            Op::Loop { body, .. } => !self.breaks(body),
+            _ => false,
+        }
+    }
+
+    /// Mark what calling `function` with `args` reads of them.
+    fn call(&mut self, function: FunctionId, args: Range) {
+        self.enter(function);
+        let passed = self.live.passed(self.source, function);
+        for (&arg, passed) in self.source.values(args).iter().zip(passed) {
+            if passed {
+                self.read(arg);
+            }
+        }
+    }
+
+    fn enter(&mut self, function: FunctionId) {
+        if !std::mem::replace(&mut self.live.functions[function.index()], true) {
+            self.pending.push(Found::Function(function));
         }
     }
 
@@ -331,6 +377,12 @@ impl<'a> Marking<'a> {
         }
     }
 
+    fn function_of(&self, region: RegionId) -> FunctionId {
+        self.live.places[region.index()]
+            .expect("a region of a function")
+            .function
+    }
+
     fn need(&mut self, at: usize) {
         if !std::mem::replace(&mut self.live.needed[at], true) {
             self.pending.push(Found::Instruction(at));
@@ -356,6 +408,7 @@ impl<'a> Marking<'a> {
 
     fn follow(&mut self, found: Found) {
         match found {
+            Found::Function(function) => self.function(function),
             Found::Value(value) => match self.writers[value.index()] {
                 Writer::Unknown => {}
                 Writer::Instruction(at) => {
@@ -429,6 +482,7 @@ impl<'a> Marking<'a> {
                     Op::Call { args, .. } => source.values(args),
                     _ => unreachable!("a call calls"),
                 },
+                Caller::Tail(region) if !self.live.calls(self.function_of(region)) => continue,
                 Caller::Tail(region) => source.outgoing(region),
             };
             self.read(args[place]);
@@ -446,14 +500,7 @@ impl<'a> Marking<'a> {
                     self.need_around(self.exits[body.index()][at]);
                 }
             }
-            Op::Call { function, args, .. } => {
-                let passed = self.live.passed(source, function);
-                for (&arg, passed) in source.values(args).iter().zip(passed) {
-                    if passed {
-                        self.read(arg);
-                    }
-                }
-            }
+            Op::Call { function, args, .. } => self.call(function, args),
             Op::Store { address, value, .. } => {
                 // A direct store needs its address but does not read there.
                 self.mark(address);
@@ -473,11 +520,13 @@ impl<'a> Marking<'a> {
     /// Mark what `function` returns at `at`. A function and one it leaves by
     /// a tail call answer as one, so they keep the same results.
     fn answer(&mut self, function: FunctionId, at: usize) {
+        if !self.live.calls(function) {
+            return;
+        }
         let source = self.source;
         for caller in 0..self.callers[function.index()].len() {
             if let Caller::Tail(region) = self.callers[function.index()][caller] {
-                let place = self.live.places[region.index()].expect("a region of a function");
-                self.returned(place.function, at);
+                self.returned(self.function_of(region), at);
             }
         }
         let Some(body) = source.function(function).body() else {

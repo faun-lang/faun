@@ -1,7 +1,7 @@
 use super::test_support::returned;
 use super::{
     Binary, Builder, Class, FunctionId, Op, Program, Relation, ValueId, called_loops::called_loops,
-    validate,
+    prune, validate,
 };
 
 /// How the function a loop calls leaves its own.
@@ -110,7 +110,7 @@ fn writes_out_a_small_loop_a_loop_calls() {
     for leaves in [Leaves::Within, Leaves::Past] {
         for outside in [false, true] {
             let (p, find) = summing(leaves, 2, outside);
-            let written = called_loops(&p).expect("a small function that loops");
+            let written = prune(called_loops(&p).expect("a small function that loops"));
             validate(&written).unwrap();
             assert_eq!(calls(&written), usize::from(outside), "{leaves:?}");
             assert_eq!(written.function(find).body().is_some(), outside);
