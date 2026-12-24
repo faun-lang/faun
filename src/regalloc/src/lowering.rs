@@ -399,7 +399,12 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
                 || touching[last + 1] > touching[first]
                 || self.selected.order[block.instructions.range()]
                     .iter()
-                    .any(|&id| self.selected.instructions[id].opcode.is_call_area_access())
+                    .any(|&id| {
+                        let inst = self.selected.instructions[id];
+                        // A callee writes the area even where the block doesn't.
+                        inst.opcode.is_call_area_access()
+                            || matches!(inst.immediate, Immediate::Function(callee) if callee.area > 0)
+                    })
                 || successors(block.terminator)
                     .into_iter()
                     .flatten()
