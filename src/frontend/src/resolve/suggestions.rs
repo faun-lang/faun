@@ -543,7 +543,7 @@ impl ClauseResolver<'_> {
             Purpose::Open if self.host_has("Files", "open!") => Foreign::Open {
                 path: span.filter(|_| self.has_host()),
             },
-            Purpose::Input if self.host_has("Stdin", "read_text!") => Foreign::Input,
+            Purpose::Input if self.host_has("Stdin", "read_line!") => Foreign::Input,
             Purpose::Null | Purpose::Open | Purpose::Input => return None,
         })
     }

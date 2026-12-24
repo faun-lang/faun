@@ -887,7 +887,7 @@ pub fn written_otherwise(error: PassError, foreign: Foreign<'_>) -> PassError {
             error.note("`host.files.open!(\"a.txt\")` opens a file, where `host` is what `main!` receives")
         }
         Foreign::Input => {
-            error.note("`host.stdin.read_text!()` reads the input, where `host` is what `main!` receives")
+            error.note("`host.stdin.read_line!()` reads a line of the input, where `host` is what `main!` receives")
         }
     }
 }
