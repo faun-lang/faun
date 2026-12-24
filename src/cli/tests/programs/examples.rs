@@ -380,22 +380,11 @@ fn run(package: &support::Package, args: &[&str], input: &str) -> Answered {
     Answered { status, written }
 }
 
-/// Nothing rejects the loop, so the build succeeds.
+/// Whether a program built from `source` prints `before`, then hangs.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-#[test]
-fn diverging_call_hangs() {
-    let package = support::Package::new(
-        "hang",
-        "spin : Nat -> Nat
-         spin(n) -> spin(n)
-
-         main!(host) -> (
-           host.println!(\"before\")
-           host.println!(spin(3).inspect())
-           host.exit!(0)
-         )",
-    );
-    let binary = package.entry().with_file_name("hang");
+fn hangs(name: &str, source: &str) -> bool {
+    let package = support::Package::new(name, source);
+    let binary = package.entry().with_file_name(name);
     let built = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
         .arg("build")
         .arg(format!("--output={}", binary.display()))
@@ -415,7 +404,40 @@ fn diverging_call_hangs() {
     child.kill().unwrap();
     child.wait().unwrap();
     assert_eq!(line, "before\n");
-    assert!(running, "the program exited rather than hanging");
+    running
+}
+
+/// Nothing rejects the loop, so the build succeeds.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn diverging_call_hangs() {
+    assert!(hangs(
+        "hang",
+        "spin : Nat -> Nat
+         spin(n) -> spin(n)
+
+         main!(host) -> (
+           host.println!(\"before\")
+           host.println!(spin(3).inspect())
+           host.exit!(0)
+         )",
+    ));
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn endless_list_hangs_where_its_length_is_read() {
+    assert!(hangs(
+        "endless",
+        "ones : Nat -> List(Nat)
+         ones(n) -> [1, *ones(n)]
+
+         main!(host) -> (
+           host.println!(\"before\")
+           host.println!(\"${ones(0) == []} ${ones(0).size()}\")
+           host.exit!(0)
+         )",
+    ));
 }
 
 /// The 6502 passes arguments past the fourth in a cell its caller creates,
