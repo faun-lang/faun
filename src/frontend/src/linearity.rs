@@ -183,7 +183,9 @@ impl<'a> Facts<'a> {
             .iter()
             .map(|function| {
                 let d::Definition::External(provider) = function.definition else {
-                    return None;
+                    // What is packed belongs to the task from then on.
+                    let name = symbols.text(function.key.name);
+                    return name.ends_with("task_pack!").then_some(0);
                 };
                 consumes(symbols.text(provider)).then_some(0)
             })
@@ -269,9 +271,7 @@ impl<'a> Facts<'a> {
                 let count = function.key.signature.parameters.len();
                 (0..count)
                     .map(|at| match (&function.definition, uses_up) {
-                        (d::Definition::External(_), Some(taken)) if *taken == at => {
-                            Contract::Taken
-                        }
+                        (_, Some(taken)) if *taken == at => Contract::Taken,
                         (d::Definition::External(_), _) => Contract::Lent,
                         (d::Definition::Body(_), _) => Contract::Unknown,
                     })
@@ -290,7 +290,10 @@ impl<'a> Facts<'a> {
                     .parameters
                     .iter()
                     .any(|p| self.carries(*p));
-                if matches!(function.definition, d::Definition::External(_)) || !takes_any {
+                if matches!(function.definition, d::Definition::External(_))
+                    || self.uses_up[at].is_some()
+                    || !takes_any
+                {
                     known[at].clone()
                 } else {
                     self.walk(at, known, None)
@@ -306,7 +309,7 @@ impl<'a> Facts<'a> {
         mut found: Option<&mut Vec<Found>>,
     ) -> Vec<Contract> {
         let function = &self.program.functions[at];
-        if matches!(function.definition, d::Definition::External(_)) {
+        if matches!(function.definition, d::Definition::External(_)) || self.uses_up[at].is_some() {
             return known[at].clone();
         }
         let parameters = &function.key.signature.parameters;
