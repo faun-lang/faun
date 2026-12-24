@@ -156,8 +156,8 @@ to move back.
 
 ### Precedence
 
-From loosest: `|`, `&`, `is`, the comparisons, the shifts, `+` and `-`, then
-`*`, `/` and `%`, the prefixes, and calls. Pairs that programmers
+From loosest: `|` and `^`, `&`, `is`, the comparisons, the shifts, `+` and
+`-`, then `*`, `/` and `%`, the prefixes, and calls. Pairs that programmers
 remember differently have no order and need parentheses:
 
 - `^` beside `&` or `|`;

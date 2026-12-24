@@ -22,8 +22,7 @@ look-ahead; space and indentation mean nothing; few keywords.
 - **A line ends where what follows cannot continue it,** since two operands
   never stand side by side in one. A long condition breaks before or after
   its `&`, and `a = 1 b = 2` is two lines, which a formatter would part.
-  A block's line or an arm that begins with a prefix, `-x` or `==x`, takes
-  parentheses.
+  A block's line or an arm that begins with `-` takes parentheses, `(-x)`.
 
 ```ruby
 within : (Nat, Nat) -> Bool
@@ -88,8 +87,8 @@ number in its test together. The tests are in `src/ebnf.rs` and `src/lex.rs`.
   stand on a line alone.
 - **A pattern is read as an expression,** and converted once the line shows
   what it is. So the grammar accepts forms that a later check rejects:
-  `LateCheck` lists the sixteen kinds. A new form that only a pattern, or
-  only a value, may contain is another. (`late_checks_are_the_listed_sixteen`)
+  `LateCheck` lists the seventeen kinds. A new form that only a pattern, or
+  only a value, may contain is another. (`late_checks_are_the_listed_seventeen`)
 - **Every token is a regular expression,** a string with splices included. A
   splice that could contain a string would make strings nest.
   (`one_regular_expression_reads_every_string`)

@@ -89,7 +89,7 @@ header, above every other line but a comment:
 package {
   uses: {
     flate: "../../flate/src/flate",
-    json: "https://example.org/json-1.2.0-HASH.tar.zst"
+    json: "https://example.org/json/1.2.0/HASH.tar.zst"
   },
   faun: "0.1"
 }
@@ -103,11 +103,11 @@ package {
   compiler's is rejected. No change to the language has needed it yet.
 - A script needs no header.
 
-**A URL names exact bytes.** `faun bundle` writes a package as a file named
-by the BLAKE3 hash of its contents, and the compiler rejects a download that
-does not match. Fetching runs nothing. Bundles are cached and shared, and
-`faun fetch PATH` downloads all of a package's dependencies and prints their
-tree.
+**A URL names exact bytes.** `faun bundle` writes a package as
+`HASH.tar.zst`, named by the BLAKE3 hash of its contents. The URL ends in
+that name, and the compiler rejects a download that does not match. Fetching
+runs nothing. Bundles are cached and shared, and `faun fetch PATH` downloads
+all of a package's dependencies and prints their tree.
 
 **Versions are chosen without a solver or a lock file.** A URL may contain
 `MAJOR.MINOR.PATCH`. Of the versions that share a major, or a minor below
