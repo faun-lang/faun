@@ -42,6 +42,11 @@ Layout details worth knowing:
 - **A field read from a value the function holds is lent by it,** and is
   claimed only where it outlives the holder.
 
+- **An empty rest lets go of its buffer where it is stored** in a cell or a
+  list, so a program that keeps what is left of each input keeps no input. Only
+  a list that can be an empty rest is tested. One that only a local holds keeps
+  the buffer until its last use, and a rest with any element keeps all of it.
+
 A release walks only the kinds of field the program has.
 
 ## Writing in place

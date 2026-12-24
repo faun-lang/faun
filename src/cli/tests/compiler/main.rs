@@ -12,6 +12,7 @@ mod constants;
 mod counted_room;
 mod effect_order;
 mod element_layout;
+mod emptied_rests;
 mod erased_wrappers;
 mod filled_repeats;
 mod float_magnitudes;

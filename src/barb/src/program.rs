@@ -434,6 +434,10 @@ impl Program {
         self.types.as_slice()
     }
 
+    pub fn type_ids(&self) -> impl DoubleEndedIterator<Item = TypeId> + ExactSizeIterator + use<> {
+        self.types.ids()
+    }
+
     #[must_use]
     pub fn functions(&self) -> &[Function] {
         self.functions.as_slice()
