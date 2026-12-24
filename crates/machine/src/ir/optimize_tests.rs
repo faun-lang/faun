@@ -2494,6 +2494,100 @@ fn compares_two_bits_without_asking_either() {
     }
 }
 
+/// What the arms of a branch on a bit do to a total.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Counts {
+    Set,
+    Clear,
+    Pairs,
+    Traced,
+    Another,
+}
+
+/// The total a branch on `bit` leaves of 5.
+fn counting(bit: u64, counts: Counts) -> Program {
+    let (mut p, main) = test_support::program("main");
+    let note = p.external("note", &[], Returns::Values(&[]));
+    p.define(main, |b, _| {
+        let bit = opaque(b, bit);
+        let bit = b.convert(BIT, bit);
+        let [total, other] = [5, 9].map(|number| opaque(b, number));
+        let asked = b.constant(BIT, u64::from(counts != Counts::Clear));
+        let test = b.compare(Relation::Equal, bit, asked);
+        let after = b.if_(
+            test,
+            &[Class::Word],
+            |b| {
+                if counts == Counts::Traced {
+                    b.call(note, &[]);
+                }
+                let by = b.constant(Class::Word, if counts == Counts::Pairs { 2 } else { 1 });
+                let more = b.binary(Binary::Add, total, by);
+                b.yield_(&[more]);
+            },
+            |b| {
+                b.yield_(&[if counts == Counts::Another {
+                    other
+                } else {
+                    total
+                }])
+            },
+        );
+        b.ret(&after);
+    });
+    p
+}
+
+#[test]
+fn adds_a_bit_that_a_branch_counts() {
+    use Counts::{Another, Clear, Pairs, Set, Traced};
+    for counts in [Set, Clear, Pairs, Traced, Another] {
+        for bit in [0, 1] {
+            let p = counting(bit, counts);
+            let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+            let held = super::prune::prune(held);
+            assert_eq!(count(&held, is_if) > 0, counts != Set, "{counts:?}");
+            if counts != Traced {
+                assert_eq!(returns(&held), returns(&p), "{counts:?} {bit}");
+            }
+        }
+    }
+}
+
+/// The arms may go on with the loop around them, as a fold's do.
+#[test]
+fn adds_a_bit_that_a_loop_counts() {
+    let (mut p, main) = test_support::program("main");
+    let flags = p.global(&[1, 0, 1, 1, 0]);
+    p.define(main, |b, _| {
+        let [zero, one, end] = [0, 1, 5].map(|number| b.constant(Class::Word, number));
+        let flags = b.address_of(flags);
+        let flags = b.convert(Class::Word, flags);
+        let total = b.loop_(&[zero, zero], &[Class::Word], |b, args| {
+            let done = b.compare(Relation::Equal, args[0], end);
+            b.if_(done, &[], |b| b.break_(&args[1..]), |b| b.yield_(&[]));
+            let at = b.binary(Binary::Add, flags, args[0]);
+            let at = b.convert(Class::Address, at);
+            let flag = b.load_as(super::Width::Byte, at, super::Offset::Bytes(0), BIT);
+            let next = b.binary(Binary::Add, args[0], one);
+            let clear = b.compare(Relation::Equal, flag, zero);
+            b.if_(
+                clear,
+                &[],
+                |b| b.continue_(&[next, args[1]]),
+                |b| {
+                    let more = b.binary(Binary::Add, args[1], one);
+                    b.continue_(&[next, more]);
+                },
+            );
+        });
+        b.ret(&total);
+    });
+    let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+    assert_eq!(count(&held, is_if), 1);
+    assert_eq!(returns(&held), 3_u8.into());
+}
+
 fn choice(index: u64, width: u16, traced: bool) -> Program {
     let (mut p, main) = test_support::program("main");
     let note = p.external("note", &[], Returns::Values(&[]));
