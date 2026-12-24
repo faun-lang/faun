@@ -8,7 +8,7 @@ export {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
 fold_every_line! : (r, s, (s, Str) -> s) => Result(s, LinesError(e, [])) where
   r.read_some! : (r, Nat) => Result(Chunk, e)
 fold_every_line!(input, state, step) -> (
-  walk!(input, {bytes: [], ended: False}, 0, state, |state, line| Ok(step(state, line)), |state| Ok(state))
+  walk!(input, {bytes: [], ended: False}, 0, state, |so_far, line| Ok(step(so_far, line)), |last| Ok(last))
 )
 
 run_every_line! : (r, Str => {}) => Result({}, LinesError(e, [])) where
@@ -71,20 +71,17 @@ walk! : (r, Unread, Nat, s, (s, Str) => Result(s, LinesError(e, f)), s => Result
   r.read_some! : (r, Nat) => Result(Chunk, e)
 walk!(input, {bytes, ended}, searched, state, step!, settle!) -> next_line(bytes, ended, searched) is (
   Ok((line, rest)) then Str.from_utf8(line) is (
-    Ok(text) then (
-      state = step!(state, text)?
-      walk!(input, {bytes: rest, ended}, 0, state, step!, settle!)
-    )
+    Ok(text) then walk!(input, {bytes: rest, ended}, 0, step!(state, text)?, step!, settle!)
     Error(InvalidUtf8) then (
       _ = settle!(state)?
       Error(InvalidUtf8)
     )
   )
   Error(_) then (
-    state = settle!(state)?
-    if ended then Ok(state) else input.read_some!(65536) is (
-      Ok(Data(read)) then walk!(input, {bytes: bytes.concat(read), ended}, bytes.size(), state, step!, settle!)
-      Ok(End) then walk!(input, {bytes, ended: True}, bytes.size(), state, step!, settle!)
+    settled = settle!(state)?
+    if ended then Ok(settled) else input.read_some!(65536) is (
+      Ok(Data(read)) then walk!(input, {bytes: bytes.concat(read), ended}, bytes.size(), settled, step!, settle!)
+      Ok(End) then walk!(input, {bytes, ended: True}, bytes.size(), settled, step!, settle!)
       Error(error) then Error(Reading(error))
     )
   )

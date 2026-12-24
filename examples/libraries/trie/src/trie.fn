@@ -101,7 +101,7 @@ removed(trie is Trie({value, children}), [byte, *rest]) -> (
 collected : (Trie(v), List(U8), List((Str, v))) -> List((Str, v))
 collected(Trie({value, children}), path, found) -> (
   here = if value is Ok(held) then [(key_of(path.reverse()), held), *found] else found
-  children.fold(here, |found, byte, child| collected(child, [byte, *path], found))
+  children.fold(here, |so_far, byte, child| collected(child, [byte, *path], so_far))
 )
 
 # The lengths of the keys beginning `bytes`, longest first, onto `found`,

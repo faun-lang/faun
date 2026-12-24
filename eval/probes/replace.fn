@@ -15,6 +15,6 @@ main!(host) -> (
     (was, now) = swapped(values, i * 7 % 64, i)
     ((sum + was) % 1000003, now)
   ))
-  host.println!("${sum} ${left.fold(0, |sum, value| sum + value)}")
+  host.println!("${sum} ${left.fold(0, |total, value| total + value)}")
   host.exit!(0)
 )

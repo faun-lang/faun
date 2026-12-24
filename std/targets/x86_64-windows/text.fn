@@ -44,8 +44,8 @@ expect utf8_lossy([0x3d, 0xd8]) == "�".to_utf8()
 
 lossy : (List(U8), List(U8)) -> List(U8)
 lossy(units, text) -> narrowed(units, text) is (
-  (text, [_, _, *rest]) then lossy(rest, text.concat("�".to_utf8()))
-  (text, _) then text
+  (written, [_, _, *rest]) then lossy(rest, written.concat("�".to_utf8()))
+  (written, _) then written
 )
 
 # The valid start of `units` as UTF-8 after `text`, and the units from the

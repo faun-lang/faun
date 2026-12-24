@@ -32,7 +32,7 @@ UnionFind : {parent: List(Nat), size: List(Nat), sets: Nat}.(
   find : (UnionFind, Nat) -> (Nat, UnionFind)
   find(UnionFind({parent, size, sets}), element) -> (
     (root, parent) = halved(parent, element)
-    (root, UnionFind({parent, size, sets}))
+    (root, UnionFind({parent: parent, size, sets}))
   )
 
   # Returns the root without compressing the forest.

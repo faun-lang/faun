@@ -17,7 +17,7 @@ weight : Body -> Nat
 weight({x, y, mass, kind}) -> x + y * mass + kind
 
 mixed : (List(Body), Nat) -> Nat
-mixed(bodies, sum) -> bodies.fold(sum, |sum, body| (sum * 31 + weight(body)) % 65521)
+mixed(bodies, sum) -> bodies.fold(sum, |hash, body| (hash * 31 + weight(body)) % 65521)
 
 main!(host) -> (
   args = host.args!()
