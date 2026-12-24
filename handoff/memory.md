@@ -36,7 +36,8 @@ sources and block counts: the last column for fasta, word-frequency and reverse-
 ## Landed
 
 - **40de0cb0f, a loop nothing reads is kept unless it is seen to end** (+826 -41). An endless loop
-  before `host.println!` used to be dropped. 0 of the 81 images changed, compile instructions +0.2%.
+  before `host.println!` used to be dropped. 0 of the 81 images changed, compile instructions +0.2%
+  (measured on the build just before the landed one).
   The coordinator has decided that the merge of main replaces it with main's own fix: build nothing on it.
 
 ## The read rule: branch agent/memory-reads

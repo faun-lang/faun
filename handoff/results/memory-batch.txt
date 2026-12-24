@@ -1,0 +1,6 @@
+Peak memory and CPU time at full size, on a busy machine: C | aa25a1067 | wip-batch 5644d0955.
+error-handling           2.4 MB   1.0x  0.38s |   209.5 MB  88.4x  0.34s |    32.7 MB  13.8x  0.30s file 63.9 MB
+parser-combinators       2.3 MB   1.0x  0.96s |    74.4 MB  31.9x  0.58s |     0.4 MB   0.2x  0.57s file 49.5 MB
+fasta                    2.3 MB   1.0x  0.36s |    37.8 MB  16.7x  0.38s |    37.7 MB  16.7x  0.31s 
+conjugate-gradient     123.9 MB   1.0x  0.57s |   277.3 MB   2.2x  1.04s |   277.3 MB   2.2x  1.09s 
+group-by               174.4 MB   1.0x  0.41s |   705.2 MB   4.0x  0.60s |   706.2 MB   4.0x  0.60s file 63.9 MB
