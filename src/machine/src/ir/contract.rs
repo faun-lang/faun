@@ -16,22 +16,9 @@ pub struct Contract {
     pub frequency: Frequency,
     /// A result may share a parameter's buffer. Used by bounded text readers.
     pub(crate) returns_piece: bool,
-    pub(super) numeric: NumericRole,
+    /// It returns the digits of a natural before a text.
+    pub(super) prepends_decimal: bool,
     pub(super) bounded_copy: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum NumericRole {
-    #[default]
-    Other,
-    PrependDecimal,
-    SignedAdd,
-}
-
-impl Contract {
-    pub(super) fn prepends_decimal(&self) -> bool {
-        self.numeric == NumericRole::PrependDecimal
-    }
 }
 
 /// What a call does besides compute its results.
