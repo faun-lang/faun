@@ -37,6 +37,15 @@ pub fn equals_and_compare(type_name: &str) -> Message {
 }
 
 #[must_use]
+pub fn compare_returns_order(type_name: &str) -> Message {
+    Message::new(format!(
+        "`compare` of `{type_name}` needs to return an `Order`"
+    ))
+    .note("`==` and `<` read the result of `compare`")
+    .help("return `Lt`, `Eq` or `Gt`, or give the method another name")
+}
+
+#[must_use]
 pub fn growing_recursion(name: &str) -> Message {
     Message::new(format!(
         "this recursive call uses `{name}` at a larger type"
