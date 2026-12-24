@@ -63,6 +63,7 @@ mod accumulate;
 mod agreed;
 mod append_arms;
 mod arithmetic;
+mod arm_sums;
 pub mod block;
 mod bounds;
 mod branch_bounds;
@@ -208,6 +209,8 @@ mod agreed_tests;
 mod append_arms_tests;
 #[cfg(test)]
 mod arithmetic_tests;
+#[cfg(test)]
+mod arm_sums_tests;
 #[cfg(test)]
 mod block_tests;
 #[cfg(test)]
