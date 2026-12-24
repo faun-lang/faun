@@ -17,6 +17,10 @@ use crate::{ModuleId, Symbol};
 use faun_diagnostics::programs::{empty_file, main_signature, main_without_clause};
 use faun_diagnostics::standard::{host_without_start, start_without_main};
 
+/// What the compiler calls in the host's module: `start!` for a program, and
+/// the others for `dbg`.
+pub(crate) const CALLED_BY_COMPILER: [&str; 3] = ["start!", "dbg_shown", "dbg_hidden"];
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostIds {
     /// This runs a `main!`. A program cannot name it.
