@@ -143,6 +143,39 @@ fn counts_only_the_instructions_left_to_run() {
     assert!(unroll(&adding(true)).is_none());
 }
 
+/// The sum of the squares below what `main` passes each time it asks.
+fn asking(passed: [u64; 2]) -> Program {
+    let (mut p, main) = Program::new("main");
+    let sum = p.declare("sum", &[Class::Word], &[Class::Word]);
+    p.define(sum, |b, a| {
+        let zero = b.constant(Class::Word, 0);
+        let answer = b.loop_(&[zero, zero], &[Class::Word], |b, state| {
+            squares(b, state, a[0], false);
+        });
+        b.ret(&answer);
+    });
+    p.define(main, |b, _| {
+        let sums = passed.map(|rounds| {
+            let rounds = b.constant(Class::Word, rounds);
+            b.call_one(sum, &[rounds])
+        });
+        let both = b.binary(Binary::Add, sums[0], sums[1]);
+        b.ret(&[both]);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+#[test]
+fn counts_the_rounds_every_caller_asks_for() {
+    let p = asking([5, 5]);
+    let written = unroll(&p).expect("both callers ask for five rounds");
+    validate(&written).unwrap();
+    assert!(!written.ops.iter().any(is_loop));
+    assert_eq!(returned(&written, written.entry()), returned(&p, p.entry()));
+    assert!(unroll(&asking([5, 6])).is_none());
+}
+
 #[test]
 fn keeps_a_loop_holding_another() {
     let written = unroll(&summing(5, Sum::Nested)).expect("the inner loop, of one round");
