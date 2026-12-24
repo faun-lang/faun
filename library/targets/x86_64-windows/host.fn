@@ -100,7 +100,7 @@ Host : {
   # Returns the command-line arguments as byte strings, starting with the
   # program name.
   args! : Host => List(List(U8))
-  args!(_) -> (arguments(units_from!(0, [])))
+  args!(_) -> arguments(units_from!(0, []))
 
   # Returns the environment variables the program was started with. They often
   # hold secrets, so pass a library only those it needs.

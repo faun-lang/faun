@@ -97,7 +97,7 @@ pieces_written! : (w, List(List(U8)), Nat) => Nat where w.write! : (w, List(U8))
 pieces_written!(_, [], went) -> went
 pieces_written!(_, _, went) if went >= longest_read then went
 pieces_written!(output, [piece, *rest], went) ->
-  (piece_written!(output, rest, went, piece.size(), output.write!(piece)))
+  piece_written!(output, rest, went, piece.size(), output.write!(piece))
 
 piece_written! : (w, List(List(U8)), Nat, Nat, Nat) => Nat
   where w.write! : (w, List(U8)) => Nat

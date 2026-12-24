@@ -254,9 +254,7 @@ forever = 4294967295
 Stdout : [Stdout].(
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (Stdout, List(U8)) => Result(Nat, WriteError)
-  write_some!(_, bytes) -> (
-    write_prefix!(output, bytes)
-  )
+  write_some!(_, bytes) -> write_prefix!(output, bytes)
 
   # Writes all of `bytes`.
   write! : (Stdout, List(U8)) => Result({}, WriteError)
@@ -265,9 +263,7 @@ Stdout : [Stdout].(
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (Stdout, List(List(U8))) => Result(Nat, WriteError)
-  write_some_pieces!(_, pieces) -> (
-    write_some_of!(output, pieces)
-  )
+  write_some_pieces!(_, pieces) -> write_some_of!(output, pieces)
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (Stdout, List(List(U8))) => Result({}, WriteError)
@@ -278,9 +274,7 @@ Stdout : [Stdout].(
 Stderr : [Stderr].(
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (Stderr, List(U8)) => Result(Nat, WriteError)
-  write_some!(_, bytes) -> (
-    write_prefix!(errors, bytes)
-  )
+  write_some!(_, bytes) -> write_prefix!(errors, bytes)
 
   # Writes all of `bytes`.
   write! : (Stderr, List(U8)) => Result({}, WriteError)
@@ -289,9 +283,7 @@ Stderr : [Stderr].(
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (Stderr, List(List(U8))) => Result(Nat, WriteError)
-  write_some_pieces!(_, pieces) -> (
-    write_some_of!(errors, pieces)
-  )
+  write_some_pieces!(_, pieces) -> write_some_of!(errors, pieces)
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (Stderr, List(List(U8))) => Result({}, WriteError)

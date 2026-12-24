@@ -74,7 +74,7 @@ Directory : [Directory(Handle)].(
   # failure.
   close! : Directory => Result({}, CloseError)
   close!(Directory(handle)) ->
-    (outcome(handle.close!()).map(|_| {}).map_error(close_error))
+    outcome(handle.close!()).map(|_| {}).map_error(close_error)
 )
 
 # `O_RDONLY | O_DIRECTORY | O_CLOEXEC`, so that no program this one starts

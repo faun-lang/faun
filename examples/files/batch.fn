@@ -13,7 +13,7 @@ main!(host) -> (
 
 # Writes each name to the file it names, and counts the files written.
 batch! : (Files, List(Str)) => Nat
-batch!(files, names) -> (writing!(opening!(files, names)))
+batch!(files, names) -> writing!(opening!(files, names))
 
 # Opens a file for each name, leaving out those that fail to open.
 opening! : (Files, List(Str)) => List((Str, OutputFile))
