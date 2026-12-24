@@ -147,7 +147,7 @@ backslashes(['\\', *rest], count, text, quotes, found) ->
   backslashes(rest, count + 1, text, quotes, found)
 backslashes(['"', *rest], count, text, quotes, found) if count % 2 == 1 then
   argument(rest, text.concat(List.repeat(92, count / 2)).append('"'), quotes, found)
-backslashes(bytes is ['"', *_], count, text, quotes, found) ->
+backslashes(bytes is ['"', *], count, text, quotes, found) ->
   argument(bytes, text.concat(List.repeat(92, count / 2)), quotes, found)
 backslashes(bytes, count, text, quotes, found) ->
   argument(bytes, text.concat(List.repeat(92, count)), quotes, found)
@@ -180,7 +180,7 @@ located(name)
 located(name) -> (
   parts = descended(name.split("/"), [])?
   if parts.is_empty() return Error(IsADirectory)
-  if !parts.all(is_valid) return Error(Malformed)
+  parts.all(is_valid) else return Error(Malformed)
   path = utf16(parts.join("\\").to_utf8())
   # Windows holds a path's length in sixteen bits.
   if path.size() > 65534 return Error(Malformed)
@@ -198,17 +198,15 @@ expect located("bad\0name/../file") == Error(Malformed)
 
 # Whether a name starts from a root: of the system, of a server or of a drive.
 is_rooted : List(U8) -> Bool
-is_rooted([47, *_]) -> True
-is_rooted([92, *_]) -> True
-is_rooted([_, 58, *_]) -> True
+is_rooted([47 | 92, *]) -> True
+is_rooted([_, 58, *]) -> True
 is_rooted(_) -> False
 
 # The parts of a name after `..` has taken back the part before it.
 descended : (List(Str), List(Str)) -> Result(List(Str), PathError)
 descended([], parts) -> Ok(parts)
-descended(["", *rest], parts) -> descended(rest, parts)
-descended([".", *rest], parts) -> descended(rest, parts)
-descended(["..", *_], []) -> Error(Escapes)
+descended(["" | ".", *rest], parts) -> descended(rest, parts)
+descended(["..", *], []) -> Error(Escapes)
 descended(["..", *rest], parts) -> descended(rest, parts.keep(parts.size() - 1))
 descended([part, *rest], parts) -> descended(rest, parts.append(part))
 
@@ -237,16 +235,16 @@ expect !is_valid("con")
   & !is_valid("LPT9")
 
 is_kept : U8 -> Bool
-is_kept(byte) -> byte < 32 | [34, 42, 47, 58, 60, 62, 63, 92, 124].contains(byte)
+is_kept(byte) -> byte < 32 | byte is (34 | 42 | 47 | 58 | 60 | 62 | 63 | 92 | 124)
 
 upper : U8 -> U8
-upper(byte) -> if byte is 97..122 then byte - 32 else byte
+upper(byte) -> if byte.is_ascii_lower() then byte - 32 else byte
 
 is_device : List(U8) -> Bool
 is_device([67, 79, 78]) -> True
 is_device([80, 82, 78]) -> True
 is_device([65, 85, 88]) -> True
 is_device([78, 85, 76]) -> True
-is_device([67, 79, 77, digit]) -> digit is 48..57
-is_device([76, 80, 84, digit]) -> digit is 48..57
+is_device([67, 79, 77, digit]) -> digit.is_ascii_digit()
+is_device([76, 80, 84, digit]) -> digit.is_ascii_digit()
 is_device(_) -> False

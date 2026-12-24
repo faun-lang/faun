@@ -285,7 +285,7 @@ Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
     Notify(next, notice) then told!(Poller(tools, owned, next), notice)
     Ask(next, until) then (
       changes = tools.watcher.wait_until!(tools.opened.shift(Duration.of_nanoseconds(
-        Int.of_nat(until.to_nat())
+        until.to_int()
       )))
       now = elapsed!(tools, Duration.zero)
       Poller(tools, owned, reported(next, changes, now)).wait!()
@@ -324,8 +324,7 @@ Tools = {watcher: Watcher, monotonic: MonotonicClock, opened: Instant, hearing: 
 elapsed! : (Tools, Duration) => U64
 elapsed!(tools, more) -> (
   elapsed = tools.monotonic.now!().shift(more).since(tools.opened)
-  if elapsed <= Duration.zero then U64.zero
-  else U64.wrap(elapsed.to_nanoseconds().abs())
+  if elapsed <= Duration.zero then 0 else U64.wrap(elapsed.to_nanoseconds().abs())
 )
 
 # Whether the poller has requests to stop reported to it.

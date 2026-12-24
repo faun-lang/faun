@@ -34,7 +34,7 @@ expect compress([], Level.none) == [
 # `gunzip` writes them, each checked by its CRC-32 and length. `members`
 # also returns each member's header.
 decompress : List(U8) -> Result(List(U8), GzipError)
-decompress(input) -> members(input).map(.map(.data).flatten())
+decompress(input) -> members(input).map(.flat_map(.data))
 # What `gzip -n` writes for "hello".
 expect decompress([
   0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x86,
@@ -250,7 +250,7 @@ members_from(input, at, found) -> (
   (member, next) = member_at(input, at)?
   more = found.append(member)
   if padding(input, next) return Ok(more)
-  if !begins_member(input, next) return Error(TrailingData)
+  begins_member(input, next) else return Error(TrailingData)
   members_from(input, next, more)
 )
 

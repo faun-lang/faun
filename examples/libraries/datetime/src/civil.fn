@@ -325,7 +325,7 @@ shifted(Date(y, m, d), months, days) -> (
 
 # `a` divided by `b`, rounded toward zero.
 quotient : (Int, Int) -> Int
-quotient(a, b) -> if a.is_negative() then (Int.of_nat(a.abs()) / b).neg() else a / b
+quotient(a, b) -> if a.is_negative() then -(Int.of_nat(a.abs()) / b) else a / b
 expect quotient(-7, 2) == -3 & quotient(7, 2) == 3
 
 # Temporal's difference of two dates in units no greater than `largest`,
@@ -496,7 +496,7 @@ Time : [Time(Nat, Nat, Nat, Nat)].(
     if own is Ok(time) return Ok(time)
     if own == Error(OutOfRange) return Error(OutOfRange)
     parts = read_iso(bytes)?
-    (parts.time, parts.offset) is (AtTime(time), NoOffset | WithOffset(_))
+    parts.time is AtTime(time) & parts.offset is (NoOffset | WithOffset(_))
       else return Error(Malformed)
     Ok(time)
   )
@@ -636,7 +636,7 @@ DateTime : [DateTime(Date, Time)].(
       Eq then 0
     )
     borrow = (direction == 1 & clock.is_negative()) | (direction == -1 & clock > 0)
-    end = borrow.select(shifted(d2, 0, direction.neg()).ok_or(d2), d2)
+    end = borrow.select(shifted(d2, 0, -direction).ok_or(d2), d2)
     rest = borrow.select(clock + direction * nanoseconds_per_day, clock)
     joined(date_until(d1, end, largest), balanced(Hour, rest))
   )
@@ -987,7 +987,7 @@ zoned_until(start, end, largest) -> (
   first = (clock.is_negative() & direction == 1) | (clock > 0 & direction == -1)
   most = (direction == 1).select(2, 1)
   (middle, rest) = corrected(
-    start, end_date, start_time, end_nanoseconds, direction, first.select(1, 0), most
+    start, end_date, start_time, end_nanoseconds, direction, first.to_nat(), most
   )
   joined(date_until(start_date, middle, largest), balanced(Hour, rest))
 )
@@ -1071,7 +1071,7 @@ round_timestamp(timestamp, unit, increment) -> (
   nanoseconds = timestamp.to_unix_nanoseconds()
   magnitude = rounded(Int.of_nat(nanoseconds.abs()), size)
   Ok(Timestamp.of_unix_nanoseconds(
-    nanoseconds.is_negative().select(magnitude.neg(), magnitude)
+    nanoseconds.is_negative().select(-magnitude, magnitude)
   ))
 )
 expect round_timestamp(Timestamp.of_unix_milliseconds(1500), Second, 1)
@@ -1124,7 +1124,7 @@ read_iso : List(U8) -> Result(Parts, [Malformed, OutOfRange])
 read_iso(bytes) -> (
   (date, after_date) = read_date(bytes)?
   (separated, after_separator) = date_time_separator(after_date)
-  if !separated return (
+  separated else return (
     zone = read_annotations(after_date)?
     Ok({date, time: NoTime, offset: NoOffset, zone})
   )
@@ -1209,13 +1209,13 @@ clock_digits(bytes, False) ->
   if starts_with_digit(bytes) then digits(bytes, 2) else Ok((0, bytes))
 
 starts_with_digit : List(U8) -> Bool
-starts_with_digit([b, *_]) -> b.is_ascii_digit()
+starts_with_digit([b, *]) -> b.is_ascii_digit()
 starts_with_digit([]) -> False
 
 offset_part : List(U8) ->
   Result(([NoOffset, Zulu, WithOffset(Offset)], List(U8)), [Malformed, OutOfRange])
 offset_part(['Z' | 'z', *rest]) -> Ok((Zulu, rest))
-offset_part(bytes is ['+' | '-', *_]) -> (
+offset_part(bytes is ['+' | '-', *]) -> (
   (offset, rest) = read_offset(bytes)?
   Ok((WithOffset(offset), rest))
 )

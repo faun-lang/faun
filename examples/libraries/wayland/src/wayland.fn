@@ -59,8 +59,8 @@ WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
       (WaylandWindow(socket, memory, state), Error(WrongSize))
   present!(WaylandWindow(socket, memory, state), pixels) -> (
     fitted = fitted(state)
-    if !grown!(memory, fitted.pool, state.pool) return
-      (WaylandWindow(socket, memory, state), Error(NoSpace))
+    grown!(memory, fitted.pool, state.pool)
+      else return (WaylandWindow(socket, memory, state), Error(NoSpace))
     fitted.buffers.find(|buffer| !buffer.is_busy) is Ok(buffer)
       else return (WaylandWindow(socket, memory, fitted), Error(NotReady))
     if memory.write!(buffer.offset, pixels).is_error() return

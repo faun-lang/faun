@@ -29,7 +29,7 @@ expect to_rfc9110(Timestamp.of_unix_seconds(784111777))
 # names RFC 2822 keeps, `UT`, `GMT` and the American `EST` to `PDT`.
 parse_rfc2822 : Str -> Result(Zoned, [Malformed, OutOfRange])
 parse_rfc2822(text) -> (
-  words = text.split(" ").keep_if(|word| word != "")
+  words = text.split(" ").drop_if(.is_empty())
   (named_day, rest) = words is (
     [first, *tail] if first.ends_with(",") then (Ok(first.drop_suffix(",")), tail)
     _ then (Error(Missing), words)
@@ -93,7 +93,7 @@ zone_offset(text) -> text.to_utf8() is (
     (hhmm, _) = digits(rest, 4)?
     seconds = Int.of_nat(hhmm / 100 * 3600 + hhmm % 100 * 60)
     hhmm % 100 < 60 else return Error(OutOfRange)
-    Offset.from_seconds((s == '-').select(seconds.neg(), seconds))
+    Offset.from_seconds((s == '-').select(-seconds, seconds))
   )
   _ then Error(Malformed)
 )

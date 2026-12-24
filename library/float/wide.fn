@@ -21,6 +21,6 @@ less((ah, al), (bh, bl)) -> (ah < bh) | ((ah == bh) & (al < bl))
 
 product : (U64, U64) -> Wide
 product(a, b) -> (
-  U64.wrap((a.to_nat() * b.to_nat()).shift_right(64)),
+  U64.wrap((a.to_nat() * b.to_nat()) >> 64),
   a * b,
 )

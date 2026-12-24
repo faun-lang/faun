@@ -87,8 +87,8 @@ inserted(Trie({value: here, children}), [byte, *rest], value) -> (
 
 # The node `bytes` lead to.
 below : (Trie(v), List(U8)) -> Result(Trie(v), [Missing])
-below(trie, []) -> Ok(trie)
-below(Trie({children, *}), [byte, *rest]) -> below(children.get(byte)?, rest)
+below(trie, bytes) ->
+  bytes.try_fold(trie, |Trie({children, *}), byte| children.get(byte))
 
 removed : (Trie(v), List(U8)) -> Trie(v)
 removed(Trie({children, *}), []) -> Trie({value: Error(Missing), children})

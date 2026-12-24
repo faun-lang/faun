@@ -67,7 +67,7 @@ Book(o, i, p) : Parts(o, i, p).(
   get : (Book(o, i, p), i) -> Result(o, [Missing]) where Hashable(i)
   get(Book(parts), id) -> (
     key = parts.by_id.get(id)?
-    parts.orders.get(key) is Ok(node) else return Error(Missing)
+    node = parts.orders.get(key).set_error(Missing)?
     Ok(node.order)
   )
 
@@ -148,8 +148,8 @@ queue(orders, At(key), found) -> (
 best_order : (Parts(o, i, p), Prices(p)) -> Result(o, [Empty])
 best_order(parts, prices) -> (
   (_, level) = prices.last()?
-  parts.levels.get(level) is Ok({head, *}) else return Error(Empty)
-  parts.orders.get(head) is Ok(node) else return Error(Empty)
+  {head, *} = parts.levels.get(level).set_error(Empty)?
+  node = parts.orders.get(head).set_error(Empty)?
   Ok(node.order)
 )
 
@@ -164,7 +164,7 @@ matching(parts, taker, fills) -> (
   maker = node.order
   crossing =
     if buying then taker.price() >= maker.price() else taker.price() <= maker.price()
-  if !crossing return (fills, rest(parts, taker))
+  crossing else return (fills, rest(parts, taker))
   wanted = taker.quantity()
   offered = maker.quantity()
   wanted.compare(offered) is (
@@ -187,7 +187,7 @@ matching(parts, taker, fills) -> (
 best_maker : (Parts(o, i, p), Bool) -> Result(Nat, [Empty])
 best_maker(parts, buying) -> (
   (_, level) = (if buying then parts.asks else parts.bids).last()?
-  parts.levels.get(level) is Ok({head, *}) else return Error(Empty)
+  {head, *} = parts.levels.get(level).set_error(Empty)?
   Ok(head)
 )
 

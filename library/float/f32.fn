@@ -353,7 +353,7 @@ F32 : U32.(
   # A zero changes sign, so `0.0.neg()` is `-0.0`, and each infinity becomes the
   # other. The NaN negated is the NaN. See also `abs` and `copy_sign`.
   neg : F32 -> F32
-  neg(F32(word)) -> F32(word.xor(0x80000000))
+  neg(F32(word)) -> F32(word ^ 0x80000000)
   expect F32.neg(1.5) < 0.0
   expect F32.zero.neg().sign_bit()
   expect F32.nan.neg() == F32.nan
@@ -363,7 +363,7 @@ F32 : U32.(
   # `-0.0` gives `0.0`, either infinity gives `infinity`, and the NaN gives the
   # NaN.
   abs : F32 -> F32
-  abs(F32(word)) -> F32(word.and(0x7fffffff))
+  abs(F32(word)) -> F32(word & 0x7fffffff)
   expect F32.abs(-1.5) == 1.5
   expect F32.abs(-0.0) == 0.0
 
@@ -638,7 +638,7 @@ two_to_39 = F32(0x53000000)
 
 fused32 : (F32, F32, F32) -> F32
 fused32(F32(x), F32(y), F32(z)) ->
-  F32(U32.wrap(fused(binary32, U64.wrap(x), U64.wrap(y), U64.wrap(z))))
+  F32(U32.wrap(fused(binary32, U64.of_u32(x), U64.of_u32(y), U64.of_u32(z))))
 
 wrap32 : Nat -> F32
 wrap32(pattern) -> F32(U32.wrap(pattern))
