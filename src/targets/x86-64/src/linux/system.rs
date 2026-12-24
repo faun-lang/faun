@@ -535,9 +535,8 @@ const ADDRESS_BYTES: u64 = 28;
 /// then the ways in the half word after it.
 fn wait_ready(builder: &mut Builder, args: &[VReg]) -> VReg {
     let polled = builder.local(8);
-    let ways = builder.multiply_by(args[1], 1 << 32);
-    let word = builder.add(args[0], ways);
-    builder.store(Width::Word, polled, 0, word);
+    builder.store(Width::Bits32, polled, 0, args[0]);
+    builder.store(Width::Bits32, polled, 4, args[1]);
     let one = builder.word(1);
     builder.system_call(SYS_POLL, &[polled, one, args[2]])
 }
