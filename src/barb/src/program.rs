@@ -72,6 +72,8 @@ pub struct Program {
     /// Equivalent body rewrites preserve recognition results.
     recognised: Derived<Recognised>,
     graph: Derived<OnceCell<Rc<Graph>>>,
+    /// The types that stand for lists of one length: see [`super::rows`].
+    pub(super) rows: Vec<TypeId>,
     floats_walked: bool,
     /// See [`super::Target::floats`].
     without_floats: bool,

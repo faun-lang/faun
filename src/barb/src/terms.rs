@@ -24,7 +24,34 @@ pub(super) struct TermArena {
     writing: Derived<Option<Line>>,
 }
 
+/// How much an arena held: see [`TermArena::rewind`].
+#[derive(Clone, Copy)]
+pub(super) struct TermMark {
+    exprs: usize,
+    atoms: usize,
+    bindings: usize,
+    arms: usize,
+}
+
 impl TermArena {
+    pub(super) const fn mark(&self) -> TermMark {
+        TermMark {
+            exprs: self.exprs.len(),
+            atoms: self.atoms.len(),
+            bindings: self.bindings.len(),
+            arms: self.arms.len(),
+        }
+    }
+
+    /// Drop every term written since `mark`, which nothing may still name.
+    pub(super) fn rewind(&mut self, mark: TermMark) {
+        self.exprs.truncate(mark.exprs);
+        self.atoms.truncate(mark.atoms);
+        self.bindings.truncate(mark.bindings);
+        self.arms.truncate(mark.arms);
+        self.lines.0.truncate(mark.exprs);
+    }
+
     /// Write what follows in place of what source wrote at `line`, or where
     /// that is unknown, in place of whatever was being written. Returns what
     /// to pass [`Self::resume`] afterwards.
