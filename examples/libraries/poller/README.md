@@ -21,8 +21,12 @@ access a program does not have, and needs a target with sockets.
   have events, and the program reads them. Closing a poller closes what it still
   owns. Anything else a target can watch belongs with windows, unless its bytes should
   take turns with the sockets'.
-- **One source receives on a connection while another sends.** A second of the same
-  kind fails with `Error(Busy)`, since the bytes of two would mix.
+- **One source receives on a connection while others send.** Each `Send` waits for the
+  one before, so a program can send whenever it has something. Their events come in
+  order, so it can count what still waits, and should where a client may be slow. Once
+  one fails, those after it are cancelled, as a part of it may have been sent. A second
+  `Receive` fails with `Error(Busy)`, since nothing says which of the two would have
+  what came.
 - **Closing a socket forgets what waits on it,** with no event, so a program can drop
   what it knows of a client at once. A source on one that is closed fails with
   `Error(Closed)`: an id counts the sockets its slot had before, so it never names the

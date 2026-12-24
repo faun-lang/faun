@@ -41,6 +41,10 @@ import polling {
   is_busy,
   id_in,
   wait_on,
+  wait_behind,
+  next_behind,
+  go_on,
+  forsaken,
   wait_again,
   with_deadline,
   finished,
@@ -298,9 +302,10 @@ begin : (Poller(c), Nat, Operation(c), U64) -> (Poller(c), Started)
 begin(Poller(tools, sockets, state), side, operation, deadline) -> (
   if !operation.is_possible(state) return
     (Poller(tools, sockets, notified(state, operation.ended(Closed))), Over)
-  if is_busy(state, side) return
+  if is_busy(state, side) & !operation.is_sending() return
     (Poller(tools, sockets, notified(state, operation.ended(Busy))), Over)
-  (waiting, started) = wait_on(state, side, operation, deadline)
+  (waiting, started) = if is_busy(state, side) then wait_behind(state, side, operation)
+    else wait_on(state, side, operation, deadline)
   (Poller(tools, sockets, waiting), started)
 )
 
@@ -354,6 +359,11 @@ Operation(c) : [
   is_possible(ReceivingDatagram(socket, _, _), state) -> is_open(state, socket)
   is_possible(ReadingInput(_, _, _), _) -> True
 
+  # Whether another of its kind waits for it to be over.
+  is_sending : Operation(c) -> Bool
+  is_sending(Sending(_, _, _, _)) -> True
+  is_sending(_) -> False
+
   # The event of an operation that ends before the system says anything of it.
   ended : (Operation(c), Cause) -> Event(c)
   ended(Accepting(listener, value), cause) -> Accepted(listener, cause is (
@@ -373,9 +383,8 @@ Operation(c) : [
   ), value)
   ended(Sending(stream, _, _, value), cause) -> Sent(stream, cause is (
     TimedOut then Error(TimedOut)
-    Cancelled then Error(Cancelled)
+    Cancelled | Busy then Error(Cancelled)
     Closed then Error(Closed)
-    Busy then Error(Busy)
   ), value)
   ended(ReceivingDatagram(socket, _, value), cause) ->
     DatagramReceived(socket, cause is (
@@ -457,26 +466,28 @@ performed!(
 ) -> (
   left = unsent(pieces, 0)
   if left.is_empty() return
-    Fired(over(Poller(tools, sockets, state), side), Sent(stream, Ok({}), value))
+    Fired(sent!(Poller(tools, sockets, state), side), Sent(stream, Ok({}), value))
   (socket, others) = sockets.replace(stream.slot(), Vacant)
   written = socket.write_some_pieces!(left)
   poller = Poller(tools, put!(others, stream.slot(), socket), state)
   written is (
-    Ok(0) then Fired(over(poller, side), Sent(stream, Error(Stalled), value))
+    Ok(0) then Fired(unsendable(poller, side), Sent(stream, Error(Stalled), value))
     Ok(count) then (
       rest = unsent(left, count)
-      if rest.is_empty() return Fired(over(poller, side), Sent(stream, Ok({}), value))
+      if rest.is_empty() return Fired(sent!(poller, side), Sent(stream, Ok({}), value))
       deadline = deadline!(poller, within)
       further(poller, side, Sending(stream, rest, within, value), deadline).wait!()
     )
     Error(WouldWait) then waited!(poller, side, Sending(stream, left, within, value))
-    Error(Reset) then Fired(over(poller, side), Sent(stream, Error(Reset), value))
+    Error(Reset) then Fired(unsendable(poller, side), Sent(stream, Error(Reset), value))
     Error(BrokenPipe) then
-      Fired(over(poller, side), Sent(stream, Error(BrokenPipe), value))
-    Error(TimedOut) then Fired(over(poller, side), Sent(stream, Error(TimedOut), value))
-    Error(Stalled) then Fired(over(poller, side), Sent(stream, Error(Stalled), value))
+      Fired(unsendable(poller, side), Sent(stream, Error(BrokenPipe), value))
+    Error(TimedOut) then
+      Fired(unsendable(poller, side), Sent(stream, Error(TimedOut), value))
+    Error(Stalled) then
+      Fired(unsendable(poller, side), Sent(stream, Error(Stalled), value))
     Error(Other(code)) then
-      Fired(over(poller, side), Sent(stream, Error(Other(code)), value))
+      Fired(unsendable(poller, side), Sent(stream, Error(Other(code)), value))
   )
 )
 performed!(
@@ -517,6 +528,23 @@ largest_read = 65536
 over : (Poller(c), Nat) -> Poller(c)
 over(Poller(tools, sockets, state), side) ->
   Poller(tools, sockets, finished(state, side))
+
+# Starts the next send after one that is over.
+sent! : (Poller(c), Nat) => Poller(c)
+sent!(Poller(tools, sockets, state), side) ->
+  next_behind(finished(state, side), side) is (
+    (Ok((serial, Sending(stream, pieces, within, value))), next) then (
+      operation = Sending(stream, pieces, within, value)
+      deadline = elapsed!(tools, within)
+      Poller(tools, sockets, go_on(next, side, (serial, operation), deadline))
+    )
+    (_, next) then Poller(tools, sockets, next)
+  )
+
+# Gives up on the sends after one that failed, which may have sent a part.
+unsendable : (Poller(c), Nat) -> Poller(c)
+unsendable(Poller(tools, sockets, state), side) ->
+  Poller(tools, sockets, forsaken(finished(state, side), side))
 
 drained : (Poller(c), Nat) -> Poller(c)
 drained(Poller(tools, sockets, state), side) ->

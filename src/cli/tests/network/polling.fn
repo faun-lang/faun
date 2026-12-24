@@ -21,6 +21,7 @@ main!(host) -> (
   shown!(host, "cancelled", |known, poller| connected!(known, poller, cancelled!))
   shown!(host, "both ways", |known, poller| connected!(known, poller, both_ways!))
   shown!(host, "closed", |known, poller| connected!(known, poller, closed!))
+  shown!(host, "in turn", |known, poller| connected!(known, poller, in_turn!))
   shown!(host, "input", input!)
   host.exit!(0)
 )
@@ -267,6 +268,19 @@ closed!(poller, client, server) -> (
     )),
     "${said}${address};",
   )))
+)
+
+# Sends on one stream take turns. Once one fails, those after it are cancelled.
+in_turn! : (Scene, Id(TcpStream), Id(TcpStream)) => (Scene, Str)
+in_turn!(poller, client, server) -> (
+  brief = Duration.of_milliseconds(20)
+  next!(next!(next!(next!((
+    poller.add!(Send({stream: client, pieces: [[1]], within: second}, "first"))
+      .add!(Send({stream: client, pieces: [[2]], within: second}, "second"))
+      .add!(Send({stream: server, pieces: [message, message], within: brief}, "long"))
+      .add!(Send({stream: server, pieces: [[3]], within: brief}, "after")),
+    "",
+  )))))
 )
 
 # Each end sends more than the system keeps while it receives as much, which
