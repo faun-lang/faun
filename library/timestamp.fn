@@ -80,6 +80,27 @@ Timestamp : [Timestamp(Int)].(
   expect Timestamp.of_unix_milliseconds(-500).subsecond_nanoseconds() == 500000000
   expect Timestamp.of_unix_milliseconds(1500).subsecond_nanoseconds() == 500000000
 
+  # Parses a moment written as RFC 3339, with any offset from UTC.
+  #
+  # Accepts `T` and `Z` in either case and up to nine decimals of a second.
+  # Returns `Error(Malformed)` for other text, a date or time that does not
+  # exist, and the leap second `23:59:60`, which a `Timestamp` cannot tell
+  # from the second after it.
+  from_rfc3339 : Str -> Result(Timestamp, [Malformed])
+  from_rfc3339(text) -> (
+    bytes = text.to_utf8()
+    bytes.get(10) is Ok('T' | 't') else return Error(Malformed)
+    days = read_date(bytes.keep(10))?
+    seconds = read_time(bytes.slice(11, 8))?
+    {nanoseconds, zone} = read_fraction(bytes.drop(19))?
+    from_utc = read_offset(zone)?
+    Ok(Timestamp((days * 86400 + seconds - from_utc) * 1000000000 + nanoseconds))
+  )
+  expect Timestamp.from_rfc3339("1970-01-01T00:00:02Z")
+    == Ok(Timestamp.of_unix_seconds(2))
+  expect Timestamp.from_rfc3339("1970-01-01T02:00:00+02:00") == Ok(Timestamp.unix_epoch)
+  expect Timestamp.from_rfc3339("2025-02-30T00:00:00Z") == Error(Malformed)
+
   # Formats the moment in UTC with only the fractional digits needed.
   #
   # Years 0000 through 9999 follow RFC 3339. Earlier years have a minus
@@ -126,6 +147,108 @@ civil(days) -> (
   year = era * 400 + Int.of_nat(year_of_era) + (month <= 2).to_int()
   (year, month, day)
 )
+
+# The days from 1970-01-01 to a date such as `2000-02-29`.
+read_date : List(U8) -> Result(Int, [Malformed])
+read_date([*year_digits, '-', m1, m2, '-', d1, d2]) if year_digits.size() == 4 then (
+  year = digits_to_nat(year_digits)?
+  month = digits_to_nat([m1, m2])?
+  day = digits_to_nat([d1, d2])?
+  month is 1..12 & day >= 1 & day <= days_in_month(year, month)
+    else return Error(Malformed)
+  Ok(days_of_date(year, month, day))
+)
+read_date(_) -> Error(Malformed)
+expect ["2024-02-29", "2000-02-29", "2023-12-31"].all(|text|
+  read_date(text.to_utf8()).is_ok()
+)
+expect [
+  "2023-02-29", "1900-02-29", "2024-04-31", "2024-00-01", "2024-13-01", "2024-01-00"
+].all(|text| read_date(text.to_utf8()) == Error(Malformed))
+
+# The inverse of `civil`, by Hinnant's `days_from_civil`.
+days_of_date : (Nat, Nat, Nat) -> Int
+days_of_date(year, month, day) -> (
+  shifted_year = Int.of_nat(year) - (month <= 2).to_int()
+  year_of_era = (shifted_year % 400).abs()
+  of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
+  of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + of_year
+  shifted_year / 400 * 146097 + Int.of_nat(of_era) - 719468
+)
+expect [-719528, -1, 0, 58, 59, 11016, 11017, 2932896].all(|days| (
+  (year, month, day) = civil(days)
+  days_of_date(year.abs(), month, day) == days
+))
+
+days_in_month : (Nat, Nat) -> Nat
+days_in_month(year, 2) -> if is_leap(year) then 29 else 28
+days_in_month(_, 4 | 6 | 9 | 11) -> 30
+days_in_month(_, _) -> 31
+
+is_leap : Nat -> Bool
+is_leap(year) -> (year % 4 == 0 & year % 100 != 0) | year % 400 == 0
+
+# The seconds from midnight to a time such as `23:59:59`.
+read_time : List(U8) -> Result(Int, [Malformed])
+read_time([h1, h2, ':', m1, m2, ':', s1, s2]) -> (
+  hour = digits_to_nat([h1, h2])?
+  minute = digits_to_nat([m1, m2])?
+  second = digits_to_nat([s1, s2])?
+  hour < 24 & minute < 60 & second < 60 else return Error(Malformed)
+  Ok(Int.of_nat((hour * 60 + minute) * 60 + second))
+)
+read_time(_) -> Error(Malformed)
+
+digits_to_nat : List(U8) -> Result(Nat, [Malformed])
+digits_to_nat(digits)
+  if digits.all(.is_ascii_digit()) then
+    Ok(digits.fold(0, |number, digit| number * 10 + digit.to_nat() - 48))
+  else Error(Malformed)
+
+# The decimals of a second, if there are any, and the zone after them.
+read_fraction : List(U8) -> Result({nanoseconds: Int, zone: List(U8)}, [Malformed])
+read_fraction(['.', *rest]) -> (
+  digits = rest.keep_while(.is_ascii_digit())
+  digits.size() is 1..9 else return Error(Malformed)
+  Ok({
+    nanoseconds: Int.of_nat(digits_to_nat(digits)? * 10.pow(9 - digits.size())),
+    zone: rest.drop(digits.size()),
+  })
+)
+read_fraction(zone) -> Ok({nanoseconds: 0, zone})
+
+# The seconds a zone's clocks are ahead of UTC.
+read_offset : List(U8) -> Result(Int, [Malformed])
+read_offset(['Z' | 'z']) -> Ok(Int.zero)
+read_offset(['+', *time]) -> read_time(time.concat(":00".to_utf8()))
+read_offset(['-', *time]) -> read_time(time.concat(":00".to_utf8())).map(Int.neg)
+read_offset(_) -> Error(Malformed)
+
+expect [
+  -62167219200000, -250, 0, 1500, 951782400000, 1764687845001, 253402300799999
+].all(|count| (
+  at = Timestamp.of_unix_milliseconds(count)
+  Timestamp.from_rfc3339(at.to_rfc3339()) == Ok(at)
+))
+expect Timestamp.from_rfc3339("1969-12-31t19:00:00.000000001-05:00")
+  == Ok(Timestamp.of_unix_nanoseconds(1))
+expect [
+  "",
+  "2025-01-01",
+  "2025-01-01T00:00:00",
+  "2025-01-01 00:00:00Z",
+  "2025-01-01T00:00:00.Z",
+  "2025-01-01T00:00:00.1234567891Z",
+  "2025-01-01T24:00:00Z",
+  "2025-01-01T00:60:00Z",
+  "2016-12-31T23:59:60Z",
+  "2025-01-01T00:00:00+0200",
+  "2025-01-01T00:00:00+24:00",
+  "2025-01-01T00:00:00-+2:00",
+  "2025-01-01T00:00:00--02:00",
+  "2025-01-01T00:00:00ZZ",
+  "+025-01-01T00:00:00Z",
+].all(|text| Timestamp.from_rfc3339(text) == Error(Malformed))
 
 # `n` led by zeros to `width` digits, after a `-` where it is negative.
 padded : (Int, Nat) -> Str
