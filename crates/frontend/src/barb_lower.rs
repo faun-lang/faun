@@ -280,6 +280,9 @@ impl<'a> Bindings<'a> {
                 let location = self.cx.location(site.module, site.span);
                 output.note_definition(id, &source_path(&location), location.line);
             }
+            if self.cx.library.contains(&function.site.module) {
+                output.set_in_library(id);
+            }
             if let p::Definition::External(provider) = function.definition {
                 let provider = self.cx.symbols.text(provider);
                 output.set_external_symbol(id, provider);

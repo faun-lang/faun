@@ -45,8 +45,14 @@ matches and whose fields go unread. In `xs.map(f).any(test)`, `f` may never
 run on the elements after the one that settles the result, so a hang there
 holds nothing back. Do not rely on either outcome.
 
-A hang may also come earlier than it is written, in a
-[constant](#constants) that only another path reads.
+A hang may also come earlier than it is written:
+
+- **Before the end of the read it follows.** Pure work on the lines that
+  `read_lines!` returns may be done while they are read. A line whose work
+  never ends, or runs out of stack, may then stop the program before an error
+  further down the input is reported. Work is never done early past any other
+  effect, so a line already printed is out.
+- **In a [constant](#constants)** that only another path reads.
 
 ## What the compiler may assume
 
@@ -58,7 +64,7 @@ A hang may also come earlier than it is written, in a
   out where nothing needs it.
 - **Pure work may not move past a condition that guards it.** In
   `if n > 0 then f(n - 1)`, the condition is what makes `f` end. Nor may it
-  move ahead of an effect it follows.
+  move ahead of an effect it follows, but for the one read above.
 - **It never assumes that a loop ends** because it has no effects, as C++
   does. That would let the code after an endless loop run.
 

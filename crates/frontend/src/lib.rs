@@ -397,6 +397,7 @@ fn resolve_after(
         module_sources: loaded.modules.iter().map(|module| module.source).collect(),
         package: loaded.package,
         target: loaded.target,
+        library: loaded.library,
         prelude,
         host: Some(host),
         warnings,

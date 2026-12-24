@@ -22,6 +22,8 @@ pub struct Context {
     pub package: Vec<ModuleId>,
     /// Only the target's package can declare what the target provides.
     pub target: Vec<ModuleId>,
+    /// The modules of the standard package and of those the host is made of.
+    pub library: Vec<ModuleId>,
     pub prelude: PreludeIds,
     /// The host is absent while checking the standard package alone.
     pub host: Option<HostIds>,

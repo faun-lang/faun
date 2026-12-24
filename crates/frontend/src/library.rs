@@ -209,12 +209,13 @@ impl Library {
             host.note_start(&program);
         }
         let module_sources = modules.iter().map(|module| module.source).collect();
-        let package = modules.iter().map(|module| module.id).collect();
+        let package: Vec<_> = modules.iter().map(|module| module.id).collect();
         let cx = Context {
             sources: std::mem::take(&mut loader.sources),
             symbols: std::mem::take(&mut loader.symbols),
             sites: std::mem::take(&mut names.sites),
             module_sources,
+            library: package.clone(),
             package,
             target: target.unwrap_or_default(),
             prelude,

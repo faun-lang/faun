@@ -246,6 +246,8 @@ pub struct Function {
     pub(super) parameters: Range,
     pub result: TypeId,
     pub definition: Definition,
+    /// Whether the standard package or the target's defines it.
+    pub(super) in_library: bool,
     pub variant: Option<std::rc::Rc<Variant>>,
     /// The IEEE 754 operation its body computes, where its code is the
     /// standard's routine for one: see `floats::recognise`.

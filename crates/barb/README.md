@@ -64,8 +64,8 @@ and tidy up. [Ranges](../../docs/ranges.md) are read at the end.
 What a program gains:
 
 - **A list built by one walk and read once by another is never built.** Nor
-  is a list reversed and read once, one read only by position and length, or
-  a literal that is only compared.
+  are lines read and folded once, a list reversed and read once, one read only
+  by position and length, or a literal that is only compared.
 - **A fold stops** when its result can no longer change, in three shapes:
   the step matches the state first and returns it unchanged; a chain of `&`
   or `|` starts with the state; or a test that ignores the state returns the

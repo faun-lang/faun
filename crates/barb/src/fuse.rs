@@ -5,6 +5,7 @@
 //! early, so it requires purity on both sides.
 
 pub(super) mod branches;
+pub(super) mod carried;
 mod segments;
 mod together;
 

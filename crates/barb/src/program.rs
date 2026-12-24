@@ -683,6 +683,7 @@ impl Program {
             parameters,
             result,
             definition: super::Definition::External { symbol: name },
+            in_library: false,
             float: None,
             truncation: None,
             variant: None,
@@ -741,6 +742,11 @@ impl Program {
             panic!("only an external declaration can name a provider");
         };
         *symbol = name;
+    }
+
+    /// Note that the standard package or the target's defines a function.
+    pub fn set_in_library(&mut self, id: FnId) {
+        self.functions[id].in_library = true;
     }
 
     /// A valid program must have an entry.
