@@ -1,0 +1,100 @@
+# Four things at once: clients on a port, lines typed here, a check every
+# five seconds of whether another server responds, and Ctrl-C. Each client is sent
+# every line typed and every change of the server.
+#
+#     faun run examples/tasks/relay.fn -- 8080 9090
+
+import faun.host {
+  Host, Address, Ip, TcpStream, Shared, both!, first!, each_at_once!, with_shared!
+}
+import news {News}
+
+main!(host) -> (
+  args = host.args!()
+  host.listeners.open!(at_port(args, 1, 8080)) is Ok(listener) else return host.exit!(1)
+  _ = with_shared!(News.empty, |news|
+    first!(
+      |_| host.stop_requests.wait!(),
+      |_| both!(
+        |_| Error(each_at_once!(1000, |_| listener.accept!(), |client|
+          serve!(host, news, client)
+        )),
+        |_| both!(
+          |_| relay_typed!(host, news),
+          |_| watch!(host, news, at_port(args, 2, 9090), False),
+        ),
+      ).map(|_| {}),
+    )
+  )
+  _ = listener.close!()
+  host.exit!(0)
+)
+
+at_port : (List(List(U8)), Nat, U16) -> Address
+at_port(args, at, other) ->
+  {ip: Ip.loopback, port: U16.from_utf8(args.get(at).ok_or([])).ok_or(other)}
+
+second : Duration
+second = Duration.of_seconds(1)
+
+# Sends the client the news until it leaves or falls behind.
+serve! : (Host, Shared(News), TcpStream) => {}
+serve!(host, news, client) -> (
+  _ = first!(
+    |_| until_end!(client),
+    |_| send_from!(host, news, client, news.read!(News.end)),
+  )
+  _ = client.close!()
+  {}
+)
+
+until_end! : TcpStream => Result({}, _)
+until_end!(client) -> client.read_some!(4096)? is (
+  Data(_) then until_end!(client)
+  End then Ok({})
+)
+
+send_from! : (Host, Shared(News), TcpStream, Nat) => Result({}, _)
+send_from!(host, news, client, seen) -> (
+  lines = news.read_when!(|news| news.after(seen))?
+  host.monotonic_clock.within!(second, |_| client.write_pieces!(lines))?
+  send_from!(host, news, client, seen + lines.size())
+)
+
+relay_typed! : (Host, Shared(News)) => Result({}, _)
+relay_typed!(host, news) -> host.stdin.read_some!(4096)? is (
+  Data(line) then (
+    news.change!(|news| (news.add(line), {}))
+    relay_typed!(host, news)
+  )
+  End then Ok({})
+)
+
+watch! : (Host, Shared(News), Address, Bool) => Result({}, _)
+watch!(host, news, server, was_up) -> (
+  checked = check!(host, server)
+  if checked is Error(Stopped) return Error(Stopped)
+  is_up = checked.is_ok()
+  line = if is_up then "up\n" else "down\n"
+  if is_up != was_up then news.change!(|news| (news.add(line.to_utf8()), {})) else {}
+  host.monotonic_clock.sleep!(Duration.of_seconds(5))?
+  watch!(host, news, server, is_up)
+)
+
+# Connects, asks and hears.
+check! : (Host, Address) => Result({}, _)
+check!(host, address) -> (
+  server = host.connections.open!(address, second)?
+  heard = ask!(host, server)
+  _ = server.close!()
+  heard
+)
+
+ask! : (Host, TcpStream) => Result({}, _)
+ask!(host, server) -> (
+  host.monotonic_clock.within!(second, |_| server.write!("ping\n".to_utf8()))?
+  host.monotonic_clock.within!(second, |_| server.read_some!(64))? is (
+    Data(_) then Ok({})
+    End then Error(NoAnswer)
+  )
+)
