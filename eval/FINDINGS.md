@@ -244,6 +244,15 @@ no longer computes those.
   ordinary case, ran 7% more in 19% more memory: a link is a block of its own
   where a buffer adds one word. It took 325 lines. Passing the list in fewer
   words would help all of them.
+- **Passing lists in fewer than three words.** Not built. Estimates over the
+  81 benchmarks, from a script's classification of `faun emit machine`: of
+  262 list parameters 125 already pass two words, since their start is always
+  0; 84 are only read, or read and returned, and could be a pointer and a
+  length; 53 are written or stored. That form would take away 0.07 words per
+  100 instructions, and 1.7 in parser-combinators, the most. A pointer and a
+  length for lists with one owner that are never taken apart from the front
+  takes none away: those pass two words already. The length cannot be read
+  back from the buffer, which lists of different lengths share.
 
 ## The 6502
 
