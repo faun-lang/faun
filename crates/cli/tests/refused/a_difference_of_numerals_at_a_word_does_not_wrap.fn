@@ -1,0 +1,4 @@
+last : U8
+last = 0 - 1
+
+main!(host) -> host.exit!(last)

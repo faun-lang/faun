@@ -1,6 +1,6 @@
 //! Attach inference decisions to typed HIR before releasing resolved syntax.
 
-use rustc_hash::FxHashSet as HashSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{Facts, Ty, View};
 use crate::ast::{BinaryOp, Span};
@@ -32,11 +32,14 @@ pub(super) fn finish(
         })
         .collect();
     let narrowed = std::mem::take(&mut facts.narrowed);
+    let deciding_uses = std::mem::take(&mut facts.deciding_uses);
     let mut elaborator = Elaborator {
         facts,
         prelude,
         sites: &mut cx.sites,
         printed_enums,
+        arithmetic: HashMap::default(),
+        value: None,
         dbg_shown: cx.host.as_ref().and_then(|host| host.dbg_shown),
         source: "",
     };
@@ -49,6 +52,8 @@ pub(super) fn finish(
         .into_iter()
         .map(|function| {
             elaborator.source = source(function.module);
+            let is_value = matches!(&function.clauses[..], [only] if only.patterns.is_empty());
+            elaborator.value = is_value.then_some(function.name);
             let span = function.clauses.first().map_or_else(
                 || {
                     function
@@ -94,6 +99,8 @@ pub(super) fn finish(
         data: program.data,
         members,
         narrowed,
+        arithmetic: elaborator.arithmetic,
+        deciding_uses,
     }
 }
 
@@ -103,6 +110,9 @@ struct Elaborator<'a> {
     sites: &'a mut h::Sites,
     /// Types whose constructors have no fields, and which have an `inspect`.
     printed_enums: HashSet<Symbol>,
+    arithmetic: HashMap<h::SiteId, t::Arithmetic>,
+    /// The top-level value being elaborated.
+    value: Option<Symbol>,
     dbg_shown: Option<Symbol>,
     /// The text of the module being elaborated.
     source: &'a str,
@@ -209,6 +219,19 @@ impl Elaborator<'_> {
             || prelude.words.iter().any(|word| word.ty == name)
             || prelude.floats.iter().any(|float| float.ty == name)
             || self.printed_enums.contains(&name)
+    }
+
+    /// Whether `side` has the form of a plain number: a numeral, arithmetic
+    /// between plain numbers, or the name of a top-level value.
+    fn may_be_plain(&self, side: &t::Expr) -> bool {
+        match &side.kind {
+            t::ExprKind::Literal(_) | t::ExprKind::Numeral(_) => true,
+            t::ExprKind::Block(body) => body.bindings.is_empty() && self.may_be_plain(&body.result),
+            t::ExprKind::Call(head, arguments) => {
+                arguments.is_empty() && matches!(head.kind, t::ExprKind::Function(_))
+            }
+            _ => self.arithmetic.contains_key(&side.site),
+        }
     }
 
     const fn generated(&mut self, span: Span, ty: Ty, kind: t::ExprKind) -> t::Expr {
@@ -379,6 +402,13 @@ impl Elaborator<'_> {
                 h::ExprKind::Binary(operator, left, right) => {
                     let target = self.target(site, MemberAccess::Call);
                     let arguments = vec![self.expr(*left), self.expr(*right)];
+                    if let Some(operator) = arithmetic_operator(operator)
+                        && arguments.iter().all(|side| self.may_be_plain(side))
+                    {
+                        let value = self.value;
+                        let arithmetic = t::Arithmetic { operator, value };
+                        self.arithmetic.insert(site, arithmetic);
+                    }
                     let call = t::ExprKind::Method(target, arguments);
                     let view = match operator {
                         BinaryOp::Less => Some((self.prelude.order, self.prelude.order_lt)),
@@ -404,5 +434,14 @@ impl Elaborator<'_> {
             ty,
             kind,
         }
+    }
+}
+
+const fn arithmetic_operator(operator: BinaryOp) -> Option<t::ArithmeticOperator> {
+    match operator {
+        BinaryOp::Add => Some(t::ArithmeticOperator::Add),
+        BinaryOp::Subtract => Some(t::ArithmeticOperator::Subtract),
+        BinaryOp::Multiply => Some(t::ArithmeticOperator::Multiply),
+        _ => None,
     }
 }

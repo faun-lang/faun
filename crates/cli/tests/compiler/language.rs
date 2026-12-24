@@ -105,6 +105,26 @@ const RUNNING: &[Program] = &[
         expected: 53,
     },
     Program {
+        name: "arithmetic between numerals is exact, and wraps with a value the program computes",
+        source: "row = 40
+         page = row * 5
+         chunk = 64 * 1024
+         below : Int
+         below = 1 - 3 + 4
+         top : U8
+         top = 200 + 55
+         main!(host) -> (
+           args = host.args!()
+           x = U16.wrap(args.size() + 63)
+           wrapped = x * 1024
+           stopped = args.size() - 3
+           low = U8.wrap(args.size()) - 2
+           host.exit!(if wrapped == 0 & stopped == 0 & low == top & chunk == 65536 & below == 2 & U16.wrap(chunk) == 0
+             then page else 1)
+         )",
+        expected: 200,
+    },
+    Program {
         name: "a list built with elements and lists after its rest joins them in order",
         source: "main!(host) -> (
            args = host.args!()

@@ -2,7 +2,7 @@
 
 | Type                      | Is                             | Overflow                 |
 | ------------------------- | ------------------------------ | ------------------------ |
-| `Nat`                     | a natural of any size          | none, and `3 - 5` is `0` |
+| `Nat`                     | a natural of any size          | none, and stops at zero  |
 | `Int`                     | an integer of any size         | none                     |
 | `U8`, `U16`, `U32`, `U64` | integers modulo `2^k`          | wraps                    |
 | `F32`, `F64`              | IEEE 754 binary32 and binary64 | an infinity              |
@@ -19,6 +19,12 @@ definition and not how it runs, since the compiler recognizes arithmetic
 
 - **Context decides an integer's type,** and otherwise it is a `Nat`, or an
   `Int` if negated. It must fit: `300` at a `U8` is an error.
+- **Arithmetic between numerals is exact,** or it is an error: `+`, `-` and
+  `*` where both sides are numerals, such arithmetic, or a definition without
+  parameters that is one. Each step must fit the type, so `1 - 3 + 4` is an
+  error at a `Nat` and `2` at an `Int`. A use elsewhere may decide the type of
+  `chunk = 64 * 1024`, and never its value. To wrap, write
+  `U16.wrap(64 * 1024)`.
 - **A numeral with a point or an exponent is a float.** It rounds to the
   nearest `F64` or, where context requires it, `F32`, with ties to even.
   For example, `1e-4` at an `F64` means `F64.round_of_decimal(1, 4)`.
@@ -43,8 +49,8 @@ byte first. The target's byte order has no effect.
 
 | Expression         | Result            | Rule                                     |
 | ------------------ | ----------------- | ---------------------------------------- |
-| `3 - 5`            | `0`               | a `Nat` stops at zero                    |
-| `3.checked_sub(5)` | `Error(Negative)` | the checked form                         |
+| `n - 5`            | `0`               | a `Nat` stops at zero: here `n` is `3`   |
+| `n.checked_sub(5)` | `Error(Negative)` | the checked form                         |
 | `7 / 0`, `7 % 0`   | `0`, `7`          | for every integer type                   |
 | `-7 / 3`, `-7 % 3` | `-3`, `2`         | Euclidean: a remainder is never negative |
 | `U8.wrap(3) - 5`   | `254`             | words wrap                               |
@@ -92,6 +98,9 @@ expect 0.125.to_fixed(2) == "0.12"
 - **Why does subtraction stop at zero?** It must return a `Nat`. An `Int`
   would change the type of every countdown, and a `Result` would put a `?` on
   each. The cost is a silent `0` where the operands were swapped.
+- **Why must arithmetic between numerals be exact?** Nothing in it depends on
+  a run, so a wrapped or stopped result is a mistake that can be reported. A
+  type decided in another package would otherwise change a constant.
 - **Why is division by zero zero?** There are no panics, and zero keeps the
   identity above. The compiler may also drop or move a division. The cost is
   a plausible number where there was a mistake, so test the divisor.

@@ -1,0 +1,4 @@
+_applied : (U8 -> U8) -> U8
+_applied(step) -> step(16 * 16)
+
+main!(host) -> host.exit!(0)

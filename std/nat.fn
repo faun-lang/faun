@@ -98,7 +98,7 @@ Nat : [Zero, Succ(Nat)].(
   sub(m, 0) -> m
   sub(Succ(m), Succ(n)) -> m - n
   expect 5 - 3 == 2
-  expect 3 - 5 == 0
+  expect "abc".size() - 5 == 0
 
   # Subtracts the second natural from the first, or returns `Error(Negative)` when
   # the second is larger.

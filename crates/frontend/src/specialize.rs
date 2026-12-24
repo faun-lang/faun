@@ -14,7 +14,7 @@ use crate::literal::{IntegerLiteral, Notation, Sign};
 use rustc_hash::FxHashMap as HashMap;
 use std::rc::Rc;
 
-use num_bigint::BigUint;
+use num_bigint::{BigInt, BigUint};
 
 use crate::ast::Span;
 use crate::blessed::NumeralType;
@@ -538,6 +538,7 @@ pub(crate) fn monomorphize_package(
 ) -> Result<Program, PassError> {
     let mut specializer = Specializer::new(program, cx);
     specializer.check_numerals(&program.narrowed)?;
+    specializer.check_arithmetic(&program.functions)?;
     let entry = entry
         .map(|entry| specializer.entry_key(specializer.definitions[&entry]))
         .transpose()?;
@@ -552,6 +553,38 @@ impl Specializer<'_> {
             if self.package.contains(&written.module) {
                 let ty = Type::named(written.ty, Vec::new());
                 self.literal(written.module, written.span, &written.numeral, ty)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Check arithmetic in definitions that specialization may never reach. A
+    /// generic one is checked at each type it is used at.
+    fn check_arithmetic(&mut self, functions: &[t::Function]) -> Result<(), PassError> {
+        let written = functions.iter().filter(|function| {
+            self.package.contains(&function.module) && function.scheme.variables.is_empty()
+        });
+        for function in written {
+            let t::Definition::Body(clauses) = &function.definition else {
+                continue;
+            };
+            let mut arithmetic = Vec::new();
+            for expression in clauses.iter().flat_map(t::Clause::exprs) {
+                expression.for_each_within(&mut |inner| {
+                    if self.arithmetic.contains_key(&inner.site) {
+                        arithmetic.push(inner);
+                    }
+                });
+            }
+            for expression in arithmetic {
+                let at = ModuleSite {
+                    module: function.module,
+                    span: expression.span,
+                };
+                let ty = self
+                    .site_type(&expression.ty, &HashMap::default())
+                    .map_err(|defect| defect.at(at))?;
+                self.plain_number(function.module, expression, ty)?;
             }
         }
         Ok(())
@@ -654,8 +687,14 @@ struct Specializer<'a> {
     /// The result of the function or lambda being specialized, which an
     /// early `Error` from `?` is given at.
     answer: Option<Type>,
+    arithmetic: &'a HashMap<h::SiteId, t::Arithmetic>,
+    deciding_uses: &'a HashMap<Symbol, ModuleSite>,
+    /// The number each top-level value is, at the type it was asked at, if a
+    /// plain one.
+    plain_values: HashMap<(Symbol, Type), Option<BigInt>>,
 }
 
+mod exact;
 mod expressions;
 mod members;
 mod numeral_types;

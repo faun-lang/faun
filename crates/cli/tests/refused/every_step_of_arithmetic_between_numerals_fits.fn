@@ -1,0 +1,4 @@
+total : Nat
+total = 1 - 3 + 4
+
+main!(host) -> host.exit!(U8.wrap(total))

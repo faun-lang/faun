@@ -1,14 +1,14 @@
 use super::{
-    Advised, Conversion, Defect, Expr, ExprKind, FunctionKey, HashMap, Instance, IntegerLiteral,
-    LiteralExpr, LocateDefect, ModuleId, ModuleSite, Narrowed, Notation, NumeralType, PassError,
-    Signature, Specializer, Symbol, Type, TypeKind, View, defect, match_signature, match_type,
-    scheme_result, substitute_type, t,
+    Advised, BigUint, Conversion, Defect, Expr, ExprKind, FunctionKey, HashMap, Instance,
+    IntegerLiteral, LiteralExpr, LocateDefect, ModuleId, ModuleSite, Narrowed, Notation,
+    NumeralType, PassError, Signature, Specializer, Symbol, Type, TypeKind, View, defect,
+    match_signature, match_type, scheme_result, substitute_type, t,
 };
 use crate::diagnostic::with_article;
 
 use crate::check::{DECIMAL_NOTE, NUMERAL_NOTE};
 
-impl Specializer<'_> {
+impl<'a> Specializer<'a> {
     /// A numeral at its type here: elaborated by checking where that type
     /// was known there, and here where it was generic.
     pub(super) fn numeral(
@@ -55,26 +55,7 @@ impl Specializer<'_> {
         numeral: IntegerLiteral,
         ty: Type,
     ) -> Result<Expr, PassError> {
-        let kind = match ty.kind() {
-            TypeKind::Named(name, arguments)
-                if arguments.is_empty() && *name == self.prelude.nat =>
-            {
-                Some(NumeralType::Nat)
-            }
-            TypeKind::Named(name, arguments)
-                if arguments.is_empty() && *name == self.prelude.int =>
-            {
-                Some(NumeralType::Int)
-            }
-            TypeKind::Named(name, arguments) if arguments.is_empty() => self
-                .prelude
-                .words
-                .iter()
-                .find(|word| word.ty == *name)
-                .map(NumeralType::Word),
-            _ => None,
-        }
-        .ok_or_else(|| {
+        let kind = self.numeral_type(ty).ok_or_else(|| {
             self.not_numeric(ModuleSite { module, span }, ty)
                 .note(NUMERAL_NOTE)
         })?;
@@ -85,6 +66,21 @@ impl Specializer<'_> {
         let literal = crate::blessed::numeral(numeral, kind, self.prelude)
             .map_err(|failure| failure.at(module, span))?;
         self.literal(module, span, &literal, ty)
+    }
+
+    pub(super) fn numeral_type(&self, ty: Type) -> Option<NumeralType<'a>> {
+        let TypeKind::Named(name, arguments) = ty.kind() else {
+            return None;
+        };
+        match *name {
+            _ if !arguments.is_empty() => None,
+            name if name == self.prelude.nat => Some(NumeralType::Nat),
+            name if name == self.prelude.int => Some(NumeralType::Int),
+            name => {
+                let word = self.prelude.words.iter().find(|word| word.ty == name);
+                word.map(NumeralType::Word)
+            }
+        }
     }
 
     fn not_numeric(&self, ModuleSite { module, span }: ModuleSite, ty: Type) -> PassError {
@@ -259,18 +255,45 @@ impl Specializer<'_> {
         &self,
         module: ModuleId,
         span: crate::ast::Span,
-        Conversion {
-            from_nat,
-            written,
-            notation,
-        }: Conversion<'_>,
+        conversion: Conversion<'_>,
         expected: Type,
     ) -> Result<LiteralExpr, PassError> {
         let site = ModuleSite { module, span };
-        let name = match expected.kind() {
+        let Conversion {
+            from_nat,
+            written,
+            notation,
+        } = conversion;
+        match self.converted(site, from_nat, written, expected)? {
+            Narrowed::Value(value) => Ok(value),
+            Narrowed::Rejected(result) => {
+                let failure = crate::blessed::LiteralElaborationError::TooLarge {
+                    written: written.clone(),
+                    notation,
+                    name: self.type_name(expected),
+                    result,
+                };
+                Err(failure.at(module, span))
+            }
+        }
+    }
+
+    pub(super) fn type_name(&self, ty: Type) -> String {
+        match ty.kind() {
             TypeKind::Named(name, _) => self.symbols.spelling(*name).to_owned(),
             _ => "its type".to_owned(),
-        };
+        }
+    }
+
+    /// What `from_nat` answers for `written` at `expected`.
+    pub(super) fn converted(
+        &self,
+        site: ModuleSite,
+        from_nat: Symbol,
+        written: &BigUint,
+        expected: Type,
+    ) -> Result<Narrowed, PassError> {
+        let name = self.type_name(expected);
         let scheme = self
             .definitions
             .get(&from_nat)
@@ -295,21 +318,7 @@ impl Specializer<'_> {
             instance: Instance::Written,
         };
         let member_name = format!("{name}.from_nat");
-        match self
-            .narrowings
-            .evaluate(&key, &member_name, written, site)?
-        {
-            Narrowed::Value(value) => Ok(value),
-            Narrowed::Rejected(rejected_value) => {
-                let failure = crate::blessed::LiteralElaborationError::TooLarge {
-                    written: written.clone(),
-                    notation,
-                    name,
-                    result: rejected_value,
-                };
-                Err(failure.at(module, span))
-            }
-        }
+        self.narrowings.evaluate(&key, &member_name, written, site)
     }
 
     pub(super) fn constructor_fields(

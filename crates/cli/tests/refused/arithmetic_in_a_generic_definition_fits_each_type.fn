@@ -1,0 +1,3 @@
+raised(n) -> n + (200 + 100)
+
+main!(host) -> host.exit!(raised(U8.wrap(raised(3))))

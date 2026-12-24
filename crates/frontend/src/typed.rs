@@ -25,6 +25,27 @@ pub struct Program {
     /// Validate every narrowed numeral after checking its conversion, even if
     /// no call can reach the numeral.
     pub narrowed: Vec<Written>,
+    /// The operators written between what may be plain numbers.
+    #[serde(serialize_with = "crate::sorted::map")]
+    pub arithmetic: HashMap<SiteId, Arithmetic>,
+    /// The use elsewhere that decided the type of a top-level value.
+    #[serde(serialize_with = "crate::sorted::map")]
+    pub(crate) deciding_uses: HashMap<Symbol, ModuleSite>,
+}
+
+/// An operator that is exact between plain numbers, or an error.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Arithmetic {
+    pub operator: ArithmeticOperator,
+    /// The top-level value it is written in.
+    pub value: Option<Symbol>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum ArithmeticOperator {
+    Add,
+    Subtract,
+    Multiply,
 }
 
 impl Program {
@@ -33,6 +54,8 @@ impl Program {
         self.data.extend(next.data);
         self.members.extend(next.members);
         self.narrowed.extend(next.narrowed);
+        self.arithmetic.extend(next.arithmetic);
+        self.deciding_uses.extend(next.deciding_uses);
     }
 }
 
