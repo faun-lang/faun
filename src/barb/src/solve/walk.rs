@@ -16,6 +16,7 @@ use crate::numeric::{
 use crate::packs::{Layout, PackPosition};
 
 use super::state::{Joined, Record, Scope, Shape, State};
+use super::steps::Pair;
 use super::{Argument, PendingCall, RecordedBounds};
 use super::{
     COUNTED, CachedStart, CallInputs, Entry, Found, InitialState, Kept, Known, Phase, Plan,
@@ -70,6 +71,7 @@ pub(super) fn walk(
     let walk = FunctionWalk {
         id: at,
         induction: &entry.induction,
+        inducted: Vec::new(),
         length: numeric.length,
         numeric,
         plan,
@@ -245,6 +247,9 @@ enum Continuation {
 struct FunctionWalk<'a> {
     id: usize,
     induction: &'a [Option<super::steps::PairBounds>],
+    /// The bounds of each pair that its induction was last read for, so that
+    /// an arm that narrows neither is not told it again.
+    inducted: Vec<[Bounds; 2]>,
     length: Option<Bounds>,
     numeric: &'a Numeric,
     plan: &'a Plan,
@@ -293,11 +298,15 @@ impl FunctionWalk<'_> {
         let Some(stepping) = &self.plan.loops[self.id] else {
             return true;
         };
-        for (pair, starting) in stepping.pairs.iter().zip(self.induction) {
+        for (at, (pair, starting)) in stepping.pairs.iter().zip(self.induction).enumerate() {
             let Some(starting) = starting else {
                 continue;
             };
             let (a, b) = (pair.first, pair.second);
+            let bounds = [self.state.values[a], self.state.values[b]];
+            if !entry && std::mem::replace(&mut self.inducted[at], bounds) == bounds {
+                continue;
+            }
             if entry && let Some((least, most)) = pair.difference(starting) {
                 self.between(a, b, least, most);
             }
@@ -1278,6 +1287,7 @@ impl FunctionWalk<'_> {
         let walk = FunctionWalk {
             id: callee,
             induction: &entry.induction,
+            inducted: Vec::new(),
             length: self.length,
             numeric: self.numeric,
             plan: self.plan,
@@ -1882,6 +1892,11 @@ impl FunctionWalk<'_> {
 
     fn enter(&mut self, on: Var, arm: &Arm) -> bool {
         self.state.narrowed.clear();
+        self.inducted.clear();
+        if let Some(stepping) = &self.plan.loops[self.id] {
+            let bounds = |pair: &Pair| [pair.first, pair.second].map(|at| self.state.values[at]);
+            self.inducted.extend(stepping.pairs.iter().map(bounds));
+        }
         self.entered(on, arm) && self.induction(false) && self.backward() && self.induction(false)
     }
 
