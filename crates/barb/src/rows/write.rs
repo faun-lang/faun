@@ -25,6 +25,11 @@ const GROWN: usize = 4 * WRITTEN;
 /// The most calls that run a loop in one walk written out.
 const LOOPS: usize = 1;
 
+/// The most expressions written out for each element that is then read or
+/// replaced with no list in memory. Beyond that a walk spends its time on
+/// other work, and each round of it would be written again.
+const FOR_EACH: usize = 16;
+
 /// The longest encoding of a constant taken apart to store what it holds
 /// as rows.
 const TAKEN_APART: usize = 4096;
@@ -109,6 +114,8 @@ pub(super) struct Writer<'a> {
     /// Set where a walk being written out turned out not to end.
     endless: bool,
     written: usize,
+    /// How many elements of rows have been read, added or replaced.
+    served: usize,
     /// How many calls that run a loop have been written.
     loops: usize,
     /// How much was written out in the definition being written.
@@ -137,6 +144,7 @@ impl<'a> Writer<'a> {
             entered: Vec::new(),
             endless: false,
             written: 0,
+            served: 0,
             loops: 0,
             grown: 0,
             read: HashSet::default(),
@@ -508,6 +516,7 @@ impl<'a> Writer<'a> {
             if let Some(rest) = self.row(&fields[of.recursive])
                 && rest.elements.len() < of.longest
             {
+                self.served += 1;
                 let mut elements = vec![fields[of.at()].clone()];
                 elements.extend_from_slice(&rest.elements);
                 return Value::Row(Rc::new(built_row(list, elements, rest.sources.clone())));
@@ -745,6 +754,7 @@ impl<'a> Writer<'a> {
                 match row.elements.split_first() {
                     None => (of.nil, Vec::new()),
                     Some((first, _)) => {
+                        self.served += 1;
                         let rest = Value::Row(Rc::new(slice(row, 1, row.elements.len())));
                         let mut fields = vec![first.clone(), rest];
                         if of.recursive == 0 {
@@ -1083,6 +1093,7 @@ impl<'a> Writer<'a> {
                 Value::Known(self.number(nat, len)?)
             }
             SequenceOperation::Append if len < of.longest => {
+                self.served += 1;
                 let mut elements = row.elements.clone();
                 elements.push(args[1].clone());
                 Value::Row(Rc::new(built_row(row.list, elements, row.sources.clone())))
@@ -1124,6 +1135,7 @@ impl<'a> Writer<'a> {
             },
             SequenceOperation::Replace => match place(self, &args[1]) {
                 Some(at) if at < len => {
+                    self.served += 1;
                     let mut elements = row.elements.clone();
                     elements[at] = args[2].clone();
                     Value::Row(Rc::new(built_row(row.list, elements, row.sources.clone())))
@@ -1201,16 +1213,19 @@ impl<'a> Writer<'a> {
         }
         let (bindings, level) = (scope.bindings.len(), scope.level);
         let learned = self.slots.undo.len();
-        let (written, changed, loops) = (self.written, self.changed, self.loops);
         if self.entered.is_empty() {
             self.written = 0;
         }
+        let (written, served) = (self.written, self.served);
+        let (changed, loops) = (self.changed, self.loops);
         let value = self.enter_call(callee, body, known, args, scope);
         // A walk over a constant that builds no row is as well left a loop.
         // So is one whose rounds run loops: those take the time, and each
         // would be written again.
         let few_loops = self.loops - loops <= LOOPS;
+        let serves = self.written - written <= FOR_EACH * (self.served - served);
         let kept = few_loops
+            && serves
             && !self.endless
             && (reads || self.row(&value).is_some_and(|row| self.fits(&row)));
         if kept {
@@ -1229,6 +1244,7 @@ impl<'a> Writer<'a> {
         }
         self.endless = false;
         self.written = written;
+        self.served = served;
         self.changed = changed;
         self.loops = loops;
         self.slots.take_back(learned);

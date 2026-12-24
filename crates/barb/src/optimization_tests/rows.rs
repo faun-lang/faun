@@ -246,11 +246,11 @@ fn a_list_that_is_never_made_is_still_waited_for() {
     }
 }
 
-/// `each(row, others, sum)` adds up a row, and at each element also
-/// `others` where `inner` says so.
+/// `each(row, others, sum)` adds up a row, each element as often as `times`
+/// says, and also `others` at each where `inner` says so.
 #[test]
-fn a_walk_whose_rounds_run_loops_stays_a_loop() {
-    for inner in [false, true] {
+fn a_walk_whose_rounds_do_much_besides_reading_the_row_stays_a_loop() {
+    for (inner, times) in [(false, 1), (true, 1), (false, 40)] {
         let (mut p, w, entry) = with_record(3, |b, w, list, n| b.call(w.total, &[list, n]));
         let up_to = p.declare("up_to", &[w.nat, w.list], w.list);
         p.define(up_to, |b, args| {
@@ -268,7 +268,7 @@ fn a_walk_whose_rounds_run_loops_stays_a_loop() {
                 if ctor == w.nil {
                     return args[2];
                 }
-                let sum = b.call(w.add, &[args[2], fields[0]]);
+                let sum = (0..times).fold(args[2], |sum, _| b.call(w.add, &[sum, fields[0]]));
                 let sum = if inner {
                     b.call(w.total, &[args[1], sum])
                 } else {
@@ -290,6 +290,6 @@ fn a_walk_whose_rounds_run_loops_stays_a_loop() {
         let body = p.function(outer).body().unwrap();
         let calls = crate::walk::within(&p, body)
             .any(|expr| matches!(p.expr(expr), crate::Expr::Call(callee, _) if callee == each));
-        assert_eq!(calls, inner, "{}", p.render());
+        assert_eq!(calls, inner || times > 1, "{}", p.render());
     }
 }
