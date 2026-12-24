@@ -27,8 +27,8 @@ without it writes none of this, and `strip` removes it from an image.
 - **Nothing describes a value,** or names the function inlined code came
   from.
 - **A file is written with its directory,** so the debugger opens it from
-  anywhere. The standard library's files are in `faun/`, which a checkout
-  of this repository names `library/`.
+  anywhere. The standard library's files are in `library/`, which is
+  found only from a checkout of this repository.
 - **The debug information changes no instruction.** The frame pointers do:
   a build with symbols is a few bytes longer in each function.
 
