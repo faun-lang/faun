@@ -244,11 +244,16 @@ Nat : [Zero, Succ(Nat)].(
   shift_right(n, amount) -> n / 2.pow(amount)
   expect 40.shift_right(3) == 5
 
-  # Feeds the natural to the hasher as a `U64`, and returns the hasher.
+  # Returns the hasher after writing the natural, in one word if it is below
+  # the largest `U64`.
   #
-  # A natural past 64 bits feeds its low 64 bits, as `U64.wrap` keeps them.
+  # From there on, writes the largest `U64` and the natural's low 64 bits, then
+  # the bits above them as another natural.
   hash_into : (Nat, h) -> h where Hasher(h)
-  hash_into(n, hasher) -> hasher.write_u64(U64.wrap(n))
+  hash_into(n, hasher) if n < 0xffffffffffffffff then hasher.write_u64(U64.wrap(n))
+  hash_into(n, hasher) -> n
+    .shift_right(64)
+    .hash_into(hasher.write_u64(0xffffffffffffffff).write_u64(U64.wrap(n)))
 
   # Returns the natural as decimal text.
   #

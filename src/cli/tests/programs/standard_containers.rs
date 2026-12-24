@@ -28,7 +28,11 @@ fn values_hash_their_parts() {
          fed(value) -> traced(value.hash_into(Trace([])))
 
          expect fed(7) == [7]
+         expect fed(18446744073709551614) == [18446744073709551614]
+         expect fed(18446744073709551615) == [18446744073709551615, 18446744073709551615, 0]
+         expect fed(18446744073709551616) == [18446744073709551615, 0, 1]
          expect fed(-3) == [1, 3]
+         expect fed(-18446744073709551616) == [1, 18446744073709551615, 0, 1]
          expect fed(True) == [1]
          expect fed("hi") == [2, 104, 105]
          expect fed([4, 5]) == [2, 4, 5]
@@ -36,7 +40,10 @@ fn values_hash_their_parts() {
          expect fed({x: 2, y: [3]}) == fed({y: [3], x: 2}) & fed({x: 2, y: [3]}).size() == 3
          expect fed(((1, 2), [(3, True)])) == [1, 2, 1, 3, 1]"#,
     );
-    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(8));
+    assert_eq!(
+        support::test_file(&package.entry()),
+        Checked::all_passed(12)
+    );
 }
 
 #[test]
