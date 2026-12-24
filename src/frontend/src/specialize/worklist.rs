@@ -365,7 +365,8 @@ mod tests {
             .join("../..")
             .canonicalize()
             .unwrap();
-        let checked = crate::checked_for_test(&root.join("examples/utilities.fn"));
+        let checked =
+            crate::checked_for_test(&root.join("src/frontend/tests/programs/utilities.fn"));
         let crate::Checked {
             mut program,
             mut cx,
@@ -387,7 +388,7 @@ mod tests {
         assert_eq!(
             error_without("increment", "mapped"),
             "error: this code triggers a compiler bug
- --> examples/utilities.fn:5:1
+ --> src/frontend/tests/programs/utilities.fn:5:1
   |
 5 | mapped = [1, 2, 3].map(increment)
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

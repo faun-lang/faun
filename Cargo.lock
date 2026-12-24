@@ -351,7 +351,6 @@ dependencies = [
  "faun-barb",
  "faun-diagnostics",
  "faun-syntax",
- "mimalloc",
  "num-bigint",
  "num-traits",
  "postcard",
@@ -417,7 +416,6 @@ name = "faun-syntax"
 version = "0.1.0"
 dependencies = [
  "faun-diagnostics",
- "mimalloc",
  "num-bigint",
  "regex-lite",
  "serde",

@@ -356,7 +356,7 @@ fn an_undecided_receiver_takes_no_visible_type_s_method() {
 #[test]
 fn checks_polymorphic_utilities() {
     let root = crate::standard_path();
-    let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/utilities.fn");
+    let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/programs/utilities.fn");
     let loaded = modules::load_program(&entry, root, &crate::test_host()).unwrap();
     let crate::ResolvedProgram {
         program,
