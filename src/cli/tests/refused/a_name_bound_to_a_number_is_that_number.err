@@ -1,0 +1,7 @@
+error: `-2` is out of range for `Nat`
+ --> a_name_bound_to_a_number_is_that_number.fn:3:22
+  |
+3 |   host.exit!(U8.wrap(n - 5))
+  |                      ^^^^^ this is `-2`
+  |
+  = help: use `Int`, which has negative numbers

@@ -150,7 +150,8 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
   that returns a `Result` and propagates the first `Error`. The same rule
   pairs `fold` with `try_fold` and `each!` with `try_each!`.
 - **`checked_x`** returns an `Error` where `x` returns a value that could hide
-  a mistake: `3 - 5` is `0`, `3.checked_sub(5)` is `Error(Negative)`.
+  a mistake: `n - 5` is `0` below five, `n.checked_sub(5)` is
+  `Error(Negative)`.
 - **`x_unchecked`** skips a check its caller has made. Its documentation
   says what the caller must guarantee. Offer one only where the check costs
   more than the work it guards.

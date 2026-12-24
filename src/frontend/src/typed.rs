@@ -3,6 +3,7 @@
 //! Generic bounds and numerals remain explicit until specialization.
 
 use crate::literal::{Notation, Sign};
+use num_bigint::BigUint;
 use rustc_hash::FxHashMap as HashMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cell::OnceCell;
@@ -25,6 +26,46 @@ pub struct Program {
     /// Validate every narrowed numeral after checking its conversion, even if
     /// no call can reach the numeral.
     pub narrowed: Vec<Written>,
+    /// The arithmetic written between plain numbers.
+    #[serde(serialize_with = "crate::sorted::map")]
+    pub arithmetic: HashMap<SiteId, Arithmetic>,
+    /// The top-level values that are plain numbers.
+    #[serde(serialize_with = "crate::sorted::map")]
+    pub plain_values: HashMap<Symbol, Plain>,
+    /// The use elsewhere that decided the type of a top-level value.
+    #[serde(serialize_with = "crate::sorted::map")]
+    pub(crate) deciding_uses: HashMap<Symbol, ModuleSite>,
+}
+
+/// What stands for one number however the program runs. A name bound to one
+/// is the number itself.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Plain {
+    Numeral(BigUint),
+    /// The arithmetic at this site.
+    Arithmetic(SiteId),
+    /// A top-level value, which may turn out to be no plain number.
+    Value(Symbol),
+}
+
+/// An operator between plain numbers, whose result is exact or an error.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Arithmetic {
+    pub operator: ArithmeticOperator,
+    pub sides: [Plain; 2],
+    pub at: ModuleSite,
+    /// Its type, except in a generic definition, whose uses decide it.
+    pub ty: Option<Ty>,
+    /// The top-level value it is written in.
+    pub value: Option<Symbol>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum ArithmeticOperator {
+    Add,
+    Subtract,
+    Multiply,
+    ShiftLeft,
 }
 
 impl Program {
@@ -33,6 +74,9 @@ impl Program {
         self.data.extend(next.data);
         self.members.extend(next.members);
         self.narrowed.extend(next.narrowed);
+        self.arithmetic.extend(next.arithmetic);
+        self.plain_values.extend(next.plain_values);
+        self.deciding_uses.extend(next.deciding_uses);
     }
 }
 
@@ -313,7 +357,7 @@ pub enum Target {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Numeral {
-    pub magnitude: num_bigint::BigUint,
+    pub magnitude: BigUint,
     pub sign: Sign,
     pub scale: Option<u32>,
     pub notation: Notation,

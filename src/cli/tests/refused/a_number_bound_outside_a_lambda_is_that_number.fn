@@ -1,0 +1,5 @@
+main!(host) -> (
+  n = 200
+  raised = host.args!().map(|arg| if arg.is_empty() then 0 else n + 100)
+  host.exit!(raised.first().ok_or(0))
+)

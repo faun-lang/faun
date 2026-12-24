@@ -1,0 +1,8 @@
+error: `280` is out of range for `U8`
+ --> a_number_in_a_block_of_a_constant_fits_its_type.fn:4:3
+  |
+4 |   row * 7
+  |   ^^^^^^^ this is `280`
+  |
+  = note: a `U8` is from `0` to `255`
+  = help: to wrap, write the whole in `U8.wrap(…)`

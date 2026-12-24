@@ -531,6 +531,7 @@ impl Specializer<'_> {
                 ExprKind::Project(Box::new(receiver), *member)
             }
             t::ExprKind::Method(target, arguments) => {
+                self.exact(expression.site, ty)?;
                 let name = self.target_name(target, substitution)?;
                 let arguments = arguments
                     .iter()

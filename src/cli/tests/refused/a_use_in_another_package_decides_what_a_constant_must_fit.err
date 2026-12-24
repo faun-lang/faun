@@ -1,0 +1,14 @@
+error: `65536` is out of range for `U16`
+ --> a_use_in_another_package_decides_what_a_constant_must_fit/vendor/sizes/sizes.fn:3:9
+  |
+3 | chunk = 64 * 1024
+  |         ^^^^^^^^^ this is `65536`
+ ::: a_use_in_another_package_decides_what_a_constant_must_fit/main.fn:5:1
+  |
+5 | fits(n) -> n < chunk
+  | -------------------- needed by this definition
+  |                ----- this use makes `chunk` a `U16`
+  |
+  = note: a `U16` is from `0` to `65535`
+  = help: to wrap, write the whole in `U16.wrap(…)`
+  = help: give `chunk` a signature

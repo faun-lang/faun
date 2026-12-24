@@ -1,0 +1,3 @@
+export {chunk}
+
+chunk = 64 * 1024

@@ -51,6 +51,7 @@ impl Types {
             .functions
             .retain(|function| !forgotten.contains(&function.name));
         self.typed.narrowed.clear();
+        self.typed.deciding_uses.clear();
         self.environment.forget(forgotten);
     }
 }

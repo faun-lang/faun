@@ -14,7 +14,7 @@ use crate::literal::{IntegerLiteral, Notation, Sign};
 use rustc_hash::FxHashMap as HashMap;
 use std::rc::Rc;
 
-use num_bigint::BigUint;
+use num_bigint::{BigInt, BigUint};
 
 use crate::ast::Span;
 use crate::blessed::NumeralType;
@@ -538,6 +538,7 @@ pub(crate) fn monomorphize_package(
 ) -> Result<Program, PassError> {
     let mut specializer = Specializer::new(program, cx);
     specializer.check_numerals(&program.narrowed)?;
+    specializer.check_arithmetic()?;
     let entry = entry
         .map(|entry| specializer.entry_key(specializer.definitions[&entry]))
         .transpose()?;
@@ -553,6 +554,21 @@ impl Specializer<'_> {
                 let ty = Type::named(written.ty, Vec::new());
                 self.literal(written.module, written.span, &written.numeral, ty)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Check arithmetic in definitions that specialization may never reach. A
+    /// generic one is checked at each type it is used at.
+    fn check_arithmetic(&mut self) -> Result<(), PassError> {
+        let mut written: Vec<_> = (self.arithmetic.iter())
+            .filter(|(_, arithmetic)| self.package.contains(&arithmetic.at.module))
+            .filter_map(|(site, arithmetic)| Some((arithmetic.at, *site, arithmetic.ty?)))
+            .collect();
+        written.sort_unstable_by_key(|(at, site, _)| (at.module, at.span.start, *site));
+        for (at, site, ty) in written {
+            let ty = self.site_type(&ty, &HashMap::default()).or_defect_at(at)?;
+            self.exact(site, ty)?;
         }
         Ok(())
     }
@@ -654,8 +670,14 @@ struct Specializer<'a> {
     /// The result of the function or lambda being specialized, which an
     /// early `Error` from `?` is given at.
     answer: Option<Type>,
+    arithmetic: &'a HashMap<h::SiteId, t::Arithmetic>,
+    deciding_uses: &'a HashMap<Symbol, ModuleSite>,
+    plain_values: &'a HashMap<Symbol, t::Plain>,
+    /// What arithmetic between plain numbers comes to at a type, if known.
+    exact: HashMap<(h::SiteId, Type), Option<BigInt>>,
 }
 
+mod exact;
 mod expressions;
 mod members;
 mod numeral_types;

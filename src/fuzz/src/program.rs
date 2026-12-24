@@ -449,7 +449,23 @@ fn render_bare(expr: &Expr, depth: usize) -> String {
     }
 }
 
+/// Whether `expr` may be arithmetic between numerals alone, perhaps through
+/// names, which the compiler refuses where a step does not fit the type.
+fn may_be_plain(expr: &Expr) -> bool {
+    match &expr.kind {
+        Kind::Number(_) | Kind::Var(_) => true,
+        Kind::Block(_, result) => may_be_plain(result),
+        Kind::Apply("({0} + {1})" | "({0} - {1})" | "({0} * {1})", sides) => {
+            sides.iter().all(may_be_plain)
+        }
+        _ => false,
+    }
+}
+
 fn render_apply(ty: &Ty, template: &str, operands: &[Expr], depth: usize) -> String {
+    // A natural's difference may stop at zero, which numerals ask for by name.
+    let stops = *ty == Ty::Nat && template == "({0} - {1})" && operands.iter().all(may_be_plain);
+    let template = if stops { "{0}.sub({1})" } else { template };
     // An operator's right side takes its type from a left side that has one.
     let infix = template.starts_with("({0} ") && template.ends_with(" {1})");
     let typed_left = operands

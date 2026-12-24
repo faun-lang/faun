@@ -115,6 +115,7 @@ struct Facts {
     deferred_numerals: SiteMap<crate::typed::Numeral>,
     /// These conversions wait until the numeral's type is known.
     narrowed: Vec<crate::typed::Written>,
+    deciding_uses: HashMap<Symbol, ModuleSite>,
     unsigned_members: HashMap<(Symbol, Symbol), Symbol>,
     visible_owners: HashSet<VisibleOwner>,
 }
@@ -655,6 +656,13 @@ struct Marks {
 }
 
 #[derive(Clone, Debug)]
+struct HeldUse {
+    value: Symbol,
+    at: ModuleSite,
+    unknown: Vec<u32>,
+}
+
+#[derive(Clone, Debug)]
 struct FunctionInputs {
     module: ModuleId,
     span: super::ast::Span,
@@ -765,6 +773,10 @@ struct InferenceWork<'a> {
     /// Top-level values, which are monomorphic: their uses across the
     /// program decide what their numerals and members are.
     held: HashSet<Symbol>,
+    /// The unknown types each held value had when the last component ended.
+    undecided: HashMap<Symbol, Vec<u32>>,
+    /// The uses of held values in this component, while a type was unknown.
+    held_uses: Vec<HeldUse>,
     /// Every top-level value, with the type its own body gives it.
     values: HashMap<Symbol, Ty>,
     /// Members left waiting on a held value's types, settled once every

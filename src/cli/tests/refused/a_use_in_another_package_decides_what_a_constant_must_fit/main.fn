@@ -1,0 +1,7 @@
+package {uses: {sizes: "vendor/sizes/sizes"}}
+import sizes {chunk}
+
+fits : U16 -> Bool
+fits(n) -> n < chunk
+
+main!(host) -> host.exit!(if fits(5) then 1 else 0)
