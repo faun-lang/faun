@@ -40,8 +40,8 @@ pub(super) struct Unique {
     /// a copy, which copies the element too, they hold what they would be
     /// written with.
     pub(super) kept: HashMap<ValueId, Vec<usize>>,
-    /// Appends to a buffer nothing else holds.
-    pub(super) appended: HashSet<ValueId>,
+    /// Pushes and appends to a buffer nothing else holds.
+    pub(super) grown: HashSet<ValueId>,
     /// Each replacement's leaves holding claims that are read from the
     /// element it replaces, with nothing written to the buffer since, and
     /// with a claim taken for the replacement and held until it: the claim
@@ -544,7 +544,9 @@ impl<'a> Walk<'a> {
                     shape,
                     ..
                 } if read == buffer => Some(shape),
-                Op::BufferReplace { operands, shape } | Op::BufferAppend { operands, shape }
+                Op::BufferReplace { operands, shape }
+                | Op::BufferPush { operands, shape }
+                | Op::BufferAppend { operands, shape }
                     if self.source.values(operands)[0] == buffer =>
                 {
                     Some(shape)
@@ -580,7 +582,13 @@ impl<'a> Walk<'a> {
                 .or_default()
                 .push(Owned { at, shape, by });
         }
-        self.written_in_place(plain, &carried, &mut known, found);
+        // A push finds for itself whether its buffer is shared, so a loop
+        // that only pushes is worth no copy on entry: it goes without the
+        // test where its buffer comes unshared.
+        let carried = self.settled(slices.keys().copied().collect(), |buffer| {
+            carried.contains(&buffer)
+        });
+        self.written_in_place(plain, &carried, &mut Fresh::default(), found);
     }
 
     fn private_loops(
@@ -637,6 +645,7 @@ impl<'a> Walk<'a> {
         let mut pending: Vec<ValueId> = self
             .ops
             .iter()
+            .filter(|instruction| !matches!(instruction.op, Op::BufferPush { .. }))
             .filter_map(|instruction| self.in_place(instruction, plain, carried, &mut known))
             .collect();
         let mut seen = HashSet::default();
@@ -673,7 +682,7 @@ impl<'a> Walk<'a> {
         relied
     }
 
-    /// Each replacement and append written in place, its buffer one
+    /// Each replacement, push and append written in place, its buffer one
     /// nothing else holds.
     fn written_in_place(
         &self,
@@ -683,22 +692,19 @@ impl<'a> Walk<'a> {
         found: &mut Unique,
     ) {
         for (at, instruction) in self.ops.iter().enumerate() {
-            let Instruction { op, results, .. } = instruction;
-            let (Op::BufferReplace { operands, shape } | Op::BufferAppend { operands, shape }) =
-                *op
-            else {
-                continue;
-            };
-            if matches!(op, Op::BufferReplace { .. }) {
+            let result = instruction.results.first();
+            if let Op::BufferReplace { operands, shape } = instruction.op {
                 self.keeps(at, operands, shape, plain, found);
             }
-            if self.in_place(instruction, plain, carried, known).is_some() {
-                if matches!(op, Op::BufferAppend { .. }) {
-                    found.appended.insert(results[0]);
-                } else {
-                    let unchanged = found.kept.get(&results[0]).cloned().unwrap_or_default();
-                    found.replaced.insert(results[0], unchanged);
-                }
+            if self.in_place(instruction, plain, carried, known).is_none() {
+                continue;
+            }
+            let result = *result.expect("a write answers its buffer");
+            if matches!(instruction.op, Op::BufferReplace { .. }) {
+                let unchanged = found.kept.get(&result).cloned().unwrap_or_default();
+                found.replaced.insert(result, unchanged);
+            } else {
+                found.grown.insert(result);
             }
         }
     }
@@ -838,9 +844,9 @@ impl<'a> Walk<'a> {
             .collect()
     }
 
-    /// The buffer of `instruction`, where that is a replacement or an
-    /// append written with no count test: its
-    /// buffer one nothing else holds that it is the last to use.
+    /// The buffer of `instruction`, where that is a replacement, a push or
+    /// an append written with no count test: its buffer one nothing else
+    /// holds that it is the last to use.
     fn in_place(
         &self,
         instruction: &Instruction,
@@ -848,8 +854,9 @@ impl<'a> Walk<'a> {
         carried: &Carried,
         known: &mut Fresh,
     ) -> Option<ValueId> {
-        let (Op::BufferReplace { operands, shape } | Op::BufferAppend { operands, shape }) =
-            instruction.op
+        let (Op::BufferReplace { operands, shape }
+        | Op::BufferPush { operands, shape }
+        | Op::BufferAppend { operands, shape }) = instruction.op
         else {
             return None;
         };
@@ -1070,11 +1077,15 @@ impl<'a> Walk<'a> {
         for (body, index) in self.loop_buffers() {
             let params = source.values(source.region(body).params);
             let param = params[index];
-            let appends = || self.writes(param, |op| matches!(op, Op::BufferAppend { .. }));
+            let grows = || {
+                self.writes(param, |op| {
+                    matches!(op, Op::BufferPush { .. } | Op::BufferAppend { .. })
+                })
+            };
             let owns = |shape: ShapeId| {
                 ownable(shape)
                     || if plain(shape) {
-                        appends()
+                        grows()
                     } else {
                         self.writes(param, |op| matches!(op, Op::BufferReplace { .. }))
                     }
@@ -1117,7 +1128,9 @@ impl<'a> Walk<'a> {
             .ops
             .iter()
             .filter_map(|instruction| match instruction.op {
-                Op::BufferAppend { operands, .. } | Op::BufferReplace { operands, .. } => {
+                Op::BufferPush { operands, .. }
+                | Op::BufferAppend { operands, .. }
+                | Op::BufferReplace { operands, .. } => {
                     let operands = self.source.values(operands);
                     (operands[0] == buffer).then_some([operands[1], operands[2]])
                 }
@@ -1163,7 +1176,9 @@ impl<'a> Walk<'a> {
     /// Whether an instruction `kind` says of writes `buffer`.
     fn writes(&self, buffer: ValueId, kind: impl Fn(Op) -> bool) -> bool {
         self.ops.iter().any(|instruction| match instruction.op {
-            op @ (Op::BufferAppend { operands, .. } | Op::BufferReplace { operands, .. }) => {
+            op @ (Op::BufferPush { operands, .. }
+            | Op::BufferAppend { operands, .. }
+            | Op::BufferReplace { operands, .. }) => {
                 kind(op) && self.source.values(operands)[0] == buffer
             }
             _ => false,

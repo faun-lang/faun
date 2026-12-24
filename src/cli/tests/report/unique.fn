@@ -8,5 +8,6 @@ tally(counts, left) -> (
 main!(host) -> (
   wrote = host.stdout.write_some!([])
   count = wrote.ok_or(0) + 1
-  host.exit!(U8.wrap(tally(List.repeat(1, 1000), count).to_nat()))
+  counts = List.repeat(1, 1000)
+  host.exit!(U8.wrap(tally(counts, count).to_nat() + counts.sum().to_nat()))
 )
