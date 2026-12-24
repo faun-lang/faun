@@ -1,5 +1,5 @@
-//! The HTTP library's server, against sockets that send bytes of a test's
-//! choosing.
+//! The HTTP library's server and client, against sockets that send and return
+//! bytes of a test's choosing.
 
 #![cfg(any(
     all(target_arch = "x86_64", target_os = "linux"),
@@ -10,7 +10,7 @@ use crate::network::{Server, connect, find_free_port};
 use crate::support;
 
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -283,4 +283,62 @@ fn server_ends_a_request_that_takes_too_long() {
         });
     assert!(is_cut_off);
     assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+/// Serves one connection for each response, and closes it after that.
+fn respond_with(responses: &'static [&'static str]) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for response in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\nping") {
+                let mut bytes = [0; 512];
+                let count = stream.read(&mut bytes).unwrap();
+                assert_ne!(count, 0, "a whole request comes");
+                request.extend(&bytes[..count]);
+            }
+            for part in response.as_bytes().chunks(9) {
+                let _ = stream.write_all(part);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if response.is_empty() {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    });
+    port
+}
+
+#[test]
+fn client_reads_each_kind_of_response() {
+    let port = respond_with(&[
+        "HTTP/1.1 200 OK\r\nX: 1\r\nContent-Length: 5\r\n\r\nhello",
+        "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 404\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n",
+        "HTTP/1.0 200 OK\r\n\r\nuntil the end",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n",
+        "SSH-2.0-OpenSSH\r\n",
+        "",
+    ]);
+    let program = build_program("fetch");
+    let paths = ["/a", "/b", "/c", "/d", "/e", "/f", "/g"];
+    let output = Command::new(program)
+        .arg(port.to_string())
+        .args(paths)
+        .arg("/a b")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "200 Ok(\"1\") hello\n\
+         404 Error(Missing) abcde\n\
+         200 Error(Missing) until the end\n\
+         Malformed(Truncated)\n\
+         Malformed(BodyTooLarge)\n\
+         Malformed(MalformedStatusLine)\n\
+         TimedOut\n\
+         InvalidTarget\n"
+    );
 }
