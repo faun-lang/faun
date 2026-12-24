@@ -1,6 +1,22 @@
 # Memory: programs whose peak is far above C's
 
-Peak memory (resident, full size) over C's, before this work and with the read rule.
+## First: measure the batch's build (not done)
+
+The read rule went into agent/batch untimed on a quiet machine, and its peaks there are not measured.
+
+1. error-handling, parser-combinators and fasta: time and peak memory, against a build of 40de0cb0f or aa25a1067
+   (they differ only in how the compiler works out ranges; that their images are equal is expected, not checked).
+   Expected: error-handling about 33 MB instead of 210 and faster, parser-combinators 0.4 MB instead of 75 and
+   faster, fasta unchanged at about 38 MB.
+2. That no program's peak rose: `mem.py FAUN $(ls programs)`, 5 minutes for all 81, against
+   `tools/memory/peaks-40de0cb0f.txt`. A change of 3 MB or 5% deserves a look: single runs differ by a few MB
+   (csv-stats 638 to 641).
+3. Instructions of all 81, `fb.py count`: the read rule should move only the first two, to 0.974 and 0.990.
+
+## Where memory stands
+
+Peak memory (resident, full size) over C's: on 23 December, and with the read rule or, where that changes
+nothing, at 40de0cb0f. The falls in the last three rows are not from my work; I did not look for what caused them.
 
 | program | before | now | what holds it |
 | --- | --- | --- | --- |
@@ -10,9 +26,9 @@ Peak memory (resident, full size) over C's, before this work and with the read r
 | word-frequency | 88 MB, 12x | unchanged | one table of 87 MB, with its room to grow |
 | csv-stats | 641 MB, 10x | unchanged | 2M rows of 240 bytes, see below |
 | access-log | 16 MB, 6x | unchanged | 93 chunks of input kept for a few names |
-| group-by | 767 MB, 4.4x | unchanged | 695 MB in lists of purchases of 56 bytes |
-| reverse-complement | 341 MB, 3.5x | unchanged | input chunks, records and output, all at once |
-| conjugate-gradient | 305 MB, 2.5x | unchanged | 500,000 rows, each its own list |
+| group-by | 767 MB, 4.4x | 705 MB, 4.0x | 695 MB in lists of purchases of 56 bytes |
+| reverse-complement | 341 MB, 3.5x | 319 MB, 3.3x | input chunks, records and output, all at once |
+| conjugate-gradient | 305 MB, 2.5x | 277 MB, 2.2x | 500,000 rows, each its own list |
 
 Checked: every figure in the first two rows and csv-stats' and group-by's blocks. Believed, from
 sources and block counts: the last column for fasta, word-frequency and reverse-complement.

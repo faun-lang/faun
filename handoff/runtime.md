@@ -26,6 +26,10 @@ Checked at this commit: clippy clean on every crate, 3,423 of 3,423 tests pass (
   mean against C goes from 1.113 to 1.109 in instructions: dead-links 0.910, cd 0.951, reconcile 0.954, lru 0.973; worst
   baskets 1.006 and savings 1.003. In one timing of 9 runs datalog went from 1.40x to 1.22x and k-nucleotide from 1.16x to
   1.03x. datalog's peak rises from 152 to 178 MB (C 224).
+  Without binary-trees, which flatters every mean, it goes from 1.281 to 1.277.
+  **It makes programs with maps slower to compile, and nobody has looked at why.** Counted on 55 of the 81 programs:
+  mean 1.0096, and 8 over 1.01, worst baskets 1.127, dead-links 1.100, datalog 1.075, lru 1.069. The other 26 were not measured.
+  Look at how much of `std/map.fn` is now inlined at each use, and whether its closed calls fold more. This is a guess.
 
 ## Not landed, in the order to take them
 
