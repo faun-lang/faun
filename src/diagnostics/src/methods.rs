@@ -388,6 +388,17 @@ pub fn undecided(name: &str, unknown: Unknown<'_>) -> Message {
     error.help("give the value a type in a signature")
 }
 
+/// The marked value is a parameter without a type. `signature` is one that
+/// gives it the type which has the method, if only one does.
+#[must_use]
+pub fn untyped_parameter(error: PassError, signature: Option<&str>) -> PassError {
+    let help = "give the parameter its type in a signature";
+    error.help(signature.map_or_else(
+        || help.to_owned(),
+        |signature| format!("{help}: `{signature}`"),
+    ))
+}
+
 #[must_use]
 pub fn endless_requirement(name: &str) -> Message {
     Message::new(format!(

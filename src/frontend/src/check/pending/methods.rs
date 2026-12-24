@@ -35,6 +35,13 @@ struct Derivable<'a> {
     data: &'a n::Data,
 }
 
+/// Parameter `at` of the `count` that `function` takes.
+struct Parameter {
+    function: Symbol,
+    at: usize,
+    count: usize,
+}
+
 impl Checker<'_> {
     /// The final pass rejects ambiguity except on a generic receiver, which
     /// gets a bound.
@@ -326,6 +333,9 @@ impl Checker<'_> {
             let value = pending.places.as_ref().map(|places| places.receiver);
             return methods::method_of_int(error, name, origin, value);
         }
+        if let Some(error) = self.untyped_parameter(&error, pending, *receiver) {
+            return error;
+        }
         match self.similar_member(pending, receiver) {
             Some(similar) => error.did_you_mean(Some(&similar)),
             None => self
@@ -333,6 +343,96 @@ impl Checker<'_> {
                 .or_else(|| self.of_fields(&error, pending, *receiver))
                 .unwrap_or_else(|| self.name_members(error, pending, *receiver)),
         }
+    }
+
+    /// Ask for the type of a parameter that was taken to be a record because a
+    /// field of it is read, where a type with those fields has the method.
+    fn untyped_parameter(
+        &self,
+        error: &PassError,
+        pending: &PendingMethod,
+        receiver: Ty,
+    ) -> Option<PassError> {
+        let View::Record(fields, Some(rest)) = receiver.view() else {
+            return None;
+        };
+        if !matches!(rest.view(), View::Var(_)) {
+            return None;
+        }
+        let Parameter {
+            function,
+            at,
+            count,
+        } = self.called_parameter(pending)?;
+        let has_fields = |owner: Symbol| {
+            fields.iter().all(|(field, _)| {
+                let mut owners = self.env.fields.get(field).into_iter().flatten();
+                owners.any(|field| field.owner == owner)
+            })
+        };
+        let methods = self.env.methods.get(&pending.name)?;
+        let owners: HashSet<Symbol> = methods
+            .iter()
+            .map(|method| method.owner)
+            .filter(|&owner| has_fields(owner))
+            .collect();
+        let signature = match owners.into_iter().collect::<Vec<_>>()[..] {
+            [] => return None,
+            [owner] => Some(self.signature_with(function, owner, at, count)),
+            _ => None,
+        };
+        Some(methods::untyped_parameter(
+            error.clone(),
+            signature.as_deref(),
+        ))
+    }
+
+    /// The parameter of an unsigned function that the method is called on.
+    fn called_parameter(&self, pending: &PendingMethod) -> Option<Parameter> {
+        let site = pending.site?;
+        let functions = self.program.functions.iter();
+        let mut clauses = functions
+            .filter(|function| function.module == pending.module && function.signature.is_none())
+            .flat_map(|function| function.clauses.iter());
+        clauses.find_map(|clause| {
+            let mut written = clause.body.exprs().chain(clause.guard.as_ref());
+            let call = written.find_map(|part| part.find(&|part: &h::Expr| part.site == site))?;
+            let h::ExprKind::Method(receiver, ..) = &call.kind else {
+                return None;
+            };
+            let h::ExprKind::Local(called) = receiver.kind else {
+                return None;
+            };
+            let is_called = |pattern: &h::Pattern| matches!(pattern, h::Pattern::Bind(local) if *local == called);
+            Some(Parameter {
+                function: clause.name,
+                at: clause.patterns.iter().position(is_called)?,
+                count: clause.patterns.len(),
+            })
+        })
+    }
+
+    /// A signature of `function` that leaves all but one parameter's type to
+    /// inference, as `ask! : (Host, _) => _`.
+    fn signature_with(&self, function: Symbol, owner: Symbol, at: usize, count: usize) -> String {
+        let holes = |count| vec!["_"; count].join(", ");
+        let taken = self
+            .declaration(owner)
+            .map_or(0, |data| data.parameters.len());
+        let owner = self.symbols.spelling(owner);
+        let typed = match taken {
+            0 => owner.to_owned(),
+            _ => format!("{owner}({})", holes(taken)),
+        };
+        let parameters = if count == 1 {
+            typed
+        } else {
+            let mut parameters = vec!["_"; count];
+            parameters[at] = &typed;
+            format!("({})", parameters.join(", "))
+        };
+        let name = self.symbols.spelling(function);
+        format!("{name} : {parameters} {} _", Arrow::of_name(name).text())
     }
 
     /// The one argument of the type `ty` in a call that asks a member of it.
