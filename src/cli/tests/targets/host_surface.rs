@@ -188,16 +188,20 @@ fn copied_target_modules_agree() {
     let targets = targets();
     // sim65 has nothing that reads or writes at a place in a file.
     let hosted = ["x86_64-windows", "wasm32-wasi"];
-    // Only the hosts with a network can watch standard input.
+    // Only the hosts with a network can watch standard input. Linux's modules that wait
+    // are not among these, as only it has tasks so far.
     let networked = ["x86_64-linux", "aarch64-macos"];
     let everywhere: Vec<_> = targets.iter().map(String::as_str).collect();
+    let without_tasks: Vec<_> = everywhere
+        .iter()
+        .copied()
+        .filter(|&target| target != "x86_64-linux")
+        .collect();
     for (module, among) in [
-        ("streams.fn", &networked[..]),
         ("streams.fn", &[&hosted[..], &["mos6502-sim65"]].concat()),
         ("files.fn", &[hosted, networked].concat()),
-        ("clocks.fn", &everywhere),
+        ("clocks.fn", &without_tasks),
         ("entropy.fn", &everywhere),
-        ("network.fn", &networked),
         ("environment.fn", &networked),
     ] {
         let copies: Vec<_> = among

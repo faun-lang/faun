@@ -1,0 +1,271 @@
+# What tasks do together, and with threads, a line for each scene.
+
+import faun.host {
+  Host, Receiver, Sender, Shared, both!, all!, first!, each_at_once!, with_shared!
+}
+
+main!(host) -> (
+  host.println!("both: ${both_end!(host)}")
+  host.println!("an error stops the other: ${stops_other!(host)}")
+  host.println!("all: ${all_end!(host)}")
+  host.println!("first: ${quickest!(host)}")
+  host.println!("limits: ${limits!(host)}")
+  host.println!("a stop waits to finish: ${finishes!(host)}")
+  host.println!("at most: ${at_most!(host)}")
+  host.println!("abandoned: ${abandoned!(host)}")
+  host.println!("others go on during a job: ${goes_on!(host)}")
+  host.println!("a job outlasts a stop: ${outlasts!(host)}")
+  host.println!("a thread's messages: ${messages!(host)}")
+  host.println!("a stopped receiver: ${stopped_receiver!(host)}")
+  host.println!("a stopped sender: ${stopped_sender!(host)}")
+  host.println!("numbers used again: ${used_again!(host, 200, 0)}")
+  host.println!("tasks on a thread: ${on_thread!(host)}")
+  host.exit!(0)
+)
+
+pause! : (Host, Nat) => Result({}, _)
+pause!(host, milliseconds) ->
+  host.monotonic_clock.sleep!(Duration.of_milliseconds(milliseconds.to_int()))
+
+after! : (Host, Nat, a) => Result(a, _)
+after!(host, milliseconds, value) -> (
+  pause!(host, milliseconds)?
+  Ok(value)
+)
+
+both_end! : Host => Str
+both_end!(host) -> (
+  ended = both!(|_| after!(host, 20, 1), |_| after!(host, 1, "two"))
+  "${ended}"
+)
+
+stops_other! : Host => Str
+stops_other!(host) -> (
+  (ended, noted) = with_shared!([], |noted| both!(
+    |_| (
+      pause!(host, 5)?
+      Error(Broken)
+    ),
+    |_| (
+      ended = pause!(host, 60000)
+      noted.change!(|all| (all.append(ended.is_error()), {}))
+      ended
+    ),
+  ).map(|_| {}))
+  "${ended == Error(Broken)} ${noted}"
+)
+
+all_end! : Host => Str
+all_end!(host) -> (
+  ended = all!([30, 10, 20], |n| after!(host, n, n))
+  failed = all!([30, 0, 20], |n| if n == 0 then Error(Zero) else after!(host, n, n))
+  "${ended} ${failed == Error(Zero)}"
+)
+
+quickest! : Host => Str
+quickest!(host) -> (
+  ended = first!(|_| after!(host, 60000, "slow"), |_| after!(host, 1, "quick"))
+  "${ended}"
+)
+
+limits! : Host => Str
+limits!(host) -> (
+  clock = host.monotonic_clock
+  late = clock.within!(Duration.of_milliseconds(5), |_| after!(host, 60000, 1))
+  inner = clock.within!(Duration.of_seconds(60), |_|
+    clock.within!(Duration.of_milliseconds(5), |_| after!(host, 60000, 1))
+  )
+  early = clock.within!(Duration.of_seconds(60), |_| after!(host, 1, 1))
+  "${late == Error(TimedOut)} ${inner == Error(TimedOut)} ${early == Ok(1)}"
+)
+
+finishes! : Host => Str
+finishes!(host) -> (
+  (_, noted) = with_shared!([], |noted| first!(
+    |_| pause!(host, 5),
+    |_| (
+      kept = host.monotonic_clock.finish_within!(Duration.of_seconds(60), |_|
+        after!(host, 20, 1)
+      )
+      then_ = pause!(host, 60000)
+      noted.change!(|_| ([kept == Ok(1), then_ == Error(Stopped)], {}))
+      Ok({})
+    ),
+  ))
+  "${noted}"
+)
+
+# How many tasks run at once, and how many ran.
+at_most! : Host => Str
+at_most!(host) -> (
+  start = {left: 20, open: 0, most: 0, ran: 0}
+  (ended, work) = with_shared!(start, |work|
+    each_at_once!(
+      3,
+      |_| work.change_when!(|w|
+        if w.left == 0 then (w, Error(Finished))
+        else ({left: w.left - 1, *w}, Ok(w.left))
+      ),
+      |_| (
+        work.change!(|w| ({open: w.open + 1, most: w.most.max(w.open + 1), *w}, {}))
+        _ = pause!(host, 1)
+        work.change!(|w| ({open: w.open - 1, ran: w.ran + 1, *w}, {}))
+      ),
+    )
+  )
+  "${ended == Finished} ${work}"
+)
+
+abandoned! : Host => Str
+abandoned!(_) -> (
+  (ended, _) = with_shared!(0, |count|
+    count.read_when!(|n| if n > 0 then Ok(n) else Error(NotYet))
+  )
+  "${ended == Error(Abandoned)}"
+)
+
+slow : Nat -> Nat
+slow(n) -> List.range(n).fold(0, |total, i| (total * 31 + i) % 1000003)
+
+# Counts how often one task goes on while another waits for a job.
+goes_on! : Host => Str
+goes_on!(host) -> (
+  (_, ticks) = with_shared!(0, |ticks|
+    first!(
+      |_| Ok(host.cores.map!([3000001, 3000002, 3000003], slow)),
+      |_| tick!(host, ticks),
+    ).map(|_| {})
+  )
+  is_same = host.cores.map!([5, 6, 7, 8, 9], slow) == [5, 6, 7, 8, 9].map(slow)
+  "${ticks > 3} ${is_same}"
+)
+
+tick! : (Host, Shared(Nat)) => Result(List(Nat), _)
+tick!(host, ticks) -> (
+  pause!(host, 1)?
+  ticks.change!(|n| (n + 1, {}))
+  tick!(host, ticks)
+)
+
+outlasts! : Host => Str
+outlasts!(host) -> (
+  (_, found) = with_shared!(0, |found| first!(
+    |_| (
+      _ = pause!(host, 1)
+      {}
+    ),
+    |_| (
+      result = host.cores.run!(3000000, slow)
+      found.change!(|_| (result, {}))
+    ),
+  ))
+  "${found == slow(3000000)}"
+)
+
+count_up! : ((Sender(Nat), Nat)) => Nat
+count_up!((sender, count)) -> (
+  _ = List.range(count).try_each!(|n| sender.send!(n))
+  sender.close!().size()
+)
+
+add_all! : (Host, Receiver(Nat), Nat) => Result(Nat, _)
+add_all!(host, receiver, total) -> receiver.receive!() is (
+  Ok(n) then add_all!(host, receiver, total + n)
+  Error(Ended) then Ok(total)
+  Error(error) then Error(error)
+)
+
+# A thread sends more than there is room for, while others go on.
+messages! : Host => Str
+messages!(host) -> (
+  host.workers.channel!() is Ok((sender, receiver)) else return "no channel"
+  host.workers.start!((sender, 20000), count_up!) is (
+    Ok(worker) then (
+      added = both!(|_| add_all!(host, receiver, 0), |_| after!(host, 1, "other"))
+      _ = receiver.close!()
+      left = worker.join!()
+      "${added} ${left}"
+    )
+    Error(NoRoom((sender, _))) then (
+      _ = sender.close!()
+      _ = receiver.close!()
+      "no thread"
+    )
+  )
+)
+
+# A stop does not lose what comes later.
+stopped_receiver! : Host => Str
+stopped_receiver!(host) -> (
+  host.workers.channel!() is Ok((sender, receiver)) else return "no channel"
+  ended = host.monotonic_clock.within!(Duration.of_milliseconds(2), |_|
+    receiver.receive!()
+  )
+  _ = sender.send!("later")
+  next = receiver.receive!()
+  _ = sender.close!()
+  _ = receiver.close!()
+  "${ended == Error(TimedOut)} ${next}"
+)
+
+stopped_sender! : Host => Str
+stopped_sender!(host) -> (
+  host.workers.channel!() is Ok((sender, receiver)) else return "no channel"
+  (_, returned) = with_shared!(0, |returned|
+    host.monotonic_clock.within!(Duration.of_milliseconds(20), |_| (
+      unsent = fill!(sender, 0)
+      returned.change!(|_| (unsent, {}))
+      Ok({})
+    ))
+  )
+  _ = sender.close!()
+  "${returned > 0} ${receiver.close!().size() == returned}"
+)
+
+# The first number that was returned unsent.
+fill! : (Sender((Nat, List(U8))), Nat) => Nat
+fill!(sender, n) -> sender.send!((n, List.repeat(1, 1000))) is (
+  Ok(_) then fill!(sender, n + 1)
+  Error(Unsent((n, _)) | Closed((n, _))) then n
+)
+
+# Each round's channel and thread have the descriptor numbers of the last.
+used_again! : (Host, Nat, Nat) => Nat
+used_again!(_, 0, right) -> right
+used_again!(host, left, right) -> (
+  ended = both!(|_| Ok(exchanged!(host)), |_| Ok(exchanged!(host)))
+  used_again!(host, left - 1, right + (if ended == Ok((45, 45)) then 1 else 0))
+)
+
+exchanged! : Host => Nat
+exchanged!(host) -> (
+  host.workers.channel!() is Ok((sender, receiver)) else return 0
+  host.workers.start!((sender, 10), count_up!) is (
+    Ok(worker) then (
+      added = add_all!(host, receiver, 0).ok_or(0)
+      _ = receiver.close!()
+      worker.join!()
+      added
+    )
+    Error(NoRoom((sender, _))) then (
+      _ = sender.close!()
+      _ = receiver.close!()
+      0
+    )
+  )
+)
+
+on_thread! : Host => Str
+on_thread!(host) -> (
+  clock = host.monotonic_clock
+  host.workers.start!(5, |n| (
+    pause = |k| Duration.of_milliseconds(k)
+    both!(
+      |_| clock.sleep!(pause(n)).map(|_| n),
+      |_| clock.sleep!(pause(1)).map(|_| "other"),
+    )
+  )) is (
+    Ok(worker) then "${worker.join!()}"
+    Error(NoRoom(_)) then "no thread"
+  )
+)
