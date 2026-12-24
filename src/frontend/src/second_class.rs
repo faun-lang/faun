@@ -183,14 +183,17 @@ impl Passing<'_> {
         argument: &Expr,
         taken: Option<&Arrows>,
     ) -> Result<(), PassError> {
-        if let ExprKind::Lambda(_, patterns, body, _) = &argument.kind {
+        if let ExprKind::Lambda(_, rows, body, _) = &argument.kind {
             if !Arrows::is_effect(taken)
                 && let Some(effect) = self.effect_used(body)
             {
                 let effect = spelled(self.symbols, effect);
                 return refused(argument, functions::lambda_with_effect(callee, effect));
             }
-            return self.lambda(argument, patterns, taken);
+            for row in rows {
+                self.lambda(argument, &row.patterns, taken)?;
+            }
+            return Ok(());
         }
         if !Arrows::is_effect(taken)
             && let Some(effect) = self.named_effect(argument)
@@ -372,8 +375,10 @@ fn passed_locals(clause: &Clause) -> HashSet<LocalId> {
     pass(&clause.patterns);
     for expression in clause.exprs() {
         expression.for_each_within(&mut |inner| {
-            if let ExprKind::Lambda(_, patterns, ..) = &inner.kind {
-                pass(patterns);
+            if let ExprKind::Lambda(_, rows, ..) = &inner.kind {
+                for row in rows {
+                    pass(&row.patterns);
+                }
             }
         });
     }

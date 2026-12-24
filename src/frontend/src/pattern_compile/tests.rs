@@ -126,7 +126,7 @@ fn orders_unpacks_and_locates_errors() {
         .unwrap_err();
     assert_eq!(
         failure,
-        defect("these clauses are not exhaustive")
+        defect("a binding's constructor is one of several")
             .at(value.site())
             .into()
     );

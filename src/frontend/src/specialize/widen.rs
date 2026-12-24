@@ -4,27 +4,13 @@
 //! callback written in place in such a call is built at the wider type too.
 
 use super::{
-    Binding, Body, Callable, Expr, ExprKind, FunctionKey, HashMap, Instance, LocateDefect,
-    ModuleId, ModuleSite, PassError, Signature, Specializer, StepError, Type, TypeKind,
-    TypeVariable, convert_pattern, h, match_parameters, match_type, ordinary_variables,
-    substitute_type, t,
+    Callable, Expr, ExprKind, FunctionKey, HashMap, Instance, ModuleId, ModuleSite, PassError,
+    Signature, Specializer, StepError, Type, TypeKind, TypeVariable, defect, h, match_parameters,
+    match_type, ordinary_variables, substitute_type, t,
 };
 use crate::check::{Ty, View};
 
 impl Specializer<'_> {
-    /// A function's body, its value given at the type the function answers.
-    pub(super) fn answered(
-        &mut self,
-        module: ModuleId,
-        body: &t::Body,
-        substitution: &HashMap<TypeVariable, Type>,
-    ) -> Result<Body, PassError> {
-        match self.answer {
-            Some(answer) => self.body_at(module, body, substitution, answer),
-            None => self.body(module, body, substitution),
-        }
-    }
-
     /// The value of a `return`, at the type the function answers.
     pub(super) fn returned(
         &mut self,
@@ -36,32 +22,6 @@ impl Specializer<'_> {
             Some(answer) => self.widened(module, value, substitution, answer),
             None => Ok(self.expr(module, value, substitution)?),
         }
-    }
-
-    fn body_at(
-        &mut self,
-        module: ModuleId,
-        body: &t::Body,
-        substitution: &HashMap<TypeVariable, Type>,
-        target: Type,
-    ) -> Result<Body, PassError> {
-        let bindings = body
-            .bindings
-            .iter()
-            .map(|binding| {
-                Ok(Binding {
-                    pattern: convert_pattern(&binding.pattern),
-                    value: self.expr(module, &binding.value, substitution)?,
-                })
-            })
-            .collect::<Result<_, PassError>>()?;
-        let result = self
-            .widened(module, &body.result, substitution, target)
-            .or_defect_at(ModuleSite {
-                module,
-                span: body.result.span,
-            })?;
-        Ok(Body { bindings, result })
     }
 
     /// The operand of `?`, its failure built at the type the enclosing
@@ -149,7 +109,13 @@ impl Specializer<'_> {
                 return Ok(at(kind));
             }
             t::ExprKind::Block(body) => {
-                let body = self.body_at(module, body, substitution, target)?;
+                let body = self.lines(
+                    module,
+                    &body.bindings,
+                    &body.result,
+                    substitution,
+                    Some(target),
+                )?;
                 return Ok(at(ExprKind::Block(Box::new(body))));
             }
             t::ExprKind::Lambda(patterns, body)
@@ -338,20 +304,21 @@ impl Specializer<'_> {
         substitution: &HashMap<TypeVariable, Type>,
         ty: Type,
     ) -> Result<ExprKind, StepError> {
-        let answer = match ty.kind() {
-            TypeKind::Function(signature) => Some(signature.result),
-            _ => None,
+        let TypeKind::Function(signature) = ty.kind() else {
+            return Err(defect("a lambda's type is not a function").into());
         };
-        let outer = std::mem::replace(&mut self.answer, answer);
-        let body = match answer {
-            Some(answer) => self.widened(module, body, substitution, answer),
-            None => self.expr(module, body, substitution).map_err(Into::into),
-        };
+        let outer = self.answer.replace(signature.result);
+        let specialized = self.widened(module, body, substitution, signature.result);
         self.answer = outer;
+        let written = ModuleSite {
+            module,
+            span: body.span,
+        };
+        let rows = self.rows(written, patterns, &signature.parameters, None)?;
         Ok(ExprKind::Lambda(
             site,
-            patterns.iter().map(convert_pattern).collect(),
-            Box::new(body?),
+            rows,
+            Box::new(specialized?),
             Callable,
         ))
     }
