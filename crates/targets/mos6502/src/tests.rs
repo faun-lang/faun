@@ -954,6 +954,53 @@ fn narrows_a_count_a_failed_comparison_bounds() {
     assert_eq!(shared::status(&clamped(300)), 0);
 }
 
+/// Twice a number where it is at most 300, read there through a conversion to
+/// that range where it is `narrowed`, and zero elsewhere.
+fn doubled(given: u64, narrowed: bool) -> Program {
+    let (mut program, main) = Program::new("main");
+    let double = program.declare("double", &[Class::Word], &[Class::Word]);
+    program.define(double, |b, args| {
+        let most = b.constant(Class::Word, 300);
+        let over = b.compare(Relation::Less, most, args[0]);
+        let doubled = b.if_(
+            over,
+            &[Class::Word],
+            |b| {
+                let zero = b.constant(Class::Word, 0);
+                b.yield_(&[zero]);
+            },
+            |b| {
+                let count = Class::Bounded(barb::Bounds {
+                    low: 0,
+                    high: Some(300),
+                });
+                let count = if narrowed {
+                    b.convert(count, args[0])
+                } else {
+                    args[0]
+                };
+                let sum = b.binary_at(Class::Word, Binary::Add, count, count);
+                b.yield_(&[sum]);
+            },
+        )[0];
+        b.ret(&[doubled]);
+    });
+    program.define(main, |b, _| {
+        let given = b.constant(Class::Word, given);
+        let doubled = b.call_one(double, &[given]);
+        b.ret(&[doubled]);
+    });
+    program
+}
+
+#[test]
+fn reads_a_number_where_it_lies_through_a_conversion_that_takes_nothing() {
+    let [narrowed, whole] = [true, false].map(|narrowed| code(&doubled(100, narrowed)));
+    assert_eq!(narrowed.len(), whole.len());
+    assert_eq!(shared::status(&doubled(100, true)), 200);
+    assert_eq!(shared::status(&doubled(301, true)), 0);
+}
+
 /// Two reads through one pointer, each read once by the same operation:
 /// the first into `A`, the operation on the second where it lies.
 fn both_read(op: Binary, width: Width, table: &[u8]) -> Program {

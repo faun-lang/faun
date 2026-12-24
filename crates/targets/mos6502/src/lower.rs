@@ -20,7 +20,7 @@ use super::{
 use crate::WORD_BITS;
 use faun_machine::ir::{
     Binary, Class, DataId, Direction, Exit, FunctionId, Offset, Op, Origin, Program, RegionId,
-    Relation, Terminator, ValueId, Width,
+    Relation, Terminator, ValueId, Width, conversions_taking_nothing,
 };
 use faun_machine::targets::Target as _;
 
@@ -1166,6 +1166,8 @@ struct Lowering<'a> {
     overflow: Option<Overflow>,
     split: Option<MemorySplit>,
     alias: Vec<Option<ValueId>>,
+    /// The conversions that take nothing off.
+    whole: Vec<bool>,
     reached: Vec<Option<Reached>>,
     unbuilt: Vec<bool>,
     bases: Vec<Base>,
@@ -1312,6 +1314,7 @@ impl<'a> Lowering<'a> {
             overflow: None,
             split: None,
             alias: vec![None; program.values_count()],
+            whole: conversions_taking_nothing(program),
             reached: vec![None; program.values_count()],
             unbuilt: vec![false; program.values_count()],
             bases: Vec::new(),
@@ -2366,7 +2369,7 @@ impl Lowering<'_> {
         if kept == 0 || bits(self.program.class(value)) == 0 {
             return None;
         }
-        let whole = if kept >= self.stored(value) {
+        let whole = if kept >= self.stored(value) || self.whole[result.index()] {
             // Nothing is truncated, and only a one-byte place read as two
             // bytes would still need its high byte cleared.
             !self.is_wide(result) || self.is_wide(value)
@@ -3486,12 +3489,6 @@ impl Lowering<'_> {
             .fold(declared, |known, high| {
                 Some(known.map_or(high, |known| known.min(high)))
             })
-    }
-
-    fn fits_on_path(&self, value: ValueId, bits: u16) -> bool {
-        self.upper_bound(value).is_some_and(|high| {
-            bits >= 64 || (bits == 0 && high == 0) || (bits > 0 && high < (1u64 << bits))
-        })
     }
 
     fn region_below(&mut self, region: RegionId, bound: Option<Bound>) {
@@ -5254,7 +5251,7 @@ impl Lowering<'_> {
         if kept == 0 {
             // Fixed0 has exactly one inhabitant: reduction modulo one.
             self.set_place(T0, 0, place_width(wide));
-        } else if kept < bits(self.program.class(value)) && !self.fits_on_path(value, kept) {
+        } else if kept < bits(self.program.class(value)) && !self.whole[result.index()] {
             let byte = if kept <= 8 { T0 } else { T0 + 1 };
             let mask = ((1u16 << ((kept - 1) % 8 + 1)) - 1).to_le_bytes()[0];
             if mask != 0xFF {
@@ -5289,7 +5286,7 @@ impl Lowering<'_> {
             }
             self.load(from.byte(0));
             let mask = ((1u16 << ((kept - 1) % 8 + 1)) - 1).to_le_bytes()[0];
-            if kept < stored_bits && !self.fits_on_path(value, kept) && mask != 0xFF {
+            if kept < stored_bits && !self.whole[result.index()] && mask != 0xFF {
                 self.asm.and_imm(mask);
             }
         }
