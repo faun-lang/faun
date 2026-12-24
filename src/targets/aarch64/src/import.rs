@@ -30,76 +30,51 @@ impl Library {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Import {
-    Memcpy,
-    Strlen,
-    ObjcGetClass,
-    SelRegisterName,
-    ObjcMsgSend,
-    ObjcAutoreleasePoolPush,
-    ObjcAutoreleasePoolPop,
-    ObjcRelease,
-    CfFileDescriptorCreate,
-    CfFileDescriptorCreateRunLoopSource,
-    CfFileDescriptorEnableCallBacks,
-    CfFileDescriptorDisableCallBacks,
-    CfFileDescriptorInvalidate,
-    CfRunLoopGetCurrent,
-    CfRunLoopAddSource,
-    CgColorSpaceCreateDeviceRgb,
-    CgBitmapContextCreate,
-    CgBitmapContextGetData,
-    CgBitmapContextCreateImage,
+/// Defines [`Import`] from a line for each function: what this crate calls it,
+/// its symbol and the library it is in.
+macro_rules! imports {
+    ($($name:ident = $symbol:literal in $library:ident,)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub(crate) enum Import {
+            $($name,)*
+        }
+
+        impl Import {
+            pub(crate) const fn symbol(self) -> &'static str {
+                match self {
+                    $(Self::$name => $symbol,)*
+                }
+            }
+
+            pub(crate) const fn library(self) -> Library {
+                match self {
+                    $(Self::$name => Library::$library,)*
+                }
+            }
+        }
+    };
 }
 
-impl Import {
-    pub(crate) const fn symbol(self) -> &'static str {
-        match self {
-            Self::Memcpy => "_memcpy",
-            Self::Strlen => "_strlen",
-            Self::ObjcGetClass => "_objc_getClass",
-            Self::SelRegisterName => "_sel_registerName",
-            Self::ObjcMsgSend => "_objc_msgSend",
-            Self::ObjcAutoreleasePoolPush => "_objc_autoreleasePoolPush",
-            Self::ObjcAutoreleasePoolPop => "_objc_autoreleasePoolPop",
-            Self::ObjcRelease => "_objc_release",
-            Self::CfFileDescriptorCreate => "_CFFileDescriptorCreate",
-            Self::CfFileDescriptorCreateRunLoopSource => "_CFFileDescriptorCreateRunLoopSource",
-            Self::CfFileDescriptorEnableCallBacks => "_CFFileDescriptorEnableCallBacks",
-            Self::CfFileDescriptorDisableCallBacks => "_CFFileDescriptorDisableCallBacks",
-            Self::CfFileDescriptorInvalidate => "_CFFileDescriptorInvalidate",
-            Self::CfRunLoopGetCurrent => "_CFRunLoopGetCurrent",
-            Self::CfRunLoopAddSource => "_CFRunLoopAddSource",
-            Self::CgColorSpaceCreateDeviceRgb => "_CGColorSpaceCreateDeviceRGB",
-            Self::CgBitmapContextCreate => "_CGBitmapContextCreate",
-            Self::CgBitmapContextGetData => "_CGBitmapContextGetData",
-            Self::CgBitmapContextCreateImage => "_CGBitmapContextCreateImage",
-        }
-    }
-
-    pub(crate) const fn library(self) -> Library {
-        match self {
-            Self::Memcpy | Self::Strlen => Library::System,
-            Self::ObjcGetClass
-            | Self::SelRegisterName
-            | Self::ObjcMsgSend
-            | Self::ObjcAutoreleasePoolPush
-            | Self::ObjcAutoreleasePoolPop
-            | Self::ObjcRelease => Library::Objc,
-            Self::CfFileDescriptorCreate
-            | Self::CfFileDescriptorCreateRunLoopSource
-            | Self::CfFileDescriptorEnableCallBacks
-            | Self::CfFileDescriptorDisableCallBacks
-            | Self::CfFileDescriptorInvalidate
-            | Self::CfRunLoopGetCurrent
-            | Self::CfRunLoopAddSource => Library::CoreFoundation,
-            Self::CgColorSpaceCreateDeviceRgb
-            | Self::CgBitmapContextCreate
-            | Self::CgBitmapContextGetData
-            | Self::CgBitmapContextCreateImage => Library::CoreGraphics,
-        }
-    }
+imports! {
+    Memcpy = "_memcpy" in System,
+    Strlen = "_strlen" in System,
+    ObjcGetClass = "_objc_getClass" in Objc,
+    SelRegisterName = "_sel_registerName" in Objc,
+    ObjcMsgSend = "_objc_msgSend" in Objc,
+    ObjcAutoreleasePoolPush = "_objc_autoreleasePoolPush" in Objc,
+    ObjcAutoreleasePoolPop = "_objc_autoreleasePoolPop" in Objc,
+    ObjcRelease = "_objc_release" in Objc,
+    CfFileDescriptorCreate = "_CFFileDescriptorCreate" in CoreFoundation,
+    CfFileDescriptorCreateRunLoopSource = "_CFFileDescriptorCreateRunLoopSource" in CoreFoundation,
+    CfFileDescriptorEnableCallBacks = "_CFFileDescriptorEnableCallBacks" in CoreFoundation,
+    CfFileDescriptorDisableCallBacks = "_CFFileDescriptorDisableCallBacks" in CoreFoundation,
+    CfFileDescriptorInvalidate = "_CFFileDescriptorInvalidate" in CoreFoundation,
+    CfRunLoopGetCurrent = "_CFRunLoopGetCurrent" in CoreFoundation,
+    CfRunLoopAddSource = "_CFRunLoopAddSource" in CoreFoundation,
+    CgColorSpaceCreateDeviceRgb = "_CGColorSpaceCreateDeviceRGB" in CoreGraphics,
+    CgBitmapContextCreate = "_CGBitmapContextCreate" in CoreGraphics,
+    CgBitmapContextGetData = "_CGBitmapContextGetData" in CoreGraphics,
+    CgBitmapContextCreateImage = "_CGBitmapContextCreateImage" in CoreGraphics,
 }
 
 /// What an image imports: the functions its code calls, each with a slot
