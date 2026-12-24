@@ -18,8 +18,9 @@ definition can both begin with a name.
 - **A signature is checked,** and the body may use only what it states.
 - **`_` leaves a part to inference,** most often a result's error row:
   `parse : Str -> _`. Such a signature takes no `where`.
-- **A function is generic, a value is not.** `n = 200` has one type, which
-  its uses across the program decide.
+- **An unsigned function is generic, an unsigned value is not.** `n = 200`
+  has one type, which its uses across the program decide. A signature can
+  make a value generic: `none : List(a)`.
 - **A bound is structural.** Any type with the member meets it, and nothing
   declares that it does. In the body, `a.zero` reads a member of the type
   `a`.
@@ -61,8 +62,10 @@ paths join, a path of type `[]` takes the type of the others, so `if ok then
 
 ## When nothing decides a type
 
-- **A numeral** is a `Nat`, or an `Int` if it is negated. One with a point or
-  an exponent is an `F64`.
+- **A numeral** is a `Nat`, or an `Int` if it is negated. If a method called
+  on it belongs to only one integer type, it is of that type: the `97` in
+  `97.is_ascii_letter()` is a `U8`. One with a point or an exponent is an
+  `F64`.
 - **A type only shown or compared** is `[]`, as the element of a printed
   `[]`. No value has that type, so the choice changes nothing.
 - **A type that no value has,** as the element of the `[]` in `[].size()`, is

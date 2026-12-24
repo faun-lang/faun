@@ -17,8 +17,10 @@ definition and not how it runs, since the compiler recognizes arithmetic
 
 ## Numerals
 
-- **Context decides an integer's type,** and otherwise it is a `Nat`, or an
-  `Int` if negated. It must fit: `300` at a `U8` is an error.
+- **Context decides an integer's type.** So does a method that only one
+  integer type has: the `97` in `97.is_ascii_letter()` is a `U8`. Otherwise
+  it is a `Nat`, or an `Int` if negated. It must fit: `300` at a `U8` is an
+  error.
 - **Arithmetic between numerals is exact,** or it is an error: `+`, `-`, `*`
   and `<<` where both sides are numerals, such arithmetic, or a name bound to
   either. Each step must fit the type, so `1 - 3 + 4` is an error at a `Nat`
