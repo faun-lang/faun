@@ -29,6 +29,7 @@ import calls {
 
 export {
   both!,
+  all!,
   first!,
   pair!,
   each_at_once!,
@@ -227,6 +228,16 @@ both!(one!, two!) -> pair!(one!, two!, .is_error(), .is_error()) is (
   (Error(error), Error(_), 0) then Error(error)
   (Error(_), Error(error), _) then Error(error)
 )
+
+# Runs a task for each item and returns their values in order. The first `Error` stops
+# the others and is returned.
+all! : (List(a), a => Result(b, e)) => Result(List(b), e)
+all!([], _) -> Ok([])
+all!([item], run!) -> run!(item).map(|value| [value])
+all!([item, *items], run!) ->
+  both!(|_| run!(item), |_| all!(items, run!)).map(|(value, values)|
+    values.prepend(value)
+  )
 
 # Runs two tasks until one ends, stops the other and returns the result of the first.
 first! : ({} => a, {} => a) => a
