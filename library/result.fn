@@ -4,6 +4,7 @@
 # Use `map` for a step that always succeeds and `try_map` for one that
 # can fail. In a block, `?` returns early on the first error.
 
+import hasher {Hasher}
 import bounds {Equatable, Printable}
 
 export {Result.*}
@@ -124,6 +125,10 @@ Result(a, e) : [Ok(a), Error(e)].(
   # Each part is compared by its own type's `equals`. A tag row's equality is
   # structural.
   equals : (Result(a, e), Result(a, e)) -> Bool where Equatable(a) & Equatable(e)
+
+  # Returns the hasher with the result's tag fed to it, then its value or error.
+  hash_into : (Result(a, e), h) -> h
+    where Hasher(h) & a.hash_into : (a, h) -> h & e.hash_into : (e, h) -> h
 
   # Returns the result as text, written as the tag: `Ok(…)` or `Error(…)`.
   #

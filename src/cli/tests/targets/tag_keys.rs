@@ -105,12 +105,13 @@ const PART: &str = r#"
 
 const PART_PRINTS: &str = "[0, 0, 1, 2] [3, 0, 4, 0]\n";
 
-const KEYS: [(&str, &str); 5] = [
+const KEYS: [(&str, &str); 6] = [
     ("(Nat, a)", "(at, tag)"),
     ("{at: Nat, tag: a}", "{at, tag}"),
     ("List((Nat, a))", "[(at, tag)]"),
     ("[Bare, Inner(Nat, a)]", "Inner(at, tag)"),
     ("Cell(a)", "Full(at, tag)"),
+    ("Result(Nat, (Nat, a))", "Error((at, tag))"),
 ];
 
 #[test]
