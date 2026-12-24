@@ -1,0 +1,600 @@
+# Starting other programs. A command says everything a program is started with,
+# so nothing is inherited that is not named in it. The strings a program is
+# started with are laid out once here, and the kernel starts it from them.
+
+import shared.types {CloseError, WatchError}
+import environment {Environment.*}
+import files {InputFile.*, OutputFile.*}
+import network {Watcher.*}
+import pipes {InputPipe.*, OutputPipe.*, new_pipe!}
+import system {clock!, open_null!, probe!, start_program!, wait_for_any!}
+import calls {Handle, number, outcome, opened, longest_read, is_waiting, is_passing, never_wait!, register!, open_ends!, above_streams!}
+
+export {Programs.*, Command, command, shell, Streams, Status, StartError, Process, WatchedProcess, RunLimits, Finished, RunError}
+
+# What to run, and everything it is started with besides its streams.
+#
+# A program with a `/` in its name is a path, from `directory` where it does not
+# start with `/`. Any other is looked for in the directories that `PATH` lists in
+# `environment`, and is not found where that has no `PATH`. Only those that
+# start with `/` are searched, so a program is never found by accident where
+# this one runs.
+#
+# `arguments` are those after the program's name. `directory` is where it starts,
+# from where this program runs, and `"."` is there.
+Command = {program: List(U8), arguments: List(List(U8)), environment: Environment, directory: Str}
+
+# Creates a command that starts where this program runs.
+#
+# The program is passed the arguments as they are. No shell reads them, so nothing
+# in one needs quotes.
+command : (Str, List(Str), Environment) -> Command
+command(program, arguments, environment) -> {program: program.to_utf8(), arguments: arguments.map(Str.to_utf8), environment, directory: "."}
+
+# Creates a command that runs a script with `/bin/sh`, in which `"$1"` is the
+# first argument, `"$2"` the second and `"$@"` all of them.
+#
+# Pass anything that varies as an argument. Text put into the script itself is
+# run as part of it.
+shell : (Str, List(Str), Environment) -> Command
+shell(script, arguments, environment) -> command("/bin/sh", ["-c", script, "sh", *arguments], environment)
+
+# What a program's standard streams are. `Null` reads as empty and drops what is
+# written. `Inherited` is this program's own stream of the same name.
+#
+# Starting a program closes the files and pipes passed for it, whether or not it
+# starts. The program has its own, until it ends.
+Streams = {
+  stdin: [Null, Inherited, FromFile(InputFile), FromPipe(InputPipe)],
+  stdout: [Null, Inherited, ToFile(OutputFile), ToPipe(OutputPipe)],
+  stderr: [Null, Inherited, ToFile(OutputFile), ToPipe(OutputPipe)],
+}
+
+# How a program ended: with the status it exited with, where zero says it
+# succeeded, or by the signal of a number.
+Status = [Exited(U8), Killed(Nat)]
+
+# Why a program did not start. `NoDirectory` is a missing directory to start in,
+# `NotExecutable` a file in no format the system runs, such as a script without
+# `#!`, and `TooBig` more arguments and environment than the system takes.
+StartError = [NotFound, Denied, NoDirectory, NotExecutable, Malformed, TooBig, TooManyOpen, Other(Nat)]
+
+# What to run a program to its end with: what it reads, the most bytes to
+# collect of each of its two outputs, and how long it may take.
+RunLimits = {stdin: List(U8), longest_output: Nat, time: [Unlimited, Within(Duration)]}
+
+# How a program ended and what it wrote.
+Finished = {status: Status, stdout: List(U8), stderr: List(U8)}
+
+# Why a program did not start, or was ended before it finished.
+RunError = [NotFound, Denied, NoDirectory, NotExecutable, Malformed, TooBig, TooManyOpen, TimedOut, TooMuchOutput, Other(Nat)]
+
+# The capability to start other programs.
+#
+# A program started has all the rights of whoever runs this one. It can open any
+# file and connect anywhere, so this grants more than every other capability
+# together.
+Programs : [Programs].(
+  # Runs a program to its end with nothing to read, and returns how it ended
+  # and what it wrote. An exit status other than zero is no `Error`.
+  #
+  # Collects at most 64 MiB from each output, and waits as long as it takes.
+  # Otherwise it does what `run_with!` does.
+  run! : (Programs, Command) => Result(Finished, RunError)
+  run!(programs, command) -> programs.run_with!(command, {stdin: [], longest_output: 67108864, time: Unlimited})
+
+  # Runs a program to its end within limits, and returns how it ended and what
+  # it wrote.
+  #
+  # Kills the program and returns `Error(TimedOut)` or `Error(TooMuchOutput)`
+  # where it passes a limit. A program may end without reading all of `stdin`.
+  # What it started itself is neither waited for nor killed, and what that
+  # writes afterwards is lost.
+  run_with! : (Programs, Command, RunLimits) => Result(Finished, RunError)
+  run_with!(_, command, limits) -> (
+    description = described(command)?
+    deadline = deadline!(limits.time)
+    open_plumbing!(limits.stdin != []) is (
+      Error(code) then unstarted(start_error(code))
+      Ok({input, output, errors, feed, from_output, from_errors}) then (
+        started = launch!(description, {input: number(input), output: number(output), errors: number(errors)})
+        [input, output, errors].each!(.close!())
+        started is (
+          Ok(process) then (
+            collected = collect!(process, from_output, from_errors, feed, {unsent: limits.stdin, stdout: Open([]), stderr: Open([])}, {deadline, longest: limits.longest_output})
+            from_output.close!()
+            from_errors.close!()
+            finished!(process, collected)
+          )
+          Error(error) then (
+            close_feed!(feed)
+            from_output.close!()
+            from_errors.close!()
+            unstarted(error)
+          )
+        )
+      )
+    )
+  )
+
+  # Starts a program and returns it running.
+  #
+  # To read what it writes, open a pipe and pass its writer. Read to the end
+  # before waiting for the program, as it waits while the pipe is full, and read
+  # two pipes at once with a watcher. `run!` does both.
+  start! : (Programs, Command, Streams) => Result(Process, StartError)
+  start!(_, command, {stdin, stdout, stderr}) -> (
+    input = input_source!(stdin)
+    output = output_source!(stdout, 1)
+    errors = output_source!(stderr, 2)
+    started = numbers(input.number, output.number, errors.number) is (
+      Ok(streams) then described(command) is (
+        Ok(description) then launch!(description, streams)
+        Error(Malformed) then Error(Malformed)
+      )
+      Error(code) then Error(opening_error(code))
+    )
+    input.opened.each!(.close!())
+    output.opened.each!(.close!())
+    errors.opened.each!(.close!())
+    started.map(Process)
+  )
+
+  # Opens a pipe. Pass an end to a program, or one to each of two.
+  open_pipe! : Programs => Result({reader: InputPipe, writer: OutputPipe}, [TooManyOpen, Other(Nat)])
+  open_pipe!(_) -> new_pipe!({}).map_error(opening_error)
+)
+
+# A program that was started. Call `close!` when finished, which ends it.
+Process : [Process(Handle)].(
+  # Waits for the program to end and returns how it did. Later calls return the
+  # same at once.
+  wait! : Process => Result(Status, [Other(Nat)])
+  wait!(Process(handle)) -> ended!(handle, keep_ended + exited).map(status)
+
+  # Ends the program at once. It can neither prevent that nor finish anything.
+  # Does nothing to one that has ended.
+  kill! : Process => Result({}, [Denied, Other(Nat)])
+  kill!(Process(handle)) -> signalled!(handle, 9)
+
+  # Asks the program to stop, as `kill` does and Ctrl-C nearly does. A program can
+  # ignore it. Does nothing to one that has ended.
+  request_stop! : Process => Result({}, [Denied, Other(Nat)])
+  request_stop!(Process(handle)) -> signalled!(handle, 15)
+
+  # Returns the program's number, unique among open pipes, sockets and
+  # programs. It is not the system's process number.
+  id : Process -> Nat
+  id(Process(handle)) -> number(handle)
+
+  # Has the watcher report under the key when the program ends, and returns the
+  # program that never waits. Kills the program on failure, as `close!` does.
+  watch_with! : (Process, Watcher, U64) => Result(WatchedProcess, WatchError)
+  watch_with!(Process(handle), Watcher(queue), key) -> register!(queue, handle, key) is (
+    Ok(_) then Ok(WatchedProcess(handle))
+    Error(code) then (
+      _ = end!(handle)
+      Error(Other(code))
+    )
+  )
+
+  # Kills the program if it still runs, and waits until it has ended. What it
+  # started itself is left running.
+  close! : Process => Result({}, CloseError)
+  close!(Process(handle)) -> end!(handle)
+)
+
+# A program that a watcher watches, which is never waited for.
+WatchedProcess : [WatchedProcess(Handle)].(
+  # Returns how the program ended, or `Error(WouldWait)` while it runs.
+  status! : WatchedProcess => Result(Status, [WouldWait, Other(Nat)])
+  status!(WatchedProcess(handle)) -> (
+    info = ended!(handle, keep_ended + exited + never_waiting)?
+    if word_at(info, 16) == 0 then Error(WouldWait) else Ok(status(info))
+  )
+
+  # Ends the program at once, as `Process.kill!` does.
+  kill! : WatchedProcess => Result({}, [Denied, Other(Nat)])
+  kill!(WatchedProcess(handle)) -> signalled!(handle, 9)
+
+  # Asks the program to stop, as `Process.request_stop!` does.
+  request_stop! : WatchedProcess => Result({}, [Denied, Other(Nat)])
+  request_stop!(WatchedProcess(handle)) -> signalled!(handle, 15)
+
+  # Returns the program's number, unique among open pipes, sockets and
+  # programs. It is not the system's process number.
+  id : WatchedProcess -> Nat
+  id(WatchedProcess(handle)) -> number(handle)
+
+  # Kills the program if it still runs, and waits until it has ended.
+  close! : WatchedProcess => Result({}, CloseError)
+  close!(WatchedProcess(handle)) -> end!(handle)
+)
+
+# Describing a program.
+
+# The strings a program is started with, each ended by a zero byte, and the
+# place of each: the path, which is not known yet, the directory, the arguments
+# from the program's name on, and the environment, each list with `none` after
+# it. `paths` are where the program may be.
+Description = {strings: List(U8), places: List(U64), arguments: Nat, directory: Str, paths: List(List(U8))}
+
+none : U64
+none = U64.wrap(18446744073709551615)
+
+described : Command -> Result(Description, [Malformed])
+described({program, arguments, environment, directory}) -> (
+  variables = environment.entries()
+  words = arguments.prepend(program)
+  if [words, variables, [directory.to_utf8()]].any(.any(.contains(0))) return Error(Malformed)
+  directed = if directory == "." then {strings: [], places: [U64.zero, none]} else with_string({strings: [], places: [U64.zero]}, directory.to_utf8())
+  named = words.fold(directed, with_string)
+  {strings, places} = variables.fold({places: named.places.append(none), *named}, with_string)
+  Ok({strings, places: places.append(none), arguments: words.size(), directory, paths: paths(program, environment)})
+)
+expect described({directory: "d", *command("/p", ["ab"], Environment.empty.insert("N", [49]))}) == Ok({
+  strings: "d./p.ab.N=1.".to_utf8().map(|byte| if byte == '.' then 0 else byte),
+  places: [U64.zero, U64.zero, U64.wrap(2), U64.wrap(5), none, U64.wrap(8), none],
+  arguments: 2,
+  directory: "d",
+  paths: ["/p".to_utf8()],
+})
+expect described({arguments: [[97, 0]], *command("/p", [], Environment.empty)}) == Error(Malformed)
+expect described(command("/p", [], Environment.empty.insert("A", [0]))) == Error(Malformed)
+expect described(command("/p", [], Environment.empty.insert("A=", []))) == Error(Malformed)
+
+with_string : ({strings: List(U8), places: List(U64)}, List(U8)) -> {strings: List(U8), places: List(U64)}
+with_string({strings, places}, string) -> {places: places.append(U64.wrap(strings.size())), strings: strings.concat(string).append(0)}
+
+# Where a program of this name may be.
+paths : (List(U8), Environment) -> List(List(U8))
+paths([], _) -> []
+paths(name, _) if name.contains('/') then [name]
+paths(name, environment) -> (
+  directories(environment.get("PATH").ok_or([]), [])
+    .keep_if(|directory| directory.first() == Ok('/'))
+    .map(|directory| directory.append('/').concat(name))
+)
+expect paths("a".to_utf8(), Environment.empty.insert("PATH", "/b::c:/d".to_utf8())) == ["/b/a".to_utf8(), "/d/a".to_utf8()]
+expect paths("./a".to_utf8(), Environment.empty) == ["./a".to_utf8()]
+expect paths("a".to_utf8(), Environment.empty) == []
+
+directories : (List(U8), List(List(U8))) -> List(List(U8))
+directories(list, found) -> list.find_index(|byte| byte == ':') is (
+  Ok(at) then directories(list.drop(at + 1), found.append(list.keep(at)))
+  Error(_) then found.append(list)
+)
+
+# Starting it.
+
+# The descriptors that become a program's streams.
+Numbers = {input: Nat, output: Nat, errors: Nat}
+
+numbers : (Result(Nat, e), Result(Nat, e), Result(Nat, e)) -> Result(Numbers, e)
+numbers(input, output, errors) -> (
+  input = input?
+  output = output?
+  errors = errors?
+  Ok({input, output, errors})
+)
+
+# Starts the program from the first of its paths where one can be run. As in a
+# shell, one that may not be run is passed over, and reported where no other is
+# found.
+launch! : (Description, Numbers) => Result(Handle, StartError)
+launch!(description, streams) -> description.paths is (
+  [path] then start_at!(description, path, streams)
+  paths then search!(description, paths, streams, NotFound)
+)
+
+search! : (Description, List(List(U8)), Numbers, StartError) => Result(Handle, StartError)
+search!(_, [], _, error) -> Error(error)
+search!(description, [path, *rest], streams, error) -> outcome(probe!(path.append(0))) is (
+  Error(2) | Error(20) then search!(description, rest, streams, error)
+  Error(13) then search!(description, rest, streams, Denied)
+  _ then start_at!(description, path, streams) is (
+    Error(NotFound) then search!(description, rest, streams, error)
+    Error(Denied) then search!(description, rest, streams, Denied)
+    result then result
+  )
+)
+
+start_at! : (Description, List(U8), Numbers) => Result(Handle, StartError)
+start_at!({strings, places, arguments, directory, *}, path, {input, output, errors}) -> (
+  placed = places.set(0, U64.wrap(strings.size()))
+  (_, answer) = start_program!(strings.concat(path).append(0), placed, arguments, input, output, errors, 8 * places.size())
+  opened(answer) is (
+    Ok(process) then Ok(process)
+    Error(code) then Error(why!(code, directory))
+  )
+)
+
+# Why a program did not start. The system answers the same where the program is
+# missing as where the directory is.
+why! : (Nat, Str) => StartError
+why!(code, directory) if directory != "." & [2, 13, 20].contains(code) then (
+  if outcome(probe!(directory.to_utf8().concat(['/', 0]))).is_error() then NoDirectory else start_error(code)
+)
+why!(code, _) -> start_error(code)
+
+start_error : Nat -> StartError
+start_error(1) -> Denied
+start_error(2) -> NotFound
+start_error(7) -> TooBig
+start_error(8) -> NotExecutable
+start_error(13) -> Denied
+start_error(20) -> NotFound
+start_error(23) -> TooManyOpen
+start_error(24) -> TooManyOpen
+start_error(code) -> Other(code)
+
+opening_error : Nat -> [TooManyOpen, Other(Nat)]
+opening_error(23) -> TooManyOpen
+opening_error(24) -> TooManyOpen
+opening_error(code) -> Other(code)
+
+# The descriptor that becomes a stream, and what this program opened for it, to
+# close once the program has its own.
+Source = {number: Result(Nat, Nat), opened: List(Handle)}
+
+input_source! : [Null, Inherited, FromFile(InputFile), FromPipe(InputPipe)] => Source
+input_source!(Null) -> source!(opened(open_null!({})))
+input_source!(Inherited) -> {number: Ok(0), opened: []}
+input_source!(FromFile(InputFile(handle))) -> source!(Ok(handle))
+input_source!(FromPipe(InputPipe(handle))) -> source!(Ok(handle))
+
+output_source! : ([Null, Inherited, ToFile(OutputFile), ToPipe(OutputPipe)], Nat) => Source
+output_source!(Null, _) -> source!(opened(open_null!({})))
+output_source!(Inherited, stream) -> {number: Ok(stream), opened: []}
+output_source!(ToFile(OutputFile(handle)), _) -> source!(Ok(handle))
+output_source!(ToPipe(OutputPipe(handle)), _) -> source!(Ok(handle))
+
+source! : Result(Handle, Nat) => Source
+source!(Error(code)) -> {number: Error(code), opened: []}
+source!(Ok(handle)) -> above_streams!(handle) is (
+  Ok(handle) then {number: Ok(number(handle)), opened: [handle]}
+  Error(code) then {number: Error(code), opened: []}
+)
+
+# How a program ended.
+
+# `waitid`'s options: `WNOHANG`, `WEXITED`, and `WNOWAIT`, which leaves the answer
+# to be asked for again.
+never_waiting : Nat
+never_waiting = 1
+
+exited : Nat
+exited = 4
+
+keep_ended : Nat
+keep_ended = 16777216
+
+# The `struct siginfo` of a program that ended.
+ended! : (Handle, Nat) => Result(List(U8), [Other(Nat)])
+ended!(process, options) -> (
+  (info, answer) = process.wait_program!(options, 128)
+  outcome(answer) is (
+    Ok(_) then Ok(info)
+    Error(code) if is_passing(code) then ended!(process, options) else Error(Other(code))
+  )
+)
+
+# `si_code` is `CLD_EXITED`, or the program was ended by the signal in
+# `si_status`.
+status : List(U8) -> Status
+status(info) -> (
+  value = word_at(info, 24)
+  if word_at(info, 8) == 1 then Exited(U8.wrap(value)) else Killed(value)
+)
+expect status(info_of(1, 3)) == Exited(3)
+expect status(info_of(2, 9)) == Killed(9)
+
+info_of : (Nat, Nat) -> List(U8)
+info_of(code, value) -> [17, 0, 0, 0, 0, 0, 0, 0, U8.wrap(code), 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, U8.wrap(value), 0, 0, 0]
+
+word_at : (List(U8), Nat) -> Nat
+word_at(bytes, at) -> [3, 2, 1, 0].fold(U32.zero, |word, k| (word << 8) | U32.wrap(bytes.get(at + k).ok_or(0))).to_nat()
+
+signalled! : (Handle, Nat) => Result({}, [Denied, Other(Nat)])
+signalled!(process, signal) -> outcome(process.signal!(signal)) is (
+  Ok(_) | Error(3) then Ok({})
+  Error(1) then Error(Denied)
+  Error(code) then Error(Other(code))
+)
+
+end! : Handle => Result({}, CloseError)
+end!(process) -> (
+  _ = signalled!(process, 9)
+  ended = ended!(process, exited)
+  process.close!()
+  _ = ended?
+  Ok({})
+)
+
+# Running a program to its end.
+
+# The descriptors of a program whose output is collected, and this program's
+# other ends of them. `feed` is there only where the program has something to
+# read.
+Plumbing = {input: Handle, output: Handle, errors: Handle, feed: Feed, from_output: Handle, from_errors: Handle}
+
+Feed = [Feeding(Handle), Fed]
+
+open_plumbing! : Bool => Result(Plumbing, Nat)
+open_plumbing!(is_fed) -> open_input!(is_fed) is (
+  Error(code) then Error(code)
+  Ok((input, feed)) then open_ends!({}) is (
+    Error(code) then (
+      input.close!()
+      close_feed!(feed)
+      Error(code)
+    )
+    Ok((from_output, output)) then open_ends!({}) is (
+      Error(code) then (
+        [input, output, from_output].each!(.close!())
+        close_feed!(feed)
+        Error(code)
+      )
+      Ok((from_errors, errors)) then Ok({input, output, errors, feed, from_output, from_errors})
+    )
+  )
+)
+
+open_input! : Bool => Result((Handle, Feed), Nat)
+open_input!(False) -> opened(open_null!({})) is (
+  Ok(handle) then above_streams!(handle).map(|handle| (handle, Fed))
+  Error(code) then Error(code)
+)
+open_input!(True) -> open_ends!({}) is (
+  Ok((input, feed)) then (
+    never_wait!(feed)
+    Ok((input, Feeding(feed)))
+  )
+  Error(code) then Error(code)
+)
+
+close_feed! : Feed => {}
+close_feed!(Fed) -> {}
+close_feed!(Feeding(handle)) -> (
+  handle.close!()
+  {}
+)
+
+# What is collected of a stream, which ends once every program that could write
+# to it has closed it.
+Collected = [Open(List(U8)), Ended(List(U8))]
+
+Progress = {unsent: List(U8), stdout: Collected, stderr: Collected}
+
+Limits = {deadline: [Never, Before(Nat)], longest: Nat}
+
+# Feeds the program and collects what it writes, whichever is ready first, until
+# it has ended.
+#
+# Its end, and not that of its streams, is the end of the run: a program it left
+# running may have them open for ever.
+collect! : (Handle, Handle, Handle, Feed, Progress, Limits) => Result(Progress, RunError)
+collect!(process, output, errors, feed, progress, limits) -> (
+  left = remaining!(limits.deadline)
+  if left == 0 return (
+    close_feed!(feed)
+    Error(TimedOut)
+  )
+  outcome(wait_for_any!(fed_number(feed), open_number(progress.stdout, output), open_number(progress.stderr, errors), number(process), left)) is (
+    Error(code) if is_passing(code) then collect!(process, output, errors, feed, progress, limits)
+    Error(code) then (
+      close_feed!(feed)
+      Error(Other(code))
+    )
+    Ok(ready) then (
+      (feeding, unsent) = if is_ready(ready, 0) then feed!(feed, progress.unsent) else (feed, progress.unsent)
+      gathered = gathered!(ready, progress, output, errors, limits.longest)
+      gathered is (
+        Ok((stdout, stderr)) if !is_ready(ready, 3) then collect!(process, output, errors, feeding, {unsent, stdout, stderr}, limits)
+        result then (
+          close_feed!(feeding)
+          (stdout, stderr) = result?
+          Ok({unsent, stdout: drained!(output, stdout, largest_pipe, limits.longest)?, stderr: drained!(errors, stderr, largest_pipe, limits.longest)?})
+        )
+      )
+    )
+  )
+)
+
+# Whether `wait_for_any!` found the descriptor at a place among the four ready.
+is_ready : (Nat, Nat) -> Bool
+is_ready(ready, place) -> ((ready >> (16 * place)) & 65535) != 0
+
+gathered! : (Nat, Progress, Handle, Handle, Nat) => Result((Collected, Collected), RunError)
+gathered!(ready, progress, output, errors, longest) -> (
+  stdout = if is_ready(ready, 1) then more!(output, progress.stdout, longest)? else progress.stdout
+  stderr = if is_ready(ready, 2) then more!(errors, progress.stderr, longest)? else progress.stderr
+  Ok((stdout, stderr))
+)
+
+# What a pipe can hold at most, unless the system's administrator raised it.
+largest_pipe : Nat
+largest_pipe = 1048576
+
+# What is left in the pipe of a program that has ended. Another program may go
+# on writing, so no more is read than the pipe could hold.
+drained! : (Handle, Collected, Nat, Nat) => Result(Collected, RunError)
+drained!(_, Ended(bytes), _, _) -> Ok(Ended(bytes))
+drained!(pipe, Open(bytes), left, longest) -> outcome(pipe.wait_ready!(1, 0)) is (
+  Ok(ready) if ready > 0 & left > 0 then (
+    more = more!(pipe, Open(bytes), longest)?
+    drained!(pipe, more, left - (collected(more).size() - bytes.size()), longest)
+  )
+  _ then Ok(Open(bytes))
+)
+
+more! : (Handle, Collected, Nat) => Result(Collected, RunError)
+more!(_, Ended(bytes), _) -> Ok(Ended(bytes))
+more!(pipe, Open(bytes), longest) -> (
+  (read, answer) = pipe.read!(bytes, longest_read)
+  outcome(answer) is (
+    Ok(0) then Ok(Ended(read))
+    Ok(_) if read.size() > longest then Error(TooMuchOutput) else Ok(Open(read))
+    Error(code) if is_passing(code) then Ok(Open(read)) else Error(Other(code))
+  )
+)
+
+collected : Collected -> List(U8)
+collected(Open(bytes)) -> bytes
+collected(Ended(bytes)) -> bytes
+
+# Writes what the pipe has room for, and closes it after the last. A program that
+# has stopped reading needs no more.
+feed! : (Feed, List(U8)) => (Feed, List(U8))
+feed!(Fed, unsent) -> (Fed, unsent)
+feed!(Feeding(handle), unsent) -> outcome(handle.write!(unsent)) is (
+  Ok(count) if count < unsent.size() then (Feeding(handle), unsent.drop(count))
+  Error(code) if is_waiting(code) then (Feeding(handle), unsent)
+  _ then (
+    handle.close!()
+    (Fed, [])
+  )
+)
+
+# What `poll` passes over.
+no_number : Nat
+no_number = 4294967295
+
+fed_number : Feed -> Nat
+fed_number(Fed) -> no_number
+fed_number(Feeding(handle)) -> number(handle)
+
+open_number : (Collected, Handle) -> Nat
+open_number(Open(_), handle) -> number(handle)
+open_number(Ended(_), _) -> no_number
+
+deadline! : [Unlimited, Within(Duration)] => [Never, Before(Nat)]
+deadline!(Unlimited) -> Never
+deadline!(Within(duration)) if duration <= Duration.zero then Before(0)
+deadline!(Within(duration)) -> Before(nanoseconds_now!({}) + duration.to_nanoseconds().abs())
+
+nanoseconds_now! : {} => Nat
+nanoseconds_now!(_) -> clock!(1).to_nat()
+
+# The milliseconds until the deadline, rounded up and no more than a day, or what
+# `poll` reads as no limit.
+remaining! : [Never, Before(Nat)] => Nat
+remaining!(Never) -> 4294967295
+remaining!(Before(deadline)) -> ((deadline - nanoseconds_now!({})).min(86400000000000) + 999999) / 1000000
+
+unstarted : StartError -> Result(a, RunError)
+unstarted(error) -> Error(error)?
+
+# How the run came out, after the program is waited for, killed where it still
+# runs.
+finished! : (Handle, Result(Progress, RunError)) => Result(Finished, RunError)
+finished!(process, Error(error)) -> (
+  _ = end!(process)
+  Error(error)
+)
+finished!(process, Ok({stdout, stderr, *})) -> (
+  info = ended!(process, exited)
+  process.close!()
+  info = info?
+  Ok({status: status(info), stdout: collected(stdout), stderr: collected(stderr)})
+)

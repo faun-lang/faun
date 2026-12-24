@@ -2,10 +2,11 @@
 # declares: everything here is Faun.
 
 import shared.types {OutputMode.*, EditMode.*, OpenError, ReadError, WriteError, CloseError}
-import system {Opened.*, Stream.*, sleep!}
+import environment {Environment, entries_in}
+import system {Opened.*, Stream.*, EnvironmentCopy.*, copy_environment!, sleep!}
 import text {located, utf8_lossy}
 
-export {Handle, input, output, errors, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, open_error, read_error, write_error, close_error}
+export {Handle, input, output, errors, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, open_error, read_error, write_error, close_error, read_environment!}
 
 # Something open, until it is closed: what the system opened, with what is
 # made of its routines, as streams and files use it.
@@ -184,3 +185,26 @@ write_error(code) -> Other(code)
 close_error : Nat -> CloseError
 close_error(112) -> NoSpace
 close_error(code) -> Other(code)
+
+# The variables the program was started with.
+read_environment! : {} => Environment
+read_environment!(_) -> (
+  copy = copy_environment!({})
+  units = units!(copy)
+  copy.release!()
+  Environment.of_entries(entries_in(units))
+)
+
+units! : EnvironmentCopy => List(U8)
+units!(EnvironmentCopy(address)) if address == U64.zero then []
+units!(copy) -> units_from!(copy, 0, 0, [])
+
+# The units from a place on, two bytes each, after `units`, up to the second of
+# two zeros. `before` is the unit before them.
+units_from! : (EnvironmentCopy, Nat, U16, List(U8)) => List(U8)
+units_from!(copy, at, before, units) -> (
+  unit = copy.environment_unit!(at)
+  if unit == 0 & before == 0 return units
+  (high, low) = unit.to_be_bytes()
+  units_from!(copy, at + 1, unit, units.append(low).append(high))
+)

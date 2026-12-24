@@ -312,3 +312,24 @@ fn files_open_by_mode_and_name() {
     assert_eq!(said.len(), cases.len());
     assert!(directory.join(wide).exists());
 }
+
+#[test]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    ignore = "runs only on an Apple Silicon Mac"
+)]
+fn environment_is_what_was_passed() {
+    let program = repository("src/cli/tests/processes/environment.fn");
+    let ran = Command::new(env!("CARGO_BIN_EXE_faun"))
+        .args(["run", "--target", TARGET])
+        .arg(program)
+        .envs([("A", "one"), ("EMPTY", ""), ("TWICE", "1")])
+        .output()
+        .unwrap();
+    let written = String::from_utf8(ran.stdout).unwrap();
+    let (_, values) = written.split_once(' ').unwrap();
+    assert_eq!(
+        values,
+        "[Ok([111, 110, 101]), Ok([]), Error(Missing), Error(Missing), Ok([49])]\n"
+    );
+}

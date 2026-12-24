@@ -14,6 +14,7 @@ mod lines;
 mod network;
 mod png;
 mod png_encode;
+mod processes;
 mod reader;
 mod standard_containers;
 mod standard_list;

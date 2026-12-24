@@ -6,11 +6,11 @@
 //! instructions it selects for everything else, around a `syscall`, and the
 //! vDSO's clock where the start found it. The start learns what the program
 //! needs from the raw instructions selected: it ignores `SIGPIPE` where one
-//! writes, finds the vDSO's clock where one reads it, and keeps where the
+//! writes, has the programs it starts waited for, finds the vDSO's clock where one reads it, and keeps where the
 //! arguments are where one reads them.
 
 use crate::emitter::Emitter;
-use crate::linux::{start, vdso};
+use crate::linux::{child, start, vdso};
 use crate::machine::{MemoryWidth, Reg};
 use crate::system::{Builder, FMA, ProgramUses, Raw, Routines, Selection, System};
 use faun_machine::ir::{DataId, Program, Width};
@@ -37,6 +37,7 @@ pub(crate) struct Linux {
     /// arguments' addresses above it.
     arguments: Option<DataId>,
     writes: bool,
+    starts_programs: bool,
     /// Where the handler of a stack overflow runs. In the globals its pages
     /// are touched only by an overflow; in the start's frame they would push
     /// every other frame a page further from the top of the stack.
@@ -70,6 +71,7 @@ impl Linux {
             writes: selection
                 .raw()
                 .any(|raw| matches!(raw, Raw::SystemCall(SYS_WRITE | SYS_WRITEV))),
+            starts_programs: selection.selects(Raw::Child),
             signal_stack,
             fma,
             no_huge_pages,
@@ -109,6 +111,9 @@ impl System for Linux {
         if self.writes {
             start::ignore_broken_pipes(out);
         }
+        if self.starts_programs {
+            start::keep_ended_programs(out);
+        }
     }
 
     fn exit(&mut self, out: &mut Emitter) {
@@ -147,6 +152,7 @@ pub(crate) const ROUTINES: Routines = &[
     ("exit!", exit),
     ("argument_count!", argument_count),
     ("argument_byte!", argument_byte),
+    ("has_environment_entry!", has_environment_entry),
     ("environment_byte!", environment_byte),
     (
         faun_machine::platform::FMA_AVAILABLE,
@@ -184,6 +190,13 @@ pub(crate) const ROUTINES: Routines = &[
     ("resize!", system_call::<77>),
     ("send_handle!", send_handle),
     ("memory_file!", memory_file),
+    ("open_pipe!", open_pipe),
+    ("open_null!", open_null),
+    ("probe!", probe),
+    ("start_program!", child::start_program),
+    ("wait_program!", wait_program),
+    ("signal!", signal),
+    ("wait_for_any!", wait_for_any),
 ];
 
 /// Passes the call's words to the system call `NUMBER`, where the kernel
@@ -220,6 +233,18 @@ fn argument_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
     let array = builder.add(count, eight);
     let argument = builder.load_indexed(Width::Word, array, args[0], 3);
     builder.load_indexed(Width::Byte, argument, args[1], 0)
+}
+
+/// Whether the environment has an entry at the operand's place, as its
+/// address or zero. The entries' addresses follow the arguments' and the zero
+/// that ends them, and a zero ends the entries too.
+fn has_environment_entry(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let addresses = arguments(builder);
+    let count = builder.load(Width::Word, addresses, 0);
+    let two = builder.word(2);
+    let before = builder.add(count, two);
+    let at = builder.add(before, args[0]);
+    builder.load_indexed(Width::Word, addresses, at, 3)
 }
 
 /// The byte at the second operand's place in the environment's entry at
@@ -649,6 +674,99 @@ fn send_handle(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.store(Width::Word, control, 16, passed);
     let flags = builder.word(MSG_NOSIGNAL);
     builder.system_call(SYS_SENDMSG, &[socket, message, flags])
+}
+
+// What starting a program needs beyond `child`: pipes to it, whether a file can
+// be run, waiting for it to end and ending it.
+
+const SYS_PIPE2: u16 = 293;
+const SYS_OPENAT: u16 = 257;
+const SYS_WAITID: u16 = 247;
+const SYS_PIDFD_SEND_SIGNAL: u16 = 424;
+const SYS_FACCESSAT2: u16 = 439;
+const O_RDWR_CLOEXEC: u64 = 0o2_000_002;
+const P_PIDFD: u64 = 3;
+const X_OK: u64 = 1;
+/// Checked as opening is, by the rights the program has and not by those of
+/// who ran it.
+const AT_EACCESS: u64 = 0x200;
+
+/// Fills the room with the numbers of a new pipe's two descriptors, four
+/// bytes each, the one to read first.
+fn open_pipe(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (flags, room, size) = (args[0], args[1], args[2]);
+    let answer = builder.system_call(SYS_PIPE2, &[room, flags]);
+    builder.select(answer, answer, size)
+}
+
+/// Opens the device that reads as empty and takes any write.
+fn open_null(builder: &mut Builder, _: &[VReg]) -> VReg {
+    let path = builder.local(16);
+    let (start, end) = (*b"/dev/nul", *b"l\0\0\0\0\0\0\0");
+    for (offset, part) in [(0, start), (8, end)] {
+        let part = builder.word(u64::from_le_bytes(part));
+        builder.store(Width::Word, path, offset, part);
+    }
+    let directory = builder.word(AT_FDCWD);
+    let flags = builder.word(O_RDWR_CLOEXEC);
+    builder.system_call(SYS_OPENAT, &[directory, path, flags])
+}
+
+/// Whether the program may run the file at a path anywhere, as zero or
+/// `-errno`.
+fn probe(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let directory = builder.word(AT_FDCWD);
+    let to_run = builder.word(X_OK);
+    let flags = builder.word(AT_EACCESS);
+    builder.system_call(SYS_FACCESSAT2, &[directory, args[0], to_run, flags])
+}
+
+/// Fills the room with a `struct siginfo` of how the program ended, as the
+/// options say, and returns the room's size or `-errno`.
+fn wait_program(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (process, options, room, size) = (args[0], args[1], args[2], args[3]);
+    let by_handle = builder.word(P_PIDFD);
+    let no_usage = builder.word(0);
+    let answer = builder.system_call(SYS_WAITID, &[by_handle, process, room, options, no_usage]);
+    builder.select(answer, answer, size)
+}
+
+fn signal(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let no_details = builder.word(0);
+    let flags = builder.word(0);
+    builder.system_call(
+        SYS_PIDFD_SEND_SIGNAL,
+        &[args[0], args[1], no_details, flags],
+    )
+}
+
+/// Waits until any of four descriptors is ready, the first to be written and
+/// the rest to be read, for at most the milliseconds of the last operand. A
+/// descriptor past any is passed over. Returns the ways each is ready, 16
+/// bits each from the least significant, or `-errno`.
+fn wait_for_any(builder: &mut Builder, args: &[VReg]) -> VReg {
+    const POLLIN: u64 = 1;
+    const POLLOUT: u64 = 4;
+    let polled = builder.local(32);
+    for (offset, (&descriptor, ways)) in (0..)
+        .step_by(8)
+        .zip(args.iter().zip([POLLOUT, POLLIN, POLLIN, POLLIN]))
+    {
+        builder.store(Width::Bits32, polled, offset, descriptor);
+        let ways = builder.word(ways);
+        builder.store(Width::Bits32, polled, offset + 4, ways);
+    }
+    let four = builder.word(4);
+    let answer = builder.system_call(SYS_POLL, &[polled, four, args[4]]);
+    let polled = builder.local(32);
+    let mut ready = builder.word(0);
+    for offset in [30, 22, 14, 6] {
+        let ways = builder.load(Width::Bits16, polled, offset);
+        let above = builder.shift_up(ready, 16);
+        ready = builder.or(above, ways);
+    }
+    let failed = builder.shift_down(answer, 63);
+    builder.select(failed, answer, ready)
 }
 
 #[cfg(test)]

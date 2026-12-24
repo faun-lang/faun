@@ -14,6 +14,9 @@ import files {Files.*, InputFile, OutputFile, EditFile}
 import directories {Directories.*, Directory}
 import shared.arguments {arguments!}
 import entropy {Entropy.*}
+import environment {Environment, read_environment!}
+import programs {Programs.*, Command, command, shell, Streams, Status, StartError, Process, WatchedProcess, RunLimits, Finished, RunError}
+import pipes {InputPipe, OutputPipe, WatchedInputPipe, WatchedOutputPipe, PipeWriteError}
 import clocks {WallClock.*, MonotonicClock.*}
 import network {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream, NonblockingTcpStream, ConnectingTcpStream, WatchedConnectingTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket, Watchers.*, Watcher, StopRequests.*, WatchedStopRequests}
 import display {Display}
@@ -21,7 +24,7 @@ import sound {Sound}
 import local {LocalSocket, SharedMemory, LocalError}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
-export {Host.*, Reader, Line, Stdin, WatchedStdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Directories, Directory, Entry, Kind, Info, ListError, InspectError, Entropy, MonotonicClock, Instant, WallClock, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, ConnectingTcpStream, WatchedConnectingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, ReceiveDatagramError, SendDatagramError, WatchError, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Display, Sound, LocalSocket, SharedMemory, LocalError, WindowEvent.*, PresentError}
+export {Host.*, Reader, Line, Stdin, WatchedStdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Directories, Directory, Entry, Kind, Info, ListError, InspectError, Entropy, MonotonicClock, Instant, WallClock, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, ConnectingTcpStream, WatchedConnectingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, ReceiveDatagramError, SendDatagramError, WatchError, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Display, Sound, LocalSocket, SharedMemory, LocalError, WindowEvent.*, PresentError, Environment, Programs, Command, command, shell, Streams, Status, StartError, Process, WatchedProcess, RunLimits, Finished, RunError, InputPipe, OutputPipe, WatchedInputPipe, WatchedOutputPipe, PipeWriteError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
@@ -41,6 +44,7 @@ start!(main!) -> main!(Host({
   wall_clock: WallClock,
   display: Display,
   sound: Sound,
+  programs: Programs,
 }))
 
 # The capabilities this target passes to `main!`.
@@ -72,6 +76,8 @@ Host : {
   display: Display,
   # The sound server, to play sound with.
   sound: Sound,
+  # The capability to start other programs, which can do anything.
+  programs: Programs,
 }.(
   # Exits the program with the given status. Zero indicates success.
   exit! : (Host, U8) => []
@@ -83,6 +89,11 @@ Host : {
   args!(_) -> (
     arguments!(argument_count!({}), argument_byte!)
   )
+
+  # Returns the environment variables the program was started with. They often
+  # hold secrets, so pass a library only those it needs.
+  environment! : Host => Environment
+  environment!(_) -> read_environment!({})
 
   # Writes the text to standard output. Exits with status 1 on failure.
   #

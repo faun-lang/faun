@@ -6,7 +6,7 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {Handle.*, Stream.*, open!, random!, clock!, sleep!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_mask!, signal_fd!, environment_byte!, memory_file!, events_by_milliseconds!}
+export {Handle.*, Stream.*, open!, random!, clock!, sleep!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_mask!, signal_fd!, has_environment_entry!, environment_byte!, memory_file!, events_by_milliseconds!, open_pipe!, open_null!, probe!, start_program!, wait_for_any!}
 
 # Something open, by Linux's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -57,6 +57,12 @@ Handle : [Handle(U32)].(
   # The bytes sent on a Unix socket, with the second handle passed beside
   # them, so that the peer opens it too.
   send_handle! : (Handle, List(U8), Handle) => Nat
+  # How the program the handle is of ended, as a `struct siginfo`, waited for
+  # with `waitid`'s options. The kernel writes all 128 bytes of one, so the
+  # room must be that.
+  wait_program! : (Handle, Nat, Nat) => (List(U8), Nat)
+  # A signal sent to the program the handle is of.
+  signal! : (Handle, Nat) => Nat
 )
 
 # One of the streams a program starts with, which it never closes.
@@ -80,10 +86,11 @@ exit! : U8 => []
 argument_count! : {} => Nat
 argument_byte! : (Nat, Nat) => U8
 
-# The byte at a place in one of the environment's entries, `NAME=value`, which
-# ends with a zero byte. The entry after the last reads as empty, and nothing
-# checks the place.
-environment_byte! : (U32, U32) => U8
+# Zero where the environment has no entry at a place, and the byte at a place in
+# an entry, `NAME=value`, which ends with a zero byte. The entry after the last
+# reads as empty, and nothing checks the place.
+has_environment_entry! : Nat => Nat
+environment_byte! : (Nat, Nat) => U8
 
 # What these take is an address, or is read past its end where it is short, so
 # only `calls` and `local` call them.
@@ -101,3 +108,21 @@ signal_mask! : (Nat, List(U8)) => Nat
 signal_fd! : (Nat, List(U8), Nat) => Nat
 # A file in memory, named by bytes that end with a zero.
 memory_file! : List(U8) => Nat
+
+# A pipe with the flags, as the numbers of its two ends, eight bytes in all.
+open_pipe! : (Nat, Nat) => (List(U8), Nat)
+# The device that reads as empty and takes any write.
+open_null! : {} => Nat
+# Zero where the program may run the file at a path anywhere.
+probe! : List(U8) => Nat
+# Starts a program and answers a handle of it, or the error of any step up to
+# its first instruction. The strings each end with a zero byte, and the places
+# of them are the path, the directory, the arguments and the environment, as
+# `programs` lays them out. The numbers are how many arguments there are and the
+# descriptors that become its streams. The room is for the strings' addresses,
+# as long as the places are.
+start_program! : (List(U8), List(U64), Nat, Nat, Nat, Nat, Nat) => (List(U8), Nat)
+# Waits until the first of four descriptors can be written or another read, for
+# some milliseconds at most. One that is no descriptor is passed over. What is
+# ready, as `poll` names it, is in 16 bits for each, the first lowest.
+wait_for_any! : (Nat, Nat, Nat, Nat, Nat) => Nat
