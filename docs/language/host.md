@@ -184,8 +184,8 @@ The NES has a picture and a controller, and the board has pins and a timer.
   every target with files. No working directory, absolute paths, `mmap` or locks.
 - **Networking:** resolving names is a capability of its own. TLS and HTTP are
   libraries.
-- **Other programs** on macOS and Windows, with a type of their own for how one
-  ended on Windows.
+- **Other programs on macOS and Windows:** [as specified
+  below](#starting-programs-on-macos-and-windows).
 - **Audio:** the program pushes frames when the poller asks. A render
   callback would need Faun to run on a real-time thread.
 - **Graphics:** more layers that a target may offer separately: a GPU
@@ -196,6 +196,57 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 The order: files, then resolving names, then other programs, and then what needs C
 symbols.
+
+## Starting programs on macOS and Windows
+
+Neither is built. Each keeps the names `Programs`, `run!`, `start!`, `Process` and
+`close!`, and has its own types where the system differs.
+
+**macOS** has Linux's types.
+
+- `start_program!` is one call of `posix_spawn`, which returns the error of a program
+  that does not start. Its flags are `POSIX_SPAWN_SETSIGDEF` with `SIGPIPE`,
+  `POSIX_SPAWN_SETSIGMASK` with an empty mask, and `POSIX_SPAWN_CLOEXEC_DEFAULT`, which
+  closes everything not named.
+- Its file actions are `adddup2` for each stream, `addinherit_np` for an inherited one,
+  and `addchdir_np` for the directory. The last came with macOS 10.15.
+- The search of `PATH` stays in Faun. `posix_spawnp` searches this program's `PATH`, not
+  the one the command names.
+- `pipe` has no flag that closes its ends in other programs. That is safe without one, as
+  every program is started with `POSIX_SPAWN_CLOEXEC_DEFAULT`.
+- A `Process` contains a process number, since macOS has no descriptor for one. The number
+  stays the program's own until it is waited for, so only `close!` waits with `wait4`, and
+  every other method asks with `waitid` and `WNOWAIT`.
+- A watcher registers `EVFILT_PROC` with `NOTE_EXIT`. Registering a program that has
+  ended returns `ESRCH`, and no event follows. So `watch_with!` must have its key reported
+  at once, by an `EVFILT_USER` event.
+- `run!` waits on a kqueue for its pipes and the program together.
+
+**Windows** has types of its own.
+
+- `Command` has `arguments: List(Str)`, since names are UTF-16. A second field,
+  `CommandLine(Str)` in place of the list, is for a program that splits its command line
+  itself, such as `cmd.exe`.
+- `Status` is `U32`, with no case for a signal. A program that was killed ended with the
+  number that whoever killed it chose. `request_stop!` does not exist.
+- The path always goes in `lpApplicationName`. If it is null, a path with spaces may start
+  another program. The search of `PATH` is in Faun, over the command's environment, and
+  adds `.exe` to a name without a dot. A `.bat` or `.cmd` file returns
+  `Error(NotExecutable)`, since `cmd.exe` reads its arguments by rules of its own.
+- An argument is quoted if it is empty or contains a space, a tab or `"`. Before a `"`,
+  and before the closing quote, each backslash is doubled. A `"` becomes `\"`. The name of
+  the program is always quoted, and has no escapes. The line has at most 32767 units,
+  and `CreateProcessW` may write to it, so it is a copy.
+- The environment is UTF-16, sorted by name without regard to case, each entry ended by a
+  zero and one more at the end, with `CREATE_UNICODE_ENVIRONMENT`.
+- Handles are inherited only by `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, with
+  `bInheritHandles` true. Each stream is duplicated as inheritable for the call and closed
+  after it. A list may not repeat a handle.
+- `run!` starts the program in a job, by `PROC_THREAD_ATTRIBUTE_JOB_LIST`. `close!` on a
+  `Process` ends only that program, as on Linux.
+- Anonymous pipes cannot be waited for. `run!` needs named pipes opened with
+  `FILE_FLAG_OVERLAPPED`, and an I/O completion port, which the watcher will need too.
+  Build the watcher first.
 
 ## Open questions
 
