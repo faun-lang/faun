@@ -123,7 +123,7 @@ file, a use after closing, and a `?` that would leave one open.
 writes the source location, expression and value to standard error, and then
 the small locals that the expression reads: numbers, short strings and
 constructors without fields. In a program from `faun build` it writes
-nothing, and `build` and `check` warn about the call.
+nothing. The compiler warns about every call, so that none is left in.
 
 ```text
 [main.fn:2] sum + x * 2 = 6  (sum = 2, x = 2)

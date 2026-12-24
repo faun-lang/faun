@@ -1,16 +1,18 @@
-warning: this `dbg` writes nothing in a built program
+warning: this `dbg` is left in
  --> a_dbg_left_in.fn:2:14
   |
 2 | double(n) -> dbg(n * 2)
   |              ^^^
   |
-  = help: remove it, or see its value with `faun run` or `faun test`
+  = note: it writes its value in `faun run` and `faun test`, and nothing in a built program
+  = help: remove it
 
-warning: this `dbg` writes nothing in a built program
+warning: this `dbg` is left in
  --> a_dbg_left_in.fn:5:3
   |
 5 |   dbg("started")
   |   ^^^
   |
-  = help: remove it, or see its value with `faun run` or `faun test`
+  = note: it writes its value in `faun run` and `faun test`, and nothing in a built program
+  = help: remove it
 

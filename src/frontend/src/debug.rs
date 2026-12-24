@@ -125,13 +125,11 @@ fn expr(expression: &mut h::Expr, module: ModuleId, written: &mut DebugBinding, 
     if !written.is_named_by(head) {
         return;
     }
-    if written.mode == DebugMode::Disabled {
-        let at = ModuleSite {
-            module,
-            span: head.span,
-        };
-        cx.warnings.add(at, Warning::SilentDbg);
-    }
+    let at = ModuleSite {
+        module,
+        span: head.span,
+    };
+    cx.warnings.add(at, Warning::LeftInDbg);
     let [value] = arguments.as_slice() else {
         let is_builder = cx.sites.is_build(expression.site);
         let error = miscounted(head.span, arguments, is_builder, module);
