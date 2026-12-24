@@ -1,6 +1,6 @@
 use std::ops::Index;
 
-use super::{Body, Bound, Decision, Expr, HashMap, LocalId, Unpack, Value};
+use super::{Body, Bound, Decision, Expr, HashMap, LocalId, Type, Unpack, Value};
 
 /// A body in a program's [`Bodies`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -9,12 +9,38 @@ pub(crate) struct BodyId(usize);
 /// The bodies decisions select. A decision can select one body on many paths.
 /// Each body follows those within it.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Bodies(Vec<Body>);
+pub(crate) struct Bodies(Vec<Selected>);
+
+/// A body that never returns can have the type `[]` in place of `result`.
+#[derive(Clone, Debug)]
+struct Selected {
+    body: Body,
+    result: Type,
+}
+
+impl BodyId {
+    pub(super) const fn index(self) -> usize {
+        self.0
+    }
+}
 
 impl Bodies {
-    pub(super) fn add(&mut self, body: Body) -> BodyId {
-        self.0.push(body);
+    pub(super) fn add(&mut self, body: Body, result: Type) -> BodyId {
+        self.0.push(Selected { body, result });
         BodyId(self.0.len() - 1)
+    }
+
+    pub(super) fn ids(&self) -> impl Iterator<Item = BodyId> + use<> {
+        (0..self.0.len()).map(BodyId)
+    }
+
+    pub(super) fn result(&self, id: BodyId) -> Type {
+        self.0[id.0].result
+    }
+
+    /// Return the body replaced.
+    pub(super) fn replace(&mut self, id: BodyId, body: Body) -> Body {
+        std::mem::replace(&mut self.0[id.0].body, body)
     }
 }
 
@@ -22,7 +48,7 @@ impl Index<BodyId> for Bodies {
     type Output = Body;
 
     fn index(&self, id: BodyId) -> &Body {
-        &self.0[id.0]
+        &self.0[id.0].body
     }
 }
 

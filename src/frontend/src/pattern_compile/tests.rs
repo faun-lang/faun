@@ -60,11 +60,11 @@ fn preserves_numeral_and_guard_decisions() {
         assert_eq!(matches!(plan, Decision::Match { .. }), !tested);
     }
     let mut guarded = row(Pattern::Wild, body);
-    guarded.guard = vec![Expr {
+    guarded.guard = vec![GuardTest::new(Expr {
         ty: Type::named(prelude.bool_, Vec::new()),
         kind: ExprKind::Construct(prelude.bool_false, Vec::new()),
         ..zero(&checked)
-    }];
+    })];
     let plan = compiler
         .plan(&[guarded, row(Pattern::Wild, body)], &subjects, &mut 1)
         .unwrap();
@@ -113,13 +113,16 @@ fn orders_unpacks_and_locates_errors() {
     let value = zero(&checked);
     let constructor = compiler.data[&prelude.nat].constructors[0].name;
     let failure = compiler
-        .selected(d::Body {
-            bindings: vec![d::Binding {
-                pattern: Pattern::Constructor(constructor, Vec::new()),
-                value: value.clone(),
-            }],
-            result: value.clone(),
-        })
+        .selected(
+            d::Body {
+                bindings: vec![d::Binding {
+                    pattern: Pattern::Constructor(constructor, Vec::new()),
+                    value: value.clone(),
+                }],
+                result: value.clone(),
+            },
+            nat,
+        )
         .unwrap_err();
     assert_eq!(
         failure,
@@ -444,4 +447,102 @@ answer = keyword([])
         panic!("expected `t` to be tested where `n` failed, found {otherwise:?}")
     };
     assert_eq!(*number, 116u32.into());
+}
+
+/// How many expressions `source` emits, where each path evaluates its own copy
+/// of the body it selects.
+fn emitted_expressions(source: &str) -> usize {
+    let (program, _) = compiled(source);
+    let mut each = Vec::new();
+    for id in program.bodies.ids() {
+        each.push(shared::emitted_expressions(&program.bodies[id], &each));
+    }
+    let mut total: usize = 0;
+    for function in &program.functions {
+        if let Definition::Body(decision) = &function.definition {
+            decision.for_each_selection(&mut |selection| {
+                total = total.saturating_add(each[selection.body.index()]);
+            });
+        }
+    }
+    total
+}
+
+/// `nested`, whose body puts one more level around the last at each step.
+fn nested(depth: usize, level: impl Fn(usize, &str) -> String) -> String {
+    let body = (0..depth).fold("n".to_owned(), |inner, at| level(at, &inner));
+    format!(
+        "Shade : [Red, Green, Blue, Black]
+
+shade : Nat -> Shade
+shade(0) -> Red
+shade(1) -> Green
+shade(2) -> Blue
+shade(_) -> Black
+
+nested : (Nat, List(Nat)) -> Nat
+nested(n, list) -> {body}
+
+answer : Nat
+answer = nested(1, [2])
+"
+    )
+}
+
+type Level = fn(usize, &str) -> String;
+
+const LEVELS: [(&str, Level); 9] = [
+    ("one scrutinee", |_, inner| {
+        format!("n is (1 then 2 _ then {inner})")
+    }),
+    ("a scrutinee of its own", |at, inner| {
+        format!("(n + {at}) is (1 then 2 _ then {inner})")
+    }),
+    ("names read further in", |at, inner| {
+        format!("(n + {at}) is (1 then 2 m{at} then m{at} + ({inner}))")
+    }),
+    ("tags", |at, inner| {
+        format!("shade(n + {at}) is (Red then 1 _ then {inner})")
+    }),
+    ("lists", |at, inner| {
+        format!("list is ([{at}] then 1 _ then {inner})")
+    }),
+    ("a match in a guard", |at, inner| {
+        format!("(n + {at}) is (1 then 2 _ if ({inner}) > 3 then 4 _ then 5)")
+    }),
+    ("a guard", |at, inner| {
+        format!("n is (m if m > {at} then 1 0 then 2 _ then {inner})")
+    }),
+    ("an `if` and a pattern", |_, inner| {
+        format!("if n is 1 then 2 else ({inner})")
+    }),
+    ("an `if` and two patterns", |at, inner| {
+        format!("if n is 1 & (n + {at}) is 2 then 3 else ({inner})")
+    }),
+];
+
+#[test]
+fn a_nested_match_costs_the_same_at_every_level() {
+    for (name, level) in LEVELS {
+        let [few, more, most] =
+            [16, 32, 64].map(|depth| emitted_expressions(&nested(depth, level)));
+        assert!(
+            most - more <= 3 * (more - few),
+            "{name}: {few} expressions at 16 levels, {more} at 32 and {most} at 64"
+        );
+    }
+}
+
+#[test]
+fn a_few_nested_matches_are_copied() {
+    use crate::specialize::Instance;
+
+    for (name, level) in LEVELS {
+        let (program, _) = compiled(&nested(3, level));
+        let joins = program
+            .functions
+            .iter()
+            .filter(|function| matches!(function.key.instance, Instance::Join(_)));
+        assert_eq!(joins.count(), 0, "{name}");
+    }
 }

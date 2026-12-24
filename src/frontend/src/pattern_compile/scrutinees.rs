@@ -1,7 +1,7 @@
 use super::bodies::{Bodies, BodyId, Part, Selection};
 use super::{
-    BTreeMap, Connective, Expr, ExprKind, HashSet, LiveLocal, LocalId, Pattern, PreludeIds, Row,
-    Symbols, Type, Unpack, d,
+    BTreeMap, Connective, Expr, ExprKind, GuardTest, HashSet, LiveLocal, LocalId, Pattern,
+    PreludeIds, Rc, Row, Symbols, Type, Unpack, d,
 };
 
 /// Lift `?` and block bindings in evaluation order.
@@ -214,10 +214,17 @@ pub(super) fn free_in_rows(rows: &[Row], bodies: &Bodies) -> Vec<LiveLocal> {
             names.pattern(pattern);
         }
         for guard in &row.guard {
-            names.expression(guard);
+            names.expression(&guard.test);
         }
     }
     names.bodies(rows.iter().map(|row| row.body).collect(), bodies);
+    names.free()
+}
+
+/// The locals a selected body reads and does not bind.
+pub(super) fn free_in_body(body: BodyId, bodies: &Bodies) -> Vec<LiveLocal> {
+    let mut names = Names::default();
+    names.bodies(vec![body], bodies);
     names.free()
 }
 
@@ -572,14 +579,14 @@ fn intersection(sets: impl Iterator<Item = HashSet<LocalId>>) -> HashSet<LocalId
 
 /// Evaluate a guard's conjuncts in order when they contain a test, keeping
 /// preceding bindings in scope.
-pub(super) fn guard_tests(guard: Expr) -> Vec<Expr> {
+pub(super) fn guard_tests(guard: Expr) -> Vec<Rc<GuardTest>> {
     let mut parts = Vec::new();
     if binds(&guard) {
         conjuncts(guard, &mut parts);
     } else {
         parts.push(guard);
     }
-    parts
+    parts.into_iter().map(GuardTest::new).collect()
 }
 
 pub(super) fn binds(expression: &Expr) -> bool {

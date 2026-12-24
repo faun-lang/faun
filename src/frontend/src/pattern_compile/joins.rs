@@ -32,11 +32,12 @@ impl Joins {
         body
     }
 
-    pub(super) fn finish(self) -> Vec<Function> {
-        self.functions.into_inner()
+    /// The joins defined since the last call.
+    pub(super) fn take_defined(&self) -> Vec<Function> {
+        self.functions.take()
     }
 
-    fn define(&self, key: FunctionKey, site: ModuleSite, decision: Decision) {
+    pub(super) fn define(&self, key: FunctionKey, site: ModuleSite, decision: Decision) {
         self.functions.borrow_mut().push(Function {
             key,
             site,
@@ -50,7 +51,7 @@ impl Joins {
         LocalId((1 << 31) + index)
     }
 
-    fn key(&self, name: Symbol, parameters: Vec<Type>, result: Type) -> FunctionKey {
+    pub(super) fn key(&self, name: Symbol, parameters: Vec<Type>, result: Type) -> FunctionKey {
         let index = self.next_join.get();
         self.next_join.set(index + 1);
         FunctionKey {
@@ -59,40 +60,28 @@ impl Joins {
             instance: Instance::Join(index),
         }
     }
+}
 
-    /// The call of a join, and the values its arguments read.
-    fn call(
-        &self,
-        key: FunctionKey,
-        site: ModuleSite,
-        inputs: &[Subject],
-    ) -> (Body, HashMap<LocalId, Value>) {
-        let ModuleSite { module, span } = site;
-        let mut locals = HashMap::default();
-        let arguments = inputs
-            .iter()
-            .map(|entry| {
-                let local = self.minted_local();
-                locals.insert(local, entry.value);
-                Expr {
-                    module,
-                    span,
-                    ty: entry.ty,
-                    kind: ExprKind::Local(local),
-                }
-            })
-            .collect();
-        let call = Expr {
+/// A body that calls a join with these locals.
+pub(super) fn call(key: FunctionKey, site: ModuleSite, arguments: &[LiveLocal]) -> Body {
+    let ModuleSite { module, span } = site;
+    let arguments = arguments
+        .iter()
+        .map(|entry| Expr {
+            module,
+            span,
+            ty: entry.ty,
+            kind: ExprKind::Local(entry.local),
+        })
+        .collect();
+    Body {
+        bindings: Vec::new(),
+        result: Expr {
             module,
             span,
             ty: key.signature.result,
             kind: ExprKind::DirectCall(key, arguments),
-        };
-        let body = Body {
-            bindings: Vec::new(),
-            result: call,
-        };
-        (body, locals)
+        },
     }
 }
 
@@ -184,7 +173,7 @@ impl Compiler<'_> {
             .enumerate()
             .map(|(at, local)| (local, Value(u32::try_from(at).expect("a sane arity"))))
             .collect();
-        let body = self.selected(rest)?;
+        let body = self.selected(rest, key.signature.result)?;
         self.joins
             .define(join.clone(), value.site(), Decision::Body { body, locals });
         Ok(JoinContinuation { key: join, live })
@@ -280,11 +269,22 @@ impl Compiler<'_> {
         let decision = self.fallthrough(clauses, rest, subjects, &inputs)?;
         let site = self.bodies.borrow()[rest[0].body].result.site();
         self.joins.define(key.clone(), site, decision);
-        let (call, locals) = self.joins.call(key, site, &inputs);
+        let (arguments, locals) = inputs
+            .iter()
+            .map(|entry| {
+                let local = self.joins.minted_local();
+                let argument = LiveLocal {
+                    local,
+                    ty: entry.ty,
+                };
+                (argument, (local, entry.value))
+            })
+            .unzip::<_, _, Vec<_>, _>();
+        let call = call(key, site, &arguments);
         Ok(vec![Row {
             patterns: vec![Pattern::Wild; subjects.len()],
             guard: Vec::new(),
-            body: self.bodies.borrow_mut().add(call),
+            body: self.bodies.borrow_mut().add(call, clauses.result),
             locals,
         }])
     }

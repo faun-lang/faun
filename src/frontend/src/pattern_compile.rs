@@ -10,8 +10,9 @@
 
 use crate::literal::Sign;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use num_traits::ToPrimitive;
 
@@ -99,11 +100,14 @@ pub(crate) fn compile(program: d::Program, cx: &Context) -> Result<Program, Pass
         };
         functions.push(compiler.function(function).or_defect_at(site)?);
     }
-    functions.extend(joins.finish());
+    functions.extend(joins.take_defined());
+    let mut bodies = bodies.into_inner();
+    share(&functions, &mut bodies, &joins);
+    functions.extend(joins.take_defined());
     Ok(Program {
         entry: program.entry,
         functions,
-        bodies: bodies.into_inner(),
+        bodies,
         data: program.data,
     })
 }
@@ -118,6 +122,12 @@ struct PatternMatrix<'a> {
 
 struct LiveLocal {
     local: LocalId,
+    ty: Type,
+}
+
+#[derive(Clone, Copy)]
+struct LetSubject {
+    value: BodyId,
     ty: Type,
 }
 
@@ -137,9 +147,16 @@ struct Subject {
 #[derive(Clone, Debug)]
 struct Row {
     patterns: Vec<Pattern>,
-    guard: Vec<Expr>,
+    guard: Vec<Rc<GuardTest>>,
     body: BodyId,
     locals: HashMap<LocalId, Value>,
+}
+
+/// A test of a guard, whose value is compiled once for every path.
+#[derive(Debug)]
+struct GuardTest {
+    test: Expr,
+    value: OnceCell<BodyId>,
 }
 
 /// What is left to test once a constructor no clause names has matched.
@@ -247,8 +264,10 @@ struct Clauses {
 
 mod bodies;
 mod joins;
+mod shared;
 pub(crate) use bodies::{Bodies, BodyId};
 use joins::Joins;
+use shared::share;
 
 #[derive(Clone)]
 enum RunOut {
@@ -327,21 +346,22 @@ impl Compiler<'_> {
         let body = self.joins.hoist(body, self.symbols);
         let body = exported(body);
         let body = self.joined(body, key)?;
-        self.selected(body)
+        self.selected(body, key.signature.result)
     }
 
     fn value(&self, value: Expr) -> Result<BodyId, StepError> {
+        let ty = value.ty;
         let body = self.normalize_tests(d::Body {
             bindings: Vec::new(),
             result: value,
         });
-        self.selected(self.joins.hoist(body, self.symbols))
+        self.selected(self.joins.hoist(body, self.symbols), ty)
     }
 
     /// Compile a body for decisions to select.
-    fn selected(&self, body: d::Body) -> Result<BodyId, StepError> {
+    fn selected(&self, body: d::Body, result: Type) -> Result<BodyId, StepError> {
         let body = self.compiled(body)?;
-        Ok(self.bodies.borrow_mut().add(body))
+        Ok(self.bodies.borrow_mut().add(body, result))
     }
 
     fn test(
@@ -352,12 +372,12 @@ impl Compiler<'_> {
         no: d::Body,
         result: Type,
     ) -> Result<Bound, StepError> {
-        let yes = self.selected(yes)?;
+        let yes = self.selected(yes, result)?;
         let mut rows: Vec<Row> = alternatives
             .into_iter()
             .map(|d::GuardedPattern { pattern, guard }| Row {
                 patterns: vec![pattern],
-                guard: guard.into_iter().collect(),
+                guard: guard.map(GuardTest::new).into_iter().collect(),
                 body: yes,
                 locals: HashMap::default(),
             })
@@ -365,7 +385,7 @@ impl Compiler<'_> {
         rows.push(Row {
             patterns: vec![Pattern::Wild],
             guard: Vec::new(),
-            body: self.selected(no)?,
+            body: self.selected(no, result)?,
             locals: HashMap::default(),
         });
         self.match_subject(subject, &rows, result)
@@ -378,7 +398,7 @@ impl Compiler<'_> {
             let ExprKind::Block(body) = arm.body.kind else {
                 unreachable!("a hoisted arm must have a block body")
             };
-            let body = self.selected(*body)?;
+            let body = self.selected(*body, result)?;
             for d::GuardedPattern { pattern, guard } in arm.rows {
                 rows.push(Row {
                     patterns: vec![pattern],
@@ -535,13 +555,14 @@ impl Compiler<'_> {
             ty,
             kind,
         };
+        let body = Body {
+            bindings: Vec::new(),
+            result,
+        };
         let row = Row {
             patterns: vec![pattern],
             guard: Vec::new(),
-            body: self.bodies.borrow_mut().add(Body {
-                bindings: Vec::new(),
-                result,
-            }),
+            body: self.bodies.borrow_mut().add(body, ty),
             locals: HashMap::default(),
         };
         let value = self.match_subject(value, &[row], ty).or_defect_at(site)?;
@@ -707,19 +728,20 @@ impl Compiler<'_> {
             });
         }
         let condition = first.guard.remove(0);
-        match condition.kind {
-            ExprKind::Is(subject, alternatives) => self.let_test(
-                first,
-                *subject,
-                alternatives,
-                PatternMatrix { rows, subjects },
-                next,
-            ),
-            ExprKind::Connective(Connective::Or, left, right) if binds(&condition) => {
+        match &condition.test.kind {
+            ExprKind::Is(subject, alternatives) => {
+                let subject = LetSubject {
+                    value: self.guard_value(&condition, subject)?,
+                    ty: subject.ty,
+                };
+                let matrix = PatternMatrix { rows, subjects };
+                self.let_test(first, subject, alternatives, matrix, next)
+            }
+            ExprKind::Connective(Connective::Or, left, right) if binds(&condition.test) => {
                 let mut either = Vec::with_capacity(rows.len() + 1);
-                for side in [*left, *right] {
+                for side in [left, right] {
                     let mut row = first.clone();
-                    row.guard = guard_tests(side)
+                    row.guard = guard_tests((**side).clone())
                         .into_iter()
                         .chain(first.guard.iter().cloned())
                         .collect();
@@ -730,14 +752,14 @@ impl Compiler<'_> {
             }
             _ => {
                 let rest = self.rest(&rows[1..], subjects)?;
-                self.guard(condition, first, rest, subjects, next)
+                self.guard(&condition, first, rest, subjects, next)
             }
         }
     }
 
     fn guard(
         &self,
-        condition: Expr,
+        condition: &GuardTest,
         first: Row,
         rest: Vec<Row>,
         subjects: &[Subject],
@@ -749,13 +771,22 @@ impl Compiler<'_> {
         matching_rows.extend(rest);
         let matched = self.plan(&matching_rows, subjects, next)?;
         self.check_bool()?;
-        let condition = self.value(condition)?;
+        let condition = self.guard_value(condition, &condition.test)?;
         Ok(Decision::Guard {
             condition,
             locals,
             otherwise: Box::new(otherwise),
             matched: Box::new(matched),
         })
+    }
+
+    /// `value`, the part of a guard's test evaluated first.
+    fn guard_value(&self, guard: &GuardTest, value: &Expr) -> Result<BodyId, StepError> {
+        if let Some(value) = guard.value.get() {
+            return Ok(*value);
+        }
+        let value = self.value(value.clone())?;
+        Ok(*guard.value.get_or_init(|| value))
     }
 
     fn check_bool(&self) -> Result<(), Defect> {
@@ -980,8 +1011,8 @@ impl Compiler<'_> {
     fn let_test(
         &self,
         first: Row,
-        subject: Expr,
-        alternatives: Vec<d::GuardedPattern>,
+        subject: LetSubject,
+        alternatives: &[d::GuardedPattern],
         PatternMatrix { rows, subjects }: PatternMatrix<'_>,
         next: &mut u32,
     ) -> Result<Decision, StepError> {
@@ -995,9 +1026,10 @@ impl Compiler<'_> {
         let mut below = Vec::with_capacity(alternatives.len() + rows.len());
         for d::GuardedPattern { pattern, guard } in alternatives {
             let mut row = first.clone();
-            row.patterns.push(pattern);
+            row.patterns.push(pattern.clone());
             row.guard = guard
-                .into_iter()
+                .iter()
+                .map(|guard| GuardTest::new(guard.clone()))
                 .chain(first.guard.iter().cloned())
                 .collect();
             below.push(row);
@@ -1006,10 +1038,9 @@ impl Compiler<'_> {
             row.patterns.push(Pattern::Wild);
             below.push(row);
         }
-        let subject = self.value(subject)?;
         Ok(Decision::Let {
             value,
-            subject,
+            subject: subject.value,
             locals: first.locals,
             decision: Box::new(self.plan(&below, &tested, next)?),
         })
@@ -1218,8 +1249,18 @@ impl Compiler<'_> {
 
 mod scrutinees;
 use scrutinees::{
-    binds, branches_leave, exported, free_in_rows, guard_tests, hoisted, live_in, tested,
+    binds, branches_leave, exported, free_in_body, free_in_rows, guard_tests, hoisted, live_in,
+    tested,
 };
+
+impl GuardTest {
+    fn new(test: Expr) -> Rc<Self> {
+        Rc::new(Self {
+            test,
+            value: OnceCell::new(),
+        })
+    }
+}
 
 fn fresh_values(next: &mut u32, count: usize) -> Vec<Value> {
     let values = (0..count).map(|_| {
