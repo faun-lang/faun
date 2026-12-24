@@ -1,0 +1,84 @@
+# What a host with workers provides: starting one, joining it, and channels, each
+# field's and method's type spelled out.
+
+import faun.host {
+  Host,
+  Workers,
+  Worker,
+  Sender,
+  Receiver,
+  WatchedSender,
+  WatchedReceiver,
+  Watcher,
+  WatchError,
+  ChannelError,
+}
+
+host_workers : Host -> Workers
+host_workers(host) -> host.workers
+
+start! : (Workers, Nat) => Result(Worker(Str), [NoRoom(Nat)])
+start!(workers, value) -> workers.start!(value, |n| "${n}")
+
+join! : Worker(Str) => Str
+join!(worker) -> worker.join!()
+
+watch_worker! : (Worker(Str), Watcher, U64) => Result({}, WatchError)
+watch_worker!(worker, watcher, key) -> (
+  watching = worker.watch_with!(watcher, key)
+  _ = worker.join!()
+  watching
+)
+
+channel! : Workers => Result((Sender(Nat), Receiver(Nat)), ChannelError)
+channel!(workers) -> workers.channel!()
+
+send! : (Sender(Nat), Nat) => Result({}, [Closed(Nat)])
+send!(sender, value) -> (
+  sent = sender.send!(value)
+  close_sender!(sender)
+  sent
+)
+
+close_sender! : Sender(Nat) => List(Nat)
+close_sender!(sender) -> sender.close!()
+
+watch_sender! : (Sender(Nat), Watcher, U64) =>
+  Result(WatchedSender(Nat), [Unwatched(Sender(Nat), WatchError)])
+watch_sender!(sender, watcher, key) -> sender.watch_with!(watcher, key)
+
+try_send! : (WatchedSender(Nat), Nat) => Result({}, [WouldWait(Nat), Closed(Nat)])
+try_send!(sender, value) -> (
+  sent = sender.send!(value)
+  close_watched_sender!(sender)
+  sent
+)
+
+close_watched_sender! : WatchedSender(Nat) => List(Nat)
+close_watched_sender!(sender) -> sender.close!()
+
+receive! : Receiver(Nat) => Result(Nat, [Ended])
+receive!(receiver) -> (
+  received = receiver.receive!()
+  close_receiver!(receiver)
+  received
+)
+
+close_receiver! : Receiver(Nat) => List(Nat)
+close_receiver!(receiver) -> receiver.close!()
+
+watch_receiver! : (Receiver(Nat), Watcher, U64) =>
+  Result(WatchedReceiver(Nat), [Unwatched(Receiver(Nat), WatchError)])
+watch_receiver!(receiver, watcher, key) -> receiver.watch_with!(watcher, key)
+
+try_receive! : WatchedReceiver(Nat) => Result(Nat, [WouldWait, Ended])
+try_receive!(receiver) -> (
+  received = receiver.receive!()
+  close_watched_receiver!(receiver)
+  received
+)
+
+close_watched_receiver! : WatchedReceiver(Nat) => List(Nat)
+close_watched_receiver!(receiver) -> receiver.close!()
+
+main!(host) -> host.exit!(0)

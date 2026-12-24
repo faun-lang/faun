@@ -34,6 +34,9 @@ import network {
   StopRequests.*,
   WatchedStopRequests,
 }
+import workers {
+  Workers.*, Worker, Sender, Receiver, WatchedSender, WatchedReceiver, ChannelError
+}
 import display {Display}
 import sound {Sound}
 import local {LocalSocket, SharedMemory, LocalError}
@@ -76,6 +79,13 @@ export {
   Watcher,
   StopRequests,
   WatchedStopRequests,
+  Workers,
+  Worker,
+  Sender,
+  Receiver,
+  WatchedSender,
+  WatchedReceiver,
+  ChannelError,
   Change,
   Ip.*,
   Address,
@@ -145,6 +155,7 @@ start!(main!) -> main!(Host({
   stop_requests: StopRequests,
   monotonic_clock: MonotonicClock,
   wall_clock: WallClock,
+  workers: Workers,
   display: Display,
   programs: Programs,
 }))
@@ -174,6 +185,8 @@ Host : {
   monotonic_clock: MonotonicClock,
   # The clock for reading the date and time of day.
   wall_clock: WallClock,
+  # The capability to run functions on other processors.
+  workers: Workers,
   # The compositor's display, to show windows on.
   display: Display,
   # The capability to start other programs, which can do anything.
