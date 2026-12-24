@@ -48,6 +48,10 @@ fn read(stream: &mut UnixStream, count: usize) -> Option<Vec<u8>> {
     stream.read_exact(&mut bytes).ok().map(|()| bytes)
 }
 
+fn size_of(count: u32) -> usize {
+    usize::try_from(count).unwrap()
+}
+
 /// A picture's place in the shared memory.
 struct Buffer {
     offset: u32,
@@ -113,7 +117,7 @@ impl Compositor {
         while let Some(header) = read(&mut self.stream, 8) {
             let [object, second] =
                 [0, 4].map(|at| u32::from_le_bytes(header[at..at + 4].try_into().unwrap()));
-            let body = read(&mut self.stream, (second >> 16) as usize - 8).unwrap();
+            let body = read(&mut self.stream, size_of(second >> 16) - 8).unwrap();
             let words: Vec<u32> = body
                 .as_chunks::<4>()
                 .0
@@ -125,6 +129,7 @@ impl Compositor {
         self.sizes
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm for each request")]
     fn request(
         &mut self,
         object: u32,
@@ -142,8 +147,9 @@ impl Compositor {
                 }
             }
             ("registry", _) => {
-                self.create(last, GLOBALS[words[0] as usize]);
-                if GLOBALS[words[0] as usize] == "wl_seat" {
+                let interface = GLOBALS[size_of(words[0])];
+                self.create(last, interface);
+                if interface == "wl_seat" {
                     self.event(last, 0, &[3]);
                 }
             }
@@ -168,13 +174,7 @@ impl Compositor {
                 self.buffers.insert(words[0], buffer);
                 self.sizes.push((stride / 4, height));
             }
-            ("buffer", 0) => {
-                let destroyed = self.buffers.remove(&object).unwrap();
-                if destroyed.is_shown {
-                    self.abandoned.push(destroyed);
-                }
-                self.event(1, 1, &[object]);
-            }
+            ("buffer", 0) => self.destroy(object),
             ("surface", 1) => self.attached = words[0],
             ("surface", 3) => self.create(last, "callback"),
             ("surface", 6) if self.attached == 0 => {
@@ -183,19 +183,32 @@ impl Compositor {
                 self.event(surface, 0, &[1]);
             }
             ("surface", 6) => {
-                let buffer = &self.buffers[&self.attached];
-                let (start, end) = (buffer.offset, buffer.offset + buffer.size);
-                let kept = self.buffers.values().chain(&self.abandoned);
-                for other in kept.filter(|other| other.is_shown) {
-                    let apart = end <= other.offset || other.offset + other.size <= start;
-                    assert!(apart, "a picture shown is not written over");
-                }
-                self.buffers.get_mut(&self.attached).unwrap().is_shown = true;
-                self.presented += 1;
+                self.show();
                 shown(self, self.presented);
             }
             _ => {}
         }
+    }
+
+    fn destroy(&mut self, buffer: u32) {
+        let destroyed = self.buffers.remove(&buffer).unwrap();
+        if destroyed.is_shown {
+            self.abandoned.push(destroyed);
+        }
+        self.event(1, 1, &[buffer]);
+    }
+
+    /// Shows the attached picture, which must not lie over one still shown.
+    fn show(&mut self) {
+        let buffer = &self.buffers[&self.attached];
+        let (start, end) = (buffer.offset, buffer.offset + buffer.size);
+        let kept = self.buffers.values().chain(&self.abandoned);
+        for other in kept.filter(|other| other.is_shown) {
+            let apart = end <= other.offset || other.offset + other.size <= start;
+            assert!(apart, "a picture shown is not written over");
+        }
+        self.buffers.get_mut(&self.attached).unwrap().is_shown = true;
+        self.presented += 1;
     }
 
     fn release(&mut self, buffer: u32) {
@@ -216,6 +229,7 @@ impl Compositor {
 /// window twice while it does, takes the keyboard away while keys are held, and
 /// ends with bytes that are no message.
 #[test]
+#[expect(clippy::too_many_lines, reason = "the server is most of it")]
 fn window_follows_its_compositor() {
     let output = served("wayland", "gradient", "0", "WAYLAND_DISPLAY", |stream| {
         let compositor = Compositor {
@@ -256,8 +270,8 @@ fn window_follows_its_compositor() {
                 compositor.next_frame();
             }
         });
-        let [first, last] = [sizes.first(), sizes.last()].map(Option::unwrap);
-        assert_eq!((first, last), (&(320, 240), &(330, 300)));
+        assert_eq!(sizes.first(), Some(&(320, 240)));
+        assert_eq!(sizes.last(), Some(&(330, 300)));
     });
     let said = String::from_utf8(output.stdout).unwrap();
     let events: Vec<&str> = said
@@ -291,6 +305,7 @@ fn command(code: u32, reply: u32, values: &[u32]) -> Vec<u8> {
 
 /// The server asks for frames in odd amounts, and is sent each frame once.
 #[test]
+#[expect(clippy::too_many_lines, reason = "the server is most of it")]
 fn stream_plays_what_its_server_needs() {
     let output = served("pulse", "tone", "20", "PULSE_SERVER", |mut stream| {
         let send = |stream: &mut UnixStream, bytes: &[u8]| {
@@ -302,7 +317,7 @@ fn stream_plays_what_its_server_needs() {
         while let Some(header) = read(&mut stream, 20) {
             let [size, channel] =
                 [0, 4].map(|at| u32::from_be_bytes(header[at..at + 4].try_into().unwrap()));
-            let body = read(&mut stream, size as usize).unwrap();
+            let body = read(&mut stream, size_of(size)).unwrap();
             if channel == 9 {
                 assert_eq!(body.len() % 8, 0);
                 assert!(body.len() <= asked * 8, "no more is played than is needed");
