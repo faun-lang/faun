@@ -235,7 +235,7 @@ impl Narrow {
         };
         if terminator.exit != Exit::Yield {
             if !self.exit(rebuild, b, terminator) {
-                b.leave(terminator.exit, &rebuild.args(terminator.values));
+                b.leave_as(terminator, &rebuild.args(terminator.values));
             }
             return;
         }

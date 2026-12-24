@@ -1095,7 +1095,7 @@ impl Fusion<'_> {
             let outer = self
                 .program
                 .terms
-                .write_at(self.program.terms.line(binding));
+                .write_at(self.program.terms.place(binding));
             if let Some((source, reader, taken)) = pending
                 && reader == at
             {

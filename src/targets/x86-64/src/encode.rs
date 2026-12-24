@@ -354,13 +354,13 @@ fn runs(
     position: impl Fn(usize) -> usize,
 ) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
-    for (at, line) in lines.iter().enumerate() {
-        let Some(site) = line.site() else { continue };
-        let (from, to) = (position(at), position(at + 1));
+    for (index, line) in lines.iter().enumerate() {
+        let &Some(at) = line else { continue };
+        let (from, to) = (position(index), position(index + 1));
         let starts = functions.binary_search_by_key(&from, |&(_, start)| start);
         match runs.last_mut() {
-            Some(last) if last.to == from && last.site == site && starts.is_err() => last.to = to,
-            _ if from < to => runs.push(Run { from, to, site }),
+            Some(last) if last.to == from && last.at == at && starts.is_err() => last.to = to,
+            _ if from < to => runs.push(Run { from, to, at }),
             _ => {}
         }
     }
@@ -1930,9 +1930,9 @@ mod tests {
     #[test]
     fn instructions_source_wrote_at_one_line_are_one_run_of_bytes() {
         use faun_machine::ir::Line;
-        let (mut program, main) = faun_machine::ir::Program::new("main");
-        program.note_site(main, "main.fn", 7);
-        let line = Line::at(program.function(main).site);
+        let (program, _) = faun_machine::ir::Program::new("main");
+        let place = program.places().on_line("main.fn", 7);
+        let line = program.places().line(place);
         let mut instructions = Assembler::default();
         let callee = instructions.label();
         instructions.call(callee);
@@ -1947,7 +1947,7 @@ mod tests {
         let [run] = code.runs[..] else {
             panic!("one run has a line: {:?}", code.runs);
         };
-        assert_eq!((run.from, run.to, run.site.line), (5, 12, 7));
+        assert_eq!((run.from, run.to, run.at.line), (5, 12, 7));
         assert_eq!(code.bytes[5..13], [0x31, 0xC0, 0xE8, 0, 0, 0, 0, 0xC3]);
     }
 

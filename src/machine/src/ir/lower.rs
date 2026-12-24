@@ -133,9 +133,8 @@ fn attach_contracts(
         let Some(id) = callee.lowered_body() else {
             continue;
         };
-        if let Some((file, line)) = program.definition_path(source) {
-            let line = u32::try_from(line).expect("a line number in 32 bits");
-            machine.note_site(id, file, line);
+        if let Some(place) = program.written(source) {
+            machine.note_written(id, place);
         }
         let function = &mut machine.functions[id];
         function.tree_role = Some(facts.tree_role(source));
@@ -254,6 +253,7 @@ fn entry_program(
     let borrowed = borrow_parameters(&params);
     let (mut machine, main) =
         Program::new_with_params(program.name(program.function(entry).name), &borrowed);
+    machine.placed.places = program.places().clone();
     machine.bind_word(super::WordWidth::new(routines.word()))?;
     if routines.floats() {
         machine.compared_floats = routines.word();

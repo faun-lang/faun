@@ -277,11 +277,12 @@ impl Flow<'_> {
 impl Site {
     fn new(program: &Program, at: At) -> Self {
         let function = program.function(at.function);
+        let places = program.places();
         let location = at
             .expression
-            .and_then(|expr| program.expression_location(at.function, expr))
-            .or_else(|| program.source_location(at.function))
-            .map(|(file, line)| format!("{file}:{line}"));
+            .and_then(|expr| places.line(program.place(expr)?))
+            .or_else(|| places.line(program.written(at.function)?))
+            .map(|at| places.shown(at));
         Self {
             function: program.name(function.name).to_owned(),
             location,

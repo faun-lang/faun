@@ -359,7 +359,7 @@ impl<'a> Facts<'a> {
         }
     }
 
-    fn leave(&mut self, Terminator { exit, values }: Terminator, leaving: Leaving<'a>) {
+    fn leave(&mut self, Terminator { exit, values, .. }: Terminator, leaving: Leaving<'a>) {
         let values = self.source.values(values);
         match exit {
             Exit::Yield => self.reach_all(leaving.yielded, values),

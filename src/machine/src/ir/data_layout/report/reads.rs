@@ -53,12 +53,13 @@ impl Display for Read {
 
 /// The line inlining and other passes have kept for a read.
 fn line_of(program: &Program, read: &HostRead) -> String {
-    program.expression_path(read.expression).map_or_else(
+    let places = program.places();
+    let line = program
+        .place(read.expression)
+        .and_then(|place| places.line(place));
+    line.map_or_else(
         || format!("generated expression {}", read.expression.index()),
-        |(path, line)| {
-            let file = path.rsplit('/').next().unwrap_or(path);
-            format!("line {line} of {file}")
-        },
+        |line| places.shown(line),
     )
 }
 

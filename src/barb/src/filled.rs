@@ -377,8 +377,8 @@ impl Filling<'_> {
         let size = self.call(slices.length, &[before], scope);
         let mut args: Vec<_> = read.arguments.iter().map(|a| locals[a.0.index()]).collect();
         args[read.filled] = before;
-        let line = self.program.terms.line(read.call);
-        let outer = self.program.terms.write_at(line);
+        let place = self.program.terms.place(read.call);
+        let outer = self.program.terms.write_at(place);
         let result = self.call(read.routine, &args, scope);
         self.program.terms.resume(outer);
 

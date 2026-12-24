@@ -133,7 +133,9 @@ fn declared(program: &mut Program, id: FnId, products: &[Option<CtorId>]) -> FnI
         .collect();
     let name = program.name(program.function(id).name).to_owned();
     let result = program.function(id).result;
-    program.declare_named(&name, &parameters, result)
+    let copy = program.declare_named(&name, &parameters, result);
+    program.copy_written(id, copy);
+    copy
 }
 
 /// The body of `unpacking.original`, reading each product it is passed

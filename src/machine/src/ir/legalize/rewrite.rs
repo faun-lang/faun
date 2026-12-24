@@ -1941,7 +1941,7 @@ impl Pass<'_> {
         {
             outgoing.extend(self.yielded_heads(b, leaving, places));
         }
-        b.leave(terminator.exit, &outgoing);
+        b.leave_as(terminator, &outgoing);
     }
 
     /// A call of `function`, which builds or reads the tree of any root
@@ -2070,10 +2070,10 @@ impl Pass<'_> {
         }
     }
 
-    /// Write an operation for the target, at the line of the operation.
+    /// Write an operation for the target, at the place of the operation.
     fn in_place(&self, b: &mut Builder, op: Op, results: &[ValueId]) -> Vec<ValueId> {
-        let line = self.source.written_at(op, results);
-        b.in_place_of(line, |b| self.op(b, op, results))
+        let place = self.source.written_at(op, results);
+        b.in_place_of(place, |b| self.op(b, op, results))
     }
 
     #[expect(

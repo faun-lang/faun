@@ -380,6 +380,7 @@ fn varying(source: &Program, id: FunctionId, body: RegionId) -> Vec<bool> {
         if let Some(Terminator {
             exit: Exit::TailCall(callee),
             values,
+            ..
         }) = source.region(region).terminator
             && callee == id
         {
@@ -450,6 +451,7 @@ impl<'a> Tracer<'a> {
             let Some(Terminator {
                 exit: Exit::Return,
                 values,
+                ..
             }) = source.region(region).terminator
             else {
                 continue;
@@ -519,6 +521,7 @@ impl<'a> Tracer<'a> {
                     if let Some(Terminator {
                         exit: Exit::Break,
                         values,
+                        ..
                     }) = source.region(region).terminator
                     {
                         self.origin(params, source.values(values)[position], seen, found);
@@ -582,6 +585,7 @@ fn kept_somewhere(source: &Program, regions: &[RegionId], params: &[ValueId]) ->
         if let Some(Terminator {
             exit: Exit::Continue,
             values,
+            ..
         }) = source.region(region).terminator
         {
             for (at, (&arg, &param)) in source.values(values).iter().zip(params).enumerate() {
@@ -906,6 +910,7 @@ impl FrameCalls {
             Some(Terminator {
                 exit: Exit::Return,
                 values,
+                ..
             }) => Some(source.values(values).to_vec()),
             _ => None,
         }
@@ -1136,6 +1141,7 @@ impl FrameCalls {
                 Some(Terminator {
                     exit: Exit::Break,
                     values,
+                    ..
                 }) => Some(source.values(values)),
                 _ => None,
             })

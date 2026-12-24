@@ -1578,7 +1578,7 @@ impl rewrite::Pass for Split {
         };
         let values = rebuild.source().values(terminator.values).to_vec();
         let values = self.crossing(rebuild, b, &values, &classes);
-        b.leave(terminator.exit, &values);
+        b.leave_as(terminator, &values);
         true
     }
 }

@@ -8,6 +8,7 @@ use super::model::{
     RegionId, Returns, ShapeId, Span, Symbol, ValueId,
 };
 use barb::index::{Pool, append_range};
+use barb::places::{PlaceId, Places};
 
 /// The first function must have a body and one word result.
 #[derive(Clone, Debug, Default)]
@@ -60,11 +61,37 @@ pub struct Program {
     /// Where the allocator keeps its blocks, for a test to read after a run.
     pub(super) kept_heap: Option<super::natural::KeptHeap>,
     pub(super) census: Option<FunctionId>,
-    /// Where source wrote what is being written now: the line of each call
-    /// and each value written meanwhile.
-    pub(super) writing: Option<super::Site>,
-    /// The line of each value, for as many values as the last that has one.
-    pub(super) lines: Vec<super::Line>,
+    pub(super) placed: Placed,
+}
+
+/// Where source wrote what the program holds.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Placed {
+    /// Where it wrote what is being written now: the place of each call and
+    /// each value written meanwhile.
+    pub(super) writing: Option<PlaceId>,
+    /// The place of each value, for as many values as the last that has one.
+    pub(super) values: Vec<Option<PlaceId>>,
+    pub(super) places: Places,
+}
+
+impl Placed {
+    /// For a program made from this one, with no value yet.
+    pub(super) fn emptied(&self) -> Self {
+        Self {
+            places: self.places.clone(),
+            ..Self::default()
+        }
+    }
+
+    fn note(&mut self, value: ValueId) {
+        if let Some(known) = self.values.get_mut(value.index()) {
+            *known = self.writing;
+        } else if self.writing.is_some() {
+            self.values.resize(value.index(), None);
+            self.values.push(self.writing);
+        }
+    }
 }
 
 /// What each cell and buffer type holds. Rebuilt programs share the table
@@ -826,13 +853,8 @@ impl Program {
     }
 
     /// Record where source defines `function`.
-    pub fn note_site(&mut self, function: FunctionId, file: &str, line: u32) {
-        self.functions[function].site = Some(self.site(file, line));
-    }
-
-    pub(super) fn site(&mut self, file: &str, line: u32) -> super::Site {
-        let file = self.symbol(file);
-        super::Site { file, line }
+    pub fn note_written(&mut self, function: FunctionId, place: PlaceId) {
+        self.functions[function].written = Some(place);
     }
 
     /// Unused calls of this function may be removed.
@@ -861,7 +883,7 @@ impl Program {
         };
         self.functions.push(Function {
             tree_role: None,
-            site: None,
+            written: None,
             name,
             params,
             parameters,
@@ -904,7 +926,7 @@ impl Program {
         let returns = self.sign(returns);
         self.functions.push(Function {
             tree_role: None,
-            site: None,
+            written: None,
             name,
             params,
             parameters,
@@ -966,9 +988,9 @@ impl Program {
         let entry = self.regions[body].params;
         // A body written while something else is being written is not at
         // that line.
-        let outer = self.writing.take();
+        let outer = self.placed.writing.take();
         let region = Builder::build(self, entry, build);
-        self.writing = outer;
+        self.placed.writing = outer;
         self.regions[body] = region?;
         self.functions[function].definition = Definition::Body(body);
         Ok(())
@@ -997,43 +1019,47 @@ impl Program {
     fn mint_value(&mut self, class: Class) -> ValueId {
         self.convertible.push(None);
         let value = self.classes.push(class);
-        let line = super::Line::at(self.writing);
-        if let Some(known) = self.lines.get_mut(value.index()) {
-            *known = line;
-        } else if self.writing.is_some() {
-            self.lines.resize(value.index(), super::Line::default());
-            self.lines.push(line);
-        }
+        self.placed.note(value);
         value
     }
 
     /// Where source wrote what wrote `value`, if anywhere.
     #[must_use]
-    pub fn line(&self, value: ValueId) -> Option<super::Site> {
-        self.lines.get(value.index())?.site()
+    pub fn place_of(&self, value: ValueId) -> Option<PlaceId> {
+        self.placed.values.get(value.index()).copied()?
+    }
+
+    #[must_use]
+    pub const fn places(&self) -> &Places {
+        &self.placed.places
+    }
+
+    /// The line a debugger shows for `op`, whose results are `results`.
+    #[must_use]
+    pub fn line(&self, op: Op, results: &[ValueId]) -> super::Line {
+        self.places().line(self.written_at(op, results)?)
     }
 
     /// Where source wrote `op`, whose results are `results`: a call's own
-    /// line, and otherwise the line of what it wrote.
+    /// place, and otherwise the place of what it wrote.
     #[must_use]
-    pub fn written_at(&self, op: Op, results: &[ValueId]) -> Option<super::Site> {
+    pub fn written_at(&self, op: Op, results: &[ValueId]) -> Option<PlaceId> {
         match op {
-            Op::Call { at, .. } => at.site(),
-            _ => self.line(*results.first()?),
+            Op::Call { at, .. } => at.0,
+            _ => self.place_of(*results.first()?),
         }
     }
 
-    /// Write what follows for what source wrote at `line`, or where that is
-    /// unknown, for whatever was being written. Returns what to pass
-    /// [`Self::resume`] afterwards.
-    pub(super) fn write_at(&mut self, line: Option<super::Site>) -> Option<super::Site> {
-        let outer = self.writing;
-        self.writing = line.or(outer);
+    /// Write what follows for what source wrote at `place`, within whatever
+    /// was being written. Returns what to pass [`Self::resume`] afterwards.
+    pub(super) fn write_at(&mut self, place: Option<PlaceId>) -> Option<PlaceId> {
+        let outer = self.placed.writing;
+        self.placed.writing = self.places().join(place, outer);
         outer
     }
 
-    pub(super) const fn resume(&mut self, outer: Option<super::Site>) {
-        self.writing = outer;
+    pub(super) const fn resume(&mut self, outer: Option<PlaceId>) {
+        self.placed.writing = outer;
     }
 
     pub(super) fn mint_one(&mut self, class: Class) -> MintedValue {

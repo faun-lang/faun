@@ -24,7 +24,7 @@ pub(super) fn cleanup(program: &mut Program) {
     let mut inert = Inert::of(program, &recognised);
     let mut rewrite = Rewrite {
         source: program,
-        terms: TermArena::default(),
+        terms: TermArena::of(program.places().clone()),
         copied: HashMap::default(),
     };
     let mut bodies = vec![];
@@ -783,7 +783,7 @@ impl Rewrite<'_> {
             locals[local] = Some(value);
             level = self.empty(&plan.emptied, Some(index), locals, &mut bindings, level);
         }
-        let tail_line = self.source.terms.line(plan.tail.id);
+        let tail_place = self.source.terms.place(plan.tail.id);
         locals.resize(start + plan.bindings.len(), None);
         let expr = self.expr(plan.tail, locals, start + plan.bindings.len(), level);
         locals.truncate(start);
@@ -794,7 +794,7 @@ impl Rewrite<'_> {
             Expr::Atom(result) if result.0.index() + 1 == level && !bindings.is_empty() => {
                 bindings.pop().expect("the last binding")
             }
-            _ => self.terms.push_at(expr, tail_line),
+            _ => self.terms.push_at(expr, tail_place),
         };
         self.terms.store_body(&bindings, tail)
     }
@@ -810,9 +810,9 @@ impl Rewrite<'_> {
         if let Expr::Atom(atom) = self.source.expr(plan.id) {
             return local(locals, atom);
         }
-        let line = self.source.terms.line(plan.id);
+        let place = self.source.terms.place(plan.id);
         let expr = self.expr(plan, locals, visible, *level);
-        bindings.push(self.terms.push_at(expr, line));
+        bindings.push(self.terms.push_at(expr, place));
         let atom = Atom(Local::at(*level));
         *level += 1;
         atom
@@ -912,7 +912,7 @@ impl Rewrite<'_> {
                 Expr::Match(value, self.terms.store_arms(&arms))
             }
         };
-        let copied = self.terms.push_at(expr, self.source.terms.line(id));
+        let copied = self.terms.push_at(expr, self.source.terms.place(id));
         self.copied.insert(id, copied);
         copied
     }

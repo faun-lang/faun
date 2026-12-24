@@ -167,6 +167,7 @@ fn keeps_outer_loop_divergent_after_inner_break() {
     p.regions[RegionId(0)].terminator = Some(Terminator {
         exit: Exit::Return,
         values: Range::EMPTY,
+        at: At::default(),
     });
     rejects(&p, "does not come back");
 }
@@ -354,7 +355,7 @@ fn lists_operands_in_order_with_repeats() {
             Op::Call {
                 function: main,
                 args,
-                at: Line::default(),
+                at: At::default(),
             },
             &[b, a, b],
         ),
@@ -362,7 +363,7 @@ fn lists_operands_in_order_with_repeats() {
             Op::Call {
                 function: main,
                 args: Range::EMPTY,
-                at: Line::default(),
+                at: At::default(),
             },
             &[],
         ),

@@ -6,6 +6,7 @@ use std::num::NonZeroU64;
 use barb::Bounds;
 pub use barb::index::Range;
 use barb::index::index;
+use barb::places::{PlaceId, SourceLine};
 
 index!(pub ValueId, DataId, FunctionId, RegionId, Symbol, ShapeId, KnownId, TypeId);
 
@@ -630,7 +631,7 @@ pub enum Op {
     Call {
         function: FunctionId,
         args: Range,
-        at: Line,
+        at: At,
     },
     /// The address of `bytes` bytes of the frame of the function it is in:
     /// the same place each time it runs, until the function returns. Each
@@ -708,6 +709,8 @@ impl Exit {
 pub struct Terminator {
     pub exit: Exit,
     pub values: Range,
+    /// Where source wrote the call it makes, if it makes one.
+    pub at: At,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -755,60 +758,29 @@ pub(super) struct Parameter {
     pub passing: Option<super::contract::Passing>,
 }
 
-/// The line where source wrote a call, if anywhere. Each is equal to every
-/// other, so that calls alike but for where they were written are alike.
-#[derive(Clone, Copy, Debug)]
-pub struct Line {
-    file: Symbol,
-    /// Zero where source wrote the call nowhere.
-    line: u32,
-}
+/// Where source wrote a call, if anywhere. Each is equal to every other, so
+/// that calls alike but for where they were written are alike.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct At(pub Option<PlaceId>);
 
-impl Line {
-    #[must_use]
-    pub fn at(site: Option<Site>) -> Self {
-        let Site { file, line } = site.unwrap_or_else(|| Site {
-            file: Symbol::at(0),
-            line: 0,
-        });
-        Self { file, line }
-    }
-
-    #[must_use]
-    pub fn site(self) -> Option<Site> {
-        let Self { file, line } = self;
-        (line != 0).then_some(Site { file, line })
-    }
-}
-
-impl Default for Line {
-    fn default() -> Self {
-        Self::at(None)
-    }
-}
-
-impl PartialEq for Line {
+impl PartialEq for At {
     fn eq(&self, _: &Self) -> bool {
         true
     }
 }
 
-impl Eq for Line {}
+impl Eq for At {}
 
-/// Where source defines a function, or wrote a call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Site {
-    /// The file's path, as the frontend read it.
-    pub file: Symbol,
-    pub line: u32,
-}
+/// The line a debugger shows for an instruction, if any.
+pub type Line = Option<SourceLine>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     /// Direct machine-IR clients have no Barb proof.
     pub tree_role: Option<barb::TreeRole>,
-    /// Only a function lowered from Barb that recorded source locations has one.
-    pub site: Option<Site>,
+    /// Where source wrote it, which only a function lowered from Barb that
+    /// recorded source locations has.
+    pub written: Option<PlaceId>,
     /// Source aliases are resolved before the external declaration is created.
     pub name: Symbol,
     /// Parameters have values only in the root region of a body.

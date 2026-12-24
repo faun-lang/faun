@@ -602,12 +602,12 @@ fn keeps_the_line_of_a_call_and_writes_an_allocation_at_the_line_of_its_cell() {
     });
     p.define(main, |b, _| {
         let seven = b.constant(Class::Word, 7);
-        let line = b.site("main.fn", 2);
-        let outer = b.write_at(Some(line));
+        let place = b.on_line("main.fn", 2);
+        let outer = b.write_at(Some(place));
         let cell = b.cell(CELLS, 0, word, &[seven]);
         b.resume(outer);
-        let line = b.site("main.fn", 3);
-        let outer = b.write_at(Some(line));
+        let place = b.on_line("main.fn", 3);
+        let outer = b.write_at(Some(place));
         let field = b.call_one(peek, &[cell]);
         b.resume(outer);
         b.ret(&[field]);
@@ -617,8 +617,9 @@ fn keeps_the_line_of_a_call_and_writes_an_allocation_at_the_line_of_its_cell() {
     let lines: Vec<_> = legalized
         .every(body)
         .filter_map(|op| match *op {
-            Op::Call { function, at, .. } => {
-                Some((function == peek, at.site().map(|site| site.line)))
+            Op::Call { function, .. } => {
+                let line = legalized.line(*op, &[]);
+                Some((function == peek, line.map(|at| at.line)))
             }
             _ => None,
         })
