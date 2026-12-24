@@ -570,19 +570,21 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         &[1, 2, 3, 4],
         &[2, 8, 6, 5],
     ),
-    // A name bound again shadows the one before it on the lines below, to the
-    // end of its block: a branch's binding is the branch's alone.
+    // A branch's binding is the branch's alone, so the other may use its name.
     (
-        "a name bound again shadows to the end of its block",
+        "two branches bind one name, each its own",
         "main!(host) -> (
            args = host.args!()
            n = args.size()
            count = n
            count = count * 10
            label = if n > 1 then (
-             count = count + 5
-             count
-           ) else 2
+             more = count + 5
+             more
+           ) else (
+             more = n * 2
+             more
+           )
            host.exit!(U8.wrap(count + label))
          )",
         &[1, 2],

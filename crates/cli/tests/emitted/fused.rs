@@ -4,10 +4,8 @@ use crate::support::emitted::{Emitted, Pattern, Stage};
 
 const FUSED: &str = "
     main!(host) -> (
-      args = host.args!()
-      x = F64.round_of_nat(args.size())
-      args = host.args!()
-      y = F32.round_of_nat(args.size())
+      x = F64.round_of_nat(host.args!().size())
+      y = F32.round_of_nat(host.args!().size())
       host.println!(x.fma(x, x).inspect())
       host.println!(y.fma(y, y).inspect())
       host.exit!(0)

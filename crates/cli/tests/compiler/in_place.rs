@@ -228,12 +228,12 @@ fn write_back_keeps_old_lists() {
           row = rows.get(1).ok_or([])
           grown = rows.set(1, rows.get(1).ok_or([]).append(9))
           missed = grown.set(7, grown.get(7).ok_or([]).append(9))
-          grid = List.repeat(List.repeat([], 2), 2)
-          cells = List.range(input.stdin.size()).fold(grid, |grid, n| (
+          empty = List.repeat(List.repeat([], 2), 2)
+          cells = List.range(input.stdin.size()).fold(empty, |grid, n| (
             r = n % 3
             c = n / 3 % 2
-            row = grid.get(r).ok_or([])
-            grid.set(r, row.set(c, row.get(c).ok_or([]).append(n)))
+            line = grid.get(r).ok_or([])
+            grid.set(r, line.set(c, line.get(c).ok_or([]).append(n)))
           ))
           words = List.range(2).map(|n| n.inspect())
           said = words.set(0, words.get(0).ok_or("").concat("!"))

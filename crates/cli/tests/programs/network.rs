@@ -71,10 +71,10 @@ const MAP_CONNECTION: &str = r#"import std.host {TcpListener, TcpStream, AcceptE
         answered!(Error(_)) -> 2
         answered!(Ok(stream)) -> (
           (reader, greeting) = Reader.new(stream).next_line!()
-          (stream, _) = reader.to_parts()
-          _ = stream.write!("ready".to_utf8())
-          done = stream.map_lines!(stream, |line| "${line}!")
-          _ = stream.close!()
+          (greeted, _) = reader.to_parts()
+          _ = greeted.write!("ready".to_utf8())
+          done = greeted.map_lines!(greeted, |line| "${line}!")
+          _ = greeted.close!()
           if greeting == Ok(Line("hello".to_utf8())) & done == Ok({}) then 0 else 3
         )"#;
 

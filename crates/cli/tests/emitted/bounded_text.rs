@@ -47,12 +47,10 @@ pick([name, *_], 0) -> name
 pick([_, *rest], n) -> pick(rest, n - 1)
 
 main!(host) -> (
-  args = host.args!()
-  items = names(args.size() + 6)
+  items = names(host.args!().size() + 6)
   host.println!(items.size().inspect())
   host.println!(pick(items, 0))
-  args = host.args!()
-  name = pick(items, args.size())
+  name = pick(items, host.args!().size())
   host.println!(name)
   host.exit!(0)
 )
@@ -273,10 +271,8 @@ score(Say({code, text})) -> code + text.size()
 score(Add({left, right})) -> left + right
 
 main!(host) -> (
-  args = host.args!()
-  values = events(args.size() + 2)
-  args = host.args!()
-  at = values.get(args.size()).ok_or(Add({left: 0, right: 0}))
+  values = events(host.args!().size() + 2)
+  at = values.get(host.args!().size()).ok_or(Add({left: 0, right: 0}))
   host.println!(score(at).inspect())
   host.println!(values.map(score).sum().inspect())
   host.exit!(0)
@@ -288,8 +284,8 @@ main!(host) -> (
     assert!(!layout(&longer).contains("bounded text at byte"));
     assert_runs(&longer, "5\n13\n");
     let static_prefix = source.replace(
-        "events(args.size() + 2)",
-        "[Add({left: 1, right: 2}), Add({left: 3, right: 4})].concat(events(args.size() + 2))",
+        "events(host.args!().size() + 2)",
+        "[Add({left: 1, right: 2}), Add({left: 3, right: 4})].concat(events(host.args!().size() + 2))",
     );
     assert!(!layout(&static_prefix).contains("bounded text at byte"));
     assert_runs(&static_prefix, "7\n23\n");
