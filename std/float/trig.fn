@@ -143,9 +143,11 @@ accurate(wave, field, m, negative) -> (
   s1 = entry(sines, if i1 <= 32 then i1 else 64 - i1)
   c1 = entry(sines, if i1 <= 32 then 32 - i1 else i1 - 32)
   # `|sin z|` and `cos z` for `z = pi (i1/2^6 + i2/2^12)`.
-  sz = if first then add(high(s1, entry(cosines, i2)), high(c1, entry(fine_sines, i2)))
+  sz =
+    if first then add(high(s1, entry(cosines, i2)), high(c1, entry(fine_sines, i2)))
     else sub(high(s1, entry(cosines, i2)), high(c1, entry(fine_sines, i2)))
-  cz = if first then sub(high(c1, entry(cosines, i2)), high(s1, entry(fine_sines, i2)))
+  cz =
+    if first then sub(high(c1, entry(cosines, i2)), high(s1, entry(fine_sines, i2)))
     else add(high(c1, entry(cosines, i2)), high(s1, entry(fine_sines, i2)))
   sr = sine_poly(u, u2, u2h, u4)
   cr = cosine_poly(u2, u2h, u4)
@@ -181,8 +183,8 @@ sine_sum(a, b, False, sign) -> to_pattern(sub(a, b), sign)
 
 cosine_sum : (Nat, U64, Wide, Wide, Bool, Bool) -> U64
 cosine_sum(field, m, c, s, True, sign) -> cosine_round(field, m, add(c, s), sign)
-cosine_sum(field, m, c, s, False, sign)
-  if !less(s, c) then cosine_round(field, m, sub(s, c), !sign)
+cosine_sum(field, m, c, s, False, sign) if !less(s, c) then
+  cosine_round(field, m, sub(s, c), !sign)
 cosine_sum(field, m, c, s, False, sign) -> cosine_round(field, m, sub(c, s), sign)
 
 # The four arguments where the cosine is too close to halfway for the

@@ -4,6 +4,7 @@
 # since `b` had taken the caller's rest. So was `.contains(Error(x))` on a
 # list of them. The callers here join their own tags, one holding a type
 # with no `equals`, so each row is widened.
+
 package {}
 
 Fault = [Bad, Worse(Nat)]

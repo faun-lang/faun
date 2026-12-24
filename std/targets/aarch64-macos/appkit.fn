@@ -4,13 +4,31 @@
 # waiting where there is a window, and the kqueue, itself a descriptor, wakes it.
 
 import system {
-  Handle, Object.*, class!, selector!, send!, send_rect!, send_bytes!, pool!, drain!,
-  waker!, arm!, invalidate!,
+  Handle,
+  Object.*,
+  class!,
+  selector!,
+  send!,
+  send_rect!,
+  send_bytes!,
+  pool!,
+  drain!,
+  waker!,
+  arm!,
+  invalidate!,
 }
 
 export {
-  Waker, name, message!, message_with!, created!, text!, address, window_mark,
-  next_event!, taken_event!,
+  Waker,
+  name,
+  message!,
+  message_with!,
+  created!,
+  text!,
+  address,
+  window_mark,
+  next_event!,
+  taken_event!,
 }
 
 Waker : [Waker(Object, Object)].(

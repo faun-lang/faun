@@ -61,8 +61,8 @@ CastlingRights : {
     ))?
     if rights.to_fen() == text then Ok(rights) else Error(Malformed)
   )
-  expect CastlingRights.from_str("Kq") ==
-    Ok(CastlingRights.none.with(White, KingSide).with(Black, QueenSide))
+  expect CastlingRights.from_str("Kq")
+    == Ok(CastlingRights.none.with(White, KingSide).with(Black, QueenSide))
   expect CastlingRights.from_str("-") == Ok(CastlingRights.none)
   expect CastlingRights.from_str("qK") == Error(Malformed)
   expect CastlingRights.from_str("KK") == Error(Malformed)
@@ -82,9 +82,8 @@ CastlingRights : {
       .map(|(_, _, letter)| letter)
     if letters.is_empty() then "-" else Str.from_ascii(letters).ok_or("-")
   )
-  expect CastlingRights.all.without(White, KingSide)
-    .without(Black, KingSide)
-    .to_fen() == "Qq"
+  expect CastlingRights.all.without(White, KingSide).without(Black, KingSide).to_fen()
+    == "Qq"
 
   equals : (CastlingRights, CastlingRights) -> Bool
 )

@@ -45,8 +45,7 @@ Match(a) : [Matched(a, List(Nat)), Failed(Str), Documented(Match(a), HelpItem)].
   # the requirement lives on the Rest declaration item — stated where help
   # renders it, recovered where `finish` checks it.
   min : (Match(List(Str)), Nat) -> Match(List(Str))
-  min(Documented(inner, item), n) ->
-    Documented(min(inner, n), help_min(item, n))
+  min(Documented(inner, item), n) -> Documented(min(inner, n), help_min(item, n))
   min(matched, _) -> matched
 )
 
@@ -105,8 +104,7 @@ Opt : ArgSpec.(
   # data. The conversion function is a second-class parameter, never stored —
   # and `nat` above is nothing more than this with a stock parser and metavar.
   parse : (Opt, Str -> Result(a, e)) -> ParsedArg(a)
-  parse(Opt(spec), convert) ->
-    parse_custom(read_str(spec), convert, spec_metavar(spec))
+  parse(Opt(spec), convert) -> parse_custom(read_str(spec), convert, spec_metavar(spec))
 )
 
 # All option kinds converge on one first-order state before applying required,
@@ -129,10 +127,8 @@ ParsedArg(a) : [Omitted(OptionDoc), Value(a, OptionDoc), Failed(Str, OptionDoc)]
   # Uses `fallback` only when the option is absent.
   # An invalid supplied value still fails. Generated help prints the fallback.
   default : (ParsedArg(a), a) -> Match(a) where Printable(a)
-  default(Omitted(doc), fallback) ->
-    won(doc, Defaulted("${fallback}"), fallback)
-  default(Value(found, doc), fallback) ->
-    won(doc, Defaulted("${fallback}"), found)
+  default(Omitted(doc), fallback) -> won(doc, Defaulted("${fallback}"), fallback)
+  default(Value(found, doc), fallback) -> won(doc, Defaulted("${fallback}"), found)
   default(Failed(message, doc), fallback) ->
     lost(doc, Defaulted("${fallback}"), message)
 )
@@ -140,13 +136,13 @@ ParsedArg(a) : [Omitted(OptionDoc), Value(a, OptionDoc), Failed(Str, OptionDoc)]
 # The two outcomes every cardinality judges: a value carrying the doc's
 # claims, or a failure — each documented under its mode.
 won(doc, mode, value) -> document(doc, mode, Matched(value, doc.claims))
+
 lost(doc, mode, message) -> document(doc, mode, Match.Failed(message))
 
 document({spec, shape, *}, mode, matched) ->
   Documented(matched, help_option(spec, shape, mode))
 
-read_flag(spec) ->
-  flag_parsed(scan_flag_spec(spec), {spec, shape: Flag, claims: []})
+read_flag(spec) -> flag_parsed(scan_flag_spec(spec), {spec, shape: Flag, claims: []})
 
 flag_parsed(Absent, doc) -> Omitted(doc)
 flag_parsed(Found(value, claims), doc) -> Value(value, {claims, *doc})
@@ -164,8 +160,7 @@ str_parsed(NeedsValue(name), doc) ->
   ParsedArg.Failed("option `${name}` needs a value", doc)
 str_parsed(BadSpec(message), doc) -> ParsedArg.Failed(message, doc)
 
-parse_custom(Omitted(doc), convert, metavar) ->
-  Omitted(shaped(doc, metavar))
+parse_custom(Omitted(doc), convert, metavar) -> Omitted(shaped(doc, metavar))
 parse_custom(ParsedArg.Failed(message, doc), convert, metavar) ->
   ParsedArg.Failed(message, shaped(doc, metavar))
 parse_custom(Value(value, doc), convert, metavar) -> (
@@ -190,11 +185,9 @@ missing({spec, shape: Flag, *}) -> (
   long = spec_long(spec)
   "missing required flag `--${long}` or `--no-${long}`"
 )
-missing({spec, shape: Named(_), *}) ->
-  "missing required option `--${spec_long(spec)}`"
+missing({spec, shape: Named(_), *}) -> "missing required option `--${spec_long(spec)}`"
 
-finish_match(argv, Documented(inner, _), n) ->
-  finish_match(argv, inner, n)
+finish_match(argv, Documented(inner, _), n) -> finish_match(argv, inner, n)
 finish_match(_, Match.Failed(message), _) -> Error(Invalid(message))
 finish_match(argv, Matched(value, claims), n) -> (
   rest = collect_rest(argv, claims).map_error(Invalid)?

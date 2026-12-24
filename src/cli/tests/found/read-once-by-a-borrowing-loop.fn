@@ -1,5 +1,6 @@
 # A loop that stops on its first round, only reading a list it borrows: the
 # list was copied on entry, the copy left claimed, the list released twice.
+
 package {}
 
 import std {Succ}

@@ -10,14 +10,13 @@ Edge = {from: Nat, to: Nat, weight: Nat}
 # The edges of a cheapest forest spanning `count` nodes, cheapest first.
 spanning : (Nat, List(Edge)) -> List(Edge)
 spanning(count, edges) -> (
-  (_, kept) = edges.sort_on(.weight).fold(
-    (UnionFind.of_count(count), []),
-    |(forest, kept), edge| (
+  (_, kept) = edges
+    .sort_on(.weight)
+    .fold((UnionFind.of_count(count), []), |(forest, kept), edge| (
       (joined, forest) = forest.same(edge.from, edge.to)
       if joined then (forest, kept)
       else (forest.union(edge.from, edge.to), [edge, *kept])
-    ),
-  )
+    ))
   kept.reverse()
 )
 
@@ -34,5 +33,5 @@ example = [
 expect total(spanning(7, example)) == 39 & spanning(7, example).size() == 6
 expect spanning(7, example).keep(2).map(|edge| (edge.from, edge.to)) == [(0, 3), (2, 4)]
 # Two islands span as two trees: one edge fewer than the nodes for each.
-expect spanning(4, [{from: 0, to: 1, weight: 3}, {from: 2, to: 3, weight: 1}]).size() ==
-  2
+expect spanning(4, [{from: 0, to: 1, weight: 3}, {from: 2, to: 3, weight: 1}]).size()
+  == 2

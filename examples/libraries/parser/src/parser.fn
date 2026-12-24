@@ -43,8 +43,8 @@ Input : List(U8).(
   # if it is missing or differs.
   byte : (Input, U8) -> Result(Read(U8), ParserError)
   byte(Input([]), expected) -> Error(ParserExpectedByte(expected))
-  byte(Input([found, *rest]), expected)
-    if found.equals(expected) then Ok(Read(found, Input(rest)))
+  byte(Input([found, *rest]), expected) if found.equals(expected) then
+    Ok(Read(found, Input(rest)))
   byte(Input([found, *]), expected) -> Error(ParserExpectedByte(expected))
 
   # Reads a nonempty run of ASCII digits, leaving the next byte unread.
@@ -214,8 +214,8 @@ triple_row : (((Nat, Nat), Nat)) -> {left: Nat, middle: Nat, right: Nat}
 triple_row(((left, middle), right)) -> {left, middle, right}
 
 expect parse_all("3x14", parser_example_pair) == Ok({left: 3, right: 14})
-expect parser_example_rows("2x3x4\n1x1x10\n") ==
-  Ok([{left: 2, middle: 3, right: 4}, {left: 1, middle: 1, right: 10}])
+expect parser_example_rows("2x3x4\n1x1x10\n")
+  == Ok([{left: 2, middle: 3, right: 4}, {left: 1, middle: 1, right: 10}])
 expect parser_example_rows("2x3x").is_error()
 expect parser_example_rows("2x3x4oops").is_error()
 expect parse_all("3x", parser_example_pair).is_error()

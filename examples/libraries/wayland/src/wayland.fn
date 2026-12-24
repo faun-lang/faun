@@ -5,7 +5,13 @@
 package {}
 
 import std.host {
-  Display, DisplaySocket, SharedMemory, DisplayError, PresentError, WatchError, Watcher,
+  Display,
+  DisplaySocket,
+  SharedMemory,
+  DisplayError,
+  PresentError,
+  WatchError,
+  Watcher,
   WindowEvent.*,
 }
 import wire {Message, request, uint, int, string, split, word, fixed, text}
@@ -33,14 +39,15 @@ WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
   # a window once, before reading its events. It is closed on failure.
   watch_with! :
     (WaylandWindow, Watcher, U64) => (Result(WaylandWindow, WatchError), Watcher)
-  watch_with!(WaylandWindow(socket, memory, state), watcher, key) ->
-    socket.watch_with!(watcher, key) is (
-      Ok(watched) then (Ok(WaylandWindow(watched, memory, state)), watcher)
-      Error(error) then (
-        _ = memory.close!()
-        (Error(error), watcher)
-      )
+  watch_with!(WaylandWindow(socket, memory, state), watcher, key) -> socket.watch_with!(
+    watcher, key
+  ) is (
+    Ok(watched) then (Ok(WaylandWindow(watched, memory, state)), watcher)
+    Error(error) then (
+      _ = memory.close!()
+      (Error(error), watcher)
     )
+  )
 
   # What has happened since it was last asked, without waiting. A compositor
   # that is gone is a request to close, reported once.
@@ -294,16 +301,15 @@ sent(state, bytes) -> {outgoing: state.outgoing.concat(bytes), *state}
 # Whether a picture can be shown: the compositor has said to draw, and has let go
 # of a buffer to draw in.
 is_drawable : State -> Bool
-is_drawable(state) -> state.is_configured &
-  state.callback is Done &
-  !state.is_lost &
-  (!is_fitted(state) | state.buffers.any(|buffer| !buffer.is_busy))
+is_drawable(state) -> state.is_configured
+  & state.callback is Done
+  & !state.is_lost
+  & (!is_fitted(state) | state.buffers.any(|buffer| !buffer.is_busy))
 
 # The state asking for a picture, where one can be shown and none is asked for.
 offered : State -> State
-offered(state)
-  if is_drawable(state) & !state.is_offered then
-    {is_offered: True, *reported(state, Draw(state.width, state.height))}
+offered(state) if is_drawable(state) & !state.is_offered then
+  {is_offered: True, *reported(state, Draw(state.width, state.height))}
 offered(state) -> state
 
 # Waits for the compositor until it has done what the state's callback is for, or is
@@ -447,10 +453,9 @@ released(state, object) -> {
 }
 
 is_fitted : State -> Bool
-is_fitted(state) -> state.buffers.size() == 2 &
-  state.buffers.all(|buffer|
-    buffer.width == state.width & buffer.height == state.height
-  )
+is_fitted(state) -> state.buffers.size() == 2 & state.buffers.all(|buffer|
+  buffer.width == state.width & buffer.height == state.height
+)
 
 # Two buffers at the size to draw, replacing any at another size, in a pool
 # grown to hold them. The memory under the pool must grow first.
@@ -498,7 +503,8 @@ attached(state, buffer) -> (
     Unacknowledged(serial) then request(state.ids.xdg_surface, 4, [uint(serial)])
     Acknowledged then []
   )
-  requests = acknowledged.concat(request(surface, 1, [uint(buffer.id), int(0), int(0)]))
+  requests = acknowledged
+    .concat(request(surface, 1, [uint(buffer.id), int(0), int(0)]))
     .concat(request(surface, 2, [
       int(0), int(0), int(Int.of_nat(buffer.width)), int(Int.of_nat(buffer.height))
     ]))
@@ -526,7 +532,8 @@ torn_down(state) -> (
   buffers = state.buffers.flat_map(|buffer| request(buffer.id, 0, []))
   sent(
     state,
-    buffers.concat(request(ids.pool, 1, []))
+    buffers
+      .concat(request(ids.pool, 1, []))
       .concat(request(ids.toplevel, 0, []))
       .concat(request(ids.xdg_surface, 0, []))
       .concat(request(ids.surface, 0, [])),
@@ -554,20 +561,20 @@ answered(message) -> (
   state = handled({outgoing: [], *listening}, message)
   (state.events, state.outgoing)
 )
-expect answered({object: 15, opcode: 3, arguments: [1, 2, 30, 1].flat_map(uint)}) ==
-  ([KeyDown(4)], [])
-expect answered({object: 15, opcode: 3, arguments: [1, 2, 103, 0].flat_map(uint)}) ==
-  ([KeyUp(82)], [])
+expect answered({object: 15, opcode: 3, arguments: [1, 2, 30, 1].flat_map(uint)})
+  == ([KeyDown(4)], [])
+expect answered({object: 15, opcode: 3, arguments: [1, 2, 103, 0].flat_map(uint)})
+  == ([KeyUp(82)], [])
 expect answered({
   object: 14, opcode: 2, arguments: uint(1).concat(int(2688)).concat(int(-256))
 }) == ([Pointer(10, -1)], [])
-expect answered({object: 14, opcode: 3, arguments: [1, 2, 0x110, 1].flat_map(uint)}) ==
-  ([ButtonDown(0)], [])
-expect answered({object: 14, opcode: 3, arguments: [1, 2, 0x111, 0].flat_map(uint)}) ==
-  ([ButtonUp(1)], [])
+expect answered({object: 14, opcode: 3, arguments: [1, 2, 0x110, 1].flat_map(uint)})
+  == ([ButtonDown(0)], [])
+expect answered({object: 14, opcode: 3, arguments: [1, 2, 0x111, 0].flat_map(uint)})
+  == ([ButtonUp(1)], [])
 expect answered({object: 8, opcode: 1, arguments: []}) == ([CloseRequested], [])
-expect answered({object: 5, opcode: 0, arguments: uint(77)}) ==
-  ([], request(5, 3, [uint(77)]))
+expect answered({object: 5, opcode: 0, arguments: uint(77)})
+  == ([], request(5, 3, [uint(77)]))
 expect answered({object: 9, opcode: 0, arguments: uint(3)}) == ([], [])
 expect handled(
   {ids: {seat: 9, *greeting(1, 1).ids}, outgoing: [], *greeting(1, 1)},
@@ -580,9 +587,8 @@ expect handled(listening, {
 expect handled(listening, {
   object: 8, opcode: 0, arguments: [0, 0, 0].flat_map(uint)
 }).width == 320
-expect handled(listening, {
-  object: 7, opcode: 0, arguments: uint(6)
-}).configure is Unacknowledged(6)
+expect handled(listening, {object: 7, opcode: 0, arguments: uint(6)}).configure
+  is Unacknowledged(6)
 expect handled(listening, {object: 1, opcode: 0, arguments: []}).is_lost
 expect handled(listening, {object: 3, opcode: 0, arguments: uint(0)}).callback is Done
 expect handled(listening, {

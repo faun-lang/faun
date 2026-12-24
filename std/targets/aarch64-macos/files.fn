@@ -5,8 +5,12 @@ import shared.types {
   Chunk, OutputMode, EditMode, OpenError, ReadError, LinesError, WriteError, CloseError
 }
 import shared.streams {
-  filled, read_everything!, read_everything_as_text!, read_every_line!,
-  write_everything!, write_every_piece!,
+  filled,
+  read_everything!,
+  read_everything_as_text!,
+  read_every_line!,
+  write_everything!,
+  write_every_piece!,
 }
 import shared.lines {
   fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
@@ -14,8 +18,19 @@ import shared.lines {
 import system {open!}
 import streams {room, without_writing, read_count}
 import calls {
-  Handle, longest_read, outcome, opened, read_error, write_error, path, Access.*, flags,
-  rights, is_passing, open_error, close_error,
+  Handle,
+  longest_read,
+  outcome,
+  opened,
+  read_error,
+  write_error,
+  path,
+  Access.*,
+  flags,
+  rights,
+  is_passing,
+  open_error,
+  close_error,
 }
 
 export {Files.*, InputFile, OutputFile, EditFile}
@@ -98,15 +113,15 @@ InputFile : [InputFile(Handle)].(
   #
   # Returns `Error(InvalidUtf8)` for invalid text, `Error(Reading(error))` for a
   # read failure or `Error(Writing(error))` for a write failure.
-  map_lines! : (InputFile, w, Str -> Str) => Result({}, LinesError(ReadError, f)) where
-    w.write! : (w, List(U8)) => Result({}, f)
+  map_lines! : (InputFile, w, Str -> Str) => Result({}, LinesError(ReadError, f))
+    where w.write! : (w, List(U8)) => Result({}, f)
   map_lines!(file, output, step) -> map_every_line!(file, output, step)
 
   # Writes zero or more lines for each input line, in order, with a newline
   # after each output line. Handles buffering and errors as `map_lines!` does.
-  flat_map_lines! : (InputFile, w, Str -> List(Str)) =>
-    Result({}, LinesError(ReadError, f)) where
-      w.write! : (w, List(U8)) => Result({}, f)
+  flat_map_lines! :
+    (InputFile, w, Str -> List(Str)) => Result({}, LinesError(ReadError, f))
+      where w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(file, output, step) -> flat_map_every_line!(file, output, step)
 
   # Reads up to `count` bytes, beginning `offset` bytes into the file.
@@ -134,9 +149,8 @@ InputFile : [InputFile(Handle)].(
 OutputFile : [OutputFile(Handle)].(
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (OutputFile, List(U8)) => Result(Nat, WriteError)
-  write_some!(OutputFile(handle), bytes) -> (
-    outcome(handle.write!(bytes)).map_error(write_error)
-  )
+  write_some!(OutputFile(handle), bytes) ->
+    (outcome(handle.write!(bytes)).map_error(write_error))
 
   # Writes all of `bytes`.
   write! : (OutputFile, List(U8)) => Result({}, WriteError)
@@ -145,9 +159,8 @@ OutputFile : [OutputFile(Handle)].(
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (OutputFile, List(List(U8))) => Result(Nat, WriteError)
-  write_some_pieces!(OutputFile(handle), pieces) -> (
-    outcome(handle.write_pieces!(pieces)).map_error(write_error)
-  )
+  write_some_pieces!(OutputFile(handle), pieces) ->
+    (outcome(handle.write_pieces!(pieces)).map_error(write_error))
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (OutputFile, List(List(U8))) => Result({}, WriteError)

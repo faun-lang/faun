@@ -8,8 +8,8 @@ package {}
 
 choices : (List(Nat), List(Nat)) -> List(List(Nat))
 choices([], chosen) -> [chosen]
-choices([item, *rest], chosen) -> choices(rest, [item, *chosen])
-  .concat(choices(rest, [item + 1, *chosen]))
+choices([item, *rest], chosen) ->
+  choices(rest, [item, *chosen]).concat(choices(rest, [item + 1, *chosen]))
 
 first_sum : (List(Nat), Nat) -> Nat
 first_sum(items, seed) ->

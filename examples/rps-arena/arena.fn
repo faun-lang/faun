@@ -11,10 +11,9 @@ export {Player, Tally, Score, play, pairs, tournament}
 
 import throw {Throw}
 
-Player(b) = where
-  b.name : b -> Str &
-  b.open : b -> (Throw, b) &
-  b.answer : (b, Throw) -> (Throw, b)
+Player(b) =
+  where b.name :
+    b -> Str & b.open : b -> (Throw, b) & b.answer : (b, Throw) -> (Throw, b)
 
 # Who took a round, seen from the left side of the table.
 Outcome : [Left, Right, Draw]

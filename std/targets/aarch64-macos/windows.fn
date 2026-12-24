@@ -4,13 +4,30 @@
 
 import shared.types {WindowEvent.*, PresentError, WatchError}
 import system {
-  class!, selector!, send_rect!, measure!, copy_text!, pool!, drain!, bitmap!, draw!,
-  clock!, Handle, Object.*,
+  class!,
+  selector!,
+  send_rect!,
+  measure!,
+  copy_text!,
+  pool!,
+  drain!,
+  bitmap!,
+  draw!,
+  clock!,
+  Handle,
+  Object.*,
 }
 import calls {watch_window!, tick!}
 import network {Watcher.*}
 import appkit {
-  name, message!, message_with!, created!, text!, address, window_mark, next_event!,
+  name,
+  message!,
+  message_with!,
+  created!,
+  text!,
+  address,
+  window_mark,
+  next_event!,
   taken_event!,
 }
 
@@ -109,9 +126,8 @@ Window : [Window(Parts)].(
 # started where it is not due yet.
 offered! : (Parts, List(WindowEvent), Nat) => (Window, List(WindowEvent))
 offered!(parts, events, _) if parts.is_offered then (Window(parts), events)
-offered!(parts, events, now)
-  if now >= parts.due then
-    (Window({is_offered: True, *parts}), events.append(Draw(parts.width, parts.height)))
+offered!(parts, events, now) if now >= parts.due then
+  (Window({is_offered: True, *parts}), events.append(Draw(parts.width, parts.height)))
 offered!(parts, events, now) -> (
   parts.timer.start!(parts.due - now)
   (Window(parts), events)
@@ -152,8 +168,8 @@ Parts = {
 }
 
 opening! : (U64, Str, Nat, Nat) => Result(Window, WindowError)
-opening!(application_class, _, _, _)
-  if application_class == U64.zero then Error(Unavailable)
+opening!(application_class, _, _, _) if application_class == U64.zero then
+  Error(Unavailable)
 opening!(application_class, title, width, height) -> (
   application = message!(application_class, "sharedApplication")
   message_with!(application, "setActivationPolicy:", regular_policy)
@@ -303,9 +319,9 @@ typed!(characters) -> (
 )
 
 is_text : List(U8) -> Bool
-is_text(bytes) -> !bytes.is_empty() &
-  bytes.all(|byte| byte >= 32 & byte != 127) &
-  !is_private_use(bytes)
+is_text(bytes) -> !bytes.is_empty()
+  & bytes.all(|byte| byte >= 32 & byte != 127)
+  & !is_private_use(bytes)
 expect is_text("a".to_utf8())
 expect !is_text([127])
 expect !is_text([239, 156, 128])
@@ -369,8 +385,8 @@ usages = [
 # The parts with a bitmap of the size measured, made again where it
 # changed.
 resized! : (Parts, Nat, Nat) => Parts
-resized!(parts, width, height)
-  if width == parts.width & height == parts.height then parts
+resized!(parts, width, height) if width == parts.width & height == parts.height then
+  parts
 resized!(parts, width, height) -> (
   parts.bitmap.release!()
   {

@@ -8,7 +8,8 @@
 clear : (Nat, List(Nat), Nat) -> Bool
 clear(_, [], _) -> True
 clear(column, [queen, *queens], distance)
-  if queen == column | queen + distance == column | column + distance == queen then False
+  if queen == column | queen + distance == column | column + distance == queen then
+    False
   else clear(column, queens, distance + 1)
 
 # The ways to fill the `rows` left, given the queens already placed.

@@ -5,8 +5,7 @@
 # Strike every `step`th number from `at` on.
 strike : (List(Bool), Nat, Nat) -> List(Bool)
 strike(prime, at, step)
-  if at >= prime.size() then prime
-  else strike(prime.set(at, False), at + step, step)
+  if at >= prime.size() then prime else strike(prime.set(at, False), at + step, step)
 
 # Strike each prime's multiples from its square on, which is where the
 # first one no smaller prime has struck lies.

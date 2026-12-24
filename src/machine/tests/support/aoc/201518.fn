@@ -27,8 +27,7 @@ rectangular(rows) -> rows.try_map(.to_utf8().try_map(parse_light))
 # pass does the same for rows. These walks need no coordinate lookups and
 # work just as well for a single row or column as for the full puzzle grid.
 row_sums : List(U8) -> List(U8)
-row_sums(row) -> row.map2(row.prepend(0), U8.add)
-  .map2(row.drop(1).append(0), U8.add)
+row_sums(row) -> row.map2(row.prepend(0), U8.add).map2(row.drop(1).append(0), U8.add)
 
 add_rows : (List(U8), List(U8)) -> List(U8)
 add_rows(left, right) -> left.map2(right, U8.add)
@@ -42,7 +41,8 @@ step : List(List(U8)) -> List(List(U8))
 step(rows) -> (
   dark = List.repeat(0, rows.first().ok_or([]).size())
   sums = rows.map(row_sums)
-  counts = sums.map2(sums.prepend(dark), add_rows)
+  counts = sums
+    .map2(sums.prepend(dark), add_rows)
     .map2(sums.drop(1).append(dark), add_rows)
   # The nine-cell sum includes the current light; the rule counts only eight.
   rows.map2(counts, |row, totals|
@@ -65,9 +65,10 @@ corner_row(row, True) -> (
 )
 
 solve : (List(List(U8)), Nat, Bool) -> Nat
-solve(grid, steps, stuck) ->
-  steps.times(corners(grid, stuck), |lights| corners(step(lights), stuck))
-    .map(.count(.equals(1))).sum()
+solve(grid, steps, stuck) -> steps
+  .times(corners(grid, stuck), |lights| corners(step(lights), stuck))
+  .map(.count(.equals(1)))
+  .sum()
 
 part1 : (Str, Nat) -> Result(Nat, _)
 part1(input, steps) -> Ok(solve(parse_grid(input)?, steps, False))
@@ -97,8 +98,8 @@ expect (
 )
 expect (
   grid = parse_grid(example).ok_or([])
-  Ok(corners(step(corners(grid, True)), True)) ==
-    parse_grid("#.##.#\n####.#\n...##.\n......\n#...#.\n#.####\n")
+  Ok(corners(step(corners(grid, True)), True))
+    == parse_grid("#.##.#\n####.#\n...##.\n......\n#...#.\n#.####\n")
 )
 
 # All neighbour counts for both current states, including overpopulation.

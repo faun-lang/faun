@@ -62,28 +62,28 @@ expect F64.fma(
 
 # `product_error` is `fma(x, y, -(x * y))` everywhere, from the host's fma:
 # Dekker's product inside its range, and at and past each of its edges.
-expect f64(0x3ff0000000000001).product_error(f64(0x3ff0000000000001)).to_bits() ==
-  0x3970000000000000  # the error of a square
-expect f64(0x7e30000000000001).product_error(f64(0x3ff0000000000001)).to_bits() ==
-  0x77b0000000000000  # a factor past 2^996, beyond Veltkamp's split
-expect f64(0x7fe0000000000001).product_error(f64(0x3fe0000000000001)).to_bits() ==
-  0x7950000000000000  # a product near the largest
-expect f64(0x7fefffffffffffff).product_error(f64(0x4000000000000000)).to_bits() ==
-  0xfff0000000000000  # a product that overflows
-expect f64(0x7ff0000000000000).product_error(f64(0x3ff0000000000000)).to_bits() ==
-  0x7ff8000000000000  # an infinity
-expect f64(0x0000000000000000).product_error(f64(0x7ff0000000000000)).to_bits() ==
-  0x7ff8000000000000  # zero times infinity
-expect f64(0x8000000000000000).product_error(f64(0x3ff0000000000000)).to_bits() ==
-  0x0000000000000000  # a negative zero
-expect f64(0x2000000000000001).product_error(f64(0x2000000000000001)).to_bits() ==
-  0x0000000000000000  # an error below the subnormals, rounded
-expect f64(0x0000000000000003).product_error(f64(0x3fe0000000000001)).to_bits() ==
-  0x8000000000000000  # a subnormal factor
-expect f64(0x1fe0000000000001).product_error(f64(0x3ff0000000000001)).to_bits() ==
-  0x1960000000000000  # exponents summing to -1023
-expect f64(0x7ff8000000000000).product_error(f64(0x3ff0000000000000)).to_bits() ==
-  0x7ff8000000000000  # the NaN
+expect f64(0x3ff0000000000001).product_error(f64(0x3ff0000000000001)).to_bits()
+  == 0x3970000000000000  # the error of a square
+expect f64(0x7e30000000000001).product_error(f64(0x3ff0000000000001)).to_bits()
+  == 0x77b0000000000000  # a factor past 2^996, beyond Veltkamp's split
+expect f64(0x7fe0000000000001).product_error(f64(0x3fe0000000000001)).to_bits()
+  == 0x7950000000000000  # a product near the largest
+expect f64(0x7fefffffffffffff).product_error(f64(0x4000000000000000)).to_bits()
+  == 0xfff0000000000000  # a product that overflows
+expect f64(0x7ff0000000000000).product_error(f64(0x3ff0000000000000)).to_bits()
+  == 0x7ff8000000000000  # an infinity
+expect f64(0x0000000000000000).product_error(f64(0x7ff0000000000000)).to_bits()
+  == 0x7ff8000000000000  # zero times infinity
+expect f64(0x8000000000000000).product_error(f64(0x3ff0000000000000)).to_bits()
+  == 0x0000000000000000  # a negative zero
+expect f64(0x2000000000000001).product_error(f64(0x2000000000000001)).to_bits()
+  == 0x0000000000000000  # an error below the subnormals, rounded
+expect f64(0x0000000000000003).product_error(f64(0x3fe0000000000001)).to_bits()
+  == 0x8000000000000000  # a subnormal factor
+expect f64(0x1fe0000000000001).product_error(f64(0x3ff0000000000001)).to_bits()
+  == 0x1960000000000000  # exponents summing to -1023
+expect f64(0x7ff8000000000000).product_error(f64(0x3ff0000000000000)).to_bits()
+  == 0x7ff8000000000000  # the NaN
 
 expect F64.infinity.sub(F64.infinity).to_bits() == 0x7ff8000000000000
 expect F64.nan.equals(F64.nan)

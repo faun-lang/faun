@@ -3,8 +3,21 @@
 # method's type spelled out.
 
 import std.host {
-  Host, Files, InputFile, EditFile, EditMode.*, Chunk, OpenError, ReadError, WriteError,
-  CloseError, Entropy, MonotonicClock, Instant, WallClock, EntropyError,
+  Host,
+  Files,
+  InputFile,
+  EditFile,
+  EditMode.*,
+  Chunk,
+  OpenError,
+  ReadError,
+  WriteError,
+  CloseError,
+  Entropy,
+  MonotonicClock,
+  Instant,
+  WallClock,
+  EntropyError,
 }
 
 files_open_edit! : (Files, Str, EditMode) => Result(EditFile, OpenError)

@@ -15,8 +15,14 @@ import days {seconds_per_day}
 import text {ascii}
 
 export {
-  TimeZone.*, TimeZoneDatabase, AmbiguousOffset.*, OffsetInfo, TzifError, Tzif,
-  parse_tzif, toronto,
+  TimeZone.*,
+  TimeZoneDatabase,
+  AmbiguousOffset.*,
+  OffsetInfo,
+  TzifError,
+  Tzif,
+  parse_tzif,
+  toronto,
 }
 
 # What a zone says of a moment: its offset, whether it is daylight saving
@@ -98,22 +104,24 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
 valid_name : Str -> Bool
 valid_name(name) -> (
   parts = name.split("/")
-  allowed = name.to_utf8().all(|b|
-    b.is_ascii_letter() |
-      b.is_ascii_digit() |
-      b == '_' |
-      b == '-' |
-      b == '+' |
-      b == '/'
-  )
+  allowed = name
+    .to_utf8()
+    .all(|b|
+      b.is_ascii_letter()
+      | b.is_ascii_digit()
+      | b == '_'
+      | b == '-'
+      | b == '+'
+      | b == '/'
+    )
   allowed & parts.all(|part| part != "" & part != "." & part != "..")
 )
 expect valid_name("America/Argentina/Buenos_Aires") & valid_name("Etc/GMT+5")
-expect !valid_name("/etc/passwd") &
-  !valid_name("../x") &
-  !valid_name("a//b") &
-  !valid_name("") &
-  !valid_name("a b")
+expect !valid_name("/etc/passwd")
+  & !valid_name("../x")
+  & !valid_name("a//b")
+  & !valid_name("")
+  & !valid_name("a b")
 
 # Those of `candidates` that hold a `UTC` zone, in order, after `found`
 # backwards.
@@ -255,8 +263,8 @@ zone_type_at({initial, transitions, rule}, at) -> (
 # The transitions at or before `at`, latest first, and those after it.
 split_at_moment :
   (List(Transition), Int, List(Transition)) -> (List(Transition), List(Transition))
-split_at_moment([next, *rest], at, passed)
-  if next.at <= at then split_at_moment(rest, at, [next, *passed])
+split_at_moment([next, *rest], at, passed) if next.at <= at then
+  split_at_moment(rest, at, [next, *passed])
 split_at_moment(later, _, passed) -> (passed, later)
 
 # The first moment after `at` the zone's clocks change.
@@ -338,13 +346,13 @@ header(_) -> Error(Malformed)
 
 # How many bytes a data block with `counts` and `width`-byte times takes.
 block_size : (Counts, Nat) -> Nat
-block_size(c, width) -> c.time * width +
-  c.time +
-  c.kinds * 6 +
-  c.chars +
-  c.leap * (width + 4) +
-  c.isstd +
-  c.isut
+block_size(c, width) -> c.time * width
+  + c.time
+  + c.kinds * 6
+  + c.chars
+  + c.leap * (width + 4)
+  + c.isstd
+  + c.isut
 
 # A data block's transitions and local times, and the bytes after it.
 block : (List(U8), Counts, Nat) -> Result((Tzif, List(U8)), [Malformed])
@@ -357,9 +365,9 @@ block(bytes, c, width) -> (
   records = after_indices.keep(c.kinds * 6).blocks(6).complete
   names = after_indices.drop(c.kinds * 6).keep(c.chars)
   kinds = records.try_map(|record| local_type(record, names))?
-  transitions = times.zip(indices).try_map(|(at, index)|
-    kinds.get(index).map(|kind| {at, kind})
-  )
+  transitions = times
+    .zip(indices)
+    .try_map(|(at, index)| kinds.get(index).map(|kind| {at, kind}))
   initial = kinds.first()
   tzif = transitions.map2(initial, |all, first| {
     initial: first, transitions: all, rule: NoRule
@@ -432,7 +440,7 @@ toronto_bytes = from_hex(
     "0102010201020102010201020102010201020102010201020102010201020102",
     "010201ffffb5940000ffffc7c00104ffffb9b000084c4d540045445400455354",
     "000a455354354544542c4d332e322e302c4d31312e312e300a",
-  ].join(""),
+  ].join("")
 )
 
 from_hex : Str -> List(U8)
@@ -463,10 +471,10 @@ expect abbreviation_at(toronto, 1146380400) == "EDT"
 expect abbreviation_at(toronto, 1710053999) == "EST"
 expect abbreviation_at(toronto, 1710054000) == "EDT"
 expect toronto.to_offset(Timestamp.of_unix_seconds(1730613600)).seconds() == -18000
-expect toronto.next_transition(Timestamp.of_unix_seconds(1710000000)) ==
-  Ok(Timestamp.of_unix_seconds(1710054000))
-expect toronto.next_transition(Timestamp.of_unix_seconds(1146000000)) ==
-  Ok(Timestamp.of_unix_seconds(1146380400))
+expect toronto.next_transition(Timestamp.of_unix_seconds(1710000000))
+  == Ok(Timestamp.of_unix_seconds(1710054000))
+expect toronto.next_transition(Timestamp.of_unix_seconds(1146000000))
+  == Ok(Timestamp.of_unix_seconds(1146380400))
 
 # 2024-03-10 02:30 never happened in Toronto, and 2024-11-03 01:30 happened
 # twice.
@@ -476,8 +484,8 @@ expect toronto.ambiguous_at(1710037800) == Gap(
 expect toronto.ambiguous_at(1730597400) == Fold(
   Offset.from_hours(-4).ok_or(Offset.utc), Offset.from_hours(-5).ok_or(Offset.utc)
 )
-expect toronto.ambiguous_at(1730600000 + 86400) ==
-  Unambiguous(Offset.from_hours(-5).ok_or(Offset.utc))
+expect toronto.ambiguous_at(1730600000 + 86400)
+  == Unambiguous(Offset.from_hours(-5).ok_or(Offset.utc))
 
 expect TimeZone.from_tzif("x", "TZif".to_utf8()) == Error(Malformed)
 expect TimeZone.from_tzif("x", toronto_bytes.keep(300)) == Error(Malformed)

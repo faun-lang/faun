@@ -7,9 +7,31 @@
 
 import int {Pos, NegSucc}
 import float.format {
-  add_unpacked, binary32, binary64, convert, div_unpacked, exponent, fixed, fused,
-  from_decimal, integer, is_eq, mul_unpacked, nearest, observe, parse, precision, rank,
-  round_pack, rounded, Rounding.*, Spelled.*, sqrt_unpacked, text, truncated, unpack,
+  add_unpacked,
+  binary32,
+  binary64,
+  convert,
+  div_unpacked,
+  exponent,
+  fixed,
+  fused,
+  from_decimal,
+  integer,
+  is_eq,
+  mul_unpacked,
+  nearest,
+  observe,
+  parse,
+  precision,
+  rank,
+  round_pack,
+  rounded,
+  Rounding.*,
+  Spelled.*,
+  sqrt_unpacked,
+  text,
+  truncated,
+  unpack,
   Unpacked.*,
 }
 
@@ -115,12 +137,12 @@ F64 : U64.(
   # Round trips preserve the sign of zero and the bits of finite values.
   expect F64.from_str(F64.inspect(-0.0)).map(.to_bits()) == Ok(F64.to_bits(-0.0))
   expect F64.from_str(F64.inspect(0.1)).map(.to_bits()) == Ok(F64.to_bits(0.1))
-  expect F64.from_str(F64.inspect(F64.epsilon)).map(.to_bits()) ==
-    Ok(F64.to_bits(F64.epsilon))
-  expect F64.from_str(F64.inspect(F64.smallest_subnormal)).map(.to_bits()) ==
-    Ok(F64.to_bits(F64.smallest_subnormal))
-  expect F64.from_str(F64.inspect(F64.largest)).map(.to_bits()) ==
-    Ok(F64.to_bits(F64.largest))
+  expect F64.from_str(F64.inspect(F64.epsilon)).map(.to_bits())
+    == Ok(F64.to_bits(F64.epsilon))
+  expect F64.from_str(F64.inspect(F64.smallest_subnormal)).map(.to_bits())
+    == Ok(F64.to_bits(F64.smallest_subnormal))
+  expect F64.from_str(F64.inspect(F64.largest)).map(.to_bits())
+    == Ok(F64.to_bits(F64.largest))
   expect F64.from_str(F64.nan.inspect()).map(.is_nan()) == Ok(True)
 
   # Parses an `F64` from UTF-8 bytes using the same rules as `from_str`.
@@ -135,12 +157,12 @@ F64 : U64.(
 
   expect F64.from_utf8("+1.5".to_utf8()) == Ok(1.5)
   expect F64.from_utf8([]) == Error(Malformed)
-  expect F64.from_utf8(F64.inspect(-0.0).to_utf8()).map(.to_bits()) ==
-    Ok(F64.to_bits(-0.0))
-  expect F64.from_utf8(F64.inspect(0.1).to_utf8()).map(.to_bits()) ==
-    Ok(F64.to_bits(0.1))
-  expect F64.from_utf8(F64.inspect(F64.largest).to_utf8()).map(.to_bits()) ==
-    Ok(F64.to_bits(F64.largest))
+  expect F64.from_utf8(F64.inspect(-0.0).to_utf8()).map(.to_bits())
+    == Ok(F64.to_bits(-0.0))
+  expect F64.from_utf8(F64.inspect(0.1).to_utf8()).map(.to_bits())
+    == Ok(F64.to_bits(0.1))
+  expect F64.from_utf8(F64.inspect(F64.largest).to_utf8()).map(.to_bits())
+    == Ok(F64.to_bits(F64.largest))
   expect F64.from_utf8(F64.infinity.inspect().to_utf8()) == Ok(F64.infinity)
   expect F64.from_utf8(F64.infinity.neg().inspect().to_utf8()) == Ok(F64.infinity.neg())
   expect F64.from_utf8(F64.nan.inspect().to_utf8()).map(.is_nan()) == Ok(True)
@@ -412,8 +434,7 @@ F64 : U64.(
   # Where neither the product nor its parts overflow or underflow, the
   # clauses compute Dekker's product, which needs no `fma`.
   product_error(x, y)
-    if splits(field64(x), field64(y)) then dekker(x, y, x * y)
-    else x.fma(y, -(x * y))
+    if splits(field64(x), field64(y)) then dekker(x, y, x * y) else x.fma(y, -(x * y))
   expect 3.0.product_error(0.1) == -2.7755575615628914e-17
 
   # Computes the sine of an angle in radians, correctly rounded.
@@ -768,8 +789,8 @@ sine_table(j) -> (
   (
     sh,
     (s1l + s2l) + e,
-    entry64(coarse, i1, 2) * entry64(fine, i2, 2) -
-      entry64(coarse, i1, 0) * entry64(fine, i2, 0),
+    entry64(coarse, i1, 2) * entry64(fine, i2, 2)
+      - entry64(coarse, i1, 0) * entry64(fine, i2, 0),
   )
 )
 
@@ -794,8 +815,8 @@ cosine_table(j) -> (
   (
     ch,
     (c1l + -c2l) + e,
-    entry64(coarse, i1, 0) * entry64(fine, i2, 2) +
-      entry64(coarse, i1, 2) * entry64(fine, i2, 0),
+    entry64(coarse, i1, 0) * entry64(fine, i2, 2)
+      + entry64(coarse, i1, 2) * entry64(fine, i2, 0),
   )
 )
 
@@ -847,12 +868,10 @@ or_accurate(Ok(y), _, _) -> y
 or_accurate(Error(Unsettled), x, accurate_path) -> accurate_path(x)
 
 sine_accurate : F64 -> F64
-sine_accurate(x)
-  if field64(x) < 1007 then sine_small(x)
-  else (
-    (field, mantissa) = fields64(x)
-    F64(accurate(Sine, field, mantissa, is_negative64(x)))
-  )
+sine_accurate(x) if field64(x) < 1007 then sine_small(x) else (
+  (field, mantissa) = fields64(x)
+  F64(accurate(Sine, field, mantissa, is_negative64(x)))
+)
 
 # `sin x` for `2^-26 <= |x| < 2^-16`, to `2^-112.7` relative.
 sine_small : F64 -> F64
@@ -1000,12 +1019,11 @@ ten_to : Nat -> F64
 ten_to(power) -> powers_of_ten.get(power).ok_or(1.0)
 
 powers_of_ten : List(F64)
-powers_of_ten =
-  [
-    1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11,
-    1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21,
-    1.0e22,
-  ]
+powers_of_ten = [
+  1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11,
+  1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21,
+  1.0e22,
+]
 
 unpack64 : F64 -> Unpacked
 unpack64(F64(word)) -> unpack(binary64, U64.to_nat(word))
@@ -1036,8 +1054,9 @@ place64 : U64 -> U64
 place64(bits) -> (
   sign = U64.wrap(0x8000000000000000)
   # The absolute pattern distinguishes infinities from NaNs.
-  seen = if (bits & U64.wrap(0x7fffffffffffffff)) > U64.wrap(0x7ff0000000000000)
-    then U64.wrap(0x7ff8000000000000)
+  seen =
+    if (bits & U64.wrap(0x7fffffffffffffff)) > U64.wrap(0x7ff0000000000000) then
+      U64.wrap(0x7ff8000000000000)
     else bits
   if seen >= sign then !seen else seen | sign
 )

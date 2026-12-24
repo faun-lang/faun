@@ -4,9 +4,20 @@
 # each year. Every other module reaches the calendar through these.
 
 export {
-  is_leap, month_length, year_length, days_from_civil, civil_from_days, weekday_number,
-  ordinal, iso_week, weeks_in_iso_year, nanoseconds_per_second, nanoseconds_per_minute,
-  nanoseconds_per_hour, nanoseconds_per_day, seconds_per_day,
+  is_leap,
+  month_length,
+  year_length,
+  days_from_civil,
+  civil_from_days,
+  weekday_number,
+  ordinal,
+  iso_week,
+  weeks_in_iso_year,
+  nanoseconds_per_second,
+  nanoseconds_per_minute,
+  nanoseconds_per_hour,
+  nanoseconds_per_day,
+  seconds_per_day,
 }
 
 nanoseconds_per_second : Int
@@ -101,9 +112,9 @@ weeks_in_iso_year(year) -> (
   long = first == 4 | (first == 3 & is_leap(year))
   long.select(53, 52)
 )
-expect weeks_in_iso_year(2020) == 53 &
-  weeks_in_iso_year(2024) == 52 &
-  weeks_in_iso_year(2026) == 53
+expect weeks_in_iso_year(2020) == 53
+  & weeks_in_iso_year(2024) == 52
+  & weeks_in_iso_year(2026) == 53
 
 # The ISO 8601 week-numbering year and week a date falls in: week 1 holds
 # the year's first Thursday, so the first days of January may belong to

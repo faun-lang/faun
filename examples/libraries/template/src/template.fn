@@ -33,22 +33,17 @@ TemplateError : [
   message(InvalidTemplateName) -> "template name must be an Ori identifier"
   message(EmptyInterpolation) -> "template interpolation cannot be empty"
   message(EmptyBlockExpression) -> "template block expression cannot be empty"
-  message(MalformedListHeader) ->
-    "for block must be `{% for pattern in expression %}`"
-  message(UnclosedInterpolation) ->
-    "unclosed template interpolation; expected `}}`"
+  message(MalformedListHeader) -> "for block must be `{% for pattern in expression %}`"
+  message(UnclosedInterpolation) -> "unclosed template interpolation; expected `}}`"
   message(UnclosedRawInterpolation) ->
     "unclosed raw template interpolation; expected `}}}`"
-  message(UnclosedConditional) ->
-    "unclosed conditional block; expected `{% endif %}`"
+  message(UnclosedConditional) -> "unclosed conditional block; expected `{% endif %}`"
   message(UnclosedList) -> "unclosed for block; expected `{% endfor %}`"
   message(UnexpectedBlockTag) -> "unexpected template block tag"
-  message(UnsafeInterpolationContext) ->
-    "interpolation is only allowed in text or quoted attribute values; raw Html is only allowed in text"
+  message(UnsafeInterpolationContext) -> "interpolation is only allowed in text or quoted attribute values; raw Html is only allowed in text"
   message(UnsafeBlockContext) ->
     "template control blocks are only allowed between HTML tags"
-  message(UnclosedHtmlTag) ->
-    "template ends inside an HTML tag or quoted attribute"
+  message(UnclosedHtmlTag) -> "template ends inside an HTML tag or quoted attribute"
 
   equals : (TemplateError, TemplateError) -> Bool
   equals(InvalidTemplateName, InvalidTemplateName) -> True
@@ -89,9 +84,12 @@ TemplateNode : [
 # The consumed text is wrapped as `Str`, leaving exactly one `List(U8)` field:
 # the rest of the input the parser continues with.
 TemplateRead : [TemplateFound(Str, List(U8)), TemplateNotFound]
+
 TemplateListHeader :
   [TemplateListHeaderFound(List(U8), List(U8)), TemplateListHeaderInvalid]
+
 TemplateIfBody : [TemplateIfBody(List(U8), List(U8))]
+
 TemplateHtmlContext : [
   TemplateTextContext,
   TemplateTagContext,
@@ -137,10 +135,9 @@ template_validate_context(['{', '{', '{', *rest], TemplateTextContext) ->
 template_validate_context(['{', '{', '{', *], _) -> Error(UnsafeInterpolationContext)
 template_validate_context(['{', '{', *], TemplateTagContext) ->
   Error(UnsafeInterpolationContext)
-template_validate_context(['{', '{', *rest], context) ->
-  template_validate_read(
-    template_read_until(rest, ['}', '}'], []), context, UnclosedInterpolation
-  )
+template_validate_context(['{', '{', *rest], context) -> template_validate_read(
+  template_read_until(rest, ['}', '}'], []), context, UnclosedInterpolation
+)
 template_validate_context(['{', '%', *rest], TemplateTextContext) ->
   template_validate_read(
     template_read_until(rest, ['%', '}'], []), TemplateTextContext, UnexpectedBlockTag
@@ -223,11 +220,10 @@ template_if_open(TemplateFound(condition, after_open)) ->
 
 template_if_expr : (List(U8), List(U8)) -> Result(List(TemplateNode), TemplateError)
 template_if_expr([], after_open) -> Error(EmptyBlockExpression)
-template_if_expr([first, *condition_rest], after_open) ->
-  template_if_end(
-    template_read_until(after_open, "{% endif %}".to_utf8(), []),
-    condition_rest.prepend(first),
-  )
+template_if_expr([first, *condition_rest], after_open) -> template_if_end(
+  template_read_until(after_open, "{% endif %}".to_utf8(), []),
+  condition_rest.prepend(first),
+)
 
 template_if_end : (TemplateRead, List(U8)) -> Result(List(TemplateNode), TemplateError)
 template_if_end(TemplateNotFound, condition) -> Error(UnclosedConditional)
@@ -235,11 +231,9 @@ template_if_end(TemplateFound(body, after), condition) -> (
   TemplateIfBody(true_bytes, false_bytes) = template_if_body(body.to_utf8())
   true_nodes = template_parse_inline(true_bytes)?
   false_nodes = template_parse_inline(false_bytes)?
-  Ok(
-    template_parse(after)?.prepend(TemplateConditional(
-      condition, true_nodes, false_nodes
-    )),
-  )
+  Ok(template_parse(after)?.prepend(TemplateConditional(
+    condition, true_nodes, false_nodes
+  )))
 )
 
 # `{% for … %}`: read the header, split it into item and expression, read to
@@ -318,10 +312,9 @@ template_list_header_parts([], _) -> TemplateListHeaderInvalid
 template_list_header_parts(_, []) -> TemplateListHeaderInvalid
 template_list_header_parts(
   [item_first, *item_rest], [expression_first, *expression_rest]
-) ->
-  TemplateListHeaderFound(
-    item_rest.prepend(item_first), expression_rest.prepend(expression_first)
-  )
+) -> TemplateListHeaderFound(
+  item_rest.prepend(item_first), expression_rest.prepend(expression_first)
+)
 
 template_read_until : (List(U8), List(U8), List(U8)) -> TemplateRead
 template_read_until(bytes, delimiter, reversed)
@@ -335,8 +328,7 @@ template_starts_with : (List(U8), List(U8)) -> Bool
 template_starts_with(_, []) -> True
 template_starts_with([], _) -> False
 template_starts_with([found, *found_rest], [wanted, *wanted_rest])
-  if found.equals(wanted) then
-    template_starts_with(found_rest, wanted_rest)
+  if found.equals(wanted) then template_starts_with(found_rest, wanted_rest)
 template_starts_with(_, _) -> False
 
 template_prepend_text : (U8, List(TemplateNode)) -> List(TemplateNode)
@@ -389,8 +381,8 @@ template_identifier_start(byte) -> byte.is_ascii_letter() | byte.equals('_')
 template_identifier_rest : List(U8) -> Bool
 template_identifier_rest([]) -> True
 template_identifier_rest([byte, *rest]) ->
-  (template_identifier_start(byte) | byte.is_ascii_digit()) &
-    template_identifier_rest(rest)
+  (template_identifier_start(byte) | byte.is_ascii_digit())
+  & template_identifier_rest(rest)
 
 template_module : (Str, List(TemplateNode)) -> Str
 template_module(name, nodes) -> (
@@ -428,9 +420,9 @@ template_render_node : TemplateNode -> Str
 template_render_node(node) -> template_render_node_at(node, 0).text
 
 template_render_node_at(TemplateText(bytes), next) -> {
-  text: "Html.dangerously_raw(\"".concat(template_text(
-    template_quote(bytes)
-  )).concat("\")"),
+  text: "Html.dangerously_raw(\""
+    .concat(template_text(template_quote(bytes)))
+    .concat("\")"),
   helpers: "",
   next,
 }
@@ -444,7 +436,8 @@ template_render_node_at(
   yes = template_render_nodes_at(true_nodes, next)
   no = template_render_nodes_at(false_nodes, yes.next)
   {
-    text: "(".concat(template_text(condition))
+    text: "("
+      .concat(template_text(condition))
       .concat(".select(")
       .concat(yes.text)
       .concat(" ")
@@ -458,11 +451,13 @@ template_render_node_at(TemplateList(item, expression, body), next) -> (
   helper = "template_list_".concat(next.inspect())
   rendered = template_render_nodes_at(body, next + 1)
   {
-    text: "Html.fragment(List.map(".concat(template_text(expression))
+    text: "Html.fragment(List.map("
+      .concat(template_text(expression))
       .concat(" ")
       .concat(helper)
       .concat("))"),
-    helpers: "\n\n".concat(helper)
+    helpers: "\n\n"
+      .concat(helper)
       .concat("(")
       .concat(template_text(item))
       .concat(") -> ")
@@ -478,14 +473,10 @@ template_text(bytes) -> Str.from_utf8(bytes).ok_or("")
 
 template_quote : List(U8) -> List(U8)
 template_quote([]) -> []
-template_quote(['\\', *rest]) ->
-  template_quote(rest).prepend('\\').prepend('\\')
-template_quote(['\"', *rest]) ->
-  template_quote(rest).prepend('\"').prepend('\\')
-template_quote(['\n', *rest]) ->
-  template_quote(rest).prepend('n').prepend('\\')
-template_quote(['\t', *rest]) ->
-  template_quote(rest).prepend('t').prepend('\\')
+template_quote(['\\', *rest]) -> template_quote(rest).prepend('\\').prepend('\\')
+template_quote(['\"', *rest]) -> template_quote(rest).prepend('\"').prepend('\\')
+template_quote(['\n', *rest]) -> template_quote(rest).prepend('n').prepend('\\')
+template_quote(['\t', *rest]) -> template_quote(rest).prepend('t').prepend('\\')
 template_quote(['$', '{', *rest]) ->
   template_quote(rest).prepend('{').prepend('$').prepend('\\')
 template_quote([byte, *rest]) -> template_quote(rest).prepend(byte)
@@ -521,7 +512,7 @@ expect template_render_node(TemplateList("item".to_utf8(), "model.items".to_utf8
 expect template_render_node(TemplateConditional(
   "model.ok".to_utf8(), [TemplateText("yes".to_utf8())], [TemplateText("no".to_utf8())]
 )).equals(
-  "(model.ok.select(Html.fragment([Html.dangerously_raw(\"yes\")]) Html.fragment([Html.dangerously_raw(\"no\")])))",
+  "(model.ok.select(Html.fragment([Html.dangerously_raw(\"yes\")]) Html.fragment([Html.dangerously_raw(\"no\")])))"
 )
 expect compile_template("page", "<p>{{ name }}</p>").is_ok()
 expect compile_template("page", "<a href=\"{{ url }}\">link</a>").is_ok()

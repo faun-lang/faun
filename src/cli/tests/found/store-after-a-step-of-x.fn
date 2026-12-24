@@ -1,5 +1,6 @@
 # A loop on the 6502 that keeps its count in `X` steps it, then writes through
 # a pointer, after which the assembler no longer knew what `X` held. Seed 5096.
+
 package {}
 
 main!(host) -> (

@@ -35,26 +35,27 @@ run!(host, window) -> Poller.open!(host.watchers, host.monotonic_clock) is (
 )
 
 listened! : (Host, Poller({}), w) => U8 where Window(w)
-listened!(host, poller, window) ->
-  host.listeners.open!({ip: Ip.loopback, port: 8080}) is (
-    Ok(bound) then poller.watch!(bound) is (
-      (watching, Ok(listener)) then looped!(
-        host,
-        watching.add!(Accept(listener, {})),
-        window,
-        {lit: 0, asked: Unasked, shown: Unasked},
-      )
-      (watching, Error(_)) then (
-        ended!(watching, window)
-        1
-      )
+listened!(host, poller, window) -> host.listeners.open!({
+  ip: Ip.loopback, port: 8080
+}) is (
+  Ok(bound) then poller.watch!(bound) is (
+    (watching, Ok(listener)) then looped!(
+      host,
+      watching.add!(Accept(listener, {})),
+      window,
+      {lit: 0, asked: Unasked, shown: Unasked},
     )
-    Error(_) then (
-      host.println!("port 8080 is in use")
-      ended!(poller, window)
+    (watching, Error(_)) then (
+      ended!(watching, window)
       1
     )
   )
+  Error(_) then (
+    host.println!("port 8080 is in use")
+    ended!(poller, window)
+    1
+  )
+)
 
 # How many connections light the window, the picture it has asked for, and the last
 # one shown.
@@ -136,12 +137,10 @@ next_picture({asked: Picture(width, height, _), shown, lit}) -> (
   if next == shown then Unasked else next
 )
 expect next_picture({lit: 1, asked: Unasked, shown: Unasked}) == Unasked
-expect next_picture({
-  lit: 1, asked: Picture(2, 2, False), shown: Picture(2, 2, False)
-}) == Picture(2, 2, True)
-expect next_picture({
-  lit: 1, asked: Picture(2, 2, False), shown: Picture(2, 2, True)
-}) == Unasked
+expect next_picture({lit: 1, asked: Picture(2, 2, False), shown: Picture(2, 2, False)})
+  == Picture(2, 2, True)
+expect next_picture({lit: 1, asked: Picture(2, 2, False), shown: Picture(2, 2, True)})
+  == Unasked
 
 ended! : (Poller({}), w) => {} where Window(w)
 ended!(poller, window) -> (

@@ -9,10 +9,32 @@
 import std.host {Change, ConnectError}
 
 export {
-  Operation.*, Limit, unlimited, Waiting, Notice.*, Started.*, Polling, Cause, Step.*,
-  polling, enrolled, wait_on, wait_again, read_dry, paused, notified, wait_for_time,
-  wait_for_stop, wait_for_window, cancelled, is_hearing_stops, stops_key, reported,
-  next_step, readable, writable,
+  Operation.*,
+  Limit,
+  unlimited,
+  Waiting,
+  Notice.*,
+  Started.*,
+  Polling,
+  Cause,
+  Step.*,
+  polling,
+  enrolled,
+  wait_on,
+  wait_again,
+  read_dry,
+  paused,
+  notified,
+  wait_for_time,
+  wait_for_stop,
+  wait_for_window,
+  cancelled,
+  is_hearing_stops,
+  stops_key,
+  reported,
+  next_step,
+  readable,
+  writable,
 }
 
 # What a poller does with a socket once it is ready, and the program's own value
@@ -36,6 +58,7 @@ Waiting(c) = {operation: Operation(c), serial: Nat, limit: Limit}
 # What a poller knows of a socket, by its number: nothing, or the ways it is ready
 # and the operation waiting on it.
 Slot(c) : [Vacant, Known(Nat, Holding(c))]
+
 Holding(c) : [Idle, Busy(Waiting(c))]
 
 # Something to tell the program that needs no socket.
@@ -135,8 +158,8 @@ readiness(Vacant) -> 0
 # Replaces a socket's slot, making room for it where it is the first of its
 # number.
 placed : (Polling(c), Nat, Slot(c)) -> Polling(c)
-placed(state, id, entry)
-  if id < state.slots.size() then {slots: state.slots.set(id, entry), *state}
+placed(state, id, entry) if id < state.slots.size() then
+  {slots: state.slots.set(id, entry), *state}
 placed(state, id, entry) -> {
   slots: state.slots.concat(List.repeat(Vacant, id - state.slots.size())).append(entry),
   *state,
@@ -244,22 +267,24 @@ cancelled(state, OnTimer(deadline, serial)) -> state.timers.get((deadline, seria
   )
   Error(_) then state
 )
-cancelled(state, OnStop(serial)) ->
-  state.stops.find(|(started, _)| started == serial) is (
-    Ok((_, payload)) then notified(
-      {stops: state.stops.drop_if(|(started, _)| started == serial), *state},
-      StopDone(Error(Cancelled), payload),
-    )
-    Error(_) then state
+cancelled(state, OnStop(serial)) -> state.stops.find(|(started, _)|
+  started == serial
+) is (
+  Ok((_, payload)) then notified(
+    {stops: state.stops.drop_if(|(started, _)| started == serial), *state},
+    StopDone(Error(Cancelled), payload),
   )
-cancelled(state, OnWindow(key)) ->
-  state.windows.find(|(watched, _)| watched == key) is (
-    Ok((_, payload)) then notified(
-      {windows: state.windows.drop_if(|(watched, _)| watched == key), *state},
-      WindowDone(Error(Cancelled), payload),
-    )
-    Error(_) then state
+  Error(_) then state
+)
+cancelled(state, OnWindow(key)) -> state.windows.find(|(watched, _)|
+  watched == key
+) is (
+  Ok((_, payload)) then notified(
+    {windows: state.windows.drop_if(|(watched, _)| watched == key), *state},
+    WindowDone(Error(Cancelled), payload),
   )
+  Error(_) then state
+)
 
 # What the system said is ready at a time, which starts a round: operations past
 # their deadlines are given up on, and what is ready takes its turn.
@@ -304,9 +329,9 @@ changed(state, change) -> (
   else marked_ready(
     state,
     key,
-    change.is_readable.select(readable, 0) +
-      change.is_writable.select(writable, 0) +
-      change.is_ended.select(ended, 0),
+    change.is_readable.select(readable, 0)
+      + change.is_writable.select(writable, 0)
+      + change.is_ended.select(ended, 0),
   )
 )
 
@@ -315,9 +340,9 @@ marked_ready(state, id, ways) -> slot(state, id) is (
   Vacant then state
   Known(held, holding) then (
     marked = placed(state, id, Known(held | ways, holding))
-    if holding is Busy(waiting) &
-      (ways & needed(waiting.operation)) != 0 &
-      (held & needed(waiting.operation)) == 0 then queued(marked, id)
+    if holding is Busy(waiting)
+      & (ways & needed(waiting.operation)) != 0
+      & (held & needed(waiting.operation)) == 0 then queued(marked, id)
     else marked
   )
 )
@@ -379,15 +404,15 @@ take_turn(state is {ready: {turn, at, coming, budget}, *}, first_timer)
   if budget > 0 & !coming.is_empty() then
     take_turn({ready: {turn: coming, at: 0, coming: [], budget}, *state}, first_timer)
   if at < turn.size() | !coming.is_empty() then Ask(state, U64.zero)
-  if state.busy == 0 &
-    state.timers.is_empty() &
-    state.stops.is_empty() &
-    state.windows.is_empty() then Finish(state)
+  if state.busy == 0
+    & state.timers.is_empty()
+    & state.stops.is_empty()
+    & state.windows.is_empty() then Finish(state)
   else Ask(
     state,
-    first_timer.min(state.soonest).min(
-      state.retries.first().map(|(until, _)| until).ok_or(forever)
-    ),
+    first_timer
+      .min(state.soonest)
+      .min(state.retries.first().map(|(until, _)| until).ok_or(forever)),
   )
 
 # A step by its kind and what it carries, for the expectations below.
@@ -443,8 +468,8 @@ receiving = after(wait_on(
 
 expect described(next_step(polling)) == "finish"
 expect described(next_step(receiving)) == "ask 2000000"
-expect described(next_step(after(wait_for_time(receiving, 1000000, "tick")))) ==
-  "ask 1000000"
+expect described(next_step(after(wait_for_time(receiving, 1000000, "tick"))))
+  == "ask 1000000"
 
 # A socket just registered is tried at once, once the round starts.
 expect steps(
@@ -455,8 +480,8 @@ expect steps(
 ) == ["perform 7", "finish"]
 
 # Only the way an operation waits for gives it a turn.
-expect steps(reported(receiving, [change(5, readable)], 1), 9) ==
-  ["perform 5", "finish"]
+expect steps(reported(receiving, [change(5, readable)], 1), 9)
+  == ["perform 5", "finish"]
 expect steps(reported(receiving, [change(5, writable)], 1), 9) == ["ask 2000000"]
 expect steps(reported(receiving, [change(7, readable)], 1), 9) == ["ask 2000000"]
 
@@ -493,44 +518,43 @@ expect (
   state = List.range(40).fold(polling, |known, id|
     after(wait_on(enrolled(known, id), id, Receiving([], 64, "read"), unlimited))
   )
-  steps({ready: {budget: 2, *state.ready}, *state}, 9) ==
-    ["perform 0", "perform 1", "ask 0"]
+  steps({ready: {budget: 2, *state.ready}, *state}, 9)
+    == ["perform 0", "perform 1", "ask 0"]
 )
 
 # Deadlines and timers, once their time has come.
 expect steps(reported(receiving, [], 1999999), 9) == ["ask 2000000"]
 expect steps(reported(receiving, [], 2000000), 9) == ["give up 5 TimedOut", "finish"]
-expect steps(
-  reported(after(wait_for_time(receiving, 1000000, "tick")), [], 1000000), 9
-) == ["timer tick True", "ask 2000000"]
+expect steps(reported(after(wait_for_time(receiving, 1000000, "tick")), [], 1000000), 9)
+  == ["timer tick True", "ask 2000000"]
 
 # A listener that failed is tried again when its pause is over.
 expect (
   failed = after(wait_on(
     paused(enrolled(polling, 3), 3, 100), 3, Accepting("accept"), unlimited
   ))
-  steps(reported(failed, [], 50), 9) == ["ask 100"] &
-    steps(reported(failed, [], 100), 9) == ["perform 3", "finish"]
+  steps(reported(failed, [], 50), 9) == ["ask 100"]
+    & steps(reported(failed, [], 100), 9) == ["perform 3", "finish"]
 )
 
 # What is cancelled is over once, whatever it was, and what is over is left.
-expect steps(cancelled(receiving, OnSocket(5, 0)), 9) ==
-  ["give up 5 Cancelled", "finish"]
+expect steps(cancelled(receiving, OnSocket(5, 0)), 9)
+  == ["give up 5 Cancelled", "finish"]
 expect steps(cancelled(receiving, OnSocket(5, 7)), 9) == ["ask 2000000"]
 expect (
   (state, started) = wait_for_time(polling, 9, "tick")
-  steps(cancelled(cancelled(state, started), started), 9) ==
-    ["timer tick False", "finish"]
+  steps(cancelled(cancelled(state, started), started), 9)
+    == ["timer tick False", "finish"]
 )
 
 # A request to stop ends each wait for one, and a window's changes go on.
 expect (
   state = after(wait_for_stop(after(wait_for_stop(polling, "one")), "two"))
-  steps(reported(state, [change(stops_key, readable)], 1), 9) ==
-    ["stop one True", "stop two True", "finish"]
+  steps(reported(state, [change(stops_key, readable)], 1), 9)
+    == ["stop one True", "stop two True", "finish"]
 )
 expect (
   state = after(wait_for_window(polling, stops_key + 1, "window"))
-  steps(reported(state, [change(stops_key + 1, readable)], 1), 9) ==
-    ["window window True", "ask 18446744073709551615"]
+  steps(reported(state, [change(stops_key + 1, readable)], 1), 9)
+    == ["window window True", "ask 18446744073709551615"]
 )

@@ -9,7 +9,9 @@
 
 import text {fraction, some_digits, sign, fraction_nanoseconds}
 import days {
-  nanoseconds_per_second, nanoseconds_per_minute, nanoseconds_per_hour,
+  nanoseconds_per_second,
+  nanoseconds_per_minute,
+  nanoseconds_per_hour,
   nanoseconds_per_day,
 }
 
@@ -136,8 +138,16 @@ Span : {
   # -1, 0 or 1: the sign every unit of the span has.
   signum : Span -> Int
   signum(Span(u)) -> (
-    total = u.years + u.months + u.weeks + u.days + u.hours + u.minutes +
-      u.seconds + u.milliseconds + u.microseconds + u.nanoseconds
+    total = u.years
+      + u.months
+      + u.weeks
+      + u.days
+      + u.hours
+      + u.minutes
+      + u.seconds
+      + u.milliseconds
+      + u.microseconds
+      + u.nanoseconds
     (total == 0).select(0, total.is_negative().select(-1, 1))
   )
   expect Span.zero.signum() == 0 & Span.zero.minutes(-3).signum() == -1
@@ -221,10 +231,12 @@ Span : {
 
   # The span's hours and the units below them, exactly, in nanoseconds.
   time_nanoseconds : Span -> Int
-  time_nanoseconds(Span(u)) ->
-    u.hours * nanoseconds_per_hour + u.minutes * nanoseconds_per_minute +
-      u.seconds * nanoseconds_per_second + u.milliseconds * 1000000 +
-      u.microseconds * 1000 + u.nanoseconds
+  time_nanoseconds(Span(u)) -> u.hours * nanoseconds_per_hour
+    + u.minutes * nanoseconds_per_minute
+    + u.seconds * nanoseconds_per_second
+    + u.milliseconds * 1000000
+    + u.microseconds * 1000
+    + u.nanoseconds
   expect Span.zero.minutes(1).milliseconds(5).time_nanoseconds() == 60005000000
 
   # The span as an exact `Duration`, where it has no calendar units, whose
@@ -242,12 +254,12 @@ Span : {
     nanoseconds = duration.to_nanoseconds()
     whole = Int.of_nat(nanoseconds.abs())
     direction = nanoseconds.is_negative().select(-1, 1)
-    Span.zero.seconds(direction * (whole / nanoseconds_per_second)).nanoseconds(
-      direction * (whole % nanoseconds_per_second)
-    )
+    Span.zero
+      .seconds(direction * (whole / nanoseconds_per_second))
+      .nanoseconds(direction * (whole % nanoseconds_per_second))
   )
-  expect Span.of_duration(Duration.of_milliseconds(-1500)) ==
-    Span.zero.seconds(-1).nanoseconds(-500000000)
+  expect Span.of_duration(Duration.of_milliseconds(-1500))
+    == Span.zero.seconds(-1).nanoseconds(-500000000)
 
   # As ISO 8601 writes a duration, Jiff's form: `P1Y2M3DT4H5M6.5S`, a
   # `-` before a negative one, and `PT0S` for none. The units below a
@@ -269,15 +281,16 @@ Span : {
     mark = clock.is_empty().select("", "T")
     "P${written(date)}${mark}${clock}"
   )
-  expect Span.zero.years(1)
+  expect Span.zero
+    .years(1)
     .months(2)
     .days(3)
     .hours(4)
     .minutes(5)
     .seconds(6)
     .milliseconds(500)
-    .to_iso8601() ==
-    "P1Y2M3DT4H5M6.5S"
+    .to_iso8601()
+    == "P1Y2M3DT4H5M6.5S"
   expect Span.zero.to_iso8601() == "PT0S"
   expect Span.zero.weeks(-2).to_iso8601() == "-P2W"
   expect Span.zero.milliseconds(1500).to_iso8601() == "PT1.5S"
@@ -296,20 +309,22 @@ Span : {
     rest is [] else return Error(Malformed)
     parts = date.concat(time)
     !parts.is_empty() else return Error(Malformed)
-    Ok(parts.fold(Span.zero, |span, (unit, count)|
-      span.plus_unit(unit, count)
-    ).times(direction))
-  )
-  expect Span.from_str("P1Y2M3DT4H5M6.5S") ==
     Ok(
-      Span.zero.years(1)
-        .months(2)
-        .days(3)
-        .hours(4)
-        .minutes(5)
-        .seconds(6)
-        .milliseconds(500),
+      parts
+        .fold(Span.zero, |span, (unit, count)| span.plus_unit(unit, count))
+        .times(direction)
     )
+  )
+  expect Span.from_str("P1Y2M3DT4H5M6.5S") == Ok(
+    Span.zero
+      .years(1)
+      .months(2)
+      .days(3)
+      .hours(4)
+      .minutes(5)
+      .seconds(6)
+      .milliseconds(500)
+  )
   expect Span.from_str("-pt36h") == Ok(Span.zero.hours(-36))
   expect Span.from_str("PT1.5H") == Ok(Span.zero.hours(1).minutes(30))
   expect Span.from_str("P2W") == Ok(Span.zero.weeks(2))
@@ -344,7 +359,8 @@ resigned(span, count, put)
 
 # The counts of `parts` that are not zero, each with its designator.
 written : List((Int, Str)) -> Str
-written(parts) -> parts.keep_if(|(count, _)| count != 0)
+written(parts) -> parts
+  .keep_if(|(count, _)| count != 0)
   .map(|(count, letter)| "${count}${letter}")
   .join("")
 

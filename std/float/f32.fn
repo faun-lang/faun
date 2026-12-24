@@ -7,9 +7,31 @@
 
 import int {Pos, NegSucc}
 import float.format {
-  add_unpacked, binary32, binary64, convert, div_unpacked, exponent, fixed, fused,
-  from_decimal, integer, is_eq, mul_unpacked, nearest, observe, parse, precision, rank,
-  round_pack, rounded, Rounding.*, Spelled.*, sqrt_unpacked, text, truncated, unpack,
+  add_unpacked,
+  binary32,
+  binary64,
+  convert,
+  div_unpacked,
+  exponent,
+  fixed,
+  fused,
+  from_decimal,
+  integer,
+  is_eq,
+  mul_unpacked,
+  nearest,
+  observe,
+  parse,
+  precision,
+  rank,
+  round_pack,
+  rounded,
+  Rounding.*,
+  Spelled.*,
+  sqrt_unpacked,
+  text,
+  truncated,
+  unpack,
   Unpacked.*,
 }
 
@@ -113,12 +135,12 @@ F32 : U32.(
   # Round trips preserve the sign of zero and the bits of finite values.
   expect F32.from_str(F32.inspect(-0.0)).map(.to_bits()) == Ok(F32.to_bits(-0.0))
   expect F32.from_str(F32.inspect(0.1)).map(.to_bits()) == Ok(F32.to_bits(0.1))
-  expect F32.from_str(F32.inspect(F32.epsilon)).map(.to_bits()) ==
-    Ok(F32.to_bits(F32.epsilon))
-  expect F32.from_str(F32.inspect(F32.smallest_subnormal)).map(.to_bits()) ==
-    Ok(F32.to_bits(F32.smallest_subnormal))
-  expect F32.from_str(F32.inspect(F32.largest)).map(.to_bits()) ==
-    Ok(F32.to_bits(F32.largest))
+  expect F32.from_str(F32.inspect(F32.epsilon)).map(.to_bits())
+    == Ok(F32.to_bits(F32.epsilon))
+  expect F32.from_str(F32.inspect(F32.smallest_subnormal)).map(.to_bits())
+    == Ok(F32.to_bits(F32.smallest_subnormal))
+  expect F32.from_str(F32.inspect(F32.largest)).map(.to_bits())
+    == Ok(F32.to_bits(F32.largest))
   expect F32.from_str(F32.nan.inspect()).map(.is_nan()) == Ok(True)
 
   # Parses an `F32` from UTF-8 bytes using the same rules as `from_str`.
@@ -133,12 +155,12 @@ F32 : U32.(
 
   expect F32.from_utf8("+1.5".to_utf8()) == Ok(1.5)
   expect F32.from_utf8([]) == Error(Malformed)
-  expect F32.from_utf8(F32.inspect(-0.0).to_utf8()).map(.to_bits()) ==
-    Ok(F32.to_bits(-0.0))
-  expect F32.from_utf8(F32.inspect(0.1).to_utf8()).map(.to_bits()) ==
-    Ok(F32.to_bits(0.1))
-  expect F32.from_utf8(F32.inspect(F32.largest).to_utf8()).map(.to_bits()) ==
-    Ok(F32.to_bits(F32.largest))
+  expect F32.from_utf8(F32.inspect(-0.0).to_utf8()).map(.to_bits())
+    == Ok(F32.to_bits(-0.0))
+  expect F32.from_utf8(F32.inspect(0.1).to_utf8()).map(.to_bits())
+    == Ok(F32.to_bits(0.1))
+  expect F32.from_utf8(F32.inspect(F32.largest).to_utf8()).map(.to_bits())
+    == Ok(F32.to_bits(F32.largest))
   expect F32.from_utf8(F32.infinity.inspect().to_utf8()) == Ok(F32.infinity)
   expect F32.from_utf8(F32.infinity.neg().inspect().to_utf8()) == Ok(F32.infinity.neg())
   expect F32.from_utf8(F32.nan.inspect().to_utf8()).map(.is_nan()) == Ok(True)
@@ -278,7 +300,7 @@ F32 : U32.(
   expect F32.round_of_f64(F64.largest) == F32.infinity
 
   expect F32.round_of_f64(0.1).to_bits() == 0x3dcccccd
-  expect F32.round_of_f64(F64.of_bits(0x3ff0000010000000)) == 1.0                   # a tie, to even
+  expect F32.round_of_f64(F64.of_bits(0x3ff0000010000000)) == 1.0  # a tie, to even
   expect F32.round_of_f64(F64.of_bits(0x3ff0000030000000)).to_bits() == 0x3f800002  # a tie, to even
   expect F32.round_of_f64(F64.of_bits(0x47efffffefffffff)) == F32.largest
   expect F32.round_of_f64(F64.of_bits(0x47effffff0000000)) == F32.infinity  # halfway past the largest

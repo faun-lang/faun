@@ -20,8 +20,8 @@ Pcg32 : U64.(
 
   # A generator seeded from 8 bytes `entropy` draws, its whole state, so no
   # two runs are alike: `Pcg32.from_entropy!(host.entropy)`.
-  from_entropy! : e => Result(Pcg32, error) where
-    e.bytes! : (e, Nat) => Result(List(U8), error)
+  from_entropy! : e => Result(Pcg32, error)
+    where e.bytes! : (e, Nat) => Result(List(U8), error)
   from_entropy!(entropy) -> (
     bytes = entropy.bytes!(8)?
     Ok(seed(bytes.fold(U64.zero, |value, byte| (value << 8) | U64.of_u8(byte))))
@@ -105,8 +105,8 @@ expect (
 
 # A fixed vector pins the state transition, output permutation, and seeding
 # convention rather than merely checking that two runs happen to agree.
-expect random_take(Pcg32.seed(42), 6) ==
-  [0xc2f57bd6, 0x6b07c4a9, 0x72b7b29b, 0x44215383, 0xf5af5ead, 0x68beb632]
+expect random_take(Pcg32.seed(42), 6)
+  == [0xc2f57bd6, 0x6b07c4a9, 0x72b7b29b, 0x44215383, 0xf5af5ead, 0x68beb632]
 
 # The same three words `random_take` pins, reduced `mod 5`: 3270867926,
 # 1795671209, and 1924641435 land on indices 1, 4, and 0.

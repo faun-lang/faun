@@ -3,8 +3,18 @@
 # the bytes after it, or `Malformed`, so readers chain with `?`.
 
 export {
-  padded, two, year_text, fraction, trimmed, digits, some_digits, byte, optional_byte,
-  sign, fraction_nanoseconds, ascii,
+  padded,
+  two,
+  year_text,
+  fraction,
+  trimmed,
+  digits,
+  some_digits,
+  byte,
+  optional_byte,
+  sign,
+  fraction_nanoseconds,
+  ascii,
 }
 
 # `n` led by zeros to `width` digits, after a `-` where it is negative.
@@ -55,14 +65,14 @@ digits_into(_, _, _) -> Error(Malformed)
 
 # One decimal digit or more, as many as there are, as a number.
 some_digits : List(U8) -> Result((Nat, List(U8)), [Malformed])
-some_digits([b, *rest])
-  if b.is_ascii_digit() then Ok(more_digits(rest, (b - '0').to_nat()))
+some_digits([b, *rest]) if b.is_ascii_digit() then
+  Ok(more_digits(rest, (b - '0').to_nat()))
 some_digits(_) -> Error(Malformed)
 expect some_digits("12a".to_utf8()) == Ok((12, ['a']))
 
 more_digits : (List(U8), Nat) -> (Nat, List(U8))
-more_digits([b, *rest], value)
-  if b.is_ascii_digit() then more_digits(rest, value * 10 + (b - '0').to_nat())
+more_digits([b, *rest], value) if b.is_ascii_digit() then
+  more_digits(rest, value * 10 + (b - '0').to_nat())
 more_digits(bytes, value) -> (value, bytes)
 
 # The bytes after `wanted`, where they begin with it.

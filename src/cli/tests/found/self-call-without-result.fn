@@ -1,6 +1,7 @@
 # A helper recursing down a count, its answer found in a list built from its
 # own call's: before #351 every target's build panicked in `accumulate`,
 # reading a result one of the helper's calls did not have.
+
 package {}
 
 import std {Succ}
@@ -31,8 +32,8 @@ main!(host) -> (
       List.range(n)
         .map(|x125| A2)
         .update(b124, |x126| A2)
-        .fold(U16.wrap(0), |a127, x128| U16.wrap(0)) ^
-        0
+        .fold(U16.wrap(0), |a127, x128| U16.wrap(0))
+      ^ 0
     )
   )
   host.exit!(0)

@@ -105,14 +105,12 @@ shrink_nat(n) -> [0, n.div(2), n - 1]
 # then each element shrunk in place. Removals are tried before element
 # shrinks so minimization prefers *shorter* counterexamples.
 shrink_list : (List(a), a -> List(a)) -> List(List(a))
-shrink_list(xs, element) -> proptest_removals(xs)
-  .concat(proptest_pointwise(xs, element))
+shrink_list(xs, element) ->
+  proptest_removals(xs).concat(proptest_pointwise(xs, element))
 
 proptest_removals : List(a) -> List(List(a))
 proptest_removals([]) -> []
-proptest_removals([h, *t]) -> proptest_removals(t)
-  .map(.prepend(h))
-  .prepend(t)
+proptest_removals([h, *t]) -> proptest_removals(t).map(.prepend(h)).prepend(t)
 
 proptest_pointwise : (List(a), a -> List(a)) -> List(List(a))
 proptest_pointwise([], _) -> []

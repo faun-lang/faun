@@ -11,17 +11,10 @@ export {Book, LimitOrder, Fill}
 # What the book requires of an order: an identifier to find it by, a quantity
 # that a smaller one can be taken from, a price, and a side. The book changes
 # an order only through `with_quantity`, and keeps the rest of it as it came.
-LimitOrder(o, i, q, p) = where
-  o.id : o -> i &
-  o.quantity : o -> q &
-  o.price : o -> p &
-  o.is_buy : o -> Bool &
-  o.with_quantity : (o, q) -> o &
-  Hashable(i) &
-  Ordered(q) &
-  q.sub : (q, q) -> q &
-  Ordered(p) &
-  Equatable(p)
+LimitOrder(o, i, q, p) =
+  where o.id : o -> i & o.quantity : o -> q & o.price : o -> p & o.is_buy : o -> Bool
+    & o.with_quantity : (o, q) ->
+    o & Hashable(i) & Ordered(q) & q.sub : (q, q) -> q & Ordered(p) & Equatable(p)
 
 # A resting order executed against an incoming one. The order's quantity is
 # the quantity executed. A full fill's order has left the book, and a
@@ -304,14 +297,19 @@ slot_or(End, fallback) -> fallback
 Simple : {id: Nat, quantity: Nat, price: Nat, side: [Buy, Sell]}.(
   id : Simple -> Nat
   id(order) -> order.id
+
   quantity : Simple -> Nat
   quantity(order) -> order.quantity
+
   price : Simple -> Nat
   price(order) -> order.price
+
   is_buy : Simple -> Bool
   is_buy(order) -> order.side == Buy
+
   with_quantity : (Simple, Nat) -> Simple
   with_quantity(order, quantity) -> Simple({quantity, *order})
+
   equals : (Simple, Simple) -> Bool
   inspect : Simple -> Str
 )
@@ -342,39 +340,39 @@ ladder = placed([
 empty_book : Book(Simple, Nat, Nat)
 empty_book = Book.empty
 
-expect empty_book.is_empty() &
-  empty_book.best_bid() == Error(Empty) &
-  empty_book.best_ask() == Error(Empty)
+expect empty_book.is_empty()
+  & empty_book.best_bid() == Error(Empty)
+  & empty_book.best_ask() == Error(Empty)
 
 # Bids come highest first and asks lowest first, each price in time order.
 expect ladder.bids() == [buy(1, 3, 100), buy(2, 2, 100), buy(0, 4, 99)]
 expect ladder.asks() == [sell(3, 2, 101), sell(4, 5, 101), sell(5, 3, 102)]
-expect ladder.best_bid() == Ok(buy(1, 3, 100)) &
-  ladder.best_ask() == Ok(sell(3, 2, 101))
+expect ladder.best_bid() == Ok(buy(1, 3, 100))
+  & ladder.best_ask() == Ok(sell(3, 2, 101))
 expect ladder.size() == 6 & ladder.get(4) == Ok(sell(4, 5, 101)) & !ladder.contains(9)
 
 # An order that crosses nothing rests and fills nothing.
 expect (
   (fills, book) = ladder.submit(buy(6, 1, 100))
-  fills == [] &
-    book.bids() == [buy(1, 3, 100), buy(2, 2, 100), buy(6, 1, 100), buy(0, 4, 99)]
+  fills == []
+    & book.bids() == [buy(1, 3, 100), buy(2, 2, 100), buy(6, 1, 100), buy(0, 4, 99)]
 )
 
 # A sweep takes makers in priority up to its limit and rests the rest.
 expect (
   (fills, book) = ladder.submit(buy(6, 10, 101))
-  fills == [Full(sell(3, 2, 101)), Full(sell(4, 5, 101))] &
-    book.best_bid() == Ok(buy(6, 3, 101)) &
-    book.asks() == [sell(5, 3, 102)] &
-    !book.contains(3)
+  fills == [Full(sell(3, 2, 101)), Full(sell(4, 5, 101))]
+    & book.best_bid() == Ok(buy(6, 3, 101))
+    & book.asks() == [sell(5, 3, 102)]
+    & !book.contains(3)
 )
 
 # A taker smaller than the maker fills it in part, and the maker keeps its place.
 expect (
   (fills, book) = ladder.submit(sell(6, 1, 99))
-  fills == [Partial(buy(1, 1, 100))] &
-    book.best_bid() == Ok(buy(1, 2, 100)) &
-    !book.contains(6)
+  fills == [Partial(buy(1, 1, 100))]
+    & book.best_bid() == Ok(buy(1, 2, 100))
+    & !book.contains(6)
 )
 
 # An exact match fills and leaves nothing resting.
@@ -389,10 +387,10 @@ expect (
   (cancelled, book) = ladder.cancel(2)
   (again, _) = book.cancel(2)
   (_, gone) = book.cancel(0)
-  cancelled == Ok(buy(2, 2, 100)) &
-    again == Error(Missing) &
-    book.bids() == [buy(1, 3, 100), buy(0, 4, 99)] &
-    gone.bids() == [buy(1, 3, 100)]
+  cancelled == Ok(buy(2, 2, 100))
+    & again == Error(Missing)
+    & book.bids() == [buy(1, 3, 100), buy(0, 4, 99)]
+    & gone.bids() == [buy(1, 3, 100)]
 )
 
 # A reduction keeps priority and must lower the quantity.
@@ -400,10 +398,10 @@ expect (
   (reduced, book) = ladder.reduce(1, 1)
   (same, _) = book.reduce(1, 1)
   (unknown, _) = book.reduce(9, 1)
-  reduced == Ok({}) &
-    same == Error(NotReduced) &
-    unknown == Error(Missing) &
-    book.best_bid() == Ok(buy(1, 1, 100))
+  reduced == Ok({})
+    & same == Error(NotReduced)
+    & unknown == Error(Missing)
+    & book.best_bid() == Ok(buy(1, 1, 100))
 )
 
 # A freed slot is used again, and a sweep through every level empties the side.
@@ -412,9 +410,9 @@ expect (
   refilled = placed([sell(7, 1, 101)]).asks() == [sell(7, 1, 101)]
   (fills, swept) = cancelled.submit(buy(8, 100, 200))
   (_, rested) = swept.submit(sell(9, 1, 300))
-  refilled &
-    fills.size() == 2 &
-    swept.asks() == [] &
-    swept.best_bid() == Ok(buy(8, 92, 200)) &
-    rested.asks() == [sell(9, 1, 300)]
+  refilled
+    & fills.size() == 2
+    & swept.asks() == []
+    & swept.best_bid() == Ok(buy(8, 92, 200))
+    & rested.asks() == [sell(9, 1, 300)]
 )

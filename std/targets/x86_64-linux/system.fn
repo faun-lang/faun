@@ -7,9 +7,27 @@
 # room after the list it is passed, returned beside its number.
 
 export {
-  Handle.*, Stream.*, open!, random!, clock!, sleep!, exit!, argument_count!,
-  argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!,
-  signal_mask!, signal_fd!, environment_byte!, memory_file!, events_by_milliseconds!,
+  Handle.*,
+  Stream.*,
+  open!,
+  random!,
+  clock!,
+  sleep!,
+  exit!,
+  argument_count!,
+  argument_byte!,
+  socket!,
+  option!,
+  accept_from!,
+  control!,
+  poller!,
+  watch!,
+  events!,
+  signal_mask!,
+  signal_fd!,
+  environment_byte!,
+  memory_file!,
+  events_by_milliseconds!,
 }
 
 # Something open, by Linux's number for it, until it is closed.

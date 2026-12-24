@@ -13,6 +13,4 @@ follow!(host, switch) -> (
   follow!(host, switch)
 )
 
-main!(host) -> (
-  follow!(host, host.pins.d0.input!(Up))
-)
+main!(host) -> (follow!(host, host.pins.d0.input!(Up)))

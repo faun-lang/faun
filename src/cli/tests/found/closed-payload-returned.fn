@@ -4,6 +4,7 @@
 # "expected `[Bad, Worse]`, found `[Bad, Worse, *]`". The same came through
 # a lambda's parameter (`Ok(A0(f16)).try_map(...)`). Seeds 1421 and 4170.
 # The callers here join their own tags, so each row is widened.
+
 package {}
 
 T1 : [A1(Nat), C1([Bad, Worse])]

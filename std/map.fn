@@ -16,9 +16,7 @@ Probe : [Found(Nat, Nat), Vacant(Nat)]
 # so the entries after it keep their positions.
 Slot(k, v) : [Filled(k, v), Removed].(
   # One constructor, with equal fields.
-  equals : (Slot(k, v), Slot(k, v)) -> Bool where
-    Equatable(k) &
-    Equatable(v)
+  equals : (Slot(k, v), Slot(k, v)) -> Bool where Equatable(k) & Equatable(v)
 )
 
 # A map from keys to values, with entries in insertion order.
@@ -51,10 +49,10 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   grouped : (List(v), v -> k) -> Map(k, List(v)) where Hashable(k)
   grouped(values, key) ->
     values.fold(empty, |table, value| update_or(table, key(value), [], .append(value)))
-  expect Map.grouped([1, 2, 3, 4, 5], |n| n % 2).to_list() ==
-    [(1, [1, 3, 5]), (0, [2, 4])]
-  expect Map.grouped(["apple", "bean", "avocado"], |word| word.size() > 4).get(True) ==
-    Ok(["apple", "avocado"])
+  expect Map.grouped([1, 2, 3, 4, 5], |n| n % 2).to_list()
+    == [(1, [1, 3, 5]), (0, [2, 4])]
+  expect Map.grouped(["apple", "bean", "avocado"], |word| word.size() > 4).get(True)
+    == Ok(["apple", "avocado"])
 
   # Counts the occurrences of each element in the list.
   #
@@ -124,8 +122,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
         added(Map({seed, slots, index, size}), place, digest, key, value)
     )
   )
-  expect Map.empty.insert("a", 1).insert("b", 2).insert("a", 3).to_list() ==
-    [("a", 3), ("b", 2)]
+  expect Map.empty.insert("a", 1).insert("b", 2).insert("a", 3).to_list()
+    == [("a", 3), ("b", 2)]
   expect Map.empty.insert("a", 1).get("a") == Ok(1)
 
   # Returns the map with a function applied to the value bound to the key.
@@ -138,10 +136,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     slot_of(seed, index, slots, key) is Found(_, position) else return map
     Map({seed, slots: edited(slots, position, key, change), index, size})
   )
-  expect Map.of_list([("a", 1)])
-    .update("a", |n| n + 1)
-    .update("b", |n| n + 1)
-    .to_list() == [("a", 2)]
+  expect Map.of_list([("a", 1)]).update("a", |n| n + 1).update("b", |n| n + 1).to_list()
+    == [("a", 2)]
   # A map kept from before a change still has what it had.
   expect (
     before = Map.of_list([("a", [1])])
@@ -169,7 +165,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   expect Map.of_list([("a", 1)])
     .update_or("a", 0, |n| n + 1)
     .update_or("b", 0, |n| n + 1)
-    .to_list() == [("a", 2), ("b", 1)]
+    .to_list()
+    == [("a", 2), ("b", 1)]
   expect (
     before = Map.of_list([("a", [1])])
     after = before.update_or("a", [], .append(2)).update_or("b", [], .append(3))
@@ -191,13 +188,14 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   )
   expect Map.of_list([("a", 1), ("b", 2)]).remove("a").to_list() == [("b", 2)]
   expect Map.of_list([("a", 1)]).remove("b").to_list() == [("a", 1)]
-  expect Map.of_list([("a", 1), ("b", 2)]).remove("a").insert("a", 3).keys() ==
-    ["b", "a"]
+  expect Map.of_list([("a", 1), ("b", 2)]).remove("a").insert("a", 3).keys()
+    == ["b", "a"]
 
   expect List.range(20)
     .fold(Map.empty, |map, n| map.insert(n, n).remove(n))
     .insert(5, 1)
-    .to_list() == [(5, 1)]
+    .to_list()
+    == [(5, 1)]
 
   # Keys coming and going leave the index the size of what is held.
   # Two batches keep each fold within the constant evaluator’s work budget.
@@ -212,8 +210,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   map_values : (Map(k, v), v -> w) -> Map(k, w)
   map_values(Map({seed, slots, index, size}), change) ->
     Map({seed, slots: slots.map(|slot| value_changed(slot, change)), index, size})
-  expect Map.of_list([("a", 1), ("b", 2)]).map_values(|n| n * 10).to_list() ==
-    [("a", 10), ("b", 20)]
+  expect Map.of_list([("a", 1), ("b", 2)]).map_values(|n| n * 10).to_list()
+    == [("a", 10), ("b", 20)]
   expect Map.of_list([("a", 1)]).map_values(|n| n.inspect()).get("a") == Ok("1")
 
   # Combines the entries in insertion order, starting from an initial value.
@@ -222,8 +220,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # next state. An empty map gives the initial value.
   fold : (Map(k, v), a, (a, k, v) -> a) -> a
   fold(Map({slots, *}), initial, combine) -> fold_slots(slots, initial, combine)
-  expect Map.of_list([("b", 2), ("a", 1)]).fold("", |text, key, _| text.concat(key)) ==
-    "ba"
+  expect Map.of_list([("b", 2), ("a", 1)]).fold("", |text, key, _| text.concat(key))
+    == "ba"
   expect Map.of_list([("a", 1), ("b", 2)]).fold(0, |total, _, n| total + n) == 3
   expect Map.empty.fold(7, |total, _, n| total + n) == 7
 
@@ -245,23 +243,18 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # Returns whether the two maps bind the same keys to equal values.
   #
   # Insertion order does not matter.
-  equals : (Map(k, v), Map(k, v)) -> Bool where
-    Hashable(k) &
-    Equatable(v)
-  equals(map, other) ->
-    size(map) == size(other) &
-      to_list(map).all(|(key, value)| get(other, key) == Ok(value))
+  equals : (Map(k, v), Map(k, v)) -> Bool where Hashable(k) & Equatable(v)
+  equals(map, other) -> size(map) == size(other)
+    & to_list(map).all(|(key, value)| get(other, key) == Ok(value))
   expect Map.of_list([("a", 1), ("b", 2)]) == Map.of_list([("b", 2), ("a", 1)])
   expect Map.of_list([("a", 1)]) != Map.of_list([("a", 2)])
 
   # Returns the `Map.of_list` call that builds the map, with its entries in
   # insertion order.
-  inspect : Map(k, v) -> Str where
-    Printable(k) &
-    Printable(v)
+  inspect : Map(k, v) -> Str where Printable(k) & Printable(v)
   inspect(map) -> "Map.of_list(${to_list(map)})"
-  expect Map.of_list([("b", [1]), ("a", [])]).inspect() ==
-    "Map.of_list([(\"b\", [1]), (\"a\", [])])"
+  expect Map.of_list([("b", [1]), ("a", [])]).inspect()
+    == "Map.of_list([(\"b\", [1]), (\"a\", [])])"
   expect Map.counted([0].drop(1)).inspect() == "Map.of_list([])"
 )
 
@@ -306,15 +299,15 @@ probed_from(index, mask, at, tag, slots, key) -> (
 expect (
   slots = [Filled(1, 0), Removed, Filled(2, 0), Filled(3, 0)]
   index = [0x23, 0x24, 0, 0, 0, 0, 0, 0x11]
-  probed_from(index, 7, 7, 0x20, slots, 3) is Found(1, 3) &
-    probed_from(index, 7, 7, 0x20, slots, 4) is Vacant(2)
+  probed_from(index, 7, 7, 0x20, slots, 3) is Found(1, 3)
+    & probed_from(index, 7, 7, 0x20, slots, 4) is Vacant(2)
 )
 
 # The index with the place at `hole` freed, and each place from `at` to the
 # next free one that a walk from its slot's own place would not reach past
 # the gap moved back into it.
-closed : (U64, List(U64), List(Slot(k, v)), U64, U64, U64) -> List(U64) where
-  k.hash_into : (k, Mixer) -> Mixer
+closed : (U64, List(U64), List(Slot(k, v)), U64, U64, U64) -> List(U64)
+  where k.hash_into : (k, Mixer) -> Mixer
 closed(seed, index, slots, mask, hole, at) -> (
   entry = index.get(at.to_nat()).ok_or(0)
   if entry == 0 return index.set(hole.to_nat(), 0)
@@ -391,8 +384,7 @@ filled(Removed) -> []
 
 # The map with a slot for `key`, which it does not hold, at the end, named
 # at `place`, with the index grown once three quarters of it name slots.
-added : (Map(k, v), Nat, U64, k, v) -> Map(k, v) where
-  k.hash_into : (k, Mixer) -> Mixer
+added : (Map(k, v), Nat, U64, k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
 added(Map({seed, slots, index, size}), place, digest, key, value) -> (
   entry = (digest & !index_mask(index.size())) | U64.wrap(slots.size() + 1)
   resized(Map({
@@ -428,13 +420,12 @@ is_filled(Filled(_, _)) -> True
 is_filled(Removed) -> False
 
 # Each filled slot from `position` on placed in `index`, of `room` places.
-indexed : (List(Slot(k, v)), Nat, List(U64), Nat, U64) -> List(U64) where
-  k.hash_into : (k, Mixer) -> Mixer
+indexed : (List(Slot(k, v)), Nat, List(U64), Nat, U64) -> List(U64)
+  where k.hash_into : (k, Mixer) -> Mixer
 indexed([], _, index, _, _) -> index
-indexed([Filled(key, _), *rest], position, index, room, seed) ->
-  indexed(
-    rest, position + 1, placed(index, room, digest_of(seed, key), position), room, seed
-  )
+indexed([Filled(key, _), *rest], position, index, room, seed) -> indexed(
+  rest, position + 1, placed(index, room, digest_of(seed, key), position), room, seed
+)
 indexed([Removed, *rest], position, index, room, seed) ->
   indexed(rest, position + 1, index, room, seed)
 

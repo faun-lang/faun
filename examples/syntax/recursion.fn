@@ -72,8 +72,8 @@ released({ready, degrees}, target) -> (
   else {ready: [target, *ready], degrees}
 )
 
-expect toposort([[1, 2], [2], []]) == Ok([0, 1, 2]) &
-  toposort([[1], [0]]) == Error(Cycle)
+expect toposort([[1, 2], [2], []]) == Ok([0, 1, 2])
+  & toposort([[1], [0]]) == Error(Cycle)
 
 # A lambda's parameters are its own, so a fold may name its record's fields
 # as the names it folds into.
@@ -110,10 +110,12 @@ expect signs([-2, 0, 3, 4]) == (1, 2)
 # end of the block it is bound in: the branch's `n` is the branch's.
 shadowed : Nat -> (Nat, Nat)
 shadowed(n) -> (
-  inner = if n > 0 then (
-    n = n * 10
-    n + 1
-  ) else 0
+  inner =
+    if n > 0 then (
+      n = n * 10
+      n + 1
+    )
+    else 0
   (n, inner)
 )
 

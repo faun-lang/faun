@@ -30,9 +30,8 @@ level_of(flag) -> flag.to_utf8() is (
 main!(host) -> (
   args = host.args!()
   args = args.drop(1).try_map(Str.from_utf8).set_error(Usage)
-  args.try_map(|flags|
-    options(flags, Header.empty, Level.default)
-  ) is Ok((header, level)) else return (
+  args.try_map(|flags| options(flags, Header.empty, Level.default))
+    is Ok((header, level)) else return (
     _ = host.stderr.write!("${usage}\n".to_utf8())
     host.exit!(2)
   )
@@ -42,7 +41,7 @@ main!(host) -> (
 )
 
 expect options([], Header.empty, Level.default) == Ok((Header.empty, Level.default))
-expect options(["-9", "--name", "a.txt"], Header.empty, Level.default) ==
-  Ok((Header.empty.with_name("a.txt".to_utf8()), Level.best))
+expect options(["-9", "--name", "a.txt"], Header.empty, Level.default)
+  == Ok((Header.empty.with_name("a.txt".to_utf8()), Level.best))
 expect options(["--name"], Header.empty, Level.default) == Error(Usage)
 expect options(["-x"], Header.empty, Level.default) == Error(Usage)

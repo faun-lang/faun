@@ -10,10 +10,7 @@ export {dijkstra, Paths, Weight}
 
 # What a weight must answer: zero, the cost of the path that goes
 # nowhere; adding, for continuing; and comparing, for the heap.
-Weight(e) = where
-  e.zero : e &
-  e.add : (e, e) -> e &
-  Ordered(e)
+Weight(e) = where e.zero : e & e.add : (e, e) -> e & Ordered(e)
 
 # How a settled node was reached: at what cost, and from which node. The
 # source is reached from itself.
@@ -44,9 +41,9 @@ settling(graph, queue, settled) -> (
   queue.pop() is Ok({key: cost, value: {node, from}, rest}) else return settled
   if settled.get(node).ok_or(Ok({cost, from})) is Ok(_) return
     settling(graph, rest, settled)
-  onward = graph.edges_from(node).map(|edge|
-    (cost + edge.weight, {node: edge.target, from: node})
-  )
+  onward = graph
+    .edges_from(node)
+    .map(|edge| (cost + edge.weight, {node: edge.target, from: node}))
   settling(graph, rest.push_all(onward), settled.set(node, Ok({cost, from})))
 )
 

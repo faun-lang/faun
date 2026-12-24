@@ -1,6 +1,7 @@
 # With Barb's schedule skipped, the sum of a map2 of one element was
 # printed as 0: the range analysis lost what main passed map2, as in
 # map2-of-a-helper-list.
+
 package {}
 
 import std {Succ}
@@ -12,7 +13,9 @@ h0([], a13) -> a13
 h0([h1, *t2], a3) -> h0(t2, (a3 is (
   19 then List.range(1).map(|x5| 0)
   m4 then List.range(2)
-)).get(0).ok_or(a3))
+))
+  .get(0)
+  .ok_or(a3))
 
 main!(host) -> (
   args = host.args!()

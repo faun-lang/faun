@@ -3,6 +3,7 @@
 # check's other arm stops the program. Lowering took that arm for one that
 # comes back, so x86-64 and wasm32 rejected the program: "region does not
 # come back but has a terminator". Seed 6522.
+
 package {}
 
 import std {Succ}

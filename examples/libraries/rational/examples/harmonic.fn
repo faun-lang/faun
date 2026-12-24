@@ -35,5 +35,5 @@ app({args}) -> (
 
 main!(host) -> host.run!(app)
 
-expect app({args: ["harmonic", "10", "1"].map(Str.to_utf8)}) ==
-  Ok({harmonic: "2.928968", digits: 4, root: "1.500000000000", root_digits: 1})
+expect app({args: ["harmonic", "10", "1"].map(Str.to_utf8)})
+  == Ok({harmonic: "2.928968", digits: 4, root: "1.500000000000", root_digits: 1})

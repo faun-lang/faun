@@ -2,6 +2,7 @@
 # over nothing: wasm32 printed (383, 1). Reading the first field kept only
 # its nine bits for the conversion after it, which took nothing off, so
 # the field's mask was left out. Seed 2869.
+
 package {}
 
 main!(host) -> (

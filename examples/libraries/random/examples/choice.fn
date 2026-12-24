@@ -20,8 +20,8 @@ app(input) -> (
 )
 
 # The first word `next` yields from seed 42 reduces to index 2 of three.
-expect app({args: ["42", "rock", "paper", "scissors"].map(Str.to_utf8)}) ==
-  Ok("scissors")
+expect app({args: ["42", "rock", "paper", "scissors"].map(Str.to_utf8)})
+  == Ok("scissors")
 expect app({args: ["42"].map(Str.to_utf8)}) == Error(Empty)
 expect app({args: []}) == Error(OutOfBounds)
 

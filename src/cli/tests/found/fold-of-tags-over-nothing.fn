@@ -1,6 +1,7 @@
 # A fold over an empty list of tags, inside a fold over a mapped empty list:
 # before #347 Barb's schedule never settled the bounds of what was stored
 # over nothing, and the build did not end.
+
 package {}
 
 main!(host) -> (

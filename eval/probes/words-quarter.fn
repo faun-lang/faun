@@ -9,15 +9,14 @@ byte : (List(U8), Nat) -> Nat
 byte(input, at) -> input.get(at).ok_or(0).to_nat()
 
 word : (List(U8), Nat) -> Nat
-word(input, at) -> byte(input, at) +
-  byte(input, at + 1) * 256 +
-  byte(input, at + 2) * 65536 +
-  byte(input, at + 3) * 16777216
+word(input, at) -> byte(input, at)
+  + byte(input, at + 1) * 256
+  + byte(input, at + 2) * 65536
+  + byte(input, at + 3) * 16777216
 
 walk : (List(U8), Nat, Nat) -> Nat
 walk(input, w, sum)
-  if w < input.size() / 4 then walk(input, w + 1, sum + word(input, w * 4))
-  else sum
+  if w < input.size() / 4 then walk(input, w + 1, sum + word(input, w * 4)) else sum
 
 main!(host) -> (
   args = host.args!()

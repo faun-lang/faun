@@ -9,7 +9,9 @@ import regex {Regex}
 
 # Each matching line, numbered from one, its matches in brackets.
 marked : (Regex, Str) -> List(Str)
-marked(regex, text) -> text.lines().with_index()
+marked(regex, text) -> text
+  .lines()
+  .with_index()
   .keep_if(|(_, line)| regex.is_match(line))
   .map(|(at, line)| "${at + 1}: ${bracketed(regex, line)}")
 
@@ -17,15 +19,20 @@ marked(regex, text) -> text.lines().with_index()
 bracketed : (Regex, Str) -> Str
 bracketed(regex, line) -> (
   bytes = line.to_utf8()
-  (out, from) = regex.find_all(line).fold(([], 0), |(out, from), {start, end, *}| (
-    (
-      out.concat(bytes.drop(from).keep(start - from))
-        .append('[')
-        .concat(bytes.drop(start).keep(end - start))
-        .append(']'),
-      end,
+  (out, from) = regex
+    .find_all(line)
+    .fold(([], 0), |(out, from), {start, end, *}|
+      (
+        (
+          out
+            .concat(bytes.drop(from).keep(start - from))
+            .append('[')
+            .concat(bytes.drop(start).keep(end - start))
+            .append(']'),
+          end,
+        )
+      )
     )
-  ))
   Str.from_utf8(out.concat(bytes.drop(from))).ok_or(line)
 )
 
@@ -43,11 +50,10 @@ app(input) -> (
   )
 )
 
-expect app({
-  args: ["grep", "o+"].map(Str.to_utf8), stdin: "fog\nsky\nmoon\n".to_utf8()
-}) == "1: f[o]g\n3: m[oo]n"
+expect app({args: ["grep", "o+"].map(Str.to_utf8), stdin: "fog\nsky\nmoon\n".to_utf8()})
+  == "1: f[o]g\n3: m[oo]n"
 expect app({args: ["grep", ""].map(Str.to_utf8), stdin: "é".to_utf8()}) == "1: []é[]"
-expect app({args: ["grep", "a("].map(Str.to_utf8), stdin: []}) ==
-  "error: Unbalanced at byte 1 of `a(`"
+expect app({args: ["grep", "a("].map(Str.to_utf8), stdin: []})
+  == "error: Unbalanced at byte 1 of `a(`"
 
 main!(host) -> host.run_stdin!(app)

@@ -45,9 +45,8 @@ step(_, frame) if frame.events.any(is_stop) then Stop
 step(square, frame) ->
   Continue(moved(frame.events.fold(square, heard), frame.width, frame.height))
 expect step(start, {width: 100, height: 100, events: [CloseRequested]}) is Stop
-expect step(start, {
-  width: 100, height: 100, events: [KeyDown(right)]
-}) is Continue({x: 43, *_})
+expect step(start, {width: 100, height: 100, events: [KeyDown(right)]})
+  is Continue({x: 43, *_})
 
 is_stop : WindowEvent -> Bool
 is_stop(CloseRequested) -> True
@@ -82,11 +81,11 @@ expect within(-3, 10) == 0
 expect within(12, 10) == 10
 
 color : (Square, Nat, Nat) -> Color
-color(square, x, y)
-  if is_inside(square, Int.of_nat(x), Int.of_nat(y)) then paint_of(square.hue)
+color(square, x, y) if is_inside(square, Int.of_nat(x), Int.of_nat(y)) then
+  paint_of(square.hue)
 color(square, x, y) -> (
-  distance = (Int.of_nat(x) - square.pointer_x).abs() +
-    (Int.of_nat(y) - square.pointer_y).abs()
+  distance = (Int.of_nat(x) - square.pointer_x).abs()
+    + (Int.of_nat(y) - square.pointer_y).abs()
   {red: U8.wrap(x / 2), green: U8.wrap(y / 2), blue: U8.wrap(255 - distance.min(255))}
 )
 

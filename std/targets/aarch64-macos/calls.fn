@@ -20,19 +20,68 @@ import shared.types {
   address_at,
 }
 import system {
-  Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!,
-  events!, signal_action!, clock!, wait!,
+  Handle.*,
+  Stream.*,
+  socket!,
+  option!,
+  accept_from!,
+  control!,
+  poller!,
+  watch!,
+  events!,
+  signal_action!,
+  clock!,
+  wait!,
 }
 import appkit {Waker}
 
 export {
-  Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read,
-  longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights,
-  Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!,
-  duplicate!, sockaddr, address_in, accept!, open_watcher!, register!, register_input!,
-  changes!, watch_stops!, watch_window!, tick!, is_waiting, accepts_again, open_error,
-  read_error, write_error, close_error, bind_error, accept_error, connect_error,
-  receive_error, send_error,
+  Handle,
+  Queue,
+  WatchedStopRequests,
+  input,
+  output,
+  errors,
+  number,
+  longest_read,
+  longest_append,
+  sleep!,
+  outcome,
+  opened,
+  is_passing,
+  path,
+  Access.*,
+  flags,
+  rights,
+  Transport.*,
+  open_socket!,
+  connect!,
+  reuse!,
+  send_at_once!,
+  never_wait!,
+  wait_again!,
+  duplicate!,
+  sockaddr,
+  address_in,
+  accept!,
+  open_watcher!,
+  register!,
+  register_input!,
+  changes!,
+  watch_stops!,
+  watch_window!,
+  tick!,
+  is_waiting,
+  accepts_again,
+  open_error,
+  read_error,
+  write_error,
+  close_error,
+  bind_error,
+  accept_error,
+  connect_error,
+  receive_error,
+  send_error,
 }
 
 input : Stream
@@ -171,8 +220,8 @@ sockaddr(address) -> (
   linux = linux_sockaddr(address)
   [U8.wrap(linux.size()), U8.wrap(family(address))].concat(linux.drop(2))
 )
-expect sockaddr({ip: V4(0x7f000001), port: 8080}) ==
-  [16, 2, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+expect sockaddr({ip: V4(0x7f000001), port: 8080})
+  == [16, 2, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
 
 # The address a system call filled in.
 address_in : List(U8) -> Address
@@ -341,10 +390,11 @@ changes_from(events, at, found)
       U64.wrap(number_at(events, at + 24, 4) + (number_at(events, at + 28, 4) << 32)),
     )),
   )
-expect changes_from(kevent(5, reading, 5).concat(kevent(6, writing, 6 << 40)), 0, []) == [
-  {key: 5, is_readable: True, is_writable: False, is_ended: False},
-  {key: 6 << 40, is_readable: False, is_writable: True, is_ended: False},
-]
+expect changes_from(kevent(5, reading, 5).concat(kevent(6, writing, 6 << 40)), 0, [])
+  == [
+    {key: 5, is_readable: True, is_writable: False, is_ended: False},
+    {key: 6 << 40, is_readable: False, is_writable: True, is_ended: False},
+  ]
 expect changes_from(kevent(2, signal, 9), 0, []) == [window_change(9)]
 expect changes_from(timer_kevent(9, 5), 0, []) == [window_change(9)]
 
@@ -360,10 +410,10 @@ change(filter, flags, key) -> (
     is_ended: is_over & filter == reading,
   }
 )
-expect change(reading, 32768 + 33, 5) ==
-  {key: 5, is_readable: True, is_writable: False, is_ended: True}
-expect change(writing, 32768 + 33, 5) ==
-  {key: 5, is_readable: False, is_writable: True, is_ended: False}
+expect change(reading, 32768 + 33, 5)
+  == {key: 5, is_readable: True, is_writable: False, is_ended: True}
+expect change(writing, 32768 + 33, 5)
+  == {key: 5, is_readable: False, is_writable: True, is_ended: False}
 
 # The little-endian number of `count` bytes at `at`, four at most.
 number_at : (List(U8), Nat, Nat) -> Nat
@@ -410,7 +460,8 @@ tick!(kqueue, key, nanoseconds) -> (
 timer_kevent : (U64, Nat) -> List(U8)
 timer_kevent(key, nanoseconds) -> (
   named = little_endian(key.to_nat(), 8)
-  named.concat(little_endian(timer, 2))
+  named
+    .concat(little_endian(timer, 2))
     .concat([17, 0, 4, 0, 0, 0])
     .concat(little_endian(nanoseconds, 8))
     .concat(named)
@@ -457,9 +508,7 @@ defaulted = List.repeat(0, 24)
 # wait for what is left, and again where the wait ended sooner, since a
 # signal may end it. It answers zero.
 sleep! : (Nat, U64) => Nat
-sleep!(clock, deadline) -> (
-  slept!(clock, deadline, clock!(clock))
-)
+sleep!(clock, deadline) -> (slept!(clock, deadline, clock!(clock)))
 
 slept! : (Nat, U64, U64) => Nat
 slept!(_, deadline, now) if deadline <= now then 0

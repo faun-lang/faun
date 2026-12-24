@@ -1,10 +1,10 @@
 error: this `InputFile` is already consumed
-   --> std/map.fn:122:27
+   --> std/map.fn:120:27
     |
-120 |     probed(index, slots, digest, key) is (
+118 |     probed(index, slots, digest, key) is (
     |                   ----- consumed here
 ...
-122 |         Map({seed, slots: slots.set(position, Filled(key, value)), index, size})
+120 |         Map({seed, slots: slots.set(position, Filled(key, value)), index, size})
     |                           ^^^^^ used again here
    ::: a_file_in_a_map_is_marked_where_it_is_put_there.fn:6:10
     |

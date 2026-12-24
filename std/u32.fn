@@ -322,11 +322,10 @@ U32 : Nat.(
   # The number of bytes fixes the width, so every input converts. See also
   # `to_le_bytes`, its inverse.
   of_le_bytes : (U8, U8, U8, U8) -> U32
-  of_le_bytes(a, b, c, d) ->
-    of_u8(a) |
-      shift_left(of_u8(b), 8) |
-      shift_left(of_u8(c), 16) |
-      shift_left(of_u8(d), 24)
+  of_le_bytes(a, b, c, d) -> of_u8(a)
+    | shift_left(of_u8(b), 8)
+    | shift_left(of_u8(c), 16)
+    | shift_left(of_u8(d), 24)
   expect U32.of_le_bytes(0x78, 0x56, 0x34, 0x12) == 0x12345678
 
   # Returns the word's 4 bytes, least significant first.

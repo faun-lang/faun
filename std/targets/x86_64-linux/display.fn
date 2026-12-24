@@ -4,7 +4,13 @@
 import shared.types {Chunk, CloseError, WatchError, WriteError}
 import shared.streams {filled}
 import calls {
-  Handle, outcome, opened, never_wait!, longest_read, write_error, close_error,
+  Handle,
+  outcome,
+  opened,
+  never_wait!,
+  longest_read,
+  write_error,
+  close_error,
   register!,
 }
 import network {Watcher.*, received, sent}
@@ -59,8 +65,8 @@ socket_path : (Result(List(U8), [Missing]), List(U8)) -> Result(List(U8), [Missi
 socket_path(_, name) if name.first() == Ok(47) then Ok(name)
 socket_path(Ok(directory), name) -> Ok(directory.append(47).concat(name))
 socket_path(Error(_), _) -> Error(Missing)
-expect socket_path(Ok("/run/user/1000".to_utf8()), "wayland-0".to_utf8()) ==
-  Ok("/run/user/1000/wayland-0".to_utf8())
+expect socket_path(Ok("/run/user/1000".to_utf8()), "wayland-0".to_utf8())
+  == Ok("/run/user/1000/wayland-0".to_utf8())
 expect socket_path(Error(Missing), "/tmp/w".to_utf8()) == Ok("/tmp/w".to_utf8())
 expect socket_path(Error(Missing), "wayland-0".to_utf8()) == Error(Missing)
 
@@ -99,14 +105,15 @@ DisplaySocket : [DisplaySocket(Handle)].(
   # Has the watcher report under the key when the compositor sends something or
   # has room for more. Closes the connection on failure.
   watch_with! : (DisplaySocket, Watcher, U64) => Result(DisplaySocket, WatchError)
-  watch_with!(DisplaySocket(socket), Watcher(queue), key) ->
-    register!(queue, socket, key) is (
-      Ok(_) then Ok(DisplaySocket(socket))
-      Error(code) then (
-        socket.close!()
-        Error(Other(code))
-      )
+  watch_with!(DisplaySocket(socket), Watcher(queue), key) -> register!(
+    queue, socket, key
+  ) is (
+    Ok(_) then Ok(DisplaySocket(socket))
+    Error(code) then (
+      socket.close!()
+      Error(Other(code))
     )
+  )
 
   # Waits until there is something to read. It may return sooner.
   wait! : DisplaySocket => {}

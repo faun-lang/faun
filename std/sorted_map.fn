@@ -34,8 +34,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # `insert`.
   of_list : List((k, v)) -> SortedMap(k, v) where Ordered(k)
   of_list(entries) -> entries.fold(Tip, |built, (key, value)| insert(built, key, value))
-  expect SortedMap.of_list([(2, "b"), (1, "a"), (2, "c")]).to_list() ==
-    [(1, "a"), (2, "c")]
+  expect SortedMap.of_list([(2, "b"), (1, "a"), (2, "c")]).to_list()
+    == [(1, "a"), (2, "c")]
 
   # Groups the list's elements by the key the function returns for each one.
   #
@@ -44,8 +44,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   grouped : (List(v), v -> k) -> SortedMap(k, List(v)) where Ordered(k)
   grouped(values, key) ->
     values.fold(Tip, |table, value| update_or(table, key(value), [], .append(value)))
-  expect SortedMap.grouped([1, 2, 3, 4, 5], |n| n % 2).to_list() ==
-    [(0, [2, 4]), (1, [1, 3, 5])]
+  expect SortedMap.grouped([1, 2, 3, 4, 5], |n| n % 2).to_list()
+    == [(0, [2, 4]), (1, [1, 3, 5])]
 
   # Counts the occurrences of each element in the list.
   #
@@ -108,8 +108,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   insert(Tip, key, value) -> Bin(Tip, key, value, Tip, 1)
   insert(Bin(left, found, existing, right, depth), key, value) ->
     inserted_at(key.compare(found), left, found, existing, right, depth, key, value)
-  expect SortedMap.empty.insert(2, "b").insert(1, "a").insert(2, "c").to_list() ==
-    [(1, "a"), (2, "c")]
+  expect SortedMap.empty.insert(2, "b").insert(1, "a").insert(2, "c").to_list()
+    == [(1, "a"), (2, "c")]
   expect SortedMap.empty.insert(1, "a").get(1) == Ok("a")
 
   # Returns the map with a function applied to the value bound to the key.
@@ -126,7 +126,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   expect SortedMap.of_list([(1, 10)])
     .update(1, |n| n + 1)
     .update(2, |n| n + 1)
-    .to_list() == [(1, 11)]
+    .to_list()
+    == [(1, 11)]
   # A map kept from before a change still has what it had.
   expect (
     before = SortedMap.of_list([(2, [2]), (1, [1]), (3, [3])])
@@ -148,7 +149,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   expect SortedMap.of_list([(2, [1])])
     .update_or(1, [], |xs| [0, *xs])
     .update_or(2, [], |xs| [0, *xs])
-    .to_list() == [(1, [0]), (2, [0, 1])]
+    .to_list()
+    == [(1, [0]), (2, [0, 1])]
   expect SortedMap.empty.update_or("a", 0, |n| n + 1).get("a") == Ok(1)
   expect (
     before = SortedMap.of_list([(1, [1])])
@@ -172,8 +174,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # See also `range`.
   range_from : (SortedMap(k, v), k) -> List((k, v)) where Ordered(k)
   range_from(map, low) -> range_from_onto(map, low, [])
-  expect SortedMap.of_list([(2, "b"), (1, "a"), (3, "c")]).range_from(2) ==
-    [(2, "b"), (3, "c")]
+  expect SortedMap.of_list([(2, "b"), (1, "a"), (3, "c")]).range_from(2)
+    == [(2, "b"), (3, "c")]
   expect SortedMap.of_list([(1, "a")]).range_from(2) == []
 
   # Returns entries in ascending key order, including the lower bound and
@@ -183,8 +185,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # also `range_from`.
   range : (SortedMap(k, v), k, k) -> List((k, v)) where Ordered(k)
   range(map, low, high) -> range_onto(map, low, high, [])
-  expect SortedMap.of_list([(2, "b"), (1, "a"), (3, "c")]).range(1, 3) ==
-    [(1, "a"), (2, "b")]
+  expect SortedMap.of_list([(2, "b"), (1, "a"), (3, "c")]).range(1, 3)
+    == [(1, "a"), (2, "b")]
   expect SortedMap.of_list([(1, "a"), (2, "b")]).range(2, 2) == []
   expect SortedMap.of_list([(1, "a"), (2, "b")]).range(0, 9).size() == 2
 
@@ -193,8 +195,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   map_values(Tip, _) -> Tip
   map_values(Bin(left, key, value, right, depth), change) ->
     Bin(map_values(left, change), key, change(value), map_values(right, change), depth)
-  expect SortedMap.of_list([(1, 1), (2, 2)]).map_values(|n| n * 10).to_list() ==
-    [(1, 10), (2, 20)]
+  expect SortedMap.of_list([(1, 1), (2, 2)]).map_values(|n| n * 10).to_list()
+    == [(1, 10), (2, 20)]
 
   # Combines the entries in ascending key order, starting from an initial
   # value.
@@ -229,22 +231,18 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # Returns whether the two maps bind the same keys to equal values.
   #
   # Compares keys and values by `equals` in ascending key order.
-  equals : (SortedMap(k, v), SortedMap(k, v)) -> Bool where
-    Equatable(k) &
-    Equatable(v)
+  equals : (SortedMap(k, v), SortedMap(k, v)) -> Bool where Equatable(k) & Equatable(v)
   equals(map, other) -> to_list(map) == to_list(other)
-  expect SortedMap.of_list([(2, "b"), (1, "a")]) ==
-    SortedMap.of_list([(1, "a"), (2, "b")])
+  expect SortedMap.of_list([(2, "b"), (1, "a")])
+    == SortedMap.of_list([(1, "a"), (2, "b")])
   expect SortedMap.of_list([(1, "a")]) != SortedMap.of_list([(1, "b")])
 
   # Returns the `SortedMap.of_list` call that builds the map, with its entries
   # in ascending key order.
-  inspect : SortedMap(k, v) -> Str where
-    Printable(k) &
-    Printable(v)
+  inspect : SortedMap(k, v) -> Str where Printable(k) & Printable(v)
   inspect(map) -> "SortedMap.of_list(${to_list(map)})"
-  expect SortedMap.counted(["b", "a", "b"]).inspect() ==
-    "SortedMap.of_list([(\"a\", 1), (\"b\", 2)])"
+  expect SortedMap.counted(["b", "a", "b"]).inspect()
+    == "SortedMap.of_list([(\"a\", 1), (\"b\", 2)])"
 )
 
 height : SortedMap(k, v) -> Nat
@@ -284,13 +282,12 @@ rotate_right(
   key,
   value,
   right,
-) ->
-  node(
-    node(inner_left, pivot_key, pivot_value, middle_left),
-    middle_key,
-    middle_value,
-    node(middle_right, key, value, right),
-  )
+) -> node(
+  node(inner_left, pivot_key, pivot_value, middle_left),
+  middle_key,
+  middle_value,
+  node(middle_right, key, value, right),
+)
 
 # The mirror image: the right child grew.
 rotate_left : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
@@ -311,13 +308,12 @@ rotate_left(
     inner_right,
     _,
   ),
-) ->
-  node(
-    node(left, key, value, middle_left),
-    middle_key,
-    middle_value,
-    node(middle_right, pivot_key, pivot_value, inner_right),
-  )
+) -> node(
+  node(left, key, value, middle_left),
+  middle_key,
+  middle_value,
+  node(middle_right, pivot_key, pivot_value, inner_right),
+)
 
 # The comparison's verdict walks left, stops, or walks right. The
 # children arrive straight from `get`'s pattern, so each walk descends.

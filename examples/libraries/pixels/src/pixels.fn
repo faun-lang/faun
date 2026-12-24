@@ -21,11 +21,10 @@ Frame = {width: Nat, height: Nat, events: List(WindowEvent)}
 
 # A window that a program can be run in, which each target that has windows
 # opens in its own way. The methods never wait: a watcher says when to call them.
-Window(w) = where
-  w.watch_with! : (w, Watcher, U64) => (Result(w, WatchError), Watcher) &
-  w.events! : w => (w, List(WindowEvent)) &
-  w.present! : (w, List(U32)) => (w, Result({}, PresentError)) &
-  w.close! : w => {}
+Window(w) =
+  where w.watch_with! : (w, Watcher, U64) => (Result(w, WatchError), Watcher)
+    & w.events! : w => (w, List(WindowEvent)) & w.present! :
+    (w, List(U32)) => (w, Result({}, PresentError)) & w.close! : w => {}
 
 # Returns the picture of the width and height whose pixel at each column
 # and row from the top left is the function's colour, as a window presents
@@ -34,16 +33,16 @@ Window(w) = where
 paint : (Nat, Nat, (Nat, Nat) -> Color) -> List(U32)
 paint(width, height, color) ->
   List.range(width * height).map(|at| pixel(color(at % width, at / width)))
-expect paint(2, 1, |x, _| {red: U8.wrap(x), green: 2, blue: 3}) ==
-  [4278190595, 4278256131]
+expect paint(2, 1, |x, _| {red: U8.wrap(x), green: 2, blue: 3})
+  == [4278190595, 4278256131]
 expect paint(0, 4, |_, _| {red: 0, green: 0, blue: 0}) == []
 
 pixel : Color -> U32
 pixel(color) -> U32.wrap(
-  4278190080 +
-    color.red.to_nat() * 65536 +
-    color.green.to_nat() * 256 +
-    color.blue.to_nat(),
+  4278190080
+  + color.red.to_nat() * 65536
+  + color.green.to_nat() * 256
+  + color.blue.to_nat()
 )
 
 # Runs a program in the window until its step returns `Stop`, then closes the
@@ -101,6 +100,5 @@ is_due(event) -> event is Draw(_, _) | event == CloseRequested
 noted : (Frame, WindowEvent) -> Frame
 noted(frame, Draw(width, height)) -> {width, height, *frame}
 noted(frame, event) -> {events: frame.events.append(event), *frame}
-expect [KeyDown(4), Draw(3, 2), KeyUp(4)].fold(
-  {width: 0, height: 0, events: []}, noted
-) == {width: 3, height: 2, events: [KeyDown(4), KeyUp(4)]}
+expect [KeyDown(4), Draw(3, 2), KeyUp(4)].fold({width: 0, height: 0, events: []}, noted)
+  == {width: 3, height: 2, events: [KeyDown(4), KeyUp(4)]}

@@ -2,23 +2,85 @@
 # everything here is Faun.
 
 import shared.types {
-  OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError,
-  CloseError, BindError, AcceptError, ConnectError, ReceiveError, SendError, sockaddr,
+  OutputMode.*,
+  EditMode.*,
+  Ip.*,
+  Address,
+  Change,
+  OpenError,
+  ReadError,
+  WriteError,
+  CloseError,
+  BindError,
+  AcceptError,
+  ConnectError,
+  ReceiveError,
+  SendError,
+  sockaddr,
   address_at,
 }
 import system {
-  Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!,
-  events!, events_by_milliseconds!, signal_mask!, signal_fd!, sleep!,
+  Handle.*,
+  Stream.*,
+  socket!,
+  option!,
+  accept_from!,
+  control!,
+  poller!,
+  watch!,
+  events!,
+  events_by_milliseconds!,
+  signal_mask!,
+  signal_fd!,
+  sleep!,
 }
 
 export {
-  Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read,
-  longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights,
-  Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!,
-  duplicate!, sockaddr, address_in, accept!, open_watcher!, register!, register_input!,
-  changes!, watch_stops!, is_waiting, accepts_again, open_error, directory_error,
-  read_error, write_error, close_error, bind_error, accept_error, connect_error,
-  receive_error, send_error,
+  Handle,
+  Queue,
+  WatchedStopRequests,
+  input,
+  output,
+  errors,
+  number,
+  longest_read,
+  longest_append,
+  sleep!,
+  outcome,
+  opened,
+  is_passing,
+  path,
+  Access.*,
+  flags,
+  rights,
+  Transport.*,
+  open_socket!,
+  connect!,
+  reuse!,
+  send_at_once!,
+  never_wait!,
+  wait_again!,
+  duplicate!,
+  sockaddr,
+  address_in,
+  accept!,
+  open_watcher!,
+  register!,
+  register_input!,
+  changes!,
+  watch_stops!,
+  is_waiting,
+  accepts_again,
+  open_error,
+  directory_error,
+  read_error,
+  write_error,
+  close_error,
+  bind_error,
+  accept_error,
+  connect_error,
+  receive_error,
+  send_error,
 }
 
 input : Stream
@@ -178,9 +240,7 @@ duplicate!(handle) -> opened(control!(handle, 1030, 0))
 
 # The next connection, closed in any program this one starts.
 accept! : Handle => Result(Handle, Nat)
-accept!(socket) -> (
-  opened(accept_from!(socket, 0, 0, 524288))
-)
+accept!(socket) -> (opened(accept_from!(socket, 0, 0, 524288)))
 
 # Whether an error says only that an operation would wait.
 is_waiting : Nat -> Bool
@@ -231,9 +291,7 @@ Queue = Handle
 
 # One closed in any program this one starts.
 open_watcher! : {} => Result(Queue, Nat)
-open_watcher!(_) -> (
-  opened(poller!(524288))
-)
+open_watcher!(_) -> (opened(poller!(524288)))
 
 # `EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
 either_way : Nat
@@ -305,8 +363,8 @@ change(bits, key) -> {
   is_writable: (bits & 28) != 0,
   is_ended: (bits & 8216) != 0,
 }
-expect change(8193, 5) ==
-  {key: 5, is_readable: True, is_writable: False, is_ended: True}
+expect change(8193, 5)
+  == {key: 5, is_readable: True, is_writable: False, is_ended: True}
 expect change(8, 5) == {key: 5, is_readable: True, is_writable: True, is_ended: True}
 
 # The little-endian word of four bytes at `at`.
@@ -335,14 +393,15 @@ caught!(_, _, Error(code)) -> (
   signal_mask!(1, stop_signals)
   Error(code)
 )
-caught!(watcher, key, Ok(signals)) ->
-  registered!(watcher, number(signals), epoll_event(to_read, key)) is (
-    Ok(_) then Ok(WatchedStopRequests(signals))
-    Error(code) then (
-      WatchedStopRequests(signals).close!()
-      Error(code)
-    )
+caught!(watcher, key, Ok(signals)) -> registered!(
+  watcher, number(signals), epoll_event(to_read, key)
+) is (
+  Ok(_) then Ok(WatchedStopRequests(signals))
+  Error(code) then (
+    WatchedStopRequests(signals).close!()
+    Error(code)
   )
+)
 
 # Requests to stop that a watcher reports, in place of stopping the program,
 # until this is closed.

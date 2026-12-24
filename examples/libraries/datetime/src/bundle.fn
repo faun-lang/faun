@@ -28,9 +28,11 @@ tzdb_source(release, zones, aliases) -> (
   module = [
     header(release, zones.size(), aliases.size()).concat("export {\n${listed}\n}\n"),
     read.map(|(name, tzif)| zone_source(name, tzif)).join("\n"),
-    aliases.map(|(alias, of)|
-      "${identifier(alias)} : TimeZone\n${identifier(alias)} = Zone(\"${alias}\", tzif_${identifier(of)})\n"
-    ).join("\n"),
+    aliases
+      .map(|(alias, of)|
+        "${identifier(alias)} : TimeZone\n${identifier(alias)} = Zone(\"${alias}\", tzif_${identifier(of)})\n"
+      )
+      .join("\n"),
     lookup(zones.map(|(name, _)| name).sort(), aliases),
   ].join("\n")
   root = "import tzdb {\n${listed}\n}\n\nexport {\n${listed}\n}\n"
@@ -57,9 +59,9 @@ import time_zone {TimeZone.*, Tzif}
 zone_source : (Str, Tzif) -> Str
 zone_source(name, tzif) -> (
   id = identifier(name)
-  transitions = tzif.transitions.map(|it|
-    "    {at: ${it.at}, kind: ${local_source(it.kind)}},"
-  ).join("\n")
+  transitions = tzif.transitions
+    .map(|it| "    {at: ${it.at}, kind: ${local_source(it.kind)}},")
+    .join("\n")
   [
     "${id} : TimeZone\n${id} = Zone(\"${name}\", tzif_${id})\n",
     "tzif_${id} : Tzif\ntzif_${id} = {\n  initial: ${local_source(tzif.initial)},\n  transitions: [\n${transitions}\n  ],\n  rule: ${rule_source(tzif.rule)},\n}\n",
@@ -117,9 +119,9 @@ quoted(text) ->
 identifier : Str -> Str
 identifier(name) -> (
   bytes = name.to_utf8()
-  spelled = bytes.with_index().map(|(at, byte)|
-    spelled_byte(byte, bytes.get(at + 1).ok_or(U8.wrap(0)))
-  )
+  spelled = bytes
+    .with_index()
+    .map(|(at, byte)| spelled_byte(byte, bytes.get(at + 1).ok_or(U8.wrap(0))))
   collapsed(spelled.join(""))
 )
 
@@ -134,8 +136,7 @@ spelled_byte(_, _) -> "_"
 
 collapsed : Str -> Str
 collapsed(text)
-  if text.split("__").size() > 1 then collapsed(text.split("__").join("_"))
-  else text
+  if text.split("__").size() > 1 then collapsed(text.split("__").join("_")) else text
 
 expect identifier("America/Port-au-Prince") == "america_port_au_prince"
 expect identifier("Etc/GMT+5") == "etc_gmt_plus_5"

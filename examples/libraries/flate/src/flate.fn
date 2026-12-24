@@ -20,8 +20,15 @@ import symbols {
 import deflate {deflate, Level}
 
 export {
-  inflate, inflate_from, zlib_decompress, gzip_decompress, InflateError, deflate,
-  zlib_compress, gzip_compress, Level,
+  inflate,
+  inflate_from,
+  zlib_decompress,
+  gzip_decompress,
+  InflateError,
+  deflate,
+  zlib_compress,
+  gzip_compress,
+  Level,
 }
 
 # Every way a stream can be rejected.
@@ -104,9 +111,9 @@ gzip_members(input, at, out) -> (
 gzip_header : (List(U8), Nat) -> Result(Nat, InflateError)
 gzip_header(input, at) -> (
   if at + 10 > input.size() return Error(Truncated)
-  if byte(input, at) != 0x1f |
-    byte(input, at + 1) != 0x8b |
-    byte(input, at + 2) != 8 return Error(BadHeader)
+  if byte(input, at) != 0x1f
+    | byte(input, at + 1) != 0x8b
+    | byte(input, at + 2) != 8 return Error(BadHeader)
   flags = byte(input, at + 3)
   # The reserved flags must be clear.
   if (flags & 0xe0) != 0 return Error(BadHeader)
@@ -237,17 +244,18 @@ huffman(lengths, lone) -> (
   firsts = first_codes(counts, 1, 0, [0])
   quick = width.min(quick_bits)
   size = 1 << quick
-  (_, table) = lengths.with_index().fold(
-    (firsts, List.repeat(0, size)),
-    |(next, table), (symbol, length)| if length == 0 then (next, table) else (
-      code = next.get(length).ok_or(0)
-      at = reversed(code, length, 0)
-      (
-        next.set(length, code + 1),
-        place(table, at, length, size, (symbol << 4) | length),
+  (_, table) = lengths
+    .with_index()
+    .fold((firsts, List.repeat(0, size)), |(next, table), (symbol, length)|
+      if length == 0 then (next, table) else (
+        code = next.get(length).ok_or(0)
+        at = reversed(code, length, 0)
+        (
+          next.set(length, code + 1),
+          place(table, at, length, size, (symbol << 4) | length),
+        )
       )
-    ),
-  )
+    )
   symbols = if width > quick then in_code_order(lengths) else []
   Ok({table, quick, counts, symbols})
 )
@@ -262,11 +270,11 @@ place(table, at, length, size, entry)
 # The symbols that have codes, shortest code first and in order within a
 # length, which is the order of their codes.
 in_code_order : List(Nat) -> List(Nat)
-in_code_order(lengths) ->
-  lengths.with_index()
-    .keep_if(|(_, length)| length > 0)
-    .sort_on(|(symbol, length)| length * 512 + symbol)
-    .map(|(symbol, _)| symbol)
+in_code_order(lengths) -> lengths
+  .with_index()
+  .keep_if(|(_, length)| length > 0)
+  .sort_on(|(symbol, length)| length * 512 + symbol)
+  .map(|(symbol, _)| symbol)
 
 # How many codes of the longest length are left unused, or `BadCode`
 # where some length has more codes than are left for it.
@@ -344,7 +352,8 @@ dynamic_header(input, total, bit) -> (
   lengths_start = bit + 14 + length_count * 3
   if lengths_start > total return Error(Truncated)
   order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
-  code_lengths = order.keep(length_count)
+  code_lengths = order
+    .keep(length_count)
     .with_index()
     .fold(List.repeat(0, 19), |lengths, (i, symbol)|
       lengths.set(symbol, bits(input, bit + 14 + i * 3, 3))
@@ -434,8 +443,8 @@ expect inflate([1, 2, 0, 0xfd, 0xff, 'h', 'i']) == Ok("hi".to_utf8())
 expect inflate([0x4b, 0x04, 0x00]) == Ok("a".to_utf8())
 
 # An overlapping match: "abcabcabcabc".
-expect inflate([0x4b, 0x4c, 0x4a, 0x4e, 0x84, 0x21, 0x00]) ==
-  Ok("abcabcabcabc".to_utf8())
+expect inflate([0x4b, 0x4c, 0x4a, 0x4e, 0x84, 0x21, 0x00])
+  == Ok("abcabcabcabc".to_utf8())
 
 expect inflate([]) == Error(Truncated)
 expect inflate([0x07]) == Error(BadBlockType)
@@ -478,8 +487,8 @@ expect (
 
 expect (
   input = "abracadabra, abracadabra".to_utf8()
-  zlib_decompress(zlib_compress(input, Level.default)) == Ok(input) &
-    gzip_decompress(gzip_compress(input, Level.best)) == Ok(input)
+  zlib_decompress(zlib_compress(input, Level.default)) == Ok(input)
+    & gzip_decompress(gzip_compress(input, Level.best)) == Ok(input)
 )
 
 # zlib's own stream for "a", fixed Huffman, three bytes.

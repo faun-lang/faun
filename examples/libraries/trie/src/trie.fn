@@ -133,20 +133,21 @@ expect nothing.is_empty() & nothing.size() == 0 & nothing.get("") == Error(Missi
 expect words.size() == 6 & words.get("tea") == Ok(7) & words.get("te") == Error(Missing)
 expect words.contains("i") & !words.contains("inns") & !words.contains("")
 expect words.keys() == ["i", "in", "inn", "tea", "ten", "to"]
-expect words.with_prefix("te") == [("tea", 7), ("ten", 2)] &
-  words.with_prefix("x") == []
+expect words.with_prefix("te") == [("tea", 7), ("ten", 2)]
+  & words.with_prefix("x") == []
 expect words.with_prefix("") == words.to_list()
-expect words.prefixes("inner") == [("i", 6), ("in", 5), ("inn", 4)] &
-  words.prefixes("zoo") == []
-expect words.longest_prefix("tent") == Ok(("ten", 2)) &
-  words.longest_prefix("t") == Error(Missing)
+expect words.prefixes("inner") == [("i", 6), ("in", 5), ("inn", 4)]
+  & words.prefixes("zoo") == []
+expect words.longest_prefix("tent") == Ok(("ten", 2))
+  & words.longest_prefix("t") == Error(Missing)
 # Removing a key prunes what led only to it, and keeps what others share.
 expect (
   fewer = words.remove("inn").remove("to").remove("tex")
-  fewer.keys() == ["i", "in", "tea", "ten"] &
-    fewer.remove("i").remove("in").with_prefix("i") == []
+  fewer.keys() == ["i", "in", "tea", "ten"]
+    & fewer.remove("i").remove("in").with_prefix("i") == []
 )
-expect words.remove("tea")
+expect words
+  .remove("tea")
   .remove("ten")
   .remove("to")
   .remove("i")
@@ -155,5 +156,5 @@ expect words.remove("tea")
   .is_empty()
 # The empty key is a key like any other, and bytes beyond ASCII are bytes.
 expect nothing.insert("", 1).get("") == Ok(1) & nothing.insert("", 1).size() == 1
-expect Trie.of_list([("héllo", 1), ("hé", 2), ("h", 3)]).with_prefix("hé") ==
-  [("hé", 2), ("héllo", 1)]
+expect Trie.of_list([("héllo", 1), ("hé", 2), ("h", 3)]).with_prefix("hé")
+  == [("hé", 2), ("héllo", 1)]

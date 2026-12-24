@@ -54,10 +54,10 @@ split_from(bytes, found) -> (
   }
   split_from(bytes.drop(size), found.append(message))
 )
-expect split(request(3, 0, [uint(7)]).concat([2, 0])) ==
-  ([{object: 3, opcode: 0, arguments: uint(7)}], [2, 0])
-expect split(request(3, 0, [uint(7)]).keep(10)) ==
-  ([], request(3, 0, [uint(7)]).keep(10))
+expect split(request(3, 0, [uint(7)]).concat([2, 0]))
+  == ([{object: 3, opcode: 0, arguments: uint(7)}], [2, 0])
+expect split(request(3, 0, [uint(7)]).keep(10))
+  == ([], request(3, 0, [uint(7)]).keep(10))
 expect split(request(1, 2, []).concat(request(4, 1, [uint(9)]))) == (
   [{object: 1, opcode: 2, arguments: []}, {object: 4, opcode: 1, arguments: uint(9)}],
   [],

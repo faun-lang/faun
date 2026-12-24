@@ -20,8 +20,22 @@ import astar {astar, Route}
 import bellman {bellman_ford}
 
 export {
-  DiGraph, UnGraph, Edge, Unweighted, Walkable, Paths, Weight, Route, bfs, dfs,
-  components, strong_components, dijkstra, toposort, astar, bellman_ford,
+  DiGraph,
+  UnGraph,
+  Edge,
+  Unweighted,
+  Walkable,
+  Paths,
+  Weight,
+  Route,
+  bfs,
+  dfs,
+  components,
+  strong_components,
+  dijkstra,
+  toposort,
+  astar,
+  bellman_ford,
 }
 
 # A diamond with a shortcut that costs more than the long way round.
@@ -35,8 +49,8 @@ expect diamond.neighbors(0) == [1, 2] & diamond.neighbors(3) == []
 expect diamond.in_degree(0) == 0 & diamond.in_degree(2) == 2 & diamond.in_degree(9) == 0
 # A graph has the nodes it is given, even with no edges, and grows to hold
 # an edge that names one past them.
-expect UnGraph.of_edges(3, []).node_count() == 3 &
-  DiGraph.of_edges(2, [(0, 3)]).node_count() == 4
+expect UnGraph.of_edges(3, []).node_count() == 3
+  & DiGraph.of_edges(2, [(0, 3)]).node_count() == 4
 expect bfs(diamond, 0) == [0, 1, 2, 3] & dfs(diamond, 0) == [0, 1, 2, 3]
 # Direction matters: nothing leaves the sink, and a node the graph does not
 # have reaches nothing.
@@ -47,13 +61,13 @@ expect (
 )
 expect dijkstra(diamond, 3).cost(0) == Error(Unreachable)
 # A source the graph does not have reaches nothing, itself included.
-expect dijkstra(diamond, 9).cost(9) == Error(Unreachable) &
-  dijkstra(diamond, 9).path(0) == Error(Unreachable)
+expect dijkstra(diamond, 9).cost(9) == Error(Unreachable)
+  & dijkstra(diamond, 9).path(0) == Error(Unreachable)
 # Turned round, the sink reaches everything and the source nothing, and
 # what came in goes out.
 expect bfs(diamond.reversed(), 3) == [3, 1, 2, 0] & bfs(diamond.reversed(), 0) == [0]
-expect diamond.reversed().in_degree(0) == 2 &
-  diamond.reversed().reversed().neighbors(0) == [1, 2]
+expect diamond.reversed().in_degree(0) == 2
+  & diamond.reversed().reversed().neighbors(0) == [1, 2]
 
 # Depth first goes to the end of the first edge before trying the second;
 # breadth first takes both before either's targets.
@@ -66,10 +80,10 @@ expect (
 # listed once.
 expect (
   line = UnGraph.of_edges(3, [(0, 1), (1, 2), (2, 2)])
-  line.edge_count() == 3 &
-    line.neighbors(1) == [0, 2] &
-    line.neighbors(2) == [1, 2] &
-    bfs(line, 2) == [2, 1, 0]
+  line.edge_count() == 3
+    & line.neighbors(1) == [0, 2]
+    & line.neighbors(2) == [1, 2]
+    & bfs(line, 2) == [2, 1, 0]
 )
 
 # A cycle ends the walk where it comes back round.
@@ -111,10 +125,10 @@ expect toposort(DiGraph.of_edges(8, [
 ])) == Ok([1, 2, 3, 4, 7, 6, 5, 0])
 
 # A* with no guess is Dijkstra's search, stopped at the goal.
-expect astar(diamond, 0, 3, |_| 0) == Ok({cost: 4, path: [0, 1, 2, 3]}) &
-  astar(diamond, 3, 0, |_| 0) == Error(Unreachable)
-expect astar(diamond, 2, 2, |_| 0) == Ok({cost: 0, path: [2]}) &
-  astar(diamond, 9, 0, |_| 0) == Error(Unreachable)
+expect astar(diamond, 0, 3, |_| 0) == Ok({cost: 4, path: [0, 1, 2, 3]})
+  & astar(diamond, 3, 0, |_| 0) == Error(Unreachable)
+expect astar(diamond, 2, 2, |_| 0) == Ok({cost: 0, path: [2]})
+  & astar(diamond, 9, 0, |_| 0) == Error(Unreachable)
 
 # Bellman-Ford takes negative weights, and rejects a cycle below zero.
 expect (
@@ -124,9 +138,8 @@ expect (
   bellman_ford(signed, 0) == Ok([Ok(0), Ok(3), Ok(5), Ok(0)])
 )
 expect bellman_ford(diamond, 0) == Ok([Ok(0), Ok(1), Ok(3), Ok(4)])
-expect bellman_ford(diamond, 2) ==
-  Ok([Error(Unreachable), Error(Unreachable), Ok(0), Ok(1)])
+expect bellman_ford(diamond, 2)
+  == Ok([Error(Unreachable), Error(Unreachable), Ok(0), Ok(1)])
 expect bellman_ford(diamond, 4) == Error(InvalidSource)
-expect bellman_ford(
-  DiGraph.of_weighted_edges(3, [(0, 1, 1), (1, 2, -2), (2, 1, 1)]), 0
-) == Error(NegativeCycle)
+expect bellman_ford(DiGraph.of_weighted_edges(3, [(0, 1, 1), (1, 2, -2), (2, 1, 1)]), 0)
+  == Error(NegativeCycle)

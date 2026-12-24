@@ -12,12 +12,10 @@ package {
 import square {start, step, color}
 import pixels {run!}
 
-main!(host) -> (
-  host.windows.open!("Square", 320, 240) is (
-    Ok(window) then run!(host.watchers, window, start, step, color) is (
-      Ok(_) then host.exit!(0)
-      Error(_) then host.exit!(1)
-    )
+main!(host) -> (host.windows.open!("Square", 320, 240) is (
+  Ok(window) then run!(host.watchers, window, start, step, color) is (
+    Ok(_) then host.exit!(0)
     Error(_) then host.exit!(1)
   )
-)
+  Error(_) then host.exit!(1)
+))

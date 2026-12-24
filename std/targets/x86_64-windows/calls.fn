@@ -8,8 +8,23 @@ import system {Opened.*, Stream.*, sleep!}
 import text {located, utf8_lossy}
 
 export {
-  Handle, input, output, errors, longest_read, longest_append, sleep!, outcome, opened,
-  is_passing, path, Access.*, flags, rights, open_error, read_error, write_error,
+  Handle,
+  input,
+  output,
+  errors,
+  longest_read,
+  longest_append,
+  sleep!,
+  outcome,
+  opened,
+  is_passing,
+  path,
+  Access.*,
+  flags,
+  rights,
+  open_error,
+  read_error,
+  write_error,
   close_error,
 }
 
@@ -79,15 +94,13 @@ Output : [Output(Stream)].(
 
 # How many bytes writing `pieces` in turn moves after `went` did: until one
 # does not go whole. An error is returned only where nothing went before it.
-pieces_written! : (w, List(List(U8)), Nat) => Nat where
-  w.write! : (w, List(U8)) => Nat
+pieces_written! : (w, List(List(U8)), Nat) => Nat where w.write! : (w, List(U8)) => Nat
 pieces_written!(_, [], went) -> went
-pieces_written!(output, [piece, *rest], went) -> (
-  piece_written!(output, rest, went, piece.size(), output.write!(piece))
-)
+pieces_written!(output, [piece, *rest], went) ->
+  (piece_written!(output, rest, went, piece.size(), output.write!(piece)))
 
-piece_written! : (w, List(List(U8)), Nat, Nat, Nat) => Nat where
-  w.write! : (w, List(U8)) => Nat
+piece_written! : (w, List(List(U8)), Nat, Nat, Nat) => Nat
+  where w.write! : (w, List(U8)) => Nat
 piece_written!(output, rest, went, len, answer) -> outcome(answer) is (
   Error(_) if went == 0 then answer
   Error(_) then went

@@ -41,25 +41,24 @@ Timestamp : [Timestamp(Int)].(
   since : (Timestamp, Timestamp) -> Duration
   since(Timestamp(later), Timestamp(earlier)) ->
     Duration.of_nanoseconds(later - earlier)
-  expect Timestamp.of_unix_seconds(5).since(Timestamp.of_unix_seconds(2)) ==
-    Duration.of_seconds(3)
-  expect Timestamp.of_unix_seconds(2).since(Timestamp.of_unix_seconds(5)) ==
-    Duration.of_seconds(-3)
+  expect Timestamp.of_unix_seconds(5).since(Timestamp.of_unix_seconds(2))
+    == Duration.of_seconds(3)
+  expect Timestamp.of_unix_seconds(2).since(Timestamp.of_unix_seconds(5))
+    == Duration.of_seconds(-3)
 
   # Returns the moment shifted by the given duration.
   #
   # A negative duration moves the moment back. The result never overflows.
   shift : (Timestamp, Duration) -> Timestamp
   shift(Timestamp(at), duration) -> Timestamp(at + duration.to_nanoseconds())
-  expect Timestamp.unix_epoch.shift(Duration.of_milliseconds(1500)) ==
-    Timestamp.of_unix_milliseconds(1500)
-  expect Timestamp.unix_epoch.shift(-Duration.of_seconds(1)) ==
-    Timestamp.of_unix_seconds(-1)
+  expect Timestamp.unix_epoch.shift(Duration.of_milliseconds(1500))
+    == Timestamp.of_unix_milliseconds(1500)
+  expect Timestamp.unix_epoch.shift(-Duration.of_seconds(1))
+    == Timestamp.of_unix_seconds(-1)
 
   expect Timestamp.unix_epoch.shift(Duration.zero) == Timestamp.unix_epoch
-  expect Timestamp.unix_epoch.shift(Duration.of_seconds(-3)).since(
-    Timestamp.unix_epoch
-  ) == Duration.of_seconds(-3)
+  expect Timestamp.unix_epoch.shift(Duration.of_seconds(-3)).since(Timestamp.unix_epoch)
+    == Duration.of_seconds(-3)
 
   # Returns how many nanoseconds the moment is after the epoch, exactly.
   #

@@ -12,7 +12,16 @@
 package {uses: {http: "../src/http"}}
 
 import http {
-  Request, Response, Method.*, serve!, bytes, text, json, not_found, with_header, param,
+  Request,
+  Response,
+  Method.*,
+  serve!,
+  bytes,
+  text,
+  json,
+  not_found,
+  with_header,
+  param,
   request_to,
 }
 import std {close_after!}
@@ -103,7 +112,8 @@ counted(counts, request) -> {
 # time.
 stats : Counts -> Str
 stats(counts) -> (
-  paths = counts.paths.to_list()
+  paths = counts.paths
+    .to_list()
     .sort_on(|(path, _)| path)
     .map(|(path, n)| "\"${path}\": ${n}")
     .join(", ")
@@ -117,5 +127,5 @@ expect (
   )
   stats(counts) == "{\"requests\": 2, \"paths\": {\"/\": 1, \"/stats\": 1}}"
 )
-expect greeted(request_to(Get, "/hello/ada?greeting=Good+day"), "ada").body ==
-  "Good day, ada!\n".to_utf8()
+expect greeted(request_to(Get, "/hello/ada?greeting=Good+day"), "ada").body
+  == "Good day, ada!\n".to_utf8()

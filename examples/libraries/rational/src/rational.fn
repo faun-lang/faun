@@ -213,45 +213,45 @@ third = Rational.of_parts(-2, -6)
 
 expect half + third == Rational.of_parts(5, 6) & half - third == Rational.of_parts(1, 6)
 expect half * third == Rational.of_parts(1, 6) & half / third == Rational.of_parts(3, 2)
-expect Rational.of_parts(6, -4).to_fraction() == "-3/2" &
-  Rational.of_parts(4, 2).to_fraction() == "2" &
-  Rational.zero.to_fraction() == "0"
-expect Rational.of_parts(3, 0) == Rational.zero &
-  Rational.zero.recip() == Rational.zero &
-  half / Rational.zero == Rational.zero
-expect third < half &
-  -half < third &
-  [half, third, Rational.one, -half].sort() == [-half, third, half, Rational.one]
-expect Rational.of_parts(2, 3).pow(-2) == Rational.of_parts(9, 4) &
-  half.pow(0) == Rational.one
-expect Rational.of_parts(-7, 2).floor() == -4 &
-  Rational.of_parts(-7, 2).ceil() == -3 &
-  Rational.of_parts(7, 2).floor() == 3
-expect Rational.of_parts(5, 2).round() == 2 &
-  Rational.of_parts(7, 2).round() == 4 &
-  Rational.of_parts(-5, 2).round() == -2
+expect Rational.of_parts(6, -4).to_fraction() == "-3/2"
+  & Rational.of_parts(4, 2).to_fraction() == "2"
+  & Rational.zero.to_fraction() == "0"
+expect Rational.of_parts(3, 0) == Rational.zero
+  & Rational.zero.recip() == Rational.zero
+  & half / Rational.zero == Rational.zero
+expect third < half
+  & -half < third
+  & [half, third, Rational.one, -half].sort() == [-half, third, half, Rational.one]
+expect Rational.of_parts(2, 3).pow(-2) == Rational.of_parts(9, 4)
+  & half.pow(0) == Rational.one
+expect Rational.of_parts(-7, 2).floor() == -4
+  & Rational.of_parts(-7, 2).ceil() == -3
+  & Rational.of_parts(7, 2).floor() == 3
+expect Rational.of_parts(5, 2).round() == 2
+  & Rational.of_parts(7, 2).round() == 4
+  & Rational.of_parts(-5, 2).round() == -2
 expect Rational.of_parts(8, 3).round() == 3 & Rational.of_parts(-8, 3).round() == -3
-expect Rational.from_str("3/-4") == Error(Malformed) &
-  Rational.from_str("-6/8") == Ok(Rational.of_parts(-3, 4))
-expect Rational.from_str("1.25") == Ok(Rational.of_parts(5, 4)) &
-  Rational.from_str("-0.5") == Ok(-half)
-expect Rational.from_str("7") == Ok(Rational.of_nat(7)) &
-  Rational.from_str("1/0") == Error(Malformed) &
-  Rational.from_str("1.") == Error(Malformed)
-expect Rational.of_parts(2, 3).to_fixed(3) == "0.667" &
-  Rational.of_parts(-1, 8).to_fixed(2) == "-0.12" &
-  Rational.of_parts(1, 40).to_fixed(3) == "0.025"
+expect Rational.from_str("3/-4") == Error(Malformed)
+  & Rational.from_str("-6/8") == Ok(Rational.of_parts(-3, 4))
+expect Rational.from_str("1.25") == Ok(Rational.of_parts(5, 4))
+  & Rational.from_str("-0.5") == Ok(-half)
+expect Rational.from_str("7") == Ok(Rational.of_nat(7))
+  & Rational.from_str("1/0") == Error(Malformed)
+  & Rational.from_str("1.") == Error(Malformed)
+expect Rational.of_parts(2, 3).to_fixed(3) == "0.667"
+  & Rational.of_parts(-1, 8).to_fixed(2) == "-0.12"
+  & Rational.of_parts(1, 40).to_fixed(3) == "0.025"
 expect Rational.of_parts(22, 7).to_fixed(0) == "3"
-expect Rational.of_parts(415, 93).to_continued() == [4, 2, 6, 7] &
-  Rational.of_continued([4, 2, 6, 7]) == Rational.of_parts(415, 93)
-expect Rational.of_parts(-7, 3).to_continued() == [-3, 1, 2] &
-  Rational.of_continued([]) == Rational.zero
+expect Rational.of_parts(415, 93).to_continued() == [4, 2, 6, 7]
+  & Rational.of_continued([4, 2, 6, 7]) == Rational.of_parts(415, 93)
+expect Rational.of_parts(-7, 3).to_continued() == [-3, 1, 2]
+  & Rational.of_continued([]) == Rational.zero
 # Python: Fraction('3.141592653589793').limit_denominator(1000) is 355/113.
-expect Rational.from_str("3.141592653589793").map(.limit_den(1000)) ==
-  Ok(Rational.of_parts(355, 113))
-expect Rational.from_str("3.141592653589793").map(.limit_den(100)) ==
-  Ok(Rational.of_parts(311, 99))
-expect Rational.of_parts(1, 3).limit_den(10) == Rational.of_parts(1, 3) &
-  Rational.of_parts(5, 4).limit_den(1) == Rational.one
-expect Map.of_list([(half, "half"), (third, "third")]).get(Rational.of_parts(2, 4)) ==
-  Ok("half")
+expect Rational.from_str("3.141592653589793").map(.limit_den(1000))
+  == Ok(Rational.of_parts(355, 113))
+expect Rational.from_str("3.141592653589793").map(.limit_den(100))
+  == Ok(Rational.of_parts(311, 99))
+expect Rational.of_parts(1, 3).limit_den(10) == Rational.of_parts(1, 3)
+  & Rational.of_parts(5, 4).limit_den(1) == Rational.one
+expect Map.of_list([(half, "half"), (third, "third")]).get(Rational.of_parts(2, 4))
+  == Ok("half")

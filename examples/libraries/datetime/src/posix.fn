@@ -5,7 +5,11 @@
 # from -167 to 167 hours.
 
 import days {
-  days_from_civil, civil_from_days, is_leap, month_length, weekday_number,
+  days_from_civil,
+  civil_from_days,
+  is_leap,
+  month_length,
+  weekday_number,
   seconds_per_day,
 }
 import text {digits, some_digits, ascii}
@@ -77,9 +81,9 @@ read_posix(bytes) -> (
   std = {offset: west.neg(), dst: False, abbreviation: std_name}
   read_name(after_std) is Ok((dst_name, after_dst_name))
     else return Ok(({std, dst: NoDst}, after_std))
-  (dst_west, after_dst) = read_hms(
-    after_dst_name, 24
-  ).ok_or((west - 3600, after_dst_name))
+  (dst_west, after_dst) = read_hms(after_dst_name, 24).ok_or((
+    west - 3600, after_dst_name
+  ))
   summer = {offset: dst_west.neg(), dst: True, abbreviation: dst_name}
   ((start, end), rest) = read_rules(after_dst)?
   Ok(({std, dst: Dst(summer, start, end)}, rest))
@@ -136,11 +140,13 @@ read_rules([',', *rest]) -> (
   (end, after_end) = read_rule(after_comma)?
   Ok(((start, end), after_end))
 )
-read_rules(bytes) ->
-  Ok(((
+read_rules(bytes) -> Ok((
+  (
     {day: Week(3, 2, 0), time: 7200},
     {day: Week(11, 1, 0), time: 7200},
-  ), bytes))
+  ),
+  bytes,
+))
 
 # A day, then a time of day after a `/`, two in the morning where none is
 # written.

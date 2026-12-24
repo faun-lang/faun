@@ -43,9 +43,7 @@ main!(host) -> (
 
 first! : (Result(OutputFile, IoError), Files) => U8
 first!(Error(_), _) -> 1
-first!(Ok(a), files) -> (
-  second!(files.open_output!("b.tmp", Overwrite), a)
-)
+first!(Ok(a), files) -> (second!(files.open_output!("b.tmp", Overwrite), a))
 
 second! : (Result(OutputFile, IoError), OutputFile) => U8
 second!(Error(_), a) -> (

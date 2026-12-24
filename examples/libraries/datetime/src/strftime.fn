@@ -171,8 +171,8 @@ unix_seconds : (Fields, Str) -> Result(Str, FormatError)
 unix_seconds(
   {date: OnDate(y, m, d), time: AtTime(h, mi, s, _), zone: InZone(offset, _, _)}, _
 ) -> (
-  local = days_from_civil(y, m, d) * seconds_per_day +
-    Int.of_nat(h * 3600 + mi * 60 + s)
+  local = days_from_civil(y, m, d) * seconds_per_day
+    + Int.of_nat(h * 3600 + mi * 60 + s)
   Ok((local - offset).inspect())
 )
 unix_seconds(_, name) -> Error(MissingField(name))
@@ -244,14 +244,14 @@ sample = {
   zone: InZone(-14400, "EDT", "America/Toronto"),
 }
 
-expect strftime(sample, "%Y-%m-%d %H:%M:%S.%f %z %Z") ==
-  Ok("2024-07-04 09:05:07.12 -0400 EDT")
-expect strftime(sample, "%a %A %b %B %j %u %w %e") ==
-  Ok("Thu Thursday Jul July 186 4 4  4")
-expect strftime(sample, "%-d/%-m %I%p %:z %Q %%") ==
-  Ok("4/7 09AM -04:00 America/Toronto %")
-expect strftime(sample, "%^a %_H %F %T %s") ==
-  Ok("THU  9 2024-07-04 09:05:07 1720098307")
+expect strftime(sample, "%Y-%m-%d %H:%M:%S.%f %z %Z")
+  == Ok("2024-07-04 09:05:07.12 -0400 EDT")
+expect strftime(sample, "%a %A %b %B %j %u %w %e")
+  == Ok("Thu Thursday Jul July 186 4 4  4")
+expect strftime(sample, "%-d/%-m %I%p %:z %Q %%")
+  == Ok("4/7 09AM -04:00 America/Toronto %")
+expect strftime(sample, "%^a %_H %F %T %s")
+  == Ok("THU  9 2024-07-04 09:05:07 1720098307")
 expect strftime(sample, "%G-W%V") == Ok("2024-W27")
 expect strftime({zone: NoZone, *sample}, "%z") == Error(MissingField("%z"))
 expect strftime(sample, "%E") == Error(UnknownDirective("%E"))

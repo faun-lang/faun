@@ -154,9 +154,7 @@ Pull : [Floating, Up, Down]
 Input : [Input({port: U32, number: U32, line: U32})].(
   # Returns whether the input is high.
   is_high! : Input => Bool
-  is_high!(Input(pin)) -> (
-    peek32!(pin.port + port_levels).and(bit(pin.number)) != 0
-  )
+  is_high!(Input(pin)) -> (peek32!(pin.port + port_levels).and(bit(pin.number)) != 0)
 )
 
 # A pin configured for writing.
@@ -246,9 +244,7 @@ pause!(milliseconds) -> (
 
 ticks! : U32 => {}
 ticks!(0) -> {}
-ticks!(left) -> (
-  ticks!(left - ticked!({}))
-)
+ticks!(left) -> (ticks!(left - ticked!({})))
 
 # The interrupt is marked as dealt with before the lines are read, so a
 # change after they are read is pending when the processor next sleeps.
@@ -268,9 +264,8 @@ finish!(_, _, _, Ready(line, value)) -> (
   poke32!(line_changed, line)
   value
 )
-finish!(sources, soonest, elapsed, Waiting) -> (
-  ready!(sources, soonest, elapsed + ticked!({}))
-)
+finish!(sources, soonest, elapsed, Waiting) ->
+  (ready!(sources, soonest, elapsed + ticked!({})))
 
 # The first time in the sources, found once rather than at every tick.
 soonest : List(Source(c)) -> U32
@@ -311,22 +306,18 @@ start_lines!(_) -> (
 
 # The top bit of a status is set while what was written takes effect.
 settled! : U32 => {}
-settled!(status) -> (
-  if peek8!(status) >= 128 then settled!(status) else {}
-)
+settled!(status) -> (if peek8!(status) >= 128 then settled!(status) else {})
 
 # Four bits say what a line is ready for, and three is a change either way.
 sense! : (U32, U32) => {}
-sense!(register, place) -> (
-  poke32!(register, peek32!(register).or(U32.wrap(3).shift_left(place.to_nat())))
-)
+sense!(register, place) ->
+  (poke32!(register, peek32!(register).or(U32.wrap(3).shift_left(place.to_nat()))))
 
 # Half a byte says which device a pin is for, and none is the interrupt
 # controller.
 route! : (U32, U32) => {}
-route!(register, half) -> (
-  poke8!(register, peek8!(register).and(if half == 0 then 0xF0 else 0x0F))
-)
+route!(register, half) ->
+  (poke8!(register, peek8!(register).and(if half == 0 then 0xF0 else 0x0F)))
 
 pulled_to : Pull -> U32
 pulled_to(Up) -> output_set

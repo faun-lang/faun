@@ -1,5 +1,6 @@
 # A fold over a list nothing reads, left until claims were placed: the
 # call given the list went, and the list with it, still claimed.
+
 package {}
 
 main!(host) -> (
@@ -10,7 +11,8 @@ main!(host) -> (
       0 then 0
       65534 then 0
       m340 then 0
-    )) else 0
+    ))
+    else 0
   )
   host.exit!(0)
 )

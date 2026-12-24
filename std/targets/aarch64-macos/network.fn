@@ -6,8 +6,19 @@
 # `Error(WouldWait)` instead.
 
 import shared.types {
-  Chunk, Address, Datagram, Change, Instant.*, CloseError, BindError, AcceptError,
-  ConnectError, ReceiveError, SendError, LinesError, WatchError,
+  Chunk,
+  Address,
+  Datagram,
+  Change,
+  Instant.*,
+  CloseError,
+  BindError,
+  AcceptError,
+  ConnectError,
+  ReceiveError,
+  SendError,
+  LinesError,
+  WatchError,
 }
 import shared.streams {filled, write_everything!, write_every_piece!}
 import shared.lines {
@@ -48,9 +59,22 @@ import calls {
 }
 
 export {
-  Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream,
-  NonblockingTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket,
-  Watchers.*, Watcher.*, StopRequests.*, WatchedStopRequests, received, sent,
+  Listeners.*,
+  TcpListener,
+  WatchedTcpListener,
+  Connections.*,
+  TcpStream,
+  NonblockingTcpStream,
+  WatchedTcpStream,
+  Datagrams.*,
+  UdpSocket,
+  WatchedUdpSocket,
+  Watchers.*,
+  Watcher.*,
+  StopRequests.*,
+  WatchedStopRequests,
+  received,
+  sent,
 }
 
 # The capability to listen for TCP connections.
@@ -304,16 +328,15 @@ TcpStream : [TcpStream(Handle)].(
   #
   # Returns `Error(InvalidUtf8)` for invalid text, `Error(Reading(error))` for a
   # read failure or `Error(Writing(error))` for a write failure.
-  map_lines! : (TcpStream, w, Str -> Str) =>
-    Result({}, LinesError(ReceiveError, f)) where
-      w.write! : (w, List(U8)) => Result({}, f)
+  map_lines! : (TcpStream, w, Str -> Str) => Result({}, LinesError(ReceiveError, f))
+    where w.write! : (w, List(U8)) => Result({}, f)
   map_lines!(stream, output, step) -> map_every_line!(stream, output, step)
 
   # Writes zero or more lines for each input line, in order, with a newline
   # after each output line. Handles buffering and errors as `map_lines!` does.
-  flat_map_lines! : (TcpStream, w, Str -> List(Str)) =>
-    Result({}, LinesError(ReceiveError, f)) where
-      w.write! : (w, List(U8)) => Result({}, f)
+  flat_map_lines! :
+    (TcpStream, w, Str -> List(Str)) => Result({}, LinesError(ReceiveError, f))
+      where w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(stream, output, step) -> flat_map_every_line!(stream, output, step)
 
   # Tells the peer that nothing more will be written, as the end of its reads.

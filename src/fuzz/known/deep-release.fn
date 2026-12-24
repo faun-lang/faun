@@ -7,6 +7,7 @@
 # Seeds 3, 75, 143, 157 and 195 build such trees hundreds of nodes deep a
 # unit of size.
 # fails: Exhausted on wasm32-wasi: status 3
+
 package {}
 
 T0 : [A0, B0(Nat, T0), C0(T0, T0)].(

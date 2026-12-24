@@ -43,6 +43,6 @@ grouped(sorted, node, left) -> (
 
 # Every listed edge as `(source, target, weight)`.
 arcs : List(List(Edge(e))) -> List((Nat, Nat, e))
-arcs(adjacency) -> adjacency.with_index().flat_map(|(source, edges)|
-  edges.map(|edge| (source, edge.target, edge.weight))
-)
+arcs(adjacency) -> adjacency
+  .with_index()
+  .flat_map(|(source, edges)| edges.map(|edge| (source, edge.target, edge.weight)))

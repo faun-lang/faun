@@ -54,7 +54,7 @@ main!(host) -> (
   host.println!("${weigh(n, z, n, z, n, z, n, z, n, z, n, z, n, z, n, z, n, z, n)}")
   host.println!("${weigh(n, n, z, n, z, n, z, n, z, n, z, n, z, n, z, n, z, n, z)}")
   host.println!(
-    "${[].find_index(|x| n == 3).ok_or(0)} ${[n].drop(1).find_index(|x| x == 3).ok_or(0)}",
+    "${[].find_index(|x| n == 3).ok_or(0)} ${[n].drop(1).find_index(|x| x == 3).ok_or(0)}"
   )
   list = [z, n, z]
   host.println!("${list} ${list.size()} ${list.get(2).ok_or(9)} ${list == [0, n, 0]}")

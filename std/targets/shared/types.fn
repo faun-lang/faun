@@ -1,11 +1,38 @@
 # The types every target shares, and what they mean.
 
 export {
-  Bytes, Chunk, OutputMode.*, EditMode.*, Entry, Kind, Info, IoError, OpenError,
-  ListError, InspectError, ReadError, LinesError, WriteError, CloseError, EntropyError,
-  Instant.*, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError,
-  ReceiveError, SendError, WatchError, Change, WindowEvent.*, PresentError, sockaddr,
-  address_at, dbg_hidden,
+  Bytes,
+  Chunk,
+  OutputMode.*,
+  EditMode.*,
+  Entry,
+  Kind,
+  Info,
+  IoError,
+  OpenError,
+  ListError,
+  InspectError,
+  ReadError,
+  LinesError,
+  WriteError,
+  CloseError,
+  EntropyError,
+  Instant.*,
+  Ip.*,
+  Address,
+  Datagram,
+  BindError,
+  AcceptError,
+  ConnectError,
+  ReceiveError,
+  SendError,
+  WatchError,
+  Change,
+  WindowEvent.*,
+  PresentError,
+  sockaddr,
+  address_at,
+  dbg_hidden,
 }
 
 # A sequence of bytes.
@@ -102,10 +129,10 @@ Instant : [Instant(U64)].(
   since(Instant(later), Instant(earlier)) ->
     Duration.of_nanoseconds(Int.of_nat(later.to_nat()) - Int.of_nat(earlier.to_nat()))
 
-  expect Instant(U64.wrap(5000)).since(Instant(U64.wrap(2000))) ==
-    Duration.of_microseconds(3)
-  expect Instant(U64.wrap(2000)).since(Instant(U64.wrap(5000))) ==
-    Duration.of_microseconds(-3)
+  expect Instant(U64.wrap(5000)).since(Instant(U64.wrap(2000)))
+    == Duration.of_microseconds(3)
+  expect Instant(U64.wrap(2000)).since(Instant(U64.wrap(5000)))
+    == Duration.of_microseconds(-3)
 
   # Returns the instant shifted by the given duration.
   #
@@ -122,8 +149,8 @@ Instant : [Instant(U64)].(
   expect Instant(U64.wrap(5)).shift(-Duration.of_nanoseconds(3)) == Instant(U64.wrap(2))
   expect Instant(U64.wrap(5)).shift(Duration.zero) == Instant(U64.wrap(5))
   expect Instant(U64.wrap(5)).shift(Duration.of_nanoseconds(-9)) == Instant(U64.zero)
-  expect Instant(U64.wrap(5)).shift(Duration.of_seconds(Int.of_nat(10.pow(12)))) ==
-    Instant(U64.wrap(18446744073709551615))
+  expect Instant(U64.wrap(5)).shift(Duration.of_seconds(Int.of_nat(10.pow(12))))
+    == Instant(U64.wrap(18446744073709551615))
 )
 
 # `nanoseconds` as an `Instant` holds it, kept to the moments one can hold.
@@ -175,13 +202,13 @@ Ip : [V4(U32), V6(U64, U64)].(
 # The four parts `parts` write, after `word` holds `count` of them.
 v4 : (List(Str), U32, Nat) -> Result(Ip, [Malformed])
 v4([], word, 4) -> Ok(V4(word))
-v4([part, *rest], word, count)
-  if count < 4 then v4_part(rest, word, count, Nat.from_str(part))
+v4([part, *rest], word, count) if count < 4 then
+  v4_part(rest, word, count, Nat.from_str(part))
 v4(_, _, _) -> Error(Malformed)
 
 v4_part : (List(Str), U32, Nat, Result(Nat, [Malformed])) -> Result(Ip, [Malformed])
-v4_part(rest, word, count, Ok(byte))
-  if byte < 256 then v4(rest, (word << 8) | U32.wrap(byte), count + 1)
+v4_part(rest, word, count, Ok(byte)) if byte < 256 then
+  v4(rest, (word << 8) | U32.wrap(byte), count + 1)
 v4_part(_, _, _, _) -> Error(Malformed)
 
 # Sixteen bits in hexadecimal, without leading zeros.
@@ -212,8 +239,8 @@ sockaddr({ip: V6(high, low), port}) -> (
   (hi, lo) = port.to_be_bytes()
   [10, 0, hi, lo, 0, 0, 0, 0, *ipv6_half(high), *ipv6_half(low), 0, 0, 0, 0]
 )
-expect sockaddr({ip: Ip.loopback, port: 8080}) ==
-  [2, 0, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+expect sockaddr({ip: Ip.loopback, port: 8080})
+  == [2, 0, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
 expect sockaddr({ip: V6(0x20010db800000000, 1), port: 443}) == [
   10, 0, 1, 187, 0, 0, 0, 0, 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,
   0, 0,
@@ -233,10 +260,10 @@ address_at(bytes, IsV6) -> {
   ip: V6(U64.wrap(big_endian(bytes, 8, 8)), U64.wrap(big_endian(bytes, 16, 8))),
   port: U16.wrap(big_endian(bytes, 2, 2)),
 }
-expect address_at(sockaddr({ip: Ip.loopback, port: 8080}), IsV4) ==
-  {ip: Ip.loopback, port: 8080}
-expect address_at(sockaddr({ip: V6(0x20010db800000000, 1), port: 443}), IsV6) ==
-  {ip: V6(0x20010db800000000, 1), port: 443}
+expect address_at(sockaddr({ip: Ip.loopback, port: 8080}), IsV4)
+  == {ip: Ip.loopback, port: 8080}
+expect address_at(sockaddr({ip: V6(0x20010db800000000, 1), port: 443}), IsV6)
+  == {ip: V6(0x20010db800000000, 1), port: 443}
 
 big_endian : (List(U8), Nat, Nat) -> Nat
 big_endian(bytes, at, count) ->

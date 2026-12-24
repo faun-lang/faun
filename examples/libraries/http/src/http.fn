@@ -15,8 +15,25 @@ import std.host {Host, Address, TcpListener, WatchedTcpStream, BindError, WatchE
 import poller {Poller, Accept, Receive, Send, StopRequest, Event.*, Next.*}
 
 export {
-  Request, Response, Method.*, Parsed.*, parse, encode, keeps_alive, header, param,
-  form, request_to, serve!, bytes, text, html, json, not_found, redirect, with_header,
+  Request,
+  Response,
+  Method.*,
+  Parsed.*,
+  parse,
+  encode,
+  keeps_alive,
+  header,
+  param,
+  form,
+  request_to,
+  serve!,
+  bytes,
+  text,
+  html,
+  json,
+  not_found,
+  redirect,
+  with_header,
 }
 
 # A request: `GET /users/42?tab=posts`, its headers by lowercase name and
@@ -110,9 +127,9 @@ end_of_head(bytes, at)
   if at + 4 > bytes.size() then 0
   if at > 65536 then 0
   if bytes.get(at) != Ok(13) then end_of_head(bytes, at + 1)
-  if bytes.get(at + 1) == Ok(10) &
-    bytes.get(at + 2) == Ok(13) &
-    bytes.get(at + 3) == Ok(10) then at
+  if bytes.get(at + 1) == Ok(10)
+    & bytes.get(at + 2) == Ok(13)
+    & bytes.get(at + 3) == Ok(10) then at
   else end_of_head(bytes, at + 1)
 
 head_at : (List(U8), Nat) -> Parsed
@@ -177,9 +194,8 @@ started(_, _, _, _, _) -> Malformed
 
 # The headers from `from`, each `name: value` on its own line, to `at`.
 headed : (List(U8), Nat, Nat, Request) -> Parsed
-headed(bytes, at, from, request)
-  if from >= at then
-    with_body(bytes.drop(at + 4), with_headers(request, request.headers.reverse()))
+headed(bytes, at, from, request) if from >= at then
+  with_body(bytes.drop(at + 4), with_headers(request, request.headers.reverse()))
 headed(bytes, at, from, request) -> (
   end = line_from(bytes, from, at)
   colon = index_of(bytes, 58, from, end)
@@ -327,7 +343,8 @@ sized(rest, request, Ok(length), _)
 
 # The value of the first header named `name`, in lowercase.
 header : (Request, Str) -> Result(Str, [Missing])
-header(request, name) -> request.headers.find(|(key, _)| key == name)
+header(request, name) -> request.headers
+  .find(|(key, _)| key == name)
   .map(|(_, value)| value)
   .set_error(Missing)
 
@@ -372,7 +389,8 @@ encoded_head : (Response, Bool) -> List(U8)
 encoded_head(response, alive) -> (
   head = status_line(response.status)
   headed = response.headers.fold(head, |bytes, (name, value)|
-    bytes.concat(name.to_utf8())
+    bytes
+      .concat(name.to_utf8())
       .concat(separator)
       .concat(value.to_utf8())
       .concat(line_end)
@@ -481,7 +499,8 @@ expect (
 )
 expect encode(
   {status: 200, headers: [("Content-Type", "text/plain")], body: "hi".to_utf8()}, True
-) == "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi".to_utf8()
+)
+  == "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi".to_utf8()
 
 # How many bytes the first read of a request asks for, which few heads are
 # longer than, and how many each read after it does.
@@ -529,9 +548,9 @@ started! : (
 started!(host, Ok(bound), Ok(poller), app, route!) -> poller.watch!(bound) is (
   (watching, Ok(listener)) then loop!(
     Running(
-      watching.add!(Accept(listener, Listening)).add!(StopRequest(
-        host.stop_requests, Stopping
-      )),
+      watching
+        .add!(Accept(listener, Listening))
+        .add!(StopRequest(host.stop_requests, Stopping)),
       app,
     ),
     route!,
@@ -628,11 +647,12 @@ kept : List(U8) -> List(U8)
 kept([]) -> []
 kept(bytes) -> bytes
 
-expect located("/users/42%20x/?tab=posts&q=a+b%21&flag") ==
-  ("/users/42 x/", ["users", "42 x"], [("tab", "posts"), ("q", "a b!"), ("flag", "")])
+expect located("/users/42%20x/?tab=posts&q=a+b%21&flag") == (
+  "/users/42 x/", ["users", "42 x"], [("tab", "posts"), ("q", "a b!"), ("flag", "")]
+)
 expect located("/") == ("/", [], [])
-expect located("/?q=a?b=c&&=x&flag&empty=") ==
-  ("/", [], [("q", "a?b=c"), ("", "x"), ("flag", ""), ("empty", "")])
+expect located("/?q=a?b=c&&=x&flag&empty=")
+  == ("/", [], [("q", "a?b=c"), ("", "x"), ("flag", ""), ("empty", "")])
 expect located("/%3F?x%3Dy=%26") == ("/?", ["?"], [("x=y", "&")])
 expect decoded("100%", False) == "100%"
 expect request_to(Get, "/users/42?tab=posts").segments == ["users", "42"]

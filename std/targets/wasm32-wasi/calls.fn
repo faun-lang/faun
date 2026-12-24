@@ -7,8 +7,23 @@ import shared.types {
 import system {Handle.*, Stream.*, sleep!}
 
 export {
-  Handle, input, output, errors, longest_read, longest_append, sleep!, outcome, opened,
-  is_passing, path, Access.*, flags, rights, open_error, read_error, write_error,
+  Handle,
+  input,
+  output,
+  errors,
+  longest_read,
+  longest_append,
+  sleep!,
+  outcome,
+  opened,
+  is_passing,
+  path,
+  Access.*,
+  flags,
+  rights,
+  open_error,
+  read_error,
+  write_error,
   close_error,
 }
 

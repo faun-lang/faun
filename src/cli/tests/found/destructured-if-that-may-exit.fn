@@ -1,5 +1,6 @@
 # The type of the `if` was that of its first branch, which has no values: "a
 # binding's pattern cannot be unpacked".
+
 package {}
 
 main!(host) -> (

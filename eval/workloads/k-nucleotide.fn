@@ -33,7 +33,9 @@ letter(bits) -> bits is (
 
 # The bases of the sequence named `>THREE`.
 third : List(Str) -> List(U64)
-third(lines) -> lines.drop_while(|line| !line.starts_with(">THREE")).drop(1)
+third(lines) -> lines
+  .drop_while(|line| !line.starts_with(">THREE"))
+  .drop(1)
   .flat_map(.to_utf8().map(code))
 
 # How often each run of `k` bases occurs in `codes`, each run keyed by its

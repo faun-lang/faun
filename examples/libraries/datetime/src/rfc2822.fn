@@ -19,8 +19,8 @@ to_rfc9110 : Timestamp -> Str
 to_rfc9110(timestamp) -> Zoned.new(timestamp, TimeZone.utc)
   .map(.format("%a, %d %b %Y %H:%M:%S GMT").ok_or(""))
   .ok_or("")
-expect to_rfc9110(Timestamp.of_unix_seconds(784111777)) ==
-  "Sun, 06 Nov 1994 08:49:37 GMT"
+expect to_rfc9110(Timestamp.of_unix_seconds(784111777))
+  == "Sun, 06 Nov 1994 08:49:37 GMT"
 
 # The moment an RFC 2822 date writes, in a zone fixed at its offset: an
 # optional weekday, which must be the date's, a day of one or two digits,
@@ -36,32 +36,33 @@ parse_rfc2822(text) -> (
   )
   rest is [day_text, month_text, year_text, clock, zone] else return Error(Malformed)
   day = whole(day_text, 2)?
-  month = month_names.find_index(|name|
-    ascii(name.to_utf8().keep(3)) == month_text
-  ).set_error(Malformed)?
+  month = month_names
+    .find_index(|name| ascii(name.to_utf8().keep(3)) == month_text)
+    .set_error(Malformed)?
   year = whole(year_text, 4)?
   year_text.size() == 4 else return Error(Malformed)
   time = clock_of(clock)?
   offset = zone_offset(zone)?
   date = Date.new(Int.of_nat(year), month + 1, day)?
   short = ascii(
-    weekday_names.get(date.weekday().to_monday_zero_offset())
+    weekday_names
+      .get(date.weekday().to_monday_zero_offset())
       .ok_or("")
       .to_utf8()
-      .keep(3),
+      .keep(3)
   )
   if named_day is Ok(name) & name != short return Error(Malformed)
   DateTime.of_parts(date, time).to_zoned(TimeZone.fixed(offset))
 )
-expect parse_rfc2822("Thu, 4 Jul 2024 09:05:07 -0400").map(Zoned.to_rfc9557) ==
-  Ok("2024-07-04T09:05:07-04:00[-04:00]")
-expect parse_rfc2822("Sun, 06 Nov 1994 08:49:37 GMT").map(Zoned.timestamp) ==
-  Ok(Timestamp.of_unix_seconds(784111777))
-expect parse_rfc2822("6 Nov 1994 08:49 PST").map(Zoned.to_rfc9557) ==
-  Ok("1994-11-06T08:49:00-08:00[-08:00]")
+expect parse_rfc2822("Thu, 4 Jul 2024 09:05:07 -0400").map(Zoned.to_rfc9557)
+  == Ok("2024-07-04T09:05:07-04:00[-04:00]")
+expect parse_rfc2822("Sun, 06 Nov 1994 08:49:37 GMT").map(Zoned.timestamp)
+  == Ok(Timestamp.of_unix_seconds(784111777))
+expect parse_rfc2822("6 Nov 1994 08:49 PST").map(Zoned.to_rfc9557)
+  == Ok("1994-11-06T08:49:00-08:00[-08:00]")
 expect parse_rfc2822("Mon, 06 Nov 1994 08:49:37 GMT") == Error(Malformed)
-expect parse_rfc2822("Thu, 4 Jul 2024 09:05:07 -0400").map(to_rfc2822) ==
-  Ok("Thu, 04 Jul 2024 09:05:07 -0400")
+expect parse_rfc2822("Thu, 4 Jul 2024 09:05:07 -0400").map(to_rfc2822)
+  == Ok("Thu, 04 Jul 2024 09:05:07 -0400")
 
 # A number of one digit or up to `most`, and nothing else.
 whole : (Str, Nat) -> Result(Nat, [Malformed])
@@ -72,13 +73,13 @@ whole(text, most) -> (
 )
 
 clock_of : Str -> Result(Time, [Malformed, OutOfRange])
-clock_of(text) -> text.split(":").try_map(|part|
-  (part.size() == 2).select(whole(part, 2), Error(Malformed))
-)? is (
-  [h, m] then Time.new(h, m, 0, 0)
-  [h, m, s] then Time.new(h, m, s.min(59), 0)
-  _ then Error(Malformed)
-)
+clock_of(text) -> text
+  .split(":")
+  .try_map(|part| (part.size() == 2).select(whole(part, 2), Error(Malformed)))? is (
+    [h, m] then Time.new(h, m, 0, 0)
+    [h, m, s] then Time.new(h, m, s.min(59), 0)
+    _ then Error(Malformed)
+  )
 
 zone_offset : Str -> Result(Offset, [Malformed, OutOfRange])
 zone_offset("UT" | "GMT" | "Z") -> Ok(Offset.utc)

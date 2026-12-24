@@ -187,8 +187,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   keep_if : (List(a), a -> Bool) -> List(a)
   keep_if([], _) -> []
   keep_if([head, *tail], test)
-    if test(head) then [head, *keep_if(tail, test)]
-    else keep_if(tail, test)
+    if test(head) then [head, *keep_if(tail, test)] else keep_if(tail, test)
   expect [1, 2, 3, 4].keep_if(|n| n % 2 == 0) == [2, 4]
   expect [1, 3].keep_if(|n| n % 2 == 0) == []
   expect [1, 2, 5, 1].keep_if(|n| n < 3) == [1, 2, 1]
@@ -324,9 +323,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   #
   # An empty list gives the type's `empty`. Strings and lists are joined alike,
   # by their `concat`.
-  join : (List(a), a) -> a where
-    a.empty : a &
-    a.concat : (a, a) -> a
+  join : (List(a), a) -> a where a.empty : a & a.concat : (a, a) -> a
   join(pieces, separator) -> join_into(pieces, a.empty, separator, False)
   expect ["a", "b", "c"].join(", ") == "a, b, c"
   expect [[1], [2]].join([0]) == [1, 0, 2]
@@ -531,10 +528,10 @@ List(a) : [Nil, Cons(a, List(a))].(
     next = f(state, head)?
     try_fold(tail, next, f)
   )
-  expect ["1", "2"].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n)) ==
-    Ok(3)
-  expect ["1", "x"].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n)) ==
-    Error(Malformed)
+  expect ["1", "2"].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n))
+    == Ok(3)
+  expect ["1", "x"].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n))
+    == Error(Malformed)
   expect [].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n)) == Ok(0)
 
   # Combines the elements from right to left, starting from an initial value.
@@ -568,9 +565,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # Returns the sum of the elements.
   #
   # An empty list gives the type's `zero`.
-  sum : List(a) -> a where
-    a.zero : a &
-    a.add : (a, a) -> a
+  sum : List(a) -> a where a.zero : a & a.add : (a, a) -> a
   sum(values) -> values.fold(a.zero, |total, value| total + value)
   expect [1, 2, 3].sum() == 6
   expect [].sum() == 0
@@ -690,8 +685,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   sort_on : (List(a), a -> k) -> List(a) where Ordered(k)
   sort_on(values, key) -> merge_sort(values, key)
   expect ["kiwi", "fig", "banana"].sort_on(.size()) == ["fig", "kiwi", "banana"]
-  expect [(2, "b"), (1, "x"), (2, "a")].sort_on(|(key, _)| key) ==
-    [(1, "x"), (2, "b"), (2, "a")]
+  expect [(2, "b"), (1, "x"), (2, "a")].sort_on(|(key, _)| key)
+    == [(1, "x"), (2, "b"), (2, "a")]
 
   # Uses binary search to find the first index where the test fails.
   #
@@ -723,9 +718,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Returns the hasher after feeding it the list's length as a `U64` and
   # then each element in order.
-  hash_into : (List(a), h) -> h where
-    Hasher(h) &
-    a.hash_into : (a, h) -> h
+  hash_into : (List(a), h) -> h where Hasher(h) & a.hash_into : (a, h) -> h
   hash_into(xs, hasher) ->
     fold(xs, hasher.write_u64(U64.wrap(size(xs))), |fed, item| item.hash_into(fed))
 
@@ -737,8 +730,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [].inspect() == "[]"
 )
 
-join_into : (List(a), a, a, Bool) -> a where
-  a.concat : (a, a) -> a
+join_into : (List(a), a, a, Bool) -> a where a.concat : (a, a) -> a
 join_into([], joined, _, _) -> joined
 join_into([piece, *rest], joined, separator, True) ->
   join_into(rest, joined.concat(separator).concat(piece), separator, True)
@@ -773,8 +765,8 @@ fold_back([head, *tail], state, f) -> fold_back(tail, f(head, state), f)
 
 blocks_from :
   (List(a), Nat, List(List(a))) -> {complete: List(List(a)), remainder: List(a)}
-blocks_from(values, size, complete)
-  if values.size() < size then {complete, remainder: values}
+blocks_from(values, size, complete) if values.size() < size then
+  {complete, remainder: values}
 blocks_from(values, size, complete) ->
   blocks_from(values.drop(size), size, complete.append(values.keep(size)))
 
@@ -801,8 +793,7 @@ bisect_between(values, test, low, high) -> (
 find_index_from : (List(a), a -> Bool, Nat) -> Result(Nat, [NotFound])
 find_index_from([], _, _) -> Error(NotFound)
 find_index_from([head, *tail], test, at)
-  if test(head) then Ok(at)
-  else find_index_from(tail, test, at + 1)
+  if test(head) then Ok(at) else find_index_from(tail, test, at + 1)
 
 keep_into : (List(a), Nat, List(a)) -> List(a)
 keep_into([head, *tail], Succ(count), built) -> keep_into(tail, count, [head, *built])
@@ -877,14 +868,14 @@ repeat_onto : (a, Nat, List(a)) -> List(a)
 repeat_onto(_, 0, built) -> built
 repeat_onto(value, Succ(count), built) -> repeat_onto(value, count, [value, *built])
 
-expect ["a"].join(", ") == "a" &
-  ["", ""].join("-") == "-" &
-  ["x"].drop(1).join("-") == "" &
-  [[1], [], [2]].join([0]) == [1, 0, 0, 2]
+expect ["a"].join(", ") == "a"
+  & ["", ""].join("-") == "-"
+  & ["x"].drop(1).join("-") == ""
+  & [[1], [], [2]].join([0]) == [1, 0, 0, 2]
 expect [0].drop(1).sort().is_empty()
 expect [5, 3, 9, 1, 5, 6, 2, 8, 7, 4, 0].sort() == [0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9]
-expect [1, 20, 3].inspect() == "[1, 20, 3]" &
-  [0].drop(1).inspect() == "[]" &
-  "${[[1], []]}" == "[[1], []]"
+expect [1, 20, 3].inspect() == "[1, 20, 3]"
+  & [0].drop(1).inspect() == "[]"
+  & "${[[1], []]}" == "[[1], []]"
 expect [1, 3].bisect(|x| x < 0) == 0 & [0].drop(1).bisect(|x| x < 1) == 0
 expect [0].drop(1).update(0, |x| x + 1) == [0].drop(1)

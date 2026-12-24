@@ -6,15 +6,50 @@
 package {}
 
 import std.host {
-  Address, CloseError, ConnectError, Connections, Datagram, Instant, MonotonicClock,
-  StopRequests, WatchError, WatchedStdin, WatchedStopRequests, WatchedTcpListener,
-  WatchedTcpStream, WatchedUdpSocket, Watcher, Watchers,
+  Address,
+  CloseError,
+  ConnectError,
+  Connections,
+  Datagram,
+  Instant,
+  MonotonicClock,
+  StopRequests,
+  WatchError,
+  WatchedStdin,
+  WatchedStopRequests,
+  WatchedTcpListener,
+  WatchedTcpStream,
+  WatchedUdpSocket,
+  Watcher,
+  Watchers,
 }
 import polling {
-  Operation.*, Limit, unlimited, Waiting, Notice.*, Started.*, Polling, Cause, Step.*,
-  polling, enrolled, wait_on, wait_again, read_dry, paused, notified, wait_for_time,
-  wait_for_stop, wait_for_window, cancelled, is_hearing_stops, stops_key, reported,
-  next_step, readable, writable,
+  Operation.*,
+  Limit,
+  unlimited,
+  Waiting,
+  Notice.*,
+  Started.*,
+  Polling,
+  Cause,
+  Step.*,
+  polling,
+  enrolled,
+  wait_on,
+  wait_again,
+  read_dry,
+  paused,
+  notified,
+  wait_for_time,
+  wait_for_stop,
+  wait_for_window,
+  cancelled,
+  is_hearing_stops,
+  stops_key,
+  reported,
+  next_step,
+  readable,
+  writable,
 }
 import held {Held, take, put!, close_all!}
 
@@ -116,17 +151,16 @@ Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
   open! : (Watchers, MonotonicClock) => Result(Poller(c), WatchError)
   open!(watchers, monotonic) -> (
     opened = monotonic.now!()
-    watchers.open!().map(|watcher|
-      Poller({watcher, monotonic, opened, hearing: Deaf}, [], polling)
-    )
+    watchers
+      .open!()
+      .map(|watcher| Poller({watcher, monotonic, opened, hearing: Deaf}, [], polling))
   )
 
   # Registers a listener, a socket or standard input with the poller, and
   # returns it as one that never waits, for a source to wait on. It is closed
   # on failure.
-  watch! : (Poller(c), s) => (Poller(c), Result(w, WatchError)) where
-    s.id : s -> Nat &
-    s.watch_with! : (s, Watcher, U64) => Result(w, WatchError)
+  watch! : (Poller(c), s) => (Poller(c), Result(w, WatchError))
+    where s.id : s -> Nat & s.watch_with! : (s, Watcher, U64) => Result(w, WatchError)
   watch!(Poller(tools, owned, state), socket) -> (
     id = socket.id()
     socket.watch_with!(tools.watcher, U64.wrap(id)) is (
@@ -206,9 +240,8 @@ Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
   # Has the poller return `WindowChanged` each time the window may have events,
   # which `events!` then returns, until it is cancelled. Cancel it when the
   # window closes.
-  watch_window! : (Poller(c), w, c) =>
-    (Poller(c), Result((w, Started), WatchError)) where
-      w.watch_with! : (w, Watcher, U64) => (Result(w, WatchError), Watcher)
+  watch_window! : (Poller(c), w, c) => (Poller(c), Result((w, Started), WatchError))
+    where w.watch_with! : (w, Watcher, U64) => (Result(w, WatchError), Watcher)
   watch_window!(
     Poller({watcher, monotonic, opened, hearing}, owned, state), window, payload
   ) -> (
@@ -519,16 +552,20 @@ given_up!(poller, Stream(stream), Connecting(payload), cause) -> (
     Cancelled then Cancelled
   )), payload))
 )
-given_up!(poller, Stream(stream), Receiving(bytes, _, payload), cause) ->
-  Fired(poller, Received(stream, bytes, Error(cause is (
+given_up!(poller, Stream(stream), Receiving(bytes, _, payload), cause) -> Fired(
+  poller,
+  Received(stream, bytes, Error(cause is (
     TimedOut then TimedOut
     Cancelled then Cancelled
-  )), payload))
-given_up!(poller, Stream(stream), Sending(_, payload), cause) ->
-  Fired(poller, Sent(stream, Error(cause is (
+  )), payload),
+)
+given_up!(poller, Stream(stream), Sending(_, payload), cause) -> Fired(
+  poller,
+  Sent(stream, Error(cause is (
     TimedOut then TimedOut
     Cancelled then Cancelled
-  )), payload))
+  )), payload),
+)
 given_up!(poller, Udp(socket), ReceivingDatagram(payload), _) ->
   Fired(poller, DatagramReceived(socket, Error(Cancelled), payload))
 given_up!(poller, Input(input), ReadingInput(bytes, _, payload), _) ->

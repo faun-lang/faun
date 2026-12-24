@@ -23,8 +23,8 @@ Reader(r) : {input: r, unread: Unread}.(
   # Reads the next line of bytes without its `\n` or `\r\n` ending. The last
   # line may have no ending. Returns the updated reader and `Ok(End)` when no
   # lines remain.
-  next_line! : Reader(r) => (Reader(r), Result(Line, e)) where
-    r.read_some! : (r, Nat) => Result(Chunk, e)
+  next_line! : Reader(r) => (Reader(r), Result(Line, e))
+    where r.read_some! : (r, Nat) => Result(Chunk, e)
   next_line!(Reader({input, unread})) -> (
     (rest, line) = line_of!(input, unread)
     (Reader({input, unread: rest}), line)
@@ -35,8 +35,8 @@ Reader(r) : {input: r, unread: Unread}.(
   # read. After the stream ends, subsequent calls return `Ok(End)`.
   # Before the stream ends, a zero count with an empty buffer on `Stdin`
   # or `InputFile` returns `Ok(Data([]))` without reading.
-  next_chunk! : (Reader(r), Nat) => (Reader(r), Result(Chunk, e)) where
-    r.read_some! : (r, Nat) => Result(Chunk, e)
+  next_chunk! : (Reader(r), Nat) => (Reader(r), Result(Chunk, e))
+    where r.read_some! : (r, Nat) => Result(Chunk, e)
   next_chunk!(Reader({input, unread: {bytes: [], ended: True}}), _) ->
     (Reader({input, unread: {bytes: [], ended: True}}), Ok(End))
   next_chunk!(Reader({input, unread: {bytes: [], ended: False}}), count) -> (
@@ -48,8 +48,8 @@ Reader(r) : {input: r, unread: Unread}.(
 
   # Applies the step to the state and each line in order. Returns the updated
   # reader and the final state, or the reader and the first read error.
-  fold_lines! : (Reader(r), s, (s, List(U8)) -> s) => (Reader(r), Result(s, e)) where
-    r.read_some! : (r, Nat) => Result(Chunk, e)
+  fold_lines! : (Reader(r), s, (s, List(U8)) -> s) => (Reader(r), Result(s, e))
+    where r.read_some! : (r, Nat) => Result(Chunk, e)
   fold_lines!(reader, state, step) -> (
     (rest, line) = reader.next_line!()
     line is (
@@ -66,13 +66,13 @@ Unread = {bytes: List(U8), ended: Bool}
 
 # The next line of `input` after `unread`, and what is unread after it. This
 # only lends `input`, for a reader of a stream it does not hold.
-line_of! : (r, Unread) => (Unread, Result(Line, e)) where
-  r.read_some! : (r, Nat) => Result(Chunk, e)
+line_of! : (r, Unread) => (Unread, Result(Line, e))
+  where r.read_some! : (r, Nat) => Result(Chunk, e)
 line_of!(input, unread) -> line_after!(input, unread, 0)
 
 # The next line, where the first `searched` unread bytes hold no line's end.
-line_after! : (r, Unread, Nat) => (Unread, Result(Line, e)) where
-  r.read_some! : (r, Nat) => Result(Chunk, e)
+line_after! : (r, Unread, Nat) => (Unread, Result(Line, e))
+  where r.read_some! : (r, Nat) => Result(Chunk, e)
 line_after!(input, {bytes, ended}, searched) -> part_line(bytes, searched) is (
   Ok((line, rest)) then ({bytes: rest, ended}, Ok(Line(line)))
   Error(_) then refilled!(input, {bytes, ended})
@@ -88,8 +88,8 @@ part_line(bytes, searched) -> (
 
 # The next line, where the unread bytes hold no line's end, after reading
 # more onto them.
-refilled! : (r, Unread) => (Unread, Result(Line, e)) where
-  r.read_some! : (r, Nat) => Result(Chunk, e)
+refilled! : (r, Unread) => (Unread, Result(Line, e))
+  where r.read_some! : (r, Nat) => Result(Chunk, e)
 refilled!(_, {bytes, ended: True}) -> last(bytes)
 refilled!(input, {bytes, ended: False}) -> (
   searched = bytes.size()

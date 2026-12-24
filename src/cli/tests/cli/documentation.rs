@@ -46,6 +46,8 @@ fn documents_standard_library() {
     assert!(read(&site.join("combinatorics/index.html")).contains(r#"href="../style.css""#));
     let index = read(&site.join("search-index.js"));
     assert!(index.contains(r#"["List.map","List.html#map","#));
+    // This one's type is on the line below its name.
+    assert!(index.contains(r#""host/Stdin.html#fold_lines!","(Stdin, s, "#));
     assert!(index.contains("List(a) -> a where a.zero : a & a.add : (a, a) -> a"));
     assert!(index.contains(
         "Hashable(a) = where a.equals : (a, a) -> Bool & a.hash_into : (a, Mixer) -> Mixer"

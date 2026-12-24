@@ -2,6 +2,7 @@
 # first two, and the third, straight after the second, reading that test:
 # merged with the other two, the third stood before the test, and every
 # build panicked "a value written before it is read". Seed 1838.
+
 package {}
 
 import std {Succ}

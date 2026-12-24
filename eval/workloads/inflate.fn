@@ -86,9 +86,8 @@ put({out, bits, count}, value, width) ->
 
 # Every whole byte moved to `out`.
 flush : Writer -> Writer
-flush({out, bits, count})
-  if count >= 8 then
-    flush({out: out.append(U8.wrap(bits % 256)), bits: bits / 256, count: count - 8})
+flush({out, bits, count}) if count >= 8 then
+  flush({out: out.append(U8.wrap(bits % 256)), bits: bits / 256, count: count - 8})
 flush(writer) -> writer
 
 # The low `length` bits of `code` in the other order: a Huffman code is
@@ -295,8 +294,8 @@ crc32 : List(U8) -> U32
 crc32(bytes) -> (
   table = List.range(256).map(|n| crc_entry(U32.wrap(n), 8))
   !bytes.fold(0xffffffff, |register, byte|
-    table.get((register ^ U32.of_u8(byte)).to_nat() & 0xff).ok_or(0) ^
-      register.shift_right(8)
+    table.get((register ^ U32.of_u8(byte)).to_nat() & 0xff).ok_or(0)
+    ^ register.shift_right(8)
   )
 )
 
@@ -319,8 +318,8 @@ expect text(30) == "the and dog and and lazy big a".to_utf8()
 expect crc32("123456789".to_utf8()) == 0xcbf43926
 # Python's zlib.compress(b"a", wbits=-15), and "abcabcabcabc" with a match.
 expect compress("a".to_utf8()) == [0x4b, 0x04, 0x00]
-expect inflate([0x4b, 0x4c, 0x4a, 0x4e, 0x84, 0x21, 0x00]) ==
-  Ok("abcabcabcabc".to_utf8())
+expect inflate([0x4b, 0x4c, 0x4a, 0x4e, 0x84, 0x21, 0x00])
+  == Ok("abcabcabcabc".to_utf8())
 expect [0, 1, 2, 3, 50, 1000].all(|n| inflate(compress(text(n))) == Ok(text(n)))
 
 main!(host) -> (

@@ -331,15 +331,14 @@ U64 : Nat.(
   # The number of bytes fixes the width, so every input converts. See also
   # `to_le_bytes`, its inverse.
   of_le_bytes : (U8, U8, U8, U8, U8, U8, U8, U8) -> U64
-  of_le_bytes(a, b, c, d, e, f, g, h) ->
-    of_u8(a) |
-      shift_left(of_u8(b), 8) |
-      shift_left(of_u8(c), 16) |
-      shift_left(of_u8(d), 24) |
-      shift_left(of_u8(e), 32) |
-      shift_left(of_u8(f), 40) |
-      shift_left(of_u8(g), 48) |
-      shift_left(of_u8(h), 56)
+  of_le_bytes(a, b, c, d, e, f, g, h) -> of_u8(a)
+    | shift_left(of_u8(b), 8)
+    | shift_left(of_u8(c), 16)
+    | shift_left(of_u8(d), 24)
+    | shift_left(of_u8(e), 32)
+    | shift_left(of_u8(f), 40)
+    | shift_left(of_u8(g), 48)
+    | shift_left(of_u8(h), 56)
   expect U64.of_le_bytes(1, 0, 0, 0, 0, 0, 0, 0x80) == 0x8000000000000001
 
   # Returns the word's 8 bytes, least significant first.

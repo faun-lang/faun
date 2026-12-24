@@ -1,11 +1,20 @@
 # First-order argv scanning and claim tracking for clap.
 
 export {
-  ShortMode, ResolvedShort, ArgSpec.*, FlagScan, ValueScan, spec_long, resolve_short,
-  scan_flag_spec, scan_value_spec, collect_rest,
+  ShortMode,
+  ResolvedShort,
+  ArgSpec.*,
+  FlagScan,
+  ValueScan,
+  spec_long,
+  resolve_short,
+  scan_flag_spec,
+  scan_value_spec,
+  collect_rest,
 }
 
 ShortMode = [NoShort, Named(Str), Auto]
+
 ResolvedShort = [LongOnly, Short(Str)]
 
 # One option's whole configuration, named. Updates change one field with a
@@ -31,6 +40,7 @@ ArgSpec : {argv: List(Str), long: Str, short: ShortMode, about: Str}.(
 # independently scanned options merge by index: a position claimed twice is
 # an overlap, and every position never claimed is a positional argument.
 FlagScan = [Absent, Found(Bool, List(Nat)), Repeated(Str), Conflict, BadSpec(Str)]
+
 ValueScan = [
   Absent, Found(Str, List(Nat)), Repeated(Str), NeedsValue(Str), BadSpec(Str)
 ]
@@ -48,13 +58,11 @@ validate_short(name) -> checked_short(name.to_utf8(), name)
 checked_short([byte], name)
   if byte.is_ascii_letter() then Ok(name)
   else Error("short option `-${name}` must be an ASCII letter")
-checked_short(_, _) ->
-  Error("short option names must contain exactly one ASCII letter")
+checked_short(_, _) -> Error("short option names must contain exactly one ASCII letter")
 
 initial_short(long) -> initial_byte(long.to_utf8(), long)
 
-initial_byte([], _) ->
-  Error("an automatically shortened long option cannot be empty")
+initial_byte([], _) -> Error("an automatically shortened long option cannot be empty")
 initial_byte([first, *], _) if first.is_ascii_letter() then
   Str.from_utf8([first]).set_error("short option was not UTF-8")
 initial_byte(_, long) ->

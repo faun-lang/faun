@@ -7,7 +7,14 @@
 # room after the list it is passed, returned beside its number.
 
 export {
-  Handle.*, Stream.*, open!, random!, clock!, sleep!, exit!, argument_count!,
+  Handle.*,
+  Stream.*,
+  open!,
+  random!,
+  clock!,
+  sleep!,
+  exit!,
+  argument_count!,
   argument_byte!,
 }
 

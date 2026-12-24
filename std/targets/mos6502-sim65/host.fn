@@ -7,8 +7,16 @@ package {
 }
 
 import shared.types {
-  Bytes, Chunk, OutputMode.*, IoError, OpenError, ReadError, LinesError, WriteError,
-  CloseError, dbg_hidden,
+  Bytes,
+  Chunk,
+  OutputMode.*,
+  IoError,
+  OpenError,
+  ReadError,
+  LinesError,
+  WriteError,
+  CloseError,
+  dbg_hidden,
 }
 import shared.streams {finish!, try_finish!, serve_stdin!, try_serve_stdin!}
 import shared.reader {Reader, Line}
@@ -18,8 +26,23 @@ import shared.arguments {arguments!}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
 export {
-  Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, InputFile, OutputFile, Bytes,
-  Chunk, OutputMode.*, IoError, OpenError, ReadError, LinesError, WriteError,
+  Host.*,
+  Reader,
+  Line,
+  Stdin,
+  Stdout,
+  Stderr,
+  Files,
+  InputFile,
+  OutputFile,
+  Bytes,
+  Chunk,
+  OutputMode.*,
+  IoError,
+  OpenError,
+  ReadError,
+  LinesError,
+  WriteError,
   CloseError,
 }
 
@@ -47,9 +70,7 @@ Host : {
   # Returns the command-line arguments as byte strings, starting with the
   # program name.
   args! : Host => List(List(U8))
-  args!(_) -> (
-    arguments!(argument_count!({}), argument_byte!)
-  )
+  args!(_) -> (arguments!(argument_count!({}), argument_byte!))
 
   # Writes the text to standard output. Exits with status 1 on failure.
   #
@@ -87,9 +108,8 @@ Host : {
   #
   # On an `Error`, writes the error to standard error instead. Exits with
   # status 1 if that write succeeds and 2 if it fails.
-  try_run! : (Host, {args: List(List(U8))} -> Result(a, e)) => [] where
-    Printable(a) &
-    Printable(e)
+  try_run! : (Host, {args: List(List(U8))} -> Result(a, e)) => []
+    where Printable(a) & Printable(e)
   try_run!(host, app) -> (
     args = host.args!()
     host.exit!(try_finish!(host.stdout, host.stderr, app({args})))
@@ -113,10 +133,8 @@ Host : {
   # and exits as `try_run!` does.
   #
   # On a read error, skips the app and reports the read error the same way.
-  try_run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> Result(a, e)) =>
-    [] where
-      Printable(a) &
-      Printable(e)
+  try_run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> Result(a, e)) => []
+    where Printable(a) & Printable(e)
   try_run_stdin!(host, app) -> (
     args = host.args!()
     input = host.stdin.read_all!()
