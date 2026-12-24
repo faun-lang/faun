@@ -13,7 +13,8 @@ faun-fuzz run --incumbent OLD/faun      # against another compiler, such as
 faun-fuzz show 3094                     # print a seed's program
 ```
 
-It needs `wasmtime` and `sim65` on the `PATH`, as `nix develop .#test` has.
+It needs what `nix develop .#fuzz` has: `wasmtime` and `sim65`, and for
+`--incumbent` a Python with `wasmtime`.
 
 **The reference** is the interpreter of machine IR on the program with
 Barb's optimizer skipped. Each of these must print the same and exit with
