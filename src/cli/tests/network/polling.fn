@@ -168,7 +168,13 @@ datagrams!(host, poller) -> (
   poller.watch!(opened) is (
     (watching, Ok(socket)) then (
       sent = socket.send!(address, [1, 2])
-      next!((watching.add!(ReceiveDatagram(socket, 512, "self")), "${sent} "))
+      watching.add!(ReceiveDatagram(socket, 512, second, "self")).wait!() is (
+        Fired(next, DatagramReceived(again, Ok({bytes, *}), _)) then (
+          next!((next.add!(ReceiveDatagram(again, 512, Duration.of_milliseconds(5), "none")), "${sent} ${bytes};"))
+        )
+        Fired(next, event) then next!((next, described!(event)))
+        Empty(next) then (next, "nothing")
+      )
     )
     (watching, Error(error)) then (watching, "${error}")
   )

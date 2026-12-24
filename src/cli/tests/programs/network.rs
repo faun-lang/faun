@@ -244,7 +244,7 @@ fn poller_waits_for_each_source() {
          unused: nothing\n\
          refused: nobody Refused;\n\
          failing: timer Ok({})\n\
-         datagrams: Ok({}) self Ok([1, 2]);\n\
+         datagrams: Ok({}) [1, 2];none Error(TimedOut);\n\
          ended: Ok({}) [1, 2, 3] Ok({});then [1, 2, 3] Error(End);later Ok({});\n\
          silent: receive [7] Error(TimedOut);\n\
          cancelled: Error(Cancelled) Ok(1);again [7, 8] Ok({});\n\
