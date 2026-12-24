@@ -45,8 +45,7 @@ pub(super) fn add_hint(error: PassError, program: &n::Program, text: &str) -> Pa
 /// The lambda whose alternatives are the operands that `error` marks.
 fn ungrouped_alternatives(error: &PassError, text: &str) -> Option<Ungrouped> {
     let others = error.secondary.iter().map(|label| label.site);
-    let marked: Vec<Span> = [error.at]
-        .into_iter()
+    let marked: Vec<Span> = std::iter::once(error.at)
         .chain(others)
         .filter(|site| site.module == error.at.module)
         .map(|site| site.span)
