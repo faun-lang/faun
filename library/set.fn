@@ -15,6 +15,8 @@ export {Set}
 # for members in ascending order.
 Set(k) : Map(k, Bool).(
   # The empty set.
+  #
+  # The same as `with_seed(0)`.
   empty : Set(k)
   empty = Set(Map.empty)
   expect Set.empty.is_empty()
@@ -23,6 +25,15 @@ Set(k) : Map(k, Bool).(
   of_list : List(k) -> Set(k) where Hashable(k)
   of_list(items) -> items.fold(empty, insert)
   expect Set.of_list([2, 1, 2]).to_list() == [2, 1]
+
+  # Returns an empty set that hashes members with the given seed.
+  #
+  # The seed affects neither insertion order nor equality. When the members come
+  # from untrusted input, use a seed from the host's `Entropy`.
+  with_seed : U64 -> Set(k)
+  with_seed(seed) -> Set(Map.with_seed(seed))
+  expect Set.with_seed(7).is_empty()
+  expect Set.with_seed(7).insert(2).insert(1) == Set.of_list([1, 2])
 
   # Returns the number of members in the set.
   size : Set(k) -> Nat
@@ -70,7 +81,9 @@ Set(k) : Map(k, Bool).(
 
   # Returns the set of values in both sets, in the first set's order.
   intersection : (Set(k), Set(k)) -> Set(k) where Hashable(k)
-  intersection(set, other) -> of_list(to_list(set).keep_if(|key| contains(other, key)))
+  # The rest are removed because a new set would not have the first set's seed.
+  intersection(set, other) ->
+    fold(set, set, |kept, key| if contains(other, key) then kept else remove(kept, key))
   expect Set.of_list([1, 2, 3]).intersection(Set.of_list([3, 2, 4])).to_list() == [2, 3]
   expect Set.of_list([1]).intersection(Set.of_list([2])).is_empty()
 

@@ -121,9 +121,11 @@ decides the order and what a key must have, so these are not methods of
 `List`.
 
 `Map.empty` uses a fixed hash seed, and so do `Map.of_list`, `Map.grouped`,
-`Map.counted` and every `Set`. Anyone can find keys that collide there. When
-keys come from untrusted input, start with `Map.with_seed(seed)` using a seed
-from the host's `Entropy`, and keep it secret. Both maps start empty.
+`Map.counted`, `Set.empty` and `Set.of_list`. Anyone can find keys that collide
+there. When keys come from untrusted input, start with `Map.with_seed(seed)` or
+`Set.with_seed(seed)`, using a seed from the host's `Entropy`, and keep it
+secret. What is made from a seeded set by `union`, `intersection` or
+`difference` keeps the first set's seed.
 
 **A key hashes itself into a hasher it cannot read:** `hash_into : (T, h) ->
 h where Hasher(h)`. So a key states its parts and never depends on how they
