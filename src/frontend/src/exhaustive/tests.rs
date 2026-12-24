@@ -65,7 +65,7 @@ impl Bools {
 #[test]
 fn covers_the_lists_that_match() {
     let entry =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/lowering.fn");
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/programs/lowering.fn");
     let checked = crate::checked_for_test(&entry);
     let prelude = &checked.cx.prelude;
     let visible = HashMap::default();

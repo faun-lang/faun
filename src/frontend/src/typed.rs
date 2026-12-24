@@ -378,7 +378,7 @@ pub enum Target {
     },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Numeral {
     pub magnitude: BigUint,
     pub sign: Sign,

@@ -921,7 +921,7 @@ number(bytes, at, read) -> (
 # `node` at least `low` times and at most `high`.
 times : (Node, Nat, Result(Nat, [Unbounded])) -> Node
 times(node, 0, Error(Unbounded)) -> star(node)
-times(node, 0, Ok(0)) -> Epsilon
+times(_, 0, Ok(0)) -> Epsilon
 times(node, 0, Ok(high)) -> or([concat(node, times(node, 0, Ok(high - 1))), Epsilon])
 times(node, low, high) -> concat(node, times(node, low - 1, high.map(|most| most - 1)))
 

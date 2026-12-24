@@ -627,9 +627,9 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn checked_example(name: &str) -> crate::Checked {
+    fn checked_program(name: &str) -> crate::Checked {
         let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples")
+            .join("tests/programs")
             .join(name);
         crate::checked_for_test(&entry)
     }
@@ -651,7 +651,7 @@ mod tests {
 
     #[test]
     fn lowers_literals() {
-        let checked = checked_example("literals.fn");
+        let checked = checked_program("literals.fn");
         for suffix in ["$$natural", "$$integer", "$$text"] {
             let entry = named(&checked, suffix);
             let program = program(&checked, entry).unwrap();
@@ -752,7 +752,7 @@ chosen = pick(12)
 
     #[test]
     fn folds_division_and_remainder() {
-        let checked = checked_example("arithmetic.fn");
+        let checked = checked_program("arithmetic.fn");
         for (suffix, expected) in [("$$natural_arithmetic", 14), ("$$signed_arithmetic", 8)] {
             let entry = named(&checked, suffix);
             let mut program = program(&checked, entry).unwrap();
@@ -771,7 +771,7 @@ chosen = pick(12)
 
     #[test]
     fn specializes_callbacks() {
-        let checked = checked_example("utilities.fn");
+        let checked = checked_program("utilities.fn");
         for suffix in ["$$mapped", "$$combined", "$$signed_sum"] {
             let entry = named(&checked, suffix);
             let program = program(&checked, entry).unwrap();
@@ -780,7 +780,7 @@ chosen = pick(12)
         let choose = named(&checked, "$$choose");
         assert!(program(&checked, choose).is_err());
 
-        let checked = checked_example("lowering.fn");
+        let checked = checked_program("lowering.fn");
         for suffix in [
             "$$multi_specialized",
             "$$mapped_global",
@@ -797,7 +797,7 @@ chosen = pick(12)
 
     #[test]
     fn evaluates_record_fields_in_source_order() {
-        let checked = checked_example("lowering.fn");
+        let checked = checked_program("lowering.fn");
         let program = program(&checked, named(&checked, "$$record_entry")).unwrap();
         barb::test_support::validate(&program).unwrap();
         let body = program.function(program.entry()).body().unwrap();

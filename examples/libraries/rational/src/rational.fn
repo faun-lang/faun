@@ -183,11 +183,11 @@ continued(r, terms) -> (
 )
 
 # Python's walk: `(p0, q0)` and `(p1, q1)` the last two convergents' parts,
-# `rest` what is left of the fraction, until the next denominator would
+# `num / den` what is left of the fraction, until the next denominator would
 # pass `limit`; then the nearer of the last convergent and the
 # semiconvergent between it and the one before.
 bounded : (Rational, Nat, (Nat, Nat), (Nat, Nat), Rational) -> Rational
-bounded(r, limit, (p0, q0), (p1, q1), rest is Rational({num, den})) -> (
+bounded(r, limit, (p0, q0), (p1, q1), Rational({num, den})) -> (
   a = Nat.from_int(num / Int.of_nat(den)).ok_or(0)
   q2 = q0 + a * q1
   if q2 > limit return nearer(r, limit, (p0, q0), (p1, q1))

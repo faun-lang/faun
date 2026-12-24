@@ -11,15 +11,17 @@ Run `just bless` to rewrite them, then read the diff aloud.
 ## Error, warning or lint
 
 - **An error:** the program could never be what was meant.
-- **A warning:** a fact that is fine for the next five minutes, but not in
-  finished code: an unused name, a dropped `Result`, a `dbg` left in, a test
-  that is always true. It states a fact, never a guess. There are no levels
-  or settings: each has a spelling that says "I meant this", such as a
-  leading `_`. `--deny-warnings` fails on them. Only the package's own
-  modules get them, since a reader cannot fix a dependency.
-- **A lint:** one spelling is better than another. That is taste, so the
-  compiler says nothing, and the linter in
-  [faun-tools](https://github.com/faun-lang/faun-tools) does.
+- **A warning:** code that does nothing or cannot be what was meant: an
+  unused name, a dropped `Result`, a `dbg` left in, a test that is always
+  true, a call that never returns. It is fine for the next five minutes, but
+  not in finished code. It states a fact, never a guess, so syntax and types
+  must prove it. There are no levels or settings: each has a spelling that
+  says "I meant this", such as a leading `_`. `--deny-warnings` fails on
+  them. Only the package's own modules get them, since a reader cannot fix a
+  dependency.
+- **A lint:** a better spelling of the same meaning, as `xs.is_empty()` is of
+  `xs.size() == 0`. That is taste, so the compiler says nothing, and the
+  linter in [faun-tools](https://github.com/faun-lang/faun-tools) does.
 
 ## Which mistake to report
 

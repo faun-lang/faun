@@ -160,8 +160,8 @@ str_parsed(NeedsValue(name), doc) ->
   ParsedArg.Failed("option `${name}` needs a value", doc)
 str_parsed(BadSpec(message), doc) -> ParsedArg.Failed(message, doc)
 
-parse_custom(Omitted(doc), convert, metavar) -> Omitted(shaped(doc, metavar))
-parse_custom(ParsedArg.Failed(message, doc), convert, metavar) ->
+parse_custom(Omitted(doc), _, metavar) -> Omitted(shaped(doc, metavar))
+parse_custom(ParsedArg.Failed(message, doc), _, metavar) ->
   ParsedArg.Failed(message, shaped(doc, metavar))
 parse_custom(Value(value, doc), convert, metavar) -> (
   typed = shaped(doc, metavar)

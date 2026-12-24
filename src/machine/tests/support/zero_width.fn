@@ -35,8 +35,8 @@ none : Nat -> Nat
 none(n) -> [n].drop(1).size()
 
 nothing : (Nat, Bool) -> Nat
-nothing(0, flag) -> 0
-nothing(k, flag) -> 0
+nothing(0, _) -> 0
+nothing(_, _) -> 0
 
 size : Shape -> Nat
 size(Empty) -> 1

@@ -144,8 +144,8 @@ r is Ok(n) & m is Ok(==n)       # `==n` compares with the `n` before it
   `total = if c then total + x else total`.
 - **A pattern or a parameter never binds a name in scope.** Scopes side by
   side may share one: two arms, two lambdas or two clauses.
-- **A binding nothing reads is a warning,** which also catches a misspelled
-  one.
+- **A binding or a parameter nothing reads is a warning,** which also catches a
+  misspelled one. A name in a test or in a lambda's parameters may go unread.
 
 ## Coverage
 

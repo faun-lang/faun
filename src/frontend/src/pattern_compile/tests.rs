@@ -2,7 +2,7 @@ use super::*;
 
 fn checked() -> crate::Checked {
     let entry =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/lowering.fn");
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/programs/lowering.fn");
     crate::checked_for_test(&entry)
 }
 
