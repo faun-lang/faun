@@ -37,18 +37,26 @@ fn report_failure(failure: Failure, color: Color) {
     report_line("");
 }
 
-fn working_directory() -> Option<PathBuf> {
+pub(crate) fn working_directory() -> Option<PathBuf> {
     std::env::current_dir().and_then(fs::canonicalize).ok()
 }
 
 fn colors_stderr(color: Color) -> bool {
+    colors(color, &io::stderr())
+}
+
+pub(crate) fn colors_stdout(color: Color) -> bool {
+    colors(color, &io::stdout())
+}
+
+fn colors(color: Color, output: &impl IsTerminal) -> bool {
     let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    let stderr = if io::stderr().is_terminal() {
-        Stderr::Terminal
+    let output = if output.is_terminal() {
+        Output::Terminal
     } else {
-        Stderr::Elsewhere
+        Output::Elsewhere
     };
-    is_colored(color, variable, stderr)
+    is_colored(color, variable, output)
 }
 
 /// `variable` returns only variables set to something. The precedence of
@@ -57,7 +65,7 @@ fn colors_stderr(color: Color) -> bool {
 fn is_colored(
     color: Color,
     variable: impl Fn(&str) -> Option<std::ffi::OsString>,
-    stderr: Stderr,
+    output: Output,
 ) -> bool {
     match color {
         Color::Always => true,
@@ -66,13 +74,13 @@ fn is_colored(
             let forced = ["CLICOLOR_FORCE", "FORCE_COLOR"]
                 .into_iter()
                 .any(|name| variable(name).is_some_and(|value| value != "0"));
-            forced || (variable("NO_COLOR").is_none() && stderr == Stderr::Terminal)
+            forced || (variable("NO_COLOR").is_none() && output == Output::Terminal)
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stderr {
+enum Output {
     Terminal,
     Elsewhere,
 }
@@ -109,7 +117,7 @@ pub(crate) fn report_tests(report: Report, color: Color) -> Result<(), Diagnosti
 
 #[cfg(test)]
 mod tests {
-    use super::{Color, Stderr, is_colored};
+    use super::{Color, Output, is_colored};
     use std::ffi::OsString;
 
     #[test]
@@ -122,37 +130,37 @@ mod tests {
                     .map(|(_, value)| OsString::from(value))
             }
         };
-        assert!(is_colored(Color::Auto, set(&[]), Stderr::Terminal));
-        assert!(!is_colored(Color::Auto, set(&[]), Stderr::Elsewhere));
+        assert!(is_colored(Color::Auto, set(&[]), Output::Terminal));
+        assert!(!is_colored(Color::Auto, set(&[]), Output::Elsewhere));
         assert!(!is_colored(
             Color::Auto,
             set(&[("NO_COLOR", "1")]),
-            Stderr::Terminal
+            Output::Terminal
         ));
         assert!(is_colored(
             Color::Auto,
             set(&[("CLICOLOR_FORCE", "1")]),
-            Stderr::Elsewhere
+            Output::Elsewhere
         ));
         assert!(is_colored(
             Color::Auto,
             set(&[("FORCE_COLOR", "1"), ("NO_COLOR", "1")]),
-            Stderr::Elsewhere
+            Output::Elsewhere
         ));
         assert!(!is_colored(
             Color::Auto,
             set(&[("FORCE_COLOR", "0")]),
-            Stderr::Elsewhere
+            Output::Elsewhere
         ));
         assert!(is_colored(
             Color::Always,
             set(&[("NO_COLOR", "1")]),
-            Stderr::Elsewhere
+            Output::Elsewhere
         ));
         assert!(!is_colored(
             Color::Never,
             set(&[("FORCE_COLOR", "1")]),
-            Stderr::Terminal
+            Output::Terminal
         ));
     }
 }

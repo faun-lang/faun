@@ -121,10 +121,14 @@ struct Operation {
 
 /// Each `U64` operation once, every operand read at run time, about the
 /// edges of 32 and 64 bits; some keep their operands in a list or a record.
-const OPERATIONS: [Operation; 21] = [
+const OPERATIONS: [Operation; 22] = [
     Operation {
         faun: "a + b",
         rust: |a, b, _| a.wrapping_add(b).into(),
+    },
+    Operation {
+        faun: "a.to_nat() * b.to_nat() / 18446744073709551616",
+        rust: |a, b, _| (u128::from(a) * u128::from(b)) >> 64,
     },
     Operation {
         faun: "a - b",

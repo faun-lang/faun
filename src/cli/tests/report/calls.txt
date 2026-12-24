@@ -1,0 +1,12 @@
+calls.fn
+    3  total : List(Nat) -> Nat                  no allocation · inlined
+    7  lines : List(Nat) -> List(Str)            allocates · inlined
+    9    flat_map(|number| [...                  allocates
+   10    "${number} squared is ${number * nu...  allocates
+   11    inspect()                               in place if unshared · may grow
+   11    concat("!")                             in place if unshared · may grow
+   16  halves : (List(Nat), Nat) -> List(Nat)    in place · may grow · inlined
+   17    append(number)                          in place · may grow
+   19  main! : Host => []                        allocates · calls host
+   20    args!()                                 allocates · calls host
+   21    print_lines!(lines(halves([], count)))  allocates · calls host

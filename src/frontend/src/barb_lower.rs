@@ -30,7 +30,7 @@ fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, Pas
     crate::second_class::check(&specialized, &checked.program, &cx.package, &cx.symbols)?;
     let program = crate::callbacks::lower(specialized)?;
     let program = p::compile(program, cx)?;
-    lower_package_to_barb(program, cx, false)
+    lower_package_to_barb(program, cx, None)
 }
 
 /// The Barb entry preserves the source `main!` and its host parameter.
@@ -40,9 +40,9 @@ fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, Pas
 pub(crate) fn lower_package_to_barb(
     program: p::Program,
     cx: &Context,
-    source_locations: bool,
+    written: Option<Definitions>,
 ) -> Result<barb::Program, PassError> {
-    Ok(lower(program, cx, source_locations)?.program)
+    Ok(lower(program, cx, written)?.program)
 }
 
 pub(crate) struct Definition {
@@ -51,7 +51,7 @@ pub(crate) struct Definition {
 }
 
 pub(crate) fn lower_definition(program: p::Program, cx: &Context) -> Result<Definition, PassError> {
-    let lowered = lower(program, cx, false)?;
+    let lowered = lower(program, cx, None)?;
     let constructors = lowered
         .constructor_ids
         .into_iter()
@@ -68,9 +68,13 @@ struct Lowered {
     constructor_ids: HashMap<(Symbol, Type), CtorId>,
 }
 
-fn lower(program: p::Program, cx: &Context, source_locations: bool) -> Result<Lowered, PassError> {
+fn lower(
+    program: p::Program,
+    cx: &Context,
+    written: Option<Definitions>,
+) -> Result<Lowered, PassError> {
     let plan = plan::discover(&program, cx)?;
-    let declared = declare(program, &plan, cx, source_locations)?;
+    let declared = declare(program, &plan, cx, written)?;
     Ok(define(declared))
 }
 
@@ -96,7 +100,10 @@ fn define(declared: Declared<'_>) -> Lowered {
 }
 
 mod plan;
+mod written;
 use plan::{FieldWidening, Plan};
+pub(crate) use written::Definitions;
+use written::Sources;
 
 struct Bindings<'a> {
     cx: &'a Context,
@@ -109,14 +116,15 @@ struct Bindings<'a> {
     unreachable_ids: HashMap<Type, FnId>,
     /// Comparisons are absent unless the program matches a numeral.
     numerals: Option<Numerals>,
-    source_locations: bool,
+    /// Absent unless source locations were requested.
+    sources: Option<Sources<'a>>,
 }
 
 fn declare<'a>(
     program: p::Program,
     plan: &'a Plan,
     cx: &'a Context,
-    source_locations: bool,
+    written: Option<Definitions>,
 ) -> Result<Declared<'a>, PassError> {
     let mut output = barb::Program::default();
     let entry = program
@@ -132,7 +140,7 @@ fn declare<'a>(
     let mut bindings = Bindings {
         cx,
         plan,
-        source_locations,
+        sources: written.map(|written| Sources::new(written, cx, output.places().clone())),
         type_ids: HashMap::default(),
         constructor_ids: HashMap::default(),
         record_constructor_ids: HashMap::default(),
@@ -169,6 +177,9 @@ impl<'a> Bindings<'a> {
                 output.declare_type(&name)
             };
             self.type_ids.insert(*ty, id);
+            if let (Some(sources), TypeKind::Named(declared, _)) = (&self.sources, ty.kind()) {
+                sources.declare_type(*declared, &name);
+            }
         }
     }
 
@@ -275,10 +286,10 @@ impl<'a> Bindings<'a> {
             let result = self.type_ids[&result];
             let name = function_name(&function.key, &self.cx.symbols);
             let id = output.declare_named(&name, &borrowed, result);
-            if self.source_locations {
-                let site = function.site;
-                let location = self.cx.location(site.module, site.span);
-                output.note_definition(id, &source_path(&location), location.line);
+            if let Some(sources) = &self.sources
+                && let Some((place, parameters)) = sources.function(&function.key, function.site)
+            {
+                output.note_definition(id, place, &parameters);
             }
             if self.cx.library.contains(&function.site.module) {
                 output.set_in_library(id);
@@ -375,9 +386,9 @@ impl<'a> Bindings<'a> {
                 continue;
             };
             let function_id = self.function_ids[&function.key];
-            let source = self.source_locations.then_some(Source {
-                cx: self.cx,
-                function: function_id,
+            let source = self.sources.as_ref().map(|sources| Source {
+                sources,
+                definition: function.key.name,
             });
             let context = self.context(function.key.signature.result, source);
             output.define(function_id, |builder, parameters| {
@@ -442,19 +453,10 @@ struct Numerals {
     within: FnId,
 }
 
+#[derive(Clone, Copy)]
 struct Source<'a> {
-    cx: &'a Context,
-    function: FnId,
-}
-
-/// The path a debugger opens. Only the standard library's files have a
-/// relative one: diagnostics show them in `faun/`, and a checkout of the
-/// compiler has them in `library/`.
-fn source_path(location: &crate::diagnostic::Location) -> std::borrow::Cow<'_, str> {
-    location.path.strip_prefix("faun").map_or_else(
-        |_| location.path.to_string_lossy(),
-        |file| format!("library/{}", file.display()).into(),
-    )
+    sources: &'a Sources<'a>,
+    definition: Symbol,
 }
 
 struct EmitContext<'a> {
@@ -474,15 +476,13 @@ struct EmitContext<'a> {
 
 impl EmitContext<'_> {
     fn note_expression(&self, builder: &mut Builder<'_>, value: Atom, expression: &Expr) {
-        if let Some(source) = &self.source {
-            let site = expression.site();
-            let location = source.cx.location(site.module, site.span);
-            builder.note_expression(
-                source.function,
-                value,
-                &source_path(&location),
-                location.line,
-            );
+        if let Some(Source {
+            sources,
+            definition,
+        }) = self.source
+            && let Some(place) = sources.expression(definition, expression)
+        {
+            builder.note_expression(value, place);
         }
     }
 
@@ -690,19 +690,16 @@ chosen = pick(12)
         assert!(
             plain
                 .function_ids()
-                .all(|id| plain.source_location(id).is_none())
+                .all(|id| plain.definition(id).is_none())
         );
         let located = crate::lower_to_barb(&entry, &platform.with_source_locations()).unwrap();
-        assert!(
-            located
-                .function_ids()
-                .any(|id| { matches!(located.source_location(id), Some(("main.fn", _))) })
-        );
-        assert!(
-            located
-                .function_ids()
-                .any(|id| { matches!(located.definition_path(id), Some(("library/nat.fn", _))) })
-        );
+        let places = located.places();
+        let files: Vec<_> = located
+            .function_ids()
+            .filter_map(|id| Some(places.path(places.definition(located.definition(id)?).at.file)))
+            .collect();
+        assert!(files.iter().any(|file| file.ends_with("examples/main.fn")));
+        assert!(files.iter().any(|file| &**file == "library/nat.fn"));
         assert_eq!(plain.functions().len(), located.functions().len());
     }
 
@@ -722,7 +719,7 @@ chosen = pick(12)
         crate::second_class::check(&specialized, &typed, &cx.package, &cx.symbols).unwrap();
         let program = crate::callbacks::lower(specialized).unwrap();
         let program = p::compile(program, &cx).unwrap();
-        let mut program = lower_package_to_barb(program, &cx, false).unwrap();
+        let mut program = lower_package_to_barb(program, &cx, None).unwrap();
         barb::test_support::schedule(&mut program);
         let rendered = program.render();
         // The entry is the host's `start!` of `main!`, both inlined into it, and

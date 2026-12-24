@@ -112,7 +112,7 @@ fn nested(
     let Expr::Match(on, arms) = program.expr(id) else {
         return flat(program, id, locals, scope, edit);
     };
-    let outer = program.terms.write_at(program.terms.line(id));
+    let outer = program.terms.write_at(program.terms.place(id));
     let mut rebuilt = Vec::new();
     for arm in program.arms(arms).to_vec() {
         let fields = program.fields(arm.ctor).len();
@@ -156,7 +156,7 @@ fn flat(
         }
         Expr::Match(..) => unreachable!("a match has arms"),
     };
-    let outer = program.terms.write_at(program.terms.line(id));
+    let outer = program.terms.write_at(program.terms.place(id));
     let copied = edit.map_or(copied, |edit| edit(program, scope, id, copied));
     let local = push(program, scope, copied);
     program.terms.resume(outer);

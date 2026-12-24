@@ -10,7 +10,7 @@ fn report(target: &str, name: &str) -> String {
 
 fn report_file(target: &str, source: &Path, flags: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
-        .args(["emit", "storage", "--target", target])
+        .args(["emit", "storage", "--facts", "--target", target])
         .args(flags)
         .arg(source)
         .output()
@@ -22,6 +22,68 @@ fn report_file(target: &str, source: &Path, flags: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// What is printed without `--facts`: the tags of each definition.
+fn tags(name: &str, flags: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_faun"))
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report"))
+        .args(["emit", "storage"])
+        .args(flags)
+        .arg(format!("{name}.fn"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// `item` is held in a different way by each copy of `spread`, and only one
+/// copy of `mirrored` has cells to reuse.
+#[test]
+fn tags_every_copy_of_a_definition_together() {
+    assert_eq!(tags("tags", &[]), include_str!("../report/tags.txt"));
+}
+
+/// What a callback does is not told again of the call it is passed to, nor
+/// what a function of the package does of the calls to it.
+#[test]
+fn tags_an_operation_where_it_is_written() {
+    assert_eq!(tags("calls", &[]), include_str!("../report/calls.txt"));
+}
+
+#[test]
+fn tags_a_library_function_apart_from_its_callers() {
+    let update = tags("tags", &["--only", "List.update"]);
+    let lines: Vec<_> = update.lines().collect();
+    assert_eq!(lines[0], "library/list.fn");
+    assert!(lines[1].ends_with("in place · inlined"), "{update}");
+    let own = tags("tags", &[]);
+    assert!(!own.contains("List.update"), "{own}");
+}
+
+#[test]
+fn colours_costs_apart_from_good_news() {
+    let painted = tags("reuse", &["--color=always"]);
+    assert!(painted.contains("\x1b[33mallocates\x1b[0m"), "{painted}");
+    assert!(
+        painted.contains("\x1b[32mno allocation\x1b[0m"),
+        "{painted}"
+    );
+    let shown = tags("tags", &["--color=always"]);
+    assert!(shown.contains("\x1b[2mno code\x1b[0m"), "{shown}");
+    assert!(!tags("reuse", &[]).contains('\x1b'));
+}
+
+/// A library has no `main!`, so what its expectations compile is shown.
+#[test]
+fn tags_a_library() {
+    let library = "../../../../examples/libraries/regex/src/regex";
+    let shown = tags(library, &["--only", "Regex.is_match"]);
+    assert!(shown.contains("Regex.is_match"), "{shown}");
 }
 
 #[test]
@@ -184,12 +246,15 @@ fn selects_one_layout_or_contract() {
 }
 
 #[test]
-fn rejects_passes_facts_and_missing_definitions() {
+fn rejects_passes_and_missing_definitions() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
     for (flags, expected) in [
-        (&["emit", "storage", "--facts"][..], "--facts"),
-        (&["emit", "storage", "--after", "lower"], "--after"),
+        (&["emit", "storage", "--after", "lower"][..], "--after"),
         (&["emit", "storage", "--only", "missing"], "missing"),
+        (
+            &["emit", "storage", "--facts", "--only", "missing"],
+            "missing",
+        ),
     ] {
         let result = Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(flags)

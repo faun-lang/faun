@@ -137,7 +137,7 @@ terminates. Faun kept that until September 2026.
 - **The optimizer did not need it.** Where it leaves out a loop, it
   [looks for a reason that one ends](#what-the-compiler-may-assume), and
   keeps the loop where it finds none. That costs little: with no such proof
-  at all, one of the 411 images built from `eval/` would differ.
+  at all, one of the 411 images we compared would differ.
 
 The cost is that recursing on a list instead of its rest hangs when run, and
 that the compiler may not move work onto a path that did not have it. `&`

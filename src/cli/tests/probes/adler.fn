@@ -1,0 +1,22 @@
+# Adler-32's sums over `n` bytes, a byte at a time, as crc.fn writes them.
+
+package {}
+
+import faun {Succ}
+
+adler_bytes : (U64, U64, Nat, List(U8)) -> (U64, U64)
+adler_bytes(low, high, _, []) -> (low % 65521, high % 65521)
+adler_bytes(low, high, 0, bytes) ->
+  adler_bytes(low % 65521, high % 65521, 4194304, bytes)
+adler_bytes(low, high, Succ(left), [byte, *rest]) -> (
+  sum = low + U64.of_u8(byte)
+  adler_bytes(sum, high + sum, left, rest)
+)
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  input = List.repeat(U8.wrap(0xab), n)
+  host.println!("${adler_bytes(U64.wrap(1), U64.wrap(0), 4194304, input)}")
+  host.exit!(0)
+)

@@ -14,8 +14,9 @@ use super::constant::{
 use super::facts::{Facts, Recognised};
 use super::model::{
     Arm, Atom, Body, ConstId, Ctor, CtorId, Expr, ExprId, Field, FieldDetail, FnId, Function,
-    Parameter, Symbol, Type, TypeDefinition, TypeDisplay, TypeId,
+    Origin, Parameter, Symbol, Type, TypeDefinition, TypeDisplay, TypeId,
 };
+use super::places::{DefinitionId, PlaceId, Places};
 use super::terms::TermArena;
 use super::types::{TypeInfo, TypeShape};
 use crate::index::{Pool, Range, append_range};
@@ -67,7 +68,6 @@ pub struct Program {
     pub(super) names: Vec<u8>,
     pub(super) symbols: Pool<Symbol, Range>,
     spelled: Derived<HashMap<Box<str>, Symbol>>,
-    source_sites: Derived<SourceSites>,
     pub(super) entry: Option<FnId>,
     /// Equivalent body rewrites preserve recognition results.
     recognised: Derived<Recognised>,
@@ -75,48 +75,6 @@ pub struct Program {
     floats_walked: bool,
     /// See [`super::Target::floats`].
     without_floats: bool,
-}
-
-#[derive(Clone, Debug, Default)]
-struct SourceSites {
-    /// Each file's path, as the frontend read it.
-    files: Vec<Box<str>>,
-    definitions: HashMap<Symbol, Line>,
-    expressions: HashMap<(Symbol, SourceTerm), Option<Line>>,
-}
-
-impl SourceSites {
-    fn file(&mut self, path: &str) -> usize {
-        if let Some(at) = self.files.iter().position(|file| &**file == path) {
-            at
-        } else {
-            let at = self.files.len();
-            self.files.push(path.into());
-            at
-        }
-    }
-
-    /// A report names a file without its directory.
-    fn file_name(&self, file: usize) -> &str {
-        let path = &*self.files[file];
-        std::path::Path::new(path)
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or(path)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Line {
-    file: usize,
-    number: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum SourceTerm {
-    Constructor(CtorId),
-    Call(Symbol),
-    Constant(ConstId),
 }
 
 /// Cached results do not affect program equality.
@@ -214,95 +172,68 @@ impl Program {
         &self.ctors[id]
     }
 
-    /// Save the source location of a definition for reports.
-    pub fn note_definition(&mut self, id: FnId, file: &str, number: usize) {
-        let name = self.function(id).name;
-        let file = self.source_sites.0.file(file);
-        self.source_sites
-            .0
-            .definitions
-            .insert(name, Line { file, number });
+    /// Where source wrote what this program holds.
+    #[must_use]
+    pub const fn places(&self) -> &Places {
+        self.terms.places()
     }
 
-    pub(super) fn note_expression(&mut self, id: FnId, expr: ExprId, file: &str, number: usize) {
-        let name = self.function(id).name;
-        let Some(term) = self.source_term(expr) else {
+    /// Record that source wrote `id` at `place`, and which parameter of the
+    /// definition there each of its parameters is.
+    pub fn note_definition(&mut self, id: FnId, place: PlaceId, parameters: &[Option<usize>]) {
+        self.functions[id].written = Derived(Some(Origin {
+            place,
+            parameters: parameters.into(),
+        }));
+    }
+
+    /// Where source wrote `id`, or what it is a copy of, where source
+    /// locations were requested.
+    #[must_use]
+    pub fn written(&self, id: FnId) -> Option<PlaceId> {
+        self.function(id).written.0.as_ref().map(|from| from.place)
+    }
+
+    /// The definition of the source that `id` is, is a copy of, or is a
+    /// lambda in.
+    #[must_use]
+    pub fn definition(&self, id: FnId) -> Option<DefinitionId> {
+        Some(self.places().innermost(self.written(id)?).definition)
+    }
+
+    /// Which parameter of its definition the parameter of `id` at `at` is,
+    /// or is a field of. Copies keep the names of the parameters they keep.
+    #[must_use]
+    pub fn source_parameter(&self, id: FnId, at: usize) -> Option<usize> {
+        let from = self.function(id).written.0.as_ref()?;
+        let name = self.parameter_names(id).nth(at)?;
+        let first = name.split('.').next()?.strip_prefix('v')?;
+        *from.parameters.get(first.parse::<usize>().ok()?)?
+    }
+
+    /// Where source wrote the expression `expr` came from.
+    #[must_use]
+    pub fn place(&self, expr: ExprId) -> Option<PlaceId> {
+        self.terms.place(expr)
+    }
+
+    /// `copy` is another copy of the definition that `original` is.
+    pub(super) fn copy_written(&mut self, original: FnId, copy: FnId) {
+        self.functions[copy].written = self.function(original).written.clone();
+    }
+
+    /// Give each expression of `body` a place in the definition that
+    /// `function` is, so that inlining it says what the caller had done.
+    fn place_within(&mut self, function: FnId, body: Body) {
+        let Some(definition) = self.definition(function) else {
             return;
         };
-        let file = self.source_sites.0.file(file);
-        let location = Some(Line { file, number });
-        self.terms.set_line(expr, location);
-        self.source_sites
-            .0
-            .expressions
-            .entry((name, term))
-            .and_modify(|found| {
-                if *found != location {
-                    *found = None;
-                }
-            })
-            .or_insert(location);
-    }
-
-    fn source_term(&self, expr: ExprId) -> Option<SourceTerm> {
-        match self.expr(expr) {
-            Expr::Con(ctor, _) => Some(SourceTerm::Constructor(ctor)),
-            Expr::Call(id, _) => {
-                let callee = self.function(id);
-                let original = callee
-                    .variant
-                    .as_ref()
-                    .map_or(callee.name, |variant| variant.original);
-                Some(SourceTerm::Call(original))
-            }
-            Expr::Static(id) => Some(SourceTerm::Constant(id)),
-            Expr::Atom(_) | Expr::Match(..) => None,
+        let around = self.places().at(definition, None);
+        let every: Vec<ExprId> = super::walk::within(self, body).collect();
+        for expr in every {
+            let place = self.places().join(self.place(expr), Some(around));
+            self.terms.set_place(expr, place);
         }
-    }
-
-    /// The only source site in the function for this constructor, call or
-    /// literal. These keys survive term pool rebuilding. A generated
-    /// expression can share the same key as its source counterpart.
-    #[must_use]
-    pub fn expression_location(&self, id: FnId, expr: ExprId) -> Option<(&str, usize)> {
-        let function = self.function(id);
-        let source = &self.source_sites.0;
-        let term = self.source_term(expr)?;
-        let find = |name| source.expressions.get(&(name, term)).copied().flatten();
-        let found = find(function.name).or_else(|| find(function.variant.as_ref()?.original))?;
-        Some((source.file_name(found.file), found.number))
-    }
-
-    /// A function's definition site where source locations were requested.
-    #[must_use]
-    pub fn source_location(&self, id: FnId) -> Option<(&str, usize)> {
-        let found = self.definition(id)?;
-        Some((self.source_sites.0.file_name(found.file), found.number))
-    }
-
-    /// [`Self::source_location`], with the file's whole path, for a debugger
-    /// to find the file by.
-    #[must_use]
-    pub fn definition_path(&self, id: FnId) -> Option<(&str, usize)> {
-        let found = self.definition(id)?;
-        Some((&*self.source_sites.0.files[found.file], found.number))
-    }
-
-    /// The path and line where source wrote the expression `expr` came
-    /// from, where every pass since has kept track of it.
-    #[must_use]
-    pub fn expression_path(&self, expr: ExprId) -> Option<(&str, usize)> {
-        let line = self.terms.line(expr)?;
-        Some((&*self.source_sites.0.files[line.file], line.number))
-    }
-
-    fn definition(&self, id: FnId) -> Option<Line> {
-        let function = self.function(id);
-        let definitions = &self.source_sites.0.definitions;
-        definitions
-            .get(&function.name)
-            .or_else(|| definitions.get(&function.variant.as_ref()?.original))
-            .copied()
     }
 
     #[must_use]
@@ -656,6 +587,7 @@ impl Program {
             original: name,
             reason: super::model::VariantReason::Generated,
         }));
+        self.copy_written(id, copy);
         copy
     }
 
@@ -698,6 +630,7 @@ impl Program {
             float: None,
             truncation: None,
             variant: None,
+            written: Derived::default(),
         })
     }
 
@@ -960,6 +893,7 @@ impl Program {
 
     pub(super) fn replace_body(&mut self, function: FnId, body: Body) {
         self.graph.0.take();
+        self.place_within(function, body);
         self.functions[function].define(body);
     }
 
@@ -987,7 +921,7 @@ impl Program {
         let outer = self.terms.write_anew();
         let body = Builder::build(self, arity, build);
         self.terms.resume(outer);
-        self.functions[id].define(body);
+        self.replace_body(id, body);
     }
 }
 

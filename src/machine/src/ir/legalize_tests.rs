@@ -602,12 +602,12 @@ fn keeps_the_line_of_a_call_and_writes_an_allocation_at_the_line_of_its_cell() {
     });
     p.define(main, |b, _| {
         let seven = b.constant(Class::Word, 7);
-        let line = b.site("main.fn", 2);
-        let outer = b.write_at(Some(line));
+        let place = b.on_line("main.fn", 2);
+        let outer = b.write_at(Some(place));
         let cell = b.cell(CELLS, 0, word, &[seven]);
         b.resume(outer);
-        let line = b.site("main.fn", 3);
-        let outer = b.write_at(Some(line));
+        let place = b.on_line("main.fn", 3);
+        let outer = b.write_at(Some(place));
         let field = b.call_one(peek, &[cell]);
         b.resume(outer);
         b.ret(&[field]);
@@ -617,8 +617,9 @@ fn keeps_the_line_of_a_call_and_writes_an_allocation_at_the_line_of_its_cell() {
     let lines: Vec<_> = legalized
         .every(body)
         .filter_map(|op| match *op {
-            Op::Call { function, at, .. } => {
-                Some((function == peek, at.site().map(|site| site.line)))
+            Op::Call { function, .. } => {
+                let line = legalized.line(*op, &[]);
+                Some((function == peek, line.map(|at| at.line)))
             }
             _ => None,
         })
@@ -626,6 +627,31 @@ fn keeps_the_line_of_a_call_and_writes_an_allocation_at_the_line_of_its_cell() {
     assert!(lines.contains(&(true, Some(3))), "{lines:?}");
     assert!(lines.contains(&(false, Some(2))), "{lines:?}");
     assert!(!lines.contains(&(false, Some(3))), "{lines:?}");
+}
+
+/// A loop that gives nothing has no value to keep its place, so what it
+/// carries does. A place the loop holds is still its own.
+#[test]
+fn keeps_the_line_of_a_loop() {
+    for results in [&[][..], &[Class::Word]] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let seven = b.constant(Class::Word, 7);
+            let place = b.on_line("main.fn", 2);
+            let left = b.in_place_of(Some(place), |b| {
+                b.loop_(&[seven], results, |b, state| {
+                    b.break_(&state[..results.len()]);
+                })
+            });
+            b.ret(&[left.first().copied().unwrap_or(seven)]);
+        });
+        let legalized = legalize(&p, fixed_heap(64, 256)).unwrap();
+        let body = legalized.function(main).body().unwrap();
+        let mut ops = legalized.walk(body);
+        let (op, left) = ops.find(|(op, _)| matches!(op, Op::Loop { .. })).unwrap();
+        let line = legalized.line(*op, left).map(|at| at.line);
+        assert_eq!(line, Some(2), "{results:?}");
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

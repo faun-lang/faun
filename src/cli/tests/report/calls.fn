@@ -1,0 +1,23 @@
+# A sum allocates only once it is too large for a word.
+total : List(Nat) -> Nat
+total(numbers) -> numbers.fold(0, |sum, number| sum + number * number)
+
+# The library's own work, and apart from it what each callback does.
+lines : List(Nat) -> List(Str)
+lines(numbers) -> numbers
+  .keep_if(|number| number > total(numbers))
+  .flat_map(|number| [
+    "${number} squared is ${number * number}",
+    number.inspect().concat("!"),
+  ])
+
+# One list, grown from an empty one that the caller begins.
+halves : (List(Nat), Nat) -> List(Nat)
+halves(found, 0) -> found
+halves(found, number) -> halves(found.append(number), number / 2)
+
+main!(host) -> (
+  count = host.args!().size()
+  host.print_lines!(lines(halves([], count)))
+  host.exit!(0)
+)

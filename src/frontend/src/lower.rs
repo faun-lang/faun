@@ -12,6 +12,8 @@ use faun_diagnostics::literals::oversized_list;
 
 pub(crate) struct Prepared {
     program: pattern_compile::Program,
+    /// Absent unless source locations were requested.
+    written: Option<barb_lower::Definitions>,
     context: Context,
 }
 
@@ -31,9 +33,16 @@ pub(crate) fn prepare(
         .as_ref()
         .map(|main| host::start(&mut typed, &mut context, main))
         .transpose()?;
+    let written = platform
+        .source_locations()
+        .then(|| barb_lower::Definitions::of(&typed));
     let decisions = compile_patterns(typed, entry, &mut context);
     let program = context.report(decisions)?;
-    Ok(Prepared { program, context })
+    Ok(Prepared {
+        program,
+        written,
+        context,
+    })
 }
 
 /// A list literal longer than any list the target holds could never be
@@ -89,28 +98,22 @@ fn compile_patterns(
 }
 
 impl Prepared {
-    pub(crate) fn package(
-        mut self,
-        source_locations: bool,
-    ) -> Result<WithWarnings<Package>, Diagnostic> {
+    pub(crate) fn package(mut self) -> Result<WithWarnings<Package>, Diagnostic> {
         if self.program.entry.is_none() {
             return Ok(WithWarnings {
                 output: Package::Library,
                 warnings: self.context.take_warnings(),
             });
         }
-        let WithWarnings { output, warnings } = self.emit(source_locations)?;
+        let WithWarnings { output, warnings } = self.emit()?;
         Ok(WithWarnings {
             output: Package::Application(Box::new(output)),
             warnings,
         })
     }
 
-    pub(crate) fn emit(
-        mut self,
-        source_locations: bool,
-    ) -> Result<WithWarnings<barb::Program>, Diagnostic> {
-        let barb = barb_lower::lower_package_to_barb(self.program, &self.context, source_locations);
+    pub(crate) fn emit(mut self) -> Result<WithWarnings<barb::Program>, Diagnostic> {
+        let barb = barb_lower::lower_package_to_barb(self.program, &self.context, self.written);
         let output = self.context.report(barb)?;
         Ok(WithWarnings {
             output,

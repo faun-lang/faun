@@ -1,5 +1,5 @@
 use super::rewrite::{Pass, Rebuild, rebuild};
-use super::{Binary, Builder, Class, FunctionId, Line, Op, Program, ValueId, validate};
+use super::{At, Binary, Builder, Class, FunctionId, Op, Program, ValueId, validate};
 
 /// What a value converted to `through` and then to `to` is a conversion of.
 #[derive(Debug, PartialEq, Eq)]
@@ -214,7 +214,7 @@ impl Pass for Through {
 fn call_lines(program: &Program) -> Vec<Option<u32>> {
     let body = program.function(program.entry()).body().unwrap();
     let line = |op: &Op| match op {
-        Op::Call { at, .. } => Some(at.site().map(|site| site.line)),
+        Op::Call { .. } => Some(program.line(*op, &[]).map(|at| at.line)),
         _ => None,
     };
     program.every(body).filter_map(line).collect()
@@ -230,12 +230,12 @@ fn what_is_written_in_place_of_an_operation_is_at_its_line() {
     }
     program.define(main, |b, _| {
         let six = b.constant(Class::Word, 6);
-        let line = b.site("main.fn", 7);
-        let outer = b.write_at(Some(line));
+        let place = b.on_line("main.fn", 7);
+        let outer = b.write_at(Some(place));
         let called = b.call_one(opaque, &[six, six]);
         b.resume(outer);
-        let line = b.site("main.fn", 9);
-        let outer = b.write_at(Some(line));
+        let place = b.on_line("main.fn", 9);
+        let outer = b.write_at(Some(place));
         let product = b.binary(Binary::Mul, called, six);
         b.resume(outer);
         let sum = b.binary(Binary::Add, product, six);
@@ -254,23 +254,20 @@ fn what_is_written_in_place_of_an_operation_is_at_its_line() {
 fn a_value_is_at_the_line_written_for_and_a_function_defined_meanwhile_at_none() {
     let (mut program, main) = Program::new_with_params("main", &[("value", Class::Word)]);
     let helper = program.declare("helper", &[Class::Word], &[Class::Word]);
-    let line = program.site("main.fn", 4);
+    let place = program.places().on_line("main.fn", 4);
     let lines = |program: &Program, function| {
         let body = program.function(function).body().unwrap();
-        let line = |(_, results): (&Op, &[ValueId])| program.line(results[0]);
-        let lines = program.walk(body).map(line);
-        lines
-            .map(|line| line.map(|site| site.line))
-            .collect::<Vec<_>>()
+        let line = |(op, results): (&Op, &[ValueId])| Some(program.line(*op, results)?.line);
+        program.walk(body).map(line).collect::<Vec<_>>()
     };
     program.define(main, |b, params| {
-        let outer = b.write_at(Some(line));
+        let outer = b.write_at(Some(place));
         let sum = b.binary(Binary::Add, params[0], params[0]);
         b.resume(outer);
         let product = b.binary(Binary::Mul, sum, sum);
         b.ret(&[product]);
     });
-    let outer = program.write_at(Some(line));
+    let outer = program.write_at(Some(place));
     program.define(helper, |b, params| {
         let sum = b.binary(Binary::Add, params[0], params[0]);
         b.ret(&[sum]);
@@ -282,14 +279,12 @@ fn a_value_is_at_the_line_written_for_and_a_function_defined_meanwhile_at_none()
 
 #[test]
 fn calls_alike_but_for_their_lines_are_alike() {
-    let (mut program, main) = Program::new("main");
-    let line = Line::at(Some(program.site("main.fn", 7)));
-    assert_eq!(line.site().map(|site| site.line), Some(7));
-    assert_eq!(Line::default().site(), None);
+    let (program, main) = Program::new("main");
+    let at = At(Some(program.places().on_line("main.fn", 7)));
     let call = |at| Op::Call {
         function: main,
         args: super::Range::EMPTY,
         at,
     };
-    assert_eq!(call(line), call(Line::default()));
+    assert_eq!(call(at), call(At::default()));
 }

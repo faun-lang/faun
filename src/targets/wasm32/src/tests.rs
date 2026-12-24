@@ -25,7 +25,7 @@ fn zero_exit_compiles_like_empty_program() {
 }
 
 /// Slots that run out of room end the program as a deep stack of calls
-/// does, which is how the fuzzer and `just compare` recognize one.
+/// does, which is how the fuzzer recognizes one.
 #[test]
 fn reports_a_deep_stack_of_frame_slots() {
     let dir = std::env::temp_dir().join(format!("faun-deep-{}", std::process::id()));

@@ -109,6 +109,7 @@ impl<'a> Read<'a> {
             if let Some(Terminator {
                 exit: Exit::Continue,
                 values,
+                ..
             }) = source.region(region).terminator
             {
                 read.continues.push(source.values(values));

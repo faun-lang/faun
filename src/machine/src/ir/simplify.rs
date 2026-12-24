@@ -24,7 +24,7 @@ use barb::float::{Float, Format, Operation};
 use super::definitions::Definitions;
 use super::{
     Binary, Builder, Class, Direction, Exit, Offset, Op, Optimization, Program, Range, RegionId,
-    Relation, ShapeId, ValueId, model::wrap, rewrite,
+    Relation, ShapeId, ValueId, digits, model::wrap, rewrite,
 };
 
 const WORD_FLOOR: u16 = 16;
@@ -408,6 +408,7 @@ impl rewrite::Pass for Simplify<'_> {
                     .is_some_and(|by| shifting(rebuild, b, Direction::Down, left, by, results[0]))
                     || self.moved(rebuild, b, Binary::ShiftDown, left, right, results[0])
                     || self.divided(rebuild, b, left, right, results[0], Divided::Quotient)
+                    || self.high_half(rebuild, b, left, right, results[0])
                     || self.divided_by_natural(
                         rebuild,
                         b,

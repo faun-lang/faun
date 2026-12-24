@@ -1,7 +1,7 @@
 # Memory
 
 How immutable values live in memory. All of it happens in machine IR, and a
-program cannot observe any of it but by time and space. `faun emit storage`
+program cannot observe any of it but by time and space. [`faun emit storage`](#seeing-what-a-program-does)
 and `faun emit claims` show the choices.
 
 ## What is counted
@@ -107,6 +107,49 @@ what is kept before it grows.
 
 A program that runs out of memory exits with status 2, and one that runs out
 of stack with status 3.
+
+## Seeing what a program does
+
+`faun emit storage f.fn` lists each function and type of a package with its
+tags, and under a function its parameters, its result and the expressions
+that use storage. `--only List.map` shows one definition, which may be a
+library's.
+
+A function and an expression each have one tag for what they do with storage,
+the costliest of those that apply, and the table starts with these from the
+cheapest. A function's counts all that it calls. An expression's counts the
+library functions it calls, but a call of the package's own has no line, since
+that function has one of its own.
+
+The compiler makes copies of a function, inlines some, and joins loops. A
+storage tag is that of the costliest copy, and a parameter's or a result's is
+printed only where it is true of every copy. A line `(on entry)` is what a
+function that repeats itself does once, before it starts. A library without a
+`main!` is shown as its expectations use it, and most of them are worked out
+in advance.
+
+| Tag | Meaning |
+| --- | --- |
+| `no allocation` | It takes no storage from the heap, apart from numbers too large for a word. |
+| `in place` | It writes to storage that nothing else holds. |
+| `in place if unshared` | It writes to storage it was given, or to a copy if something else holds that. |
+| `allocates` | It takes new storage from the heap when it runs. |
+| `copies` | It copies elements of a list to a new one, whoever holds the old one. |
+| `allocation unknown` | Something near it uses storage, and may be part of it. |
+| `may grow` | Its list moves to a larger buffer when out of room. |
+| `calls host` | It calls the host, which may use memory of its own. |
+| `inlined` | It has no function of its own: its body is in its callers. |
+| `no code` | No code is known to be left of it: unused, or worked out in advance. |
+| `by value` | It is held directly, with no storage of its own. |
+| `borrowed` | It is only read: the caller keeps it, and nothing is counted. |
+| `owned` | It is taken over: a caller that still needs it shares it. |
+| `not passed` | No copy takes it: it is a function, constant, empty or never read. |
+| `unknown` | The compiled copies pass it in different ways. |
+| `unshared` | Nothing else holds the list, in any call the program makes. |
+| `shares NAME` | It is part of that parameter's list, not a copy. |
+| `cell` | Each value is in a cell of its own, held by reference. |
+| `shared buffer` | Elements are in a buffer that several lists can share. |
+| `N bytes` | One value takes this many: for a cell, the largest with its header; for a list, not its elements. |
 
 ## Why
 

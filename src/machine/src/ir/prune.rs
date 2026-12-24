@@ -227,7 +227,7 @@ impl Cut {
         for at in program.regions[region].ops.range() {
             self.op(program, at, kept);
         }
-        if let Some(Terminator { exit, values }) = program.regions[region].terminator {
+        if let Some(Terminator { exit, values, at }) = program.regions[region].terminator {
             let kept = match exit {
                 Exit::Return => &kept.returned,
                 Exit::Yield => &kept.yielded,
@@ -235,7 +235,7 @@ impl Cut {
                 Exit::Continue | Exit::TailCall(_) => return,
             };
             let values = keep(program, values, kept);
-            program.regions[region].terminator = Some(Terminator { exit, values });
+            program.regions[region].terminator = Some(Terminator { exit, values, at });
         }
     }
 

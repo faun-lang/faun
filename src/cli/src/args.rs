@@ -397,7 +397,7 @@ fn stage(written: &str) -> Result<Stage, String> {
 fn emit() -> impl Parser<Invocation> {
     let target = target();
     let stage = positional::<String>("STAGE")
-        .help("The stage to print: barb, machine, claims, target or storage, which is each value's layout and where each function allocates")
+        .help("The stage to print: barb, machine, claims, target or storage, which is what each function and type does with memory")
         .parse(|written| stage(&written));
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
     let only = long("only")
@@ -412,7 +412,7 @@ fn emit() -> impl Parser<Invocation> {
         .help("List passes without compiling a file")
         .req_flag(Command::ListPasses);
     let facts = long("facts")
-        .help("Annotate final Barb with inferred bounds and storage facts")
+        .help("Annotate final Barb with inferred bounds and storage facts, or print the layouts and contracts behind `storage`")
         .switch();
     let print = construct!(EmitCommand {
         facts,

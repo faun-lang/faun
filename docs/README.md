@@ -27,6 +27,7 @@ topic has one note, which says what is true today and why.
 | [Ranges](ranges.md)                   | how a number is proved small, and how floats run      |
 | [Memory](memory.md)                   | layouts, reference counts, writing in place, the heap |
 | [Targets](targets.md)                 | adding one, and what its Faun package holds           |
+| [Optimizing](optimizing.md)           | choosing an optimization, and what has been tried     |
 | [Diagnostics](diagnostics.md)         | how an error or a warning is worded                   |
 | [Fuzzing](../src/fuzz/README.md)      | finding miscompiles                                   |
 

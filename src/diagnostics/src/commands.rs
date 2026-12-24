@@ -197,7 +197,7 @@ pub fn unknown_definition(name: &str, defined: &[&str]) -> Diagnostic {
 
 #[must_use]
 pub fn storage_of_one_pass() -> Diagnostic {
-    Diagnostic::new("`faun emit storage` cannot use `--facts` or `--after`")
+    Diagnostic::new("`faun emit storage` cannot use `--after`")
         .note("it describes the whole compilation, not one pass")
 }
 

@@ -1,3 +1,4 @@
+use super::labels::Label;
 use super::suggestions::{NamedCall, unknown_type};
 use super::uses::Meaning;
 use super::{
@@ -289,7 +290,12 @@ impl ClauseResolver<'_> {
                     {
                         return Err(self.called_value(tree[head].span));
                     }
-                    let arguments = self.parts(tree[arguments].iter().copied())?;
+                    let mut arguments = self.parts(tree[arguments].iter().copied())?;
+                    // A tag's identity follows its values.
+                    if let h::ExprKind::Tag(_) = applied.kind {
+                        let label = self.scope.label_at(applied.site);
+                        arguments.extend(label.map(|label| label.value(applied.span, self.sites)));
+                    }
                     h::ExprKind::Call(Box::new(applied), arguments)
                 }
             }
@@ -311,10 +317,10 @@ impl ClauseResolver<'_> {
                         self.associated(variable, member)
                     }
                 } else {
-                    h::ExprKind::Member(
-                        Box::new(self.expr(head)?),
-                        self.symbols.intern(member.text(self.source)),
-                    )
+                    let head = self.expr(head)?;
+                    let spelling = self.symbols.intern(member.text(self.source));
+                    self.scope.label(member, spelling, self.symbols);
+                    h::ExprKind::Member(Box::new(head), spelling)
                 }
             }
             s::ExprKind::Method {
@@ -491,11 +497,7 @@ impl ClauseResolver<'_> {
                 self.owned(name, spelling, candidates)?,
             ));
         }
-        // An alias names a structural type, whose row may hold a tag of the
-        // alias's own name.
-        if let Some(binding) = self.scope.use_type(name, spelling)
-            && !binding.is_alias()
-        {
+        if let Some(binding) = self.scope.use_data(name, spelling) {
             let mut constructors: Vec<_> = binding
                 .constructors
                 .keys()
@@ -507,6 +509,7 @@ impl ClauseResolver<'_> {
         }
         // An undeclared capitalized name denotes a structural tag in no module.
         if capitalised(name.text(self.source)) {
+            self.scope.label(name, spelling, self.symbols);
             return Ok(h::ExprKind::Tag(spelling));
         }
         if let Some(&place) = self.hidden.get(&spelling) {
@@ -740,12 +743,14 @@ impl ClauseResolver<'_> {
                 return Err(error(self.module, again, problem));
             }
         }
-        let mut heads: Vec<Symbol> = Vec::new();
+        let mut heads: Vec<(Symbol, Option<Label>)> = Vec::new();
         let mut groups: HashMap<Symbol, Vec<PathUpdate<'_>>> = HashMap::default();
         for &PathUpdate { path, value, span } in paths {
             let head = self.symbols.intern(path[0].text(self.source));
-            if !groups.contains_key(&head) {
-                heads.push(head);
+            match heads.iter().find(|(earlier, _)| *earlier == head) {
+                Some((_, Some(label))) => self.scope.label_again(path[0], *label),
+                Some((_, None)) => {}
+                None => heads.push((head, self.scope.label(path[0], head, self.symbols))),
             }
             groups.entry(head).or_default().push(PathUpdate {
                 path: &path[1..],
@@ -754,7 +759,7 @@ impl ClauseResolver<'_> {
             });
         }
         let mut fields = Vec::with_capacity(heads.len());
-        for head in heads {
+        for (head, label) in heads {
             let group = &groups[&head];
             let value = match group.as_slice() {
                 &[
@@ -778,11 +783,13 @@ impl ClauseResolver<'_> {
                     let inner = self
                         .sites
                         .expr(span, h::ExprKind::Member(Box::new(read), head));
+                    self.scope.label_site(inner.site, label);
                     let updated = self.path_update(inner, group, span)?;
                     self.sites.expr(span, updated)
                 }
             };
             fields.push((head, value));
+            fields.extend(label.map(|label| (label.beside, label.value(span, self.sites))));
         }
         Ok(h::ExprKind::Update(Box::new(base), fields))
     }
@@ -797,7 +804,10 @@ impl ClauseResolver<'_> {
             }
             _ => unreachable!("a path update's base is a local or a field of one"),
         };
-        self.sites.expr(base.span, kind)
+        let read = self.sites.expr(base.span, kind);
+        self.scope
+            .label_site(read.site, self.scope.label_at(base.site));
+        read
     }
 
     /// Only a builder's record keeps a field named `_`, which it passes to
@@ -825,6 +835,8 @@ impl ClauseResolver<'_> {
         for &(written, value) in fields {
             let name = self.symbols.intern(written.text(self.source));
             resolved.push((name, self.expr(value)?));
+            let label = self.scope.label(written, name, self.symbols);
+            resolved.extend(label.map(|label| (label.beside, label.value(written.0, self.sites))));
         }
         Ok(resolved)
     }

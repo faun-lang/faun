@@ -49,6 +49,8 @@ pub struct Surveyed {
     /// What signatures call the variables their definitions are checked with.
     variables: HashMap<Ty, Symbol>,
     bounds: Vec<super::Bound>,
+    /// Whether anything was left out for an error.
+    has_errors: bool,
 }
 
 impl std::fmt::Debug for Surveyed {
@@ -75,9 +77,10 @@ pub(crate) fn survey(
     environment: Environment,
     earlier: &HashMap<Symbol, n::Data>,
 ) -> Surveyed {
-    let (mut checker, _) = Checker::declare_program(environment, program, earlier, cx);
+    let (mut checker, errors) = Checker::declare_program(environment, program, earlier, cx);
     checker.survey = Some(Survey::default());
     let mut found = checker.survey_program();
+    found.has_errors |= errors.finish().is_err();
     let data = earlier.iter().chain(&program.data);
     found.data = data.map(|(&name, data)| (name, data.clone())).collect();
     found
@@ -86,7 +89,9 @@ pub(crate) fn survey(
 impl Checker<'_> {
     fn survey_program(mut self) -> Surveyed {
         let definitions = self.definitions();
-        let _ = self.check_definitions(&definitions);
+        if self.check_definitions(&definitions).is_err() {
+            self.note_error();
+        }
         self.observe_types();
         let survey = self.survey.take().unwrap_or_default();
         Surveyed {
@@ -97,8 +102,17 @@ impl Checker<'_> {
 
     pub(super) fn or_fresh(&mut self, inferred: Result<Ty, PassError>) -> Result<Ty, PassError> {
         match inferred {
-            Err(_) if self.survey.is_some() => Ok(self.env.infer.fresh()),
+            Err(_) if self.survey.is_some() => {
+                self.note_error();
+                Ok(self.env.infer.fresh())
+            }
             inferred => inferred,
+        }
+    }
+
+    pub(super) const fn note_error(&mut self) {
+        if let Some(survey) = &mut self.survey {
+            survey.found.has_errors = true;
         }
     }
 
@@ -172,6 +186,7 @@ impl Checker<'_> {
         mut settled: Result<(), PassError>,
     ) {
         while let Err(error) = settled {
+            self.note_error();
             if !self.drop_requirement(marks, &error) {
                 return;
             }
@@ -220,6 +235,21 @@ impl Surveyed {
 
     pub(crate) fn selected(&self, site: h::SiteId) -> Option<Selected> {
         self.selected.get(&site).copied()
+    }
+
+    /// Identities that inference found to be of one label, two at a time.
+    pub(crate) fn merged_labels(&self) -> &[(Symbol, Symbol)] {
+        let labels = self.environment.infer.labels.as_deref();
+        labels.map_or(&[], |labels| &labels.merged)
+    }
+
+    /// Whether nothing kept inference from finding every label.
+    pub(crate) fn has_all_labels(&self) -> bool {
+        let Environment { infer, values, .. } = &self.environment;
+        let schemes = values.values().map(|scheme| scheme.ty);
+        let types = self.expressions.values().chain(self.locals.values());
+        let is_missed = infer.labels.as_ref().is_none_or(|labels| labels.is_missed);
+        !self.has_errors && !is_missed && infer.are_labelled(schemes.chain(types.copied()))
     }
 
     /// The type of a definition, a method or a constructor.

@@ -322,7 +322,7 @@ impl<'a> Specializer<'a> {
             expression.for_each_within(&mut |inner| match &inner.kind {
                 t::ExprKind::Method(target, _)
                 | t::ExprKind::Connective(target, ..)
-                | t::ExprKind::Spliced(target, _) => match target {
+                | t::ExprKind::Spliced { target, .. } => match target {
                     t::Target::Bound { owner, member, .. }
                         if *owner == bound.owner && *member == bound.member =>
                     {

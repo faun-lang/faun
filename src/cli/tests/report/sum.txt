@@ -37,5 +37,5 @@ main!
   Mutation: writes to reserved capacity
   Buffer copies: if reservation needs new storage
   Host effects: unknown via write!
-  Storage: reserve buffer capacity, may allocate (1 site)
+  Storage: reserve buffer capacity on loop entry, may allocate (1 site)
   Storage: write into reserved buffer (1 site)

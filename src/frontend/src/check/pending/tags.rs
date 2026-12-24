@@ -136,10 +136,11 @@ impl Checker<'_> {
                     continue;
                 }
                 View::Function(parameters, _) => {
-                    let row = self.tag(pending.label, parameters.to_vec());
+                    let fields = parameters.iter().copied().chain(pending.identity);
+                    let row = self.tag(pending.label, fields.collect());
                     Ty::function(parameters.to_vec(), Arrow::Pure, row)
                 }
-                _ => self.tag(pending.label, Vec::new()),
+                _ => self.tag(pending.label, pending.identity.into_iter().collect()),
             };
             let at = ModuleSite {
                 module: pending.module,

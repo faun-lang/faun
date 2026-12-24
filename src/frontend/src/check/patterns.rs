@@ -225,6 +225,7 @@ impl Checker<'_> {
     ) -> Result<(), PassError> {
         let matched = self.match_pattern(module, pattern, expected, locals, span);
         if matched.is_err() && self.survey.is_some() {
+            self.note_error();
             self.bind_the_rest(pattern, locals);
             return Ok(());
         }

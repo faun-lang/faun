@@ -1,0 +1,20 @@
+# The dot product of two lists of `n` numbers: a recursion taking the
+# first of each apart.
+
+package {}
+
+dot : (List(Nat), List(Nat)) -> Nat
+dot(xs, ys) -> summed(xs, ys, 0)
+
+summed : (List(Nat), List(Nat), Nat) -> Nat
+summed([x, *xs], [y, *ys], sum) -> summed(xs, ys, sum + x * y)
+summed(_, _, sum) -> sum
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  xs = List.range(n).map(|i| i * 7919 % 251)
+  ys = List.range(n).map(|i| i * 31 % 97)
+  host.println!("${dot(xs, ys)}")
+  host.exit!(0)
+)

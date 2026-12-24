@@ -17,7 +17,8 @@
 //! divided. A target then masks neither.
 
 use super::{
-    Binary, Bounds, Builder, Class, Direction, Op, Program, Relation, Simplify, ValueId, rewrite,
+    Binary, Bounds, Builder, Class, Direction, Op, Program, Relation, Simplify, ValueId, digits,
+    rewrite,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -534,15 +535,56 @@ impl Simplify<'_> {
         rebuild.stands_for(result, computed);
         true
     }
-}
 
-impl Simplify<'_> {}
+    /// The product of two numbers of at most 64 bits, divided by `2^64`, as
+    /// its high half rather than a quotient of naturals.
+    pub(super) fn high_half(
+        &mut self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        product: ValueId,
+        divisor: ValueId,
+        result: ValueId,
+    ) -> bool {
+        let Some(word_bits) = self.immediate_bits else {
+            return false;
+        };
+        let Some(Op::Binary {
+            op: Binary::Mul,
+            left,
+            right,
+        }) = self.wrote.op(product)
+        else {
+            return false;
+        };
+        let source = rebuild.source();
+        if source.class(result) != Class::Natural || self.kept(source, divisor) != Some(64) {
+            return false;
+        }
+        let Some((x, y)) = self
+            .small_word(rebuild, left)
+            .zip(self.small_word(rebuild, right))
+        else {
+            return false;
+        };
+        let high = if word_bits == 64 {
+            let [x, y] = [x, y].map(|value| b.convert(Class::Word, value));
+            let high = b.binary_at(Class::Word, Binary::MulHigh, x, y);
+            b.convert(Class::fixed(64), high)
+        } else {
+            digits::high_of_halves(b, x, y)
+        };
+        self.small[result.index()] = Some(high);
+        rebuild.stands_for(result, b.convert(Class::Natural, high));
+        true
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ir::evaluate::{Config, Outcome, RejectHost, evaluate};
-    use crate::ir::{Layout, Optimization, validate};
+    use crate::ir::{FunctionId, Layout, Optimization, split_tests, validate};
     use num_bigint::BigUint;
 
     /// `build` as the entry of a program on a 64-bit word, given one
@@ -809,6 +851,89 @@ mod tests {
                     .unwrap_or(u64::MAX);
                 let remainder = (x % divisor) & kept;
                 assert_eq!(answer(&p, x), u64::from(remainder == 0), "{x} % {divisor}");
+            }
+        }
+    }
+
+    /// The low 64 bits of a product of two numbers divided by `divisor`,
+    /// lowered for a word `word_bits` wide.
+    fn divided_product(
+        params: [Class; 2],
+        divisor: &BigUint,
+        word_bits: u16,
+    ) -> (Program, FunctionId) {
+        let (p, test) = split_tests::program(&params, &[Class::fixed(64)], |b, args| {
+            let [x, y] = [args[0], args[1]].map(|value| b.convert(Class::Natural, value));
+            let product = b.binary(Binary::Mul, x, y);
+            let divisor = b.natural(divisor);
+            let quotient = b.binary(Binary::Div, product, divisor);
+            vec![b.convert(Class::fixed(64), quotient)]
+        });
+        let simplified = super::super::simplify(&p, Optimization::Lowered { word_bits });
+        validate(&simplified).expect("a sound program");
+        (simplified, test)
+    }
+
+    fn divides_naturals(p: &Program, test: FunctionId) -> bool {
+        let body = p.function(test).body().expect("a body");
+        p.walk_within(body).any(|(op, results)| {
+            matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Div,
+                    ..
+                }
+            ) && p.class(results[0]) == Class::Natural
+        })
+    }
+
+    #[test]
+    fn a_product_divided_by_two_to_the_64_is_its_high_half() {
+        let whole = Class::fixed(64);
+        let divisor = BigUint::from(1u8) << 64usize;
+        for (params, bits) in [
+            ([whole, whole], [64, 64]),
+            ([whole, Class::fixed(40)], [64, 40]),
+        ] {
+            let cases: Vec<_> = split_tests::pairs(bits[0], bits[1])
+                .into_iter()
+                .map(|(x, y)| vec![x, y])
+                .collect();
+            for word_bits in [16, 32, 64] {
+                let (p, test) = divided_product(params, &divisor, word_bits);
+                assert!(!divides_naturals(&p, test), "{word_bits}: {p:?}");
+                for case in &cases {
+                    let expected = (&case[0] * &case[1]) >> 64usize;
+                    let answered = split_tests::run(&p, test, case, word_bits);
+                    assert_eq!(answered, [expected], "{word_bits}: {case:?}");
+                }
+                if word_bits < 64 {
+                    let signature = split_tests::Signature {
+                        params: &params,
+                        results: &[whole],
+                    };
+                    split_tests::same(&p, test, signature, &cases);
+                }
+            }
+        }
+    }
+
+    /// An operand that may pass 64 bits has more digits than two words
+    /// multiply, and another divisor asks for other bits of the product.
+    #[test]
+    fn other_quotients_of_products_stay_natural() {
+        let whole = Class::fixed(64);
+        let one = BigUint::from(1u8);
+        for (params, divisor) in [
+            ([whole, Class::Natural], &one << 64usize),
+            ([Class::Natural, whole], &one << 64usize),
+            ([whole, whole], &one << 63usize),
+            ([whole, whole], &one << 65usize),
+            ([whole, whole], (&one << 64usize) + 1u8),
+        ] {
+            for word_bits in [16, 32, 64] {
+                let (p, test) = divided_product(params, &divisor, word_bits);
+                assert!(divides_naturals(&p, test), "{word_bits}: {p:?}");
             }
         }
     }

@@ -101,16 +101,6 @@
             nixfmt
           ];
           tests = tools ++ [ pkgs.cargo-nextest ];
-          # cc65's sim65 saying, where `SIM65_METRICS` is set, how many cycles
-          # a program took and how many bytes of memory it wrote. Only the
-          # simulator is built, the regular cc65 supplies the other tools.
-          sim65 = pkgs.gccStdenv.mkDerivation {
-            pname = "sim65-metrics";
-            inherit (pkgs.cc65) version src;
-            patches = [ ./eval/sim65-metrics.patch ];
-            buildPhase = "make -C src sim65";
-            installPhase = "install -Dm755 bin/sim65 $out/bin/sim65";
-          };
         in
         {
           default = pkgs.mkShell {
@@ -119,22 +109,19 @@
           test = pkgs.mkShell {
             packages = tests ++ testTools pkgs ++ [ (testPython pkgs) ];
           };
-          # What `just compare` measures with, kept out of the default shell so
-          # that everyday work and CI need not build an emulator.
-          eval = pkgs.mkShell {
+          # What the fuzzer runs programs with, and counts their work with.
+          fuzz = pkgs.mkShell {
             packages =
               tools
               ++ testTools pkgs
               ++ [
                 (pkgs.python3.withPackages (python: [ python.wasmtime ]))
               ];
-            # Named rather than put on the path: this sim65 is not the tests'.
-            SIM65 = "${sim65}/bin/sim65";
           };
           # What a cartridge is run in, by the tests that play one and by
           # `faun run --target mos6502-nes`: Mesen, a
-          # Nintendo Entertainment System. Kept out of the default shell as
-          # the evaluator's tools are, being a gigabyte to fetch.
+          # Nintendo Entertainment System. Kept out of the default shell,
+          # being a gigabyte to fetch.
           nes = pkgs.mkShell {
             packages = tests ++ [
               pkgs.python3

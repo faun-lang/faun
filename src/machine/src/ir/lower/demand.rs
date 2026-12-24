@@ -203,13 +203,14 @@ impl<'a> Demand<'a> {
     /// Flattening a product creates one machine slot per leaf.
     pub(super) fn named_params(&self, id: barb::FnId) -> Vec<NamedParameter> {
         let mut named = Vec::new();
-        for (((name, ty), bounds), _) in self
+        for (source, (((name, ty), bounds), _)) in self
             .program
             .parameter_names(id)
             .zip(self.program.params(id))
             .zip(self.facts.parameter_bounds(id))
             .zip(&self.takes[id.index()])
-            .filter(|(((_, ty), _), used)| **used && self.carries[ty.index()].carried())
+            .enumerate()
+            .filter(|(_, (((_, ty), _), used))| **used && self.carries[ty.index()].carried())
         {
             let carried = self.carries[ty.index()]
                 .representation(*bounds)
@@ -219,7 +220,11 @@ impl<'a> Demand<'a> {
                 leaves
                     .into_iter()
                     .zip(classes(&self.leaves, &carried).iter().copied())
-                    .map(|(name, class)| NamedParameter { name, class }),
+                    .map(|(name, class)| NamedParameter {
+                        name,
+                        class,
+                        source,
+                    }),
             );
         }
         named

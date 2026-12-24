@@ -50,6 +50,11 @@ pub(super) struct Unique {
     pub(super) kept_claims: HashMap<ValueId, KeptClaims>,
     /// Each loop's buffers made ones nothing else holds on entry.
     pub(super) owned: HashMap<RegionId, Vec<Owned>>,
+    /// The parameters whose buffers every caller passes unshared.
+    pub(super) unshared: HashSet<ValueId>,
+    /// The results, by function and place, whose buffers something else may
+    /// hold too.
+    pub(super) shared_results: HashSet<(FunctionId, usize)>,
 }
 
 pub(super) fn unique(
@@ -78,9 +83,14 @@ pub(super) fn unique(
         .filter(|(_, function)| function.body().is_some())
         .map(|(id, _)| Walk::of(source, id, owned, &borrows))
         .collect();
-    calls::settle(&mut walks);
+    found.shared_results = calls::settle(&mut walks);
     for walk in &walks {
         walk.decide(plain, &ownable, &mut found);
+        let unshared = walk
+            .params()
+            .iter()
+            .filter(|param| walk.unshared.contains(param));
+        found.unshared.extend(unshared);
     }
     found
 }

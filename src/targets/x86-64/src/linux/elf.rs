@@ -144,22 +144,27 @@ impl Sections {
     /// the first has it.
     fn defined<'a>(code: &Code, program: &'a Program, text: usize) -> Vec<Defined<'a>> {
         let mut defined: Vec<Defined<'a>> = Vec::new();
-        for (at, &(id, from)) in code.functions.iter().enumerate() {
+        for (index, &(id, from)) in code.functions.iter().enumerate() {
             let function = program.function(id);
-            let Some(site) = function.site else { continue };
+            let Some(at) = function
+                .written
+                .and_then(|place| program.places().line(place))
+            else {
+                continue;
+            };
             let from = as64(text + from);
             if defined.last().is_some_and(|last| last.to > from) {
                 continue;
             }
-            let to = code.functions[at..]
+            let to = code.functions[index..]
                 .iter()
                 .map(|&(_, next)| as64(text + next))
                 .find(|&next| next > from)
                 .unwrap_or_else(|| as64(text + code.bytes.len()));
             defined.push(Defined {
                 name: program.name(function.name),
-                file: program.name(site.file),
-                line: site.line,
+                file: program.places().path(at.file),
+                line: at.line,
                 from,
                 to,
             });
@@ -167,10 +172,10 @@ impl Sections {
         defined
     }
 
-    fn runs<'a>(code: &Code, program: &'a Program, text: usize) -> Vec<Run<'a>> {
+    fn runs(code: &Code, program: &Program, text: usize) -> Vec<Run> {
         let run = |run: &crate::Run| Run {
-            file: program.name(run.site.file),
-            line: run.site.line,
+            file: program.places().path(run.at.file),
+            line: run.at.line,
             from: as64(text + run.from),
             to: as64(text + run.to),
         };
@@ -589,7 +594,8 @@ mod tests {
     fn describes_only_a_function_with_a_site() {
         let hello = faun_machine::programs::hello_world();
         let mut sited = hello.clone();
-        sited.note_site(sited.entry(), "hello.fn", 3);
+        let place = sited.places().on_line("hello.fn", 3);
+        sited.note_written(sited.entry(), place);
         let named = crate::X86_64_LINUX.emit_with(&hello, SymbolTable::Written);
         let described = crate::X86_64_LINUX.emit_with(&sited, SymbolTable::Written);
 
@@ -648,7 +654,7 @@ mod tests {
         // A call has a line, with the moves of its arguments, and so has code
         // that calls nothing.
         let calls = |run: &crate::Run| code.bytes[run.from..run.to].contains(&0xE8);
-        let here = |run: &&crate::Run| program.name(run.site.file).ends_with("regex.fn");
+        let here = |run: &&crate::Run| program.places().path(run.at.file).ends_with("regex.fn");
         let written: Vec<_> = code.runs.iter().filter(here).collect();
         assert!(written.iter().any(|run| calls(run)));
         assert!(written.iter().any(|run| !calls(run)));

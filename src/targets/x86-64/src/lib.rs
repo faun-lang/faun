@@ -246,7 +246,7 @@ struct Code {
 struct Run {
     from: usize,
     to: usize,
-    site: faun_machine::ir::Site,
+    at: barb::places::SourceLine,
 }
 
 /// Four bytes to fill with the distance from their end to some data.

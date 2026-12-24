@@ -63,6 +63,7 @@ mod once;
 mod optimize;
 mod packs;
 mod pieces;
+pub mod places;
 mod prefix;
 mod pretty;
 mod program;

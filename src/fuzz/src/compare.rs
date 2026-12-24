@@ -2,9 +2,8 @@
 //! far more work or memory than the incumbent does is a cliff, which the
 //! benchmark suite sees only in the programs someone wrote.
 //!
-//! Each program is built for wasm32 by both and run under
-//! `eval/wasm.py`, which counts fuel and the memory touched exactly, with
-//! the Python of the evaluator's shell.
+//! Each program is built for wasm32 by both and run under `wasm.py`, which
+//! counts fuel and the memory touched exactly.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -23,7 +22,6 @@ pub(crate) struct Comparison {
     pub(crate) seeds: Seeds,
     pub(crate) candidate: PathBuf,
     pub(crate) incumbent: PathBuf,
-    pub(crate) measurer: Measurer,
     /// The size every program runs at.
     pub(crate) size: u64,
     /// How many times the incumbent's cost is too much.
@@ -32,35 +30,19 @@ pub(crate) struct Comparison {
     pub(crate) memory: u64,
 }
 
-/// `eval/wasm.py` and a Python that has its `wasmtime`.
-pub(crate) struct Measurer {
-    python: PathBuf,
-    script: PathBuf,
-}
+const MEASURER: &str = include_str!("../wasm.py");
 
-impl Measurer {
-    /// The evaluator's shell's Python, asked for once, so that a run need
-    /// not be started inside that shell.
-    ///
-    /// # Errors
-    /// Where the shell does not start or its Python lacks `wasmtime`.
-    pub(crate) fn find() -> Result<Self, String> {
-        let asked = "import sys, wasmtime; print(sys.executable)";
-        let found = Command::new("nix")
-            .args(["develop", ".#eval", "--command", "python3", "-c", asked])
-            .output()
-            .map_err(|error| format!("nix does not start: {error}"))?;
-        let python = String::from_utf8_lossy(&found.stdout).trim().to_owned();
-        if !found.status.success() || python.is_empty() {
-            let said = String::from_utf8_lossy(&found.stderr);
-            return Err(format!(
-                "the evaluator's shell has no Python with wasmtime: {said}"
-            ));
-        }
-        Ok(Self {
-            python: python.into(),
-            script: "eval/wasm.py".into(),
-        })
+/// # Errors
+/// Where `python3` on the path does not start or has no `wasmtime`.
+pub(crate) fn find_measurer() -> Result<(), String> {
+    let found = Command::new("python3")
+        .args(["-c", "import wasmtime"])
+        .output()
+        .map_err(|error| format!("python3 does not start: {error}"))?;
+    if found.status.success() {
+        Ok(())
+    } else {
+        Err("python3 has no wasmtime; run inside `nix develop .#fuzz`".into())
     }
 }
 
@@ -132,10 +114,8 @@ impl Comparison {
         let written = String::from_utf8_lossy(&done.stdout);
         let image = written.trim().strip_prefix("wrote ")?;
         let printed = directory.join(format!("{name}.out"));
-        let mut run = Command::new(&self.measurer.python);
-        run.arg(&self.measurer.script)
-            .args([image, "/dev/null"])
-            .arg(&printed);
+        let mut run = Command::new("python3");
+        run.args(["-c", MEASURER, image, "/dev/null"]).arg(&printed);
         run.args([FUEL, self.memory, self.size].map(|number| number.to_string()));
         let ran = finished(&mut run, patience)?;
         let counts = String::from_utf8_lossy(&ran.stdout);

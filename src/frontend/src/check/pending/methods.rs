@@ -1219,6 +1219,9 @@ impl Checker<'_> {
         }
         self.unify_at(pending.module, pending.span, &return_ty, &pending.result)?;
         for component in &components {
+            if self.env.infer.is_label(*component) {
+                continue;
+            }
             let arguments = if unary {
                 Vec::new()
             } else if hashing {
@@ -1408,6 +1411,7 @@ impl Checker<'_> {
         }
         apply_signature(&mut self.env.infer, pending, scheme, &self.names)
             .map_err(|misfit| self.misfit(pending, misfit, None))?;
+        self.merge_read(pending)?;
         // A bound satisfied by a field needs no method at the original access.
         if let Some(site) = pending.site {
             self.work.checked.projections.insert(site, pending.name);

@@ -35,13 +35,6 @@ pub(super) const KNOWN: &[(u128, Known)] = &[
         }),
     ),
     (
-        0x3eef_15b6_aa40_62c9_e772_f057_732b_31d8,
-        Known::Float(Float {
-            operation: Operation::ProductError,
-            format: Format::Binary64,
-        }),
-    ),
-    (
         0x4023_327d_19ab_8414_3651_f07b_5d9e_40bb,
         Known::Truncation(Format::Binary32),
     ),
@@ -70,6 +63,13 @@ pub(super) const KNOWN: &[(u128, Known)] = &[
         0x5513_66f0_1248_5c8d_6448_b0cc_b86b_6522,
         Known::Float(Float {
             operation: Operation::Sub,
+            format: Format::Binary64,
+        }),
+    ),
+    (
+        0x577a_1622_fdda_3a74_af9a_f443_5e7a_a808,
+        Known::Float(Float {
+            operation: Operation::ProductError,
             format: Format::Binary64,
         }),
     ),
@@ -109,15 +109,15 @@ pub(super) const KNOWN: &[(u128, Known)] = &[
         }),
     ),
     (
-        0xb3cf_5f67_ea85_e583_89c4_094c_65f9_7959,
-        Known::Truncation(Format::Binary64),
-    ),
-    (
-        0xb936_e7c8_bc74_5035_22ba_1b9a_b31d_0f6a,
+        0xa43c_f0e5_1895_abe8_aabc_6d80_f6eb_4077,
         Known::Float(Float {
             operation: Operation::Fma,
-            format: Format::Binary32,
+            format: Format::Binary64,
         }),
+    ),
+    (
+        0xb3cf_5f67_ea85_e583_89c4_094c_65f9_7959,
+        Known::Truncation(Format::Binary64),
     ),
     (
         0xc457_8f26_5e9f_efcb_e675_64e2_8a3f_cb56,
@@ -148,17 +148,17 @@ pub(super) const KNOWN: &[(u128, Known)] = &[
         }),
     ),
     (
-        0xe907_98dd_d191_9926_916d_4a88_1e2a_f937,
-        Known::Float(Float {
-            operation: Operation::Fma,
-            format: Format::Binary64,
-        }),
-    ),
-    (
         0xe95f_c463_73ab_2bbd_d860_e3ef_060a_05e7,
         Known::Float(Float {
             operation: Operation::Add,
             format: Format::Binary64,
+        }),
+    ),
+    (
+        0xf8a6_a5f5_8f8f_0a73_6d78_2166_0d2e_90d1,
+        Known::Float(Float {
+            operation: Operation::Fma,
+            format: Format::Binary32,
         }),
     ),
 ];

@@ -12,6 +12,7 @@
 use num_bigint::BigUint;
 
 use super::model::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Local, TypeId};
+use super::places::{PlaceId, Places};
 use super::program::Program;
 use super::{ConstructionError, Value};
 
@@ -43,13 +44,23 @@ impl Builder<'_> {
         builder.scope(arity, build)
     }
 
-    /// Save an optional source location for the expression just emitted.
-    pub fn note_expression(&mut self, function: FnId, value: Atom, file: &str, line: usize) {
+    /// Where source wrote what the program holds.
+    #[must_use]
+    pub const fn places(&self) -> &Places {
+        self.program.places()
+    }
+
+    /// Save where source wrote the expression just emitted, if `value` is
+    /// it. A match is not one: what tests its patterns is for the arms.
+    pub fn note_expression(&mut self, value: Atom, place: PlaceId) {
         if self.level.checked_sub(1).map(Local) == Some(value.0)
             && let Some(&expression) = self.pending.last()
+            && !matches!(
+                self.program.expr(expression),
+                Expr::Atom(_) | Expr::Match(..)
+            )
         {
-            self.program
-                .note_expression(function, expression, file, line);
+            self.program.terms.set_place(expression, Some(place));
         }
     }
 

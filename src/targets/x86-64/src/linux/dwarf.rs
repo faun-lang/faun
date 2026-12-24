@@ -21,15 +21,16 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
+use std::rc::Rc;
 
 use faun_machine::targets::bytes::{Bytes, len32};
 
 /// A function that source defines, and the addresses of its code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Defined<'a> {
     pub(crate) name: &'a str,
     /// The file's path.
-    pub(crate) file: &'a str,
+    pub(crate) file: Rc<str>,
     pub(crate) line: u32,
     pub(crate) from: u64,
     pub(crate) to: u64,
@@ -37,10 +38,10 @@ pub(crate) struct Defined<'a> {
 
 /// The addresses of instructions one after another, and the line where
 /// source wrote what they are for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Run<'a> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Run {
     /// The file's path.
-    pub(crate) file: &'a str,
+    pub(crate) file: Rc<str>,
     pub(crate) line: u32,
     pub(crate) from: u64,
     pub(crate) to: u64,
@@ -77,10 +78,10 @@ const FUNCTION: u32 = 2;
 /// Each is sorted by address, with no two functions sharing code. Nothing
 /// is written for a program in which source defines no function that has
 /// code and wrote no instruction at a line.
-pub(crate) fn describe(functions: &[Defined<'_>], runs: &[Run<'_>]) -> Option<Dwarf> {
+pub(crate) fn describe(functions: &[Defined<'_>], runs: &[Run]) -> Option<Dwarf> {
     let mut files: Vec<&str> = Vec::new();
-    let named = functions.iter().map(|function| function.file);
-    for file in named.chain(runs.iter().map(|run| run.file)) {
+    let named = functions.iter().map(|function| &*function.file);
+    for file in named.chain(runs.iter().map(|run| &*run.file)) {
         if !files.contains(&file) {
             files.push(file);
         }
@@ -133,7 +134,7 @@ fn abbreviations() -> Vec<u8> {
     out.finish()
 }
 
-fn information(functions: &[Defined<'_>], runs: &[Run<'_>], files: &[&str]) -> Vec<u8> {
+fn information(functions: &[Defined<'_>], runs: &[Run], files: &[&str]) -> Vec<u8> {
     let mut unit = Bytes::default();
     unit.le16(VERSION);
     unit.le32(0); // The unit's abbreviations start their section.
@@ -156,7 +157,7 @@ fn information(functions: &[Defined<'_>], runs: &[Run<'_>], files: &[&str]) -> V
     for function in functions {
         unit.uleb(FUNCTION);
         string(&mut unit, function.name);
-        unit.uleb(file_number(files, function.file));
+        unit.uleb(file_number(files, &function.file));
         unit.uleb(function.line);
         unit.le64(function.from);
         unit.le32(distance(function.from, function.to));
@@ -177,7 +178,7 @@ const LNS_SET_PROLOGUE_END: u8 = 10;
 const LNE_END_SEQUENCE: u8 = 1;
 const LNE_SET_ADDRESS: u8 = 2;
 
-fn lines(functions: &[Defined<'_>], runs: &[Run<'_>], files: &[&str]) -> Vec<u8> {
+fn lines(functions: &[Defined<'_>], runs: &[Run], files: &[&str]) -> Vec<u8> {
     let header = line_header(files);
     let mut unit = Bytes::default();
     unit.le16(VERSION);
@@ -188,10 +189,10 @@ fn lines(functions: &[Defined<'_>], runs: &[Run<'_>], files: &[&str]) -> Vec<u8>
         while let Some(run) = runs.next_if(|run| run.from < function.from) {
             alone(&mut unit, files, run);
         }
-        let defined = (file_number(files, function.file), function.line);
+        let defined = (file_number(files, &function.file), function.line);
         let mut sequence = Sequence::start(&mut unit, function.from, defined);
         while let Some(run) = runs.next_if(|run| run.from < function.to) {
-            sequence.row(run.from, (file_number(files, run.file), run.line), true);
+            sequence.row(run.from, (file_number(files, &run.file), run.line), true);
             let next = runs.peek().map_or(function.to, |next| next.from);
             if run.to < function.to.min(next) {
                 sequence.row(run.to, defined, false);
@@ -232,8 +233,8 @@ fn line_header(files: &[&str]) -> Vec<u8> {
 }
 
 /// A sequence for a run in code that has no line of its own.
-fn alone(unit: &mut Bytes, files: &[&str], run: &Run<'_>) {
-    let written = (file_number(files, run.file), run.line);
+fn alone(unit: &mut Bytes, files: &[&str], run: &Run) {
+    let written = (file_number(files, &run.file), run.line);
     Sequence::start(unit, run.from, written).end(run.to);
 }
 
@@ -349,20 +350,24 @@ fn with_length(unit: Bytes) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const DERIVE: Defined<'static> = Defined {
-        name: "Regex.derive",
-        file: "/work/regex.fn",
-        line: 29,
-        from: 0x200,
-        to: 0x260,
-    };
-    const ALL: Defined<'static> = Defined {
-        name: "List.all",
-        file: "library/list.fn",
-        line: 151,
-        from: 0x300,
-        to: 0x319,
-    };
+    fn derive() -> Defined<'static> {
+        Defined {
+            name: "Regex.derive",
+            file: Rc::from("/work/regex.fn"),
+            line: 29,
+            from: 0x200,
+            to: 0x260,
+        }
+    }
+    fn all() -> Defined<'static> {
+        Defined {
+            name: "List.all",
+            file: Rc::from("library/list.fn"),
+            line: 151,
+            from: 0x300,
+            to: 0x319,
+        }
+    }
 
     fn length(unit: &[u8]) -> usize {
         usize::try_from(u32::from_le_bytes(unit[..4].try_into().unwrap())).unwrap()
@@ -375,7 +380,7 @@ mod tests {
 
     #[test]
     fn each_unit_states_its_own_length() {
-        let dwarf = describe(&[DERIVE, ALL], &[]).unwrap();
+        let dwarf = describe(&[derive(), all()], &[]).unwrap();
         assert_eq!(length(&dwarf.information), dwarf.information.len() - 4);
         assert_eq!(length(&dwarf.lines), dwarf.lines.len() - 4);
         assert_eq!(dwarf.abbreviations.last(), Some(&0));
@@ -384,10 +389,10 @@ mod tests {
     #[test]
     fn a_file_is_its_name_in_a_numbered_directory() {
         let bare = Defined {
-            file: "bare.fn",
-            ..ALL
+            file: Rc::from("bare.fn"),
+            ..all()
         };
-        let dwarf = describe(&[DERIVE, ALL, bare], &[]).unwrap();
+        let dwarf = describe(&[derive(), all(), bare], &[]).unwrap();
         let header = length(&dwarf.lines[6..]);
         let tables = &dwarf.lines[10 + 6 + STANDARD_OPERANDS.len()..10 + header];
         let mut expected = b"/work\0library\0\0".to_vec();
@@ -400,7 +405,7 @@ mod tests {
 
     #[test]
     fn a_function_is_one_sequence_from_its_first_instruction_to_its_end() {
-        let dwarf = describe(&[DERIVE, ALL], &[]).unwrap();
+        let dwarf = describe(&[derive(), all()], &[]).unwrap();
         let header = length(&dwarf.lines[6..]);
         let program = &dwarf.lines[10 + header..];
         let mut expected = vec![0, 9, LNE_SET_ADDRESS];
@@ -434,12 +439,12 @@ mod tests {
     #[test]
     fn a_run_of_instructions_is_at_its_line() {
         let run = Run {
-            file: "library/list.fn",
+            file: Rc::from("library/list.fn"),
             line: 31,
             from: 0x210,
             to: 0x215,
         };
-        let dwarf = describe(&[DERIVE], &[run]).unwrap();
+        let dwarf = describe(&[derive()], &[run]).unwrap();
         let mut expected = vec![LNS_SET_FILE, 1, LNS_SET_PROLOGUE_END];
         expected.extend([LNS_ADVANCE_LINE, 28, LNS_COPY]);
         expected.extend([LNS_ADVANCE_PC, 0x10, LNS_SET_FILE, 2]);
@@ -455,7 +460,7 @@ mod tests {
     #[test]
     fn runs_one_after_another_have_no_row_between_them() {
         let first = Run {
-            file: "/work/regex.fn",
+            file: Rc::from("/work/regex.fn"),
             line: 30,
             from: 0x250,
             to: 0x255,
@@ -464,15 +469,15 @@ mod tests {
             line: 31,
             from: 0x255,
             to: 0x25A,
-            ..first
+            ..first.clone()
         };
         let last = Run {
             line: 32,
             from: 0x25B,
             to: 0x260,
-            ..first
+            ..first.clone()
         };
-        let dwarf = describe(&[DERIVE], &[first, second, last]).unwrap();
+        let dwarf = describe(&[derive()], &[first, second, last]).unwrap();
         let mut expected = vec![LNS_SET_FILE, 1, LNS_SET_PROLOGUE_END];
         expected.extend([LNS_ADVANCE_LINE, 28, LNS_COPY]);
         expected.extend([LNS_ADVANCE_PC, 0x50, LNS_ADVANCE_LINE, 1, LNS_COPY]);
@@ -488,7 +493,7 @@ mod tests {
     #[test]
     fn a_run_in_a_function_source_does_not_define_is_a_sequence_of_its_own() {
         let before = Run {
-            file: "library/list.fn",
+            file: Rc::from("library/list.fn"),
             line: 94,
             from: 0x100,
             to: 0x105,
@@ -496,9 +501,9 @@ mod tests {
         let after = Run {
             from: 0x400,
             to: 0x405,
-            ..before
+            ..before.clone()
         };
-        let dwarf = describe(&[DERIVE], &[before, after]).unwrap();
+        let dwarf = describe(&[derive()], &[before, after]).unwrap();
         let alone = [LNS_SET_FILE, 2, LNS_SET_PROLOGUE_END];
         let alone = [&alone[..], &[LNS_ADVANCE_LINE, 0xDD, 0x00, LNS_COPY]].concat();
         let alone = [&alone[..], &[LNS_ADVANCE_PC, 5, 0, 1, LNE_END_SEQUENCE]].concat();
@@ -518,7 +523,7 @@ mod tests {
 
     #[test]
     fn the_unit_is_named_for_the_first_file_and_spans_every_function() {
-        let dwarf = describe(&[DERIVE, ALL], &[]).unwrap();
+        let dwarf = describe(&[derive(), all()], &[]).unwrap();
         let entry = &dwarf.information[11..];
         let mut expected = vec![1];
         expected.extend(b"faun\0/work/regex.fn\0");

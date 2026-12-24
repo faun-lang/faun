@@ -1,0 +1,20 @@
+# `n` items, item `i` scoring `i * 7919 % 101`, in order of score, then of
+# position, and the positions so ordered hashed:
+# each item a record, sorted on its score, a stable sort keeping
+# positions in order.
+
+package {}
+
+ordered : Nat -> List(Nat)
+ordered(n) ->
+  List.range(n).map(|i| {id: i, score: i * 7919 % 101}).sort_on(.score).map(.id)
+
+digest : List(Nat) -> Nat
+digest(ids) -> ids.fold(0, |h, id| (h * 31 + id) % 1000003)
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  host.println!("${digest(ordered(n))}")
+  host.exit!(0)
+)

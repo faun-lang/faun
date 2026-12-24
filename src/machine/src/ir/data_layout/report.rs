@@ -2,9 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 mod accesses;
+mod actions;
+mod begun;
 mod effects;
 mod memory;
+pub use actions::{Action, ActionKind, Held, Passed};
 pub use effects::Effect as MemoryEffect;
+pub(in crate::ir) use memory::Chosen;
 pub use memory::StorageSite;
 mod print;
 mod reads;
@@ -21,6 +25,7 @@ use crate::targets::CallAbi;
 #[derive(Debug, Default)]
 pub struct Report {
     abi: CallAbi,
+    places: barb::places::Places,
     source_functions: BTreeMap<String, ResultStorage>,
     host_reads: Vec<reads::Read>,
     pub(in crate::ir) stored_lists: Vec<String>,
@@ -33,6 +38,7 @@ pub struct Report {
 
 #[derive(Debug)]
 struct ValueLayout {
+    kept: Kept,
     bounds: Vec<String>,
     object: Option<TypeId>,
     name: String,
@@ -74,6 +80,7 @@ struct Rejection {
 
 #[derive(Debug)]
 pub struct FunctionReport {
+    doing: actions::Doing,
     summary: effects::Summary,
     sites: BTreeMap<StorageSite, usize>,
     runtime: bool,
@@ -93,6 +100,8 @@ struct ResultStorage {
 struct Piece {
     fields: Vec<String>,
     parameter: usize,
+    /// The parameter that source wrote, if it is one.
+    written: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -169,6 +178,26 @@ const fn register_or_stack(at: usize, registers: usize) -> Location {
     }
 }
 
+/// Where a type's values are kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// Wherever they are held, with no storage of their own.
+    Value,
+    /// Each in a cell of its own, held by reference.
+    Cell,
+    /// In a buffer that lists can share, held by reference.
+    Buffer,
+}
+
+/// How a type is laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TypeLayout {
+    pub kept: Kept,
+    /// The bytes of one value, where the type decides them: for a cell, those
+    /// of the largest, its header included.
+    pub bytes: Option<u64>,
+}
+
 impl FunctionReport {
     /// Includes effects inherited through ordinary and tail calls.
     #[must_use]
@@ -192,6 +221,29 @@ impl FunctionReport {
 }
 
 impl Report {
+    /// How the type that the program calls `name` is laid out, if it has
+    /// values and only one type is called that.
+    #[must_use]
+    pub fn layout(&self, name: &str) -> Option<TypeLayout> {
+        let mut named = self.values.iter().filter(|value| value.name == name);
+        let (value, None) = (named.next()?, named.next()) else {
+            return None;
+        };
+        let cells = self.objects.iter();
+        let mut cells = cells.filter(|object| Some(object.id) == value.object);
+        let bytes = match value.kept {
+            Kept::Cell => cells.next().and_then(|object| {
+                let sizes = object.shapes.iter().map(|shape| shape.header + shape.size);
+                sizes.max()
+            }),
+            Kept::Value | Kept::Buffer => value.bytes,
+        };
+        Some(TypeLayout {
+            kept: value.kept,
+            bytes,
+        })
+    }
+
     /// Look up a surviving machine function by its report name.
     #[must_use]
     pub fn function(&self, name: &str) -> Option<&FunctionReport> {
@@ -247,7 +299,7 @@ impl Report {
         let pieces = optimized
             .returned_pieces(id)
             .iter()
-            .map(|piece| describe_piece(source, piece))
+            .map(|piece| describe_piece(source, id, piece))
             .collect();
         self.source_functions.insert(
             name.to_owned(),
@@ -278,6 +330,11 @@ impl Report {
                 let mut contract = describe_contract(program, function, places);
                 if let Some(storage) = self.source_functions.get(name) {
                     contract.storage.clone_from(storage);
+                    let whole = storage
+                        .pieces
+                        .iter()
+                        .filter(|piece| piece.fields.is_empty());
+                    contract.doing.pieces = whole.filter_map(|piece| piece.written).collect();
                 } else {
                     contract.runtime = id != program.entry();
                 }
@@ -289,6 +346,7 @@ impl Report {
                 contract
             })
             .collect();
+        self.describe_passing(program);
     }
 
     pub(in crate::ir) fn objects(&mut self, program: &Program, plan: &CellPlan, config: Config) {
@@ -359,10 +417,11 @@ impl Report {
     }
 }
 
-fn describe_piece(program: &barb::Program, piece: &barb::ReturnedPiece) -> Piece {
+fn describe_piece(program: &barb::Program, id: barb::FnId, piece: &barb::ReturnedPiece) -> Piece {
     Piece {
         fields: describe_path(program, &piece.fields),
         parameter: piece.parameter,
+        written: program.source_parameter(id, piece.parameter),
     }
 }
 
@@ -410,6 +469,7 @@ fn describe_contract(
         ),
     };
     FunctionReport {
+        doing: actions::Doing::default(),
         runtime: false,
         summary: effects::Summary::default(),
         sites: BTreeMap::new(),
@@ -456,6 +516,11 @@ fn describe_value(
     let bytes = size
         .or_else(|| range.map(|_| leaves.iter().map(|&class| bytes_of(class, word_bits)).sum()));
     Some(ValueLayout {
+        kept: match storage {
+            Storage::Cell(_) => Kept::Cell,
+            Storage::Seq(_) => Kept::Buffer,
+            _ => Kept::Value,
+        },
         bounds: demand.facts.field_summary(demand.program, ty),
         object: object_type(storage, leaves),
         name: source_name(demand.program, ty).to_owned(),

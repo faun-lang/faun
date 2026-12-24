@@ -1,6 +1,7 @@
 use super::inline::Inlining;
 use super::{
-    Atom, Expr, FnId, InlineLimits, Local, Program, normalize_with_limits, structural, validate,
+    Atom, Builder, Expr, ExprId, FnId, InlineLimits, Local, Program, normalize_with_limits,
+    structural, validate,
 };
 use crate::constructor;
 
@@ -111,9 +112,7 @@ fn rebuilds_structurally_with_zero_inline_limits() {
 fn eliminates_identity_matches() {
     let (mut program, nat, _, _) = super::tests::types();
     let id = program.declare("id", &[nat], nat);
-    program.define(id, |b, args| {
-        b.match_(args[0], nat, super::builder::Builder::con)
-    });
+    program.define(id, |b, args| b.match_(args[0], nat, Builder::con));
     program.set_entry(id);
     validate(&program).unwrap();
 
@@ -760,23 +759,35 @@ fn builds_a_bool_whose_arm_would_be_copied() {
     assert_eq!(body.matches("mul(").count(), 1, "{body}");
 }
 
+/// Say that source wrote `value` on `line` of `file`.
+fn note(b: &mut Builder, value: Atom, file: &str, line: u32) {
+    let place = b.places().on_line(file, line);
+    b.note_expression(value, place);
+}
+
+/// The file and line of `expr`.
+fn line_of(program: &Program, expr: ExprId) -> Option<(String, u32)> {
+    let line = program.places().line(program.place(expr)?)?;
+    Some((program.places().path(line.file).to_string(), line.line))
+}
+
 /// Where `main` calls `effect` once `helper`, which calls it, is inlined:
 /// `helper` wrote its call at `written`, and `main` calls `helper` at line 9.
-fn inlined_call_line(written: Option<usize>) -> Option<(String, usize)> {
+fn inlined_call_line(written: Option<u32>) -> Option<(String, u32)> {
     let (mut program, nat, _, _) = super::tests::types();
     let effect = program.declare("effect", &[], nat);
     let helper = program.declare("helper", &[], nat);
     program.define(helper, |b, _| {
         let value = b.call(effect, &[]);
         if let Some(line) = written {
-            b.note_expression(helper, value, "helper.fn", line);
+            note(b, value, "helper.fn", line);
         }
         value
     });
     let main = program.declare("main", &[], nat);
     program.define(main, |b, _| {
         let value = b.call(helper, &[]);
-        b.note_expression(main, value, "main.fn", 9);
+        note(b, value, "main.fn", 9);
         value
     });
     program.set_entry(main);
@@ -790,8 +801,7 @@ fn inlined_call_line(written: Option<usize>) -> Option<(String, usize)> {
     validate(&program).unwrap();
     let tail = program.function(main).body().unwrap().tail;
     assert!(matches!(program.expr(tail), Expr::Call(called, _) if called == effect));
-    let (file, line) = program.expression_path(tail)?;
-    Some((file.to_owned(), line))
+    line_of(&program, tail)
 }
 
 #[test]
@@ -809,7 +819,7 @@ fn an_inlined_call_written_at_no_line_is_at_its_caller_line() {
 
 /// The line of the one call `main` keeps of two alike, written at the
 /// lines `first` and `second`.
-fn shared_call_line(first: usize, second: usize) -> Option<usize> {
+fn shared_call_line(first: u32, second: u32) -> Option<u32> {
     let (mut program, nat, _, _) = super::tests::types();
     let truth = program.declare_type("Bool");
     program.define_type(
@@ -830,9 +840,9 @@ fn shared_call_line(first: usize, second: usize) -> Option<usize> {
     let main = program.declare("main", &[nat], both);
     program.define(main, |b, args| {
         let once = b.call(ends, args);
-        b.note_expression(main, once, "main.fn", first);
+        note(b, once, "main.fn", first);
         let again = b.call(ends, args);
-        b.note_expression(main, again, "main.fn", second);
+        note(b, again, "main.fn", second);
         b.con(pair, &[once, again])
     });
     program.set_entry(main);
@@ -844,7 +854,7 @@ fn shared_call_line(first: usize, second: usize) -> Option<usize> {
         panic!("two calls alike are one");
     };
     assert!(matches!(program.expr(*call), Expr::Call(called, _) if called == ends));
-    program.expression_path(*call).map(|(_, line)| line)
+    line_of(&program, *call).map(|(_, line)| line)
 }
 
 /// The second call is never made: the first, at its line, is the one that
@@ -863,16 +873,16 @@ fn a_definition_written_while_rewriting_a_line_is_not_at_it() {
     let main = program.declare("main", &[], nat);
     program.define(main, |b, _| {
         let value = b.call(effect, &[]);
-        b.note_expression(main, value, "main.fn", 3);
+        note(b, value, "main.fn", 3);
         value
     });
     let rewritten = program.function(main).body().unwrap().tail;
     let helper = program.declare("helper", &[], nat);
-    let outer = program.terms.write_at(program.terms.line(rewritten));
+    let outer = program.terms.write_at(program.terms.place(rewritten));
     program.define(helper, |b, _| b.call(effect, &[]));
     let beside = program.terms.push(Expr::Call(effect, super::Range::EMPTY));
     program.terms.resume(outer);
     let written = program.function(helper).body().unwrap().tail;
-    assert_eq!(program.expression_path(written), None);
-    assert_eq!(program.expression_path(beside), Some(("main.fn", 3)));
+    assert_eq!(program.place(written), None);
+    assert_eq!(line_of(&program, beside), Some(("main.fn".to_owned(), 3)));
 }

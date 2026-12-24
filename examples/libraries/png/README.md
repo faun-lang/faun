@@ -44,9 +44,7 @@ the pixels pypng gives, and rejects every file PngSuite marks corrupt.
 
 The library is written in the most natural Faun. Where that runs slowly,
 the compiler has a bug to fix.
-Nearly all of the decoding time is inflating. `just compare`
-measures a round trip through it,
-[`png.fn`](../../../eval/workloads/png.fn).
+Nearly all of the decoding time is inflating.
 
 ## Examples
 

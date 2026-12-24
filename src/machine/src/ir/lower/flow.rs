@@ -22,6 +22,33 @@ impl Lowering<'_> {
         returns: &[Class],
         finish: impl FnOnce(&mut Builder, ReturnValue<LoweredValue>),
     ) -> Vec<ValueId> {
+        let prefix = self.leading_tables(b, body);
+        let run = body.bindings.range();
+        body.bindings = barb::Range::of(run.start + prefix.len(), run.len() - prefix.len());
+        let around = b.writing();
+        let written = self.barb.written(id);
+        b.write_at(written.map(|place| self.barb.places().somewhere(place)));
+        let of_loop = b.writing();
+        let left = b.loop_(args, returns, |b, state| {
+            b.resume(around);
+            b.ends(if self.facts.returns(id) {
+                Termination::Ends
+            } else {
+                Termination::MayHang
+            });
+            let mut locals = self.parameters(b, id, state);
+            locals.extend(prefix.into_iter().map(Some));
+            let mut statics = vec![None; locals.len()];
+            let result = self.body(b, body, &mut locals, &mut statics);
+            finish(b, result);
+            b.resume(of_loop);
+        });
+        b.resume(around);
+        left
+    }
+
+    /// The constant byte tables that `body` begins with, written before it.
+    fn leading_tables(&self, b: &mut Builder, body: barb::Body) -> Vec<LoweredValue> {
         let mut prefix = Vec::new();
         for &binding in self.barb.bindings(body.bindings) {
             let barb::Expr::Static(literal) = self.barb.expr(binding) else {
@@ -42,20 +69,7 @@ impl Lowering<'_> {
             let lowered = self.lower_static_value(b, self.carried(ty, bounds), value);
             prefix.push(self.known_length(b, lowered, bounds));
         }
-        let run = body.bindings.range();
-        body.bindings = barb::Range::of(run.start + prefix.len(), run.len() - prefix.len());
-        b.loop_(args, returns, |b, state| {
-            b.ends(if self.facts.returns(id) {
-                Termination::Ends
-            } else {
-                Termination::MayHang
-            });
-            let mut locals = self.parameters(b, id, state);
-            locals.extend(prefix.into_iter().map(Some));
-            let mut statics = vec![None; locals.len()];
-            let result = self.body(b, body, &mut locals, &mut statics);
-            finish(b, result);
-        })
+        prefix
     }
 
     /// A function calling itself in tail position, which iterates again

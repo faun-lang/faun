@@ -196,7 +196,7 @@ impl<'a> Tracer<'a> {
             .collect();
         let mut found = vec![Echo::Open; count];
         for region in regions(source, body) {
-            let Some(Terminator { exit, values }) = source.region(region).terminator else {
+            let Some(Terminator { exit, values, .. }) = source.region(region).terminator else {
                 continue;
             };
             let values = source.values(values);
@@ -258,6 +258,7 @@ impl<'a> Tracer<'a> {
                 if let Some(Terminator {
                     exit: Exit::Continue,
                     values,
+                    ..
                 }) = source.region(region).terminator
                 {
                     let next = self.origin(echoes, params, source.values(values)[position], seen);
@@ -298,6 +299,7 @@ impl<'a> Tracer<'a> {
                     Some(Terminator {
                         exit: Exit::Break,
                         values,
+                        ..
                     }) => Some(source.values(values)[position]),
                     _ => None,
                 })

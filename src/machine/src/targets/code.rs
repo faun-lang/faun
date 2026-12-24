@@ -413,7 +413,7 @@ pub fn settle_aligned(
 
 #[cfg(test)]
 mod tests {
-    use super::Code;
+    use super::{Code, Line};
 
     #[test]
     fn moves_labels_to_next_retained_instruction() {
@@ -446,25 +446,25 @@ mod tests {
 
     /// The instructions `a` to `e`, each at the line of its place from 1.
     fn lined() -> Code<char> {
-        let (mut program, main) = crate::ir::Program::new("main");
+        let (program, _) = crate::ir::Program::new("main");
         let mut code = Code::default();
         for (line, inst) in (1..).zip('a'..='e') {
-            program.note_site(main, "main.fn", line);
-            code.write_at(crate::ir::Line::at(program.function(main).site));
+            let place = program.places().on_line("main.fn", line);
+            code.write_at(program.places().line(place));
             code.push(inst);
         }
         code
     }
 
     fn lines(code: &Code<char>) -> Vec<u32> {
-        let line = |line: &crate::ir::Line| line.site().map_or(0, |site| site.line);
+        let line = |line: &Line| line.map_or(0, |at| at.line);
         code.lines().iter().map(line).collect()
     }
 
     #[test]
     fn an_instruction_keeps_its_line_and_a_replacement_is_at_the_line_replaced() {
         let mut code = lined();
-        code.write_at(crate::ir::Line::default());
+        code.write_at(Line::default());
         code.push('f');
         assert_eq!(lines(&code), [1, 2, 3, 4, 5, 0]);
 

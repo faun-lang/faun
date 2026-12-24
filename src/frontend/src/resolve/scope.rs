@@ -14,7 +14,7 @@ pub(super) struct Scope {
     pub(super) importable_types: HashMap<Symbol, String>,
     used: RefCell<HashSet<Symbol>>,
     /// Present only where an editor asks what names mean.
-    recorder: Option<RefCell<Recorder>>,
+    pub(super) recorder: Option<RefCell<Recorder>>,
 }
 
 impl Scope {
@@ -27,8 +27,8 @@ impl Scope {
         }
     }
 
-    pub(super) fn recording(mut self) -> Self {
-        self.recorder = Some(RefCell::default());
+    pub(super) fn recording(mut self, recorder: Recorder) -> Self {
+        self.recorder = Some(RefCell::new(recorder));
         self
     }
 
@@ -56,6 +56,18 @@ impl Scope {
     pub(super) fn use_type(&self, name: s::Name, spelling: Symbol) -> Option<&TypeBinding> {
         self.used.borrow_mut().insert(spelling);
         let binding = self.names.types.get(&spelling)?;
+        self.record(|recorder| recorder.name(name, Meaning::Type(binding.canonical)));
+        Some(binding)
+    }
+
+    /// The type whose constructors `name` lacks. An alias names a structural
+    /// type, whose row may hold a tag of the alias's own name.
+    pub(super) fn use_data(&self, name: s::Name, spelling: Symbol) -> Option<&TypeBinding> {
+        self.used.borrow_mut().insert(spelling);
+        let binding = self.names.types.get(&spelling)?;
+        if binding.is_alias() {
+            return None;
+        }
         self.record(|recorder| recorder.name(name, Meaning::Type(binding.canonical)));
         Some(binding)
     }

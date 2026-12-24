@@ -171,8 +171,7 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         types: declared.types,
         convertible: Pool::with_capacity(values),
         fitted: rustc_hash::FxHashSet::default(),
-        writing: None,
-        lines: Vec::new(),
+        placed: source.placed.emptied(),
     };
     for id in output.functions.ids() {
         if output.functions[id].body().is_some() {
@@ -465,7 +464,7 @@ impl<'a> Rebuild<'a> {
 
     /// How a region leaves, with what it carries renamed.
     pub(super) fn exit(&self, b: &mut Builder, terminator: Terminator) {
-        b.leave(terminator.exit, &self.args(terminator.values));
+        b.leave_as(terminator, &self.args(terminator.values));
     }
 }
 
@@ -567,7 +566,7 @@ pub(crate) fn drop_unwritten(program: &mut Program) {
     let mut held = written.iter();
     program.classes.retain(|_| held.next() == Some(&true));
     let mut held = written.iter();
-    program.lines.retain(|_| held.next() == Some(&true));
+    program.placed.values.retain(|_| held.next() == Some(&true));
     let mut held = written.iter();
     program.convertible.retain(|_| held.next() == Some(&true));
     for entry in &mut program.convertible {
