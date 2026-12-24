@@ -7,6 +7,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cell::RefCell;
 
+use super::labels::Labels;
 use super::render::{TypeNames, show};
 use super::ty::{TagList, Ty, View};
 use crate::Symbol;
@@ -143,6 +144,7 @@ pub(super) struct Infer {
     /// that ending it forgets them without a walk of every tail ever marked.
     marked: Vec<u32>,
     mode: BindingMode,
+    pub(super) labels: Option<Box<Labels>>,
 }
 
 impl Infer {
@@ -150,6 +152,7 @@ impl Infer {
     pub(super) fn probe<T>(&mut self, trial: impl FnOnce(&mut Self) -> T) -> T {
         let variables = self.links.get_mut().len();
         let (bound, marked, outer) = (self.trail.len(), self.marked.len(), self.mode);
+        let merged = self.labels.as_ref().map(|labels| labels.merged.len());
         self.mode = BindingMode::Probe;
         let result = trial(self);
         for id in self.trail.drain(bound..) {
@@ -157,6 +160,9 @@ impl Infer {
         }
         self.links.get_mut().truncate(variables);
         self.forget_marked_since(marked, variables);
+        if let (Some(labels), Some(merged)) = (&mut self.labels, merged) {
+            labels.merged.truncate(merged);
+        }
         if outer == BindingMode::Commit {
             self.marked.clear();
         }
@@ -325,6 +331,7 @@ impl Infer {
                 Row::new(&entries(b), bt),
             ),
             (View::Tuple(a), View::Tuple(b)) if a.len() == b.len() => self.unify_all(a, b),
+            _ if self.merge_labels(left, right) => Ok(()),
             _ => Err(Mismatch::Conflict(Conflict::Incompatible)),
         }
     }
@@ -724,6 +731,7 @@ impl<'de> Deserialize<'de> for Infer {
             trail: Vec::new(),
             marked: Vec::new(),
             mode: BindingMode::Commit,
+            labels: None,
             produced: HashSet::default(),
         })
     }

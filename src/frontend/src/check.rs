@@ -133,6 +133,7 @@ mod environment;
 mod equations;
 mod failures;
 mod joins;
+mod labels;
 mod parameter_counts;
 mod pending;
 mod precedence;
@@ -149,6 +150,7 @@ use circular::Untyped;
 use component_bounds::{ComponentUse, RequiredBound};
 use components::{RequiredMembers, binary_member, components, names_used, unary_member};
 use joins::{Join, JoinConstraint, JoinKind, PendingJoinInput};
+pub(crate) use labels::Labels;
 use render::{TypeNames, TypePair, show, show_mismatch, show_pair};
 use survey::Survey;
 pub use survey::{Member, Surveyed};
@@ -610,6 +612,7 @@ struct PendingBare {
     module: ModuleId,
     span: super::ast::Span,
     label: Symbol,
+    identity: Option<Ty>,
     ty: Ty,
 }
 

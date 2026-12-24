@@ -16,7 +16,7 @@ pub use library::{standard_snapshot, use_standard_snapshot};
 use modules::LoadedProgram;
 use packages::Packages;
 use platform::DebugMode;
-use resolve::uses::Recorder;
+use resolve::uses::Recording;
 use warnings::Warnings;
 
 mod analysis;
@@ -374,7 +374,7 @@ fn resolve_after(
     mut loaded: LoadedProgram,
     mut names: Names,
     debug: DebugMode,
-    recorders: Option<&mut Vec<Recorder>>,
+    recording: Option<&mut Recording>,
 ) -> Result<ResolvedProgram, Diagnostic> {
     let prelude = match names.prelude {
         Some(prelude) => prelude,
@@ -394,7 +394,7 @@ fn resolve_after(
         &implicit,
         &mut names.sites,
         &mut warnings,
-        recorders,
+        recording,
     )?;
     let mut cx = Context {
         sources: loaded.sources,

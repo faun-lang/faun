@@ -97,8 +97,8 @@ struct ExpandedAliases<'a> {
 impl Resolution {
     /// Resolve new modules in the scope of those already resolved.
     ///
-    /// Given `recorders`, adds one for each module resolved, whose errors
-    /// leave holes in the program.
+    /// Given `recording`, adds a recorder for each module resolved, whose
+    /// errors leave holes in the program.
     ///
     /// # Errors
     /// Reports every module's unknown or duplicate names at their source spans.
@@ -112,7 +112,7 @@ impl Resolution {
         prelude: &Interface,
         sites: &mut h::Sites,
         warnings: &mut Warnings,
-        recorders: Option<&mut Vec<Recorder>>,
+        recording: Option<&mut Recording>,
     ) -> Result<h::Program, Diagnostic> {
         let LoadedSources {
             modules,
@@ -140,10 +140,12 @@ impl Resolution {
                 name_clash(clash, symbols, source, &module.syntax)
             })?;
             let scope = Scope::new(scope, importable_types(module, modules));
-            scopes.push(if recorders.is_some() {
-                scope.recording()
-            } else {
-                scope
+            scopes.push(match &recording {
+                Some(recording) => {
+                    let labels = recording.is_labelled.then(|| Labels::new(module.id));
+                    scope.recording(Recorder::new(labels))
+                }
+                None => scope,
             });
         }
         values(part, &scopes, sources, symbols, &mut self.values);
@@ -189,13 +191,14 @@ impl Resolution {
             },
             symbols,
         );
-        match recorders {
-            Some(recorders) => {
+        match recording {
+            Some(recording) => {
                 // An alias left in a type cannot be checked.
                 if expanded.is_err() {
                     resolved.clear();
                 }
-                recorders.extend(scopes.into_iter().filter_map(Scope::into_recorder));
+                let recorders = scopes.into_iter().filter_map(Scope::into_recorder);
+                recording.recorders.extend(recorders);
             }
             None => expanded.map_err(to_diagnostic)?,
         }
@@ -1582,10 +1585,12 @@ mod bindings;
 mod builders;
 mod certain_expectation;
 mod expressions;
+pub(crate) mod labels;
 mod patterns;
 mod scope;
+use labels::Labels;
 use scope::Scope;
-use uses::Recorder;
+use uses::{Recorder, Recording};
 mod signed;
 mod suggestions;
 pub mod uses;

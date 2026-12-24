@@ -549,6 +549,7 @@ impl Checker<'_> {
                     module,
                     span,
                     label: *label,
+                    identity: self.env.infer.identity_at(expression.site),
                     ty,
                 });
                 Ok(ty)
