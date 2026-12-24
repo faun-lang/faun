@@ -101,7 +101,8 @@ once. It prints the steps to one that is wrong, as in
 - [http](../examples/libraries/http/README.md)'s and
   [websocket](../examples/libraries/websocket/README.md)'s servers still use the poller. The
   room converses over their protocols, which needed no change.
-- An HTTP server as tasks did 55 to 60% of the requests per second of the poller's.
+- With 5,000 connections an HTTP server as tasks answered 96,000 requests a second and the
+  poller's 143,000. After a request a connection has 10 to 12 KB, and 7 KB with the poller.
   Nothing was tuned.
 - `try_every_order!` does not pretend new connections, writes that are cut short, or
   threads.
