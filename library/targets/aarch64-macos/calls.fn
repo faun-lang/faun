@@ -136,7 +136,7 @@ kept!(Ok(socket)) -> (
   Ok(socket)
 )
 
-# Let a socket take an address whose last connections are still winding down.
+# Lets a socket take an address whose last connections are still ending.
 reuse! : Handle => Nat
 reuse!(socket) -> option!(socket, 65535, 4, [1, 0, 0, 0])
 
@@ -161,12 +161,12 @@ connect!(socket, address) -> outcome(socket.connect!(sockaddr(address))) is (
   Error(code) then Error(code)
 )
 
-# Send what is written at once, rather than wait to join it to what is
+# Sends what is written at once, rather than wait to join it to what is
 # written next (`TCP_NODELAY`). A connection has this from its listener.
 send_at_once! : Handle => Nat
 send_at_once!(socket) -> option!(socket, 6, 1, [1, 0, 0, 0])
 
-# Make a socket's operations never wait, or wait again.
+# Makes a socket's operations never wait, or wait again.
 never_wait! : Handle => {}
 never_wait!(socket) -> (
   control!(socket, 4, 4)
@@ -179,7 +179,7 @@ wait_again!(socket) -> (
   {}
 )
 
-# Another descriptor of what `handle` holds, closed in any program this one
+# Another descriptor for what `handle` is one of, closed in any program this one
 # starts.
 duplicate! : Handle => Result(Handle, Nat)
 duplicate!(handle) -> opened(control!(handle, 67, 0))
@@ -197,8 +197,8 @@ accept_nonblocking!(socket) -> accept_blocking!(socket)
 is_waiting : Nat -> Bool
 is_waiting(code) -> code == 35
 
-# Whether accepting says only to ask again: a signal came first, or a
-# connection was given up before it was taken.
+# Whether to accept again: a signal came first, or a client left before it was
+# accepted.
 accepts_again : Nat -> Bool
 accepts_again(code) -> code == 4 | code == 53
 
@@ -278,7 +278,7 @@ watch_window!(BesideWindows(kqueue, waker, keys), key) -> (
   (BesideWindows(kqueue, waker, if copy.is_ok() then keys.append(key) else keys), copy)
 )
 
-# Have `watcher` report each change to a descriptor under `key`.
+# Has `watcher` report each change to a descriptor under `key`.
 register! : (Queue, Handle, U64) => Result({}, Nat)
 register!(watcher, handle, key) -> add!(
   watcher,
@@ -387,7 +387,7 @@ timer_kevent(key, nanoseconds) -> (
 )
 expect timer_kevent(1, 5).size() == 32
 
-# Have `watcher` report `SIGINT` and `SIGTERM`, which no longer stop the program. A
+# Has `watcher` report `SIGINT` and `SIGTERM`, which no longer stop the program. A
 # kqueue hears of a signal that is ignored, and by no descriptor.
 watch_stops! : (Queue, U64) => Result(WatchedStopRequests, Nat)
 watch_stops!(watcher, key) -> (
