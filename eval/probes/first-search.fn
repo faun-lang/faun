@@ -12,7 +12,7 @@ choices([item, *rest], chosen) -> choices(rest, [item, *chosen])
   .concat(choices(rest, [item + 1, *chosen]))
 
 first_sum : (List(Nat), Nat) -> Nat
-first_sum(items, seed) -> choices(items, [seed]).first().ok_or([]).fold(0, |total, x| total + x)
+first_sum(items, seed) -> choices(items, [seed]).first().ok_or([]).sum()
 
 main!(host) -> (
   args = host.args!()

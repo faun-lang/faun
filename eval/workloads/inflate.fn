@@ -12,7 +12,7 @@ import faun {Succ}
 # generator from a seed.
 text : Nat -> List(U8)
 text(size) -> (
-  words = ["the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog", "and", "runs", "far", "away", "from", "a", "big", "cat"].map(|word| word.to_utf8())
+  words = ["the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog", "and", "runs", "far", "away", "from", "a", "big", "cat"].map(.to_utf8())
   words_until(words, size, 42, []).keep(size)
 )
 
