@@ -4,8 +4,9 @@
 //! spelling once and stores this four-byte identity instead of allocating it
 //! again at every occurrence.
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap as HashMap};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::hash::BuildHasher;
 
 /// An interned spelling owned by one [`Symbols`] collection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -25,17 +26,20 @@ impl Symbol {
 #[derive(Clone, Debug, Default)]
 pub struct Symbols {
     names: Vec<Name>,
-    buckets: HashMap<u64, Vec<Symbol>>,
+    /// The last name of each hash, from which [`Name::before`] leads to the
+    /// others of the same hash.
+    last: HashMap<u64, Symbol>,
 }
 
 #[derive(Clone, Debug)]
 struct Name {
     text: Box<str>,
     spelling_start: usize,
+    before: Option<Symbol>,
 }
 
 impl Name {
-    fn new(text: Box<str>) -> Self {
+    fn new(text: Box<str>, before: Option<Symbol>) -> Self {
         // A module prefix ends at the last separator. Its ASCII bytes
         // cannot split a UTF-8 character.
         let spelling_start = text
@@ -46,6 +50,7 @@ impl Name {
         Self {
             text,
             spelling_start,
+            before,
         }
     }
 }
@@ -61,13 +66,13 @@ impl Symbols {
     }
 
     fn intern_text(&mut self, text: impl AsRef<str> + Into<Box<str>>) -> Symbol {
-        let hash = hash(text.as_ref().as_bytes());
+        let hash = hash(text.as_ref());
         if let Some(found) = self.lookup(hash, text.as_ref()) {
             return found;
         }
         let symbol = Symbol(u32::try_from(self.names.len()).expect("fewer than 2^32 symbols"));
-        self.names.push(Name::new(text.into()));
-        self.buckets.entry(hash).or_default().push(symbol);
+        let before = self.last.insert(hash, symbol);
+        self.names.push(Name::new(text.into(), before));
         symbol
     }
 
@@ -103,14 +108,12 @@ impl Symbols {
 
     #[must_use]
     pub fn find(&self, text: &str) -> Option<Symbol> {
-        self.lookup(hash(text.as_bytes()), text)
+        self.lookup(hash(text), text)
     }
 
     fn lookup(&self, hash: u64, text: &str) -> Option<Symbol> {
-        self.buckets
-            .get(&hash)?
-            .iter()
-            .copied()
+        let last = self.last.get(&hash).copied();
+        std::iter::successors(last, |symbol| self.names[symbol.index()].before)
             .find(|&symbol| self.text(symbol) == text)
     }
 
@@ -137,7 +140,7 @@ impl<'de> Deserialize<'de> for Symbols {
         let count = names.len();
         let mut symbols = Self {
             names: Vec::with_capacity(count),
-            buckets: HashMap::default(),
+            last: HashMap::with_capacity_and_hasher(count, FxBuildHasher),
         };
         for name in names {
             symbols.intern_text(name);
@@ -149,16 +152,8 @@ impl<'de> Deserialize<'de> for Symbols {
     }
 }
 
-// A fixed hash avoids per-invocation random state and stores each spelling only
-// in the indexed pool. Full string comparison in a hash bucket remains the
-// authority, so collisions do not change identity.
-fn hash(bytes: &[u8]) -> u64 {
-    let mut value = 0xcbf2_9ce4_8422_2325u64;
-    for &byte in bytes {
-        value ^= u64::from(byte);
-        value = value.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    value
+fn hash(text: &str) -> u64 {
+    FxBuildHasher.hash_one(text)
 }
 
 #[cfg(test)]
