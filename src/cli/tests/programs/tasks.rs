@@ -234,3 +234,59 @@ fn masked(text: &str) -> Vec<u8> {
     frame.extend(text.as_bytes());
     frame
 }
+
+/// The checker does not see either mistake, and without a word each looks like a
+/// program that hangs.
+#[test]
+fn mistake_ends_program_with_its_reason() {
+    let ends = |name, tasks: &str| {
+        let source = format!(
+            "import faun.host {{Host, Ip, TcpListener, both!}}
+
+            main!(host) -> (
+              host.listeners.open!({{ip: Ip.loopback, port: 0}}) is Ok(listener)
+                else return host.exit!(1)
+              _ = {tasks}
+              _ = listener.close!()
+              host.exit!(0)
+            )
+
+            accept_one! : TcpListener => Result({{}}, _)
+            accept_one!(listener) -> (
+              stream = listener.accept!()?
+              _ = stream.close!()
+              Ok({{}})
+            )
+
+            sleep! : (Host, Int) => Result({{}}, _)
+            sleep!(host, pause) ->
+              host.monotonic_clock.sleep!(Duration.of_milliseconds(pause))
+
+            ignore! : Host => Result({{}}, _)
+            ignore!(host) -> (
+              _ = sleep!(host, 1)
+              ignore!(host)
+            )"
+        );
+        let ran = support::faun(&["run"], &Package::new(name, &source).entry(), &[], b"");
+        (ran.status, ran.stderr)
+    };
+    let (status, stderr) = ends(
+        "tasks-share",
+        "both!(|_| accept_one!(listener), |_| accept_one!(listener))",
+    );
+    assert_eq!(status, Some(247), "{stderr}");
+    assert!(
+        stderr.ends_with("two tasks wait for one resource\n"),
+        "{stderr}"
+    );
+    let (status, stderr) = ends(
+        "task-ignores-stop",
+        "both!(|_| Error(Over), |_| ignore!(host))",
+    );
+    assert_eq!(status, Some(253), "{stderr}");
+    assert!(
+        stderr.ends_with("a task goes on though it was told to stop\n"),
+        "{stderr}"
+    );
+}

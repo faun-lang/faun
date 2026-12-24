@@ -12,6 +12,7 @@ import calls {
   number,
   opened!,
   input,
+  errors,
   outcome,
   Transport.*,
   open_socket!,
@@ -190,6 +191,13 @@ inherited!(_) -> task_pause!(Check) is (
   _ then Standing(Going, 0)
 )
 
+# Ends the program after a mistake in it that nothing else would show.
+ended_by! : (Str, U8) => []
+ended_by!(mistake, status) -> (
+  errors.write!("${mistake}\n".to_utf8())
+  system_exit!(status)
+)
+
 # Runs the task at a place under this one until it waits or ends.
 settled! : (Step, Standing, Nat) => Child
 settled!(Done(ends, result), _, _) -> Ended(ends, result)
@@ -204,7 +212,9 @@ settled!(Paused(ask, task), standing, at) ->
 
 counted! : Standing => Standing
 counted!(Standing(stopped, checks)) -> (
-  if stopped is Told(_) & checks > 1000 then system_exit!(253) else {}
+  if stopped is Told(_) & checks > 1000 then
+    ended_by!("a task goes on though it was told to stop", 253)
+  else {}
   Standing(stopped, checks + 1)
 )
 
@@ -935,6 +945,9 @@ awaited!(queue, world, path, wait) -> wait is (
       _ = watch_number!(queue, number)
       {}
     ) else {}
+    is_taken =
+      if way == 1 then slot.reader is Somebody(_) else slot.writer is Somebody(_)
+    if is_taken then ended_by!("two tasks wait for one resource", 247) else {}
     slot =
       if way == 1 then {is_known: True, reader: Somebody(path), *slot}
       else {is_known: True, writer: Somebody(path), *slot}
