@@ -28,19 +28,36 @@ use crate::specialize::{
 /// The input must pass [`crate::second_class::check`]. Site identity
 /// distinguishes lambdas that share a diagnostic span.
 pub(crate) fn lower(program: Program) -> Result<d::Program, PassError> {
+    Ok(lower_keeping_passed(program)?.program)
+}
+
+/// A first-order program, and what each definition without a body was passed
+/// in place of callbacks: the definitions, in the order of its parameters.
+pub(crate) struct Lowered {
+    pub(crate) program: d::Program,
+    pub(crate) passed: Passed,
+}
+
+pub(crate) type Passed = HashMap<FunctionKey, Vec<FunctionKey>>;
+
+/// [`lower`], for a later pass that gives such definitions a body.
+pub(crate) fn lower_keeping_passed(program: Program) -> Result<Lowered, PassError> {
     let lambdas = collect_lambdas(&program.functions);
-    let functions = lower_functions(&program, &lambdas)?;
-    Ok(d::Program {
-        entry: program.entry,
-        functions,
-        data: program.data,
+    let (functions, passed) = lower_functions(&program, &lambdas)?;
+    Ok(Lowered {
+        program: d::Program {
+            entry: program.entry,
+            functions,
+            data: program.data,
+        },
+        passed,
     })
 }
 
 fn lower_functions(
     program: &Program,
     lambdas: &Lambdas<'_>,
-) -> Result<Vec<d::Function>, PassError> {
+) -> Result<(Vec<d::Function>, Passed), PassError> {
     let mut pass = Callbacks::new(program, lambdas);
     let mut functions = Vec::with_capacity(program.functions.len());
     for function in &program.functions {
@@ -53,7 +70,7 @@ fn lower_functions(
     while let Some((request, key)) = pass.queue.pop_front() {
         functions.push(pass.instance(&request.source, &request.callbacks, key)?);
     }
-    Ok(functions)
+    Ok((functions, pass.passed))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -243,6 +260,7 @@ struct Callbacks<'a> {
     lambdas: &'a Lambdas<'a>,
     instances: HashMap<Request, FunctionKey>,
     queue: VecDeque<(Request, FunctionKey)>,
+    passed: Passed,
 }
 
 fn collect_lambdas(functions: &[Function]) -> Lambdas<'_> {
@@ -282,6 +300,7 @@ impl<'a> Callbacks<'a> {
             lambdas,
             instances: HashMap::default(),
             queue: VecDeque::new(),
+            passed: HashMap::default(),
         }
     }
 
@@ -329,6 +348,55 @@ impl<'a> Callbacks<'a> {
         }
     }
 
+    /// The definitions that direct calls of `callbacks` call, which are the
+    /// function parameters of `function` in order.
+    fn definitions_passed(
+        &mut self,
+        function: &Function,
+        callbacks: &[Callback],
+    ) -> Result<Vec<FunctionKey>, PassError> {
+        let site = function.site;
+        let parameters = function.key.signature.parameters.iter();
+        let taken = parameters.filter_map(|ty| match ty.kind() {
+            TypeKind::Function(signature) => Some(signature),
+            _ => None,
+        });
+        let mut definitions = Vec::new();
+        for (callback, signature) in callbacks.iter().zip(taken) {
+            if let Callback::Function(key) = callback
+                && !takes_function(key)
+            {
+                definitions.push(key.clone());
+                continue;
+            }
+            let Callback::Lambda(lambda) = callback else {
+                return Err(defect("a routine cannot be passed this function").at(site));
+            };
+            let captured = carried(callback, self.lambdas);
+            let arguments = captured
+                .into_iter()
+                .chain(signature.parameters.iter().copied());
+            let arguments = arguments.map(|ty| d::Expr {
+                module: site.module,
+                span: site.span,
+                ty,
+                kind: d::ExprKind::Local(LocalId(0)),
+            });
+            let lowered = CallArguments {
+                callbacks: lambda.callbacks.clone(),
+                arguments: arguments.collect(),
+            };
+            let source = Source::Lambda(lambda.owner.clone(), lambda.site);
+            let d::ExprKind::DirectCall(key, _) =
+                self.direct_call(source, lowered, signature.result)
+            else {
+                unreachable!("a direct call is one")
+            };
+            definitions.push(key);
+        }
+        Ok(definitions)
+    }
+
     fn function(
         &mut self,
         key: FunctionKey,
@@ -338,6 +406,10 @@ impl<'a> Callbacks<'a> {
     ) -> Result<d::Function, PassError> {
         let written = match &function.definition {
             Definition::External(provider) => {
+                if !callbacks.is_empty() {
+                    let passed = self.definitions_passed(function, callbacks)?;
+                    self.passed.insert(key.clone(), passed);
+                }
                 return Ok(d::Function {
                     key,
                     site: function.site,
