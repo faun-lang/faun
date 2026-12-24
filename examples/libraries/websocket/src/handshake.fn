@@ -47,9 +47,9 @@ Handshake : {key: Str, protocols: List(Str)}.(
 
   # Returns the protocol the server chose, or `""` where it chose none, from the
   # status and headers of its response. A connection begins after them.
-  confirm : (Handshake, Nat, Headers) -> Result(Str, [Refused(Nat), NotAnUpgrade, WrongKey, UnofferedProtocol, UnofferedExtension])
+  confirm : (Handshake, Nat, Headers) -> Result(Str, [Rejected(Nat), NotAnUpgrade, WrongKey, UnofferedProtocol, UnofferedExtension])
   confirm(Handshake({key, protocols}), status, headers) -> (
-    if status != 101 return Error(Refused(status))
+    if status != 101 return Error(Rejected(status))
     is_upgrade(headers) else return Error(NotAnUpgrade)
     values(headers, "sec-websocket-accept") == [accept_key(key)] else return Error(WrongKey)
     values(headers, "sec-websocket-extensions") == [] else return Error(UnofferedExtension)
@@ -125,5 +125,5 @@ expect (
     confirmed(response.append(("Sec-WebSocket-Extensions", "x"))) == Error(UnofferedExtension) &
     confirmed(with_value(response, "Sec-WebSocket-Accept", "")) == Error(WrongKey) &
     confirmed([]) == Error(NotAnUpgrade) &
-    handshake.confirm(403, []) == Error(Refused(403))
+    handshake.confirm(403, []) == Error(Rejected(403))
 )

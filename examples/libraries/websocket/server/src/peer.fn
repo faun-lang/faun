@@ -124,7 +124,7 @@ resumed(peer) -> peer.events is (
     replied = queue({connection, events: rest, *peer}, pieces)
     event is (
       Received(message) then {news: replied.news.concat([Tell(Happening.Received(peer.client, message)), Resume(peer.client)]), *replied}
-      Closing(_, _) | Failed(_) then leaving(replied, Leaving)
+      Closing(_, _) | Broken(_) then leaving(replied, Leaving)
       Pinged(_) | Ponged(_) then resumed(replied)
     )
   )
