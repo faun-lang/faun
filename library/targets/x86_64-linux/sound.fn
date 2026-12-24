@@ -1,6 +1,7 @@
 # The sound server, which the `pulse` library plays sound with.
 
-import local {LocalSocket, LocalError, connected!, variable!}
+import local {LocalSocket.*, LocalError, connected!, variable!}
+import system {option!}
 
 export {Sound.*}
 
@@ -13,7 +14,15 @@ Sound : [Sound].(
     server = variable!("PULSE_SERVER=".to_utf8(), 0)
     runtime = variable!("XDG_RUNTIME_DIR=".to_utf8(), 0)
     server_path(server, runtime) is Ok(path) else return Error(NotFound)
-    connected!(path)
+    connected!(path) is (
+      Ok(LocalSocket(socket)) then (
+        # The server asks for the program's user after it accepts the connection.
+        # What was written before then says it only with this option, `SO_PASSCRED`.
+        option!(socket, 1, 16, [1, 0, 0, 0])
+        Ok(LocalSocket(socket))
+      )
+      Error(error) then Error(error)
+    )
   )
 )
 
