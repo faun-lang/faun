@@ -37,8 +37,9 @@ Source(c) : [
   Connect({connections: Connections, address: Address, within: Duration}, c),
   # Some bytes, `most` at a time, read onto the end of the list `onto`.
   Receive({stream: Id(TcpStream), onto: List(U8), most: Nat, within: Duration}, c),
-  # Room to send all of the pieces. It gives up once none could be sent for
-  # `within`.
+  # Room to send all of the pieces, after those of every earlier `Send` on the stream.
+  # It gives up once none could be sent for `within`. Once one fails, those after it
+  # are cancelled, since a part of it may have been sent.
   Send({stream: Id(TcpStream), pieces: List(List(U8)), within: Duration}, c),
   # The socket's next datagram, of `longest` bytes at most.
   ReceiveDatagram({socket: Id(UdpSocket), longest: Nat, within: Duration}, c),
@@ -57,7 +58,8 @@ Source(c) : [
 # change. A socket stays open whatever its event says, until the program closes it.
 #
 # Any source can fail with `Cancelled`. One on a socket fails with `Closed` where the
-# program closed that before, and with `Busy` while another waits for the same.
+# program closed that before, and any but `Send` with `Busy` while another waits for
+# the same.
 Event(c) : [
   Accepted(
     Id(TcpListener),
@@ -78,9 +80,7 @@ Event(c) : [
   ),
   Sent(
     Id(TcpStream),
-    Result(
-      {}, [Reset, BrokenPipe, TimedOut, Stalled, Cancelled, Closed, Busy, Other(Nat)]
-    ),
+    Result({}, [Reset, BrokenPipe, TimedOut, Stalled, Cancelled, Closed, Other(Nat)]),
     c,
   ),
   DatagramReceived(

@@ -29,6 +29,10 @@ export {
   is_busy,
   id_in,
   wait_on,
+  wait_behind,
+  next_behind,
+  go_on,
+  forsaken,
   wait_again,
   with_deadline,
   finished,
@@ -59,17 +63,24 @@ Started : [OnSide(Nat, Nat), OnTimer(U64, Nat), OnStop(Nat), OnWindow(Nat), Over
 # What a poller does in one turn: tries a side that is ready, gives up on an
 # operation by its side and serial, because its deadline has passed or it was
 # cancelled, returns the first timer that is due, or tells the program something.
-Turn(c) : [Try(Nat), Expire(Nat, Nat), Cancel(Nat, Nat), Time, Tell(Event(c))]
+# `Forsake` gives up on the operations started before a serial that wait behind one
+# that failed.
+Turn(o, c) : [
+  Try(Nat), Expire(Nat, Nat), Cancel(Nat, Nat), Forsake(Nat, Nat), Time, Tell(Event(c))
+]
 
 # Turns in order: those from `at` in `current`, then those in `coming`. After
 # `budget` more the system is asked what else is ready, so that nothing keeps
 # anything else waiting for long.
-Queue(c) = {current: List(Turn(c)), at: Nat, coming: List(Turn(c)), budget: Nat}
+Queue(o, c) = {
+  current: List(Turn(o, c)), at: Nat, coming: List(Turn(o, c)), budget: Nat
+}
 
 # Everything a poller waits for, with an operation of type `o` for a side.
 #
 # `generations` counts the sockets that each slot had before, and `free` are the slots
-# without one. `soonest` is no later than the first deadline in `sides`. `retries` are
+# without one. `behind` has the operations of each side that wait for the one before,
+# with their serials. `soonest` is no later than the first deadline in `sides`. `retries` are
 # listeners to try again and when, soonest first. `now` is when the system last said
 # what is ready. `cancellations` go before every other turn. `is_timing` is whether
 # `queue` has a turn for the timers.
@@ -78,10 +89,11 @@ Polling(o, c) = {
   free: List(Nat),
   sides: List(Side),
   operations: List(Result(o, [Missing])),
+  behind: Map(Nat, List((Nat, o))),
   busy: Nat,
   soonest: U64,
-  queue: Queue(c),
-  cancellations: List(Turn(c)),
+  queue: Queue(o, c),
+  cancellations: List(Turn(o, c)),
   timers: SortedMap((U64, Nat), c),
   is_timing: Bool,
   retries: List((U64, Nat)),
@@ -112,6 +124,7 @@ polling = {
   free: [],
   sides: [Vacant, Vacant],
   operations: [Error(Missing), Error(Missing)],
+  behind: Map.empty,
   busy: 0,
   soonest: forever,
   queue: {current: [], at: 0, coming: [], budget: 0},
@@ -184,6 +197,7 @@ released(state, slot) -> (
   {
     generations: emptied.generations.update(slot, |count| count + 1),
     free: emptied.free.append(slot),
+    behind: emptied.behind.remove(writing(slot)),
     *emptied,
   }
 )
@@ -233,6 +247,37 @@ wait_on(state, at, operation, deadline) -> (
   )
 )
 
+# Has an operation wait until those before it on a busy side are over.
+wait_behind : (Polling(o, c), Nat, o) -> (Polling(o, c), Started)
+wait_behind(state, at, operation) -> (
+  serial = state.counter
+  behind = state.behind.update_or(at, [], .append((serial, operation)))
+  ({counter: serial + 1, behind, *state}, OnSide(at, serial))
+)
+
+# The next operation that waits behind a side, and the rest without it.
+next_behind : (Polling(o, c), Nat) -> (Result((Nat, o), [Missing]), Polling(o, c))
+next_behind(state, at) -> state.behind.get(at) is (
+  Ok([next]) then (Ok(next), {behind: state.behind.remove(at), *state})
+  Ok([next, *rest]) then (Ok(next), {behind: state.behind.insert(at, rest), *state})
+  _ then (Error(Missing), state)
+)
+
+# Starts an operation that waited behind a side, which has none now.
+go_on : (Polling(o, c), Nat, (Nat, o), U64) -> Polling(o, c)
+go_on(state, at, (serial, operation), deadline) -> waiting(
+  {busy: state.busy + 1, *state},
+  at,
+  operation,
+  readiness(side(state, at)),
+  {serial, deadline},
+)
+
+# Gives up on what waits behind a side, since the operation before it failed.
+forsaken : (Polling(o, c), Nat) -> Polling(o, c)
+forsaken(state, at) ->
+  if state.behind.contains(at) then first(state, Forsake(at, state.counter)) else state
+
 # Leaves an operation that was tried waiting, on a side that is no longer ready.
 wait_again : (Polling(o, c), Nat, o) -> Polling(o, c)
 wait_again(state, at, operation) -> side(state, at) is (
@@ -268,7 +313,7 @@ without(ways, spent) -> ways - (ways & spent)
 expect without(3, 1) == 2
 expect without(2, 1) == 2
 
-queued : (Polling(o, c), Turn(c)) -> Polling(o, c)
+queued : (Polling(o, c), Turn(o, c)) -> Polling(o, c)
 queued(state, turn) ->
   {queue: {coming: state.queue.coming.append(turn), *state.queue}, *state}
 
@@ -361,7 +406,7 @@ cancelled(state, OnWindow(key)) ->
     Error(_) then state
   )
 
-first : (Polling(o, c), Turn(c)) -> Polling(o, c)
+first : (Polling(o, c), Turn(o, c)) -> Polling(o, c)
 first(state, turn) -> {cancellations: state.cancellations.append(turn), *state}
 
 # What the system said is ready at a time, which starts a round of turns: for
@@ -476,7 +521,7 @@ first_timer(state) ->
   state.timers.first().map(|((deadline, _), _)| deadline).ok_or(forever)
 
 # Takes a turn, or the next where nothing is left of it to do.
-taken : (Polling(o, c), Turn(c)) -> Step(o, c)
+taken : (Polling(o, c), Turn(o, c)) -> Step(o, c)
 taken(state, Try(at)) -> side(state, at) is (
   Busy(ways, _) if (ways & ready) != 0 then (
     (operation, next) = taken_out(state, at)
@@ -495,6 +540,22 @@ taken(state, Expire(at, serial)) -> side(state, at) is (
 )
 taken(state, Cancel(at, serial)) -> side(state, at) is (
   Busy(_, known) if known.serial == serial then given_up(state, at, Cancelled)
+  _ then (
+    waiting = state.behind.get(at).ok_or([])
+    waiting.find(|(started, _)| started == serial) is (
+      Ok((_, operation)) then (
+        others = waiting.drop_if(|(started, _)| started == serial)
+        behind = if others.is_empty() then state.behind.remove(at)
+          else state.behind.insert(at, others)
+        GiveUp({behind, *state}, operation, Cancelled)
+      )
+      Error(_) then next_step(state)
+    )
+  )
+)
+taken(state, Forsake(at, serial)) -> next_behind(state, at) is (
+  (Ok((started, operation)), next) if started < serial then
+    GiveUp(first(next, Forsake(at, serial)), operation, Cancelled)
   _ then next_step(state)
 )
 taken(state, Time) -> state.timers.first() is (
@@ -514,7 +575,7 @@ given_up : (Polling(o, c), Nat, Cause) -> Step(o, c)
 given_up(state, at, cause) -> (
   (operation, next) = taken_out(finished(state, at), at)
   operation is (
-    Ok(started) then GiveUp(next, started, cause)
+    Ok(started) then GiveUp(forsaken(next, at), started, cause)
     Error(_) then next_step(next)
   )
 )
@@ -613,6 +674,20 @@ expect (
       == ["perform read", "perform write", "finish"]
     & steps(reported(both, [], 3000000), 9)
       == ["give up read TimedOut", "give up write TimedOut", "finish"]
+)
+
+# What waits behind another starts once that is over, or is given up where that failed,
+# and can be cancelled meanwhile.
+expect (
+  first = after(wait_on(quiet, writing(1), "one", 9))
+  (state, two) = wait_behind(first, writing(1), "two")
+  both = after(wait_behind(state, writing(1), "three"))
+  (next, rest) = next_behind(finished(both, writing(1)), writing(1))
+  failed = ["give up one TimedOut", "give up two Cancelled", "give up three Cancelled"]
+  next.map(|waited| steps(go_on(rest, writing(1), waited, 8), 1)) == Ok(["wait 8"])
+    & steps(reported(both, [], 9), 9) == failed.append("finish")
+    & steps(cancelled(both, two), 9) == ["give up two Cancelled", "wait 9"]
+    & steps(released(both, 1), 9) == ["finish"]
 )
 
 # What waits on a socket is forgotten with it, and the next in its slot has another

@@ -51,8 +51,7 @@ const REUSED_ID: &str = "import faun.host {TcpListener, TcpStream, Ip}
                next.add!(Send({stream, pieces: [bytes], within}, {})).wait!()
              other then other
            )
-           (Fired(next, _) | Empty(next)) = sent
-           next.close_socket!(stream)
+           sent is ((Fired(next, _) | Empty(next)) then next.close_socket!(stream))
          )";
 
 /// Waits for a connection and for standard input, and receives on no stream.
@@ -234,6 +233,7 @@ fn poller_waits_for_each_source() {
          cancelled: receive [7] Error(Cancelled);send Ok({});again [7, 8] Ok({});\n\
          both ways: [True, True]\n\
          closed: second [7] Error(Busy);Error(Closed);late [7] Error(Closed);client [] Error(End);\n\
+         in turn: first Ok({});second Ok({});long Error(TimedOut);after Error(Cancelled);\n\
          input: input [104, 101, 121] Error(End)\n",
         "{}",
         ran.stderr
