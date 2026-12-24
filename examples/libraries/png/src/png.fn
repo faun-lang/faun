@@ -264,8 +264,8 @@ color_code(GreyAlpha) -> 4
 color_code(Rgba) -> 6
 
 allowed_depth : (ColorType, Nat) -> Bool
-allowed_depth(Grey, depth) -> depth == 1 | depth == 2 | depth == 4 | depth == 8 | depth == 16
-allowed_depth(Indexed, depth) -> depth == 1 | depth == 2 | depth == 4 | depth == 8
+allowed_depth(Grey, depth) -> depth is (1 | 2 | 4 | 8 | 16)
+allowed_depth(Indexed, depth) -> depth is (1 | 2 | 4 | 8)
 allowed_depth(_, depth) -> depth == 8 | depth == 16
 
 # A chunk: its type, where its data starts and how long it is, and where

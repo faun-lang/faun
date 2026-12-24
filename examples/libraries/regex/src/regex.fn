@@ -713,7 +713,7 @@ intersection(bytes, at) -> (
 sequence : (List(U8), Nat, Node) -> Parsed
 sequence(bytes, at, built) -> (
   bytes.get(at) is Ok(byte) else return Ok((built, at))
-  if byte == '|' | byte == '&' | byte == ')' return Ok((built, at))
+  if byte is ('|' | '&' | ')') return Ok((built, at))
   (one, after) = complemented(bytes, at)?
   sequence(bytes, after, concat(built, one))
 )
@@ -734,7 +734,7 @@ complemented(bytes, at) -> (
 repeated : (List(U8), Nat, Node, Bool) -> Parsed
 repeated(bytes, at, node, once) -> (
   bytes.get(at) is Ok(byte) else return Ok((node, at))
-  if !(byte == '*' | byte == '+' | byte == '?' | byte == '{') return Ok((node, at))
+  if !(byte is ('*' | '+' | '?' | '{')) return Ok((node, at))
   if once return Error({at, problem: RepeatedRepeat})
   if byte == '*' return repeated(bytes, at + 1, star(node), True)
   if byte == '+' return repeated(bytes, at + 1, concat(node, star(node)), True)
@@ -778,7 +778,7 @@ atom(bytes, at) -> (
   if byte == '[' return bracket(bytes, at)
   if byte == '.' return Ok((dot, at + 1))
   if byte == '\\' return escape(bytes, at)
-  if byte == '*' | byte == '+' | byte == '?' | byte == '{' return Error({at, problem: NothingToRepeat})
+  if byte is ('*' | '+' | '?' | '{') return Error({at, problem: NothingToRepeat})
   if byte == '^' | byte == '$' return Error({at, problem: Unsupported})
   length = width_of(byte)
   scalar = bytes.drop(at).keep(length)
