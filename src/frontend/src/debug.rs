@@ -1,11 +1,12 @@
 //! Every module sees `dbg(value)`. Both host implementations check that
-//! the value is printable and return it unchanged. With `--debug`, the host
-//! also writes the location, expression and value to standard error.
+//! the value is printable and return it unchanged. In `faun run` and `faun
+//! test`, the host also writes the location, expression and value to standard
+//! error.
 //!
 //! After name resolution, [`locate`] inserts the source location and
-//! expression text as the first argument. With `--debug` it also adds an empty
-//! list as the last, which elaboration fills with the [`small_locals`] that
-//! the expression reads, as only then are types known. See
+//! expression text as the first argument. Where `dbg` writes, it also adds an
+//! empty list as the last, which elaboration fills with the [`small_locals`]
+//! that the expression reads, as only then are types known. See
 //! `docs/language/effects.md`.
 
 use rustc_hash::FxHashSet as HashSet;
@@ -124,13 +125,11 @@ fn expr(expression: &mut h::Expr, module: ModuleId, written: &mut DebugBinding, 
     if !written.is_named_by(head) {
         return;
     }
-    if written.mode == DebugMode::Disabled {
-        let at = ModuleSite {
-            module,
-            span: head.span,
-        };
-        cx.warnings.add(at, Warning::SilentDbg);
-    }
+    let at = ModuleSite {
+        module,
+        span: head.span,
+    };
+    cx.warnings.add(at, Warning::LeftInDbg);
     let [value] = arguments.as_slice() else {
         let is_builder = cx.sites.is_build(expression.site);
         let error = miscounted(head.span, arguments, is_builder, module);

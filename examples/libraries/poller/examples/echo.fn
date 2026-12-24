@@ -1,6 +1,6 @@
 # Send each client back what it sends, many at once, until Ctrl-C.
 #
-#     faun run echo.fn -- 8080
+#     faun run echo.fn 8080
 
 package {
   uses: {

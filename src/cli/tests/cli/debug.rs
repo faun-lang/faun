@@ -1,6 +1,8 @@
-//! `dbg(value)` returns `value`. In a build with `--debug` it also writes
+//! `dbg(value)` returns `value`. In `faun run` and `faun test` it also writes
 //! the value to standard error after where the `dbg` is written, on every
-//! target that runs here; in a build without, it writes nothing.
+//! target that runs here. A program from `faun build` writes nothing.
+
+use std::process::Command;
 
 use crate::support::{Package, Ran, faun};
 
@@ -24,6 +26,16 @@ const WRITTEN: &str = "[main.fn:4] n = 1\n\
     [main.fn:4] n = 3\n\
     [main.fn:11] total([1, 2, 3], 0) = 14\n";
 
+/// What `dbg` wrote, after the warning of each one.
+fn written(said: &str) -> &str {
+    assert!(
+        said.starts_with("warning: this `dbg` is left in\n"),
+        "{said}"
+    );
+    let start = said.find("\n[main.fn:").expect("a `dbg` writes");
+    &said[start + 1..]
+}
+
 #[test]
 fn dbg_writes_location_and_value() {
     let package = Package::new("dbg-shown", WALK);
@@ -32,33 +44,27 @@ fn dbg_writes_location_and_value() {
             status,
             stdout: out,
             stderr: said,
-        } = faun(
-            &["run", "--debug", "--target", target],
-            &package.entry(),
-            &[],
-            b"",
-        );
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(status, Some(0), "{target}: {said}");
         assert_eq!(out, "14\n", "{target}");
-        assert_eq!(said, WRITTEN, "{target}");
+        assert_eq!(written(&said), WRITTEN, "{target}");
     }
 }
 
-fn assert_only_warns(said: &str) {
-    assert!(said.starts_with("warning: this `dbg` writes nothing without `--debug`\n"));
-    assert!(!said.contains("[main.fn:"), "{said}");
-}
-
 #[test]
-fn dbg_without_debug_only_warns() {
+fn built_program_writes_no_dbg() {
     let package = Package::new("dbg-hidden", WALK);
+    let program = package.root().join("program");
+    let output = format!("--output={}", program.display());
     let Ran {
         status,
-        stdout: out,
         stderr: said,
-    } = faun(&["run"], &package.entry(), &[], b"");
-    assert_eq!((status, out.as_str()), (Some(0), "14\n"));
-    assert_only_warns(&said);
+        ..
+    } = faun(&["build", &output], &package.entry(), &[], b"");
+    assert_eq!(status, Some(0), "{said}");
+    assert!(said.starts_with("warning: this `dbg` is left in\n"));
+    let ran = Command::new(program).output().unwrap();
+    assert_eq!((&ran.stdout[..], &ran.stderr[..]), (&b"14\n"[..], &b""[..]));
 }
 
 #[test]
@@ -68,16 +74,14 @@ fn test_writes_expectation_dbg() {
         status,
         stderr: said,
         ..
-    } = faun(&["test", "--debug"], &package.entry(), &[], b"");
-    assert_eq!(status, Some(0), "{said}");
-    assert_eq!(said, "[main.fn:4] n = 3\n[main.fn:15] square(3) = 9\n");
-    let Ran {
-        status,
-        stderr: said,
-        ..
     } = faun(&["test"], &package.entry(), &[], b"");
-    assert_eq!(status, Some(0));
-    assert_only_warns(&said);
+    assert_eq!(status, Some(0), "{said}");
+    assert_eq!(
+        written(&said),
+        "[main.fn:4] n = 3\n[main.fn:15] square(3) = 9\n"
+    );
+    let denied = faun(&["test", "--deny-warnings"], &package.entry(), &[], b"");
+    assert_eq!(denied.status, Some(1), "{}", denied.stderr);
 }
 
 #[test]
@@ -98,19 +102,12 @@ fn dbg_stands_on_own_line() {
         status,
         stdout: out,
         stderr: said,
-    } = faun(&["run", "--debug"], &package.entry(), &[], b"");
+    } = faun(&["run"], &package.entry(), &[], b"");
     assert_eq!(status, Some(0), "{said}");
     assert_eq!(
-        (out.as_str(), said.as_str()),
+        (out.as_str(), written(&said)),
         ("3\n", "[main.fn:5] xs = [1, 2]\n")
     );
-    let Ran {
-        status,
-        stdout: out,
-        stderr: said,
-    } = faun(&["run"], &package.entry(), &[], b"");
-    assert_eq!((status, out.as_str()), (Some(0), "3\n"));
-    assert_only_warns(&said);
 }
 
 const LOCALS: &str = r#"Suit : [Clubs, Hearts].(
@@ -164,14 +161,9 @@ fn dbg_writes_the_small_locals_it_reads() {
             status,
             stderr: said,
             ..
-        } = faun(
-            &["run", "--debug", "--target", target],
-            &package.entry(),
-            &[],
-            b"",
-        );
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(status, Some(0), "{target}: {said}");
-        assert_eq!(said, LOCALS_WRITTEN, "{target}");
+        assert_eq!(written(&said), LOCALS_WRITTEN, "{target}");
     }
 }
 
@@ -185,9 +177,9 @@ fn failure_with_dbg_shows_only_what_is_written() {
           dbg(n + 1) == 4
         )",
     );
-    let Ran { stderr: said, .. } = faun(&["test", "--debug"], &package.entry(), &[], b"");
-    let (written, drawn) = said.split_once("── ✗ fail").expect("a failure");
-    assert_eq!(written, "[main.fn:5] n + 1 = 3  (n = 2)\n");
+    let Ran { stderr: said, .. } = faun(&["test"], &package.entry(), &[], b"");
+    let (shown, drawn) = written(&said).split_once("── ✗ fail").expect("a failure");
+    assert_eq!(shown, "[main.fn:5] n + 1 = 3  (n = 2)\n");
     let (_, drawn) = drawn.split_once("\n\n").expect("a header");
     assert_eq!(
         drawn,

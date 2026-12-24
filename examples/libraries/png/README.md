@@ -55,7 +55,7 @@ reverse, taking `-0` to `-9` and `--unfiltered`:
 
 ```sh
 faun run examples/topam.fn < fixtures/pngsuite/basn2c08.png > image.pam
-faun run examples/topng.fn -- -9 < image.pam > image.png
+faun run examples/topng.fn -9 < image.pam > image.png
 ```
 
 ## License

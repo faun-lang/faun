@@ -7,7 +7,7 @@
 # it cleanly, saying what it served. How it counts and greets is pure, and
 # tested here.
 #
-#     cd examples/site && faun run ../site.fn -- 8080
+#     cd examples/site && faun run ../site.fn 8080
 
 package {uses: {http: "../src/http"}}
 

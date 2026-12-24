@@ -6,9 +6,8 @@ use std::path::{Path, PathBuf};
 use bpaf::{
     Args, Doc, OptionParser, ParseFailure, Parser, choice, construct, long, positional, short,
 };
-use faun_diagnostics::commands::{self, MissingArgument};
+use faun_diagnostics::commands;
 use faun_frontend::Selection;
-use faun_frontend::platform::DebugMode;
 use faun_machine::targets::{SymbolTable, Target};
 
 use crate::diagnostics::report_diagnostic;
@@ -43,15 +42,13 @@ pub(crate) enum Command {
     Build {
         target: &'static dyn Target,
         source: PathBuf,
-        output: PathBuf,
+        output: Option<PathBuf>,
         symbols: SymbolTable,
-        debug: DebugMode,
     },
     Census(CensusCommand),
     Run {
         target: &'static dyn Target,
         source: PathBuf,
-        debug: DebugMode,
         /// The program's arguments, after its own name.
         args: Vec<OsString>,
     },
@@ -59,9 +56,7 @@ pub(crate) enum Command {
         target: &'static dyn Target,
         source: PathBuf,
         only: Option<Selection>,
-        debug: DebugMode,
     },
-    ListPasses,
     Emit(EmitCommand),
     Bundle {
         target: &'static dyn Target,
@@ -69,20 +64,11 @@ pub(crate) enum Command {
         output: PathBuf,
     },
     Docs(DocsCommand),
-    Fetch {
-        source: PathBuf,
-    },
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct Invocation {
     pub(crate) command: Command,
-    pub(crate) reports: Reports,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Reports {
-    pub(crate) color: Color,
     pub(crate) on_warnings: OnWarnings,
 }
 
@@ -90,14 +76,6 @@ pub(crate) struct Reports {
 pub(crate) enum OnWarnings {
     Continue,
     Fail,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Color {
-    /// Colours where standard error is a terminal, unless the environment says.
-    Auto,
-    Always,
-    Never,
 }
 
 /// A stage that `emit` prints.
@@ -122,7 +100,7 @@ pub(crate) fn parse() -> Invocation {
             let Err(error) = print_line(text) else {
                 std::process::exit(0)
             };
-            report_diagnostic(error, Color::Auto);
+            report_diagnostic(error);
             std::process::exit(1)
         }
         ParseOutcome::Misused(text) => {
@@ -147,7 +125,8 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
     if given.is_empty() {
         return ParseOutcome::Misused(help(&parser, &["--help"]));
     }
-    match parser.run_inner(Args::from(given).set_name("faun")) {
+    let separated = help_asked(given).unwrap_or_else(|| separate_program_arguments(given));
+    match parser.run_inner(Args::from(&separated[..]).set_name("faun")) {
         Ok(invocation) => ParseOutcome::Command(invocation),
         Err(ParseFailure::Stdout(doc, full)) => {
             let text = doc.monochrome(full);
@@ -161,40 +140,80 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
         Err(ParseFailure::Stderr(doc)) => {
             let message = doc.monochrome(true);
             let message = message.trim_end();
-            let first = given[0].to_string_lossy();
             ParseOutcome::Misused(
-                describe_missing_argument(&parser, &first, message)
+                describe_missing_stage(&parser, message)
                     .unwrap_or_else(|| commands::misused(message, given_file(&given[0]))),
             )
         }
     }
 }
 
-fn parser() -> OptionParser<Invocation> {
-    choice([
-        check().boxed(),
-        build().boxed(),
-        run().boxed(),
-        census().boxed(),
-        test().boxed(),
-        emit().boxed(),
-        bundle().boxed(),
-        docs().boxed(),
-        fetch().boxed(),
-    ])
-    .to_options()
-    .descr("The Faun compiler")
-    .version(env!("CARGO_PKG_VERSION"))
-    .footer(examples())
+/// `faun help run` as `faun run --help`.
+fn help_asked(given: &[OsString]) -> Option<Vec<OsString>> {
+    let (first, about) = given.split_first()?;
+    (first == "help").then(|| [about, &["--help".into()]].concat())
 }
 
-const EXAMPLES: [Example; 5] = [
+const ROOT_MODULE: &str = "main.fn";
+
+/// The options of `run` and `census` whose value is the next argument.
+const VALUED: [&str; 4] = ["--target", "--level", "--output", "-o"];
+
+/// What follows the source file of `run` and `census` is the program's, as if
+/// written after `--`.
+fn separate_program_arguments(given: &[OsString]) -> Vec<OsString> {
+    let mut separated = given.to_vec();
+    if !given
+        .first()
+        .is_some_and(|command| command == "run" || command == "census")
+    {
+        return separated;
+    }
+    let mut at = 1;
+    while let Some(option) = given.get(at).filter(|given| is_option(given)) {
+        at += if VALUED.iter().any(|valued| option == valued) {
+            2
+        } else {
+            1
+        };
+    }
+    if given.get(at).is_some_and(|given| given == "--") {
+        separated.insert(at, ROOT_MODULE.into());
+    } else if given.get(at + 1).is_some_and(|next| next != "--") {
+        separated.insert(at + 1, "--".into());
+    }
+    separated
+}
+
+fn is_option(given: &OsStr) -> bool {
+    given != "--" && given.as_encoded_bytes().starts_with(b"-")
+}
+
+fn parser() -> OptionParser<Invocation> {
+    let everyday = choice([
+        run().boxed(),
+        build().boxed(),
+        test().boxed(),
+        check().boxed(),
+    ])
+    .group_help("Work on a program:");
+    let publishing = choice([docs().boxed(), bundle().boxed()]).group_help("Publish a package:");
+    // For work on the compiler, which `docs/architecture.md` describes.
+    let internal = choice([emit().boxed(), census().boxed()]).hide();
+    construct!([everyday, publishing, internal])
+        .to_options()
+        .descr("The Faun compiler")
+        .version(env!("CARGO_PKG_VERSION"))
+        .footer(examples())
+}
+
+const EXAMPLES: [Example; 6] = [
     Example {
         invocation: "faun run hello.fn",
         what: "Compile hello.fn and run it",
     },
     Example {
-        invocation: "faun build -o hello hello.fn",
+        invocation: "faun build hello.fn",
         what: "Compile hello.fn into ./hello",
     },
     Example {
@@ -208,6 +227,10 @@ const EXAMPLES: [Example; 5] = [
     Example {
         invocation: "faun build --target wasm32-wasi hello.fn",
         what: "Compile hello.fn for WebAssembly",
+    },
+    Example {
+        invocation: "faun emit storage hello.fn",
+        what: "Show where hello.fn uses memory",
     },
 ];
 
@@ -241,39 +264,15 @@ fn help(parser: &OptionParser<Invocation>, args: &[&str]) -> String {
     }
 }
 
-fn describe_missing_argument(
-    parser: &OptionParser<Invocation>,
-    command: &str,
-    message: &str,
-) -> Option<String> {
-    let expected = message.strip_prefix("expected `")?;
-    // The alternative form of emit takes no positional arguments. bpaf
-    // includes that flag in both missing-argument messages.
-    let metavar = if command == "emit" {
-        expected.split_once("` or `--list-passes`")?.0
-    } else {
-        expected.strip_suffix("`, pass `--help` for usage information")?
-    };
-    let missing = positional_named(command, metavar)?;
-    let help = help(parser, &[command, "--help"]);
-    let usage = help
-        .lines()
-        .skip_while(|line| !line.starts_with("Usage:"))
-        .take_while(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    Some(commands::missing_argument(command, missing, &usage))
-}
-
-fn positional_named(command: &str, metavar: &str) -> Option<MissingArgument> {
-    match (command, metavar) {
-        ("check" | "build" | "run" | "test" | "emit" | "census", "PATH") => {
-            Some(MissingArgument::SourceFile)
-        }
-        ("bundle" | "fetch" | "docs", "PATH") => Some(MissingArgument::RootModule),
-        ("emit", "STAGE") => Some(MissingArgument::Stage),
-        _ => None,
-    }
+fn describe_missing_stage(parser: &OptionParser<Invocation>, message: &str) -> Option<String> {
+    message.starts_with("expected `STAGE`").then(|| {
+        let help = help(parser, &["emit", "--help"]);
+        let usage = help
+            .lines()
+            .find(|line| line.starts_with("Usage:"))
+            .expect("help shows the usage");
+        commands::missing_stage(usage)
+    })
 }
 
 /// The file that was given where a command goes.
@@ -285,22 +284,21 @@ fn given_file(first: &OsStr) -> Option<&Path> {
 
 fn check() -> impl Parser<Invocation> {
     let target = target();
-    let source = positional::<PathBuf>("PATH").help("The source file to check");
-    with_reports(construct!(Command::Check { target, source }))
+    let source = source("The source file to check");
+    with_warnings(construct!(Command::Check { target, source }))
         .to_options()
         .descr("Check a program for errors without building it")
         .command("check")
 }
 
 fn build() -> impl Parser<Invocation> {
-    let target = target();
-    let source = positional::<PathBuf>("PATH").help("The source file to compile");
+    let target = target_at_level();
+    let source = source("The source file to compile");
     let output = short('o')
         .long("output")
-        .help("Where to write artifacts")
+        .help("Where to write the program; by default a file here, named after the source file, or after its folder for a `main.fn`")
         .argument::<PathBuf>("PATH")
-        .fallback(PathBuf::from("a.out"))
-        .debug_fallback();
+        .optional();
     let symbols = long("symbols")
         .help("Name each function in the image with its source line and chain their frames, for a profiler or a debugger")
         .switch()
@@ -311,11 +309,9 @@ fn build() -> impl Parser<Invocation> {
                 SymbolTable::Omitted
             }
         });
-    let debug = debug();
-    with_reports(construct!(Command::Build {
+    with_warnings(construct!(Command::Build {
         output,
         symbols,
-        debug,
         target,
         source,
     }))
@@ -325,15 +321,13 @@ fn build() -> impl Parser<Invocation> {
 }
 
 fn run() -> impl Parser<Invocation> {
-    let target = target();
-    let debug = debug();
-    let source = positional::<PathBuf>("PATH").help("The source file to compile and run");
+    let target = target_at_level();
+    let source = source("The source file to compile and run");
     let args = positional::<OsString>("ARGS")
-        .help("The program's own arguments; write `--` before any that look like options")
+        .help("The program's own arguments: all that follows PATH")
         .many();
-    with_reports(construct!(Command::Run {
+    with_warnings(construct!(Command::Run {
         target,
-        debug,
         source,
         args
     }))
@@ -343,23 +337,42 @@ fn run() -> impl Parser<Invocation> {
 }
 
 fn test() -> impl Parser<Invocation> {
-    let target = target();
-    let debug = debug();
-    let source = positional::<PathBuf>("PATH").help("The source file whose package to test");
+    let target = target_at_level();
+    let source = source("The source file whose package to test");
     let only = long("only")
         .help("Run only this module's expectations, or only the one at `MODULE:LINE`, as a failure shows it")
         .argument::<PathBuf>("MODULE")
         .map(selection)
         .optional();
-    with_reports(construct!(Command::Test {
+    with_warnings(construct!(Command::Test {
         target,
-        debug,
         only,
         source
     }))
     .to_options()
     .descr("Run the expectations in a program's package")
     .command("test")
+}
+
+/// The source file `PATH` names, which is a folder's `main.fn`. Without one, it
+/// is the `main.fn` here.
+fn source(role: &str) -> impl Parser<PathBuf> {
+    let help = format!("{role}, or a folder with a `main.fn`; by default the folder you are in");
+    positional::<PathBuf>("PATH")
+        .help(&help[..])
+        .map(|path| {
+            if path.is_dir() {
+                path.join(ROOT_MODULE)
+            } else {
+                path
+            }
+        })
+        .fallback_with(|| {
+            let root = PathBuf::from(ROOT_MODULE);
+            root.is_file()
+                .then_some(root)
+                .ok_or_else(commands::no_source_file)
+        })
 }
 
 /// Reads `MODULE`, `MODULE:LINE` or `MODULE:LINE:COLUMN`.
@@ -395,26 +408,23 @@ fn stage(written: &str) -> Result<Stage, String> {
 }
 
 fn emit() -> impl Parser<Invocation> {
-    let target = target();
+    let target = target_at_level();
     let stage = positional::<String>("STAGE")
         .help("The stage to print: barb, machine, claims, target or storage, which is what each function and type does with memory")
         .parse(|written| stage(&written));
-    let source = positional::<PathBuf>("PATH").help("The source file to compile");
+    let source = source("The source file to compile");
     let only = long("only")
         .help("Print one definition, by name, in place of the whole program")
         .argument::<String>("NAME")
         .optional();
     let after = long("after")
-        .help("Show the result of a named pass in this stage")
+        .help("Show the result of a named pass in this stage; an unknown name lists them")
         .argument::<String>("PASS")
         .optional();
-    let list = long("list-passes")
-        .help("List passes without compiling a file")
-        .req_flag(Command::ListPasses);
     let facts = long("facts")
         .help("Annotate final Barb with inferred bounds and storage facts, or print the layouts and contracts behind `storage`")
         .switch();
-    let print = construct!(EmitCommand {
+    let command = construct!(EmitCommand {
         facts,
         after,
         target,
@@ -423,7 +433,7 @@ fn emit() -> impl Parser<Invocation> {
         source,
     })
     .map(Command::Emit);
-    with_color(construct!([print, list]))
+    without_warnings(command)
         .to_options()
         .descr("Print a stage of a program's compilation")
         .command("emit")
@@ -437,8 +447,8 @@ fn bundle() -> impl Parser<Invocation> {
         .argument::<PathBuf>("DIR")
         .fallback(PathBuf::from("."))
         .debug_fallback();
-    let source = positional::<PathBuf>("PATH").help("The root module of the package to bundle");
-    with_color(construct!(Command::Bundle {
+    let source = source("The root module of the package to bundle");
+    without_warnings(construct!(Command::Bundle {
         target,
         output,
         source,
@@ -464,8 +474,8 @@ fn docs() -> impl Parser<Invocation> {
         .help("A site to link to from each page's header, such as the project's own")
         .argument::<String>("URL")
         .optional();
-    let source = positional::<PathBuf>("PATH").help("The root module of the package to document");
-    with_reports(
+    let source = source("The root module of the package to document");
+    with_warnings(
         construct!(DocsCommand {
             target,
             output,
@@ -480,23 +490,7 @@ fn docs() -> impl Parser<Invocation> {
     .command("docs")
 }
 
-fn fetch() -> impl Parser<Invocation> {
-    let source = positional::<PathBuf>("PATH").help("The root module of the package");
-    with_color(construct!(Command::Fetch { source }))
-        .to_options()
-        .descr("Download a package's URL dependencies and print the tree of packages it uses")
-        .command("fetch")
-}
-
-fn debug() -> impl Parser<DebugMode> {
-    long("debug")
-        .help("Write the argument of each `dbg` to standard error")
-        .switch()
-        .map(DebugMode::from)
-}
-
-fn with_reports(command: impl Parser<Command>) -> impl Parser<Invocation> {
-    let color = color();
+fn with_warnings(command: impl Parser<Command>) -> impl Parser<Invocation> {
     let on_warnings = long("deny-warnings")
         .help("Fail if the package has warnings")
         .switch()
@@ -507,43 +501,31 @@ fn with_reports(command: impl Parser<Command>) -> impl Parser<Invocation> {
                 OnWarnings::Continue
             }
         });
-    let reports = construct!(Reports { color, on_warnings });
     // Options go before what a subcommand takes positionally.
-    construct!(Invocation { reports, command })
-}
-
-fn with_color(command: impl Parser<Command>) -> impl Parser<Invocation> {
-    let color = color();
-    // Options go before what a subcommand takes positionally.
-    construct!(color, command).map(|(color, command)| Invocation {
-        command,
-        reports: Reports {
-            color,
-            on_warnings: OnWarnings::Continue,
-        },
+    construct!(Invocation {
+        on_warnings,
+        command
     })
 }
 
-fn color() -> impl Parser<Color> {
-    long("color")
-        .help("When to colour diagnostics: auto, always or never")
-        .argument::<String>("WHEN")
-        .parse(|when| match when.as_str() {
-            "auto" => Ok(Color::Auto),
-            "always" => Ok(Color::Always),
-            "never" => Ok(Color::Never),
-            _ => Err(commands::unknown_choice(&["auto", "always", "never"])),
-        })
-        .fallback(Color::Auto)
+fn without_warnings(command: impl Parser<Command>) -> impl Parser<Invocation> {
+    command.map(|command| Invocation {
+        command,
+        on_warnings: OnWarnings::Continue,
+    })
 }
 
 fn target() -> impl Parser<&'static dyn Target> {
-    let target = long("target")
+    long("target")
         .help("Machine to compile for")
         .argument::<String>("TARGET")
         .parse(|name| targets::named(&name))
         .fallback_with(|| targets::NATIVE.ok_or_else(commands::no_native_target))
-        .debug_fallback();
+        .debug_fallback()
+}
+
+fn target_at_level() -> impl Parser<&'static dyn Target> {
+    let target = target();
     let level = long("level")
         .help("Instructions to assume the processor has, which change speed, never results: x86-64-v1, which every x86-64 processor runs, to x86-64-v4, or native for this machine's. The default is x86-64-v3")
         .argument::<String>("LEVEL")
@@ -567,14 +549,16 @@ fn census() -> impl Parser<Invocation> {
     let code = long("code")
         .help("Count executed target IR instructions instead of heap events")
         .switch();
-    let source = positional::<PathBuf>("PATH").help("The source file to compile and run");
+    let source = source("The source file to compile and run");
     let output = short('o')
         .long("output")
         .help("Write the JSON report here (default stderr)")
         .argument::<PathBuf>("FILE")
         .optional();
-    let args = positional::<OsString>("ARGS").many();
-    with_reports(
+    let args = positional::<OsString>("ARGS")
+        .help("The program's own arguments: all that follows PATH")
+        .many();
+    with_warnings(
         construct!(CensusCommand {
             code,
             output,

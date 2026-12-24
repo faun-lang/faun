@@ -23,7 +23,7 @@ pub struct HostIds {
     pub start: Option<Symbol>,
     /// The signature of `start!`, once the host is resolved.
     start_signature: Option<h::SignatureDecl>,
-    /// The pure definition that may write: `dbg`, in a build with `--debug`.
+    /// The pure definition that may write: `dbg`, in `faun run` and `faun test`.
     pub dbg_shown: Option<Symbol>,
     /// The types the host exports without their constructors.
     #[serde(serialize_with = "crate::sorted::set")]

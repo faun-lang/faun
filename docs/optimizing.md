@@ -9,8 +9,8 @@ out. Prefer removing a traversal, a copy or a large live buffer to tuning
 instruction placement.
 
 ```sh
-faun census --code -o code.json "$p" -- 1000000   # operations executed, by function
-faun census -o heap.json "$p" -- 1000000          # allocations and lifetimes
+faun census --code -o code.json "$p" 1000000      # operations executed, by function
+faun census -o heap.json "$p" 1000000             # allocations and lifetimes
 faun emit barb "$p"                               # repeated traversals
 faun emit machine "$p"                            # copies and checks in loops
 ```
