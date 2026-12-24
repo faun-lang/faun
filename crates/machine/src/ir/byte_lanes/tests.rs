@@ -317,13 +317,11 @@ fn count_flags(count: u64, step: u64) -> Program {
             let pos = b.binary(Binary::Add, base, args[0]);
             let ptr = b.convert(Class::Address, pos);
             let flag = b.load_as(Width::Byte, ptr, Offset::Bytes(2), Class::fixed(1));
-            let zero = b.constant(W, 0);
-            let clear = b.compare(Relation::Equal, flag, zero);
-            let clear = b.convert(Class::fixed(1), clear);
-            let amount = b.constant(W, step);
-            let added = b.binary(Binary::Add, args[1], amount);
-            let total = b.select(clear, args[1], added);
             let one = b.constant(W, 1);
+            let mut total = args[1];
+            for _ in 0..step {
+                total = b.binary(Binary::Add, total, flag);
+            }
             let next = b.binary(Binary::Add, args[0], one);
             let done = b.compare(Relation::Equal, next, end);
             b.if_(
