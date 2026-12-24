@@ -25,7 +25,7 @@ Source(c) : [
   # duration.
   Send(WatchedTcpStream, List(List(U8)), Duration, c),
   # The socket's next datagram, of a number of bytes at most.
-  ReceiveDatagram(WatchedUdpSocket, Nat, c),
+  ReceiveDatagram(WatchedUdpSocket, Nat, Duration, c),
   # Some of standard input, up to a number of bytes, read onto the end of a
   # list.
   ReadInput(WatchedStdin, List(U8), Nat, c),
@@ -44,7 +44,7 @@ Event(c) : [
   Connected(Result(WatchedTcpStream, [Refused, Unreachable, TimedOut, Denied, TooManyOpen, Cancelled, Other(Nat)]), c),
   Received(WatchedTcpStream, List(U8), Result({}, [End, Reset, TimedOut, Cancelled, Other(Nat)]), c),
   Sent(WatchedTcpStream, Result({}, [Reset, BrokenPipe, TimedOut, Stalled, Cancelled, Other(Nat)]), c),
-  DatagramReceived(WatchedUdpSocket, Result(Datagram, [TooLong, Cancelled, Other(Nat)]), c),
+  DatagramReceived(WatchedUdpSocket, Result(Datagram, [TooLong, TimedOut, Cancelled, Other(Nat)]), c),
   InputRead(WatchedStdin, List(U8), Result({}, [End, IsADirectory, Cancelled, Other(Nat)]), c),
   Elapsed(Result({}, [Cancelled]), c),
   StopRequested(Result({}, [Cancelled, Other(Nat)]), c),
@@ -137,7 +137,10 @@ Poller(c) : [Poller(Tools, Held(Operation(c)), Polling(c))].(
     deadline = deadline!(poller, within)
     own!(poller, Sending(stream, pieces, within, payload), deadline)
   )
-  start!(poller, ReceiveDatagram(socket, longest, payload)) -> own!(poller, ReceivingDatagram(socket, longest, payload), forever)
+  start!(poller, ReceiveDatagram(socket, longest, within, payload)) -> (
+    deadline = deadline!(poller, within)
+    own!(poller, ReceivingDatagram(socket, longest, payload), deadline)
+  )
   start!(poller, ReadInput(input, bytes, count, payload)) -> own!(poller, ReadingInput(input, bytes, count, payload), forever)
   start!(poller, Connect(connections, address, within, payload)) -> connections.start!(address) is (
     Error(error) then (unconnected(poller, error, payload), Over)
@@ -435,7 +438,10 @@ given_up!(poller, Sending(stream, _, _, payload), cause) -> Fired(poller, Sent(s
   TimedOut then Error(TimedOut)
   Cancelled then Error(Cancelled)
 ), payload))
-given_up!(poller, ReceivingDatagram(socket, _, payload), _) -> Fired(poller, DatagramReceived(socket, Error(Cancelled), payload))
+given_up!(poller, ReceivingDatagram(socket, _, payload), cause) -> Fired(poller, DatagramReceived(socket, cause is (
+  TimedOut then Error(TimedOut)
+  Cancelled then Error(Cancelled)
+), payload))
 given_up!(poller, ReadingInput(input, bytes, _, payload), _) -> Fired(poller, InputRead(input, bytes, Error(Cancelled), payload))
 
 # Returns an event that has no socket. Once the last wait for a request to stop
