@@ -296,29 +296,22 @@ WatchError = [Other(Nat)]
 Change = {key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool}
 
 # An input, close request or drawing event from a window.
-# Key numbers are USB HID usage codes for physical keys. `Text` carries
-# typed characters. Pointer coordinates are pixels from the top left,
-# and button zero is the primary button. `CloseRequested` leaves the
-# window open. `Draw` gives the width and height in pixels when the window
-# opens, after it shows a picture and when it changes size.
-WindowEvent : [
-  KeyDown(Nat),
-  KeyUp(Nat),
-  Text(Str),
-  Pointer(Int, Int),
-  ButtonDown(Nat),
-  ButtonUp(Nat),
-  CloseRequested,
-  Draw(Nat, Nat),
-].(
+# Key numbers are USB HID usage codes for physical keys. A key held when another
+# window takes the keyboard is reported as released. `Text` carries typed
+# characters, and is reported only on macOS. Pointer coordinates are pixels from
+# the top left, and button zero is the primary button. `CloseRequested` leaves
+# the window open. `Draw` gives the width and height in pixels when the window
+# opens, after it shows a picture and when it changes size. A dense screen
+# magnifies the picture, so these are the system's units and not the screen's.
+WindowEvent : [KeyDown(Nat), KeyUp(Nat), Text(Str), Pointer(Int, Int), ButtonDown(Nat), ButtonUp(Nat), CloseRequested, Draw(Nat, Nat)].(
   # Returns whether both events have the same tag and equal fields.
   equals : (WindowEvent, WindowEvent) -> Bool
 )
 
-# A failure to show a picture. `NotReady` means there is no pending `Draw`
-# or all buffers are busy. `WrongSize` means the pixel count differs from
-# the latest `Draw`. `NoSpace` means there is too little memory.
-PresentError = [NotReady, WrongSize, NoSpace]
+# Why a window did not show a picture: it has not asked for one since the last
+# with `Draw`, the picture has another size than the latest `Draw`, or there is
+# no memory for it. After the last two, the `Draw` still waits for its picture.
+PresentError = [NotDue, WrongSize, NoSpace]
 
 # What `dbg(value)` is in a build without `--debug`: `value`, which must be one
 # a build with it could write.
