@@ -5,6 +5,7 @@ import shared.types {WatchError}
 import system {processors!}
 import calls {outcome}
 import network {Watcher.*}
+import tasks {task_is_running!}
 import threads {Running.*, run_apart!}
 
 export {Cores.*, Job}
@@ -37,7 +38,8 @@ Cores : [Cores].(
   # Returns the result of applying the function to each element, in order, as
   # `List.map` does.
   #
-  # Each processor computes an equal part of the list, and this one the last.
+  # Each processor computes an equal part of the list. This one has the last, except in
+  # a task, where the others go on.
   map! : (Cores, List(a), a -> b) => List(b)
   map!(cores, items, f) -> (
     count = cores.count!().min(items.size())
@@ -47,7 +49,10 @@ Cores : [Cores].(
 )
 
 map_parts! : (Cores, List(a), Nat, a -> b) => List(List(b))
-map_parts!(_, items, 1, f) -> [items.map(f)]
+map_parts!(cores, items, 1, f) -> [
+  if task_is_running!({}) then cores.run!(items, |values| values.map(f))
+  else items.map(f),
+]
 map_parts!(cores, items, count, f) -> (
   (part, rest) = items.split_at(items.size() / count)
   job = cores.start!(part, |values| values.map(f))
