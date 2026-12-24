@@ -32,6 +32,20 @@ pub enum Warning {
     CertainTest {
         instead: InsteadOfTest,
     },
+    /// A test of numbers has one result, whatever they are.
+    DecidedTest {
+        result: Always,
+        certainty: Certainty,
+        /// The test that was likely meant.
+        instead: Option<String>,
+    },
+    ComparedWithItself {
+        result: Always,
+        /// The method that the operator calls, which says that it was meant.
+        method: &'static str,
+        /// The test for the NaN, `x.is_nan()`, that this one may be meant as.
+        nan: Option<String>,
+    },
     /// An expectation's two sides are written alike.
     SelfComparison,
     /// An expectation is `True` whatever the code does.
@@ -50,6 +64,43 @@ pub enum Around {
         host: String,
     },
     Other,
+}
+
+/// The one result of a test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Always {
+    True,
+    False,
+}
+
+/// Why a test of numbers has one result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Certainty {
+    /// `kind` is the value tested, such as "a `Nat`" or "a remainder by 4".
+    NeverBelow {
+        kind: String,
+        least: String,
+    },
+    NeverAbove {
+        kind: String,
+        greatest: String,
+    },
+    AlwaysIs {
+        kind: String,
+        value: String,
+    },
+    /// Two tests, as written, that no number passes together.
+    NeverBoth {
+        first: String,
+        second: String,
+    },
+    /// Two tests, as written, of which every number passes one.
+    AlwaysOne {
+        first: String,
+        second: String,
+    },
+    /// Three tests or more of one value.
+    Together,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,6 +188,16 @@ impl From<Warning> for Message {
                     )),
                 }
             }
+            Warning::DecidedTest {
+                result,
+                certainty,
+                instead,
+            } => decided_test(result, &certainty, instead),
+            Warning::ComparedWithItself {
+                result,
+                method,
+                nan,
+            } => compared_with_itself(result, method, nan),
             Warning::SelfComparison => Self::new("this expectation compares a value with itself")
                 .help("compare it with the value it should be, or call `equals` to test that"),
             Warning::CertainExpectation => Self::new("this expectation is always true")
@@ -145,6 +206,56 @@ impl From<Warning> for Message {
                 .help("remove it, or pass `--debug`"),
             Warning::UnusedBinding { name, kind } => unused_binding(&name, &kind),
         }
+    }
+}
+
+impl Always {
+    const fn text(self) -> &'static str {
+        match self {
+            Self::True => "true",
+            Self::False => "false",
+        }
+    }
+}
+
+fn decided_test(result: Always, certainty: &Certainty, instead: Option<String>) -> Message {
+    let warning = Message::new(format!("this test is always {}", result.text()));
+    let warning = match certainty {
+        Certainty::NeverBelow { kind, least } => {
+            warning.note(format!("{kind} is never below {least}"))
+        }
+        Certainty::NeverAbove { kind, greatest } => {
+            warning.note(format!("{kind} is never above {greatest}"))
+        }
+        Certainty::AlwaysIs { kind, value } => warning.note(format!("{kind} is always {value}")),
+        Certainty::NeverBoth { first, second } => {
+            warning.note(format!("`{first}` and `{second}` are never both true"))
+        }
+        Certainty::AlwaysOne { first, second } => {
+            warning.note(format!("one of `{first}` and `{second}` is always true"))
+        }
+        Certainty::Together => warning.note(match result {
+            Always::True => "every number passes one of them",
+            Always::False => "no number passes them all",
+        }),
+    };
+    match (instead, result) {
+        (Some(test), _) => warning.help(format!("write `{test}`")),
+        (None, Always::True) => warning.help("remove the test"),
+        (None, Always::False) => warning,
+    }
+}
+
+fn compared_with_itself(result: Always, method: &str, nan: Option<String>) -> Message {
+    let warning = Message::new("this test compares a value with itself")
+        .label(format!("this is always {}", result.text()));
+    match nan {
+        Some(test) => warning
+            .note("the NaN equals itself")
+            .help(format!("test for the NaN: `{test}`")),
+        None => warning.help(format!(
+            "compare it with another value, or call `{method}` to compare it with itself"
+        )),
     }
 }
 

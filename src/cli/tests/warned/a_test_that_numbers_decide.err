@@ -1,0 +1,95 @@
+warning: this test is always true
+ --> a_test_that_numbers_decide.fn:4:25
+  |
+4 | covers(size, needed) -> size - needed >= 0
+  |                         ^^^^^^^^^^^^^^^^^^
+  |
+  = note: a `Nat` is never below 0
+  = help: write `size >= needed`
+
+warning: this test is always true
+ --> a_test_that_numbers_decide.fn:7:15
+  |
+7 | is_byte(b) -> 255 >= b
+  |               ^^^^^^^^
+  |
+  = note: a `U8` is never above 255
+  = help: remove the test
+
+warning: this test is always false
+  --> a_test_that_numbers_decide.fn:10:17
+   |
+10 | is_fourth(n) -> n % 4 == 4
+   |                 ^^^^^^^^^^
+   |
+   = note: a remainder by 4 is never above 3
+
+warning: this test is always false
+  --> a_test_that_numbers_decide.fn:13:19
+   |
+13 | is_before(day) -> day % 7 < 0
+   |                   ^^^^^^^^^^^
+   |
+   = note: a remainder by 7 is never below 0
+
+warning: this test is always true
+  --> a_test_that_numbers_decide.fn:16:16
+   |
+16 | is_other(n) -> n != 1 | n != 2
+   |                ^^^^^^^^^^^^^^^
+   |
+   = note: one of `n != 1` and `n != 2` is always true
+   = help: write `n != 1 & n != 2`
+
+warning: this test is always false
+  --> a_test_that_numbers_decide.fn:19:15
+   |
+19 | is_both(n) -> n == 1 & n == 2
+   |               ^^^^^^^^^^^^^^^
+   |
+   = note: `n == 1` and `n == 2` are never both true
+   = help: write `n == 1 | n == 2`
+
+warning: this test is always false
+  --> a_test_that_numbers_decide.fn:22:21
+   |
+22 | is_between(n, m) -> n > 5 & m > 0 & n < 3
+   |                     ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `n > 5` and `n < 3` are never both true
+
+warning: this test is always true
+  --> a_test_that_numbers_decide.fn:25:14
+   |
+25 | is_any(n) -> n % 3 == 0 | n % 3 == 1 | n % 3 == 2
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: every number passes one of them
+   = help: remove the test
+
+warning: this test compares a value with itself
+  --> a_test_that_numbers_decide.fn:28:14
+   |
+28 | is_nan(x) -> x != x
+   |              ^^^^^^ this is always false
+   |
+   = note: the NaN equals itself
+   = help: test for the NaN: `x.is_nan()`
+
+warning: this test compares a value with itself
+  --> a_test_that_numbers_decide.fn:31:20
+   |
+31 | is_found(xs, n) -> xs.get(n) == xs.get(n)
+   |                    ^^^^^^^^^^^^^^^^^^^^^^ this is always true
+   |
+   = help: compare it with another value, or call `equals` to compare it with itself
+
+warning: this test is always true
+  --> a_test_that_numbers_decide.fn:35:18
+   |
+35 |   is_large = |n| n >= 0
+   |                  ^^^^^^
+   |
+   = note: a `Nat` is never below 0
+   = help: remove the test
+

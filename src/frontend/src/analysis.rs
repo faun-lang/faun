@@ -11,7 +11,8 @@ use crate::packages::Packages;
 use crate::platform::DebugMode;
 use crate::{Diagnostic, Platform, ResolvedProgram, WithWarnings};
 use crate::{
-    check, circular_values, declarations, derive, exhaustive, hir, host, typed, unused_definitions,
+    check, circular_values, declarations, derive, exhaustive, hir, host, pointless, typed,
+    unused_definitions,
 };
 
 /// Typed definitions and the source and symbol tables needed to inspect them.
@@ -154,6 +155,7 @@ pub(crate) fn check_program(
     cx.report(coverage)?;
     let discarded = std::mem::take(&mut cx.discarded);
     cx.report(PassErrors::from(discarded).finish())?;
+    pointless::warn(&typed.functions[from..], cx);
     Ok(Types {
         environment: inferred.environment,
         typed,

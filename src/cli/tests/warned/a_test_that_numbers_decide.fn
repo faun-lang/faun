@@ -1,0 +1,62 @@
+import faun {F64}
+
+covers : (Nat, Nat) -> Bool
+covers(size, needed) -> size - needed >= 0
+
+is_byte : U8 -> Bool
+is_byte(b) -> 255 >= b
+
+is_fourth : Nat -> Bool
+is_fourth(n) -> n % 4 == 4
+
+is_before : Int -> Bool
+is_before(day) -> day % 7 < 0
+
+is_other : Nat -> Bool
+is_other(n) -> n != 1 | n != 2
+
+is_both : Nat -> Bool
+is_both(n) -> n == 1 & n == 2
+
+is_between : (Nat, Nat) -> Bool
+is_between(n, m) -> n > 5 & m > 0 & n < 3
+
+is_any : Nat -> Bool
+is_any(n) -> n % 3 == 0 | n % 3 == 1 | n % 3 == 2
+
+is_nan : F64 -> Bool
+is_nan(x) -> x != x
+
+is_found : (List(Nat), Nat) -> Bool
+is_found(xs, n) -> xs.get(n) == xs.get(n)
+
+counted : List(Nat) -> Nat
+counted(xs) -> (
+  is_large = |n| n >= 0
+  xs.count(|n| is_large(n)) + xs.count(|n| is_large(n + 1))
+)
+
+# Each of these can be true or false, or says that it was meant.
+Parity : Nat.(
+  equals : (Parity, Parity) -> Bool
+  equals(Parity(a), Parity(b)) -> a % 2 == b % 2 & a > 1
+)
+
+is_reflexive : (Parity, Nat) -> Bool
+is_reflexive(parity, n) -> parity == parity & n.equals(n)
+
+is_even : Nat -> Bool
+is_even(n) -> n % 2 == 0 | n % 4 == 3
+
+is_whole : Nat -> Bool
+is_whole(n) -> n % 0 == n & (n > 3 | n < 3) & (n > 2 & n < 4)
+
+is_inside : (Int, Int) -> Bool
+is_inside(x, y) -> x >= 0 & y >= 0 & x - y >= 0 & 3 > 2
+
+least : a -> Bool where a.compare : (a, a) -> Order & a.from_nat : Nat -> Result(a, [])
+least(x) -> x >= x
+
+is_same : ((Nat, Nat), Nat) -> Bool
+is_same((a, ==a), b) -> b == a
+is_same(_, _) -> False
