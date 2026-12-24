@@ -276,6 +276,8 @@ and a callback such as `Str.concat` to show argument order.
 - **Lead with the effect for a `!` function.** "Writes the text to standard
   output." Say what can happen before a failure, what the caller gets
   back and whether it can try again.
+- **Say when a function closes a resource it is passed,** since its
+  signature does not. "Writes the text, then closes the file."
 - **Name the error and when it occurs.** "Returns the first element, or
   `Error(Empty)` when the list is empty." Where possible, show both outcomes
   in adjacent `expect` lines.
