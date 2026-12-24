@@ -230,9 +230,20 @@ impl Pass<'_> {
         if let Some(immediate) = self.immediate(left, right) {
             self.library
                 .compare_with_immediate(b, relation, x, y, immediate)
+        } else if self.is_laid_out(right) {
+            self.library
+                .compare_with_object(b, relation, x, y, natural::Side::Right)
+        } else if self.is_laid_out(left) {
+            self.library
+                .compare_with_object(b, relation, x, y, natural::Side::Left)
         } else {
             self.library.compare(b, relation, x, y)
         }
+    }
+
+    /// Whether `value` is a constant too large for an immediate.
+    fn is_laid_out(&self, value: ValueId) -> bool {
+        matches!(self.constants.get(&value), Some(Known::Object(_)))
     }
 
     fn is_immediate(&self, value: ValueId) -> bool {
@@ -2069,6 +2080,9 @@ impl Pass<'_> {
     /// What converting `value` to the class of `result` legalizes to.
     fn converted(&self, b: &mut Builder, value: ValueId, result: ValueId) -> ValueId {
         let class = self.source.class(result);
+        if let Some(&Known::Object(data)) = self.constants.get(&result) {
+            return Library::constant_handle(b, data);
+        }
         match (self.source.class(value), class) {
             // A natural proven to fit is an immediate: its number,
             // without asking whether it is an object.

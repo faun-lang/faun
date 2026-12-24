@@ -834,7 +834,7 @@ fn constants(
             // Only what writes a value can be a number worth placing.
             let Some(magnitude) = results
                 .first()
-                .and_then(|&lowered| magnitude(source, *op, source.class(lowered)))
+                .and_then(|&lowered| magnitude(source, *op, source.class(lowered), config))
             else {
                 continue;
             };
@@ -856,9 +856,14 @@ fn constants(
     Ok(constants)
 }
 
-fn magnitude(source: &Program, op: Op, class: Class) -> Option<BigUint> {
+fn magnitude(source: &Program, op: Op, class: Class, config: Config) -> Option<BigUint> {
     match op {
         Op::Constant { value } if class == Class::Natural => Some(BigUint::from(value)),
+        // A smaller number is an immediate, which a conversion makes at no cost.
+        Op::Convert { value } if class == Class::Natural => source
+            .constant_value(value)
+            .filter(|&n| n >= natural::half(config.word_bits))
+            .map(BigUint::from),
         Op::NaturalConstant(data) => {
             let span = source.datum(data);
             let bytes = match span.origin {
