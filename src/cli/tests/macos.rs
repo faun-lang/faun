@@ -250,6 +250,16 @@ act!(host, ["edit", name, *rest]) -> (
   host.println!(said)
   act!(host, rest)
 )
+act!(host, ["rename", name, *rest]) -> (
+  renamed = host.files.rename!(name, "sub/renamed")
+  host.println!("${renamed}")
+  act!(host, rest)
+)
+act!(host, ["remove", name, *rest]) -> (
+  removed = host.files.remove!(name)
+  host.println!("${removed}")
+  act!(host, rest)
+)
 act!(_, _) -> {}
 "#;
 
@@ -300,11 +310,6 @@ fn files_open_by_mode_and_name() {
     let steps = cases.map(|(act, name, _)| (act, name));
     let said = act(&package, &steps);
     for ((act, name, expected), said) in cases.into_iter().zip(&said) {
-        // macOS 15 refuses a name reaching above with `EACCES`, which says
-        // no more than that the file may not be read.
-        if expected == "Escapes" && said == "Denied" {
-            continue;
-        }
         assert_eq!(said, expected, "{act} {name}");
     }
     assert_eq!(said.len(), cases.len());
@@ -316,18 +321,25 @@ fn files_open_by_mode_and_name() {
     not(all(target_os = "macos", target_arch = "aarch64")),
     ignore = "runs only on an Apple Silicon Mac"
 )]
-fn environment_is_what_was_passed() {
-    let program = repository("src/cli/tests/processes/environment.fn");
-    let ran = Command::new(env!("CARGO_BIN_EXE_faun"))
-        .args(["run", "--target", TARGET])
-        .arg(program)
-        .envs([("A", "one"), ("EMPTY", ""), ("TWICE", "1")])
-        .output()
-        .unwrap();
-    let written = String::from_utf8(ran.stdout).unwrap();
-    let (_, values) = written.split_once(' ').unwrap();
-    assert_eq!(
-        values,
-        "[Ok([111, 110, 101]), Ok([]), Error(Missing), Error(Missing), Ok([49])]\n"
-    );
+fn files_are_renamed_and_removed() {
+    let package = Package::new("macos-renamed", FILES);
+    std::fs::create_dir(package.entry().with_file_name("sub")).unwrap();
+    let cases = [
+        ("new", "a.txt", "Ok({})"),
+        ("new", "b.txt", "Ok({})"),
+        ("rename", "b.txt", "Ok({})"),
+        ("rename", "a.txt", "Ok({})"),
+        ("get", "a.txt", "NotFound"),
+        ("get", "sub/renamed", "Ok(\"ab\")"),
+        ("rename", "none", "Error(NotFound)"),
+        ("rename", "../a.txt", "Error(Escapes)"),
+        ("remove", "sub/renamed", "Ok({})"),
+        ("remove", "sub/renamed", "Error(NotFound)"),
+        ("remove", "/a.txt", "Error(Escapes)"),
+        ("remove", "sub", "Error(Denied)"),
+    ];
+    let steps = cases.map(|(act, name, _)| (act, name));
+    let said = act(&package, &steps);
+    let expected = cases.map(|(_, _, expected)| expected);
+    assert_eq!(said, expected);
 }

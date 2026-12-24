@@ -229,6 +229,16 @@ act!(host, ["edit", name, *rest]) -> (
   host.println!(said)
   act!(host, rest)
 )
+act!(host, ["rename", name, *rest]) -> (
+  renamed = host.files.rename!(name, "sub/renamed")
+  host.println!("${renamed}")
+  act!(host, rest)
+)
+act!(host, ["remove", name, *rest]) -> (
+  removed = host.files.remove!(name)
+  host.println!("${removed}")
+  act!(host, rest)
+)
 act!(_, _) -> {}
 "#;
 
@@ -278,6 +288,31 @@ fn files_open_by_mode_and_name() {
     }
     assert_eq!(said.len(), cases.len());
     assert!(package.entry().with_file_name(wide).exists());
+}
+
+#[test]
+#[cfg_attr(not(windows), ignore = "runs only on Windows")]
+fn files_are_renamed_and_removed() {
+    let package = Package::new("windows-renamed", FILES);
+    std::fs::create_dir(package.entry().with_file_name("sub")).unwrap();
+    let cases = [
+        ("new", "a.txt", "Ok({})"),
+        ("new", "b.txt", "Ok({})"),
+        ("rename", "b.txt", "Ok({})"),
+        ("rename", "a.txt", "Ok({})"),
+        ("get", "a.txt", "NotFound"),
+        ("get", "sub/renamed", "Ok(\"ab\")"),
+        ("rename", "none", "Error(NotFound)"),
+        ("rename", "../a.txt", "Error(Escapes)"),
+        ("remove", "sub/renamed", "Ok({})"),
+        ("remove", "sub/renamed", "Error(NotFound)"),
+        ("remove", "/a.txt", "Error(Escapes)"),
+        ("remove", "sub", "Error(IsADirectory)"),
+    ];
+    let steps = cases.map(|(act, name, _)| (act, name));
+    let said = act(&package, &steps);
+    let expected = cases.map(|(_, _, expected)| expected);
+    assert_eq!(said, expected);
 }
 
 /// Wine follows a link it was told not to, so only Windows can say.

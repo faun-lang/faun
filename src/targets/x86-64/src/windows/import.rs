@@ -5,7 +5,7 @@ pub(crate) enum Import {
     CloseHandle,
     CreateFileW,
     ExitProcess,
-    FreeEnvironmentStringsW,
+    FlushFileBuffers,
     GetCommandLineW,
     GetConsoleOutputCP,
     GetEnvironmentStringsW,
@@ -14,6 +14,7 @@ pub(crate) enum Import {
     GetStdHandle,
     GetSystemTimePreciseAsFileTime,
     NtCreateFile,
+    NtSetInformationFile,
     ProcessPrng,
     QueryPerformanceCounter,
     QueryPerformanceFrequency,
@@ -34,7 +35,7 @@ impl Import {
         Self::CloseHandle,
         Self::CreateFileW,
         Self::ExitProcess,
-        Self::FreeEnvironmentStringsW,
+        Self::FlushFileBuffers,
         Self::GetCommandLineW,
         Self::GetConsoleOutputCP,
         Self::GetEnvironmentStringsW,
@@ -43,6 +44,7 @@ impl Import {
         Self::GetStdHandle,
         Self::GetSystemTimePreciseAsFileTime,
         Self::NtCreateFile,
+        Self::NtSetInformationFile,
         Self::ProcessPrng,
         Self::QueryPerformanceCounter,
         Self::QueryPerformanceFrequency,
@@ -72,5 +74,17 @@ impl Import {
     /// The import whose address is at `slot`.
     pub(crate) fn at(slot: u16) -> Option<Self> {
         Self::ALL.get(usize::from(slot) / Self::SLOT_BYTES).copied()
+    }
+
+    pub(crate) fn name(self) -> String {
+        format!("{self:?}")
+    }
+
+    pub(crate) const fn library(self) -> &'static str {
+        match self {
+            Self::NtCreateFile | Self::NtSetInformationFile => "ntdll.dll",
+            Self::ProcessPrng => "bcryptprimitives.dll",
+            _ => "KERNEL32.dll",
+        }
     }
 }

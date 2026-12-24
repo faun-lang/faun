@@ -58,6 +58,9 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("read_at!", read_at),
     ("write_at!", write_at),
     ("open!", open),
+    ("sync!", checked::<95>),
+    ("rename_in!", rename_in),
+    ("remove_in!", remove_in),
     ("size!", size),
     ("write_pieces!", checked::<SYS_WRITEV>),
     ("random!", random),
@@ -680,6 +683,24 @@ fn open(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (path, flags, mode) = (args[0], args[2], args[3]);
     let directory = builder.word(AT_FDCWD);
     builder.checked_call(SYS_OPENAT, &[directory, path, flags, mode])
+}
+
+const SYS_RENAMEAT: u64 = 465;
+const SYS_UNLINKAT: u64 = 472;
+
+/// Gives the path in the first directory the second path in the second one,
+/// in place of the file there.
+fn rename_in(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let &[from, old, _, to, new, _] = args else {
+        unreachable!("two directories, and two paths with their lengths");
+    };
+    builder.checked_call(SYS_RENAMEAT, &[from, old, to, new])
+}
+
+/// Removes the path in the directory, unless it is a directory itself.
+fn remove_in(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let no_flags = builder.word(0);
+    builder.checked_call(SYS_UNLINKAT, &[args[0], args[1], no_flags])
 }
 
 /// The most bytes Darwin writes at once. It rejects a call asking for more,

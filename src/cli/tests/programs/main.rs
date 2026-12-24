@@ -7,6 +7,7 @@ mod deflate;
 mod desktop;
 mod directories;
 mod examples;
+mod files;
 mod flate;
 mod gzip;
 mod http;
