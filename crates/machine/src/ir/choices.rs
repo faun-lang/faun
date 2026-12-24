@@ -472,7 +472,7 @@ impl Leaving {
 
 /// The class of `left` and `right` that holds every number the other can
 /// be, if one does.
-fn wider(source: &Program, left: ValueId, right: ValueId) -> Option<Class> {
+pub(super) fn wider(source: &Program, left: ValueId, right: ValueId) -> Option<Class> {
     let word = source.word();
     let (left, right) = (source.class(left), source.class(right));
     let holds_all =

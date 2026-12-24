@@ -7,14 +7,32 @@
 //!
 //! Whether two truths are equal is written so. Asked one after the other,
 //! each bit is a branch that can go either way; the answer is then only one.
+//!
+//! A branch on a bit that counts it is a sum:
+//!
+//! ```text
+//! if x then total + 1 else total    =>    total + x
+//! ```
 
-use super::{Binary, Builder, Class, Op, RegionId, Relation, Simplify, ValueId, Wrote, rewrite};
+use super::super::{Exit, choices::wider};
+use super::{
+    Binary, Builder, Class, Op, Program, RegionId, Relation, Simplify, ValueId, Wrote, rewrite,
+};
 
 /// A bit, or its opposite.
 #[derive(Clone, Copy)]
 struct Bit {
     value: ValueId,
     opposite: bool,
+}
+
+/// What a branch that counts a bit leaves with.
+struct Counted {
+    exit: Exit,
+    bit: ValueId,
+    /// Each value where the bit is clear, and the class to add the bit at
+    /// where it is a total.
+    totals: Vec<(ValueId, Option<Class>)>,
 }
 
 impl Simplify<'_> {
@@ -43,6 +61,118 @@ impl Simplify<'_> {
         rebuild.stands_for(result, answer);
         true
     }
+
+    /// A branch on a bit that leaves with one more of a total where it is
+    /// set, and with the total as it is where it is clear.
+    pub(super) fn counts(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder<'_>,
+        condition: ValueId,
+        arms: [RegionId; 2],
+        results: &[ValueId],
+    ) -> bool {
+        let source = rebuild.source();
+        let Some(Counted { exit, bit, totals }) = self.counted(source, condition, arms, results)
+        else {
+            return false;
+        };
+        let totals: Vec<_> = (totals.into_iter())
+            .map(|(total, counts)| {
+                let total = rebuild.value(total);
+                counts.map_or(total, |class| {
+                    b.binary_at(class, Binary::Add, total, rebuild.value(bit))
+                })
+            })
+            .collect();
+        if exit == Exit::Yield {
+            for (&result, total) in results.iter().zip(totals) {
+                rebuild.stands_for(result, total);
+            }
+        } else {
+            b.leave(exit, &totals);
+        }
+        true
+    }
+
+    /// `arms` as such a branch.
+    fn counted(
+        &self,
+        source: &Program,
+        condition: ValueId,
+        arms: [RegionId; 2],
+        results: &[ValueId],
+    ) -> Option<Counted> {
+        let bit = self.wrote.bit(condition)?;
+        // Making a bit of a comparison costs what the branch on it does.
+        if matches!(self.wrote.op(bit.value), Some(Op::Compare { .. })) {
+            return None;
+        }
+        let [clear, set] = if bit.opposite {
+            arms
+        } else {
+            [arms[1], arms[0]]
+        };
+        if source.every(clear).next().is_some() || !source.every(set).all(only_adds) {
+            return None;
+        }
+        let clear = source.region(clear).terminator?;
+        let set = source.region(set).terminator?;
+        let yields = clear.exit == Exit::Yield;
+        if clear.exit != set.exit || !yields && !results.is_empty() {
+            return None;
+        }
+        let values = source
+            .values(clear.values)
+            .iter()
+            .zip(source.values(set.values));
+        let totals = values.enumerate().map(|(at, (&total, &more))| {
+            if more == total {
+                return Some((total, None));
+            }
+            let class = match results.get(at) {
+                Some(&result) => source.class(result),
+                None => wider(source, more, total)?,
+            };
+            let counts =
+                class.fits(Class::Word, self.word) && self.one_more(source, more, total, class);
+            counts.then_some((total, Some(class)))
+        });
+        Some(Counted {
+            exit: clear.exit,
+            bit: bit.value,
+            totals: totals.collect::<Option<_>>()?,
+        })
+    }
+
+    /// Whether `more` is one more than `total`, and so it is at `class`.
+    fn one_more(&self, source: &Program, more: ValueId, total: ValueId, class: Class) -> bool {
+        let Some(Op::Binary {
+            op: Binary::Add,
+            left,
+            right,
+        }) = self.wrote.op(more)
+        else {
+            return false;
+        };
+        // A sum that wraps does so only at its own class.
+        let sum = source.class(more);
+        (sum == class || matches!(sum, Class::Bounded(_)) && !sum.wraps())
+            && self.number(right) == Some(1)
+            && self.wrote.kept_from(source, left) == self.wrote.kept_from(source, total)
+    }
+}
+
+const fn only_adds(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Constant { .. }
+            | Op::Convert { .. }
+            | Op::Binary {
+                op: Binary::Add,
+                ..
+            }
+    )
 }
 
 impl Wrote<'_> {
