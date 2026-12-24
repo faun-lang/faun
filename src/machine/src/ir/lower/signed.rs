@@ -64,15 +64,20 @@ impl Lowering<'_> {
         b.binary(Binary::Xor, word, ones)
     }
 
-    pub(super) fn known_signed(&self, ctor: barb::CtorId, fields: &[KnownLeaf]) -> KnownLeaf {
-        let [KnownLeaf::Number(number)] = *fields else {
-            unreachable!("a signed sum's constructor holds one number of a word");
+    /// The word a constructor `ctor` of the known `number` is held as, unless
+    /// the number is too large, as one in an arm that never runs can be.
+    pub(super) fn known_signed(&self, ctor: barb::CtorId, number: &KnownLeaf) -> Option<KnownLeaf> {
+        let &KnownLeaf::Number(number) = number else {
+            return None;
         };
+        if self.known_signed_tag(number) != 0 {
+            return None;
+        }
         let flip = if self.barb.tag(ctor) == 0 {
             0
         } else {
             self.ones()
         };
-        KnownLeaf::Number(number ^ flip)
+        Some(KnownLeaf::Number(number ^ flip))
     }
 }
