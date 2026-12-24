@@ -13,6 +13,8 @@ import tasks {
   task_reads!,
   task_writes!,
   wait_ready!,
+  wait_unread!,
+  emptied!,
   sleep_for!,
   within!,
   wait_for_stop!,
@@ -115,14 +117,22 @@ closing!(handle) -> outcome(close_now!(handle)).map(|_| {}).map_error(close_erro
 receive! : (Handle, Nat) => Result(Chunk, ReceiveError)
 receive!(socket, count) -> (
   task_reads!(socket)
-  may_go_on!({})?
-  (bytes, result) = read_now!(socket, count.min(longest_read))
+  wait_unread!(socket)?
+  received!(socket, count.min(longest_read))
+)
+
+received! : (Handle, Nat) => Result(Chunk, ReceiveError)
+received!(socket, count) -> (
+  (bytes, result) = read_now!(socket, count)
   outcome(result) is (
     Error(code) if is_waiting(code) then (
       wait_ready!(socket, to_read)?
-      receive!(socket, count)
+      received!(socket, count)
     )
-    read then filled(bytes, read.map_error(receive_error))
+    read then (
+      if read is Ok(size) & size < count then emptied!(socket) else {}
+      filled(bytes, read.map_error(receive_error))
+    )
   )
 )
 

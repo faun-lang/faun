@@ -46,6 +46,8 @@ export {
   task_reads!,
   task_writes!,
   wait_ready!,
+  wait_unread!,
+  emptied!,
   wait_for_number!,
   forget_number!,
   task_is_running!,
@@ -64,6 +66,8 @@ export {
   # For `orders`.
   Path,
   Wait.*,
+  Note.*,
+  Notes.*,
   Ask.*,
   Call.*,
   News.*,
@@ -77,6 +81,8 @@ export {
   task_encode!,
   packed!,
   unpacked!,
+  Above.*,
+  path_to,
 }
 
 # ---- What the compiler provides. The bodies are replaced.
@@ -131,7 +137,8 @@ task_is_running!(_) -> False
 tasks_are_used! : {} => Bool
 tasks_are_used!(_) -> False
 
-# Whether the program tries every order of something, which writes tasks as numbers.
+# Whether the program tries every order of something, which writes tasks as numbers. Ask
+# in an `if` of its own, which is decided before tasks are split at what waits.
 orders_are_tried! : {} => Bool
 orders_are_tried!(_) -> False
 
@@ -144,24 +151,48 @@ task_note!(numbers, n) -> numbers.append(n)
 
 # ---- What a task asks of what runs it
 
-# Where in the tree of tasks something waits.
-Path : [Here, In(Nat, Path)]
+# Where in the tree of tasks something waits, from the outside in.
+Path : [Here, In(Nat, Path)].(
+  compare : (Path, Path) -> Order
+)
 
-# Ready to read (1) or write (4), a time, a change of a shared state, a request to stop
-# the program, or only a turn. The last number of the others is a ticket, their own.
-Wait : [Ready(Nat, Nat), Time(U64, Nat), Changed(Nat, Nat), Stops(Nat), Turn(Nat)]
+# The same from the inside out.
+Above : [Top, Below(Nat, Above)]
+
+path_to : Above -> Path
+path_to(above) -> path_on(above, Here)
+
+path_on : (Above, Path) -> Path
+path_on(Top, path) -> path
+path_on(Below(at, above), path) -> path_on(above, In(at, path))
+
+# What was noted there, as noted from the outside.
+raised : (Notes, Above) -> Notes
+raised(notes, Top) -> notes
+raised(notes, Below(at, above)) -> raised(Under(at, notes, Nothing), above)
+
+# Ready to read (1) or write (4), more to read than was read or else a turn, a time, a
+# change of a shared state since a ticket was given, a request to stop the program, or
+# only a turn.
+Wait : [Ready(Nat, Nat), Unread(Nat), Time(U64), Changed(Nat, Nat), Stops, Turn]
+
+# What needs no answer. A place waits for one thing at a time. `Emptied` says that all
+# there was to read was read, and `Closed` that something else may have the number.
+Note : [Await(Wait), Forget(Wait), Emptied(Nat), Closed(Nat)]
+
+# What was noted at a place and under it, the last first. It is collected on the way out
+# and goes on when a task waits, so that all of it takes one pause.
+Notes : [Nothing, Noted(Note, Notes), Under(Nat, Notes, Notes)]
 
 # Only `Idle` lets another task run.
 Ask : [
-  Idle,
-  Await(Path, Wait),
-  Forget(Wait),
+  Idle(Notes),
+  Tell(Notes),
   Check,
   Now,
   Depth,
   TakeState(Nat),
   PutState(Nat, Any, Bool),
-  Close(Nat),
   Perform(Call),
 ]
 
@@ -184,7 +215,7 @@ Answer : [
   Stop(U64),
   Fine,
   Stands(Standing),
-  Time_(U64, Nat),
+  Time_(U64),
   Level(Nat),
   State(Any, Nat),
   # What a call read and returned, as the system says it.
@@ -195,8 +226,10 @@ Answer : [
 Told : [Going, Told(U64)]
 Standing : [Standing(Told, Nat)]
 
-budget : Nat
-budget = 0
+# How often a task may go on where it need not wait before the others have a turn. While
+# every order is tried there is always a turn, so that nothing is left out.
+budget! : {} => Nat
+budget!(_) -> if orders_are_tried!({}) then 0 else 16
 
 # A task under a combinator.
 Child : [Vacant, Ended(Bool, Any), Waiting(Task, Standing)]
@@ -214,17 +247,31 @@ ended_by!(mistake, status) -> (
   system_exit!(status)
 )
 
-# Runs the task at a place under this one until it waits or ends.
-settled! : (Step, Standing, Nat) => Child
-settled!(Done(ends, result), _, _) -> Ended(ends, result)
-settled!(Paused(Idle, task), Standing(stopped, _), _) ->
-  Waiting(task, Standing(stopped, 0))
-settled!(Paused(Check, task), standing, at) ->
-  settled!(task_resume!(task, Stands(standing)), counted!(standing), at)
-settled!(Paused(Await(path, wait), task), standing, at) ->
-  settled!(task_resume!(task, task_pause!(Await(In(at, path), wait))), standing, at)
-settled!(Paused(ask, task), standing, at) ->
-  settled!(task_resume!(task, task_pause!(ask)), standing, at)
+# Runs the task at a place under this one until it waits or ends. What it says is added
+# to the notes.
+settled! : (Step, Standing, Nat, Notes) => (Child, Notes)
+settled!(Done(ends, result), _, _, notes) -> (Ended(ends, result), notes)
+settled!(Paused(Idle(more), task), Standing(stopped, _), at, notes) ->
+  (Waiting(task, Standing(stopped, 0)), added(notes, more, at))
+settled!(Paused(Tell(more), task), standing, at, notes) ->
+  settled!(task_resume!(task, Fine), standing, at, added(notes, more, at))
+settled!(Paused(Check, task), standing, at, notes) ->
+  settled!(task_resume!(task, Stands(standing)), counted!(standing), at, notes)
+settled!(Paused(ask, task), standing, at, notes) ->
+  settled!(task_resume!(task, task_pause!(ask)), standing, at, notes)
+
+# Adds what was said at a place under this one.
+added : (Notes, Notes, Nat) -> Notes
+added(notes, Nothing, _) -> notes
+added(notes, more, at) -> Under(at, more, notes)
+
+# Passes on what was said, where what is under this one has ended.
+tell! : Notes => {}
+tell!(Nothing) -> {}
+tell!(notes) -> (
+  task_pause!(Tell(notes))
+  {}
+)
 
 counted! : Standing => Standing
 counted!(Standing(stopped, checks)) -> (
@@ -234,16 +281,16 @@ counted!(Standing(stopped, checks)) -> (
   Standing(stopped, checks + 1)
 )
 
-resumed! : (Child, Answer, Nat) => Child
+resumed! : (Child, Answer, Nat) => (Child, Notes)
 resumed!(Waiting(task, standing), answer, at) ->
-  settled!(task_resume!(task, answer), standing, at)
-resumed!(child, _, _) -> child
+  settled!(task_resume!(task, answer), standing, at, Nothing)
+resumed!(child, _, _) -> (child, Nothing)
 
 # Tells the task to stop, where it was not told.
-stopped! : (Child, Nat, U64) => Child
-stopped!(Waiting(task, Standing(Going, _)), at, time) ->
-  settled!(task_resume!(task, Stop(time)), Standing(Told(time), 0), at)
-stopped!(child, _, _) -> child
+stopped! : (Child, Nat, U64, Notes) => (Child, Notes)
+stopped!(Waiting(task, Standing(Going, _)), at, time, notes) ->
+  settled!(task_resume!(task, Stop(time)), Standing(Told(time), 0), at, notes)
+stopped!(child, _, _, notes) -> (child, notes)
 
 # ---- Two at once
 
@@ -285,11 +332,13 @@ pair!(one!, two!, one_ends, two_ends) ->
 pair_in_task! : ({} => a, {} => b, a -> Bool, b -> Bool) => (a, b, Nat)
 pair_in_task!(one!, two!, one_ends, two_ends) -> (
   standing = inherited!({})
-  one = settled!(task_start!({}, |_| packed!(one!, one_ends)), standing, 0)
+  (one, notes) =
+    settled!(task_start!({}, |_| packed!(one!, one_ends)), standing, 0, Nothing)
   # One that is told to stop before it starts still starts, so that it returns something.
-  told = if has_ended(one) then Standing(Told(time!({})), 0) else standing
-  two = settled!(task_start!({}, |_| packed!(two!, two_ends)), told, 1)
-  (one, two, which) = together!(one, two, if is_over(one) then 0 else 1)
+  told = if has_ended(one) then Standing(Told(clock_now!({})), 0) else standing
+  (two, notes) =
+    settled!(task_start!({}, |_| packed!(two!, two_ends)), told, 1, notes)
+  (one, two, which) = together!(one, two, if is_over(one) then 0 else 1, notes)
   (task_unpack!(one), task_unpack!(two), which)
 )
 
@@ -301,13 +350,22 @@ packed!(work!, ends) -> (
 )
 
 # `which` is the one that ended first, once one has.
-together! : (Child, Child, Nat) => (Any, Any, Nat)
-together!(one, two, which)
-  if has_ended(one) & !was_told(two) then together!(one, stopped!(two, 1, time!({})), 0)
-  if has_ended(two) & !was_told(one) then together!(stopped!(one, 0, time!({})), two, 1)
+together! : (Child, Child, Nat, Notes) => (Any, Any, Nat)
+together!(one, two, which, notes)
+  if has_ended(one) & !was_told(two) then (
+    (two, notes) = stopped!(two, 1, clock_now!({}), notes)
+    together!(one, two, 0, notes)
+  )
+  if has_ended(two) & !was_told(one) then (
+    (one, notes) = stopped!(one, 0, clock_now!({}), notes)
+    together!(one, two, 1, notes)
+  )
   else (one, two) is (
-    (Ended(_, a), Ended(_, b)) then (a, b, which)
-    _ then answered!(task_pause!(Idle), one, two, which)
+    (Ended(_, a), Ended(_, b)) then (
+      tell!(notes)
+      (a, b, which)
+    )
+    _ then answered!(task_pause!(Idle(notes)), one, two, which)
   )
 
 # Whether the task has ended in the way that stops the other.
@@ -323,31 +381,31 @@ was_told(child) -> !(child is Waiting(_, Standing(Going, _)))
 answered! : (Answer, Child, Child, Nat) => (Any, Any, Nat)
 answered!(Go(In(place, path), news), one, two, which)
   if place == 0 then (
-    one = resumed!(one, Go(path, news), 0)
-    together!(one, two, if is_over(two) then which else 0)
+    (one, notes) = resumed!(one, Go(path, news), 0)
+    together!(one, two, if is_over(two) then which else 0, notes)
   )
   else (
-    two = resumed!(two, Go(path, news), 1)
-    together!(one, two, if is_over(one) then which else 1)
+    (two, notes) = resumed!(two, Go(path, news), 1)
+    together!(one, two, if is_over(one) then which else 1, notes)
   )
 answered!(Stop(time), one, two, which) -> (
-  one = stopped!(one, 0, time)
-  together!(one, stopped!(two, 1, time), which)
+  (one, notes) = stopped!(one, 0, time, Nothing)
+  (two, notes) = stopped!(two, 1, time, notes)
+  together!(one, two, which, notes)
 )
-answered!(_, one, two, which) -> together!(one, two, which)
-
-time! : {} => U64
-time!(_) -> (
-  (now, _) = now!({})
-  now
-)
+answered!(_, one, two, which) -> together!(one, two, which, Nothing)
 
 # ---- Any number at once
 
 Asking : [Resting, Calling(Child), Over(Any)]
 
 Crew = {
-  asking: Asking, slots: List(Child), free: List(Nat), running: Nat, standing: Standing
+  asking: Asking,
+  slots: List(Child),
+  free: List(Nat),
+  running: Nat,
+  standing: Standing,
+  notes: Notes,
 }
 
 # Starts `run!(item)` for each item `next!` returns, at most `limit` at once. Ends, once
@@ -360,53 +418,69 @@ each_at_once!(limit, next!, run!) ->
 each_in_task! : (Nat, {} => Result(a, e), a => {}) => e
 each_in_task!(limit, next!, run!) -> (
   standing = inherited!({})
-  crew = {asking: Resting, slots: [], free: [], running: 0, standing}
+  crew = {asking: Resting, slots: [], free: [], running: 0, standing, notes: Nothing}
   crewing!(limit, next!, run!, crew)
 )
 
 crewing! : (Nat, {} => Result(a, e), a => {}, Crew) => e
 crewing!(limit, next!, run!, crew) -> crew.asking is (
   Resting if crew.running < limit then (
+    (notes, crew) = notes_out(crew)
     step = task_start!({}, |_| packed!(next!, |_| False))
-    asking = Calling(settled!(step, crew.standing, 0))
-    crewing!(limit, next!, run!, {asking, standing: counted!(crew.standing), *crew})
+    (child, notes) = settled!(step, crew.standing, 0, notes)
+    crewing!(limit, next!, run!, {
+      asking: Calling(child), notes, standing: counted!(crew.standing), *crew
+    })
   )
   Calling(Ended(_, found)) then unpacked!(found, next!) is (
     Ok(item) then (
       (crew, at) = with_room(crew)
+      (notes, crew) = notes_out(crew)
       step = task_start_each!(item, |item| (
         run!(item)
         (False, task_pack!({}))
       ))
-      child = settled!(step, crew.standing, at + 1)
-      crewing!(limit, next!, run!, placed({asking: Resting, *crew}, at, child))
+      (child, notes) = settled!(step, crew.standing, at + 1, notes)
+      crewing!(limit, next!, run!, placed({asking: Resting, notes, *crew}, at, child))
     )
     Error(error) then
       crewing!(limit, next!, run!, {asking: Over(task_pack!(error)), *crew})
   )
-  Over(error) if crew.running == 0 then task_unpack!(error)
-  _ then task_pause!(Idle) is (
-    Stop(time) then crewing!(limit, next!, run!, all_stopped!(crew, time))
-    Go(In(0, path), news) then (
-      Standing(was_stopped, _) = crew.standing
-      (asking, rest) = asking_out(crew)
-      next = asking is (
-        Calling(child) then Calling(resumed!(child, Go(path, news), 0))
-        other then other
+  Over(error) if crew.running == 0 then (
+    tell!(crew.notes)
+    task_unpack!(error)
+  )
+  _ then (
+    (notes, crew) = notes_out(crew)
+    task_pause!(Idle(notes)) is (
+      Stop(time) then crewing!(limit, next!, run!, all_stopped!(crew, time))
+      Go(In(0, path), news) then (
+        Standing(was_stopped, _) = crew.standing
+        (asking, crew) = asking_out(crew)
+        (asking, notes) = asking is (
+          Calling(child) then (
+            (child, notes) = resumed!(child, Go(path, news), 0)
+            (Calling(child), notes)
+          )
+          other then (other, Nothing)
+        )
+        crewing!(limit, next!, run!, {
+          asking, notes, standing: Standing(was_stopped, 0), *crew
+        })
       )
-      crewing!(limit, next!, run!, {
-        asking: next, standing: Standing(was_stopped, 0), *rest
-      })
+      Go(In(place, path), news) then (
+        at = place - 1
+        (child, slots) = crew.slots.replace(at, Vacant)
+        (child, notes) = resumed!(child, Go(path, news), place)
+        crewing!(limit, next!, run!, placed({slots, notes, *crew}, at, child))
+      )
+      _ then crewing!(limit, next!, run!, crew)
     )
-    Go(In(place, path), news) then (
-      at = place - 1
-      (child, slots) = crew.slots.replace(at, Vacant)
-      child = resumed!(child, Go(path, news), place)
-      crewing!(limit, next!, run!, placed({slots, *crew}, at, child))
-    )
-    _ then crewing!(limit, next!, run!, crew)
   )
 )
+
+notes_out : Crew -> (Notes, Crew)
+notes_out(crew) -> (crew.notes, {notes: Nothing, *crew})
 
 asking_out : Crew -> (Asking, Crew)
 asking_out(crew) -> (crew.asking, {asking: Resting, *crew})
@@ -427,12 +501,16 @@ placed(crew, at, child) -> {slots: crew.slots.set(at, child), *crew}
 
 all_stopped! : (Crew, U64) => Crew
 all_stopped!(crew, time) -> (
-  (asking, rest) = asking_out(crew)
-  next = asking is (
-    Calling(child) then Calling(stopped!(child, 0, time))
-    other then other
+  (asking, crew) = asking_out(crew)
+  (asking, notes) = asking is (
+    Calling(child) then (
+      (child, notes) = stopped!(child, 0, time, Nothing)
+      (Calling(child), notes)
+    )
+    other then (other, Nothing)
   )
-  slots_stopped!({asking: next, standing: Standing(Told(time), 0), *rest}, 0, time)
+  crew = {asking, notes, standing: Standing(Told(time), 0), *crew}
+  slots_stopped!(crew, 0, time)
 )
 
 slots_stopped! : (Crew, Nat, U64) => Crew
@@ -443,8 +521,9 @@ slots_stopped!(crew, at, time) ->
     child is (
       Vacant then slots_stopped!({slots, *crew}, at + 1, time)
       _ then (
-        child = stopped!(child, at + 1, time)
-        slots_stopped!(placed({slots, *crew}, at, child), at + 1, time)
+        (notes, crew) = notes_out(crew)
+        (child, notes) = stopped!(child, at + 1, time, notes)
+        slots_stopped!(placed({slots, notes, *crew}, at, child), at + 1, time)
       )
     )
   )
@@ -463,29 +542,30 @@ finish_within!(limit, work!) ->
   if task_is_running!({}) then limited!(limit, True, work!)
   else run_all!(|_| limited!(limit, True, work!))
 
-Limit = {time: U64, ticket: Nat, is_deaf: Bool, is_late: Bool, is_told: Bool}
+Limit = {time: U64, is_deaf: Bool, is_late: Bool, is_told: Bool}
 
 limited! : (Duration, Bool, {} => Result(a, _)) => Result(a, _)
 limited!(limit, is_deaf, work!) -> (
   standing = inherited!({})
-  (now, ticket) = now!({})
-  time = now + nanoseconds(limit)
+  time = clock_now!({}) + nanoseconds(limit)
   if is_deaf & standing is Standing(Told(told), _) then
-    limited_until!(
-      time.min(told + nanoseconds(limit)), ticket, True, Standing(Going, 0), work!
-    )
-  else limited_until!(time, ticket, is_deaf, standing, work!)
+    limited_until!(time.min(told + nanoseconds(limit)), True, Standing(Going, 0), work!)
+  else limited_until!(time, is_deaf, standing, work!)
 )
 
-limited_until! : (U64, Nat, Bool, Standing, {} => Result(a, _)) => Result(a, _)
-limited_until!(time, ticket, is_deaf, standing, work!) -> (
-  child = settled!(task_start!({}, |_| packed!(work!, |_| False)), standing, 0)
+limited_until! : (U64, Bool, Standing, {} => Result(a, _)) => Result(a, _)
+limited_until!(time, is_deaf, standing, work!) -> (
+  step = task_start!({}, |_| packed!(work!, |_| False))
+  (child, notes) = settled!(step, standing, 0, Nothing)
   is_told = standing is Standing(Told(_), _)
   (result, is_late) =
-    if child is Ended(_, result) then (result, False)
-    else (
-      task_pause!(Await(Here, Time(time, ticket)))
-      limiting!(child, {time, ticket, is_deaf, is_late: False, is_told})
+    if child is Ended(_, result) then (
+      tell!(notes)
+      (result, False)
+    ) else limiting!(
+      child,
+      {time, is_deaf, is_late: False, is_told},
+      Noted(Await(Time(time)), notes),
     )
   unpacked!(result, work!) is (
     Error(Stopped) if is_late then Error(TimedOut)
@@ -495,25 +575,25 @@ limited_until!(time, ticket, is_deaf, standing, work!) -> (
 )
 
 # The result, and whether the time was up and nothing else stopped it.
-limiting! : (Child, Limit) => (Any, Bool)
-limiting!(Ended(_, result), limit) -> (
-  if !limit.is_late then (
-    task_pause!(Forget(Time(limit.time, limit.ticket)))
-    {}
-  ) else {}
+limiting! : (Child, Limit, Notes) => (Any, Bool)
+limiting!(Ended(_, result), limit, notes) -> (
+  tell!(if limit.is_late then notes else Noted(Forget(Time(limit.time)), notes))
   (result, limit.is_late & !limit.is_told)
 )
-limiting!(child, limit) -> task_pause!(Idle) is (
-  Stop(_) if limit.is_deaf then limiting!(child, limit)
-  Stop(time) then limiting!(stopped!(child, 0, time), {is_told: True, *limit})
-  Go(In(_, path), news) then limiting!(resumed!(child, Go(path, news), 0), limit)
-  _ then limiting!(stopped!(child, 0, limit.time), {is_late: True, *limit})
-)
-
-now! : {} => (U64, Nat)
-now!(_) -> task_pause!(Now) is (
-  Time_(now, ticket) then (now, ticket)
-  _ then system_exit!(252)
+limiting!(child, limit, notes) -> task_pause!(Idle(notes)) is (
+  Stop(_) if limit.is_deaf then limiting!(child, limit, Nothing)
+  Stop(time) then (
+    (child, notes) = stopped!(child, 0, time, Nothing)
+    limiting!(child, {is_told: True, *limit}, notes)
+  )
+  Go(In(_, path), news) then (
+    (child, notes) = resumed!(child, Go(path, news), 0)
+    limiting!(child, limit, notes)
+  )
+  _ then (
+    (child, notes) = stopped!(child, 0, limit.time, Nothing)
+    limiting!(child, {is_late: True, *limit}, notes)
+  )
 )
 
 nanoseconds : Duration -> U64
@@ -605,7 +685,9 @@ Holding = {
   changed: Bool,
   # Waiters before this ticket are to try again.
   waking: Nat,
-  turn: [Unasked, Asked(Nat)],
+  # Whether a turn is awaited, to wake them.
+  has_asked: Bool,
+  notes: Notes,
 }
 
 # Returns what `use!` did and the last state.
@@ -630,17 +712,15 @@ sharing!(state, use!) -> (
     others: 0,
     changed: False,
     waking: 0,
-    turn: Unasked,
+    has_asked: False,
+    notes: Nothing,
   })
   (task_unpack!(result), task_unpack!(last))
 )
 
 holding! : (Step, Holding) => (Any, Any)
 holding!(Done(_, result), hold) -> (
-  if hold.turn is Asked(ticket) then (
-    task_pause!(Forget(Turn(ticket)))
-    {}
-  ) else {}
+  tell!(if hold.has_asked then Noted(Forget(Turn), hold.notes) else hold.notes)
   (result, hold.state)
 )
 holding!(Paused(ask, task), hold) -> ask is (
@@ -653,22 +733,34 @@ holding!(Paused(ask, task), hold) -> ask is (
   PutState(id, state, changed) if id == hold.id then
     holding!(task_resume!(task, Fine), {state, changed: hold.changed | changed, *hold})
   Depth then holding!(task_resume!(task, Level(hold.id + 1)), hold)
-  Await(path, Changed(id, ticket)) if id == hold.id then
-    holding!(task_resume!(task, Fine), {
-      waiters: hold.waiters.insert(ticket, path), *hold
-    })
-  Forget(Changed(id, ticket)) if id == hold.id then
-    holding!(task_resume!(task, Fine), {waiters: hold.waiters.remove(ticket), *hold})
-  Await(path, wait) then
-    holding!(task_resume!(task, task_pause!(Await(In(0, path), wait))), {
-      others: hold.others + 1, *hold
-    })
-  Forget(wait) then
-    holding!(task_resume!(task, task_pause!(Forget(wait))), {
-      others: hold.others - 1, *hold
-    })
-  Idle then resting!(task, hold)
+  Idle(more) then resting!(task, noted(hold, more, Top))
+  Tell(more) then holding!(task_resume!(task, Fine), noted(hold, more, Top))
   other then holding!(task_resume!(task, task_pause!(other)), hold)
+)
+
+# Keeps what is about this state, and passes on the rest.
+noted : (Holding, Notes, Above) -> Holding
+noted(hold, Nothing, _) -> hold
+noted(hold, Under(at, more, before), above) ->
+  noted(noted(hold, before, above), more, Below(at, above))
+noted(hold, Noted(note, before), above) -> (
+  hold = noted(hold, before, above)
+  others = note is (
+    Await(_) then hold.others + 1
+    Forget(_) then hold.others - 1
+    _ then hold.others
+  )
+  note is (
+    Await(Changed(id, ticket)) if id == hold.id then
+      {waiters: hold.waiters.insert(ticket, path_to(above)), *hold}
+    Forget(Changed(id, ticket)) if id == hold.id then
+      {waiters: hold.waiters.remove(ticket), *hold}
+    _ then {
+      others,
+      notes: Under(0, raised(Noted(note, Nothing), above), hold.notes),
+      *hold,
+    }
+  )
 )
 
 state_out! : Holding => (Any, Holding)
@@ -680,24 +772,24 @@ resting!(task, hold) -> hold.waiters.first() is (
     holding!(task_resume!(task, Go(path, Fired)), {
       waiters: hold.waiters.remove(ticket), *hold
     })
-  Ok(_) if hold.changed & hold.turn is Unasked then (
-    (_, ticket) = now!({})
-    task_pause!(Await(Here, Turn(ticket)))
-    resting!(task, {turn: Asked(ticket), *hold})
-  )
-  Ok((ticket, path)) if hold.others == 0 & hold.turn is Unasked then
+  Ok(_) if hold.changed & !hold.has_asked then
+    resting!(task, {notes: Noted(Await(Turn), hold.notes), has_asked: True, *hold})
+  Ok((ticket, path)) if hold.others == 0 & !hold.has_asked then
     holding!(task_resume!(task, Go(path, Deserted)), {
       waiters: hold.waiters.remove(ticket), *hold
     })
   # The numbers start again where nothing waits, so that states met twice are the same.
-  Error(_) if hold.ticket > 1 & hold.turn is Unasked then
+  Error(_) if hold.ticket > 1 & !hold.has_asked then
     resting!(task, {ticket: 1, waking: 0, changed: False, *hold})
-  _ then task_pause!(Idle) is (
-    Go(In(_, path), news) then
-      holding!(task_resume!(task, Go(path, news)), {others: hold.others - 1, *hold})
-    Go(Here, _) then
-      resting!(task, {waking: hold.ticket, changed: False, turn: Unasked, *hold})
-    answer then holding!(task_resume!(task, answer), hold)
+  _ then (
+    (notes, hold) = (hold.notes, {notes: Nothing, *hold})
+    task_pause!(Idle(notes)) is (
+      Go(In(_, path), news) then
+        holding!(task_resume!(task, Go(path, news)), {others: hold.others - 1, *hold})
+      Go(Here, _) then
+        resting!(task, {waking: hold.ticket, changed: False, has_asked: False, *hold})
+      answer then holding!(task_resume!(task, answer), hold)
+    )
   )
 )
 
@@ -705,37 +797,31 @@ resting!(task, hold) -> hold.waiters.first() is (
 
 # Lets the others have a turn, and fails if the task was told to stop.
 may_go_on! : {} => Result({}, [Stopped])
-may_go_on!(_) -> if task_is_running!({}) then task_pause!(Check) is (
-  Stands(Standing(Told(_), _)) then Error(Stopped)
-  Stands(Standing(_, checks)) if checks >= budget then (
-    (_, ticket) = now!({})
-    wait_for!(Turn(ticket))
+may_go_on!(_) -> if task_is_running!({}) then (
+  most = budget!({})
+  task_pause!(Check) is (
+    Stands(Standing(Told(_), _)) then Error(Stopped)
+    Stands(Standing(_, checks)) if checks >= most then wait_for!(Turn)
+    _ then Ok({})
   )
-  _ then Ok({})
 ) else Ok({})
 
 wait_for! : Wait => Result({}, [Stopped])
-wait_for!(wait) -> (
-  task_pause!(Await(Here, wait))
-  task_pause!(Idle) is (
-    Go(_, _) then Ok({})
-    _ then (
-      task_pause!(Forget(wait))
-      Error(Stopped)
-    )
+wait_for!(wait) -> task_pause!(Idle(Noted(Await(wait), Nothing))) is (
+  Go(_, _) then Ok({})
+  _ then (
+    task_pause!(Tell(Noted(Forget(wait), Nothing)))
+    Error(Stopped)
   )
 )
 
 wait_for_change! : Wait => Result({}, [Stopped, Abandoned])
-wait_for_change!(wait) -> (
-  task_pause!(Await(Here, wait))
-  task_pause!(Idle) is (
-    Go(_, Fired) then Ok({})
-    Go(_, Deserted) then Error(Abandoned)
-    _ then (
-      task_pause!(Forget(wait))
-      Error(Stopped)
-    )
+wait_for_change!(wait) -> task_pause!(Idle(Noted(Await(wait), Nothing))) is (
+  Go(_, Fired) then Ok({})
+  Go(_, Deserted) then Error(Abandoned)
+  _ then (
+    task_pause!(Tell(Noted(Forget(wait), Nothing)))
+    Error(Stopped)
   )
 )
 
@@ -744,24 +830,25 @@ sleep_for!(duration) -> sleep_until!(clock_now!({}) + nanoseconds(duration))
 
 # What the monotonic clock reads, which in a test is what the test says.
 clock_now! : {} => U64
-clock_now!(_) -> (
-  if !orders_are_tried!({}) return clock!(1)
-  if task_is_running!({}) then time!({}) else clock!(1)
-)
+clock_now!(_) -> if orders_are_tried!({}) then pretended_time!({}) else clock!(1)
+
+pretended_time! : {} => U64
+pretended_time!(_) -> if task_is_running!({}) then task_pause!(Now) is (
+  Time_(now) then now
+  _ then system_exit!(252)
+) else clock!(1)
 
 # Waits until the monotonic clock reads a time.
 sleep_until! : U64 => Result({}, [Stopped])
 sleep_until!(time) -> if task_is_running!({}) then (
   may_go_on!({})?
-  (_, ticket) = now!({})
-  wait_for!(Time(time, ticket))
+  wait_for!(Time(time))
 ) else run_all!(|_| sleep_until!(time))
 
 wait_for_stop! : {} => Result({}, [Stopped])
 wait_for_stop!(_) -> if task_is_running!({}) then (
   may_go_on!({})?
-  (_, ticket) = now!({})
-  wait_for!(Stops(ticket))
+  wait_for!(Stops)
 ) else run_all!(|_| wait_for_stop!({}))
 
 # Waits until what is open is ready to read (1) or write (4). Try to first, with an
@@ -774,33 +861,46 @@ wait_ready!(handle, way) ->
     Ok({})
   )
 
-# The same in a task, for what is known only by its number. Call `forget_number!` before
+# Waits, in a task, for more to read from a stream than was read, or only for a turn where
+# there may be more.
+wait_unread! : Handle => Result({}, [Stopped])
+wait_unread!(handle) -> if task_is_running!({}) then (
+  task_pause!(Check) is (
+    Stands(Standing(Told(_), _)) then Error(Stopped)
+    _ then wait_for!(Unread(number(handle)))
+  )
+) else Ok({})
+
+# Says that a read of a stream returned less than it asked for, so there was no more.
+emptied! : Handle => {}
+emptied!(handle) ->
+  if task_is_running!({}) then tell!(Noted(Emptied(number(handle)), Nothing)) else {}
+
+# Waits in a task as `wait_ready!` does, for what is known only by its number. Call `forget_number!` before
 # something else may have the number.
 wait_for_number! : (Nat, Nat) => Result({}, [Stopped])
 wait_for_number!(number, way) -> wait_for!(Ready(number, way))
 
 forget_number! : Nat => {}
-forget_number!(number) -> if task_is_running!({}) then (
-  task_pause!(Close(number))
-  {}
-) else {}
+forget_number!(number) ->
+  if task_is_running!({}) then tell!(Noted(Closed(number), Nothing)) else {}
 
 # The same for standard input, once it was found to have nothing to read.
 wait_for_input! : {} => Result({}, [Stopped])
-wait_for_input!(_) -> if task_is_running!({}) then wait_for!(Ready(0, 1)) else Ok({})
+wait_for_input!(_) ->
+  if task_is_running!({}) then wait_for!(Ready(0, 1)) else Ok({})
 
 # ---- System calls
 
 # What a test says a call did, or `Error(Real)` where the system is to do it.
 performed! : Call => Result((List(U8), Nat), [Real])
-performed!(call) -> (
-  if !orders_are_tried!({}) return Error(Real)
-  if !task_is_running!({}) return Error(Real)
-  task_pause!(Perform(call)) is (
-    Did(bytes, result) then Ok((bytes, result))
-    _ then Error(Real)
-  )
-)
+performed!(call) -> if orders_are_tried!({}) then pretended!(call) else Error(Real)
+
+pretended! : Call => Result((List(U8), Nat), [Real])
+pretended!(call) -> if task_is_running!({}) then task_pause!(Perform(call)) is (
+  Did(bytes, result) then Ok((bytes, result))
+  _ then Error(Real)
+) else Error(Real)
 
 read_now! : (Handle, Nat) => (List(U8), Nat)
 read_now!(handle, count) -> performed!(ReadCall(number(handle), count)) is (
@@ -871,22 +971,27 @@ read_input_now!(count) -> performed!(InputCall(count)) is (
 # ---- The loop over what the system reports
 
 Spot : [Nobody, Somebody(Path)]
-Slot = {is_known: Bool, reader: Spot, writer: Spot}
+# `is_empty` is whether everything was read since it changed, and `is_ending` whether the
+# peer has finished or sent something urgent. Nothing says that again, so a read that
+# stops there does not mean that there is no more.
+Slot = {is_known: Bool, is_empty: Bool, is_ending: Bool, reader: Spot, writer: Spot}
 Signals : [Unwatched, Watched(Nat)]
 
 World = {
   slots: List(Slot),
-  timers: SortedMap((U64, Nat), Path),
-  turns: SortedMap(Nat, Path),
-  stops: SortedMap(Nat, Path),
+  # What waits for a time, for a turn after this round and in it, and for a request to
+  # stop. Each place has one turn in a round.
+  timers: SortedMap((U64, Path), {}),
+  turns: SortedMap(Path, {}),
+  turns_now: SortedMap(Path, {}),
+  stops: SortedMap(Path, {}),
   signals: Signals,
-  ticket: Nat,
   checks: Nat,
-  # This round: what the system said, how much of it was told, and when.
+  # This round: what the system said, how many times something was told of it, twice for
+  # each change, and when.
   changes: List(Change),
   told: Nat,
   time: U64,
-  turns_before: Nat,
 }
 
 # Runs a task and those it starts, where none is running.
@@ -898,14 +1003,13 @@ run_all!(work!) -> open_watcher!({}) is (
       slots: [],
       timers: SortedMap.empty,
       turns: SortedMap.empty,
+      turns_now: SortedMap.empty,
       stops: SortedMap.empty,
       signals: Unwatched,
-      ticket: 0,
       checks: 0,
       changes: [],
       told: 0,
       time: U64.zero,
-      turns_before: 0,
     })
     queue.close!()
     task_unpack!(result)
@@ -919,38 +1023,50 @@ running!(_, Done(_, result), world) -> (
   result
 )
 running!(queue, Paused(ask, task), world) -> ask is (
-  Idle then (
-    (path, next) = event!(queue, {checks: 0, *world})
+  Idle(notes) then (
+    world = noted!(queue, {checks: 0, *world}, notes, Top)
+    (path, next) = event!(queue, world)
     running!(queue, task_resume!(task, Go(path, Fired)), next)
   )
+  Tell(notes) then
+    running!(queue, task_resume!(task, Fine), noted!(queue, world, notes, Top))
   Check then running!(
     queue,
     task_resume!(task, Stands(Standing(Going, world.checks))),
     {checks: world.checks + 1, *world},
   )
-  Now then running!(
-    queue,
-    task_resume!(task, Time_(clock!(1), world.ticket)),
-    {ticket: world.ticket + 1, *world},
-  )
+  Now then running!(queue, task_resume!(task, Time_(clock!(1))), world)
   Depth then running!(queue, task_resume!(task, Level(0)), world)
-  Await(path, wait) then (
-    next = awaited!(queue, world, path, wait)
-    running!(queue, task_resume!(task, Fine), next)
-  )
-  Forget(wait) then running!(queue, task_resume!(task, Fine), forgotten(world, wait))
-  Close(number) then running!(
-    queue,
-    task_resume!(task, Fine),
-    if number < world.slots.size() then {slots: world.slots.set(number, fresh), *world}
-    else world,
-  )
   Perform(_) then running!(queue, task_resume!(task, Fine), world)
   _ then system_exit!(249)
 )
 
+# Does what was noted, the first first.
+noted! : (Handle, World, Notes, Above) => World
+noted!(_, world, Nothing, _) -> world
+noted!(queue, world, Under(at, more, before), above) ->
+  noted!(queue, noted!(queue, world, before, above), more, Below(at, above))
+noted!(queue, world, Noted(note, before), above) -> (
+  world = noted!(queue, world, before, above)
+  note is (
+    Await(wait) then awaited!(queue, world, path_to(above), wait)
+    Forget(wait) then forgotten(world, path_to(above), wait)
+    Emptied(number) then {
+      slots: sized(world.slots, number).update(number, |slot| {
+        is_empty: !slot.is_ending, *slot
+      }),
+      *world,
+    }
+    Closed(number) if number < world.slots.size() then
+      {slots: world.slots.set(number, fresh), *world}
+    Closed(_) then world
+  )
+)
+
 fresh : Slot
-fresh = {is_known: False, reader: Nobody, writer: Nobody}
+fresh = {
+  is_known: False, is_empty: False, is_ending: False, reader: Nobody, writer: Nobody
+}
 
 awaited! : (Handle, World, Path, Wait) => World
 awaited!(queue, world, path, wait) -> wait is (
@@ -969,11 +1085,15 @@ awaited!(queue, world, path, wait) -> wait is (
       else {is_known: True, writer: Somebody(path), *slot}
     {slots: slots.set(number, slot), *world}
   )
-  Time(time, ticket) then {timers: world.timers.insert((time, ticket), path), *world}
-  Turn(ticket) then {turns: world.turns.insert(ticket, path), *world}
-  Stops(ticket) then (
+  Unread(number) then (
+    is_empty = world.slots.get(number) is Ok({is_empty: True, *})
+    awaited!(queue, world, path, if is_empty then Ready(number, 1) else Turn)
+  )
+  Time(time) then {timers: world.timers.insert((time, path), {}), *world}
+  Turn then {turns: world.turns.insert(path, {}), *world}
+  Stops then (
     (signals, rest) = signals_out(world)
-    {stops: rest.stops.insert(ticket, path), signals: watching!(queue, signals), *rest}
+    {stops: rest.stops.insert(path, {}), signals: watching!(queue, signals), *rest}
   )
   Changed(_, _) then system_exit!(248)
 )
@@ -998,18 +1118,28 @@ stops_key = 4294967296
 sized : (List(Slot), Nat) -> List(Slot)
 sized(slots, at) -> if at < slots.size() then slots else sized(slots.append(fresh), at)
 
-forgotten : (World, Wait) -> World
-forgotten(world, Ready(number, way)) -> {
-  slots: world.slots.update(number, |slot|
-    if way == 1 then {reader: Nobody, *slot} else {writer: Nobody, *slot}
-  ),
-  *world,
-}
-forgotten(world, Time(time, ticket)) ->
-  {timers: world.timers.remove((time, ticket)), *world}
-forgotten(world, Turn(ticket)) -> {turns: world.turns.remove(ticket), *world}
-forgotten(world, Stops(ticket)) -> {stops: world.stops.remove(ticket), *world}
-forgotten(world, Changed(_, _)) -> world
+forgotten : (World, Path, Wait) -> World
+forgotten(world, path, wait) -> wait is (
+  Ready(number, way) then {
+    slots: world.slots.update(number, |slot|
+      if way == 1 then {reader: Nobody, *slot} else {writer: Nobody, *slot}
+    ),
+    *world,
+  }
+  # It waits for one of the two.
+  Unread(number) then forgotten(
+    if world.slots.get(number) is Ok({reader: Somebody(reader), *})
+      & reader == path then forgotten(world, path, Ready(number, 1))
+    else world,
+    path,
+    Turn,
+  )
+  Time(time) then {timers: world.timers.remove((time, path)), *world}
+  Turn then
+    {turns: world.turns.remove(path), turns_now: world.turns_now.remove(path), *world}
+  Stops then {stops: world.stops.remove(path), *world}
+  Changed(_, _) then world
+)
 
 # Everything the system has to say, which it says 64 at a time. What was ready longest is
 # in what is left out otherwise, behind the turns of those that are quick to be ready.
@@ -1022,51 +1152,70 @@ every_change!(queue, known, longest) -> (
 
 # Whose turn is next.
 event! : (Handle, World) => (Path, World)
-event!(queue, world) -> world.changes.get(world.told) is (
-  Ok(change) then told!(queue, world, change)
+event!(queue, world) -> world.changes.get(world.told / 2) is (
+  Ok(change) then
+    told!(queue, {told: world.told + 1, *world}, change, world.told % 2 == 0)
   Error(_) then timed!(queue, world)
 )
 
-told! : (Handle, World, Change) => (Path, World)
-told!(queue, world, change) -> if change.key == stops_key then world.stops.first() is (
-  Ok((ticket, path)) then (path, {stops: world.stops.remove(ticket), *world})
+# Tells of a change to what waits to read, or to what waits to write. Each is told once,
+# as it may wait again before anything else has changed.
+told! : (Handle, World, Change, Bool) => (Path, World)
+told!(queue, world, change, is_read)
+  if change.key == stops_key then
+    (if is_read then stop_told!(queue, world) else event!(queue, world))
+  if !(if is_read then change.is_readable else change.is_writable) then
+    event!(queue, world)
+  else (
+    number = change.key.to_nat()
+    (slot, slots) = world.slots.replace(number, fresh)
+    is_ending = slot.is_ending | change.is_ended | change.is_urgent
+    (spot, slot) =
+      if is_read then
+        (slot.reader, {is_empty: False, is_ending, reader: Nobody, *slot})
+      else (slot.writer, {writer: Nobody, *slot})
+    world = {slots: slots.set(number, slot), *world}
+    spot is (
+      Somebody(path) then (path, world)
+      Nobody then event!(queue, world)
+    )
+  )
+
+stop_told! : (Handle, World) => (Path, World)
+stop_told!(queue, world) -> world.stops.first() is (
+  # The rest are told next.
+  Ok((path, _)) then
+    (path, {stops: world.stops.remove(path), told: world.told - 1, *world})
   # Everyone was told, so the next request stops the program.
   Error(_) then (
     (signals, rest) = signals_out(world)
     unwatched!(signals)
-    event!(queue, {told: rest.told + 1, *rest})
-  )
-) else (
-  number = change.key.to_nat()
-  (slot, slots) = world.slots.replace(number, fresh)
-  slot is (
-    {reader: Somebody(path), *} if change.is_readable then
-      (path, {slots: slots.set(number, {reader: Nobody, *slot}), *world})
-    {writer: Somebody(path), *} if change.is_writable then
-      (path, {slots: slots.set(number, {writer: Nobody, *slot}), *world})
-    _ then event!(queue, {slots: slots.set(number, slot), told: world.told + 1, *world})
+    event!(queue, rest)
   )
 )
 
 timed! : (Handle, World) => (Path, World)
 timed!(queue, world) -> world.timers.first() is (
-  Ok(((time, ticket), path)) if time <= world.time then
-    (path, {timers: world.timers.remove((time, ticket)), *world})
-  first then world.turns.first() is (
-    Ok((ticket, path)) if ticket < world.turns_before then
-      (path, {turns: world.turns.remove(ticket), *world})
-    turn then (
+  Ok(((time, path), _)) if time <= world.time then
+    (path, {timers: world.timers.remove((time, path)), *world})
+  first then world.turns_now.first() is (
+    Ok((path, _)) then (path, {turns_now: world.turns_now.remove(path), *world})
+    Error(_) then (
       now = clock!(1)
-      longest = turn is (
-        Ok(_) then 0
-        Error(_) then first is (
+      longest =
+        if !world.turns.is_empty() then 0
+        else first is (
           Ok(((time, _), _)) if time <= now then 0 else (time - now).to_nat()
           Error(_) then 86400000000000
         )
-      )
       changes = every_change!(queue, [], longest.min(86400000000000))
       event!(queue, {
-        changes, told: 0, time: clock!(1), turns_before: world.ticket, *world
+        changes,
+        told: 0,
+        time: clock!(1),
+        turns_now: world.turns,
+        turns: SortedMap.empty,
+        *world,
       })
     )
   )

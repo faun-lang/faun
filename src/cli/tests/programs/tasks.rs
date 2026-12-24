@@ -6,7 +6,7 @@ use crate::support;
 use crate::support::Package;
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -223,6 +223,58 @@ fn room_serves_everyone_until_interrupted() {
     let last = format!("\nstopped after {count} events, {count} of them in room.log\n");
     assert!(printed.ends_with(&last), "{printed}");
     assert!(log.contains("the host: typed here\n"), "{log}");
+}
+
+/// The system says once that something came, so a task that reads part of it, or that
+/// waits again at once, is told of the rest.
+#[test]
+fn server_hears_all_that_its_clients_send() {
+    let package = Package::empty("tasks-http");
+    let exe = package.root().join("http");
+    let example = at_root("examples/tasks/http.fn");
+    let output = exe.to_str().unwrap();
+    let built = support::faun(&["build", "-o", output], &example, &[], b"");
+    assert_eq!(built.status, Some(0), "{}", built.stderr);
+    let port = two_ports();
+    let mut server = Command::new(&exe).arg(port.to_string()).spawn().unwrap();
+    let get = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+    let hears = |client: &mut TcpStream| {
+        let mut response = [0; 93];
+        client.read_exact(&mut response).unwrap();
+        assert!(response.ends_with(b"\r\n\r\nHello, world!"));
+    };
+
+    // A request in two parts, and bodies about as long as what is read at once.
+    let mut client = connect(port);
+    for part in [&get[..9], &get[9..]] {
+        client.write_all(part.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    hears(&mut client);
+    for size in [4095, 4096, 4097, 20000] {
+        let head = format!("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: {size}\r\n\r\n");
+        client.write_all(head.as_bytes()).unwrap();
+        client.write_all(&vec![b'x'; size]).unwrap();
+        hears(&mut client);
+    }
+    // What is asked ahead, and an end that comes with the last request.
+    client.write_all(get.repeat(200).as_bytes()).unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
+    (0..200).for_each(|_| hears(&mut client));
+    assert_eq!(client.read(&mut [0]).unwrap(), 0);
+
+    let mut clients: Vec<_> = (0..100).map(|_| connect(port)).collect();
+    for _ in 0..20 {
+        for client in &mut clients {
+            client.write_all(get.as_bytes()).unwrap();
+        }
+        clients.iter_mut().for_each(hears);
+    }
+    let sent = Command::new("kill")
+        .args(["-INT", &server.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success() && server.wait().unwrap().success());
 }
 
 /// A client's text frame, whose mask is zero.
