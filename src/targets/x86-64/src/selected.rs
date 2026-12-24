@@ -273,11 +273,13 @@ impl Described for Opcode {
 
     fn result_constraint(self) -> Constraint {
         match self {
-            Self::Divide | Self::Call | Self::Digits => Constraint::Fixed(Reg::Rax),
-            Self::Modulo | Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
-            Self::Target(Extra::Raw(
+            Self::Divide
+            | Self::Call
+            | Self::Digits
+            | Self::Target(Extra::Raw(
                 Raw::SystemCall(_) | Raw::Child | Raw::Import { .. } | Raw::Call,
             )) => Constraint::Fixed(Reg::Rax),
+            Self::Modulo | Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
             _ => Constraint::Any,
         }
     }
