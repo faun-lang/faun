@@ -501,17 +501,17 @@ impl Loader {
         path: &Path,
         text: &Source,
     ) -> Result<Root, Diagnostic> {
-        let header = syntax.items.iter().find_map(|item| match item {
-            Item::Header(header) => Some(header),
-            _ => None,
-        });
-        match (loading, header) {
-            (Loading::Within(root), None) => Ok(root.clone()),
-            (Loading::Package(root) | Loading::Standard(root), None) => Ok(root),
-            (Loading::Within(_), Some(header)) => {
-                Err(LoadError::HeaderInsidePackage.at(text, header.span))
+        match loading {
+            Loading::Within(root) => {
+                if let Some(header) = headers(syntax).next() {
+                    return Err(LoadError::HeaderInsidePackage.at(text, header.span));
+                }
+                Ok(root.clone())
             }
-            (Loading::Package(mut root) | Loading::Standard(mut root), Some(header)) => {
+            Loading::Package(mut root) | Loading::Standard(mut root) => {
+                let Some(header) = package_header(syntax, text)? else {
+                    return Ok(root);
+                };
                 let directory = path.parent().unwrap_or_else(|| Path::new("."));
                 let mut named = HashMap::default();
                 for dependency in header_fields(header, &syntax.tree, text)? {
@@ -646,6 +646,32 @@ fn language_version() -> LanguageVersion {
         major: part(env!("CARGO_PKG_VERSION_MAJOR")),
         minor: part(env!("CARGO_PKG_VERSION_MINOR")),
     }
+}
+
+fn headers(module: &Module) -> impl Iterator<Item = &HeaderDecl> {
+    module.items.iter().filter_map(|item| match item {
+        Item::Header(header) => Some(header),
+        _ => None,
+    })
+}
+
+/// The header of a package's root module, which is its first line.
+pub(crate) fn package_header<'a>(
+    root: &'a Module,
+    file: &Source,
+) -> Result<Option<&'a HeaderDecl>, Diagnostic> {
+    let mut headers = headers(root);
+    let Some(header) = headers.next() else {
+        return Ok(None);
+    };
+    if !matches!(root.items.first(), Some(Item::Header(_))) {
+        return Err(LoadError::HeaderNotFirst.at(file, header.span));
+    }
+    if let Some(second) = headers.next() {
+        let first = header.span;
+        return Err(LoadError::RepeatedHeader { first }.at(file, second.span));
+    }
+    Ok(Some(header))
 }
 
 /// A header may request the installed language version or an older one.

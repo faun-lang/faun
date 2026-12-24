@@ -57,7 +57,8 @@ directive         = "package" "{" [ header-fields ] "}"
                   | "import" NAME { "." NAME } [ "{" [ exposures ] "}" ]
                   | "export" "{" [ exported ] "}" ;
 (* Which names a header's fields have, and what each holds, the loader
-   decides: `faun` a string, `uses` packages. *)
+   decides: `faun` a string, `uses` packages. It also checks that a
+   header is the first line of a package's root module, and the only one. *)
 header-fields     = NAME ":" ( text | "{" [ dependencies ] "}" ) [ "," [ header-fields ] ] ;
 dependencies      = NAME ":" text [ "," [ dependencies ] ] ;
 text              = STR_START { STR_TEXT } STR_END ;

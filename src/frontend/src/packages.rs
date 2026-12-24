@@ -15,9 +15,9 @@ use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use crate::ast::{Item, Module};
+use crate::ast::Module;
 use crate::diagnostic::{Diagnostic, Location, Message};
-use crate::modules::{decoded, header_fields, module_base};
+use crate::modules::{decoded, header_fields, module_base, package_header};
 use crate::{ParseError, Source};
 
 use faun_diagnostics::modules::cannot_read;
@@ -610,15 +610,12 @@ pub struct DependencySpec {
 /// Read the dependencies declared in a parsed package root.
 ///
 /// # Errors
-/// Reports invalid header fields.
+/// Reports an invalid or misplaced header.
 pub(crate) fn dependencies(
     module: &Module,
     file: &Source,
 ) -> Result<Vec<DependencySpec>, Diagnostic> {
-    let Some(header) = module.items.iter().find_map(|item| match item {
-        Item::Header(header) => Some(header),
-        _ => None,
-    }) else {
+    let Some(header) = package_header(module, file)? else {
         return Ok(Vec::new());
     };
     header_fields(header, &module.tree, file)?

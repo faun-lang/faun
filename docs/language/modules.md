@@ -77,8 +77,8 @@ the tests after the blank line.
 
 ## Packages
 
-A package is its root module and what that imports. The root may begin with
-a header:
+A package is its root module and what that imports. The root may have one
+header, above every other line but a comment:
 
 ```ruby ignore
 package {

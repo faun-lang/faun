@@ -66,7 +66,8 @@ fn importing_host(source: &str) -> String {
         }
         return source.replacen("import faun.host {", "import faun.host {Host, ", 1);
     }
-    format!("import faun.host {{Host}}\n{source}")
+    // A `package` header stays the first line.
+    format!("{source}\nimport faun.host {{Host}}\n")
 }
 
 /// `source` with each unsigned definition among `types` given its type as a

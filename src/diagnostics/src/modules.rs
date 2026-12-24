@@ -16,6 +16,10 @@ pub enum LoadError {
     },
 
     HeaderInsidePackage,
+    HeaderNotFirst,
+    RepeatedHeader {
+        first: Span,
+    },
     UnknownHeaderField {
         field: String,
         similar: Option<&'static str>,
@@ -207,6 +211,7 @@ impl LoadError {
             Self::RepeatedType { first, .. } | Self::RepeatedConstructor { first, .. } => {
                 (*first, "first declared here".to_owned())
             }
+            Self::RepeatedHeader { first } => (*first, "the first is here".to_owned()),
             Self::RepeatedHeaderField { first, .. } | Self::RepeatedDependency { first, .. } => {
                 (*first, "first named here".to_owned())
             }
@@ -261,6 +266,10 @@ impl From<LoadError> for Message {
             E::HeaderInsidePackage => Self::new("this module cannot have a `package` header")
                 .note("only a package's root module has one")
                 .help("move the header to the root module"),
+            E::HeaderNotFirst => Self::new("this `package` header needs to come first")
+                .help("move it above the module's imports and definitions"),
+            E::RepeatedHeader { .. } => Self::new("this module has two `package` headers")
+                .help("move its fields into the first header"),
             E::UnknownHeaderField { field, similar } => {
                 let error = Self::new(format!("unknown header field `{field}`"));
                 match similar {
