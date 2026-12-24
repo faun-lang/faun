@@ -515,3 +515,25 @@ fn chooses_a_number_that_fits_only_where_its_arm_is_taken() {
     });
     assert_chosen(&p, 1);
 }
+
+/// The sum of two loaded floats is as hard to predict as either.
+#[test]
+fn chooses_between_floats_computed_from_what_was_loaded() {
+    use barb::float::{Float, Format, Operation};
+    let single = Class::fixed(32);
+    let format = Format::Binary32;
+    let operation = Operation::Add;
+    let p = of_a_byte(|b, x| {
+        let x = b.convert(single, x);
+        let sum = b.float(Float { format, operation }, &[x, x]);
+        let limit = b.constant(single, 100);
+        let within = b.compare(Relation::FloatNotAbove(format), sum, limit);
+        b.if_(
+            within,
+            &[single],
+            |b| b.yield_(&[sum]),
+            |b| b.yield_(&[limit]),
+        )[0]
+    });
+    assert_chosen(&p, 1);
+}
