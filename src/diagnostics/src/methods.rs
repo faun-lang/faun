@@ -106,15 +106,17 @@ pub fn method_of_field(receiver: Span, field: &str, call: Span) -> Rewrite {
     }
 }
 
-/// `arguments` names the file, and `open` opens it on the receiver.
+/// `path` names the file, and `open` begins the call that opens it on the
+/// receiver.
 #[must_use]
-pub fn open_first(receiver: Span, open: &str, arguments: Span) -> Rewrite {
+pub fn open_first(receiver: Span, open: &str, path: Span) -> Rewrite {
     Rewrite {
         help: "open the file first, which returns a `Result`".to_owned(),
         code: vec![
             Piece::Receiver(receiver),
             Piece::text(open),
-            Piece::Source(arguments),
+            Piece::Source(path),
+            Piece::text(")"),
         ],
     }
 }

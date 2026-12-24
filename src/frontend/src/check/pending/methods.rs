@@ -366,9 +366,10 @@ impl Checker<'_> {
                 if self.symbols.spelling(owner) == "Files" && self.has_method(owner, "open!"))
         };
         let places = pending.places.as_ref()?;
-        let member = places.member?;
-        if !spelling::reads_a_file(self.symbols.text(pending.name)) || pending.arguments.len() != 1
-        {
+        let [path] = places.arguments[..] else {
+            return None;
+        };
+        if !spelling::reads_a_file(self.symbols.text(pending.name)) {
             return None;
         }
         let open = if opens(receiver) {
@@ -381,13 +382,9 @@ impl Checker<'_> {
             if !opens(ty) {
                 return None;
             }
-            ".files.open!"
+            ".files.open!("
         };
-        let arguments = Span {
-            start: member.end,
-            end: pending.span.end,
-        };
-        let call = methods::open_first(places.receiver, open, arguments);
+        let call = methods::open_first(places.receiver, open, path);
         Some(error.clone().rewritten(call))
     }
 
