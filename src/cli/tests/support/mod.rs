@@ -168,11 +168,11 @@ pub(crate) fn library(name: &str) -> PathBuf {
 }
 
 /// A program of the Computer Language Benchmarks Game, copied from
-/// faun-lang/benchmarks into `eval/workloads` under the license
+/// faun-lang/benchmarks into `workloads` under the license
 /// beside it, for the tests that need a real program's floats or strings.
 pub(crate) fn game_program(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../eval/workloads")
+        .join("tests/workloads")
         .join(format!("{name}.fn"))
 }
 
@@ -300,10 +300,10 @@ pub(crate) struct Exited {
     pub(crate) written: String,
 }
 
-/// Each of `eval/probes` prints on `target` what the reference interpreter
+/// Each of `probes` prints on `target` what the reference interpreter
 /// prints. Without an argument a probe takes a small size.
 pub(crate) fn assert_probes_match_the_interpreter(target: &str) {
-    let probes = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/probes");
+    let probes = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/probes");
     let mut count = 0;
     for entry in fs::read_dir(probes).unwrap() {
         let probe = entry.unwrap().path();

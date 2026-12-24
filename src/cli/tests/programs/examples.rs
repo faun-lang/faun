@@ -873,7 +873,7 @@ fn probes_match_the_interpreter() {
 #[test]
 fn ported_programs_pass() {
     let mut files = Vec::new();
-    let probes = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/probes");
+    let probes = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/probes");
     let mut pending = vec![example("libraries"), probes];
     while let Some(dir) = pending.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {

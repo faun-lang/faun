@@ -57,16 +57,16 @@ impl Counted {
     }
 }
 
-/// The audit: every count after every pass, added up over `eval`'s
-/// kernels with the benchmarks game programs the tests keep, and over the
+/// The audit: every count after every pass, added up over the
+/// workloads with the benchmarks game programs the tests keep, and over the
 /// probes. Run it with
 /// `cargo nextest run -p faun --test compiler --run-ignored only --no-capture residue::`.
 #[test]
 #[ignore = "prints a table to read, and compiles a hundred programs"]
 fn prints_counts_for_suite_and_probes() {
     for (group, programs) in [
-        ("workloads", programs_in("eval/workloads")),
-        ("probes", programs_in("eval/probes")),
+        ("workloads", programs_in("tests/workloads")),
+        ("probes", programs_in("tests/probes")),
     ] {
         let mut passes: Vec<&'static str> = Vec::new();
         let mut totals: Vec<[usize; 16]> = Vec::new();
@@ -93,7 +93,7 @@ fn prints_counts_for_suite_and_probes() {
 
 /// Every program in `folder`, in order.
 fn programs_in(folder: &str) -> Vec<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut entries: Vec<PathBuf> = std::fs::read_dir(root.join(folder))
         .unwrap()
         .map(|entry| entry.unwrap().path())

@@ -1,4 +1,4 @@
-//! Every workload of `eval`, the benchmarks game's float programs,
+//! Every workload and probe, the benchmarks game's float programs,
 //! and each example that computes with floats, writes the same with its
 //! float routines walked as recognized.
 //!
@@ -37,7 +37,7 @@ struct Program {
 #[expect(clippy::too_many_lines, reason = "one list of every program")]
 fn collect_programs() -> Vec<Program> {
     let examples = repository().join("examples");
-    let kernels = repository().join("eval/workloads");
+    let kernels = repository().join("src/cli/tests/workloads");
     let mut programs: Vec<Program> = [
         ("checksum", Input::Bytes(1024)),
         ("collatz", Input::Argument("100")),
@@ -58,7 +58,7 @@ fn collect_programs() -> Vec<Program> {
         input,
     })
     .collect();
-    let mut probes: Vec<_> = std::fs::read_dir(repository().join("eval/probes"))
+    let mut probes: Vec<_> = std::fs::read_dir(repository().join("src/cli/tests/probes"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect();
