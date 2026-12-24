@@ -81,6 +81,10 @@ file, a use after closing, and a `?` that would leave one open.
 - **Nothing is written about borrowing.** The compiler reads each function's
   body: one that only reads or writes a file borrows it, and one that closes
   or returns it on every path takes it.
+- **Which of the two a function does is part of its interface,** though its
+  signature does not show it. A library that starts closing a file it used to
+  borrow, or stops, breaks its callers. So does one that starts using a file
+  after passing it to a callback, or adds a resource to a sealed type.
 - **`close_after!` closes a resource once a function has used it,** whatever
   the function returned, so the function can return early with `?`:
 

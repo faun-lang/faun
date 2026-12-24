@@ -113,4 +113,5 @@ an edit to a header. There is no override: to use a fork, copy it in.
 
 - A warning for a `uses` that only tests reach.
 - A command that compares a package's interface with its last release's and
-  says which number to raise.
+  says which number to raise. The interface includes what no signature shows:
+  [which resources a function takes](effects.md#resources).
