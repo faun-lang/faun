@@ -181,9 +181,9 @@ opened!(socket, state) -> state.phase is (
     _ = socket.close!()
     Error(error)
   )
-  Connecting then (
-    socket.wait!()
-    opened!(socket, received!(socket, state))
+  Connecting then opened!(
+    socket,
+    if socket.wait!().is_error() then lost(state) else received!(socket, state),
   )
   _ then Ok(PulseStream(socket, state))
 )

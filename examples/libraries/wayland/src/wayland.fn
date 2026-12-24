@@ -340,8 +340,8 @@ answered!(socket, state) -> (
   read!(socket, flushed) is (
     Ok(next) then answered!(socket, next)
     Error(_) then (
-      socket.wait!()
-      answered!(socket, flushed)
+      waited = socket.wait!()
+      if waited.is_error() then lost(flushed) else answered!(socket, flushed)
     )
   )
 )

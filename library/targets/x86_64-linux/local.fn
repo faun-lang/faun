@@ -6,7 +6,9 @@ import shared.types {Chunk, CloseError, WatchError, WriteError}
 import shared.streams {filled}
 import calls {
   Handle,
+  number,
   outcome,
+  is_waiting,
   opened!,
   never_wait!,
   longest_read,
@@ -15,6 +17,7 @@ import calls {
   register!,
 }
 import network {Watcher.*, received, sent}
+import tasks {or_alone!, wait_unread!, emptied!, forget_number!}
 import system {Handle.*, socket!, environment_byte!, memory_file!}
 
 export {LocalSocket.*, SharedMemory.*, LocalError, connected!, shared!, variable!}
@@ -98,12 +101,13 @@ LocalSocket : [LocalSocket(Handle)].(
       )
     )
 
-  # Waits until there is something to read. It may return sooner.
-  wait! : LocalSocket => {}
-  wait!(LocalSocket(socket)) -> (
-    socket.poll!(1, 86400000)
+  # Waits until there is something to read. It may return sooner. Fails where the task was
+  # told to stop.
+  wait! : LocalSocket => Result({}, [Stopped])
+  wait!(LocalSocket(socket)) -> or_alone!(wait_unread!(socket), |_| (
+    socket.wait_readable!()
     {}
-  )
+  ))
 
   # Writes a prefix of the bytes and returns the number written, or
   # `Error(WouldWait)` where there is no room.
@@ -127,13 +131,18 @@ LocalSocket : [LocalSocket(Handle)].(
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(LocalSocket(socket), count) -> (
     (bytes, answer) = socket.read!([], count.min(longest_read))
+    if outcome(answer) is Error(code) & is_waiting(code) then emptied!(socket) else {}
     filled(bytes, received(outcome(answer)))
   )
 
   # Closes the connection. The server destroys what was created through it.
   close! : LocalSocket => Result({}, CloseError)
-  close!(LocalSocket(socket)) ->
-    outcome(socket.close!()).map(|_| {}).map_error(close_error)
+  close!(LocalSocket(socket)) -> (
+    known = number(socket)
+    closed = outcome(socket.close!())
+    forget_number!(known)
+    closed.map(|_| {}).map_error(close_error)
+  )
 )
 
 # A block of memory the program can share with a server.
