@@ -453,11 +453,9 @@ performed!(
       Received(stream, read, Ok({}), value),
     )
     # Reading made room, which a client that says nothing would keep for long.
-    Error(WouldWait) then waited!(
-      poller,
-      side,
-      Receiving(stream, if read.is_empty() then [] else read, count, value),
-    )
+    Error(WouldWait) if read.is_empty() then
+      waited!(poller, side, Receiving(stream, [], count, value))
+    Error(WouldWait) then waited!(poller, side, Receiving(stream, read, count, value))
     Error(Reset) then
       Fired(over(poller, side), Received(stream, read, Error(Reset), value))
     Error(TimedOut) then
