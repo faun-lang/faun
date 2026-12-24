@@ -1014,9 +1014,9 @@ fn grammar_is_no_larger_than_pinned() {
     let count = |word: &str| words.iter().filter(|&&found| found == word).count();
     let productions = count(";");
     let alternatives = productions + count("|");
-    assert!(productions <= 59, "{productions} productions: {INVARIANT}");
+    assert!(productions <= 58, "{productions} productions: {INVARIANT}");
     assert!(
-        alternatives <= 148,
+        alternatives <= 146,
         "{alternatives} alternatives: {INVARIANT}"
     );
 }

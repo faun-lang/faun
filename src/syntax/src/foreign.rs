@@ -9,6 +9,7 @@ use super::lex::Kind;
 use super::nearby::is_short;
 use super::unexpected::Unexpected;
 use faun_diagnostics::diagnostic::Message;
+use faun_diagnostics::syntax::definitions::NamedFunction;
 use faun_diagnostics::syntax::fixes::{self, Fix, Loop};
 use faun_diagnostics::syntax::foreign;
 use faun_diagnostics::syntax::{conditions, definitions};
@@ -888,11 +889,11 @@ impl Unexpected<'_> {
             }
             _ => return None,
         };
-        Some(definitions::parameters_after_name(
-            self.text_at(name),
+        Some(definitions::parameters_after_name(NamedFunction {
+            name: self.text_at(name),
             parameters,
-            self.value_after(self.at).as_deref(),
-        ))
+            body: self.value_after(self.at).as_deref(),
+        }))
     }
 
     /// An arm whose pattern is before another token than `then`.

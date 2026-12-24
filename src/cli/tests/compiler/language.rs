@@ -131,18 +131,6 @@ const RUNNING: &[Program] = &[
         expected: 16,
     },
     Program {
-        name: "a lambda bound to a name may name a parameter's whole and unpack it",
-        source: "Box : [Box(Nat)]
-         Pair : [Pair(Box, Nat)]
-
-         main!(host) -> (
-           open = |(b is Box(k), p is Pair(c is Box(j), n)), m| k + [b].map(|Box(z)| z).sum() + j * 10 + n + m + [p].map(|Pair(_, x)| x).sum() + [c].map(|Box(y)| y).sum()
-           args = host.args!()
-           host.exit!(U8.wrap(open((Box(1), Pair(Box(2), 3)), args.size() + 4)))
-         )",
-        expected: 35,
-    },
-    Program {
         name: "a lambda's parameters unpack wrappers as a clause's do",
         source: "Box : [Box(Nat)]
          Point : {x: Nat, y: Nat}
@@ -162,19 +150,6 @@ const RUNNING: &[Program] = &[
            host.exit!(U8.wrap(boxes + points * 10 + nested + named))
          )",
         expected: 77,
-    },
-    Program {
-        name: "a lambda bound to a name is called and passed where it is used",
-        source: "main!(host) -> (
-           args = host.args!()
-           k = args.size() + 9
-           scaled = |v| v * 2 + k
-           zero = 0
-           pair = |(a, b), c| a * b + c
-           mapped = [1, 2].map(scaled)
-           host.exit!(U8.wrap(mapped.sum() + scaled(3) + pair((2, 3), zero) + [(1, 1)].map(|p| pair(p, 4)).sum()))
-         )",
-        expected: 53,
     },
     Program {
         name: "arithmetic between numerals is exact, and wraps with a value the program computes",

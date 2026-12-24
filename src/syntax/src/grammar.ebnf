@@ -141,7 +141,7 @@ postfix           = call
                   | "." ( NAME | EFFECT | TYPE | "{" [ fields ] "}" | "." range-end ) ;
 call              = CALL_PAREN [ arguments ] ")" ;
 arguments         = argument [ "," [ arguments ] ] ;
-argument          = lambda
+argument          = "|" operands "|" expr
                   | section
                   | expr ;
 (* `.trim().size()`, a lambda of one parameter it does not write,
@@ -151,7 +151,6 @@ section           = "." ( NAME | EFFECT | TYPE ) { postfix } ;
 (* A lambda's parameters: each may name the whole and destructure it, `f is
    Finder(s)`, as a clause's parameter may. *)
 operands          = operand [ "is" tested ] [ "," [ operands ] ] ;
-lambda            = "|" operands "|" expr ;
 
 primary           = "(" parenthesized ")"
                   | atom ;
@@ -193,9 +192,8 @@ next-line         = choice-line | line-value ;
 choice-line       = condition ( leave | "then" plain [ guards ] otherwise ) ;
 line-value        = line-plain [ line-tail ] ;
 (* A binding, or a line going on where its condition holds and leaving by
-   its `else` where it fails. A lambda is bound to a name alone,
-   `f = |x| x + 1`. *)
-line-tail         = "=" ( lambda | expr ) | "else" leave ;
+   its `else` where it fails. *)
+line-tail         = "=" expr | "else" leave ;
 (* The only ways a body leaves: `return`'s value is any expression, a
    block among them. One in a block that is a part of an expression is
    refused after parsing. *)

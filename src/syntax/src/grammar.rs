@@ -26,7 +26,7 @@ use super::unexpected::Unexpected;
 use faun_diagnostics::ERRORS_SHOWN;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::conditions::{self, Case, NestedIf, OnlyBranch};
-use faun_diagnostics::syntax::definitions::{self, MisplacedStar, RowKind};
+use faun_diagnostics::syntax::definitions::{self, MisplacedStar, NamedFunction, RowKind};
 use faun_diagnostics::syntax::expressions::{self, Ordering, RangeEnd, SectionLambda};
 use faun_diagnostics::syntax::literals::{self, Padding};
 use faun_diagnostics::syntax::{blocks, tokens as token_errors};
@@ -936,7 +936,7 @@ impl Parser<'_> {
             .unwrap_or_else(|| self.here(blocks::expect_with_equals(written.as_deref()))))
     }
 
-    /// `f = |x| …` where only a function can be defined.
+    /// `f = |x| …`, where only a function has a name.
     fn no_lambda_as_value(&mut self, head: ExprId) -> Parsed<()> {
         if self.peek() != Kind::Bar || !matches!(self.tree[head].kind, ExprKind::Name(_)) {
             return Ok(());
@@ -951,31 +951,40 @@ impl Parser<'_> {
         let [first, last] =
             [0, parameters.len() - 1].map(|at| self.tree[self.tree.get(parameters, at)].span());
         let parameters = first.through(last);
-        let body = self.tree[body].span.text(self.source);
-        Err(SyntaxError::new(
-            parameters,
-            definitions::parameters_after_name(
-                self.tree[head].span.text(self.source),
-                parameters.text(self.source),
-                is_short(body).then_some(body),
-            ),
-        ))
+        let body = self.tree[body].span;
+        let written = body.text(self.source);
+        let function = NamedFunction {
+            name: self.tree[head].span.text(self.source),
+            parameters: parameters.text(self.source),
+            body: is_short(written).then_some(written),
+        };
+        let message = (self.unexpected()).function_as_value(function, parameters, body);
+        Err(SyntaxError::new(parameters, message))
     }
 
-    /// A value written `(a, b) -> …`, as another language's lambda.
+    /// `f = (a, b) -> …`, as another language's lambda.
     fn no_arrow_after(&self, head: ExprId, value: ExprId) -> Parsed<()> {
         if self.peek() != Kind::Arrow || !matches!(self.tree[head].kind, ExprKind::Name(_)) {
             return Ok(());
         }
-        let Some(parameters) = arrow_parameters(&self.tree, value, self.source) else {
+        let Some(written) = arrow_parameters(&self.tree, value, self.source) else {
             return Ok(());
         };
-        let name = self.tree[head].span.text(self.source);
-        let body = self.unexpected().value_after(self.at);
-        Err(SyntaxError::new(
-            self.tree[value].span,
-            definitions::parameters_after_name(name, &parameters, body.as_deref()),
-        ))
+        let nearby = self.unexpected();
+        let first = self.at + 1;
+        let body = nearby.value_after(self.at);
+        let function = NamedFunction {
+            name: self.tree[head].span.text(self.source),
+            parameters: &written,
+            body: body.as_deref(),
+        };
+        let parameters = self.tree[value].span;
+        let body = nearby
+            .expression_end(first)
+            .and_then(|last| nearby.span_of(first, last))
+            .unwrap_or_default();
+        let message = nearby.function_as_value(function, parameters, body);
+        Err(SyntaxError::new(parameters, message))
     }
 
     fn no_value_after(&self, head: ExprId) -> Parsed<()> {
@@ -1057,12 +1066,9 @@ impl Parser<'_> {
 
     fn statement_after(&mut self, value: ExprId) -> Parsed<Written> {
         if self.eat(Kind::Eq).is_some() {
-            let bound =
-                if self.peek() == Kind::Bar && matches!(self.tree[value].kind, ExprKind::Name(_)) {
-                    self.lambda()?
-                } else {
-                    self.expr()?
-                };
+            self.no_lambda_as_value(value)?;
+            let bound = self.expr()?;
+            self.no_arrow_after(value, bound)?;
             if self.peek() == Kind::KwElse {
                 return Err(self.binding_with_else(value, bound));
             }

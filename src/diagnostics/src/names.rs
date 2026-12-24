@@ -115,18 +115,6 @@ pub enum NameError {
         outside: Outside,
     },
     ExpectWithoutBool,
-    /// A lambda bound to a name is used other than called or passed.
-    StoredLambda {
-        name: String,
-    },
-    EffectfulBoundLambda {
-        name: String,
-    },
-    LambdaArity {
-        name: String,
-        parameters: usize,
-        arguments: usize,
-    },
 
     BindingNamesWhole,
     BindingWithAlternatives {
@@ -521,26 +509,6 @@ impl From<NameError> for Message {
                 ))
             }
             E::ExpectWithoutBool => Self::new("`expect` needs `Bool`, but it is not in scope"),
-            E::StoredLambda { name } => {
-                Self::new(format!("`{name}` is a lambda, which can only be called or passed"))
-                    .note("a function is never stored")
-                    .help(format!("call it, `{name}(…)`, or pass it to a call, `xs.map({name})`"))
-            }
-            E::EffectfulBoundLambda { name } => {
-                Self::new(format!("`{name}` is bound to a lambda that calls an effect"))
-                    .note("a call of a name without `!` cannot run an effect")
-                    .help("pass the lambda to the call directly: `xs.each!(|x| …)`")
-            }
-            E::LambdaArity {
-                name,
-                parameters,
-                arguments,
-            } => Self::new(format!(
-                "`{name}` takes {}, but this call passes {}",
-                counted(parameters, "argument"),
-                counted(arguments, "argument"),
-            )),
-
             E::BindingNamesWhole => {
                 Self::new("this binding names the value and destructures it")
                     .help("bind the name on its own line, then destructure it on the next")

@@ -180,5 +180,4 @@ error too.
 
 ## Open questions
 
-- A lambda that calls itself, so a helper need not be passed its context.
 - `expect` in a body, for an assumption checked in development.

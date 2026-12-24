@@ -237,10 +237,13 @@ odd_up(xs) -> xs.map(|x| x | 1)
 expect three_bars([Ok(1), Ok(5), Ok(2), Error(0)]) == [True, True, False, True]
 expect either_way(False, False) == [False, True] & odd_up([2, 3]) == [3, 3]
 
-# A lambda bound in a lambda, whose parameter names a whole and its parts,
-# and whose body binds its own parameter again.
+# A lambda whose parameter names a whole and its parts, and a function whose
+# body binds its own parameter again.
 twisted : List((Nat, Nat)) -> List(Nat)
-twisted(ps) -> ps.map(|p is (a, c)| (q = |b| (b = b + a b * c) q(q(a)) + (if p == (c, a) then 1 else 0)))
+twisted(ps) -> ps.map(|p is (a, c)| turn(turn(a, p), p) + (if p == (c, a) then 1 else 0))
+
+turn : (Nat, (Nat, Nat)) -> Nat
+turn(b, (a, c)) -> (b = b + a b * c)
 
 expect twisted([(1, 5), (2, 2)]) == [55, 21]
 
