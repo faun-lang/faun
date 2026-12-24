@@ -1,0 +1,9 @@
+error: this `InputFile` is already passed to `close_after!`
+  --> a_file_closed_again_after_close_after_lent_it_to_a_loop.fn:14:3
+   |
+13 |   bytes = close_after!(file, |lent| Ok(wait!(lent)))
+   |                        ---- `close_after!` closes or returns it
+14 |   file.close!()?
+   |   ^^^^ used again here
+   |
+   = note: a resource is closed or returned once

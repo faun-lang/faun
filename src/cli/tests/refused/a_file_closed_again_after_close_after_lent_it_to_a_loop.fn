@@ -1,0 +1,18 @@
+import faun {close_after!}
+import faun.host {Files, InputFile, IoError}
+
+wait! : InputFile => List(U8)
+wait!(file) -> (
+  bytes = file.read_all!().ok_or([])
+  if bytes.is_empty() then wait!(file) else bytes
+)
+
+read! : (Files, Str) => Result(List(U8), IoError)
+read!(files, path) -> (
+  file = files.open!(path)?
+  bytes = close_after!(file, |lent| Ok(wait!(lent)))
+  file.close!()?
+  bytes
+)
+
+main!(host) -> host.exit!(if read!(host.files, "a.txt").is_ok() then 0 else 1)

@@ -480,3 +480,34 @@ fn close_after_closes_whatever_was_returned() {
         );
     }
 }
+
+/// A loop that only reads the file lends it, also where its branches meet.
+#[test]
+fn close_after_closes_what_a_loop_reads() {
+    let package = Package::new(
+        "wait",
+        "import faun {close_after!}
+         import faun.host {Files, InputFile, IoError}
+
+         wait! : InputFile => List(U8)
+         wait!(file) -> (
+           bytes = file.read_all!().ok_or([])
+           if bytes.is_empty() then wait!(file) else bytes
+         )
+
+         read! : (Files, Str) => Result(List(U8), IoError)
+         read!(files, path) ->
+           close_after!(files.open!(path)?, |file| Ok(wait!(file)))
+
+         main!(host) -> (
+           size = read!(host.files, \"a.txt\").map(.size())
+           host.print!(\"${size}\")
+           host.exit!(0)
+         )",
+    );
+    let files = [("a.txt".to_owned(), b"hello".to_vec())].into();
+    let ExitedAmongFiles {
+        status, written, ..
+    } = support::run_with_files(&package.entry(), files);
+    assert_eq!((status, written.as_str()), (0, "Ok(5)"));
+}
