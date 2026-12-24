@@ -1,0 +1,17 @@
+error: this operator takes two operands of one type
+  --> an_operator_on_a_constructor_named_like_its_type.fn:11:15
+   |
+11 | from_origin = Origin + 3
+   |               ^^^^^^^^^^
+   |
+   = note: `add` takes two different types
+   = help: call the method: `Origin.add(Origin, 3)`
+
+error: this operator takes two operands of one type
+  --> an_operator_on_a_constructor_named_like_its_type.fn:12:14
+   |
+12 | from_point = Point(1) + 3
+   |              ^^^^^^^^^^^^
+   |
+   = note: `add` takes two different types
+   = help: call the method: `Point(1).add(3)`

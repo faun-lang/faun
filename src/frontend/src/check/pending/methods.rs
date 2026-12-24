@@ -16,8 +16,9 @@ use faun_diagnostics::methods::{
     self, ComparedRecord, Derived, Given, MemberKind, MissingBound, NatOrigin, RecordOrder,
     TypeMemberKind, Uncompared, Unknown,
 };
+use faun_diagnostics::operators::{self, Operands};
 use faun_diagnostics::types::{self, Alike, Rest};
-use faun_diagnostics::{numerals, operators, records};
+use faun_diagnostics::{numerals, records};
 
 /// How many method calls a numeral's types are followed through.
 const NUMERAL_CHAIN: usize = 8;
@@ -373,7 +374,7 @@ impl Checker<'_> {
             return None;
         }
         let open = if opens(receiver) {
-            ".open!"
+            ".open!("
         } else {
             let files = self.symbols.find("files")?;
             let View::Function(_, ty) = self.declared_field_of(files, receiver)?.ty.view() else {
@@ -1438,6 +1439,18 @@ impl Checker<'_> {
         Some(self.unseal(error, data))
     }
 
+    /// The type whose name the constructor at `span` has, so that `A.add(3)`
+    /// calls the type's member and not the value's method.
+    fn type_named_by(&self, module: ModuleId, span: Span) -> Option<Symbol> {
+        let word = (self.program).find_expression(module, |each| each.span == span)?;
+        let h::ExprKind::Constructor(constructor) = word.kind else {
+            return None;
+        };
+        let spelled = self.symbols.spelling(constructor);
+        self.constructor_owner(constructor)
+            .filter(|&owner| self.symbols.spelling(owner) == spelled)
+    }
+
     /// Point at an ill-typed argument or operator operand, where the caller can
     /// edit it.
     pub(in crate::check) fn misfit(
@@ -1486,8 +1499,16 @@ impl Checker<'_> {
             if name == "compare" {
                 return error;
             }
-            let call = operators::called_as_method(name, places.receiver, argument);
-            return error.rewritten(call);
+            let operands = Operands {
+                left: places.receiver,
+                right: argument,
+            };
+            return error.rewritten(match self.type_named_by(module, operands.left) {
+                Some(owner) => {
+                    operators::called_on_type(self.symbols.spelling(owner), name, operands)
+                }
+                None => operators::called_as_method(name, operands),
+            });
         }
         let actual = pending.arguments[at - 1];
         let error = self.mismatch(module, argument, &actual, &parameter, &reason);
