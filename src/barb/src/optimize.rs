@@ -207,8 +207,9 @@ const CLEANUP: &[Pass] = &[
     ("products", super::unpack::products),
     ("cleanup", super::cleanup::cleanup),
     ("inline-loops", super::normalize::inline_loops),
-    ("reread", super::normalize::reread),
+    // Rereading a match may write a fold in it twice, which hides the fold.
     ("carried", super::fuse::carried::carry),
+    ("reread", super::normalize::reread),
     ("filled", super::filled::filled),
     ("leaves", super::leaves::leaves),
     ("reclean", super::cleanup::cleanup),
