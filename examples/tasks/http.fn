@@ -16,7 +16,7 @@ import http {
   rejection,
   text,
 }
-import faun.host {Host, Ip, TcpStream, first!, each_at_once!}
+import faun.host {Host, Ip, TcpStream, first!}
 
 main!(host) -> (
   port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(8080)
@@ -24,7 +24,7 @@ main!(host) -> (
     else return host.exit!(1)
   _ = first!(
     |_| host.stop_requests.wait!(),
-    |_| Error(each_at_once!(10000, |_| listener.accept!(), |client| (
+    |_| Error(host.workers.each_at_once!(10000, |_| listener.accept!(), |client| (
       _ = converse!(host, client, ServerConnection.with_limits(default_limits))
       _ = client.close!()
       {}

@@ -37,6 +37,7 @@ export {
   all!,
   first!,
   pair!,
+  run_until!,
   each_at_once!,
   with_shared!,
   Shared,
@@ -46,6 +47,7 @@ export {
   sleep_until!,
   clock_now!,
   is_alone!,
+  others_go_on!,
   take_turn!,
   may_go_on!,
   or_alone!,
@@ -192,6 +194,15 @@ inherited!(_) -> pause_task!(Check, NoTask) is (
 is_alone! : {} => Bool
 is_alone!(_) -> pause_task!(Check, NoTask) is NoTask
 
+# Whether other tasks may go on here meanwhile, and so gain from work on another thread.
+# In a test of every order the work is done here, in a turn of its own.
+others_go_on! : {} => Bool
+others_go_on!(_) -> pause_task!(Check, NoTask) is (
+  NoTask then False
+  Stands({most, *}) then most > 0
+  _ then False
+)
+
 # Ends the program after a mistake in it that nothing else would show.
 ended_by! : (Str, U8) => []
 ended_by!(mistake, status) -> (
@@ -253,7 +264,7 @@ stopped!(child, _, _, notes) -> (child, notes)
 # Runs two tasks and returns both values. The first `Error` stops the other and is
 # returned.
 both! : ({} => Result(a, e), {} => Result(b, e)) => Result((a, b), e)
-both!(one!, two!) -> pair!(one!, two!, .is_error(), .is_error()) is (
+both!(one!, two!) -> pair!({}, one!, two!, .is_error(), .is_error()) is (
   (Ok(one), Ok(two), _) then Ok((one, two))
   (Error(error), Ok(_), _) then Error(error)
   (Ok(_), Error(error), _) then Error(error)
@@ -278,31 +289,34 @@ first!(one!, two!) -> both!(|_| Error(one!({})), |_| Error(two!({}))) is (
   Ok((never, _)) then never
 )
 
-# Runs two tasks. Where one ends in the way given, the other is told to stop. Returns
-# what each returned and which ended first.
-pair! : ({} => a, {} => b, a -> Bool, b -> Bool) => (a, b, Nat)
-pair!(one!, two!, one_ends, two_ends) -> pause_task!(Check, NoTask) is (
-  NoTask then run_all!(|_| pair_in_task!(one!, two!, one_ends, two_ends))
-  _ then pair_in_task!(one!, two!, one_ends, two_ends)
+# Runs two tasks, the first with the value. Where one ends in the way given, the other is
+# told to stop. Returns what each returned and which ended first.
+pair! : (v, v => a, {} => b, a -> Bool, b -> Bool) => (a, b, Nat)
+pair!(value, one!, two!, one_ends, two_ends) -> pause_task!(Check, NoTask) is (
+  NoTask then
+    run_all!(value, |given| pair_in_task!(given, one!, two!, one_ends, two_ends))
+  _ then pair_in_task!(value, one!, two!, one_ends, two_ends)
 )
 
-pair_in_task! : ({} => a, {} => b, a -> Bool, b -> Bool) => (a, b, Nat)
-pair_in_task!(one!, two!, one_ends, two_ends) -> (
+pair_in_task! : (v, v => a, {} => b, a -> Bool, b -> Bool) => (a, b, Nat)
+pair_in_task!(value, one!, two!, one_ends, two_ends) -> (
   standing = inherited!({})
   (one, notes) =
-    settled!(start_task!({}, |_| packed!(one!, one_ends)), standing, 0, Nothing)
+    settled!(
+      start_task!(value, |given| packed!(given, one!, one_ends)), standing, 0, Nothing
+    )
   # One that is told to stop before it starts still starts, so that it returns something.
   told = if has_ended(one) then {told: Told(clock_now!({})), *standing} else standing
   (two, notes) =
-    settled!(start_task!({}, |_| packed!(two!, two_ends)), told, 1, notes)
+    settled!(start_task!({}, |_| packed!({}, two!, two_ends)), told, 1, notes)
   (one, two, which) = together!(one, two, if is_over(one) then 0 else 1, notes)
   (unwrap(one), unwrap(two), which)
 )
 
-# Does the work of a task, whose end stops others where the function says so.
-packed! : ({} => a, a -> Bool) => Asking
-packed!(work!, ends) -> (
-  result = work!({})
+# Does the work of a task with the value, whose end stops others where the function says so.
+packed! : (v, v => a, a -> Bool) => Asking
+packed!(value, work!, ends) -> (
+  result = work!(value)
   is_end = ends(result)
   Done(is_end, wrap(result))
 )
@@ -371,7 +385,7 @@ Crew = {
 # the tasks have, with the error `next!` returned.
 each_at_once! : (Nat, {} => Result(a, e), a => {}) => e
 each_at_once!(limit, next!, run!) -> pause_task!(Check, NoTask) is (
-  NoTask then run_all!(|_| each_in_task!(limit, next!, run!))
+  NoTask then run_all!({}, |_| each_in_task!(limit, next!, run!))
   _ then each_in_task!(limit, next!, run!)
 )
 
@@ -520,7 +534,7 @@ slot_stopped!(crew, at, time) -> (
 # Stops what is inside once the time is up, and returns `Error(TimedOut)` then.
 within! : (Duration, {} => Result(a, _)) => Result(a, _)
 within!(limit, work!) -> pause_task!(Check, NoTask) is (
-  NoTask then run_all!(|_| limited!(limit, False, work!))
+  NoTask then run_all!({}, |_| limited!(limit, False, work!))
   _ then limited!(limit, False, work!)
 )
 
@@ -528,7 +542,7 @@ within!(limit, work!) -> pause_task!(Check, NoTask) is (
 # after the stop, whichever is first.
 finish_within! : (Duration, {} => Result(a, _)) => Result(a, _)
 finish_within!(limit, work!) -> pause_task!(Check, NoTask) is (
-  NoTask then run_all!(|_| limited!(limit, True, work!))
+  NoTask then run_all!({}, |_| limited!(limit, True, work!))
   _ then limited!(limit, True, work!)
 )
 
@@ -547,7 +561,7 @@ limited!(limit, is_deaf, work!) -> (
 
 limited_until! : (U64, Bool, Standing, {} => Result(a, _)) => Result(a, _)
 limited_until!(time, is_deaf, standing, work!) -> (
-  step = start_task!({}, |_| packed!(work!, |_| False))
+  step = start_task!({}, |_| packed!({}, work!, |_| False))
   (child, notes) = settled!(step, standing, 0, Nothing)
   is_told = standing.told is Told(_)
   (result, is_late) =
@@ -682,7 +696,7 @@ Holding = {
 # Returns what `use!` did and the last state.
 with_shared! : (s, Shared(s) => r) => (r, s)
 with_shared!(state, use!) -> pause_task!(Check, NoTask) is (
-  NoTask then run_all!(|_| sharing!(state, use!))
+  NoTask then run_all!({}, |_| sharing!(state, use!))
   _ then sharing!(state, use!)
 )
 
@@ -693,7 +707,7 @@ sharing!(state, use!) -> (
     _ then 0
   )
   shared = Shared(id, [])
-  step = start_task!(shared, |given| packed!(|_| use!(given), |_| False))
+  step = start_task!(shared, |given| packed!(given, use!, |_| False))
   (result, last) = holding!(step, {
     id,
     state: wrap(state),
@@ -946,27 +960,53 @@ World = {
   time: U64,
 }
 
-# Runs a task and those it starts, where none is running.
-run_all! : ({} => a) => a
-run_all!(work!) -> open_watcher!({}) is (
-  Ok(queue) then (
-    step = start_task!({}, |_| packed!(work!, |_| False))
-    result = running!(queue, step, {
-      slots: [],
-      timers: SortedMap.empty,
-      turns: SortedMap.empty,
-      turns_now: SortedMap.empty,
-      stops: SortedMap.empty,
-      signals: Unwatched,
-      checks: 0,
-      changes: [],
-      told: 0,
-      time: U64.zero,
-    })
-    queue.close!()
-    unwrap(result)
+# Runs a task with the value, and those it starts, where none is running.
+run_all! : (v, v => a) => a
+run_all!(value, work!) -> (
+  queue = watcher!({})
+  step = start_task!(value, |given| packed!(given, work!, |_| False))
+  result = running!(queue, step, {
+    slots: [],
+    timers: SortedMap.empty,
+    turns: SortedMap.empty,
+    turns_now: SortedMap.empty,
+    stops: SortedMap.empty,
+    signals: Unwatched,
+    checks: 0,
+    changes: [],
+    told: 0,
+    time: U64.zero,
+  })
+  queue.close!()
+  unwrap(result)
+)
+
+watcher! : {} => Queue
+watcher!(_) -> open_watcher!({}) is (
+  Ok(queue) then queue
+  Error(_) then ended_by!("no room to watch what tasks wait for", 250)
+)
+
+# Runs a task with the value where none is running, which is told to stop once what has the
+# number can be read.
+run_until! : (Nat, v, v => a) => a
+run_until!(number, value, work!) -> run_all!(value, |given| (
+  step = start_task!(given, |given_on| packed!(given_on, work!, |_| False))
+  (child, notes) = settled!(step, inherited!({}), 0, Nothing)
+  unwrap(until_told!(child, Noted(Await(Ready(number, 1)), notes)))
+))
+
+until_told! : (Child, Notes) => Wrapped
+until_told!(Ended(_, result), notes) -> (
+  tell!(notes)
+  result
+)
+until_told!(child, notes) -> (
+  (child, notes) = pause_task!(Idle(notes), NoTask) is (
+    Go(In(_, path), news) then resumed!(child, Go(path, news), 0)
+    _ then stopped!(child, 0, clock_now!({}), Nothing)
   )
-  Error(_) then system_exit!(250)
+  until_told!(child, notes)
 )
 
 running! : (Handle, Asking, World) => Wrapped

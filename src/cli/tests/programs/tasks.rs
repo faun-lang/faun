@@ -37,7 +37,11 @@ fn tasks_take_turns_and_wait_for_threads() {
          a stopped receiver: True Ok(\"later\")\n\
          a stopped sender: True True\n\
          numbers used again: 200\n\
-         tasks on a thread: Ok((5, \"other\"))\n",
+         tasks on a thread: Ok((5, \"other\"))\n\
+         others go on during a run: Ok(42) True\n\
+         a stop reaches a run: True True True\n\
+         a run that is alone: here Ok(2)\n\
+         a worker and a channel to it: True 103 []\n",
         "{}",
         ran.stderr
     );
@@ -91,6 +95,142 @@ fn constants_last_when_a_thread_is_used_again() {
     let package = Package::new("thread-constants", source);
     let ran = support::faun(&["run"], &package.entry(), &[], b"");
     assert_eq!(ran.stdout, "2100\n", "{}", ran.stderr);
+}
+
+/// The numbers after `start` on the lines of `output` that begin with it, in order.
+fn numbers_after(start: &str, output: &str) -> Vec<usize> {
+    let after = output.lines().filter_map(|line| line.strip_prefix(start));
+    let mut numbers: Vec<usize> = after.map(|number| number.parse().unwrap()).collect();
+    numbers.sort_unstable();
+    numbers
+}
+
+#[test]
+fn each_item_runs_once_on_some_processor() {
+    let source = "import faun.host {with_shared!}
+
+        main!(host) -> (
+          (error, _) = with_shared!(0, |count| host.workers.each_at_once!(
+            7,
+            |_| count.change!(|n| (n + 1, if n < 500 then Ok(n) else Error(Last(n)))),
+            |n| host.println!(\"ran ${n}\"),
+          ))
+          host.println!(\"${error}\")
+          host.exit!(0)
+        )";
+    let package = Package::new("tasks-everywhere", source);
+    let ran = support::faun(&["run"], &package.entry(), &[], b"");
+    let expected: Vec<_> = (0..500).collect();
+    assert_eq!(numbers_after("ran ", &ran.stdout), expected);
+    assert!(ran.stdout.ends_with("\nLast(500)\n"), "{}", ran.stdout);
+}
+
+#[test]
+fn stop_reaches_items_on_every_processor() {
+    let source = "import faun.host {both!, with_shared!}
+
+        main!(host) -> (
+          clock = host.monotonic_clock
+          (ended, started) = with_shared!(0, |count| both!(
+            |_| (
+              clock.sleep!(Duration.of_milliseconds(50))?
+              Error(Broken)
+            ),
+            |_| Error(host.workers.each_at_once!(
+              9,
+              |_| (
+                clock.sleep!(Duration.zero)?
+                Ok(count.change!(|n| (n + 1, n)))
+              ),
+              |n| (
+                slept = clock.sleep!(Duration.of_seconds(60))
+                host.println!(\"${slept} ${n}\")
+              ),
+            )),
+          ))
+          host.println!(\"${started}\")
+          host.println!(\"${ended}\")
+          host.exit!(0)
+        )";
+    let package = Package::new("tasks-stopped-everywhere", source);
+    let ran = support::faun(&["run"], &package.entry(), &[], b"");
+    let started = numbers_after("Error(Stopped) ", &ran.stdout);
+    assert!(started.len() >= 9, "{}", ran.stdout);
+    assert!(started.iter().copied().eq(0..started.len()), "{started:?}");
+    let last = format!("\n{}\nError(Broken)\n", started.len());
+    assert!(ran.stdout.ends_with(&last), "{}", ran.stdout);
+}
+
+/// The function runs in place there, and pauses where it would on its thread.
+#[test]
+fn every_order_goes_through_work_on_other_threads() {
+    let source = "import faun.host {Host, Shared, both!, with_shared!, try_every_order!}
+
+        main!(host) -> (
+          still = {connecting: [], reading: [], typing: [], can_stop: True}
+          late = try_every_order!(still, |_| counted!(host, add_late!), |count| count == 2)
+          host.println!(\"${late.outcome.is_ok()} ${late.states > 3}\")
+          once = try_every_order!(still, |_| counted!(host, add_at_once!), |count| count <= 2)
+          host.println!(\"${once.outcome.is_ok()} ${once.states > 3}\")
+          host.exit!(0)
+        )
+
+        counted! : (Host, (Host, Shared(Nat)) => Result({}, _)) => Nat
+        counted!(host, add!) -> (
+          (_, count) = with_shared!(0, |count| both!(|_| add!(host, count), |_| add!(host, count)))
+          count
+        )
+
+        add_late! : (Host, Shared(Nat)) => Result({}, _)
+        add_late!(host, count) -> (
+          before = count.read!(|n| n)
+          next = host.workers.run!(before, |n| slowly!(host, n))?
+          count.change!(|_| (next, Ok({})))
+        )
+
+        add_at_once! : (Host, Shared(Nat)) => Result({}, _)
+        add_at_once!(host, count) -> (
+          one = host.workers.run!(0, |n| slowly!(host, n))?
+          count.change!(|n| (n + one, Ok({})))
+        )
+
+        slowly! : (Host, Nat) => Result(Nat, _)
+        slowly!(host, n) -> (
+          host.monotonic_clock.sleep!(Duration.of_seconds(1))?
+          Ok(n + 1)
+        )";
+    let package = Package::new("tasks-tried-elsewhere", source);
+    let ran = support::faun(&["run"], &package.entry(), &[], b"");
+    assert_eq!(ran.stdout, "False True\nTrue True\n", "{}", ran.stderr);
+}
+
+/// Its number would be of another state, or of none.
+#[test]
+fn state_stays_with_the_function_it_is_passed_to() {
+    for (at, body) in [
+        "with_shared!(5, |count| count)",
+        "with_shared!(5, |count| {count, name: \"kept\"})",
+        "with_shared!(5, |count| host.workers.run!(1, |n| count.read!(|m| m + n)))",
+        "with_shared!(5, |count| host.workers.run!(count, |given| given.read!(|m| m)))",
+        "with_shared!(None, |kept| with_shared!(5, |count| kept.change!(|_| (Some(count), {}))))",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!(
+            "import faun.host {{with_shared!}}
+
+            main!(host) -> (
+              _ = {body}
+              host.exit!(0)
+            )"
+        );
+        let package = Package::new(&format!("tasks-state-leaves-{at}"), &source);
+        let ran = support::faun(&["check"], &package.entry(), &[], b"");
+        assert_eq!(ran.status, Some(1), "{body}");
+        let said = "error: a `Shared` state is only for the function it is passed to\n";
+        assert!(ran.stderr.contains(said), "{body}\n{}", ran.stderr);
+    }
 }
 
 fn connect(port: u16) -> TcpStream {

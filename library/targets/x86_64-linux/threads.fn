@@ -23,7 +23,7 @@ import system {
   copy_in!,
   event_fd!,
 }
-import tasks {wait_for_number!, forget_number!}
+import tasks {may_go_on!, wait_for_number!, forget_number!}
 import calls {
   Queue, outcome, opened!, number, is_passing, register_event!, leave_stops_to_others!
 }
@@ -47,17 +47,14 @@ Running(r) : [Running(Handle, U64)].(
   # Waits for the function to return, and returns what it returned. A task waits also
   # where it was told to stop, as the function cannot be.
   join! : Running(r) => r
-  join!(Running(ended, parcel)) -> (
-    known = number(ended)
-    wait_until_done!(parcel)
-    wait!(parcel + ended_event)
-    ended.close!()
-    forget_number!(known)
-    (answer, size) = (load!(parcel + answer_at), load!(parcel + answer_size).to_nat())
-    result = copied!(answer, size)
-    unmap_memory!(answer, size.max(1))
-    unmap_memory!(parcel, (message_at + load!(parcel + message_size)).to_nat())
-    unpacked(result)
+  join!(running) -> joined!(running, |_| {})
+
+  # The same, for a function that ends early once the event with this number was added to,
+  # which a stop does.
+  join_or_stop! : (Running(r), Nat) => r
+  join_or_stop!(running, event) -> (
+    if may_go_on!({}).is_error() then add_to!(event) else {}
+    joined!(running, |_| add_to!(event))
   )
 
   # Whether `join!` returns at once.
@@ -69,13 +66,31 @@ Running(r) : [Running(Handle, U64)].(
   register!(Running(ended, _), queue, key) -> register_event!(queue, number(ended), key)
 )
 
+joined! : (Running(r), {} => {}) => r
+joined!(Running(ended, parcel), on_stop!) -> (
+  known = number(ended)
+  wait_until_done!(parcel, on_stop!)
+  wait!(parcel + ended_event)
+  ended.close!()
+  forget_number!(known)
+  (answer, size) = (load!(parcel + answer_at), load!(parcel + answer_size).to_nat())
+  result = copied!(answer, size)
+  unmap_memory!(answer, size.max(1))
+  unmap_memory!(parcel, (message_at + load!(parcel + message_size)).to_nat())
+  unpacked(result)
+)
+
 # Lets other tasks go on until the function has returned, where there are any.
-wait_until_done! : U64 => {}
-wait_until_done!(parcel) ->
+wait_until_done! : (U64, {} => {}) => {}
+wait_until_done!(parcel, on_stop!) ->
   if load!(parcel + is_done) != 0 then {}
   else wait_for_number!(load!(parcel + ended_event).to_nat()) is (
     Error(Alone) then {}
-    _ then wait_until_done!(parcel)
+    Error(Stopped) then (
+      on_stop!({})
+      wait_until_done!(parcel, on_stop!)
+    )
+    Ok(_) then wait_until_done!(parcel, on_stop!)
   )
 
 # Calls the function with the value on another thread, or returns the value where
@@ -266,8 +281,12 @@ copied!(address, size) -> (
 # Adds to the event whose number is at the address, and waits until one was added
 # to, which takes what was.
 signal! : U64 => {}
-signal!(event) -> (
-  Event(U32.wrap(load!(event).to_nat())).write!(one)
+signal!(event) -> add_to!(load!(event).to_nat())
+
+# Adds to the event with this number.
+add_to! : Nat => {}
+add_to!(event) -> (
+  Event(U32.wrap(event)).write!(one)
   {}
 )
 

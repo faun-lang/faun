@@ -23,7 +23,7 @@ Ctrl-C while it draws.
 | Hashes on every processor             | `web.fn`     | `cores.map!`, at `/files`                       |
 | Standard input and output, TCP        | `lines.fn`   | the same loops as over a WebSocket              |
 | Random names                          | `names.fn`   | `entropy`, and a pure function of its bytes     |
-| A log that is synced to the disk      | `journal.fn` | a thread, and a channel to it                   |
+| A log that is synced to the disk      | `journal.fn` | `workers.with_worker!`                          |
 | A request to itself, every 2 seconds  | `pulse.fn`   | `sleep!`, and an HTTP client over a connection  |
 | Closing without losing the last words | `goodbye.fn` | `finish_within!`                                |
 | What everyone shares                  | `room.fn`    | an ordinary value in `with_shared!`             |

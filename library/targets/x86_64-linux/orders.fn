@@ -83,7 +83,7 @@ Tally = {known: Set(Key), states: Nat, ends: Nat}
 try_every_order! : (World, {} => r, r -> Bool) => Tried
 try_every_order!(world, program!, is_right) -> (
   start = {sockets: [], typed: Untyped, waits: [], was_stopped: False, so_far: []}
-  step = start_task!({}, |_| packed!(program!, |_| False))
+  step = start_task!({}, |_| packed!({}, program!, |_| False))
   going!(
     world, program!, is_right, step, start, [], {known: Set.empty, states: 0, ends: 0}
   )

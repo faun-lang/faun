@@ -5,7 +5,7 @@ import shared.types {WatchError}
 import system {processors!}
 import calls {outcome}
 import network {Watcher.*}
-import tasks {is_alone!}
+import tasks {others_go_on!, is_tried!}
 import threads {Running.*, run_apart!}
 
 export {Cores.*, Job}
@@ -30,10 +30,11 @@ Cores : [Cores].(
   # Both the value and what the function captures are copied there, and the result
   # back.
   start! : (Cores, a, a -> r) => Job(r)
-  start!(_, value, f) -> run_apart!(value, f) is (
-    Ok(running) then Elsewhere(running)
-    Error(returned) then Here(f(returned))
-  )
+  start!(_, value, f) -> if is_tried!({}) then Here(f(value))
+    else run_apart!(value, f) is (
+      Ok(running) then Elsewhere(running)
+      Error(returned) then Here(f(returned))
+    )
 
   # Returns the result of applying the function to each element, in order, as
   # `List.map` does.
@@ -50,8 +51,7 @@ Cores : [Cores].(
 
 map_parts! : (Cores, List(a), Nat, a -> b) => List(List(b))
 map_parts!(cores, items, 1, f) -> [
-  if is_alone!({}) then items.map(f)
-  else cores.run!(items, |values| values.map(f)),
+  if others_go_on!({}) then cores.run!(items, |values| values.map(f)) else items.map(f),
 ]
 map_parts!(cores, items, count, f) -> (
   (part, rest) = items.split_at(items.size() / count)

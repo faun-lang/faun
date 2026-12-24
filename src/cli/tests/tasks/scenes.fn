@@ -20,6 +20,10 @@ main!(host) -> (
   host.println!("a stopped sender: ${stopped_sender!(host)}")
   host.println!("numbers used again: ${used_again!(host, 200, 0)}")
   host.println!("tasks on a thread: ${on_thread!(host)}")
+  host.println!("others go on during a run: ${goes_on_beside!(host)}")
+  host.println!("a stop reaches a run: ${stops_elsewhere!(host)}")
+  host.println!("a run that is alone: ${run_alone!(host)}")
+  host.println!("a worker and a channel to it: ${worker_hears!(host)}")
   host.exit!(0)
 )
 
@@ -267,4 +271,80 @@ on_thread!(host) -> (
     Ok(worker) then "${worker.join!()}"
     Error(NoRoom(_)) then "no thread"
   )
+)
+
+goes_on_beside! : Host => Str
+goes_on_beside!(host) -> (
+  (ended, ticks) = with_shared!(0, |ticks|
+    first!(
+      |_| tick_on!(host, ticks),
+      |_| host.workers.run!([20, 22], |times| (
+        times.try_each!(|time| pause!(host, time))?
+        Ok(times.sum())
+      )),
+    )
+  )
+  "${ended} ${ticks > 5}"
+)
+
+tick_on! : (Host, Shared(Nat)) => Result(Nat, _)
+tick_on!(host, ticks) -> (
+  pause!(host, 1)?
+  ticks.change!(|n| (n + 1, {}))
+  tick_on!(host, ticks)
+)
+
+# The function there closes what it has before it returns.
+stops_elsewhere! : Host => Str
+stops_elsewhere!(host) -> (
+  start = host.monotonic_clock.now!()
+  (ended, seen) = with_shared!("", |seen| both!(
+    |_| (
+      pause!(host, 5)?
+      Error(Broken)
+    ),
+    |_| (
+      result = host.workers.run!(60000, |time|
+        both!(
+          |_| pause!(host, time),
+          |_| host.monotonic_clock.finish_within!(Duration.of_seconds(5), |_|
+            after!(host, 10, "finished")
+          ),
+        ).is_error()
+      )
+      seen.change!(|_| ("${result}", {}))
+      Ok({})
+    ),
+  ))
+  took = host.monotonic_clock.now!().since(start)
+  "${ended == Error(Broken)} ${seen} ${took < Duration.of_seconds(5)}"
+)
+
+run_alone! : Host => Str
+run_alone!(host) -> host.workers.run!("here", |word| "${word} ${after!(host, 1, 2)}")
+
+worker_hears! : Host => Str
+worker_hears!(host) -> host.workers.with_worker!(
+  100,
+  |start, numbers| (
+    total = add_from!(numbers, start)
+    _ = numbers.close!()
+    total
+  ),
+  |numbers| both!(
+    |_| (
+      numbers.send!(1)?
+      numbers.send!(2)
+    ),
+    |_| after!(host, 1, "other"),
+  ).is_ok(),
+) is (
+  Ok((sent, total, left)) then "${sent} ${total} ${left}"
+  Error(NoChannel(_)) then "no channel"
+)
+
+add_from! : (Receiver(Nat), Nat) => Nat
+add_from!(numbers, total) -> numbers.receive!() is (
+  Ok(n) then add_from!(numbers, total + n)
+  Error(_) then total
 )
