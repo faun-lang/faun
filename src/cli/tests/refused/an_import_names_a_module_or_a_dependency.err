@@ -1,0 +1,8 @@
+error: this import names both a module and a dependency
+ --> an_import_names_a_module_or_a_dependency/main.fn:2:8
+  |
+2 | import shapes {area}
+  |        ^^^^^^
+  |
+  = note: `shapes.fn` exists, and the header names a dependency `shapes`
+  = help: rename one of them

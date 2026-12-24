@@ -61,6 +61,12 @@ pub enum LoadError {
         error: ModuleFileError,
         similar: Option<String>,
     },
+    /// A path that names a module of the package and one of a dependency.
+    ModuleOrDependency {
+        /// The module's file.
+        module: String,
+        dependency: String,
+    },
     PrivateModule {
         package: String,
         module: String,
@@ -411,6 +417,13 @@ impl From<LoadError> for Message {
             } => Self::new(format!("module `{path}` has two files"))
                 .note(both_exist(&flat, &nested))
                 .help(RENAME_ONE),
+            E::ModuleOrDependency { module, dependency } => {
+                Self::new("this import names both a module and a dependency")
+                    .note(format!(
+                        "`{module}` exists, and the header names a dependency `{dependency}`"
+                    ))
+                    .help("rename one of them")
+            }
             E::PrivateModule { package, module } => Self::new(format!(
                 "{} does not export module `{module}`",
                 named(&package)

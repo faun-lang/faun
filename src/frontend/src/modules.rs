@@ -274,6 +274,13 @@ struct ImportPath {
     part_spans: Vec<Span>,
 }
 
+impl ImportPath {
+    fn path_span(&self) -> Span {
+        let [first, last] = [0, self.part_spans.len() - 1].map(|at| self.part_spans[at]);
+        first.through(last)
+    }
+}
+
 /// The index of the path part that names a module its package keeps private
 /// or does not have.
 struct NotPublic {
@@ -1793,6 +1800,46 @@ mod tests {
             program.module(target.module).path,
             lib.canonicalize().unwrap()
         );
+    }
+
+    #[test]
+    fn a_dependency_may_share_its_name_with_another_program() {
+        let fixture = Fixture::new("programs");
+        fixture.write("lib/zip.fn", "import parts {answer}\nexport {answer}\n");
+        fixture.write("lib/parts.fn", "export {answer}\nanswer = 42\n");
+        let program = "package {uses: {zip: \"lib/zip\"}}\nimport zip {answer}\n";
+        // Its own file, and a program beside it.
+        let zip = fixture.write("zip.fn", program);
+        let unzip = fixture.write("unzip.fn", program);
+        for entry in [zip, unzip] {
+            load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_dependency_may_be_in_a_folder_of_the_package() {
+        let fixture = Fixture::new("vendored");
+        fixture.write("lib/parts.fn", "export {answer}\nanswer = 42\n");
+        fixture.write("lib/lib.fn", "import parts\nexport {parts}\n");
+        let entry = fixture.write(
+            "main.fn",
+            "package {uses: {lib: \"lib\"}}\nimport lib.parts {answer}\n",
+        );
+        load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap();
+    }
+
+    #[test]
+    fn a_dependency_above_the_package_hides_no_module() {
+        let fixture = Fixture::new("hidden");
+        let exporting = "export {answer}\nanswer = 42\n";
+        fixture.write("zip.fn", exporting);
+        fixture.write("tool/zip.fn", exporting);
+        let entry = fixture.write(
+            "tool/main.fn",
+            "package {uses: {zip: \"../zip\"}}\nimport zip {answer}\n",
+        );
+        let error = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap_err();
+        assert!(error.message.contains("both a module and a dependency"));
     }
 
     #[test]
