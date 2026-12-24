@@ -6,7 +6,52 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {Handle.*, Stream.*, open!, random!, clock!, sleep!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_mask!, signal_fd!, has_environment_entry!, environment_byte!, memory_file!, events_by_milliseconds!, open_pipe!, open_null!, probe!, start_program!, wait_for_any!}
+export {
+  Handle.*,
+  Stream.*,
+  open!,
+  random!,
+  clock!,
+  sleep!,
+  exit!,
+  argument_count!,
+  argument_byte!,
+  socket!,
+  option!,
+  accept_from!,
+  control!,
+  poller!,
+  watch!,
+  events!,
+  signal_mask!,
+  signal_fd!,
+  has_environment_entry!,
+  environment_byte!,
+  memory_file!,
+  events_by_milliseconds!,
+  open_pipe!,
+  open_null!,
+  probe!,
+  start_program!,
+  wait_for_any!,
+  End.*,
+  Event.*,
+  start_worker!,
+  pack,
+  unpack,
+  start_thread!,
+  end_thread!,
+  worker!,
+  parcel!,
+  map_memory!,
+  unmap_memory!,
+  load!,
+  store!,
+  exchange!,
+  copy_out!,
+  copy_in!,
+  event_fd!,
+}
 
 # Something open, by Linux's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -131,3 +176,51 @@ start_program! : (List(U8), List(U64), Nat, Nat, Nat, Nat, Nat) => (List(U8), Na
 # some milliseconds at most. One that is no descriptor is passed over. What is
 # ready, as `poll` names it, is in 16 bits for each, the first lowest.
 wait_for_any! : (Nat, Nat, Nat, Nat, Nat) => Nat
+
+# One end of a channel, by where the channel lies. Giving it up answers one
+# where the other end was given up before, and zero where it was not.
+End : [End(U64)].(
+  release! : End => Nat
+)
+
+# An `eventfd`, by its number, which the channel or worker it belongs to
+# closes.
+Event : [Event(U32)].(
+  read! : (Event, List(U8), Nat) => (List(U8), Nat)
+  write! : (Event, List(U8)) => Nat
+)
+
+# The compiler writes the bodies of these three. `start_worker!` runs the
+# function on a thread of its own, which has nothing of this one's but the
+# number, and answers as `clone` does. `pack` adds a value to the bytes, with
+# how to add a number and bytes, and `unpack` reads one from the front, with how
+# to read them and a remainder.
+start_worker! : (U64 => [], U64) => Nat
+pack : (a, List(U8), (Nat, List(U8)) -> List(U8), (List(U8), List(U8)) -> List(U8)) ->
+  List(U8)
+unpack : (
+  List(U8),
+  List(U8) -> (Nat, List(U8)),
+  List(U8) -> (List(U8), List(U8)),
+  (Nat, Nat) -> Nat,
+) -> (a, List(U8))
+
+# What the compiler makes `start_worker!` of: a thread that starts at the
+# program's entry, and there which worker it is and what it was started with.
+start_thread! : (Nat, U64) => Nat
+worker! : {} => Nat
+parcel! : {} => U64
+# Ends this thread alone, and gives back its memory.
+end_thread! : {} => []
+
+# Memory that every thread sees, by its address. Nothing checks one, so only
+# `workers` calls these. A load sees all that was stored before the store it
+# reads, and an exchange is one step that nothing passes.
+map_memory! : Nat => Nat
+unmap_memory! : (U64, Nat) => Nat
+load! : U64 => U64
+store! : (U64, U64) => {}
+exchange! : (U64, U64) => U64
+copy_out! : (U64, List(U8)) => {}
+copy_in! : (U64, Nat) => (List(U8), Nat)
+event_fd! : (Nat, Nat) => Nat

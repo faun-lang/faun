@@ -689,6 +689,35 @@ pub(in crate::ir) struct KeptRuns {
     slots_at: Option<u64>,
 }
 
+/// Where a thread's heap is, for a target to give it back as the thread ends.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ThreadHeap {
+    /// The first of the ring of arenas. Each starts with the address of the
+    /// next, or zero, and how many bytes it has.
+    pub arenas: Option<DataId>,
+    /// The slots of the runs of pages kept for large blocks, two words each.
+    pub kept_pages: Option<DataId>,
+    pub kept_runs: u64,
+}
+
+impl Program {
+    /// Where the heap of a thread that runs this program is.
+    #[must_use]
+    pub fn thread_heap(&self) -> ThreadHeap {
+        let Some(kept) = self.kept_heap else {
+            return ThreadHeap::default();
+        };
+        ThreadHeap {
+            arenas: match kept.place {
+                Place::Arenas { first } => Some(first),
+                Place::Run { .. } | Place::Target => None,
+            },
+            kept_pages: kept.kept_pages,
+            kept_runs: super::kept::SLOTS,
+        }
+    }
+}
+
 impl KeptRuns {
     pub(in crate::ir) const fn new(slots: DataId, count: usize, stride: u64) -> Self {
         Self {
@@ -797,14 +826,14 @@ impl KeptHeap {
     }
 }
 
-#[cfg_attr(
-    not(any(test, feature = "test-support")),
-    expect(dead_code, reason = "only a test reads where the blocks are")
-)]
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Place {
     /// One run in the globals, and the global whose second word is how
     /// many bytes of it are in use.
+    #[cfg_attr(
+        not(any(test, feature = "test-support")),
+        expect(dead_code, reason = "only a test reads where the blocks are")
+    )]
     Run { blocks: DataId, state: DataId },
     /// Arenas, and the global whose first word is where the newest lies.
     Arenas { newest: DataId },

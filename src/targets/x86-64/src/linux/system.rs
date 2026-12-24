@@ -10,7 +10,7 @@
 //! arguments are where one reads them.
 
 use crate::emitter::Emitter;
-use crate::linux::{child, start, vdso};
+use crate::linux::{child, start, threads, vdso};
 use crate::machine::{MemoryWidth, Reg};
 use crate::system::{Builder, FMA, ProgramUses, Raw, Routines, Selection, System};
 use faun_machine::ir::{DataId, Program, Width};
@@ -20,6 +20,8 @@ pub(super) const SYS_WRITE: u16 = 1;
 /// What `write_pieces!` calls.
 const SYS_WRITEV: u16 = 20;
 pub(super) const SYS_EXIT: u64 = 60;
+/// Ends every thread, where `SYS_EXIT` ends the one that calls it.
+const SYS_EXIT_GROUP: u64 = 231;
 
 /// The number the start keeps the address of the vDSO's `clock_gettime`
 /// under, where a program reads a clock.
@@ -46,12 +48,19 @@ pub(crate) struct Linux {
     fma: Option<DataId>,
     /// Where [`huge_pages`] records that the kernel had none to give.
     no_huge_pages: Option<DataId>,
+    /// What a program with threads keeps for them.
+    threads: Option<threads::Threads>,
 }
 
 impl Linux {
     /// What the start of `program`, selected as `selection`, must do, with
     /// the data it keeps added to `program`.
     pub(crate) fn for_selection(selection: &Selection, program: &mut Program) -> Self {
+        // What is a thread's own is what the program itself has, so it comes
+        // before what the start keeps, which the threads share.
+        let threads = selection
+            .selects(Raw::Clone)
+            .then(|| threads::Threads::in_program(program));
         let vdso = selection
             .selects(Raw::Kept(CLOCK))
             .then(|| program.global(&[0; 8]));
@@ -75,6 +84,7 @@ impl Linux {
             signal_stack,
             fma,
             no_huge_pages,
+            threads,
         }
     }
 }
@@ -96,8 +106,22 @@ impl SignalStack {
     }
 }
 
+impl Linux {
+    /// The system call that ends the whole program.
+    const fn exit_number(&self) -> u64 {
+        if self.threads.is_some() {
+            SYS_EXIT_GROUP
+        } else {
+            SYS_EXIT
+        }
+    }
+}
+
 impl System for Linux {
     fn start(&mut self, uses: ProgramUses, out: &mut Emitter) {
+        if let Some(threads) = &self.threads {
+            threads.start_first(out);
+        }
         if let Some(slot) = self.arguments {
             out.load_data_address(Reg::Rax, slot);
             out.asm.store(MemoryWidth::Word, Reg::Rsp, Reg::Rax, 0);
@@ -106,7 +130,7 @@ impl System for Linux {
             vdso::find_vdso_clock(out, slot);
         }
         if uses.recursion {
-            start::report_stack_overflow(out, &self.signal_stack);
+            start::report_stack_overflow(out, &self.signal_stack, self.exit_number());
         }
         if self.writes {
             start::ignore_broken_pipes(out);
@@ -117,8 +141,12 @@ impl System for Linux {
     }
 
     fn exit(&mut self, out: &mut Emitter) {
-        out.materialize(Reg::Rax, SYS_EXIT);
+        out.materialize(Reg::Rax, self.exit_number());
         out.asm.syscall();
+    }
+
+    fn own_to_thread(&self, program: &Program, data: DataId) -> Option<i32> {
+        self.threads.as_ref()?.offset(program, data)
     }
 
     fn kept(&self, id: u8) -> DataId {
@@ -127,6 +155,7 @@ impl System for Linux {
             CLOCK => self.vdso,
             ARGUMENTS => self.arguments,
             NO_HUGE_PAGES => self.no_huge_pages,
+            threads::TEMPLATE => self.threads.as_ref().map(|threads| threads.template),
             _ => None,
         }
         .unwrap_or_else(|| panic!("Linux keeps nothing under {id}"))
@@ -200,6 +229,19 @@ pub(crate) const ROUTINES: Routines = &[
     ("wait_program!", wait_program),
     ("signal!", signal),
     ("wait_for_any!", wait_for_any),
+    ("start_thread!", threads::start_thread),
+    ("end_thread!", threads::end),
+    ("worker!", threads::worker),
+    ("parcel!", threads::parcel),
+    ("map_memory!", grow),
+    ("unmap_memory!", system_call::<11>),
+    ("load!", threads::load),
+    ("store!", threads::store),
+    ("exchange!", threads::exchange),
+    ("copy_out!", threads::copy_out),
+    ("copy_in!", threads::copy_in),
+    ("release!", threads::release),
+    ("event_fd!", system_call::<290>),
 ];
 
 /// Passes the call's words to the system call `NUMBER`, where the kernel

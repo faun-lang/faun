@@ -8,6 +8,7 @@ mod start;
 mod system;
 #[cfg(test)]
 mod tests;
+mod threads;
 mod vdso;
 
 use crate::features::Level;
@@ -17,6 +18,7 @@ use faun_machine::ir::Program;
 use faun_machine::targets::SymbolTable;
 use system::Linux;
 pub(crate) use system::ROUTINES;
+pub(crate) use threads::{clone_thread, end_thread};
 
 pub(crate) fn emit(program: &Program, level: Level, symbols: SymbolTable) -> Vec<u8> {
     // A program written with its symbols is one to profile, so each
