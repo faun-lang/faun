@@ -5,7 +5,8 @@
 //! the first 256 bytes, through a pointer to its page of the frame. The
 //! first of those pointers is `FQ`, and a frame holds up to sixteen pages.
 //! A function that never calls itself again has its frame at a fixed
-//! address in the zero page instead, where it fits, and its slots are pairs.
+//! address in the zero page instead, as much of it as fits, and those slots
+//! are pairs.
 //! Two-operand forms load their operands into the scratch pairs and compute
 //! there, which is slow but obviously correct.
 
@@ -1691,8 +1692,9 @@ impl Lowering<'_> {
     /// frame can lie at a fixed address in the zero page rather than on the
     /// stack, past every frame a chain of calls to it holds at once. Its
     /// slots become pairs, read in three cycles rather than some twenty, and
-    /// it neither moves `FP` nor checks the stack for them. A frame that does
-    /// not fit what is left of the zero page stays on the stack.
+    /// it neither moves `FP` nor checks the stack for them. Of a frame that
+    /// does not fit what is left of the zero page, the first slots, which the
+    /// most used values were given, go there and the rest stay on the stack.
     fn fix_frames(&mut self) {
         let offsets = super::calls::fixed_offsets(self.program, &self.frame_sizes());
         let room = 0x100 - u32::from(FIXED_FRAMES);
@@ -1700,23 +1702,34 @@ impl Lowering<'_> {
             let (Some(plan), Some(offset)) = (plan.as_mut(), offset) else {
                 continue;
             };
-            if plan.frame == 0 || offset + u32::from(plan.frame) > room {
+            let left = u16::try_from(room.saturating_sub(offset)).expect("less than a page");
+            let fixed = plan.frame.min(left);
+            if fixed == 0 {
                 continue;
             }
             let base = FIXED_FRAMES + u8::try_from(offset).expect("within the zero page");
             for &value in &plan.slotted {
                 if let Source::Slot(slot) = self.source[value.index()] {
-                    let slot = u8::try_from(slot).expect("within the zero page");
-                    self.source[value.index()] = Source::Home(base + slot);
-                    self.framed[value.index()] = false;
+                    self.source[value.index()] = if slot < fixed {
+                        self.framed[value.index()] = false;
+                        Source::Home(base + u8::try_from(slot).expect("within the zero page"))
+                    } else {
+                        Source::Slot(slot - fixed)
+                    };
                 }
             }
-            plan.frame = 0;
+            plan.frame -= fixed;
         }
         // A slot copied to a pair around a loop is already a pair.
-        let framed = &self.framed;
+        let source = &self.source;
         self.kept_slots
-            .retain(|kept| kept.values.iter().all(|value| framed[value.index()]));
+            .retain_mut(|kept| match source[kept.values[0].index()] {
+                Source::Slot(slot) => {
+                    kept.slot = slot;
+                    true
+                }
+                _ => false,
+            });
     }
 
     /// A frame read costs some twenty cycles to a pair's three, and a value

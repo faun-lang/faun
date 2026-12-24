@@ -1381,8 +1381,9 @@ fn reaches_through_frame_pointer(image: &[u8]) -> bool {
 }
 
 /// A function that never calls itself keeps what a call outlives at a fixed
-/// address in the zero page, past its callers' frames, while one that does,
-/// or whose frame does not fit there, keeps it on the stack.
+/// address in the zero page, past its callers' frames, while one that does
+/// keeps it on the stack. A frame too large fills the zero page and has only
+/// its rest on the stack.
 #[test]
 fn fixes_frames_that_never_recur() {
     for (links, kept, fixed) in [(4, 4, true), (2, 80, false)] {
@@ -1393,6 +1394,9 @@ fn fixes_frames_that_never_recur() {
             !fixed,
             "{links} links keeping {kept}"
         );
+        // sta $FE, the zero page's last pair.
+        let fills = image.windows(2).any(|pair| pair == [0x85, 0xFE]);
+        assert_eq!(fills, !fixed, "{links} links keeping {kept}");
         let Run {
             status,
             stdout,
