@@ -31,8 +31,9 @@ const SHARED_COST: u64 = 16;
 pub(crate) struct FoldLimits {
     /// What a whole pass may spend.
     pub(crate) work: u64,
-    /// What one definition may spend of it, so that a costly answer
-    /// declined in one leaves the rest something to fold with.
+    /// What one definition may spend of it on what gives no value, so that
+    /// a costly answer declined in one leaves the rest something to fold
+    /// with. What gives a value is spent by the pass alone.
     pub(crate) work_per_function: u64,
     pub(crate) max_bytes: usize,
     pub(crate) max_depth: usize,
@@ -66,7 +67,10 @@ impl std::error::Error for LimitExceeded {}
 
 #[derive(Debug)]
 pub(crate) struct Budget {
+    /// What is left to the definition at hand, never more than to the pass.
     pub(super) remaining: u64,
+    /// What is left to the whole pass.
+    pass: u64,
     limits: FoldLimits,
     depth: usize,
 }
@@ -76,6 +80,7 @@ impl Budget {
     pub(crate) const fn new(limits: FoldLimits) -> Self {
         Self {
             remaining: limits.work,
+            pass: limits.work,
             limits,
             depth: 0,
         }
@@ -93,12 +98,33 @@ impl Budget {
         })
     }
 
-    pub(super) const fn spend(&mut self, work: u64) -> Result<(), LimitExceeded> {
-        if work > self.remaining {
-            self.remaining = 0;
+    /// Start on a definition, with its own allowance of what is left.
+    pub(super) fn begin_definition(&mut self) {
+        self.remaining = self.limits.work_per_function.min(self.pass);
+    }
+
+    /// Evaluate, and give the definition back what a value took, which the
+    /// pass has spent. A definition that folds much then has as much left to
+    /// fold with as one that folds nothing.
+    pub(super) fn evaluate<T, E>(
+        &mut self,
+        evaluate: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let before = self.remaining;
+        let result = evaluate(self);
+        if result.is_ok() {
+            self.remaining = before.min(self.pass);
+        }
+        result
+    }
+
+    pub(super) fn spend(&mut self, work: u64) -> Result<(), LimitExceeded> {
+        let spent = work.min(self.remaining);
+        self.remaining -= spent;
+        self.pass -= spent;
+        if spent < work {
             return Err(LimitExceeded::Work);
         }
-        self.remaining -= work;
         Ok(())
     }
 
