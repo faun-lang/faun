@@ -31,9 +31,7 @@ import calls {
   register_input!,
 }
 import network {Watcher.*}
-import tasks {
-  take_turn!, wait_for_input!, is_tried!, first_pretended, performed!, returned!, Call.*
-}
+import tasks {take_turn!, wait_for_input!, is_tried!, performed!, returned!, Call.*}
 
 export {
   Stdin.*,

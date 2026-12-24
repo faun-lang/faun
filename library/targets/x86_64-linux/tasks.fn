@@ -6,7 +6,7 @@
 # Where nothing runs it, `pause_task!` returns `NoTask`, and what would wait in turn waits
 # as a program without tasks does.
 
-import shared.types {Address, Change}
+import shared.types {Change}
 import system {
   Task.*,
   Step.*,
@@ -48,7 +48,6 @@ export {
   sleep_for!,
   sleep_until!,
   clock_now!,
-  is_alone!,
   others_go_on!,
   take_turn!,
   may_go_on!,
@@ -190,10 +189,6 @@ inherited!(_) -> pause_task!(Check, NoTask) is (
   Stands(standing) then standing
   _ then going
 )
-
-# Whether no task runs this.
-is_alone! : {} => Bool
-is_alone!(_) -> pause_task!(Check, NoTask) is NoTask
 
 # Whether other tasks may go on here meanwhile, and so gain from work on another thread.
 # In a test of every order the work is done here, in a turn of its own.
