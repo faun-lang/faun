@@ -208,7 +208,7 @@ impl Lowering<'_> {
             }
         }
         if let Storage::Tagged(run) | Storage::Signed(run) = self.carries[owner.index()] {
-            return leaves(self.known_tagged(b, ctor, run, fields));
+            return leaves(self.known_tagged(b, ctor, run, fields)?);
         }
         match self.carried(owner, self.facts.expression_bounds(expr)) {
             Carried::Flat(_) => leaves(fields),
@@ -872,7 +872,7 @@ impl Lowering<'_> {
         if let Storage::Tagged(run) | Storage::Signed(run) = storage {
             let mut fields = Vec::new();
             self.known_fields(b, ctor, &mut fields)?;
-            out.extend(self.known_tagged(b, ctor.constructor(), run, fields));
+            out.extend(self.known_tagged(b, ctor.constructor(), run, fields)?);
             return Some(());
         }
         self.known_fields(b, ctor, out)
@@ -884,9 +884,9 @@ impl Lowering<'_> {
         ctor: barb::CtorId,
         run: barb::Range,
         fields: Vec<KnownLeaf>,
-    ) -> Vec<KnownLeaf> {
+    ) -> Option<Vec<KnownLeaf>> {
         if self.is_signed(ctor) {
-            return vec![self.known_signed(ctor, &fields)];
+            return Some(vec![self.known_signed(ctor, &fields[0])?]);
         }
         let mut out = Vec::new();
         {
@@ -913,7 +913,7 @@ impl Lowering<'_> {
                 });
             }
         }
-        out
+        Some(out)
     }
 
     fn known_sequence(

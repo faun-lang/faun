@@ -309,14 +309,14 @@ impl Header {
     }
 
     /// The code in the address of a cell of `tag` and `variant`, where
-    /// the address holds one.
+    /// the address holds one. It has room for every tag that is built, so an
+    /// arm for one without a code never runs.
     pub(super) fn code(self, tag: u32, variant: u64) -> Option<u64> {
-        match self.layout {
-            Layout::Address { tag_bits, flip } => {
-                Some((u64::from(tag) ^ flip) | variant << tag_bits)
-            }
-            _ => None,
-        }
+        let Layout::Address { tag_bits, flip } = self.layout else {
+            return None;
+        };
+        let code = (u64::from(tag) ^ flip) | variant << tag_bits;
+        (code >> address_bits(self.word_bits) == 0).then_some(code)
     }
 
     /// The tag of `object` as its address holds it, with the tag flipped
@@ -940,6 +940,7 @@ mod tests {
         let codes: Vec<_> = (0..3).map(|tag| header.code(tag, 0)).collect();
         assert_eq!(codes, [Some(1), Some(0), Some(3)]);
         assert_eq!(header.code(1, 1), Some(4));
+        assert_eq!(header.code(8, 0), None, "no tag past the address's bits");
         assert_eq!(Header::of(64, needs(16, 8, 0)).code(1, 0), None);
     }
 

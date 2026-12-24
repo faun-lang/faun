@@ -103,3 +103,36 @@ fn a_sum_reads_a_type_whose_arms_hold_different_numbers() {
         assert_eq!(stdout, format!("{total}\n"), "{target}: {stderr}");
     }
 }
+
+/// No `Marked` is ever built, so every `Int` fits a word though the one in its
+/// arm would not.
+const UNBUILT: &str = r#"
+Chain : [End(U64), Marked(U16, Nat), Link(Int, Chain)].(
+  inspect : Chain -> Str
+)
+
+main!(host) -> (
+  short = List.range(host.args!().size()).fold(End(U64.wrap(0)), |_, _| Link(0, End(U64.wrap(0))))
+  long = Link(-1, short)
+  host.println!("${long}")
+  shown = (short is (
+    End(_) then {by: Int.of_nat(0), mark: 0}
+    Marked(65535, _) then {by: Int.of_nat(0), mark: 0}
+    Marked(_, mark) then {by: Int.of_nat(18446744073709551617), mark: mark}
+    Link(by, _) then {by: by, mark: 0}
+  ))
+  host.println!("${shown}")
+  host.exit!(0)
+)
+"#;
+
+#[test]
+fn an_arm_that_never_runs_can_hold_a_number_past_a_word() {
+    let package = Package::new("signed-sums-unbuilt", UNBUILT);
+    for target in MACHINES {
+        let Ran { stdout, stderr, .. } =
+            faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let expected = "Link(-1, Link(0, End(0)))\n{by: 0, mark: 0}\n";
+        assert_eq!(stdout, expected, "{target}: {stderr}");
+    }
+}

@@ -214,3 +214,36 @@ fn a_type_walked_outside_tail_position_stays_a_buffer_and_runs_deep() {
         );
     }
 }
+
+/// A list of `n` numbers fits no 16-bit machine, so no `Both` is built there
+/// and an address holds the tags of the cells that are, though not its own.
+const PAST_THE_ADDRESS: &str = r#"
+Tree : [Leaf(Nat), Left(Tree), Right(Nat), Named(Tree, Str), Both(Tree, Nat, Tree, Nat)]
+
+depth : Tree -> Nat
+depth(Leaf(_)) -> 0
+depth(Left(_)) -> 1
+depth(Right(_)) -> 2
+depth(Named(_, _)) -> 3
+depth(Both(left, _, _, _)) -> depth(left)
+
+main!(host) -> (
+  n = Nat.from_utf8(host.args!().get(1).ok_or([])).ok_or(7)
+  tree = (n is (
+    1000000007 then Both(Leaf(0), 0, Leaf(0), List.range(n).size())
+    _ then Leaf(0)
+  ))
+  host.println!("${depth(tree)}")
+  host.exit!(0)
+)
+"#;
+
+#[test]
+fn a_tag_no_cell_has_can_be_too_large_for_an_address() {
+    let package = Package::new("tag-past-the-address", PAST_THE_ADDRESS);
+    for target in MACHINES {
+        let Ran { stdout, stderr, .. } =
+            faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(stdout, "0\n", "{target}: {stderr}");
+    }
+}
