@@ -17,7 +17,6 @@ use faun_regalloc::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move,
 use faun_regalloc::registers::{
     self, BlockId, BlockPoints, InstPoints, Liveness, Location, Point, SpillSlot, VReg, place,
 };
-use faun_regalloc::selection::stack_argument_room;
 use faun_regalloc::{FrameOrder, FrameSlot, FunctionId as Owner, RegSet};
 
 type Allocation = registers::Allocation<Reg>;
@@ -177,7 +176,7 @@ fn frames(
 /// A callee writes every stacked result, including any its caller ignores,
 /// past the room for the stack arguments of any function it becomes.
 fn reserve_results(program: &Program, frames: &mut [Frame]) {
-    let room = stack_argument_room(program, crate::select::CALL_REGISTERS.len());
+    let room = crate::select::argument_room(program);
     for (at, function) in program.functions().iter().enumerate() {
         for id in callees(program, function.body()) {
             let callee = program.function(id);

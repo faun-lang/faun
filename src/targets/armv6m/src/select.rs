@@ -267,6 +267,14 @@ pub(crate) fn owner_of(function: FunctionId) -> Owner {
     Owner::at(function.index())
 }
 
+/// For each function, the words of stack arguments its caller reserves.
+pub(crate) fn argument_room(program: &Program) -> Vec<usize> {
+    stack_argument_room(program, |function| {
+        let params = program.signature(program.function(function).params);
+        params.len().saturating_sub(CALL_REGISTERS.len())
+    })
+}
+
 /// `source` must be one the target accepts.
 pub(crate) fn select(source: &Program) -> Selected {
     let mut selector = Selector {
@@ -281,7 +289,7 @@ pub(crate) fn select(source: &Program) -> Selected {
         blocks: Pool::default(),
         functions: Vec::new(),
         locals: FrameLayout::default(),
-        room: stack_argument_room(source, CALL_REGISTERS.len()),
+        room: argument_room(source),
     };
     for at in 0..source.functions().len() {
         selector.function(FunctionId::at(at));

@@ -6,12 +6,12 @@
 //! largest of them takes, and its stack results lie past that room: at
 //! one place for all of them, where the first caller reads them.
 
-use faun_machine::ir::Program;
+use faun_machine::ir::{FunctionId, Program};
 
 /// For each function, the words of stack arguments its caller reserves,
-/// where the first `in_registers` arguments travel in registers.
+/// where `stacked` says how many of its parameters travel there.
 #[must_use]
-pub fn stack_argument_room(program: &Program, in_registers: usize) -> Vec<usize> {
+pub fn stack_argument_room(program: &Program, stacked: impl Fn(FunctionId) -> usize) -> Vec<usize> {
     let functions = program.functions();
     let mut joined: Vec<usize> = (0..functions.len()).collect();
     for (at, function) in functions.iter().enumerate() {
@@ -24,13 +24,9 @@ pub fn stack_argument_room(program: &Program, in_registers: usize) -> Vec<usize>
         }
     }
     let mut room = vec![0; functions.len()];
-    for (at, function) in functions.iter().enumerate() {
-        let taken = program
-            .signature(function.params)
-            .len()
-            .saturating_sub(in_registers);
+    for at in 0..functions.len() {
         let joint = root(&mut joined, at);
-        room[joint] = room[joint].max(taken);
+        room[joint] = room[joint].max(stacked(FunctionId::at(at)));
     }
     (0..functions.len())
         .map(|at| room[root(&mut joined, at)])
