@@ -258,6 +258,11 @@ every seed:
 - **An index filled to half, not three quarters,** ran 14% cheaper on `lru`,
   counting a branch miss as 60 instructions, and 8% on `reconcile`. But peak
   memory rose 57% on `datalog`, 59% on `reconcile` and 98% on `lru`.
+- **Four-byte entries in an index filled to half** leave no room for the bits of
+  the digest that growing needs, so it hashes every key again. By the same
+  count `k-nucleotide` ran 2% cheaper and `reconcile` 4%, but `datalog` cost
+  16% more and `cd` 39%. A map of 2^n keys has as many places under either
+  limit, so many maps gain nothing from the lower one.
 - **Choosing between a key's first two places without a branch** halved the
   branch misses of `k-nucleotide`, but added 11% to its instructions and 12%
   to those of `lru`.
