@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 
+use super::suggestions::ImportableType;
 use super::uses::{Meaning, Recorder};
 use super::{HashMap, HashSet, Interface, LoadedModule, Symbol, Symbols, Warnings, s};
 use crate::ModuleId;
@@ -11,14 +12,14 @@ pub(super) struct Scope {
     /// Read directly, these do not count as a use.
     pub(super) names: Interface,
     /// The types that the module could import, with where each is.
-    pub(super) importable_types: HashMap<Symbol, String>,
+    pub(super) importable_types: HashMap<Symbol, ImportableType>,
     used: RefCell<HashSet<Symbol>>,
     /// Present only where an editor asks what names mean.
     pub(super) recorder: Option<RefCell<Recorder>>,
 }
 
 impl Scope {
-    pub(super) fn new(names: Interface, importable_types: HashMap<Symbol, String>) -> Self {
+    pub(super) fn new(names: Interface, importable_types: HashMap<Symbol, ImportableType>) -> Self {
         Self {
             names,
             importable_types,

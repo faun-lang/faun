@@ -26,6 +26,17 @@ pub enum NameError {
         name: String,
         import: String,
     },
+    /// The host exports a type of this name, which `import` names, but the
+    /// program may have one of its own in mind.
+    UndeclaredOrUnimportedType {
+        name: String,
+        import: String,
+    },
+    /// Nothing exports the type or has a similar name.
+    UndeclaredType {
+        name: String,
+        parameters: usize,
+    },
     /// `not x`, for which Faun has `!x`.
     Not,
     /// Another module exports the name, and `import` names it.
@@ -370,6 +381,23 @@ impl From<NameError> for Message {
                 .did_you_mean(similar.as_deref()),
             E::UnimportedType { name, import } => Self::new(format!("unknown type `{name}`"))
                 .help(format!("import it: `{import}`")),
+            E::UndeclaredOrUnimportedType { name, import } => {
+                Self::new(format!("unknown type `{name}`")).help(format!(
+                    "declare it, `{name} : …`, or import the host's: `{import}`"
+                ))
+            }
+            E::UndeclaredType { name, parameters } => {
+                let error = Self::new(format!("unknown type `{name}`"));
+                error.help(if parameters == 0 {
+                    format!(
+                        "declare it, such as `{name} : {{name: Str}}` or `{name} : [First, Second]`"
+                    )
+                } else {
+                    let variables: Vec<_> =
+                        ('a'..='z').take(parameters).map(String::from).collect();
+                    format!("declare it: `{name}({}) : …`", variables.join(", "))
+                })
+            }
             E::Not => Self::new("unknown name `not`").help("negate a `Bool` with `!`: `!done`"),
             E::UnimportedName { name, import } => Self::new(format!("unknown name `{name}`"))
                 .help(format!("import it by name: `{import}`")),

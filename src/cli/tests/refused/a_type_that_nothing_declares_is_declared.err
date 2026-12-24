@@ -1,0 +1,23 @@
+error: unknown type `Entry`
+ --> a_type_that_nothing_declares_is_declared.fn:1:14
+  |
+1 | total : List(Entry) -> Nat
+  |              ^^^^^
+  |
+  = help: declare it, such as `Entry : {name: Str}` or `Entry : [First, Second]`
+
+error: unknown type `Tree`
+ --> a_type_that_nothing_declares_is_declared.fn:4:9
+  |
+4 | depth : Tree(Str, Nat) -> Nat
+  |         ^^^^
+  |
+  = help: declare it: `Tree(a, b) : …`
+
+error: unknown type `Files`
+ --> a_type_that_nothing_declares_is_declared.fn:7:9
+  |
+7 | read! : Files => {}
+  |         ^^^^^
+  |
+  = help: import it: `import faun.host {Files}`

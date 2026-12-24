@@ -964,7 +964,7 @@ impl ClauseResolver<'_> {
         let owner_spelling = self.symbols.intern(owner.text(self.source));
         let member_spelling = self.symbols.intern(member.text(self.source));
         let binding = self.scope.use_type(owner, owner_spelling).ok_or_else(|| {
-            unknown_type(self.module, owner, self.source, self.scope, self.symbols)
+            unknown_type(self.module, owner, 0, self.source, self.scope, self.symbols)
         })?;
         let constructor = binding.constructors.get(&member_spelling).copied();
         if let Some(constructor) = constructor {

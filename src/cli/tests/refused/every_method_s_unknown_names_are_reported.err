@@ -3,6 +3,8 @@ error: unknown type `Strng`
   |
 1 | Account : {owner : Strng, balance : Nat}.(
   |                    ^^^^^
+  |
+  = help: declare it, such as `Strng : {name: Str}` or `Strng : [First, Second]`
 
 error: unknown type `Acount`
  --> every_method_s_unknown_names_are_reported.fn:2:17

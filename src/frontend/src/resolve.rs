@@ -139,7 +139,7 @@ impl Resolution {
                     .expect("loaded module has source");
                 name_clash(clash, symbols, source, &module.syntax)
             })?;
-            let scope = Scope::new(scope, importable_types(module, modules));
+            let scope = Scope::new(scope, importable_types(module, modules, symbols));
             scopes.push(match &recording {
                 Some(recording) => {
                     let labels = recording.is_labelled.then(|| Labels::new(module.id));
