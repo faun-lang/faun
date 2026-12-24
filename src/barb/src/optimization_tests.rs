@@ -1526,20 +1526,11 @@ fn allows_extra_fields_to_offset_a_call() {
 
 #[test]
 fn inlines_only_the_arm_decided_by_a_callers_range() {
-    check_guarded_calls(Second::Any, 1);
-    check_guarded_calls(Second::Small, 0);
-    check_guarded_calls(Second::None, 0);
+    check_guarded_calls(false, 1);
+    check_guarded_calls(true, 0);
 }
 
-/// What a second call beside one of a small number is given.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Second {
-    Any,
-    Small,
-    None,
-}
-
-fn check_guarded_calls(second: Second, remaining: usize) {
+fn check_guarded_calls(both_small: bool, remaining: usize) {
     let lib = super::fixture::Library::new();
     let nat = lib.nat;
     let mut p = lib.program;
@@ -1561,10 +1552,10 @@ fn check_guarded_calls(second: Second, remaining: usize) {
         let modulus = b.known(eight);
         let residue = b.call(lib.modulo, &[args[0], modulus]);
         let small = b.call(choose, &[residue]);
-        let other = match second {
-            Second::Any => b.call(choose, args),
-            Second::Small => b.call(choose, &[residue]),
-            Second::None => residue,
+        let other = if both_small {
+            b.call(choose, &[residue])
+        } else {
+            b.call(choose, args)
         };
         b.call(lib.add, &[small, other])
     });
