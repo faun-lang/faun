@@ -587,6 +587,45 @@ fn a_pruned_program_holds_only_what_it_still_writes() {
     assert_eq!(returns(&pruned), BigUint::from(7u8));
 }
 
+/// A call to a loop that only returns is what it was passed, whether the
+/// function has lost the results nothing reads by then or not: `kept` comes
+/// before its caller and `late` after.
+#[test]
+fn a_call_that_returns_its_arguments_is_those_read() {
+    let words = [Class::Word; 3];
+    let (mut p, main) = Program::new("main");
+    let kept = p.declare("kept", &words, &words);
+    let caller = p.declare("caller", &words, &[Class::Word]);
+    let late = p.declare("late", &words, &words);
+    for function in [kept, late] {
+        p.define(function, |b, args| {
+            b.loop_(args, &[], |b, state| b.leave(super::Exit::Return, state));
+        });
+        p.functions[function].contract.effects = super::Effects::Inert;
+    }
+    p.define(caller, |b, args| {
+        let mut sum = b.constant(Class::Word, 0);
+        for function in [kept, late] {
+            let results = b.call(function, args);
+            for &result in &results[1..] {
+                let ten = b.constant(Class::Word, 10);
+                let tens = b.binary(Binary::Mul, sum, ten);
+                sum = b.binary(Binary::Add, tens, result);
+            }
+        }
+        b.ret(&[sum]);
+    });
+    p.define(main, |b, _| {
+        let args = [1, 2, 3].map(|value| b.constant(Class::Word, value));
+        let answer = b.call_one(caller, &args);
+        b.ret(&[answer]);
+    });
+    let pruned = super::prune::prune(p);
+    validate(&pruned).expect("a sound program");
+    assert_eq!(count(&pruned, |op| matches!(op, Op::Call { .. })), 1);
+    assert_eq!(returns(&pruned), BigUint::from(2323u16));
+}
+
 #[test]
 fn runs_optimization_stages_independently() {
     let p = tagged([1, 0]);

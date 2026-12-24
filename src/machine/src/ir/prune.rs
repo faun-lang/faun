@@ -295,7 +295,12 @@ impl Cut {
         }
         let params = p.values(p.region(*body).params);
         let mut pairs = vec![];
-        for (&result, returned) in p.values(results).iter().zip(p.outgoing(*body)) {
+        let (results, returned) = (p.values(results), p.outgoing(*body));
+        // The function returns no more than is read once it has been cut.
+        let is_cut = returned.len() < results.len();
+        let kept = &self.read.usage.returned[function.index()];
+        let results = (results.iter().zip(kept)).filter(|&(_, &kept)| kept || !is_cut);
+        for ((&result, _), returned) in results.zip(returned) {
             if !self.read.values[result.index()] {
                 continue;
             }
