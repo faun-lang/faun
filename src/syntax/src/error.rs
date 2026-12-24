@@ -48,6 +48,8 @@ listed! {
         /// An escape, a character or an exponent that the lexer reads and
         /// decoding rejects.
         Literal,
+        /// An expression, a pattern or a type nested past the depth limit.
+        Depth,
         /// A character in a string or a comment that reorders the text shown
         /// around it.
         ReorderedText,

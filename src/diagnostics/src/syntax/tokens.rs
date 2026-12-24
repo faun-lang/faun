@@ -10,6 +10,12 @@ pub fn source_too_large() -> Message {
     Message::new("this file contains 4 GiB or more")
 }
 
+#[must_use]
+pub fn nested_too_deeply(deepest: u32) -> Message {
+    Message::new(format!("this code nests more than {deepest} levels deep"))
+        .help("move part of it into a definition of its own")
+}
+
 /// Adds to the first error of a file that the rest of the file was not read.
 pub fn note_reading_stopped(first: &mut Message) {
     first.advice.notes.push(format!(

@@ -87,8 +87,13 @@ number in its test together. The tests are in `src/ebnf.rs` and `src/lex.rs`.
   stand on a line alone.
 - **A pattern is read as an expression,** and converted once the line shows
   what it is. So the grammar accepts forms that a later check rejects:
-  `LateCheck` lists the seventeen kinds. A new form that only a pattern, or
-  only a value, may contain is another. (`late_checks_are_the_listed_seventeen`)
+  `LateCheck` lists the eighteen kinds. A new form that only a pattern, or
+  only a value, may contain is another. (`late_checks_are_the_listed_eighteen`)
+- **A tree is at most 1,000 levels deep,** since every pass recurses over it.
+  Each expression, pattern or type inside another is a level. An operator, a
+  call or a member is one above the operand before it, so a chain of them
+  counts each. A list's elements and a block's lines are side by side.
+  (`rejects_what_nests_too_deeply`)
 - **Every token is a regular expression,** a string with splices included. A
   splice that could contain a string would make strings nest.
   (`one_regular_expression_reads_every_string`)

@@ -777,6 +777,14 @@ fn reports_ll1_conflicts_and_unused_rules() {
     assert_eq!(unused.unreached(), ["other"]);
 }
 
+macro_rules! ten_of {
+    ($text:expr) => {
+        concat!(
+            $text, $text, $text, $text, $text, $text, $text, $text, $text, $text
+        )
+    };
+}
+
 /// One program for each check, which the written grammar reads.
 const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::PatternAsValue, "f(x) -> [_, ==x, 1..3]\n"),
@@ -860,6 +868,10 @@ const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::Literal, "f(x) -> '\\u{110000}'\n"),
     (LateCheck::Literal, "f(x) -> 1.5e99999\n"),
     (LateCheck::Literal, "f(x) -> 1.e5\n"),
+    (
+        LateCheck::Depth,
+        concat!("f(x) -> ", ten_of!(ten_of!(ten_of!("!"))), "x\n"),
+    ),
     (LateCheck::ReorderedText, "f(x) -> \"\u{202e}\"\n"),
     (LateCheck::ReorderedText, "f(x) -> x # \u{2066}\n"),
 ];
@@ -873,7 +885,7 @@ fn first_error(source: &str) -> Option<super::ErrorDetails> {
 }
 
 #[test]
-fn late_checks_are_the_listed_seventeen() {
+fn late_checks_are_the_listed_eighteen() {
     let names: Vec<String> = LateCheck::ALL
         .iter()
         .map(|check| format!("{check:?}"))
@@ -897,6 +909,7 @@ fn late_checks_are_the_listed_seventeen() {
             "TypeHead",
             "MethodBlockLine",
             "Literal",
+            "Depth",
             "ReorderedText",
         ],
         "{INVARIANT}"

@@ -58,6 +58,7 @@ const INVARIANT: &str = "this changes a grammar invariant: \
 
 pub use ast::{Module, Span};
 pub use error::{ErrorDetails, LateCheck, SyntaxError};
+pub use grammar::DEEPEST;
 
 /// Parsing skips the rest of a file once it has this many syntax errors.
 pub use faun_diagnostics::ERRORS_SHOWN;

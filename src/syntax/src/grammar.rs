@@ -33,6 +33,12 @@ use faun_diagnostics::syntax::{blocks, tokens as token_errors};
 
 type Parsed<T> = Result<T, SyntaxError>;
 
+/// The deepest that an expression, a pattern or a type may nest.
+///
+/// Every pass recurses over the tree, so what one of them can read is limited here. Real
+/// code stays below 20, and a compiler thread has stack for far more.
+pub const DEEPEST: u32 = 1000;
+
 pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
     let mut parser = Parser {
         tokens,
@@ -45,6 +51,7 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
         tree: Tree::default(),
         stacks: Stacks::default(),
         joints: Vec::new(),
+        depth: Depth::default(),
     };
     let mut grouping = Grouping::new(source, None);
     parser.lines(Enclosing::File, |parser, line, span| {
@@ -86,6 +93,16 @@ struct Parser<'a> {
     tree: Tree,
     stacks: Stacks,
     joints: Vec<Joint>,
+    depth: Depth,
+}
+
+/// How deep the parser is in a line's tree. An operator, a call or a member
+/// is above the operand before it, which is read first, so the depth reached
+/// inside that operand is kept for them to add to.
+#[derive(Clone, Copy, Debug, Default)]
+struct Depth {
+    here: u32,
+    reached: u32,
 }
 
 /// Where a line follows another on the same row. What another language would
@@ -330,6 +347,9 @@ impl Parser<'_> {
     /// up to it, or else `error`. A token that cannot be read is a mistake of
     /// its own.
     fn mistake_on_row(&self, error: SyntaxError) -> SyntaxError {
+        if error.late == Some(LateCheck::Depth) {
+            return error;
+        }
         // A discarded name is itself the mistake, with the joint after it.
         let last = if error.late == Some(LateCheck::DiscardedValue) {
             self.current.start
@@ -437,6 +457,39 @@ impl Parser<'_> {
             items: finish(&mut self.tree, &mut self.stacks.exprs, mark),
             trailing,
         })
+    }
+
+    /// Reads a part of the tree one level below what contains it.
+    fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> Parsed<T>) -> Parsed<T> {
+        let outer = self.depth;
+        let here = outer.here + 1;
+        self.depth = Depth {
+            here,
+            reached: here,
+        };
+        let part = self.within_depth().and_then(|()| read(self));
+        self.depth = Depth {
+            here: outer.here,
+            reached: outer.reached.max(self.depth.reached),
+        };
+        part
+    }
+
+    /// Puts the operand read so far one level below what follows it.
+    fn wrap(&mut self) -> Parsed<()> {
+        self.depth.reached += 1;
+        self.within_depth()
+    }
+
+    fn within_depth(&self) -> Parsed<()> {
+        if self.depth.reached > DEEPEST {
+            return Err(SyntaxError::late(
+                LateCheck::Depth,
+                self.current.span(),
+                token_errors::nested_too_deeply(DEEPEST),
+            ));
+        }
+        Ok(())
     }
 
     /// The error of a mistake at the next token.
@@ -798,7 +851,7 @@ impl Parser<'_> {
     /// shown in its error.
     fn misplaced_if(&mut self, place: NestedIf) -> SyntaxError {
         let keyword = self.current.span();
-        let whole = self.if_().ok();
+        let whole = self.nested(Self::if_).ok();
         let written = whole
             .map(|whole| self.tree[whole].span.text(self.source))
             .filter(|written| is_short(written));
@@ -1332,7 +1385,7 @@ impl Parser<'_> {
 
     fn ty(&mut self) -> Parsed<TypeId> {
         let start = self.current.span();
-        Ok(match self.function()? {
+        Ok(match self.nested(Self::function)? {
             ReadSignature {
                 parameters: Some(parameters),
                 arrow: Some(WrittenArrow { arrow, .. }),
@@ -1563,14 +1616,11 @@ impl Parser<'_> {
     }
 
     fn expr(&mut self) -> Parsed<ExprId> {
-        match self.peek() {
-            Kind::KwIf => self.if_(),
-            Kind::KwReturn => Err(self.unconditional_return()),
-            _ => {
-                let left = self.operand()?;
-                self.binary_from(left, 0)
-            }
-        }
+        self.nested(|parser| match parser.peek() {
+            Kind::KwIf => parser.if_(),
+            Kind::KwReturn => Err(parser.unconditional_return()),
+            _ => parser.binary(0),
+        })
     }
 
     fn unconditional_return(&self) -> SyntaxError {
@@ -1616,14 +1666,15 @@ impl Parser<'_> {
             else {
                 return Ok(left);
             };
+            self.wrap()?;
             let token = self.bump();
-            let right = match op {
-                BinaryOp::Xor => self.binary(AND)?,
+            let right = self.nested(|parser| match op {
+                BinaryOp::Xor => parser.binary(AND),
                 // Anything that would continue from the one operand has no
                 // order with the shift, and this loop meets it.
-                BinaryOp::ShiftLeft | BinaryOp::ShiftRight => self.operand()?,
-                _ => self.binary(level)?,
-            };
+                BinaryOp::ShiftLeft | BinaryOp::ShiftRight => parser.operand(),
+                _ => parser.binary(level),
+            })?;
             self.ordered(left, op, token, right)?;
             let span = self.tree[left].span.through(self.tree[right].span);
             left = self.add(span, ExprKind::Binary { op, left, right });
@@ -1709,8 +1760,9 @@ impl Parser<'_> {
     /// Another `is` or a tighter operator after either is rejected rather
     /// than read as one of the result.
     fn is(&mut self, value: ExprId) -> Parsed<ExprId> {
+        self.wrap()?;
         self.bump();
-        let written = self.operand()?;
+        let written = self.nested(Self::operand)?;
         let start = self.tree[value].span;
         if let ExprKind::Arms(arms) = self.tree[written].kind {
             let span = start.through(self.tree[written].span);
@@ -1755,12 +1807,12 @@ impl Parser<'_> {
         match self.peek() {
             Kind::Minus => {
                 let token = self.bump();
-                let value = self.operand()?;
+                let value = self.nested(Self::operand)?;
                 Ok(self.negated(token, value))
             }
             Kind::Bang => {
                 let token = self.bump();
-                let value = self.operand()?;
+                let value = self.nested(Self::operand)?;
                 Ok(self.unary(UnaryOp::Not, token, value))
             }
             Kind::EqEq => self.equal(),
@@ -1773,6 +1825,9 @@ impl Parser<'_> {
 
     fn postfix(&mut self, mut value: ExprId) -> Parsed<ExprId> {
         loop {
+            if matches!(self.peek(), Kind::CallParen | Kind::Question | Kind::Dot) {
+                self.wrap()?;
+            }
             value = match self.peek() {
                 Kind::CallParen => {
                     let Spanned {
@@ -1937,8 +1992,8 @@ impl Parser<'_> {
                 |kind| matches!(kind, Kind::Bar | Kind::Dot) || can_begin_expr(kind),
                 "an expression",
                 |parser| match parser.peek() {
-                    Kind::Bar => parser.lambda(),
-                    Kind::Dot => parser.section(),
+                    Kind::Bar => parser.nested(Self::lambda),
+                    Kind::Dot => parser.nested(Self::section),
                     _ => parser.expr(),
                 },
             )?
@@ -1960,6 +2015,7 @@ impl Parser<'_> {
         }
         let parameter = Name(dot.span());
         let receiver = self.add(dot.span(), ExprKind::Name(parameter));
+        self.wrap()?;
         let member = self.member(receiver)?;
         let body = self.postfix(member)?;
         if infix(self.peek()).is_some() || self.peek() == Kind::KwIs {
@@ -2076,7 +2132,7 @@ impl Parser<'_> {
         let yes = self.guarded_result(Case::Value)?;
         if let Some(next) = self.eat(Kind::KwIf) {
             let next_condition = self.condition()?;
-            let no = self.choice_from(first, next, next_condition)?;
+            let no = self.nested(|parser| parser.choice_from(first, next, next_condition))?;
             return Ok(self.choice(keyword, condition, yes, no));
         }
         let next = self.peek();
