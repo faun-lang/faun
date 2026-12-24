@@ -12,7 +12,7 @@ import system {
   restart!,
   end_thread!,
   desk!,
-  idle_threads!,
+  shared_words!,
   exit!,
   map_memory!,
   unmap_memory!,
@@ -158,7 +158,7 @@ begin!(function, parcel, captured) -> (
     store!(parcel + captured_at, address)
     store!(parcel + captured_size, U64.wrap(captured.size()))
   ) else {}
-  desk = idle_desk!(idle_threads!({}), 0)
+  desk = idle_desk!(shared_words!({}), 0)
   if desk == 0 return start_thread!(function, parcel)
   store!(desk + given_function, U64.wrap(function))
   store!(desk + given_parcel, parcel)
@@ -220,7 +220,7 @@ idle_desk!(desks, at) -> (
 # Whether the thread is now one of those that wait.
 be_idle! : U64 => Bool
 be_idle!(desk) ->
-  if has_event!(desk) then lay_down!(idle_threads!({}), 0, desk) != desk else False
+  if has_event!(desk) then lay_down!(shared_words!({}), 0, desk) != desk else False
 
 has_event! : U64 => Bool
 has_event!(desk) -> (

@@ -2,10 +2,9 @@
 # between two waits is one value, so each thing that may happen next is tried from it, and
 # a state met before is left out.
 
-import system {
-  Task.*, Step.*, start_task!, resume_task!, key_of
-}
+import system {Task.*, Step.*, start_task!, resume_task!, key_of, store!, shared_words!}
 import tasks {
+  is_testing,
   Path,
   Wait.*,
   Note.*,
@@ -78,15 +77,18 @@ Tally = {known: Set(Key), states: Nat, ends: Nat}
 # Runs the program in every order in which the world's answers, its time limits and its
 # tasks' turns may come, and checks each result. Stops at the first wrong one.
 #
-# Connections, standard input and the clock are pretended. Anything else that it does,
-# such as printing, is done again and again.
+# Connections, standard input and the clock are pretended, and what would run on another
+# thread runs here. Anything else that it does, such as printing, is done again and again.
+# No other thread may run meanwhile, as it would read the pretended clock.
 try_every_order! : (World, {} => r, r -> Bool) => Tried
 try_every_order!(world, program!, is_right) -> (
+  store!(shared_words!({}) + is_testing, 1)
   start = {sockets: [], typed: Untyped, waits: [], was_stopped: False, so_far: []}
   step = start_task!({}, |_| packed!({}, program!, |_| False))
-  going!(
-    world, program!, is_right, step, start, [], {known: Set.empty, states: 0, ends: 0}
-  )
+  tally = {known: Set.empty, states: 0, ends: 0}
+  tried = going!(world, program!, is_right, step, start, [], tally)
+  store!(shared_words!({}) + is_testing, 0)
+  tried
 )
 
 # Goes on with one program until it waits, and then with the last of the others.
@@ -142,7 +144,6 @@ key(task, seen) ->
 # What the program is told where it need not wait.
 answered : (Ask, Seen) -> (Answer, Seen)
 answered(Check, seen) -> (Stands({told: Going, checks: 0, most: 0}), seen)
-answered(Now, seen) -> (Time_(U64.zero), seen)
 answered(Tell(notes), seen) -> (Fine, noted(seen, notes, Top))
 answered(Depth, seen) -> (Level(0), seen)
 answered(Perform(call), seen) -> did(call, seen)

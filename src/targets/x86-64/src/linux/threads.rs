@@ -29,10 +29,10 @@ const CLONE_FLAGS: u64 = 0xD_0F00;
 
 /// The number the bytes every thread's globals start as are kept under.
 pub(super) const TEMPLATE: u8 = 4;
-/// The number the words that every thread shares are kept under: the threads
-/// that wait for another function to run.
-pub(super) const IDLE: u8 = 5;
-pub(super) const IDLE_BYTES: usize = 32 * 8;
+/// The number the words that every thread shares, which the library uses, are
+/// kept under.
+pub(super) const SHARED: u8 = 5;
+pub(super) const SHARED_BYTES: usize = 33 * 8;
 
 /// A thread's mapping: a page no one may touch, its stack, the stack of its
 /// fault handler, its globals and its block.
@@ -196,8 +196,8 @@ pub(super) fn desk(builder: &mut Builder, _: &[VReg]) -> VReg {
     builder.add(globals, desk)
 }
 
-pub(super) fn idle(builder: &mut Builder, _: &[VReg]) -> VReg {
-    builder.kept(IDLE)
+pub(super) fn shared_words(builder: &mut Builder, _: &[VReg]) -> VReg {
+    builder.kept(SHARED)
 }
 
 /// Has the thread start again at the program's entry, as the worker its desk

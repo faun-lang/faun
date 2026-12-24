@@ -57,7 +57,7 @@ export {
   start_thread!,
   restart!,
   desk!,
-  idle_threads!,
+  shared_words!,
   processors!,
   end_thread!,
   worker!,
@@ -295,8 +295,9 @@ restart! : {} => []
 # Where a thread's desk is, three words that say which worker it is, what it was
 # started with, and one that is the library's.
 desk! : {} => U64
-# Where the 32 words are that all threads see, which start as zeros.
-idle_threads! : {} => U64
+# Where the 33 words are that all threads see, which start as zeros: the threads that wait
+# for a function to run, and whether a test answers in the system's place.
+shared_words! : {} => U64
 # Ends this thread alone, and gives back its memory.
 end_thread! : {} => []
 

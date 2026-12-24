@@ -50,8 +50,8 @@ pub(crate) struct Linux {
     no_huge_pages: Option<DataId>,
     /// What a program with threads keeps for them.
     threads: Option<threads::Threads>,
-    /// The threads that wait for a function to run, for every thread to see.
-    idle_threads: Option<DataId>,
+    /// The words that every thread shares.
+    shared_words: Option<DataId>,
 }
 
 impl Linux {
@@ -63,9 +63,9 @@ impl Linux {
         let threads = selection
             .selects(Raw::Clone)
             .then(|| threads::Threads::in_program(program));
-        let idle_threads = selection
-            .selects(Raw::Kept(threads::IDLE))
-            .then(|| program.global(&[0; threads::IDLE_BYTES]));
+        let shared_words = selection
+            .selects(Raw::Kept(threads::SHARED))
+            .then(|| program.global(&[0; threads::SHARED_BYTES]));
         let vdso = selection
             .selects(Raw::Kept(CLOCK))
             .then(|| program.global(&[0; 8]));
@@ -90,7 +90,7 @@ impl Linux {
             fma,
             no_huge_pages,
             threads,
-            idle_threads,
+            shared_words,
         }
     }
 }
@@ -162,7 +162,7 @@ impl System for Linux {
             ARGUMENTS => self.arguments,
             NO_HUGE_PAGES => self.no_huge_pages,
             threads::TEMPLATE => self.threads.as_ref().map(|threads| threads.template),
-            threads::IDLE => self.idle_threads,
+            threads::SHARED => self.shared_words,
             _ => None,
         }
         .unwrap_or_else(|| panic!("Linux keeps nothing under {id}"))
@@ -247,7 +247,7 @@ pub(crate) const ROUTINES: Routines = &[
     ("restart!", threads::restart),
     ("end_thread!", threads::end),
     ("desk!", threads::desk),
-    ("idle_threads!", threads::idle),
+    ("shared_words!", threads::shared_words),
     ("processors!", processors),
     ("worker!", threads::worker),
     ("parcel!", threads::parcel),

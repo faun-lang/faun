@@ -17,6 +17,8 @@ import system {
   wrap,
   unwrap,
   clock!,
+  load!,
+  shared_words!,
   exit!: system_exit!,
 }
 import calls {
@@ -65,6 +67,7 @@ export {
   performed!,
   returned!,
   # For `orders`.
+  is_testing,
   Path,
   Wait.*,
   Note.*,
@@ -129,7 +132,6 @@ Ask : [
   Idle(Notes),
   Tell(Notes),
   Check,
-  Now,
   Depth,
   TakeState(Nat),
   PutState(Nat, Wrapped, Bool),
@@ -158,7 +160,6 @@ Answer : [
   Stop(U64),
   Fine,
   Stands(Standing),
-  Time_(U64),
   Level(Nat),
   State(Wrapped, Nat),
   # What a call read and returned, as the system says it.
@@ -609,7 +610,8 @@ nanoseconds(duration) -> if duration <= Duration.zero then U64.zero
 Shared(s) : [Shared(Nat, List((s, Wrapped)))].(
   # Replaces the state with the first of what the step returns, and returns the second.
   change! : (Shared(s), s -> (s, r)) => r
-  change!(Shared(id, _), step) -> (
+  change!(shared, step) -> (
+    id = id_of(shared)
     (state, _) = taken!(id)
     (next, result) = step(state)
     pause_task!(PutState(id, wrap(next), True), NoTask)
@@ -618,58 +620,60 @@ Shared(s) : [Shared(Nat, List((s, Wrapped)))].(
 
   # Returns what the function makes of the state.
   read! : (Shared(s), s -> r) => r
-  read!(shared, look) -> read_in!(shared, look)
+  read!(shared, look) -> (
+    id = id_of(shared)
+    (state, _) = taken!(id)
+    result = look(state)
+    pause_task!(PutState(id, wrap(state), False), NoTask)
+    result
+  )
 
   # Changes the state once the step returns something other than `Error(NotYet)`, trying
   # again after each change. Fails with `Abandoned` where nothing is left that could
   # change the state, and with `Stopped` where the task is told to stop.
   change_when! : (Shared(s), s -> (s, Result(r, _))) => Result(r, _)
-  change_when!(shared is Shared(id, _), step) -> (
-    may_go_on!({})?
-    (state, ticket) = taken!(id)
-    (next, result) = step(state)
-    result is (
-      Error(NotYet) then (
-        pause_task!(PutState(id, wrap(next), False), NoTask)
-        wait_for_change!(Changed(id, ticket))?
-        shared.change_when!(step)
-      )
-      Error(error) then (
-        pause_task!(PutState(id, wrap(next), True), NoTask)
-        Error(error)
-      )
-      Ok(value) then (
-        pause_task!(PutState(id, wrap(next), True), NoTask)
-        Ok(value)
-      )
-    )
-  )
+  change_when!(shared, step) -> change_in_turn!(id_of(shared), step)
 
   # Returns what the function makes of the state, once that is not `Error(NotYet)`. Fails
   # as `change_when!` does.
   read_when! : (Shared(s), s -> Result(r, _)) => Result(r, _)
-  read_when!(shared is Shared(id, _), look) -> (
-    may_go_on!({})?
-    (state, ticket) = taken!(id)
-    result = look(state)
-    pause_task!(PutState(id, wrap(state), False), NoTask)
-    result is (
-      Error(NotYet) then (
-        wait_for_change!(Changed(id, ticket))?
-        shared.read_when!(look)
-      )
-      Error(error) then Error(error)
-      Ok(value) then Ok(value)
+  read_when!(shared, look) -> read_in_turn!(id_of(shared), look)
+)
+
+id_of : Shared(s) -> Nat
+id_of(Shared(id, _)) -> id
+
+change_in_turn! : (Nat, s -> (s, Result(r, _))) => Result(r, _)
+change_in_turn!(id, step) -> (
+  may_go_on!({})?
+  (state, ticket) = taken!(id)
+  (next, result) = step(state)
+  is_not_yet = result is Error(NotYet)
+  pause_task!(PutState(id, wrap(next), !is_not_yet), NoTask)
+  result is (
+    Error(NotYet) then (
+      wait_for_change!(Changed(id, ticket))?
+      change_in_turn!(id, step)
     )
+    Error(error) then Error(error)
+    Ok(value) then Ok(value)
   )
 )
 
-read_in! : (Shared(s), s -> r) => r
-read_in!(Shared(id, _), look) -> (
-  (state, _) = taken!(id)
+read_in_turn! : (Nat, s -> Result(r, _)) => Result(r, _)
+read_in_turn!(id, look) -> (
+  may_go_on!({})?
+  (state, ticket) = taken!(id)
   result = look(state)
   pause_task!(PutState(id, wrap(state), False), NoTask)
-  result
+  result is (
+    Error(NotYet) then (
+      wait_for_change!(Changed(id, ticket))?
+      read_in_turn!(id, look)
+    )
+    Error(error) then Error(error)
+    Ok(value) then Ok(value)
+  )
 )
 
 taken! : Nat => (s, Nat)
@@ -706,8 +710,7 @@ sharing!(state, use!) -> (
     Level(id) then id
     _ then 0
   )
-  shared = Shared(id, [])
-  step = start_task!(shared, |given| packed!(given, use!, |_| False))
+  step = start_task!(Shared(id, []), |shared| packed!(shared, use!, |_| False))
   (result, last) = holding!(step, {
     id,
     state: wrap(state),
@@ -844,12 +847,9 @@ wait_for_change!(wait) -> pause_task!(Idle(Noted(Await(wait), Nothing)), NoTask)
   )
 )
 
-# What the monotonic clock reads, which in a test is what the test says.
+# What the monotonic clock reads. In a test no time passes, only what is still to pass.
 clock_now! : {} => U64
-clock_now!(_) -> if is_tried!({}) then pause_task!(Now, NoTask) is (
-  Time_(now) then now
-  _ then system_exit!(252)
-) else clock!(1)
+clock_now!(_) -> if is_tried!({}) then U64.zero else clock!(1)
 
 sleep_for! : Duration => Result({}, [Alone, Stopped])
 sleep_for!(duration) -> sleep_until!(clock_now!({}) + nanoseconds(duration))
@@ -915,7 +915,11 @@ wait_for_input!(_) -> or_alone!(wait_for!(Ready(0, 1)), |_| (
 
 # Whether a test tries every order of what this does.
 is_tried! : {} => Bool
-is_tried!(_) -> pause_task!(Check, NoTask) is Stands({most: 0, *})
+is_tried!(_) -> load!(shared_words!({}) + is_testing) != 0
+
+# Where the word is that says that there is a test, after those of the idle threads.
+is_testing : U64
+is_testing = 256
 
 # What is open in a test has a number from this on. The system's are smaller.
 first_pretended : Nat
@@ -1026,7 +1030,6 @@ running!(queue, Paused(ask, task), world) -> ask is (
     resume_task!(task, Stands({checks: world.checks, *going})),
     {checks: world.checks + 1, *world},
   )
-  Now then running!(queue, resume_task!(task, Time_(clock!(1))), world)
   Depth then running!(queue, resume_task!(task, Level(0)), world)
   _ then system_exit!(249)
 )
