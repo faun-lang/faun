@@ -14,13 +14,14 @@ Mixer : {state: U64, point: U64, high_point: U64}.(
   # Returns the hasher with the word fed to it.
   write_u64 : (Mixer, U64) -> Mixer
   # The words are a polynomial's coefficients modulo 2^61 - 1, evaluated at a
-  # secret point. A word's top four bits do not fit beside the rest, so they
-  # have a secret of their own (docs/language/collections.md#hashing).
+  # secret point. The last word is added without a multiplication. A word's top
+  # four bits do not fit beside the rest, so they have a secret of their own
+  # (docs/language/collections.md#hashing).
   write_u64(Mixer({state, point, high_point}), word) -> (
     low = word & 0xfffffffffffffff
     high = word >> 60
     Mixer({
-      state: multiply_add(state + low, point, high * high_point), point, high_point
+      state: multiply_add(state, point, low + high * high_point), point, high_point
     })
   )
 
@@ -70,9 +71,9 @@ write_words(mixer, []) -> mixer
 write_words(mixer, rest) ->
   mixer.write_u64(rest.fold(0, |word, byte| word.shift_left(8) | U64.of_u8(byte)))
 
-# `a * b + c` modulo 2^61 - 1, for `b` below 2^31 and `c` below 2^37. It is not
-# fully reduced: the quotient leaves out the low half of `a`, so the result is
-# only below 2^63 + 2^61 + 2^38, with room to add 60 bits of the next word.
+# `a * b + c` modulo 2^61 - 1, for `b` below 2^31 and `c` below 2^60 + 2^37. It
+# is not fully reduced: the quotient leaves out the low half of `a`, so the
+# result is only below 2^63 + 2^61 + 2^60 + 2^38, which fits.
 multiply_add : (U64, U64, U64) -> U64
 multiply_add(a, b, c) -> (
   quotient = (a.shift_right(32) * b) >> 29
@@ -81,12 +82,14 @@ multiply_add(a, b, c) -> (
 expect (
   prime = 0x1fffffffffffffff
   [
-    (0xffffffffffffffff, 0x7fffffff, 0x1fffffffff), (0xffffffff, 0x7fffffff, 0),
-    (0x1fffffffffffffff, 1, 0), (0x123456789abcdef, 0x7edcba98, 5),
+    (0xffffffffffffffff, 0x7fffffff, 0x1000001fffffffff),
+    (0xffffffff, 0x7fffffff, 0),
+    (0x1fffffffffffffff, 1, 0),
+    (0x123456789abcdef, 0x7edcba98, 5),
   ].all(|(a, b, c)| (
     result = multiply_add(a, b, c)
     exact = (U64.to_nat(a) * U64.to_nat(b) + U64.to_nat(c)) % prime
-    result.to_nat() % prime == exact & result < 0xa000004000000000
+    result.to_nat() % prime == exact & result < 0xb000004000000000
   ))
 )
 

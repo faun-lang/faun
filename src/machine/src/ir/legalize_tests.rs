@@ -1042,8 +1042,11 @@ fn halts_on_exhaustion_after_prior_effects() {
         let mark = routines.declare(&mut p, "mark");
         p.define(main, |b, _| {
             b.call(mark, &[]);
-            // Past where immediates stop, so each is an object.
-            let word = b.constant(Class::Word, natural::half(bits) + 100);
+            // Past where immediates stop, so each is an object. A sum, because
+            // a constant would be laid out before the program runs.
+            let half = b.constant(Class::Word, natural::half(bits));
+            let more = b.constant(Class::Word, 100);
+            let word = b.binary(Binary::Add, half, more);
             // Both are read after the second is made, so both are live when
             // it asks for room: a dead first one would already be released.
             let first = b.convert(Class::Natural, word);

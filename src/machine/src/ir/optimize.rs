@@ -205,7 +205,7 @@ type WriteOut = fn(&Program) -> Option<Program>;
 /// run, once what reduction removes is gone.
 const ROUNDS: [(&str, WriteOut); 3] = [
     ("in-range", super::in_range::in_range),
-    ("called-loops", super::called_loops::called_loops),
+    ("short-calls", super::short_calls::short_calls),
     ("unroll", super::unroll::unroll),
 ];
 

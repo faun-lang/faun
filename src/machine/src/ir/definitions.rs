@@ -63,6 +63,11 @@ impl<'a> Definitions<'a> {
         Some(self.source.ops[id.index()])
     }
 
+    /// Where among the program's instructions `value` is written.
+    pub(super) fn place(&self, value: ValueId) -> Option<usize> {
+        self.writers[value.index()].map(InstructionId::index)
+    }
+
     /// The number `value` is, where it is written as one or as a natural
     /// converted from one.
     pub(super) fn number(&self, value: ValueId) -> Option<u64> {
