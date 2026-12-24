@@ -181,6 +181,14 @@ no longer computes those.
   back, that arm can be a definition of its own and the loop goes. It
   matched as meant in richards, which ran 1.6% more instructions, and
   moved nothing else.
+- **Storing lists that a branching recursion passes around as chains,** where
+  a definition that calls itself twice on a path takes and returns two or
+  more. A chain is one word to pass and a buffer three, and towers ran 36%
+  fewer instructions. Only two more of 371 programs changed, and one of them,
+  first-search, ran 2.8 times as many. A tree walked onto two lists, the
+  ordinary case, ran 7% more in 19% more memory: a link is a block of its own
+  where a buffer adds one word. It took 325 lines. Passing the list in fewer
+  words would help all of them.
 
 ## The 6502
 
