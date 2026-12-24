@@ -190,18 +190,18 @@ every seed:
 | Mixer                               | `k-nucleotide`, x86-64 | 5,000 strings, x86-64 | `tally-update`, wasm32 |
 | ----------------------------------- | ---------------------- | --------------------- | ---------------------- |
 | Polynomial modulo 2^61 - 1 (chosen) | 36%                    | 9%                    | 24%                    |
-| Folded 128-bit product              | 29%                    | 11%                   | 27%                    |
+| Folded 128-bit product              | 4%                     | 4%                    | 26%                    |
 | SipHash-1-3                         | 82%                    | 23%                   | 77%                    |
 
 - **A folded product has a weak difference even with a secret multiplier.**
   Over every state and odd multiplier of 8 to 12 bits, a word and its
   complement collided with probability near 2^(-0.43 bits), which would be
-  2^-27 at 64 bits. A public multiplier cancels more often still. A product
-  of two `U64`s goes through a natural on the heap, so the fold was written as
-  products of halves. It is worth measuring again if that changes.
-- **A 61-bit point costs more than its proof is worth.** It takes two pairs
-  of 32-bit products and their carries, and added 55% to `k-nucleotide` and
-  46% to `tally-update`. With a 31-bit point nothing carries.
+  2^-27 at 64 bits. A public multiplier cancels more often still. That is why
+  the polynomial is used, though the fold costs far less on x86-64.
+- **A 61-bit point costs more than its proof is worth on wasm32.** It takes a
+  whole 128-bit product, which wasm32 has no instruction for, and added 52% to
+  `tally-update`. On x86-64 it added 39% to `k-nucleotide`, little more than
+  the 31-bit point's 36%.
 - **What a key's `hash_into` inlines counts too.** Writing a large natural as
   a list of words put more copies of the mixer into every caller. A lookup and
   an update of one key then no longer shared a digest, and `tally-lookup` ran
