@@ -1,7 +1,7 @@
 # Open a window and draw a moving gradient until it is asked to close, or for
 # as many frames as the first argument says.
 #
-#     faun run gradient.fn -- 120
+#     faun run gradient.fn 120
 
 package {
   uses: {

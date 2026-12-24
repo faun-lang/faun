@@ -34,7 +34,7 @@ is the [crc](../crc/README.md) library's.
 `--list` prints each member's length, time, system, name and comment.
 
 ```sh
-printf hello | faun run examples/gzip.fn -- --name hello.txt | gzip -dc
+printf hello | faun run examples/gzip.fn --name hello.txt | gzip -dc
 printf hello | gzip -c | faun run examples/gunzip.fn
 ```
 

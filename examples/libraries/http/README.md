@@ -39,4 +39,4 @@ The API and its `expect` examples are in [`src/`](src).
   the runtime's allocating and freeing, and the parsing.
 - [`examples/site.fn`](examples/site.fn) serves the files beneath the
   directory it runs in:
-  `cd examples/site && faun run ../site.fn -- 8080`.
+  `cd examples/site && faun run ../site.fn 8080`.

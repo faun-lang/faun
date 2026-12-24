@@ -125,8 +125,8 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
     if given.is_empty() {
         return ParseOutcome::Misused(help(&parser, &["--help"]));
     }
-    let asked = help_asked(given);
-    match parser.run_inner(Args::from(asked.as_deref().unwrap_or(given)).set_name("faun")) {
+    let separated = help_asked(given).unwrap_or_else(|| separate_program_arguments(given));
+    match parser.run_inner(Args::from(&separated[..]).set_name("faun")) {
         Ok(invocation) => ParseOutcome::Command(invocation),
         Err(ParseFailure::Stdout(doc, full)) => {
             let text = doc.monochrome(full);
@@ -153,6 +153,37 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
 fn help_asked(given: &[OsString]) -> Option<Vec<OsString>> {
     let (first, about) = given.split_first()?;
     (first == "help").then(|| [about, &["--help".into()]].concat())
+}
+
+/// The options of `run` and `census` whose value is the next argument.
+const VALUED: [&str; 4] = ["--target", "--level", "--output", "-o"];
+
+/// What follows the source file of `run` and `census` is the program's, as if
+/// written after `--`.
+fn separate_program_arguments(given: &[OsString]) -> Vec<OsString> {
+    let mut separated = given.to_vec();
+    if !given
+        .first()
+        .is_some_and(|command| command == "run" || command == "census")
+    {
+        return separated;
+    }
+    let mut at = 1;
+    while let Some(option) = given.get(at).filter(|given| is_option(given)) {
+        at += if VALUED.iter().any(|valued| option == valued) {
+            2
+        } else {
+            1
+        };
+    }
+    if given.get(at + 1).is_some_and(|next| next != "--") {
+        separated.insert(at + 1, "--".into());
+    }
+    separated
+}
+
+fn is_option(given: &OsStr) -> bool {
+    given != "--" && given.as_encoded_bytes().starts_with(b"-")
 }
 
 fn parser() -> OptionParser<Invocation> {
@@ -309,7 +340,7 @@ fn run() -> impl Parser<Invocation> {
     let target = target_at_level();
     let source = positional::<PathBuf>("PATH").help("The source file to compile and run");
     let args = positional::<OsString>("ARGS")
-        .help("The program's own arguments; write `--` before any that look like options")
+        .help("The program's own arguments: all that follows PATH")
         .many();
     with_warnings(construct!(Command::Run {
         target,
@@ -519,7 +550,9 @@ fn census() -> impl Parser<Invocation> {
         .help("Write the JSON report here (default stderr)")
         .argument::<PathBuf>("FILE")
         .optional();
-    let args = positional::<OsString>("ARGS").many();
+    let args = positional::<OsString>("ARGS")
+        .help("The program's own arguments: all that follows PATH")
+        .many();
     with_warnings(
         construct!(CensusCommand {
             code,

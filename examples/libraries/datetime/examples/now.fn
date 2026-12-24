@@ -1,7 +1,7 @@
 # The time now in the zones named on the command line, read from the
 # system's time zone database:
 #
-#     cd / && faun run .../examples/now.fn -- America/Toronto Asia/Kolkata
+#     cd / && faun run .../examples/now.fn America/Toronto Asia/Kolkata
 #
 # `Files` opens nothing above where the program runs, so the database is
 # found from `/`, or with `--dir=PATH` beneath where it runs.

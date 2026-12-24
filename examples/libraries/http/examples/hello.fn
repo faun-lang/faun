@@ -1,7 +1,7 @@
 # The smallest server: every request returned "Hello, world!", the same
 # response a C server returns in the benchmark beside it.
 #
-#     faun run hello.fn -- 8080
+#     faun run hello.fn 8080
 
 package {uses: {http: "../src/http"}}
 
