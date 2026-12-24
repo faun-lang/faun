@@ -173,7 +173,7 @@ connected!(room, stream) -> room.poller.duplicate!(stream) is (
   (poller, Ok(copy)) then (
     (slot, free) = room.free is (
       [] then (room.peers.size(), [])
-      [slot, *rest] then (slot, rest)
+      [*rest, slot] then (slot, rest)
     )
     peer = connecting(slot, room.joined, room.limits, Parked(stream.id()), Parked(copy.id()))
     parked = park!(park!(room.parked, stream), copy)
@@ -263,16 +263,13 @@ read!(room, peer) -> peer.reader is (
         (left, {reader: Finished, *peer})
       )
       Ok(stream) then (
-        (poller, started) = left.poller.start!(Source.Receive(stream, peer.asked, largest_read, peer.limits.idle, Reading(peer.client)))
+        (poller, started) = left.poller.start!(Source.Receive(stream, peer.asked, if peer.phase == Asking then 4096 else 65536, peer.limits.idle, Reading(peer.client)))
         ({poller, *left}, {reader: Waiting(started), asked: [], *peer})
       )
     )
   )
   _ then (room, peer)
 )
-
-largest_read : Nat
-largest_read = 65536
 
 is_reading : Peer -> Bool
 is_reading(peer) -> if peer.phase == Leaving then peer.writer.is_finished() else has_room(peer)
