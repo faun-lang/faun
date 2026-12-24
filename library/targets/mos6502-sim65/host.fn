@@ -27,18 +27,22 @@ import shared.arguments {arguments!}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
 export {
+  # The program
   Host.*,
-  Reader,
-  Line,
+  # Streams
   Stdin,
   Stdout,
   Stderr,
+  Reader,
+  Line,
+  Chunk,
+  Bytes,
+  # Files and directories
   Files,
   InputFile,
   OutputFile,
-  Bytes,
-  Chunk,
   OutputMode.*,
+  # Errors
   IoError,
   OpenError,
   ReadError,

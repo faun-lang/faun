@@ -14,7 +14,15 @@ package {
 import shared.types {dbg_hidden}
 import system {peek!, poke!, frame_shown!, exit!: system_exit!}
 
-export {Host.*, Ppu, Pad, Buttons, Bus}
+export {
+  # The program
+  Host.*,
+  # The NES
+  Ppu,
+  Pad,
+  Buttons,
+  Bus,
+}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []

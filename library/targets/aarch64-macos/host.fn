@@ -61,26 +61,30 @@ import windows {Windows.*, Window, WindowError}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
 export {
+  # The program
   Host.*,
-  Windows,
-  Window,
-  WindowError,
-  WindowEvent.*,
-  PresentError,
-  Reader,
-  Line,
+  # Streams
   Stdin,
   WatchedStdin,
   Stdout,
   Stderr,
+  Reader,
+  Line,
+  Chunk,
+  Bytes,
+  # Files and directories
   Files,
   InputFile,
   OutputFile,
+  OutputMode.*,
   EditFile,
-  Entropy,
+  EditMode.*,
+  # Time and randomness
   MonotonicClock,
   Instant,
   WallClock,
+  Entropy,
+  # Network
   Listeners,
   TcpListener,
   WatchedTcpListener,
@@ -91,24 +95,20 @@ export {
   Datagrams,
   UdpSocket,
   WatchedUdpSocket,
+  Datagram,
+  Address,
+  Ip.*,
+  # Watching
   Watchers,
   Watcher,
+  Change,
   StopRequests,
   WatchedStopRequests,
-  Change,
-  Ip.*,
-  Address,
-  Datagram,
-  BindError,
-  AcceptError,
-  ConnectError,
-  ReceiveError,
-  SendError,
-  WatchError,
-  Bytes,
-  Chunk,
-  OutputMode.*,
-  EditMode.*,
+  # Windows
+  Windows,
+  Window,
+  WindowEvent.*,
+  # Errors
   IoError,
   OpenError,
   ReadError,
@@ -116,6 +116,14 @@ export {
   WriteError,
   CloseError,
   EntropyError,
+  BindError,
+  AcceptError,
+  ConnectError,
+  ReceiveError,
+  SendError,
+  WatchError,
+  WindowError,
+  PresentError,
 }
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.

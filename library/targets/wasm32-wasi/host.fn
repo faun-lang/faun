@@ -32,24 +32,29 @@ import clocks {WallClock.*, MonotonicClock.*}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
 export {
+  # The program
   Host.*,
-  Reader,
-  Line,
+  # Streams
   Stdin,
   Stdout,
   Stderr,
+  Reader,
+  Line,
+  Chunk,
+  Bytes,
+  # Files and directories
   Files,
   InputFile,
   OutputFile,
+  OutputMode.*,
   EditFile,
-  Entropy,
+  EditMode.*,
+  # Time and randomness
   MonotonicClock,
   Instant,
   WallClock,
-  Bytes,
-  Chunk,
-  OutputMode.*,
-  EditMode.*,
+  Entropy,
+  # Errors
   IoError,
   OpenError,
   ReadError,

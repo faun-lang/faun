@@ -22,7 +22,20 @@ import system {
   exit!: system_exit!,
 }
 
-export {Host.*, Led, Timer, Pins.*, Pin, Pull.*, Input, Output, Source.*, Bus}
+export {
+  # The program
+  Host.*,
+  # The MKR1010
+  Led,
+  Timer,
+  Pins.*,
+  Pin,
+  Pull.*,
+  Input,
+  Output,
+  Source.*,
+  Bus,
+}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
