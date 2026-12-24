@@ -228,6 +228,7 @@ fn room_serves_everyone_until_interrupted() {
 /// The system says once that something came, so a task that reads part of it, or that
 /// waits again at once, is told of the rest.
 #[test]
+#[expect(clippy::too_many_lines, reason = "one conversation with the server")]
 fn server_hears_all_that_its_clients_send() {
     let package = Package::empty("tasks-http");
     let exe = package.root().join("http");
@@ -288,6 +289,7 @@ fn masked(text: &str) -> Vec<u8> {
 
 /// Checks a program that has two connections, `pair.one` and `pair.two`, a list of two
 /// more, both ends of a channel and a listener, and does with them what the text says.
+#[expect(clippy::too_many_lines, reason = "the program it checks")]
 fn check(name: &str, body: &str) -> support::Ran {
     let source = format!(
         "import faun.host {{Ip, TcpListener, TcpStream, all!, both!, each_at_once!}}
@@ -371,6 +373,7 @@ fn check(name: &str, body: &str) -> support::Ran {
 
 /// The system wakes one task when something comes, so the other would never go on.
 #[test]
+#[expect(clippy::too_many_lines, reason = "a table of programs")]
 fn tasks_at_once_cannot_wait_for_one_resource() {
     for (at, (body, resource)) in [
         (

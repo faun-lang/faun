@@ -467,18 +467,20 @@ impl<'l, 'a> Look<'l, 'a> {
                     self.bind(part.pattern, part.ty, Held(anywhere.clone()));
                 }
             }
-            _ => {
-                let parts = self.facts.parts(pattern, ty);
-                for (at, part) in parts.into_iter().enumerate() {
-                    let step = match pattern {
-                        Pattern::Constructor(constructor, _) => Step::Part(*constructor, at),
-                        Pattern::List(elements, _) if at < elements.len() => Step::Element(at),
-                        Pattern::List(elements, _) => Step::From(elements.len()),
-                        _ => Step::Member(at),
-                    };
-                    self.bind(part.pattern, part.ty, held.clone().at(step));
-                }
-            }
+            _ => self.bind_parts(pattern, ty, &held),
+        }
+    }
+
+    fn bind_parts(&mut self, pattern: &Pattern, ty: Type, held: &Held) {
+        let parts = self.facts.parts(pattern, ty);
+        for (at, part) in parts.into_iter().enumerate() {
+            let step = match pattern {
+                Pattern::Constructor(constructor, _) => Step::Part(*constructor, at),
+                Pattern::List(elements, _) if at < elements.len() => Step::Element(at),
+                Pattern::List(elements, _) => Step::From(elements.len()),
+                _ => Step::Member(at),
+            };
+            self.bind(part.pattern, part.ty, held.clone().at(step));
         }
     }
 
