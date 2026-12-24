@@ -43,7 +43,7 @@ hand_out!(listener, [next, *others], left) -> listener.accept!() is (
   Ok(stream) then (
     next.streams.send!(stream) is (
       Ok(_) then {}
-      Error(Closed(unsent)) then (
+      Error(Closed(unsent) | Unsent(unsent)) then (
         _ = unsent.close!()
         {}
       )
@@ -77,7 +77,7 @@ answer_all!(receiver, count) -> receiver.receive!() is (
     _ = stream.close!()
     answer_all!(receiver, count + 1)
   )
-  Error(Ended) then (
+  Error(_) then (
     unserved!(receiver.close!())
     count
   )

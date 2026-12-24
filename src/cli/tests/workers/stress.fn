@@ -60,7 +60,7 @@ send_all! : (Sender((Nat, List(U8))), Nat, Nat, Nat) => Nat
 send_all!(_, _, k, count) if k == count then k
 send_all!(out, seed, k, count) -> out.send!(message(seed, k)) is (
   Ok(_) then send_all!(out, seed, k + 1, count)
-  Error(Closed(back)) then (if back == message(seed, k) then k else 0)
+  Error(Closed(back) | Unsent(back)) then (if back == message(seed, k) then k else 0)
 )
 
 received! : (Receiver((Nat, List(U8))), Nat, Nat, Nat) => Got

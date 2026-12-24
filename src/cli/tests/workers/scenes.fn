@@ -66,7 +66,7 @@ joined_late! : Host => Result(Str, [Failed])
 joined_late!(host) -> host.workers.start!(20, |n| List.range(n).sum()) is (
   Error(NoRoom(_)) then Error(Failed)
   Ok(worker) then (
-    host.monotonic_clock.sleep!(Duration.of_milliseconds(20))
+    _ = host.monotonic_clock.sleep!(Duration.of_milliseconds(20))
     Ok("${worker.join!()}")
   )
 )
@@ -95,14 +95,14 @@ send_all! : (Sender(Nat), Nat, Nat) => Nat
 send_all!(_, next, count) if next == count then next
 send_all!(sender, next, count) -> sender.send!(next) is (
   Ok(_) then send_all!(sender, next + 1, count)
-  Error(Closed(_)) then next
+  Error(_) then next
 )
 
 receive_all! : (Receiver(Nat), Nat, Nat) => (Nat, Nat)
 receive_all!(receiver, next, wrong) -> receiver.receive!() is (
   Ok(value) then
     receive_all!(receiver, next + 1, (if value == next then wrong else wrong + 1))
-  Error(Ended) then (next, wrong)
+  Error(_) then (next, wrong)
 )
 
 # Messages of every size about the longest that lies in the channel, and far
@@ -136,7 +136,7 @@ received_sizes!(receiver, sizes) -> receiver.receive!() is (
   Ok(bytes) then received_sizes!(
     receiver, sizes.append((if bytes.all(|byte| byte == 7) then bytes.size() else 0))
   )
-  Error(Ended) then sizes
+  Error(_) then sizes
 )
 
 sender_closes! : Host => Result(Str, [Failed])
@@ -206,7 +206,7 @@ fill! : (WatchedSender(List(U8)), Nat) => (Nat, Nat)
 fill!(sender, sent) -> sender.send!(List.repeat(1, 1000)) is (
   Ok(_) then fill!(sender, sent + 1)
   Error(WouldWait(value)) then (sent, value.size())
-  Error(Closed(_)) then (sent, 0)
+  Error(_) then (sent, 0)
 )
 
 # One watcher waits for a worker to end, for what it sends, and for a time.
@@ -261,7 +261,7 @@ arrived! : (WatchedReceiver(Nat), Seen) => Seen
 arrived!(receiver, seen) -> receiver.receive!() is (
   Ok(_) then arrived!(receiver, {received: seen.received + 1, *seen})
   Error(WouldWait) then seen
-  Error(Ended) then {is_last: True, *seen}
+  Error(_) then {is_last: True, *seen}
 )
 
 # A worker starts workers of its own.
@@ -295,7 +295,7 @@ ends_cross!(host) -> with_channel!(host, |requests, incoming| (
         reply.close!()
         {}
       )
-      Error(Ended) then {}
+      Error(_) then {}
     )
     unasked!(receiver.close!())
   )) is (
@@ -325,7 +325,7 @@ asked! : (Host, Sender((Str, Sender(Str)))) => Result(Str, [Failed])
 asked!(host, requests) -> with_channel!(host, |reply, answers| (
   requests.send!(("deer?", reply)) is (
     Ok(_) then {}
-    Error(Closed((_, back))) then (
+    Error(Closed((_, back)) | Unsent((_, back))) then (
       back.close!()
       {}
     )
