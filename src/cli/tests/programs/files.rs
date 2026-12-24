@@ -249,3 +249,49 @@ fn files_are_renamed_and_removed() {
         assert!(!tree.join("old").exists() && !tree.join("taken").exists());
     }
 }
+
+const SAVES: &str = r#"package {
+  uses: {
+    save: "LIBRARY"
+  }
+}
+
+import save {save!}
+
+main!(host) -> (
+  ["file", "folder", "none/file"].each!(|name| (
+    saved = save!(host.files, host.entropy, name, "new".to_utf8())
+    host.println!("${saved}")
+  ))
+  host.exit!(0)
+)
+"#;
+
+/// `save!` leaves the name with what it had, and nothing beside it, where the
+/// last step fails.
+#[test]
+fn a_failed_save_changes_nothing() {
+    let library = support::library("save").join("src/save");
+    let package = support::Package::empty("save");
+    let source = SAVES.replace("LIBRARY", library.to_str().unwrap());
+    package.write("main.fn", &source);
+    for target in ["x86_64-linux", "wasm32-wasi"] {
+        fs::write(package.root().join("file"), "old").unwrap();
+        fs::create_dir_all(package.root().join("folder")).unwrap();
+        assert_eq!(
+            run_within(&package, target),
+            "Ok({})\nError(IsADirectory)\nError(NotFound)\n",
+            "{target}"
+        );
+        assert_eq!(
+            fs::read_to_string(package.root().join("file")).unwrap(),
+            "new"
+        );
+        let mut names: Vec<_> = fs::read_dir(package.root())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["file", "folder", "main.fn"], "{target}");
+    }
+}
