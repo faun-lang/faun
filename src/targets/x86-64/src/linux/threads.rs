@@ -213,16 +213,17 @@ pub(super) fn restart(builder: &mut Builder, _: &[VReg]) -> VReg {
 /// Unmaps the thread's heap, its globals and its stack, and ends it alone.
 pub(super) fn end(builder: &mut Builder, _: &[VReg]) -> VReg {
     let heap = builder.program().thread_heap();
-    if let Some(first) = heap.arenas {
-        let first = builder.data(first);
-        let arena = builder.load(Width::Word, first, 0);
+    if let Some(newest) = heap.arenas {
+        let newest = builder.data(newest);
+        let arena = builder.load(Width::Word, newest, 0);
         let (round, state) = builder.repeat(&[arena]);
         let (more, done) = builder.branch(state[0]);
         builder.enter(more);
-        let next = builder.load(Width::Word, state[0], 0);
+        let before = builder.load(Width::Word, state[0], 0);
+        // Linux unmaps the whole of the last page.
         let bytes = builder.load(Width::Word, state[0], 8);
         builder.system_call(SYS_MUNMAP, &[state[0], bytes]);
-        builder.jump(round, &[next]);
+        builder.jump(round, &[before]);
         builder.enter(done);
     }
     if let Some(slots) = heap.kept_pages {

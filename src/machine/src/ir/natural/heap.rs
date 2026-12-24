@@ -692,8 +692,9 @@ pub(in crate::ir) struct KeptRuns {
 /// Where a thread's heap is, for a target to give it back as the thread ends.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ThreadHeap {
-    /// The first of the ring of arenas. Each starts with the address of the
-    /// next, or zero, and how many bytes it has.
+    /// The word that names the newest arena, or zero. Each starts with the
+    /// address of the one before, or zero, and how far into it its blocks end,
+    /// which is on its last page.
     pub arenas: Option<DataId>,
     /// The slots of the runs of pages kept for large blocks, two words each.
     pub kept_pages: Option<DataId>,
@@ -709,7 +710,7 @@ impl Program {
         };
         ThreadHeap {
             arenas: match kept.place {
-                Place::Arenas { first } => Some(first),
+                Place::Arenas { newest } => Some(newest),
                 Place::Run { .. } | Place::Target => None,
             },
             kept_pages: kept.kept_pages,
