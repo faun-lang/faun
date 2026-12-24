@@ -258,6 +258,10 @@ after the last clause of a function or method. Use only names a caller
 can import. A blank line ends the examples. Keep as many tests as needed
 after that line, grouped by behaviour. `faun test` runs both.
 
+**An `expect` cannot run an effect.** The example of a type that needs one is
+a whole program in the type's comment, fenced with `` ```faun ``, of the few
+lines a newcomer would copy. A test builds those of the library.
+
 **Usually give one to three examples.** Use up to five when a caller needs
 to see several distinct behaviours. Each example should teach something
 new. Omit examples that would only repeat the signature.
