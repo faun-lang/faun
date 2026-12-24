@@ -298,6 +298,12 @@ impl Packages {
     pub fn root(&self, written: &str) -> Option<&Path> {
         self.urls.get(written).map(PathBuf::as_path)
     }
+
+    /// The root module of each package that a URL names, for an editor to
+    /// tell a downloaded file from the user's own.
+    pub fn downloaded_roots(&self) -> impl Iterator<Item = &Path> {
+        self.urls.values().map(PathBuf::as_path)
+    }
 }
 
 #[derive(Debug, PartialOrd, Ord, PartialEq, Eq)]
@@ -691,6 +697,14 @@ mod tests {
         assert_ne!(packages.root(&new), packages.root(&next));
         let chosen = packages.root(&old).unwrap().parent().unwrap();
         assert!(chosen.ends_with("lib-1.4.1-2"), "{}", chosen.display());
+        let roots: HashSet<_> = packages.downloaded_roots().collect();
+        assert_eq!(
+            roots,
+            [&new, &next]
+                .map(|url| packages.root(url).unwrap())
+                .into_iter()
+                .collect()
+        );
     }
 
     #[test]
