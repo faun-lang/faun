@@ -1,6 +1,8 @@
 //! Valid multivalue IR fixtures: target ABI limits are not language limits.
 
-use crate::ir::{Binary, Class, FunctionId, Program, Relation};
+use barb::float::{Float, Format, Operation};
+
+use crate::ir::{Binary, Builder, Class, FunctionId, Program, Relation, ValueId};
 
 /// A runtime call which checks every argument and result, returning zero.
 ///
@@ -62,6 +64,91 @@ pub fn function(params: usize, returns: usize) -> Program {
         b.ret(&[difference]);
     });
     program
+}
+
+const PATTERN: Class = Class::fixed(64);
+
+/// Calls of functions taking `floats` floats and `words` words, returning
+/// zero where every one arrives.
+///
+/// `turned` takes the floats first and becomes `weighed`, which takes them
+/// after the words. Both read the first float as a word too.
+#[must_use]
+pub fn floats(floats: usize, words: usize) -> Program {
+    let (mut program, main) = Program::new("main");
+    let floats_first = [vec![PATTERN; floats], vec![Class::Word; words]].concat();
+    let words_first = [vec![Class::Word; words], vec![PATTERN; floats]].concat();
+    let weighed = program.declare("weighed", &words_first, &[Class::Word]);
+    let turned = program.declare("turned", &floats_first, &[Class::Word]);
+    program.define(weighed, |b, args| {
+        let (words, floats) = args.split_at(words);
+        let total = weigh_all(b, floats, words);
+        b.ret(&[total]);
+    });
+    program.define(turned, |b, args| {
+        let (floats, words) = args.split_at(floats);
+        let total = weigh_all(b, floats, words);
+        let expected = b.constant(Class::Word, weight(floats.len(), words.len()));
+        let same = b.compare(Relation::Equal, total, expected);
+        let wrong = b.constant(Class::Word, 0);
+        b.if_(
+            same,
+            &[],
+            |b| b.tail_call(weighed, &[words, floats].concat()),
+            |b| b.ret(&[wrong]),
+        );
+    });
+    program.define(main, |b, _| {
+        let numbers = (1..=floats).map(|at| b.constant(PATTERN, pattern(at)));
+        let mut args: Vec<_> = numbers.collect();
+        args.extend((1..=words).map(|at| b.constant(Class::Word, small(at))));
+        let total = b.call_one(turned, &args);
+        let expected = b.constant(Class::Word, weight(floats, words));
+        let same = b.compare(Relation::Equal, total, expected);
+        let one = b.constant(Class::Word, 1);
+        let differs = b.binary(Binary::Xor, same, one);
+        b.ret(&[differs]);
+    });
+    program
+}
+
+/// The sum of each float and each word times its position from one, and
+/// the pattern of the first float.
+fn weigh_all(b: &mut Builder, floats: &[ValueId], words: &[ValueId]) -> ValueId {
+    let float = |operation| Float {
+        format: Format::Binary64,
+        operation,
+    };
+    let mut sum = b.constant(PATTERN, 0);
+    for (at, &value) in (1..).zip(floats) {
+        let at = b.constant(PATTERN, pattern(at));
+        let weighed = b.float(float(Operation::Mul), &[at, value]);
+        sum = b.float(float(Operation::Add), &[sum, weighed]);
+    }
+    let sum = b.truncate(Format::Binary64, sum);
+    let sum = b.convert(Class::Word, sum);
+    let first = b.convert(Class::Word, floats[0]);
+    let mut total = b.binary(Binary::Add, sum, first);
+    for (at, &value) in (1..).zip(words) {
+        let at = b.constant(Class::Word, small(at));
+        let weighed = b.binary(Binary::Mul, at, value);
+        total = b.binary(Binary::Add, total, weighed);
+    }
+    total
+}
+
+/// What [`weigh_all`] gives where each argument is its position.
+fn weight(floats: usize, words: usize) -> u64 {
+    let squares = |count| (1..=small(count)).map(|at| at * at).sum::<u64>();
+    squares(floats) + pattern(1) + squares(words)
+}
+
+fn small(at: usize) -> u64 {
+    u64::try_from(at).expect("a small signature")
+}
+
+fn pattern(at: usize) -> u64 {
+    f64::from(u32::try_from(at).expect("a small signature")).to_bits()
 }
 
 const ZERO_WIDTH: Class = Class::fixed(0);

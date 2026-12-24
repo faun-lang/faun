@@ -190,6 +190,14 @@ impl Machine for Arm64 {
     const NAME: &'static str = "aarch64";
     const WORD_BITS: u16 = WORD_BITS;
     const ARG_REGISTERS: &'static [Reg] = &[
+        Reg::v(7),
+        Reg::v(6),
+        Reg::v(5),
+        Reg::v(4),
+        Reg::v(3),
+        Reg::v(2),
+        Reg::v(1),
+        Reg::v(0),
         Reg::x(0),
         Reg::x(1),
         Reg::x(2),
@@ -199,6 +207,7 @@ impl Machine for Arm64 {
         Reg::x(6),
         Reg::x(7),
     ];
+    const VECTOR_ARGUMENTS: usize = ARG_COUNT;
     const RESULT_REGISTERS: &'static [Reg] = &RESULT_REGISTERS;
     const EXIT_REGISTER: &'static [Reg] = &EXIT_REGISTER;
     const GPRS: faun_regalloc::RegSet = GPRS;
@@ -307,7 +316,9 @@ impl Placed for Inst {
         }
         let use_at = at.checked_sub(def)?;
         let constraint = match self.opcode {
-            Opcode::Call | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
+            Opcode::Call | Opcode::Digits => {
+                Constraint::Fixed(Arm64::argument_register(self.immediate, use_at)?)
+            }
             Opcode::Target(Extra::SystemCall) => Constraint::Fixed(system::argument(use_at)),
             Opcode::Target(Extra::ForeignCall(foreign)) => foreign.operand(use_at)?,
             _ => Constraint::Any,
@@ -328,6 +339,9 @@ impl Placed for Inst {
                 foreign.allowed(use_at)
             }
             Opcode::FloatNotAbove if role == Role::Use => VECTORS,
+            Opcode::Call if role == Role::Use && use_at < self.immediate.float_arguments() => {
+                VECTORS
+            }
             Opcode::Float | FLOAT_CONSTANT | Opcode::Target(Extra::FloatSign(_)) => VECTORS,
             Opcode::Convert if self.immediate == Immediate::Bits(64) => SCALARS,
             Opcode::Convert if self.immediate == Immediate::None => SCALARS,
@@ -739,6 +753,36 @@ mod frame_tests {
                 Inst::AddImm { dst, left: Reg::SP, .. } if *dst != Reg::SP
             )));
         }
+    }
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::{Constraint, Foreign, Reg};
+    use crate::import::Import;
+    use faun_machine::programs::abi;
+
+    #[test]
+    fn floats_leave_the_general_registers_to_words() {
+        for (floats, words, stacked) in [(8, 8, 0), (1, 9, 1), (9, 1, 1), (11, 10, 5)] {
+            let selected = super::select(&abi::floats(floats, words)).unwrap();
+            let most = (selected.functions.iter()).map(|function| function.stack_params);
+            assert_eq!(most.max(), Some(stacked), "{floats} floats, {words} words");
+        }
+    }
+
+    /// The C convention counts each kind of register up from its first.
+    #[test]
+    fn a_library_takes_its_floats_in_order() {
+        let foreign = Foreign {
+            import: Import::ObjcMsgSend,
+            integers: 1,
+            floats: 2,
+            float_results: 0,
+        };
+        let placed = [0, 1, 2].map(|at| foreign.operand(at));
+        let expected = [Reg::x(0), Reg::v(0), Reg::v(1)];
+        assert_eq!(placed, expected.map(|reg| Some(Constraint::Fixed(reg))));
     }
 }
 

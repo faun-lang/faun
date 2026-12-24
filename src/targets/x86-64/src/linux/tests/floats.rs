@@ -260,6 +260,16 @@ fn float_spills_preserve_every_bit() {
     assert_eq!(status(&program), 0);
 }
 
+/// Fewer of each than registers hold, more floats, more words, and more of
+/// both, so that some travel on the stack.
+#[test]
+fn passes_floats_and_words() {
+    for (floats, words) in [(1, 0), (4, 6), (8, 6), (9, 2), (2, 9), (13, 11)] {
+        let program = faun_machine::programs::abi::floats(floats, words);
+        assert_eq!(status(&program), 0, "{floats} floats and {words} words");
+    }
+}
+
 fn float_loop() -> Program {
     let (mut program, main) = Program::new("float loop");
     program.define(main, |b, _| {

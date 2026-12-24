@@ -84,6 +84,7 @@ mod echoes;
 #[cfg(any(test, feature = "test-support"))]
 pub mod evaluate;
 mod fit;
+mod float_reads;
 mod frame;
 mod frame_calls;
 mod fronts;
@@ -157,6 +158,7 @@ pub use data_layout::{
 };
 pub(crate) use fit::fit_if_needed;
 pub use fit::{Budget, fit};
+pub use float_reads::float_reads;
 pub use frame::{Alignment, FRAME_LIMIT, FrameLayout, Slot};
 pub(crate) use frame_calls::pass_in_frames;
 pub use high_products::expand_high_products;
@@ -303,3 +305,5 @@ mod zero_width_tests;
 
 #[cfg(test)]
 mod float_compare_tests;
+#[cfg(test)]
+mod float_reads_tests;
