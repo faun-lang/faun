@@ -30,7 +30,13 @@ a string is one regular expression. Bind such a value on the line above.
 
 **`inspect` writes a value as Faun source does,** so a string in a list is in
 quotes and `["a", "b, c"]` cannot be misread. There is no second method for
-display. A format of its own has a name of its own, `at.to_rfc3339()`.
+display. A format of its own has a name of its own, `at.to_rfc3339()`. A
+character is a number, so `'a'` is written `97`. Some text is not source for
+the value:
+
+- `F64.nan` is written `NaN`, and `F64.infinity` is `Infinity`.
+- `Map.with_seed(9)` is written as a map without a seed.
+- A type with an `inspect` of its own chooses its text.
 
 ## `List`
 
