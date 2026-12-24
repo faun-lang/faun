@@ -15,3 +15,4 @@ mod png_encode;
 mod reader;
 mod standard_containers;
 mod standard_list;
+mod workers;
