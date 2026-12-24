@@ -351,3 +351,35 @@ fn a_loop_that_may_hang_stays_unread_round_one_written_out() {
     assert_eq!(left(Termination::MayHang), 1);
     assert_eq!(left(Termination::Ends), 0);
 }
+
+/// A loop that answers in its tenth round. Where `early`, the function returns
+/// in its fourth.
+/// The answer is read after it.
+fn returning(early: bool) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let [zero, one, three, nine] = [0, 1, 3, 9].map(|value| b.constant(Class::Word, value));
+        let answer = b.loop_(&[zero], &[Class::Word], |b, state| {
+            let index = state[0];
+            if early {
+                let returns = b.compare(Relation::Equal, index, three);
+                b.exit_if(returns, |b| b.ret(&[index]));
+            }
+            let done = b.compare(Relation::Equal, index, nine);
+            b.exit_if(done, |b| b.break_(&[index]));
+            let next = b.binary(Binary::Add, index, one);
+            b.continue_(&[next]);
+        });
+        let sum = b.binary(Binary::Add, answer[0], one);
+        b.ret(&[sum]);
+    });
+    p
+}
+
+/// Every round of the second is found to leave the function, so nothing
+/// answers what follows the loop.
+#[test]
+fn keeps_a_loop_with_no_answer_for_what_follows() {
+    assert!(unroll(&returning(false)).is_some());
+    assert!(unroll(&returning(true)).is_none());
+}
