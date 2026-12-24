@@ -52,8 +52,8 @@ echo(state, _) -> (state, [])
   only echoes is slowed down before it is dropped.
 - **Its reply to a message is sent before the reply to what came next,** even where
   both came in one read.
-- **Reading and writing go on at once,** over two streams of a connection, so a
-  message reaches a client that sends nothing.
+- **Reading and writing go on at once,** so a message reaches a client that sends
+  nothing.
 
 ## Examples
 
