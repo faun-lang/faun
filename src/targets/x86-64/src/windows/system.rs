@@ -97,7 +97,7 @@ impl Windows {
     /// What the program calls.
     pub(crate) fn called(&self) -> impl Iterator<Item = Import> + '_ {
         let called = |import: &Import| self.imports.contains(import);
-        Import::ALL.into_iter().filter(called)
+        Import::ALL.iter().copied().filter(called)
     }
 
     /// Calls a function of Windows from the start or the end, with the stack

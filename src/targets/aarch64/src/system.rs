@@ -12,6 +12,7 @@
 
 mod objc;
 
+use crate::ARG_COUNT;
 use crate::import::Import;
 use crate::machine::Reg;
 use crate::select::{Arm64, Counter, Extra, Foreign, Opcode};
@@ -281,6 +282,9 @@ impl<'s, 'a> Builder<'s, 'a> {
 
     /// Calls `import` under the C convention with `integers` in x0 up and
     /// the patterns of `floats` in d0 up, answering in x0.
+    ///
+    /// # Panics
+    /// If there are more than eight of either.
     fn foreign(&mut self, import: Import, integers: &[VReg], floats: &[VReg]) -> VReg {
         self.foreign_storing(import, integers, floats, None)
     }
@@ -294,7 +298,9 @@ impl<'s, 'a> Builder<'s, 'a> {
         floats: &[VReg],
         results: Option<(u8, VReg)>,
     ) -> VReg {
-        let count = |values: &[VReg]| u8::try_from(values.len()).expect("below eight");
+        // C passes the rest on the stack, which no routine needs yet.
+        assert!(integers.len() <= ARG_COUNT && floats.len() <= ARG_COUNT);
+        let count = |values: &[VReg]| u8::try_from(values.len()).expect("at most eight");
         let foreign = Foreign {
             import,
             integers: count(integers),
